@@ -350,11 +350,12 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
           description={<>
             {copy?.description}
             {detail && <span className="block">{detail}</span>}
+            {item.policyReason && <span className="block">{item.policyReason}</span>}
             {item.lastError && <span role="alert" className="block text-destructive">{item.lastError}</span>}
           </>}
           control={<Switch
-            checked={item.enabled}
-            disabled={pendingCollections.has(item.collection)}
+            checked={item.enabled && !item.policyReason}
+            disabled={Boolean(item.policyReason) || pendingCollections.has(item.collection)}
             onChange={next => void toggle(item.collection, next)}
             label={`Sync ${copy?.label.toLowerCase() ?? item.collection}`}
           />}

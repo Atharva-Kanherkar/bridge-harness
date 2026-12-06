@@ -135,6 +135,11 @@ notifications![
     // sweep added, once, for the "Added to a trail" toast. Transient: a client
     // that missed it sees the members on its next `trails/read_trail`.
     (TrailsChanged, "trails/changed", Transient),
+    // Refetch hints for Bridge Factory: a run changed, or a run asks a person
+    // to decide. Transient: a client that missed one rereads
+    // `factory/run_get`; the outbox publishes each at least once.
+    (FactoryRunChanged, "factory/run_changed", Transient),
+    (FactoryDecisionCreated, "factory/decision_created", Transient),
     // Refetch hint: an app was turned on or off, pinned or unpinned, or one of
     // its badges may have moved. Empty payload; clients reread
     // `apps/list_apps`, whose answer is the truth.

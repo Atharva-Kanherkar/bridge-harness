@@ -1073,6 +1073,57 @@ pub fn set_app_enabled(core: &Arc<BridgeCore>, params: &wire::SetAppEnabledParam
     list_apps(core)
 }
 
+// ---------------------------------------------------------------------------
+// Bridge Factory. Bodies live in `crate::factory`; see its module docs.
+
+pub fn factory_initiative_create(core: &Arc<BridgeCore>, params: &wire::InitiativeCreateParams) -> Result<wire::InitiativeCreateResult, crate::factory::store::FactoryError> {
+    crate::factory::create_initiative(core, params)
+}
+
+pub fn factory_initiative_list(core: &Arc<BridgeCore>, params: &wire::InitiativeListParams) -> Result<wire::InitiativeListResult, crate::factory::store::FactoryError> {
+    crate::factory::list_initiatives(core, params)
+}
+
+pub fn factory_initiative_get(core: &Arc<BridgeCore>, params: &wire::InitiativeGetParams) -> Result<wire::InitiativeGetResult, crate::factory::store::FactoryError> {
+    crate::factory::read_initiative(core, params)
+}
+
+pub fn factory_run_start(core: &Arc<BridgeCore>, params: &wire::RunStartParams) -> Result<wire::FactoryRunResult, crate::factory::store::FactoryError> {
+    crate::factory::start_run(core, params)
+}
+
+pub fn factory_run_get(core: &Arc<BridgeCore>, params: &wire::RunGetParams) -> Result<wire::RunGetResult, crate::factory::store::FactoryError> {
+    crate::factory::read_run(core, params)
+}
+
+pub fn factory_run_list(core: &Arc<BridgeCore>, params: &wire::RunListParams) -> Result<wire::RunListResult, crate::factory::store::FactoryError> {
+    crate::factory::list_runs(core, params)
+}
+
+pub fn factory_run_pause(core: &Arc<BridgeCore>, params: &wire::RunPauseParams) -> Result<wire::FactoryRunResult, crate::factory::store::FactoryError> {
+    crate::factory::pause_run(core, params)
+}
+
+pub fn factory_run_resume(core: &Arc<BridgeCore>, params: &wire::RunResumeParams) -> Result<wire::FactoryRunResult, crate::factory::store::FactoryError> {
+    crate::factory::resume_run(core, params)
+}
+
+pub fn factory_run_stop(core: &Arc<BridgeCore>, params: &wire::RunStopParams) -> Result<wire::FactoryRunResult, crate::factory::store::FactoryError> {
+    crate::factory::stop_run(core, params)
+}
+
+pub fn factory_blueprint_approve(core: &Arc<BridgeCore>, params: &wire::BlueprintApproveParams) -> Result<wire::BlueprintApproveResult, crate::factory::store::FactoryError> {
+    crate::factory::approve_blueprint(core, params)
+}
+
+pub fn factory_decision_resolve(core: &Arc<BridgeCore>, params: &wire::DecisionResolveParams) -> Result<wire::DecisionResolveResult, crate::factory::store::FactoryError> {
+    crate::factory::resolve_decision(core, params)
+}
+
+pub fn factory_sandbox_preflight(core: &Arc<BridgeCore>, params: &wire::SandboxPreflightParams) -> Result<wire::SandboxPreflightResult, crate::factory::store::FactoryError> {
+    crate::factory::sandbox_preflight(core, params)
+}
+
 /// Every trail, needs-you first. Follows new links before reading.
 pub fn list_trails(core: &Arc<BridgeCore>, include_archived: bool) -> Result<wire::ListTrailsResult, BridgeError> {
     crate::trails::live::sweep_and_publish(core, false);
@@ -8000,6 +8051,93 @@ pub fn suggest_completion(
     suggestion_engine::suggest_completion(core, &params.text)
 }
 
+// --- Bridge Everywhere -------------------------------------------------------------
+
+/// Everywhere's settings, the policy the native layer applies, and the apps
+/// seen so far.
+pub fn get_everywhere_settings(core: &Arc<BridgeCore>) -> Result<wire::EverywhereSettingsSnapshot, BridgeError> {
+    crate::everywhere::settings_snapshot(core)
+}
+
+/// Save Everywhere's settings. A model the provider's catalog does not offer
+/// is refused here, where the adapter registry is in reach.
+pub fn save_everywhere_settings(
+    core: &Arc<BridgeCore>,
+    params: &wire::SaveEverywhereSettingsParams,
+) -> Result<wire::EverywhereSettingsSnapshot, BridgeError> {
+    // Only a new choice of model is checked against the harness's catalog. A
+    // pause, an app rule or a switch must save even while that harness is
+    // unavailable or its catalog no longer lists the stored model.
+    let chosen = (params.settings.provider.clone(), params.settings.model.clone());
+    if crate::everywhere::stored_model(core).ok() != Some(chosen) {
+        let descriptors = core.adapter_registry.descriptors();
+        if let Some(descriptor) = descriptors.iter().find(|descriptor| descriptor.id == params.settings.provider) {
+            if !descriptor.models.is_empty() && !descriptor.models.iter().any(|model| model.id == params.settings.model) {
+                return Err(BridgeError::Invalid(format!(
+                    "{} is not a model {} offers",
+                    params.settings.model, descriptor.label
+                )));
+            }
+        }
+    }
+    crate::everywhere::save_settings(core, &params.settings)
+}
+
+/// A suggestion, a written reply, an expansion or a rewrite for the focused field.
+pub fn everywhere_complete(
+    core: &Arc<BridgeCore>,
+    params: &wire::EverywhereCompleteParams,
+) -> Result<wire::EverywhereCompleteResult, BridgeError> {
+    crate::everywhere::complete(core, &crate::everywhere::Deps::production(), params)
+}
+
+/// An answer to a question asked over any app.
+pub fn everywhere_ask(core: &Arc<BridgeCore>, params: &wire::EverywhereAskParams) -> Result<wire::EverywhereAskResult, BridgeError> {
+    crate::everywhere::ask(core, &crate::everywhere::Deps::production(), params)
+}
+
+pub fn record_everywhere_activity(
+    core: &Arc<BridgeCore>,
+    params: &wire::RecordEverywhereActivityParams,
+) -> Result<wire::RecordEverywhereActivityResult, BridgeError> {
+    crate::everywhere::record_activity(core, &crate::everywhere::Deps::production(), params)
+}
+
+pub fn record_everywhere_assist(
+    core: &Arc<BridgeCore>,
+    params: &wire::RecordEverywhereAssistParams,
+) -> Result<wire::UnitResult, BridgeError> {
+    crate::everywhere::record_assist(core, &crate::everywhere::Deps::production(), params)?;
+    Ok(wire::UnitResult(()))
+}
+
+pub fn list_everywhere_sessions(
+    core: &Arc<BridgeCore>,
+    params: &wire::ListEverywhereSessionsParams,
+) -> Result<wire::ListEverywhereSessionsResult, BridgeError> {
+    crate::everywhere::list_sessions(core, &crate::everywhere::Deps::production(), params)
+}
+
+pub fn delete_everywhere_history(
+    core: &Arc<BridgeCore>,
+    params: &wire::DeleteEverywhereHistoryParams,
+) -> Result<wire::DeleteEverywhereHistoryResult, BridgeError> {
+    crate::everywhere::delete_history(core, &params.scope)
+}
+
+/// The dashboard, from the local database only.
+pub fn get_everywhere_overview(core: &Arc<BridgeCore>) -> Result<wire::EverywhereOverview, BridgeError> {
+    crate::everywhere::get_overview(core, &crate::everywhere::Deps::production())
+}
+
+/// Every connector the person's harnesses hold, and whether Everywhere can read it.
+pub fn list_everywhere_connectors(
+    core: &Arc<BridgeCore>,
+    params: &wire::ListEverywhereConnectorsParams,
+) -> Result<wire::ListEverywhereConnectorsResult, BridgeError> {
+    crate::everywhere::list_connectors(core, &crate::everywhere::Deps::production(), params)
+}
+
 // --- configuration ----------------------------------------------------------------
 
 fn opencode_directory(directory: Option<String>) -> Result<String, BridgeError> {
@@ -9462,6 +9600,13 @@ pub fn draft_workflow_from_text(core: &Arc<BridgeCore>, params: &wire::DraftWork
     let mut model = crate::workflow_draft::ClaudeDraftModel::new(core, &context.model);
     let draft = crate::workflow_draft::draft_from_text(&params.text, params.project_id.clone(), &context, &mut model)?;
     Ok(wire::WorkflowDraftResult { draft })
+}
+
+/// Drafts from an n8n or Zapier export: no model call, no database. Never
+/// saved, and the export's credentials are never read.
+pub fn draft_workflow_from_import(core: &Arc<BridgeCore>, params: &wire::DraftWorkflowFromImportParams) -> Result<wire::WorkflowImportResult, BridgeError> {
+    let context = workflow_draft_context(core, workflow_options(core).servers);
+    crate::workflow_import::draft_from_import(&params.content, params.project_id.clone(), &context)
 }
 
 /// Draft from a chat: no model call. Never saved.
@@ -11165,6 +11310,34 @@ mod tests {
         }
     }
 
+    /// The edge handle saves a pause through the same call as Settings. It
+    /// must work while the harness's catalog does not list the stored model
+    /// (not discovered yet, or the list changed); a newly chosen model is
+    /// still checked.
+    #[test]
+    fn an_everywhere_save_checks_only_a_newly_chosen_model() {
+        use bridge_protocol::messages::SaveEverywhereSettingsParams;
+        let scratch = tempfile::tempdir().unwrap();
+        let mut core = crate::runtime::BridgeCore::for_tests(scratch.path());
+        let mut registry = crate::adapters::AdapterRegistry::empty();
+        registry.register(Box::new(LaunchRecorder { launches: ToolLaunches::default(), gate: std::sync::Mutex::new(None) })).unwrap();
+        core.adapter_registry = std::sync::Arc::new(registry);
+        let core = std::sync::Arc::new(core);
+        let mut settings = super::get_everywhere_settings(&core).unwrap().settings;
+        assert_eq!(settings.provider, "claude");
+        assert!(settings.model != "sonnet", "the stored model is one this catalog does not list");
+        settings.enabled = true;
+        settings.paused = true;
+        let saved = super::save_everywhere_settings(&core, &SaveEverywhereSettingsParams { settings: settings.clone() }).unwrap();
+        assert!(saved.settings.paused, "a pause saves whatever the catalog lists");
+        settings.model = "opus-9".into();
+        let refused = super::save_everywhere_settings(&core, &SaveEverywhereSettingsParams { settings: settings.clone() }).unwrap_err();
+        assert!(refused.to_string().contains("opus-9 is not a model Claude offers"), "{refused}");
+        settings.model = "sonnet".into();
+        let chosen = super::save_everywhere_settings(&core, &SaveEverywhereSettingsParams { settings }).unwrap();
+        assert_eq!(chosen.settings.model, "sonnet");
+    }
+
     fn spawn_send(
         core: &std::sync::Arc<crate::runtime::BridgeCore>,
         chat: &str,
@@ -11615,8 +11788,10 @@ pub fn save_app_preferences(core: &Arc<BridgeCore>, params: &wire::SaveAppPrefer
     }
     Ok(record)
 }
+/// Only reads, and builds every adapter descriptor (a harness's `--version`
+/// or a Keychain read each), so it runs on a read connection.
 pub fn resolve_chat_settings(core: &Arc<BridgeCore>, params: &wire::ResolveChatSettingsParams) -> Result<wire::ResolvedChatSettings, BridgeError> {
-    crate::chat_defaults::resolve(&core.db.lock().unwrap(), &core.adapter_registry, params)
+    core.with_read(|db| crate::chat_defaults::resolve(db, &core.adapter_registry, params))
 }
 pub fn create_configured_chat(core: &Arc<BridgeCore>, params: &wire::CreateConfiguredChatParams) -> Result<wire::ConfiguredChatResult, BridgeError> {
     crate::chat_defaults::create_with_state(core, params, params.tool_selection.as_ref())

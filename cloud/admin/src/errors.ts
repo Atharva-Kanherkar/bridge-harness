@@ -1,0 +1,34 @@
+/**
+ * What a refusal from Bridge Cloud means, in words. Codes are the API's stable
+ * reasons (`cloud/src`); a code not listed gets the generic line, never the
+ * raw code alone.
+ */
+const MESSAGES: Record<string, string> = {
+  unauthorized: "Your sign-in ended. Sign in again.",
+  device_revoked: "This session was ended from another device. Sign in again.",
+  device_not_registered: "This browser is not signed in to Bridge Cloud yet. Reload the page.",
+  role_required: "Your role in this organization does not allow that.",
+  not_found: "That is no longer there. Reload to see the current state.",
+  directory_managed: "Your company's directory manages this. Change it in your identity provider.",
+  team_not_empty: "This team still has child teams or members.",
+  team_nesting_limit: "Teams nest one level deep. Pick a top-level team as the parent.",
+  invalid_parent: "That parent team is not in this organization any more.",
+  last_org_owner: "The organization needs an owner. Make someone else an owner first.",
+  membership_changed: "That membership changed in the meantime. Reload and try again.",
+  policy_changed: "The policy changed while saving. Reload and try again.",
+  lock_org_only: "Only the organization's own rules can be locked.",
+  record_not_found: "That rule is no longer there. Reload to see the current rules.",
+  workos_unavailable: "Sign-in settings are not available for this organization yet.",
+  workos_error: "WorkOS did not answer. Try again in a minute.",
+  bad_request: "Bridge Cloud could not accept that. Check what you entered and try again.",
+  method_not_allowed: "Bridge Cloud could not do that from here.",
+  auth_unavailable: "Bridge Cloud could not check your sign-in. Try again in a minute.",
+  internal: "Bridge Cloud had a problem. Try again in a minute.",
+  network: "Bridge Cloud could not be reached. Check your connection.",
+};
+
+export const GENERIC_MESSAGE = "That did not work. Try again, or reload the page.";
+
+export function messageFor(code: string): string {
+  return MESSAGES[code] ?? GENERIC_MESSAGE;
+}

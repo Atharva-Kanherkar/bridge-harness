@@ -8,12 +8,15 @@ import type { AccountStatus, BeginAccountSignIn, CloudOwners, ShareTasteRuleResu
 import type { SharedCapabilities, SharedCapabilityKind } from "./protocol/generated/protocol";
 import type { CompanionList, CompanionPairing, CompanionSettings, CompanionTestResult } from "./protocol/generated/protocol";
 import { mockBeginCompanionPairing, mockListCompanions, mockRemoveCompanion, mockSaveCompanionSettings, mockSendCompanionTest } from "./companionMock";
+import type { DeleteEverywhereHistoryResult, EverywhereHistoryScope, EverywhereOverview, EverywhereSettings, EverywhereSettingsSnapshot, ListEverywhereConnectorsResult, ListEverywhereSessionsResult } from "./protocol/generated/protocol";
+import { mockDeleteEverywhereHistory, mockEverywhereConnectors, mockEverywhereNativeStatus, mockEverywhereOverview, mockEverywhereSessions, mockEverywhereSettings, mockSaveEverywhereSettings } from "./everywhereMock";
+import { NATIVE_UNSUPPORTED, type EverywhereNativeStatus } from "./everywhere";
 import { mockAcknowledgeManagedNotice, mockDeleteCloudData, mockLeaveCloudOwner, mockListCloudOwners, mockListSyncDevices, mockRevokeSyncDevice, mockSetSyncCollection, mockShareTasteRule, mockSyncStatus, onMockSyncChanged } from "./syncMock";
 import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, mockSignOutAccount, onMockAccountChanged } from "./accountMock";
 import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
 import type { AddTasteRuleParams, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
 import type { LimitRecoverySettings, LimitRecoveryStatus } from "./protocol/generated/protocol";
-import type { AlwaysAllowToolResult, RunWorkflowResult, WorkflowDraftResult, SaveWorkflowResult, Workflow, WorkflowDefinition, WorkflowEventSample, WorkflowList, WorkflowOptions, WorkflowRun, WorkflowRunList, WorkflowRunSnapshot, WorkflowSettings, WorkflowSettingsSnapshot, WorkflowSnapshot, WorkflowSummary, WorkflowTemplate, WorkflowTemplateList, WorkflowTrigger, WorkflowTriggerPreview } from "./protocol/generated/protocol";
+import type { AlwaysAllowToolResult, RunWorkflowResult, WorkflowDraftResult, WorkflowImportResult, SaveWorkflowResult, Workflow, WorkflowDefinition, WorkflowEventSample, WorkflowList, WorkflowOptions, WorkflowRun, WorkflowRunList, WorkflowRunSnapshot, WorkflowSettings, WorkflowSettingsSnapshot, WorkflowSnapshot, WorkflowSummary, WorkflowTemplate, WorkflowTemplateList, WorkflowTrigger, WorkflowTriggerPreview } from "./protocol/generated/protocol";
 import type { DeliverQueuedInputResult, ListAttentionParams, ListAttentionResult, MarkAttentionSeenResult, MarkAttentionUnreadResult, ReportPresenceResult, UnreadSummary } from "./protocol/generated/protocol";
 import { mockListAttention, mockMarkAttentionSeen, mockMarkAttentionUnread, mockUnreadSummary, onMockAttentionChanged, pushMockAttention } from "./attentionMock";
 import { harnessLabel } from "./utils";
@@ -2050,6 +2053,42 @@ const mockWorkflowDefinition: WorkflowDefinition = {
   notify: { onSuccess: false },
 };
 
+/** The largest export the import reads, as Rust's `MAX_IMPORT_BYTES`. */
+export const MAX_WORKFLOW_IMPORT_BYTES = 900 * 1024;
+export const WORKFLOW_IMPORT_TOO_LARGE = "This file is larger than 900 KiB. Export fewer workflows at a time and import each file.";
+const NOT_AN_EXPORT = "This isn't an n8n or Zapier export. Export the workflow as JSON from n8n, or your Zaps from Zapier's settings, and try again.";
+
+/** Mock mode cannot translate: one draft per workflow, named, with a note. */
+function mockWorkflowImport(content: string, projectId: string | null): WorkflowImportResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    throw new Error("This isn't valid JSON.");
+  }
+  const isN8n = (value: unknown) => typeof value === "object" && value !== null && Array.isArray((value as { nodes?: unknown }).nodes) && typeof (value as { connections?: unknown }).connections === "object";
+  const zaps = typeof parsed === "object" && parsed !== null && Array.isArray((parsed as { zaps?: unknown }).zaps) ? (parsed as { zaps: Array<{ title?: unknown }> }).zaps : null;
+  const workflows = zaps ?? (Array.isArray(parsed) && parsed.length > 0 && parsed.every(isN8n) ? parsed as Array<{ name?: unknown }> : isN8n(parsed) ? [parsed as { name?: unknown }] : null);
+  if (!workflows) throw new Error(NOT_AN_EXPORT);
+  if (workflows.length === 0) throw new Error("This Zapier export has no Zaps in it.");
+  const source = zaps ? "Zapier" : "n8n";
+  return {
+    format: zaps ? "zapier" : "n8n",
+    drafts: workflows.map(workflow => {
+      const raw = zaps ? (workflow as { title?: unknown }).title : (workflow as { name?: unknown }).name;
+      const sourceName = typeof raw === "string" && raw.trim() ? raw.trim().slice(0, 120) : zaps ? "Untitled Zap" : "Untitled n8n workflow";
+      const definition = structuredClone(mockWorkflowDefinition);
+      definition.name = sourceName.slice(0, 80);
+      definition.projectId = projectId;
+      definition.trigger = { kind: "manual" };
+      definition.grants = [];
+      definition.expectedResult = "";
+      definition.steps[0].instructions = `Do what the ${source} workflow "${sourceName}" did.`;
+      return { sourceName, draft: { definition, notes: [`Imported from ${source} "${sourceName}". Translating the steps needs the desktop app, so fill them in below.`] } };
+    }),
+  };
+}
+
 let mockWorkflows: Workflow[] = [{
   id: "wf-morning-brief", enabled: true, disabledReason: null, revisionId: "wf-morning-brief-r1", revision: 1,
   approved: true, approvedAt: "2026-10-27T09:00:00Z", definition: mockWorkflowDefinition,
@@ -2934,6 +2973,15 @@ export const bridgeApi = {
     definition.expectedResult = "";
     return { draft: { definition, notes: ["Drafting needs the desktop app, so this is your sentence as written. Fill in the rest below."] } };
   },
+  // Draft from an n8n or Zapier export: Rust translates it without a model
+  // and without reading its credentials. Nothing is saved.
+  draftWorkflowFromImport: async (content: string, projectId: string | null = null): Promise<WorkflowImportResult> => {
+    if (new TextEncoder().encode(content).length > MAX_WORKFLOW_IMPORT_BYTES) {
+      throw new Error(WORKFLOW_IMPORT_TOO_LARGE);
+    }
+    if (hasBackend()) return call("workflows/draft_workflow_from_import", { content, projectId });
+    return mockWorkflowImport(content, projectId);
+  },
   // Draft from a chat: its first request, its agent, and the servers it used.
   draftWorkflowFromSession: async (sessionId: string): Promise<WorkflowDraftResult> => {
     if (hasBackend()) return call("workflows/draft_workflow_from_session", { sessionId });
@@ -3252,6 +3300,45 @@ export const bridgeApi = {
     if (hasBackend()) return call("models/save_suggestion_settings", { settings });
     mockSuggestionSettings = { configured: true, settings: structuredClone(settings) };
     return Promise.resolve(structuredClone(mockSuggestionSettings));
+  },
+  // Bridge Everywhere. The settings, dashboard, connectors and history are
+  // protocol methods; the native layer (Accessibility, the practice field) is
+  // the Mac app's own, so a browser tab reports it unsupported.
+  getEverywhereSettings: (): Promise<EverywhereSettingsSnapshot> =>
+    hasBackend() ? call("everywhere/get_everywhere_settings") : Promise.resolve(mockEverywhereSettings()),
+  saveEverywhereSettings: async (settings: EverywhereSettings): Promise<EverywhereSettingsSnapshot> => {
+    if (!hasBackend()) return mockSaveEverywhereSettings(settings);
+    const saved = await call("everywhere/save_everywhere_settings", { settings });
+    // The native layer rereads the settings on this hint. The save already
+    // succeeded, so a missed hint must not misreport it.
+    await shellEmit("bridge-everywhere-settings-changed");
+    return saved;
+  },
+  /** Everywhere's settings changed outside this window, as when the edge handle pauses it. */
+  onEverywhereSettingsChanged: (handler: () => void): Promise<UnlistenFn> =>
+    hasBackend() ? shellListen("bridge-everywhere-settings-changed", () => handler()) : Promise.resolve(() => undefined),
+  getEverywhereOverview: (): Promise<EverywhereOverview> =>
+    hasBackend() ? call("everywhere/get_everywhere_overview") : Promise.resolve(mockEverywhereOverview()),
+  listEverywhereConnectors: (refresh = false): Promise<ListEverywhereConnectorsResult> =>
+    hasBackend() ? call("everywhere/list_everywhere_connectors", { refresh }) : Promise.resolve(mockEverywhereConnectors()),
+  listEverywhereSessions: (query?: string, limit?: number): Promise<ListEverywhereSessionsResult> =>
+    hasBackend()
+      ? call("everywhere/list_everywhere_sessions", { query: query?.trim() || null, limit: limit ?? null })
+      : Promise.resolve(mockEverywhereSessions(query)),
+  deleteEverywhereHistory: (scope: EverywhereHistoryScope): Promise<DeleteEverywhereHistoryResult> =>
+    hasBackend() ? call("everywhere/delete_everywhere_history", { scope }) : Promise.resolve(mockDeleteEverywhereHistory(scope)),
+  everywhereNativeStatus: async (): Promise<EverywhereNativeStatus> => {
+    if (isTauri()) return invoke<EverywhereNativeStatus>("everywhere_native_status");
+    return hasBackend() ? NATIVE_UNSUPPORTED : mockEverywhereNativeStatus();
+  },
+  /** Shows macOS's Accessibility prompt, and answers the status after it. */
+  requestEverywhereAccess: async (): Promise<EverywhereNativeStatus> => {
+    if (isTauri()) return invoke<EverywhereNativeStatus>("request_everywhere_access");
+    return hasBackend() ? NATIVE_UNSUPPORTED : mockEverywhereNativeStatus();
+  },
+  /** A Bridge window with a text field to try Everywhere in. */
+  openEverywherePractice: async (): Promise<void> => {
+    if (isTauri()) await invoke<null>("open_everywhere_practice");
   },
   // Ask the typeahead engine to continue the composer's current draft. The
   // caller is expected to gate this on the setting being enabled and the

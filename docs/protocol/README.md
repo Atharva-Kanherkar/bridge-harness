@@ -159,8 +159,8 @@ cloud address, or with every collection off it makes no request at all.
 
 | Method | Answers |
 | --- | --- |
-| `sync/sync_status` | `{ available, reason?, syncing, lastError?, managed?: { organizationName, acknowledged }, collections: [{ collection, enabled, lastSyncedAt?, pending, lastError? }] }`; `managed` is present while a company manages the signed-in person, and sync holds before any owner until it is acknowledged |
-| `sync/set_sync_collection` | `{ collection, enabled }` turns one collection on or off for the signed-in person and answers the status; off stops syncing it and clears nothing |
+| `sync/sync_status` | `{ available, reason?, syncing, lastError?, managed?: { organizationName, acknowledged }, collections: [{ collection, enabled, lastSyncedAt?, pending, lastError?, policyReason? }] }`; `managed` is present while a company manages the signed-in person, and sync holds before any owner until it is acknowledged; `policyReason` is set on a collection that company's policy keeps out of the person's own cloud copy, which is then off |
+| `sync/set_sync_collection` | `{ collection, enabled }` turns one collection on or off for the signed-in person and answers the status; off stops syncing it and clears nothing; turning on a collection with a `policyReason` is refused with that reason |
 | `sync/run_sync_now` | wakes the worker and answers the status without waiting for it |
 | `sync/acknowledge_managed_notice` | no params; records that the person read the managed notice, wakes the worker, and answers the status |
 | `sync/list_sync_devices` | `{ devices: [{ id, name, platform, lastSeenAt?, current }] }`: the person's devices, this one first, revoked ones left out |
@@ -211,6 +211,59 @@ claude.ai synced items stay with the account.
 | --- | --- |
 | `config/get_shared_capabilities` | `{ harness }` → `{ harness, sharedHome, shared: [{ kind, name }], accounts: [{ id, label, home, layout, onlyHere: [{ kind, name, status }], kept }] }`. Reads only. `claude` and `codex`; other harnesses answer invalid params |
 | `config/adopt_shared_capability` | `{ harness, account, kind, name }` adds an item only that account has (`status: adoptable`) to the shared set, shares it into every account, and answers the fresh view. A conflict is refused |
+
+## Bridge Factory (1.85)
+
+Initiatives and runs that turn a goal into shipped work
+(`bridge_core::factory`; contract in `testing/feat-factory-p1-core.md`). Every
+row belongs to one owner, the signed-in person's own Bridge Cloud owner or
+`local:person` while signed out, and carries that owner's `orgId` (null for a
+solo person). The daemon resolves the owner; params never name it. A
+signed-in person whose owner has not synced yet is refused with
+`owner_pending` until it has. Models
+propose through fenced JSON blocks and Rust decides: a refused call changes
+nothing but the hash-chained audit log.
+
+| Method | Answers |
+| --- | --- |
+| `factory/initiative_create` | `{ title, goal, budgetUsdCents? }` → `{ initiative }` |
+| `factory/initiative_list` | `{ includeArchived? }` → `{ initiatives }`, newest first |
+| `factory/initiative_get` | `{ initiativeId }` → `{ initiative, runs }`, finished runs included |
+| `factory/run_start` | `{ initiativeId, autonomyTier, projectId?, trailId?, workflowRef?, budgetUsdCents?, budgetTokens? }` → `{ run }` in `shaping`, `running`. A tier above the run's policy, or a budget above the policy or the initiative's budget, is refused; with no budget asked, the tighter of the two applies |
+| `factory/run_get` | `{ runId }` → `{ run, revisions, tasks, decisions }` |
+| `factory/run_list` | `{ initiativeId?, includeFinished? }` → `{ runs }`; done, stopped and failed runs only with `includeFinished` |
+| `factory/run_pause`, `run_resume`, `run_stop` | `{ runId }` → `{ run }`; pausing a paused run, resuming a running one or touching a finished one is refused. Only a person resumes |
+| `factory/blueprint_approve` | `{ runId, revisionId, expectedSha256 }` → `{ run, tasks }`: pins the Blueprint and expands its tasks, only on a running run and only if the stored document still hashes to `expectedSha256`. Up to L2, or when policy says so, only a person approves |
+| `factory/decision_resolve` | `{ decisionId, answer }` → `{ decision }`; the answer must be one of its options, once, from a named approver (any person when none are named) holding the decision's role, on a run that has not finished |
+
+A refusal is error code `invalid` (1000) with a stable reason in
+`data.reason`, for example `self_promotion`, `tier_above_policy`,
+`blueprint_not_approved`, `stage_needs_person`, `resume_needs_person`,
+`human_approval_required`, `sha_mismatch`, `run_terminal`, `lease_held`,
+`not_an_approver`, `already_answered` or `owner_pending`. Clients branch on
+the reason, never the message.
+
+`factory/run_changed` (`{ runId, initiativeId, stage, overlay }`) and
+`factory/decision_created` (`{ decisionId, runId }`) are transient refetch
+hints, published by the run's outbox at least once.
+
+## Bridge Factory sandboxes (1.86)
+
+Where a Factory task runs (`bridge_core::factory::sandbox*`; contract in
+`testing/feat-factory-p2-sandboxes.md`). The default is a container on
+Docker or Podman, set with `BRIDGE_FACTORY_CONTAINER_ENGINE` or found on
+PATH. It has no host mounts, drops every capability and runs as uid 1000. It
+sits on an internal network whose only way out is Bridge's egress proxy,
+which denies by default. Pushes go through Bridge's git gateway, which
+accepts only the task's `factory/...` branch and adds a short-lived GitHub
+App token the sandbox never sees (`BRIDGE_FACTORY_GITHUB_APP_ID`,
+`BRIDGE_FACTORY_GITHUB_INSTALLATION_ID`, `BRIDGE_FACTORY_GITHUB_APP_KEY_FILE`).
+A local git worktree is the opt-in alternative: a person's own runs at L0 or
+L1 only, and under an organization only when the locked org policy allows it.
+
+| Method | Answers |
+| --- | --- |
+| `factory/sandbox_preflight` | `{ provider?, runId? }` → `{ providers: [{ kind, available, engine?, version?, rootless?, vmIsolated?, egressEnforced, checks: [{ name, ok, detail }], admission? }], egressProxy: { listening, port?, error? }, githubApp: { configured, error? }, snapshots: { cached, capacity }, liveSandboxes }`. With `runId`, `admission` is `{ admitted, code?, reason? }` for that run's tier, organization and policy, for example `local_worktree_tier` or `local_worktree_org_disabled`. Nothing is audited. An engine that is missing or stopped is reported as unavailable with a failed check, not as an error. The first call that finds an engine starts the egress proxy |
 
 ## Clients
 

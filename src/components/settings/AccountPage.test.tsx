@@ -265,6 +265,28 @@ it("shows the sentence for a refused toggle and leaves the switch as it was", as
   expect(checked("Sync settings")).toBe("false");
 });
 
+it("shows a collection the managing organization holds off as off, disabled, and says why", async () => {
+  const reason = "Set by Acme, which manages this account.";
+  const sync: SyncStatus = {
+    ...SYNC_OFF,
+    collections: [
+      { collection: "memory", enabled: false, pending: 0, policyReason: reason },
+      { collection: "settings", enabled: true, pending: 0 },
+      // A status read before the pass turned the switch off still shows it off.
+      { collection: "taste_rule", enabled: true, pending: 0, policyReason: reason },
+    ],
+  };
+  const { api } = await mount(SIGNED_IN, undefined, sync);
+  expect(checked("Sync about me memory")).toBe("false");
+  expect(checked("Sync taste rules")).toBe("false");
+  expect(switchFor("Sync about me memory")?.hasAttribute("disabled") || switchFor("Sync about me memory")?.getAttribute("aria-disabled") === "true").toBe(true);
+  expect(container.textContent?.match(/Set by Acme, which manages this account\./g)).toHaveLength(2);
+  await act(async () => switchFor("Sync about me memory")?.click());
+  expect(api.setSyncCollection).not.toHaveBeenCalled();
+  expect(checked("Sync settings")).toBe("true");
+  expect(switchFor("Sync settings")?.hasAttribute("disabled")).toBe(false);
+});
+
 it("shows a pending count only above zero", async () => {
   const sync: SyncStatus = { ...SYNC_OFF, collections: [{ collection: "settings", enabled: true, pending: 3, lastSyncedAt: new Date().toISOString() }, { collection: "taste_rule", enabled: true, pending: 0 }] };
   await mount(SIGNED_IN, undefined, sync);

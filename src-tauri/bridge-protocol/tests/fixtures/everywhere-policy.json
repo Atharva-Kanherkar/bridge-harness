@@ -1,0 +1,227 @@
+{
+  "about": "Bridge Everywhere's app policy. bridge-core (policy.rs) and the native layer (scripts/test-everywhere-native.sh) both run every case and must agree.",
+  "policy": {
+    "hardSkippedBundles": [
+      "com.1password.1password",
+      "com.agilebits.onepassword7",
+      "com.agilebits.onepassword-osx",
+      "com.agilebits.onepassword4",
+      "com.bitwarden.desktop",
+      "com.dashlane.dashlanephonefinal",
+      "com.dashlane.Dashlane",
+      "com.lastpass.LastPass",
+      "com.lastpass.lastpassmacdesktop",
+      "com.apple.keychainaccess",
+      "com.apple.Passwords",
+      "org.keepassxc.keepassxc",
+      "com.keepersecurity.keepermac",
+      "com.callpod.keepermac.lite",
+      "com.nordpass.macos.NordPass",
+      "in.sinew.Enpass-Desktop",
+      "com.proton.pass",
+      "me.proton.pass.electron"
+    ],
+    "defaultOffBundles": [
+      "dev.bridge.deck",
+      "com.apple.Terminal",
+      "com.googlecode.iterm2",
+      "dev.warp.Warp-Stable",
+      "dev.warp.Warp",
+      "net.kovidgoyal.kitty",
+      "io.alacritty",
+      "org.alacritty",
+      "com.github.wez.wezterm",
+      "co.zeit.hyper",
+      "com.mitchellh.ghostty",
+      "com.microsoft.VSCode",
+      "com.microsoft.VSCodeInsiders",
+      "com.vscodium",
+      "com.todesktop.230313mzl4w4u92",
+      "com.exafunction.windsurf",
+      "dev.zed.Zed",
+      "dev.zed.Zed-Preview",
+      "com.sublimetext.4",
+      "com.sublimetext.3",
+      "com.apple.dt.Xcode",
+      "com.panic.Nova",
+      "com.barebones.bbedit",
+      "org.vim.MacVim",
+      "com.neovide.neovide",
+      "com.qvacua.VimR"
+    ],
+    "defaultOffPrefixes": [
+      "com.jetbrains.",
+      "com.google.android.studio"
+    ],
+    "privateWindowPatterns": [
+      "private browsing",
+      "incognito",
+      "inprivate",
+      "private window",
+      "(private)",
+      "— private",
+      "- private"
+    ]
+  },
+  "settings": {
+    "enabled": true,
+    "provider": "claude",
+    "model": "haiku",
+    "tabTwice": true,
+    "askEnabled": true,
+    "askIncludeFrontApp": true,
+    "hideFromScreenShare": true,
+    "captureLevel": "shared",
+    "defaultAccess": "suggest",
+    "pauseMs": 500,
+    "paused": false,
+    "pausedUntil": null,
+    "showEdgeHandle": true,
+    "apps": [
+      {
+        "bundleId": "com.apple.Terminal",
+        "name": "Terminal",
+        "access": "suggest"
+      },
+      {
+        "bundleId": "com.apple.mail",
+        "name": "Mail",
+        "access": "remember"
+      },
+      {
+        "bundleId": "com.tinyspeck.slackmacgap",
+        "name": "Slack",
+        "access": "off"
+      },
+      {
+        "bundleId": "com.1password.1password",
+        "name": "1Password",
+        "access": "suggest"
+      }
+    ],
+    "connectorLookups": "ask",
+    "connectors": []
+  },
+  "cases": [
+    {
+      "bundleId": "com.apple.mail",
+      "windowTitle": "Inbox – Acme",
+      "role": "AXTextArea",
+      "subrole": null,
+      "access": "remember",
+      "why": "a rule"
+    },
+    {
+      "bundleId": "COM.APPLE.MAIL",
+      "windowTitle": "Inbox",
+      "role": "AXTextArea",
+      "subrole": null,
+      "access": "remember",
+      "why": "bundle ids match case-insensitively"
+    },
+    {
+      "bundleId": "com.apple.mail",
+      "windowTitle": "Sign in",
+      "role": "AXTextField",
+      "subrole": "AXSecureTextField",
+      "access": "skip",
+      "why": "a password field, whatever the rule"
+    },
+    {
+      "bundleId": "com.apple.mail",
+      "windowTitle": "Sign in",
+      "role": "AXSecureTextField",
+      "subrole": null,
+      "access": "skip",
+      "why": "a password field by role"
+    },
+    {
+      "bundleId": "com.1password.1password",
+      "windowTitle": "1Password",
+      "role": "AXTextField",
+      "subrole": null,
+      "access": "skip",
+      "why": "a password manager, even with a rule"
+    },
+    {
+      "bundleId": "com.apple.keychainaccess",
+      "windowTitle": "Keychain Access",
+      "role": "AXTextField",
+      "subrole": null,
+      "access": "skip",
+      "why": "the keychain"
+    },
+    {
+      "bundleId": "com.apple.Safari",
+      "windowTitle": "Apple — Private Browsing",
+      "role": "AXTextArea",
+      "subrole": null,
+      "access": "skip",
+      "why": "a private window"
+    },
+    {
+      "bundleId": "com.google.Chrome",
+      "windowTitle": "New Tab - Google Chrome (Incognito)",
+      "role": "AXTextField",
+      "subrole": null,
+      "access": "skip",
+      "why": "an incognito window"
+    },
+    {
+      "bundleId": "com.apple.Terminal",
+      "windowTitle": "zsh",
+      "role": "AXTextArea",
+      "subrole": null,
+      "access": "suggest",
+      "why": "a rule turns a terminal on"
+    },
+    {
+      "bundleId": "com.googlecode.iterm2",
+      "windowTitle": "zsh",
+      "role": "AXTextArea",
+      "subrole": null,
+      "access": "off",
+      "why": "terminals start off"
+    },
+    {
+      "bundleId": "com.jetbrains.intellij",
+      "windowTitle": "Main.kt",
+      "role": "AXTextArea",
+      "subrole": null,
+      "access": "off",
+      "why": "editors by prefix start off"
+    },
+    {
+      "bundleId": "dev.bridge.deck",
+      "windowTitle": "Bridge",
+      "role": "AXTextArea",
+      "subrole": null,
+      "access": "off",
+      "why": "Bridge's own windows start off"
+    },
+    {
+      "bundleId": "dev.bridge.deck.practice",
+      "windowTitle": "Everywhere practice",
+      "role": "AXTextArea",
+      "subrole": null,
+      "access": "suggest",
+      "why": "the practice field"
+    },
+    {
+      "bundleId": "com.tinyspeck.slackmacgap",
+      "windowTitle": "general",
+      "role": "AXTextArea",
+      "subrole": null,
+      "access": "off",
+      "why": "a rule turns an app off"
+    },
+    {
+      "bundleId": "com.apple.Notes",
+      "windowTitle": "Notes",
+      "role": "AXTextArea",
+      "subrole": null,
+      "access": "suggest",
+      "why": "the default"
+    }
+  ]
+}

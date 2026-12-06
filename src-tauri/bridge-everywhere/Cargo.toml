@@ -1,0 +1,31 @@
+[package]
+name = "bridge-everywhere"
+version.workspace = true
+edition = "2021"
+description = "Bridge Everywhere's native macOS layer: the key watcher, ghost text, Ask, the edge handle and the practice field"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Compiles the practice-field E2E driver (e2e/*.swift) into the Swift library.
+# Only the everywhere_e2e example turns it on.
+e2e = []
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+
+[build-dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+bridge-protocol = { path = "../bridge-protocol" }
+bridge-core = { path = "../bridge-core" }
+tempfile = { workspace = true }
+
+[[example]]
+name = "everywhere_e2e"
+required-features = ["e2e"]

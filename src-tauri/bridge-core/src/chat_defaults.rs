@@ -115,6 +115,36 @@ fn validate_shape(settings: &ChatDefaults) -> Result<(), BridgeError> {
     }
     Ok(())
 }
+fn find_selectable_model<'a>(
+    descriptor: &'a AdapterDescriptor,
+    id: &str,
+) -> Option<&'a crate::model::ModelOption> {
+    if let Some(exact) = descriptor
+        .models
+        .iter()
+        .find(|m| m.id == id && m.available && m.compatible)
+    {
+        return Some(exact);
+    }
+    // Claude's startup fallback uses family aliases (`haiku`, `sonnet`,
+    // `opus`) until background discovery replaces them with resolved ids
+    // (`claude-sonnet-...`). Resolve those aliases against the live family
+    // model so chats created before discovery completes still launch.
+    if descriptor.id == "claude" && matches!(id, "haiku" | "sonnet" | "opus") {
+        let needle = format!("-{id}");
+        let matches_family = |m: &&crate::model::ModelOption| {
+            m.available
+                && m.compatible
+                && m.id.to_ascii_lowercase().contains(&needle)
+        };
+        return descriptor
+            .models
+            .iter()
+            .find(|m| matches_family(m) && m.default_for_tier)
+            .or_else(|| descriptor.models.iter().find(matches_family));
+    }
+    None
+}
 pub(crate) fn validate_model(
     choice: &ChatModelChoice,
     effort: Option<&str>,
@@ -146,15 +176,11 @@ pub(crate) fn validate_model(
         .model
         .as_ref()
         .map(|id| {
-            descriptor
-                .models
-                .iter()
-                .find(|m| m.id == *id && m.available && m.compatible)
-                .ok_or_else(|| {
-                    invalid(
-                        "Selected model is unavailable or incompatible; choose a model in Settings",
-                    )
-                })
+            find_selectable_model(descriptor, id).ok_or_else(|| {
+                invalid(
+                    "Selected model is unavailable or incompatible; choose a model in Settings",
+                )
+            })
         })
         .transpose()?;
     if let Some(effort) = effort {
@@ -2127,6 +2153,36 @@ mod tests {
         let _ = create_value(&core, "a", json!({}));
         assert_eq!(store::state_builds_inside_write_on_this_thread(), 0);
         assert_eq!(store::state_builds_on_this_thread(), 1);
+    }
+
+    #[test]
+    fn claude_family_alias_validates_after_live_discovery_replaces_fallback() {
+        let (_dir, core) = fixture();
+        let db = core.db.lock().unwrap();
+        let claude: AdapterDescriptor = serde_json::from_value(json!({
+            "id": "claude",
+            "label": "Claude Code",
+            "available": true,
+            "authState": "unknown",
+            "capabilities": ["messages"],
+            "sandboxModes": ["read_only"],
+            "defaultModel": "claude-sonnet-5-5",
+            "models": [
+                {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "tier": "standard", "defaultForTier": true, "supportedEffortLevels": ["low", "high"]},
+                {"id": "claude-haiku-4-5-20251001", "label": "Haiku 4.5", "tier": "fast", "defaultForTier": true, "supportedEffortLevels": []},
+                {"id": "claude-opus-5-5", "label": "Opus 5.5", "tier": "strong", "defaultForTier": true, "available": false, "supportedEffortLevels": ["high"]}
+            ]
+        }))
+        .unwrap();
+        let descriptors = [claude];
+        let sonnet = ChatModelChoice { harness: "claude".into(), model: Some("sonnet".into()), account: None };
+        assert!(validate_model(&sonnet, None, &descriptors, &db).is_ok());
+        assert!(validate_model(&sonnet, Some("high"), &descriptors, &db).is_ok());
+        assert!(validate_model(&sonnet, Some("max"), &descriptors, &db).is_err());
+        let opus = ChatModelChoice { harness: "claude".into(), model: Some("opus".into()), account: None };
+        assert!(validate_model(&opus, None, &descriptors, &db).is_err(), "unavailable family model must still be rejected");
+        let unknown = ChatModelChoice { harness: "claude".into(), model: Some("retired".into()), account: None };
+        assert!(validate_model(&unknown, None, &descriptors, &db).is_err());
     }
 
 }

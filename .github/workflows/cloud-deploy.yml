@@ -4,6 +4,8 @@ name: Cloud deploy
 # nothing (cloud/wrangler.jsonc):
 #   staging     bridge-cloud-staging.agentclash.dev   every merge to main touching cloud/
 #   production  bridge-cloud.agentclash.dev           a manual run from main, approved
+# Each Worker also serves the admin console (cloud/admin) on its own hostname,
+# bridge-admin-staging.agentclash.dev and bridge-admin.agentclash.dev.
 # The GitHub environment "cloud-production" requires the maintainer's approval
 # and accepts main only; the target job refuses production from any other ref
 # too. The "cloud-" prefix keeps these apart from the Production and Preview
@@ -35,6 +37,7 @@ jobs:
       environment: ${{ steps.pick.outputs.environment }}
       github_environment: ${{ steps.pick.outputs.github_environment }}
       url: ${{ steps.pick.outputs.url }}
+      console_url: ${{ steps.pick.outputs.console_url }}
     steps:
       - id: pick
         env:
@@ -46,13 +49,15 @@ jobs:
           if [ "$EVENT" = "workflow_dispatch" ]; then target="$CHOSEN"; fi
           case "$target" in
             staging)
-              url=https://bridge-cloud-staging.agentclash.dev ;;
+              url=https://bridge-cloud-staging.agentclash.dev
+              console_url=https://bridge-admin-staging.agentclash.dev ;;
             production)
               if [ "$REF" != "refs/heads/main" ]; then
                 echo "::error::Production deploys only from main, not $REF"
                 exit 1
               fi
-              url=https://bridge-cloud.agentclash.dev ;;
+              url=https://bridge-cloud.agentclash.dev
+              console_url=https://bridge-admin.agentclash.dev ;;
             *)
               echo "::error::Unknown deployment: $target"
               exit 1 ;;
@@ -60,6 +65,7 @@ jobs:
           echo "environment=$target" >> "$GITHUB_OUTPUT"
           echo "github_environment=cloud-$target" >> "$GITHUB_OUTPUT"
           echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "console_url=$console_url" >> "$GITHUB_OUTPUT"
 
   deploy:
     name: Deploy ${{ needs.target.outputs.environment }}
@@ -76,15 +82,17 @@ jobs:
       run:
         working-directory: cloud
     steps:
+      # A full checkout: the admin console imports the app's tokens and UI kit
+      # from src/ and builds with the root toolchain.
       - uses: actions/checkout@v4
-        with:
-          sparse-checkout: cloud
 
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: cloud/package-lock.json
+
+      - uses: oven-sh/setup-bun@v2
 
       - name: Install dependencies (frozen lockfile)
         run: npm ci
@@ -97,6 +105,18 @@ jobs:
 
       - name: Tests (Vitest in the local Workers runtime)
         run: npm test
+
+      - name: Install the app toolchain for the admin console
+        working-directory: .
+        run: bun install --frozen-lockfile
+
+      - name: Build the admin console into cloud/admin/dist
+        working-directory: .
+        run: bun run admin:build
+
+      - name: Test the admin console
+        working-directory: .
+        run: bun run admin:test
 
       - name: Apply D1 migrations
         run: npx wrangler d1 migrations apply DB --env "$TARGET" --remote
@@ -116,3 +136,9 @@ jobs:
         run: node scripts/smoke.mjs "$URL"
         env:
           URL: ${{ needs.target.outputs.url }}
+
+      - name: Smoke check the admin console hostname
+        run: node scripts/console-smoke.mjs "$CONSOLE_URL" "$URL"
+        env:
+          URL: ${{ needs.target.outputs.url }}
+          CONSOLE_URL: ${{ needs.target.outputs.console_url }}

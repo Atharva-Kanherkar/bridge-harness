@@ -1,0 +1,131 @@
+{
+  "name": "Monday ops review",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "m0",
+      "name": "Every morning",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "resource": "issue",
+        "operation": "getAll",
+        "owner": { "__rl": true, "value": "acme", "mode": "name" },
+        "repository": { "__rl": true, "value": "web", "mode": "name" }
+      },
+      "id": "m1",
+      "name": "Open GitHub issues",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1,
+      "position": [200, 0],
+      "credentials": { "githubApi": { "id": "CANARY-many-1", "name": "GitHub" } }
+    },
+    {
+      "parameters": {
+        "resource": "issue",
+        "operation": "getAll",
+        "returnAll": true
+      },
+      "id": "m2",
+      "name": "Linear backlog",
+      "type": "n8n-nodes-base.linear",
+      "typeVersion": 1,
+      "position": [400, 0],
+      "credentials": { "linearApi": { "id": "CANARY-many-2", "name": "Linear" } }
+    },
+    {
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "getAll",
+        "databaseId": { "__rl": true, "value": "d0e1f2", "mode": "list", "cachedResultName": "Roadmap" }
+      },
+      "id": "m3",
+      "name": "Roadmap pages",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [600, 0],
+      "credentials": { "notionApi": { "id": "CANARY-many-3", "name": "Notion" } }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": { "__rl": true, "value": "ops", "mode": "name" },
+        "text": "={{ $json.summary }}",
+        "otherOptions": {}
+      },
+      "id": "m4",
+      "name": "Post summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [800, 0],
+      "credentials": { "slackApi": { "id": "CANARY-many-4", "name": "Slack" } }
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "calendar": { "__rl": true, "value": "team@example.com", "mode": "list" }
+      },
+      "id": "m5",
+      "name": "This week's meetings",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.3,
+      "position": [1000, 0],
+      "credentials": { "googleCalendarOAuth2Api": { "id": "CANARY-many-5", "name": "Calendar" } }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": { "__rl": true, "value": "CANARY-sheet-id", "mode": "list" },
+        "sheetName": { "__rl": true, "value": "gid=0", "mode": "list" }
+      },
+      "id": "m6",
+      "name": "Log to sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1200, 0],
+      "credentials": { "googleSheetsOAuth2Api": { "id": "CANARY-many-6", "name": "Sheets" } }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": { "__rl": true, "value": "leads", "mode": "name" },
+        "text": "Review posted",
+        "otherOptions": {}
+      },
+      "id": "m7",
+      "name": "Tell the leads",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1400, 0],
+      "credentials": { "slackApi": { "id": "CANARY-many-4", "name": "Slack" } }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Every morning": { "main": [[{ "node": "Open GitHub issues", "type": "main", "index": 0 }]] },
+    "Open GitHub issues": { "main": [[{ "node": "Linear backlog", "type": "main", "index": 0 }]] },
+    "Linear backlog": { "main": [[{ "node": "Roadmap pages", "type": "main", "index": 0 }]] },
+    "Roadmap pages": { "main": [[{ "node": "Post summary", "type": "main", "index": 0 }]] },
+    "Post summary": { "main": [[{ "node": "This week's meetings", "type": "main", "index": 0 }]] },
+    "This week's meetings": { "main": [[{ "node": "Log to sheet", "type": "main", "index": 0 }]] },
+    "Log to sheet": { "main": [[{ "node": "Tell the leads", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "versionId": "many-version",
+  "meta": { "instanceId": "CANARY-instance-many" },
+  "id": "many01",
+  "tags": []
+}

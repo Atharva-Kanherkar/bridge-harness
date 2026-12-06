@@ -50,6 +50,11 @@ pub struct SyncCollectionStatus {
     /// could not be applied. In plain words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// Set when the organization that manages the signed-in person keeps
+    /// this collection off: why, in plain words. The collection is off and
+    /// cannot be turned on while this is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_reason: Option<String>,
 }
 
 /// Turn one collection on or off for the signed-in person. Off stops pushing
@@ -155,6 +160,7 @@ mod tests {
                 last_synced_at: Some("2026-11-30T00:00:00.000Z".into()),
                 pending: 2,
                 last_error: None,
+                policy_reason: None,
             }],
             ..Default::default()
         };

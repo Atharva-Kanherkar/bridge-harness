@@ -1661,6 +1661,90 @@
       "resultSchema": "list-trail-candidates-result.json"
     },
     {
+      "command": "initiative_create",
+      "domain": "factory",
+      "method": "factory/initiative_create",
+      "paramsSchema": "initiative-create-params.json",
+      "resultSchema": "initiative-create-result.json"
+    },
+    {
+      "command": "initiative_list",
+      "domain": "factory",
+      "method": "factory/initiative_list",
+      "paramsSchema": "initiative-list-params.json",
+      "resultSchema": "initiative-list-result.json"
+    },
+    {
+      "command": "initiative_get",
+      "domain": "factory",
+      "method": "factory/initiative_get",
+      "paramsSchema": "initiative-get-params.json",
+      "resultSchema": "initiative-get-result.json"
+    },
+    {
+      "command": "run_start",
+      "domain": "factory",
+      "method": "factory/run_start",
+      "paramsSchema": "run-start-params.json",
+      "resultSchema": "factory-run-result.json"
+    },
+    {
+      "command": "run_get",
+      "domain": "factory",
+      "method": "factory/run_get",
+      "paramsSchema": "run-get-params.json",
+      "resultSchema": "run-get-result.json"
+    },
+    {
+      "command": "run_list",
+      "domain": "factory",
+      "method": "factory/run_list",
+      "paramsSchema": "run-list-params.json",
+      "resultSchema": "run-list-result.json"
+    },
+    {
+      "command": "run_pause",
+      "domain": "factory",
+      "method": "factory/run_pause",
+      "paramsSchema": "run-pause-params.json",
+      "resultSchema": "factory-run-result.json"
+    },
+    {
+      "command": "run_resume",
+      "domain": "factory",
+      "method": "factory/run_resume",
+      "paramsSchema": "run-resume-params.json",
+      "resultSchema": "factory-run-result.json"
+    },
+    {
+      "command": "run_stop",
+      "domain": "factory",
+      "method": "factory/run_stop",
+      "paramsSchema": "run-stop-params.json",
+      "resultSchema": "factory-run-result.json"
+    },
+    {
+      "command": "blueprint_approve",
+      "domain": "factory",
+      "method": "factory/blueprint_approve",
+      "paramsSchema": "blueprint-approve-params.json",
+      "resultSchema": "blueprint-approve-result.json"
+    },
+    {
+      "command": "decision_resolve",
+      "domain": "factory",
+      "method": "factory/decision_resolve",
+      "paramsSchema": "decision-resolve-params.json",
+      "resultSchema": "decision-resolve-result.json"
+    },
+    {
+      "command": "sandbox_preflight",
+      "domain": "factory",
+      "method": "factory/sandbox_preflight",
+      "paramsSchema": "sandbox-preflight-params.json",
+      "resultSchema": "sandbox-preflight-result.json"
+    },
+    {
       "command": "list_outgoing",
       "domain": "outgoing",
       "method": "outgoing/list_outgoing",
@@ -2100,6 +2184,76 @@
       "method": "models/suggest_completion",
       "paramsSchema": "suggest-completion-params.json",
       "resultSchema": "suggest-completion-result.json"
+    },
+    {
+      "command": "get_everywhere_settings",
+      "domain": "everywhere",
+      "method": "everywhere/get_everywhere_settings",
+      "paramsSchema": null,
+      "resultSchema": "everywhere-settings-snapshot.json"
+    },
+    {
+      "command": "save_everywhere_settings",
+      "domain": "everywhere",
+      "method": "everywhere/save_everywhere_settings",
+      "paramsSchema": "save-everywhere-settings-params.json",
+      "resultSchema": "everywhere-settings-snapshot.json"
+    },
+    {
+      "command": "everywhere_complete",
+      "domain": "everywhere",
+      "method": "everywhere/everywhere_complete",
+      "paramsSchema": "everywhere-complete-params.json",
+      "resultSchema": "everywhere-complete-result.json"
+    },
+    {
+      "command": "everywhere_ask",
+      "domain": "everywhere",
+      "method": "everywhere/everywhere_ask",
+      "paramsSchema": "everywhere-ask-params.json",
+      "resultSchema": "everywhere-ask-result.json"
+    },
+    {
+      "command": "record_everywhere_activity",
+      "domain": "everywhere",
+      "method": "everywhere/record_everywhere_activity",
+      "paramsSchema": "record-everywhere-activity-params.json",
+      "resultSchema": "record-everywhere-activity-result.json"
+    },
+    {
+      "command": "record_everywhere_assist",
+      "domain": "everywhere",
+      "method": "everywhere/record_everywhere_assist",
+      "paramsSchema": "record-everywhere-assist-params.json",
+      "resultSchema": "unit-result.json"
+    },
+    {
+      "command": "list_everywhere_sessions",
+      "domain": "everywhere",
+      "method": "everywhere/list_everywhere_sessions",
+      "paramsSchema": "list-everywhere-sessions-params.json",
+      "resultSchema": "list-everywhere-sessions-result.json"
+    },
+    {
+      "command": "delete_everywhere_history",
+      "domain": "everywhere",
+      "method": "everywhere/delete_everywhere_history",
+      "paramsSchema": "delete-everywhere-history-params.json",
+      "resultSchema": "delete-everywhere-history-result.json"
+    },
+    {
+      "command": "get_everywhere_overview",
+      "domain": "everywhere",
+      "method": "everywhere/get_everywhere_overview",
+      "paramsSchema": null,
+      "resultSchema": "everywhere-overview.json"
+    },
+    {
+      "command": "list_everywhere_connectors",
+      "domain": "everywhere",
+      "method": "everywhere/list_everywhere_connectors",
+      "paramsSchema": "list-everywhere-connectors-params.json",
+      "resultSchema": "list-everywhere-connectors-result.json"
     },
     {
       "command": "account_status",
@@ -2914,6 +3068,13 @@
       "resultSchema": "workflow-draft-result.json"
     },
     {
+      "command": "draft_workflow_from_import",
+      "domain": "workflows",
+      "method": "workflows/draft_workflow_from_import",
+      "paramsSchema": "draft-workflow-from-import-params.json",
+      "resultSchema": "workflow-import-result.json"
+    },
+    {
       "command": "mark_workflow_runs_read",
       "domain": "workflows",
       "method": "workflows/mark_workflow_runs_read",
@@ -3021,7 +3182,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 82
+    "minor": 87
   },
   "reserved": {
     "cancel": "$/cancel",

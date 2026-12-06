@@ -7,6 +7,7 @@ import {
   type JSONWebKeySet,
 } from "jose";
 import { HttpError } from "./http";
+import { WORKOS_API } from "./workos-base";
 
 /**
  * WorkOS access token verification. The API holds no secret from the app: it
@@ -19,7 +20,6 @@ import { HttpError } from "./http";
  * claim by default, so none is checked.
  */
 
-const WORKOS_API = "https://api.workos.com";
 /** Keys and issuer are refreshed at least this often. */
 const KEYS_MAX_AGE_MS = 60 * 60 * 1000;
 /** A token with an unknown `kid` refetches the JWKS at most this often per client. */
@@ -61,10 +61,10 @@ export function parseAllowlist(raw: string | undefined): Set<string> {
   );
 }
 
-export const jwksUrl = (clientId: string) =>
-  `${WORKOS_API}/sso/jwks/${encodeURIComponent(clientId)}`;
-export const openIdConfigurationUrl = (clientId: string) =>
-  `${WORKOS_API}/user_management/${encodeURIComponent(clientId)}/.well-known/openid-configuration`;
+export const jwksUrl = (clientId: string, base = WORKOS_API) =>
+  `${base}/sso/jwks/${encodeURIComponent(clientId)}`;
+export const openIdConfigurationUrl = (clientId: string, base = WORKOS_API) =>
+  `${base}/user_management/${encodeURIComponent(clientId)}/.well-known/openid-configuration`;
 
 async function getJson(url: string): Promise<unknown> {
   const response = await fetch(url, {
@@ -75,10 +75,10 @@ async function getJson(url: string): Promise<unknown> {
   return response.json();
 }
 
-async function fetchClientKeys(clientId: string, now: number): Promise<ClientKeys> {
+async function fetchClientKeys(clientId: string, now: number, base: string): Promise<ClientKeys> {
   const [jwks, config] = await Promise.all([
-    getJson(jwksUrl(clientId)),
-    getJson(openIdConfigurationUrl(clientId)),
+    getJson(jwksUrl(clientId, base)),
+    getJson(openIdConfigurationUrl(clientId, base)),
   ]);
   const keys = (jwks as { keys?: unknown } | null)?.keys;
   const issuer = (config as { issuer?: unknown } | null)?.issuer;
@@ -89,25 +89,26 @@ async function fetchClientKeys(clientId: string, now: number): Promise<ClientKey
 }
 
 /** Fetch once per client at a time; concurrent callers share the request. */
-function refresh(clientId: string, now: number): Promise<ClientKeys> {
-  const pending = inflight.get(clientId);
+function refresh(clientId: string, now: number, base: string): Promise<ClientKeys> {
+  const slot = `${base} ${clientId}`;
+  const pending = inflight.get(slot);
   if (pending) return pending;
-  const request = fetchClientKeys(clientId, now)
+  const request = fetchClientKeys(clientId, now, base)
     .then((keys) => {
-      cache.set(clientId, keys);
+      cache.set(slot, keys);
       return keys;
     })
-    .finally(() => inflight.delete(clientId));
-  inflight.set(clientId, request);
+    .finally(() => inflight.delete(slot));
+  inflight.set(slot, request);
   return request;
 }
 
 /** Cached keys when fresh; a stale cache is kept if WorkOS cannot be reached. */
-async function keysFor(clientId: string, now: number): Promise<ClientKeys> {
-  const cached = cache.get(clientId);
+async function keysFor(clientId: string, now: number, base: string): Promise<ClientKeys> {
+  const cached = cache.get(`${base} ${clientId}`);
   if (cached && now - cached.fetchedAt < KEYS_MAX_AGE_MS) return cached;
   try {
-    return await refresh(clientId, now);
+    return await refresh(clientId, now, base);
   } catch {
     if (cached) return cached;
     throw new HttpError(503, "auth_unavailable");
@@ -127,6 +128,7 @@ export async function verifyCaller(
   authorization: string | null,
   allowlist: Set<string>,
   now = Date.now(),
+  base = WORKOS_API,
 ): Promise<Caller | null> {
   const token = authorization === null ? null : BEARER.exec(authorization)?.[1];
   if (!token) return null;
@@ -143,11 +145,11 @@ export async function verifyCaller(
   if (typeof clientId !== "string" || !allowlist.has(clientId)) return null;
   if (alg !== "RS256" || typeof kid !== "string" || kid.length === 0) return null;
 
-  let keys = await keysFor(clientId, now);
+  let keys = await keysFor(clientId, now, base);
   if (!hasKid(keys, kid) && now - keys.fetchedAt >= REFETCH_COOLDOWN_MS) {
     // A rotated key: refetch once. A forged kid costs at most one fetch per cooldown.
     try {
-      keys = await refresh(clientId, now);
+      keys = await refresh(clientId, now, base);
     } catch {
       return null;
     }

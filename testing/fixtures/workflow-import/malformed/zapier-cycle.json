@@ -1,0 +1,1 @@
+{ "zaps": [ { "id": 1, "title": "Zapier loop", "nodes": { "1": { "id": 1, "parent_id": 2, "type_of": "write", "selected_api": "SlackCLIAPI@1.17.0", "action": "send_channel_message", "params": {} }, "2": { "id": 2, "parent_id": 1, "type_of": "write", "selected_api": "SlackCLIAPI@1.17.0", "action": "send_channel_message", "params": {} } } } ] }

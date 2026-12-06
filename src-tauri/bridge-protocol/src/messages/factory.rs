@@ -1,0 +1,601 @@
+//! Bridge Factory: initiatives, runs, Blueprint revisions, tasks and decisions.
+//!
+//! Every record belongs to one owner (a person, team or organization, the
+//! Bridge Cloud owner shape) and carries that owner's organization when it has
+//! one. The daemon resolves the owner; a client never names it.
+//!
+//! Models propose and Rust decides: these payloads carry what a person asks
+//! for, and the daemon's state machine accepts or refuses it. Free-form model
+//! text never reaches this surface.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// A closed set of wire strings. The same string is stored in SQLite, so a
+/// value read back from disk parses with [`parse`](FactoryRunStage::parse).
+macro_rules! wire_enum {
+    ($(#[$meta:meta])* $name:ident { $($(#[$vmeta:meta])* $variant:ident => $text:literal),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+        pub enum $name {
+            $($(#[$vmeta])* #[serde(rename = $text)] $variant),+
+        }
+
+        impl $name {
+            /// Every value, in order.
+            pub const ALL: &'static [$name] = &[$($name::$variant),+];
+
+            pub const fn as_str(self) -> &'static str {
+                match self { $($name::$variant => $text),+ }
+            }
+
+            pub fn parse(value: &str) -> Option<Self> {
+                match value {
+                    $($text => Some($name::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+    };
+}
+
+wire_enum! {
+    /// How much a run may do without a person. Ordered: L0 asks for every
+    /// step, L4 may merge on its own. A run's tier never exceeds its policy
+    /// ceiling, and only a person raises it.
+    FactoryAutonomyTier {
+        /// Suggest only: every step waits for a person.
+        L0 => "l0",
+        /// Builds and opens draft pull requests; a person approves each stage.
+        L1 => "l1",
+        /// Moves between stages on its own; a person approves the Blueprint
+        /// and every merge.
+        L2 => "l2",
+        /// Merges low-risk tasks that passed verification.
+        L3 => "l3",
+        /// Merges anything its policy allows.
+        L4 => "l4",
+    }
+}
+
+wire_enum! {
+    /// Where a run is in its life. Stages only move forward, except that
+    /// verification can send a run back to build.
+    FactoryRunStage {
+        /// The goal is being clarified.
+        Shaping => "shaping",
+        /// Optional: several prototype takes are being compared.
+        Prototyping => "prototyping",
+        /// A Blueprint is drafted and waits for approval.
+        Blueprint => "blueprint",
+        /// Tasks from the approved Blueprint are being built.
+        Build => "build",
+        Verify => "verify",
+        Integrate => "integrate",
+        Done => "done",
+    }
+}
+
+wire_enum! {
+    /// Whether a run is moving, independent of its stage.
+    FactoryRunOverlay {
+        Running => "running",
+        Paused => "paused",
+        /// Stopped by a person. Terminal.
+        Stopped => "stopped",
+        /// Failed for good. Terminal.
+        Failed => "failed",
+    }
+}
+
+wire_enum! {
+    FactoryTaskState {
+        /// Waiting on tasks it depends on.
+        Pending => "pending",
+        Ready => "ready",
+        Running => "running",
+        Verifying => "verifying",
+        PrOpen => "prOpen",
+        Merged => "merged",
+        Failed => "failed",
+        Cancelled => "cancelled",
+    }
+}
+
+wire_enum! {
+    /// How much damage a task could do. Ordered from least to most.
+    FactoryRiskClass {
+        Low => "low",
+        Medium => "medium",
+        High => "high",
+        Critical => "critical",
+    }
+}
+
+wire_enum! {
+    /// Where a Factory task runs.
+    FactorySandboxProvider {
+        /// A rootless Docker or Podman container with no host mounts and
+        /// default-deny egress. The default.
+        Container => "container",
+        /// A plain git worktree on the host. No egress control, so only for a
+        /// person's own runs at L0 or L1, by explicit choice.
+        LocalWorktree => "localWorktree",
+    }
+}
+
+wire_enum! {
+    FactoryRevisionKind {
+        /// One of several optional prototype takes. Never approved.
+        PrototypeTake => "prototypeTake",
+        /// A Blueprint. One per run is approved, and its SHA-256 is pinned.
+        Blueprint => "blueprint",
+    }
+}
+
+wire_enum! {
+    FactoryInitiativeStatus {
+        Active => "active",
+        Archived => "archived",
+    }
+}
+
+/// The longest initiative or run title, in characters.
+pub const MAX_FACTORY_TITLE_CHARS: usize = 160;
+/// The longest initiative goal, in characters.
+pub const MAX_FACTORY_GOAL_CHARS: usize = 4000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryInitiative {
+    pub id: String,
+    pub owner_id: String,
+    pub org_id: Option<String>,
+    pub title: String,
+    pub goal: String,
+    pub status: FactoryInitiativeStatus,
+    pub budget_usd_cents: Option<i64>,
+    pub spent_usd_cents: i64,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryRun {
+    pub id: String,
+    pub initiative_id: String,
+    pub owner_id: String,
+    pub org_id: Option<String>,
+    pub project_id: Option<String>,
+    pub trail_id: Option<String>,
+    pub workflow_ref: Option<String>,
+    pub autonomy_tier: FactoryAutonomyTier,
+    pub stage: FactoryRunStage,
+    pub overlay: FactoryRunOverlay,
+    /// The approved Blueprint revision, once one is approved.
+    pub blueprint_revision_id: Option<String>,
+    /// The approved Blueprint's SHA-256, pinned at approval.
+    pub blueprint_sha256: Option<String>,
+    pub runner_id: Option<String>,
+    /// SHA-256 of the effective policy the run started under.
+    pub policy_hash: String,
+    /// The highest tier that policy allows.
+    pub autonomy_ceiling: FactoryAutonomyTier,
+    pub budget_usd_cents: Option<i64>,
+    pub budget_tokens: Option<i64>,
+    pub spent_usd_cents: i64,
+    pub spent_tokens: i64,
+    pub lease_holder: Option<String>,
+    pub lease_expires_at: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryRevision {
+    pub id: String,
+    pub run_id: String,
+    pub kind: FactoryRevisionKind,
+    /// The revision as a readable page.
+    pub markdown: String,
+    /// The validated document as canonical JSON (sorted keys, no whitespace).
+    pub structured_json: String,
+    /// Lowercase hex SHA-256 of `structured_json`.
+    pub sha256: String,
+    pub notes_page_id: Option<String>,
+    pub approved_by: Option<String>,
+    pub approved_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryTask {
+    pub id: String,
+    pub run_id: String,
+    pub repo_id: Option<String>,
+    /// The task's key in the Blueprint, unique within the run.
+    pub key: String,
+    pub title: String,
+    pub risk_class: FactoryRiskClass,
+    pub depends_on: Vec<String>,
+    pub lane_id: Option<String>,
+    pub stack_base_branch: Option<String>,
+    pub branch: Option<String>,
+    pub state: FactoryTaskState,
+    pub attempt: u32,
+    pub max_attempts: u32,
+    pub builder_chat_id: Option<String>,
+    pub sandbox_id: Option<String>,
+    pub head_sha: Option<String>,
+    pub pr_number: Option<u64>,
+    pub pr_url: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryDecision {
+    pub id: String,
+    pub run_id: String,
+    pub task_id: Option<String>,
+    pub kind: String,
+    pub question: String,
+    pub options: Vec<String>,
+    pub recommended: Option<String>,
+    pub required_role: Option<String>,
+    /// When not empty, only these people may answer.
+    pub required_approvers: Vec<String>,
+    pub snooze_until: Option<String>,
+    pub answer: Option<String>,
+    pub answered_by: Option<String>,
+    pub answered_at: Option<String>,
+    pub created_at: String,
+}
+
+// ---------------------------------------------------------------------------
+// Methods
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InitiativeCreateParams {
+    pub title: String,
+    pub goal: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_usd_cents: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InitiativeCreateResult {
+    pub initiative: FactoryInitiative,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InitiativeListParams {
+    #[serde(default)]
+    pub include_archived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InitiativeListResult {
+    pub initiatives: Vec<FactoryInitiative>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InitiativeGetParams {
+    pub initiative_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InitiativeGetResult {
+    pub initiative: FactoryInitiative,
+    pub runs: Vec<FactoryRun>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunStartParams {
+    pub initiative_id: String,
+    pub autonomy_tier: FactoryAutonomyTier,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trail_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_usd_cents: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_tokens: Option<i64>,
+}
+
+/// One run, after a method changed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryRunResult {
+    pub run: FactoryRun,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunGetParams {
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunGetResult {
+    pub run: FactoryRun,
+    pub revisions: Vec<FactoryRevision>,
+    pub tasks: Vec<FactoryTask>,
+    pub decisions: Vec<FactoryDecision>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunListParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initiative_id: Option<String>,
+    /// Include done, stopped and failed runs.
+    #[serde(default)]
+    pub include_finished: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunListResult {
+    pub runs: Vec<FactoryRun>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunPauseParams {
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunResumeParams {
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunStopParams {
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BlueprintApproveParams {
+    pub run_id: String,
+    pub revision_id: String,
+    /// The SHA-256 the person reviewed. Approval fails if the stored
+    /// Blueprint no longer hashes to it.
+    pub expected_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintApproveResult {
+    pub run: FactoryRun,
+    pub tasks: Vec<FactoryTask>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DecisionResolveParams {
+    pub decision_id: String,
+    /// One of the decision's options.
+    pub answer: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionResolveResult {
+    pub decision: FactoryDecision,
+}
+
+/// `factory/sandbox_preflight` (1.86): what each sandbox provider can do on
+/// this machine. A question, never an attempt: nothing is audited.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SandboxPreflightParams {
+    /// Only this provider. Every provider when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<FactorySandboxProvider>,
+    /// Also say whether each provider is admitted for this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxPreflightResult {
+    pub providers: Vec<FactorySandboxStatus>,
+    pub egress_proxy: FactoryEgressProxyStatus,
+    pub github_app: FactoryGithubAppStatus,
+    pub snapshots: FactorySnapshotCacheStatus,
+    /// Ids of the sandboxes this process has running.
+    pub live_sandboxes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactorySandboxStatus {
+    pub kind: FactorySandboxProvider,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rootless: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm_isolated: Option<bool>,
+    /// Whether the provider holds a task to its egress policy at all.
+    pub egress_enforced: bool,
+    pub checks: Vec<FactorySandboxCheck>,
+    /// With a `runId`: whether that run may use this provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission: Option<FactorySandboxAdmission>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactorySandboxCheck {
+    /// A stable snake_case name, such as `engine_reachable`.
+    pub name: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactorySandboxAdmission {
+    pub admitted: bool,
+    /// The refusal's stable code, such as `local_worktree_tier`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryEgressProxyStatus {
+    pub listening: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// Why it is not listening.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryGithubAppStatus {
+    /// Whether the app id, installation id and key file are all set.
+    pub configured: bool,
+    /// Why a set configuration cannot be used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactorySnapshotCacheStatus {
+    /// Snapshot images this process built or used.
+    pub cached: u32,
+    /// How many it keeps before evicting the least recently used.
+    pub capacity: u32,
+}
+
+// ---------------------------------------------------------------------------
+// Events: refetch hints, delivered live only.
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryRunChanged {
+    pub run_id: String,
+    pub initiative_id: String,
+    pub stage: FactoryRunStage,
+    pub overlay: FactoryRunOverlay,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryDecisionCreated {
+    pub decision_id: String,
+    pub run_id: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enum_strings_round_trip_through_serde_and_parse() {
+        fn check<T: Copy + PartialEq + std::fmt::Debug + Serialize + for<'a> Deserialize<'a>>(all: &[T], text: fn(T) -> &'static str, parse: fn(&str) -> Option<T>) {
+            for value in all {
+                let wire = serde_json::to_value(value).unwrap();
+                assert_eq!(wire, serde_json::Value::String(text(*value).into()));
+                assert_eq!(parse(text(*value)), Some(*value));
+                assert_eq!(serde_json::from_value::<T>(wire).unwrap(), *value);
+            }
+            assert_eq!(parse("nope"), None);
+        }
+        check(FactoryAutonomyTier::ALL, FactoryAutonomyTier::as_str, FactoryAutonomyTier::parse);
+        check(FactoryRunStage::ALL, FactoryRunStage::as_str, FactoryRunStage::parse);
+        check(FactoryRunOverlay::ALL, FactoryRunOverlay::as_str, FactoryRunOverlay::parse);
+        check(FactoryTaskState::ALL, FactoryTaskState::as_str, FactoryTaskState::parse);
+        check(FactoryRiskClass::ALL, FactoryRiskClass::as_str, FactoryRiskClass::parse);
+        check(FactoryRevisionKind::ALL, FactoryRevisionKind::as_str, FactoryRevisionKind::parse);
+        check(FactoryInitiativeStatus::ALL, FactoryInitiativeStatus::as_str, FactoryInitiativeStatus::parse);
+        check(FactorySandboxProvider::ALL, FactorySandboxProvider::as_str, FactorySandboxProvider::parse);
+    }
+
+    #[test]
+    fn tiers_and_risks_are_ordered() {
+        assert!(FactoryAutonomyTier::L0 < FactoryAutonomyTier::L1);
+        assert!(FactoryAutonomyTier::L3 < FactoryAutonomyTier::L4);
+        assert!(FactoryRiskClass::Low < FactoryRiskClass::Medium);
+        assert!(FactoryRiskClass::High < FactoryRiskClass::Critical);
+    }
+
+    #[test]
+    fn params_refuse_unknown_fields() {
+        let refused = serde_json::from_value::<RunStartParams>(serde_json::json!({
+            "initiativeId": "i", "autonomyTier": "l1", "bogus": 1
+        }));
+        assert!(refused.is_err());
+        let accepted = serde_json::from_value::<RunStartParams>(serde_json::json!({
+            "initiativeId": "i", "autonomyTier": "l1"
+        }))
+        .unwrap();
+        assert_eq!(accepted.autonomy_tier, FactoryAutonomyTier::L1);
+        assert!(serde_json::from_value::<BlueprintApproveParams>(serde_json::json!({
+            "runId": "r", "revisionId": "v", "expectedSha256": "x", "approvedBy": "me"
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn sandbox_preflight_params_are_optional_and_closed() {
+        let empty: SandboxPreflightParams = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(empty, SandboxPreflightParams::default());
+        let narrowed: SandboxPreflightParams =
+            serde_json::from_value(serde_json::json!({"provider": "localWorktree", "runId": "r"})).unwrap();
+        assert_eq!(narrowed.provider, Some(FactorySandboxProvider::LocalWorktree));
+        assert!(serde_json::from_value::<SandboxPreflightParams>(serde_json::json!({"provider": "vm"})).is_err());
+        assert!(serde_json::from_value::<SandboxPreflightParams>(serde_json::json!({"bogus": 1})).is_err());
+        let status = FactorySandboxStatus {
+            kind: FactorySandboxProvider::Container,
+            available: false,
+            engine: None,
+            version: None,
+            rootless: None,
+            vm_isolated: None,
+            egress_enforced: true,
+            checks: vec![],
+            admission: None,
+        };
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json, serde_json::json!({"kind": "container", "available": false, "egressEnforced": true, "checks": []}));
+    }
+}

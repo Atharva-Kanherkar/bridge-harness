@@ -27,6 +27,7 @@ const MINIMUM_VERSION: (u64, u64, u64) = (0, 153, 4);
 pub mod account;
 mod connectors_off;
 pub(crate) mod failure;
+pub mod lookup;
 
 /// `turn/start` ids live in their own band so a rejected start is recognisable
 /// from its response alone (see `agent::codex_turn_start_rejection`).
@@ -615,6 +616,105 @@ fn open_connectors_off(
         return Err(refuse(format!("{} still offer tools", reachable.join(", "))));
     }
     Ok(Opened { spawned, response, startup_messages, skills_dropped: false })
+}
+
+/// Everywhere's Codex lookup, which the person allowed at their own risk (see
+/// [`lookup`]): only the switched-on servers, Codex's own tools off, a
+/// read-only, ephemeral thread, each checked before it is returned. `wait`
+/// bounds the whole launch. Any doubt refuses with the reason.
+pub fn start_lookup(request: StartRequest<'_>, scope: &[String], wait: std::time::Duration) -> Result<StartedCodex, BridgeError> {
+    let StartRequest { cwd, model, instructions, account, on_progress, .. } = request;
+    let deadline = std::time::Instant::now() + wait;
+    let left = || deadline.saturating_duration_since(std::time::Instant::now());
+    let refuse = |reason: String| {
+        BridgeError::Invalid(format!("Bridge could not limit Codex to the connectors switched on for this lookup: {reason}"))
+    };
+    if scope.is_empty() {
+        return Err(refuse("no connector is switched on".into()));
+    }
+    let binary = resolve_runtime().ok_or_else(|| BridgeError::Invalid(NOT_INSTALLED.into()))?;
+    ensure_supported_version(&binary)?;
+    let spawn = |values: &[String]| -> Result<Spawned, BridgeError> {
+        let mut command = crate::worker_sandbox::command(&binary, None)?;
+        binary::hydrate_command_path(&mut command);
+        for value in values {
+            command.args(["-c", value]);
+        }
+        command
+            .args(["app-server", "--listen", "stdio://"])
+            .current_dir(std::path::Path::new(cwd))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        crate::provider_accounts::apply_account(&mut command, account);
+        crate::credential_broker::apply_proxy_pass(&mut command);
+        crate::adapters::configure_process_group(&mut command);
+        if let Some(on_progress) = on_progress {
+            on_progress(crate::adapters::StartupPhase::Spawning);
+        }
+        let spawned_at = std::time::Instant::now();
+        Spawned::new(command.spawn()?, spawned_at)
+    };
+    // The first process only reports the config of the lookup folder, which
+    // names every server to turn off.
+    let mut first = spawn(&[])?;
+    handshake(&mut first, on_progress)?;
+    let (first, read, _) = request_within(first, &config_read_request(cwd), CONFIG_READ_ID, left()).map_err(refuse)?;
+    drop(first);
+    let inventory = connectors_off::inventory(read.get("result").unwrap_or(&Value::Null)).map_err(refuse)?;
+
+    let mut spawned = spawn(&lookup::overrides(&inventory.servers, scope))?;
+    let mut startup_messages = handshake(&mut spawned, on_progress)?;
+    let (spawned, read, mut frames) =
+        request_within(spawned, &config_read_request(cwd), CONFIG_READ_ID, left()).map_err(refuse)?;
+    startup_messages.append(&mut frames);
+    lookup::scope_holds(read.get("result").unwrap_or(&Value::Null), scope).map_err(refuse)?;
+
+    let thread_request =
+        json!({"method": "thread/start", "id": 2, "params": lookup::thread_params(cwd, model, instructions.unwrap_or_default())});
+    let (spawned, response, mut frames) = request_within(spawned, &thread_request, 2, left()).map_err(refuse)?;
+    startup_messages.append(&mut frames);
+    let thread_id = response
+        .pointer("/result/thread/id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| refuse(format!("Codex returned no thread id: {response}")))?
+        .to_owned();
+    let status_request = json!({
+        "method": "mcpServerStatus/list",
+        "id": STATUS_ID,
+        "params": {"threadId": thread_id, "detail": "toolsAndAuthOnly"},
+    });
+    let (spawned, status, mut frames) = request_within(spawned, &status_request, STATUS_ID, left()).map_err(refuse)?;
+    startup_messages.append(&mut frames);
+    let outside = lookup::outside_scope(status.get("result").unwrap_or(&Value::Null), scope).map_err(refuse)?;
+    if !outside.is_empty() {
+        return Err(refuse(format!("{} still offer tools", outside.join(", "))));
+    }
+    if let Some(on_progress) = on_progress {
+        on_progress(crate::adapters::StartupPhase::SessionOpen);
+    }
+    let Spawned { child, writer, reader, stderr_tail, .. } = spawned;
+    Ok(StartedCodex {
+        runtime: CodexRuntime {
+            writer,
+            child: child.disarm(),
+            thread_id,
+            cwd: cwd.to_owned(),
+            current_turn: Arc::new(Mutex::new(None)),
+            request_id: AtomicI64::new(10),
+            turn_start_id: AtomicI64::new(TURN_START_REQUEST_ID_BASE),
+            turn_steer_id: AtomicI64::new(TURN_STEER_REQUEST_ID_BASE),
+            sandbox_policy: None,
+            context_inventory: Mutex::new(codex_context_inventory(ContextLifecyclePhase::Start)?),
+            realtime_voice: false,
+            service_tier: None,
+            stopped: false,
+            stderr_tail,
+        },
+        reader,
+        startup_messages,
+        skills_dropped: false,
+    })
 }
 
 /// Send one request and wait at most `wait` for its reply. The process comes

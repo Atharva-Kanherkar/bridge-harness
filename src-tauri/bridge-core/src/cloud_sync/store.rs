@@ -2,10 +2,12 @@
 //! engine's own bookkeeping, next to data that collections keep elsewhere.
 //! No column holds a token.
 
+use super::policy::OrgPolicy;
 use crate::BridgeError;
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
@@ -438,6 +440,120 @@ pub(crate) fn install_managed_notice(transaction: &Transaction<'_>) -> Result<()
     Ok(())
 }
 
+/// Migration 125: each organization's policy, as the signed-in person's last
+/// `GET /v1/me` listed it on the organization's own owner.
+pub(crate) fn install_org_policy(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sync_org_policy (
+            person_id TEXT NOT NULL,
+            org_id TEXT NOT NULL,
+            org_name TEXT NOT NULL,
+            policy TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (person_id, org_id)
+        );",
+    )?;
+    Ok(())
+}
+
+/// One organization's policy, as `/v1/me` listed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OrgPolicyRow {
+    pub org_id: String,
+    pub org_name: String,
+    pub policy: OrgPolicy,
+}
+
+/// Replace what this install knows of `person_id`'s organizations' policies.
+/// Returns true when the stored policies changed.
+pub(crate) fn replace_org_policies(tx: &Transaction<'_>, person_id: &str, rows: &[OrgPolicyRow], now: DateTime<Utc>) -> Result<bool, BridgeError> {
+    let existing: BTreeMap<String, (String, OrgPolicy)> = {
+        let mut statement = tx.prepare("SELECT org_id, org_name, policy FROM sync_org_policy WHERE person_id = ?1")?;
+        let mapped = statement.query_map([person_id], |row| {
+            let org_id: String = row.get(0)?;
+            let org_name: String = row.get(1)?;
+            let policy: String = row.get(2)?;
+            Ok((org_id, (org_name, serde_json::from_str(&policy).unwrap_or_default())))
+        })?;
+        mapped.collect::<Result<_, _>>()?
+    };
+    let incoming: BTreeMap<String, (String, OrgPolicy)> =
+        rows.iter().map(|row| (row.org_id.clone(), (row.org_name.clone(), row.policy.clone()))).collect();
+    tx.execute("DELETE FROM sync_org_policy WHERE person_id = ?1", [person_id])?;
+    for row in rows {
+        let policy = serde_json::to_string(&row.policy).map_err(|error| BridgeError::Invalid(error.to_string()))?;
+        tx.execute(
+            "INSERT INTO sync_org_policy (person_id, org_id, org_name, policy, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (person_id, org_id) DO UPDATE SET
+               org_name = excluded.org_name, policy = excluded.policy, updated_at = excluded.updated_at",
+            params![person_id, row.org_id, row.org_name, policy, stamp(now)],
+        )?;
+    }
+    Ok(existing != incoming)
+}
+
+/// The policy of the organization that manages `person_id`, with the name
+/// the notice gave it. `None` for a person no organization manages.
+pub(crate) fn managing_policy(db: &Connection, person_id: &str) -> Result<Option<(String, OrgPolicy)>, BridgeError> {
+    let row: Option<(String, String)> = db
+        .query_row(
+            "SELECT m.org_name, p.policy FROM sync_managed m
+             JOIN sync_org_policy p ON p.person_id = m.person_id AND p.org_id = m.org_id
+             WHERE m.person_id = ?1",
+            [person_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(name, policy)| (name, serde_json::from_str(&policy).unwrap_or_default())))
+}
+
+/// The collections, of `names`, the managing organization keeps out of the
+/// person's own owner, and that organization's name.
+pub(crate) fn held_collections<'a>(db: &Connection, person_id: &str, names: impl IntoIterator<Item = &'a str>) -> Result<(BTreeSet<&'a str>, String), BridgeError> {
+    Ok(match managing_policy(db, person_id)? {
+        Some((org_name, policy)) => (names.into_iter().filter(|name| policy.blocks_personal(name)).collect(), org_name),
+        None => (BTreeSet::new(), String::new()),
+    })
+}
+
+/// Clear queued personal changes, local refusals, stale errors, and the local
+/// gather watermark for a collection held off by organization policy. Returns
+/// true when anything visible to status was cleared.
+pub(crate) fn drop_personal_pending(tx: &Transaction<'_>, person_id: &str, collection: &str) -> Result<bool, BridgeError> {
+    let owners = "SELECT owner_id FROM sync_state WHERE person_id = ?1 AND owner_kind = 'person' AND collection = ?2";
+    let mut dropped = 0;
+    dropped += tx.execute(
+        &format!("DELETE FROM sync_outbox WHERE collection = ?2 AND owner_id IN ({owners})"),
+        params![person_id, collection],
+    )?;
+    dropped += tx.execute(
+        &format!("DELETE FROM sync_local_refusals WHERE collection = ?2 AND owner_id IN ({owners})"),
+        params![person_id, collection],
+    )?;
+    tx.execute(
+        "UPDATE sync_state SET local_watermark = NULL
+         WHERE person_id = ?1 AND owner_kind = 'person' AND collection = ?2 AND local_watermark IS NOT NULL",
+        params![person_id, collection],
+    )?;
+    let cleared_error = tx.execute(
+        "UPDATE sync_collections SET last_error = NULL
+         WHERE person_id = ?1 AND collection = ?2 AND last_error IS NOT NULL",
+        params![person_id, collection],
+    )?;
+    Ok(dropped > 0 || cleared_error > 0)
+}
+
+/// Drop what this install holds of one collection from a team or
+/// organization owner, cursor included: its organization no longer allows
+/// that collection. A later pull starts it over if it is allowed again.
+pub(crate) fn forget_owner_collection(tx: &Transaction<'_>, owner_id: &str, collection: &str) -> Result<bool, BridgeError> {
+    let mut dropped = 0;
+    for table in ["sync_shared_records", "sync_outbox", "sync_record_revs", "sync_local_refusals", "sync_state"] {
+        dropped += tx.execute(&format!("DELETE FROM {table} WHERE owner_id = ?1 AND collection = ?2"), params![owner_id, collection])?;
+    }
+    Ok(dropped > 0)
+}
+
 /// The organization that manages a person, as this install knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ManagedNotice {
@@ -472,9 +588,8 @@ pub(crate) fn record_managed(db: &Connection, person_id: &str, org_id: &str, org
     Ok(managed_notice(db, person_id)?.is_some_and(|notice| notice.acknowledged))
 }
 
-pub(crate) fn clear_managed(db: &Connection, person_id: &str) -> Result<(), BridgeError> {
-    db.execute("DELETE FROM sync_managed WHERE person_id = ?1", [person_id])?;
-    Ok(())
+pub(crate) fn clear_managed(db: &Connection, person_id: &str) -> Result<bool, BridgeError> {
+    Ok(db.execute("DELETE FROM sync_managed WHERE person_id = ?1", [person_id])? > 0)
 }
 
 /// The person read the notice. False when there is none to read.

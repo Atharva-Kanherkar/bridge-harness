@@ -50,6 +50,11 @@ jobs:
       - name: Web tests (vitest)
         run: bunx vitest run
 
+      # The admin console (cloud/admin) is built from the app's tokens and UI
+      # kit, so a change to either is checked against it here too.
+      - name: Admin console (typecheck, tests, build)
+        run: bun run admin:build && bun run admin:test
+
       - name: Release scripts and crash report tests
         run: npm run test:release
 

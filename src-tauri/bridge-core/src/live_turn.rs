@@ -11520,14 +11520,7 @@ fn maintain_worker_pool(core: &Arc<BridgeCore>) {
     for workspace_id in workspaces {
         dispatch_next_queued_worker(core, &workspace_id);
     }
-    let parents = worker_pool::WorkerPool::report_terminal_queue_outcomes(&state.db.lock().unwrap())
-        .unwrap_or_default();
-    if !parents.is_empty() {
-        core.events.publish(CoreEvent::StateChanged);
-    }
-    for parent in parents {
-        drain_queued_input(core, &parent);
-    }
+    report_terminal_queue_outcomes_pass(core);
 
     // `waiting` workers are excluded from the stall watchdog below because they
     // are legitimately idle. They still need a deadline, or an unanswered
@@ -13922,32 +13915,36 @@ pub fn drain_queued_input(core: &Arc<BridgeCore>, session_id: &str) -> bool {
     drain_queued_input_claimed(core, session_id)
 }
 
-fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool {
-    if ensure_session_not_archived(core, session_id).is_err() {
-        return false;
+/// The row a drain would deliver now, if any: the session is a live chat,
+/// not archived, has no prompt proposal pending, is between turns, and has
+/// queued input. Only reads, so the drain asks on a read connection; the
+/// claim that follows is the compare-and-swap that decides.
+pub(crate) fn deliverable_queued_input(db: &Connection, session_id: &str) -> Option<session_input::QueuedInput> {
+    if ensure_not_archived_in(db, session_id).is_err() {
+        return None;
     }
+    if prompt_mutations::pending_for_session(db, session_id)
+        .is_ok_and(|pending| !pending.is_empty())
+    {
+        return None;
+    }
+    let idle = db
+        .query_row(
+            "SELECT active_turn_id IS NULL AND status NOT IN ('working','checkpointing')
+             FROM sessions WHERE id=?1",
+            params![session_id],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap_or(false);
+    if !idle {
+        return None;
+    }
+    session_input::next_queued(db, session_id).ok().flatten()
+}
+
+fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool {
     let state = core.clone();
-    let queued = {
-        let db = state.db.lock().unwrap();
-        if prompt_mutations::pending_for_session(&db, session_id)
-            .is_ok_and(|pending| !pending.is_empty())
-        {
-            return false;
-        }
-        let idle = db
-            .query_row(
-                "SELECT active_turn_id IS NULL AND status NOT IN ('working','checkpointing')
-                 FROM sessions WHERE id=?1",
-                params![session_id],
-                |row| row.get::<_, bool>(0),
-            )
-            .unwrap_or(false);
-        if !idle {
-            return false;
-        }
-        session_input::next_queued(&db, session_id).ok().flatten()
-    };
-    let Some(queued) = queued else {
+    let Some(queued) = state.with_read(|db| deliverable_queued_input(db, session_id)) else {
         return false;
     };
     // Without a live adapter there is nothing to deliver into, and an
@@ -14004,6 +14001,27 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
             );
             false
         }
+    }
+}
+
+/// Tell each parent about its queue items that ended without a worker, then
+/// deliver that notice. Nearly every tick has nothing to report, so the probe
+/// asks on a read connection and the writer is taken only for a pass with a
+/// row to write.
+fn report_terminal_queue_outcomes_pass(core: &Arc<BridgeCore>) {
+    let due = core
+        .with_read(worker_pool::WorkerPool::has_terminal_queue_outcomes)
+        .unwrap_or(true);
+    if !due {
+        return;
+    }
+    let parents = worker_pool::WorkerPool::report_terminal_queue_outcomes(&core.db.lock().unwrap())
+        .unwrap_or_default();
+    if !parents.is_empty() {
+        core.events.publish(CoreEvent::StateChanged);
+    }
+    for parent in parents {
+        drain_queued_input(core, &parent);
     }
 }
 
@@ -14817,8 +14835,12 @@ pub(crate) fn stop_session_for_archive(core: &Arc<BridgeCore>, session_id: &str,
 /// A hidden family cannot be resumed by a stale window or queued input. Check
 /// under the lifecycle claim so a start cannot slip in after archive commits.
 fn ensure_session_not_archived(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
-    crate::harness_subagents::require_process_session(&core.db.lock().unwrap(), session_id)?;
-    if session_has_archived_ancestor(&core.db.lock().unwrap(), session_id)? {
+    ensure_not_archived_in(&core.db.lock().unwrap(), session_id)
+}
+
+fn ensure_not_archived_in(db: &Connection, session_id: &str) -> Result<(), BridgeError> {
+    crate::harness_subagents::require_process_session(db, session_id)?;
+    if session_has_archived_ancestor(db, session_id)? {
         return Err(BridgeError::Invalid("Restore this archived chat before starting it".into()));
     }
     Ok(())
@@ -22218,6 +22240,51 @@ mod retry_settlement_tests {
             !core.adapters.lock().unwrap().contains_key("child"),
             "a worker that cannot checkpoint is still retired, not held open"
         );
+    }
+
+    /// The pass behind the read-connection probe: a terminal queue item is
+    /// reported to its parent once, the parent is told through the session
+    /// input queue, and a pass with nothing due writes and publishes nothing.
+    #[test]
+    fn the_terminal_queue_pass_reports_a_due_item_once_and_publishes() {
+        let (_fixture, core, _sent, _guard) = core_with_working_worker();
+        let mut published = core.events.subscribe();
+        report_terminal_queue_outcomes_pass(&core);
+        assert!(
+            !matches!(published.try_recv(), Ok(CoreEvent::StateChanged)),
+            "nothing is due, so nothing is published"
+        );
+        core.db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO worker_queue(id,parent_session_id,workspace_id,turn_id,request,actual_model,queue_status,created_at,updated_at)
+                 VALUES('q-terminal','parent','w','turn','{}','codex','expired','now','now')",
+                [],
+            )
+            .unwrap();
+
+        report_terminal_queue_outcomes_pass(&core);
+
+        let reported = |db: &Connection| -> i64 {
+            db.query_row(
+                "SELECT COUNT(*) FROM events WHERE kind='worker.queue.terminal_reported' AND entity_id='q-terminal'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(reported(&core.db.lock().unwrap()), 1, "the item was reported");
+        let mut state_changes = 0;
+        while let Ok(event) = published.try_recv() {
+            if matches!(event, CoreEvent::StateChanged) {
+                state_changes += 1;
+            }
+        }
+        assert!(state_changes >= 1, "the report is published");
+
+        report_terminal_queue_outcomes_pass(&core);
+        assert_eq!(reported(&core.db.lock().unwrap()), 1, "reported once");
     }
 
     /// The verb the vocabulary was missing. A stop is carried out by Bridge,

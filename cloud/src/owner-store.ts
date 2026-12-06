@@ -1,6 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
+import type { AuditAction } from "./audit";
 import { newAuditId } from "./directory";
 import type { Env } from "./env";
+import { policyRefusal, type PublicPolicy } from "./policy";
 import { LIMITS, refusalFor, type Change, type Refusal } from "./validate";
 
 /**
@@ -64,7 +66,7 @@ interface PendingAudit {
   org_id: string;
   actor_person_id: string;
   actor_device_id: string;
-  action: string;
+  action: AuditAction;
   target_kind: string;
   target_id: string;
   detail: string;
@@ -94,6 +96,15 @@ export interface StoredRecord {
   updated_at: string;
   updated_by_person: string;
   updated_by_device: string;
+}
+
+/** A record's lock as `setLocked` answers it. */
+export interface LockState {
+  collection: string;
+  id: string;
+  rev: number;
+  seq: number;
+  locked: boolean;
 }
 
 export interface Page {
@@ -373,37 +384,133 @@ export class OwnerStore extends DurableObject<Env> {
   }
 
   /**
+   * Lock or unlock one live record. A change bumps its rev and seq, so the
+   * next pull carries the flag, and queues one `record.lock` or
+   * `record.unlock` audit row in the same transaction. Setting the state it
+   * already has changes nothing and audits nothing. Null when the record is
+   * missing or deleted.
+   */
+  async setLocked(
+    writer: Writer,
+    collection: string,
+    id: string,
+    locked: boolean,
+    now = new Date().toISOString(),
+  ): Promise<{ record: LockState; changed: boolean } | null | Gone> {
+    if (this.wiped()) return { gone: true };
+    const sql = this.ctx.storage.sql;
+    const outcome = this.ctx.storage.transactionSync(() => {
+      const row = sql
+        .exec<{ rev: number; seq: number; locked: number }>(
+          "SELECT rev, seq, locked FROM records WHERE collection = ? AND id = ? AND deleted_at IS NULL",
+          collection,
+          id,
+        )
+        .toArray()[0];
+      if (!row) return null;
+      if ((row.locked !== 0) === locked) {
+        return { record: { collection, id, rev: row.rev, seq: row.seq, locked }, changed: false };
+      }
+      const rev = row.rev + 1;
+      const seq = this.nextSeq();
+      sql.exec(
+        `UPDATE records
+         SET locked = ?, rev = ?, seq = ?, updated_at = ?, updated_by_person = ?, updated_by_device = ?
+         WHERE collection = ? AND id = ?`,
+        locked ? 1 : 0,
+        rev,
+        seq,
+        now,
+        writer.personId,
+        writer.deviceId,
+        collection,
+        id,
+      );
+      const audit = writer.audit;
+      if (audit) {
+        const event: PendingAudit = {
+          id: newAuditId(),
+          org_id: audit.orgId,
+          actor_person_id: writer.personId,
+          actor_device_id: writer.deviceId,
+          action: locked ? "record.lock" : "record.unlock",
+          target_kind: "owner",
+          target_id: audit.ownerId,
+          detail: JSON.stringify({ collection, record_id: id }),
+          at: now,
+        };
+        this.ctx.storage.kv.put(`${AUDIT_PREFIX}${event.id}`, event);
+      }
+      return { record: { collection, id, rev, seq, locked }, changed: true };
+    });
+    if (outcome?.changed && writer.audit) await this.deliverAudit();
+    return outcome;
+  }
+
+  /**
    * Tombstone every live record in this store (used by cascading team delete),
    * dropping payloads while preserving tombstones and advancing rev/seq.
    */
   tombstoneAll(writer: Writer, now = new Date().toISOString()): number | Gone {
     if (this.wiped()) return { gone: true };
+    return this.ctx.storage.transactionSync(() => this.tombstone(this.liveRows(), writer, now).length);
+  }
+
+  /**
+   * Tombstone every live record `policy` keeps out of this owner, which is
+   * of `kind` inside the policy's organization. Each tombstone gets a new
+   * rev and seq, so devices drop the record on their next pull. Answers the
+   * count per collection.
+   */
+  removeForbidden(
+    writer: Writer,
+    policy: PublicPolicy,
+    kind: "person" | "team" | "org",
+    now = new Date().toISOString(),
+  ): Record<string, number> | Gone {
+    if (this.wiped()) return { gone: true };
     return this.ctx.storage.transactionSync(() => {
-      const sql = this.ctx.storage.sql;
-      const live = sql
-        .exec<{ collection: string; id: string; rev: number }>(
-          "SELECT collection, id, rev FROM records WHERE deleted_at IS NULL ORDER BY seq",
-        )
-        .toArray();
-      for (const row of live) {
-        const seq = this.nextSeq();
-        sql.exec(
-          `UPDATE records
-           SET payload = NULL, rev = ?, seq = ?, updated_at = ?,
-               updated_by_person = ?, updated_by_device = ?, deleted_at = ?
-           WHERE collection = ? AND id = ?`,
-          row.rev + 1,
-          seq,
-          now,
-          writer.personId,
-          writer.deviceId,
-          now,
-          row.collection,
-          row.id,
-        );
+      const forbidden = this.liveRows().filter((row) => policyRefusal(policy, kind, row.collection) !== null);
+      const counts: Record<string, number> = {};
+      for (const row of this.tombstone(forbidden, writer, now)) {
+        counts[row.collection] = (counts[row.collection] ?? 0) + 1;
       }
-      return live.length;
+      return counts;
     });
+  }
+
+  private liveRows(): { collection: string; id: string; rev: number }[] {
+    return this.ctx.storage.sql
+      .exec<{ collection: string; id: string; rev: number }>(
+        "SELECT collection, id, rev FROM records WHERE deleted_at IS NULL ORDER BY seq",
+      )
+      .toArray();
+  }
+
+  /** Tombstone `rows`, in the caller's transaction. */
+  private tombstone<Row extends { collection: string; id: string; rev: number }>(
+    rows: Row[],
+    writer: Writer,
+    now: string,
+  ): Row[] {
+    const sql = this.ctx.storage.sql;
+    for (const row of rows) {
+      sql.exec(
+        `UPDATE records
+         SET payload = NULL, locked = 0, rev = ?, seq = ?, updated_at = ?,
+             updated_by_person = ?, updated_by_device = ?, deleted_at = ?
+         WHERE collection = ? AND id = ?`,
+        row.rev + 1,
+        this.nextSeq(),
+        now,
+        writer.personId,
+        writer.deviceId,
+        now,
+        row.collection,
+        row.id,
+      );
+    }
+    return rows;
   }
 
   /**

@@ -67,16 +67,20 @@ export function allConnected(waitFor, statuses) {
  * connect. A turn sent anyway would answer "I have no tools", which reads as
  * an empty result: a poll would call that "nothing new", a workflow "done".
  */
+//
+// `connectors` carries the same list as data, so Bridge can mark each one as
+// needing sign-in without parsing the sentence (`claude mcp list` may still
+// call it connected).
 export function connectorUnavailableFrame(waitFor, statuses, sessionId) {
   const missing = waitFor
     .map((name) => ({ name, status: statuses.find((server) => server?.name === name)?.status ?? "not loaded" }))
-    .filter((server) => server.status !== "connected")
-    .map((server) => `${server.name} (${server.status})`);
+    .filter((server) => server.status !== "connected");
   return {
     type: "result",
     subtype: "error_connector_unavailable",
     is_error: true,
     ...(sessionId ? { session_id: sessionId } : {}),
-    result: `Not connected: ${missing.join(", ")}. Reconnect it in Claude, then try again.`,
+    result: `Not connected: ${missing.map((server) => `${server.name} (${server.status})`).join(", ")}. Reconnect it in Claude, then try again.`,
+    connectors: missing,
   };
 }

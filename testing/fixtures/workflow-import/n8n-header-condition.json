@@ -1,0 +1,80 @@
+{
+  "name": "Signed alerts only",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "h1",
+      "name": "Start",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.headers.authorization }}",
+              "rightValue": "Bearer demo",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "h2",
+      "name": "Check auth",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "id": "c2",
+              "leftValue": "={{ $json.query.api_key }}",
+              "rightValue": "letmein",
+              "operator": { "type": "string", "operation": "equals" }
+            },
+            {
+              "id": "c3",
+              "leftValue": "={{ $json.level }}",
+              "rightValue": "high",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "h3",
+      "name": "Check key",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": { "__rl": true, "value": "alerts", "mode": "name" },
+        "text": "={{ $json.body.message }}"
+      },
+      "id": "h4",
+      "name": "Post the alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [660, 0],
+      "credentials": { "slackApi": { "id": "CANARY-cred-header-slack", "name": "Slack" } }
+    }
+  ],
+  "connections": {
+    "Start": { "main": [[{ "node": "Check auth", "type": "main", "index": 0 }]] },
+    "Check auth": { "main": [[{ "node": "Check key", "type": "main", "index": 0 }], []] },
+    "Check key": { "main": [[{ "node": "Post the alert", "type": "main", "index": 0 }]] }
+  },
+  "settings": {}
+}
