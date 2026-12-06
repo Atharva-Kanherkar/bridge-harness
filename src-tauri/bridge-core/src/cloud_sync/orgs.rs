@@ -199,7 +199,7 @@ pub(crate) fn share_workflow_with(
     Ok(ShareWorkflowResult { workflow_id: shared.id, team_owner_id: shared.owner_id, team_name })
 }
 
-fn map_workflow_share_refusal(refusal: &Refusal) -> BridgeError {
+pub(super) fn map_workflow_share_refusal(refusal: &Refusal) -> BridgeError {
     match refusal.code.as_str() {
         "approval_required" => BridgeError::Invalid(APPROVAL_REQUIRED.into()),
         "source_changed" => BridgeError::Invalid(WORKFLOW_CHANGED.into()),

@@ -1513,7 +1513,10 @@ fn a_refresh_that_cannot_confirm_membership_fails_the_run_closed() {
     }
     for case in [Case::SignedOut, Case::Offline, Case::ServerError, Case::SignInRefused] {
         let (cloud, _ana, ben, shared) = shared_with_ben();
-        let run = ben.claimed_shared_run(&shared, "req_closed");
+        let mut run = ben.claimed_shared_run(&shared, "req_closed");
+        // A plan whose usage is unknown is still marked so on the failed run.
+        let quota_unknown = matches!(case, Case::ServerError);
+        run.quota_verdict = Some(crate::workflow_run::QuotaVerdict::Proceed { unknown: quota_unknown });
         let run_id = run.run.id.clone();
         let team = store::owner_by_id(&ben.db(), "ben", TEAM).unwrap().expect("Ben's pass cached the team").name;
         let auth = Arc::new(FakeAuth::with("tok_b"));
@@ -1546,6 +1549,7 @@ fn a_refresh_that_cannot_confirm_membership_fails_the_run_closed() {
         let settled = ben.run_row(&run_id).expect("the run is kept, failed");
         assert_eq!(settled.status, wire::WorkflowRunStatus::Failed);
         assert_eq!(settled.failure_code.as_deref(), Some(crate::workflow_run::MEMBERSHIP_UNCONFIRMED), "{:?}", settled.summary);
+        assert_eq!(settled.quota_unknown, quota_unknown);
         assert_eq!(
             settled.summary.as_deref(),
             Some(format!("Bridge could not confirm that you still belong to {team}, so the run did not start. {why}").as_str()),
@@ -1644,8 +1648,108 @@ fn a_revoked_device_drops_the_teams_workflows() {
     let own = ben.save(None, &slack_workflow("Mine")).workflow.id;
     let device = store::device(&ben.db(), "ben").unwrap().id;
     cloud.revoke_device(&device);
+    let mut events = ben.core.events.subscribe();
     let outcome = engine::run(&ben.core, Some(&cloud.config), &ben.auth, &ben.collections(), Utc::now());
     assert_eq!(outcome, Err(PassError::DeviceRevoked));
     assert!(ben.get(&shared).is_none());
     assert!(ben.get(&own).is_some(), "Ben's own workflow stays");
+    let mut told = (false, false);
+    while let Ok(event) = events.try_recv() {
+        match event {
+            CoreEvent::MemoryChanged { .. } => told.0 = true,
+            CoreEvent::WorkflowsChanged { workflow_id } if workflow_id == shared => told.1 = true,
+            _ => {}
+        }
+    }
+    assert_eq!(told, (true, true), "clients hear that shared records and the workflow went");
+}
+
+/// Membership is of the workflow's own owner: still being in another team
+/// confirms nothing.
+#[test]
+fn being_in_another_team_does_not_confirm_membership_of_this_one() {
+    let (cloud, _ana, ben, shared) = shared_with_ben();
+    cloud.with(|state| state.team_owners = vec!["own_team_other".into()]);
+    ben.confirm_with(&cloud, Arc::new(FakeAuth::with("tok_b")));
+    let run = ben.claimed_shared_run(&shared, "req_other_team");
+    assert!(crate::workflow_run::failed_for_membership(&ben.core, &run.run, &run.lease_owner, false).unwrap());
+    assert!(ben.get(&shared).is_none(), "the team that left took its workflow");
+    assert!(crate::cloud_sync::orgs::membership_refusal(&ben.core, TEAM).is_some());
+    assert!(crate::cloud_sync::orgs::membership_refusal(&ben.core, "own_team_other").is_none());
+}
+
+/// Every refusal Bridge Cloud gives a share says what happened, in words.
+#[test]
+fn every_workflow_share_refusal_has_its_own_words() {
+    let cases = [
+        ("approval_required", "Sharing with this team requires a team admin."),
+        ("source_changed", "The workflow changed in Bridge Cloud. Sync Workflows and try sharing again."),
+        ("not_found", "That workflow or team could not be found in Bridge Cloud."),
+        ("record_not_found", "That workflow or team could not be found in Bridge Cloud."),
+        ("role_required", "You do not have permission to share workflows with this team."),
+        ("policy_collections_allowed", "Your organization does not allow sharing workflows."),
+        ("policy_personal_sync", "Your organization turned off personal sync for this account."),
+        ("workflow_grants_not_shared", "Bridge Cloud refused a team workflow that carries \"always allow\" grants."),
+        ("anything_else", "Could not share this workflow with the team."),
+    ];
+    for (code, words) in cases {
+        let refusal = crate::cloud_sync::client::Refusal { status: 403, code: code.into() };
+        assert_eq!(crate::cloud_sync::orgs::map_workflow_share_refusal(&refusal).to_string(), words, "{code}");
+    }
+}
+
+/// Only a team may receive a share: an organization id is refused before
+/// anything is sent to it.
+#[test]
+fn sharing_with_an_organization_id_is_refused_before_the_share() {
+    let (cloud, ana, _ben) = team_macs();
+    cloud.with(|state| state.org_owners.push("own_org_acme".into()));
+    let saved = ana.save(None, &slack_workflow("Standup"));
+    let refused = crate::cloud_sync::orgs::share_workflow_with(&ana.core, Some(&cloud.config), true, &ana.auth, &saved.workflow.id, "own_org_acme")
+        .unwrap_err();
+    assert_eq!(refused.to_string(), "Choose a team you belong to before sharing.");
+    assert_eq!(cloud.requests_matching("records:share"), 0);
+}
+
+/// A personal record changed in Bridge Cloud since this Mac last synced it
+/// stops a share with plain words, and shares nothing.
+#[test]
+fn a_stale_personal_record_stops_the_share() {
+    let (cloud, ana, _ben) = team_macs();
+    let saved = ana.save(None, &slack_workflow("Standup"));
+    ana.sync(&cloud);
+    // This Mac's idea of the record is a revision the cloud no longer has.
+    ana.db()
+        .execute("UPDATE sync_record_revs SET rev = 7, synced_hash = 'old' WHERE record_id = ?1", params![saved.workflow.id])
+        .unwrap();
+    let refused = ana.share(&cloud, &saved.workflow.id).unwrap_err();
+    assert_eq!(refused.to_string(), "The workflow changed in Bridge Cloud. Sync Workflows and try sharing again.");
+    assert_eq!(cloud.requests_matching("records:share"), 0);
+    assert!(cloud.records(TEAM).is_empty());
+}
+
+/// A shared copy keeps no `always_allow` in its stored definition, and is
+/// never gathered as the person's own, even from a forged change-log row or
+/// a first gather.
+#[test]
+fn a_shared_copy_stores_no_grants_and_is_never_gathered() {
+    let (cloud, _ana, ben, shared) = shared_with_ben();
+    let mut payload = cloud.records(TEAM)[&shared].payload.clone();
+    payload["always_allow"] = json!([SLACK_POST]);
+    // Straight into the local mirror, as if the cloud had let it through.
+    {
+        let mut db = ben.db();
+        let record = store::shared_record(&db, TEAM, "workflow", &shared).unwrap().unwrap();
+        store::put_shared(&db, &store::SharedRecord { payload, ..record }).unwrap();
+        crate::cloud_sync::fuzz_hooks::reconcile_shared_workflows(&mut *db).unwrap();
+    }
+    assert!(ben.get(&shared).unwrap().definition.always_allow.is_empty(), "the stored definition carries no grant");
+
+    ben.db().execute("INSERT OR REPLACE INTO sync_local_changes(collection, record_id) VALUES('workflow', ?1)", params![shared]).unwrap();
+    let collection = Workflows::default();
+    for watermark in [None, Some("0")] {
+        let gathered = collection.changes_since(&ben.db(), watermark).unwrap();
+        assert!(gathered.changes.iter().all(|change| change.record_id != shared), "{watermark:?}");
+        assert!(gathered.refused.iter().all(|refusal| refusal.record_id != shared), "{watermark:?}");
+    }
 }
