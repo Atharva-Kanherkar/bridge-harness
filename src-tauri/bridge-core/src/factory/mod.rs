@@ -12,6 +12,7 @@
 pub mod admission;
 pub mod blueprint;
 pub mod canonical;
+pub mod delivery;
 pub mod egress;
 pub mod egress_proxy;
 pub mod git_gateway;
