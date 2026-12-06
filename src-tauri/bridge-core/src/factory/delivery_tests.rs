@@ -351,6 +351,7 @@ fn the_rest_client_reports_existing_pulls_and_refusals() {
         (200, "[]"),
         (403, r#"{"message":"Resource not accessible by integration"}"#),
         (500, "not json"),
+        (422, r#"{"message":"Validation Failed","errors":[{"message":"No commits between main and factory/t1"}]}"#),
     ]);
     let rest = GithubRest::with_api(api).unwrap();
     assert_eq!(rest.create(&slug(), TOKEN, &new_pull()).unwrap(), Created::AlreadyOpen);
@@ -359,6 +360,9 @@ fn the_rest_client_reports_existing_pulls_and_refusals() {
     assert_eq!(rest.find_open(&slug(), TOKEN, "factory/t1").unwrap(), None);
     assert_eq!(rest.create(&slug(), TOKEN, &new_pull()).unwrap_err(), DeliveryError::Api { status: 403, message: "Resource not accessible by integration".into() });
     assert_eq!(rest.create(&slug(), TOKEN, &new_pull()).unwrap_err(), DeliveryError::Api { status: 500, message: "no message".into() });
+    // Only "already exists" means an open pull request; any other 422 is a refusal.
+    let refused = rest.create(&slug(), TOKEN, &new_pull()).unwrap_err();
+    assert!(matches!(&refused, DeliveryError::Api { status: 422, message } if message.contains("No commits between")), "{refused:?}");
 }
 
 /// Commits `files` on top of the exported head and re-exports.
