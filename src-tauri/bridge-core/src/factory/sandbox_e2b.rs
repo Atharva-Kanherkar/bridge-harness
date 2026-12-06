@@ -1,13 +1,26 @@
-//! Plug-and-play E2B Firecracker microVM sandbox provider (Apache-2.0).
+//! E2B Firecracker microVM sandbox provider.
 //!
-//! Speaks E2B's control-plane REST API (`POST /sandboxes`, `DELETE /sandboxes/{id}`)
-//! and data-plane `envd` API (`/process.Process/Start` via Connect-RPC and
-//! `/files` over HTTP) using `reqwest::blocking`.
+//! Speaks E2B's control-plane REST API (`POST /sandboxes`, `DELETE
+//! /sandboxes/{id}`) and the in-VM `envd` API (`process.Process/Start` over
+//! Connect-RPC, `/files` over HTTP) with `reqwest::blocking`.
 //!
-//! Works out of the box with hosted E2B (`E2B_API_KEY` against
-//! `https://api.e2b.app`), or against a self-hosted / Bridge-hosted E2B
-//! control plane by setting `E2B_API_URL` and `E2B_DOMAIN` (or the
-//! `BRIDGE_FACTORY_E2B_*` equivalents).
+//! The repository goes in, and the task branch comes out, as git bundles:
+//! [`SandboxProvider::prepare`] bundles the base commit on the host, uploads
+//! it and clones it inside the VM; [`SandboxProvider::export_branch`] bundles
+//! the task branch inside the VM, downloads it and fetches only that ref into
+//! the source repository. No GitHub token ever enters the VM.
+//!
+//! Egress maps onto E2B's per-sandbox network rules: guardrail mode leaves
+//! the public internet open and denies private, link-local and shared
+//! address space; allowlist mode allows only the policy's hosts (E2B rules
+//! carry no port, so a rule opens every port of its host) and denies the
+//! rest; an empty allowlist turns internet access off.
+//!
+//! Configured only by `BRIDGE_FACTORY_E2B_API_KEY` (and optional `_API_URL`,
+//! `_DOMAIN`, `_TEMPLATE` for a self-hosted control plane), never by a bare
+//! `E2B_API_KEY`: plenty of people have one exported for other tools, and
+//! that must not route Factory runs to a cloud VM. Not yet verified against a
+//! live E2B deployment; the transport is unit-tested against envd's spec.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -20,20 +33,32 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
-use super::egress::EgressPolicy;
-use super::git_tokens::{EphemeralToken, TokenMinter};
+use super::egress::{EgressMode, EgressPolicy};
+use super::git_tokens::TaskBranch;
 use super::sandbox::{
-    scrubbed_artifact, scrubbed_exec, validate_artifact_paths, validate_exec, CollectedArtifact, ExecOutput, ExecSpec,
-    PreflightCheck, PreflightReport, PreflightRequest, ProcessOutput, Redactor, SandboxError, SandboxHandle,
-    SandboxProvider, SandboxProviderKind, ScopedSecretGrant, TaskSpec, DEFAULT_EXEC_OUTPUT_BYTES,
-    MAX_ARTIFACT_CALL_BYTES, MAX_ARTIFACT_FILE_BYTES, WORKSPACE,
+    git, new_sandbox_id, scrubbed_artifact, scrubbed_exec, validate_artifact_paths, validate_exec, CollectedArtifact, ExecOutput,
+    ExecSpec, ExportedBranch, PreflightCheck, PreflightReport, PreflightRequest, ProcessOutput, Redactor, SandboxError,
+    SandboxHandle, SandboxProvider, SandboxProviderKind, ScopedSecretGrant, TaskSpec, DEFAULT_EXEC_OUTPUT_BYTES,
+    MAX_ARTIFACT_CALL_BYTES, MAX_ARTIFACT_FILE_BYTES,
 };
 
 pub const DEFAULT_E2B_API_URL: &str = "https://api.e2b.app";
 pub const DEFAULT_E2B_DOMAIN: &str = "e2b.app";
 pub const DEFAULT_E2B_TEMPLATE: &str = "base";
-const DEFAULT_SANDBOX_TIMEOUT_SECS: u32 = 300;
+/// How long the VM lives. A Factory task runs an agent end to end, so the
+/// five-minute E2B default would kill most tasks mid-run.
+const DEFAULT_SANDBOX_TIMEOUT_SECS: u32 = 3600;
 const ENVD_PORT: u16 = 49983;
+/// The task's clone inside the VM: the default `user`'s home is writable,
+/// `/workspace` does not exist in E2B templates.
+pub const E2B_WORKSPACE: &str = "/home/user/workspace";
+/// Where bundles land inside the VM.
+const E2B_BUNDLES: &str = "/home/user/.bridge";
+/// The largest repository bundle Bridge uploads.
+const MAX_BUNDLE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const SETUP_TIMEOUT: Duration = Duration::from_secs(600);
+/// Address space a guardrail-mode VM may never reach.
+const GUARDRAIL_DENY_OUT: &[&str] = &["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"];
 
 /// Configuration for the E2B sandbox provider.
 #[derive(Clone)]
@@ -58,25 +83,14 @@ impl std::fmt::Debug for E2bConfig {
 }
 
 impl E2bConfig {
-    /// Read config from environment. Checks `BRIDGE_FACTORY_E2B_*` first, then
-    /// standard `E2B_*` variables. Returns `None` when no API key is set.
+    /// Read config from `BRIDGE_FACTORY_E2B_*`. `None` when no key is set.
+    /// A bare `E2B_API_KEY` is deliberately ignored (see the module docs).
     pub fn from_env(read_env: impl Fn(&str) -> Option<String>) -> Option<Self> {
-        let pick = |primary: &str, fallback: &str| {
-            read_env(primary)
-                .filter(|v| !v.trim().is_empty())
-                .or_else(|| read_env(fallback).filter(|v| !v.trim().is_empty()))
-        };
-        let api_key = pick("BRIDGE_FACTORY_E2B_API_KEY", "E2B_API_KEY")?;
-        let api_url = pick("BRIDGE_FACTORY_E2B_API_URL", "E2B_API_URL")
-            .unwrap_or_else(|| DEFAULT_E2B_API_URL.to_string())
-            .trim_end_matches('/')
-            .to_string();
-        let domain = pick("BRIDGE_FACTORY_E2B_DOMAIN", "E2B_DOMAIN")
-            .unwrap_or_else(|| DEFAULT_E2B_DOMAIN.to_string())
-            .trim_matches('/')
-            .to_string();
-        let template_id = pick("BRIDGE_FACTORY_E2B_TEMPLATE", "E2B_TEMPLATE")
-            .unwrap_or_else(|| DEFAULT_E2B_TEMPLATE.to_string());
+        let pick = |name: &str| read_env(name).filter(|v| !v.trim().is_empty());
+        let api_key = pick("BRIDGE_FACTORY_E2B_API_KEY")?;
+        let api_url = pick("BRIDGE_FACTORY_E2B_API_URL").unwrap_or_else(|| DEFAULT_E2B_API_URL.to_string()).trim_end_matches('/').to_string();
+        let domain = pick("BRIDGE_FACTORY_E2B_DOMAIN").unwrap_or_else(|| DEFAULT_E2B_DOMAIN.to_string()).trim_matches('/').to_string();
+        let template_id = pick("BRIDGE_FACTORY_E2B_TEMPLATE").unwrap_or_else(|| DEFAULT_E2B_TEMPLATE.to_string());
         Some(Self {
             api_key: Zeroizing::new(api_key),
             api_url,
@@ -94,6 +108,42 @@ pub struct E2bCreateRequest {
     pub template_id: String,
     pub timeout: u32,
     pub metadata: BTreeMap<String, String>,
+    #[serde(rename = "allow_internet_access", skip_serializing_if = "Option::is_none")]
+    pub allow_internet_access: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<E2bNetwork>,
+}
+
+/// E2B's per-sandbox egress rules. Allowed entries win over denied ones.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct E2bNetwork {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allow_out: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deny_out: Vec<String>,
+}
+
+/// How an [`EgressPolicy`] maps onto a VM's network.
+pub fn e2b_network(egress: &EgressPolicy) -> (Option<bool>, Option<E2bNetwork>) {
+    let opened: Vec<String> = egress.private_networks().iter().map(ToString::to_string).collect();
+    match egress.mode() {
+        EgressMode::Guardrail => {
+            let deny_out = GUARDRAIL_DENY_OUT.iter().map(|cidr| (*cidr).to_string()).collect();
+            (Some(true), Some(E2bNetwork { allow_out: opened, deny_out }))
+        }
+        EgressMode::Allowlist => {
+            let mut allow_out: Vec<String> = egress.rules().iter().map(|rule| rule.to_string().rsplit_once(':').map_or_else(|| rule.to_string(), |(host, _)| host.to_string())).collect();
+            allow_out.extend(opened);
+            allow_out.sort();
+            allow_out.dedup();
+            if allow_out.is_empty() {
+                (Some(false), None)
+            } else {
+                (Some(true), Some(E2bNetwork { allow_out, deny_out: vec!["0.0.0.0/0".into()] }))
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -120,7 +170,10 @@ pub trait E2bTransport: Send + Sync {
         spec: &ExecSpec,
         cwd: &str,
     ) -> Result<ProcessOutput, SandboxError>;
-    fn read_file(&self, envd_url: &str, access_token: Option<&str>, remote_path: &str) -> Result<Vec<u8>, SandboxError>;
+    /// Reads a file of at most `cap` bytes.
+    fn read_file(&self, envd_url: &str, access_token: Option<&str>, remote_path: &str, cap: u64) -> Result<Vec<u8>, SandboxError>;
+    /// Writes a file, creating its parent directories.
+    fn upload_file(&self, envd_url: &str, access_token: Option<&str>, remote_path: &str, bytes: Vec<u8>) -> Result<(), SandboxError>;
     fn delete_sandbox(&self, config: &E2bConfig, sandbox_id: &str) -> Result<(), SandboxError>;
 }
 
@@ -148,6 +201,9 @@ pub fn encode_connect_frame(payload: &[u8]) -> Result<Vec<u8>, SandboxError> {
     out.extend_from_slice(payload);
     Ok(out)
 }
+
+/// The longest envd error note appended to a command's stderr.
+pub const MAX_ERROR_NOTE: usize = 1024;
 
 /// Decode Connect-RPC `process.Process/Start` streaming frames into stdout,
 /// stderr, and exit code, enforcing `cap` bytes per stream.
@@ -201,9 +257,21 @@ pub fn decode_connect_process_stream(bytes: &[u8], cap: usize) -> Result<Process
             }
         }
         if let Some(end) = event.get("end") {
-            if let Some(code) = end.get("exitCode").and_then(Value::as_i64) {
-                status = i32::try_from(code).ok();
+            // envd's `exit_code` is a plain proto3 `sint32`, and protobuf JSON
+            // omits a field at its default: a command that exits 0 sends
+            // `"end": {"exited": true}` with no `exitCode` at all.
+            let error = end.get("error").and_then(Value::as_str).filter(|error| !error.is_empty());
+            let code = end.get("exitCode").and_then(Value::as_i64).unwrap_or(0);
+            status = if error.is_some() && code == 0 { None } else { i32::try_from(code).ok() };
+            if let Some(error) = error {
+                let mut end = error.len().min(MAX_ERROR_NOTE);
+                while !error.is_char_boundary(end) {
+                    end -= 1;
+                }
+                stderr.extend_from_slice(format!("\n[e2b] {}", &error[..end]).as_bytes());
             }
+            // A process ends once; whatever follows is not its output.
+            break;
         }
     }
 
@@ -288,10 +356,10 @@ impl E2bTransport for HttpE2bTransport {
         decode_connect_process_stream(&body, DEFAULT_EXEC_OUTPUT_BYTES)
     }
 
-    fn read_file(&self, envd_url: &str, access_token: Option<&str>, remote_path: &str) -> Result<Vec<u8>, SandboxError> {
+    fn read_file(&self, envd_url: &str, access_token: Option<&str>, remote_path: &str, cap: u64) -> Result<Vec<u8>, SandboxError> {
         let url = reqwest::Url::parse_with_params(&format!("{envd_url}/files"), &[("path", remote_path)])
             .map_err(|error| SandboxError::Runtime(error.to_string()))?;
-        let mut req = self.client.get(url).timeout(Duration::from_secs(60));
+        let mut req = self.client.get(url).timeout(SETUP_TIMEOUT);
         if let Some(token) = access_token {
             req = req.header("X-Access-Token", token);
         }
@@ -305,10 +373,27 @@ impl E2bTransport for HttpE2bTransport {
         let bytes = response
             .bytes()
             .map_err(|error| SandboxError::Runtime(format!("E2B file body failed: {error}")))?;
-        if bytes.len() as u64 > MAX_ARTIFACT_FILE_BYTES {
-            return Err(SandboxError::invalid("artifact_too_large", format!("`{remote_path}` is larger than 50 MiB.")));
+        if bytes.len() as u64 > cap {
+            return Err(SandboxError::invalid("artifact_too_large", format!("`{remote_path}` is larger than {cap} bytes.")));
         }
         Ok(bytes.to_vec())
+    }
+
+    fn upload_file(&self, envd_url: &str, access_token: Option<&str>, remote_path: &str, bytes: Vec<u8>) -> Result<(), SandboxError> {
+        let url = reqwest::Url::parse_with_params(&format!("{envd_url}/files"), &[("path", remote_path)])
+            .map_err(|error| SandboxError::Runtime(error.to_string()))?;
+        let mut req = self.client.post(url).header("Content-Type", "application/octet-stream").timeout(SETUP_TIMEOUT).body(bytes);
+        if let Some(token) = access_token {
+            req = req.header("X-Access-Token", token);
+        }
+        let response = req.send().map_err(|error| SandboxError::Runtime(format!("E2B file upload failed: {error}")))?;
+        let code = response.status();
+        if code.is_success() {
+            Ok(())
+        } else {
+            let body = response.text().unwrap_or_default();
+            Err(SandboxError::Runtime(format!("E2B file upload failed ({code}): {body}")))
+        }
     }
 
     fn delete_sandbox(&self, config: &E2bConfig, sandbox_id: &str) -> Result<(), SandboxError> {
@@ -334,26 +419,65 @@ struct LiveE2bSandbox {
     remote_id: String,
     envd_url: String,
     access_token: Option<Zeroizing<String>>,
-    git_token: Option<Arc<EphemeralToken>>,
     redactor: Redactor,
+    /// The source repository on the host, and the task's base and branch.
+    repo: std::path::PathBuf,
+    base: String,
+    branch: TaskBranch,
+}
+
+impl LiveE2bSandbox {
+    fn run(&self, transport: &dyn E2bTransport, argv: &[&str], cwd: &str, timeout: Duration) -> Result<ProcessOutput, SandboxError> {
+        let spec = ExecSpec { argv: argv.iter().map(|arg| (*arg).to_string()).collect(), timeout, ..ExecSpec::default() };
+        transport.exec_command(&self.envd_url, self.access_token.as_deref().map(String::as_str), &spec, cwd)
+    }
+
+    /// Runs a setup command, failing on a non-zero exit.
+    fn setup(&self, transport: &dyn E2bTransport, argv: &[&str], cwd: &str) -> Result<ProcessOutput, SandboxError> {
+        let out = self.run(transport, argv, cwd, SETUP_TIMEOUT)?;
+        if out.success() {
+            Ok(out)
+        } else {
+            let (stderr, _) = self.redactor.text(&out.stderr_text());
+            Err(SandboxError::Runtime(format!("`{}` failed in the VM: {}", argv.join(" "), stderr.trim())))
+        }
+    }
+}
+
+/// A bundle of `base` from the host repository, made through a short-lived
+/// hidden ref (a bundle records refs, not bare commits).
+fn bundle_base(repo: &std::path::Path, base: &str, path: &std::path::Path) -> Result<Vec<u8>, SandboxError> {
+    let refname = format!("refs/bridge-factory/{}", new_sandbox_id()?);
+    let timeout = SETUP_TIMEOUT;
+    let created = git(repo, &["update-ref", &refname, base], timeout)?;
+    if !created.success() {
+        return Err(SandboxError::Runtime(format!("git update-ref failed: {}", created.stderr_text())));
+    }
+    let target = path.to_string_lossy().to_string();
+    let bundled = git(repo, &["bundle", "create", "--quiet", &target, &refname], timeout);
+    git(repo, &["update-ref", "-d", &refname], timeout).ok();
+    let bundled = bundled?;
+    if !bundled.success() {
+        return Err(SandboxError::Runtime(format!("git bundle failed: {}", bundled.stderr_text())));
+    }
+    let bytes = std::fs::read(path).map_err(|error| SandboxError::Runtime(error.to_string()))?;
+    std::fs::remove_file(path).ok();
+    if bytes.len() as u64 > MAX_BUNDLE_BYTES {
+        return Err(SandboxError::invalid("repository_too_large", "The repository bundle is larger than 2 GiB."));
+    }
+    Ok(bytes)
 }
 
 /// Factory sandbox provider backed by E2B Firecracker microVMs.
 pub struct E2bSandboxProvider {
     config: Option<E2bConfig>,
     transport: Arc<dyn E2bTransport>,
-    minter: Option<Arc<dyn TokenMinter>>,
     live: Mutex<BTreeMap<String, LiveE2bSandbox>>,
 }
 
 impl E2bSandboxProvider {
     pub fn new(config: Option<E2bConfig>, transport: Arc<dyn E2bTransport>) -> Self {
-        Self { config, transport, minter: None, live: Mutex::default() }
-    }
-
-    pub fn with_minter(mut self, minter: Option<Arc<dyn TokenMinter>>) -> Self {
-        self.minter = minter;
-        self
+        Self { config, transport, live: Mutex::default() }
     }
 
     pub fn from_env(read_env: impl Fn(&str) -> Option<String>) -> Self {
@@ -376,7 +500,7 @@ impl E2bSandboxProvider {
     }
 }
 
-struct UnavailableTransport;
+pub struct UnavailableTransport;
 
 impl E2bTransport for UnavailableTransport {
     fn create_sandbox(&self, _: &E2bConfig, _: &E2bCreateRequest) -> Result<E2bCreatedSandbox, SandboxError> {
@@ -385,7 +509,10 @@ impl E2bTransport for UnavailableTransport {
     fn exec_command(&self, _: &str, _: Option<&str>, _: &ExecSpec, _: &str) -> Result<ProcessOutput, SandboxError> {
         Err(SandboxError::Unavailable { provider: "e2b", reason: "HTTP client could not initialize".into() })
     }
-    fn read_file(&self, _: &str, _: Option<&str>, _: &str) -> Result<Vec<u8>, SandboxError> {
+    fn read_file(&self, _: &str, _: Option<&str>, _: &str, _: u64) -> Result<Vec<u8>, SandboxError> {
+        Err(SandboxError::Unavailable { provider: "e2b", reason: "HTTP client could not initialize".into() })
+    }
+    fn upload_file(&self, _: &str, _: Option<&str>, _: &str, _: Vec<u8>) -> Result<(), SandboxError> {
         Err(SandboxError::Unavailable { provider: "e2b", reason: "HTTP client could not initialize".into() })
     }
     fn delete_sandbox(&self, _: &E2bConfig, _: &str) -> Result<(), SandboxError> {
@@ -411,7 +538,7 @@ impl SandboxProvider for E2bSandboxProvider {
                 checks: vec![PreflightCheck::new(
                     "api_key_set",
                     false,
-                    "Set E2B_API_KEY (or BRIDGE_FACTORY_E2B_API_KEY) to use hosted or self-hosted E2B microVMs.",
+                    "Set BRIDGE_FACTORY_E2B_API_KEY to run Factory tasks in hosted or self-hosted E2B microVMs.",
                 )],
             });
         };
@@ -436,73 +563,84 @@ impl SandboxProvider for E2bSandboxProvider {
         })
     }
 
-    fn prepare(&self, task: &TaskSpec, _egress: &EgressPolicy, secrets: &ScopedSecretGrant) -> Result<SandboxHandle, SandboxError> {
+    fn prepare(&self, task: &TaskSpec, egress: &EgressPolicy, secrets: &ScopedSecretGrant) -> Result<SandboxHandle, SandboxError> {
         let config = self.config.as_ref().ok_or_else(|| SandboxError::Unavailable {
             provider: "e2b",
-            reason: "E2B_API_KEY is not set".into(),
+            reason: "BRIDGE_FACTORY_E2B_API_KEY is not set".into(),
         })?;
+        if secrets.git_token.is_some() {
+            return Err(SandboxError::invalid("token_not_allowed", "An E2B sandbox never holds a Factory GitHub token: the branch comes out as a bundle."));
+        }
+        let repo = task
+            .local_repo
+            .clone()
+            .ok_or_else(|| SandboxError::invalid("no_local_repo", "An E2B sandbox is seeded from a local repository."))?;
+        let base = super::sandbox::resolve_base(&repo, &task.base_ref)?;
+        let staging = std::env::temp_dir().join(format!("bridge-e2b-{}.bundle", new_sandbox_id()?));
+        let bundle = bundle_base(&repo, &base, &staging)?;
+
         let mut metadata = BTreeMap::new();
         metadata.insert("runId".into(), task.run_id.clone());
         metadata.insert("taskId".into(), task.task_id.clone());
         metadata.insert("repo".into(), task.repo.to_string());
         metadata.insert("branch".into(), task.branch.as_str().to_string());
-
+        let (allow_internet_access, network) = e2b_network(egress);
         let created = self.transport.create_sandbox(
             config,
-            &E2bCreateRequest {
-                template_id: config.template_id.clone(),
-                timeout: config.timeout_seconds,
-                metadata,
-            },
+            &E2bCreateRequest { template_id: config.template_id.clone(), timeout: config.timeout_seconds, metadata, allow_internet_access, network },
         )?;
 
         let domain = created.domain.as_deref().unwrap_or(&config.domain);
-        let envd_url = envd_base_url(&created.sandbox_id, domain);
-
         let mut scrub_values = vec![config.api_key.as_str().to_string()];
         if let Some(token) = &created.envd_access_token {
             scrub_values.push(token.clone());
         }
-        if let Some(git_token) = &secrets.git_token {
-            scrub_values.push(git_token.expose().to_string());
-            scrub_values.push(STANDARD.encode(format!("x-access-token:{}", git_token.expose())));
-        }
-        let redactor = Redactor::new(scrub_values);
-
-        let id = created.sandbox_id.clone();
-        let digest = if created.template_id.is_empty() {
-            Some(format!("e2b:{}", config.template_id))
-        } else {
-            Some(format!("e2b:{}", created.template_id))
+        let sandbox = LiveE2bSandbox {
+            envd_url: envd_base_url(&created.sandbox_id, domain),
+            remote_id: created.sandbox_id.clone(),
+            access_token: created.envd_access_token.clone().map(Zeroizing::new),
+            redactor: Redactor::new(scrub_values),
+            repo,
+            base: base.clone(),
+            branch: task.branch.clone(),
         };
 
-        self.live.lock().unwrap_or_else(PoisonError::into_inner).insert(
-            id.clone(),
-            LiveE2bSandbox {
-                remote_id: created.sandbox_id,
-                envd_url,
-                access_token: created.envd_access_token.map(Zeroizing::new),
-                git_token: secrets.git_token.clone(),
-                redactor,
-            },
-        );
+        // Seed the VM; a failure deletes it rather than leaving it billed.
+        let bundle_path = format!("{E2B_BUNDLES}/base.bundle");
+        let seeded = self
+            .transport
+            .upload_file(&sandbox.envd_url, sandbox.access_token.as_deref().map(String::as_str), &bundle_path, bundle)
+            // `git clone` of the bundle would copy nothing: its one ref is
+            // outside refs/heads. Fetch that ref by name instead.
+            .and_then(|()| sandbox.setup(self.transport.as_ref(), &["git", "init", "--quiet", E2B_WORKSPACE], "/home/user"))
+            .and_then(|_| {
+                sandbox.setup(
+                    self.transport.as_ref(),
+                    &["git", "fetch", "--quiet", "--no-tags", &bundle_path, "+refs/bridge-factory/*:refs/bridge-factory/*"],
+                    E2B_WORKSPACE,
+                )
+            })
+            .and_then(|_| sandbox.setup(self.transport.as_ref(), &["git", "checkout", "-q", "-B", task.branch.as_str(), &base], E2B_WORKSPACE))
+            .and_then(|_| sandbox.setup(self.transport.as_ref(), &["git", "config", "user.name", super::sandbox::FALLBACK_COMMITTER.0], E2B_WORKSPACE))
+            .and_then(|_| sandbox.setup(self.transport.as_ref(), &["git", "config", "user.email", super::sandbox::FALLBACK_COMMITTER.1], E2B_WORKSPACE));
+        if let Err(error) = seeded {
+            self.transport.delete_sandbox(config, &created.sandbox_id).ok();
+            return Err(error);
+        }
 
-        Ok(SandboxHandle {
-            id,
-            kind: self.kind(),
-            run_id: task.run_id.clone(),
-            task_id: task.task_id.clone(),
-            sandbox_digest: digest,
-            created_at: Utc::now(),
-        })
+        let id = created.sandbox_id.clone();
+        let template = if created.template_id.is_empty() { &config.template_id } else { &created.template_id };
+        let digest = Some(format!("e2b:{template}"));
+        self.live.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), sandbox);
+        Ok(SandboxHandle { id, kind: self.kind(), run_id: task.run_id.clone(), task_id: task.task_id.clone(), sandbox_digest: digest, created_at: Utc::now() })
     }
 
     fn exec(&self, handle: &SandboxHandle, spec: &ExecSpec) -> Result<ExecOutput, SandboxError> {
         validate_exec(spec)?;
         self.with_live(handle, |sandbox| {
             let cwd = match &spec.workdir {
-                Some(rel) => format!("{WORKSPACE}/{rel}"),
-                None => WORKSPACE.to_string(),
+                Some(rel) => format!("{E2B_WORKSPACE}/{rel}"),
+                None => E2B_WORKSPACE.to_string(),
             };
             let output = self
                 .transport
@@ -517,10 +655,10 @@ impl SandboxProvider for E2bSandboxProvider {
             let mut total = 0u64;
             let mut artifacts = Vec::with_capacity(paths.len());
             for rel in paths {
-                let remote = format!("{WORKSPACE}/{rel}");
+                let remote = format!("{E2B_WORKSPACE}/{rel}");
                 let bytes = self
                     .transport
-                    .read_file(&sandbox.envd_url, sandbox.access_token.as_deref().map(String::as_str), &remote)?;
+                    .read_file(&sandbox.envd_url, sandbox.access_token.as_deref().map(String::as_str), &remote, MAX_ARTIFACT_FILE_BYTES)?;
                 if bytes.len() as u64 > MAX_ARTIFACT_FILE_BYTES {
                     return Err(SandboxError::invalid("artifact_too_large", format!("`{rel}` is larger than 50 MiB.")));
                 }
@@ -534,6 +672,47 @@ impl SandboxProvider for E2bSandboxProvider {
         })
     }
 
+    /// Bundles the task branch inside the VM, downloads it, and fetches only
+    /// that ref into the source repository. A branch with no new commits has
+    /// nothing to bundle and is reported as such, with no ref written.
+    fn export_branch(&self, handle: &SandboxHandle) -> Result<ExportedBranch, SandboxError> {
+        self.with_live(handle, |sandbox| {
+            let transport = self.transport.as_ref();
+            let branch = sandbox.branch.as_str();
+            let refname = format!("refs/heads/{branch}");
+            let head = sandbox.setup(transport, &["git", "rev-parse", "--verify", &refname], E2B_WORKSPACE)?;
+            let head = String::from_utf8_lossy(&head.stdout).trim().to_string();
+            if head.len() < 40 || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(SandboxError::invalid("branch_missing", format!("The VM has no {branch} branch.")));
+            }
+            if head == sandbox.base {
+                return Ok(ExportedBranch { branch: branch.to_string(), head, base: sandbox.base.clone(), commits: 0 });
+            }
+            let out_path = format!("{E2B_BUNDLES}/out.bundle");
+            let not_base = format!("^{}", sandbox.base);
+            sandbox.setup(transport, &["git", "bundle", "create", "--quiet", &out_path, &refname, &not_base], E2B_WORKSPACE)?;
+            let bytes = transport.read_file(&sandbox.envd_url, sandbox.access_token.as_deref().map(String::as_str), &out_path, MAX_BUNDLE_BYTES)?;
+            let local = std::env::temp_dir().join(format!("bridge-e2b-out-{}.bundle", new_sandbox_id()?));
+            std::fs::write(&local, &bytes).map_err(|error| SandboxError::Runtime(error.to_string()))?;
+            let local_str = local.to_string_lossy().to_string();
+            let refspec = format!("+{refname}:{refname}");
+            let fetched = git(
+                &sandbox.repo,
+                &["-c", "fetch.fsckObjects=true", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", &local_str, &refspec],
+                SETUP_TIMEOUT,
+            );
+            std::fs::remove_file(&local).ok();
+            let fetched = fetched?;
+            if !fetched.success() {
+                return Err(SandboxError::Runtime(format!("git fetch from the VM's bundle failed: {}", fetched.stderr_text())));
+            }
+            let range = format!("{}..{head}", sandbox.base);
+            let counted = git(&sandbox.repo, &["rev-list", "--count", &range], SETUP_TIMEOUT)?;
+            let commits = String::from_utf8_lossy(&counted.stdout).trim().parse().unwrap_or(0);
+            Ok(ExportedBranch { branch: branch.to_string(), head, base: sandbox.base.clone(), commits })
+        })
+    }
+
     fn teardown(&self, handle: &SandboxHandle) -> Result<(), SandboxError> {
         let Some(sandbox) = self.live.lock().unwrap_or_else(PoisonError::into_inner).remove(&handle.id) else {
             return Ok(());
@@ -542,11 +721,6 @@ impl SandboxProvider for E2bSandboxProvider {
         if let Some(config) = &self.config {
             if let Err(error) = self.transport.delete_sandbox(config, &sandbox.remote_id) {
                 failures.push(error.to_string());
-            }
-        }
-        if let (Some(minter), Some(token)) = (&self.minter, &sandbox.git_token) {
-            if let Err(error) = minter.revoke(token) {
-                failures.push(format!("revoke git token: {error}"));
             }
         }
         if failures.is_empty() {
@@ -558,187 +732,5 @@ impl SandboxProvider for E2bSandboxProvider {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::factory::git_tokens::{RepoSlug, TaskBranch};
-
-    struct FakeE2bTransport {
-        created: Mutex<Vec<E2bCreateRequest>>,
-        deleted: Mutex<Vec<String>>,
-        files: Mutex<BTreeMap<String, Vec<u8>>>,
-        exec_stdout: Vec<u8>,
-    }
-
-    impl FakeE2bTransport {
-        fn new(exec_stdout: &[u8]) -> Self {
-            let mut files = BTreeMap::new();
-            files.insert(
-                format!("{WORKSPACE}/report.txt"),
-                b"result key=e2b_secret_key_1234567890".to_vec(),
-            );
-            Self {
-                created: Mutex::default(),
-                deleted: Mutex::default(),
-                files: Mutex::new(files),
-                exec_stdout: exec_stdout.to_vec(),
-            }
-        }
-    }
-
-    impl E2bTransport for FakeE2bTransport {
-        fn create_sandbox(&self, _config: &E2bConfig, request: &E2bCreateRequest) -> Result<E2bCreatedSandbox, SandboxError> {
-            self.created.lock().unwrap().push(request.clone());
-            Ok(E2bCreatedSandbox {
-                sandbox_id: "sbx_test_12345".into(),
-                template_id: request.template_id.clone(),
-                envd_access_token: Some("envd_token_super_secret_9876".into()),
-                domain: Some("e2b.app".into()),
-            })
-        }
-
-        fn exec_command(
-            &self,
-            envd_url: &str,
-            access_token: Option<&str>,
-            _spec: &ExecSpec,
-            _cwd: &str,
-        ) -> Result<ProcessOutput, SandboxError> {
-            assert_eq!(envd_url, "https://49983-sbx_test_12345.e2b.app");
-            assert_eq!(access_token, Some("envd_token_super_secret_9876"));
-            Ok(ProcessOutput {
-                status: Some(0),
-                stdout: self.exec_stdout.clone(),
-                stderr: Vec::new(),
-                timed_out: false,
-                truncated: false,
-            })
-        }
-
-        fn read_file(&self, _envd_url: &str, _access_token: Option<&str>, remote_path: &str) -> Result<Vec<u8>, SandboxError> {
-            self.files
-                .lock()
-                .unwrap()
-                .get(remote_path)
-                .cloned()
-                .ok_or_else(|| SandboxError::invalid("invalid_artifact_path", format!("`{remote_path}` not found")))
-        }
-
-        fn delete_sandbox(&self, _config: &E2bConfig, sandbox_id: &str) -> Result<(), SandboxError> {
-            self.deleted.lock().unwrap().push(sandbox_id.to_string());
-            Ok(())
-        }
-    }
-
-    fn task() -> TaskSpec {
-        TaskSpec {
-            owner_id: "o".into(),
-            org_id: None,
-            run_id: "run-1".into(),
-            task_id: "task-1".into(),
-            repo: RepoSlug::parse("acme/widget").unwrap(),
-            base_ref: "main".into(),
-            branch: TaskBranch::new("factory/t1").unwrap(),
-            snapshot: None,
-            local_repo: None,
-        }
-    }
-
-    fn test_config() -> E2bConfig {
-        E2bConfig {
-            api_key: Zeroizing::new("e2b_secret_key_1234567890".into()),
-            api_url: DEFAULT_E2B_API_URL.into(),
-            domain: DEFAULT_E2B_DOMAIN.into(),
-            template_id: DEFAULT_E2B_TEMPLATE.into(),
-            timeout_seconds: DEFAULT_SANDBOX_TIMEOUT_SECS,
-        }
-    }
-
-    #[test]
-    fn preflight_reports_unavailable_without_api_key_and_never_leaks_key() {
-        let unconfigured = E2bSandboxProvider::new(None, Arc::new(FakeE2bTransport::new(b"")));
-        let report = unconfigured.preflight(&PreflightRequest::default()).unwrap();
-        assert_eq!(report.kind, SandboxProviderKind::E2b);
-        assert!(!report.available);
-        assert_eq!(report.vm_isolated, Some(true));
-        assert!(report.egress_enforced);
-
-        let configured = E2bSandboxProvider::new(Some(test_config()), Arc::new(FakeE2bTransport::new(b"")));
-        let report = configured.preflight(&PreflightRequest::default()).unwrap();
-        assert!(report.available);
-        let debug = format!("{report:?}");
-        assert!(!debug.contains("e2b_secret_key_1234567890"));
-    }
-
-    #[test]
-    fn e2b_lifecycle_scrubs_secrets_and_tears_down_idempotently() {
-        let transport = Arc::new(FakeE2bTransport::new(
-            b"ok api=e2b_secret_key_1234567890 envd=envd_token_super_secret_9876",
-        ));
-        let provider = E2bSandboxProvider::new(Some(test_config()), transport.clone());
-
-        let handle = provider.prepare(&task(), &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
-        assert_eq!(handle.id, "sbx_test_12345");
-        assert_eq!(handle.sandbox_digest.as_deref(), Some("e2b:base"));
-
-        let out = provider
-            .exec(&handle, &ExecSpec { argv: vec!["cargo".into(), "test".into()], timeout: Duration::from_secs(30), ..Default::default() })
-            .unwrap();
-        assert_eq!(out.exit_code, Some(0));
-        assert!(!out.stdout.contains("e2b_secret_key_1234567890"));
-        assert!(!out.stdout.contains("envd_token_super_secret_9876"));
-        assert_eq!(out.redactions, 2);
-
-        let artifacts = provider.collect_artifacts(&handle, &["report.txt".into()]).unwrap();
-        assert_eq!(artifacts.len(), 1);
-        assert!(!String::from_utf8_lossy(&artifacts[0].bytes).contains("e2b_secret_key_1234567890"));
-        assert_eq!(artifacts[0].redactions, 1);
-
-        provider.teardown(&handle).unwrap();
-        provider.teardown(&handle).unwrap();
-        assert_eq!(*transport.deleted.lock().unwrap(), vec!["sbx_test_12345"]);
-        assert!(provider.live_ids().is_empty());
-    }
-
-    #[test]
-    fn connect_rpc_stream_decoder_parses_stdout_stderr_and_exit_code() {
-        let f1 = encode_connect_frame(
-            &serde_json::to_vec(&json!({"event": {"data": {"stdout": STANDARD.encode("hello\n")}}})).unwrap(),
-        )
-        .unwrap();
-        let f2 = encode_connect_frame(
-            &serde_json::to_vec(&json!({"event": {"data": {"stderr": STANDARD.encode("warn\n")}}})).unwrap(),
-        )
-        .unwrap();
-        let f3 = encode_connect_frame(&serde_json::to_vec(&json!({"event": {"end": {"exitCode": 0}}})).unwrap()).unwrap();
-        let mut end_frame = vec![0x02];
-        end_frame.extend_from_slice(&2u32.to_be_bytes());
-        end_frame.extend_from_slice(b"{}");
-
-        let mut stream = Vec::new();
-        stream.extend_from_slice(&f1);
-        stream.extend_from_slice(&f2);
-        stream.extend_from_slice(&f3);
-        stream.extend_from_slice(&end_frame);
-
-        let output = decode_connect_process_stream(&stream, 1024).unwrap();
-        assert_eq!(output.status, Some(0));
-        assert_eq!(output.stdout, b"hello\n");
-        assert_eq!(output.stderr, b"warn\n");
-        assert!(!output.truncated);
-    }
-
-    #[test]
-    fn config_reads_self_hosted_overrides_from_env() {
-        let env = |k: &str| match k {
-            "BRIDGE_FACTORY_E2B_API_KEY" => Some("key_hosted_123456".into()),
-            "BRIDGE_FACTORY_E2B_API_URL" => Some("https://sandboxes.bridge.dev/".into()),
-            "BRIDGE_FACTORY_E2B_DOMAIN" => Some("sandboxes.bridge.dev".into()),
-            "BRIDGE_FACTORY_E2B_TEMPLATE" => Some("bridge-node-rust".into()),
-            _ => None,
-        };
-        let config = E2bConfig::from_env(env).unwrap();
-        assert_eq!(config.api_url, "https://sandboxes.bridge.dev");
-        assert_eq!(config.domain, "sandboxes.bridge.dev");
-        assert_eq!(config.template_id, "bridge-node-rust");
-    }
-}
+#[path = "sandbox_e2b_tests.rs"]
+mod tests;
