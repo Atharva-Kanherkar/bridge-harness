@@ -355,13 +355,32 @@ final class EverywhereController {
     /// The person paused. Ask for a suggestion if the caret ends a word in a field Everywhere may read.
     func considerSuggesting() {
         // Not over text Tab twice just wrote: Esc there takes the text back.
-        guard current == nil, pending == nil, !router.undoOpen, active, let field = focusedField(), readable(field),
-              let text = field.read(), text.selection.length == 0,
-              EverywhereText.caretAtWordEnd(before: text.before, after: text.after),
-              field.caretRect() != nil else { return }
+        guard current == nil, pending == nil, !router.undoOpen, active else { return }
+        guard let field = focusedField() else {
+            noteTry(NSWorkspace.shared.frontmostApplication?.localizedName ?? "", .noField)
+            return
+        }
+        guard readable(field) else {
+            noteTry(field.appName, .notRead)
+            return
+        }
+        guard let text = field.read() else {
+            noteTry(field.appName, .noField)
+            return
+        }
+        guard text.selection.length == 0, EverywhereText.caretAtWordEnd(before: text.before, after: text.after) else { return }
+        guard field.caretRect() != nil else {
+            noteTry(field.appName, .noCaret)
+            return
+        }
         if quietSignature == text.signature { return }
         quietSignature = nil
         request(.continue, field: field, text: text, fullText: nil)
+    }
+
+    /// What Settings shows under the status line: the app and what happened, never text.
+    private func noteTry(_ app: String, _ outcome: EverywhereLastTry.Outcome, detail: String? = nil) {
+        EverywhereStatus.lastTry = EverywhereLastTry(app: app, outcome: outcome, detail: detail, at: Date())
     }
 
     private func request(_ mode: EverywhereMode, field: EverywhereField, text: FieldText, fullText: String?) {
@@ -398,6 +417,8 @@ final class EverywhereController {
         case .failure(let error):
             lastError = error.message
             log.append("error")
+            // A newer request overtook this one: nothing went wrong.
+            if error.message != Self.superseded { noteTry(pending.field.appName, .error, detail: error.message) }
             return
         }
         // A reply for text that is no longer there is dropped.
@@ -407,8 +428,10 @@ final class EverywhereController {
         }
         guard !reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             log.append("empty")
+            noteTry(pending.field.appName, .nothingToSuggest)
             return
         }
+        noteTry(pending.field.appName, .suggested)
         if pending.mode == .continue {
             current = Suggestion(assistId: reply.assistId, field: pending.field, remaining: reply.text, accepted: "", sources: reply.sources)
             showCurrent()
@@ -417,8 +440,12 @@ final class EverywhereController {
         }
     }
 
+    /// The host's refusal for a suggestion a newer one overtook (`bridge_everywhere::SUPERSEDED`).
+    static let superseded = "A newer suggestion was asked for."
+
     private func showCurrent() {
         guard let current, let caret = current.field.caretRect() else {
+            if let current, current.accepted.isEmpty { noteTry(current.field.appName, .noCaret) }
             overlay.hide()
             return
         }
@@ -605,9 +632,15 @@ final class EverywhereController {
 enum EverywhereStatus {
     private static let lock = NSLock()
     private static var _running = false
+    private static var _lastTry: EverywhereLastTry?
 
     static var running: Bool {
         get { lock.lock(); defer { lock.unlock() }; return _running }
         set { lock.lock(); _running = newValue; lock.unlock() }
+    }
+
+    static var lastTry: EverywhereLastTry? {
+        get { lock.lock(); defer { lock.unlock() }; return _lastTry }
+        set { lock.lock(); _lastTry = newValue; lock.unlock() }
     }
 }

@@ -171,7 +171,7 @@ pub fn busy_reply(raw: &[u8]) -> Option<Reply> {
 }
 
 /// What Settings → Everywhere shows about the native layer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeStatus {
     /// This build has a native layer (macOS).
@@ -180,13 +180,36 @@ pub struct NativeStatus {
     pub accessibility: bool,
     /// The key watcher is running in other apps.
     pub running: bool,
+    /// The native layer's last try to help, since Bridge started.
+    pub last_try: Option<LastTry>,
 }
 
-pub const UNSUPPORTED: NativeStatus = NativeStatus { supported: false, accessibility: false, running: false };
+/// The native layer's last try to help in another app (or the practice
+/// field): why nothing appeared. The app's name and what happened; never any
+/// draft text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastTry {
+    pub app: String,
+    /// `suggested`, `nothing_to_suggest`, `no_field`, `no_caret`, `not_read` or `error`.
+    pub outcome: String,
+    /// An error's message.
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// Milliseconds since 1970.
+    pub at_ms: i64,
+}
+
+pub const UNSUPPORTED: NativeStatus = NativeStatus { supported: false, accessibility: false, running: false, last_try: None };
+
+/// The native layer writes its last try as JSON; anything else reads as none.
+pub fn parse_last_try(bytes: &[u8]) -> Option<LastTry> {
+    serde_json::from_slice(bytes).ok()
+}
 
 #[cfg(target_os = "macos")]
 mod native {
-    use super::{answer, busy_reply, Backend, NativeStatus, Slots};
+    use super::{answer, busy_reply, parse_last_try, Backend, LastTry, NativeStatus, Slots};
     use std::ffi::{c_char, c_void, CStr};
     use std::sync::{Arc, OnceLock};
 
@@ -197,6 +220,7 @@ mod native {
         fn bridge_everywhere_accessibility() -> bool;
         fn bridge_everywhere_request_access() -> bool;
         fn bridge_everywhere_running() -> bool;
+        fn bridge_everywhere_last_try(buffer: *mut u8, capacity: usize) -> usize;
         fn bridge_everywhere_open_practice() -> bool;
         fn bridge_everywhere_stop();
         fn bridge_everywhere_schedule(callback: extern "C" fn(*mut c_void), context: *mut c_void);
@@ -268,7 +292,15 @@ mod native {
             supported: true,
             accessibility: unsafe { bridge_everywhere_accessibility() },
             running: unsafe { bridge_everywhere_running() },
+            last_try: last_try(),
         }
+    }
+
+    fn last_try() -> Option<LastTry> {
+        // An app name and an error cut to 300 characters fit with room to spare.
+        let mut buffer = vec![0u8; 4096];
+        let written = unsafe { bridge_everywhere_last_try(buffer.as_mut_ptr(), buffer.len()) };
+        buffer.get(..written).filter(|bytes| !bytes.is_empty()).and_then(parse_last_try)
     }
 
     pub fn request_access() -> NativeStatus {
@@ -527,6 +559,21 @@ mod tests {
     fn off_macos_there_is_no_native_layer() {
         let status = status();
         assert_eq!(status.supported, cfg!(target_os = "macos"));
-        assert_eq!(serde_json::to_value(UNSUPPORTED).unwrap(), json!({ "supported": false, "accessibility": false, "running": false }));
+        assert_eq!(serde_json::to_value(UNSUPPORTED).unwrap(), json!({ "supported": false, "accessibility": false, "running": false, "lastTry": null }));
+    }
+
+    #[test]
+    fn the_last_try_reaches_settings_with_no_text_in_it() {
+        let tried = parse_last_try(br#"{"app":"Mail","outcome":"no_caret","atMs":1796472000000}"#).unwrap();
+        assert_eq!(tried, LastTry { app: "Mail".into(), outcome: "no_caret".into(), detail: None, at_ms: 1_796_472_000_000 });
+        let status = NativeStatus { supported: true, accessibility: true, running: true, last_try: Some(tried) };
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            json!({ "supported": true, "accessibility": true, "running": true, "lastTry": { "app": "Mail", "outcome": "no_caret", "detail": null, "atMs": 1_796_472_000_000_i64 } })
+        );
+        let failed = parse_last_try(br#"{"app":"Slack","outcome":"error","detail":"rate_limit","atMs":1}"#).unwrap();
+        assert_eq!(failed.detail.as_deref(), Some("rate_limit"));
+        assert_eq!(parse_last_try(b""), None, "nothing written is no last try");
+        assert_eq!(parse_last_try(br#"{"app":"Mail"}"#), None, "a partial record is no last try");
     }
 }

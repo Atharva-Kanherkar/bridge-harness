@@ -26,9 +26,38 @@ export type EverywhereNativeStatus = {
   accessibility: boolean;
   /** The key watcher and overlay are running. */
   running: boolean;
+  /** The native layer's last try to help since Bridge started: why nothing appeared. */
+  lastTry: EverywhereLastTry | null;
 };
 
-export const NATIVE_UNSUPPORTED: EverywhereNativeStatus = { supported: false, accessibility: false, running: false };
+export type EverywhereLastTryOutcome = "suggested" | "nothing_to_suggest" | "no_field" | "no_caret" | "not_read" | "error";
+
+/** The last time the person paused in another app (or the practice field). Never any draft text. */
+export type EverywhereLastTry = {
+  app: string;
+  outcome: EverywhereLastTryOutcome;
+  /** An error's message. */
+  detail: string | null;
+  /** Milliseconds since 1970. */
+  atMs: number;
+};
+
+export const NATIVE_UNSUPPORTED: EverywhereNativeStatus = { supported: false, accessibility: false, running: false, lastTry: null };
+
+export const LAST_TRY_LABEL: Record<EverywhereLastTryOutcome, string> = {
+  suggested: "suggested",
+  nothing_to_suggest: "nothing to suggest",
+  no_field: "no text field here",
+  no_caret: "caret position unknown",
+  not_read: "Everywhere does not read this app",
+  error: "error",
+};
+
+/** "Mail · no text field here", "Slack · error: rate_limit". An outcome this page does not know reads as itself. */
+export function lastTryWords(last: EverywhereLastTry): string {
+  const words = LAST_TRY_LABEL[last.outcome] ?? String(last.outcome).replaceAll("_", " ");
+  return `${last.app} · ${last.outcome === "error" && last.detail ? `${words}: ${last.detail}` : words}`;
+}
 
 /** "45 min", "1 h 20 min", "2 h". Under a minute reads as "1 min". */
 export function formatMinutes(minutes: number): string {

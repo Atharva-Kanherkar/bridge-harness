@@ -233,6 +233,24 @@ do {
     check(access.shouldAsk(pid: 500, readable: true, electron: electron(true), own: 1), "a process number that comes back after a quit is asked again")
 }
 
+// MARK: Why nothing appeared: the last try
+
+do {
+    let noon = Date(timeIntervalSince1970: 1_796_472_000)
+    let tried = EverywhereLastTry(app: "Mail", outcome: .noCaret, at: noon)
+    let object = (try? JSONSerialization.jsonObject(with: tried.json ?? Data())) as? [String: Any] ?? [:]
+    check(object["app"] as? String == "Mail" && object["outcome"] as? String == "no_caret" && (object["atMs"] as? NSNumber)?.int64Value == 1_796_472_000_000, "the last try's JSON names the app, the outcome and when")
+    check(object["detail"] == nil && Set(object.keys) == ["app", "outcome", "atMs"], "nothing else: no draft text has a place in it")
+    let words = ["suggested", "nothing_to_suggest", "no_field", "no_caret", "not_read", "error"]
+    check(words.allSatisfy { EverywhereLastTry.Outcome(rawValue: $0) != nil }, "every outcome Settings words has a native twin")
+    let failed = EverywhereLastTry(app: "", outcome: .error, detail: String(repeating: "x", count: 900), at: noon)
+    check(failed.app == "Unknown app" && failed.detail?.count == EverywhereLastTry.detailLimit, "an error's message is cut short, and an app always has a name")
+    let decoded = try? JSONDecoder().decode(EverywhereLastTry.self, from: failed.json ?? Data())
+    check(decoded == failed, "the last try round-trips")
+    let lib = scanned.first { $0.hasSuffix("src/lib.rs") }.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) } ?? ""
+    check(lib.contains("pub const SUPERSEDED: &str = \"\(EverywhereController.superseded)\";"), "an overtaken suggestion is the host's own refusal, not an error to show")
+}
+
 // MARK: The policy mirror agrees with core
 
 do {
