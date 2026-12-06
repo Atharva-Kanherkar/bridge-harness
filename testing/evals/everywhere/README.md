@@ -16,7 +16,7 @@ cargo test -p bridge-core --lib everywhere::eval
 
 ## Live: the real pipeline on the real model
 
-`cases.json` holds 44 cases. Each one seeds a scratch database (remembered
+`cases.json` holds 47 cases. Each one seeds a scratch database (remembered
 activity, Bridge memory, connector inbox items, writing samples), runs one
 request through the production entry points (`everywhere_complete`,
 `everywhere_ask`, or the session naming tick) on the person's harness model,
