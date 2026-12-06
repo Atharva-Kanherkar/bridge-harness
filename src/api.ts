@@ -49,7 +49,7 @@ import type { CreateDatabaseParams, CreatePageParams, DatabaseQueryResult, Delet
 import { mockCaptureNote, mockCreateDatabase, mockCreatePage, mockDeleteNote, mockDeleteView, mockQueryDatabase, mockSaveView, mockUpdateSchema, mockEditPage, mockExtractTasks, mockFinishAsset, mockListNotes, mockNotesSettings, mockPageHistory, mockPutAssetPart, mockReadAsset, mockReadPage, mockReadVersion, mockRestoreVersion, mockSaveNotesSettings, mockSplitItem, mockStructureNote, mockUpdateNote, onMockNotesPageChanged, onMockNotesPassProgress } from "./notesMock";
 import { deriveRecallStats, type PacketInjection } from "./memoryStats";
 import { mockAddTrailMember, mockCarryTrailBrief, mockCreateTrail, mockListTrailCandidates, mockListTrails, mockPreviewTrailBrief, mockReadTrail, mockRemoveTrailMember, mockUpdateTrail, onMockTrailsChanged } from "./trailsMock";
-import type { AnalyticsGetParams, AnalyticsGetResult, AttestationVerifyResult, AuditExportParams, AuditExportResult, BlueprintApproveResult, ConfigValidateResult, SignalSubmitParams, SignalSubmitResult, MergeEligibilityParams, MergeEligibilityResult, WatchAlertParams, WatchAlertResult, LessonSubmitParams, LessonSubmitResult, LessonsListResult, DecisionResolveResult, EvidenceGetResult, EvidenceLinkResult, FactoryDecisionResult, FactoryRunResult, InboxResult, ProofGetResult, RunCockpitResult, TaskLogResult, VerificationGetResult } from "./protocol/generated/protocol";
+import type { AnalyticsGetParams, AnalyticsGetResult, AttestationVerifyResult, AuditExportParams, AuditExportResult, BlueprintApproveResult, ConfigValidateResult, FactoryRevisionKind, ProposalCheckResult, ProposalInstructionsResult, SignalSubmitParams, SignalSubmitResult, MergeEligibilityParams, MergeEligibilityResult, WatchAlertParams, WatchAlertResult, LessonSubmitParams, LessonSubmitResult, LessonsListResult, DecisionResolveResult, EvidenceGetResult, EvidenceLinkResult, FactoryDecisionResult, FactoryRunResult, InboxResult, ProofGetResult, RunCockpitResult, TaskLogResult, VerificationGetResult } from "./protocol/generated/protocol";
 import type { AddTrailMemberResult, CarryTrailBriefResult, CreateTrailResult, ListTrailCandidatesResult, ListTrailsResult, PreviewTrailBriefResult, ReadTrailResult, RemoveTrailMemberResult, TrailMemberKind, TrailMemberRef, UpdateTrailResult } from "./protocol/generated/protocol";
 import type { TrailsChangedPayload } from "./trails";
 import { mockDeletePersonalApp, mockListApps, mockSetAppEnabled, mockSetAppPinned, onMockAppsChanged, type MockBadgeCounts } from "./appsMock";
@@ -2750,6 +2750,12 @@ export const bridgeApi = {
   /** Check a `.bridge/factory.toml` against the organization's locked rules; stores nothing. */
   factoryConfigValidate: (text: string): Promise<ConfigValidateResult> =>
     hasBackend() ? call("factory/config_validate", { text }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  /** Read a model's prototype take or Blueprint reply as recording it would, with every repair and problem; stores nothing. */
+  factoryProposalCheck: (kind: FactoryRevisionKind, reply: string): Promise<ProposalCheckResult> =>
+    hasBackend() ? call("factory/proposal_check", { kind, reply }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
+  /** The generated instructions for writing a prototype take or Blueprint, with one complete example. */
+  factoryProposalInstructions: (kind: FactoryRevisionKind): Promise<ProposalInstructionsResult> =>
+    hasBackend() ? call("factory/proposal_instructions", { kind }) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),
   /** Hand Factory an engineering signal: coalesced by subject, deferred past the project's limits, else a run starts. */
   factorySignalSubmit: (params: SignalSubmitParams): Promise<SignalSubmitResult> =>
     hasBackend() ? call("factory/signal_submit", params) : Promise.reject(new Error(FACTORY_NEEDS_DAEMON)),

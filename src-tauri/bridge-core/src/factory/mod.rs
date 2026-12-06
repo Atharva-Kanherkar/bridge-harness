@@ -37,6 +37,7 @@ pub mod machine;
 pub mod org_policy;
 pub mod policy_merge;
 pub mod proof;
+pub mod proposal;
 pub mod roles;
 pub mod routing;
 pub mod runner_agent;

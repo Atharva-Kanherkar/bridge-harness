@@ -301,6 +301,20 @@ pub fn dispatch(
             let p: wire::ConfigValidateParams = decode(method, params)?;
             reply_factory(api::factory_config_validate(core, &p))
         }
+        MethodName::CheckFactoryProposal => {
+            let p: wire::ProposalCheckParams = decode(method, params)?;
+            if p.reply.len() > wire::MAX_FACTORY_PROPOSAL_REPLY_BYTES {
+                return Err(RpcError::new(
+                    ErrorCode::InvalidParams,
+                    format!("invalid params for {}: reply is over {} bytes", method.as_str(), wire::MAX_FACTORY_PROPOSAL_REPLY_BYTES),
+                ));
+            }
+            reply_factory(api::factory_proposal_check(&p))
+        }
+        MethodName::ReadFactoryProposalInstructions => {
+            let p: wire::ProposalInstructionsParams = decode(method, params)?;
+            encode(api::factory_proposal_instructions(&p))
+        }
         MethodName::SubmitFactorySignal => {
             let p: wire::SignalSubmitParams = decode(method, params)?;
             reply_factory(api::factory_signal_submit(core, &p))
@@ -2401,6 +2415,44 @@ mod tests {
         assert!(dispatch(&core, MethodName::ValidateFactoryConfig, Some(json!({"text": "", "path": "x"}))).is_err());
         let exported = dispatch(&core, MethodName::ExportFactoryAudit, Some(json!({"format": "jsonl"}))).unwrap();
         assert_eq!(exported["events"], 0, "checking a file is not audited: it changes nothing");
+    }
+
+    #[test]
+    fn proposals_are_checked_without_storing_anything() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        // A reply with small mistakes reads, with every repair named.
+        let body = json!({"blueprint": {"title": "T", "goal": "G", "summary": "S",
+            "tasks": [{"key": "Data Base", "title": "D", "risk": "Low"}, {"key": "api", "title": "A", "risk": "low", "deps": ["data base"]}]}});
+        let repaired = dispatch(&core, MethodName::CheckFactoryProposal, Some(json!({"kind": "blueprint", "reply": format!("```json\n{body}\n```")}))).unwrap();
+        assert_eq!(repaired["valid"], true, "{repaired}");
+        assert_eq!(repaired["document"]["tasks"][1]["dependsOn"], json!(["data-base"]));
+        assert!(repaired["sha256"].as_str().is_some_and(|sha| sha.len() == 64));
+        let codes: Vec<&str> = repaired["repairs"].as_array().unwrap().iter().filter_map(|note| note["code"].as_str()).collect();
+        for code in ["unlabelled_fence", "unwrapped", "version_defaulted", "task_key_slugged", "enum_case", "key_renamed", "dependency_matched"] {
+            assert!(codes.contains(&code), "{code} in {codes:?}");
+        }
+        assert!(repaired.get("repairPrompt").is_none());
+        // What can't be read comes back all at once, with the prompt.
+        let refused = dispatch(&core, MethodName::CheckFactoryProposal, Some(json!({"kind": "prototypeTake", "reply": "```bridge-factory-prototype\n{\"title\": \"\"}\n```"}))).unwrap();
+        assert_eq!(refused["valid"], false);
+        let paths: Vec<&str> = refused["problems"].as_array().unwrap().iter().filter_map(|note| note["path"].as_str()).collect();
+        assert_eq!(paths, ["summary", "approach", "estimatedTasks", "title"]);
+        assert!(refused["repairPrompt"].as_str().unwrap().contains("- title: title is empty."), "{refused}");
+        // Over the limit, or with an unknown field, the params are refused.
+        let huge = "x".repeat(wire::MAX_FACTORY_PROPOSAL_REPLY_BYTES + 1);
+        let error = dispatch(&core, MethodName::CheckFactoryProposal, Some(json!({"kind": "blueprint", "reply": huge}))).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams.code());
+        let error = dispatch(&core, MethodName::CheckFactoryProposal, Some(json!({"kind": "blueprint", "reply": "", "record": true}))).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams.code());
+        // Instructions for both kinds, each with its fence.
+        for (kind, fence) in [("blueprint", "bridge-factory-blueprint"), ("prototypeTake", "bridge-factory-prototype")] {
+            let answer = dispatch(&core, MethodName::ReadFactoryProposalInstructions, Some(json!({"kind": kind}))).unwrap();
+            assert_eq!(answer["fence"], fence);
+            assert!(answer["instructions"].as_str().unwrap().contains(&format!("```{fence}\n{{")), "{answer}");
+        }
+        let exported = dispatch(&core, MethodName::ExportFactoryAudit, Some(json!({"format": "jsonl"}))).unwrap();
+        assert_eq!(exported["events"], 0, "checking a proposal is not audited: it changes nothing");
     }
 
     #[test]

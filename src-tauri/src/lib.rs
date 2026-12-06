@@ -582,6 +582,19 @@ async fn decision_escalate(decision_id: String, state: State<'_, Arc<BridgeCore>
 }
 
 #[tauri::command]
+async fn proposal_check(kind: wire::FactoryRevisionKind, reply: String) -> Result<wire::ProposalCheckResult, BridgeError> {
+    if reply.len() > wire::MAX_FACTORY_PROPOSAL_REPLY_BYTES {
+        return Err(BridgeError::Invalid(format!("The reply is over {} bytes.", wire::MAX_FACTORY_PROPOSAL_REPLY_BYTES)));
+    }
+    blocking("check a factory proposal", move || api::factory_proposal_check(&wire::ProposalCheckParams { kind, reply }).map_err(BridgeError::from)).await
+}
+
+#[tauri::command]
+async fn proposal_instructions(kind: wire::FactoryRevisionKind) -> Result<wire::ProposalInstructionsResult, BridgeError> {
+    Ok(api::factory_proposal_instructions(&wire::ProposalInstructionsParams { kind }))
+}
+
+#[tauri::command]
 async fn config_validate(text: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::ConfigValidateResult, BridgeError> {
     let core = state.inner().clone();
     blocking("check a factory file", move || api::factory_config_validate(&core, &wire::ConfigValidateParams { text }).map_err(BridgeError::from)).await
@@ -5015,6 +5028,8 @@ pub fn run() -> i32 {
             analytics_get,
             audit_export,
             config_validate,
+            proposal_check,
+            proposal_instructions,
             signal_submit,
             merge_eligibility,
             watch_alert,

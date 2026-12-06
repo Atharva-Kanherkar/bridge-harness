@@ -433,6 +433,24 @@ can raise a tier, open egress or skip an approval.
 | `factory/lesson_submit` | `{ repoId, projectId?, reply }` → `{ lesson?, refused?, message? }`. `reply` carries one `bridge-factory-lesson` fenced JSON block `{ title, kind, body, cites, change }`, `kind` one of `taste_rule` (`{ verb: prefer\|avoid, rule }`), `gate` (`{ name, kind: deterministic\|specialist, command?\|reviewer?, appliesTo? }`) or `path_rule` (`{ glob, maxTier, riskClass?, requiredApprovers? }`). Refused `invalid_lesson`, `ungrounded` (no cites), `invented_citation` (a cite that is not the owner's `verification_failed` audit event for `repoId`), `widens_permissions` (raising a path's tier against `projectId`'s factory file or lowering its risk, removing a gate, a gate of another kind, any egress key, `ciRequired` or `crossFamilyVerification` false, a budget above the file's, a taste rule that does not prefer or avoid), `duplicate` (the same change, keys in any order) or `daily_cap` (3 accepted per repository per UTC day). Accepted: stored `proposed` with outbox `open_lesson_pr`, which opens a pull request adding `.bridge/lessons/<id>.md` on `bridge/lesson-<id>`; nothing is applied. Audited `lesson_proposed`, `lesson_refused`, `lesson_pr_opened` |
 | `factory/lessons_list` | `{ repoId }` → `{ lessons, recurring: [{ dimension, summary, taskIds, eventIds }] }`. `recurring` groups the repository's recent `verification_failed` events (written when verification sends a task back, holdouts only by their symptom) by dimension and normalized summary, kept when seen on at least 2 tasks |
 
+## Bridge Factory model contract (1.94)
+
+How a model's prototype take or Blueprint is read
+(`bridge_core::factory::proposal`; contract in
+`testing/feat-factory-p9-model-contract.md`). Syntax a model gets wrong is
+repaired when it has one reading, every repair is reported, and everything
+else comes back at once with a repair prompt. A repair never decides
+anything: unknown fields never reach the pinned JSON, and a missing risk
+reads as `high`. Recording an agent's reply (`factory::record_agent_reply`)
+reads it the same way, keeps the repairs in its `revision_recorded` audit
+event, and refuses with the repair prompt as its message. Bridge's MCP server offers the same check
+as the `factory_check_proposal` tool when started with `BRIDGE_MCP_FACTORY=1`.
+
+| Method | Answers |
+| --- | --- |
+| `factory/proposal_check` | `{ kind: "prototypeTake" \| "blueprint", reply }` → `{ valid, repairs: [{ path, code, message }], problems: [...], sha256?, document?, repairPrompt? }`. Reads a model's reply the way recording it does: the block is found forgivingly (a loose fence label, a lone `json` block, a bare object, an unclosed fence), comments and trailing commas are dropped, field spellings and aliases are matched, unknown fields are dropped, a missing risk reads as `high`, and dependencies are matched by key, original key, spelling or a unique title. Every repair and every problem comes back at its JSON path, with the repair prompt to send the model. `reply` over 512 KiB is refused `-32602`. Stores nothing (1.94) |
+| `factory/proposal_instructions` | `{ kind }` → `{ fence, instructions }`: the generated instructions for writing a prototype take or Blueprint, every field with its limits and one complete example (1.94) |
+
 ## Clients
 
 **`bridge-client`** (`src-tauri/bridge-client/`) is the shared Rust client:

@@ -482,6 +482,8 @@ typed_methods![
     (ReportFactoryWatchAlert, WatchAlertParams, WatchAlertResult),
     (SubmitFactoryLesson, LessonSubmitParams, LessonSubmitResult),
     (ListFactoryLessons, LessonsListParams, LessonsListResult),
+    (CheckFactoryProposal, ProposalCheckParams, ProposalCheckResult),
+    (ReadFactoryProposalInstructions, ProposalInstructionsParams, ProposalInstructionsResult),
     // notes
     // outgoing: drafted messages for a person or a place
     (ListOutgoing, ListOutgoingParams, ListOutgoingResult),

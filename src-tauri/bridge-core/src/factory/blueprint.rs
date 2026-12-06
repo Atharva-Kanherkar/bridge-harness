@@ -1,12 +1,13 @@
-//! Strict parsing of what agents propose: prototype takes and Blueprints.
+//! What agents propose: prototype takes and Blueprints.
 //!
-//! An agent's reply crosses into the Factory only as one fenced JSON block
-//! whose info string is exactly [`PROTOTYPE_FENCE`] or [`BLUEPRINT_FENCE`].
-//! Prose around the block is ignored. The JSON is parsed into structs that
-//! refuse unknown fields at every level, then validated: task keys, the
-//! dependency graph (closed and acyclic), sizes. A document that passes is
-//! re-serialized as canonical JSON and pinned by its SHA-256, so the hash
-//! does not depend on the agent's key order or whitespace.
+//! An agent's reply crosses into the Factory as one fenced JSON block whose
+//! info string names [`PROTOTYPE_FENCE`] or [`BLUEPRINT_FENCE`]. Prose around
+//! the block is ignored. [`super::proposal`] reads the block forgivingly and
+//! reports what it repaired; this module holds the typed documents, which
+//! refuse unknown fields at every level, and their validation: task keys,
+//! the dependency graph (closed and acyclic), sizes. A document that passes
+//! is re-serialized as canonical JSON and pinned by its SHA-256, so the hash
+//! does not depend on the agent's key order, whitespace or spelling.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -123,6 +124,9 @@ pub enum BlueprintError {
     InvalidRepo { task: String, repo: String },
     #[error("estimatedTasks is {count}; the most a Blueprint may have is {MAX_TASKS}.")]
     TooManyEstimatedTasks { count: u32 },
+    /// A refusal from reading a reply, with its own code and message.
+    #[error("{message}")]
+    Refused { code: &'static str, message: String },
 }
 
 fn cycle_text(cycle: &[String]) -> String {
@@ -156,6 +160,7 @@ impl BlueprintError {
             Self::CyclicDependencies { .. } => "cyclic_dependencies",
             Self::InvalidRepo { .. } => "invalid_repo",
             Self::TooManyEstimatedTasks { .. } => "too_many_estimated_tasks",
+            Self::Refused { code, .. } => code,
         }
     }
 }
@@ -166,54 +171,10 @@ impl From<BlueprintError> for crate::BridgeError {
     }
 }
 
-/// The body of the one block in `text` whose info string is exactly `fence`.
+/// The body of the one block in `text` that holds the `fence` document. See
+/// [`super::proposal::locate_block`] for what it forgives.
 pub fn extract_block<'a>(text: &'a str, fence: &'static str) -> Result<&'a str, BlueprintError> {
-    let mut found: Vec<&str> = Vec::new();
-    let mut offset = 0usize;
-    let mut open: Option<(char, usize, bool, usize)> = None; // marker, run length, ours, body start
-    for line in text.split_inclusive('\n') {
-        let line_start = offset;
-        offset += line.len();
-        let content = line.trim_end_matches(['\n', '\r']);
-        let indent = content.len() - content.trim_start_matches(' ').len();
-        if indent > 3 {
-            continue;
-        }
-        let trimmed = &content[indent..];
-        let Some(marker) = trimmed.chars().next().filter(|c| *c == '`' || *c == '~') else {
-            continue;
-        };
-        let run = trimmed.chars().take_while(|c| *c == marker).count();
-        if run < 3 {
-            continue;
-        }
-        let rest = &trimmed[run..];
-        match open {
-            None => {
-                // A backtick fence's info string may not contain a backtick.
-                if marker == '`' && rest.contains('`') {
-                    continue;
-                }
-                open = Some((marker, run, rest.trim() == fence, offset));
-            }
-            Some((open_marker, open_run, ours, body_start)) => {
-                if marker == open_marker && run >= open_run && rest.trim().is_empty() {
-                    if ours {
-                        found.push(&text[body_start..line_start]);
-                    }
-                    open = None;
-                }
-            }
-        }
-    }
-    if let Some((_, _, true, _)) = open {
-        return Err(BlueprintError::UnclosedBlock { fence });
-    }
-    match found.len() {
-        0 => Err(BlueprintError::MissingBlock { fence }),
-        1 => Ok(found[0]),
-        count => Err(BlueprintError::AmbiguousBlock { fence, count }),
-    }
+    super::proposal::locate_block(text, fence).map(|located| located.body)
 }
 
 fn parse_json<T: DeserializeOwned>(body: &str) -> Result<T, BlueprintError> {
@@ -230,31 +191,32 @@ fn parse_json<T: DeserializeOwned>(body: &str) -> Result<T, BlueprintError> {
     })
 }
 
-fn check_text(field: &str, value: &str, required: bool, max: usize) -> Result<(), BlueprintError> {
+/// Problems found while validating, each at its JSON path.
+pub type Problems = Vec<(String, BlueprintError)>;
+
+/// `label` names the field in the message (`tasks.api.title`); `path` places
+/// it in the document (`tasks[0].title`).
+fn check_text(problems: &mut Problems, path: &str, label: &str, value: &str, required: bool, max: usize) {
     if required && value.trim().is_empty() {
-        return Err(BlueprintError::EmptyText { field: field.into() });
+        problems.push((path.into(), BlueprintError::EmptyText { field: label.into() }));
+    } else if value.chars().count() > max {
+        problems.push((path.into(), BlueprintError::TextTooLong { field: label.into(), max }));
     }
-    if value.chars().count() > max {
-        return Err(BlueprintError::TextTooLong { field: field.into(), max });
-    }
-    Ok(())
 }
 
-fn check_list(field: &str, items: &[String]) -> Result<(), BlueprintError> {
+fn check_list(problems: &mut Problems, path: &str, label: &str, items: &[String]) {
     if items.len() > MAX_LIST_ITEMS {
-        return Err(BlueprintError::TooManyItems { field: field.into(), max: MAX_LIST_ITEMS });
+        problems.push((path.into(), BlueprintError::TooManyItems { field: label.into(), max: MAX_LIST_ITEMS }));
     }
     for (index, item) in items.iter().enumerate() {
-        check_text(&format!("{field}[{index}]"), item, true, MAX_ITEM_CHARS)?;
+        check_text(problems, &format!("{path}[{index}]"), &format!("{label}[{index}]"), item, true, MAX_ITEM_CHARS);
     }
-    Ok(())
 }
 
-fn check_version(version: u32) -> Result<(), BlueprintError> {
+fn check_version(problems: &mut Problems, version: u32) {
     if version != DOCUMENT_VERSION {
-        return Err(BlueprintError::UnsupportedVersion { version });
+        problems.push(("version".into(), BlueprintError::UnsupportedVersion { version }));
     }
-    Ok(())
 }
 
 /// True for 1 to 64 characters of `[a-z0-9_-]`, starting with `[a-z0-9]`.
@@ -282,67 +244,88 @@ pub fn is_valid_repo(repo: &str) -> bool {
     repo.len() <= MAX_REPO_CHARS && valid_part(parts.next()) && valid_part(parts.next()) && parts.next().is_none()
 }
 
-pub fn validate_prototype(take: &PrototypeTake) -> Result<(), BlueprintError> {
-    check_version(take.version)?;
-    check_text("title", &take.title, true, MAX_FACTORY_TITLE_CHARS)?;
-    check_text("summary", &take.summary, true, MAX_TEXT_CHARS)?;
-    check_text("approach", &take.approach, true, MAX_TEXT_CHARS)?;
-    check_list("tradeoffs", &take.tradeoffs)?;
+/// Every problem with a prototype take, each at its JSON path.
+pub fn prototype_errors(take: &PrototypeTake) -> Problems {
+    let mut problems = Vec::new();
+    check_version(&mut problems, take.version);
+    check_text(&mut problems, "title", "title", &take.title, true, MAX_FACTORY_TITLE_CHARS);
+    check_text(&mut problems, "summary", "summary", &take.summary, true, MAX_TEXT_CHARS);
+    check_text(&mut problems, "approach", "approach", &take.approach, true, MAX_TEXT_CHARS);
+    check_list(&mut problems, "tradeoffs", "tradeoffs", &take.tradeoffs);
     if take.estimated_tasks as usize > MAX_TASKS {
-        return Err(BlueprintError::TooManyEstimatedTasks { count: take.estimated_tasks });
+        problems.push(("estimatedTasks".into(), BlueprintError::TooManyEstimatedTasks { count: take.estimated_tasks }));
     }
-    Ok(())
+    problems
 }
 
-pub fn validate_blueprint(blueprint: &Blueprint) -> Result<(), BlueprintError> {
-    check_version(blueprint.version)?;
-    check_text("title", &blueprint.title, true, MAX_FACTORY_TITLE_CHARS)?;
-    check_text("goal", &blueprint.goal, true, MAX_TEXT_CHARS)?;
-    check_text("summary", &blueprint.summary, true, MAX_TEXT_CHARS)?;
-    check_list("acceptanceCriteria", &blueprint.acceptance_criteria)?;
-    check_list("outOfScope", &blueprint.out_of_scope)?;
+pub fn validate_prototype(take: &PrototypeTake) -> Result<(), BlueprintError> {
+    prototype_errors(take).into_iter().next().map_or(Ok(()), |(_, error)| Err(error))
+}
+
+/// Every problem with a Blueprint, each at its JSON path. The cycle check
+/// runs only once every key and dependency is sound.
+pub fn blueprint_errors(blueprint: &Blueprint) -> Problems {
+    let mut problems = Vec::new();
+    check_version(&mut problems, blueprint.version);
+    check_text(&mut problems, "title", "title", &blueprint.title, true, MAX_FACTORY_TITLE_CHARS);
+    check_text(&mut problems, "goal", "goal", &blueprint.goal, true, MAX_TEXT_CHARS);
+    check_text(&mut problems, "summary", "summary", &blueprint.summary, true, MAX_TEXT_CHARS);
+    check_list(&mut problems, "acceptanceCriteria", "acceptanceCriteria", &blueprint.acceptance_criteria);
+    check_list(&mut problems, "outOfScope", "outOfScope", &blueprint.out_of_scope);
     if blueprint.tasks.is_empty() {
-        return Err(BlueprintError::NoTasks);
+        problems.push(("tasks".into(), BlueprintError::NoTasks));
     }
     if blueprint.tasks.len() > MAX_TASKS {
-        return Err(BlueprintError::TooManyTasks { count: blueprint.tasks.len() });
+        problems.push(("tasks".into(), BlueprintError::TooManyTasks { count: blueprint.tasks.len() }));
     }
+    let mut graph_sound = true;
     let mut keys = BTreeSet::new();
-    for task in &blueprint.tasks {
+    for (index, task) in blueprint.tasks.iter().enumerate() {
         if !is_valid_key(&task.key) {
-            return Err(BlueprintError::InvalidKey { key: task.key.clone() });
-        }
-        if !keys.insert(task.key.as_str()) {
-            return Err(BlueprintError::DuplicateKey { key: task.key.clone() });
+            graph_sound = false;
+            problems.push((format!("tasks[{index}].key"), BlueprintError::InvalidKey { key: task.key.clone() }));
+        } else if !keys.insert(task.key.as_str()) {
+            graph_sound = false;
+            problems.push((format!("tasks[{index}].key"), BlueprintError::DuplicateKey { key: task.key.clone() }));
         }
     }
-    for task in &blueprint.tasks {
-        let field = format!("tasks.{}", task.key);
-        check_text(&format!("{field}.title"), &task.title, true, MAX_FACTORY_TITLE_CHARS)?;
-        check_text(&format!("{field}.description"), &task.description, false, MAX_TEXT_CHARS)?;
-        check_list(&format!("{field}.acceptance"), &task.acceptance)?;
+    for (index, task) in blueprint.tasks.iter().enumerate() {
+        let path = format!("tasks[{index}]");
+        let label = format!("tasks.{}", task.key);
+        check_text(&mut problems, &format!("{path}.title"), &format!("{label}.title"), &task.title, true, MAX_FACTORY_TITLE_CHARS);
+        check_text(&mut problems, &format!("{path}.description"), &format!("{label}.description"), &task.description, false, MAX_TEXT_CHARS);
+        check_list(&mut problems, &format!("{path}.acceptance"), &format!("{label}.acceptance"), &task.acceptance);
         if let Some(repo) = &task.repo {
             if !is_valid_repo(repo) {
-                return Err(BlueprintError::InvalidRepo { task: task.key.clone(), repo: repo.clone() });
+                problems.push((format!("{path}.repo"), BlueprintError::InvalidRepo { task: task.key.clone(), repo: repo.clone() }));
             }
         }
         let mut seen = BTreeSet::new();
-        for dependency in &task.depends_on {
-            if dependency == &task.key {
-                return Err(BlueprintError::SelfDependency { key: task.key.clone() });
-            }
-            if !keys.contains(dependency.as_str()) {
-                return Err(BlueprintError::UnknownDependency { task: task.key.clone(), dependency: dependency.clone() });
-            }
-            if !seen.insert(dependency.as_str()) {
-                return Err(BlueprintError::DuplicateDependency { task: task.key.clone(), dependency: dependency.clone() });
-            }
+        for (position, dependency) in task.depends_on.iter().enumerate() {
+            let at = format!("{path}.dependsOn[{position}]");
+            let error = if dependency == &task.key {
+                BlueprintError::SelfDependency { key: task.key.clone() }
+            } else if !keys.contains(dependency.as_str()) {
+                BlueprintError::UnknownDependency { task: task.key.clone(), dependency: dependency.clone() }
+            } else if !seen.insert(dependency.as_str()) {
+                BlueprintError::DuplicateDependency { task: task.key.clone(), dependency: dependency.clone() }
+            } else {
+                continue;
+            };
+            graph_sound = false;
+            problems.push((at, error));
         }
     }
-    if let Some(cycle) = find_cycle(&blueprint.tasks) {
-        return Err(BlueprintError::CyclicDependencies { cycle });
+    if graph_sound {
+        if let Some(cycle) = find_cycle(&blueprint.tasks) {
+            problems.push(("tasks".into(), BlueprintError::CyclicDependencies { cycle }));
+        }
     }
-    Ok(())
+    problems
+}
+
+pub fn validate_blueprint(blueprint: &Blueprint) -> Result<(), BlueprintError> {
+    blueprint_errors(blueprint).into_iter().next().map_or(Ok(()), |(_, error)| Err(error))
 }
 
 /// A dependency cycle among `tasks`, if any, as the keys on it starting from
@@ -392,7 +375,7 @@ pub fn find_cycle(tasks: &[BlueprintTask]) -> Option<Vec<String>> {
     }
 }
 
-fn pin<T: Serialize>(document: T) -> Result<Pinned<T>, BlueprintError> {
+pub(super) fn pin<T: Serialize>(document: T) -> Result<Pinned<T>, BlueprintError> {
     let canonical_json = canonical_json_of(&document).map_err(|error| BlueprintError::InvalidJson(error.to_string()))?;
     let sha256 = sha256_hex(canonical_json.as_bytes());
     Ok(Pinned { document, canonical_json, sha256 })
@@ -412,14 +395,16 @@ pub fn blueprint_from_json(json: &str) -> Result<Pinned<Blueprint>, BlueprintErr
     pin(blueprint)
 }
 
-/// The one `bridge-factory-prototype` block in an agent's reply.
+/// The prototype take in an agent's reply, read forgivingly; the first
+/// problem when it has any. [`super::proposal::check_prototype`] has them all.
 pub fn parse_prototype(reply: &str) -> Result<Pinned<PrototypeTake>, BlueprintError> {
-    prototype_from_json(extract_block(reply, PROTOTYPE_FENCE)?)
+    super::proposal::check_prototype(reply).into_result()
 }
 
-/// The one `bridge-factory-blueprint` block in an agent's reply.
+/// The Blueprint in an agent's reply, read forgivingly; the first problem
+/// when it has any. [`super::proposal::check_blueprint`] has them all.
 pub fn parse_blueprint(reply: &str) -> Result<Pinned<Blueprint>, BlueprintError> {
-    blueprint_from_json(extract_block(reply, BLUEPRINT_FENCE)?)
+    super::proposal::check_blueprint(reply).into_result()
 }
 
 fn one_line(text: &str) -> String {

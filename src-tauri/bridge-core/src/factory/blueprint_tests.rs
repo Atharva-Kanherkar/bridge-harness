@@ -74,22 +74,21 @@ fn fences_follow_commonmark_rules() {
     ] {
         assert!(parse_blueprint(&text).is_ok(), "{text:?}");
     }
-    // A shorter or different closing marker does not close the block.
-    assert_eq!(
-        extract_block(&format!("````{BLUEPRINT_FENCE}\n{body}\n```\n"), BLUEPRINT_FENCE),
-        Err(BlueprintError::UnclosedBlock { fence: BLUEPRINT_FENCE })
-    );
-    assert_eq!(
-        extract_block(&format!("```{BLUEPRINT_FENCE}\n{body}\n~~~\n"), BLUEPRINT_FENCE),
-        Err(BlueprintError::UnclosedBlock { fence: BLUEPRINT_FENCE })
-    );
+    // A shorter or different closing marker does not close the block; the
+    // block runs to the end, without that last fence line.
+    assert_eq!(extract_block(&format!("````{BLUEPRINT_FENCE}\n{body}\n```\n"), BLUEPRINT_FENCE), Ok(format!("{body}\n").as_str()));
+    assert_eq!(extract_block(&format!("```{BLUEPRINT_FENCE}\n{body}\n~~~\n"), BLUEPRINT_FENCE), Ok(format!("{body}\n").as_str()));
     // Four spaces of indent is a code block, not a fence.
     assert_eq!(
         extract_block(&format!("    ```{BLUEPRINT_FENCE}\n{body}\n    ```\n"), BLUEPRINT_FENCE),
         Err(BlueprintError::MissingBlock { fence: BLUEPRINT_FENCE })
     );
-    // The info string must be exactly the fence name.
-    for info in [format!("{BLUEPRINT_FENCE}-v2"), format!("{BLUEPRINT_FENCE} extra"), "json".to_owned(), format!("x{BLUEPRINT_FENCE}")] {
+    // The fence name among the info string's words, or a lone `json` block,
+    // is read; a longer word is not the fence name.
+    for info in [format!("{BLUEPRINT_FENCE} extra"), "json".to_owned()] {
+        assert!(extract_block(&format!("```{info}\n{body}\n```\n"), BLUEPRINT_FENCE).is_ok(), "{info}");
+    }
+    for info in [format!("{BLUEPRINT_FENCE}-v2"), format!("x{BLUEPRINT_FENCE}")] {
         assert_eq!(
             extract_block(&format!("```{info}\n{body}\n```\n"), BLUEPRINT_FENCE),
             Err(BlueprintError::MissingBlock { fence: BLUEPRINT_FENCE }),
@@ -131,34 +130,49 @@ fn missing_and_ambiguous_blocks_are_rejected() {
         parse_blueprint("No plan yet, still thinking."),
         Err(BlueprintError::MissingBlock { fence: BLUEPRINT_FENCE })
     );
+    // The same block twice reads once; two different blocks are refused.
     let twice = format!("{}{}", reply(&value), reply(&value));
-    assert_eq!(parse_blueprint(&twice), Err(BlueprintError::AmbiguousBlock { fence: BLUEPRINT_FENCE, count: 2 }));
+    assert!(parse_blueprint(&twice).is_ok());
+    let other = blueprint_json(vec![task("b", &[])]);
+    let different = format!("{}{}", reply(&value), reply(&other));
+    assert_eq!(parse_blueprint(&different), Err(BlueprintError::AmbiguousBlock { fence: BLUEPRINT_FENCE, count: 2 }));
     // A prototype block is not a Blueprint, and the reverse.
     let take = fenced(PROTOTYPE_FENCE, &prototype_json().to_string());
     assert_eq!(parse_blueprint(&take), Err(BlueprintError::MissingBlock { fence: BLUEPRINT_FENCE }));
     assert_eq!(parse_prototype(&reply(&value)), Err(BlueprintError::MissingBlock { fence: PROTOTYPE_FENCE }));
+    // A block left open at the end of the reply is read to the end; one with
+    // nothing in it is refused.
     let open = format!("```{BLUEPRINT_FENCE}\n{value}\n");
-    assert_eq!(parse_blueprint(&open).unwrap_err().code(), "unclosed_block");
+    assert!(parse_blueprint(&open).is_ok());
+    assert_eq!(parse_blueprint(&format!("```{BLUEPRINT_FENCE}\n")).unwrap_err().code(), "unclosed_block");
 }
 
 #[test]
-fn unknown_fields_are_rejected_at_every_level() {
+fn unknown_fields_are_ignored_in_replies_and_refused_in_strict_json() {
     let mut top = blueprint_json(vec![task("a", &[])]);
     top["approvedBy"] = json!("agent");
-    let error = parse_blueprint(&reply(&top)).unwrap_err();
+    top["tasks"][0]["autonomyTier"] = json!("l4");
+    let clean = parse_blueprint(&reply(&blueprint_json(vec![task("a", &[])]))).unwrap();
+    let pinned = parse_blueprint(&reply(&top)).unwrap();
+    assert_eq!(pinned.sha256, clean.sha256);
+    assert!(!pinned.canonical_json.contains("approvedBy") && !pinned.canonical_json.contains("autonomyTier"));
+
+    assert_eq!(blueprint_from_json(&top.to_string()).unwrap_err().code(), "unknown_field");
+    let mut root_only = blueprint_json(vec![task("a", &[])]);
+    root_only["approvedBy"] = json!("agent");
+    let error = blueprint_from_json(&root_only.to_string()).unwrap_err();
     assert_eq!(error.code(), "unknown_field");
     assert!(error.to_string().contains("approvedBy"), "{error}");
-
     let mut inner = task("a", &[]);
     inner["autonomyTier"] = json!("l4");
-    let error = parse_blueprint(&reply(&blueprint_json(vec![inner]))).unwrap_err();
+    let error = blueprint_from_json(&blueprint_json(vec![inner]).to_string()).unwrap_err();
     assert_eq!(error.code(), "unknown_field");
     assert!(error.to_string().contains("autonomyTier"), "{error}");
 
     let mut take = prototype_json();
     take["sha256"] = json!("00");
-    let error = parse_prototype(&fenced(PROTOTYPE_FENCE, &take.to_string())).unwrap_err();
-    assert_eq!(error.code(), "unknown_field");
+    assert!(parse_prototype(&fenced(PROTOTYPE_FENCE, &take.to_string())).is_ok());
+    assert_eq!(prototype_from_json(&take.to_string()).unwrap_err().code(), "unknown_field");
 }
 
 #[test]
@@ -169,7 +183,8 @@ fn malformed_json_and_wrong_types_are_invalid() {
     }
     let mut bad_risk = task("a", &[]);
     bad_risk["risk"] = json!("extreme");
-    assert_eq!(parse_blueprint(&reply(&blueprint_json(vec![bad_risk]))).unwrap_err().code(), "invalid_json");
+    assert_eq!(blueprint_from_json(&blueprint_json(vec![bad_risk.clone()]).to_string()).unwrap_err().code(), "invalid_json");
+    assert_eq!(parse_blueprint(&reply(&blueprint_json(vec![bad_risk]))).unwrap_err().code(), "invalid_risk");
     let mut negative = prototype_json();
     negative["estimatedTasks"] = json!(-1);
     assert_eq!(prototype_from_json(&negative.to_string()).unwrap_err().code(), "invalid_json");
@@ -209,8 +224,10 @@ fn cyclic_dependencies_are_rejected_naming_the_cycle() {
         other => panic!("{other:?}"),
     }
 
+    // A task listing itself is refused in strict JSON and dropped in a reply.
     let self_edge = blueprint_json(vec![task("a", &["a"])]);
-    assert_eq!(parse_blueprint(&reply(&self_edge)), Err(BlueprintError::SelfDependency { key: "a".into() }));
+    assert_eq!(blueprint_from_json(&self_edge.to_string()), Err(BlueprintError::SelfDependency { key: "a".into() }));
+    assert!(parse_blueprint(&reply(&self_edge)).unwrap().document.tasks[0].depends_on.is_empty());
 
     // Diamonds are fine.
     let diamond = blueprint_json(vec![task("a", &[]), task("b", &["a"]), task("c", &["a"]), task("d", &["b", "c"])]);
@@ -234,19 +251,23 @@ fn unknown_dependency_and_duplicate_key_are_rejected() {
     );
     let duplicate = blueprint_json(vec![task("a", &[]), task("a", &[])]);
     assert_eq!(parse_blueprint(&reply(&duplicate)), Err(BlueprintError::DuplicateKey { key: "a".into() }));
+    // A repeated dependency is refused in strict JSON and read once in a reply.
     let repeated = blueprint_json(vec![task("a", &[]), task("b", &["a", "a"])]);
     assert_eq!(
-        parse_blueprint(&reply(&repeated)),
+        blueprint_from_json(&repeated.to_string()),
         Err(BlueprintError::DuplicateDependency { task: "b".into(), dependency: "a".into() })
     );
+    assert_eq!(parse_blueprint(&reply(&repeated)).unwrap().document.tasks[1].depends_on, ["a"]);
 }
 
 #[test]
 fn invalid_keys_counts_versions_and_sizes_are_rejected() {
     for key in ["", "A", "-a", "_a", "a b", "a.b", "ключ", &"a".repeat(65)] {
         let value = blueprint_json(vec![task(key, &[])]);
-        assert_eq!(parse_blueprint(&reply(&value)).unwrap_err().code(), "invalid_key", "{key:?}");
+        assert_eq!(blueprint_from_json(&value.to_string()).unwrap_err().code(), "invalid_key", "{key:?}");
     }
+    // A reply's key is slugged when that leaves something; this one doesn't.
+    assert_eq!(parse_blueprint(&reply(&blueprint_json(vec![task("ключ", &[])]))).unwrap_err().code(), "invalid_key");
     for key in ["a", "0", "a-b_c", &"a".repeat(64)] {
         assert!(is_valid_key(key), "{key}");
     }
@@ -302,14 +323,12 @@ fn repositories_must_be_owner_slash_name() {
         assert!(parse_blueprint(&reply(&blueprint_json(vec![value]))).is_ok(), "{repo}");
     }
     for repo in [
-        "",
         "acme",
         "acme/",
         "/app",
         "acme/app/x",
         "acme/..",
         "ac me/app",
-        "https://github.com/acme/app",
         "-foo/-bar",
         "acme/-app",
         "owner/.git",
@@ -321,6 +340,13 @@ fn repositories_must_be_owner_slash_name() {
         let mut value = task("a", &[]);
         value["repo"] = json!(repo);
         assert_eq!(parse_blueprint(&reply(&blueprint_json(vec![value]))).unwrap_err().code(), "invalid_repo", "{repo}");
+    }
+    // Strict JSON refuses what a reply repairs: an empty repo, a GitHub URL.
+    for repo in ["", "https://github.com/acme/app"] {
+        let mut value = task("a", &[]);
+        value["repo"] = json!(repo);
+        assert_eq!(blueprint_from_json(&blueprint_json(vec![value.clone()]).to_string()).unwrap_err().code(), "invalid_repo", "{repo}");
+        assert!(parse_blueprint(&reply(&blueprint_json(vec![value]))).is_ok(), "{repo}");
     }
 }
 
@@ -451,6 +477,7 @@ fn error_codes_are_unique() {
         BlueprintError::CyclicDependencies { cycle: vec![] },
         BlueprintError::InvalidRepo { task: String::new(), repo: String::new() },
         BlueprintError::TooManyEstimatedTasks { count: 1 },
+        BlueprintError::Refused { code: "invalid_risk", message: String::new() },
     ];
     let codes: BTreeSet<&str> = all.iter().map(BlueprintError::code).collect();
     assert_eq!(codes.len(), all.len());

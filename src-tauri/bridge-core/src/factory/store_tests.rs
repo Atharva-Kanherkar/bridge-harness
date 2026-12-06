@@ -305,6 +305,43 @@ fn multiple_prototype_takes_are_stored() {
 }
 
 #[test]
+fn a_repaired_reply_is_recorded_with_its_repairs() {
+    let db = memory_db();
+    let run = started(&db, &solo(), AutonomyTier::L1);
+    let body = json!({"blueprint": {"title": "T", "goal": "G", "summary": "S", "autonomyTier": "l4",
+        "tasks": [{"id": "a", "title": "A", "risk": "Low"}, {"key": "b", "title": "B", "depends_on": "a"}]}});
+    let revision = record_blueprint(&db, &solo(), &run.id, &agent(), &format!("```json\n{body}\n```"), at(1)).unwrap();
+    assert!(!revision.structured_json.contains("autonomy"), "{}", revision.structured_json);
+    assert!(revision.structured_json.contains("\"risk\":\"high\""), "a missing risk is high: {}", revision.structured_json);
+    let audited = list_audit_events(&db, &solo(), Some(&run.id)).unwrap().into_iter().find(|event| event.event_kind == "revision_recorded").unwrap();
+    let payload: Value = serde_json::from_str(&audited.payload_json).unwrap();
+    let repairs: Vec<(String, String)> = payload["repairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|repair| (repair["path"].as_str().unwrap().to_owned(), repair["code"].as_str().unwrap().to_owned()))
+        .collect();
+    for expected in [
+        ("", "unlabelled_fence"),
+        ("", "unwrapped"),
+        ("autonomyTier", "field_ignored"),
+        ("version", "version_defaulted"),
+        ("tasks[0].id", "key_renamed"),
+        ("tasks[0].risk", "enum_case"),
+        ("tasks[1].depends_on", "key_renamed"),
+        ("tasks[1].dependsOn", "list_from_string"),
+        ("tasks[1].risk", "risk_defaulted"),
+    ] {
+        assert!(repairs.contains(&(expected.0.to_owned(), expected.1.to_owned())), "{expected:?} in {repairs:?}");
+    }
+    // A clean reply records an empty list.
+    let clean = started(&db, &solo(), AutonomyTier::L1);
+    record_blueprint(&db, &solo(), &clean.id, &agent(), &blueprint_reply(&[("a", &[])]), at(2)).unwrap();
+    let audited = list_audit_events(&db, &solo(), Some(&clean.id)).unwrap().into_iter().find(|event| event.event_kind == "revision_recorded").unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&audited.payload_json).unwrap()["repairs"], json!([]));
+}
+
+#[test]
 fn a_bad_reply_is_refused_audited_and_changes_nothing() {
     let db = memory_db();
     let run = started(&db, &solo(), AutonomyTier::L1);
@@ -312,10 +349,19 @@ fn a_bad_reply_is_refused_audited_and_changes_nothing() {
     assert_eq!(error.code(), "missing_block");
     let cyclic = record_blueprint(&db, &solo(), &run.id, &agent(), &blueprint_reply(&[("a", &["b"]), ("b", &["a"])]), at(2)).unwrap_err();
     assert_eq!(cyclic.code(), "cyclic_dependencies");
-    let body = json!({"version": 1, "title": "T", "goal": "G", "summary": "S", "autonomyTier": "l4",
-        "tasks": [{"key": "a", "title": "A", "risk": "low"}]});
+    let body = json!({"version": 1, "title": "T", "goal": "G", "summary": "S",
+        "tasks": [{"key": "a", "title": "A", "risk": "extreme", "dependsOn": ["ghost"]}]});
     let unknown = record_blueprint(&db, &solo(), &run.id, &agent(), &format!("```bridge-factory-blueprint\n{body}\n```"), at(3)).unwrap_err();
-    assert_eq!(unknown.code(), "unknown_field");
+    // The first problem's code, and every problem in the repair prompt.
+    assert_eq!(unknown.code(), "invalid_risk");
+    let message = unknown.to_string();
+    assert!(message.starts_with("Bridge could not accept your Blueprint."), "{message}");
+    assert!(message.contains("- tasks[0].risk:") && message.contains("- tasks[0].dependsOn[0]:"), "{message}");
+    assert!(message.contains("Task keys in your Blueprint: a."), "{message}");
+    let audited = list_audit_events(&db, &solo(), Some(&run.id)).unwrap().pop().unwrap();
+    let payload: Value = serde_json::from_str(&audited.payload_json).unwrap();
+    assert_eq!(payload["code"], "invalid_risk");
+    assert_eq!(payload["message"], message);
     assert!(list_revisions(&db, &solo(), &run.id).unwrap().is_empty());
     assert_eq!(get_run(&db, &solo(), &run.id).unwrap().unwrap().stage, RunStage::Shaping);
     assert_eq!(kinds(&db, &solo(), &run.id), vec!["run_started", "transition_rejected", "transition_rejected", "transition_rejected"]);

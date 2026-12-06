@@ -1920,6 +1920,20 @@
       "resultSchema": "lessons-list-result.json"
     },
     {
+      "command": "proposal_check",
+      "domain": "factory",
+      "method": "factory/proposal_check",
+      "paramsSchema": "proposal-check-params.json",
+      "resultSchema": "proposal-check-result.json"
+    },
+    {
+      "command": "proposal_instructions",
+      "domain": "factory",
+      "method": "factory/proposal_instructions",
+      "paramsSchema": "proposal-instructions-params.json",
+      "resultSchema": "proposal-instructions-result.json"
+    },
+    {
       "command": "list_outgoing",
       "domain": "outgoing",
       "method": "outgoing/list_outgoing",
@@ -3357,7 +3371,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 93
+    "minor": 94
   },
   "reserved": {
     "cancel": "$/cancel",

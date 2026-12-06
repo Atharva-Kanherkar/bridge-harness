@@ -1196,6 +1196,17 @@ pub fn factory_config_validate(core: &Arc<BridgeCore>, params: &wire::ConfigVali
     crate::factory::config_validate(core, params)
 }
 
+/// Read a model's prototype take or Blueprint reply the way recording it
+/// does, with every repair and problem. Stores nothing.
+pub fn factory_proposal_check(params: &wire::ProposalCheckParams) -> Result<wire::ProposalCheckResult, crate::factory::store::FactoryError> {
+    crate::factory::proposal::proposal_check(params).map_err(Into::into)
+}
+
+/// The generated instructions for writing a prototype take or Blueprint.
+pub fn factory_proposal_instructions(params: &wire::ProposalInstructionsParams) -> wire::ProposalInstructionsResult {
+    crate::factory::proposal::instructions(params)
+}
+
 pub fn factory_signal_submit(core: &Arc<BridgeCore>, params: &wire::SignalSubmitParams) -> Result<wire::SignalSubmitResult, crate::factory::store::FactoryError> {
     crate::factory::signal_submit(core, params)
 }
