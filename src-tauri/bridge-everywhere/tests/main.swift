@@ -209,6 +209,13 @@ do {
     check(middle.selected == "Tom" && middle.after == ", see below" && middle.length == 18, "a selection and the rest of its paragraph")
     let long = PageText.fieldText(caret: 5000, selectionLength: 0, before: String(repeating: "a", count: 5000), selected: "", after: "")
     check(long.before.count == FieldText.beforeLimit && long.length == 5000, "the same limits as other fields")
+
+    let atLimit = String(repeating: "a", count: 2000)
+    check(PageText.fullDraft(atLimit + "\n\nOn Dec 5, Tom wrote:", caretEnd: 0, limit: 2000, truncated: true) == atLimit, "a draft right at the expand limit before a blank line still expands")
+    check(PageText.fullDraft(atLimit + "b\n\nquote", caretEnd: 0, limit: 2000, truncated: true) == nil, "one character past the expand limit is refused")
+    check(PageText.fullDraft(atLimit, caretEnd: 0, limit: 2000, truncated: true) == nil, "a truncated read with no blank line is refused")
+    let afterCaret = String(repeating: "x", count: 700)
+    check(PageText.fullDraft(afterCaret + "\n\nquote", caretEnd: 0, limit: 2000, truncated: false) == afterCaret, "a draft with more than 500 characters after the caret stays whole")
 }
 
 // MARK: Electron apps are asked for their text once
@@ -222,15 +229,19 @@ do {
 
     var access = ElectronAccess()
     var looked = 0
+    var enabled = 0
     func electron(_ answer: Bool) -> Bool { looked += 1; return answer }
-    check(!access.shouldAsk(pid: 500, readable: false, electron: electron(true), own: 1) && looked == 0, "an app Everywhere may not read is never asked, and not even looked at")
-    check(access.shouldAsk(pid: 500, readable: true, electron: electron(true), own: 1), "a readable Electron app is asked")
-    check(!access.shouldAsk(pid: 500, readable: true, electron: electron(true), own: 1), "never twice for the same process: Electron would wait two seconds more")
-    check(!access.shouldAsk(pid: 1, readable: true, electron: electron(true), own: 1), "never Bridge itself")
-    check(!access.shouldAsk(pid: 501, readable: true, electron: electron(false), own: 1), "an app that is not Electron is not asked")
-    check(access.shouldAsk(pid: 501, readable: true, electron: electron(true), own: 1), "a refusal for one reason does not stick")
+    let ok: (pid_t) -> Bool = { _ in enabled += 1; return true }
+    let fail: (pid_t) -> Bool = { _ in enabled += 1; return false }
+    check(!access.ask(pid: 500, readable: false, electron: electron(true), own: 1, enable: ok) && looked == 0 && enabled == 0, "an app Everywhere may not read is never asked, and not even looked at")
+    check(!access.ask(pid: 500, readable: true, electron: electron(true), own: 1, enable: fail) && enabled == 1, "a failed enable attempt is not cached")
+    check(access.ask(pid: 500, readable: true, electron: electron(true), own: 1, enable: ok) && enabled == 2, "a readable Electron app is retried after failure and asked")
+    check(!access.ask(pid: 500, readable: true, electron: electron(true), own: 1, enable: ok) && enabled == 2, "never twice after it accepts: Electron would wait two seconds more")
+    check(!access.ask(pid: 1, readable: true, electron: electron(true), own: 1, enable: ok), "never Bridge itself")
+    check(!access.ask(pid: 501, readable: true, electron: electron(false), own: 1, enable: ok), "an app that is not Electron is not asked")
+    check(access.ask(pid: 501, readable: true, electron: electron(true), own: 1, enable: ok), "a refusal for one reason does not stick")
     access.forget(500)
-    check(access.shouldAsk(pid: 500, readable: true, electron: electron(true), own: 1), "a process number that comes back after a quit is asked again")
+    check(access.ask(pid: 500, readable: true, electron: electron(true), own: 1, enable: ok), "a process number that comes back after a quit is asked again")
 }
 
 // MARK: Why nothing appeared: the last try
@@ -247,6 +258,10 @@ do {
     check(failed.app == "Unknown app" && failed.detail?.count == EverywhereLastTry.detailLimit, "an error's message is cut short, and an app always has a name")
     let decoded = try? JSONDecoder().decode(EverywhereLastTry.self, from: failed.json ?? Data())
     check(decoded == failed, "the last try round-trips")
+    var checkedWindow = 0
+    check(EverywhereLastTry.missingFieldOutcome(appReadable: false, windowReadable: { checkedWindow += 1; return true }) == .notRead && checkedWindow == 0, "an off or skipped app reports not_read without querying its window")
+    check(EverywhereLastTry.missingFieldOutcome(appReadable: true, windowReadable: { checkedWindow += 1; return false }) == .notRead && checkedWindow == 1, "a private window reports not_read")
+    check(EverywhereLastTry.missingFieldOutcome(appReadable: true, windowReadable: { checkedWindow += 1; return true }) == .noField && checkedWindow == 2, "a readable app with no text field reports no_field")
     let lib = scanned.first { $0.hasSuffix("src/lib.rs") }.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) } ?? ""
     check(lib.contains("pub const SUPERSEDED: &str = \"\(EverywhereController.superseded)\";"), "an overtaken suggestion is the host's own refusal, not an error to show")
 }

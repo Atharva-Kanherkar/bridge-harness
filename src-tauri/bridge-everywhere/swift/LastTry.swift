@@ -30,4 +30,12 @@ struct EverywhereLastTry: Codable, Equatable {
     }
 
     var json: Data? { try? JSONEncoder().encode(self) }
+
+    /// When no text field is focused in another app: report `notRead` if
+    /// Everywhere does not read the app or its focused window, without even
+    /// querying the window when the app itself is off or skipped.
+    static func missingFieldOutcome(appReadable: Bool, windowReadable: () -> Bool) -> Outcome {
+        guard appReadable, windowReadable() else { return .notRead }
+        return .noField
+    }
 }

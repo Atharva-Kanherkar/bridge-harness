@@ -39,6 +39,10 @@ enum PageText {
         text.replacingOccurrences(of: "\u{00A0}", with: " ")
     }
 
+    /// Enough room past `limit` to see a blank line (`\n\n` or whitespace-only)
+    /// that ends a draft right at `limit`.
+    static let blankLineAllowance = 64
+
     /// The field around the caret: `caret` and `selectionLength` count from
     /// the page's start; `after` runs from the selection's end and may go past
     /// the draft, which is cut here.
@@ -51,6 +55,18 @@ enum PageText {
             after: EverywhereText.head(draft, FieldText.afterLimit),
             length: caret + selectionLength + (draft as NSString).length,
             selection: NSRange(location: caret, length: selectionLength))
+    }
+
+    /// Cuts `raw` (from the page's start) at the draft's end, returning nil
+    /// when the draft exceeds `limit` or runs past a truncated read with no
+    /// blank line.
+    static func fullDraft(_ raw: String, caretEnd: Int, limit: Int, truncated: Bool) -> String? {
+        let text = normalized(raw) as NSString
+        guard caretEnd <= text.length else { return nil }
+        let rest = text.substring(from: caretEnd)
+        if truncated, blankLine(in: rest) == nil { return nil }
+        let length = caretEnd + draftEnd(after: rest)
+        return length <= limit ? text.substring(to: length) : nil
     }
 }
 
@@ -125,15 +141,18 @@ final class PageField: EverywhereField {
     func fullText(limit: Int) -> String? {
         guard let page = ends(), let selection = selection() else { return nil }
         let end = selection.location + selection.length
-        let stop = min(page.length, limit + 1)
+        let stop = min(page.length, limit + PageText.blankLineAllowance)
         guard end <= stop, let raw = text(from: 0, to: stop, page) else { return nil }
-        let text = PageText.normalized(raw) as NSString
-        guard end <= text.length else { return nil }
-        let rest = text.substring(from: end)
-        // Cut short of the page's end with no blank line seen: the draft runs on.
-        if stop < page.length, PageText.blankLine(in: rest) == nil { return nil }
-        let length = end + PageText.draftEnd(after: rest)
-        return length <= limit ? text.substring(to: length) : nil
+        return PageText.fullDraft(raw, caretEnd: end, limit: limit, truncated: stop < page.length)
+    }
+
+    /// Where the draft ends past `end`, or nil if no blank line appears within `window`.
+    private func draftEndIndex(after end: Int, page: Ends, window: Int) -> Int? {
+        let stop = min(page.length, end + window)
+        guard let tail = text(from: end, to: stop, page) else { return nil }
+        let normalized = PageText.normalized(tail)
+        if let blank = PageText.blankLine(in: normalized) { return end + blank }
+        return stop < page.length ? nil : end + PageText.trimmedLength(normalized)
     }
 
     func caretRect() -> CGRect? {
@@ -163,8 +182,8 @@ final class PageField: EverywhereField {
     /// window's other text (recipients, subject).
     func visibleText() -> String {
         var pieces: [String] = []
-        if let page = ends(), let text = read() {
-            let from = text.length
+        if let page = ends(), let selection = selection(),
+           let from = draftEndIndex(after: selection.location + selection.length, page: page, window: 2500) {
             if let quoted = self.text(from: from, to: min(page.length, from + 2500), page) {
                 let trimmed = PageText.normalized(quoted).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty { pieces.append(trimmed) }

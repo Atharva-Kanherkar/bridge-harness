@@ -477,6 +477,12 @@ enum AX {
         return found
     }
 
+    static func focusedWindowTitle(pid: pid_t) -> String? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, AXField.messagingTimeout)
+        return element(app, kAXFocusedWindowAttribute).flatMap { string($0, kAXTitleAttribute) }
+    }
+
     /// Static text and other fields' text in a window: what the person is
     /// looking at while they type. Bounded in nodes, depth, characters and
     /// time, and never a password field's.

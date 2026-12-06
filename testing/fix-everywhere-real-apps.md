@@ -93,7 +93,7 @@ causes:
   - `continue-everyday-sentence-without-sources` (the Mail draft, nothing
     seeded): non-empty, no invented digits;
   - `continue-practice-line-without-sources`: non-empty;
-  - `continue-uses-a-related-chat`: a chat about the bug is seeded; the
+  - `continue-uses-a-related-memory`: a memory about the bug is seeded; the
     continuation is non-empty.
 - Real Accessibility checks, with throwaway hosts (WebKit `designMode`, WebKit
   `contenteditable`, a read-only page, a focused Electron 43 window), replaying

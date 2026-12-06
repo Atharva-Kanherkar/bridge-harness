@@ -17,9 +17,16 @@ struct ElectronAccess {
     private(set) var asked: Set<pid_t> = []
 
     /// Ask this process now? Only an Electron app Everywhere may read, never
-    /// Bridge itself, and never the same process twice.
-    mutating func shouldAsk(pid: pid_t, readable: Bool, electron: @autoclosure () -> Bool, own: pid_t = getpid()) -> Bool {
+    /// Bridge itself, and never the same process twice once it accepts.
+    mutating func ask(
+        pid: pid_t,
+        readable: Bool,
+        electron: @autoclosure () -> Bool,
+        own: pid_t = getpid(),
+        enable: (pid_t) -> Bool = ElectronAccess.enable
+    ) -> Bool {
         guard pid != own, readable, !asked.contains(pid), electron() else { return false }
+        guard enable(pid) else { return false }
         asked.insert(pid)
         return true
     }
@@ -29,7 +36,9 @@ struct ElectronAccess {
         asked.remove(pid)
     }
 
-    static func enable(_ pid: pid_t) {
-        AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    static func enable(_ pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, AXField.messagingTimeout)
+        return AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success
     }
 }

@@ -94,8 +94,7 @@ final class EverywhereController {
     private func prepare(_ app: NSRunningApplication?) {
         guard let app, watching, active, let config, let bundle = app.bundleIdentifier else { return }
         let readable = config.access(bundleId: bundle, windowTitle: "", role: "", subrole: nil).readable
-        guard electron.shouldAsk(pid: app.processIdentifier, readable: readable, electron: ElectronAccess.isElectron(bundleURL: app.bundleURL)) else { return }
-        ElectronAccess.enable(app.processIdentifier)
+        _ = electron.ask(pid: app.processIdentifier, readable: readable, electron: ElectronAccess.isElectron(bundleURL: app.bundleURL))
     }
 
     var watching: Bool { tap.running }
@@ -357,7 +356,7 @@ final class EverywhereController {
         // Not over text Tab twice just wrote: Esc there takes the text back.
         guard current == nil, pending == nil, !router.undoOpen, active else { return }
         guard let field = focusedField() else {
-            noteTry(NSWorkspace.shared.frontmostApplication?.localizedName ?? "", .noField)
+            noteMissingField()
             return
         }
         guard readable(field) else {
@@ -376,6 +375,22 @@ final class EverywhereController {
         if quietSignature == text.signature { return }
         quietSignature = nil
         request(.continue, field: field, text: text, fullText: nil)
+    }
+
+    private func noteMissingField() {
+        guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != getpid() else { return }
+        let name = front.localizedName ?? ""
+        guard let config, let bundle = front.bundleIdentifier else {
+            noteTry(name, .noField)
+            return
+        }
+        let outcome = EverywhereLastTry.missingFieldOutcome(
+            appReadable: config.access(bundleId: bundle, windowTitle: "", role: "", subrole: nil).readable,
+            windowReadable: {
+                guard let title = AX.focusedWindowTitle(pid: front.processIdentifier) else { return true }
+                return config.access(bundleId: bundle, windowTitle: title, role: "", subrole: nil).readable
+            })
+        noteTry(name, outcome)
     }
 
     /// What Settings shows under the status line: the app and what happened, never text.
@@ -431,12 +446,12 @@ final class EverywhereController {
             noteTry(pending.field.appName, .nothingToSuggest)
             return
         }
-        noteTry(pending.field.appName, .suggested)
         if pending.mode == .continue {
+            noteTry(pending.field.appName, .suggested)
             current = Suggestion(assistId: reply.assistId, field: pending.field, remaining: reply.text, accepted: "", sources: reply.sources)
             showCurrent()
-        } else {
-            applyTabTwice(reply, pending: pending, text: now)
+        } else if applyTabTwice(reply, pending: pending, text: now) {
+            noteTry(pending.field.appName, .suggested)
         }
     }
 
@@ -538,18 +553,18 @@ final class EverywhereController {
         resendTab()
     }
 
-    private func applyTabTwice(_ reply: CompleteResult, pending: Pending, text: FieldText) {
+    private func applyTabTwice(_ reply: CompleteResult, pending: Pending, text: FieldText) -> Bool {
         let output = reply.text
         let field = pending.field
         let range: NSRange
         let original: String
         if pending.mode == .expand {
             guard let whole = pending.fullText,
-                  field.replace(NSRange(location: 0, length: text.length), expected: whole, with: output) else { return }
+                  field.replace(NSRange(location: 0, length: (whole as NSString).length), expected: whole, with: output) else { return false }
             original = whole
             range = NSRange(location: 0, length: (output as NSString).length)
         } else {
-            guard field.insert(output) else { return }
+            guard field.insert(output) else { return false }
             original = text.selected
             range = NSRange(location: text.selection.location, length: (output as NSString).length)
         }
@@ -562,6 +577,7 @@ final class EverywhereController {
             self.undo = nil
             self.record(assist, outcome: "accepted", accepted: output, final: self.finalText(field))
         }
+        return true
     }
 
     private func undoTabTwice() {
