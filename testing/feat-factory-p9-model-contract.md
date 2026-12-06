@@ -39,7 +39,7 @@ unknown risk word, and two different blocks.
 
 ## Functional Behavior
 
-### Finding the block (`proposal::locate_block`, used by `extract_block`)
+### Finding the block (`proposal::locate_block`)
 
 | Reply | Result | Repair code |
 | --- | --- | --- |
@@ -52,8 +52,12 @@ unknown risk word, and two different blocks.
 | our fence opened and never closed, at the end of the reply | body to the end | `unclosed_fence` |
 | prose only, or several unlabelled JSON blocks | refused `missing_block` | |
 
-The verifier's verdict block and the lesson block share `extract_block`, so
-they get the same block finding (not the field repairs below).
+The verifier's verdict block and the lesson block keep the strict
+`extract_block` from P8: exactly one block whose info string is exactly the
+fence, closed. Amended after the full `factory::` run: sharing the forgiving
+locator made `a_reply_without_one_lesson_block_is_invalid` accept two lesson
+blocks, and a lesson or a verdict is not a place to guess. The test
+`proposals_read_what_strict_extraction_refuses` pins the split.
 
 ### Relaxed JSON (`proposal::relax_json`)
 
