@@ -40,9 +40,9 @@ pub struct AdmissionRequest<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AdmissionRefusal {
-    #[error("A local worktree is only for L0 and L1 runs; this run is {0}. Use a container or E2B sandbox.")]
+    #[error("A local worktree is only for L0 and L1 runs; this run is {0}. Use a microsandbox, container or E2B sandbox.")]
     LocalWorktreeTier(AutonomyTier),
-    #[error("This organization has not allowed local worktrees. Use a container or E2B sandbox.")]
+    #[error("This organization has not allowed local worktrees. Use a microsandbox, container or E2B sandbox.")]
     LocalWorktreeOrgDisabled,
     #[error("A policy layer turned local worktrees off for this run.")]
     LocalWorktreeRefused,
@@ -90,7 +90,7 @@ pub fn decide_provider(provider: SandboxProviderKind, tier: AutonomyTier, in_org
         // Isolated by something other than the task's own goodwill: a
         // container behind Bridge's egress proxy, or a microVM. Admitted at
         // every tier, solo or org.
-        SandboxProviderKind::Container | SandboxProviderKind::E2b => Ok(()),
+        SandboxProviderKind::Microsandbox | SandboxProviderKind::Container | SandboxProviderKind::E2b => Ok(()),
         // On the host and confined by nothing Bridge controls.
         SandboxProviderKind::LocalWorktree => {
             if tier >= AutonomyTier::L2 {

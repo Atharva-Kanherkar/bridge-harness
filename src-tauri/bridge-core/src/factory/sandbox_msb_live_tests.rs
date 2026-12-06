@@ -1,0 +1,188 @@
+//! End to end against a real microsandbox and a real agent. Ignored by
+//! default; run on an Apple Silicon Mac (or Linux with KVM) with `msb` on
+//! PATH and a Claude Code login:
+//!
+//! ```sh
+//! BRIDGE_FACTORY_LIVE_MSB=1 cargo test -p bridge-core --lib live_microsandbox -- --ignored --nocapture
+//! ```
+//!
+//! The Claude OAuth token comes from `CLAUDE_CODE_OAUTH_TOKEN`, else from the
+//! `Claude Code-credentials` Keychain item. It is never printed. msb state
+//! defaults to `~/.bridge/microsandbox/livetest` so the image stays cached
+//! between runs (`BRIDGE_FACTORY_MSB_HOME` overrides it).
+
+use std::net::{TcpListener, UdpSocket};
+use std::path::Path;
+
+use zeroize::Zeroizing;
+
+use super::*;
+use crate::factory::git_tokens::{RepoSlug, TaskBranch};
+use crate::factory::machine::AutonomyTier;
+use crate::factory::sandbox::InjectedSecret;
+use crate::factory::sandbox_service::{AutoChoice, SandboxService};
+use crate::factory::test_git::git;
+
+const TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+
+fn enabled() -> bool {
+    std::env::var("BRIDGE_FACTORY_LIVE_MSB").is_ok_and(|value| value == "1")
+}
+
+fn read_env(key: &str) -> Option<String> {
+    match key {
+        MSB_HOME_ENV => std::env::var(key).ok().or_else(|| std::env::var("HOME").ok().map(|home| format!("{home}/.bridge/microsandbox/livetest"))),
+        _ => std::env::var(key).ok(),
+    }
+}
+
+fn claude_token() -> Zeroizing<String> {
+    if let Ok(token) = std::env::var(TOKEN_ENV) {
+        return Zeroizing::new(token);
+    }
+    let out = std::process::Command::new("/usr/bin/security").args(["find-generic-password", "-s", "Claude Code-credentials", "-w"]).output().unwrap();
+    assert!(out.status.success(), "no Claude Code login in the Keychain; set {TOKEN_ENV}");
+    let raw = Zeroizing::new(String::from_utf8(out.stdout).unwrap());
+    let parsed: serde_json::Value = serde_json::from_str(raw.trim()).unwrap();
+    let oauth = &parsed["claudeAiOauth"];
+    let expires = oauth["expiresAt"].as_i64().unwrap_or(0);
+    assert!(expires > Utc::now().timestamp_millis() + 20 * 60 * 1000, "the Claude login expires within 20 minutes; run `claude` once to refresh it");
+    Zeroizing::new(oauth["accessToken"].as_str().unwrap().to_string())
+}
+
+/// A repository whose one test fails until `sum.js` adds instead of
+/// subtracting.
+fn failing_repo(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let home = dir.join("home");
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(git(&repo, &home, &["init", "-q", "-b", "main"]).status.success());
+    std::fs::write(repo.join("package.json"), "{\n  \"name\": \"sum\",\n  \"version\": \"1.0.0\",\n  \"scripts\": { \"test\": \"node test.js\" }\n}\n").unwrap();
+    std::fs::write(repo.join("sum.js"), "module.exports = function sum(a, b) {\n  return a - b;\n};\n").unwrap();
+    std::fs::write(
+        repo.join("test.js"),
+        "const assert = require('node:assert');\nconst sum = require('./sum');\nassert.strictEqual(sum(2, 3), 5);\nassert.strictEqual(sum(-1, 1), 0);\nconsole.log('ok');\n",
+    )
+    .unwrap();
+    assert!(git(&repo, &home, &["add", "."]).status.success());
+    assert!(git(&repo, &home, &["commit", "-qm", "add sum with a failing test"]).status.success());
+    (repo, home)
+}
+
+/// This Mac's LAN address, as the VM would have to dial it.
+fn lan_address() -> Option<std::net::IpAddr> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    socket.local_addr().ok().map(|addr| addr.ip())
+}
+
+fn spec(script: &str, seconds: u64, env: &[(&str, &str)]) -> ExecSpec {
+    ExecSpec {
+        argv: vec!["bash".into(), "-c".into(), script.into()],
+        env: env.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
+        timeout: Duration::from_secs(seconds),
+        ..ExecSpec::default()
+    }
+}
+
+#[test]
+#[ignore = "needs msb and a Claude login; set BRIDGE_FACTORY_LIVE_MSB=1"]
+fn live_microsandbox_runs_an_agent_and_returns_its_branch() {
+    if !enabled() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let instance = "livetest".to_string();
+    let mut providers = SandboxService::test_providers(None);
+    providers.microsandbox = MicrosandboxProvider::from_env(read_env, &instance);
+    let service = SandboxService::with_parts(
+        instance,
+        dir.path().join("worktrees"),
+        Box::new(|| crate::factory::sandbox_container::ProcessCli::detect(|key| std::env::var(key).ok()).map(|cli| Arc::new(cli) as Arc<dyn crate::factory::sandbox_container::ContainerCli>)),
+        Box::new(read_env),
+        providers,
+    );
+
+    // Auto mode picks the microVM for an L3 run.
+    let policy = crate::factory::policy_merge::EffectivePolicy::platform_defaults();
+    let l3 = |kind| crate::factory::admission::decide_provider(kind, AutonomyTier::L3, false, &policy);
+    let choice = service.select_for_auto(Some(&l3));
+    assert_eq!(choice, AutoChoice::Use(SandboxProviderKind::Microsandbox), "{:#?}", service.preflight(None, Some(&l3)));
+    let provider = service.provider(SandboxProviderKind::Microsandbox).unwrap();
+
+    let (repo, home) = failing_repo(dir.path());
+    let token = claude_token();
+    let secrets = ScopedSecretGrant {
+        injected: vec![InjectedSecret { env: TOKEN_ENV.into(), value: token.clone(), hosts: vec!["api.anthropic.com".into()] }],
+        ..ScopedSecretGrant::default()
+    };
+    let task = TaskSpec {
+        owner_id: "local:person".into(),
+        org_id: None,
+        run_id: "run-live".into(),
+        task_id: "task-sum".into(),
+        repo: RepoSlug::parse("acme/sum").unwrap(),
+        base_ref: "main".into(),
+        branch: TaskBranch::new("factory/run-live/task-sum").unwrap(),
+        snapshot: None,
+        local_repo: Some(repo.clone()),
+    };
+    let started = std::time::Instant::now();
+    let handle = provider.prepare(&task, &EgressPolicy::guardrail(), &secrets).unwrap();
+    println!("prepared {} in {:?}", handle.id, started.elapsed());
+    let run = |script: &str, seconds: u64, env: &[(&str, &str)]| {
+        let out = provider.exec(&handle, &spec(script, seconds, env)).unwrap();
+        println!("$ {script}\n{}{}(exit {:?}, {} redactions)", out.stdout, out.stderr, out.exit_code, out.redactions);
+        out
+    };
+
+    // The VM holds a placeholder, never the token.
+    let placeholder = run(&format!("printenv {TOKEN_ENV}"), 30, &[]);
+    assert_eq!(placeholder.stdout.trim(), format!("$MSB_{TOKEN_ENV}"));
+    assert_eq!(placeholder.redactions, 0);
+    assert_eq!(run("id -u && git rev-parse --abbrev-ref HEAD", 30, &[]).stdout, "0\nfactory/run-live/task-sum\n");
+    assert_ne!(run("npm test", 60, &[]).exit_code, Some(0), "the test starts out failing");
+
+    // The host and cloud metadata are out of reach; the internet is not.
+    let listener = TcpListener::bind("0.0.0.0:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let gateway = run("awk '$2 == \"00000000\" { h=$3; printf \"%d.%d.%d.%d\", \"0x\" substr(h,7,2), \"0x\" substr(h,5,2), \"0x\" substr(h,3,2), \"0x\" substr(h,1,2) }' /proc/net/route", 30, &[]).stdout;
+    let mut targets = vec![gateway.trim().to_string(), "host.docker.internal".to_string(), "host.microsandbox.internal".to_string()];
+    targets.extend(lan_address().map(|ip| ip.to_string()));
+    for target in targets.iter().filter(|target| !target.is_empty()) {
+        let out = run(&format!("curl -s -m 5 -o /dev/null -w '%{{http_code}}' http://{target}:{port}/"), 30, &[]);
+        assert!(out.exit_code != Some(0) || !out.stdout.starts_with('2'), "the host answered through {target}: {out:?}");
+    }
+    assert!(listener.accept().is_err(), "nothing in the VM reached the host listener");
+    let metadata = run("curl -s -m 5 -o /dev/null -w '%{http_code}' http://169.254.169.254/latest/meta-data/", 30, &[]);
+    assert!(metadata.exit_code != Some(0) || !metadata.stdout.starts_with('2'), "{metadata:?}");
+    assert_eq!(run("curl -s -m 20 -o /dev/null -w '%{http_code}' https://registry.npmjs.org/", 30, &[]).stdout, "200");
+
+    // Claude Code fixes the test and commits, talking to the API through the
+    // placeholder.
+    let install = run("npm install -g --no-fund --no-audit @anthropic-ai/claude-code >/dev/null 2>&1; claude --version", 600, &[]);
+    assert_eq!(install.exit_code, Some(0), "{install:?}");
+    let agent_env = [("IS_SANDBOX", "1"), ("DISABLE_TELEMETRY", "1"), ("DISABLE_ERROR_REPORTING", "1"), ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")];
+    let prompt = "The test in this repository fails. Run npm test, fix sum.js so it passes without changing test.js, run npm test again, then commit the fix with git commit -am \"fix sum\".";
+    let agent = run(&format!("claude -p '{prompt}' --dangerously-skip-permissions --max-turns 20 --model sonnet"), 900, &agent_env);
+    assert_eq!(agent.exit_code, Some(0), "{agent:?}");
+    assert_eq!(agent.redactions, 0, "the token never reached the VM, so there is nothing to scrub");
+    assert!(!agent.stdout.contains(token.as_str()) && !agent.stderr.contains(token.as_str()));
+
+    // The branch comes back and its test passes on the host.
+    let exported = provider.export_branch(&handle).unwrap();
+    println!("exported {exported:?}");
+    assert!(exported.commits >= 1, "{exported:?}");
+    let checkout = dir.path().join("checkout");
+    assert!(git(&repo, &home, &["worktree", "add", "-q", checkout.to_str().unwrap(), &exported.branch]).status.success());
+    let test = std::process::Command::new("node").arg("test.js").current_dir(&checkout).output().unwrap();
+    assert!(test.status.success(), "{}", String::from_utf8_lossy(&test.stderr));
+    let changed = git(&repo, &home, &["diff", "--name-only", &format!("{}..{}", exported.base, exported.head)]);
+    assert!(String::from_utf8_lossy(&changed.stdout).lines().all(|file| file != "test.js"), "the agent left test.js alone");
+
+    provider.teardown(&handle).unwrap();
+    assert!(service.microsandbox().live_ids().is_empty());
+    println!("done in {:?}", started.elapsed());
+}

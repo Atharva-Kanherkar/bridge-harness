@@ -1,11 +1,13 @@
 //! The sandbox machinery one Bridge runs, and how auto mode picks a sandbox
 //! for a task.
 //!
-//! Providers, most isolated first ([`AUTO_PROVIDER_PRIORITY`]):
-//! 1. **`container`**: Docker or Podman, no host mounts, egress and pushes
+//! Providers, in auto mode's order ([`AUTO_PROVIDER_PRIORITY`]):
+//! 1. **`microsandbox`**: a local microVM through `msb`, on Apple Silicon or
+//!    Linux with KVM. Needs no account and no running daemon.
+//! 2. **`container`**: Docker or Podman, no host mounts, egress and pushes
 //!    through Bridge's egress proxy and git gateway. Started on first use.
-//! 2. **`e2b`**: an E2B microVM, when `BRIDGE_FACTORY_E2B_API_KEY` is set.
-//! 3. **`localWorktree`**: on the host, not confined by Bridge. Admission
+//! 3. **`e2b`**: an E2B microVM, when `BRIDGE_FACTORY_E2B_API_KEY` is set.
+//! 4. **`localWorktree`**: on the host, not confined by Bridge. Admission
 //!    keeps it to L0 and L1.
 //!
 //! Auto mode takes the first provider that is available *and* admitted for
@@ -24,13 +26,16 @@ use super::git_tokens::{GithubAppConfig, GithubAppMinter, TokenMinter};
 use super::sandbox::{LocalWorktreeSandboxProvider, PreflightCheck, PreflightReport, PreflightRequest, SandboxError, SandboxProvider, SandboxProviderKind};
 use super::sandbox_container::{proxy_bind_address, ContainerCli, ContainerConfig, ContainerSandboxProvider, ProcessCli};
 use super::sandbox_e2b::{E2bConfig, E2bSandboxProvider, E2bTransport};
+use super::sandbox_microsandbox::{MicrosandboxConfig, MicrosandboxProvider};
 use bridge_protocol::messages as wire;
 
 pub type DetectEngine = Box<dyn Fn() -> Option<Arc<dyn ContainerCli>> + Send + Sync>;
 pub type ReadEnv = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-/// Auto mode's order: the most isolated provider that qualifies wins.
-pub const AUTO_PROVIDER_PRIORITY: [SandboxProviderKind; 3] = [SandboxProviderKind::Container, SandboxProviderKind::E2b, SandboxProviderKind::LocalWorktree];
+/// Auto mode's order: a local microVM first (the strongest boundary, and no
+/// account or daemon), then a container, then E2B, then the host.
+pub const AUTO_PROVIDER_PRIORITY: [SandboxProviderKind; 4] =
+    [SandboxProviderKind::Microsandbox, SandboxProviderKind::Container, SandboxProviderKind::E2b, SandboxProviderKind::LocalWorktree];
 
 /// The variable that pins one provider instead of auto selection.
 pub const PROVIDER_OVERRIDE_ENV: &str = "BRIDGE_FACTORY_SANDBOX_PROVIDER";
@@ -39,6 +44,7 @@ pub struct SandboxService {
     instance: String,
     detect: DetectEngine,
     read_env: ReadEnv,
+    microsandbox: MicrosandboxProvider,
     e2b: E2bSandboxProvider,
     local: LocalWorktreeSandboxProvider,
     state: Mutex<State>,
@@ -76,19 +82,21 @@ pub fn instance_label(database: &Path) -> String {
 
 /// The non-container providers a service is built with.
 pub struct Providers {
+    pub microsandbox: MicrosandboxProvider,
     pub e2b: E2bSandboxProvider,
 }
 
 impl SandboxService {
-    /// The real service: Docker or Podman from PATH (or
-    /// `BRIDGE_FACTORY_CONTAINER_ENGINE`), E2B from `BRIDGE_FACTORY_E2B_*`,
-    /// the GitHub App from the environment, local worktrees under
-    /// `worktrees/factory`.
+    /// The real service: `msb` from PATH (or `BRIDGE_FACTORY_MSB_BIN`),
+    /// Docker or Podman from PATH (or `BRIDGE_FACTORY_CONTAINER_ENGINE`), E2B
+    /// from `BRIDGE_FACTORY_E2B_*`, the GitHub App from the environment, local
+    /// worktrees under `worktrees/factory`.
     pub fn for_host(database: &Path, worktrees: &Path) -> Self {
         let env = |key: &str| std::env::var(key).ok();
-        let providers = Providers { e2b: E2bSandboxProvider::from_env(env) };
+        let instance = instance_label(database);
+        let providers = Providers { microsandbox: MicrosandboxProvider::from_env(env, &instance), e2b: E2bSandboxProvider::from_env(env) };
         Self::with_parts(
-            instance_label(database),
+            instance,
             worktrees.join("factory"),
             Box::new(move || ProcessCli::detect(env).map(|cli| Arc::new(cli) as Arc<dyn ContainerCli>)),
             Box::new(env),
@@ -101,6 +109,7 @@ impl SandboxService {
             instance,
             detect,
             read_env,
+            microsandbox: providers.microsandbox,
             e2b: providers.e2b,
             local: LocalWorktreeSandboxProvider::new(local_root.join("local")),
             state: Mutex::default(),
@@ -108,13 +117,15 @@ impl SandboxService {
         }
     }
 
-    /// Providers for tests: E2B through `e2b`, or unconfigured.
+    /// Providers for tests: E2B through `e2b`, or unconfigured, and no
+    /// microsandbox (set `microsandbox` on the result for one).
     pub fn test_providers(e2b: Option<(E2bConfig, Arc<dyn E2bTransport>)>) -> Providers {
         let e2b = match e2b {
             Some((config, transport)) => E2bSandboxProvider::new(Some(config), transport),
             None => E2bSandboxProvider::new(None, Arc::new(super::sandbox_e2b::UnavailableTransport)),
         };
-        Providers { e2b }
+        let microsandbox = MicrosandboxProvider::new(Err("msb is not on PATH".into()), Ok(()), MicrosandboxConfig::from_env(|_| None));
+        Providers { microsandbox, e2b }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -129,11 +140,16 @@ impl SandboxService {
         &self.e2b
     }
 
+    pub fn microsandbox(&self) -> &MicrosandboxProvider {
+        &self.microsandbox
+    }
+
     /// The provider of `kind`. The container provider is built (and the
     /// egress proxy started) on first use; an error says why it cannot be.
     pub fn provider(&self, kind: SandboxProviderKind) -> Result<Arc<dyn SandboxProvider + '_>, SandboxError> {
         Ok(match kind {
             SandboxProviderKind::Container => self.container().map_err(|unavailable| SandboxError::Unavailable { provider: "container", reason: unavailable.check.detail })?,
+            SandboxProviderKind::Microsandbox => Arc::new(Borrowed(&self.microsandbox)),
             SandboxProviderKind::E2b => Arc::new(Borrowed(&self.e2b)),
             SandboxProviderKind::LocalWorktree => Arc::new(Borrowed(&self.local)),
         })
@@ -206,6 +222,7 @@ impl SandboxService {
                 Ok(provider) => report(kind, provider.preflight(&PreflightRequest { check_images: true })),
                 Err(unavailable) => unavailable_status(kind, &unavailable),
             },
+            SandboxProviderKind::Microsandbox => report(kind, self.microsandbox.preflight(&PreflightRequest::default())),
             SandboxProviderKind::E2b => report(kind, self.e2b.preflight(&PreflightRequest::default())),
             SandboxProviderKind::LocalWorktree => report(kind, self.local.preflight(&PreflightRequest::default())),
         }
@@ -268,10 +285,10 @@ impl SandboxService {
         if let Some(kind) = AUTO_PROVIDER_PRIORITY.into_iter().find(|&kind| find(kind).is_some_and(usable)) {
             return AutoChoice::Use(kind);
         }
-        let isolated = [SandboxProviderKind::Container, SandboxProviderKind::E2b];
+        let isolated = [SandboxProviderKind::Microsandbox, SandboxProviderKind::Container, SandboxProviderKind::E2b];
         let reasons: Vec<String> = isolated.iter().filter_map(|&kind| find(kind).map(|status| format!("{}: {}", kind.as_str(), why_not(status)))).collect();
         AutoChoice::Refused(format!(
-            "No sandbox can run this task. An isolated sandbox is needed: start Docker or set BRIDGE_FACTORY_E2B_API_KEY. {}",
+            "No sandbox can run this task. An isolated sandbox is needed: install microsandbox (`brew install superradcompany/tap/microsandbox`), start Docker or set BRIDGE_FACTORY_E2B_API_KEY. {}",
             reasons.join(" ")
         ))
     }
@@ -303,6 +320,7 @@ impl SandboxService {
         let container = self.state().container.clone();
         let (cached, capacity) = container.as_ref().map_or((0, ContainerConfig::new(0).snapshot_capacity), |provider| provider.snapshot_counts());
         let mut live_sandboxes: Vec<String> = container.as_ref().map(|provider| provider.live_ids()).unwrap_or_default();
+        live_sandboxes.extend(self.microsandbox.live_ids());
         live_sandboxes.extend(self.e2b.live_ids());
         live_sandboxes.extend(self.local.live_ids());
         live_sandboxes.sort();
@@ -391,7 +409,7 @@ fn report(kind: SandboxProviderKind, result: Result<PreflightReport, SandboxErro
             version: None,
             rootless: None,
             vm_isolated: None,
-            egress_enforced: matches!(kind, SandboxProviderKind::Container | SandboxProviderKind::E2b),
+            egress_enforced: matches!(kind, SandboxProviderKind::Microsandbox | SandboxProviderKind::Container | SandboxProviderKind::E2b),
             checks: vec![wire::FactorySandboxCheck { name: "preflight".into(), ok: false, detail: error.to_string() }],
             admission: None,
         },

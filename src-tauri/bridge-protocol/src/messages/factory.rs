@@ -121,9 +121,14 @@ wire_enum! {
 wire_enum! {
     /// Where a Factory task runs.
     FactorySandboxProvider {
+        /// A local microVM run by microsandbox (`msb`) on Apple Silicon or
+        /// Linux with KVM: root and open internet inside, private networks,
+        /// the host and cloud metadata refused at the edge. The repository
+        /// goes in and the task branch comes out as git bundles; injected
+        /// secrets stay on the host as placeholders.
+        Microsandbox => "microsandbox",
         /// A rootless Docker or Podman container with no host mounts and
-        /// default-deny egress through Bridge's egress proxy. The strongest
-        /// local isolation, when an engine is installed.
+        /// default-deny egress through Bridge's egress proxy.
         Container => "container",
         /// An E2B Firecracker microVM, configured by
         /// `BRIDGE_FACTORY_E2B_API_KEY` (and `_API_URL` for a self-hosted
