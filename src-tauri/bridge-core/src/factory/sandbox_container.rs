@@ -739,6 +739,7 @@ impl SandboxProvider for ContainerSandboxProvider {
     }
 
     fn prepare(&self, task: &TaskSpec, egress: &EgressPolicy, secrets: &ScopedSecretGrant) -> Result<SandboxHandle, SandboxError> {
+        secrets.refuse_injected("container")?;
         let snapshot = task.snapshot.as_ref().ok_or_else(|| SandboxError::invalid("no_snapshot", "A container sandbox boots from a snapshot."))?;
         if !valid_base_ref(&task.base_ref) {
             return Err(SandboxError::invalid("invalid_base_ref", format!("`{}` is not a branch or commit name.", task.base_ref)));
