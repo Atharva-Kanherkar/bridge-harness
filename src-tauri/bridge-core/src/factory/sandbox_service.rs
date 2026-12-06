@@ -5,10 +5,8 @@
 //! 1. **`container`**: Docker or Podman, no host mounts, egress and pushes
 //!    through Bridge's egress proxy and git gateway. Started on first use.
 //! 2. **`e2b`**: an E2B microVM, when `BRIDGE_FACTORY_E2B_API_KEY` is set.
-//! 3. **`sandboxRuntime`**: `srt` (Seatbelt or bubblewrap) around a private
-//!    clone. Needs no Docker and no cloud, so it is what most Macs get.
-//! 4. **`harnessNative`**, **`localWorktree`**: on the host, not confined by
-//!    Bridge. Admission keeps them to L0 and L1.
+//! 3. **`localWorktree`**: on the host, not confined by Bridge. Admission
+//!    keeps it to L0 and L1.
 //!
 //! Auto mode takes the first provider that is available *and* admitted for
 //! the run. It never falls back silently: an explicit
@@ -26,21 +24,13 @@ use super::git_tokens::{GithubAppConfig, GithubAppMinter, TokenMinter};
 use super::sandbox::{LocalWorktreeSandboxProvider, PreflightCheck, PreflightReport, PreflightRequest, SandboxError, SandboxProvider, SandboxProviderKind};
 use super::sandbox_container::{proxy_bind_address, ContainerCli, ContainerConfig, ContainerSandboxProvider, ProcessCli};
 use super::sandbox_e2b::{E2bConfig, E2bSandboxProvider, E2bTransport};
-use super::sandbox_harness::HarnessNativeSandboxProvider;
-use super::sandbox_srt::{ProcessSrtRunner, SandboxRuntimeProvider, SrtRunner};
 use bridge_protocol::messages as wire;
 
 pub type DetectEngine = Box<dyn Fn() -> Option<Arc<dyn ContainerCli>> + Send + Sync>;
 pub type ReadEnv = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// Auto mode's order: the most isolated provider that qualifies wins.
-pub const AUTO_PROVIDER_PRIORITY: [SandboxProviderKind; 5] = [
-    SandboxProviderKind::Container,
-    SandboxProviderKind::E2b,
-    SandboxProviderKind::SandboxRuntime,
-    SandboxProviderKind::HarnessNative,
-    SandboxProviderKind::LocalWorktree,
-];
+pub const AUTO_PROVIDER_PRIORITY: [SandboxProviderKind; 3] = [SandboxProviderKind::Container, SandboxProviderKind::E2b, SandboxProviderKind::LocalWorktree];
 
 /// The variable that pins one provider instead of auto selection.
 pub const PROVIDER_OVERRIDE_ENV: &str = "BRIDGE_FACTORY_SANDBOX_PROVIDER";
@@ -50,8 +40,6 @@ pub struct SandboxService {
     detect: DetectEngine,
     read_env: ReadEnv,
     e2b: E2bSandboxProvider,
-    srt: SandboxRuntimeProvider,
-    harness: HarnessNativeSandboxProvider,
     local: LocalWorktreeSandboxProvider,
     state: Mutex<State>,
     /// Held while the container provider is built, so two callers never
@@ -89,27 +77,19 @@ pub fn instance_label(database: &Path) -> String {
 /// The non-container providers a service is built with.
 pub struct Providers {
     pub e2b: E2bSandboxProvider,
-    pub srt: SandboxRuntimeProvider,
 }
 
 impl SandboxService {
     /// The real service: Docker or Podman from PATH (or
     /// `BRIDGE_FACTORY_CONTAINER_ENGINE`), E2B from `BRIDGE_FACTORY_E2B_*`,
-    /// srt from PATH (or `BRIDGE_FACTORY_SRT_BIN`), the GitHub App from the
-    /// environment, local sandboxes under `worktrees/factory`. Bridge's data
-    /// directory, where `database` lives, is unreadable from an srt sandbox.
+    /// the GitHub App from the environment, local worktrees under
+    /// `worktrees/factory`.
     pub fn for_host(database: &Path, worktrees: &Path) -> Self {
         let env = |key: &str| std::env::var(key).ok();
-        let root = worktrees.join("factory");
-        let protected: Vec<PathBuf> = database.parent().map(Path::to_path_buf).into_iter().collect();
-        let srt_runner = ProcessSrtRunner::detect(env).map(|runner| Arc::new(runner) as Arc<dyn SrtRunner>);
-        let providers = Providers {
-            e2b: E2bSandboxProvider::from_env(env),
-            srt: SandboxRuntimeProvider::new(root.join("srt"), srt_runner, protected),
-        };
+        let providers = Providers { e2b: E2bSandboxProvider::from_env(env) };
         Self::with_parts(
             instance_label(database),
-            root,
+            worktrees.join("factory"),
             Box::new(move || ProcessCli::detect(env).map(|cli| Arc::new(cli) as Arc<dyn ContainerCli>)),
             Box::new(env),
             providers,
@@ -122,21 +102,19 @@ impl SandboxService {
             detect,
             read_env,
             e2b: providers.e2b,
-            srt: providers.srt,
-            harness: HarnessNativeSandboxProvider::new(local_root.join("harness")),
             local: LocalWorktreeSandboxProvider::new(local_root.join("local")),
             state: Mutex::default(),
             building: Mutex::default(),
         }
     }
 
-    /// Providers for tests: no E2B, and srt from `runner`.
-    pub fn test_providers(local_root: &Path, srt: Result<Arc<dyn SrtRunner>, String>, e2b: Option<(E2bConfig, Arc<dyn E2bTransport>)>) -> Providers {
+    /// Providers for tests: E2B through `e2b`, or unconfigured.
+    pub fn test_providers(e2b: Option<(E2bConfig, Arc<dyn E2bTransport>)>) -> Providers {
         let e2b = match e2b {
             Some((config, transport)) => E2bSandboxProvider::new(Some(config), transport),
             None => E2bSandboxProvider::new(None, Arc::new(super::sandbox_e2b::UnavailableTransport)),
         };
-        Providers { e2b, srt: SandboxRuntimeProvider::new(local_root.join("srt"), srt, Vec::new()).with_real_home(None) }
+        Providers { e2b }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -145,14 +123,6 @@ impl SandboxService {
 
     pub fn local(&self) -> &LocalWorktreeSandboxProvider {
         &self.local
-    }
-
-    pub fn harness(&self) -> &HarnessNativeSandboxProvider {
-        &self.harness
-    }
-
-    pub fn srt(&self) -> &SandboxRuntimeProvider {
-        &self.srt
     }
 
     pub fn e2b(&self) -> &E2bSandboxProvider {
@@ -165,8 +135,6 @@ impl SandboxService {
         Ok(match kind {
             SandboxProviderKind::Container => self.container().map_err(|unavailable| SandboxError::Unavailable { provider: "container", reason: unavailable.check.detail })?,
             SandboxProviderKind::E2b => Arc::new(Borrowed(&self.e2b)),
-            SandboxProviderKind::SandboxRuntime => Arc::new(Borrowed(&self.srt)),
-            SandboxProviderKind::HarnessNative => Arc::new(Borrowed(&self.harness)),
             SandboxProviderKind::LocalWorktree => Arc::new(Borrowed(&self.local)),
         })
     }
@@ -231,8 +199,7 @@ impl SandboxService {
         }
     }
 
-    /// One provider's readiness. Runs engine and srt probes: call off the UI
-    /// thread.
+    /// One provider's readiness. Runs engine probes: call off the UI thread.
     fn status(&self, kind: SandboxProviderKind) -> wire::FactorySandboxStatus {
         match kind {
             SandboxProviderKind::Container => match self.container() {
@@ -240,8 +207,6 @@ impl SandboxService {
                 Err(unavailable) => unavailable_status(kind, &unavailable),
             },
             SandboxProviderKind::E2b => report(kind, self.e2b.preflight(&PreflightRequest::default())),
-            SandboxProviderKind::SandboxRuntime => report(kind, self.srt.preflight(&PreflightRequest::default())),
-            SandboxProviderKind::HarnessNative => report(kind, self.harness.preflight(&PreflightRequest::default())),
             SandboxProviderKind::LocalWorktree => report(kind, self.local.preflight(&PreflightRequest::default())),
         }
     }
@@ -303,10 +268,10 @@ impl SandboxService {
         if let Some(kind) = AUTO_PROVIDER_PRIORITY.into_iter().find(|&kind| find(kind).is_some_and(usable)) {
             return AutoChoice::Use(kind);
         }
-        let isolated = [SandboxProviderKind::Container, SandboxProviderKind::E2b, SandboxProviderKind::SandboxRuntime];
+        let isolated = [SandboxProviderKind::Container, SandboxProviderKind::E2b];
         let reasons: Vec<String> = isolated.iter().filter_map(|&kind| find(kind).map(|status| format!("{}: {}", kind.as_str(), why_not(status)))).collect();
         AutoChoice::Refused(format!(
-            "No sandbox can run this task. An isolated sandbox is needed: install @anthropic-ai/sandbox-runtime (`npm install -g @anthropic-ai/sandbox-runtime`), start Docker, or set BRIDGE_FACTORY_E2B_API_KEY. {}",
+            "No sandbox can run this task. An isolated sandbox is needed: start Docker or set BRIDGE_FACTORY_E2B_API_KEY. {}",
             reasons.join(" ")
         ))
     }
@@ -339,8 +304,6 @@ impl SandboxService {
         let (cached, capacity) = container.as_ref().map_or((0, ContainerConfig::new(0).snapshot_capacity), |provider| provider.snapshot_counts());
         let mut live_sandboxes: Vec<String> = container.as_ref().map(|provider| provider.live_ids()).unwrap_or_default();
         live_sandboxes.extend(self.e2b.live_ids());
-        live_sandboxes.extend(self.srt.live_ids());
-        live_sandboxes.extend(self.harness.live_ids());
         live_sandboxes.extend(self.local.live_ids());
         live_sandboxes.sort();
         let state = self.state();
@@ -428,7 +391,7 @@ fn report(kind: SandboxProviderKind, result: Result<PreflightReport, SandboxErro
             version: None,
             rootless: None,
             vm_isolated: None,
-            egress_enforced: matches!(kind, SandboxProviderKind::Container | SandboxProviderKind::E2b | SandboxProviderKind::SandboxRuntime),
+            egress_enforced: matches!(kind, SandboxProviderKind::Container | SandboxProviderKind::E2b),
             checks: vec![wire::FactorySandboxCheck { name: "preflight".into(), ok: false, detail: error.to_string() }],
             admission: None,
         },

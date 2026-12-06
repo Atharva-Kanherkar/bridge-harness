@@ -40,11 +40,11 @@ pub struct AdmissionRequest<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AdmissionRefusal {
-    #[error("A sandbox Bridge does not confine (a local worktree or harness-native clone) is only for L0 and L1 runs; this run is {0}. Use a container, E2B or srt sandbox.")]
+    #[error("A local worktree is only for L0 and L1 runs; this run is {0}. Use a container or E2B sandbox.")]
     LocalWorktreeTier(AutonomyTier),
-    #[error("This organization has not allowed sandboxes Bridge does not confine (local worktree, harness-native). Use a container, E2B or srt sandbox.")]
+    #[error("This organization has not allowed local worktrees. Use a container or E2B sandbox.")]
     LocalWorktreeOrgDisabled,
-    #[error("A policy layer turned local worktrees and harness-native sandboxes off for this run.")]
+    #[error("A policy layer turned local worktrees off for this run.")]
     LocalWorktreeRefused,
     #[error("This deployment's credential policy does not admit the credential this task would run on.")]
     CredentialPolicyViolation,
@@ -88,13 +88,11 @@ pub fn decide(request: &AdmissionRequest<'_>, policy: &EffectivePolicy) -> Resul
 pub fn decide_provider(provider: SandboxProviderKind, tier: AutonomyTier, in_org: bool, policy: &EffectivePolicy) -> Result<(), AdmissionRefusal> {
     match provider {
         // Isolated by something other than the task's own goodwill: a
-        // container behind Bridge's egress proxy, a microVM, or srt's
-        // Seatbelt/bubblewrap profile. Admitted at every tier, solo or org.
-        SandboxProviderKind::Container | SandboxProviderKind::E2b | SandboxProviderKind::SandboxRuntime => Ok(()),
-        // On the host and confined by nothing Bridge controls: whatever
-        // sandbox a harness applies to itself is the harness's promise, not
-        // a gate. Same rule as a local worktree.
-        SandboxProviderKind::HarnessNative | SandboxProviderKind::LocalWorktree => {
+        // container behind Bridge's egress proxy, or a microVM. Admitted at
+        // every tier, solo or org.
+        SandboxProviderKind::Container | SandboxProviderKind::E2b => Ok(()),
+        // On the host and confined by nothing Bridge controls.
+        SandboxProviderKind::LocalWorktree => {
             if tier >= AutonomyTier::L2 {
                 return Err(AdmissionRefusal::LocalWorktreeTier(tier));
             }

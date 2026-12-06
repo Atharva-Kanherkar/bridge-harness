@@ -328,57 +328,31 @@ an `engine_reachable` check that failed and a detail, not an error.
 
 # Plug-and-play providers and auto selection
 
-Added after P2 so Factory auto mode runs on a Mac with no Docker. Everything
-above still holds: the container provider, the egress proxy and the git
-gateway are unchanged, and the stack built on them keeps working.
+Added after P2 so Factory auto mode can pick a sandbox per run, starting
+with a hosted microVM. Everything above still holds: the container
+provider, the egress proxy and the git gateway are unchanged, and the stack
+built on them keeps working. Local microVMs (microsandbox), Vercel Sandbox
+and Daytona join through the same contract in later PRs.
 
 ## Design decisions locked before code
 
-- Three providers join `container` and `localWorktree`:
-  - `sandboxRuntime`: `@anthropic-ai/sandbox-runtime` (srt), Seatbelt on
-    macOS and bubblewrap on Linux, around a private `git clone --shared`.
-  - `e2b`: an E2B microVM, seeded and drained with git bundles.
-  - `harnessNative`: a private clone on the host for a harness that
-    sandboxes itself. Bridge enforces nothing, so it gets the local
-    worktree's admission rule: L0 and L1 only, an org grant under an org.
+- `e2b` joins `container` and `localWorktree`: an E2B microVM, seeded and
+  drained with git bundles.
 - Auto mode picks the first provider that is available and admitted, in
-  the order `container`, `e2b`, `sandboxRuntime`, `harnessNative`,
-  `localWorktree`. "Available" for srt means a real command ran through it.
+  the order `container`, `e2b`, `localWorktree`.
 - `BRIDGE_FACTORY_SANDBOX_PROVIDER` pins one provider. A pin that cannot
   run, or a misspelled one, is refused with the reason; it is never
   swapped for another provider.
 - With nothing usable at L2 and above, auto mode refuses and says how to
-  get a sandbox (install srt, start Docker, or set an E2B key).
-- No GitHub token enters srt, E2B or harness-native sandboxes. Their task
-  branch comes back with `export_branch`: the host fetches only
-  `refs/heads/<task branch>` from the clone or bundle, with
-  `fetch.fsckObjects` on and hooks off. The container keeps pushing through
-  the git gateway.
-- srt guardrail mode cannot be written as srt settings (its allow list
-  refuses `*` and `*.localhost`), so commands run through `srt_run.mjs`,
-  which drives srt as a library: names no rule decided are allowed, and IP
-  literals are classified there, since srt checks resolved addresses for
-  names only.
+  get a sandbox (start Docker or set an E2B key).
+- No GitHub token enters an E2B sandbox. Its task branch comes back with
+  `export_branch`: the host fetches only `refs/heads/<task branch>` from
+  the bundle, with `fetch.fsckObjects` on and hooks off. The container keeps
+  pushing through the git gateway.
 - E2B is configured only by `BRIDGE_FACTORY_E2B_API_KEY`; a bare
   `E2B_API_KEY` exported for other tools never routes runs to a cloud VM.
 
 ## Functional behavior
-
-### srt (`factory/sandbox_srt.rs`, `factory/srt_run.mjs`)
-
-- Settings validate under srt's schema; `prepare` checks them and fails
-  with `invalid_sandbox_settings`, leaving nothing behind, if srt would not.
-- Credential denies are absolute paths under the person's real home
-  (`.ssh`, `.aws`, `.config/gh`, `.codex`, `.claude`, shell history,
-  keychains, browsers, ...) plus Bridge's data directory.
-- Writes: the clone, the task home and `/tmp`; never the clone's
-  `.git/config` or `.git/hooks`.
-- Network: loopback, private, link-local, CGNAT and metadata destinations
-  are refused, by name and by literal (decimal, hex, IPv6-mapped); public
-  destinations pass in guardrail mode; only policy hosts in allowlist mode.
-- The wrapper keeps `TMPDIR=/tmp` (srt's socket paths must fit macOS's
-  104-byte limit); the sandboxed command gets the task's own tmp.
-- Exit status is the command's; 125 means the sandbox itself failed.
 
 ### E2B (`factory/sandbox_e2b.rs`)
 
@@ -389,7 +363,8 @@ gateway are unchanged, and the stack built on them keeps working.
 - `export_branch` bundles `refs/heads/<branch> ^base` in the VM; a branch
   with no new commits returns `commits: 0` and writes no ref.
 - An `end` event with no `exitCode` is exit 0 (proto3 JSON omits zero); an
-  `end.error` is not success.
+  `end.error` is not success. Only the first `end` counts, and its error
+  note is capped.
 - Egress: guardrail opens the internet and denies private ranges;
   allowlist opens its hosts and denies `0.0.0.0/0`; an empty allowlist
   turns internet access off.
@@ -401,22 +376,12 @@ gateway are unchanged, and the stack built on them keeps working.
 
 ## Tests
 
-- `sandbox_srt_tests.rs`: settings srt accepts (a fake runner applies srt's
-  pattern rules), absolute credential denies, write rules, preflight with
-  srt missing and working, a settings refusal cleans up, commit in the
-  clone and export of only the task branch, a deleted branch is an error, a
-  token is refused, `package_of` finds the package behind an `srt` link.
-- `live_srt_holds_the_boundaries_and_returns_the_branch` (ignored, run with
-  `BRIDGE_FACTORY_LIVE_SRT=1 -- --ignored`): real srt refuses the key, the
-  data directory, an outside write, a hook, a git config change and three
-  routes to a loopback listener, then exports one commit.
 - `sandbox_e2b_tests.rs`: a fake VM that runs the real git commands proves
   the bundle round trip, seed-failure cleanup, scrubbing, the network
   mapping, `from_env` ignoring `E2B_API_KEY`, and the decoder cases.
-- `sandbox_service_tests.rs`: auto selection order, refusals with how-to,
+- `sandbox_service_tests.rs`: auto selection order (a running engine
+  outranks E2B, a stopped one falls through to it), refusals with how-to,
   pins refused not swapped, `select_for_auto` agrees with preflight.
-- `admission_tests.rs`: srt and E2B at every tier; harness-native exactly
-  like a local worktree.
-- Live end to end, by hand: auto selection picks srt on a Mac without
-  Docker, an agent fixes a bug and commits inside it, and the branch lands
-  in the source repository.
+- `admission_tests.rs`: the container and E2B at every tier, solo or org.
+- Fuzz `factory_e2b_connect`: the Connect stream decoder on arbitrary
+  bytes.

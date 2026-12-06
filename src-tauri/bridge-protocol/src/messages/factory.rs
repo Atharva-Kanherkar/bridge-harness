@@ -130,15 +130,6 @@ wire_enum! {
         /// control plane). The repository goes in and the task branch comes
         /// out as git bundles; no token enters the VM.
         E2b => "e2b",
-        /// Anthropic's open-source `@anthropic-ai/sandbox-runtime` (`srt`):
-        /// macOS Seatbelt or Linux bubblewrap around a private clone, with
-        /// host credential stores unreadable and egress decided by srt's
-        /// proxy. The isolated provider that needs no Docker and no cloud.
-        SandboxRuntime => "sandboxRuntime",
-        /// A private clone on the host, for an agent harness that sandboxes
-        /// itself (Claude Code, Codex, OpenCode). Bridge enforces nothing,
-        /// so it is held to the same L0/L1 limit as a local worktree.
-        HarnessNative => "harnessNative",
         /// A plain git worktree on the host. No egress control, so only for a
         /// person's own runs at L0 or L1, by explicit choice.
         LocalWorktree => "localWorktree",
@@ -483,7 +474,7 @@ pub struct FactorySandboxStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FactorySandboxCheck {
-    /// A stable snake_case name, such as `engine_reachable` or `srt_runs`.
+    /// A stable snake_case name, such as `engine_reachable`.
     pub name: String,
     pub ok: bool,
     pub detail: String,

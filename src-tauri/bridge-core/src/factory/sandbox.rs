@@ -7,16 +7,11 @@
 //! - `sandbox_container`: a rootless container with no host mounts and no
 //!   route out except Bridge's egress proxy; pushes through the git gateway.
 //! - `sandbox_e2b`: an E2B microVM, seeded and drained with git bundles.
-//! - `sandbox_srt`: `@anthropic-ai/sandbox-runtime` (Seatbelt or bubblewrap)
-//!   around a private clone. The isolated choice on a Mac with no Docker.
-//! - `sandbox_harness`: a private clone for a harness that sandboxes itself.
-//!   Bridge enforces nothing, so admission holds it to L0 and L1.
 //! - [`LocalWorktreeSandboxProvider`]: a plain worktree, by explicit choice,
 //!   for a person's own L0 and L1 runs.
 //!
-//! No GitHub token enters an E2B, srt or harness-native sandbox: their task
-//! branch comes back through [`SandboxProvider::export_branch`] and Bridge
-//! pushes it.
+//! No GitHub token enters an E2B sandbox: its task branch comes back through
+//! [`SandboxProvider::export_branch`] and Bridge pushes it.
 //!
 //! Everything a sandbox returns (exec output, artifacts) is scrubbed: the
 //! sandbox's own pass and any token Bridge holds for it are replaced, then
@@ -654,7 +649,7 @@ pub fn scrubbed_artifact(path: String, bytes: &[u8], redactor: &Redactor) -> Col
 pub(super) struct WorktreeCheckout {
     /// The source repository the task came from.
     pub repo: PathBuf,
-    /// The task's checkout: a worktree of `repo`, or a private clone of it.
+    /// The task's worktree of `repo`.
     pub worktree: PathBuf,
     pub home: PathBuf,
     pub redactor: Redactor,
@@ -663,7 +658,7 @@ pub(super) struct WorktreeCheckout {
     pub branch: TaskBranch,
 }
 
-/// The host's `PATH`: local worktree providers use the host's own toolchain.
+/// The host's `PATH`: a local worktree uses the host's own toolchain.
 pub(super) fn host_path() -> String {
     std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into())
 }
@@ -735,85 +730,8 @@ pub(super) fn prepare_worktree(root: &Path, task: &TaskSpec, redactor: Redactor)
     Ok((id, checkout))
 }
 
-/// Who commits in a private clone: the source repository's own identity
-/// when it has one, so the sandbox needs no global git config.
+/// Who commits inside a sandbox that has no git identity of its own.
 pub(super) const FALLBACK_COMMITTER: (&str, &str) = ("Bridge Factory", "factory@bridge.invalid");
-
-/// A private clone of the task's repository under `root`, on the task
-/// branch at the resolved base.
-///
-/// A worktree keeps its index, refs and objects in the source repository's
-/// `.git`, so a sandbox that may write only its own directory could not even
-/// commit. `git clone --shared` reads the source's objects through
-/// alternates and writes new ones into the clone's own `.git`: everything
-/// the task changes stays inside the directory the sandbox may write.
-pub(super) fn prepare_clone(root: &Path, task: &TaskSpec, redactor: Redactor) -> Result<(String, WorktreeCheckout), SandboxError> {
-    let repo = local_repo(task)?;
-    let base = resolve_base(repo, &task.base_ref)?;
-    let id = new_sandbox_id()?;
-    let clone = root.join(&id);
-    let home = root.join(format!("{id}.home"));
-    std::fs::create_dir_all(home.join("tmp")).map_err(|error| SandboxError::Runtime(error.to_string()))?;
-    let checkout = WorktreeCheckout { repo: repo.clone(), worktree: clone.clone(), home, redactor, base: base.clone(), branch: task.branch.clone() };
-    let fail = |checkout: &WorktreeCheckout, what: &str, output: &ProcessOutput| {
-        remove_clone(checkout);
-        SandboxError::Runtime(format!("{what} failed: {}", output.stderr_text()))
-    };
-    let source = repo.to_string_lossy().to_string();
-    let target = clone.to_string_lossy().to_string();
-    let cloned = git(root, &["clone", "--quiet", "--shared", "--no-checkout", "--", &source, &target], GIT_TIMEOUT)?;
-    if !cloned.success() {
-        return Err(fail(&checkout, "git clone", &cloned));
-    }
-    let switched = git(&clone, &["checkout", "-q", "-B", task.branch.as_str(), &base], GIT_TIMEOUT)?;
-    if !switched.success() {
-        return Err(fail(&checkout, "git checkout", &switched));
-    }
-    for (key, fallback) in [("user.name", FALLBACK_COMMITTER.0), ("user.email", FALLBACK_COMMITTER.1)] {
-        let found = git(repo, &["config", "--get", key], GIT_TIMEOUT).ok().filter(ProcessOutput::success);
-        let value = found.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|value| !value.is_empty());
-        let set = git(&clone, &["config", key, value.as_deref().unwrap_or(fallback)], GIT_TIMEOUT)?;
-        if !set.success() {
-            return Err(fail(&checkout, "git config", &set));
-        }
-    }
-    Ok((id, checkout))
-}
-
-/// Copies the clone's task branch into the source repository.
-///
-/// Both git calls run `upload-pack` in the clone, which git builds to be
-/// safe against an untrusted repository: nothing the sandbox wrote into the
-/// clone's config or hooks runs on the host. Only the one task ref is
-/// fetched, and objects are checked as they arrive.
-pub(super) fn export_clone_branch(checkout: &WorktreeCheckout) -> Result<ExportedBranch, SandboxError> {
-    let clone = checkout.worktree.to_string_lossy().to_string();
-    let refname = format!("refs/heads/{}", checkout.branch.as_str());
-    let listed = git(&checkout.repo, &["ls-remote", "--", &clone, &refname], GIT_TIMEOUT)?;
-    if !listed.success() {
-        return Err(SandboxError::Runtime(format!("git ls-remote failed: {}", listed.stderr_text())));
-    }
-    let head = String::from_utf8_lossy(&listed.stdout).split_whitespace().next().unwrap_or_default().to_string();
-    if head.len() < 40 || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(SandboxError::invalid("branch_missing", format!("The sandbox has no {} branch.", checkout.branch.as_str())));
-    }
-    let refspec = format!("+{refname}:{refname}");
-    let fetched = git(
-        &checkout.repo,
-        &[
-            "-c", "fetch.fsckObjects=true",
-            "-c", "core.hooksPath=/dev/null",
-            "-c", "gc.auto=0",
-            "-c", "maintenance.auto=false",
-            "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", &clone, &refspec,
-        ],
-        GIT_TIMEOUT,
-    )?;
-    if !fetched.success() {
-        return Err(SandboxError::Runtime(format!("git fetch from the sandbox failed: {}", fetched.stderr_text())));
-    }
-    exported(checkout, head)
-}
 
 /// The exported branch's commit count past its base, read from the source.
 pub(super) fn exported(checkout: &WorktreeCheckout, head: String) -> Result<ExportedBranch, SandboxError> {
@@ -821,18 +739,6 @@ pub(super) fn exported(checkout: &WorktreeCheckout, head: String) -> Result<Expo
     let counted = git(&checkout.repo, &["rev-list", "--count", &range], GIT_TIMEOUT)?;
     let commits = String::from_utf8_lossy(&counted.stdout).trim().parse().unwrap_or(0);
     Ok(ExportedBranch { branch: checkout.branch.as_str().to_string(), head, base: checkout.base.clone(), commits })
-}
-
-pub(super) fn remove_clone(checkout: &WorktreeCheckout) -> Vec<String> {
-    let mut failures = Vec::new();
-    for dir in [&checkout.worktree, &checkout.home] {
-        if dir.exists() {
-            if let Err(error) = std::fs::remove_dir_all(dir) {
-                failures.push(format!("remove {}: {error}", dir.display()));
-            }
-        }
-    }
-    failures
 }
 
 pub(super) fn collect_local_artifacts(
