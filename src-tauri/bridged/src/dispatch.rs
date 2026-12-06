@@ -2068,6 +2068,8 @@ mod tests {
             assert_eq!(result["providers"][0]["kind"], "localWorktree");
             assert_eq!(result["providers"][0]["egressEnforced"], false);
             assert_eq!(result["egressProxy"]["listening"], false);
+            // A narrowed preflight answers about one provider; it picks nothing.
+            assert!(result.get("recommended").is_none() && result.get("recommendedReason").is_none(), "{result}");
             result["providers"][0]["admission"].clone()
         };
         assert_eq!(local(&low), json!({"admitted": true}));

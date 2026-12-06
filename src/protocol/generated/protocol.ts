@@ -3079,7 +3079,7 @@ export interface FactorySandboxCheck {
   ok: boolean;
 }
 
-export type FactorySandboxProvider = "container" | "localWorktree";
+export type FactorySandboxProvider = "container" | "e2b" | "localWorktree";
 
 export interface FactorySandboxStatus {
   admission?: FactorySandboxAdmission | null;
@@ -7440,6 +7440,8 @@ export interface SandboxPreflightResult {
   githubApp: FactoryGithubAppStatus;
   liveSandboxes: string[];
   providers: FactorySandboxStatus[];
+  recommended?: FactorySandboxProvider | null;
+  recommendedReason?: string | null;
   snapshots: FactorySnapshotCacheStatus;
 }
 

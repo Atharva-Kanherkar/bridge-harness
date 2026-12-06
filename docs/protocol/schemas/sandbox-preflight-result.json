@@ -95,9 +95,16 @@
       "description": "Where a Factory task runs.",
       "oneOf": [
         {
-          "description": "A rootless Docker or Podman container with no host mounts and default-deny egress. The default.",
+          "description": "A rootless Docker or Podman container with no host mounts and default-deny egress through Bridge's egress proxy. The strongest local isolation, when an engine is installed.",
           "enum": [
             "container"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "An E2B Firecracker microVM, configured by `BRIDGE_FACTORY_E2B_API_KEY` (and `_API_URL` for a self-hosted control plane). The repository goes in and the task branch comes out as git bundles; no token enters the VM.",
+          "enum": [
+            "e2b"
           ],
           "type": "string"
         },
@@ -213,6 +220,24 @@
         "$ref": "#/definitions/FactorySandboxStatus"
       },
       "type": "array"
+    },
+    "recommended": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/FactorySandboxProvider"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The provider auto mode would pick: the most isolated one that is available and, with a `runId`, admitted for that run. Absent when no provider qualifies; `recommendedReason` then says why."
+    },
+    "recommendedReason": {
+      "description": "Why nothing is recommended, or why an explicit `BRIDGE_FACTORY_SANDBOX_PROVIDER` choice was not honored.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "snapshots": {
       "$ref": "#/definitions/FactorySnapshotCacheStatus"

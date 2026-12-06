@@ -1,11 +1,18 @@
-//! The sandbox machinery one Bridge runs, started on first use: the egress
-//! proxy, the container provider when Docker or Podman is on PATH, and the
-//! opt-in local worktree provider. P3's runner prepares sandboxes through
-//! it; for now `factory/sandbox_preflight` is the only caller.
+//! The sandbox machinery one Bridge runs, and how auto mode picks a sandbox
+//! for a task.
 //!
-//! The first preflight that finds an engine starts the proxy, bound where
-//! that engine's forwarder can reach it. Nothing is reaped or audited here:
-//! a preflight is a question.
+//! Providers, most isolated first ([`AUTO_PROVIDER_PRIORITY`]):
+//! 1. **`container`**: Docker or Podman, no host mounts, egress and pushes
+//!    through Bridge's egress proxy and git gateway. Started on first use.
+//! 2. **`e2b`**: an E2B microVM, when `BRIDGE_FACTORY_E2B_API_KEY` is set.
+//! 3. **`localWorktree`**: on the host, not confined by Bridge. Admission
+//!    keeps it to L0 and L1.
+//!
+//! Auto mode takes the first provider that is available *and* admitted for
+//! the run. It never falls back silently: an explicit
+//! `BRIDGE_FACTORY_SANDBOX_PROVIDER` that cannot be used, or is not a
+//! provider at all, recommends nothing and says why, and so does a run no
+//! provider can take.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -14,17 +21,25 @@ use super::admission::AdmissionRefusal;
 use super::canonical::sha256_hex;
 use super::egress_proxy::{EgressProxy, ProxyConfig, SystemDialer, SystemResolver};
 use super::git_tokens::{GithubAppConfig, GithubAppMinter, TokenMinter};
-use super::sandbox::{LocalWorktreeSandboxProvider, PreflightCheck, PreflightReport, PreflightRequest, SandboxProvider, SandboxProviderKind};
+use super::sandbox::{LocalWorktreeSandboxProvider, PreflightCheck, PreflightReport, PreflightRequest, SandboxError, SandboxProvider, SandboxProviderKind};
 use super::sandbox_container::{proxy_bind_address, ContainerCli, ContainerConfig, ContainerSandboxProvider, ProcessCli};
+use super::sandbox_e2b::{E2bConfig, E2bSandboxProvider, E2bTransport};
 use bridge_protocol::messages as wire;
 
 pub type DetectEngine = Box<dyn Fn() -> Option<Arc<dyn ContainerCli>> + Send + Sync>;
 pub type ReadEnv = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
+/// Auto mode's order: the most isolated provider that qualifies wins.
+pub const AUTO_PROVIDER_PRIORITY: [SandboxProviderKind; 3] = [SandboxProviderKind::Container, SandboxProviderKind::E2b, SandboxProviderKind::LocalWorktree];
+
+/// The variable that pins one provider instead of auto selection.
+pub const PROVIDER_OVERRIDE_ENV: &str = "BRIDGE_FACTORY_SANDBOX_PROVIDER";
+
 pub struct SandboxService {
     instance: String,
     detect: DetectEngine,
     read_env: ReadEnv,
+    e2b: E2bSandboxProvider,
     local: LocalWorktreeSandboxProvider,
     state: Mutex<State>,
     /// Held while the container provider is built, so two callers never
@@ -45,6 +60,13 @@ struct Unavailable {
     check: PreflightCheck,
 }
 
+/// What auto mode would pick, or why nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AutoChoice {
+    Use(SandboxProviderKind),
+    Refused(String),
+}
+
 /// A stable label for the Bridge whose database lives at `database`, so a
 /// restart recognizes what a crash left behind and two Bridges on one engine
 /// never touch each other's sandboxes.
@@ -52,22 +74,47 @@ pub fn instance_label(database: &Path) -> String {
     sha256_hex(database.to_string_lossy().as_bytes())[..16].to_string()
 }
 
+/// The non-container providers a service is built with.
+pub struct Providers {
+    pub e2b: E2bSandboxProvider,
+}
+
 impl SandboxService {
     /// The real service: Docker or Podman from PATH (or
-    /// `BRIDGE_FACTORY_CONTAINER_ENGINE`), the GitHub App from the
-    /// environment, local worktrees under `worktrees/factory`.
+    /// `BRIDGE_FACTORY_CONTAINER_ENGINE`), E2B from `BRIDGE_FACTORY_E2B_*`,
+    /// the GitHub App from the environment, local worktrees under
+    /// `worktrees/factory`.
     pub fn for_host(database: &Path, worktrees: &Path) -> Self {
         let env = |key: &str| std::env::var(key).ok();
+        let providers = Providers { e2b: E2bSandboxProvider::from_env(env) };
         Self::with_parts(
             instance_label(database),
             worktrees.join("factory"),
             Box::new(move || ProcessCli::detect(env).map(|cli| Arc::new(cli) as Arc<dyn ContainerCli>)),
             Box::new(env),
+            providers,
         )
     }
 
-    pub fn with_parts(instance: String, local_root: PathBuf, detect: DetectEngine, read_env: ReadEnv) -> Self {
-        Self { instance, detect, read_env, local: LocalWorktreeSandboxProvider::new(local_root), state: Mutex::default(), building: Mutex::default() }
+    pub fn with_parts(instance: String, local_root: PathBuf, detect: DetectEngine, read_env: ReadEnv, providers: Providers) -> Self {
+        Self {
+            instance,
+            detect,
+            read_env,
+            e2b: providers.e2b,
+            local: LocalWorktreeSandboxProvider::new(local_root.join("local")),
+            state: Mutex::default(),
+            building: Mutex::default(),
+        }
+    }
+
+    /// Providers for tests: E2B through `e2b`, or unconfigured.
+    pub fn test_providers(e2b: Option<(E2bConfig, Arc<dyn E2bTransport>)>) -> Providers {
+        let e2b = match e2b {
+            Some((config, transport)) => E2bSandboxProvider::new(Some(config), transport),
+            None => E2bSandboxProvider::new(None, Arc::new(super::sandbox_e2b::UnavailableTransport)),
+        };
+        Providers { e2b }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -76,6 +123,20 @@ impl SandboxService {
 
     pub fn local(&self) -> &LocalWorktreeSandboxProvider {
         &self.local
+    }
+
+    pub fn e2b(&self) -> &E2bSandboxProvider {
+        &self.e2b
+    }
+
+    /// The provider of `kind`. The container provider is built (and the
+    /// egress proxy started) on first use; an error says why it cannot be.
+    pub fn provider(&self, kind: SandboxProviderKind) -> Result<Arc<dyn SandboxProvider + '_>, SandboxError> {
+        Ok(match kind {
+            SandboxProviderKind::Container => self.container().map_err(|unavailable| SandboxError::Unavailable { provider: "container", reason: unavailable.check.detail })?,
+            SandboxProviderKind::E2b => Arc::new(Borrowed(&self.e2b)),
+            SandboxProviderKind::LocalWorktree => Arc::new(Borrowed(&self.local)),
+        })
     }
 
     /// The GitHub App minter, `None` when unset, an error when misconfigured.
@@ -138,37 +199,111 @@ impl SandboxService {
         }
     }
 
-    /// Each provider's readiness, and with `admission` whether a run may
-    /// use it. Runs engine CLI calls: hosts call this off the UI thread.
+    /// One provider's readiness. Runs engine probes: call off the UI thread.
+    fn status(&self, kind: SandboxProviderKind) -> wire::FactorySandboxStatus {
+        match kind {
+            SandboxProviderKind::Container => match self.container() {
+                Ok(provider) => report(kind, provider.preflight(&PreflightRequest { check_images: true })),
+                Err(unavailable) => unavailable_status(kind, &unavailable),
+            },
+            SandboxProviderKind::E2b => report(kind, self.e2b.preflight(&PreflightRequest::default())),
+            SandboxProviderKind::LocalWorktree => report(kind, self.local.preflight(&PreflightRequest::default())),
+        }
+    }
+
+    fn statuses(
+        &self,
+        kinds: &[SandboxProviderKind],
+        admission: Option<&dyn Fn(SandboxProviderKind) -> Result<(), AdmissionRefusal>>,
+    ) -> Vec<wire::FactorySandboxStatus> {
+        kinds
+            .iter()
+            .map(|&kind| {
+                let mut status = self.status(kind);
+                status.admission = admission.map(|decide| match decide(kind) {
+                    Ok(()) => wire::FactorySandboxAdmission { admitted: true, code: None, reason: None },
+                    Err(refusal) => wire::FactorySandboxAdmission { admitted: false, code: Some(refusal.code().into()), reason: Some(refusal.to_string()) },
+                });
+                status
+            })
+            .collect()
+    }
+
+    /// The pinned provider, if `BRIDGE_FACTORY_SANDBOX_PROVIDER` names one.
+    /// `Err` when it is set to something that is not a provider.
+    pub fn configured_override(&self) -> Result<Option<SandboxProviderKind>, String> {
+        let Some(raw) = (self.read_env)(PROVIDER_OVERRIDE_ENV) else { return Ok(None) };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+            return Ok(None);
+        }
+        SandboxProviderKind::parse(trimmed).map(Some).ok_or_else(|| {
+            let known: Vec<&str> = SandboxProviderKind::ALL.iter().map(|kind| kind.as_str()).collect();
+            format!("{PROVIDER_OVERRIDE_ENV}={trimmed} is not a sandbox provider (one of auto, {})", known.join(", "))
+        })
+    }
+
+    /// What auto mode picks from already-gathered statuses.
+    fn choose(&self, statuses: &[wire::FactorySandboxStatus]) -> AutoChoice {
+        let find = |kind: SandboxProviderKind| statuses.iter().find(|status| status.kind == kind);
+        let usable = |status: &wire::FactorySandboxStatus| status.available && status.admission.as_ref().is_none_or(|admission| admission.admitted);
+        let why_not = |status: &wire::FactorySandboxStatus| -> String {
+            if let Some(admission) = status.admission.as_ref().filter(|admission| !admission.admitted) {
+                return admission.reason.clone().unwrap_or_else(|| "it is not admitted for this run".into());
+            }
+            let failed: Vec<String> = status.checks.iter().filter(|check| !check.ok).map(|check| check.detail.clone()).collect();
+            if failed.is_empty() { "it is not available on this host".into() } else { failed.join("; ") }
+        };
+        match self.configured_override() {
+            Err(reason) => return AutoChoice::Refused(reason),
+            Ok(Some(kind)) => {
+                return match find(kind) {
+                    Some(status) if usable(status) => AutoChoice::Use(kind),
+                    Some(status) => AutoChoice::Refused(format!("{PROVIDER_OVERRIDE_ENV} pins {}, which cannot run this task: {}", kind.as_str(), why_not(status))),
+                    None => AutoChoice::Refused(format!("{PROVIDER_OVERRIDE_ENV} pins {}, which was not checked", kind.as_str())),
+                };
+            }
+            Ok(None) => {}
+        }
+        if let Some(kind) = AUTO_PROVIDER_PRIORITY.into_iter().find(|&kind| find(kind).is_some_and(usable)) {
+            return AutoChoice::Use(kind);
+        }
+        let isolated = [SandboxProviderKind::Container, SandboxProviderKind::E2b];
+        let reasons: Vec<String> = isolated.iter().filter_map(|&kind| find(kind).map(|status| format!("{}: {}", kind.as_str(), why_not(status)))).collect();
+        AutoChoice::Refused(format!(
+            "No sandbox can run this task. An isolated sandbox is needed: start Docker or set BRIDGE_FACTORY_E2B_API_KEY. {}",
+            reasons.join(" ")
+        ))
+    }
+
+    /// The provider auto mode picks for a run, given its admission rule.
+    pub fn select_for_auto(&self, admission: Option<&dyn Fn(SandboxProviderKind) -> Result<(), AdmissionRefusal>>) -> AutoChoice {
+        let statuses = self.statuses(SandboxProviderKind::ALL, admission);
+        self.choose(&statuses)
+    }
+
+    /// Each provider's readiness, what auto mode would pick, and with
+    /// `admission` whether a run may use each provider.
     pub fn preflight(
         &self,
         only: Option<SandboxProviderKind>,
         admission: Option<&dyn Fn(SandboxProviderKind) -> Result<(), AdmissionRefusal>>,
     ) -> wire::SandboxPreflightResult {
-        let kinds = SandboxProviderKind::ALL.iter().copied().filter(|kind| only.is_none_or(|only| only == *kind));
-        let mut started = None;
-        let mut providers = Vec::new();
-        for kind in kinds {
-            let mut status = match kind {
-                SandboxProviderKind::Container => match self.container() {
-                    Ok(provider) => {
-                        let status = report(kind, provider.preflight(&PreflightRequest { check_images: true }));
-                        started = Some(provider);
-                        status
-                    }
-                    Err(unavailable) => unavailable_status(kind, &unavailable),
-                },
-                SandboxProviderKind::LocalWorktree => report(kind, self.local.preflight(&PreflightRequest::default())),
-            };
-            status.admission = admission.map(|decide| match decide(kind) {
-                Ok(()) => wire::FactorySandboxAdmission { admitted: true, code: None, reason: None },
-                Err(refusal) => wire::FactorySandboxAdmission { admitted: false, code: Some(refusal.code().into()), reason: Some(refusal.to_string()) },
-            });
-            providers.push(status);
-        }
-        let started = started.or_else(|| self.state().container.clone());
-        let (cached, capacity) = started.as_ref().map_or((0, ContainerConfig::new(0).snapshot_capacity), |provider| provider.snapshot_counts());
-        let mut live_sandboxes: Vec<String> = started.as_ref().map(|provider| provider.live_ids()).unwrap_or_default();
+        let kinds: Vec<SandboxProviderKind> = SandboxProviderKind::ALL.iter().copied().filter(|kind| only.is_none_or(|only| only == *kind)).collect();
+        let providers = self.statuses(&kinds, admission);
+        // A narrowed preflight cannot rank providers it did not check.
+        let (recommended, recommended_reason) = if only.is_some() {
+            (None, None)
+        } else {
+            match self.choose(&providers) {
+                AutoChoice::Use(kind) => (Some(kind), None),
+                AutoChoice::Refused(reason) => (None, Some(reason)),
+            }
+        };
+        let container = self.state().container.clone();
+        let (cached, capacity) = container.as_ref().map_or((0, ContainerConfig::new(0).snapshot_capacity), |provider| provider.snapshot_counts());
+        let mut live_sandboxes: Vec<String> = container.as_ref().map(|provider| provider.live_ids()).unwrap_or_default();
+        live_sandboxes.extend(self.e2b.live_ids());
         live_sandboxes.extend(self.local.live_ids());
         live_sandboxes.sort();
         let state = self.state();
@@ -187,11 +322,44 @@ impl SandboxService {
         };
         wire::SandboxPreflightResult {
             providers,
+            recommended,
+            recommended_reason,
             egress_proxy,
             github_app,
             snapshots: wire::FactorySnapshotCacheStatus { cached: saturate(cached), capacity: saturate(capacity) },
             live_sandboxes,
         }
+    }
+}
+
+/// A provider the service owns, lent out behind the same `Arc` as the
+/// container provider.
+struct Borrowed<'a, P: SandboxProvider>(&'a P);
+
+impl<P: SandboxProvider> SandboxProvider for Borrowed<'_, P> {
+    fn kind(&self) -> SandboxProviderKind {
+        self.0.kind()
+    }
+    fn preflight(&self, request: &PreflightRequest) -> Result<PreflightReport, SandboxError> {
+        self.0.preflight(request)
+    }
+    fn snapshot_build(&self, key: &super::sandbox::SnapshotKey, recipe: &super::sandbox::SnapshotRecipe) -> Result<super::sandbox::SnapshotHandle, SandboxError> {
+        self.0.snapshot_build(key, recipe)
+    }
+    fn prepare(&self, task: &super::sandbox::TaskSpec, egress: &super::egress::EgressPolicy, secrets: &super::sandbox::ScopedSecretGrant) -> Result<super::sandbox::SandboxHandle, SandboxError> {
+        self.0.prepare(task, egress, secrets)
+    }
+    fn exec(&self, handle: &super::sandbox::SandboxHandle, command: &super::sandbox::ExecSpec) -> Result<super::sandbox::ExecOutput, SandboxError> {
+        self.0.exec(handle, command)
+    }
+    fn collect_artifacts(&self, handle: &super::sandbox::SandboxHandle, paths: &[String]) -> Result<Vec<super::sandbox::CollectedArtifact>, SandboxError> {
+        self.0.collect_artifacts(handle, paths)
+    }
+    fn export_branch(&self, handle: &super::sandbox::SandboxHandle) -> Result<super::sandbox::ExportedBranch, SandboxError> {
+        self.0.export_branch(handle)
+    }
+    fn teardown(&self, handle: &super::sandbox::SandboxHandle) -> Result<(), SandboxError> {
+        self.0.teardown(handle)
     }
 }
 
@@ -203,7 +371,7 @@ fn check(check: &PreflightCheck) -> wire::FactorySandboxCheck {
     wire::FactorySandboxCheck { name: check.name.into(), ok: check.ok, detail: check.detail.clone() }
 }
 
-fn report(kind: SandboxProviderKind, result: Result<PreflightReport, super::sandbox::SandboxError>) -> wire::FactorySandboxStatus {
+fn report(kind: SandboxProviderKind, result: Result<PreflightReport, SandboxError>) -> wire::FactorySandboxStatus {
     match result {
         Ok(report) => wire::FactorySandboxStatus {
             kind: report.kind,
@@ -216,7 +384,17 @@ fn report(kind: SandboxProviderKind, result: Result<PreflightReport, super::sand
             checks: report.checks.iter().map(check).collect(),
             admission: None,
         },
-        Err(error) => unavailable_status(kind, &Unavailable { engine: None, check: PreflightCheck::new("preflight", false, error.to_string()) }),
+        Err(error) => wire::FactorySandboxStatus {
+            kind,
+            available: false,
+            engine: None,
+            version: None,
+            rootless: None,
+            vm_isolated: None,
+            egress_enforced: matches!(kind, SandboxProviderKind::Container | SandboxProviderKind::E2b),
+            checks: vec![wire::FactorySandboxCheck { name: "preflight".into(), ok: false, detail: error.to_string() }],
+            admission: None,
+        },
     }
 }
 
@@ -228,7 +406,7 @@ fn unavailable_status(kind: SandboxProviderKind, unavailable: &Unavailable) -> w
         version: None,
         rootless: None,
         vm_isolated: None,
-        egress_enforced: kind == SandboxProviderKind::Container,
+        egress_enforced: true,
         checks: vec![check(&unavailable.check)],
         admission: None,
     }

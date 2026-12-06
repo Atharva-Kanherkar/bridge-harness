@@ -40,9 +40,9 @@ pub struct AdmissionRequest<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AdmissionRefusal {
-    #[error("A local worktree is only for L0 and L1 runs; this run is {0}.")]
+    #[error("A local worktree is only for L0 and L1 runs; this run is {0}. Use a container or E2B sandbox.")]
     LocalWorktreeTier(AutonomyTier),
-    #[error("This organization has not allowed local worktrees. Use the container sandbox.")]
+    #[error("This organization has not allowed local worktrees. Use a container or E2B sandbox.")]
     LocalWorktreeOrgDisabled,
     #[error("A policy layer turned local worktrees off for this run.")]
     LocalWorktreeRefused,
@@ -86,19 +86,25 @@ pub fn decide(request: &AdmissionRequest<'_>, policy: &EffectivePolicy) -> Resul
 /// Whether a run at `tier`, in an org or not, may use `provider`. The part
 /// of [`decide`] a preflight can answer before any credential is chosen.
 pub fn decide_provider(provider: SandboxProviderKind, tier: AutonomyTier, in_org: bool, policy: &EffectivePolicy) -> Result<(), AdmissionRefusal> {
-    if provider != SandboxProviderKind::LocalWorktree {
-        return Ok(());
+    match provider {
+        // Isolated by something other than the task's own goodwill: a
+        // container behind Bridge's egress proxy, or a microVM. Admitted at
+        // every tier, solo or org.
+        SandboxProviderKind::Container | SandboxProviderKind::E2b => Ok(()),
+        // On the host and confined by nothing Bridge controls.
+        SandboxProviderKind::LocalWorktree => {
+            if tier >= AutonomyTier::L2 {
+                return Err(AdmissionRefusal::LocalWorktreeTier(tier));
+            }
+            if in_org && !policy.granted_by_org(PolicyField::AllowLocalWorktree) {
+                return Err(AdmissionRefusal::LocalWorktreeOrgDisabled);
+            }
+            if !in_org && policy.allow_local_worktree == Some(false) {
+                return Err(AdmissionRefusal::LocalWorktreeRefused);
+            }
+            Ok(())
+        }
     }
-    if tier >= AutonomyTier::L2 {
-        return Err(AdmissionRefusal::LocalWorktreeTier(tier));
-    }
-    if in_org && !policy.granted_by_org(PolicyField::AllowLocalWorktree) {
-        return Err(AdmissionRefusal::LocalWorktreeOrgDisabled);
-    }
-    if !in_org && policy.allow_local_worktree == Some(false) {
-        return Err(AdmissionRefusal::LocalWorktreeRefused);
-    }
-    Ok(())
 }
 
 fn decide_credential(request: &AdmissionRequest<'_>, policy: &EffectivePolicy) -> Result<(), AdmissionRefusal> {

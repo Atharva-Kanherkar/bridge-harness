@@ -170,3 +170,14 @@ fn every_refusal_and_source_has_a_distinct_stable_name() {
     let names: std::collections::BTreeSet<_> = sources.iter().map(|source| auth_source_name(*source)).collect();
     assert_eq!(names.len(), sources.len());
 }
+
+#[test]
+fn isolated_providers_are_admitted_at_every_tier_solo_or_org() {
+    let undecided = EffectivePolicy::platform_defaults();
+    for provider in [CONTAINER, SandboxProviderKind::E2b] {
+        for tier in [AutonomyTier::L0, AutonomyTier::L1, AutonomyTier::L2, AutonomyTier::L3, AutonomyTier::L4] {
+            assert_eq!(decide(&request(provider, tier, Some("org-1"), AuthSource::ApiKey), &undecided), Ok(()), "{provider:?} {tier:?}");
+            assert_eq!(decide(&request(provider, tier, None, AuthSource::Subscription), &undecided), Ok(()), "{provider:?} {tier:?}");
+        }
+    }
+}

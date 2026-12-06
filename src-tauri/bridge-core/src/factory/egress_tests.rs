@@ -223,3 +223,26 @@ fn embedded_ipv4_is_extracted_byte_for_byte() {
     assert_eq!(open.check_address(ip("::ffff:100.100.100.200")), Err(Denial::MetadataAddress));
     assert_eq!(open.check_address(ip("::ffff:100.100.100.201")), Ok(()));
 }
+
+#[test]
+fn guardrail_mode_allows_public_internet_and_blocks_ssrf_targets() {
+    let g = EgressPolicy::guardrail();
+    assert_eq!(g.mode(), EgressMode::Guardrail);
+    // Web search, docs, package registries, and public IPs work by default.
+    assert_eq!(g.check_destination("docs.rs", 443), Ok(Destination::Name("docs.rs".into())));
+    assert_eq!(g.check_destination("registry.npmjs.org", 443), Ok(Destination::Name("registry.npmjs.org".into())));
+    assert_eq!(g.check_destination("1.1.1.1", 443), Ok(Destination::Literal(ip("1.1.1.1"))));
+    // Loopback, metadata, and private networks stay blocked.
+    assert_eq!(g.check_destination("localhost", 8080), Err(Denial::LocalAddress));
+    assert_eq!(g.check_destination("foo.localhost", 80), Err(Denial::LocalAddress));
+    assert_eq!(g.check_destination("metadata.google.internal", 80), Err(Denial::LocalAddress));
+    assert_eq!(g.check_destination("169.254.169.254", 80), Err(Denial::MetadataAddress));
+    assert_eq!(g.check_destination("127.0.0.1", 8080), Err(Denial::LocalAddress));
+    assert_eq!(g.check_destination("10.0.0.5", 443), Err(Denial::PrivateAddress));
+    assert_eq!(g.check_addresses(&[ip("1.1.1.1"), ip("169.254.169.254")]), Err(Denial::MetadataAddress));
+
+    let with_staging = EgressPolicy::guardrail_with_private(&["10.20.0.0/16".into()]).unwrap();
+    assert_eq!(with_staging.check_destination("10.20.1.5", 443), Ok(Destination::Literal(ip("10.20.1.5"))));
+    assert_eq!(with_staging.check_destination("10.21.1.5", 443), Err(Denial::PrivateAddress));
+    assert_eq!(with_staging.check_destination("169.254.169.254", 80), Err(Denial::MetadataAddress));
+}

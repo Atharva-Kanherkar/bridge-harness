@@ -123,6 +123,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "factory_e2b_connect"
+path = "fuzz_targets/factory_e2b_connect.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "factory_egress"
 path = "fuzz_targets/factory_egress.rs"
 test = false
