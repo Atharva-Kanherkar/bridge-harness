@@ -719,3 +719,26 @@ fn the_corpus_reads_as_expected() {
     }
     assert!(checked >= 10, "the corpus has {checked} replies");
 }
+
+#[test]
+fn lists_where_prose_or_a_count_belongs_read_one_way() {
+    let mut value = prototype_json();
+    value["approach"] = json!(["Reuse the existing dialog.", "Add three steps."]);
+    value["estimatedTasks"] = json!(["Dialog", {"task": "Steps"}, "Tests"]);
+    let checked = check_prototype(&fenced(PROTOTYPE_FENCE, &value.to_string()));
+    let pinned = checked.pinned.unwrap();
+    assert_eq!(pinned.document.approach, "Reuse the existing dialog.\nAdd three steps.");
+    assert_eq!(pinned.document.estimated_tasks, 3);
+    assert_eq!(codes(&checked.repairs), [TEXT_FROM_LIST, COUNT_FROM_LIST]);
+    // A title is not prose: a list there has no one reading.
+    let mut value = prototype_json();
+    value["title"] = json!(["Wizard", "Dialog"]);
+    value["estimatedTasks"] = json!([]);
+    let checked = check_prototype(&fenced(PROTOTYPE_FENCE, &value.to_string()));
+    assert_eq!(codes(&checked.problems), [INVALID_TYPE, INVALID_TYPE]);
+    assert_eq!(paths(&checked.problems), ["title", "estimatedTasks"]);
+    // Nor is a list holding objects.
+    let mut value = two_tasks();
+    value["summary"] = json!([{"step": 1}]);
+    assert_eq!(codes(&refused(&blueprint_reply(&value)).problems), [INVALID_TYPE]);
+}

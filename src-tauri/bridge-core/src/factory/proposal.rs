@@ -42,6 +42,8 @@ pub const VERSION_DEFAULTED: &str = "version_defaulted";
 pub const NUMBER_FROM_STRING: &str = "number_from_string";
 pub const TEXT_FROM_NUMBER: &str = "text_from_number";
 pub const LIST_FROM_STRING: &str = "list_from_string";
+pub const TEXT_FROM_LIST: &str = "text_from_list";
+pub const COUNT_FROM_LIST: &str = "count_from_list";
 pub const NULL_DROPPED: &str = "null_dropped";
 pub const ENUM_CASE: &str = "enum_case";
 pub const RISK_DEFAULTED: &str = "risk_defaulted";
@@ -60,6 +62,8 @@ pub const INVALID_TYPE: &str = "invalid_type";
 pub const MISSING_FIELD: &str = "missing_field";
 
 const RISKS: [&str; 4] = ["low", "medium", "high", "critical"];
+/// Prose fields a model may write as a list of steps or points.
+const PROSE_FIELDS: [&str; 4] = ["goal", "summary", "approach", "description"];
 /// Root keys a model wraps its document in.
 const WRAPPERS: [&str; 5] = ["blueprint", "prototype", "take", "prototypetake", "document"];
 /// Fence labels that mean "this is JSON" without naming the document.
@@ -688,7 +692,7 @@ impl Reader {
             let at = join(path, field.name);
             let value = object.remove(field.name);
             let read = match field.ty {
-                Ty::Text => self.text(&at, value, field.required),
+                Ty::Text => self.text(&at, field.name, value, field.required),
                 Ty::Whole => self.whole(&at, field.name, value, field.required),
                 Ty::TextList => self.text_list(&at, value),
                 Ty::Risk => Some(self.risk(&at, value)),
@@ -701,12 +705,18 @@ impl Reader {
         }
     }
 
-    fn text(&mut self, at: &str, value: Option<Value>, required: bool) -> Option<Value> {
+    fn text(&mut self, at: &str, name: &str, value: Option<Value>, required: bool) -> Option<Value> {
         match value {
             Some(Value::String(text)) => Some(Value::String(text)),
             Some(Value::Number(number)) => {
                 self.repair(at, TEXT_FROM_NUMBER, format!("Read the number {number} as text."));
                 Some(Value::String(number.to_string()))
+            }
+            // Steps or points written as a list: one per line keeps every word.
+            Some(Value::Array(items)) if PROSE_FIELDS.contains(&name) && !items.is_empty() && items.iter().all(|item| item.is_string() || item.is_number()) => {
+                self.repair(at, TEXT_FROM_LIST, format!("Read the list of {} in {at} as text, one per line; write it as one string.", items.len()));
+                let lines: Vec<String> = items.iter().map(|item| item.as_str().map_or_else(|| item.to_string(), str::to_owned)).collect();
+                Some(Value::String(lines.join("\n")))
             }
             None | Some(Value::Null) => {
                 if required {
@@ -742,6 +752,11 @@ impl Reader {
             Some(Value::String(text)) if text.trim().parse::<u32>().is_ok() => {
                 self.repair(at, NUMBER_FROM_STRING, format!("Read \"{text}\" as a number."));
                 text.trim().parse::<u32>().ok().map(|number| Value::Number(Number::from(number)))
+            }
+            // The tasks themselves where their count was asked for.
+            Some(Value::Array(items)) if name == "estimatedTasks" && !items.is_empty() => {
+                self.repair(at, COUNT_FROM_LIST, format!("Read the list of {} tasks in {at} as the number {}; write the number.", items.len(), items.len()));
+                read(u64::try_from(items.len()).unwrap_or(u64::MAX))
             }
             None | Some(Value::Null) if name == "version" => {
                 self.repair(at, VERSION_DEFAULTED, format!("No version; read it as {}.", blueprint::DOCUMENT_VERSION));
