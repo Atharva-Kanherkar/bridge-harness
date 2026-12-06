@@ -29,14 +29,14 @@ fn enabled() -> bool {
     std::env::var("BRIDGE_FACTORY_LIVE_MSB").is_ok_and(|value| value == "1")
 }
 
-fn read_env(key: &str) -> Option<String> {
+pub(super) fn read_env(key: &str) -> Option<String> {
     match key {
         MSB_HOME_ENV => std::env::var(key).ok().or_else(|| std::env::var("HOME").ok().map(|home| format!("{home}/.bridge/microsandbox/livetest"))),
         _ => std::env::var(key).ok(),
     }
 }
 
-fn claude_token() -> Zeroizing<String> {
+pub(super) fn claude_token() -> Zeroizing<String> {
     if let Ok(token) = std::env::var(TOKEN_ENV) {
         return Zeroizing::new(token);
     }
@@ -71,7 +71,7 @@ fn failing_repo(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
 }
 
 /// This Mac's LAN address, as the VM would have to dial it.
-fn lan_address() -> Option<std::net::IpAddr> {
+pub(super) fn lan_address() -> Option<std::net::IpAddr> {
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("192.0.2.1:9").ok()?;
     socket.local_addr().ok().map(|addr| addr.ip())
