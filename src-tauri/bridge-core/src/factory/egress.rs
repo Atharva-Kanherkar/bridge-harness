@@ -435,7 +435,9 @@ impl EgressPolicy {
         }
         let name = normalize_hostname(bare).ok_or(Denial::InvalidHost)?;
         if self.mode == EgressMode::Guardrail {
-            if name == "localhost" || name.ends_with(".localhost") || name == "metadata.google.internal" {
+            // Resolution is checked too (`check_addresses`); these names are
+            // refused before any lookup so the reason is the right one.
+            if name == "localhost" || name.ends_with(".localhost") || name == "metadata.google.internal" || name == "metadata.goog" {
                 return Err(Denial::LocalAddress);
             }
             return Ok(Destination::Name(name));
