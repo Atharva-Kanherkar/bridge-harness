@@ -757,6 +757,29 @@ fn process_msb_runs_with_an_isolated_environment() {
     assert!(extra.is_empty(), "inherited variables leaked into msb: {extra:?}");
     assert_eq!(std::fs::read_to_string(dump.with_extension("docker")).unwrap().trim(), "{}");
     assert!(!std::fs::read_to_string(dump.with_extension("args")).unwrap().contains(SECRET));
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    for private in [state.clone(), state.join("home"), state.join("docker")] {
+        assert_eq!(mode(&private), 0o700, "{} is private", private.display());
+    }
+    // A directory left 0755 by an older Bridge is tightened; the Docker
+    // config already there is kept as it is.
+    std::fs::set_permissions(state.join("home"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(state.join("docker/config.json"), "{\"kept\":true}\n").unwrap();
+    assert!(msb.run(MsbCall { args: strings(&["ls"]), env: Vec::new(), timeout: Duration::from_secs(10), max_output: 4096 }).unwrap().success());
+    assert_eq!(mode(&state.join("home")), 0o700);
+    assert!(std::fs::read_to_string(dump.with_extension("docker")).unwrap().contains("kept"));
+    // Nothing staged is left beside the config.
+    assert_eq!(std::fs::read_dir(state.join("docker")).unwrap().count(), 1);
+    // Many msb calls at once all read a whole config.
+    let fresh = dir.path().join("fresh");
+    let msb = ProcessMsb::detect(|key| (key == MSB_BIN_ENV).then(|| bin.clone()), fresh.clone()).unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| assert!(msb.run(MsbCall { args: strings(&["ls"]), env: Vec::new(), timeout: Duration::from_secs(10), max_output: 4096 }).unwrap().success()));
+        }
+    });
+    assert_eq!(std::fs::read_to_string(fresh.join("docker/config.json")).unwrap(), "{}\n");
+    assert_eq!(std::fs::read_dir(fresh.join("docker")).unwrap().count(), 1);
 
     assert!(ProcessMsb::detect(|key| (key == MSB_BIN_ENV).then(|| "/no/such/msb".to_string()), state).is_err());
 }

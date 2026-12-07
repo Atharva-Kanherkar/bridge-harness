@@ -106,11 +106,24 @@ impl MsbCli for ProcessMsb {
     fn run(&self, call: MsbCall<'_>) -> std::io::Result<ProcessOutput> {
         let home = self.msb_home();
         let docker = self.docker_config();
-        std::fs::create_dir_all(&home)?;
-        std::fs::create_dir_all(&docker)?;
+        // msb's database, sockets and VM disks live here: this user only. A
+        // state directory the person chose keeps its own mode.
+        if !self.state.exists() {
+            private_dir(&self.state, false)?;
+        }
+        private_dir(&home, true)?;
+        private_dir(&docker, true)?;
         let config = docker.join("config.json");
         if !config.exists() {
-            std::fs::write(&config, "{}\n")?;
+            // Written aside and linked into place, so a concurrent msb never
+            // reads a half-written file and an existing one is never touched.
+            let mut staged = tempfile::NamedTempFile::new_in(&docker)?;
+            std::io::Write::write_all(&mut staged, b"{}\n")?;
+            match staged.persist_noclobber(&config) {
+                Ok(_) => {}
+                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.error),
+            }
         }
         let mut command = Command::new(&self.program);
         // The call's variables first, so Bridge's own always win.
@@ -448,6 +461,22 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(path)
+}
+
+/// Creates `path` and any missing parents `0700`. With `tighten`, an
+/// existing `path` is made `0700` too.
+fn private_dir(path: &Path, tighten: bool) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)?;
+    #[cfg(unix)]
+    if tighten {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 /// `msb --version` prints `msb 0.8.4`.
