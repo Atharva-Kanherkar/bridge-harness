@@ -27,12 +27,44 @@ struct FakeMsb {
     /// Fail the first `exec` whose argv contains this.
     fail_on: Option<&'static str>,
     doctor_ok: bool,
+    /// Hold any `exec` whose argv contains `block-here` until released.
+    blocker: Arc<Blocker>,
+}
+
+/// A gate an `exec` waits at, to keep one VM's command running.
+#[derive(Default)]
+struct Blocker {
+    state: Mutex<(bool, bool)>,
+    changed: std::sync::Condvar,
+}
+
+impl Blocker {
+    fn hold(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.0 = true;
+        self.changed.notify_all();
+        while !state.1 {
+            state = self.changed.wait(state).unwrap();
+        }
+    }
+
+    fn wait_started(&self) {
+        let mut state = self.state.lock().unwrap();
+        while !state.0 {
+            state = self.changed.wait(state).unwrap();
+        }
+    }
+
+    fn release(&self) {
+        self.state.lock().unwrap().1 = true;
+        self.changed.notify_all();
+    }
 }
 
 impl FakeMsb {
     fn new(root: PathBuf) -> Self {
         std::fs::create_dir_all(&root).unwrap();
-        Self { root, calls: Mutex::default(), removed: Mutex::default(), fail_on: None, doctor_ok: true }
+        Self { root, calls: Mutex::default(), removed: Mutex::default(), fail_on: None, doctor_ok: true, blocker: Arc::default() }
     }
 
     fn vm_dir(&self, name: &str) -> PathBuf {
@@ -88,6 +120,9 @@ impl FakeMsb {
         assert!(self.vm_dir(&name).is_dir(), "exec in a VM that does not exist: {name}");
         if self.fail_on.is_some_and(|needle| argv.iter().any(|arg| arg.contains(needle))) {
             return Self::fail(&format!("fatal: no ({SECRET})"));
+        }
+        if argv.iter().any(|arg| arg.contains("block-here")) {
+            self.blocker.hold();
         }
         if argv[0] == "sleep" {
             return Self::fail(&format!("error: exec timed out after {timeout}"));
@@ -438,6 +473,35 @@ fn artifacts_must_be_files_inside_the_workspace() {
     }
     assert!(provider.collect_artifacts(&handle, &["../etc/passwd".into()]).is_err());
     provider.teardown(&handle).unwrap();
+}
+
+#[test]
+fn a_long_command_blocks_no_other_task_prepare_teardown_or_listing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, _, repo) = seed_repo(dir.path());
+    let msb = Arc::new(FakeMsb::new(dir.path().join("vms")));
+    let provider = provider(&msb);
+    let none = ScopedSecretGrant::default();
+    let first = provider.prepare(&task(Some(repo.clone())), &EgressPolicy::guardrail(), &none).unwrap();
+    std::thread::scope(|scope| {
+        let (p, h) = (&provider, &first);
+        let running = scope.spawn(move || sh(p, h, "echo block-here"));
+        msb.blocker.wait_started();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let repo = repo.clone();
+        let none = &none;
+        scope.spawn(move || {
+            let listed = p.live_ids().len();
+            let second = p.prepare(&task(Some(repo)), &EgressPolicy::guardrail(), none).unwrap();
+            p.teardown(&second).unwrap();
+            tx.send(listed).unwrap();
+        });
+        let done = rx.recv_timeout(Duration::from_secs(30));
+        msb.blocker.release();
+        assert_eq!(done.expect("live_ids, prepare and teardown waited on another VM's running command"), 1);
+        assert_eq!(running.join().unwrap().exit_code, Some(0));
+    });
+    provider.teardown(&first).unwrap();
 }
 
 #[test]

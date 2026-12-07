@@ -258,7 +258,10 @@ pub struct MicrosandboxProvider {
     cli: Result<Arc<dyn MsbCli>, String>,
     host: Result<(), String>,
     config: MicrosandboxConfig,
-    live: Mutex<BTreeMap<String, LiveVm>>,
+    /// Each VM behind its own `Arc`: the lock is held only to look one up,
+    /// never across an `msb` call, so one task's long command blocks no
+    /// other task, `prepare`, `teardown` or `live_ids`.
+    live: Mutex<BTreeMap<String, Arc<LiveVm>>>,
 }
 
 impl MicrosandboxProvider {
@@ -365,9 +368,9 @@ impl MicrosandboxProvider {
     }
 
     fn with_live<T>(&self, handle: &SandboxHandle, f: impl FnOnce(&LiveVm) -> Result<T, SandboxError>) -> Result<T, SandboxError> {
-        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-        let vm = live.get(&handle.id).ok_or_else(|| SandboxError::NotFound(handle.id.clone()))?;
-        f(vm)
+        let vm = self.live.lock().unwrap_or_else(PoisonError::into_inner).get(&handle.id).cloned();
+        let vm = vm.ok_or_else(|| SandboxError::NotFound(handle.id.clone()))?;
+        f(&vm)
     }
 }
 
@@ -514,7 +517,7 @@ impl SandboxProvider for MicrosandboxProvider {
         }
 
         let digest = Some(format!("microsandbox:{}", self.config.image));
-        self.live.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), vm);
+        self.live.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), Arc::new(vm));
         Ok(SandboxHandle { id, kind: self.kind(), run_id: task.run_id.clone(), task_id: task.task_id.clone(), sandbox_digest: digest, created_at: Utc::now() })
     }
 
@@ -589,7 +592,8 @@ impl SandboxProvider for MicrosandboxProvider {
     }
 
     fn teardown(&self, handle: &SandboxHandle) -> Result<(), SandboxError> {
-        let Some(vm) = self.live.lock().unwrap_or_else(PoisonError::into_inner).remove(&handle.id) else {
+        let removed = self.live.lock().unwrap_or_else(PoisonError::into_inner).remove(&handle.id);
+        let Some(vm) = removed else {
             return Ok(());
         };
         let mut failures = Vec::new();
