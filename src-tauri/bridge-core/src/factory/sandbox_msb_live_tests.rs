@@ -119,6 +119,43 @@ fn spec(script: &str, seconds: u64, env: &[(&str, &str)]) -> ExecSpec {
     }
 }
 
+/// Runs a script in the VM with a timeout in seconds and extra variables.
+type Run<'a> = dyn Fn(&str, u64, &[(&str, &str)]) -> ExecOutput + 'a;
+
+/// The host and cloud metadata are out of reach, the internet is not, and
+/// the placeholder sent anywhere but its host is refused.
+fn assert_egress_boundary(run: &Run<'_>) {
+    let listener = TcpListener::bind("0.0.0.0:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let gateway = run("awk '$2 == \"00000000\" { h=$3; printf \"%d.%d.%d.%d\", \"0x\" substr(h,7,2), \"0x\" substr(h,5,2), \"0x\" substr(h,3,2), \"0x\" substr(h,1,2) }' /proc/net/route", 30, &[]).stdout;
+    let mut targets = vec![gateway.trim().to_string(), "host.docker.internal".to_string(), "host.microsandbox.internal".to_string()];
+    targets.extend(lan_address().map(|ip| ip.to_string()));
+    for target in targets.iter().filter(|target| !target.is_empty()) {
+        let out = run(&format!("curl -s -m 5 -o /dev/null -w '%{{http_code}}' http://{target}:{port}/"), 30, &[]);
+        assert!(refused(&out), "the host answered through {target}: {out:?}");
+    }
+    assert!(listener.accept().is_err(), "nothing in the VM reached the host listener");
+    // Any HTTP answer, even IMDSv2's 401, means the endpoint was reached.
+    for metadata in ["169.254.169.254/latest/meta-data/", "100.100.100.200/latest/meta-data/"] {
+        let out = run(&format!("curl -s -m 5 -o /dev/null -w '%{{http_code}}' http://{metadata}"), 30, &[]);
+        assert!(refused(&out), "{metadata}: {out:?}");
+    }
+    assert_eq!(run("curl -s -m 20 -o /dev/null -w '%{http_code}' https://registry.npmjs.org/", 30, &[]).stdout, "200");
+    let elsewhere = run(&format!("curl -s -m 20 -o /dev/null -w '%{{http_code}}' -H \"x-api-key: ${TOKEN_ENV}\" https://registry.npmjs.org/"), 30, &[]);
+    assert_eq!(elsewhere.stdout, "403", "{elsewhere:?}");
+}
+
+/// An allowlist opens its hosts and nothing else, against the real msb.
+fn assert_allowlist_holds(provider: &dyn SandboxProvider, task: TaskSpec) {
+    let allowlist = EgressPolicy::parse(&["registry.npmjs.org".into()], &[]).unwrap();
+    let narrow = TeardownOnDrop::new(provider, provider.prepare(&task, &allowlist, &ScopedSecretGrant::default()).unwrap());
+    let probe = |url: &str| provider.exec(&narrow, &spec(&format!("curl -s -m 15 -o /dev/null -w '%{{http_code}}' {url}"), 30, &[])).unwrap();
+    assert_eq!(probe("https://registry.npmjs.org/").stdout, "200");
+    let github = probe("https://github.com/");
+    assert!(github.stdout != "200", "a host outside the allowlist answered: {github:?}");
+}
+
 #[test]
 #[ignore = "needs msb and a Claude login; set BRIDGE_FACTORY_LIVE_MSB=1"]
 fn live_microsandbox_runs_an_agent_and_returns_its_branch() {
@@ -177,27 +214,7 @@ fn live_microsandbox_runs_an_agent_and_returns_its_branch() {
     assert_eq!(run("id -u && git rev-parse --abbrev-ref HEAD", 30, &[]).stdout, "0\nfactory/run-live/task-sum\n");
     assert_ne!(run("npm test", 60, &[]).exit_code, Some(0), "the test starts out failing");
 
-    // The host and cloud metadata are out of reach; the internet is not.
-    let listener = TcpListener::bind("0.0.0.0:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let gateway = run("awk '$2 == \"00000000\" { h=$3; printf \"%d.%d.%d.%d\", \"0x\" substr(h,7,2), \"0x\" substr(h,5,2), \"0x\" substr(h,3,2), \"0x\" substr(h,1,2) }' /proc/net/route", 30, &[]).stdout;
-    let mut targets = vec![gateway.trim().to_string(), "host.docker.internal".to_string(), "host.microsandbox.internal".to_string()];
-    targets.extend(lan_address().map(|ip| ip.to_string()));
-    for target in targets.iter().filter(|target| !target.is_empty()) {
-        let out = run(&format!("curl -s -m 5 -o /dev/null -w '%{{http_code}}' http://{target}:{port}/"), 30, &[]);
-        assert!(refused(&out), "the host answered through {target}: {out:?}");
-    }
-    assert!(listener.accept().is_err(), "nothing in the VM reached the host listener");
-    // Any HTTP answer, even IMDSv2's 401, means the endpoint was reached.
-    for metadata in ["169.254.169.254/latest/meta-data/", "100.100.100.200/latest/meta-data/"] {
-        let out = run(&format!("curl -s -m 5 -o /dev/null -w '%{{http_code}}' http://{metadata}"), 30, &[]);
-        assert!(refused(&out), "{metadata}: {out:?}");
-    }
-    assert_eq!(run("curl -s -m 20 -o /dev/null -w '%{http_code}' https://registry.npmjs.org/", 30, &[]).stdout, "200");
-    // The placeholder sent anywhere but its host is refused, not swapped.
-    let elsewhere = run(&format!("curl -s -m 20 -o /dev/null -w '%{{http_code}}' -H \"x-api-key: ${TOKEN_ENV}\" https://registry.npmjs.org/"), 30, &[]);
-    assert_eq!(elsewhere.stdout, "403", "{elsewhere:?}");
+    assert_egress_boundary(&run);
 
     // Claude Code fixes the test and commits, talking to the API through the
     // placeholder.
@@ -224,14 +241,7 @@ fn live_microsandbox_runs_an_agent_and_returns_its_branch() {
     provider.teardown(&handle).unwrap();
     assert!(service.microsandbox().live_ids().is_empty());
 
-    // An allowlist opens its hosts and nothing else, against the real msb.
-    let allowlist = EgressPolicy::parse(&["registry.npmjs.org".into()], &[]).unwrap();
-    let narrow = TeardownOnDrop::new(provider.as_ref(), provider.prepare(&TaskSpec { task_id: "task-narrow".into(), ..task }, &allowlist, &ScopedSecretGrant::default()).unwrap());
-    let probe = |url: &str| provider.exec(&narrow, &spec(&format!("curl -s -m 15 -o /dev/null -w '%{{http_code}}' {url}"), 30, &[])).unwrap();
-    assert_eq!(probe("https://registry.npmjs.org/").stdout, "200");
-    let github = probe("https://github.com/");
-    assert!(github.stdout != "200", "a host outside the allowlist answered: {github:?}");
-    drop(narrow);
+    assert_allowlist_holds(provider.as_ref(), TaskSpec { task_id: "task-narrow".into(), ..task });
     assert!(service.microsandbox().live_ids().is_empty());
     println!("done in {:?}", started.elapsed());
 }
