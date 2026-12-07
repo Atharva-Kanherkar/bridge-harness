@@ -167,6 +167,37 @@ export interface PlanUpdated extends Framed {
   status?: string;
 }
 
+export interface AutoPlanProposed extends Framed {
+  type: "auto.plan_proposed";
+  planId: string;
+  previousPlanId?: string;
+  title: string;
+  summary: string;
+  steps: string[];
+  verificationChecklist: string[];
+  revision: number;
+  executionMode: "direct" | "orchestrator";
+  feedback?: string;
+  status: string;
+}
+
+export interface AutoPlanApproved extends Framed {
+  type: "auto.plan_approved";
+  planId: string;
+  revision?: number;
+  executionMode?: "direct" | "orchestrator";
+  nonInteractive: boolean;
+  title: string;
+  text: string;
+}
+
+export interface AutoRunCancelled extends Framed {
+  type: "auto.run_cancelled";
+  planId?: string;
+  title: string;
+  text: string;
+}
+
 /* ── Approvals and interactions ────────────────────────────────────────── */
 
 export interface ApprovalRequested extends Framed {
@@ -387,6 +418,9 @@ export type TranscriptEvent =
   | ToolCallProgress
   | ToolCallCompleted
   | PlanUpdated
+  | AutoPlanProposed
+  | AutoPlanApproved
+  | AutoRunCancelled
   | ApprovalRequested
   | ApprovalResolved
   | InteractionRequested

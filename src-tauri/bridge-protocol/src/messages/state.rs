@@ -213,6 +213,31 @@ pub struct Session {
     /// a stopped chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<SessionStopReason>,
+    /// True when the chat runs in Auto mode (plan-approval gate followed by an
+    /// unattended run). Absent on normal chats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_mode: Option<bool>,
+    /// Current lifecycle phase of an Auto mode chat. Absent on normal chats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_run_state: Option<AutoRunState>,
+    /// True after the human approves the Auto plan so downstream execution
+    /// runs without further confirmation prompts. Absent before approval and
+    /// on normal chats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_non_interactive: Option<bool>,
+}
+
+/// Lifecycle phase of an Auto mode chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoRunState {
+    Planning,
+    AwaitingPlanApproval,
+    Running,
+    Verifying,
+    Completed,
+    Failed,
+    Cancelled,
 }
 
 /// Why a chat stopped without anyone stopping it.
@@ -577,6 +602,9 @@ mod tests {
                 title_ladder: Vec::new(),
                 stop_reason: None,
                 speed: None,
+                auto_mode: None,
+                auto_run_state: None,
+                auto_non_interactive: None,
             }],
             events: vec![BridgeEvent {
                 id: JsSafeI64::new(9).unwrap(),

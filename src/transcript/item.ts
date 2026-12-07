@@ -9,7 +9,7 @@
 import type { ToolCallDisplay } from "./toolCall";
 
 export type ConversationItemType =
-  | "message" | "reasoning" | "activity" | "plan" | "approval" | "permission"
+  | "message" | "reasoning" | "activity" | "plan" | "auto-plan" | "approval" | "permission"
   | "question" | "error" | "diff" | "artifact" | "delegation" | "checkpoint"
   | "compaction" | "context-compacted" | "branch-summary" | "model-change"
   | "raw";

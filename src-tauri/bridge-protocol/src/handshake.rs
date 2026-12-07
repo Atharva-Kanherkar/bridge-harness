@@ -417,25 +417,34 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// overview and the harness connectors). Additive: a 1.86 client still pairs
 /// and never calls them; a 1.86 daemon refuses a 1.87 client.
 ///
-/// **1.88 makes workflow approvals and "always allow" per person**: optional
-/// `approvedByMe` and `myAlwaysAllow` on `Workflow`. Additive: a 1.87 client
-/// still pairs and reads `approved`, which now answers for the current
-/// person; a 1.87 daemon refuses a 1.88 client.
+/// **1.88 adds Auto mode plan-approval gate**: optional `autoMode` on chat
+/// creation, `autoMode` / `autoRunState` / `autoNonInteractive` on `Session`,
+/// and `sessions/approve_auto_plan`, `sessions/revise_auto_plan`, and
+/// `sessions/cancel_auto_run`. Additive: a 1.87 client pairs and never calls
+/// them; a 1.87 daemon refuses a 1.88 client.
 ///
-/// **1.89 shares workflows with a team**: `workflows/share_workflow` and
+/// **1.89 makes workflow approvals and "always allow" per person**: optional
+/// `approvedByMe` and `myAlwaysAllow` on `Workflow`. Additive: a 1.88 client
+/// still pairs and reads `approved`, which now answers for the current
+/// person; a 1.88 daemon refuses a 1.89 client.
+///
+/// **1.90 shares workflows with a team**: `workflows/share_workflow` and
 /// `workflows/copy_workflow_to_personal`, plus optional `owner` and `readOnly`
-/// on `Workflow` and `WorkflowSummary`. Additive: a 1.88 client still pairs
-/// and ignores the optional fields; a 1.88 daemon refuses a 1.89 client.
+/// on `Workflow` and `WorkflowSummary`. Additive: a 1.89 client still pairs
+/// and ignores the optional fields; a 1.89 daemon refuses a 1.90 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: TEAM_SHARED_WORKFLOWS_MINOR,
 };
 
 /// The first minor where a team shares workflows.
-pub const TEAM_SHARED_WORKFLOWS_MINOR: u32 = 89;
+pub const TEAM_SHARED_WORKFLOWS_MINOR: u32 = 90;
 
 /// The first minor with per-person workflow approvals and grants.
-pub const WORKFLOW_PEOPLE_MINOR: u32 = 88;
+pub const WORKFLOW_PEOPLE_MINOR: u32 = 89;
+
+/// The first minor with Auto mode plan-approval gate methods.
+pub const AUTO_PLAN_GATE_MINOR: u32 = 88;
 
 /// The first minor with the `everywhere/*` methods.
 pub const EVERYWHERE_MINOR: u32 = 87;
@@ -1074,6 +1083,17 @@ mod tests {
     }
 
     #[test]
+    fn auto_plan_gate_is_additive() {
+        let current = ProtocolVersion { major: 1, minor: AUTO_PLAN_GATE_MINOR };
+        assert!(PROTOCOL_VERSION.accepts(current));
+        for minor in [FACTORY_MINOR, FACTORY_SANDBOX_MINOR, EVERYWHERE_MINOR] {
+            let before = ProtocolVersion { major: 1, minor };
+            assert!(current.accepts(before));
+            assert!(!before.accepts(current));
+        }
+    }
+
+    #[test]
     fn reverify_superseded_is_additive() {
         let current = ProtocolVersion { major: 1, minor: REVERIFY_SUPERSEDED_MINOR };
         assert!(PROTOCOL_VERSION.accepts(current));
@@ -1469,23 +1489,23 @@ mod tests {
     }
 
     #[test]
-    fn per_person_workflow_approvals_are_additive_over_1_87() {
-        let before = ProtocolVersion { major: 1, minor: EVERYWHERE_MINOR };
+    fn per_person_workflow_approvals_are_additive_over_1_88() {
+        let before = ProtocolVersion { major: 1, minor: AUTO_PLAN_GATE_MINOR };
         let people = ProtocolVersion { major: 1, minor: WORKFLOW_PEOPLE_MINOR };
-        assert_eq!(WORKFLOW_PEOPLE_MINOR, EVERYWHERE_MINOR + 1);
+        assert_eq!(WORKFLOW_PEOPLE_MINOR, AUTO_PLAN_GATE_MINOR + 1);
         assert!(PROTOCOL_VERSION.accepts(people));
-        assert!(people.accepts(before), "a 1.87 client ignores approvedByMe and myAlwaysAllow");
-        assert!(!before.accepts(people), "a 1.88 client reads approvals per person");
+        assert!(people.accepts(before), "a 1.88 client ignores approvedByMe and myAlwaysAllow");
+        assert!(!before.accepts(people), "a 1.89 client reads approvals per person");
     }
 
     #[test]
-    fn team_shared_workflows_are_additive_over_1_88() {
+    fn team_shared_workflows_are_additive_over_1_89() {
         let before = ProtocolVersion { major: 1, minor: WORKFLOW_PEOPLE_MINOR };
         let shared = ProtocolVersion { major: 1, minor: TEAM_SHARED_WORKFLOWS_MINOR };
         assert_eq!(TEAM_SHARED_WORKFLOWS_MINOR, WORKFLOW_PEOPLE_MINOR + 1);
         assert_eq!(PROTOCOL_VERSION, shared);
-        assert!(shared.accepts(before), "a 1.88 client ignores owner and readOnly and never shares a workflow");
-        assert!(!before.accepts(shared), "a 1.89 client needs workflows/share_workflow");
+        assert!(shared.accepts(before), "a 1.89 client ignores owner and readOnly and never shares a workflow");
+        assert!(!before.accepts(shared), "a 1.90 client needs workflows/share_workflow");
         for method in ["workflows/share_workflow", "workflows/copy_workflow_to_personal"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }

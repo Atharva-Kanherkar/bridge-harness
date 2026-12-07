@@ -149,6 +149,9 @@ function Tile({ id, actions }: { id: string; actions: TileActions }) {
   // chat, and two tiles sharing one slot would show each other's tasks.
   const [work] = useState(createBackgroundWorkStore);
   const prs = useChatPullRequests(id, session?.workspaceId ?? undefined);
+  // Stable per chat: a new handler each frame would redraw every transcript row.
+  const resolve = useCallback((eventId: number, decision: ApprovalDecision, optionId?: string): Promise<InteractionResolutionResult | void> => bridgeApi.resolveApproval(id, eventId, decision, optionId), [id]);
+  const answer = useCallback((eventId: number, action: QuestionAction, answers: Record<string, string[]>): Promise<InteractionResolutionResult | void> => bridgeApi.resolveQuestion(id, eventId, action, answers), [id]);
   if (!session) return null;
   const status = actions.statusOf(id) ?? tileStatus(session);
   const ink = TONE_INK[status.tone];
@@ -168,8 +171,6 @@ function Tile({ id, actions }: { id: string; actions: TileActions }) {
   const title = unnamed && ask ? ask : displayTitle(stored, project);
   const subtitle = !unnamed && ask ? ask : [harnessLabel(session.harness), session.model].filter(Boolean).join(" · ");
 
-  const resolve = (eventId: number, decision: ApprovalDecision, optionId?: string): Promise<InteractionResolutionResult | void> => bridgeApi.resolveApproval(session.id, eventId, decision, optionId);
-  const answer = (eventId: number, action: QuestionAction, answers: Record<string, string[]>): Promise<InteractionResolutionResult | void> => bridgeApi.resolveQuestion(session.id, eventId, action, answers);
   async function submit() {
     const text = draft.trim();
     if (!text || sending) return;

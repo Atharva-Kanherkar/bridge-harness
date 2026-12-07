@@ -611,6 +611,27 @@
       "resultSchema": "submit-input-result.json"
     },
     {
+      "command": "approve_auto_plan",
+      "domain": "sessions",
+      "method": "sessions/approve_auto_plan",
+      "paramsSchema": "approve-auto-plan-params.json",
+      "resultSchema": "auto-run-action-result.json"
+    },
+    {
+      "command": "revise_auto_plan",
+      "domain": "sessions",
+      "method": "sessions/revise_auto_plan",
+      "paramsSchema": "revise-auto-plan-params.json",
+      "resultSchema": "auto-run-action-result.json"
+    },
+    {
+      "command": "cancel_auto_run",
+      "domain": "sessions",
+      "method": "sessions/cancel_auto_run",
+      "paramsSchema": "cancel-auto-run-params.json",
+      "resultSchema": "auto-run-action-result.json"
+    },
+    {
       "command": "dispatch_agent_shortcut",
       "domain": "sessions",
       "method": "sessions/dispatch_agent_shortcut",
@@ -3196,7 +3217,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 89
+    "minor": 90
   },
   "reserved": {
     "cancel": "$/cancel",

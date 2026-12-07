@@ -198,6 +198,12 @@ export function groupItems(items: ConversationItem[]): Rendered[] {
       continue;
     }
 
+    if (item.type === "auto-plan") {
+      closeGroup();
+      pushItem(item);
+      continue;
+    }
+
     // A visual or a drafted message is something to read, like prose: it
     // closes the run and stands on its own, whatever state it is in.
     if (isVisualItem(item) || isOutgoingItem(item) || isPersonalAppItem(item)) {

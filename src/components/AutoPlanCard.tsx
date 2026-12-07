@@ -1,0 +1,259 @@
+import { useState } from "react";
+import { Check, CheckSquare, FileText, MessageSquare, Network, PencilLine, Play, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Tip } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
+import { friendlyError } from "../errors";
+import type { ConversationItem } from "../transcript/item";
+import type { WorkspaceSessionKind } from "../types";
+
+export type AutoPlanCardData = {
+  planId: string;
+  summary: string;
+  steps: string[];
+  verificationChecklist: string[];
+  revision: number;
+  executionMode: WorkspaceSessionKind;
+  feedback?: string;
+  nonInteractive: boolean;
+  status: "pending" | "approved" | "superseded" | "cancelled";
+};
+
+function readStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0);
+}
+
+/** Extract normalized Auto plan fields from a transcript `ConversationItem`. */
+export function readAutoPlanCardData(item: ConversationItem): AutoPlanCardData {
+  const planId = typeof item.data.planId === "string" ? item.data.planId : "";
+  const summary = typeof item.data.summary === "string" && item.data.summary.trim()
+    ? item.data.summary
+    : item.text;
+  const steps = readStringList(item.data.steps);
+  const verificationChecklist = readStringList(item.data.verificationChecklist);
+  const revision = typeof item.data.revision === "number" && Number.isFinite(item.data.revision) && item.data.revision >= 0
+    ? item.data.revision
+    : 1;
+  const executionMode: WorkspaceSessionKind = item.data.executionMode === "direct" ? "direct" : "orchestrator";
+  const feedback = typeof item.data.feedback === "string" && item.data.feedback.trim()
+    ? item.data.feedback
+    : undefined;
+  const nonInteractive = item.data.nonInteractive === true;
+  const rawStatus = item.status ?? "pending";
+  const status: AutoPlanCardData["status"] =
+    rawStatus === "approved" ? "approved"
+    : rawStatus === "superseded" ? "superseded"
+    : rawStatus === "cancelled" ? "cancelled"
+    : "pending";
+  return {
+    planId,
+    summary,
+    steps,
+    verificationChecklist,
+    revision,
+    executionMode,
+    feedback,
+    nonInteractive,
+    status,
+  };
+}
+
+const STATUS_LABEL: Record<AutoPlanCardData["status"], string> = {
+  pending: "Awaiting approval",
+  approved: "Approved · unattended",
+  superseded: "Superseded",
+  cancelled: "Cancelled",
+};
+
+/** Inline plan & verification checklist gate card rendered in the transcript
+ *  for Auto mode chats. Never branches on harness identity. */
+export function AutoPlanCard({
+  item,
+  readOnly = false,
+  onApprove,
+  onRequestChanges,
+  onCancel,
+}: {
+  item: ConversationItem;
+  readOnly?: boolean;
+  onApprove?: (planId: string) => Promise<void> | void;
+  onRequestChanges?: (planId: string, revision: number) => void;
+  onCancel?: () => Promise<void> | void;
+}) {
+  const plan = readAutoPlanCardData(item);
+  const [busy, setBusy] = useState<"approve" | "cancel" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const pending = plan.status === "pending";
+  const ModeIcon = plan.executionMode === "direct" ? MessageSquare : Network;
+  const modeLabel = plan.executionMode === "direct" ? "Direct" : "Orchestrator";
+  const modeHint = plan.executionMode === "direct"
+    ? "Selected harness runs build, self-review, and verification"
+    : "Orchestrator delegates build, review, and QA to available Bridge subagents";
+
+  const handleApprove = async () => {
+    if (!onApprove || !plan.planId || busy) return;
+    setBusy("approve");
+    setError(null);
+    try {
+      await onApprove(plan.planId);
+    } catch (cause) {
+      setError(friendlyError(cause, "Couldn't approve the plan."));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleCancel = async () => {
+    if (!onCancel || busy) return;
+    setBusy("cancel");
+    setError(null);
+    try {
+      await onCancel();
+    } catch (cause) {
+      setError(friendlyError(cause, "Couldn't cancel the Auto run."));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <section
+      role={pending ? "region" : "status"}
+      aria-label={plan.revision > 0 ? `Auto plan revision v${plan.revision}` : "Auto run status"}
+      data-slot="auto-plan-card"
+      data-auto-plan-status={plan.status}
+      data-auto-plan-revision={plan.revision}
+      className={cn(
+        "my-3.5 min-w-0 overflow-hidden rounded-lg border border-border bg-card",
+        (plan.status === "superseded" || plan.status === "cancelled") && "opacity-75",
+      )}
+    >
+      <header className="flex flex-wrap items-center gap-2 border-b border-border px-3.5 py-2.5 sm:px-4">
+        <FileText className="size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
+        <b className="text-meta font-medium text-foreground">
+          {plan.revision > 0 ? "Plan & checklist" : (item.title || "Auto run")}
+        </b>
+        {plan.revision > 0 && (
+          <span className="rounded-sm border border-border px-1.5 py-px font-mono text-micro text-muted-foreground">
+            v{plan.revision}
+          </span>
+        )}
+        {plan.revision > 0 && (
+          <Tip label={modeHint}>
+            <span className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/40 px-1.5 py-px text-micro font-medium text-foreground">
+              <ModeIcon className="size-2.5 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
+              {modeLabel}
+            </span>
+          </Tip>
+        )}
+        <span
+          className={cn(
+            "ml-auto inline-flex items-center gap-1 text-caption font-medium",
+            plan.status === "approved"
+              ? "text-success"
+              : plan.status === "pending"
+                ? "text-foreground"
+                : "text-muted-foreground",
+          )}
+        >
+          {plan.status === "approved" && <Check className="size-3" strokeWidth={2} aria-hidden="true" />}
+          {STATUS_LABEL[plan.status]}
+        </span>
+      </header>
+
+      <div className="space-y-3 px-3.5 py-3 sm:px-4">
+        {plan.summary && (
+          <p className="text-ui text-foreground">{plan.summary}</p>
+        )}
+
+        {plan.feedback && (
+          <p className="rounded-md border border-border bg-muted/30 px-2.5 py-1.5 text-caption text-muted-foreground">
+            <span className="font-medium text-foreground">Change requested:</span> {plan.feedback}
+          </p>
+        )}
+
+        {plan.steps.length > 0 && (
+          <div>
+            <h3 className="mb-1.5 text-caption font-medium text-muted-foreground">Plan steps</h3>
+            <ol className="space-y-1.5">
+              {plan.steps.map((step, index) => (
+                <li key={`${index}-${step}`} className="flex items-start gap-2 text-ui text-foreground">
+                  <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border font-mono text-micro text-muted-foreground tabular-nums">
+                    {index + 1}
+                  </span>
+                  <span className="min-w-0 leading-snug">{step}</span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
+
+        {plan.verificationChecklist.length > 0 && (
+          <div>
+            <h3 className="mb-1.5 text-caption font-medium text-muted-foreground">Verification checklist</h3>
+            <ul className="space-y-1">
+              {plan.verificationChecklist.map((check, index) => (
+                <li key={`${index}-${check}`} className="flex items-start gap-2 text-ui text-muted-foreground">
+                  <CheckSquare className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
+                  <span className="min-w-0 leading-snug">{check}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {error && (
+          <p role="alert" className="text-caption text-destructive">
+            {error}
+          </p>
+        )}
+      </div>
+
+      {pending && !readOnly && (
+        <footer className="flex flex-wrap items-center gap-2 border-t border-border bg-muted/20 px-3.5 py-2.5 sm:px-4">
+          <Button
+            size="xs"
+            onClick={() => void handleApprove()}
+            disabled={!onApprove || !plan.planId || busy !== null}
+            aria-busy={busy === "approve" || undefined}
+          >
+            <Play className="size-3" strokeWidth={1.75} aria-hidden="true" />
+            Approve & Run
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => onRequestChanges?.(plan.planId, plan.revision)}
+            disabled={!onRequestChanges || !plan.planId || busy !== null}
+          >
+            <PencilLine className="size-3" strokeWidth={1.75} aria-hidden="true" />
+            Request changes
+          </Button>
+          <Button
+            variant="quiet"
+            size="xs"
+            className="ml-auto"
+            onClick={() => void handleCancel()}
+            disabled={!onCancel || busy !== null}
+            aria-busy={busy === "cancel" || undefined}
+          >
+            <X className="size-3" strokeWidth={1.75} aria-hidden="true" />
+            Cancel
+          </Button>
+        </footer>
+      )}
+
+      {plan.status === "approved" && (
+        <footer className="flex items-center gap-2 border-t border-border bg-muted/20 px-3.5 py-2 text-caption text-muted-foreground sm:px-4">
+          <Check className="size-3 shrink-0 text-success" strokeWidth={2} aria-hidden="true" />
+          <span>
+            {plan.nonInteractive
+              ? "Approved. Running end-to-end with no further prompts."
+              : "Plan approved."}
+          </span>
+        </footer>
+      )}
+    </section>
+  );
+}

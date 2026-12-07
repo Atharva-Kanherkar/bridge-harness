@@ -17,6 +17,13 @@
     }
   },
   "properties": {
+    "autoMode": {
+      "description": "Start the session in Auto mode (plan-approval gate before execution).",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "createWorktree": {
       "description": "Create the session in an isolated Git worktree (requires a connected repository).",
       "type": [

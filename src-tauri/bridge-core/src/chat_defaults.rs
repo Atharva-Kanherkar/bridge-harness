@@ -690,7 +690,14 @@ pub fn create(
         } else {
             "orchestrator"
         };
-        tx.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,model,effort,kind,title,cwd,depth,account) VALUES(?1,?2,?3,?4,'idle','estimated',?5,?6,?7,?8,?9,0,?10)",params![id,params.workspace_id,settings.model.harness,if kind=="direct" {"Chat"} else {"Orchestrator"},settings.model.model,settings.effort,kind,params.title,cwd,settings.model.account])?;
+        let auto_mode = params.auto_mode.unwrap_or(false);
+        let auto_run_state = auto_mode.then_some(crate::auto_run::state_to_storage(
+            crate::auto_run::AutoRunState::Planning,
+        ));
+        tx.execute(
+            "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,model,effort,kind,title,cwd,depth,account,auto_mode,auto_run_state,auto_non_interactive) VALUES(?1,?2,?3,?4,'idle','estimated',?5,?6,?7,?8,?9,0,?10,?11,?12,0)",
+            params![id,params.workspace_id,settings.model.harness,if kind=="direct" {"Chat"} else {"Orchestrator"},settings.model.model,settings.effort,kind,params.title,cwd,settings.model.account,if auto_mode { 1 } else { 0 },auto_run_state],
+        )?;
         let configuration = ChatSessionSettings {
             revision: 1,
             settings,
@@ -1017,6 +1024,7 @@ mod tests {
                 expected_revision: settings.revision,
                 title: None,
                 tool_selection: None,
+                auto_mode: None,
             },
             None,
         )
@@ -1365,6 +1373,7 @@ mod tests {
                 expected_revision: settings.revision,
                 title: None,
                 tool_selection: None,
+                auto_mode: None,
             },
             Some(&choice),
         )
@@ -1435,6 +1444,7 @@ mod tests {
                 expected_revision: reviewed.revision,
                 title: None,
                 tool_selection: None,
+                auto_mode: None,
             },
             None
         )
@@ -1576,6 +1586,7 @@ mod tests {
                 expected_revision: resolved.revision,
                 title: None,
                 tool_selection: None,
+                auto_mode: None,
             },
             None
         )
@@ -1949,6 +1960,7 @@ mod tests {
                             expected_revision: settings.revision,
                             title: None,
                             tool_selection: None,
+                            auto_mode: None,
                         },
                         None
                     )
@@ -2130,6 +2142,7 @@ mod tests {
                 expected_revision: settings.revision,
                 title: None,
                 tool_selection: None,
+                auto_mode: None,
             },
             Some(&choice),
         )

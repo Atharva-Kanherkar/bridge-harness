@@ -1143,6 +1143,9 @@ fn populated_session() -> model::Session {
         title_ladder: vec!["Tests".into(), "Fix tests".into(), "Fix the flaky auth tests".into()],
         stop_reason: Some(crate::session_interruption::ServedStopReason::Interrupted),
         speed: Some("fast".into()),
+        auto_mode: Some(true),
+        auto_run_state: Some(wire::AutoRunState::AwaitingPlanApproval),
+        auto_non_interactive: Some(true),
     }
 }
 
@@ -1712,6 +1715,9 @@ fn hidden_session_kinds_and_session_lookup_dtos_mirror_wire_contracts() {
         title_ladder: vec![],
         stop_reason: None,
         speed: None,
+        auto_mode: None,
+        auto_run_state: None,
+        auto_non_interactive: None,
     };
     assert_mirrors::<wire::GetSessionResult>(&crate::store::SessionLookup {
         session: Some(sample.clone()),

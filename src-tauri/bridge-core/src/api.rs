@@ -3190,7 +3190,18 @@ pub fn create_chat(
     title: Option<&str>,
     purpose: Option<&str>,
 ) -> Result<BridgeState, BridgeError> {
-    core.create_purposed_chat(harness, model, title, purpose)
+    create_chat_with_auto(core, harness, model, title, purpose, false)
+}
+
+pub fn create_chat_with_auto(
+    core: &Arc<BridgeCore>,
+    harness: &Harness,
+    model: Option<&str>,
+    title: Option<&str>,
+    purpose: Option<&str>,
+    auto_mode: bool,
+) -> Result<BridgeState, BridgeError> {
+    core.create_purposed_chat_with_auto(harness, model, title, purpose, auto_mode)
 }
 
 /// Return the identity from the insert instead of inferring it from a snapshot.
@@ -3291,11 +3302,33 @@ pub fn create_workspace_session_with_model(
     direct_harness: Option<&Harness>,
     direct_model: Option<&str>,
 ) -> Result<BridgeState, BridgeError> {
+    create_workspace_session_with_options(
+        core,
+        workspace_id,
+        create_worktree,
+        kind,
+        direct_harness,
+        direct_model,
+        false,
+    )
+}
+
+/// Create a workspace root session with its mode, direct provider selection,
+/// and Auto mode flag.
+pub fn create_workspace_session_with_options(
+    core: &Arc<BridgeCore>,
+    workspace_id: &str,
+    create_worktree: bool,
+    kind: sessions::WorkspaceSessionKind,
+    direct_harness: Option<&Harness>,
+    direct_model: Option<&str>,
+    auto_mode: bool,
+) -> Result<BridgeState, BridgeError> {
     core.workspace_path(workspace_id)?;
     let operation = core.workspace_operation(workspace_id);
     let _operation = crate::runtime::lock_operation(&operation);
-    let plan = core.plan_workspace_session_with_model(
-        workspace_id, create_worktree, kind, direct_harness, direct_model,
+    let plan = core.plan_workspace_session_with_options(
+        workspace_id, create_worktree, kind, direct_harness, direct_model, auto_mode,
     )?;
     let worktree = match plan.worktree_source().map(str::to_owned) {
         Some(source) => Some(sessions::prepare_workspace_worktree(
@@ -3308,6 +3341,43 @@ pub fn create_workspace_session_with_model(
         None => None,
     };
     core.persist_workspace_session(plan, worktree)
+}
+
+pub fn approve_auto_plan(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    plan_id: &str,
+) -> Result<wire::AutoRunActionResult, BridgeError> {
+    let (session, proposal) = crate::auto_run::approve_with_events(core, session_id, plan_id)?;
+    Ok(wire::AutoRunActionResult {
+        session: protocol_wire(session)?,
+        proposal,
+    })
+}
+
+pub fn revise_auto_plan(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    plan_id: &str,
+    feedback: &str,
+) -> Result<wire::AutoRunActionResult, BridgeError> {
+    let (session, proposal) =
+        crate::auto_run::revise_with_events(core, session_id, plan_id, feedback)?;
+    Ok(wire::AutoRunActionResult {
+        session: protocol_wire(session)?,
+        proposal,
+    })
+}
+
+pub fn cancel_auto_run(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+) -> Result<wire::AutoRunActionResult, BridgeError> {
+    let (session, proposal) = crate::auto_run::cancel_with_events(core, session_id)?;
+    Ok(wire::AutoRunActionResult {
+        session: protocol_wire(session)?,
+        proposal,
+    })
 }
 
 pub fn start_session(

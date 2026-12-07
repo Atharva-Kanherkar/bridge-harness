@@ -443,12 +443,33 @@ export function formatWorked(ms: number): string {
   return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
 }
 
+// A long chat formats the end of every settled turn on every live frame.
+// `toLocaleTimeString` builds a formatter per call, which made this the
+// transcript's costliest line: one formatter each, and each answer kept for
+// the day it was asked on.
+let clockFormat: Intl.DateTimeFormat | undefined;
+let dayFormat: Intl.DateTimeFormat | undefined;
+const turnTimes = new Map<number, string>();
+let turnTimesDay = "";
+const TURN_TIMES_KEPT = 10_000;
+
 /** The clock time a turn ended, with its date when that was not today. */
 export function formatTurnTime(at: number, now = Date.now()): string {
+  const today = new Date(now).toDateString();
+  if (today !== turnTimesDay) {
+    turnTimes.clear();
+    turnTimesDay = today;
+  }
+  const known = turnTimes.get(at);
+  if (known !== undefined) return known;
+  clockFormat ??= new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+  dayFormat ??= new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
   const when = new Date(at);
-  const time = when.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-  if (when.toDateString() === new Date(now).toDateString()) return time;
-  return `${when.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${time}`;
+  const time = clockFormat.format(when);
+  const text = when.toDateString() === today ? time : `${dayFormat.format(when)}, ${time}`;
+  if (turnTimes.size >= TURN_TIMES_KEPT) turnTimes.clear();
+  turnTimes.set(at, text);
+  return text;
 }
 
 function isReroute(item: ConversationItem): boolean {

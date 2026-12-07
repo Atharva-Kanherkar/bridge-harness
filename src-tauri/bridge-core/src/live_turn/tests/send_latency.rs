@@ -5,6 +5,7 @@ use std::io::{BufReader, Read};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+mod auto_gate;
 mod composer;
 mod contention;
 

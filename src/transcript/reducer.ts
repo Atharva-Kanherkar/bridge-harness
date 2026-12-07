@@ -351,6 +351,113 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
       return;
     }
 
+    case "auto.plan_proposed": {
+      if (event.previousPlanId) {
+        const previous = fold.items.get(`auto-plan:${event.previousPlanId}`);
+        if (previous && previous.status === "pending") {
+          previous.status = "superseded";
+        }
+      }
+      const key = `auto-plan:${event.planId}`;
+      const held = fold.items.get(key);
+      const item = held ?? place(fold, {
+        key,
+        type: "auto-plan",
+        eventId: envelope.eventId,
+        text: event.summary,
+        data: {},
+        sequence: envelope.sequence,
+        entryId: envelope.entryId,
+        identity: key,
+      });
+      item.eventId = envelope.eventId;
+      item.title = event.title;
+      item.text = event.summary;
+      // Preserve a terminal status if a later settlement already ran on this plan.
+      if (!held || item.status === "pending") item.status = event.status;
+      item.data = {
+        ...item.data,
+        planId: event.planId,
+        previousPlanId: event.previousPlanId,
+        summary: event.summary,
+        steps: event.steps,
+        verificationChecklist: event.verificationChecklist,
+        revision: event.revision,
+        executionMode: event.executionMode,
+        feedback: event.feedback,
+      };
+      return;
+    }
+
+    case "auto.plan_approved": {
+      const key = `auto-plan:${event.planId}`;
+      const existing = fold.items.get(key);
+      if (existing) {
+        existing.eventId = envelope.eventId;
+        existing.status = "approved";
+        existing.data = { ...existing.data, nonInteractive: event.nonInteractive };
+        return;
+      }
+      const item = place(fold, {
+        key,
+        type: "auto-plan",
+        eventId: envelope.eventId,
+        title: event.title,
+        text: event.text,
+        status: "approved",
+        data: {
+          ...envelope.providerData,
+          planId: event.planId,
+          revision: event.revision ?? 1,
+          executionMode: event.executionMode ?? "orchestrator",
+          nonInteractive: event.nonInteractive,
+        },
+        sequence: envelope.sequence,
+        entryId: envelope.entryId,
+        identity: key,
+      });
+      item.status = "approved";
+      return;
+    }
+
+    case "auto.run_cancelled": {
+      const target = event.planId ? fold.items.get(`auto-plan:${event.planId}`) : undefined;
+      if (target && target.status === "pending") {
+        target.eventId = envelope.eventId;
+        target.status = "cancelled";
+        return;
+      }
+      let settled = false;
+      for (const candidate of fold.items.values()) {
+        if (candidate.type === "auto-plan" && candidate.status === "pending") {
+          candidate.eventId = envelope.eventId;
+          candidate.status = "cancelled";
+          settled = true;
+        }
+      }
+      if (!settled) {
+        place(fold, {
+          key: `auto-cancelled:${envelope.sequence || envelope.eventId}`,
+          type: "auto-plan",
+          eventId: envelope.eventId,
+          title: event.title,
+          text: event.text,
+          status: "cancelled",
+          data: {
+            planId: event.planId ?? "",
+            summary: event.text,
+            steps: [],
+            verificationChecklist: [],
+            revision: 0,
+            executionMode: "direct",
+          },
+          sequence: envelope.sequence,
+          entryId: envelope.entryId,
+        });
+      }
+      return;
+    }
+
     case "approval.requested": {
       const item = upsert(fold, event, "approval", { status: event.status, title: event.title });
       item.status = event.status;

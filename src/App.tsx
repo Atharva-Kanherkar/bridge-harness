@@ -8,7 +8,7 @@ import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { FIRST_PAGE_ENTRIES, ForestCache, isPartialForest, markPartialForest, pageIsComplete } from "./forestCache";
 import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
-import { type ClipboardEvent, type ComponentProps, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { type ClipboardEvent, type ComponentProps, lazy, startTransition, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { appendFileMention, applyFileMention as insertFileMention, fileMentionQuery } from "./fileMentions";
 import { useChatChangedFiles } from "./chatChangedFiles";
@@ -133,7 +133,7 @@ import type { Section as SettingsSection } from "./components/SettingsScreen";
 import { overviewUsage } from "./usageOverview";
 import { SteerComposer } from "./components/SteerComposer";
 import { ComposerPill } from "./components/ComposerPill";
-import { SessionModeToggle, sessionModeDescription } from "./components/SessionModeToggle";
+import { AutoModeToggle, SessionModeToggle, chatRunModeDescription, sessionModeDescription } from "./components/SessionModeToggle";
 import { useActiveTurnInput } from "./activeTurnSettings";
 import { activeTurnAction, queuedFollowUps } from "./sessionInput";
 import { OrchestratorCreateDialog } from "./components/OrchestratorCreateDialog";
@@ -254,6 +254,8 @@ type NewChatDraft = {
   trailCarry?: { trailId: string; items: string[] };
   /** The first tool choice. It commits with the create of the chat, or the create fails. */
   toolSelection?: ChatToolSelection | null;
+  /** Whether the new chat starts in Auto mode (plan-approval gate before unattended execution). */
+  autoMode?: boolean;
 };
 
 type AsidePhase = "creating" | "handing_off" | "ready" | "switching" | "failed" | "cancelled" | "closed";
@@ -492,7 +494,10 @@ function AppContent() {
     const previous = draftOwnerRef.current;
     if (previous === selectedSessionId) return;
     draftOwnerRef.current = selectedSessionId;
-    if (previous) drafts.put(previous, liveDraftRef.current);
+    // The text from the ref, not this render: the composer hands App its
+    // keystrokes in a transition, so a chat opened mid-word can render before
+    // the last ones land.
+    if (previous) drafts.put(previous, { ...liveDraftRef.current, text: composerDraftRef.current.text });
     const next = selectedSessionId ? drafts.take(selectedSessionId) : EMPTY_DRAFT;
     setComposer(next.text);
     setAttachments(next.attachments);
@@ -726,7 +731,7 @@ function AppContent() {
   // cursor. The forest poll alone was too slow to be the only recovery.
   const [liveReplay] = useState(() => createLiveReplay({
     replay: (sessionId, afterSequence, limit) => bridgeApi.replaySessionEvents(sessionId, afterSequence, limit),
-    deliver: events => setAgentEvents(current => appendAgentEventBatch(current, events)),
+    deliver: events => startTransition(() => setAgentEvents(current => appendAgentEventBatch(current, events))),
   }));
   const browserSessionRef = useRef<string>();
   const workQueryError = workBoardQueryError ? friendlyError(workBoardQueryError, "Try again.") : undefined;
@@ -789,8 +794,12 @@ function AppContent() {
       setError(errorMessage(value));
       reloadHealth();
     });
+    // Streamed frames draw in a transition. Every chat's frames re-render the
+    // app, and with a long chat or several streaming at once that work filled
+    // the main thread: a keystroke waited behind it. A transition renders in
+    // slices and gives way to the keystroke, then carries on.
     const display = createDisplayScheduler(batch => {
-      setAgentEvents(current => appendAgentEventBatch(current, batch));
+      startTransition(() => setAgentEvents(current => appendAgentEventBatch(current, batch)));
     }, {
       frame: callback => window.requestAnimationFrame(callback),
       cancelFrame: id => window.cancelAnimationFrame(id),
@@ -1781,6 +1790,31 @@ function AppContent() {
   function setDraftToolSelection(toolSelection: ChatToolSelection | null) {
     setNewChatDraft(current => ({ ...(current ?? { workspaceId: resolvedWelcomeWorkspaceId }), toolSelection }));
   }
+  function setDraftAutoMode(autoMode: boolean) {
+    setNewChatDraft(current => ({ ...(current ?? { workspaceId: resolvedWelcomeWorkspaceId }), autoMode }));
+  }
+  const [autoRevisionTarget, setAutoRevisionTarget] = useState<{ sessionId: string; planId: string; revision: number } | null>(null);
+  const currentSessionId = session?.id ?? null;
+  useEffect(() => {
+    setAutoRevisionTarget(current => (current && current.sessionId === currentSessionId ? current : null));
+  }, [currentSessionId]);
+  const handleApproveAutoPlan = useCallback(async (planId: string) => {
+    if (!currentSessionId) return;
+    const result = await bridgeApi.approveAutoPlan(currentSessionId, planId);
+    setState(current => upsertSession(current, result.session));
+    setAutoRevisionTarget(current => (current?.sessionId === currentSessionId ? null : current));
+  }, [currentSessionId]);
+  const handleRequestAutoPlanChanges = useCallback((planId: string, revision: number) => {
+    if (!currentSessionId) return;
+    setAutoRevisionTarget({ sessionId: currentSessionId, planId, revision });
+    composerRef.current?.focus();
+  }, [currentSessionId]);
+  const handleCancelAutoRun = useCallback(async () => {
+    if (!currentSessionId) return;
+    const result = await bridgeApi.cancelAutoRun(currentSessionId);
+    setState(current => upsertSession(current, result.session));
+    setAutoRevisionTarget(current => (current?.sessionId === currentSessionId ? null : current));
+  }, [currentSessionId]);
   /** Point an open draft at another folder. An isolated worktree chosen for a
    *  repository cannot follow it to a plain folder, where the core refuses it. */
   function retargetNewChatDraft(workspaceId: string, workspaces: readonly Workspace[] = state.workspaces) {
@@ -2549,7 +2583,7 @@ function AppContent() {
         }
         // The tool choice commits in the create, so a choice for another
         // harness or account fails here and nothing starts.
-        const result = await bridgeApi.createConfiguredChatSession({workspaceId:draft.workspaceId,overrides,expectedRevision:settings.revision,title:null,...(draft.toolSelection ? {toolSelection:draft.toolSelection} : {})});
+        const result = await bridgeApi.createConfiguredChatSession({workspaceId:draft.workspaceId,overrides,expectedRevision:settings.revision,title:null,...(draft.toolSelection ? {toolSelection:draft.toolSelection} : {}),...(draft.autoMode ? {autoMode:true} : {})});
         markFlight(latency, "create_configured_chat");
         const created = result.session;
         // The state this render closed over is older than the awaits above,
@@ -3303,7 +3337,12 @@ function AppContent() {
       if (flight.cancelled) return;
       const text = prepared.text;
       if (text !== submittedText) setPending(current => current.map(item => item.key === key ? { ...item, text, after: sendWatermark(target.id, text) } : item));
-      if (!liveStatuses.includes(target.status)) {
+      const isAutoPlanGate = target.autoMode === true && (
+        target.autoRunState === "planning"
+        || target.autoRunState === "awaiting_plan_approval"
+        || target.autoRunState == null
+      );
+      if (!isAutoPlanGate && !liveStatuses.includes(target.status)) {
         flight.starting();
         startedRef.current.add(target.id);
         const started = await bridgeApi.startChatSession(target.id);
@@ -3316,8 +3355,24 @@ function AppContent() {
       // which — so the message can be shown in the state it is actually in.
       flight.submitted();
       markSubmitted(latency);
+      if (isAutoPlanGate && autoRevisionTarget?.sessionId === target.id) {
+        const revised = await bridgeApi.reviseAutoPlan(target.id, autoRevisionTarget.planId, text);
+        abandonFlight(latency);
+        if (flight.cancelled) { flight.stopIfCancelled(); return; }
+        setState(current => upsertSession(current, revised.session));
+        setAutoRevisionTarget(current => (current?.sessionId === target.id ? null : current));
+        return;
+      }
       const outcome = await bridgeApi.submitInput(target.id, text, sentAttachments, activeTurnInput);
       markFlight(latency, "submit_input");
+      if (isAutoPlanGate) {
+        abandonFlight(latency);
+        if (flight.cancelled) { flight.stopIfCancelled(); return; }
+        void bridgeApi.getSession(target.id).then(updated => {
+          if (updated) setState(current => upsertSession(current, updated));
+        }).catch(() => undefined);
+        return;
+      }
       if (outcome.disposition !== "startedNewTurn") abandonFlight(latency);
       if (flight.cancelled) { flight.stopIfCancelled(); return; }
       if (outcome.disposition !== "startedNewTurn") {
@@ -4280,6 +4335,7 @@ function AppContent() {
           onOpenTrail={openTrail}
           onAddToTrail={!session.parentSessionId ? () => setAddToTrail({ member: { kind: "session", ref: session.id }, title: chatName(session), workspaceId: session.workspaceId ?? null }) : undefined}
           projectName={workspace?.title}
+          center={session.autoMode ? <AutoModeToggle value="auto" disabled /> : undefined}
           sourceBadge={session.kind === "imported" ? importedChatBadge(importedSource?.tool, importedSource?.fingerprint) : undefined}
           leading={sidebarNav}
           sidebarHidden={sidebarCollapsed}
@@ -4448,6 +4504,9 @@ function AppContent() {
                    queuedFollowUps={queuedFollowUpCount}
                    onResolve={resolveApproval}
                    onAnswerQuestion={resolveQuestion}
+                   onApproveAutoPlan={session.autoMode ? handleApproveAutoPlan : undefined}
+                   onRequestAutoPlanChanges={session.autoMode ? handleRequestAutoPlanChanges : undefined}
+                   onCancelAutoRun={session.autoMode ? handleCancelAutoRun : undefined}
                    onFollowUp={session.kind === "harness_subagent" ? undefined : followUpToComposer}
                    onContinue={continuesInComposer(session) ? continueToComposer : undefined}
                    onReply={session.kind === "harness_subagent" ? undefined : replyToComposer}
@@ -4497,6 +4556,20 @@ function AppContent() {
                   <div className="u-glass-soft inline-flex items-center gap-2 min-h-[30px] px-3.5 rounded-full text-muted-foreground text-xs" role="status">
                     <Bot size={12} aria-hidden="true" />
                     <span>{agentDispatchNotice}</span>
+                  </div>
+                </div>}
+                {autoRevisionTarget?.sessionId === session.id && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
+                  <div className="u-glass-soft inline-flex min-h-[30px] items-center gap-2 rounded-full pl-3.5 pr-1.5 text-xs text-muted-foreground" role="status">
+                    <ListChecks size={12} aria-hidden="true" />
+                    <span>{`Revising plan v${autoRevisionTarget.revision} : send changes in the composer`}</span>
+                    <Button
+                      variant="quiet"
+                      size="icon-xs"
+                      onClick={() => setAutoRevisionTarget(null)}
+                      aria-label="Cancel plan revision"
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </Button>
                   </div>
                 </div>}
                 {/* A worker gets a steering composer, not the chat composer: what
@@ -4560,7 +4633,7 @@ function AppContent() {
                     layout="dock"
                     value={composer}
                     onChange={value => { setComposer(value); setHarnessShortcutFailure(undefined); setSlashDismissed(false); setSlashIndex(0); setMentionDismissed(false); setMentionIndex(0); setAgentShortcutDismissed(false); setAgentShortcutIndex(0); setHarnessShortcutDismissed(false); setHarnessShortcutIndex(0); refreshReferences(value); }}
-                    onSelectionChange={(start, end) => setComposerSelection([start, end])}
+                    onSelectionChange={(start, end) => setComposerSelection(current => current?.[0] === start && current[1] === end ? current : [start, end])}
                     onSubmit={() => void sendPrompt()}
                     onKeyDown={onComposerKeyDown}
                     onPaste={handleComposerPaste}
@@ -4753,6 +4826,8 @@ function AppContent() {
         worktree={draftSettings.settings?.createWorktree ?? false}
         sessionKind={draftSettings.settings?.target.kind === "direct" ? "direct" : "orchestrator"}
         onSelectSessionKind={kind => patchDraft({target:{kind}})}
+        autoMode={newChatDraft?.autoMode ?? false}
+        onSelectAutoMode={setDraftAutoMode}
         branches={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranches : []}
         currentBranch={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranchCurrent : welcomeWorkspace?.branch ?? null}
         branchBusy={branchWorkspaceId === welcomeWorkspace?.id && branchBusy}
@@ -4984,7 +5059,7 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 
 const NEW_CHAT_VOICE_OWNER = "new-chat";
 
-function Welcome({ defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+function Welcome({ defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
   /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
   onOpenAgents: () => void;
@@ -5027,6 +5102,9 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
   /** Only offered with a workspace; a chat without one is always direct. */
   sessionKind: WorkspaceSessionKind;
   onSelectSessionKind: (kind: WorkspaceSessionKind) => void;
+  /** Whether the new chat starts in Auto mode (`Normal | Auto` top toggle). */
+  autoMode: boolean;
+  onSelectAutoMode: (autoMode: boolean) => void;
   branches: string[];
   currentBranch: string | null;
   branchBusy: boolean;
@@ -5046,6 +5124,7 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
   const greeting = welcomeHeadline(heroProject);
   const heroLines = useMemo(() => projectGreetingLines(heroProject), [heroProject]);
   const sessionModeHintId = useId();
+  const autoModeHintId = useId();
   const [draft, setDraftValue] = useState("");
   // Same revisioned draft as the chat composer: dictation must see edits that
   // land between its start and its transcript.
@@ -5144,7 +5223,15 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
   };
   const failure = composerError ?? harnessShortcutFailure;
   const modeToggle = !!workspace && !agent;
-  return <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-8 sm:px-10 animate-page-enter">
+  return <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 animate-page-enter">
+    <div className="flex shrink-0 justify-center">
+      <AutoModeToggle
+        value={autoMode ? "auto" : "normal"}
+        onChange={next => onSelectAutoMode(next === "auto")}
+        disabled={busy || !canStartChat}
+        describedBy={autoModeHintId}
+      />
+    </div>
     <div className="mx-auto my-auto w-full max-w-3xl pb-viewport-lg pt-8">
     {!adapters.some(adapter => adapter.available && adapter.id !== "bridge") && <div className="mb-10 rounded-xl border border-border bg-card p-4">
       <h2 className="text-sm font-medium">Connect your first agent</h2>
@@ -5212,7 +5299,7 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       onVoiceCancel={voice.cancel}
       onVoiceRetry={voice.retry}
       onVoiceSetup={onVoiceSetup}
-      placeholder={canStartChat ? "Ask Bridge anything, or type / for commands" : "Paste a repo, or install an agent…"}
+      placeholder={canStartChat ? (autoMode ? "Describe a goal, and Bridge will propose a plan for your approval" : "Ask Bridge anything, or type / for commands") : "Paste a repo, or install an agent…"}
       // Opening a project (typing a bare repo URL, or the folder `+` below)
       // needs no adapter — only starting an actual chat turn does, and
       // submitNewChatDraft already guards that with its own adaptersReady
@@ -5255,6 +5342,7 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
     </div>
     </div>
+    <span id={autoModeHintId} className="sr-only">{chatRunModeDescription(autoMode ? "auto" : "normal")}</span>
     {modeToggle && <span id={sessionModeHintId} className="sr-only">{sessionModeDescription(sessionKind)}</span>}
     {workspaces.length === 0 ? !firstRun && <div className="mt-6 flex justify-center">
       <Button variant="outline" size="sm" onClick={onNewWorkspace}><Plus size={13} aria-hidden="true" />Add project</Button>

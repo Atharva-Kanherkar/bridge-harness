@@ -571,6 +571,18 @@ pub struct Session {
     /// `None` for a chat a person stopped, and for every other status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<crate::session_interruption::ServedStopReason>,
+    /// True when the chat runs in Auto mode (plan-approval gate followed by an
+    /// unattended run). Absent on normal chats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_mode: Option<bool>,
+    /// Current lifecycle phase of an Auto mode chat. Absent on normal chats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_run_state: Option<bridge_protocol::messages::AutoRunState>,
+    /// True once the human approves the Auto plan so downstream execution runs
+    /// without further confirmation prompts. Absent before approval and on
+    /// normal chats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_non_interactive: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

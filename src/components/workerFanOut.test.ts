@@ -9,6 +9,7 @@ import {
   formatWorkerClock,
   groupFanOuts,
   isQuietWorkerRow,
+  sameFanOuts,
   sentenceCase,
   stateOfTone,
   summarizeFanOut,
@@ -176,5 +177,24 @@ describe("the summary a card draws", () => {
   it("writes a worker label in sentence case", () => {
     expect(sentenceCase("NEEDS YOU")).toBe("Needs you");
     expect(sentenceCase("WORKING")).toBe("Working");
+  });
+});
+
+describe("comparing fan-outs across live frames", () => {
+  it("calls two groupings of the same rows the same, so the card context keeps its value", () => {
+    const rows = () => [prose("p"), spawn("a"), blocked("a"), spawn("b")];
+    expect(sameFanOuts(groupFanOuts(rows()), groupFanOuts(rows()))).toBe(true);
+  });
+
+  // A frame that changes a row restamps its event id, which is what `sameItem` reads.
+  it("tells a worker's change apart", () => {
+    const before = groupFanOuts([spawn("a"), spawn("b")]);
+    expect(sameFanOuts(before, groupFanOuts([spawn("a"), { ...settled("b"), eventId: 2 }]))).toBe(false);
+    expect(sameFanOuts(before, groupFanOuts([spawn("a"), spawn("b"), spawn("c")]))).toBe(false);
+    expect(sameFanOuts(before, groupFanOuts([spawn("a"), spawn("b", { turn: 2 })]))).toBe(false);
+  });
+
+  it("tells a worker that became blocked apart", () => {
+    expect(sameFanOuts(groupFanOuts([spawn("a"), blocked("a", false)]), groupFanOuts([spawn("a"), { ...blocked("a"), eventId: 2 }]))).toBe(false);
   });
 });
