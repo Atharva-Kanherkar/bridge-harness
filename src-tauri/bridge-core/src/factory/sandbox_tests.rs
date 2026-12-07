@@ -340,7 +340,8 @@ fn injected_secrets_are_well_formed_at_the_edges() {
     for name in ["ENVIRONMENT", "OPENAI_API_KEY", "TEMPLATE_KEY", "ANTHROPIC_API_KEY"] {
         assert!(!refused(good(name)), "`{name}` is an ordinary name");
     }
-    for value in ["1234567", "has\0nul-inside", &"x".repeat(MAX_ARG_BYTES + 1)] {
+    let trailing_newline = "token-from-a-file\n";
+    for value in ["1234567", "has\0nul-inside", trailing_newline, "token\r\nX-Injected: yes", "tab\tinside-value", "del\u{7f}inside-value", &"x".repeat(MAX_ARG_BYTES + 1)] {
         let mut secret = good("KEY");
         secret.value = Zeroizing::new(value.to_string());
         assert!(refused(secret), "a value of {} bytes is refused", value.len());

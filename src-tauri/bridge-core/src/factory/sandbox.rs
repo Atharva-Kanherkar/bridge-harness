@@ -370,8 +370,10 @@ impl ScopedSecretGrant {
             if !seen.insert(name) {
                 return Err(invalid(format!("`{name}` is injected twice.")));
             }
-            if secret.value.len() < 8 || secret.value.len() > MAX_ARG_BYTES || secret.value.contains('\0') {
-                return Err(invalid(format!("The value of `{name}` must be 8 to {MAX_ARG_BYTES} bytes with no NUL.")));
+            // msb writes the value into HTTP headers: a CR or LF would end
+            // the header and start another.
+            if secret.value.len() < 8 || secret.value.len() > MAX_ARG_BYTES || secret.value.chars().any(char::is_control) {
+                return Err(invalid(format!("The value of `{name}` must be 8 to {MAX_ARG_BYTES} bytes with no control characters.")));
             }
             if secret.hosts.is_empty() || secret.hosts.len() > MAX_SECRET_HOSTS {
                 return Err(invalid(format!("`{name}` needs 1 to {MAX_SECRET_HOSTS} hosts.")));
