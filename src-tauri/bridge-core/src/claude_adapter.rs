@@ -2100,6 +2100,69 @@ mod tests {
         }
         assert_eq!(launch_config(Some(&tools), false, true, None), launch_config(None, false, true, None));
     }
+
+    /// The `bridge` server of one top-level chat, with its notes URL and token.
+    fn chat_bridge_server() -> crate::mcp_apps::ServerLaunch {
+        crate::mcp_apps::ServerLaunch {
+            command: std::path::PathBuf::from("/Applications/Bridge.app/Contents/MacOS/bridged"),
+            args: vec![crate::mcp_apps::HELPER_FLAG.to_owned()],
+            env: vec![
+                (crate::notes::tool::ENV_URL.to_owned(), "http://127.0.0.1:4318/notes-tool/chat-1".to_owned()),
+                (crate::notes::tool::ENV_TOKEN.to_owned(), "token-1".to_owned()),
+            ],
+        }
+    }
+
+    /// The config of a fresh top-level direct chat, built the way `launch`
+    /// builds it: discovered plugins, the `bridge` server alone in the server
+    /// map, no briefing, no sandbox. An account is not an input of the config:
+    /// it changes only the environment of the launch.
+    fn top_level_chat_config(speed: Option<&str>, tools: Option<&ToolLaunch>) -> Value {
+        let discovered = std::collections::BTreeMap::from([(
+            "claude.ai Notion".to_string(),
+            json!({"type": "http", "url": "https://mcp.example/notion"}),
+        )]);
+        let interactive = true;
+        let write_mode = Some(WriteMode::Shared);
+        assert!(crate::mcp_apps::attaches_to(interactive, write_mode, None, None));
+        let server = chat_bridge_server();
+        let servers = sidecar_mcp_servers(false, &discovered, Some(&server));
+        let plugins = vec!["/plugins/review".to_owned()];
+        sidecar_config(&SidecarConfig {
+            session_id: "provider-1",
+            model: "claude-sonnet-5",
+            cwd: "/data/chats/chat-1",
+            resume: false,
+            instructions: Some("Bridge prompt."),
+            write_mode,
+            network_allowed: true,
+            output_dir: None,
+            plugins: &plugins,
+            mcp_servers: &servers,
+            briefing: None,
+            interactive,
+            read_only: false,
+            effort: Some("high"),
+            speed,
+            tools,
+        })
+    }
+
+    #[test]
+    fn top_level_chat_config_golden() {
+        let today = r#"{"sessionId":"provider-1","model":"claude-sonnet-5","cwd":"/data/chats/chat-1","resume":false,"instructions":"Bridge prompt.","writeMode":"Shared","networkAllowed":true,"outputDir":null,"plugins":["/plugins/review"],"mcpServers":{"bridge":{"type":"stdio","command":"/Applications/Bridge.app/Contents/MacOS/bridged","args":["--bridge-mcp-visualize"],"env":{"BRIDGE_NOTES_URL":"http://127.0.0.1:4318/notes-tool/chat-1","BRIDGE_NOTES_TOKEN":"token-1"}}},"briefing":null,"timing":true,"effort":"high","speed":null}"#;
+        assert_eq!(top_level_chat_config(None, None).to_string(), today);
+        // Fast mode only changes the `speed` value; a tool choice only adds the
+        // last key.
+        let fast = top_level_chat_config(Some("fast"), None).to_string();
+        assert_eq!(fast, today.replace(r#""speed":null"#, r#""speed":"fast""#));
+        let tools = chosen_launch(None);
+        let chosen = top_level_chat_config(None, Some(&tools)).to_string();
+        assert_eq!(
+            chosen,
+            format!(r#"{},"toolSelection":{{"deniedMcpServers":["chrome-devtools","claude.ai Gmail"]}}}}"#, &today[..today.len() - 1])
+        );
+    }
 }
 
 #[cfg(test)]

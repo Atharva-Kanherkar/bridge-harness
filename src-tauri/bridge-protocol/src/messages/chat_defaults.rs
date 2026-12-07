@@ -219,4 +219,46 @@ mod tests {
         with["toolSelection"]["grant"] = json!(true);
         assert!(serde_json::from_value::<CreateConfiguredChatParams>(with).is_err(), "an unknown key in the choice is refused");
     }
+
+    /// The bytes both create params serialize to today. A later optional
+    /// field that is absent must leave them unchanged, and an unknown field
+    /// must still be refused.
+    #[test]
+    fn create_configured_chat_params_serialize_as_today() {
+        let direct = json!({
+            "workspaceId": null,
+            "overrides": {"model": {"harness": "claude", "model": "sonnet"}, "access": "ask"},
+            "expectedRevision": {"application": 3, "project": 0},
+            "title": null,
+        });
+        let workspace = json!({
+            "workspaceId": "ws-1",
+            "overrides": {"target": {"kind": "orchestrator"}, "effort": {"value": "high"}},
+            "expectedRevision": {"application": 3, "project": 2},
+            "title": "Plan",
+            "toolSelection": {"harness": "claude", "serversOff": ["github"]},
+            "autoMode": true,
+        });
+        let today = [
+            (
+                &direct,
+                r#"{"workspaceId":null,"overrides":{"model":{"harness":"claude","model":"sonnet"},"access":"ask"},"expectedRevision":{"application":3,"project":0},"title":null,"toolSelection":null}"#,
+            ),
+            (
+                &workspace,
+                r#"{"workspaceId":"ws-1","overrides":{"target":{"kind":"orchestrator"},"effort":{"value":"high"}},"expectedRevision":{"application":3,"project":2},"title":"Plan","toolSelection":{"harness":"claude","account":null,"serversOff":["github"],"codexAppsOff":false,"claudeSkills":null,"codexSkillsOff":[]},"autoMode":true}"#,
+            ),
+        ];
+        for (value, bytes) in today {
+            let chat: CreateConfiguredChatParams = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_string(&chat).unwrap(), bytes);
+            let session: CreateConfiguredChatSessionParams = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_string(&session).unwrap(), bytes);
+            assert_eq!(serde_json::to_string(&CreateConfiguredChatParams::from(session)).unwrap(), bytes);
+            let mut unknown = value.clone();
+            unknown["reservedIdentity"] = json!("x");
+            assert!(serde_json::from_value::<CreateConfiguredChatParams>(unknown.clone()).is_err());
+            assert!(serde_json::from_value::<CreateConfiguredChatSessionParams>(unknown).is_err());
+        }
+    }
 }

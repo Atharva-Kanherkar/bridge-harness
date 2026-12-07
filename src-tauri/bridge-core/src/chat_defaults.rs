@@ -2231,6 +2231,75 @@ mod tests {
         assert_eq!(store::state_builds_on_this_thread(), 1);
     }
 
+    /// Today every create mints its own id, a fresh v4 UUID, and picks the cwd
+    /// from it: the scratch folder for a chat with no project, the workspace
+    /// path for a workspace chat, the worktree named by the id for a worktree
+    /// chat. Nothing is created on disk for the first two.
+    #[test]
+    fn create_mints_a_fresh_v4_id_and_scratch_cwd() {
+        let (dir, core) = fixture();
+        let create = |workspace: Option<&str>, value: Value| {
+            let settings = resolve_value(&core, workspace, value.clone());
+            create_for_app(
+                &core,
+                &CreateConfiguredChatParams {
+                    workspace_id: workspace.map(str::to_owned),
+                    overrides: defaults(value),
+                    expected_revision: settings.revision,
+                    title: None,
+                    tool_selection: None,
+                    auto_mode: None,
+                },
+                None,
+            )
+            .unwrap()
+            .session
+            .id
+        };
+        let cwd_of = |id: &str| -> String {
+            core.db.lock().unwrap().query_row("SELECT cwd FROM sessions WHERE id=?1", [id], |r| r.get(0)).unwrap()
+        };
+        let v4 = |id: &str| {
+            let parsed = uuid::Uuid::parse_str(id).unwrap();
+            assert_eq!(parsed.get_version_num(), 4, "{id}");
+            assert_eq!(parsed.hyphenated().to_string(), id, "the id is the lowercase hyphenated form");
+        };
+
+        let direct = create(None, json!({"target":{"kind":"direct"}}));
+        let again = create(None, json!({"target":{"kind":"direct"}}));
+        v4(&direct);
+        v4(&again);
+        assert_ne!(direct, again, "every create mints a new id");
+        assert_eq!(cwd_of(&direct), core.chat_scratch_dir(&direct).to_string_lossy());
+        assert!(!core.chat_scratch_dir(&direct).exists(), "the create makes no folder");
+
+        let workspace = create(Some("a"), json!({"target":{"kind":"direct"}}));
+        v4(&workspace);
+        assert_eq!(cwd_of(&workspace), dir.path().join("a").to_string_lossy());
+        assert!(!core.chat_scratch_dir(&workspace).exists());
+
+        let orchestrator = create(Some("a"), json!({"target":{"kind":"orchestrator"}}));
+        v4(&orchestrator);
+        assert_eq!(cwd_of(&orchestrator), dir.path().join("a").to_string_lossy());
+
+        // A worktree chat needs a repository at the workspace path.
+        let repo = dir.path().join("a");
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"],
+        ] {
+            let output = std::process::Command::new("git").args(&args).current_dir(&repo).output().unwrap();
+            assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        }
+        let worktree = create(Some("a"), json!({"target":{"kind":"direct"},"createWorktree":true}));
+        v4(&worktree);
+        let cwd = std::path::PathBuf::from(cwd_of(&worktree));
+        assert_eq!(cwd, core.worktrees.join("orchestrators").join("a").join(&worktree));
+        assert!(cwd.is_dir(), "the create makes the worktree named by the id");
+        assert!(!core.chat_scratch_dir(&worktree).exists());
+    }
+
     #[test]
     fn claude_family_alias_validates_after_live_discovery_replaces_fallback() {
         let (_dir, core) = fixture();
