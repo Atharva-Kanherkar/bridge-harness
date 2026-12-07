@@ -259,6 +259,17 @@ describe("BridgeSidebar action rows", () => {
     expect(dataTransfer.effectAllowed).toBe("copy");
     expect(onOpenSession).not.toHaveBeenCalled();
   });
+  it("opens a chat through the newest handler after the sidebar re-renders", () => {
+    // Rows are memoized on stable actions; the actions must still reach today's handler.
+    const first = vi.fn();
+    const latest = vi.fn();
+    mount({ onOpenSession: first });
+    mount({ onOpenSession: latest });
+    click(container.querySelector("button[data-tip^='Japan relocation']")!);
+    expect(first).not.toHaveBeenCalled();
+    expect(latest.mock.calls).toEqual([["plain"]]);
+  });
+
   it("fires the matching handler from each action row", () => {
     const onOpenNewChat = vi.fn();
     const onOpenApps = vi.fn();
