@@ -351,7 +351,9 @@ fn injected_secrets_are_well_formed_at_the_edges() {
     assert!(!refused(biggest));
 
     let too_many: Vec<String> = (0..=MAX_SECRET_HOSTS).map(|n| format!("h{n}.example.com")).collect();
-    for hosts in [vec![], too_many, vec!["*".into()], vec!["api.example.com:443".into()], vec!["a.example.com,b.example.com".into()], vec!["10.0.0.1".into()], vec!["localhost".into()], vec!["a.*.example.com".into()]] {
+    for hosts in [vec![], too_many, vec!["*".into()], vec!["api.example.com:443".into()], vec!["a.example.com,b.example.com".into()], vec!["10.0.0.1".into()], vec!["localhost".into()], vec!["a.*.example.com".into()],
+        // Not canonical: providers get hosts exactly as written.
+        vec![" api.example.com\n".into()], vec!["API.EXAMPLE.COM".into()], vec!["api.example.com.".into()], vec!["*.Example.com".into()]] {
         let mut secret = good("KEY");
         secret.hosts = hosts.clone();
         assert!(refused(secret), "hosts {hosts:?} are refused");

@@ -379,8 +379,13 @@ impl ScopedSecretGrant {
                 return Err(invalid(format!("`{name}` needs 1 to {MAX_SECRET_HOSTS} hosts.")));
             }
             for host in &secret.hosts {
-                if host.contains(':') || host.contains(',') || HostRule::parse(host).is_err() {
-                    return Err(invalid(format!("`{host}` is not a host name `{name}` may be sent to.")));
+                // Hosts go to the provider as written, so they must already be
+                // in the form a rule prints: trimmed, lowercase, no trailing dot.
+                let canonical = !host.contains(':')
+                    && !host.contains(',')
+                    && HostRule::parse(host).is_ok_and(|rule| rule.to_string() == format!("{host}:{}", rule.port()));
+                if !canonical {
+                    return Err(invalid(format!("`{}` is not a host name `{name}` may be sent to.", host.escape_debug())));
                 }
             }
         }
