@@ -536,10 +536,13 @@ fn private_dir(path: &Path, tighten: bool) -> std::io::Result<()> {
     Ok(())
 }
 
-/// `msb --version` prints `msb 0.8.4`.
+/// `msb --version` prints `msb 0.8.4`. Only its first line counts, and the
+/// version must be dotted and start with a digit.
 fn parse_version(stdout: &str) -> Option<String> {
-    let token = stdout.split_whitespace().last()?.trim_start_matches('v');
-    token.split('.').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).then(|| token.to_string())
+    let token = stdout.lines().next()?.split_whitespace().last()?.trim_start_matches('v');
+    let dotted = token.contains('.') && token.starts_with(|c: char| c.is_ascii_digit());
+    let parts_ok = token.split('.').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+    (dotted && parts_ok).then(|| token.to_string())
 }
 
 impl SandboxProvider for MicrosandboxProvider {

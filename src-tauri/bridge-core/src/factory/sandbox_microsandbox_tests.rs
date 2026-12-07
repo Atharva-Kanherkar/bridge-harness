@@ -838,6 +838,11 @@ fn version_lines_parse_and_garbage_does_not() {
     assert_eq!(parse_version("msb v1.0.0-rc.1").as_deref(), Some("1.0.0-rc.1"));
     assert_eq!(parse_version(""), None);
     assert_eq!(parse_version("msb 0..4"), None);
+    assert_eq!(parse_version("garbage"), None);
+    assert_eq!(parse_version("msb 0.8.4\nUpdate available: run brew upgrade"), Some("0.8.4".into()));
+    assert_eq!(parse_version("Update available: run brew upgrade\nmsb 0.8.4"), None);
+    assert_eq!(parse_version("msb 8"), None, "a version is dotted");
+    assert_eq!(parse_version("msb rc.1"), None, "a version starts with a digit");
 }
 
 fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> + Copy {
