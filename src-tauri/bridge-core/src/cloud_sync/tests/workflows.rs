@@ -2104,3 +2104,59 @@ fn one_failed_membership_answer_is_asked_again() {
     }
     assert!(MEMBERSHIP_TIMEOUT <= std::time::Duration::from_secs(8) && MEMBERSHIP_CONNECT_TIMEOUT < MEMBERSHIP_TIMEOUT);
 }
+
+/// Contract test 17: each of a person's shared workflows maps to its own
+/// team copy, so sharing one again never updates another's.
+#[test]
+fn sharing_again_finds_that_workflows_own_team_copy() {
+    let (cloud, ana, _ben) = team_macs();
+    let first = ana.save(None, &slack_workflow("Standup")).workflow.id;
+    let second = ana.save(None, &slack_workflow("Retro")).workflow.id;
+    let first_copy = ana.share(&cloud, &first).unwrap().workflow_id;
+    let second_copy = ana.share(&cloud, &second).unwrap().workflow_id;
+    ana.sync(&cloud);
+    for (own, copy) in [(&first, &first_copy), (&second, &second_copy)] {
+        assert_eq!(&ana.share(&cloud, own).unwrap().workflow_id, copy);
+    }
+    assert_eq!(cloud.requests_matching("records:share"), 2);
+    assert_eq!(cloud.records(TEAM).len(), 2);
+
+    // Another person's copy of a workflow with the same id is not this one's.
+    {
+        let db = ana.db();
+        let mut record = store::shared_record(&db, TEAM, "workflow", &first_copy).unwrap().unwrap();
+        record.payload["shared_from"]["owner_id"] = json!(owner_of("ben"));
+        store::put_shared(&db, &record).unwrap();
+    }
+    ana.share(&cloud, &first).unwrap();
+    assert_eq!(cloud.requests_matching("records:share"), 3, "a copy shared from someone else's space is not this one's");
+}
+
+/// A member's delete of a shared workflow is refused here, before any
+/// request or any need for a configured cloud.
+#[test]
+fn a_members_delete_is_refused_without_a_request() {
+    let (cloud, _ana, ben, shared) = shared_with_ben();
+    let before = cloud.request_count();
+    let refused = crate::cloud_sync::orgs::delete_shared_workflow(&ben.core, &shared).unwrap_err();
+    assert_eq!(refused.to_string(), workflows::SHARED_NOT_DELETABLE);
+    assert_eq!(cloud.request_count(), before);
+    assert!(ben.get(&shared).is_some());
+}
+
+/// Two team payloads that differ only in grants or provenance hold the same
+/// definition; any change to what runs does not.
+#[test]
+fn a_team_payloads_definition_is_compared_without_grants_or_provenance() {
+    use crate::cloud_sync::workflows::{fuzz_payload, same_shared_definition};
+    let definition = slack_workflow("Standup");
+    let plain = fuzz_payload(&definition);
+    let mut carried = plain.clone();
+    carried["always_allow"] = json!([SLACK_POST]);
+    carried["shared_from"] = json!({ "owner_id": owner_of("ana"), "record_id": "wf_1", "person_id": "ana" });
+    assert!(same_shared_definition("account", &plain, &carried));
+    assert!(same_shared_definition("account", &carried, &plain));
+    let renamed = fuzz_payload(&wire::WorkflowDefinition { name: "Standup 2".into(), ..definition });
+    assert!(!same_shared_definition("account", &plain, &renamed));
+    assert!(!same_shared_definition("account", &plain, &json!({ "unreadable": true })));
+}

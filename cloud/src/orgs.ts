@@ -685,7 +685,7 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
   // writer may share one there: nobody is left holding a copy they cannot
   // change or take back.
   if (input.collection === "workflow" && !target.canWrite) {
-    throw new HttpError(403, "role_required", "Only a team admin can share workflows with this team.");
+    throw new HttpError(403, "role_required", "Only people who can edit this team's workflows can share with it.");
   }
   if (policyRefusal(target.policy, target.owner.kind, input.collection)) {
     throw new HttpError(

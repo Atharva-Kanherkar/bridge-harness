@@ -2289,7 +2289,7 @@ function mockShareWorkflow(workflowId: string, teamOwnerId: string): ShareWorkfl
   if (!team) throw new Error("Choose a team you belong to before sharing.");
   const owners = mockListCloudOwners().owners;
   const orgWriter = owners.some(owner => owner.kind === "org" && owner.orgId && owner.orgId === team.orgId && (owner.role === "org_owner" || owner.role === "org_admin"));
-  if (team.role === "member" && !orgWriter) throw new Error("Only a team admin can share workflows with this team.");
+  if (team.role === "member" && !orgWriter) throw new Error("Only people who can edit this team's workflows can share with it.");
   const stamp = new Date().toISOString();
   const earlier = mockSharedFrom.get(`${team.id}/${workflowId}`);
   if (earlier && mockWorkflows.some(workflow => workflow.id === earlier)) {

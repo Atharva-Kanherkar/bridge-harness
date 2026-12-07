@@ -32,7 +32,7 @@ const WORKFLOW_CHANGED: &str = "The workflow changed in Bridge Cloud. Sync Workf
 const SHARED_WORKFLOW_DECLINED: &str = "Bridge Cloud declined the change. Sync Workflows and try again.";
 /// Why a person who may not write a team cannot share a workflow with it.
 /// Stable text; clients may match on it.
-pub const SHARE_NEEDS_WRITE: &str = "Only a team admin can share workflows with this team.";
+pub const SHARE_NEEDS_WRITE: &str = "Only people who can edit this team's workflows can share with it.";
 const TEAM_COPY_LOCKED: &str = "The team's copy of this workflow is locked, so it was not updated.";
 const ORG_DOES_NOT_ALLOW: &str = "Your organization does not allow sharing taste rules.";
 
