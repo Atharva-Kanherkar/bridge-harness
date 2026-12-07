@@ -450,6 +450,37 @@ A `useChatPrewarm` hook owned by `App.tsx`:
   serialized bytes of both create params without the new field; an unknown
   field is still refused.
 
+What the characterization found, where today differs from the text above:
+
+- C1: the `session.started` forest entry from `session_ready` is persisted
+  but not published as an agent event; the start publishes
+  `SessionStartup(spawning)`, `SessionStartup(handshake)`, then one
+  `StateChanged`. An orchestrator's forest also gets a hidden
+  `session.context` entry before `session.started`. `latency.launch` carries
+  `totalMs`, `steps` (`resolve`, `prompt`, `context`, `spawn`, `persist`) and
+  `harness`.
+- C2: an account is not an input of the sidecar config; it changes only the
+  environment. "With and without an account" is pinned on the prepared
+  command (`top_level_chat_command_golden`): the account adds exactly its own
+  set and removed variables to the delta.
+- C3: with no turn, the hook frames normalize to nothing; both status frames
+  become `session.status` entries, `requesting` also becomes `turn.started`,
+  and the result becomes `turn.completed` and `usage.updated`, with one
+  `usage_ledger` row billed to the chat. Every one is published as a durable
+  agent event. That is the leak P1 must rule out for a warm process.
+- C5: the mock catalog has no speed tiers, so the frontend test pins only that
+  a draft with no speed makes no `updateChatModel` call; the speed launch is
+  pinned on the backend by C1's speed variant.
+- Step 3: `derive_chat_launch` takes the derivation up to the hot check (plus
+  the effort, which is pure). The account preparation (links folders, reads
+  the Keychain), the launch context packet and its audit, the speed read and
+  the tool launch stay after the hot return, so a hot send never pays for
+  them. Several derivation steps read session-keyed rows
+  (`is_top_level_chat`, `root_write_mode`, `validate_launch`, `plan_launch`,
+  `launch_account`, `tool_selection::launch_for`, `LaunchRecord::read`, the
+  speed column), so feeding a `LaunchRow` from a draft at warm-up needs those
+  values carried on the row instead of read by session id.
+
 ## New tests
 
 ### Adoption match and mismatch per key (`live_turn::tests::prewarm`)
