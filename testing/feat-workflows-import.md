@@ -20,7 +20,7 @@ could not translate, and saves nothing. No model call: like
 
 | ID | Expectation |
 |----|-------------|
-| I1 | Content over 900 KiB is refused before parsing ("larger than 900 KiB"). The client checks the same size before sending. |
+| I1 | Content over 2 MiB is refused before parsing ("larger than 2 MiB"). The client checks the same size before sending. |
 | I2 | The file is parsed only to `serde_json::Value` and walked by hand; no typed serde touches the export. Invalid JSON is refused with its line and column only, never with a quoted value. |
 | I3 | n8n: an object with `nodes[]` and `connections`, whose nodes carry types beginning `n8n-nodes-base.` or `@n8n/`; also a top-level array of such workflows (`n8n export:workflow --all`). Zapier: an object with `zaps[]` whose nodes (a map or an array) carry `selected_api`. Anything else is refused: "This isn't an n8n or Zapier export". |
 | I4 | Refusals, each with a specific reason: invalid JSON, too large, not an export, a workflow with zero nodes, a connection cycle, more than 50 workflows in one file, a connection from or to a node that does not exist, a connection whose `node` is not a string (never dropped silently), a Zapier step whose `parent_id` is not a step id or names a missing step, duplicate Zapier step ids. A refusal never quotes the export, not even a workflow or node name: it says "Workflow 2 in this n8n file" or "Zap 1 in this file", and "node 3", 1-based. |
@@ -50,7 +50,7 @@ could not translate, and saves nothing. No model call: like
 
 | ID | Expectation |
 |----|-------------|
-| U1 | The Workflows page has an "Import" button beside "Draft it" that opens a file picker for `.json`. A file over 900 KiB is refused in the page. One draft opens the editor prefilled with its notes. Several drafts list by name; each row opens its draft. A refusal shows its reason. Nothing is saved until Save. |
+| U1 | The Workflows page has an "Import" button beside "Draft it" that opens a file picker for `.json`. A file over 2 MiB is refused in the page. One draft opens the editor prefilled with its notes. Several drafts list by name; each row opens its draft. A refusal shows its reason. Nothing is saved until Save. |
 | U2 | An import that answers after the person opened an editor (New workflow, another draft, Edit), chose a workflow or tab, or started another import is dropped: it neither replaces the open editor nor lists drafts nor shows an error. |
 
 ## Fixtures
