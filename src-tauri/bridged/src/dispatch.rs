@@ -546,7 +546,7 @@ pub fn dispatch(
         }
         MethodName::ReviseAutoPlan => {
             let p: wire::ReviseAutoPlanParams = decode(method, params)?;
-            reply(api::revise_auto_plan(core, &p.session_id, &p.plan_id, &p.feedback))
+            reply(api::revise_auto_plan_with_spec(core, &p.session_id, &p.plan_id, &p.feedback, p.goal_spec))
         }
         MethodName::CancelAutoRun => {
             let p: wire::CancelAutoRunParams = decode(method, params)?;

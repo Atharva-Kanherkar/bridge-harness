@@ -106,6 +106,7 @@ fn task(repo: Option<PathBuf>) -> TaskSpec {
         branch: TaskBranch::new("factory/t1").unwrap(),
         snapshot: None,
         local_repo: repo,
+        resources: None,
     }
 }
 

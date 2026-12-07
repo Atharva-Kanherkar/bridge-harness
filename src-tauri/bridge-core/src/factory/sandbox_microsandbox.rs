@@ -57,6 +57,10 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(600);
 const CREATE_TIMEOUT: Duration = Duration::from_secs(900);
 /// Extra time Bridge waits past a command's own timeout for msb to report it.
 const EXEC_GRACE: Duration = Duration::from_secs(30);
+/// Headroom added to `max_wall_clock_secs` when computing `msb create --max-duration`
+/// so the host wall-clock deadline fires before the VM is hard-killed and post-run
+/// evidence/branch export can finish cleanly.
+pub const MSB_DURATION_MARGIN_SECS: u64 = 300;
 /// A label on every Factory VM, so they can be found after a crash.
 pub const MSB_LABEL: &str = "bridge-factory";
 
@@ -528,6 +532,28 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
     builder.create(path)
 }
 
+/// Writes a 0600 file in staging for `msb --secret-conf` (references env vars only, never values).
+fn write_private_file(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(contents.as_bytes())
+}
+
+/// Builds `msb --secret-conf` JSON with `$msb_env` references and optional custom placeholders.
+pub fn secret_conf(secrets: &ScopedSecretGrant) -> serde_json::Value {
+    let entries = secrets.injected.iter().map(|secret| {
+        let mut entry = serde_json::json!({ "value": { "$msb_env": secret.env }, "allow": secret.hosts });
+        if let Some(placeholder) = &secret.placeholder {
+            entry["placeholder"] = serde_json::Value::String(placeholder.clone());
+        }
+        (secret.env.clone(), entry)
+    });
+    serde_json::Value::Object(entries.collect())
+}
+
 /// The manifest digest msb recorded for `image`, if it reports a
 /// well-formed one.
 fn image_digest(cli: &dyn MsbCli, image: &str) -> Option<String> {
@@ -582,6 +608,12 @@ impl SandboxProvider for MicrosandboxProvider {
             vm_isolated: Some(true),
             egress_enforced: true,
             checks: Vec::new(),
+            capabilities: super::sandbox::SandboxCapabilities {
+                max_cpus: self.config.cpus,
+                max_memory_mib: super::sandbox::parse_memory_mib(&self.config.memory),
+                max_disk_gib: super::sandbox::DEFAULT_AUTO_DISK_GIB,
+                gpu: None,
+            },
         };
         if let Err(reason) = &self.host {
             report.checks.push(PreflightCheck::new("host_supported", false, reason.clone()));
@@ -663,6 +695,15 @@ impl SandboxProvider for MicrosandboxProvider {
             branch: task.branch.clone(),
             staging,
         };
+        let cpus = task.resources.as_ref().map_or(self.config.cpus, |res| res.cpus);
+        let memory = task.resources.as_ref().map_or_else(|| self.config.memory.clone(), |res| format!("{}M", res.memory_mib));
+        // Reserve headroom beyond the host wall-clock budget for VM seeding and
+        // post-run inventory, branch export, and evidence collection so the VM
+        // is never hard-killed before the host deadline fires.
+        let max_duration = task.resources.as_ref().map_or_else(
+            || self.config.max_duration.clone(),
+            |res| format!("{}s", res.max_wall_clock_secs.saturating_add(MSB_DURATION_MARGIN_SECS)),
+        );
         let mut args = vec![
             "create".to_string(),
             "--name".into(),
@@ -671,18 +712,32 @@ impl SandboxProvider for MicrosandboxProvider {
             "if-missing".into(),
             "--quiet".into(),
             "--cpus".into(),
-            self.config.cpus.to_string(),
+            cpus.to_string(),
             "--memory".into(),
-            self.config.memory.clone(),
+            memory,
             "--max-duration".into(),
-            self.config.max_duration.clone(),
+            max_duration,
             "--label".into(),
             MSB_LABEL.into(),
         ];
         args.extend(msb_network_args(egress));
-        for secret in &secrets.injected {
-            args.push("--secret".into());
-            args.push(format!("{}@{}", secret.env, secret.hosts.join(",")));
+        let secret_conf_path = secrets
+            .injected
+            .iter()
+            .any(|secret| secret.placeholder.is_some())
+            .then(|| vm.staging.join("secrets.json"));
+        if let Some(conf) = &secret_conf_path {
+            if let Err(error) = write_private_file(conf, &secret_conf(secrets).to_string()) {
+                std::fs::remove_dir_all(&vm.staging).ok();
+                return Err(SandboxError::Runtime(format!("write {}: {error}", conf.display())));
+            }
+            args.push("--secret-conf".into());
+            args.push(conf.to_string_lossy().to_string());
+        } else {
+            for secret in &secrets.injected {
+                args.push("--secret".into());
+                args.push(format!("{}@{}", secret.env, secret.hosts.join(",")));
+            }
         }
         // After `--`, an image name can never be read as a flag.
         args.push("--".into());
@@ -691,6 +746,9 @@ impl SandboxProvider for MicrosandboxProvider {
         let created = cli
             .run(MsbCall { args, env, timeout: CREATE_TIMEOUT, max_output: DEFAULT_EXEC_OUTPUT_BYTES })
             .map_err(|error| SandboxError::Runtime(format!("msb could not run: {error}")));
+        if let Some(conf) = &secret_conf_path {
+            std::fs::remove_file(conf).ok();
+        }
         let created = match created {
             Ok(out) if out.success() => Ok(()),
             Ok(out) if out.timed_out => Err(SandboxError::Runtime(format!(
@@ -759,6 +817,41 @@ impl SandboxProvider for MicrosandboxProvider {
                 artifacts.push(scrubbed_artifact(rel.clone(), &bytes, &vm.redactor));
             }
             Ok(artifacts)
+        })
+    }
+
+    fn export_file(&self, handle: &SandboxHandle, path: &str, dest: &Path, max_bytes: u64) -> Result<super::sandbox::ExportedFile, SandboxError> {
+        super::sandbox::validate_export_request(path, max_bytes)?;
+        self.with_live(handle, |vm| {
+            let remote = format!("{MSB_WORKSPACE}/{path}");
+            let size = self.file_size(vm, &remote, path)?;
+            if size > max_bytes {
+                return Err(SandboxError::invalid(
+                    "artifact_too_large",
+                    format!("`{path}` ({size} bytes) exceeds the export limit of {max_bytes} bytes."),
+                ));
+            }
+            let staged = vm.staging.join(format!("export-{}", new_sandbox_id()?));
+            let result = self
+                .copy(vm, format!("{}:{remote}", vm.name), staged.to_string_lossy().to_string())
+                .and_then(|()| {
+                    let meta = std::fs::symlink_metadata(&staged)
+                        .map_err(|error| SandboxError::Runtime(format!("read the copied `{path}`: {error}")))?;
+                    if !meta.is_file() {
+                        return Err(SandboxError::invalid("invalid_artifact_path", format!("`{path}` is not a regular file.")));
+                    }
+                    if meta.len() > max_bytes {
+                        return Err(SandboxError::invalid(
+                            "artifact_too_large",
+                            format!("`{path}` exceeds the export limit of {max_bytes} bytes."),
+                        ));
+                    }
+                    let mut file = std::fs::File::open(&staged)
+                        .map_err(|error| SandboxError::Runtime(format!("open the copied `{path}`: {error}")))?;
+                    super::sandbox::stream_scrub_and_hash(&mut file, path, dest, max_bytes, &vm.redactor)
+                });
+            remove_staged(&staged);
+            result
         })
     }
 

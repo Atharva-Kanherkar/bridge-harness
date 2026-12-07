@@ -422,10 +422,16 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// and `sessions/approve_auto_plan`, `sessions/revise_auto_plan`, and
 /// `sessions/cancel_auto_run`. Additive: a 1.87 client pairs and never calls
 /// them; a 1.87 daemon refuses a 1.88 client.
+/// **1.89 adds structured `AutoGoalSpec` on `AutoPlanProposal`** (replacing
+/// `verificationChecklist`), optional `goalSpec` on `sessions/revise_auto_plan`,
+/// and optional `capabilities` on `FactorySandboxStatus`.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: AUTO_PLAN_GATE_MINOR,
+    minor: AUTO_SANDBOX_RUNNER_MINOR,
 };
+
+/// The first minor with structured Auto goal specs and sandbox capabilities.
+pub const AUTO_SANDBOX_RUNNER_MINOR: u32 = 89;
 
 /// The first minor with Auto mode plan-approval gate methods.
 pub const AUTO_PLAN_GATE_MINOR: u32 = 88;
@@ -1069,8 +1075,19 @@ mod tests {
     #[test]
     fn auto_plan_gate_is_additive() {
         let current = ProtocolVersion { major: 1, minor: AUTO_PLAN_GATE_MINOR };
-        assert_eq!(PROTOCOL_VERSION, current);
+        assert!(PROTOCOL_VERSION.accepts(current));
         for minor in [FACTORY_MINOR, FACTORY_SANDBOX_MINOR, EVERYWHERE_MINOR] {
+            let before = ProtocolVersion { major: 1, minor };
+            assert!(current.accepts(before));
+            assert!(!before.accepts(current));
+        }
+    }
+
+    #[test]
+    fn auto_sandbox_runner_is_current_minor() {
+        let current = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_RUNNER_MINOR };
+        assert_eq!(PROTOCOL_VERSION, current);
+        for minor in [FACTORY_SANDBOX_MINOR, EVERYWHERE_MINOR, AUTO_PLAN_GATE_MINOR] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(current.accepts(before));
             assert!(!before.accepts(current));

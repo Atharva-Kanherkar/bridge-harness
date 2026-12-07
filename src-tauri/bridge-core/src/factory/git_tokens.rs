@@ -21,6 +21,8 @@ use super::blueprint::is_valid_repo;
 
 /// Every task branch lives under this prefix, so no grant can name `main`.
 pub const TASK_BRANCH_PREFIX: &str = "factory/";
+/// Branch prefix used by unattended Auto mode sandbox runs.
+pub const AUTO_BRANCH_PREFIX: &str = "bridge/auto-";
 const MAX_BRANCH_CHARS: usize = 200;
 pub const GITHUB_API: &str = "https://api.github.com";
 pub const APP_ID_ENV: &str = "BRIDGE_FACTORY_GITHUB_APP_ID";
@@ -45,15 +47,18 @@ impl GitScopeError {
     }
 }
 
-/// A branch a task may push: under `factory/` and a valid git ref name.
+/// A branch a task may push: under `factory/` or `bridge/auto-` and a valid git ref name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TaskBranch(String);
 
 impl TaskBranch {
     pub fn new(branch: &str) -> Result<Self, GitScopeError> {
         let invalid = |reason| GitScopeError::InvalidBranch { branch: branch.to_string(), reason };
-        if !branch.starts_with(TASK_BRANCH_PREFIX) || branch.len() == TASK_BRANCH_PREFIX.len() {
-            return Err(invalid("task branches live under `factory/`"));
+        let allowed_suffix = branch
+            .strip_prefix(TASK_BRANCH_PREFIX)
+            .or_else(|| branch.strip_prefix(AUTO_BRANCH_PREFIX));
+        if allowed_suffix.is_none_or(str::is_empty) {
+            return Err(invalid("task branches live under `factory/` or `bridge/auto-`"));
         }
         if branch.len() > MAX_BRANCH_CHARS {
             return Err(invalid("it is longer than 200 characters"));

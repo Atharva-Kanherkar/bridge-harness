@@ -608,15 +608,15 @@ pub enum WorkspaceSessionKind {
     Direct,
 }
 
-/// Proposed plan and verification checklist produced by an Auto mode chat
-/// before any mutating work begins.
+/// Proposed plan and structured goal specification produced by an Auto mode
+/// chat before any mutating work begins.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoPlanProposal {
     pub plan_id: String,
     pub summary: String,
     pub steps: Vec<String>,
-    pub verification_checklist: Vec<String>,
+    pub goal_spec: super::auto::AutoGoalSpec,
     pub revision: u32,
     pub execution_mode: WorkspaceSessionKind,
 }
@@ -638,6 +638,8 @@ pub struct ReviseAutoPlanParams {
     pub session_id: String,
     pub plan_id: String,
     pub feedback: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_spec: Option<super::auto::AutoGoalSpec>,
 }
 
 /// `sessions/cancel_auto_run`: cancel an active Auto mode chat run.
@@ -1344,18 +1346,46 @@ mod tests {
             plan_id: "plan-1".into(),
             summary: "Add feature".into(),
             steps: vec!["Inspect files".into(), "Write code".into()],
-            verification_checklist: vec!["Run tests".into()],
+            goal_spec: crate::messages::AutoGoalSpec {
+                goal_kind: crate::messages::AutoGoalKind::CodeChange,
+                deliverables: vec![crate::messages::AutoDeliverable {
+                    id: "branch".into(),
+                    kind: crate::messages::DeliverableKind::Branch,
+                    path: None,
+                    in_git: true,
+                }],
+                evidence: vec![crate::messages::AutoEvidenceRequest {
+                    id: "tests".into(),
+                    criterion: "Run tests".into(),
+                    kinds: vec![crate::messages::EvidenceKind::TestReport],
+                    hint: None,
+                }],
+                resources: crate::messages::AutoResourceRequest::default(),
+            },
             revision: 1,
             execution_mode: WorkspaceSessionKind::Direct,
         };
+        let proposal_wire = serde_json::to_value(&proposal).unwrap();
+        assert!(proposal_wire.get("verificationChecklist").is_none());
+        assert_eq!(proposal_wire["goalSpec"]["goalKind"], json!("code_change"));
         assert_eq!(round_trip(&proposal), proposal);
         assert_eq!(
             round_trip(&ApproveAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into() }),
             ApproveAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into() }
         );
         assert_eq!(
-            round_trip(&ReviseAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into(), feedback: "Add unit test".into() }),
-            ReviseAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into(), feedback: "Add unit test".into() }
+            round_trip(&ReviseAutoPlanParams {
+                session_id: "s-1".into(),
+                plan_id: "plan-1".into(),
+                feedback: "Add unit test".into(),
+                goal_spec: None,
+            }),
+            ReviseAutoPlanParams {
+                session_id: "s-1".into(),
+                plan_id: "plan-1".into(),
+                feedback: "Add unit test".into(),
+                goal_spec: None,
+            }
         );
         assert_eq!(
             round_trip(&CancelAutoRunParams { session_id: "s-1".into() }),

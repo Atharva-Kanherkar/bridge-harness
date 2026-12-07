@@ -57,6 +57,9 @@ function decodeAutoPlanEvent(
     const revision = numberValue(data.revision) ?? 1;
     const summary = stringValue(data.summary) ?? text;
     const executionMode = data.executionMode === "direct" ? "direct" : "orchestrator";
+    const goalSpec = data.goalSpec && typeof data.goalSpec === "object"
+      ? (data.goalSpec as import("../types").AutoGoalSpec)
+      : undefined;
     return {
       type: "auto.plan_proposed",
       envelope,
@@ -65,6 +68,7 @@ function decodeAutoPlanEvent(
       title: title ?? `Plan & checklist (v${revision})`,
       summary,
       steps: stringListValue(data.steps),
+      goalSpec,
       verificationChecklist: stringListValue(data.verificationChecklist),
       revision,
       executionMode,

@@ -135,6 +135,52 @@ describe("AutoPlanCard", () => {
       expect(buttonByText("Cancel")).toBeUndefined();
     }
   });
+
+  it("renders structured goalSpec with goal kind badge, typed evidence requests, hints, and resource summary", () => {
+    const item = makeItem({
+      data: {
+        planId: "plan-ml",
+        summary: "Train classifier baseline",
+        steps: ["Prepare dataset", "Train across 3 seeds"],
+        revision: 1,
+        executionMode: "direct",
+        goalSpec: {
+          goalKind: "ml_model",
+          deliverables: [
+            { id: "weights", kind: "model_weights", path: "artifacts/model.pt", inGit: false },
+          ],
+          evidence: [
+            {
+              id: "acc",
+              criterion: "Held-out accuracy across 3 seeds",
+              kinds: ["metrics", "plot", "reproduce_script"],
+              hint: "Save table to results/metrics.json",
+            },
+          ],
+          resources: {
+            cpus: 8,
+            memoryMib: 16384,
+            diskGib: 64,
+            gpu: { kind: "cuda", count: 1, minVramGib: 24 },
+            maxWallClockSecs: 7200,
+          },
+        },
+      },
+    });
+    act(() => root.render(<AutoPlanCard item={item} onApprove={vi.fn()} onRequestChanges={vi.fn()} onCancel={vi.fn()} />));
+    const text = container.textContent ?? "";
+    expect(text).toContain("ml model");
+    expect(text).toContain("Evidence requests");
+    expect(text).toContain("Held-out accuracy across 3 seeds");
+    expect(text).toContain("metrics");
+    expect(text).toContain("plot");
+    expect(text).toContain("reproduce script");
+    expect(text).toContain("Save table to results/metrics.json");
+    expect(text).not.toContain("8 CPU");
+    expect(text).not.toContain("16 GiB RAM");
+    expect(text).not.toContain("64 GiB disk");
+    expect(text).not.toContain("2h limit");
+  });
 });
 
 describe("Auto plan transcript codec & reducer", () => {
@@ -283,5 +329,35 @@ describe("Auto plan transcript codec & reducer", () => {
       text: "Cancelled",
       data: { planId: "p1" },
     }))?.type).toBe("auto.run_cancelled");
+  });
+
+  it("preserves goalSpec through live normalization and reduction", () => {
+    const goalSpec = {
+      goalKind: "research_document",
+      deliverables: [{ id: "paper", kind: "document", path: "paper.pdf", inGit: true }],
+      evidence: [{ id: "cite", criterion: "All citations verified", kinds: ["citation_report", "document"], hint: "BibTeX check" }],
+      resources: { cpus: 4, memoryMib: 4096, diskGib: 20, maxWallClockSecs: 3600 },
+    };
+    const items = reduceConversation([
+      live("auto.plan_proposed", {
+        id: 10,
+        sequence: 10,
+        itemId: "auto-plan:p-doc",
+        role: "assistant",
+        title: "Plan & evidence (v1)",
+        status: "pending",
+        text: "Draft survey paper",
+        data: {
+          planId: "p-doc",
+          summary: "Draft survey paper",
+          steps: ["Collect sources", "Compile LaTeX"],
+          goalSpec,
+          revision: 1,
+          executionMode: "orchestrator",
+        },
+      }),
+    ]);
+    expect(items).toHaveLength(1);
+    expect(items[0].data.goalSpec).toEqual(goalSpec);
   });
 });

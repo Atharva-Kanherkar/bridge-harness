@@ -522,6 +522,7 @@ impl SandboxProvider for E2bSandboxProvider {
                     false,
                     "Set BRIDGE_FACTORY_E2B_API_KEY to run Factory tasks in hosted or self-hosted E2B microVMs.",
                 )],
+                capabilities: super::sandbox::SandboxCapabilities::default(),
             });
         };
         let url_ok = config.api_url.starts_with("https://") || config.api_url.starts_with("http://");
@@ -542,6 +543,7 @@ impl SandboxProvider for E2bSandboxProvider {
             vm_isolated: Some(true),
             egress_enforced: true,
             checks,
+            capabilities: super::sandbox::SandboxCapabilities::default(),
         })
     }
 
@@ -652,6 +654,18 @@ impl SandboxProvider for E2bSandboxProvider {
                 artifacts.push(scrubbed_artifact(rel.clone(), &bytes, &sandbox.redactor));
             }
             Ok(artifacts)
+        })
+    }
+
+    fn export_file(&self, handle: &SandboxHandle, path: &str, dest: &std::path::Path, max_bytes: u64) -> Result<super::sandbox::ExportedFile, SandboxError> {
+        super::sandbox::validate_export_request(path, max_bytes)?;
+        self.with_live(handle, |sandbox| {
+            let remote = format!("{E2B_WORKSPACE}/{path}");
+            let bytes = self
+                .transport
+                .read_file(&sandbox.envd_url, sandbox.access_token.as_deref().map(String::as_str), &remote, max_bytes)?;
+            let mut cursor = std::io::Cursor::new(bytes);
+            super::sandbox::stream_scrub_and_hash(&mut cursor, path, dest, max_bytes, &sandbox.redactor)
         })
     }
 

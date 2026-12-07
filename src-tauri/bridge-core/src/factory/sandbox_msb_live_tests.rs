@@ -184,7 +184,7 @@ fn live_microsandbox_runs_an_agent_and_returns_its_branch() {
     let (repo, home) = failing_repo(dir.path());
     let token = claude_token();
     let secrets = ScopedSecretGrant {
-        injected: vec![InjectedSecret { env: TOKEN_ENV.into(), value: token.clone(), hosts: vec!["api.anthropic.com".into()] }],
+        injected: vec![InjectedSecret { env: TOKEN_ENV.into(), value: token.clone(), hosts: vec!["api.anthropic.com".into()], placeholder: None }],
         ..ScopedSecretGrant::default()
     };
     let task = TaskSpec {
@@ -197,6 +197,7 @@ fn live_microsandbox_runs_an_agent_and_returns_its_branch() {
         branch: TaskBranch::new("factory/run-live/task-sum").unwrap(),
         snapshot: None,
         local_repo: Some(repo.clone()),
+        resources: None,
     };
     let started = std::time::Instant::now();
     let handle = TeardownOnDrop::new(provider.as_ref(), provider.prepare(&task, &EgressPolicy::guardrail(), &secrets).unwrap());
@@ -271,6 +272,7 @@ fn a_failed_live_assertion_still_tears_the_vm_down() {
         branch: TaskBranch::new("factory/run-guard/task-guard").unwrap(),
         snapshot: None,
         local_repo: Some(repo),
+        resources: None,
     };
     let handle = provider.prepare(&task, &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
