@@ -197,11 +197,37 @@ fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| (*arg).to_string()).collect()
 }
 
+/// What every policy refuses before any allow: gateway DNS stays open
+/// (msb's `host` group also matches DNS), then metadata and the host.
+const REFUSALS: [&str; 12] = [
+    "--net-rule",
+    "allow@dns",
+    "--net-rule",
+    "deny@meta",
+    "--net-rule",
+    "deny@100.100.100.200/32",
+    "--net-rule",
+    "deny@192.0.0.192/32",
+    "--net-rule",
+    "deny@[fd00:ec2::254/128]",
+    "--net-rule",
+    "deny@host",
+];
+
+fn net(profile: &str, rest: &[&str]) -> Vec<String> {
+    let mut args = strings(&["--net", profile]);
+    args.extend(strings(&REFUSALS));
+    args.extend(strings(rest));
+    args
+}
+
 #[test]
-fn guardrail_keeps_the_internet_and_refuses_metadata_first() {
-    assert_eq!(msb_network_args(&EgressPolicy::guardrail()), strings(&["--net", "public", "--net-rule", "deny@meta"]));
-    let opened = EgressPolicy::guardrail_with_private(&["10.20.0.0/16".into()]).unwrap();
-    assert_eq!(msb_network_args(&opened), strings(&["--net", "public", "--net-rule", "deny@meta", "--net-rule", "allow@10.20.0.0/16"]));
+fn guardrail_keeps_the_internet_and_refuses_metadata_and_the_host_first() {
+    assert_eq!(msb_network_args(&EgressPolicy::guardrail()), net("public", &[]));
+    // A private network that covers the gateway (msb's pool is 172.16/12) or
+    // the host's LAN comes after the refusals, so the host stays refused.
+    let opened = EgressPolicy::guardrail_with_private(&["172.16.0.0/12".into(), "100.64.0.0/10".into()]).unwrap();
+    assert_eq!(msb_network_args(&opened), net("public", &["--net-rule", "allow@172.16.0.0/12", "--net-rule", "allow@100.64.0.0/10"]));
 }
 
 #[test]
@@ -219,26 +245,30 @@ fn an_allowlist_opens_only_its_hosts_and_an_empty_one_has_no_network() {
     let policy = EgressPolicy::parse(&["registry.npmjs.org".into(), "*.githubusercontent.com".into(), "git.example.com:8443".into()], &["10.0.0.0/8".into()]).unwrap();
     assert_eq!(
         msb_network_args(&policy),
-        strings(&[
-            "--net",
+        net(
             "none",
-            "--net-rule",
-            "allow@dns",
-            "--net-rule",
-            "allow@*.githubusercontent.com:tcp:443",
-            "--net-rule",
-            "allow@git.example.com:tcp:8443",
-            "--net-rule",
-            "allow@registry.npmjs.org:tcp:443",
-            "--net-rule",
-            "allow@10.0.0.0/8",
-            "--tls-intercept",
-        ])
+            &[
+                "--net-rule",
+                "allow@*.githubusercontent.com:tcp:443",
+                "--net-rule",
+                "allow@git.example.com:tcp:8443",
+                "--net-rule",
+                "allow@registry.npmjs.org:tcp:443",
+                "--net-rule",
+                "allow@10.0.0.0/8",
+                "--tls-intercept",
+                "--tls-intercept-port",
+                "443",
+                "--tls-intercept-port",
+                "8443",
+            ]
+        )
     );
     assert_eq!(msb_network_args(&EgressPolicy::deny_all()), strings(&["--no-net"]));
-    // Private networks alone still need a network.
+    // Private networks alone still need a network, but no TLS interception:
+    // there is no host rule to inspect.
     let private_only = EgressPolicy::parse(&[], &["10.0.0.0/8".into()]).unwrap();
-    assert_eq!(msb_network_args(&private_only), strings(&["--net", "none", "--net-rule", "allow@dns", "--net-rule", "allow@10.0.0.0/8", "--tls-intercept"]));
+    assert_eq!(msb_network_args(&private_only), net("none", &["--net-rule", "allow@10.0.0.0/8"]));
 }
 
 #[test]

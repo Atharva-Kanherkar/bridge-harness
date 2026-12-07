@@ -173,34 +173,50 @@ impl MicrosandboxConfig {
     }
 }
 
+/// Metadata endpoints outside msb's `meta` group, which is only
+/// 169.254.169.254: Alibaba Cloud, Oracle Cloud and AWS over IPv6, as
+/// `egress::classify` names them.
+const EXTRA_METADATA: [&str; 3] = ["100.100.100.200/32", "192.0.0.192/32", "[fd00:ec2::254/128]"];
+
 /// The `msb create` flags for an egress policy.
 ///
-/// - Guardrail: msb's `public` profile (gateway DNS and public addresses;
-///   private, loopback, link-local, metadata and the host refused), with
-///   metadata denied first and the policy's private networks opened.
-/// - Allowlist: nothing but gateway DNS and the policy's host rules. msb
-///   enforces domain rules only with TLS interception on.
+/// Explicit rules run before the `--net` profile and the first match wins,
+/// so every policy starts with the same refusals, ahead of any `allow@`:
+/// gateway DNS is allowed first (msb's `host` group also matches DNS queries
+/// to the gateway, so `deny@host` before it would end all DNS), then cloud
+/// metadata and the host are denied. An opened private network that covers
+/// the gateway or the host's LAN address therefore still cannot reach them.
+///
+/// - Guardrail: msb's `public` profile (public addresses only) plus the
+///   policy's private networks.
+/// - Allowlist: nothing but gateway DNS, the policy's host rules and its
+///   private networks. With `--net-strict` (msb's default) a host rule needs
+///   TLS interception on its port, so every distinct port is passed with
+///   `--tls-intercept-port` (an explicit list replaces msb's default 443).
+///   Private networks alone need no interception.
 /// - An allowlist with no rules and no private networks: no network.
 pub fn msb_network_args(egress: &EgressPolicy) -> Vec<String> {
     let private = egress.private_networks().iter().map(|net| format!("allow@{}", msb_cidr(net)));
-    let mut rules: Vec<String> = Vec::new();
-    let (profile, intercept) = match egress.mode() {
+    let mut rules: Vec<String> = vec!["allow@dns".into(), "deny@meta".into()];
+    rules.extend(EXTRA_METADATA.iter().map(|cidr| format!("deny@{cidr}")));
+    rules.push("deny@host".into());
+    let mut intercept_ports = std::collections::BTreeSet::new();
+    let profile = match egress.mode() {
         EgressMode::Guardrail => {
-            rules.push("deny@meta".into());
             rules.extend(private);
-            ("public", false)
+            "public"
         }
         EgressMode::Allowlist if egress.rules().is_empty() && egress.private_networks().is_empty() => return vec!["--no-net".into()],
         EgressMode::Allowlist => {
-            rules.push("allow@dns".into());
             for host in egress.rules() {
                 // `HostRule` displays as `name:port` or `*.name:port`.
                 let text = host.to_string();
-                let (name, port) = text.rsplit_once(':').unwrap_or((&text, "443"));
-                rules.push(format!("allow@{name}:tcp:{port}"));
+                let name = text.rsplit_once(':').map_or(text.as_str(), |(name, _)| name);
+                rules.push(format!("allow@{name}:tcp:{}", host.port()));
+                intercept_ports.insert(host.port());
             }
             rules.extend(private);
-            ("none", true)
+            "none"
         }
     };
     let mut args = vec!["--net".to_string(), profile.to_string()];
@@ -208,8 +224,12 @@ pub fn msb_network_args(egress: &EgressPolicy) -> Vec<String> {
         args.push("--net-rule".into());
         args.push(rule);
     }
-    if intercept {
+    if !intercept_ports.is_empty() {
         args.push("--tls-intercept".into());
+        for port in intercept_ports {
+            args.push("--tls-intercept-port".into());
+            args.push(port.to_string());
+        }
     }
     args
 }
