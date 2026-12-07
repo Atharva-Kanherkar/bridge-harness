@@ -105,6 +105,11 @@ impl Drop for TeardownOnDrop<'_> {
     }
 }
 
+/// A VM that never answers: what a refused connection looks like to curl.
+fn refused(out: &ExecOutput) -> bool {
+    out.exit_code != Some(0) && out.stdout.trim() == "000"
+}
+
 fn spec(script: &str, seconds: u64, env: &[(&str, &str)]) -> ExecSpec {
     ExecSpec {
         argv: vec!["bash".into(), "-c".into(), script.into()],
@@ -181,12 +186,18 @@ fn live_microsandbox_runs_an_agent_and_returns_its_branch() {
     targets.extend(lan_address().map(|ip| ip.to_string()));
     for target in targets.iter().filter(|target| !target.is_empty()) {
         let out = run(&format!("curl -s -m 5 -o /dev/null -w '%{{http_code}}' http://{target}:{port}/"), 30, &[]);
-        assert!(out.exit_code != Some(0) || !out.stdout.starts_with('2'), "the host answered through {target}: {out:?}");
+        assert!(refused(&out), "the host answered through {target}: {out:?}");
     }
     assert!(listener.accept().is_err(), "nothing in the VM reached the host listener");
-    let metadata = run("curl -s -m 5 -o /dev/null -w '%{http_code}' http://169.254.169.254/latest/meta-data/", 30, &[]);
-    assert!(metadata.exit_code != Some(0) || !metadata.stdout.starts_with('2'), "{metadata:?}");
+    // Any HTTP answer, even IMDSv2's 401, means the endpoint was reached.
+    for metadata in ["169.254.169.254/latest/meta-data/", "100.100.100.200/latest/meta-data/"] {
+        let out = run(&format!("curl -s -m 5 -o /dev/null -w '%{{http_code}}' http://{metadata}"), 30, &[]);
+        assert!(refused(&out), "{metadata}: {out:?}");
+    }
     assert_eq!(run("curl -s -m 20 -o /dev/null -w '%{http_code}' https://registry.npmjs.org/", 30, &[]).stdout, "200");
+    // The placeholder sent anywhere but its host is refused, not swapped.
+    let elsewhere = run(&format!("curl -s -m 20 -o /dev/null -w '%{{http_code}}' -H \"x-api-key: ${TOKEN_ENV}\" https://registry.npmjs.org/"), 30, &[]);
+    assert_eq!(elsewhere.stdout, "403", "{elsewhere:?}");
 
     // Claude Code fixes the test and commits, talking to the API through the
     // placeholder.
@@ -211,6 +222,16 @@ fn live_microsandbox_runs_an_agent_and_returns_its_branch() {
     assert!(String::from_utf8_lossy(&changed.stdout).lines().all(|file| file != "test.js"), "the agent left test.js alone");
 
     provider.teardown(&handle).unwrap();
+    assert!(service.microsandbox().live_ids().is_empty());
+
+    // An allowlist opens its hosts and nothing else, against the real msb.
+    let allowlist = EgressPolicy::parse(&["registry.npmjs.org".into()], &[]).unwrap();
+    let narrow = TeardownOnDrop::new(provider.as_ref(), provider.prepare(&TaskSpec { task_id: "task-narrow".into(), ..task }, &allowlist, &ScopedSecretGrant::default()).unwrap());
+    let probe = |url: &str| provider.exec(&narrow, &spec(&format!("curl -s -m 15 -o /dev/null -w '%{{http_code}}' {url}"), 30, &[])).unwrap();
+    assert_eq!(probe("https://registry.npmjs.org/").stdout, "200");
+    let github = probe("https://github.com/");
+    assert!(github.stdout != "200", "a host outside the allowlist answered: {github:?}");
+    drop(narrow);
     assert!(service.microsandbox().live_ids().is_empty());
     println!("done in {:?}", started.elapsed());
 }
