@@ -1943,29 +1943,275 @@ fn missing_project_folder(
     Some(crate::WorktreeMissing { path: cwd.to_owned(), branch })
 }
 
+/// The stored inputs of one chat launch: its session row and its head.
+#[derive(Debug, Clone)]
+struct LaunchRow {
+    harness: String,
+    kind: String,
+    model: Option<String>,
+    cwd: Option<String>,
+    workspace_id: Option<String>,
+    /// Never empty: an empty stored id is not a thread to resume, and treating
+    /// it as one would send `""` to `registry.resume` under the native plan.
+    provider_id: Option<String>,
+    effort: Option<String>,
+    head_mode: Option<String>,
+    purpose: Option<String>,
+}
+
+impl LaunchRow {
+    fn read(db: &Connection, session_id: &str) -> Result<Self, BridgeError> {
+        let row = db.query_row(
+            "SELECT s.harness,s.kind,s.model,s.cwd,s.workspace_id,s.provider_session_id,s.effort,h.restoration_mode,s.purpose FROM sessions s LEFT JOIN session_heads h ON h.session_id=s.id WHERE s.id=?1",
+            params![session_id],
+            |r| {
+                Ok(Self {
+                    harness: r.get(0)?,
+                    kind: r.get(1)?,
+                    model: r.get(2)?,
+                    cwd: r.get(3)?,
+                    workspace_id: r.get(4)?,
+                    provider_id: r.get(5)?,
+                    effort: r.get(6)?,
+                    head_mode: r.get(7)?,
+                    purpose: r.get(8)?,
+                })
+            },
+        )?;
+        Ok(Self { provider_id: row.provider_id.filter(|value| !value.is_empty()), ..row })
+    }
+}
+
+/// What a chat launch derives from its row before the hot check: where it
+/// dispatches, under which authority, on which model and effort, and the
+/// prompt it would be sent.
+struct ChatLaunch {
+    launch_plan: backend_binding::LaunchPlan,
+    dispatch_id: String,
+    is_orchestrator: bool,
+    is_workflow: bool,
+    workflow_policy: Option<crate::briefing_policy::BriefingRuntimePolicy>,
+    root_write_mode: Option<crate::delegation::WriteMode>,
+    interactive: bool,
+    tier: CapabilityTier,
+    chosen_model: Option<String>,
+    chosen_effort: Option<String>,
+    configured_prompt: String,
+    prompt_stack: prompt_sections::ResolvedPromptStack,
+    has_prior_history: bool,
+    checkpoint_context: Option<String>,
+    /// The Auto mode section, compiled into every prompt this launch sends.
+    auto_section: Option<String>,
+    /// Compiled without restoration context: what a running process was
+    /// launched with, and what a cold launch delivers unless it restores.
+    hot_check_prompt: prompt_compiler::CompiledPrompt,
+}
+
+/// Derive a chat launch from its row, under the workspace lock, after its
+/// folder exists. Refuses a disabled harness. Starts and stops nothing; the
+/// only writes are the model-pin fallback events of the model resolution.
+fn derive_chat_launch(
+    state: &Arc<BridgeCore>,
+    session_id: &str,
+    row: &LaunchRow,
+    timing: &mut LaunchTiming,
+) -> Result<ChatLaunch, BridgeError> {
+    let is_orchestrator = row.kind == "orchestrator";
+    let adapter_id: &str = row.harness.as_str();
+    if !agent_config::is_harness_enabled(&state.db.lock().unwrap(), adapter_id) {
+        return Err(BridgeError::Invalid(format!(
+            "{adapter_id} is disabled in Settings"
+        )));
+    }
+    // Same rule as the orchestrator launch: decide the backend before spawning,
+    // dispatch through it, and record it once the row is updated.
+    let launch_plan = {
+        let db = state.db.lock().unwrap();
+        backend_binding::plan_launch(
+            &db,
+            &state.backend_resolver,
+            session_id,
+            adapter_id,
+            &managed_agents::backend_backing(adapter_id),
+        )?
+    };
+    let dispatch_id = launch_plan.adapter_id.clone();
+    // A workflow run carries its own authority, compiled from the revision it
+    // runs, never the chat defaults: a run with no built-in tools starts under
+    // a briefing-mode policy, a worktree run under the Isolated write mode.
+    let is_workflow = row.kind == crate::workflow_run::WORKFLOW_SESSION_KIND;
+    let workflow_policy = if is_workflow {
+        crate::workflow_run::policy_for_session(&state.db.lock().unwrap(), session_id)?
+    } else {
+        None
+    };
+    let root_write_mode = if is_workflow {
+        crate::workflow_run::write_mode_for_session(&state.db.lock().unwrap(), session_id)?
+    } else {
+        let mode =
+            crate::chat_defaults::root_write_mode(&state.db.lock().unwrap(), session_id)?;
+        clamp_root_write_mode(&state.adapter_registry, &dispatch_id, mode)
+    };
+    // Read the current row again for the launch settings after the workspace lock.
+    let interactive = !is_workflow && crate::chat_defaults::is_top_level_chat(&state.db.lock().unwrap(), session_id)?;
+    let scoped_settings = crate::chat_defaults::validate_launch(&state.db.lock().unwrap(), &state.adapter_registry, session_id, adapter_id, row.model.as_deref(), row.effort.as_deref())?;
+    let tier = if is_orchestrator {
+        orchestrator::TIER
+    } else {
+        CapabilityTier::Fast
+    };
+    let configured_harness = agent_config::harness_config(&state.db.lock().unwrap(), adapter_id);
+    let chosen_model = if scoped_settings { row.model.clone() } else { row.model
+        .as_ref()
+        .filter(|value| !value.is_empty())
+        .cloned()
+        // A pinned model that has dropped out of the live catalogue resolves to
+        // the tier default instead of failing the session start with a raw
+        // provider "unknown model" error.
+        .map(|requested| {
+            match state
+                .adapter_registry
+                .resolve_pinned_model(adapter_id, &requested)
+            {
+                Ok(resolution) => {
+                    if let Some(warning) = resolution.warning {
+                        let db = state.db.lock().unwrap();
+                        let _ = store::event(
+                            &db,
+                            "capability",
+                            "capability.model_pin_fallback",
+                            session_id,
+                            &warning,
+                        );
+                    }
+                    resolution.actual_model
+                }
+                // No registered adapter to resolve against: keep the pin and let
+                // the adapter decide, exactly as before.
+                Err(_) => requested,
+            }
+        })
+        .or_else(|| {
+            let requested = configured_harness
+                .as_ref()
+                .and_then(|config| config.default_model.as_ref())?;
+            // Settings can outlive the discovered catalogue. Only apply their
+            // default when it resolves against the current models; otherwise
+            // leave an unpinned cold start to the provider's own default.
+            let resolution = state
+                .adapter_registry
+                .resolve_pinned_model(adapter_id, requested)
+                .ok()?;
+            if let Some(warning) = resolution.warning {
+                let db = state.db.lock().unwrap();
+                let _ = store::event(
+                    &db,
+                    "capability",
+                    "capability.model_pin_fallback",
+                    session_id,
+                    &warning,
+                );
+            }
+            Some(resolution.actual_model)
+        })
+        .or_else(|| {
+            state
+                .adapter_registry
+                .resolve_model(adapter_id, tier, None)
+                .ok()
+                .map(|resolution| resolution.actual_model)
+        }) };
+    timing.mark("resolve");
+    let (configured_prompt, prompt_stack) = {
+        let db = state.db.lock().unwrap();
+        let target = if is_orchestrator {
+            prompts::PromptTarget::Orchestrator
+        } else {
+            prompts::PromptTarget::DirectSession
+        };
+        let configured_prompt = if is_orchestrator {
+            agent_config::orchestrator_prompt(&db, adapter_id)
+        } else {
+            agent_config::session_prompt(&db, adapter_id)
+        };
+        (configured_prompt, prompt_sections::resolve(&db, target, 0)?)
+    };
+    // A chat with stored history but no resumable provider thread — the state a
+    // model/harness switch leaves behind — must not start empty. Project the
+    // active branch now, exactly like start_session does, so the cold path can
+    // inject it as labelled restoration context instead of dropping it.
+    let (has_prior_history, auto_section) = {
+        let db = state.db.lock().unwrap();
+        let has_prior_history = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_entries WHERE session_id=?1)",
+            params![session_id],
+            |row| row.get::<_, i64>(0),
+        )? == 1;
+        let auto_section = crate::auto_run::session_prompt_section(&db, session_id);
+        (has_prior_history, auto_section)
+    };
+    let checkpoint_context = if has_prior_history {
+        restoration::checkpoint_context(&state.db.lock().unwrap(), session_id)?
+    } else {
+        None
+    };
+    // Compiled without restoration context first, on purpose: the hot check and
+    // its early-return audit must describe what the already-running process was
+    // actually launched with, not what a future cold start would deliver.
+    let hot_check_prompt = if is_orchestrator {
+        compile_orchestrator_prompt_with_auto(
+            &prompt_stack,
+            &configured_prompt,
+            None,
+            auto_section.as_deref(),
+        )?
+    } else if is_workflow {
+        compile_workflow_session_prompt(&prompt_stack, &configured_prompt, None, row.purpose.as_deref().unwrap_or_default())?
+    } else {
+        compile_purposed_session_prompt_with_auto(
+            &prompt_stack,
+            &configured_prompt,
+            None,
+            row.purpose.as_deref(),
+            auto_section.as_deref(),
+        )?
+    };
+    // The effort is settled here, from the same settings as the model; only a
+    // cold launch reads it.
+    let configured_effort = configured_harness
+        .and_then(|config| config.effort)
+        .map(|value| value.as_str().to_owned());
+    let chosen_effort = if scoped_settings { row.effort.clone() } else { row.effort.clone()
+        .filter(|value| !value.is_empty())
+        .or(configured_effort) };
+    Ok(ChatLaunch {
+        launch_plan,
+        dispatch_id,
+        is_orchestrator,
+        is_workflow,
+        workflow_policy,
+        root_write_mode,
+        interactive,
+        tier,
+        chosen_model,
+        chosen_effort,
+        configured_prompt,
+        prompt_stack,
+        has_prior_history,
+        checkpoint_context,
+        auto_section,
+        hot_check_prompt,
+    })
+}
+
 /// The caller owns the session lifecycle across a cancellation and continuation.
 fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), BridgeError> {
     let state = core;
     let mut timing = LaunchTiming::start();
     ensure_session_not_archived(core, &session_id)?;
-    let (harness, kind, model, cwd_col, workspace_id, provider_id, effort, head_mode, purpose): (
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    ) = {
-        let db = state.db.lock().unwrap();
-        db.query_row(
-            "SELECT s.harness,s.kind,s.model,s.cwd,s.workspace_id,s.provider_session_id,s.effort,h.restoration_mode,s.purpose FROM sessions s LEFT JOIN session_heads h ON h.session_id=s.id WHERE s.id=?1",
-            params![session_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
-        )?
-    };
+    let row = LaunchRow::read(&state.db.lock().unwrap(), &session_id)?;
+    let kind = row.kind.clone();
+    let workspace_id = row.workspace_id.clone();
     // The one lifecycle entry point every start path reaches, including the
     // composer's implicit resume-for-send — so this is where "imported
     // history cannot resume a foreign provider session" has to live. A copy
@@ -1984,17 +2230,13 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     if !crate::chat_defaults::is_top_level_chat(&state.db.lock().unwrap(), &session_id)? {
         return Err(BridgeError::Invalid(WORKER_START_REFUSAL.into()));
     }
-    // An empty stored id is not a thread to resume; treating it as Some would
-    // send `""` to registry.resume under the native plan.
-    let provider_id = provider_id.filter(|value| !value.is_empty());
     let workspace_operation = workspace_id
         .as_deref()
         .map(|workspace_id| state.workspace_operation(workspace_id));
     let _workspace_operation = workspace_operation
         .as_ref()
         .map(|operation| crate::runtime::lock_operation(operation));
-    let is_orchestrator = kind == "orchestrator";
-    let cwd = match cwd_col.filter(|value| !value.is_empty()) {
+    let cwd = match row.cwd.clone().filter(|value| !value.is_empty()) {
         Some(value) => value,
         None => {
             let workspace_path = workspace_id.as_ref().and_then(|workspace| {
@@ -2037,165 +2279,26 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
         }
     }
     std::fs::create_dir_all(&cwd)?;
+    let ChatLaunch {
+        launch_plan,
+        dispatch_id,
+        is_orchestrator,
+        is_workflow,
+        workflow_policy,
+        root_write_mode,
+        interactive,
+        tier,
+        chosen_model,
+        chosen_effort,
+        configured_prompt,
+        prompt_stack,
+        has_prior_history,
+        checkpoint_context,
+        auto_section,
+        hot_check_prompt,
+    } = derive_chat_launch(state, &session_id, &row, &mut timing)?;
+    let LaunchRow { harness, provider_id, head_mode, purpose, .. } = row;
     let adapter_id: &str = harness.as_str();
-    if !agent_config::is_harness_enabled(&state.db.lock().unwrap(), adapter_id) {
-        return Err(BridgeError::Invalid(format!(
-            "{adapter_id} is disabled in Settings"
-        )));
-    }
-    // Same rule as the orchestrator launch: decide the backend before spawning,
-    // dispatch through it, and record it once the row is updated.
-    let launch_plan = {
-        let db = state.db.lock().unwrap();
-        backend_binding::plan_launch(
-            &db,
-            &state.backend_resolver,
-            &session_id,
-            adapter_id,
-            &managed_agents::backend_backing(adapter_id),
-        )?
-    };
-    let dispatch_id = launch_plan.adapter_id.clone();
-    // A workflow run carries its own authority, compiled from the revision it
-    // runs, never the chat defaults: a run with no built-in tools starts under
-    // a briefing-mode policy, a worktree run under the Isolated write mode.
-    let is_workflow = kind == crate::workflow_run::WORKFLOW_SESSION_KIND;
-    let workflow_policy = if is_workflow {
-        crate::workflow_run::policy_for_session(&state.db.lock().unwrap(), &session_id)?
-    } else {
-        None
-    };
-    let root_write_mode = if is_workflow {
-        crate::workflow_run::write_mode_for_session(&state.db.lock().unwrap(), &session_id)?
-    } else {
-        let mode =
-            crate::chat_defaults::root_write_mode(&state.db.lock().unwrap(), &session_id)?;
-        clamp_root_write_mode(&state.adapter_registry, &dispatch_id, mode)
-    };
-    // Read the current row again for the launch settings after the workspace lock.
-    let interactive = !is_workflow && crate::chat_defaults::is_top_level_chat(&state.db.lock().unwrap(), &session_id)?;
-    let scoped_settings = crate::chat_defaults::validate_launch(&state.db.lock().unwrap(), &state.adapter_registry, &session_id, adapter_id, model.as_deref(), effort.as_deref())?;
-    let tier = if is_orchestrator {
-        orchestrator::TIER
-    } else {
-        CapabilityTier::Fast
-    };
-    let configured_harness = agent_config::harness_config(&state.db.lock().unwrap(), adapter_id);
-    let chosen_model = if scoped_settings { model.clone() } else { model
-        .as_ref()
-        .filter(|value| !value.is_empty())
-        .cloned()
-        // A pinned model that has dropped out of the live catalogue resolves to
-        // the tier default instead of failing the session start with a raw
-        // provider "unknown model" error.
-        .map(|requested| {
-            match state
-                .adapter_registry
-                .resolve_pinned_model(adapter_id, &requested)
-            {
-                Ok(resolution) => {
-                    if let Some(warning) = resolution.warning {
-                        let db = state.db.lock().unwrap();
-                        let _ = store::event(
-                            &db,
-                            "capability",
-                            "capability.model_pin_fallback",
-                            &session_id,
-                            &warning,
-                        );
-                    }
-                    resolution.actual_model
-                }
-                // No registered adapter to resolve against: keep the pin and let
-                // the adapter decide, exactly as before.
-                Err(_) => requested,
-            }
-        })
-        .or_else(|| {
-            let requested = configured_harness
-                .as_ref()
-                .and_then(|config| config.default_model.as_ref())?;
-            // Settings can outlive the discovered catalogue. Only apply their
-            // default when it resolves against the current models; otherwise
-            // leave an unpinned cold start to the provider's own default.
-            let resolution = state
-                .adapter_registry
-                .resolve_pinned_model(adapter_id, requested)
-                .ok()?;
-            if let Some(warning) = resolution.warning {
-                let db = state.db.lock().unwrap();
-                let _ = store::event(
-                    &db,
-                    "capability",
-                    "capability.model_pin_fallback",
-                    &session_id,
-                    &warning,
-                );
-            }
-            Some(resolution.actual_model)
-        })
-        .or_else(|| {
-            state
-                .adapter_registry
-                .resolve_model(adapter_id, tier, None)
-                .ok()
-                .map(|resolution| resolution.actual_model)
-        }) };
-    timing.mark("resolve");
-    let (configured_prompt, prompt_stack) = {
-        let db = state.db.lock().unwrap();
-        let target = if is_orchestrator {
-            prompts::PromptTarget::Orchestrator
-        } else {
-            prompts::PromptTarget::DirectSession
-        };
-        let configured_prompt = if is_orchestrator {
-            agent_config::orchestrator_prompt(&db, adapter_id)
-        } else {
-            agent_config::session_prompt(&db, adapter_id)
-        };
-        (configured_prompt, prompt_sections::resolve(&db, target, 0)?)
-    };
-    // A chat with stored history but no resumable provider thread — the state a
-    // model/harness switch leaves behind — must not start empty. Project the
-    // active branch now, exactly like start_session does, so the cold path can
-    // inject it as labelled restoration context instead of dropping it.
-    let (has_prior_history, auto_section) = {
-        let db = state.db.lock().unwrap();
-        let has_prior_history = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM session_entries WHERE session_id=?1)",
-            params![session_id],
-            |row| row.get::<_, i64>(0),
-        )? == 1;
-        let auto_section = crate::auto_run::session_prompt_section(&db, &session_id);
-        (has_prior_history, auto_section)
-    };
-    let checkpoint_context = if has_prior_history {
-        restoration::checkpoint_context(&state.db.lock().unwrap(), &session_id)?
-    } else {
-        None
-    };
-    // Compiled without restoration context first, on purpose: the hot check and
-    // its early-return audit must describe what the already-running process was
-    // actually launched with, not what a future cold start would deliver.
-    let hot_check_prompt = if is_orchestrator {
-        compile_orchestrator_prompt_with_auto(
-            &prompt_stack,
-            &configured_prompt,
-            None,
-            auto_section.as_deref(),
-        )?
-    } else if is_workflow {
-        compile_workflow_session_prompt(&prompt_stack, &configured_prompt, None, purpose.as_deref().unwrap_or_default())?
-    } else {
-        compile_purposed_session_prompt_with_auto(
-            &prompt_stack,
-            &configured_prompt,
-            None,
-            purpose.as_deref(),
-            auto_section.as_deref(),
-        )?
-    };
     let process_is_hot = state.adapters.lock().unwrap().contains_key(&session_id);
     if process_is_hot {
         let hot_prompt_compatible = store::latest_prompt_compilation(
@@ -2277,12 +2380,6 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
         capability_summary = with_routing_inventory(state, capability_summary);
     }
     let launch_parts = launch_context_parts(state, &session_id, capability_summary.as_deref());
-    let configured_effort = configured_harness
-        .and_then(|config| config.effort)
-        .map(|value| value.as_str().to_owned());
-    let chosen_effort = if scoped_settings { effort.clone() } else { effort
-        .filter(|value| !value.is_empty())
-        .or(configured_effort) };
     // The chat's own speed tier. The registry drops one the launch model does
     // not list, so a stale choice never reaches the provider.
     let chosen_speed: Option<String> = state.try_db()?
