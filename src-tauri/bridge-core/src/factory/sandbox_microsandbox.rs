@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 
@@ -303,9 +303,14 @@ impl MicrosandboxProvider {
         args.push(name.to_string());
         args.push("--".into());
         args.extend(argv.iter().cloned());
-        let mut out = self.msb(args, timeout + EXEC_GRACE)?;
-        // msb reports its own timeout as exit 1 with this line.
-        if out.status == Some(1) && String::from_utf8_lossy(&out.stderr).contains("exec timed out after") {
+        let started = Instant::now();
+        let mut out = self.msb(args, timeout.saturating_add(EXEC_GRACE))?;
+        // msb reports its own timeout as exit 1 with this line. A command
+        // that floods stderr can push that line past the output cap, so a
+        // truncated exit 1 that took the whole timeout counts too.
+        let reported = String::from_utf8_lossy(&out.stderr).contains("exec timed out after");
+        let ran_out = out.truncated && started.elapsed() >= Duration::from_secs(timeout.as_secs().max(1));
+        if out.status == Some(1) && (reported || ran_out) {
             out.status = None;
             out.timed_out = true;
         }

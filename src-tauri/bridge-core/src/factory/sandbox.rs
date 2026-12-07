@@ -677,13 +677,14 @@ pub fn run_process(mut command: Command, stdin: Option<&[u8]>, timeout: Duration
     };
     let out_reader = std::thread::spawn(move || read_capped(stdout, cap));
     let err_reader = std::thread::spawn(move || read_capped(stderr, cap));
-    let deadline = Instant::now() + timeout;
+    // A timeout too large to add to the clock means no deadline.
+    let deadline = Instant::now().checked_add(timeout);
     let mut timed_out = false;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break Some(status);
         }
-        if Instant::now() >= deadline {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             timed_out = true;
             #[cfg(unix)]
             if let Ok(pid) = i32::try_from(child.id()) {

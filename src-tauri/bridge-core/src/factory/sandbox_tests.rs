@@ -180,6 +180,8 @@ fn processes_time_out_cap_output_and_take_stdin() {
     assert_eq!(capped.stdout.len(), 1000);
     assert!(capped.truncated);
 
+    let unbounded = run_process(Command::new("true"), None, Duration::MAX, 1024).unwrap();
+    assert!(unbounded.success() && !unbounded.timed_out);
     let cat = run_process(Command::new("cat"), Some(b"through stdin"), Duration::from_secs(5), 1024).unwrap();
     assert!(cat.success());
     assert_eq!(cat.stdout, b"through stdin");

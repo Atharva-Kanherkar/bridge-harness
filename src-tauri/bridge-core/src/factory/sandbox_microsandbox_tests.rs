@@ -146,6 +146,14 @@ impl FakeMsb {
         if argv[0] == "sleep" {
             return Self::fail(&format!("error: exec timed out after {timeout}"));
         }
+        if argv[0] == "flood" {
+            // Enough stderr to bury msb's own timeout line past the cap.
+            if argv.get(1).map(String::as_str) == Some("slow") {
+                let secs: u64 = timeout.trim_end_matches('s').parse().unwrap();
+                std::thread::sleep(Duration::from_secs(secs) + Duration::from_millis(50));
+            }
+            return ProcessOutput { status: Some(1), stderr: vec![b'x'; 4096], truncated: true, ..ProcessOutput::default() };
+        }
         if argv[0] == "readlink" {
             // GNU `readlink -f -- path`, mapped back to guest paths.
             let host = PathBuf::from(self.guest(&name, argv.last().unwrap()));
@@ -537,6 +545,18 @@ fn exec_runs_in_the_workspace_with_env_and_reports_exit_codes_and_timeouts() {
     let failed = sh(&provider, &handle, "echo 'exec timed out after' >&2; exit 2");
     assert!(!failed.timed_out);
     assert_eq!(failed.exit_code, Some(2));
+
+    // msb's timeout line buried under a flood of stderr: the clock decides.
+    let flood = |rest: &[&str]| {
+        let argv: Vec<String> = std::iter::once("flood").chain(rest.iter().copied()).map(String::from).collect();
+        provider.exec(&handle, &ExecSpec { argv, timeout: Duration::from_secs(1), ..Default::default() }).unwrap()
+    };
+    assert!(flood(&["slow"]).timed_out);
+    let fast = flood(&[]);
+    assert!(!fast.timed_out && fast.exit_code == Some(1));
+    // A timeout too large to add the grace to does not panic.
+    let huge = provider.exec(&handle, &ExecSpec { argv: strings(&["true"]), timeout: Duration::MAX, ..Default::default() }).unwrap();
+    assert_eq!(huge.exit_code, Some(0));
 
     let escape = ExecSpec { argv: strings(&["true"]), workdir: Some("../etc".into()), timeout: Duration::from_secs(5), ..Default::default() };
     assert!(provider.exec(&handle, &escape).is_err());
