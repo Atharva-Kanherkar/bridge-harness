@@ -282,10 +282,13 @@ fn malformed_exports_are_refused_with_a_reason() {
 
 #[test]
 fn reading_the_file_refuses_what_it_cannot_read() {
-    let exactly = format!("{{\"pad\":\"{}\"}}", "x".repeat(900 * 1024 - 10));
-    assert_eq!(import(&exactly).unwrap_err(), NOT_AN_EXPORT, "900 KiB itself is read");
+    // The UI checks the same 2 MiB (`MAX_WORKFLOW_IMPORT_BYTES` in api.ts) and
+    // the refusal says "2 MiB", so the number itself is pinned, not just derived.
+    assert_eq!(MAX_IMPORT_BYTES, 2_097_152);
+    let exactly = format!("{{\"pad\":\"{}\"}}", "x".repeat(2 * 1024 * 1024 - 10));
+    assert_eq!(import(&exactly).unwrap_err(), NOT_AN_EXPORT, "2 MiB itself is read");
     let too_large = format!("{exactly} ");
-    assert!(import(&too_large).unwrap_err().contains("larger than 900 KiB"));
+    assert!(import(&too_large).unwrap_err().contains("larger than 2 MiB"));
     assert_eq!(import("   ").unwrap_err(), "This file is empty.");
     assert_eq!(import("\u{feff}").unwrap_err(), "This file is empty.");
     assert_eq!(import("[]").unwrap_err(), NOT_AN_EXPORT);

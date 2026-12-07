@@ -2154,8 +2154,8 @@ const mockWorkflowDefinition: WorkflowDefinition = {
 };
 
 /** The largest export the import reads, as Rust's `MAX_IMPORT_BYTES`. */
-export const MAX_WORKFLOW_IMPORT_BYTES = 900 * 1024;
-export const WORKFLOW_IMPORT_TOO_LARGE = "This file is larger than 900 KiB. Export fewer workflows at a time and import each file.";
+export const MAX_WORKFLOW_IMPORT_BYTES = 2 * 1024 * 1024;
+export const WORKFLOW_IMPORT_TOO_LARGE = "This file is larger than 2 MiB. Export fewer workflows at a time and import each file.";
 const NOT_AN_EXPORT = "This isn't an n8n or Zapier export. Export the workflow as JSON from n8n, or your Zaps from Zapier's settings, and try again.";
 
 /** Mock mode cannot translate: one draft per workflow, named, with a note. */
@@ -4859,7 +4859,16 @@ export const bridgeApi = {
         steps: executionMode === "direct"
           ? ["Inspect the repository with the selected harness", "Implement the change and self-review", "Run automated verification and collect proof"]
           : ["Inspect the repository and break down tasks", "Delegate build, review, and QA to available Bridge subagents", "Aggregate verification checks and collect proof"],
-        verificationChecklist: ["Build succeeds cleanly", "Automated tests pass", "Diff matches the approved scope"],
+        goalSpec: {
+          goalKind: "code_change",
+          deliverables: [{ id: "task-branch", kind: "branch", inGit: true }],
+          evidence: [
+            { id: "build", criterion: "Build succeeds cleanly", kinds: ["command_log"] },
+            { id: "tests", criterion: "Automated tests pass", kinds: ["test_report", "command_log"] },
+            { id: "scope", criterion: "Diff matches the approved scope", kinds: ["command_log"] },
+          ],
+          resources: { cpus: 4, memoryMib: 4096, diskGib: 20, maxWallClockSecs: 3600 },
+        },
         revision,
         executionMode,
       };
@@ -4901,29 +4910,34 @@ export const bridgeApi = {
     await bridgeApi.sendTurn(sessionId, `Carry out this approved plan end to end.\n\nGoal:\n${proposal.summary}\n\nPlan:\n${proposal.steps.map((step, index) => `${index + 1}. ${step}`).join("\n")}`);
     return { session: structuredClone(session), proposal: structuredClone(proposal) };
   },
-  reviseAutoPlan: async (sessionId: string, planId: string, feedback: string): Promise<AutoRunActionResult> => {
-    if (hasBackend()) return call("sessions/revise_auto_plan", { sessionId, planId, feedback });
+  reviseAutoPlan: async (sessionId: string, planId: string, feedback: string, goalSpec?: AutoPlanProposal["goalSpec"]): Promise<AutoRunActionResult> => {
+    if (hasBackend()) {
+      return call("sessions/revise_auto_plan", goalSpec ? { sessionId, planId, feedback, goalSpec } : { sessionId, planId, feedback });
+    }
     const session = mockState.sessions.find(item => item.id === sessionId);
     if (!session || !session.autoMode) throw new Error("Session is not an Auto mode chat");
     const prev = mockAutoPlans.get(sessionId);
     if (!prev || prev.planId !== planId) throw new Error("Plan proposal is stale or missing");
     const trimmed = feedback.trim();
-    if (!trimmed) throw new Error("Revision feedback cannot be empty");
+    if (!trimmed && !goalSpec) throw new Error("Revision feedback cannot be empty");
     const proposal: AutoPlanProposal = {
       ...prev,
+      goalSpec: goalSpec ?? prev.goalSpec,
       planId: `mock-plan-${nextEventId}`,
       revision: prev.revision + 1,
     };
     mockAutoPlans.set(sessionId, proposal);
     session.autoRunState = "awaiting_plan_approval";
-    appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text: trimmed });
+    if (trimmed) {
+      appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text: trimmed });
+    }
     appendAgent(sessionId, "auto.plan_proposed", {
       itemId: `auto-plan:${proposal.planId}`,
       role: "assistant",
       title: `Plan & checklist (v${proposal.revision})`,
       status: "pending",
       text: proposal.summary,
-      data: { ...proposal, previousPlanId: prev.planId, feedback: trimmed },
+      data: { ...proposal, previousPlanId: prev.planId, ...(trimmed ? { feedback: trimmed } : {}) },
     });
     emitState();
     return { session: structuredClone(session), proposal: structuredClone(proposal) };

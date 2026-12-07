@@ -299,6 +299,84 @@ impl SandboxService {
         self.choose(&statuses)
     }
 
+    /// Picks a sandbox provider for an Auto run whose capabilities satisfy
+    /// `resources` before applying `AUTO_PROVIDER_PRIORITY` and admission.
+    ///
+    /// Fails with `sandbox.gpu_unavailable` when a GPU is requested and no
+    /// available admitted provider offers a matching GPU, or
+    /// `sandbox.resources_unavailable` when CPU, memory, or disk exceeds every
+    /// available admitted provider.
+    pub fn select_for_auto_with_resources(
+        &self,
+        resources: Option<&super::sandbox::AutoResourceRequest>,
+        admission: Option<&dyn Fn(SandboxProviderKind) -> Result<(), AdmissionRefusal>>,
+    ) -> Result<SandboxProviderKind, SandboxError> {
+        let statuses = self.statuses(SandboxProviderKind::ALL, admission);
+        let Some(req) = resources else {
+            return match self.choose(&statuses) {
+                AutoChoice::Use(kind) => Ok(kind),
+                AutoChoice::Refused(reason) => Err(SandboxError::Unavailable { provider: "auto", reason }),
+            };
+        };
+
+        let pinned = self
+            .configured_override()
+            .map_err(|reason| SandboxError::invalid("invalid_provider_override", reason))?;
+        let usable = |status: &wire::FactorySandboxStatus| {
+            status.available && status.admission.as_ref().is_none_or(|admission| admission.admitted)
+        };
+        let candidates: Vec<&wire::FactorySandboxStatus> = match pinned {
+            Some(kind) => statuses.iter().filter(|s| s.kind == kind && usable(s)).collect(),
+            None => AUTO_PROVIDER_PRIORITY
+                .iter()
+                .filter_map(|&kind| statuses.iter().find(|s| s.kind == kind && usable(s)))
+                .collect(),
+        };
+
+        if let Some(gpu_req) = &req.gpu {
+            let gpu_matches: Vec<&wire::FactorySandboxStatus> = candidates
+                .iter()
+                .copied()
+                .filter(|status| {
+                    status
+                        .capabilities
+                        .as_ref()
+                        .and_then(|caps| caps.gpu)
+                        .is_some_and(|avail| avail.satisfies(gpu_req.kind))
+                })
+                .collect();
+            if gpu_matches.is_empty() {
+                let checked: Vec<&str> = candidates.iter().map(|s| s.kind.as_str()).collect();
+                let scope = if checked.is_empty() {
+                    "no available admitted sandbox provider".to_string()
+                } else {
+                    format!("checked available providers ({}) have no matching GPU", checked.join(", "))
+                };
+                let vram = gpu_req
+                    .min_vram_gib
+                    .map(|gib| format!(" with at least {gib} GiB VRAM"))
+                    .unwrap_or_default();
+                return Err(SandboxError::invalid(
+                    "sandbox.gpu_unavailable",
+                    format!(
+                        "Requested {}x {} GPU{vram}, but {scope}. Configure a GPU-capable sandbox provider or remove the GPU request.",
+                        gpu_req.count,
+                        gpu_req.kind.as_str()
+                    ),
+                ));
+            }
+            return pick_by_capacity(&gpu_matches, req);
+        }
+
+        if candidates.is_empty() {
+            return match self.choose(&statuses) {
+                AutoChoice::Use(kind) => Ok(kind),
+                AutoChoice::Refused(reason) => Err(SandboxError::Unavailable { provider: "auto", reason }),
+            };
+        }
+        pick_by_capacity(&candidates, req)
+    }
+
     /// Each provider's readiness, what auto mode would pick, and with
     /// `admission` whether a run may use each provider.
     pub fn preflight(
@@ -350,6 +428,42 @@ impl SandboxService {
     }
 }
 
+fn pick_by_capacity(
+    candidates: &[&wire::FactorySandboxStatus],
+    req: &super::sandbox::AutoResourceRequest,
+) -> Result<SandboxProviderKind, SandboxError> {
+    if let Some(found) = candidates.iter().find(|status| {
+        status.capabilities.as_ref().is_some_and(|caps| {
+            caps.max_cpus >= req.cpus && caps.max_memory_mib >= req.memory_mib && caps.max_disk_gib >= req.disk_gib
+        })
+    }) {
+        return Ok(found.kind);
+    }
+    let summary: Vec<String> = candidates
+        .iter()
+        .map(|status| match &status.capabilities {
+            Some(caps) => format!(
+                "{} (max {} CPU, {} MiB RAM, {} GiB disk)",
+                status.kind.as_str(),
+                caps.max_cpus,
+                caps.max_memory_mib,
+                caps.max_disk_gib
+            ),
+            None => format!("{} (capabilities unknown)", status.kind.as_str()),
+        })
+        .collect();
+    Err(SandboxError::invalid(
+        "sandbox.resources_unavailable",
+        format!(
+            "Requested {} CPU, {} MiB RAM, {} GiB disk exceeds every available admitted sandbox provider: {}.",
+            req.cpus,
+            req.memory_mib,
+            req.disk_gib,
+            summary.join("; ")
+        ),
+    ))
+}
+
 /// A provider the service owns, lent out behind the same `Arc` as the
 /// container provider.
 struct Borrowed<'a, P: SandboxProvider>(&'a P);
@@ -372,6 +486,9 @@ impl<P: SandboxProvider> SandboxProvider for Borrowed<'_, P> {
     }
     fn collect_artifacts(&self, handle: &super::sandbox::SandboxHandle, paths: &[String]) -> Result<Vec<super::sandbox::CollectedArtifact>, SandboxError> {
         self.0.collect_artifacts(handle, paths)
+    }
+    fn export_file(&self, handle: &super::sandbox::SandboxHandle, path: &str, dest: &Path, max_bytes: u64) -> Result<super::sandbox::ExportedFile, SandboxError> {
+        self.0.export_file(handle, path, dest, max_bytes)
     }
     fn export_branch(&self, handle: &super::sandbox::SandboxHandle) -> Result<super::sandbox::ExportedBranch, SandboxError> {
         self.0.export_branch(handle)
@@ -401,6 +518,7 @@ fn report(kind: SandboxProviderKind, result: Result<PreflightReport, SandboxErro
             egress_enforced: report.egress_enforced,
             checks: report.checks.iter().map(check).collect(),
             admission: None,
+            capabilities: Some(report.capabilities),
         },
         Err(error) => wire::FactorySandboxStatus {
             kind,
@@ -412,6 +530,7 @@ fn report(kind: SandboxProviderKind, result: Result<PreflightReport, SandboxErro
             egress_enforced: matches!(kind, SandboxProviderKind::Microsandbox | SandboxProviderKind::Container | SandboxProviderKind::E2b),
             checks: vec![wire::FactorySandboxCheck { name: "preflight".into(), ok: false, detail: error.to_string() }],
             admission: None,
+            capabilities: None,
         },
     }
 }
@@ -427,6 +546,7 @@ fn unavailable_status(kind: SandboxProviderKind, unavailable: &Unavailable) -> w
         egress_enforced: true,
         checks: vec![check(&unavailable.check)],
         admission: None,
+        capabilities: None,
     }
 }
 

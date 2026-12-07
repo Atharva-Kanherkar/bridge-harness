@@ -287,6 +287,7 @@ fn task(repo: Option<PathBuf>) -> TaskSpec {
         branch: TaskBranch::new("factory/t1").unwrap(),
         snapshot: None,
         local_repo: repo,
+        resources: None,
     }
 }
 
@@ -296,7 +297,7 @@ fn provider(msb: &Arc<FakeMsb>) -> MicrosandboxProvider {
 
 fn injected() -> ScopedSecretGrant {
     ScopedSecretGrant {
-        injected: vec![InjectedSecret { env: "CLAUDE_CODE_OAUTH_TOKEN".into(), value: Zeroizing::new(SECRET.into()), hosts: vec!["api.anthropic.com".into()] }],
+        injected: vec![InjectedSecret { env: "CLAUDE_CODE_OAUTH_TOKEN".into(), value: Zeroizing::new(SECRET.into()), hosts: vec!["api.anthropic.com".into()], placeholder: None }],
         ..ScopedSecretGrant::default()
     }
 }
@@ -485,7 +486,7 @@ const PLAIN_SECRET: &str = "harmless-looking-value-0042-zz";
 
 fn plain_secret() -> ScopedSecretGrant {
     ScopedSecretGrant {
-        injected: vec![InjectedSecret { env: "PLAIN_TOKEN".into(), value: Zeroizing::new(PLAIN_SECRET.into()), hosts: vec!["api.example.com".into()] }],
+        injected: vec![InjectedSecret { env: "PLAIN_TOKEN".into(), value: Zeroizing::new(PLAIN_SECRET.into()), hosts: vec!["api.example.com".into()], placeholder: None }],
         ..ScopedSecretGrant::default()
     }
 }
@@ -945,4 +946,129 @@ fn process_msb_runs_with_an_isolated_environment() {
     assert_eq!(std::fs::read_dir(fresh.join("d")).unwrap().count(), 1);
 
     assert!(ProcessMsb::detect(|key| (key == MSB_BIN_ENV).then(|| "/no/such/msb".to_string()), state).is_err());
+}
+
+#[test]
+fn prepare_applies_task_resources_and_preflight_reports_capabilities() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, _, repo) = seed_repo(dir.path());
+    let msb = Arc::new(FakeMsb::new(dir.path().join("vms")));
+    let config = MicrosandboxConfig { cpus: 8, memory: "16G".into(), ..MicrosandboxConfig::from_env(|_| None) };
+    let provider = MicrosandboxProvider::new(Ok(msb.clone() as Arc<dyn MsbCli>), Ok(()), config);
+
+    let report = provider.preflight(&PreflightRequest::default()).unwrap();
+    assert_eq!(report.capabilities.max_cpus, 8);
+    assert_eq!(report.capabilities.max_memory_mib, 16384);
+    assert_eq!(report.capabilities.gpu, None);
+
+    let mut t = task(Some(repo));
+    t.resources = Some(super::super::sandbox::AutoResourceRequest {
+        cpus: 6,
+        memory_mib: 12288,
+        disk_gib: 20,
+        gpu: None,
+        max_wall_clock_secs: 1800,
+    });
+    let handle = provider.prepare(&t, &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
+    let create = &msb.calls_to("create")[0].args;
+    let flag = |name: &str| {
+        let idx = create.iter().position(|arg| arg == name).expect(name);
+        create[idx + 1].as_str()
+    };
+    assert_eq!(flag("--cpus"), "6");
+    assert_eq!(flag("--memory"), "12288M");
+    assert_eq!(flag("--max-duration"), "2100s");
+    provider.teardown(&handle).unwrap();
+}
+
+#[test]
+fn export_file_scrubs_hashes_and_cleans_up_staging() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, _, repo) = seed_repo(dir.path());
+    let msb = Arc::new(FakeMsb::new(dir.path().join("vms")));
+    let provider = provider(&msb);
+    let handle = provider.prepare(&task(Some(repo)), &EgressPolicy::guardrail(), &plain_secret()).unwrap();
+
+    let write_cmd = format!("mkdir -p artifacts && printf 'metric=0.95\\nleak=%s\\n' '{PLAIN_SECRET}' > artifacts/report.txt");
+    assert_eq!(sh(&provider, &handle, &write_cmd).exit_code, Some(0));
+
+    let staging = {
+        let live = provider.live.lock().unwrap();
+        live.get(&handle.id).unwrap().staging.clone()
+    };
+    let dest = dir.path().join("out/report.txt");
+    let exported = provider.export_file(&handle, "artifacts/report.txt", &dest, 1024 * 1024).unwrap();
+    let body = std::fs::read_to_string(&dest).unwrap();
+    assert!(body.contains("metric=0.95"));
+    assert!(!body.contains(PLAIN_SECRET));
+    assert_eq!(exported.redactions, 1);
+    assert_eq!(exported.bytes, body.len() as u64);
+    assert_eq!(exported.sha256, crate::factory::canonical::sha256_hex(body.as_bytes()));
+    assert!(std::fs::read_dir(&staging).unwrap().next().is_none(), "staging file removed after export");
+
+    // Exceeding max_bytes fails before writing dest.
+    let small_dest = dir.path().join("out/small.txt");
+    let err = provider.export_file(&handle, "artifacts/report.txt", &small_dest, 4).unwrap_err();
+    assert_eq!(err.code(), "artifact_too_large");
+    assert!(!small_dest.exists());
+    assert!(std::fs::read_dir(&staging).unwrap().next().is_none(), "staging clean after rejection");
+
+    // Path escapes rejected.
+    assert_eq!(provider.export_file(&handle, "../etc/passwd", &small_dest, 1024).unwrap_err().code(), "invalid_artifact_path");
+
+    provider.teardown(&handle).unwrap();
+}
+
+#[test]
+fn custom_placeholder_uses_secret_conf_and_validates() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, _, repo) = seed_repo(dir.path());
+    let msb = Arc::new(FakeMsb::new(dir.path().join("vms")));
+    let provider = provider(&msb);
+
+    let placeholder = "eyJhbGciOiJub25lIn0.eyJleHAiOjQxfQ.cGxhY2Vob2xkZXI".to_string();
+    let grant = ScopedSecretGrant {
+        injected: vec![InjectedSecret {
+            env: "FACTORY_CHATGPT_TOKEN".into(),
+            value: Zeroizing::new("real-jwt-token-value-987654321".into()),
+            hosts: vec!["chatgpt.com".into()],
+            placeholder: Some(placeholder.clone()),
+        }],
+        ..ScopedSecretGrant::default()
+    };
+    let conf_json = secret_conf(&grant);
+    assert_eq!(conf_json["FACTORY_CHATGPT_TOKEN"]["value"]["$msb_env"], "FACTORY_CHATGPT_TOKEN");
+    assert_eq!(conf_json["FACTORY_CHATGPT_TOKEN"]["placeholder"], placeholder);
+    assert!(!conf_json.to_string().contains("real-jwt-token-value"));
+
+    let handle = provider.prepare(&task(Some(repo)), &EgressPolicy::guardrail(), &grant).unwrap();
+    let create = &msb.calls_to("create")[0].args;
+    let idx = create.iter().position(|arg| arg == "--secret-conf").expect("--secret-conf flag");
+    let conf_path = PathBuf::from(&create[idx + 1]);
+    assert!(!create.iter().any(|arg| arg == "--secret"));
+    assert!(!conf_path.exists(), "secrets.json removed right after msb create");
+    provider.teardown(&handle).unwrap();
+
+    // Validation: too short, overlapping, or duplicate placeholders rejected.
+    let short = ScopedSecretGrant {
+        injected: vec![InjectedSecret {
+            env: "TOK".into(),
+            value: Zeroizing::new("real-secret-value-123".into()),
+            hosts: vec!["api.example.com".into()],
+            placeholder: Some("too-short".into()),
+        }],
+        ..ScopedSecretGrant::default()
+    };
+    assert_eq!(short.validate_injected().unwrap_err().code(), "invalid_secret");
+
+    let overlap = ScopedSecretGrant {
+        injected: vec![InjectedSecret {
+            env: "TOK".into(),
+            value: Zeroizing::new("real-secret-value-123".into()),
+            hosts: vec!["api.example.com".into()],
+            placeholder: Some("prefix-real-secret-value-123-suffix".into()),
+        }],
+        ..ScopedSecretGrant::default()
+    };
+    assert_eq!(overlap.validate_injected().unwrap_err().code(), "invalid_secret");
 }

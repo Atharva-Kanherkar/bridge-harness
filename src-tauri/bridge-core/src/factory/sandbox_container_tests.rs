@@ -180,6 +180,7 @@ fn task(snapshot: Option<SnapshotHandle>) -> TaskSpec {
         branch: TaskBranch::new("factory/run-1/task-a").unwrap(),
         snapshot,
         local_repo: None,
+        resources: None,
     }
 }
 

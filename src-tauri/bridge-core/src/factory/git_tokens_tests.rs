@@ -8,7 +8,7 @@ use super::*;
 
 #[test]
 fn task_branches_live_under_factory_and_follow_ref_rules() {
-    for good in ["factory/run-1/task-a", "factory/x", "factory/a.b/c_d-e"] {
+    for good in ["factory/run-1/task-a", "factory/x", "factory/a.b/c_d-e", "bridge/auto-run-1"] {
         let branch = TaskBranch::new(good).unwrap();
         assert_eq!(branch.full_ref(), format!("refs/heads/{good}"));
     }
@@ -19,6 +19,8 @@ fn task_branches_live_under_factory_and_follow_ref_rules() {
         "HEAD",
         "factory/",
         "factory",
+        "bridge/auto-",
+        "bridge/other",
         "Factory/x",
         "feature/factory/x",
         "factory/a..b",

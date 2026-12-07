@@ -216,6 +216,7 @@ fn local_task(repo: &Path) -> TaskSpec {
         branch: TaskBranch::new("factory/run-1/task-a").unwrap(),
         snapshot: None,
         local_repo: Some(repo.to_path_buf()),
+        resources: None,
     }
 }
 
@@ -293,7 +294,7 @@ fn a_local_worktree_refuses_tokens_snapshots_and_missing_repos() {
 
 /// A well-formed injected secret named `env`, for any provider's tests.
 pub(crate) fn injected_secret(env: &str) -> InjectedSecret {
-    InjectedSecret { env: env.into(), value: Zeroizing::new("model-key-0123456789".into()), hosts: vec!["api.example.com".into()] }
+    InjectedSecret { env: env.into(), value: Zeroizing::new("model-key-0123456789".into()), hosts: vec!["api.example.com".into()], placeholder: None }
 }
 
 fn grant(secrets: Vec<InjectedSecret>) -> ScopedSecretGrant {
@@ -441,4 +442,193 @@ fn a_bundle_moves_the_task_branch_only_once_it_is_checked() {
     assert_eq!((exported.head.as_str(), exported.commits), (head.as_str(), 1));
     assert_eq!(ref_at(&repo, &home, "refs/heads/factory/t1"), Some(head));
     assert!(hidden_refs(&repo, &home).is_empty());
+}
+
+#[test]
+fn parse_memory_mib_handles_common_units() {
+    assert_eq!(parse_memory_mib("4G"), 4096);
+    assert_eq!(parse_memory_mib("8gib"), 8192);
+    assert_eq!(parse_memory_mib("1536M"), 1536);
+    assert_eq!(parse_memory_mib("2048"), 2048);
+    assert_eq!(parse_memory_mib("0G"), DEFAULT_AUTO_MEMORY_MIB);
+    assert_eq!(parse_memory_mib("nonsense"), DEFAULT_AUTO_MEMORY_MIB);
+}
+
+#[test]
+fn stream_scrub_and_hash_scrubs_secrets_across_chunk_boundaries_and_removes_partial_on_overflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = "super-secret-token-9876543210";
+    let redactor = Redactor::new([secret.to_string()]);
+
+    // Place a binary secret straddling the 256 KiB chunk boundary.
+    let mut binary = vec![0u8; STREAM_CHUNK_BYTES + 1024];
+    let split_pos = STREAM_CHUNK_BYTES - 10;
+    binary[split_pos..split_pos + secret.len()].copy_from_slice(secret.as_bytes());
+    let dest = dir.path().join("bin.dat");
+    let mut cursor = io::Cursor::new(&binary);
+    let exported = stream_scrub_and_hash(&mut cursor, "artifacts/model.bin", &dest, binary.len() as u64, &redactor).unwrap();
+    assert_eq!(exported.bytes, binary.len() as u64);
+    assert_eq!(exported.redactions, 1);
+    let on_disk = std::fs::read(&dest).unwrap();
+    assert!(!on_disk.windows(secret.len()).any(|w| w == secret.as_bytes()));
+    assert_eq!(exported.sha256, sha256_hex(&on_disk));
+
+    // Text mode scrubs both known secrets and generic credential patterns.
+    let text = format!("line one\ntoken={secret}\nline two\n");
+    let text_dest = dir.path().join("log.txt");
+    let mut text_cursor = io::Cursor::new(text.as_bytes());
+    let text_exported = stream_scrub_and_hash(&mut text_cursor, "logs/run.log", &text_dest, 1024, &redactor).unwrap();
+    let scrubbed = std::fs::read_to_string(&text_dest).unwrap();
+    assert!(!scrubbed.contains(secret));
+    assert!(scrubbed.contains(REDACTED));
+    assert_eq!(text_exported.sha256, sha256_hex(scrubbed.as_bytes()));
+
+    // Overflow removes partial file and reports artifact_too_large.
+    let over_dest = dir.path().join("over.bin");
+    let mut over_cursor = io::Cursor::new(vec![1u8; 4096]);
+    let err = stream_scrub_and_hash(&mut over_cursor, "over.bin", &over_dest, 1024, &redactor).unwrap_err();
+    assert_eq!(err.code(), "artifact_too_large");
+    assert!(!over_dest.exists());
+}
+
+#[test]
+fn local_worktree_export_file_streams_large_file_and_rejects_escapes_and_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    sh(&repo, "git init -q -b main && echo hi > README.md && git add . && git commit -qm init");
+    let provider = LocalWorktreeSandboxProvider::new(dir.path().join("worktrees"));
+    let handle = provider.prepare(&local_task(&repo), &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
+
+    // Write a 51 MiB binary file (> MAX_ARTIFACT_FILE_BYTES) inside the worktree.
+    let wt_root = {
+        let live = provider.live.lock().unwrap();
+        live.get(&handle.id).unwrap().worktree.clone()
+    };
+    let big_rel = "artifacts/weights.bin";
+    let big_path = wt_root.join(big_rel);
+    std::fs::create_dir_all(big_path.parent().unwrap()).unwrap();
+    let big_len: u64 = 51 * 1024 * 1024;
+    let mut expected_hasher = Sha256Context::new(&SHA256);
+    {
+        let mut f = std::fs::File::create(&big_path).unwrap();
+        let block = vec![0u8; 1024 * 1024];
+        for i in 0..51u8 {
+            let mut chunk = block.clone();
+            chunk[0] = i;
+            expected_hasher.update(&chunk);
+            f.write_all(&chunk).unwrap();
+        }
+    }
+    let expected_sha: String = expected_hasher.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
+
+    // collect_artifacts rejects >50 MiB with artifact_too_large.
+    let too_big = provider.collect_artifacts(&handle, &[big_rel.to_string()]).unwrap_err();
+    assert_eq!(too_big.code(), "artifact_too_large");
+
+    // export_file streams it cleanly and matches host SHA-256.
+    let dest = dir.path().join("exported/weights.bin");
+    let exported = provider.export_file(&handle, big_rel, &dest, 60 * 1024 * 1024).unwrap();
+    assert_eq!(exported.bytes, big_len);
+    assert_eq!(exported.sha256, expected_sha);
+    assert_eq!(std::fs::metadata(&dest).unwrap().len(), big_len);
+
+    // Rejects cap overflow.
+    let cap_dest = dir.path().join("exported/cap.bin");
+    let cap_err = provider.export_file(&handle, big_rel, &cap_dest, 1024).unwrap_err();
+    assert_eq!(cap_err.code(), "artifact_too_large");
+    assert!(!cap_dest.exists());
+
+    // Rejects path traversal and absolute paths.
+    for bad in ["../secret", "/etc/passwd", "a\\b", "a\0b", ""] {
+        let err = provider.export_file(&handle, bad, &cap_dest, 1024).unwrap_err();
+        assert_eq!(err.code(), "invalid_artifact_path", "bad path {bad:?}");
+    }
+
+    // Rejects leaf and intermediate symlinks.
+    #[cfg(unix)]
+    {
+        let outside = dir.path().join("outside.txt");
+        std::fs::write(&outside, "nope").unwrap();
+        std::os::unix::fs::symlink(&outside, wt_root.join("link.txt")).unwrap();
+        let link_err = provider.export_file(&handle, "link.txt", &cap_dest, 1024).unwrap_err();
+        assert_eq!(link_err.code(), "invalid_artifact_path");
+
+        std::os::unix::fs::symlink(wt_root.join("artifacts"), wt_root.join("symdir")).unwrap();
+        let dir_link_err = provider.export_file(&handle, "symdir/weights.bin", &cap_dest, 60 * 1024 * 1024).unwrap_err();
+        assert_eq!(dir_link_err.code(), "invalid_artifact_path");
+    }
+
+    provider.teardown(&handle).unwrap();
+}
+
+#[test]
+fn select_for_auto_with_resources_enforces_gpu_and_capacity_before_prepare() {
+    use crate::factory::sandbox_service::SandboxService;
+
+    let dir = tempfile::tempdir().unwrap();
+    let service = SandboxService::with_parts(
+        "test-inst".into(),
+        dir.path().to_path_buf(),
+        Box::new(|| None),
+        Box::new(|_| None),
+        SandboxService::test_providers(None),
+    );
+
+    // Admitting localWorktree gives us a CPU-only provider (4 CPU, 4096 MiB, 20 GiB, gpu: None).
+    let allow_all = |_: SandboxProviderKind| Ok(());
+
+    // Default CPU request succeeds.
+    let chosen = service
+        .select_for_auto_with_resources(Some(&AutoResourceRequest::default()), Some(&allow_all))
+        .unwrap();
+    assert_eq!(chosen, SandboxProviderKind::LocalWorktree);
+
+    // GPU request fails preflight with sandbox.gpu_unavailable naming requested GPU.
+    let gpu_req = AutoResourceRequest {
+        gpu: Some(GpuRequest { kind: GpuKind::Cuda, count: 1, min_vram_gib: Some(24) }),
+        ..AutoResourceRequest::default()
+    };
+    let gpu_err = service.select_for_auto_with_resources(Some(&gpu_req), Some(&allow_all)).unwrap_err();
+    assert_eq!(gpu_err.code(), "sandbox.gpu_unavailable");
+    assert!(gpu_err.to_string().contains("1x cuda GPU"));
+
+    // Oversized CPU/memory/disk fails with sandbox.resources_unavailable.
+    let big_req = AutoResourceRequest {
+        cpus: 64,
+        memory_mib: 131_072,
+        disk_gib: 500,
+        gpu: None,
+        max_wall_clock_secs: 3600,
+    };
+    let cap_err = service.select_for_auto_with_resources(Some(&big_req), Some(&allow_all)).unwrap_err();
+    assert_eq!(cap_err.code(), "sandbox.resources_unavailable");
+    assert!(cap_err.to_string().contains("64 CPU"));
+
+    // Preflight statuses expose capabilities.
+    let preflight = service.preflight(None, Some(&allow_all));
+    let local_status = preflight.providers.iter().find(|p| p.kind == SandboxProviderKind::LocalWorktree).unwrap();
+    let caps = local_status.capabilities.as_ref().expect("capabilities populated");
+    assert_eq!(caps.gpu, None);
+    assert_eq!(caps.max_cpus, DEFAULT_AUTO_CPUS);
+}
+
+#[test]
+fn stream_scrub_redacts_secret_straddling_text_flush_boundary() {
+    let secret = "sk-test-boundary-secret-0123456789abcdefX";
+    assert_eq!(secret.len(), 41);
+    let redactor = Redactor::new([secret.to_string()]);
+    let dir = tempfile::tempdir().unwrap();
+
+    for offset in [262_134usize, 524_012, 524_270, 700_000] {
+        let mut payload = vec![b'a'; 900_000];
+        payload[offset..offset + secret.len()].copy_from_slice(secret.as_bytes());
+        let dest = dir.path().join(format!("out-{offset}.txt"));
+        let mut cursor = std::io::Cursor::new(&payload);
+        let exported = stream_scrub_and_hash(&mut cursor, "blob.txt", &dest, 2 * 1024 * 1024, &redactor).unwrap();
+        let written = std::fs::read_to_string(&dest).unwrap();
+        assert_eq!(exported.redactions, 1, "offset {offset} must redact once");
+        assert!(!written.contains(secret), "offset {offset} leaked secret verbatim");
+        assert!(written.contains(REDACTED), "offset {offset} missing redaction marker");
+    }
 }

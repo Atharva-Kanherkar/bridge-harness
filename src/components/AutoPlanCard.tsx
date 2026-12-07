@@ -5,12 +5,14 @@ import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { friendlyError } from "../errors";
 import type { ConversationItem } from "../transcript/item";
-import type { WorkspaceSessionKind } from "../types";
+import type { AutoEvidenceRequest, AutoGoalSpec, WorkspaceSessionKind } from "../types";
 
 export type AutoPlanCardData = {
   planId: string;
   summary: string;
   steps: string[];
+  goalSpec?: AutoGoalSpec;
+  evidence: AutoEvidenceRequest[];
   verificationChecklist: string[];
   revision: number;
   executionMode: WorkspaceSessionKind;
@@ -24,6 +26,17 @@ function readStringList(value: unknown): string[] {
   return value.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0);
 }
 
+function readGoalSpec(value: unknown): AutoGoalSpec | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const candidate = value as Partial<AutoGoalSpec>;
+  if (typeof candidate.goalKind !== "string" || !Array.isArray(candidate.evidence)) return undefined;
+  return candidate as AutoGoalSpec;
+}
+
+function formatKindLabel(kind: string): string {
+  return kind.replace(/_/g, " ");
+}
+
 /** Extract normalized Auto plan fields from a transcript `ConversationItem`. */
 export function readAutoPlanCardData(item: ConversationItem): AutoPlanCardData {
   const planId = typeof item.data.planId === "string" ? item.data.planId : "";
@@ -31,7 +44,18 @@ export function readAutoPlanCardData(item: ConversationItem): AutoPlanCardData {
     ? item.data.summary
     : item.text;
   const steps = readStringList(item.data.steps);
-  const verificationChecklist = readStringList(item.data.verificationChecklist);
+  const goalSpec = readGoalSpec(item.data.goalSpec);
+  const legacyChecklist = readStringList(item.data.verificationChecklist);
+  const evidence: AutoEvidenceRequest[] = goalSpec
+    ? goalSpec.evidence.filter((req) => typeof req?.criterion === "string" && req.criterion.trim().length > 0)
+    : legacyChecklist.map((criterion, index) => ({
+        id: `check-${index + 1}`,
+        criterion,
+        kinds: [],
+      }));
+  const verificationChecklist = goalSpec
+    ? evidence.map((req) => req.criterion)
+    : legacyChecklist;
   const revision = typeof item.data.revision === "number" && Number.isFinite(item.data.revision) && item.data.revision >= 0
     ? item.data.revision
     : 1;
@@ -50,6 +74,8 @@ export function readAutoPlanCardData(item: ConversationItem): AutoPlanCardData {
     planId,
     summary,
     steps,
+    goalSpec,
+    evidence,
     verificationChecklist,
     revision,
     executionMode,
@@ -147,6 +173,11 @@ export function AutoPlanCard({
             </span>
           </Tip>
         )}
+        {plan.revision > 0 && plan.goalSpec && (
+          <span className="rounded-sm border border-border bg-muted/30 px-1.5 py-px text-micro text-muted-foreground capitalize">
+            {formatKindLabel(plan.goalSpec.goalKind)}
+          </span>
+        )}
         <span
           className={cn(
             "ml-auto inline-flex items-center gap-1 text-caption font-medium",
@@ -189,14 +220,33 @@ export function AutoPlanCard({
           </div>
         )}
 
-        {plan.verificationChecklist.length > 0 && (
+        {plan.evidence.length > 0 && (
           <div>
-            <h3 className="mb-1.5 text-caption font-medium text-muted-foreground">Verification checklist</h3>
-            <ul className="space-y-1">
-              {plan.verificationChecklist.map((check, index) => (
-                <li key={`${index}-${check}`} className="flex items-start gap-2 text-ui text-muted-foreground">
+            <h3 className="mb-1.5 text-caption font-medium text-muted-foreground">
+              {plan.goalSpec ? "Evidence requests" : "Verification checklist"}
+            </h3>
+            <ul className="space-y-1.5">
+              {plan.evidence.map((req, index) => (
+                <li key={`${req.id || index}-${req.criterion}`} className="flex items-start gap-2 text-ui text-muted-foreground">
                   <CheckSquare className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
-                  <span className="min-w-0 leading-snug">{check}</span>
+                  <div className="min-w-0 space-y-1">
+                    <span className="block leading-snug text-foreground">{req.criterion}</span>
+                    {Array.isArray(req.kinds) && req.kinds.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {req.kinds.map((kind) => (
+                          <span
+                            key={kind}
+                            className="rounded-sm border border-border bg-muted/40 px-1.5 py-px font-mono text-micro text-muted-foreground"
+                          >
+                            {formatKindLabel(kind)}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {req.hint && (
+                      <p className="text-caption text-muted-foreground">{req.hint}</p>
+                    )}
+                  </div>
                 </li>
               ))}
             </ul>

@@ -474,6 +474,9 @@ pub struct FactorySandboxStatus {
     /// With a `runId`: whether that run may use this provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission: Option<FactorySandboxAdmission>,
+    /// Resource ceilings advertised by the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<super::auto::SandboxCapabilities>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -614,6 +617,7 @@ mod tests {
             egress_enforced: true,
             checks: vec![],
             admission: None,
+            capabilities: None,
         };
         let json = serde_json::to_value(&status).unwrap();
         assert_eq!(json, serde_json::json!({"kind": "container", "available": false, "egressEnforced": true, "checks": []}));

@@ -2954,9 +2954,10 @@ async fn revise_auto_plan(
     session_id: String,
     plan_id: String,
     feedback: String,
+    goal_spec: Option<wire::AutoGoalSpec>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<wire::AutoRunActionResult, BridgeError> {
-    api::revise_auto_plan(state.inner(), &session_id, &plan_id, &feedback)
+    api::revise_auto_plan_with_spec(state.inner(), &session_id, &plan_id, &feedback, goal_spec)
 }
 
 #[tauri::command]

@@ -3361,8 +3361,19 @@ pub fn revise_auto_plan(
     plan_id: &str,
     feedback: &str,
 ) -> Result<wire::AutoRunActionResult, BridgeError> {
-    let (session, proposal) =
-        crate::auto_run::revise_with_events(core, session_id, plan_id, feedback)?;
+    revise_auto_plan_with_spec(core, session_id, plan_id, feedback, None)
+}
+
+pub fn revise_auto_plan_with_spec(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    plan_id: &str,
+    feedback: &str,
+    goal_spec: Option<wire::AutoGoalSpec>,
+) -> Result<wire::AutoRunActionResult, BridgeError> {
+    let (session, proposal) = crate::auto_run::revise_with_events_and_spec(
+        core, session_id, plan_id, feedback, goal_spec,
+    )?;
     Ok(wire::AutoRunActionResult {
         session: protocol_wire(session)?,
         proposal,

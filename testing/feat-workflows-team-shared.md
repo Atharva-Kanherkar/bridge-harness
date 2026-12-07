@@ -61,15 +61,15 @@ themselves, and learning or sharing can never grant one.
 
 ## Wire contract
 
-Protocol bump to 1.89, additive only. Step 1 (local per-person approvals and grants) ships
+Protocol bump to 1.90, additive only. Step 1 (local per-person approvals and grants) ships
 `approvedByMe` and `myAlwaysAllow`; `approved` answers for the current person too, for older
-clients. Step 2 (sharing with a team) bumps to 1.90, additive: the two new methods and the
+clients. Step 2 (sharing with a team) bumps to 1.91, additive: the two new methods and the
 optional `owner` and `readOnly`.
 
 | Method or field | Change |
 | --- | --- |
-| `workflows/share_workflow` | New (1.90; named like every other `workflows/*` method rather than `workflows/share`). Params `{ workflowId, teamOwnerId }`, `deny_unknown_fields`. Answers `{ workflowId, teamOwnerId, teamName }`, `workflowId` being the team copy's id. Shares the current revision without grants or approvals. |
-| `workflows/copy_workflow_to_personal` | New (1.90). Params `{ workflowId }`. "Copy to personal": saves the current definition as a new personal workflow, approved by nobody, no grants; answers like `save_workflow`. |
+| `workflows/share_workflow` | New (1.91; named like every other `workflows/*` method rather than `workflows/share`). Params `{ workflowId, teamOwnerId }`, `deny_unknown_fields`. Answers `{ workflowId, teamOwnerId, teamName }`, `workflowId` being the team copy's id. Shares the current revision without grants or approvals. |
+| `workflows/copy_workflow_to_personal` | New (1.91). Params `{ workflowId }`. "Copy to personal": saves the current definition as a new personal workflow, approved by nobody, no grants; answers like `save_workflow`. |
 | `Workflow.owner` | New optional `{ id, kind, name }` for shared workflows (also on `WorkflowSummary`). |
 | `Workflow.readOnly` | New optional bool, always sent: true when `can_write_owner` refuses (also on `WorkflowSummary`). |
 | `Workflow.approvedByMe` | New. Whether the current person approved the current revision. |
