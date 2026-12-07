@@ -1283,7 +1283,14 @@ fn e14_an_oversized_export_gets_an_import_error_and_keeps_the_connection() {
         &std::fs::read_to_string(fixtures().join("workflow-import/n8n-standup.json")).unwrap(),
     )
     .unwrap();
-    export["staticData"] = json!({ "cachedData": "x".repeat(1536 * 1024) });
+    // Just under the limit, with every byte escaped again in the request frame
+    // (about 4 MiB on the wire): the frame still fits, so the core drafts it.
+    export["staticData"] = json!({ "cachedData": "\\".repeat(1000 * 1024) });
+    let fits = rpc.request(
+        "workflows/draft_workflow_from_import",
+        json!({ "content": export.to_string() }),
+    );
+    export["staticData"] = json!({ "cachedData": "x".repeat(2560 * 1024) });
     let result = rpc.request(
         "workflows/draft_workflow_from_import",
         json!({ "content": export.to_string() }),
@@ -1291,9 +1298,11 @@ fn e14_an_oversized_export_gets_an_import_error_and_keeps_the_connection() {
     let workflows = rpc.call("workflows/list_workflows", Value::Null);
     running.stop();
 
-    let error = result.expect_err("the daemon must refuse a 1.5 MiB export");
+    let drafts = fits.expect("an export just under 2 MiB reaches the import");
+    assert_eq!(drafts["drafts"].as_array().map(Vec::len), Some(1), "{drafts}");
+    let error = result.expect_err("the daemon must refuse a 2.5 MiB export");
     let message = error["message"].as_str().unwrap();
-    assert!(message.contains("larger than 900 KiB"), "{error}");
+    assert!(message.contains("larger than 2 MiB"), "{error}");
     assert!(message.contains("Export fewer workflows"), "{error}");
     assert_eq!(workflows["workflows"], json!([]));
 }
