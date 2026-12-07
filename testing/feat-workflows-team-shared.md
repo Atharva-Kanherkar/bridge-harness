@@ -30,7 +30,7 @@ themselves, and learning or sharing can never grant one.
 | --- | --- | --- | --- |
 | T1 | Whose plan and connectors does a shared run use? | The member who runs it: their Mac, their harness login, their connectors. What a team shares is the definition. Each member turns a shared workflow on for themselves; schedule and event triggers fire for each member who has it on. One run for the whole team waits for the remote runner (#108). | Running on one owner's plan or connectors would let their credentials act for someone else, and #108 keeps keys on the machine that executes. |
 | T2 | Is approval per person or per team? | Per person. Approving a revision is stored per `(revision, person)`. Publishing or editing a shared definition approves it for nobody, including the editor's teammates. A widening revision lapses every member's approval separately; a narrowing one keeps each member's own. | A permission is given by a person, for themselves. |
-| T3 | Does one member's "always allow" bind the others? | No. "Always allow" moves out of the definition into a per-person grant `(workflow, person, tool identity)`. A shared payload carries no `alwaysAllow`; the desktop strips it before sharing and Bridge Cloud refuses a team or org `workflow` record that has one. `widens()` no longer considers `alwaysAllow`. Personal sync may still carry the person's own grants, because every copy belongs to the same person. | Grants in the definition are the one path by which sharing would hand out a permission. |
+| T3 | Does one member's "always allow" bind the others? | No. "Always allow" moves out of the definition into a per-person grant `(workflow, person, tool identity)`. A shared payload carries no `alwaysAllow`; the desktop strips it before sharing and Bridge Cloud refuses a team or org `workflow` record that has one. `widens()` no longer considers `alwaysAllow`. Personal sync may still carry the person's own grants, because every copy belongs to the same person, but a pull is not the person acting: see "Grants from a pull" under Storage. | Grants in the definition are the one path by which sharing would hand out a permission. |
 | T4 | Who receives a write request? | Only the member whose run it is, on the Mac running it. No other member can answer it, and it never moves to another member. | The write acts with that member's connectors. |
 | T5 | What happens when nobody answers? | The existing wait applies (24 h, 2 h for event runs), then the run stops with `approval_expired`. There is no auto-approve and no fallback approver. | Unchanged from Phase 1; silence is never consent. |
 | T6 | Who is named on a write? | Every effect records `decided_by_person`: the WorkOS id of the person who answered the card or whose grant accepted it. A signed-out device records `local`. A shared workflow cannot run while signed out. | Acceptance: every write in a shared run names the person who approved it. |
@@ -50,7 +50,29 @@ themselves, and learning or sharing can never grant one.
 - `bridge_last_person(user_id)`, one row: who last signed in on this Mac (T10). Backfilled
   from `bridge_account`; sign-out never clears it.
 - Triggers on `workflow_grants` log the workflow for personal sync, whose `always_allow` is the
-  person's own grants; a pulled list replaces that person's grants here.
+  person's own grants. Adding or revoking a grant logs it the same way.
+- **Grants from a pull (review fix).** Phase 1 rule: sync never grants a permission without the
+  person acting on this Mac. A pulled personal record's `always_allow` may remove this person's
+  grants here freely. A tool in it that this person does not already hold here is stored, but it
+  is treated as widening: this person's approval of the current revision on this Mac lapses (the
+  behaviour main had before this PR, when a pulled `always_allow` addition was a widening
+  revision), so nothing runs until they approve again here, where the detail lists their grants.
+  A grant also never skips a card unless its person approves the workflow's current revision, so
+  a run already going when the pull lands asks instead of using the new grant.
+  Rejected alternative, dropping the additions: the person's other Macs hold the fuller list, and
+  this Mac's next push (any edit, or the revision the pull itself writes, which the change log
+  gathers) would send the narrower list back and silently delete grants the person gave on
+  those Macs. Lapsing keeps every copy's list equal (so the pull is an echo) and costs one
+  approval, which is how main already behaved.
+- **Grants follow write access (review fix).** A grant only means anything for a tool whose
+  server the definition grants writes (`write: ask`). When a saved revision (a local save or edit,
+  a personal pull or a team pull) no longer lets a tool write, every person's grants for it on
+  this Mac are deleted with that revision. A pushed personal record's `always_allow` is filtered
+  to tools the definition still lets write, and a pulled record whose `always_allow` names a tool
+  without write (or names one twice) drops those entries and applies the rest instead of refusing
+  the record, so a stale record from an older build cannot wedge sync.
+- **Revoking a grant (review fix).** `workflows/revoke_always_allow` removes one of the current
+  person's grants; the detail page offers it next to each tool under "Always allowed by you".
 - Backfill: each `approved_at` becomes an approval and each `always_allow` entry becomes a
   grant, under the signed-in person's id or `local`. `approved_at` and `always_allow` stay
   readable for one release and are no longer written.
@@ -70,6 +92,7 @@ optional `owner` and `readOnly`.
 | --- | --- |
 | `workflows/share_workflow` | New (1.91; named like every other `workflows/*` method rather than `workflows/share`). Params `{ workflowId, teamOwnerId }`, `deny_unknown_fields`. Answers `{ workflowId, teamOwnerId, teamName }`, `workflowId` being the team copy's id. Shares the current revision without grants or approvals. |
 | `workflows/copy_workflow_to_personal` | New (1.91). Params `{ workflowId }`. "Copy to personal": saves the current definition as a new personal workflow, approved by nobody, no grants; answers like `save_workflow`. |
+| `workflows/revoke_always_allow` | New (1.91, review fix). Params `{ workflowId, toolIdentity }`, `deny_unknown_fields`. Removes the current person's grant for that tool (no-op if absent); answers `WorkflowSnapshot`. Writes no revision and touches no approval. Logs a personal workflow for sync like any grant change; a shared workflow's grants never leave this Mac. |
 | `Workflow.owner` | New optional `{ id, kind, name }` for shared workflows (also on `WorkflowSummary`). |
 | `Workflow.readOnly` | New optional bool, always sent: true when `can_write_owner` refuses (also on `WorkflowSummary`). |
 | `Workflow.approvedByMe` | New. Whether the current person approved the current revision. |
@@ -156,7 +179,8 @@ optional `owner` and `readOnly`.
 - **Approval wording.** On a shared workflow the button reads "Approve for me", and the detail
   says that approving it is for that person only. Whether it shows is decided by `approvedByMe`
   (`approved` only for an older daemon). "Always allowed by you" lists `myAlwaysAllow` only; a
-  definition's `alwaysAllow` is never shown.
+  definition's `alwaysAllow` is never shown. Each listed tool has a small remove control that calls
+  `revoke_always_allow`.
 - **Share with team.** Offered on a personal workflow when the person is in at least one team.
   The teams are read (`sync/list_cloud_owners`) only while Workflows sync is on, so with sync off
   the page asks Bridge Cloud nothing. A dialog picks the team. Refusals show as one plain
@@ -188,6 +212,9 @@ optional `owner` and `readOnly`.
 | 10 | Runs, effects and transcripts of a shared workflow never enter the sync outbox. | Rust |
 | 11 | Backfill of migration 128 keeps existing personal workflows approved and their grants intact. | Rust |
 | 12 | Workflows page: team badge, read-only definition, "Approve for me", own grants only, share dialog, membership failure text (approver name on each write deferred, see step 4 decisions). | Vitest (jsdom) |
+| 13 | A pulled personal record that adds a grant lapses this person's approval on this Mac and the grant skips no card until re-approved; one that removes a grant removes it, approval kept. | Rust |
+| 14 | A saved revision (local or pulled, personal or team) that takes a tool's write away deletes every person's grant for it; a push filters `always_allow` to writable tools; a pulled record with stale entries applies the rest. | Rust |
+| 15 | `revoke_always_allow` removes only the caller's grant and logs a personal workflow; the detail page's remove control calls it. | Rust (bridged) + Vitest (jsdom) |
 
 Before the PR: `cargo mutants` on `workflow_run.rs`, `workflows.rs` and
 `cloud_sync/workflows.rs`, and a fuzz target over shared workflow payloads and grant lookups.
