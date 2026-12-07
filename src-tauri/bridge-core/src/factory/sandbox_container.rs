@@ -666,6 +666,12 @@ impl SandboxProvider for ContainerSandboxProvider {
                 None
             }
         };
+        let default_caps = super::sandbox::SandboxCapabilities {
+            max_cpus: super::sandbox::DEFAULT_AUTO_CPUS,
+            max_memory_mib: super::sandbox::parse_memory_mib(&self.config.memory),
+            max_disk_gib: super::sandbox::DEFAULT_AUTO_DISK_GIB,
+            gpu: None,
+        };
         let Some(info) = info else {
             return Ok(PreflightReport {
                 kind: self.kind(),
@@ -676,6 +682,7 @@ impl SandboxProvider for ContainerSandboxProvider {
                 vm_isolated: None,
                 egress_enforced: true,
                 checks,
+                capabilities: default_caps,
             });
         };
         checks.push(PreflightCheck::new("engine_reachable", true, format!("{} answered", engine.name())));
@@ -701,6 +708,19 @@ impl SandboxProvider for ContainerSandboxProvider {
                 if present { "present" } else { "not pulled yet: the first sandbox pulls it" },
             ));
         }
+        let max_cpus = info
+            .get("NCPU")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(default_caps.max_cpus);
+        let max_memory_mib = info
+            .get("MemTotal")
+            .and_then(Value::as_u64)
+            .map(|bytes| bytes / (1024 * 1024))
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(default_caps.max_memory_mib);
         Ok(PreflightReport {
             kind: self.kind(),
             available: true,
@@ -710,6 +730,12 @@ impl SandboxProvider for ContainerSandboxProvider {
             vm_isolated: Some(vm),
             egress_enforced: true,
             checks,
+            capabilities: super::sandbox::SandboxCapabilities {
+                max_cpus,
+                max_memory_mib,
+                max_disk_gib: default_caps.max_disk_gib,
+                gpu: None,
+            },
         })
     }
 
@@ -815,6 +841,62 @@ impl SandboxProvider for ContainerSandboxProvider {
             }
         }
         Ok(artifacts)
+    }
+
+    fn export_file(&self, handle: &SandboxHandle, path: &str, dest: &std::path::Path, max_bytes: u64) -> Result<super::sandbox::ExportedFile, SandboxError> {
+        super::sandbox::validate_export_request(path, max_bytes)?;
+        let redactor = self.live_redactor(handle)?;
+        let (container, _, _) = names(&handle.id);
+        let requested = format!("{WORKSPACE}/{path}");
+        let resolved = self.step(&container, &["readlink", "-f", "--", &requested], self.config.cli_timeout, &redactor)?;
+        let resolved = String::from_utf8_lossy(&resolved.stdout).trim().to_string();
+        if resolved != requested {
+            return Err(SandboxError::invalid("invalid_artifact_path", format!("`{path}` leaves the workspace or goes through a link.")));
+        }
+        let stat = self.step(&container, &["stat", "-c", "%F:%s", "--", &requested], self.config.cli_timeout, &redactor)?;
+        let stat_text = String::from_utf8_lossy(&stat.stdout).trim().to_string();
+        let (kind, size_str) = stat_text
+            .rsplit_once(':')
+            .ok_or_else(|| SandboxError::invalid("invalid_artifact_path", format!("`{path}` could not be inspected.")))?;
+        if kind != "regular file" && kind != "regular empty file" {
+            return Err(SandboxError::invalid("invalid_artifact_path", format!("`{path}` is not a regular file.")));
+        }
+        let size: u64 = size_str
+            .parse()
+            .map_err(|_| SandboxError::invalid("invalid_artifact_path", format!("`{path}` size is invalid.")))?;
+        if size > max_bytes {
+            return Err(SandboxError::invalid(
+                "artifact_too_large",
+                format!("`{path}` ({size} bytes) exceeds the export limit of {max_bytes} bytes."),
+            ));
+        }
+        let staged = std::env::temp_dir().join(format!("bridge-ctr-export-{}", new_sandbox_id()?));
+        let output = self.call(
+            vec!["cp".into(), format!("{container}:{requested}"), staged.to_string_lossy().to_string()],
+            None,
+            self.config.cli_timeout,
+            64 * 1024,
+        );
+        let result = match output {
+            Ok(out) if out.success() => std::fs::symlink_metadata(&staged)
+                .map_err(|error| SandboxError::Runtime(format!("stat copied `{path}`: {error}")))
+                .and_then(|meta| {
+                    if !meta.is_file() {
+                        return Err(SandboxError::invalid("invalid_artifact_path", format!("`{path}` is not a regular file.")));
+                    }
+                    let mut file = std::fs::File::open(&staged)
+                        .map_err(|error| SandboxError::Runtime(format!("open copied `{path}`: {error}")))?;
+                    super::sandbox::stream_scrub_and_hash(&mut file, path, dest, max_bytes, &redactor)
+                }),
+            Ok(out) => Err(SandboxError::invalid("invalid_artifact_path", format!("`{path}` could not be copied: {}", out.stderr_text()))),
+            Err(error) => Err(error),
+        };
+        if staged.is_dir() {
+            std::fs::remove_dir_all(&staged).ok();
+        } else {
+            std::fs::remove_file(&staged).ok();
+        }
+        result
     }
 
     fn teardown(&self, handle: &SandboxHandle) -> Result<(), SandboxError> {

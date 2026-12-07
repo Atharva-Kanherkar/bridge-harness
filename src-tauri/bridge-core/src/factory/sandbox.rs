@@ -28,11 +28,15 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
+use ring::digest::{Context as Sha256Context, SHA256};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-pub use bridge_protocol::messages::FactorySandboxProvider as SandboxProviderKind;
+pub use bridge_protocol::messages::{
+    AutoResourceRequest, FactorySandboxProvider as SandboxProviderKind, GpuKind, GpuRequest, SandboxCapabilities,
+    DEFAULT_AUTO_CPUS, DEFAULT_AUTO_DISK_GIB, DEFAULT_AUTO_MEMORY_MIB,
+};
 
 use super::canonical::{canonical_json, sha256_hex};
 use super::egress::{EgressPolicy, HostRule};
@@ -266,6 +270,8 @@ pub struct PreflightReport {
     /// Whether the provider can hold a task to its egress policy at all.
     pub egress_enforced: bool,
     pub checks: Vec<PreflightCheck>,
+    /// Resource ceiling advertised by the provider during preflight.
+    pub capabilities: SandboxCapabilities,
 }
 
 /// The task a sandbox is for.
@@ -283,6 +289,8 @@ pub struct TaskSpec {
     pub snapshot: Option<SnapshotHandle>,
     /// The local worktree provider branches off this repository.
     pub local_repo: Option<PathBuf>,
+    /// Optional compute and wall-clock limits applied by supporting providers.
+    pub resources: Option<AutoResourceRequest>,
 }
 
 /// Secrets a sandbox's calls may use. None of them enters the sandbox.
@@ -454,6 +462,19 @@ pub struct CollectedArtifact {
     pub redactions: usize,
 }
 
+/// A single workspace file streamed to disk on the host via
+/// [`SandboxProvider::export_file`], scrubbed and hashed while streaming.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportedFile {
+    pub path: String,
+    pub dest: PathBuf,
+    /// Host-computed SHA-256 hex digest of the bytes written to `dest`.
+    pub sha256: String,
+    /// Bytes written to `dest` after scrubbing.
+    pub bytes: u64,
+    pub redactions: usize,
+}
+
 /// A task branch handed back by [`SandboxProvider::export_branch`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportedBranch {
@@ -477,6 +498,12 @@ pub trait SandboxProvider: Send + Sync {
     fn prepare(&self, task: &TaskSpec, egress: &EgressPolicy, secrets: &ScopedSecretGrant) -> Result<SandboxHandle, SandboxError>;
     fn exec(&self, handle: &SandboxHandle, command: &ExecSpec) -> Result<ExecOutput, SandboxError>;
     fn collect_artifacts(&self, handle: &SandboxHandle, paths: &[String]) -> Result<Vec<CollectedArtifact>, SandboxError>;
+    /// Streams a single workspace-relative file to `dest` on the host,
+    /// enforcing `max_bytes`, scrubbing secrets, and computing SHA-256 on the
+    /// host without holding large files (>50 MiB) in memory.
+    fn export_file(&self, _handle: &SandboxHandle, _path: &str, _dest: &Path, _max_bytes: u64) -> Result<ExportedFile, SandboxError> {
+        Err(SandboxError::Unsupported("This sandbox provider does not support streaming file export."))
+    }
     /// Hands the task branch back to the source repository so Bridge, not the
     /// sandbox, pushes it. Only `refs/heads/<task branch>` is copied, so a
     /// sandbox can never move another ref. The container provider pushes
@@ -615,19 +642,267 @@ impl Redactor {
             return (text.into_bytes(), count);
         }
         let mut out = bytes.to_vec();
+        let count = self.mask_bytes_in_place(&mut out);
+        (out, count)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    pub(crate) fn max_value_len(&self) -> usize {
+        self.values.first().map_or(0, |v| v.len())
+    }
+
+    fn mask_bytes_in_place(&self, buf: &mut [u8]) -> usize {
         let mut count = 0;
         for value in &self.values {
             let needle = value.as_bytes();
+            if needle.is_empty() || buf.len() < needle.len() {
+                continue;
+            }
             let mut at = 0;
-            while let Some(found) = out[at..].windows(needle.len()).position(|window| window == needle) {
+            while let Some(found) = buf[at..].windows(needle.len()).position(|window| window == needle) {
                 let start = at + found;
-                out[start..start + needle.len()].fill(b'*');
+                buf[start..start + needle.len()].fill(b'*');
                 count += 1;
                 at = start + needle.len();
             }
         }
-        (out, count)
+        count
     }
+}
+
+/// Validates a streaming file export path and byte cap before any provider I/O.
+pub fn validate_export_request(path: &str, max_bytes: u64) -> Result<(), SandboxError> {
+    if !is_contained_path(path) {
+        return Err(SandboxError::invalid("invalid_artifact_path", format!("`{path}` is not a path inside the workspace.")));
+    }
+    if max_bytes == 0 {
+        return Err(SandboxError::invalid("invalid_export_limit", "max_bytes must be greater than zero."));
+    }
+    Ok(())
+}
+
+/// Parses a memory size string such as `4G`, `4096M`, `8GiB`, or `4g` into MiB.
+/// Falls back to [`DEFAULT_AUTO_MEMORY_MIB`] if the string is unparseable or zero.
+pub fn parse_memory_mib(raw: &str) -> u32 {
+    let trimmed = raw.trim();
+    let split = trimmed.find(|c: char| !c.is_ascii_digit()).unwrap_or(trimmed.len());
+    let Ok(num) = trimmed[..split].parse::<u64>() else {
+        return DEFAULT_AUTO_MEMORY_MIB;
+    };
+    if num == 0 {
+        return DEFAULT_AUTO_MEMORY_MIB;
+    }
+    let unit = trimmed[split..].trim().to_ascii_lowercase();
+    let mib = match unit.as_str() {
+        "" | "m" | "mb" | "mib" => num,
+        "g" | "gb" | "gib" => num.saturating_mul(1024),
+        "t" | "tb" | "tib" => num.saturating_mul(1024 * 1024),
+        "k" | "kb" | "kib" => (num / 1024).max(1),
+        _ => return DEFAULT_AUTO_MEMORY_MIB,
+    };
+    u32::try_from(mib).unwrap_or(u32::MAX)
+}
+
+const STREAM_CHUNK_BYTES: usize = 256 * 1024;
+const TEXT_FALLBACK_OVERLAP_BYTES: usize = 256;
+
+/// Streams bytes from `reader` to `dest`, enforcing `max_bytes`, scrubbing
+/// known secrets (and credential-shaped text on UTF-8 files), and computing
+/// SHA-256 on the host. Removes any partial `dest` on error.
+pub fn stream_scrub_and_hash<R: Read>(
+    reader: &mut R,
+    path: &str,
+    dest: &Path,
+    max_bytes: u64,
+    redactor: &Redactor,
+) -> Result<ExportedFile, SandboxError> {
+    validate_export_request(path, max_bytes)?;
+    if let Some(parent) = dest.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| SandboxError::Runtime(format!("create {}: {error}", parent.display())))?;
+        }
+    }
+    let file = std::fs::File::create(dest)
+        .map_err(|error| SandboxError::Runtime(format!("create {}: {error}", dest.display())))?;
+    let mut writer = io::BufWriter::with_capacity(STREAM_CHUNK_BYTES, file);
+    let outcome = stream_scrub_inner(reader, path, max_bytes, redactor, &mut writer)
+        .and_then(|res| {
+            writer
+                .flush()
+                .map_err(|error| SandboxError::Runtime(format!("flush {}: {error}", dest.display())))?;
+            Ok(res)
+        });
+    drop(writer);
+    match outcome {
+        Ok((sha256, bytes, redactions)) => Ok(ExportedFile {
+            path: path.to_string(),
+            dest: dest.to_path_buf(),
+            sha256,
+            bytes,
+            redactions,
+        }),
+        Err(error) => {
+            std::fs::remove_file(dest).ok();
+            Err(error)
+        }
+    }
+}
+
+fn stream_scrub_inner<R: Read, W: Write>(
+    reader: &mut R,
+    path: &str,
+    max_bytes: u64,
+    redactor: &Redactor,
+    writer: &mut W,
+) -> Result<(String, u64, usize), SandboxError> {
+    let mut hasher = Sha256Context::new(&SHA256);
+    let mut read_buf = vec![0u8; STREAM_CHUNK_BYTES];
+    let mut pending: Vec<u8> = Vec::new();
+    let mut read_total: u64 = 0;
+    let mut written_total: u64 = 0;
+    let mut redactions: usize = 0;
+    let mut is_binary = false;
+    let secret_overlap = redactor.max_value_len().saturating_sub(1);
+
+    let emit = |bytes: &[u8], hasher: &mut Sha256Context, writer: &mut W, written: &mut u64| -> Result<(), SandboxError> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        hasher.update(bytes);
+        writer
+            .write_all(bytes)
+            .map_err(|error| SandboxError::Runtime(format!("write exported `{path}`: {error}")))?;
+        *written = written.saturating_add(bytes.len() as u64);
+        Ok(())
+    };
+
+    loop {
+        let n = reader
+            .read(&mut read_buf)
+            .map_err(|error| SandboxError::Runtime(format!("read `{path}`: {error}")))?;
+        if n == 0 {
+            break;
+        }
+        read_total = read_total.saturating_add(n as u64);
+        if read_total > max_bytes {
+            return Err(SandboxError::invalid(
+                "artifact_too_large",
+                format!("`{path}` exceeds the export limit of {max_bytes} bytes."),
+            ));
+        }
+        let chunk = &read_buf[..n];
+
+        if is_binary && redactor.is_empty() && pending.is_empty() {
+            emit(chunk, &mut hasher, writer, &mut written_total)?;
+            continue;
+        }
+
+        if !is_binary && chunk.contains(&0) {
+            is_binary = true;
+            if redactor.is_empty() && pending.is_empty() {
+                emit(chunk, &mut hasher, writer, &mut written_total)?;
+                continue;
+            }
+        }
+
+        pending.extend_from_slice(chunk);
+
+        if is_binary {
+            if redactor.is_empty() {
+                emit(&pending, &mut hasher, writer, &mut written_total)?;
+                pending.clear();
+            } else {
+                redactions += redactor.mask_bytes_in_place(&mut pending);
+                if pending.len() > secret_overlap {
+                    let cut = pending.len() - secret_overlap;
+                    emit(&pending[..cut], &mut hasher, writer, &mut written_total)?;
+                    pending.drain(..cut);
+                }
+            }
+            continue;
+        }
+
+        match std::str::from_utf8(&pending) {
+            Ok(_) => {
+                let cut = text_flush_cut(&pending, secret_overlap);
+                if cut > 0 {
+                    let segment = std::str::from_utf8(&pending[..cut]).expect("valid utf-8 prefix");
+                    let (scrubbed, hits) = redactor.text(segment);
+                    redactions += hits;
+                    emit(scrubbed.as_bytes(), &mut hasher, writer, &mut written_total)?;
+                    pending.drain(..cut);
+                }
+            }
+            Err(err) if err.error_len().is_none() => {
+                // Incomplete multi-byte UTF-8 sequence at end of chunk; flush up to valid_up_to.
+                let valid = err.valid_up_to();
+                let cut = text_flush_cut(&pending[..valid], secret_overlap);
+                if cut > 0 {
+                    let segment = std::str::from_utf8(&pending[..cut]).expect("valid utf-8 prefix");
+                    let (scrubbed, hits) = redactor.text(segment);
+                    redactions += hits;
+                    emit(scrubbed.as_bytes(), &mut hasher, writer, &mut written_total)?;
+                    pending.drain(..cut);
+                }
+            }
+            Err(_) => {
+                is_binary = true;
+                if redactor.is_empty() {
+                    emit(&pending, &mut hasher, writer, &mut written_total)?;
+                    pending.clear();
+                } else {
+                    redactions += redactor.mask_bytes_in_place(&mut pending);
+                    if pending.len() > secret_overlap {
+                        let cut = pending.len() - secret_overlap;
+                        emit(&pending[..cut], &mut hasher, writer, &mut written_total)?;
+                        pending.drain(..cut);
+                    }
+                }
+            }
+        }
+    }
+
+    if !pending.is_empty() {
+        if !is_binary {
+            if let Ok(text) = std::str::from_utf8(&pending) {
+                let (scrubbed, hits) = redactor.text(text);
+                redactions += hits;
+                emit(scrubbed.as_bytes(), &mut hasher, writer, &mut written_total)?;
+            } else {
+                redactions += redactor.mask_bytes_in_place(&mut pending);
+                emit(&pending, &mut hasher, writer, &mut written_total)?;
+            }
+        } else {
+            if !redactor.is_empty() {
+                redactions += redactor.mask_bytes_in_place(&mut pending);
+            }
+            emit(&pending, &mut hasher, writer, &mut written_total)?;
+        }
+    }
+
+    let digest = hasher.finish();
+    let hex: String = digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok((hex, written_total, redactions))
+}
+
+fn text_flush_cut(valid_utf8: &[u8], secret_overlap: usize) -> usize {
+    if let Some(pos) = valid_utf8.iter().rposition(|&b| b == b'\n') {
+        return pos + 1;
+    }
+    let keep = secret_overlap.max(TEXT_FALLBACK_OVERLAP_BYTES);
+    if valid_utf8.len() <= STREAM_CHUNK_BYTES || valid_utf8.len() <= keep {
+        return 0;
+    }
+    let mut cut = valid_utf8.len() - keep;
+    // Step back to a UTF-8 character boundary.
+    while cut > 0 && (valid_utf8[cut] & 0b1100_0000) == 0b1000_0000 {
+        cut -= 1;
+    }
+    cut
 }
 
 /// 32 random bytes as hex: a sandbox's pass.
@@ -1037,6 +1312,42 @@ fn collect_local(worktree: &Path, path: &str, total: &mut u64, out: &mut Vec<(St
     Ok(())
 }
 
+pub(super) fn export_local_file(
+    worktree: &Path,
+    path: &str,
+    dest: &Path,
+    max_bytes: u64,
+    redactor: &Redactor,
+) -> Result<ExportedFile, SandboxError> {
+    validate_export_request(path, max_bytes)?;
+    let root = worktree.canonicalize().map_err(|error| SandboxError::Runtime(error.to_string()))?;
+    let refused = |reason: &str| SandboxError::invalid("invalid_artifact_path", format!("`{path}` {reason}."));
+    let mut cursor = worktree.to_path_buf();
+    for part in path.split('/') {
+        cursor.push(part);
+        let meta = std::fs::symlink_metadata(&cursor).map_err(|_| refused("does not exist"))?;
+        if meta.file_type().is_symlink() {
+            return Err(refused("leaves the workspace or is a link"));
+        }
+    }
+    let meta = std::fs::symlink_metadata(&cursor).map_err(|_| refused("does not exist"))?;
+    if !meta.is_file() {
+        return Err(refused("is not a regular file"));
+    }
+    let resolved = cursor.canonicalize().map_err(|_| refused("does not exist"))?;
+    if !resolved.starts_with(&root) || resolved == root {
+        return Err(refused("leaves the workspace or is a link"));
+    }
+    if meta.len() > max_bytes {
+        return Err(SandboxError::invalid(
+            "artifact_too_large",
+            format!("`{path}` ({} bytes) exceeds the export limit of {max_bytes} bytes.", meta.len()),
+        ));
+    }
+    let mut file = std::fs::File::open(&resolved).map_err(|error| SandboxError::Runtime(error.to_string()))?;
+    stream_scrub_and_hash(&mut file, path, dest, max_bytes, redactor)
+}
+
 // ---------------------------------------------------------------------------
 // Local worktree
 
@@ -1089,6 +1400,7 @@ impl SandboxProvider for LocalWorktreeSandboxProvider {
             vm_isolated: Some(false),
             egress_enforced: false,
             checks,
+            capabilities: SandboxCapabilities::default(),
         })
     }
 
@@ -1131,6 +1443,11 @@ impl SandboxProvider for LocalWorktreeSandboxProvider {
 
     fn collect_artifacts(&self, handle: &SandboxHandle, paths: &[String]) -> Result<Vec<CollectedArtifact>, SandboxError> {
         self.with_live(handle, |sandbox| collect_local_artifacts(&sandbox.worktree, paths, &sandbox.redactor))
+    }
+
+    fn export_file(&self, handle: &SandboxHandle, path: &str, dest: &Path, max_bytes: u64) -> Result<ExportedFile, SandboxError> {
+        validate_export_request(path, max_bytes)?;
+        self.with_live(handle, |sandbox| export_local_file(&sandbox.worktree, path, dest, max_bytes, &sandbox.redactor))
     }
 
     /// A worktree shares the source repository's refs: the branch is already

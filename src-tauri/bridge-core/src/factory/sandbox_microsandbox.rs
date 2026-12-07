@@ -582,6 +582,12 @@ impl SandboxProvider for MicrosandboxProvider {
             vm_isolated: Some(true),
             egress_enforced: true,
             checks: Vec::new(),
+            capabilities: super::sandbox::SandboxCapabilities {
+                max_cpus: self.config.cpus,
+                max_memory_mib: super::sandbox::parse_memory_mib(&self.config.memory),
+                max_disk_gib: super::sandbox::DEFAULT_AUTO_DISK_GIB,
+                gpu: None,
+            },
         };
         if let Err(reason) = &self.host {
             report.checks.push(PreflightCheck::new("host_supported", false, reason.clone()));
@@ -663,6 +669,9 @@ impl SandboxProvider for MicrosandboxProvider {
             branch: task.branch.clone(),
             staging,
         };
+        let cpus = task.resources.as_ref().map_or(self.config.cpus, |res| res.cpus);
+        let memory = task.resources.as_ref().map_or_else(|| self.config.memory.clone(), |res| format!("{}M", res.memory_mib));
+        let max_duration = task.resources.as_ref().map_or_else(|| self.config.max_duration.clone(), |res| format!("{}s", res.max_wall_clock_secs));
         let mut args = vec![
             "create".to_string(),
             "--name".into(),
@@ -671,11 +680,11 @@ impl SandboxProvider for MicrosandboxProvider {
             "if-missing".into(),
             "--quiet".into(),
             "--cpus".into(),
-            self.config.cpus.to_string(),
+            cpus.to_string(),
             "--memory".into(),
-            self.config.memory.clone(),
+            memory,
             "--max-duration".into(),
-            self.config.max_duration.clone(),
+            max_duration,
             "--label".into(),
             MSB_LABEL.into(),
         ];
@@ -759,6 +768,41 @@ impl SandboxProvider for MicrosandboxProvider {
                 artifacts.push(scrubbed_artifact(rel.clone(), &bytes, &vm.redactor));
             }
             Ok(artifacts)
+        })
+    }
+
+    fn export_file(&self, handle: &SandboxHandle, path: &str, dest: &Path, max_bytes: u64) -> Result<super::sandbox::ExportedFile, SandboxError> {
+        super::sandbox::validate_export_request(path, max_bytes)?;
+        self.with_live(handle, |vm| {
+            let remote = format!("{MSB_WORKSPACE}/{path}");
+            let size = self.file_size(vm, &remote, path)?;
+            if size > max_bytes {
+                return Err(SandboxError::invalid(
+                    "artifact_too_large",
+                    format!("`{path}` ({size} bytes) exceeds the export limit of {max_bytes} bytes."),
+                ));
+            }
+            let staged = vm.staging.join(format!("export-{}", new_sandbox_id()?));
+            let result = self
+                .copy(vm, format!("{}:{remote}", vm.name), staged.to_string_lossy().to_string())
+                .and_then(|()| {
+                    let meta = std::fs::symlink_metadata(&staged)
+                        .map_err(|error| SandboxError::Runtime(format!("read the copied `{path}`: {error}")))?;
+                    if !meta.is_file() {
+                        return Err(SandboxError::invalid("invalid_artifact_path", format!("`{path}` is not a regular file.")));
+                    }
+                    if meta.len() > max_bytes {
+                        return Err(SandboxError::invalid(
+                            "artifact_too_large",
+                            format!("`{path}` exceeds the export limit of {max_bytes} bytes."),
+                        ));
+                    }
+                    let mut file = std::fs::File::open(&staged)
+                        .map_err(|error| SandboxError::Runtime(format!("open the copied `{path}`: {error}")))?;
+                    super::sandbox::stream_scrub_and_hash(&mut file, path, dest, max_bytes, &vm.redactor)
+                });
+            remove_staged(&staged);
+            result
         })
     }
 
