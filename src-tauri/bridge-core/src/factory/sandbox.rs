@@ -861,21 +861,44 @@ pub const MAX_BUNDLE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// `git clone` of the bundle would copy nothing, its one ref being outside
 /// `refs/heads`.
 pub(super) fn write_base_bundle(repo: &Path, base: &str, path: &Path) -> Result<(), SandboxError> {
+    write_base_bundle_within(repo, base, path, BUNDLE_TIMEOUT)
+}
+
+/// Packing or fsck-fetching a repository near the 2 GiB bundle cap takes
+/// minutes, not seconds.
+const BUNDLE_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// `write_base_bundle` with its own timeout. Any failure removes the
+/// bundle and git's lock file, which a killed git leaves behind.
+fn write_base_bundle_within(repo: &Path, base: &str, path: &Path, timeout: Duration) -> Result<(), SandboxError> {
+    let written = bundle_base_ref(repo, base, path, timeout);
+    if written.is_err() {
+        let mut lock = path.as_os_str().to_owned();
+        lock.push(".lock");
+        std::fs::remove_file(path).ok();
+        std::fs::remove_file(lock).ok();
+    }
+    written
+}
+
+fn bundle_base_ref(repo: &Path, base: &str, path: &Path, timeout: Duration) -> Result<(), SandboxError> {
     let refname = format!("refs/bridge-factory/{}", new_sandbox_id()?);
     let created = git(repo, &["update-ref", &refname, base], GIT_TIMEOUT)?;
     if !created.success() {
         return Err(SandboxError::Runtime(format!("git update-ref failed: {}", created.stderr_text())));
     }
     let target = path.to_string_lossy().to_string();
-    let bundled = git(repo, &["bundle", "create", "--quiet", &target, &refname], GIT_TIMEOUT);
+    let bundled = git(repo, &["bundle", "create", "--quiet", &target, &refname], timeout);
     git(repo, &["update-ref", "-d", &refname], GIT_TIMEOUT).ok();
     let bundled = bundled?;
+    if bundled.timed_out {
+        return Err(SandboxError::Runtime(format!("git bundle timed out after {} s", timeout.as_secs())));
+    }
     if !bundled.success() {
         return Err(SandboxError::Runtime(format!("git bundle failed: {}", bundled.stderr_text())));
     }
     let size = std::fs::metadata(path).map_err(|error| SandboxError::Runtime(error.to_string()))?.len();
     if size > MAX_BUNDLE_BYTES {
-        std::fs::remove_file(path).ok();
         return Err(SandboxError::invalid("repository_too_large", "The repository bundle is larger than 2 GiB."));
     }
     Ok(())
@@ -896,7 +919,7 @@ pub(super) fn fetch_bundled_branch(repo: &Path, bundle: &Path, branch: &TaskBran
     let fetched = git(
         repo,
         &["-c", "fetch.fsckObjects=true", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", &source, &refspec],
-        GIT_TIMEOUT,
+        BUNDLE_TIMEOUT,
     )?;
     if !fetched.success() {
         return Err(SandboxError::Runtime(format!("git fetch from the VM's bundle failed: {}", fetched.stderr_text())));

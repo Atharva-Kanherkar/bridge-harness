@@ -372,3 +372,35 @@ fn an_injected_secret_never_prints_its_value() {
 }
 
 use std::collections::BTreeSet;
+
+fn ref_at(repo: &Path, home: &Path, refname: &str) -> Option<String> {
+    let out = crate::factory::test_git::git(repo, home, &["rev-parse", "--verify", "--quiet", refname]);
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn hidden_refs(repo: &Path, home: &Path) -> String {
+    String::from_utf8_lossy(&crate::factory::test_git::git(repo, home, &["for-each-ref", "refs/bridge-factory"]).stdout).to_string()
+}
+
+#[test]
+fn a_failed_base_bundle_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, home, repo) = crate::factory::test_git::seed_repo(dir.path());
+    let base = ref_at(&repo, &home, "refs/heads/main").unwrap();
+    let path = dir.path().join("base.bundle");
+    let lock = dir.path().join("base.bundle.lock");
+    // A stale bundle from an earlier try, then a git killed at once.
+    std::fs::write(&path, "stale").unwrap();
+    let error = write_base_bundle_within(&repo, &base, &path, Duration::ZERO).unwrap_err();
+    assert!(error.to_string().contains("timed out"), "{error}");
+    assert!(!path.exists() && !lock.exists(), "no partial bundle or lock is left");
+    assert!(hidden_refs(&repo, &home).is_empty());
+    // An unknown base fails before git bundle runs, and also leaves nothing.
+    std::fs::write(&path, "stale").unwrap();
+    assert!(write_base_bundle(&repo, &"f".repeat(40), &path).is_err());
+    assert!(!path.exists());
+
+    write_base_bundle(&repo, &base, &path).unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() > 0);
+    assert_eq!(BUNDLE_TIMEOUT, Duration::from_secs(600));
+}
