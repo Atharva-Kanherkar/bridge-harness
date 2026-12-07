@@ -422,11 +422,24 @@ pub(crate) fn handle_connection(
         .expect("event forwarder spawns");
 
     // --- request loop ------------------------------------------------------
+    // Requests run on this thread, so a prewarm it asks for names this
+    // connection as its owner, and the connection's close stops it.
+    let owner = next_connection_owner();
+    bridge_core::chat_prewarm::set_thread_owner(Some(owner.clone()));
     let result = request_loop(core, state, &mut reader, &*writer, &closed);
+    bridge_core::chat_prewarm::set_thread_owner(None);
+    core.chat_prewarm.release_owner(core, &owner);
     closed.store(true, Ordering::SeqCst);
     writer.close();
     let _ = forwarder.join();
     result
+}
+
+/// A name for one connection, unique in this process: the owner of the
+/// prewarms it asks for.
+fn next_connection_owner() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    format!("connection-{}", NEXT.fetch_add(1, Ordering::SeqCst))
 }
 
 /// Enforce handshake-first: the first frame must be a `protocol/handshake`

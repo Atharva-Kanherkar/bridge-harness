@@ -205,3 +205,64 @@ fn lean_create_and_start_leave_send_path_latency_rows() -> TestResult {
     );
     running.stop()
 }
+
+/// A 1.88 client, which knows nothing of prewarm, still creates and starts
+/// a chat: the create needs no `reservedId`.
+#[test]
+fn a_client_before_prewarm_creates_and_starts_a_chat() -> TestResult {
+    let running = RunningDaemon::start()?;
+    let mut client = running.connect(bridge_protocol::handshake::PREWARM_CHAT_MINOR - 1)?;
+    let create = client.call(
+        "sessions/create_configured_chat_session",
+        Some(json!({
+            "workspaceId": null,
+            "overrides": {"target": {"kind": "direct"}},
+            "expectedRevision": {"application": 0, "project": 0},
+            "title": null,
+        })),
+    )?;
+    assert!(create.get("error").is_none(), "{create}");
+    let session_id = create["result"]["session"]["id"].as_str().ok_or("no session id")?;
+    let start = client.call("sessions/start_chat_session", Some(json!({"sessionId": session_id})))?;
+    assert!(start.get("error").is_none(), "{start}");
+    running.stop()
+}
+
+/// The prewarm methods validate their params against the contract, and a
+/// cancel of an id the daemon never issued does nothing.
+#[test]
+fn prewarm_methods_validate_their_params() -> TestResult {
+    let running = RunningDaemon::start()?;
+    let mut client = running.connect(bridge_protocol::PROTOCOL_VERSION.minor)?;
+    let invalid = |frame: &Value| frame["error"]["code"] == json!(-32602);
+    let missing = client.call("sessions/prewarm_chat", Some(json!({})))?;
+    assert!(invalid(&missing), "{missing}");
+    let unknown = client.call(
+        "sessions/prewarm_chat",
+        Some(json!({
+            "workspaceId": null,
+            "overrides": {},
+            "expectedRevision": {"application": 0, "project": 0},
+            "title": null,
+        })),
+    )?;
+    assert!(invalid(&unknown), "{unknown}");
+    let snake = client.call("sessions/cancel_chat_prewarm", Some(json!({"reserved_id": "r"})))?;
+    assert!(invalid(&snake), "{snake}");
+    let cancel = client.call("sessions/cancel_chat_prewarm", Some(json!({"reservedId": "never-issued"})))?;
+    assert_eq!(cancel["result"], json!({"cancelled": false}), "{cancel}");
+    // A reserved id the daemon never issued is ignored by the create.
+    let create = client.call(
+        "sessions/create_configured_chat_session",
+        Some(json!({
+            "workspaceId": null,
+            "overrides": {"target": {"kind": "direct"}},
+            "expectedRevision": {"application": 0, "project": 0},
+            "title": null,
+            "reservedId": "00000000-0000-4000-8000-000000000001",
+        })),
+    )?;
+    assert!(create.get("error").is_none(), "{create}");
+    assert_ne!(create["result"]["session"]["id"], "00000000-0000-4000-8000-000000000001");
+    running.stop()
+}

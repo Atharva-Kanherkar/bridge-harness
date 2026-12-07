@@ -1796,9 +1796,22 @@ async fn create_configured_chat(workspace_id: Option<String>, overrides:bridge_p
     tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
 #[tauri::command]
-async fn create_configured_chat_session(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatSessionResult, BridgeError> {
+async fn create_configured_chat_session(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, reserved_id:Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatSessionResult, BridgeError> {
     let core=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat_session(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat_session_reserved(&core,bridge_protocol::messages::CreateConfiguredChatSessionParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,reserved_id})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+}
+/// Answers at once; the warm spawn runs on the core's prewarm worker. The
+/// embedded host has one window, so it names no owner.
+#[tauri::command]
+async fn prewarm_chat(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, speed:Option<String>, reserved_id:Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PrewarmChatResult, BridgeError> {
+    let core=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move ||api::prewarm_chat(&core,&bridge_protocol::messages::PrewarmChatParams {workspace_id,overrides,expected_revision,tool_selection,speed,reserved_id},None)).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+}
+/// Stops a process: off the async runtime.
+#[tauri::command]
+async fn cancel_chat_prewarm(reserved_id:String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CancelChatPrewarmResult, BridgeError> {
+    let core=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move ||api::cancel_chat_prewarm(&core,&bridge_protocol::messages::CancelChatPrewarmParams {reserved_id})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
 #[tauri::command]
 async fn get_chat_settings(session_id:String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ChatSessionSettings, BridgeError> { api::get_chat_settings(state.inner(),&session_id) }
@@ -5198,6 +5211,8 @@ pub fn run() -> i32 {
             approve_auto_plan,
             revise_auto_plan,
             cancel_auto_run,
+            prewarm_chat,
+            cancel_chat_prewarm,
             voice_capabilities,
             voice_start,
             voice_append,
@@ -5460,6 +5475,13 @@ pub fn run() -> i32 {
             bridge_core::provider_usage::shutdown();
             if let Some(HostMode::Daemon(runtime)) = exit_host.get() {
                 runtime.shutdown();
+            }
+            // The embedded host's core is retired with the process: a warm
+            // chat process belongs to no chat yet, so nothing else stops it.
+            if let Some(HostMode::Embedded) = exit_host.get() {
+                if let Some(core) = app.try_state::<Arc<BridgeCore>>() {
+                    core.chat_prewarm.shutdown(core.inner());
+                }
             }
         }
     })
