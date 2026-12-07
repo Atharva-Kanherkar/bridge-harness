@@ -31,6 +31,17 @@ struct FakeMsb {
     blocker: Arc<Blocker>,
     /// `stat` fails as if the VM's agent were gone.
     stat_broken: bool,
+    /// What a copy out of the VM leaves on the host instead of the file, as
+    /// if the VM changed it after `stat`.
+    copy_as: Mutex<Option<CopyAs>>,
+}
+
+#[derive(Clone, Copy)]
+enum CopyAs {
+    /// A sparse file of this many bytes.
+    Bytes(u64),
+    /// A directory.
+    Dir,
 }
 
 /// A gate an `exec` waits at, to keep one VM's command running.
@@ -66,7 +77,7 @@ impl Blocker {
 impl FakeMsb {
     fn new(root: PathBuf) -> Self {
         std::fs::create_dir_all(&root).unwrap();
-        Self { root, calls: Mutex::default(), removed: Mutex::default(), fail_on: None, doctor_ok: true, blocker: Arc::default(), stat_broken: false }
+        Self { root, calls: Mutex::default(), removed: Mutex::default(), fail_on: None, doctor_ok: true, blocker: Arc::default(), stat_broken: false, copy_as: Mutex::default() }
     }
 
     fn vm_dir(&self, name: &str) -> PathBuf {
@@ -189,6 +200,17 @@ impl MsbCli for FakeMsb {
             "exec" => self.exec(&args),
             "copy" => {
                 let (from, to) = (self.endpoint(&args[2]), self.endpoint(&args[3]));
+                match *self.copy_as.lock().unwrap() {
+                    Some(CopyAs::Bytes(size)) => {
+                        std::fs::File::create(&to).unwrap().set_len(size).unwrap();
+                        return Ok(Self::ok(""));
+                    }
+                    Some(CopyAs::Dir) => {
+                        std::fs::create_dir_all(to.join("inner")).unwrap();
+                        return Ok(Self::ok(""));
+                    }
+                    None => {}
+                }
                 match std::fs::copy(&from, &to) {
                     Ok(_) => Self::ok(""),
                     Err(error) => Self::fail(&format!("copy {}: {error}", from.display())),
@@ -490,6 +512,37 @@ fn artifacts_must_be_files_inside_the_workspace() {
         assert_eq!(provider.collect_artifacts(&handle, &[bad.into()]).unwrap_err().code(), "invalid_artifact_path", "{bad}");
     }
     assert!(provider.collect_artifacts(&handle, &["../etc/passwd".into()]).is_err());
+    provider.teardown(&handle).unwrap();
+}
+
+#[test]
+fn caps_count_what_was_copied_and_nothing_is_left_in_staging() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, _, repo) = seed_repo(dir.path());
+    let msb = Arc::new(FakeMsb::new(dir.path().join("vms")));
+    let provider = provider(&msb);
+    let handle = provider.prepare(&task(Some(repo)), &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
+    sh(&provider, &handle, "for n in 1 2 3 4 5; do printf x > f$n.txt; done");
+    let staging = std::env::temp_dir().join(format!("bridge-msb-{}", handle.id));
+    let leftovers = || std::fs::read_dir(&staging).unwrap().filter_map(Result::ok).filter(|entry| entry.file_name().to_string_lossy().starts_with("artifact-")).count();
+
+    // Each file grew past the per-file cap after `stat` said one byte.
+    *msb.copy_as.lock().unwrap() = Some(CopyAs::Bytes(MAX_ARTIFACT_FILE_BYTES + 1));
+    assert_eq!(provider.collect_artifacts(&handle, &["f1.txt".into()]).unwrap_err().code(), "artifact_too_large");
+    // Five files of 41 MiB each, one byte each at `stat`: over the call cap.
+    *msb.copy_as.lock().unwrap() = Some(CopyAs::Bytes(41 * 1024 * 1024));
+    let five: Vec<String> = (1..=5).map(|n| format!("f{n}.txt")).collect();
+    let error = provider.collect_artifacts(&handle, &five).unwrap_err();
+    assert_eq!(error.code(), "artifact_too_large");
+    assert!(error.to_string().contains("together"), "{error}");
+    // Swapped for a directory between `stat` and the copy.
+    *msb.copy_as.lock().unwrap() = Some(CopyAs::Dir);
+    assert_eq!(provider.collect_artifacts(&handle, &["f1.txt".into()]).unwrap_err().code(), "invalid_artifact_path");
+    assert_eq!(leftovers(), 0, "no copied file or directory stays in staging");
+
+    *msb.copy_as.lock().unwrap() = None;
+    assert_eq!(provider.collect_artifacts(&handle, &five).unwrap().len(), 5);
+    assert_eq!(leftovers(), 0);
     provider.teardown(&handle).unwrap();
 }
 

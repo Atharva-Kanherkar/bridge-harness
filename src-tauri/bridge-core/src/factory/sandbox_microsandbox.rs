@@ -400,6 +400,36 @@ impl MicrosandboxProvider {
     }
 }
 
+/// A copied artifact's bytes: a regular file, read no further than the
+/// per-file cap.
+fn read_copied(local: &Path, rel: &str) -> Result<Vec<u8>, SandboxError> {
+    use std::io::Read as _;
+    let too_large = || SandboxError::invalid("artifact_too_large", format!("`{rel}` is larger than 50 MiB."));
+    let meta = std::fs::symlink_metadata(local).map_err(|error| SandboxError::Runtime(format!("read the copied `{rel}`: {error}")))?;
+    if !meta.is_file() {
+        return Err(SandboxError::invalid("invalid_artifact_path", format!("`{rel}` stopped being a file while it was copied.")));
+    }
+    if meta.len() > MAX_ARTIFACT_FILE_BYTES {
+        return Err(too_large());
+    }
+    let file = std::fs::File::open(local).map_err(|error| SandboxError::Runtime(format!("read the copied `{rel}`: {error}")))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_ARTIFACT_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|error| SandboxError::Runtime(format!("read the copied `{rel}`: {error}")))?;
+    if bytes.len() as u64 > MAX_ARTIFACT_FILE_BYTES {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+/// Removes whatever a copy left at `local`, file or directory.
+fn remove_staged(local: &Path) {
+    match std::fs::symlink_metadata(local) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(local).ok(),
+        Ok(_) => std::fs::remove_file(local).ok(),
+        Err(_) => None,
+    };
+}
+
 /// A failed call's stderr, scrubbed in full and then shortened.
 fn scrubbed_stderr(out: &ProcessOutput, redactor: &Redactor) -> String {
     let (text, _) = redactor.text(String::from_utf8_lossy(&out.stderr).trim());
@@ -576,17 +606,18 @@ impl SandboxProvider for MicrosandboxProvider {
                 if size > MAX_ARTIFACT_FILE_BYTES {
                     return Err(SandboxError::invalid("artifact_too_large", format!("`{rel}` is larger than 50 MiB.")));
                 }
-                total += size;
-                if total > MAX_ARTIFACT_CALL_BYTES {
+                if total.saturating_add(size) > MAX_ARTIFACT_CALL_BYTES {
                     return Err(SandboxError::invalid("artifact_too_large", "The artifacts are larger than 200 MiB together."));
                 }
                 let local = vm.staging.join(format!("artifact-{index}"));
-                self.copy(vm, format!("{}:{remote}", vm.name), local.to_string_lossy().to_string())?;
-                let bytes = std::fs::read(&local).map_err(|error| SandboxError::Runtime(error.to_string()));
-                std::fs::remove_file(&local).ok();
-                let bytes = bytes?;
-                if bytes.len() as u64 > MAX_ARTIFACT_FILE_BYTES {
-                    return Err(SandboxError::invalid("artifact_too_large", format!("`{rel}` is larger than 50 MiB.")));
+                let copied = self.copy(vm, format!("{}:{remote}", vm.name), local.to_string_lossy().to_string()).and_then(|()| read_copied(&local, rel));
+                remove_staged(&local);
+                let bytes = copied?;
+                // The file may have grown between `stat` and the copy: the
+                // cap counts what actually arrived.
+                total = total.saturating_add(bytes.len() as u64);
+                if total > MAX_ARTIFACT_CALL_BYTES {
+                    return Err(SandboxError::invalid("artifact_too_large", "The artifacts are larger than 200 MiB together."));
                 }
                 artifacts.push(scrubbed_artifact(rel.clone(), &bytes, &vm.redactor));
             }
