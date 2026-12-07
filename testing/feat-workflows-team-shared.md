@@ -110,6 +110,23 @@ optional `owner` and `readOnly`.
   everything it pushes to a team itself (a writer's edit), and ignores them on every pulled shared
   record, so a shared payload can never create a grant on any side. Personal owners still accept
   them.
+- **Who may share (review fix).** Sharing a workflow is offered and allowed only into a team the
+  person may write (`can_write_owner` after a fresh `/me`: a team admin, or an owner or admin of
+  its organization), so whoever shares can always edit and remove what they shared. Anyone else is
+  refused before any upload with `orgs::SHARE_NEEDS_WRITE` ("Only a team admin can share
+  workflows with this team."), and Bridge Cloud refuses a `workflow` share from a person without
+  write in the team with `role_required`, whatever `share_requires_approval` says. The Workflows
+  page offers Share only when the person can write at least one team, and its dialog lists only
+  those teams. Taste rules keep `records:share`'s rules unchanged.
+- **Sharing again updates the team's copy (review fix).** When the team already holds a `workflow`
+  record whose `shared_from` names this person's personal owner and this workflow
+  (`shared_from.record_id`), sharing pushes the current definition (no grants, `shared_from` kept)
+  to that record at the revision this Mac mirrored instead of making a new one, and answers its
+  id. Nothing is pushed when the stripped definition equals the mirrored one. A copy this Mac has
+  not pulled yet cannot be seen, so a share from two Macs within one pass can still make two
+  records; deleting one (below) cleans that up. A rate limit on shares is not added: the
+  update-instead-of-copy rule removes the repeat-click case, and the cloud's request limits
+  still apply.
 - **Refusals before any request.** Sharing needs Workflows sync on, a personal workflow (a team's
   copy cannot be shared again) and the existing portability refusals, worded "cannot be shared"
   (a project-bound workflow is refused). Cloud refusals map like the taste-rule path
@@ -123,15 +140,36 @@ optional `owner` and `readOnly`.
   removed record or a forgotten owner deletes the copy like `delete_synced_workflow`, stopping
   its live runs. Personal sync never gathers a shared workflow, a personal tombstone never removes
   one, and a record whose id is held here by another owner is left alone.
+- **Unchanged edits push nothing (review fix).** A writer's save whose stripped definition equals
+  the mirrored payload's (an edit that only touched `alwaysAllow`, which is dropped) makes no
+  request and writes no team revision.
 - **Editing.** For a member the definition is read-only: `save` refuses with
   `workflows::SHARED_READ_ONLY`. A writer (`can_write_owner`, and not locked) edits through
   `cloud_sync::edit_shared_workflow`, which pushes the new definition (no grants, `shared_from`
   kept) to the team owner at the revision this Mac saw, then applies it locally through the same
-  reconcile; editing approves it for nobody. Deleting a shared workflow here is refused for
-  everyone (`SHARED_NOT_DELETABLE`): turn it off or leave the team. Approving, enabling and
+  reconcile; editing approves it for nobody. Deleting it follows the same rule (see "Deleting a
+  shared workflow" below): a writer removes it for the team, a member is refused
+  (`SHARED_NOT_DELETABLE`: turn it off or leave the team). Approving, enabling and
   "always allow" stay per person and are always allowed for a member.
-- **Open for step 3.** Shared copies are not hidden from a second person signing in on the same
-  Mac; the membership refresh before every run (T9) is what stops them running.
+- **Deleting a shared workflow (review fix).** A person who may write its owner
+  (`can_write_owner`, and the record is not locked) deletes it for the whole team: Bridge pushes
+  a tombstone for the record at the revision this Mac saw, then drops the mirrored record and
+  the local copy through the reconcile, stopping its live runs. Every other member's next pass
+  removes their copy the same way. A member's delete stays refused with `SHARED_NOT_DELETABLE`
+  (Bridge Cloud refuses their tombstone on role too). This replaces "refused for everyone".
+- **Who sees a shared copy on this Mac (review fix, replaces "open for step 3").** A team or
+  org workflow is visible and usable only while someone is signed in and that signed-in
+  person's cached owner list (`sync_owners`, refreshed by every `/me`) holds its owner. Signed
+  out, or with a different person signed in (whose list lacks the owner), it is absent from
+  `list_workflows`, `get_workflow` and `list_workflow_runs`, and approving, enabling, running
+  (manual, schedule, event), "always allow", revoking and `copy_workflow_to_personal` refuse it
+  as not existing. Its rows stay in the database, so a sign-out and sign-in of the same person
+  loses no run history, and `drop_departed` still deletes it when that person's `/me` no longer
+  lists the owner. A pass that ends at `Idle::SignedOut` therefore leaves no team definition
+  usable, without a request. Rejected: deleting every shared copy on sign-out, which would cost
+  a member their run history on every sign-out, and a deprovisioned session cannot run or copy
+  one anyway. A badge whose owner the cached list lacks reads `Team` or `Org`, never the raw
+  owner id.
 
 ## Step 3 decisions (removing a member)
 
@@ -140,15 +178,28 @@ optional `owner` and `readOnly`.
   again), after the plan check and before the connector check and the slot, so it is the last
   thing before an agent can start. A personal workflow (`cloud_owner_id` null) returns at once:
   no token, no request. For a shared one it calls `cloud_sync::orgs::membership_refusal`, which
-  asks `/v1/me` the way a shared taste edit does (`Session::open`, `me`, `sync_owners`, under
-  `sync.exclusive()`), on the run's own thread with the store unlocked. `sync_owners` refreshes
-  the owner list and runs `drop_departed`, so a removal found here also deletes the copy at once.
+  asks `/v1/me` on the run's own thread with the store unlocked.
+- **The check is short and does not block sync (review fix).** The `/me` request uses an 8 s
+  timeout (connect 5 s), not the pass's 30 s, and is made without `sync.exclusive()`: the sync
+  lock is taken only for the database write that refreshes the owner list (`sync_owners`), so a
+  slow cloud never holds the share dialog, the owners list or a pass behind a run. An
+  unreachable cloud or a 429/5xx answer is asked once more after 1 s before the run fails, so
+  one blip does not skip a daily run.
 - **Fails closed, once.** The run starts only when `/me` lists the owner as a team or org of the
   signed-in person. Otherwise it is settled `failed` with `failure_code = "membership_unconfirmed"`
   and a summary that says why (signed out, no address, offline, a cloud error, a refused sign-in,
-  someone else signed in, or "You are no longer a member of ..."). It is not retried; the next
-  trigger asks again. If the refresh already deleted the copy, the run went with it. T6 (no
-  shared run while signed out) is this check.
+  someone else signed in, or "You are no longer a member of ..."). It is not retried beyond the
+  one retry above; the next trigger asks again. T6 (no shared run while signed out) is this
+  check.
+- **Settled before the copy goes (review fix).** When `/me` answers but no longer lists the owner,
+  the run is settled `failed` (`membership_unconfirmed`, "You are no longer a member of <team>")
+  and published, carrying the whole run, before `sync_owners` runs `drop_departed`, which then
+  deletes the copy with its runs. The open run view keeps the last run it was sent, so the
+  person reads the failure and its sentence, and when the workflow disappears (a
+  `workflows/changed` after which `list_workflows` no longer holds it) it says the workflow is no
+  longer on this Mac and offers no Stop, Continue in chat or approval actions. The run is not
+  kept in the database: T7 is unchanged (history stays on the runner's Mac and never syncs) and
+  the "deleted, not switched off" cost below stands.
 - **Deleted, not switched off.** A forgotten owner's workflows are deleted with their runs,
   effects and private folder, and their live sessions are stopped after commit, as step 2 does
   for a removed record. A switched-off copy (`owner_left`) was rejected: it would keep the team's
@@ -159,8 +210,10 @@ optional `owner` and `readOnly`.
   reconciles workflows too, so it keeps no team workflow either.
 - **`drop_departed` with every collection off.** A pass with nothing on still returns before any
   request (`Idle::NothingOn`) unless the signed-in person has team data here
-  (`cloud_sync::store::has_team_data`: a team or org owner cached for them, a mirrored shared
-  record, or a shared memory, rule or workflow). Then it asks `/v1/me` only (no device
+  (`cloud_sync::store::has_team_data`: a team or org owner cached or synced for them, or a
+  mirrored shared record, shared memory or shared workflow of one of those owners; review fix:
+  every check is scoped to the person, so another person's leftover team data on this Mac makes
+  no request for someone who never joined a team). Then it asks `/v1/me` only (no device
   registration, no managed-account gate, no pull or push), runs `drop_departed`, and answers
   `Synced`, so the worker comes back on the normal 5-minute timer. This narrows the "no
   collection on: no request" rule of `feat-cloud-sync.md` for team members only: signed out, no
@@ -172,16 +225,18 @@ optional `owner` and `readOnly`.
 
 - **Badge.** A shared workflow shows `Team · <name>` or `Org · <name>` in the list and on its
   detail, drawn like a shared taste rule's badge. A personal workflow shows none.
-- **Read-only and deleting.** `readOnly` hides Edit. Delete is hidden on every shared workflow,
-  writers included, because core refuses it for everyone (`SHARED_NOT_DELETABLE`). "Copy to
-  personal" is offered on every shared workflow; it calls `copy_workflow_to_personal` and opens
-  the copy, which is the person's own, unapproved and without grants.
+- **Read-only and deleting.** `readOnly` hides Edit. Delete is shown on a shared workflow only
+  when it is not `readOnly` (a writer), and its dialog says it removes the workflow from the team
+  for every member; a member sees no Delete. "Copy to personal" is offered on every shared
+  workflow; it calls `copy_workflow_to_personal` and opens the copy, which is the person's own,
+  unapproved and without grants.
 - **Approval wording.** On a shared workflow the button reads "Approve for me", and the detail
   says that approving it is for that person only. Whether it shows is decided by `approvedByMe`
   (`approved` only for an older daemon). "Always allowed by you" lists `myAlwaysAllow` only; a
   definition's `alwaysAllow` is never shown. Each listed tool has a small remove control that calls
   `revoke_always_allow`.
-- **Share with team.** Offered on a personal workflow when the person is in at least one team.
+- **Share with team.** Offered on a personal workflow when the person can write at least one team
+  (team admin, or owner or admin of its organization); the dialog lists only those teams.
   The teams are read (`sync/list_cloud_owners`) only while Workflows sync is on, so with sync off
   the page asks Bridge Cloud nothing. A dialog picks the team. Refusals show as one plain
   sentence: core's sentence as written, the portability reason kept whole ("cannot be shared: it
@@ -215,6 +270,11 @@ optional `owner` and `readOnly`.
 | 13 | A pulled personal record that adds a grant lapses this person's approval on this Mac and the grant skips no card until re-approved; one that removes a grant removes it, approval kept. | Rust |
 | 14 | A saved revision (local or pulled, personal or team) that takes a tool's write away deletes every person's grant for it; a push filters `always_allow` to writable tools; a pulled record with stale entries applies the rest. | Rust |
 | 15 | `revoke_always_allow` removes only the caller's grant and logs a personal workflow; the detail page's remove control calls it. | Rust (bridged) + Vitest (jsdom) |
+| 16 | A removed member's run is settled `failed` with the membership sentence and published before `drop_departed` deletes the copy; the open run view keeps it and says the workflow left this Mac. | Rust + Vitest (jsdom) |
+| 17 | Sharing again updates the team's existing copy (no push when unchanged); a member without write is refused before any upload and is offered no Share; a writer's delete pushes a tombstone and removes the copy, a member's is refused. | Rust + Cloud vitest + Vitest (jsdom) |
+| 18 | Signed out, or another person signed in: shared copies are not listed, cannot be read, run or copied; the same person signing in again sees them with their runs. A badge without a cached owner reads `Team`. | Rust |
+| 19 | The membership check makes its request without the sync lock, uses a short timeout, and retries an unreachable cloud once. | Rust |
+| 20 | A writer's edit that leaves the stripped definition unchanged makes no push; `has_team_data` ignores another person's team data. | Rust |
 
 Before the PR: `cargo mutants` on `workflow_run.rs`, `workflows.rs` and
 `cloud_sync/workflows.rs`, and a fuzz target over shared workflow payloads and grant lookups.
