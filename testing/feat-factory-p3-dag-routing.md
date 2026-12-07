@@ -43,13 +43,15 @@ Models propose; Rust decides what runs, where, and whether it may spend.
   conflict with itself. It pushes with `--force-with-lease` so a push that
   raced it fails instead of clobbering. It retargets the pull request after
   the push, through the outbox.
-- **Budgets are checked before a turn, spent after it.** A turn may overshoot;
-  the next one is refused. Scopes: run and initiative (lifetime), and team,
-  organization and project limits (calendar month, UTC). Dimensions: USD,
-  tokens (input plus output), wall-clock runtime.
-- **An unpriced model never runs under a USD budget.** If no rate or price
-  override is known for the routed model and any USD limit applies, the turn
-  is refused, the run pauses and a `budget_unpriced` card asks a person.
+- **Budgets are observe-only for now (checked before a turn, spent after it).**
+  Scopes: run and initiative (lifetime), and team, organization and project
+  limits (calendar month, UTC). Dimensions: USD, tokens (input plus output),
+  wall-clock runtime. Reaching a limit or routing an unpriced model under a
+  USD limit logs a `budget_exceeded` / `budget_unpriced` audit event
+  (`enforced: false`) and a system task log line without blocking the turn,
+  pausing the run, or opening a decision card. Billing-aware hard gating
+  (separating subscriptions, local models, and metered API keys) is deferred
+  to a dedicated follow-up.
 - **Team, organization and project limits are rows in
   `factory_scope_limits`.** Syncing them from Bridge Cloud belongs to #1364
   and #1365. This PR reads them and has a store call to set them; no RPC
@@ -118,22 +120,20 @@ Models propose; Rust decides what runs, where, and whether it may spend.
   resolves the saved profile (with its fallback) or refuses with
   `no_profile` when none is configured.
 
-### Budget gate (`factory/budget.rs`)
+### Budget observation (`factory/budget.rs`)
 
 - `check(scopes)` is pure: the first scope, in the order run, initiative,
   team, organization, project, whose spend has reached a limit in any
-  dimension refuses with `{scope, dimension, limit, spent}`.
-- `begin_turn(run, task, stage)`: refuses unless the run is running; routes
-  the stage; refuses an unpriced model under any USD limit; checks every
-  scope. A refusal pauses the run as `system:budget`, opens one
-  `budget_exceeded` (or `budget_unpriced`) decision card if none is open,
-  audits `budget_exceeded`, and returns `budget_exceeded`. Otherwise it
-  returns a permit naming the turn, stage and routed profile.
+  dimension reports `{scope, dimension, limit, spent}`.
+- `begin_turn(run, task, stage)`: refuses unless the run is running, any
+  active lease is held, the task is live, and the stage routes to a model.
+  Configured budgets and unpriced-model USD checks run in observe-only mode:
+  a breach logs a `budget_exceeded` or `budget_unpriced` audit event
+  (`enforced: false`) and a `system` task log line without pausing the run,
+  opening a card, or refusing the permit.
 - `finish_turn(permit, usage)` prices the usage with `usage_pricing`, writes
   one `factory_spend` row, and adds to the task, run and initiative counters
   in one transaction. The same turn twice is counted once.
-- Exhaustion by tokens or USD blocks the next `begin_turn` before any model
-  is called; a resumed run whose budget is still exhausted pauses again.
 
 ### Integrator (`factory/integrator.rs`)
 
@@ -205,13 +205,14 @@ Models propose; Rust decides what runs, where, and whether it may spend.
   `head_missing`; spend ceil to cents.
 - `routing_tests.rs`: every stage's purpose; resolution against saved
   profiles; `no_profile`.
-- `budget_tests.rs`: each scope and dimension refuses; order of scopes;
-  monthly window; unpriced model; pause, one card, audit; `finish_turn`
-  idempotent; exhaustion blocks the next turn; resume then re-pause.
+- `budget_tests.rs`: each scope and dimension detected by `check`; order of
+  scopes; monthly window; observe-only `budget_exceeded` and
+  `budget_unpriced` audit + task log without pausing or opening cards;
+  `finish_turn` idempotent; paused run still refused.
 - `integrator_tests.rs`: plans for merge, base advance and head change; real
   git rebase through a local worktree sandbox after a squash merge;
-  conflict resolved on the second attempt; retry exhaustion; a budget
-  refusal mid-resolution; push raced by another push fails safely.
+  conflict resolved on the second attempt; retry exhaustion; observe-only
+  budget breach mid-resolution; push raced by another push fails safely.
 - `scheduler_tests.rs`: the issue's acceptance 1 and 2 end to end with a
   simulated builder: both roots inside `build` at once, the child stacked on
   the verified parent, parent merge, rebase, retarget, re-verification

@@ -1,10 +1,10 @@
 use super::*;
-use crate::factory::machine::{AutonomyTier, RunStage};
+use crate::factory::machine::{AutonomyTier, RunCommand, RunStage};
 use crate::factory::routing::tests::{catalog, configured};
 use crate::factory::store::tests::{agent, at, blueprint_reply, person, solo};
 use crate::factory::store::{
     approve_blueprint, create_initiative, get_run, list_audit_events, list_decisions, list_tasks, record_blueprint, schedule, start_run,
-    transition_task, StartRun,
+    task_log, transition_task, StartRun,
 };
 use bridge_protocol::messages::{FactoryRun, FactoryTask};
 
@@ -186,55 +186,63 @@ fn usage_must_add_up() {
 }
 
 #[test]
-fn exhausting_tokens_blocks_the_next_turn_pauses_once_and_pauses_again_after_a_resume() {
+fn exhausting_tokens_logs_without_blocking_pausing_or_opening_a_card() {
     let db = configured();
     let pricing = priced(&db);
     let (run, task) = run_with(&db, Budgets { tokens: Some(1_000), ..Budgets::default() });
     spend(&db, &pricing, &run, &task, usage(600, 500, 10), at(3));
 
-    let error = begin(&db, &pricing, &run, &task, at(4)).unwrap_err();
-    assert!(
-        matches!(error, FactoryError::BudgetExceeded { scope: FactoryBudgetScope::Run, dimension: FactoryBudgetDimension::Tokens, limit: 1_000, spent: 1_100 }),
-        "{error:?}"
-    );
-    assert_eq!(error.to_string(), "This run reached its run token budget: 1100 tokens of 1000 tokens.");
-    let paused = get_run(&db, &solo(), &run.id).unwrap().unwrap();
-    assert_eq!(paused.overlay, RunOverlay::Paused);
-    assert_eq!(cards(&db, &run, CARD_BUDGET_EXCEEDED), 1);
-    let card = list_decisions(&db, &solo(), &run.id).unwrap().remove(0);
-    assert_eq!(card.task_id.as_deref(), Some(task.id.as_str()));
-    assert!(card.question.contains("paused before its next model turn"), "{}", card.question);
+    let permit = begin(&db, &pricing, &run, &task, at(4)).unwrap();
+    assert_eq!(permit.model, "standard-model");
+    let still_running = get_run(&db, &solo(), &run.id).unwrap().unwrap();
+    assert_eq!(still_running.overlay, RunOverlay::Running);
+    assert_eq!(cards(&db, &run, CARD_BUDGET_EXCEEDED), 0);
     let events = list_audit_events(&db, &solo(), Some(&run.id)).unwrap();
-    let kinds: Vec<&str> = events.iter().rev().take(3).map(|event| event.event_kind.as_str()).collect();
-    assert_eq!(kinds, ["decision_created", "run_paused", "budget_exceeded"]);
-    assert_eq!(events.iter().rev().nth(1).unwrap().actor_id, "system:budget");
+    let observed = events.last().unwrap();
+    assert_eq!(observed.event_kind, "budget_exceeded");
+    assert_eq!(observed.actor_id, "system:budget");
+    assert!(observed.payload_json.contains(r#""enforced":false"#), "{}", observed.payload_json);
+    assert!(observed.payload_json.contains(r#""scope":"run""#), "{}", observed.payload_json);
+    assert!(observed.payload_json.contains(r#""dimension":"tokens""#), "{}", observed.payload_json);
+    assert!(observed.payload_json.contains(r#""limit":1000"#), "{}", observed.payload_json);
+    assert!(observed.payload_json.contains(r#""spent":1100"#), "{}", observed.payload_json);
+    let log = task_log(&db, &solo(), &task.id, 0, 50).unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].stream, FactoryLogStream::System);
+    assert_eq!(log[0].text, "This run reached its run token budget: 1100 tokens of 1000 tokens. (observe-only)");
 
-    // Paused: refused before any budget is read, and audited.
-    assert_eq!(begin(&db, &pricing, &run, &task, at(5)).unwrap_err().code(), "run_not_running");
-    // A person resumes without raising it: the next turn pauses it again,
-    // under the same open card.
-    store::apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Resume, at(6)).unwrap();
-    assert_eq!(begin(&db, &pricing, &run, &task, at(7)).unwrap_err().code(), "budget_exceeded");
-    assert_eq!(get_run(&db, &solo(), &run.id).unwrap().unwrap().overlay, RunOverlay::Paused);
-    assert_eq!(cards(&db, &run, CARD_BUDGET_EXCEEDED), 1);
+    // A manually paused run is still refused before any budget is read, and audited.
+    store::apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Pause, at(5)).unwrap();
+    assert_eq!(begin(&db, &pricing, &run, &task, at(6)).unwrap_err().code(), "run_not_running");
     store::verify_audit_chain(&db, &solo().owner_id).unwrap();
 }
 
 #[test]
-fn exhausting_usd_or_runtime_blocks_the_next_turn() {
+fn exhausting_usd_or_runtime_logs_without_blocking_the_next_turn() {
     let db = configured();
     let pricing = priced(&db);
     let (run, task) = run_with(&db, Budgets { usd_cents: Some(1), ..Budgets::default() });
     spend(&db, &pricing, &run, &task, usage(2_000, 2_000, 10), at(3));
-    let error = begin(&db, &pricing, &run, &task, at(4)).unwrap_err();
-    assert!(matches!(error, FactoryError::BudgetExceeded { dimension: FactoryBudgetDimension::Usd, limit: 10_000, spent: 10_000, .. }), "{error:?}");
-    assert_eq!(error.to_string(), "This run reached its run spend budget: $0.01 of $0.01.");
+    assert!(begin(&db, &pricing, &run, &task, at(4)).is_ok());
+    assert_eq!(get_run(&db, &solo(), &run.id).unwrap().unwrap().overlay, RunOverlay::Running);
+    let event = list_audit_events(&db, &solo(), Some(&run.id)).unwrap().pop().unwrap();
+    assert_eq!(event.event_kind, "budget_exceeded");
+    assert!(event.payload_json.contains(r#""dimension":"usd""#), "{}", event.payload_json);
+    assert!(event.payload_json.contains(r#""limit":10000"#), "{}", event.payload_json);
+    assert!(event.payload_json.contains(r#""spent":10000"#), "{}", event.payload_json);
+    assert!(event.payload_json.contains(r#""enforced":false"#), "{}", event.payload_json);
 
     let (run, task) = run_with(&db, Budgets { runtime_seconds: Some(60), ..Budgets::default() });
     spend(&db, &pricing, &run, &task, usage(1, 1, 59_999), at(3));
+    let before = list_audit_events(&db, &solo(), Some(&run.id)).unwrap().len();
     assert!(begin(&db, &pricing, &run, &task, at(4)).is_ok(), "a millisecond left");
+    assert_eq!(list_audit_events(&db, &solo(), Some(&run.id)).unwrap().len(), before);
     spend(&db, &pricing, &run, &task, usage(1, 1, 1), at(5));
-    assert!(matches!(begin(&db, &pricing, &run, &task, at(6)).unwrap_err(), FactoryError::BudgetExceeded { dimension: FactoryBudgetDimension::Runtime, .. }));
+    assert!(begin(&db, &pricing, &run, &task, at(6)).is_ok());
+    let event = list_audit_events(&db, &solo(), Some(&run.id)).unwrap().pop().unwrap();
+    assert_eq!(event.event_kind, "budget_exceeded");
+    assert!(event.payload_json.contains(r#""dimension":"runtime""#), "{}", event.payload_json);
+    assert!(event.payload_json.contains(r#""enforced":false"#), "{}", event.payload_json);
 }
 
 #[test]
@@ -245,9 +253,11 @@ fn an_initiative_budget_spans_its_runs() {
     let (one, a) = run_in(&db, &initiative.id, Budgets::default());
     let (two, b) = run_in(&db, &initiative.id, Budgets::default());
     spend(&db, &pricing, &one, &a, usage(6_000, 1_000, 10), at(3));
-    let error = begin(&db, &pricing, &two, &b, at(4)).unwrap_err();
-    assert!(matches!(error, FactoryError::BudgetExceeded { scope: FactoryBudgetScope::Initiative, .. }), "{error:?}");
-    assert_eq!(get_run(&db, &solo(), &two.id).unwrap().unwrap().overlay, RunOverlay::Paused);
+    assert!(begin(&db, &pricing, &two, &b, at(4)).is_ok());
+    assert_eq!(get_run(&db, &solo(), &two.id).unwrap().unwrap().overlay, RunOverlay::Running);
+    let event = list_audit_events(&db, &solo(), Some(&two.id)).unwrap().pop().unwrap();
+    assert_eq!(event.event_kind, "budget_exceeded");
+    assert!(event.payload_json.contains(r#""scope":"initiative""#), "{}", event.payload_json);
 }
 
 #[test]
@@ -266,11 +276,14 @@ fn team_org_and_project_limits_count_this_month_only() {
     assert_eq!(budgets[2].spent.tokens, 0);
     assert_eq!(budgets[0].spent.tokens, 1_800, "the run's own budget is for its whole life");
     spend(&db, &pricing, &run, &task, usage(500, 500, 10), at(4));
-    let error = begin(&db, &pricing, &run, &task, at(5)).unwrap_err();
-    assert!(matches!(error, FactoryError::BudgetExceeded { scope: FactoryBudgetScope::Project, spent: 1_000, .. }), "{error:?}");
+    assert!(begin(&db, &pricing, &run, &task, at(5)).is_ok());
+    let event = list_audit_events(&db, &solo(), Some(&run.id)).unwrap().pop().unwrap();
+    assert_eq!(event.event_kind, "budget_exceeded");
+    assert!(event.payload_json.contains(r#""scope":"project""#), "{}", event.payload_json);
+    assert!(event.payload_json.contains(r#""spent":1000"#), "{}", event.payload_json);
 
     // The owner as a team, and its organization, the same way.
-    for (kind, id, scope) in [(FactoryScopeKind::Team, "owner-solo", FactoryBudgetScope::Team), (FactoryScopeKind::Org, "org-1", FactoryBudgetScope::Org)] {
+    for (kind, id, scope_name) in [(FactoryScopeKind::Team, "owner-solo", "team"), (FactoryScopeKind::Org, "org-1", "org")] {
         let db = configured();
         let pricing = priced(&db);
         // Same owner as `solo()`, managed by org-1.
@@ -281,24 +294,34 @@ fn team_org_and_project_limits_count_this_month_only() {
         let cap = store::ScopeLimits { budget_usd_cents: Some(1), ..Default::default() };
         store::set_scope_limits(&db, &managed, kind, id, &cap, &person(), at(2)).unwrap();
         spend(&db, &pricing, &run, &task, usage(10_000, 0, 10), at(3));
-        let error = begin(&db, &pricing, &run, &task, at(4)).unwrap_err();
-        assert!(matches!(error, FactoryError::BudgetExceeded { scope: s, .. } if s == scope), "{kind}: {error:?}");
+        assert!(begin(&db, &pricing, &run, &task, at(4)).is_ok());
+        let event = list_audit_events(&db, &solo(), Some(&run.id)).unwrap().pop().unwrap();
+        assert_eq!(event.event_kind, "budget_exceeded", "{kind}");
+        assert!(event.payload_json.contains(&format!(r#""scope":"{scope_name}""#)), "{kind}: {}", event.payload_json);
     }
 }
 
 #[test]
-fn an_unpriced_model_never_runs_under_a_usd_budget() {
+fn an_unpriced_model_under_a_usd_budget_is_observed_without_blocking() {
     let db = configured();
     let pricing = Pricing::load(&db).unwrap();
     let (run, task) = run_with(&db, Budgets { usd_cents: Some(500), ..Budgets::default() });
-    let error = begin(&db, &pricing, &run, &task, at(3)).unwrap_err();
-    assert_eq!(error.code(), "budget_unpriced");
-    assert!(error.to_string().contains("standard-model"), "{error}");
-    assert_eq!(get_run(&db, &solo(), &run.id).unwrap().unwrap().overlay, RunOverlay::Paused);
-    assert_eq!(cards(&db, &run, CARD_BUDGET_UNPRICED), 1);
-    // With no USD limit anywhere, an unpriced model may run: tokens still count.
+    assert!(begin(&db, &pricing, &run, &task, at(3)).is_ok());
+    assert_eq!(get_run(&db, &solo(), &run.id).unwrap().unwrap().overlay, RunOverlay::Running);
+    assert_eq!(cards(&db, &run, CARD_BUDGET_UNPRICED), 0);
+    let event = list_audit_events(&db, &solo(), Some(&run.id)).unwrap().pop().unwrap();
+    assert_eq!(event.event_kind, "budget_unpriced");
+    assert!(event.payload_json.contains(r#""model":"standard-model""#), "{}", event.payload_json);
+    assert!(event.payload_json.contains(r#""enforced":false"#), "{}", event.payload_json);
+    let log = task_log(&db, &solo(), &task.id, 0, 50).unwrap();
+    assert_eq!(log.len(), 1);
+    assert!(log[0].text.contains("standard-model"), "{}", log[0].text);
+
+    // With no USD limit anywhere, an unpriced model logs nothing.
     let (free, task) = run_with(&db, Budgets { tokens: Some(1_000), ..Budgets::default() });
+    let before = list_audit_events(&db, &solo(), Some(&free.id)).unwrap().len();
     assert!(begin(&db, &pricing, &free, &task, at(4)).is_ok());
+    assert_eq!(list_audit_events(&db, &solo(), Some(&free.id)).unwrap().len(), before);
 }
 
 #[test]

@@ -246,33 +246,31 @@ fn when_the_parent_merges_the_child_is_retargeted_rebased_and_verified_again() {
 }
 
 #[test]
-fn a_budget_stop_leaves_the_task_running_and_a_resumed_run_builds_it_again() {
+fn a_budget_breach_is_logged_without_pausing_and_a_paused_run_waits_for_resume() {
     let world = World::new(&[("a", &[])], Vec::new());
     let none = ScopeLimits { budget_tokens: Some(0), ..ScopeLimits::default() };
     set_scope_limits(&world.db(), &solo(), FactoryScopeKind::Team, &solo().owner_id, &none, &person(), world.now()).unwrap();
 
-    let stopped = world.tick();
-    let a = world.task("a");
-    assert_eq!(stopped.lanes_started, std::slice::from_ref(&a.id));
-    assert_eq!(a.state, TaskState::Running, "a stop is not a failure");
-    let run = get_run(&world.db(), &solo(), &world.run.id).unwrap().unwrap();
-    assert_eq!(run.overlay, FactoryRunOverlay::Paused);
-    let cards = list_decisions(&world.db(), &solo(), &world.run.id).unwrap();
-    assert_eq!(cards.iter().filter(|card| card.kind == budget::CARD_BUDGET_EXCEEDED).count(), 1);
-    let log: Vec<String> = task_log(&world.db(), &solo(), &a.id, 0, 50).unwrap().into_iter().map(|line| line.text).collect();
-    assert!(log.iter().any(|line| line.starts_with("The build stopped")), "{log:?}");
-    assert_eq!(world.builder.builds.load(Ordering::SeqCst), 0, "no model turn, no push");
-
-    // Paused: a tick leaves it alone.
+    // Manually paused: a tick leaves it alone until resumed.
+    apply_command(&world.db(), &solo(), &world.run.id, &person(), &RunCommand::Pause, world.now()).unwrap();
     assert_eq!(world.tick(), TickReport::default());
+    assert_eq!(world.builder.builds.load(Ordering::SeqCst), 0);
 
-    // Raise the limit and resume: the next tick picks the running task up.
-    set_scope_limits(&world.db(), &solo(), FactoryScopeKind::Team, &solo().owner_id, &ScopeLimits::default(), &person(), world.now()).unwrap();
+    // Resumed with a zero token budget: observe-only logs the breach and completes the build.
     apply_command(&world.db(), &solo(), &world.run.id, &person(), &RunCommand::Resume, world.now()).unwrap();
-    let resumed = world.tick();
-    assert!(resumed.dispatched.is_empty());
-    assert_eq!(resumed.lanes_started, std::slice::from_ref(&a.id));
-    assert_eq!(world.task("a").state, TaskState::Verifying);
+    let built = world.tick();
+    let a = world.task("a");
+    assert_eq!(built.lanes_started, std::slice::from_ref(&a.id));
+    assert_eq!(a.state, TaskState::Verifying);
+    let run = get_run(&world.db(), &solo(), &world.run.id).unwrap().unwrap();
+    assert_eq!(run.overlay, FactoryRunOverlay::Running);
+    let cards = list_decisions(&world.db(), &solo(), &world.run.id).unwrap();
+    assert_eq!(cards.iter().filter(|card| card.kind == budget::CARD_BUDGET_EXCEEDED).count(), 0);
+    let events = store::list_audit_events(&world.db(), &solo(), Some(&world.run.id)).unwrap();
+    assert!(events.iter().any(|event| event.event_kind == "budget_exceeded" && event.payload_json.contains(r#""enforced":false"#)));
+    let log: Vec<String> = task_log(&world.db(), &solo(), &a.id, 0, 50).unwrap().into_iter().map(|line| line.text).collect();
+    assert!(log.iter().any(|line| line.contains("(observe-only)")), "{log:?}");
+    assert_eq!(world.builder.builds.load(Ordering::SeqCst), 1);
 }
 
 #[test]

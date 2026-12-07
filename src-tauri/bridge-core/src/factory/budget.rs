@@ -1,29 +1,30 @@
-//! The hard budget gate every Factory model turn passes first.
+//! Budget observation and spend accounting for Factory model turns.
 //!
-//! [`begin_turn`] checks spend against every scope the run counts against
-//! (the run, its initiative, and the monthly limits of its team, organization
-//! and project) before any model is called. A turn may overshoot; the next
-//! one is refused. A refusal pauses the run, opens one decision card and is
-//! audited, so a runaway run stops cleanly instead of failing mid-turn.
-//! [`finish_turn`] prices what a turn used with `usage_pricing` and adds it
-//! to the ledger and the counters, once per turn.
+//! [`begin_turn`] verifies run, lease, task and stage-routing invariants, then
+//! checks spend against every scope the run counts against (the run, its
+//! initiative, and the monthly limits of its team, organization and project).
+//! Budget checks are currently observe-only: reaching a limit or routing to an
+//! unpriced model under a USD limit is recorded in the run's audit log and the
+//! task's system log without blocking the turn, pausing the run, or opening a
+//! decision card. [`finish_turn`] prices what a turn used with `usage_pricing`
+//! and adds it to the ledger and the counters, once per turn.
 
-use bridge_protocol::messages::{FactoryBudgetDimension, FactoryBudgetScope, FactoryScopeKind, FactoryWorkStage};
+use bridge_protocol::messages::{FactoryBudgetDimension, FactoryBudgetScope, FactoryLogStream, FactoryScopeKind, FactoryWorkStage};
 use chrono::{DateTime, Datelike, TimeZone, Utc};
 use rusqlite::{params, Connection};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::analytics::TokenUsage;
 use crate::model::AdapterDescriptor;
 use crate::usage_pricing::Pricing;
 
-use super::machine::{Actor, RunCommand, RunOverlay, TaskState};
+use super::machine::{Actor, RunOverlay, TaskState};
 use super::routing;
-use super::store::{self, Caller, FactoryError, NewDecision, OwnerScope, RunRecord};
+use super::store::{self, Caller, FactoryError, OwnerScope, RunRecord};
 
 /// Micro-USD in one cent.
 pub const MICROUSD_PER_CENT: i64 = 10_000;
-/// The actor a budget stop is recorded as.
+/// The actor a budget event is recorded as.
 pub const BUDGET_ACTOR: &str = "budget";
 pub const CARD_BUDGET_EXCEEDED: &str = "budget_exceeded";
 pub const CARD_BUDGET_UNPRICED: &str = "budget_unpriced";
@@ -222,64 +223,32 @@ pub struct TurnPermit {
     pub model: String,
 }
 
-/// Pause the run, audit why and open one card, all in `tx`.
-fn stop_for_budget(
+/// Record a budget observation (audit event, task log line when tied to a task,
+/// and run_changed notification) without pausing the run or blocking the turn.
+fn observe_budget(
     tx: &Connection,
     record: &RunRecord,
-    caller: &Caller<'_>,
     task_id: Option<&str>,
-    error: &FactoryError,
-    card: NewDecision,
+    event_kind: &str,
+    payload: &Value,
+    log_line: &str,
     now: DateTime<Utc>,
 ) -> Result<(), FactoryError> {
     let scope = &record.scope();
     let actor = Actor::System(BUDGET_ACTOR.into());
-    let event_kind = error.code();
-    store::append_audit_event(tx, scope, Some(&record.run.id), task_id, &actor.label(), event_kind, &json!({"message": error.to_string()}), now)?;
-    if record.run.overlay == RunOverlay::Running {
-        // A pause is always allowed; the caller's lease, if any, is the one
-        // the run is held under.
-        let pause = Caller { actor: &actor, lease: caller.lease };
-        // A refused pause is audited by the store and changes nothing more.
-        let _refused = store::apply_command_in(tx, scope, &record.run.id, pause, &RunCommand::Pause, now)?;
+    let event = store::append_audit_event(tx, scope, Some(&record.run.id), task_id, &actor.label(), event_kind, payload, now)?;
+    if let Some(task_id) = task_id {
+        let _seq = store::append_task_log_in(tx, scope, task_id, FactoryLogStream::System, log_line, now)?;
     }
-    store::open_card_in(tx, record, &actor.label(), &card, now)?;
+    store::notify_run_changed(tx, scope, &record.run.id, &event, now)?;
     Ok(())
 }
 
-fn exceeded_card(exceeded: &Exceeded, task_id: Option<&str>) -> NewDecision {
-    NewDecision {
-        task_id: task_id.map(str::to_owned),
-        kind: CARD_BUDGET_EXCEEDED.into(),
-        question: format!(
-            "{} It is paused before its next model turn.",
-            exceeded_message(exceeded.scope, exceeded.dimension, exceeded.limit, exceeded.spent)
-        ),
-        options: vec!["Raise the budget".into(), "Stop the run".into()],
-        recommended: None,
-        required_role: None,
-        required_approvers: Vec::new(),
-    }
-}
-
-fn unpriced_card(model: &str, task_id: Option<&str>) -> NewDecision {
-    NewDecision {
-        task_id: task_id.map(str::to_owned),
-        kind: CARD_BUDGET_UNPRICED.into(),
-        question: format!(
-            "Bridge has no price for {model}, and this run has a USD budget, so it cannot count what a turn costs. Add a price for the model or route the stage to a priced one, then resume."
-        ),
-        options: vec!["Add a price".into(), "Stop the run".into()],
-        recommended: None,
-        required_role: None,
-        required_approvers: Vec::new(),
-    }
-}
-
-/// Check every budget before a model turn. The run must be running and the
-/// stage must route to a model. Returns a permit, or the refusal: a budget
-/// stop (`budget_exceeded`, `budget_unpriced`) also pauses the run and opens
-/// a card; any refusal is audited.
+/// Prepare one model turn. The run must be running, the caller must hold any
+/// active lease, and the stage must route to a model. Configured budgets are
+/// checked in observe-only mode: reaching a limit or routing to an unpriced
+/// model under a USD limit is audited and logged to the task log, and the turn
+/// is still permitted.
 pub fn begin_turn<'c>(
     db: &Connection,
     scope: &OwnerScope,
@@ -315,19 +284,49 @@ pub fn begin_turn<'c>(
     };
     let budgets = scope_budgets(&tx, &record, now)?;
     let model = route.profile.model.clone();
-    let stop = if rates.pricing.lookup_rate(&model).is_none() && budgets.iter().any(|budget| budget.limits.usd_cents.is_some()) {
-        Some((FactoryError::BudgetUnpriced { model: model.clone() }, unpriced_card(&model, request.task_id)))
-    } else if let Err(exceeded) = check(&budgets) {
-        let card = exceeded_card(&exceeded, request.task_id);
-        let error = FactoryError::BudgetExceeded { scope: exceeded.scope, dimension: exceeded.dimension, limit: exceeded.limit, spent: exceeded.spent };
-        Some((error, card))
-    } else {
-        None
-    };
-    if let Some((error, card)) = stop {
-        stop_for_budget(&tx, &record, &caller, request.task_id, &error, card, now)?;
+    let mut observed = false;
+    if rates.pricing.lookup_rate(&model).is_none() && budgets.iter().any(|budget| budget.limits.usd_cents.is_some()) {
+        let message = format!("Bridge has no price for {model}, and a USD budget applies to this run (observe-only).");
+        observe_budget(
+            &tx,
+            &record,
+            request.task_id,
+            CARD_BUDGET_UNPRICED,
+            &json!({
+                "model": model,
+                "stage": request.stage,
+                "enforced": false,
+                "message": message,
+            }),
+            &message,
+            now,
+        )?;
+        observed = true;
+    }
+    if let Err(exceeded) = check(&budgets) {
+        let message = format!("{} (observe-only)", exceeded_message(exceeded.scope, exceeded.dimension, exceeded.limit, exceeded.spent));
+        observe_budget(
+            &tx,
+            &record,
+            request.task_id,
+            CARD_BUDGET_EXCEEDED,
+            &json!({
+                "scope": exceeded.scope,
+                "scopeId": exceeded.scope_id,
+                "dimension": exceeded.dimension,
+                "limit": exceeded.limit,
+                "spent": exceeded.spent,
+                "stage": request.stage,
+                "enforced": false,
+                "message": message,
+            }),
+            &message,
+            now,
+        )?;
+        observed = true;
+    }
+    if observed {
         tx.commit()?;
-        return Err(error);
     }
     Ok(TurnPermit {
         turn_id: store::new_id(),

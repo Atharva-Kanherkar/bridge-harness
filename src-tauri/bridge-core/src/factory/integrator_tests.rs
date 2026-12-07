@@ -363,19 +363,21 @@ fn without_a_resolver_a_conflict_goes_straight_to_a_person() {
 }
 
 #[test]
-fn a_budget_stop_mid_resolution_leaves_the_task_pending_and_pushes_nothing() {
+fn a_budget_breach_mid_resolution_is_observed_without_stopping_integration() {
     let stack = stack(Some(0), ("README.md", "child\n"));
     let pricing = priced(&stack.db);
     conflicting_base(&stack);
-    let never = WriteResolution { from: 1, content: "x", seen: Mutex::new(Vec::new()) };
-    let outcome = integrate_now(&stack, &LocalSandboxes::new(&stack.repo), Some(&never), &pricing);
-    assert_eq!(outcome, Outcome::BudgetStopped);
-    assert!(never.seen.lock().unwrap().is_empty(), "no model was called");
+    let resolver = WriteResolution { from: 1, content: "resolved\n", seen: Mutex::new(Vec::new()) };
+    let outcome = integrate_now(&stack, &LocalSandboxes::new(&stack.repo), Some(&resolver), &pricing);
+    assert!(matches!(outcome, Outcome::Integrated { attempts: 1, .. }), "{outcome:?}");
+    assert_eq!(resolver.seen.lock().unwrap().len(), 1);
     let task = get_task(&stack.db, &solo(), &stack.c.id).unwrap().unwrap();
-    assert_eq!((task.state, task.integration_state), (TaskState::PrOpen, FactoryIntegrationState::Pending));
+    assert_eq!((task.state, task.integration_state), (TaskState::Verifying, FactoryIntegrationState::None));
     let run = store::get_run(&stack.db, &solo(), &stack.run.id).unwrap().unwrap();
-    assert_eq!(run.overlay, bridge_protocol::messages::FactoryRunOverlay::Paused);
+    assert_eq!(run.overlay, bridge_protocol::messages::FactoryRunOverlay::Running);
     assert!(cards(&stack).is_empty());
+    let events = store::list_audit_events(&stack.db, &solo(), Some(&stack.run.id)).unwrap();
+    assert!(events.iter().any(|event| event.event_kind == "budget_exceeded" && event.payload_json.contains(r#""enforced":false"#)));
 }
 
 #[test]

@@ -416,7 +416,21 @@ pub fn append_task_log(
     now: DateTime<Utc>,
 ) -> Result<i64, FactoryError> {
     let tx = begin(db)?;
-    let task = get_task(&tx, scope, task_id)?.ok_or(FactoryError::NotFound { what: "task" })?;
+    let seq = append_task_log_in(&tx, scope, task_id, stream, text, now)?;
+    tx.commit()?;
+    Ok(seq)
+}
+
+/// Append one task log line inside an existing transaction.
+pub(crate) fn append_task_log_in(
+    tx: &Connection,
+    scope: &OwnerScope,
+    task_id: &str,
+    stream: FactoryLogStream,
+    text: &str,
+    now: DateTime<Utc>,
+) -> Result<i64, FactoryError> {
+    let task = get_task(tx, scope, task_id)?.ok_or(FactoryError::NotFound { what: "task" })?;
     let text: String = text.chars().filter(|c| *c == '\t' || !c.is_control()).take(MAX_TASK_LOG_LINE_CHARS).collect();
     let seq: i64 =
         tx.query_row("SELECT COALESCE(MAX(seq), 0) + 1 FROM factory_task_log WHERE task_id = ?1", params![task_id], |row| row.get(0))?;
@@ -425,7 +439,6 @@ pub fn append_task_log(
         params![task_id, seq, scope.owner_id, task.run_id, stream.as_str(), text, stamp(now)],
     )?;
     tx.execute("DELETE FROM factory_task_log WHERE task_id = ?1 AND seq <= ?2", params![task_id, seq - MAX_TASK_LOG_LINES])?;
-    tx.commit()?;
     Ok(seq)
 }
 
