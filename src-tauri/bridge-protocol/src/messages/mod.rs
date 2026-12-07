@@ -699,6 +699,7 @@ typed_methods![
     (SetWorkflowEnabled, SetWorkflowEnabledParams, WorkflowSnapshot),
     (ShareWorkflow, ShareWorkflowParams, ShareWorkflowResult),
     (CopyWorkflowToPersonal, CopyWorkflowToPersonalParams, SaveWorkflowResult),
+    (RevokeAlwaysAllow, RevokeAlwaysAllowParams, WorkflowSnapshot),
     (WorkflowOptions, _, WorkflowOptions),
     (RunWorkflow, RunWorkflowParams, RunWorkflowResult),
     (CancelWorkflowRun, CancelWorkflowRunParams, WorkflowRunSnapshot),

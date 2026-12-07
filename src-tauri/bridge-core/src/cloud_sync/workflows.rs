@@ -598,7 +598,11 @@ pub(crate) fn parse_workflow(scope_key: &str, payload: &Value) -> Option<wire::W
         .into_iter()
         .map(|grant| wire::WorkflowGrant { server: grant.server, read: grant.read, write: grant.write })
         .collect();
-    if !validate_grants_and_steps(&grants, &raw.always_allow, &steps) {
+    // An `always_allow` entry for a tool the definition does not let write
+    // (or one named twice) is dropped, not a reason to refuse the record: a
+    // stale record from an older build must not wedge sync.
+    let always_allow = workflows::writable_under(&grants, &raw.always_allow);
+    if !validate_grants_and_steps(&grants, &always_allow, &steps) {
         return None;
     }
     let budget = wire::WorkBriefLimits {
@@ -615,7 +619,7 @@ pub(crate) fn parse_workflow(scope_key: &str, payload: &Value) -> Option<wire::W
         steps,
         trigger,
         grants,
-        always_allow: raw.always_allow,
+        always_allow,
         files: wire::WorkflowFiles::None,
         budget,
         expected_result: raw.expected_result,
@@ -660,9 +664,14 @@ impl Collection for Workflows {
                 Some(workflow) => {
                     // Personal sync carries the person's own grants as
                     // `always_allow`: every copy belongs to the same person.
-                    // The stored definition's own list is never sent.
+                    // The stored definition's own list is never sent, nor a
+                    // grant for a tool the definition no longer lets write,
+                    // which another Mac would have to drop.
                     let definition = wire::WorkflowDefinition {
-                        always_allow: workflow.my_always_allow.clone().unwrap_or_default(),
+                        always_allow: workflows::writable_grants(
+                            &workflow.definition,
+                            &workflow.my_always_allow.clone().unwrap_or_default(),
+                        ),
                         ..workflow.definition
                     };
                     if let Some(reason) = portability_refusal_with(&definition, Some(&local_refs)) {
@@ -813,7 +822,7 @@ pub(crate) fn reconcile_shared(tx: &Transaction<'_>) -> Result<SharedChanges, Br
 /// this record into the team; Bridge Cloud drops its grants on the way.
 pub(crate) fn shareable(db: &Connection, workflow: &wire::Workflow) -> Result<Result<Value, String>, BridgeError> {
     let definition = wire::WorkflowDefinition {
-        always_allow: workflow.my_always_allow.clone().unwrap_or_default(),
+        always_allow: workflows::writable_grants(&workflow.definition, &workflow.my_always_allow.clone().unwrap_or_default()),
         ..workflow.definition.clone()
     };
     let refs = load_local_device_refs(db)?;

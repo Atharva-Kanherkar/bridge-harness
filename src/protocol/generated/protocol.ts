@@ -441,6 +441,7 @@ export type BridgeMethod =
   | "workflows/set_workflow_enabled"
   | "workflows/share_workflow"
   | "workflows/copy_workflow_to_personal"
+  | "workflows/revoke_always_allow"
   | "workflows/workflow_options"
   | "workflows/run_workflow"
   | "workflows/cancel_workflow_run"
@@ -902,6 +903,7 @@ export const BRIDGE_METHODS = [
   { method: "workflows/set_workflow_enabled", domain: "workflows", command: "set_workflow_enabled" },
   { method: "workflows/share_workflow", domain: "workflows", command: "share_workflow" },
   { method: "workflows/copy_workflow_to_personal", domain: "workflows", command: "copy_workflow_to_personal" },
+  { method: "workflows/revoke_always_allow", domain: "workflows", command: "revoke_always_allow" },
   { method: "workflows/workflow_options", domain: "workflows", command: "workflow_options" },
   { method: "workflows/run_workflow", domain: "workflows", command: "run_workflow" },
   { method: "workflows/cancel_workflow_run", domain: "workflows", command: "cancel_workflow_run" },
@@ -1483,6 +1485,7 @@ export interface BridgeMethodParams {
   "workflows/set_workflow_enabled": SetWorkflowEnabledParams;
   "workflows/share_workflow": ShareWorkflowParams;
   "workflows/copy_workflow_to_personal": CopyWorkflowToPersonalParams;
+  "workflows/revoke_always_allow": RevokeAlwaysAllowParams;
   "workflows/workflow_options": undefined;
   "workflows/run_workflow": RunWorkflowParams;
   "workflows/cancel_workflow_run": CancelWorkflowRunParams;
@@ -1946,6 +1949,7 @@ export interface BridgeMethodResults {
   "workflows/set_workflow_enabled": WorkflowSnapshot;
   "workflows/share_workflow": ShareWorkflowResult;
   "workflows/copy_workflow_to_personal": SaveWorkflowResult;
+  "workflows/revoke_always_allow": WorkflowSnapshot;
   "workflows/workflow_options": WorkflowOptions;
   "workflows/run_workflow": RunWorkflowResult;
   "workflows/cancel_workflow_run": WorkflowRunSnapshot;
@@ -8868,6 +8872,11 @@ export interface ShareWorkflowResult {
 }
 
 export interface CopyWorkflowToPersonalParams {
+  workflowId: string;
+}
+
+export interface RevokeAlwaysAllowParams {
+  toolIdentity: string;
   workflowId: string;
 }
 

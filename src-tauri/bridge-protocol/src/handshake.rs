@@ -433,8 +433,8 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// person; a 1.89 daemon refuses a 1.90 client.
 ///
 /// **1.91 shares workflows with a team**: `workflows/share_workflow` and
-/// `workflows/copy_workflow_to_personal`, plus optional `owner` and `readOnly`
-/// on `Workflow` and `WorkflowSummary`. Additive: a 1.90 client still pairs
+/// `workflows/copy_workflow_to_personal`, `workflows/revoke_always_allow`,
+/// plus optional `owner` and `readOnly` on `Workflow` and `WorkflowSummary`. Additive: a 1.90 client still pairs
 /// and ignores the optional fields; a 1.90 daemon refuses a 1.91 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
@@ -1524,7 +1524,7 @@ mod tests {
         assert_eq!(PROTOCOL_VERSION, shared);
         assert!(shared.accepts(before), "a 1.90 client ignores owner and readOnly and never shares a workflow");
         assert!(!before.accepts(shared), "a 1.91 client needs workflows/share_workflow");
-        for method in ["workflows/share_workflow", "workflows/copy_workflow_to_personal"] {
+        for method in ["workflows/share_workflow", "workflows/copy_workflow_to_personal", "workflows/revoke_always_allow"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
     }

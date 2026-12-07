@@ -9660,10 +9660,7 @@ pub fn always_allow_tool(core: &Arc<BridgeCore>, params: &wire::AlwaysAllowToolP
         let Some((server, _)) = crate::workflows::split_identity(&params.tool_identity) else {
             return Err(BridgeError::Invalid(format!("`{}` is not an exact tool identity", params.tool_identity)));
         };
-        let writable = definition.grants.iter().any(|grant| {
-            crate::workflows::wire_server_name(&grant.server) == server && grant.write == wire::WorkflowWriteAccess::Ask
-        });
-        if !writable {
+        if !crate::workflows::allows_writes(&definition, &params.tool_identity) {
             return Err(BridgeError::Invalid(format!("`{server}` is not granted writes in this workflow")));
         }
         params.workflow_id.clone()
@@ -9689,6 +9686,22 @@ pub fn always_allow_tool(core: &Arc<BridgeCore>, params: &wire::AlwaysAllowToolP
     publish_workflows_changed(core, [workflow_id]);
     crate::cloud_sync::notify_local_change(core);
     Ok(wire::AlwaysAllowToolResult { workflow, resolution })
+}
+
+/// Take back one of the current person's "always allow" grants. Writes no
+/// revision and touches no approval; a personal workflow's grants sync as its
+/// `always_allow`, so the change is logged like a new grant.
+pub fn revoke_always_allow(core: &Arc<BridgeCore>, params: &wire::RevokeAlwaysAllowParams) -> Result<wire::WorkflowSnapshot, BridgeError> {
+    let workflow = {
+        let db = core.db.lock().unwrap();
+        crate::workflows::require(&db, &params.workflow_id)?;
+        let person = crate::workflows::current_person(&db)?;
+        crate::workflows::revoke(&db, &params.workflow_id, &person, &params.tool_identity)?;
+        crate::workflows::require(&db, &params.workflow_id)?
+    };
+    publish_workflows_changed(core, [workflow.id.clone()]);
+    crate::cloud_sync::notify_local_change(core);
+    Ok(wire::WorkflowSnapshot { workflow })
 }
 
 /// What drafting may know: Claude's connector servers, the person's

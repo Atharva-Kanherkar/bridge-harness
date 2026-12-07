@@ -54,10 +54,10 @@ function makeWorkflow(overrides?: Partial<Workflow>): Workflow {
   };
 }
 
-function renderDetail(workflow: Workflow, handlers: { onCopy?: () => void; onShare?: () => void; onApprove?: () => void } = {}) {
+function renderDetail(workflow: Workflow, handlers: { onCopy?: () => void; onShare?: () => void; onApprove?: () => void; onRevoke?: (identity: string) => void } = {}) {
   return act(async () => root.render(<WorkflowDetail workflow={workflow} runs={[]} projects={[]} nextRunAt={null} busy={false}
     onBack={noop} onRun={noop} onToggle={noop} onApprove={handlers.onApprove ?? noop} onEdit={noop} onDelete={noop} onOpenRun={noop}
-    onCopy={handlers.onCopy} onShare={handlers.onShare}/>));
+    onCopy={handlers.onCopy} onShare={handlers.onShare} onRevoke={handlers.onRevoke}/>));
 }
 
 /** Workflows sync on, and a person in two teams of one organization. */
@@ -170,7 +170,8 @@ describe("approval and grants are the person's own", () => {
 
   it("lists only this person's always-allow grants, never the definition's", async () => {
     await renderDetail(makeWorkflow({ owner: ENGINEERING, myAlwaysAllow: ["mcp__claude_ai_Linear__create_comment"] }));
-    expect(container.textContent).toContain("Always allowed by you: create_comment");
+    expect(container.textContent).toContain("Always allowed by you");
+    expect(container.textContent).toContain("create_comment");
     expect(container.textContent).not.toContain("save_issue");
   });
 
@@ -179,6 +180,50 @@ describe("approval and grants are the person's own", () => {
     expect(container.textContent).not.toContain("Always allowed by you");
     await renderDetail(makeWorkflow({ myAlwaysAllow: null }));
     expect(container.textContent).not.toContain("Always allowed by you");
+  });
+});
+
+describe("revoking an always-allow grant", () => {
+  const SEND = "mcp__claude_ai_Linear__create_comment";
+  const SAVE = "mcp__claude_ai_Linear__save_issue";
+
+  it("offers a remove control per grant that names the exact tool", async () => {
+    const onRevoke = vi.fn();
+    await renderDetail(makeWorkflow({ myAlwaysAllow: [SEND, SAVE] }), { onRevoke });
+    const remove = container.querySelector<HTMLButtonElement>('[aria-label="Stop always allowing save_issue"]');
+    expect(remove).not.toBeNull();
+    expect(container.querySelector('[aria-label="Stop always allowing create_comment"]')).not.toBeNull();
+    await act(async () => remove!.click());
+    expect(onRevoke).toHaveBeenCalledTimes(1);
+    expect(onRevoke).toHaveBeenCalledWith(SAVE);
+  });
+
+  it("shows no remove control without a handler", async () => {
+    await renderDetail(makeWorkflow({ myAlwaysAllow: [SEND] }));
+    expect(container.textContent).toContain("create_comment");
+    expect(container.querySelector('[aria-label^="Stop always allowing"]')).toBeNull();
+  });
+
+  it("revokes through the api from the Workflows page", async () => {
+    const workflow = makeWorkflow({ id: "wf-morning-brief", approved: true, approvedByMe: true, myAlwaysAllow: [SEND] });
+    vi.spyOn(bridgeApi, "getWorkflow").mockResolvedValue({ workflow });
+    const revoke = vi.spyOn(bridgeApi, "revokeAlwaysAllow").mockResolvedValue({ workflow: { ...workflow, myAlwaysAllow: [] } });
+    await act(async () => root.render(<WorkflowsScreen projects={[]} onContinueInChat={noop}/>));
+    await settle();
+    await act(async () => openRow("Morning brief")!.click());
+    await settle();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Stop always allowing create_comment"]')!.click());
+    await settle();
+    expect(revoke).toHaveBeenCalledWith("wf-morning-brief", SEND);
+  });
+
+  it("drops the grant in mock mode and keeps the approval", async () => {
+    const { mockWorkflowApi } = await import("../../api");
+    const before = (await bridgeApi.getWorkflow("wf-morning-brief")).workflow;
+    const after = mockWorkflowApi.revokeAlwaysAllow("wf-morning-brief", SEND).workflow;
+    expect(after.myAlwaysAllow ?? []).not.toContain(SEND);
+    expect(after.revisionId).toBe(before.revisionId);
+    expect(after.approved).toBe(before.approved);
   });
 });
 

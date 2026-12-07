@@ -1682,6 +1682,10 @@ pub fn dispatch(
             let p: wire::CopyWorkflowToPersonalParams = decode(method, params)?;
             reply(api::copy_workflow_to_personal(core, &p))
         }
+        MethodName::RevokeAlwaysAllow => {
+            let p: wire::RevokeAlwaysAllowParams = decode(method, params)?;
+            reply(api::revoke_always_allow(core, &p))
+        }
         MethodName::WorkflowOptions => encode(api::workflow_options(core)),
         MethodName::RunWorkflow => {
             let p: wire::RunWorkflowParams = decode(method, params)?;
@@ -1921,6 +1925,34 @@ mod tests {
         let error = dispatch(&core, MethodName::ShareWorkflow, Some(json!({ "workflowId": id, "teamOwnerId": "own_t", "alwaysAllow": [] }))).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidParams.code());
         assert!(dispatch(&core, MethodName::ShareWorkflow, Some(json!({ "workflowId": id, "teamOwnerId": "own_t" }))).is_err());
+
+        // Revoking takes back only the caller's grant, writes no revision,
+        // keeps approval, and logs the personal workflow for sync.
+        let send = "mcp__claude_ai_Slack__slack_send_message";
+        {
+            let db = core.db.lock().unwrap();
+            let me = bridge_core::workflows::current_person(&db).unwrap();
+            bridge_core::workflows::grant(&db, &id, &me, send).unwrap();
+            bridge_core::workflows::grant(&db, &id, "someone-else", send).unwrap();
+            db.execute("DELETE FROM sync_local_changes", []).unwrap();
+        }
+        let revoked = dispatch(&core, MethodName::RevokeAlwaysAllow, Some(json!({ "workflowId": id, "toolIdentity": send }))).unwrap();
+        assert_eq!(revoked["workflow"]["myAlwaysAllow"], json!([]));
+        assert_eq!(revoked["workflow"]["revisionId"], approved["workflow"]["revisionId"]);
+        assert_eq!(revoked["workflow"]["approved"], true);
+        {
+            let db = core.db.lock().unwrap();
+            assert_eq!(bridge_core::workflows::grants_of(&db, &id, "someone-else").unwrap(), [send]);
+            let logged: i64 = db
+                .query_row("SELECT COUNT(*) FROM sync_local_changes WHERE collection='workflow' AND record_id=?1", [&id], |row| row.get(0))
+                .unwrap();
+            assert_eq!(logged, 1, "a revoked grant is logged for personal sync");
+        }
+        // Again is a no-op, and unknown fields are refused.
+        dispatch(&core, MethodName::RevokeAlwaysAllow, Some(json!({ "workflowId": id, "toolIdentity": send }))).unwrap();
+        let error = dispatch(&core, MethodName::RevokeAlwaysAllow, Some(json!({ "workflowId": id, "toolIdentity": send, "x": 1 }))).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams.code());
+        assert!(dispatch(&core, MethodName::RevokeAlwaysAllow, Some(json!({ "workflowId": "missing", "toolIdentity": send }))).is_err());
 
         // A run is dispatched for real. Turn Claude off first so it settles as
         // a provider failure without ever starting a provider in a test.

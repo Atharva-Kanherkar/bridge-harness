@@ -187,23 +187,109 @@ pub fn grant(db: &Connection, workflow_id: &str, person: &str, identity: &str) -
 }
 
 /// Make `person`'s grants for `workflow_id` exactly `identities` (personal
-/// sync: every copy belongs to the same person). Returns whether any changed.
-pub(crate) fn replace_grants(db: &Connection, workflow_id: &str, person: &str, identities: &[String]) -> Result<bool, BridgeError> {
+/// sync: every copy belongs to the same person). Reports whether any tool was
+/// added, which the caller treats as widening: a pull is not the person acting
+/// here, so it never grants without their approval on this Mac.
+pub(crate) fn replace_grants(db: &Connection, workflow_id: &str, person: &str, identities: &[String]) -> Result<GrantChange, BridgeError> {
     let current: BTreeSet<String> = grants_of(db, workflow_id, person)?.into_iter().collect();
     let wanted: BTreeSet<String> = identities.iter().cloned().collect();
-    if current == wanted {
-        return Ok(false);
-    }
+    let mut change = GrantChange::default();
     for gone in current.difference(&wanted) {
-        db.execute(
-            "DELETE FROM workflow_grants WHERE workflow_id=?1 AND person_id=?2 AND tool_identity=?3",
-            params![workflow_id, person, gone],
-        )?;
+        revoke(db, workflow_id, person, gone)?;
+        change.removed = true;
     }
     for identity in wanted.difference(&current) {
         grant(db, workflow_id, person, identity)?;
+        change.added = true;
     }
-    Ok(true)
+    Ok(change)
+}
+
+/// What [`replace_grants`] changed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct GrantChange {
+    pub added: bool,
+    pub removed: bool,
+}
+
+/// Take back `person`'s "always allow" for `identity` on `workflow_id`.
+/// Returns whether there was one.
+pub fn revoke(db: &Connection, workflow_id: &str, person: &str, identity: &str) -> Result<bool, BridgeError> {
+    let deleted = db.execute(
+        "DELETE FROM workflow_grants WHERE workflow_id=?1 AND person_id=?2 AND tool_identity=?3",
+        params![workflow_id, person, identity],
+    )?;
+    Ok(deleted > 0)
+}
+
+/// Does `definition` let `identity` write at all? Only an exact tool identity
+/// on a server it grants writes ("ask"); a grant for any other tool means
+/// nothing and is never kept.
+pub fn allows_writes(definition: &wire::WorkflowDefinition, identity: &str) -> bool {
+    grants_allow_writes(&definition.grants, identity)
+}
+
+fn grants_allow_writes(grants: &[wire::WorkflowGrant], identity: &str) -> bool {
+    split_identity(identity).is_some_and(|(server, _)| {
+        grants
+            .iter()
+            .any(|grant| wire_server_name(&grant.server) == server && grant.write == wire::WorkflowWriteAccess::Ask)
+    })
+}
+
+/// The tools in `identities` that `definition` still lets write, each once,
+/// in their order: what a pushed or pulled `always_allow` may carry.
+pub(crate) fn writable_grants(definition: &wire::WorkflowDefinition, identities: &[String]) -> Vec<String> {
+    writable_under(&definition.grants, identities)
+}
+
+/// [`writable_grants`] against connector grants alone.
+pub(crate) fn writable_under(grants: &[wire::WorkflowGrant], identities: &[String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    identities
+        .iter()
+        .filter(|identity| grants_allow_writes(grants, identity) && seen.insert(identity.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Delete every person's grant on `workflow_id` for a tool `definition` no
+/// longer lets write: a revision that takes a connector's write away takes
+/// its "always allow" with it.
+fn prune_grants(db: &Connection, workflow_id: &str, definition: &wire::WorkflowDefinition) -> Result<(), BridgeError> {
+    let held: Vec<(String, String)> = {
+        let mut statement = db.prepare("SELECT person_id, tool_identity FROM workflow_grants WHERE workflow_id=?1")?;
+        let rows = statement
+            .query_map(params![workflow_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    for (person, identity) in held {
+        if !allows_writes(definition, &identity) {
+            revoke(db, workflow_id, &person, &identity)?;
+        }
+    }
+    Ok(())
+}
+
+/// Does `person` approve `workflow_id`'s current revision? A grant skips a
+/// card only then, so one that arrived by sync waits for their approval here.
+pub fn approves_current(db: &Connection, workflow_id: &str, person: &str) -> Result<bool, BridgeError> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workflows w JOIN workflow_approvals a ON a.revision_id = w.current_revision_id
+                       WHERE w.id=?1 AND a.person_id=?2)",
+        params![workflow_id, person],
+        |row| row.get(0),
+    )?)
+}
+
+/// Lapse `person`'s approval of `revision_id`, and nobody else's.
+fn lapse_approval(db: &Connection, revision_id: &str, person: &str) -> Result<(), BridgeError> {
+    db.execute(
+        "DELETE FROM workflow_approvals WHERE revision_id=?1 AND person_id=?2",
+        params![revision_id, person],
+    )?;
+    Ok(())
 }
 
 /// `local`'s approvals and grants, given before anyone ever signed in on this
@@ -1098,6 +1184,7 @@ pub fn save(
         carry_approvals(&transaction, from, &revision_id)?;
     }
     if revision > 1 {
+        prune_grants(&transaction, &id, definition)?;
         transaction.execute(
             "UPDATE workflows SET name=?2, project_id=?3, current_revision_id=?4, updated_at=?5 WHERE id=?1",
             params![id, definition.name.trim(), definition.project_id, revision_id, stamp],
@@ -1294,7 +1381,9 @@ pub fn copy_to_personal(db: &Connection, data_dir: &Path, workflow_id: &str) -> 
 ///
 /// The payload's `always_allow` is the person's own grants (personal sync:
 /// every copy belongs to the same person), so it replaces the current
-/// person's grants and is not stored in the definition.
+/// person's grants and is not stored in the definition. A tool it adds lapses
+/// that person's approval here: sync never grants without them acting on
+/// this Mac.
 pub(crate) fn apply_synced_workflow(
     tx: &Transaction<'_>,
     workflow_id: &str,
@@ -1337,7 +1426,9 @@ fn apply_pulled(
     if present.is_some_and(|current| current.as_deref() != owner_id) {
         return Ok(ApplyWorkflowOutcome::Foreign);
     }
-    let grants = definition.always_allow.clone();
+    // Only tools this definition lets write: a stale entry from an older
+    // build is dropped, never stored as a grant.
+    let grants = writable_grants(definition, &definition.always_allow);
     let stored = without_always_allow(definition);
     let definition = &stored;
     let digest = definition_digest(definition)?;
@@ -1363,12 +1454,21 @@ fn apply_pulled(
             Ok(ApplyWorkflowOutcome::Created)
         }
         Some(current) => {
-            let grants_changed = match grants_for {
+            // A pulled list removes this person's grants freely. One that
+            // adds a tool is widening: the pull is not the person acting
+            // here, so their approval on this Mac lapses and the grant skips
+            // no card until they approve again (`approves_current`).
+            let change = match grants_for {
                 Some(person) => replace_grants(tx, workflow_id, person, &grants)?,
-                None => false,
+                None => GrantChange::default(),
             };
+            let lapse_for = grants_for.filter(|_| change.added);
             if without_always_allow(&current.definition) == *definition {
-                return Ok(if grants_changed { ApplyWorkflowOutcome::Updated } else { ApplyWorkflowOutcome::Unchanged });
+                if let Some(person) = lapse_for {
+                    lapse_approval(tx, &current.revision_id, person)?;
+                }
+                let changed = change.added || change.removed;
+                return Ok(if changed { ApplyWorkflowOutcome::Updated } else { ApplyWorkflowOutcome::Unchanged });
             }
             let carry = !widens(&current.definition, definition);
             let exported = exported_file(tx, workflow_id)?;
@@ -1394,6 +1494,12 @@ fn apply_pulled(
             if carry {
                 carry_approvals(tx, &current.revision_id, &revision_id)?;
             }
+            if let Some(person) = lapse_for {
+                lapse_approval(tx, &revision_id, person)?;
+            }
+            // Every person's grant for a tool this revision no longer lets
+            // write goes with it.
+            prune_grants(tx, workflow_id, definition)?;
             // Synced workflows carry no project, so a repo file it exported
             // while bound to one goes with the binding.
             tx.execute(
@@ -1847,6 +1953,221 @@ mod tests {
             .query_row("SELECT approved_at FROM workflow_revisions WHERE id=?1", params![widened.revision_id], |row| row.get(0))
             .unwrap();
         assert!(legacy.is_none());
+    }
+
+    const SLACK_SEND: &str = "mcp__claude_ai_Slack__slack_send_message";
+    const SLACK_DELETE: &str = "mcp__claude_ai_Slack__slack_delete_message";
+    const LINEAR_SAVE: &str = "mcp__claude_ai_Linear__save_issue";
+
+    /// Slack and Linear, both granted writes ("ask").
+    fn writable_definition() -> wire::WorkflowDefinition {
+        let mut writable = definition();
+        writable.grants[0].write = wire::WorkflowWriteAccess::Ask;
+        writable.grants.push(wire::WorkflowGrant { server: "claude_ai_Linear".into(), read: true, write: wire::WorkflowWriteAccess::Ask });
+        writable
+    }
+
+    fn pull(db: &mut Connection, id: &str, definition: &wire::WorkflowDefinition) -> ApplyWorkflowOutcome {
+        let tx = db.transaction().unwrap();
+        let outcome = apply_synced_workflow(&tx, id, definition, "now").unwrap();
+        tx.commit().unwrap();
+        outcome
+    }
+
+    /// Contract test 13: a pulled personal record never grants silently. A
+    /// tool it adds is stored but lapses this person's approval here, and
+    /// skips no card until they approve again; nobody else's approval moves.
+    #[test]
+    fn a_pulled_grant_lapses_the_persons_approval_and_waits_for_it() {
+        let (dir, mut db) = db();
+        sign_in(&db, "ada");
+        let created = save(&db, dir.path(), None, &writable_definition(), CreatedBy::User).unwrap().workflow;
+        approve_as(&db, &created.id, &created.revision_id, "ada").unwrap();
+        approve_as(&db, &created.id, &created.revision_id, "ben").unwrap();
+        grant(&db, &created.id, "ada", SLACK_SEND).unwrap();
+        assert!(approves_current(&db, &created.id, "ada").unwrap());
+
+        // The same definition, with two more tools in `always_allow`.
+        let mut pulled = writable_definition();
+        pulled.always_allow = vec![SLACK_SEND.into(), SLACK_DELETE.into(), LINEAR_SAVE.into()];
+        assert_eq!(pull(&mut db, &created.id, &pulled), ApplyWorkflowOutcome::Updated);
+        let after = require(&db, &created.id).unwrap();
+        assert_eq!(after.revision_id, created.revision_id, "no revision for a grant");
+        assert_eq!(after.my_always_allow, Some(vec![LINEAR_SAVE.to_owned(), SLACK_DELETE.to_owned(), SLACK_SEND.to_owned()]));
+        assert!(!after.approved, "a pulled grant waits for the person's approval here");
+        assert!(!approves_current(&db, &created.id, "ada").unwrap());
+        assert_eq!(approvers(&db, &created.revision_id), ["ben"], "nobody else's approval moves");
+
+        // Approving here is the person acting: the grants count from then on.
+        approve_as(&db, &created.id, &created.revision_id, "ada").unwrap();
+        assert!(approves_current(&db, &created.id, "ada").unwrap());
+
+        // The same list again changes nothing and lapses nothing.
+        assert_eq!(pull(&mut db, &created.id, &pulled), ApplyWorkflowOutcome::Unchanged);
+        assert!(require(&db, &created.id).unwrap().approved);
+    }
+
+    /// A pulled revision that also adds a grant: the new revision is not
+    /// approved for the person even when it narrows, and others keep theirs.
+    #[test]
+    fn a_pulled_revision_with_a_new_grant_lapses_only_that_persons_approval() {
+        let (dir, mut db) = db();
+        sign_in(&db, "ada");
+        let created = save(&db, dir.path(), None, &writable_definition(), CreatedBy::User).unwrap().workflow;
+        approve_as(&db, &created.id, &created.revision_id, "ada").unwrap();
+        approve_as(&db, &created.id, &created.revision_id, "ben").unwrap();
+        let mut pulled = writable_definition();
+        pulled.steps[0].instructions = "Say it shorter.".into();
+        pulled.always_allow = vec![SLACK_SEND.into()];
+        assert_eq!(pull(&mut db, &created.id, &pulled), ApplyWorkflowOutcome::Updated);
+        let after = require(&db, &created.id).unwrap();
+        assert_ne!(after.revision_id, created.revision_id);
+        assert_eq!(approvers(&db, &after.revision_id), ["ben"]);
+        assert_eq!(after.my_always_allow, Some(vec![SLACK_SEND.to_owned()]));
+
+        // A rewording pull that adds nothing keeps the person's approval.
+        approve_as(&db, &created.id, &after.revision_id, "ada").unwrap();
+        let mut again = pulled.clone();
+        again.steps[0].instructions = "Shorter still.".into();
+        assert_eq!(pull(&mut db, &created.id, &again), ApplyWorkflowOutcome::Updated);
+        let kept = require(&db, &created.id).unwrap();
+        assert_eq!(approvers(&db, &kept.revision_id), ["ada", "ben"]);
+    }
+
+    /// A pulled list removes grants freely, approval kept.
+    #[test]
+    fn a_pulled_list_removes_grants_and_keeps_approval() {
+        let (dir, mut db) = db();
+        sign_in(&db, "ada");
+        let created = save(&db, dir.path(), None, &writable_definition(), CreatedBy::User).unwrap().workflow;
+        approve_as(&db, &created.id, &created.revision_id, "ada").unwrap();
+        grant(&db, &created.id, "ada", SLACK_SEND).unwrap();
+        grant(&db, &created.id, "ada", LINEAR_SAVE).unwrap();
+        grant(&db, &created.id, "ben", SLACK_SEND).unwrap();
+        let mut pulled = writable_definition();
+        pulled.always_allow = vec![LINEAR_SAVE.into()];
+        assert_eq!(pull(&mut db, &created.id, &pulled), ApplyWorkflowOutcome::Updated);
+        let after = require(&db, &created.id).unwrap();
+        assert_eq!(after.my_always_allow, Some(vec![LINEAR_SAVE.to_owned()]));
+        assert!(after.approved, "removing a grant never needs approval");
+        assert_eq!(grants_of(&db, &created.id, "ben").unwrap(), [SLACK_SEND], "only the person's own list");
+    }
+
+    /// A pulled `always_allow` entry the definition does not let write is
+    /// never stored, even when the caller did not filter it.
+    #[test]
+    fn a_pulled_grant_without_write_is_never_stored() {
+        let (dir, mut db) = db();
+        sign_in(&db, "ada");
+        let created = save(&db, dir.path(), None, &definition(), CreatedBy::User).unwrap().workflow;
+        let mut pulled = definition();
+        pulled.always_allow = vec![SLACK_SEND.into()];
+        assert_eq!(pull(&mut db, &created.id, &pulled), ApplyWorkflowOutcome::Unchanged);
+        assert_eq!(require(&db, &created.id).unwrap().my_always_allow, Some(vec![]));
+        // And a new workflow's list is filtered the same way.
+        let tx = db.transaction().unwrap();
+        let mut fresh = writable_definition();
+        fresh.always_allow = vec![SLACK_SEND.into(), "mcp__claude_ai_Gmail__send_email".into(), SLACK_SEND.into()];
+        assert_eq!(apply_synced_workflow(&tx, "wf-new", &fresh, "now").unwrap(), ApplyWorkflowOutcome::Created);
+        tx.commit().unwrap();
+        assert_eq!(grants_of(&db, "wf-new", "ada").unwrap(), [SLACK_SEND]);
+    }
+
+    /// Contract test 14: a saved revision that takes a tool's write away
+    /// deletes every person's grant for it, and keeps the rest.
+    #[test]
+    fn saving_a_revision_without_write_deletes_everyones_grants_for_it() {
+        let (dir, db) = db();
+        let created = save(&db, dir.path(), None, &writable_definition(), CreatedBy::User).unwrap().workflow;
+        for person in ["ada", "ben"] {
+            grant(&db, &created.id, person, SLACK_SEND).unwrap();
+            grant(&db, &created.id, person, LINEAR_SAVE).unwrap();
+        }
+        // A rewording keeps every grant.
+        let mut reworded = writable_definition();
+        reworded.steps[0].instructions = "Say it shorter.".into();
+        save(&db, dir.path(), Some(&created.id), &reworded, CreatedBy::User).unwrap();
+        assert_eq!(grants_of(&db, &created.id, "ada").unwrap().len(), 2);
+
+        // Slack write set to "never": its grants go, Linear's stay.
+        let mut no_slack_write = reworded.clone();
+        no_slack_write.grants[0].write = wire::WorkflowWriteAccess::Never;
+        save(&db, dir.path(), Some(&created.id), &no_slack_write, CreatedBy::User).unwrap();
+        for person in ["ada", "ben"] {
+            assert_eq!(grants_of(&db, &created.id, person).unwrap(), [LINEAR_SAVE], "{person}");
+        }
+        // Linear removed altogether: nothing left. Turning write back on
+        // brings no old grant back.
+        let mut slack_only = no_slack_write.clone();
+        slack_only.grants.truncate(1);
+        save(&db, dir.path(), Some(&created.id), &slack_only, CreatedBy::User).unwrap();
+        let mut writable_again = slack_only.clone();
+        writable_again.grants[0].write = wire::WorkflowWriteAccess::Ask;
+        save(&db, dir.path(), Some(&created.id), &writable_again, CreatedBy::User).unwrap();
+        for person in ["ada", "ben"] {
+            assert!(grants_of(&db, &created.id, person).unwrap().is_empty(), "{person}");
+        }
+    }
+
+    /// The same for a pulled revision, personal or a team's.
+    #[test]
+    fn a_pulled_revision_without_write_deletes_everyones_grants_for_it() {
+        let (dir, mut db) = db();
+        sign_in(&db, "ada");
+        let created = save(&db, dir.path(), None, &writable_definition(), CreatedBy::User).unwrap().workflow;
+        grant(&db, &created.id, "ada", SLACK_SEND).unwrap();
+        grant(&db, &created.id, "ben", SLACK_SEND).unwrap();
+        grant(&db, &created.id, "ben", LINEAR_SAVE).unwrap();
+        let mut pulled = writable_definition();
+        pulled.grants[0].write = wire::WorkflowWriteAccess::Never;
+        pulled.always_allow = vec![];
+        assert_eq!(pull(&mut db, &created.id, &pulled), ApplyWorkflowOutcome::Updated);
+        assert!(grants_of(&db, &created.id, "ada").unwrap().is_empty());
+        assert_eq!(grants_of(&db, &created.id, "ben").unwrap(), [LINEAR_SAVE]);
+
+        // A team's revision: members' grants on this Mac go the same way.
+        let tx = db.transaction().unwrap();
+        assert_eq!(apply_shared_workflow(&tx, "wf-team", "own_team", &writable_definition(), "now").unwrap(), ApplyWorkflowOutcome::Created);
+        tx.commit().unwrap();
+        grant(&db, "wf-team", "ada", SLACK_SEND).unwrap();
+        grant(&db, "wf-team", "ben", LINEAR_SAVE).unwrap();
+        let mut narrowed = writable_definition();
+        narrowed.grants[1].write = wire::WorkflowWriteAccess::Never;
+        let tx = db.transaction().unwrap();
+        assert_eq!(apply_shared_workflow(&tx, "wf-team", "own_team", &narrowed, "now").unwrap(), ApplyWorkflowOutcome::Updated);
+        tx.commit().unwrap();
+        assert_eq!(grants_of(&db, "wf-team", "ada").unwrap(), [SLACK_SEND]);
+        assert!(grants_of(&db, "wf-team", "ben").unwrap().is_empty());
+    }
+
+    #[test]
+    fn revoking_takes_back_only_that_persons_grant() {
+        let (dir, db) = db();
+        let created = save(&db, dir.path(), None, &writable_definition(), CreatedBy::User).unwrap().workflow;
+        grant(&db, &created.id, "ada", SLACK_SEND).unwrap();
+        grant(&db, &created.id, "ben", SLACK_SEND).unwrap();
+        assert!(revoke(&db, &created.id, "ada", SLACK_SEND).unwrap());
+        assert!(!revoke(&db, &created.id, "ada", SLACK_SEND).unwrap(), "a second revoke finds nothing");
+        assert!(!has_grant(&db, &created.id, "ada", SLACK_SEND).unwrap());
+        assert!(has_grant(&db, &created.id, "ben", SLACK_SEND).unwrap());
+    }
+
+    #[test]
+    fn writable_grants_keep_each_writable_tool_once_in_order() {
+        let mut def = writable_definition();
+        def.grants[1].write = wire::WorkflowWriteAccess::Never;
+        let identities = vec![
+            SLACK_DELETE.to_owned(),
+            LINEAR_SAVE.to_owned(),
+            "not an identity".to_owned(),
+            SLACK_SEND.to_owned(),
+            SLACK_DELETE.to_owned(),
+            "mcp__claude_ai_Gmail__send_email".to_owned(),
+        ];
+        assert_eq!(writable_grants(&def, &identities), [SLACK_DELETE, SLACK_SEND]);
+        assert!(allows_writes(&def, SLACK_SEND));
+        assert!(!allows_writes(&def, LINEAR_SAVE));
+        assert!(!allows_writes(&def, "mcp__claude_ai_Slack"));
     }
 
     /// Contract test 11: migration 128 keeps existing workflows approved and

@@ -1054,6 +1054,19 @@ async fn copy_workflow_to_personal(
 }
 
 #[tauri::command]
+async fn revoke_always_allow(
+    workflow_id: String,
+    tool_identity: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::WorkflowSnapshot, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Workflow update", move || {
+        api::revoke_always_allow(&core, &bridge_protocol::messages::RevokeAlwaysAllowParams { workflow_id, tool_identity })
+    })
+    .await
+}
+
+#[tauri::command]
 async fn delete_workflow(
     workflow_id: String,
     state: State<'_, Arc<BridgeCore>>,
@@ -4936,6 +4949,7 @@ pub fn run() -> i32 {
             set_workflow_enabled,
             share_workflow,
             copy_workflow_to_personal,
+            revoke_always_allow,
             workflow_options,
             run_workflow,
             cancel_workflow_run,

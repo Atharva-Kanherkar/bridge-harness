@@ -396,6 +396,7 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
       onEdit={() => { setEditorError(null); setEditing({ workflow: selected }); }}
       onDelete={() => setConfirmDelete(true)}
       onCopy={() => void copyToPersonal(selected.id)}
+      onRevoke={identity => void act(() => bridgeApi.revokeAlwaysAllow(selected.id, identity))}
       onShare={teams.length > 0 ? () => openShare(selected) : undefined}
       onOpenRun={run => void act(() => openRunOf(run))}/>;
   } else {

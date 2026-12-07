@@ -416,7 +416,12 @@ pub fn permission_decision(
         record_effect(db, &run.id, &identity, &input, "previewed", "workflow", &person)?;
         return Ok(Some(PermissionDecision::Decline(format!("dry run: `{identity}` was recorded as a preview, not sent"))));
     }
-    if step_may_write(&definition, &identity) && workflows::has_grant(db, &run.workflow_id, &person, &identity)? {
+    // A grant only counts while its person approves the current revision: one
+    // a pull added waits for them to approve again here, even mid-run.
+    if step_may_write(&definition, &identity)
+        && workflows::has_grant(db, &run.workflow_id, &person, &identity)?
+        && workflows::approves_current(db, &run.workflow_id, &person)?
+    {
         record_effect(db, &run.id, &identity, &input, "always_allowed", "workflow", &person)?;
         return Ok(Some(PermissionDecision::Accept(format!("`{identity}` is always allowed for this workflow"))));
     }
@@ -426,12 +431,7 @@ pub fn permission_decision(
 /// Does this step's view grant writes on the server `identity` names? A grant
 /// only skips a card for a tool the step may ask to write with at all.
 fn step_may_write(definition: &wire::WorkflowDefinition, identity: &str) -> bool {
-    workflows::split_identity(identity).is_some_and(|(server, _)| {
-        definition
-            .grants
-            .iter()
-            .any(|grant| workflows::wire_server_name(&grant.server) == server && grant.write == wire::WorkflowWriteAccess::Ask)
-    })
+    workflows::allows_writes(definition, identity)
 }
 
 /// Refuse a person's approval on a run that has ended (cancelled, reclaimed
@@ -1585,14 +1585,41 @@ mod tests {
         assert_eq!(permission_decision(&db, "run-session", &ask(send, "hi")).unwrap(), None, "definition always_allow is ignored");
         assert!(effects(&db, &run.run.id).unwrap().is_empty());
 
-        // B, on this Mac, is accepted by B's own grant.
+        // B, on this Mac and approving it, is accepted by B's own grant.
         sign_in(&db, "person-b");
+        workflows::approve_as(&db, &run.run.workflow_id, &run.run.revision_id, "person-b").unwrap();
         assert!(matches!(permission_decision(&db, "run-session", &ask(send, "hi")).unwrap(), Some(PermissionDecision::Accept(_))));
 
         // A grant for a tool the step may not write with skips nothing.
         let read_only = "mcp__claude_ai_Linear__save_issue";
         workflows::grant(&db, &run.run.workflow_id, "person-b", read_only).unwrap();
         assert_eq!(permission_decision(&db, "run-session", &ask(read_only, "x")).unwrap(), None);
+    }
+
+    /// Contract test 13: a grant a pull added skips no card, even in a run
+    /// already going, until its person approves the workflow again here.
+    #[test]
+    fn a_grant_without_the_persons_approval_skips_no_card() {
+        let (dir, core) = test_support::core();
+        let mut definition = writable();
+        definition.always_allow.clear();
+        let run = bound_run(&core, dir.path(), &definition, false);
+        let mut db = core.db.lock().unwrap();
+        let send = "mcp__claude_ai_Slack__slack_send_message";
+        // A personal pull of the same definition that adds the grant.
+        let mut pulled = definition.clone();
+        pulled.always_allow = vec![send.into()];
+        let tx = db.transaction().unwrap();
+        workflows::apply_synced_workflow(&tx, &run.run.workflow_id, &pulled, "now").unwrap();
+        tx.commit().unwrap();
+        let person = workflows::current_person(&db).unwrap();
+        assert!(workflows::has_grant(&db, &run.run.workflow_id, &person, send).unwrap());
+        assert_eq!(permission_decision(&db, "run-session", &ask(send, "hi")).unwrap(), None, "the person answers the card");
+        assert!(effects(&db, &run.run.id).unwrap().is_empty());
+
+        // Approving here is the person acting; the grant counts from then on.
+        workflows::approve_as(&db, &run.run.workflow_id, &run.run.revision_id, &person).unwrap();
+        assert!(matches!(permission_decision(&db, "run-session", &ask(send, "hi")).unwrap(), Some(PermissionDecision::Accept(_))));
     }
 
     fn account(person: &str) -> wire::AccountUser {
@@ -1642,6 +1669,7 @@ mod tests {
         // Signed out: the grant `save_approved` gave is `local`'s.
         assert!(matches!(permission_decision(&db, "run-session", &ask(send, "one")).unwrap(), Some(PermissionDecision::Accept(_))));
         sign_in(&db, "person-a");
+        workflows::approve_as(&db, &run.run.workflow_id, &run.run.revision_id, "person-a").unwrap();
         workflows::grant(&db, &run.run.workflow_id, "person-a", send).unwrap();
         assert!(matches!(permission_decision(&db, "run-session", &ask(send, "two")).unwrap(), Some(PermissionDecision::Accept(_))));
         let request = serde_json::json!({ "tool_name": "mcp__claude_ai_Slack__slack_delete_message", "tool_input": { "text": "x" } });

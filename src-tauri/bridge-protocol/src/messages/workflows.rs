@@ -725,6 +725,17 @@ pub struct CopyWorkflowToPersonalParams {
     pub workflow_id: String,
 }
 
+/// Take back one of the current person's "always allow" grants on a workflow.
+/// Writes no revision and changes no approval; a grant that is not there is
+/// a no-op.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RevokeAlwaysAllowParams {
+    pub workflow_id: String,
+    /// The exact tool, `mcp__<server>__<tool>`.
+    pub tool_identity: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -775,6 +786,8 @@ mod tests {
         assert!(serde_json::from_value::<ShareWorkflowParams>(json!({ "workflowId": "w", "teamOwnerId": "own_t", "alwaysAllow": [] })).is_err());
         assert!(serde_json::from_value::<ShareWorkflowParams>(json!({ "workflowId": "w" })).is_err());
         assert!(serde_json::from_value::<CopyWorkflowToPersonalParams>(json!({ "workflowId": "w", "x": 1 })).is_err());
+        assert!(serde_json::from_value::<RevokeAlwaysAllowParams>(json!({ "workflowId": "w", "toolIdentity": "mcp__a__b", "x": 1 })).is_err());
+        assert!(serde_json::from_value::<RevokeAlwaysAllowParams>(json!({ "workflowId": "w" })).is_err());
         assert!(serde_json::from_value::<WorkflowTrigger>(json!({ "kind": "schedule", "cron": "* * * * *", "timezone": "UTC", "x": 1 })).is_err());
     }
 

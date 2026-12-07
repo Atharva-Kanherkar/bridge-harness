@@ -2412,6 +2412,13 @@ export const mockWorkflowApi = {
     mockWorkflows = mockWorkflows.map(workflow => workflow.id === workflowId ? next : workflow);
     return { workflow: structuredClone(next) };
   },
+  // Take back one of the person's "always allow" grants: no revision, approval kept.
+  revokeAlwaysAllow(workflowId: string, toolIdentity: string): WorkflowSnapshot {
+    const current = mockRequireWorkflow(workflowId);
+    const next = { ...current, myAlwaysAllow: (current.myAlwaysAllow ?? []).filter(identity => identity !== toolIdentity) };
+    mockWorkflows = mockWorkflows.map(workflow => workflow.id === workflowId ? next : workflow);
+    return { workflow: structuredClone(next) };
+  },
   setEnabled(workflowId: string, enabled: boolean): WorkflowSnapshot {
     const next = { ...mockRequireWorkflow(workflowId), enabled, disabledReason: null, updatedAt: new Date().toISOString() };
     mockWorkflows = mockWorkflows.map(workflow => workflow.id === workflowId ? next : workflow);
@@ -3070,6 +3077,11 @@ export const bridgeApi = {
     if (hasBackend()) return call("workflows/copy_workflow_to_personal", { workflowId });
     const source = (await bridgeApi.getWorkflow(workflowId)).workflow;
     return bridgeApi.saveWorkflow(null, source.definition);
+  },
+  // Take back one of the current person's "always allow" grants on a workflow.
+  revokeAlwaysAllow: async (workflowId: string, toolIdentity: string): Promise<WorkflowSnapshot> => {
+    if (hasBackend()) return call("workflows/revoke_always_allow", { workflowId, toolIdentity });
+    return mockWorkflowApi.revokeAlwaysAllow(workflowId, toolIdentity);
   },
   workflowOptions: async (): Promise<WorkflowOptions> => {
     if (hasBackend()) return call("workflows/workflow_options");

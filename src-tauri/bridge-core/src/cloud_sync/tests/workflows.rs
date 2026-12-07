@@ -986,7 +986,7 @@ fn multi_step_and_event_trigger_workflows_round_trip_cleanly() {
 
     // Removing the grant on Mac B removes it on Mac A, with no new revision.
     let revision_on_a = a.get(&id).unwrap().revision;
-    assert!(workflows::replace_grants(&b.db(), &id, "ana", &[]).unwrap());
+    assert!(workflows::revoke(&b.db(), &id, "ana", "mcp__claude_ai_Slack__post_message").unwrap());
     b.sync(&cloud);
     a.sync(&cloud);
     let on_a = a.get(&id).unwrap();
@@ -1075,6 +1075,116 @@ const TEAM: &str = "own_team_ops";
 const SLACK_POST: &str = "mcp__claude_ai_Slack__post";
 
 /// Ana and Ben, both in the Ops team, each on their own Mac with workflow sync on.
+const SLACK_SEND: &str = "mcp__claude_ai_Slack__post_message";
+const SLACK_DELETE: &str = "mcp__claude_ai_Slack__delete_message";
+
+/// Slack read and write ("ask"), on Claude.
+fn writable_slack_workflow(name: &str) -> wire::WorkflowDefinition {
+    let mut def = portable_schedule_workflow(name);
+    def.grants[0].write = wire::WorkflowWriteAccess::Ask;
+    def
+}
+
+/// Contract test 13 between two Macs: a grant given on one Mac reaches the
+/// other stored but waiting for the person's approval there, and both copies
+/// settle on the same list with no echo.
+#[test]
+fn a_grant_from_another_mac_waits_for_approval_and_settles_without_echo() {
+    let (cloud, a, b) = two_macs();
+    let id = a.save(None, &writable_slack_workflow("Triage")).workflow.id;
+    let revision = a.get(&id).unwrap().revision_id;
+    a.approve(&id, &revision);
+    assert!(workflows::grant(&a.db(), &id, "ana", SLACK_SEND).unwrap());
+    a.sync(&cloud);
+    b.sync(&cloud);
+    let on_b = b.get(&id).unwrap().revision_id;
+    b.approve(&id, &on_b);
+    assert_eq!(b.get(&id).unwrap().my_always_allow, Some(vec![SLACK_SEND.to_owned()]));
+
+    // Mac B always allows one more tool; Mac A pulls it.
+    assert!(workflows::grant(&b.db(), &id, "ana", SLACK_DELETE).unwrap());
+    b.sync(&cloud);
+    a.sync(&cloud);
+    let on_a = a.get(&id).unwrap();
+    assert_eq!(on_a.my_always_allow, Some(vec![SLACK_DELETE.to_owned(), SLACK_SEND.to_owned()]));
+    assert_eq!(on_a.revision_id, revision, "a grant writes no revision");
+    assert!(!on_a.approved, "a pulled grant lapses approval on this Mac");
+    assert!(b.get(&id).unwrap().approved, "the Mac where it was given keeps its own");
+
+    // Nothing is pushed back: both copies hold the same list.
+    let before = pushes(&cloud);
+    a.sync(&cloud);
+    b.sync(&cloud);
+    a.sync(&cloud);
+    assert_eq!(pushes(&cloud), before, "no echo after a pulled grant");
+    assert_eq!(b.get(&id).unwrap().my_always_allow, Some(vec![SLACK_DELETE.to_owned(), SLACK_SEND.to_owned()]));
+
+    // Revoking on Mac A removes it on Mac B, approval kept there.
+    assert!(workflows::revoke(&a.db(), &id, "ana", SLACK_DELETE).unwrap());
+    a.sync(&cloud);
+    b.sync(&cloud);
+    let on_b = b.get(&id).unwrap();
+    assert_eq!(on_b.my_always_allow, Some(vec![SLACK_SEND.to_owned()]));
+    assert!(on_b.approved);
+}
+
+/// Contract test 14 between two Macs: taking a connector's write away drops
+/// its grants with the revision, the pushed record carries none, and the
+/// other Mac applies the edit instead of refusing it.
+#[test]
+fn taking_write_away_drops_grants_and_the_other_mac_applies_the_edit() {
+    let (cloud, a, b) = two_macs();
+    let id = a.save(None, &writable_slack_workflow("Triage")).workflow.id;
+    assert!(workflows::grant(&a.db(), &id, "ana", SLACK_SEND).unwrap());
+    a.sync(&cloud);
+    b.sync(&cloud);
+    assert_eq!(b.get(&id).unwrap().my_always_allow, Some(vec![SLACK_SEND.to_owned()]));
+
+    let mut read_only = writable_slack_workflow("Triage, read only");
+    read_only.grants[0].write = wire::WorkflowWriteAccess::Never;
+    a.save(Some(&id), &read_only);
+    assert_eq!(a.get(&id).unwrap().my_always_allow, Some(vec![]));
+    a.sync(&cloud);
+    assert_eq!(payload_of(&cloud, &id)["always_allow"], json!([]));
+    b.sync(&cloud);
+    let on_b = b.get(&id).unwrap();
+    assert_eq!(on_b.definition.name, "Triage, read only");
+    assert_eq!(on_b.my_always_allow, Some(vec![]));
+    assert!(b.error("ana").is_none());
+
+    // A stale grant an older build left behind is never pushed.
+    assert!(workflows::grant(&a.db(), &id, "ana", SLACK_SEND).unwrap());
+    let mut renamed = read_only.clone();
+    renamed.name = "Triage, renamed".into();
+    a.save(Some(&id), &renamed);
+    assert!(workflows::grant(&a.db(), &id, "ana", SLACK_DELETE).unwrap());
+    a.sync(&cloud);
+    assert_eq!(payload_of(&cloud, &id)["name"], json!("Triage, renamed"));
+    assert_eq!(payload_of(&cloud, &id)["always_allow"], json!([]));
+    b.sync(&cloud);
+    assert_eq!(b.get(&id).unwrap().definition.name, "Triage, renamed");
+    assert!(b.error("ana").is_none());
+}
+
+/// A record from an older build whose `always_allow` names a tool without
+/// write (or one twice) applies, with only the writable entries.
+#[test]
+fn a_pulled_record_with_stale_always_allow_applies_the_rest() {
+    let (cloud, _a, b) = two_macs();
+    let mut def = writable_slack_workflow("Stale grants");
+    def.grants.push(wire::WorkflowGrant { server: "claude.ai Linear".into(), read: true, write: wire::WorkflowWriteAccess::Never });
+    let mut payload = crate::cloud_sync::workflows::fuzz_payload(&def);
+    payload["always_allow"] = json!([SLACK_SEND, "mcp__claude_ai_Linear__save_issue", SLACK_SEND, "mcp__claude_ai_Gmail__send_email"]);
+    let parsed = parse_workflow("account", &payload).expect("stale entries do not refuse the record");
+    assert_eq!(parsed.always_allow, [SLACK_SEND]);
+
+    cloud.seed(&owner_of("ana"), "workflow", "wf_stale", payload);
+    b.sync(&cloud);
+    let pulled = b.get("wf_stale").expect("applied");
+    assert_eq!(pulled.my_always_allow, Some(vec![SLACK_SEND.to_owned()]));
+    assert!(b.error("ana").is_none());
+}
+
 fn team_macs() -> (FakeCloud, Mac, Mac) {
     let cloud = cloud_with(&[("ana", "tok_a"), ("ben", "tok_b")]);
     cloud.with(|state| state.team_owners.push(TEAM.into()));

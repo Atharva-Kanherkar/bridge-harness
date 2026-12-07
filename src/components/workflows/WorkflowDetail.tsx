@@ -1,4 +1,4 @@
-import { ArrowLeft, Copy, Pause, Pencil, Play, Share2, ShieldCheck, Trash2 } from "lucide-react";
+import { ArrowLeft, Copy, Pause, Pencil, Play, Share2, ShieldCheck, Trash2, X } from "lucide-react";
 import type { Project, Workflow, WorkflowRun } from "../../protocol/generated/protocol";
 import { Button } from "@/components/ui/button";
 import { ScreenHeading } from "../ui/screen";
@@ -21,7 +21,7 @@ function runTriggerLabel(run: WorkflowRun): string {
   return "schedule";
 }
 
-export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBack, onRun, onToggle, onApprove, onEdit, onDelete, onOpenRun, onCopy, onShare }: {
+export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBack, onRun, onToggle, onApprove, onEdit, onDelete, onOpenRun, onCopy, onShare, onRevoke }: {
   workflow: Workflow;
   runs: WorkflowRun[];
   projects: Project[];
@@ -38,6 +38,8 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBa
   onCopy?: () => void;
   /** "Share with team", offered on a personal workflow when the person is in a team. */
   onShare?: () => void;
+  /** Take back one of the person's own "always allow" grants. */
+  onRevoke?: (toolIdentity: string) => void;
 }) {
   const definition = workflow.definition;
   const step = definition.steps[0];
@@ -127,7 +129,17 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBa
             {grant.read && <span className={CHIP}>read</span>}
             {grant.write === "ask" && <span className={CHIP}>write · asks</span>}
           </div>)}
-          {alwaysAllowed.length > 0 && <p className="mt-2 text-caption text-muted-foreground">Always allowed by you: {alwaysAllowed.map(identity => identity.split("__").pop()).join(", ")}</p>}
+          {alwaysAllowed.length > 0 && <div className="mt-2">
+            <p className="text-caption text-muted-foreground">Always allowed by you</p>
+            <ul className="mt-1">{alwaysAllowed.map(identity => {
+              const tool = identity.split("__").pop();
+              return <li key={identity} className="flex items-center justify-between gap-2 text-meta">
+                <span className="min-w-0 truncate font-mono text-foreground">{tool}</span>
+                {onRevoke && <Button variant="destructive-quiet" size="icon-xs" disabled={busy} onClick={() => onRevoke(identity)}
+                  tooltip={`Stop always allowing ${tool}`}><X/></Button>}
+              </li>;
+            })}</ul>
+          </div>}
         </Section></Card>
         <Card><Section title="Budget">
           <p className="text-meta text-muted-foreground">{Math.round(budget.maxWallSeconds / 60)} min · {budget.maxToolCalls} tool calls per run</p>

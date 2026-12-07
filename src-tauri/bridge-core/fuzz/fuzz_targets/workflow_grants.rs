@@ -1,13 +1,15 @@
 //! Per-person "always allow" on raw bytes: whoever is signed in (or last
 //! signed in, or nobody), whatever grants anyone holds and whatever tool a
 //! workflow step asks for, a call is accepted without a card exactly when the
-//! person on this Mac holds a grant for that exact tool identity and the step
-//! may write on its server. Another person's grant never accepts it, and an
+//! person on this Mac holds a grant for that exact tool identity, approves the
+//! workflow's current revision, and the step may write on its server. Another
+//! person's grant never accepts it, and an
 //! accepted effect names the person. Signing in claims `local`'s grants and
 //! nobody else's.
 //!
 //! The first input byte holds flags: bit 0 signed in, bit 1 a last person is
-//! recorded, bit 2 sign in afterwards (claim `local`). The rest is split on
+//! recorded, bit 2 sign in afterwards (claim `local`), bit 3 the person on this
+//! Mac approves the current revision. The rest is split on
 //! 0xFF into: signed-in id, last person id, grants, the asked tool, the step's
 //! servers, the tool input text. Grants and servers are lists split on 0xFE;
 //! a grant's first byte picks its holder (signed-in, last, `local`, another),
@@ -117,7 +119,7 @@ fn all_grants(db: &Connection) -> BTreeSet<(String, String)> {
 
 fuzz_target!(|data: &[u8]| {
     let Some((&flags, rest)) = data.split_first() else { return };
-    let (signed_in, has_last, claim_after) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
+    let (signed_in, has_last, claim_after, approves) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0, flags & 8 != 0);
     let mut parts = rest.split(|byte| *byte == 0xFF);
     let mut next = || parts.next().unwrap_or_default();
     let (signed_id, last_id, grant_bytes, asked_bytes, server_bytes, input_bytes) = (next(), next(), next(), next(), next(), next());
@@ -148,6 +150,11 @@ fuzz_target!(|data: &[u8]| {
         workflows::LOCAL_PERSON.to_owned()
     };
     assert_eq!(workflows::current_person(db).unwrap(), person);
+    // Approval is the person's own: a grant skips a card only while its
+    // person approves the current revision (one a pull added waits for it).
+    if approves {
+        workflows::approve_as(db, &fixture.workflow_id, &fixture.revision_id, &person).unwrap();
+    }
 
     // The step's view of servers, stored on the run's revision.
     let servers: Vec<wire::WorkflowGrant> = if server_bytes.is_empty() {
@@ -213,7 +220,7 @@ fuzz_target!(|data: &[u8]| {
         let may_write = server_of(&identity).is_some_and(|server| {
             servers.iter().any(|grant| sanitized(&grant.server) == server && grant.write == wire::WorkflowWriteAccess::Ask)
         });
-        let expected = may_write && held.contains(&(person.clone(), identity.clone()));
+        let expected = may_write && approves && held.contains(&(person.clone(), identity.clone()));
         let decision = workflow_run::permission_decision(db, "run-session", &event).unwrap();
         let accepted = matches!(decision, Some(workflow_run::PermissionDecision::Accept(_)));
         assert_eq!(accepted, expected, "person {person:?} asked {identity:?}; grants {held:?}; decision {decision:?}");

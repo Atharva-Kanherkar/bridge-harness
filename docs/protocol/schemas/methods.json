@@ -3040,6 +3040,13 @@
       "resultSchema": "save-workflow-result.json"
     },
     {
+      "command": "revoke_always_allow",
+      "domain": "workflows",
+      "method": "workflows/revoke_always_allow",
+      "paramsSchema": "revoke-always-allow-params.json",
+      "resultSchema": "workflow-snapshot.json"
+    },
+    {
       "command": "workflow_options",
       "domain": "workflows",
       "method": "workflows/workflow_options",
