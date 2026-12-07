@@ -881,6 +881,17 @@ pub(super) fn fetch_bundled_branch(repo: &Path, bundle: &Path, branch: &TaskBran
     Ok(ExportedBranch { branch: branch.as_str().to_string(), head, base: base.to_string(), commits })
 }
 
+/// A full git object id: 40 (SHA-1) or 64 (SHA-256) lowercase hex digits.
+pub(super) fn is_object_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether `head` is already in `repo` and reachable from `base`: a branch
+/// reset back past its base, with nothing new to bring out.
+pub(super) fn is_ancestor(repo: &Path, head: &str, base: &str) -> bool {
+    git(repo, &["merge-base", "--is-ancestor", head, base], GIT_TIMEOUT).is_ok_and(|out| out.success())
+}
+
 /// The exported branch's commit count past its base, read from the source.
 pub(super) fn exported(checkout: &WorktreeCheckout, head: String) -> Result<ExportedBranch, SandboxError> {
     let range = format!("{}..{head}", checkout.base);

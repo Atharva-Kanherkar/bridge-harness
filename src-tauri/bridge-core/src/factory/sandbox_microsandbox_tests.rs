@@ -45,6 +45,8 @@ struct FakeMsb {
     /// What `msb image inspect` prints (`Ok`) or fails with (`Err`).
     /// Default: a manifest with `IMAGE_DIGEST`.
     image_inspect: Option<Result<String, String>>,
+    /// What `git rev-parse` prints, as a root agent could make it.
+    rev_parse_prints: Option<String>,
 }
 
 /// The manifest digest the fake msb reports by default.
@@ -91,7 +93,7 @@ impl Blocker {
 impl FakeMsb {
     fn new(root: PathBuf) -> Self {
         std::fs::create_dir_all(&root).unwrap();
-        Self { root, calls: Mutex::default(), removed: Mutex::default(), fail_on: None, doctor_ok: true, blocker: Arc::default(), stat_broken: false, copy_as: Mutex::default(), fail_with: None, create_times_out: false, remove_fails_with: None, home: None, image_inspect: None }
+        Self { root, calls: Mutex::default(), removed: Mutex::default(), fail_on: None, doctor_ok: true, blocker: Arc::default(), stat_broken: false, copy_as: Mutex::default(), fail_with: None, create_times_out: false, remove_fails_with: None, home: None, image_inspect: None, rev_parse_prints: None }
     }
 
     fn vm_dir(&self, name: &str) -> PathBuf {
@@ -153,6 +155,11 @@ impl FakeMsb {
         }
         if argv[0] == "sleep" {
             return Self::fail(&format!("error: exec timed out after {timeout}"));
+        }
+        if argv.len() > 1 && argv[0] == "git" && argv[1] == "rev-parse" {
+            if let Some(printed) = &self.rev_parse_prints {
+                return Self::ok(format!("{printed}\n"));
+            }
         }
         if argv[0] == "flood" {
             // Enough stderr to bury msb's own timeout line past the cap.
@@ -510,6 +517,61 @@ fn errors_are_scrubbed_before_they_are_shortened() {
 
 fn provider_of(msb: FakeMsb) -> MicrosandboxProvider {
     provider(&Arc::new(msb))
+}
+
+#[test]
+fn export_survives_what_a_root_agent_can_do_to_the_branch_and_the_bundle_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, home, repo) = seed_repo(dir.path());
+    // A second commit on main, so the base has a parent to reset to.
+    let seed = dir.path().join("seed");
+    std::fs::write(seed.join("two.txt"), "two\n").unwrap();
+    for args in [&["add", "."][..], &["commit", "-qm", "two"], &["push", "-q", repo.to_str().unwrap(), "HEAD:main"]] {
+        assert!(crate::factory::test_git::git(&seed, &home, args).status.success());
+    }
+    let msb = Arc::new(FakeMsb::new(dir.path().join("vms")));
+    let provider = provider(&msb);
+    let handle = provider.prepare(&task(Some(repo.clone())), &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
+    let name = format!("bridge-{}", handle.id);
+    let staging = std::env::temp_dir().join(format!("bridge-msb-{}", handle.id));
+    let bundles = msb.vm_dir(&name).join("var/lib/bridge-factory");
+
+    // Reset back past the base: nothing new, no bundle, no ref.
+    assert_eq!(sh(&provider, &handle, "git reset -q --hard HEAD~1").exit_code, Some(0));
+    let reset = provider.export_branch(&handle).unwrap();
+    assert_eq!(reset.commits, 0);
+    assert!(rev(&repo, &home, "refs/heads/factory/t1").is_none());
+
+    // The bundle directory removed by the agent is made again, and both
+    // bundles are gone afterwards.
+    let out = sh(&provider, &handle, &format!("echo x > x.txt && git add x.txt && git commit -qm x && rm -rf {}", bundles.display()));
+    assert_eq!(out.exit_code, Some(0), "{out:?}");
+    assert_eq!(provider.export_branch(&handle).unwrap().commits, 1);
+    let exported = rev(&repo, &home, "refs/heads/factory/t1");
+    assert!(!bundles.join("out.bundle").exists(), "the VM's bundle is removed");
+    assert!(!staging.join("out.bundle").exists(), "the staged bundle is removed");
+
+    // A copy that fails leaves nothing behind either.
+    *msb.copy_as.lock().unwrap() = Some(CopyAs::Dir);
+    assert!(provider.export_branch(&handle).is_err());
+    *msb.copy_as.lock().unwrap() = None;
+    assert!(!bundles.join("out.bundle").exists() && !staging.join("out.bundle").exists());
+
+    // A deleted branch is `branch_missing`, not a runtime failure.
+    assert_eq!(sh(&provider, &handle, "git checkout -q --detach && git branch -D -q factory/t1").exit_code, Some(0));
+    assert_eq!(provider.export_branch(&handle).unwrap_err().code(), "branch_missing");
+    provider.teardown(&handle).unwrap();
+
+    // Whatever git is made to print must be a full lowercase commit id.
+    for printed in ["AB".repeat(20), "ab".repeat(21), "ab".repeat(33), "zz".repeat(20)] {
+        let mut msb = FakeMsb::new(dir.path().join(format!("vms-{}", printed.len())));
+        msb.rev_parse_prints = Some(printed.clone());
+        let provider = provider_of(msb);
+        let handle = provider.prepare(&task(Some(repo.clone())), &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
+        assert_eq!(provider.export_branch(&handle).unwrap_err().code(), "bad_branch_head", "{printed}");
+        provider.teardown(&handle).unwrap();
+    }
+    assert_eq!(rev(&repo, &home, "refs/heads/factory/t1"), exported, "no bad head ever moved the branch");
 }
 
 #[test]

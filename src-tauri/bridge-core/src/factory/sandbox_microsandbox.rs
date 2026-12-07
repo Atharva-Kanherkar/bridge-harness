@@ -32,7 +32,7 @@ use chrono::Utc;
 use super::egress::{EgressMode, EgressPolicy};
 use super::git_tokens::TaskBranch;
 use super::sandbox::{
-    fetch_bundled_branch, new_sandbox_id, resolve_base, run_process, scrubbed_artifact, scrubbed_exec, validate_artifact_paths, validate_exec,
+    fetch_bundled_branch, is_ancestor, is_object_id, new_sandbox_id, resolve_base, run_process, scrubbed_artifact, scrubbed_exec, validate_artifact_paths, validate_exec,
     write_base_bundle, CollectedArtifact, ExecOutput, ExecSpec, ExportedBranch, PreflightCheck, PreflightReport, PreflightRequest, ProcessOutput,
     Redactor, SandboxError, SandboxHandle, SandboxProvider, SandboxProviderKind, ScopedSecretGrant, TaskSpec, DEFAULT_EXEC_OUTPUT_BYTES,
     FALLBACK_COMMITTER, MAX_ARTIFACT_CALL_BYTES, MAX_ARTIFACT_FILE_BYTES, MAX_BUNDLE_BYTES,
@@ -357,6 +357,20 @@ impl MicrosandboxProvider {
             out.timed_out = true;
         }
         Ok(out)
+    }
+
+    /// Bundles the task branch past its base in the VM, copies the bundle to
+    /// `local` and fetches it into the source repository.
+    fn bundle_out(&self, vm: &LiveVm, refname: &str, remote: &str, local: &Path, head: String) -> Result<ExportedBranch, SandboxError> {
+        // The agent may have removed the directory.
+        self.setup(vm, &["mkdir", "-p", MSB_BUNDLES], "/")?;
+        let not_base = format!("^{}", vm.base);
+        self.setup(vm, &["git", "bundle", "create", "--quiet", remote, refname, &not_base], MSB_WORKSPACE)?;
+        if self.file_size(vm, remote, "the branch bundle")? > MAX_BUNDLE_BYTES {
+            return Err(SandboxError::invalid("branch_too_large", "The task branch bundle is larger than 2 GiB."));
+        }
+        self.copy(vm, format!("{}:{remote}", vm.name), local.to_string_lossy().to_string())?;
+        fetch_bundled_branch(&vm.repo, local, &vm.branch, &vm.base, head)
     }
 
     /// A setup step: fails on a non-zero exit, with the output scrubbed.
@@ -730,24 +744,29 @@ impl SandboxProvider for MicrosandboxProvider {
         self.with_live(handle, |vm| {
             let branch = vm.branch.as_str();
             let refname = format!("refs/heads/{branch}");
-            let head = self.setup(vm, &["git", "rev-parse", "--verify", &refname], MSB_WORKSPACE)?;
-            let head = String::from_utf8_lossy(&head.stdout).trim().to_string();
-            if head.len() < 40 || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let argv = ["git", "rev-parse", "--verify", "--quiet", refname.as_str()].map(String::from);
+            let out = self.exec_in(&vm.name, &argv, &BTreeMap::new(), MSB_WORKSPACE, SETUP_TIMEOUT)?;
+            // msb's own failure is not the agent's doing; git exiting
+            // non-zero here means the ref is gone.
+            if out.timed_out || String::from_utf8_lossy(&out.stderr).trim_start().starts_with("error:") {
+                return Err(SandboxError::Runtime(format!("reading {branch} in the VM failed: {}", if out.timed_out { "timed out".to_string() } else { scrubbed_stderr(&out, &vm.redactor) })));
+            }
+            if !out.success() {
                 return Err(SandboxError::invalid("branch_missing", format!("The VM has no {branch} branch.")));
             }
-            if head == vm.base {
+            // The agent is root in the VM and can make git print anything.
+            let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !is_object_id(&head) {
+                return Err(SandboxError::invalid("bad_branch_head", format!("The VM did not report a commit id for {branch}.")));
+            }
+            if head == vm.base || is_ancestor(&vm.repo, &head, &vm.base) {
                 return Ok(ExportedBranch { branch: branch.to_string(), head, base: vm.base.clone(), commits: 0 });
             }
             let remote = format!("{MSB_BUNDLES}/out.bundle");
-            let not_base = format!("^{}", vm.base);
-            self.setup(vm, &["git", "bundle", "create", "--quiet", &remote, &refname, &not_base], MSB_WORKSPACE)?;
-            if self.file_size(vm, &remote, "the branch bundle")? > MAX_BUNDLE_BYTES {
-                return Err(SandboxError::invalid("branch_too_large", "The task branch bundle is larger than 2 GiB."));
-            }
             let local = vm.staging.join("out.bundle");
-            self.copy(vm, format!("{}:{remote}", vm.name), local.to_string_lossy().to_string())?;
-            let exported = fetch_bundled_branch(&vm.repo, &local, &vm.branch, &vm.base, head);
-            std::fs::remove_file(&local).ok();
+            let exported = self.bundle_out(vm, &refname, &remote, &local, head);
+            remove_staged(&local);
+            self.setup(vm, &["rm", "-f", "--", &remote], "/").ok();
             exported
         })
     }
