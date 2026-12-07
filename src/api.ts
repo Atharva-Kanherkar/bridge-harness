@@ -1459,6 +1459,103 @@ function mockForest(sessionId: string): SessionForestSnapshot {
   mockForests[sessionId] = created;
   return structuredClone(created);
 }
+/**
+ * `?mockLoad` starts the browser mock the way a heavy day looks: a sidebar of
+ * chats, several of them streaming at once, and a long transcript in the
+ * first one ("Load chat 1"). `scripts/bench-composer-typing.mjs` types into it
+ * to time keystrokes. `?mockLoad=chats:60,running:8,turns:400` overrides the
+ * defaults. `running` counts the other chats that stream; `live:1` makes the
+ * long chat stream too, as when a follow-up is typed during its reply.
+ */
+export type MockLoad = { chats: number; running: number; turns: number; live: number };
+export function parseMockLoad(search: string): MockLoad | null {
+  const params = new URLSearchParams(search);
+  if (!params.has("mockLoad")) return null;
+  const load: MockLoad = { chats: 40, running: 6, turns: 300, live: 0 };
+  for (const part of (params.get("mockLoad") ?? "").split(",")) {
+    const [key, raw] = part.split(":");
+    const value = Number(raw);
+    if ((key === "chats" || key === "running" || key === "turns" || key === "live") && Number.isInteger(value) && value >= 0) load[key] = value;
+  }
+  load.chats = Math.max(1, Math.min(load.chats, 500));
+  load.running = Math.min(load.running, load.chats - 1);
+  load.turns = Math.min(load.turns, 5_000);
+  load.live = load.live ? 1 : 0;
+  return load;
+}
+
+const MOCK_LOAD_REPLY = [
+  "Read the store and its callers. The refresh path is the one that matters here:",
+  "",
+  "```ts",
+  "export async function rotate(store: TokenStore, family: string) {",
+  "  const current = await store.latest(family);",
+  "  await store.revoke(current.id);",
+  "  return store.issue(family, { scope: current.scope });",
+  "}",
+  "```",
+  "",
+  "- `rotate` revokes before it issues, so a crash in between leaves the family empty.",
+  "- `verify` reads the revocation list on every call; the list is not indexed.",
+  "",
+  "I will swap the order and add the index, then run `bun test src/auth`.",
+].join("\n");
+
+function applyMockLoad(load: MockLoad) {
+  const project = { id: "load-project", name: "Load", path: "/Users/you/Developer/load", createdAt: now };
+  const workspaces: Workspace[] = Array.from({ length: Math.min(5, load.chats) }, (_, index) => ({
+    id: `load-ws-${index + 1}`, projectId: project.id, city: `Load ${index + 1}`, title: `Load workspace ${index + 1}`,
+    branch: `bridge/load-${index + 1}`, path: `/Users/you/Developer/load/${index + 1}`, status: "ready" as const, dirtyFiles: index,
+    additions: 10 * index, deletions: index, createdAt: now,
+  }));
+  // Newest first, so "Load chat 1" heads the sidebar.
+  const startedAt = (index: number) => new Date(Date.now() + 60_000 - index * 60_000).toISOString();
+  const streams = (index: number) => index === 0 ? load.live === 1 : index <= load.running;
+  const sessions: BridgeState["sessions"] = Array.from({ length: load.chats }, (_, index) => {
+    const running = streams(index);
+    return {
+      id: `load-${index + 1}`, workspaceId: workspaces[index % workspaces.length].id, harness: index % 2 ? "claude" : "codex",
+      label: "Orchestrator", title: `Load chat ${index + 1}`, status: running ? "working" : "ready", startedAt: startedAt(index), endedAt: null,
+      contextPercent: 30, usagePercent: 12, metricSource: "reported", providerSessionId: `load-thread-${index + 1}`,
+      activeTurnId: running ? `load-turn-${index + 1}` : null, model: index % 2 ? "sonnet" : "gpt-5.6-luna", requestedTier: "standard",
+      effort: null, parentSessionId: null, depth: 0, restorationMode: "native", continuationFidelity: "native", kind: "orchestrator",
+    } as BridgeState["sessions"][number];
+  });
+  mockState.projects.push(project);
+  mockState.workspaces.push(...workspaces);
+  mockState.sessions.push(...sessions);
+  // The long chat's history, as the forest the daemon would return.
+  const sessionId = "load-1";
+  const entries: SessionEntry[] = [];
+  for (let turn = 0; turn < load.turns; turn += 1) {
+    const parent = entries.at(-1)?.id ?? null;
+    entries.push(forestEntry(`${sessionId}-u${turn}`, sessionId, entries.length + 1, "user.message", { itemId: `load-u${turn}`, role: "user", status: "completed", text: `Step ${turn + 1}: check the token store and tell me what breaks.` }, parent));
+    entries.push(forestEntry(`${sessionId}-a${turn}`, sessionId, entries.length + 1, "assistant.message", { itemId: `load-a${turn}`, role: "assistant", status: "completed", text: MOCK_LOAD_REPLY }, entries.at(-1)!.id));
+  }
+  const forest = mockForest(sessionId);
+  mockForests[sessionId] = { ...forest, entries, leaves: entries.slice(-1), head: { ...forest.head!, activeEntryId: entries.at(-1)?.id ?? forest.head!.activeEntryId }, entryWindow: { returned: entries.length, total: entries.length, trimmedPayloads: 0 } };
+  // Each running chat streams a reply at about twenty frames a second, with a
+  // tool call every couple of seconds: what a live turn sends.
+  const streaming = sessions.filter((_, index) => streams(index));
+  if (typeof window === "undefined" || streaming.length === 0) return;
+  let tick = 0;
+  window.setInterval(() => {
+    tick += 1;
+    for (const session of streaming) {
+      const item = `${session.id}-reply-${Math.floor(tick / 100)}`;
+      const frame = (kind: string, fields: Partial<AgentEvent>): AgentEvent => ({ ...agentEvent(0, session.id, kind, fields), sequence: 0 });
+      agentListeners.forEach(listener => listener(frame("message.delta", { itemId: item, role: "assistant", status: "streaming", text: "word " })));
+      if (tick % 40 === 0) {
+        const tool = `${session.id}-tool-${tick}`;
+        agentListeners.forEach(listener => listener(frame("tool.started", { itemId: tool, status: "inProgress", title: "bun test src/auth", data: { type: "commandExecution", command: "bun test src/auth" } })));
+        agentListeners.forEach(listener => listener(frame("tool.completed", { itemId: tool, status: "completed", title: "bun test src/auth", data: { type: "commandExecution", command: "bun test src/auth", exitCode: 0, durationMs: 900 } })));
+      }
+    }
+  }, 50);
+}
+const mockLoad = typeof window !== "undefined" && !isTauri() && !webDaemon() ? parseMockLoad(window.location.search) : null;
+if (mockLoad) applyMockLoad(mockLoad);
+
 let mockChatSearchSettings: ChatSearchSettings = { deepSearch: true, model: null };
 
 /**
