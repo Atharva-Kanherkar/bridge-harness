@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Archive, AtSign, Blocks, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, Folder, FolderPlus, GitFork, Home, MoreHorizontal, PinOff, Plus, Search, Settings2, SquarePen, Workflow as WorkflowIcon, type LucideIcon } from "lucide-react";
 import { WindowNavButtons } from "./WindowNavButtons";
@@ -109,42 +109,48 @@ function usePrefetchIntent(onPrefetch?: () => void) {
   }), [latest]);
 }
 
-function ChatRow({
+/**
+ * What a chat row can do, the same object for every row. Each action calls
+ * the sidebar's newest handler, so the object never changes while the set of
+ * actions on offer stays the same.
+ */
+type ChatRowActions = {
+  open: (chatId: string) => void;
+  /** Warm a chat's history before the click lands. */
+  prefetch?: (chatId: string) => void;
+  archive?: (chat: Session) => void;
+  markRead?: (chatId: string) => void;
+  markUnread?: (chatId: string) => void;
+  mention?: (chat: Session) => void;
+  fork?: (chat: Session) => void;
+  saveAsWorkflow?: (chat: Session) => void;
+  openTrail?: (trailId: string) => void;
+};
+
+// Memoized: the sidebar re-renders for every live frame of every running
+// chat, and a list of a hundred rows redrawn each time kept the main thread
+// busy while someone typed. A row redraws when its own chat moves.
+const ChatRow = memo(function ChatRow({
   chat,
   active,
   indented,
   time,
-  onClick,
-  onArchive,
-  onMention,
-  onFork,
-  onSaveAsWorkflow,
+  actions,
+  forkedFrom,
   forkLabel,
-  onJumpToParent,
   liveAgents,
   unread,
   pullRequests,
   trail,
-  onOpenTrail,
-  onPrefetch,
-  onMarkRead,
-  onMarkUnread,
 }: {
   chat: Session;
   active: boolean;
   indented: boolean;
   time: string | null;
-  onClick: () => void;
-  /** Warm this chat's history before the click lands. */
-  onPrefetch?: () => void;
-  onArchive?: () => void;
-  onMarkRead?: () => void;
-  onMarkUnread?: () => void;
-  onMention?: () => void;
-  onFork?: () => void;
-  onSaveAsWorkflow?: () => void;
+  actions: ChatRowActions;
+  /** The chat this one was forked from: the menu offers a jump back to it. */
+  forkedFrom?: string;
   forkLabel?: string;
-  onJumpToParent?: () => void;
   /** Live agents under this chat, counted by the host from every session. */
   liveAgents?: number;
   /** The strongest unread kind in this chat's tree, from the attention ledger. */
@@ -153,8 +159,18 @@ function ChatRow({
   pullRequests?: SessionPullRequest[];
   /** The trail this chat sits on: hovering the row shows its button, hovering that shows the trail. */
   trail?: TrailSummary;
-  onOpenTrail?: (trailId: string) => void;
 }) {
+  const forkable = chat.kind !== "worker";
+  const onClick = () => actions.open(chat.id);
+  const onPrefetch = actions.prefetch && (() => actions.prefetch?.(chat.id));
+  const onArchive = actions.archive && (() => actions.archive?.(chat));
+  const onMention = actions.mention && (() => actions.mention?.(chat));
+  const onFork = actions.fork && forkable ? () => actions.fork?.(chat) : undefined;
+  const onSaveAsWorkflow = actions.saveAsWorkflow && forkable ? () => actions.saveAsWorkflow?.(chat) : undefined;
+  const onJumpToParent = forkedFrom ? () => actions.open(forkedFrom) : undefined;
+  const onMarkRead = actions.markRead && (() => actions.markRead?.(chat.id));
+  const onMarkUnread = actions.markUnread && (() => actions.markUnread?.(chat.id));
+  const onOpenTrail = actions.openTrail;
   const name = chatName(chat);
   // The hover names the chat in full: the ladder's longest rung, whatever width shows.
   const full = chat.titleLadder?.at(-1) ?? name;
@@ -248,7 +264,7 @@ function ChatRow({
     <HarnessMark harness={chat.harness} size={13} className={cn("mr-2 shrink-0", !active && "text-muted-foreground")} />
     </span>
   );
-}
+});
 
 /**
  * A chat's imported subagents, under its row: how many, and when unfolded,
@@ -902,6 +918,21 @@ export function BridgeSidebar({
   const agents = useMemo(() => agentOptions(chats), [chats]);
   const chatsById = useMemo(() => new Map(chats.map(chat => [chat.id, chat])), [chats]);
   const trailBySession = useMemo(() => trailsBySession(trails ?? []), [trails]);
+  // One actions object for every chat row; see `ChatRowActions`.
+  const rowHandlers = useLatest({ onOpenSession, onPrefetchSession, onArchiveChat, onMarkChatRead, onMarkChatUnread, onMentionChat, onForkChat, onSaveChatAsWorkflow, onOpenTrail });
+  const canPrefetch = !!onPrefetchSession, canArchive = !!onArchiveChat, canMarkRead = !!onMarkChatRead, canMarkUnread = !!onMarkChatUnread;
+  const canMention = !!onMentionChat, canFork = !!onForkChat, canSaveAsWorkflow = !!onSaveChatAsWorkflow, canOpenTrail = !!onOpenTrail;
+  const rowActions = useMemo<ChatRowActions>(() => ({
+    open: id => rowHandlers.current.onOpenSession(id),
+    prefetch: canPrefetch ? id => rowHandlers.current.onPrefetchSession?.(id) : undefined,
+    archive: canArchive ? chat => rowHandlers.current.onArchiveChat?.(chat) : undefined,
+    markRead: canMarkRead ? id => rowHandlers.current.onMarkChatRead?.(id) : undefined,
+    markUnread: canMarkUnread ? id => rowHandlers.current.onMarkChatUnread?.(id) : undefined,
+    mention: canMention ? chat => rowHandlers.current.onMentionChat?.(chat) : undefined,
+    fork: canFork ? chat => rowHandlers.current.onForkChat?.(chat) : undefined,
+    saveAsWorkflow: canSaveAsWorkflow ? chat => rowHandlers.current.onSaveChatAsWorkflow?.(chat) : undefined,
+    openTrail: canOpenTrail ? id => rowHandlers.current.onOpenTrail?.(id) : undefined,
+  }), [rowHandlers, canPrefetch, canArchive, canMarkRead, canMarkUnread, canMention, canFork, canSaveAsWorkflow, canOpenTrail]);
   const workspaceTitle = useMemo(() => {
     const titles = new Map(workspaces.map(workspace => [workspace.id, workspace.title]));
     return (id: string | null | undefined) => (id ? titles.get(id) : undefined);
@@ -1180,21 +1211,13 @@ export function BridgeSidebar({
                     active={chat.id === activeSessionId}
                     indented={!!group.label}
                     time={chatListTime(chatTimestamp(chat), now)}
-                    onClick={() => onOpenSession(chat.id)}
-                    onPrefetch={onPrefetchSession && (() => onPrefetchSession(chat.id))}
-                    onArchive={onArchiveChat && (() => onArchiveChat(chat))}
-                    onMention={onMentionChat && (() => onMentionChat(chat))}
-                    onFork={onForkChat && chat.kind !== "worker" ? () => onForkChat(chat) : undefined}
-                    onSaveAsWorkflow={onSaveChatAsWorkflow && chat.kind !== "worker" ? () => onSaveChatAsWorkflow(chat) : undefined}
+                    actions={rowActions}
+                    forkedFrom={forkedFrom ?? undefined}
                     forkLabel={forkedFrom ? source?.label ?? "session" : undefined}
-                    onJumpToParent={forkedFrom ? () => onOpenSession(forkedFrom) : undefined}
                     liveAgents={liveAgents?.get(chat.id)?.length}
                     unread={unread?.[chat.id]}
                     pullRequests={pullRequests?.[chat.id]}
                     trail={trailBySession.get(chat.id)}
-                    onOpenTrail={onOpenTrail}
-                    onMarkRead={onMarkChatRead && (() => onMarkChatRead(chat.id))}
-                    onMarkUnread={onMarkChatUnread && (() => onMarkChatUnread(chat.id))}
                   />
                   {kids && kids.length > 0 && <SubagentList
                     chatName={chatName(chat)}

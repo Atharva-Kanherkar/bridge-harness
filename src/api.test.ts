@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { bridgeApi } from "./api";
+import { bridgeApi, parseMockLoad } from "./api";
 import { asWireKind } from "./transcript/wire";
 import { readWireKind } from "./transcript/wire";
 
@@ -581,5 +581,23 @@ describe("mock open pull request", () => {
     } finally {
       now.mockRestore();
     }
+  });
+});
+
+describe("parseMockLoad", () => {
+  it("is off without the parameter", () => {
+    expect(parseMockLoad("")).toBeNull();
+    expect(parseMockLoad("?other=1")).toBeNull();
+  });
+
+  it("fills the defaults and takes the parts it was given", () => {
+    expect(parseMockLoad("?mockLoad=")).toEqual({ chats: 40, running: 6, turns: 300, live: 0 });
+    expect(parseMockLoad("?mockLoad=chats:100,running:12,turns:1000,live:1")).toEqual({ chats: 100, running: 12, turns: 1000, live: 1 });
+  });
+
+  it("clamps a load the mock cannot hold and ignores junk", () => {
+    expect(parseMockLoad("?mockLoad=chats:9999,turns:99999,live:7")).toEqual({ chats: 500, running: 6, turns: 5000, live: 1 });
+    expect(parseMockLoad("?mockLoad=chats:3,running:10")).toEqual({ chats: 3, running: 2, turns: 300, live: 0 });
+    expect(parseMockLoad("?mockLoad=chats:-4,turns:x,bogus:3")).toEqual({ chats: 40, running: 6, turns: 300, live: 0 });
   });
 });

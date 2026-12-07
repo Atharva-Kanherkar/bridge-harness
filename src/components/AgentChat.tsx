@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import { Check, Minus, X } from "lucide-react";
 import { Tip } from "./ui/tooltip";
 import { SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
@@ -68,8 +68,10 @@ export function AgentChat({ session, runtime, liveEvents, reasons = [], onOpenSe
   );
   // A worker's approval card is resolvable right here: it is the one place the
   // person is looking while the worker waits on them.
-  const resolve = (eventId: number, decision: ApprovalDecision, optionId?: string): Promise<InteractionResolutionResult | void> => bridgeApi.resolveApproval(session.id, eventId, decision, optionId);
-  const answer = (eventId: number, action: QuestionAction, answers: Record<string, string[]>): Promise<InteractionResolutionResult | void> => bridgeApi.resolveQuestion(session.id, eventId, action, answers);
+  // Stable per chat: a new handler each frame would redraw every transcript row.
+  const sessionId = session.id;
+  const resolve = useCallback((eventId: number, decision: ApprovalDecision, optionId?: string): Promise<InteractionResolutionResult | void> => bridgeApi.resolveApproval(sessionId, eventId, decision, optionId), [sessionId]);
+  const answer = useCallback((eventId: number, action: QuestionAction, answers: Record<string, string[]>): Promise<InteractionResolutionResult | void> => bridgeApi.resolveQuestion(sessionId, eventId, action, answers), [sessionId]);
 
   return <div role="region" aria-label={`Agent ${session.title || session.label}`} className="flex h-full min-h-0 flex-col">
     {hasDiagnostics && <div className="shrink-0 border-b border-border px-3 py-1"><WorkerDiagnostics reasons={reasons} sessionId={session.id} /></div>}

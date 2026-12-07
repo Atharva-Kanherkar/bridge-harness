@@ -1,4 +1,4 @@
-import { delegationChildSessionId, delegationFacet, type ConversationItem } from "../conversation";
+import { delegationChildSessionId, delegationFacet, sameItem, sameItems, type ConversationItem } from "../conversation";
 import type { Session, WorkerRuntimeRecord } from "../types";
 import { useNow } from "../useNow";
 import { agentName, agentTopic } from "./agentIdentity";
@@ -141,6 +141,22 @@ export function groupFanOuts(items: readonly ConversationItem[]): FanOuts {
     }
   }
   return { byHead, absorbed, blocked };
+}
+
+/** Whether two groupings say the same thing, row for row. */
+export function sameFanOuts(left: FanOuts, right: FanOuts): boolean {
+  if (left === right) return true;
+  if (left.byHead.size !== right.byHead.size || left.absorbed.size !== right.absorbed.size || left.blocked.size !== right.blocked.size) return false;
+  for (const [key, fanOut] of left.byHead) {
+    const other = right.byHead.get(key);
+    if (!other || other.turn !== fanOut.turn || !sameItems(fanOut.members, other.members)) return false;
+  }
+  for (const key of left.absorbed) if (!right.absorbed.has(key)) return false;
+  for (const [child, item] of left.blocked) {
+    const other = right.blocked.get(child);
+    if (!other || !sameItem(item, other)) return false;
+  }
+  return true;
 }
 
 /** Where a worker's live state comes from when Bridge has it. */

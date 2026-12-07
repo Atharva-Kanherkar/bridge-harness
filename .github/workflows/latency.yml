@@ -58,6 +58,10 @@ jobs:
             mkdir -p "$BASE_DIR/$tests/send_latency"
             cp "$composer" "$BASE_DIR/$composer"
           fi
+          # A pull request can add a test submodule next to the benchmark that
+          # uses code the base does not have. Only `measure` is compared, so
+          # the base drops declarations of submodules it lacks.
+          node scripts/latency-base-submodules.mjs "$BASE_DIR/$tests/send_latency.rs"
           # During rollout the merge base predates registration of the benchmark.
           if ! grep -qxF 'mod send_latency;' "$BASE_DIR/$tests.rs"; then
             printf '\nmod send_latency;\n' >> "$BASE_DIR/$tests.rs"
@@ -73,16 +77,27 @@ jobs:
               CARGO_TARGET_DIR="$RUNNER_TEMP/bridge-latency-target-$side" \
                 cargo test --release --locked --manifest-path src-tauri/Cargo.toml \
                 -p bridge-core --lib --no-run --message-format=json
-            ) > "$REPORT_DIR/$side.build.jsonl"
+            ) > "$REPORT_DIR/$side.build.jsonl" || return 1
             local executable
             executable=$(jq -rs '
               [.[] | select(.reason == "compiler-artifact" and .target.name == "bridge_core"
                 and .profile.test and .executable != null) | .executable]
               | if length == 1 then .[0] else error("expected one benchmark executable") end
-            ' "$REPORT_DIR/$side.build.jsonl")
+            ' "$REPORT_DIR/$side.build.jsonl") || return 1
             printf '%s\n' "$executable" > "$REPORT_DIR/$side.executable"
           }
-          build base "$BASE_DIR"
+          # The pull request's benchmark can use code the base does not have
+          # (a new fixture helper, say). The base then measures with its own
+          # benchmark; the comparison still refuses a different fixtureVersion.
+          if ! build base "$BASE_DIR"; then
+            tests=src-tauri/bridge-core/src/live_turn/tests
+            git -C "$BASE_DIR" checkout -- "$tests"
+            git -C "$BASE_DIR" clean -fdq -- "$tests"
+            note="Base benchmark: the base's own, because the pull request's does not compile against the base"
+            echo "::warning::$note"
+            printf '%s\n' "$note" | tee -a "$REPORT_DIR/revisions.txt"
+            build base "$BASE_DIR"
+          fi
           build head "$GITHUB_WORKSPACE"
 
       - name: Collect three paired rounds
