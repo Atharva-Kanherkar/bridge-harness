@@ -167,12 +167,20 @@ fn schema_installed(connection: &Connection) -> Result<bool, BridgeError> {
     let proposal_names: Vec<String> = proposal_cols
         .query_map([], |row| row.get(1))?
         .collect::<Result<_, _>>()?;
-    Ok(proposal_names.iter().any(|name| name == "goal_spec_json"))
+    if !proposal_names.iter().any(|name| name == "goal_spec_json") {
+        return Ok(false);
+    }
+    let has_runs_table: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='auto_runs')",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(has_runs_table)
 }
 
-/// Install the Auto mode columns on `sessions` and the `auto_plan_proposals`
-/// table. Read-only when already present so concurrent openers never contend
-/// on a write lock.
+/// Install the Auto mode columns on `sessions`, the `auto_plan_proposals`
+/// table, and the `auto_runs` table. Read-only when already present so
+/// concurrent openers never contend on a write lock.
 pub(crate) fn install_store(connection: &mut Connection) -> Result<(), BridgeError> {
     if schema_installed(connection)? {
         return Ok(());
@@ -208,7 +216,25 @@ pub(crate) fn install_store(connection: &mut Connection) -> Result<(), BridgeErr
             updated_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_auto_plan_proposals_session
-            ON auto_plan_proposals(session_id, revision DESC);",
+            ON auto_plan_proposals(session_id, revision DESC);
+        CREATE TABLE IF NOT EXISTS auto_runs (
+            run_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            branch TEXT NOT NULL,
+            base_ref TEXT NOT NULL,
+            head_sha TEXT,
+            repo_path TEXT NOT NULL,
+            snapshot_digest TEXT,
+            ledger_digest TEXT,
+            manifest_path TEXT,
+            pr_number INTEGER,
+            pr_url TEXT,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_auto_runs_session
+            ON auto_runs(session_id, created_at DESC);",
     )?;
     store::add_column_if_missing(
         &transaction,
@@ -218,6 +244,105 @@ pub(crate) fn install_store(connection: &mut Connection) -> Result<(), BridgeErr
     )?;
     transaction.commit()?;
     Ok(())
+}
+
+/// Persisted metadata for an Auto sandbox run, enabling follow-up resumption
+/// on the same task branch, cached snapshot digest, and pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoRunRecord {
+    pub run_id: String,
+    pub session_id: String,
+    pub branch: String,
+    pub base_ref: String,
+    pub head_sha: Option<String>,
+    pub repo_path: String,
+    pub snapshot_digest: Option<String>,
+    pub ledger_digest: Option<String>,
+    pub manifest_path: Option<String>,
+    pub pr_number: Option<u64>,
+    pub pr_url: Option<String>,
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Inserts or updates one row in `auto_runs`.
+pub fn upsert_auto_run(db: &Connection, record: &AutoRunRecord) -> Result<(), BridgeError> {
+    let pr_number = record.pr_number.and_then(|n| i64::try_from(n).ok());
+    db.execute(
+        "INSERT INTO auto_runs (
+            run_id, session_id, branch, base_ref, head_sha, repo_path,
+            snapshot_digest, ledger_digest, manifest_path, pr_number, pr_url,
+            status, created_at, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+        ON CONFLICT(run_id) DO UPDATE SET
+            branch = excluded.branch,
+            base_ref = excluded.base_ref,
+            head_sha = excluded.head_sha,
+            repo_path = excluded.repo_path,
+            snapshot_digest = excluded.snapshot_digest,
+            ledger_digest = excluded.ledger_digest,
+            manifest_path = excluded.manifest_path,
+            pr_number = excluded.pr_number,
+            pr_url = excluded.pr_url,
+            status = excluded.status,
+            updated_at = excluded.updated_at",
+        params![
+            record.run_id,
+            record.session_id,
+            record.branch,
+            record.base_ref,
+            record.head_sha,
+            record.repo_path,
+            record.snapshot_digest,
+            record.ledger_digest,
+            record.manifest_path,
+            pr_number,
+            record.pr_url,
+            record.status,
+            record.created_at,
+            record.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Loads the most recently created `auto_runs` record for `session_id`.
+pub fn latest_auto_run(
+    db: &Connection,
+    session_id: &str,
+) -> Result<Option<AutoRunRecord>, BridgeError> {
+    db.query_row(
+        "SELECT run_id, session_id, branch, base_ref, head_sha, repo_path,
+                snapshot_digest, ledger_digest, manifest_path, pr_number, pr_url,
+                status, created_at, updated_at
+         FROM auto_runs
+         WHERE session_id = ?1
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT 1",
+        params![session_id],
+        |row| {
+            let pr_raw: Option<i64> = row.get(9)?;
+            Ok(AutoRunRecord {
+                run_id: row.get(0)?,
+                session_id: row.get(1)?,
+                branch: row.get(2)?,
+                base_ref: row.get(3)?,
+                head_sha: row.get(4)?,
+                repo_path: row.get(5)?,
+                snapshot_digest: row.get(6)?,
+                ledger_digest: row.get(7)?,
+                manifest_path: row.get(8)?,
+                pr_number: pr_raw.and_then(|n| u64::try_from(n).ok()),
+                pr_url: row.get(10)?,
+                status: row.get(11)?,
+                created_at: row.get(12)?,
+                updated_at: row.get(13)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(Into::into)
 }
 
 /// Classify a free-text Auto goal into a default [`AutoGoalKind`].
@@ -1415,6 +1540,7 @@ pub fn cancel_with_events(
     core: &Arc<BridgeCore>,
     session_id: &str,
 ) -> Result<(Session, Option<AutoPlanProposal>), BridgeError> {
+    core.auto_runs.cancel(session_id);
     let outcome = {
         let db = core.try_db()?;
         cancel_run(&db, session_id)?
