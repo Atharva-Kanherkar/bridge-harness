@@ -408,9 +408,9 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// { provider?, runId? }` reports each sandbox provider's readiness, the
 /// egress proxy, the GitHub App and, with a `runId`, whether that run may use
 /// each provider. Additive: a 1.85 client pairs and never calls it; a 1.85
-/// daemon refuses a 1.86 client. The provider kind `e2b` and the optional
-/// `recommended` and `recommendedReason` fields joined this method before
-/// any client used it.
+/// daemon refuses a 1.86 client. The provider kinds `e2b` and
+/// `microsandbox` and the optional `recommended` and `recommendedReason`
+/// fields joined this method before any client used it.
 ///
 /// **1.87 adds Bridge Everywhere**: the `everywhere/*` methods (settings,
 /// complete, ask, activity, assists, work sessions, history, the dashboard

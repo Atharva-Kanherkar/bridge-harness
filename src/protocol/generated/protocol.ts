@@ -3079,7 +3079,7 @@ export interface FactorySandboxCheck {
   ok: boolean;
 }
 
-export type FactorySandboxProvider = "container" | "e2b" | "localWorktree";
+export type FactorySandboxProvider = "microsandbox" | "container" | "e2b" | "localWorktree";
 
 export interface FactorySandboxStatus {
   admission?: FactorySandboxAdmission | null;
