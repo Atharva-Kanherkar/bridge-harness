@@ -5418,7 +5418,10 @@
         "title_ladder_for": null,
         "archived_with_workspace": null,
         "speed": null,
-        "stop_reason": null
+        "stop_reason": null,
+        "auto_mode": 0,
+        "auto_run_state": null,
+        "auto_non_interactive": 0
       },
       {
         "id": "codex-chat",
@@ -5460,7 +5463,10 @@
         "title_ladder_for": null,
         "archived_with_workspace": null,
         "speed": null,
-        "stop_reason": null
+        "stop_reason": null,
+        "auto_mode": 0,
+        "auto_run_state": null,
+        "auto_non_interactive": 0
       }
     ],
     "usage_ledger": [

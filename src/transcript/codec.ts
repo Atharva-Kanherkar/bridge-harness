@@ -89,7 +89,7 @@ function decodeAutoPlanEvent(
       executionMode,
       nonInteractive: data.nonInteractive !== false,
       title: title ?? (revision ? `Plan v${revision} approved` : "Plan approved"),
-      text: text || "Approved by human — running end-to-end with no further prompts.",
+      text: text || "Approved by human. Running end-to-end with no further prompts.",
     };
   }
   if (kind === "auto.run_cancelled") {

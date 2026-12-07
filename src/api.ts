@@ -4741,10 +4741,12 @@ export const bridgeApi = {
       role: "assistant",
       title: `Plan v${proposal.revision} approved`,
       status: "approved",
-      text: "Approved by human — running end-to-end with no further prompts.",
+      text: "Approved by human. Running end-to-end with no further prompts.",
       data: { planId: proposal.planId, revision: proposal.revision, executionMode: proposal.executionMode, nonInteractive: true },
     });
     emitState();
+    // As the core does: the approved plan is the first turn of the run.
+    await bridgeApi.sendTurn(sessionId, `Carry out this approved plan end to end.\n\nGoal:\n${proposal.summary}\n\nPlan:\n${proposal.steps.map((step, index) => `${index + 1}. ${step}`).join("\n")}`);
     return { session: structuredClone(session), proposal: structuredClone(proposal) };
   },
   reviseAutoPlan: async (sessionId: string, planId: string, feedback: string): Promise<AutoRunActionResult> => {

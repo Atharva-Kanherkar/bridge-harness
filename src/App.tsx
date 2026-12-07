@@ -4554,7 +4554,7 @@ function AppContent() {
                 {autoRevisionTarget?.sessionId === session.id && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div className="u-glass-soft inline-flex min-h-[30px] items-center gap-2 rounded-full pl-3.5 pr-1.5 text-xs text-muted-foreground" role="status">
                     <ListChecks size={12} aria-hidden="true" />
-                    <span>{`Revising plan v${autoRevisionTarget.revision} — send changes in the composer`}</span>
+                    <span>{`Revising plan v${autoRevisionTarget.revision} : send changes in the composer`}</span>
                     <Button
                       variant="quiet"
                       size="icon-xs"
@@ -5292,7 +5292,7 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       onVoiceCancel={voice.cancel}
       onVoiceRetry={voice.retry}
       onVoiceSetup={onVoiceSetup}
-      placeholder={canStartChat ? (autoMode ? "Describe a goal — Bridge will propose a plan for your approval" : "Ask Bridge anything, or type / for commands") : "Paste a repo, or install an agent…"}
+      placeholder={canStartChat ? (autoMode ? "Describe a goal, and Bridge will propose a plan for your approval" : "Ask Bridge anything, or type / for commands") : "Paste a repo, or install an agent…"}
       // Opening a project (typing a bare repo URL, or the folder `+` below)
       // needs no adapter — only starting an actual chat turn does, and
       // submitNewChatDraft already guards that with its own adaptersReady

@@ -120,7 +120,7 @@ describe("AutoPlanCard", () => {
     });
     act(() => root.render(<AutoPlanCard item={item} onApprove={vi.fn()} onRequestChanges={vi.fn()} onCancel={vi.fn()} />));
     expect(buttonByText("Approve & Run")).toBeUndefined();
-    expect(container.textContent).toContain("running end-to-end with no further prompts");
+    expect(container.textContent).toContain("Running end-to-end with no further prompts");
   });
 
   it("hides action buttons when read-only, superseded, or cancelled", () => {

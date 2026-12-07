@@ -36,7 +36,7 @@ export function SessionModeToggle({ value, onChange, disabled, describedBy }: {
 export type ChatRunMode = "normal" | "auto";
 
 export const CHAT_RUN_MODES: ReadonlyArray<{ id: ChatRunMode; label: string; description: string; icon: typeof MessageSquare }> = [
-  { id: "normal", label: "Normal", description: "Interactive chat — turn by turn with normal prompts.", icon: MessageSquare },
+  { id: "normal", label: "Normal", description: "Interactive chat, turn by turn with normal prompts.", icon: MessageSquare },
   { id: "auto", label: "Auto", description: "Propose a plan and checklist once; after you approve, run end-to-end with no further prompts.", icon: Sparkles },
 ];
 

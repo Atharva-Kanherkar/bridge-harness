@@ -2917,7 +2917,10 @@ async fn approve_auto_plan(
     plan_id: String,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<wire::AutoRunActionResult, BridgeError> {
-    api::approve_auto_plan(state.inner(), &session_id, &plan_id)
+    // Approval starts the provider, which can take a while: keep it on the
+    // blocking pool, as a chat start is.
+    let core = state.inner().clone();
+    blocking("Auto plan approval", move || api::approve_auto_plan(&core, &session_id, &plan_id)).await
 }
 
 #[tauri::command]

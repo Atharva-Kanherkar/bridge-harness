@@ -13424,7 +13424,7 @@ fn submit_input_internal(
     // Auto mode chats produce or revise a persisted plan card without booting
     // a provider runtime, running mutating tools, or launching a sandbox until
     // the human clicks Approve & Run.
-    if crate::auto_run::handle_submit_input(core, &session_id, &text)? {
+    if crate::auto_run::handle_submit_input(core, &session_id, &text, !attachments.is_empty())? {
         return Ok(wire::SubmitInputResult {
             disposition: wire::InputDisposition::StartedNewTurn,
             queued_input_id: None,

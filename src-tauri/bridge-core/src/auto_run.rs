@@ -607,9 +607,9 @@ pub fn submit_goal_or_revision(
                 BridgeError::Invalid("No active Auto plan proposal found to revise".into())
             })?;
             let outcome = revise_plan(db, session_id, &latest.proposal.plan_id, trimmed)?;
-            let proposal = outcome
-                .proposal
-                .expect("revise_plan always yields a revised proposal");
+            let proposal = outcome.proposal.ok_or_else(|| {
+                BridgeError::Invalid("Revising the Auto plan produced no proposal".into())
+            })?;
             Ok(AutoSubmitOutcome::Handled {
                 session: outcome.session,
                 proposal,
@@ -708,15 +708,14 @@ pub fn revise_plan(
     })
 }
 
-/// Approve the active pending Auto plan proposal. Rejects any state other than
-/// [`AutoRunState::AwaitingPlanApproval`] or any stale `plan_id`. Transitions
-/// the run to [`AutoRunState::Running`], sets `auto_non_interactive = true`,
-/// and records `auto.plan_approved`.
-pub fn approve_plan(
+/// The session and pending plan an approval of `plan_id` would act on. Fails
+/// for a normal chat, any state other than
+/// [`AutoRunState::AwaitingPlanApproval`], and a stale `plan_id`.
+fn approvable_plan(
     db: &Connection,
     session_id: &str,
     plan_id: &str,
-) -> Result<AutoActionOutcome, BridgeError> {
+) -> Result<(SessionAutoMeta, StoredProposal), BridgeError> {
     let meta = read_session_meta(db, session_id)?;
     if !meta.auto_mode {
         return Err(BridgeError::Invalid(
@@ -740,6 +739,36 @@ pub fn approve_plan(
             latest.proposal.plan_id,
         )));
     }
+    Ok((meta, latest))
+}
+
+/// The first message of an approved run: the goal in full (the plan card only
+/// carries a shortened one), then the plan and checklist the human approved.
+pub fn run_prompt(goal: &str, proposal: &AutoPlanProposal) -> String {
+    let mut prompt = format!(
+        "Carry out this approved plan end to end. I reviewed and approved it, so do not stop to ask me to confirm it.\n\nGoal:\n{}\n\nPlan:\n",
+        goal.trim(),
+    );
+    for (index, step) in proposal.steps.iter().enumerate() {
+        prompt.push_str(&format!("{}. {step}\n", index + 1));
+    }
+    prompt.push_str("\nVerification checklist:\n");
+    for check in &proposal.verification_checklist {
+        prompt.push_str(&format!("- {check}\n"));
+    }
+    prompt.trim_end().to_owned()
+}
+
+/// Approve the active pending Auto plan proposal. Rejects any state other than
+/// [`AutoRunState::AwaitingPlanApproval`] or any stale `plan_id`. Transitions
+/// the run to [`AutoRunState::Running`], sets `auto_non_interactive = true`,
+/// and records `auto.plan_approved`.
+pub fn approve_plan(
+    db: &Connection,
+    session_id: &str,
+    plan_id: &str,
+) -> Result<AutoActionOutcome, BridgeError> {
+    let (meta, latest) = approvable_plan(db, session_id, plan_id)?;
     let now = Utc::now().to_rfc3339();
     let tx = db.unchecked_transaction()?;
     tx.execute(
@@ -757,7 +786,7 @@ pub fn approve_plan(
             status: Some("approved".into()),
             title: Some(format!("Plan v{} approved", latest.proposal.revision)),
             text: Some(
-                "Approved by human — running end-to-end with no further prompts.".into(),
+                "Approved by human. Running end-to-end with no further prompts.".into(),
             ),
             data: json!({
                 "planId": latest.proposal.plan_id,
@@ -857,6 +886,17 @@ fn publish_events(core: &Arc<BridgeCore>, events: Vec<AgentEvent>) {
     core.events.publish(CoreEvent::StateChanged);
 }
 
+/// True while a message to this chat would write or revise its plan instead
+/// of reaching the provider.
+fn plan_gate_open(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
+    let meta = read_session_meta(db, session_id)?;
+    Ok(meta.auto_mode
+        && matches!(
+            meta.auto_run_state.unwrap_or(AutoRunState::Planning),
+            AutoRunState::Planning | AutoRunState::AwaitingPlanApproval
+        ))
+}
+
 /// Core-level `submit_input` hook: intercepts Auto mode chats in `Planning` or
 /// `AwaitingPlanApproval`, persists events, publishes live updates, and avoids
 /// starting any adapter or mutating tool.
@@ -864,9 +904,17 @@ pub fn handle_submit_input(
     core: &Arc<BridgeCore>,
     session_id: &str,
     text: &str,
+    has_attachments: bool,
 ) -> Result<bool, BridgeError> {
     let outcome = {
-        let db = core.db.lock().unwrap();
+        let db = core.try_db()?;
+        // The plan is built from text alone, so an image sent here would be
+        // dropped without a word. Refuse it instead.
+        if has_attachments && plan_gate_open(&db, session_id)? {
+            return Err(BridgeError::Invalid(
+                "An Auto plan is written from text. Remove the attachments, or attach them after the plan is approved.".into(),
+            ));
+        }
         submit_goal_or_revision(&db, session_id, text)?
     };
     match outcome {
@@ -878,17 +926,42 @@ pub fn handle_submit_input(
     }
 }
 
+/// Approve the plan and start the run it describes.
+///
+/// The provider starts before the approval is recorded: a chat whose harness
+/// cannot start keeps its plan pending, so the human can fix that and approve
+/// again. Once the approval is recorded, the approved plan goes to the
+/// provider as the first turn. If that send fails the run is marked failed
+/// instead of sitting in `running` with nothing behind it.
 pub fn approve_with_events(
     core: &Arc<BridgeCore>,
     session_id: &str,
     plan_id: &str,
 ) -> Result<(Session, Option<AutoPlanProposal>), BridgeError> {
+    let goal = {
+        let db = core.try_db()?;
+        approvable_plan(&db, session_id, plan_id)?.1.goal
+    };
+    crate::live_turn::start_chat_session(core, session_id.to_owned())?;
     let outcome = {
-        let db = core.db.lock().unwrap();
+        let db = core.try_db()?;
         approve_plan(&db, session_id, plan_id)?
     };
     publish_events(core, outcome.events);
-    Ok((outcome.session, outcome.proposal))
+    let Some(proposal) = outcome.proposal else {
+        return Ok((outcome.session, None));
+    };
+    let prompt = run_prompt(&goal, &proposal);
+    if let Err(error) = crate::live_turn::submit_input(core, session_id.to_owned(), prompt) {
+        let db = core.try_db()?;
+        transition_state(&db, session_id, AutoRunState::Failed)?;
+        drop(db);
+        core.events.publish(CoreEvent::StateChanged);
+        return Err(error);
+    }
+    let db = core.try_db()?;
+    let session = load_session_required(&db, session_id)?;
+    Ok((session, Some(proposal)))
 }
 
 pub fn revise_with_events(
@@ -898,7 +971,7 @@ pub fn revise_with_events(
     feedback: &str,
 ) -> Result<(Session, Option<AutoPlanProposal>), BridgeError> {
     let outcome = {
-        let db = core.db.lock().unwrap();
+        let db = core.try_db()?;
         revise_plan(&db, session_id, plan_id, feedback)?
     };
     publish_events(core, outcome.events);
@@ -910,7 +983,7 @@ pub fn cancel_with_events(
     session_id: &str,
 ) -> Result<(Session, Option<AutoPlanProposal>), BridgeError> {
     let outcome = {
-        let db = core.db.lock().unwrap();
+        let db = core.try_db()?;
         cancel_run(&db, session_id)?
     };
     publish_events(core, outcome.events);
@@ -979,6 +1052,17 @@ mod tests {
 
         // Double approval is rejected because run is already Running.
         assert!(approve_plan(&db, "s-auto", &proposal.plan_id).is_err());
+    }
+
+    #[test]
+    fn approved_run_walks_verification_loop_to_completion() {
+        let (_dir, db) = test_db();
+        insert_session(&db, "s-auto", "direct", true);
+        let proposal = match submit_goal_or_revision(&db, "s-auto", "Add dark mode toggle").unwrap() {
+            AutoSubmitOutcome::Handled { proposal, .. } => proposal,
+            other => panic!("expected Handled, got {other:?}"),
+        };
+        approve_plan(&db, "s-auto", &proposal.plan_id).unwrap();
 
         // Downstream transitions: Running -> Verifying -> Running -> Verifying -> Completed.
         assert_eq!(
@@ -1128,6 +1212,28 @@ mod tests {
         assert!(!can_transition(AutoRunState::Completed, AutoRunState::Planning));
         assert!(!can_transition(AutoRunState::Cancelled, AutoRunState::Planning));
         assert!(!can_transition(AutoRunState::Failed, AutoRunState::Running));
+    }
+
+    #[test]
+    fn run_prompt_carries_the_whole_goal_and_the_approved_plan() {
+        let goal = format!("Add dark mode. {}", "Keep every theme. ".repeat(20));
+        let proposal = build_plan_proposal(
+            &goal,
+            &["Include a CSV option".to_owned()],
+            2,
+            WorkspaceSessionKind::Direct,
+        );
+        assert!(!proposal.summary.contains(goal.trim()), "the card shortens a long goal");
+
+        let prompt = run_prompt(&goal, &proposal);
+        assert!(prompt.contains(goal.trim()));
+        assert!(prompt.contains("Include a CSV option"));
+        for step in &proposal.steps {
+            assert!(prompt.contains(step.as_str()));
+        }
+        for check in &proposal.verification_checklist {
+            assert!(prompt.contains(check.as_str()));
+        }
     }
 
     #[test]

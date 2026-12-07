@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Check, CheckSquare, FileText, MessageSquare, Network, PencilLine, Play, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { friendlyError } from "../errors";
 import type { ConversationItem } from "../transcript/item";
@@ -139,13 +140,12 @@ export function AutoPlanCard({
           </span>
         )}
         {plan.revision > 0 && (
-          <span
-            title={modeHint}
-            className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/40 px-1.5 py-px text-micro font-medium text-foreground"
-          >
-            <ModeIcon className="size-2.5 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
-            {modeLabel}
-          </span>
+          <Tip label={modeHint}>
+            <span className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/40 px-1.5 py-px text-micro font-medium text-foreground">
+              <ModeIcon className="size-2.5 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
+              {modeLabel}
+            </span>
+          </Tip>
         )}
         <span
           className={cn(
@@ -233,7 +233,7 @@ export function AutoPlanCard({
           <Button
             variant="quiet"
             size="xs"
-            className="ml-auto text-muted-foreground hover:text-foreground"
+            className="ml-auto"
             onClick={() => void handleCancel()}
             disabled={!onCancel || busy !== null}
             aria-busy={busy === "cancel" || undefined}
@@ -249,7 +249,7 @@ export function AutoPlanCard({
           <Check className="size-3 shrink-0 text-success" strokeWidth={2} aria-hidden="true" />
           <span>
             {plan.nonInteractive
-              ? "Approved — running end-to-end with no further prompts."
+              ? "Approved. Running end-to-end with no further prompts."
               : "Plan approved."}
           </span>
         </footer>
