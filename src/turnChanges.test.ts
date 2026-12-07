@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { alignTurns, groupItems, reduceConversation, type ConversationItem } from "./conversation";
 import { asWireKind } from "./transcript/wire";
 import type { AgentEvent } from "./types";
-import { changeTree, describeTurnEnds, diffstat, formatWorked, keepStable, patchBody, splitPatchByFile, turnChangesByTurn, turnEndKeys, turnModels, workedMs } from "./turnChanges";
+import { changeTree, describeTurnEnds, diffstat, formatTurnTime, formatWorked, keepStable, patchBody, splitPatchByFile, turnChangesByTurn, turnEndKeys, turnModels, workedMs } from "./turnChanges";
 
 let id = 0;
 const event = (kind: string, overrides: Partial<AgentEvent> = {}): AgentEvent => {
@@ -319,5 +319,28 @@ describe("worked duration", () => {
     expect(formatWorked(10_000)).toBe("10s");
     expect(formatWorked(125_000)).toBe("2m 05s");
     expect(formatWorked(3_780_000)).toBe("1h 03m");
+  });
+});
+
+describe("formatTurnTime", () => {
+  const noon = new Date(2026, 11, 7, 12, 0).getTime();
+  const clock = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+
+  it("says the clock time for a turn that ended today", () => {
+    const at = new Date(2026, 11, 7, 9, 41).getTime();
+    expect(formatTurnTime(at, noon)).toBe(clock(at));
+  });
+
+  it("adds the date for a turn that ended on another day", () => {
+    const at = new Date(2026, 11, 5, 18, 3).getTime();
+    expect(formatTurnTime(at, noon)).toBe(`${new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${clock(at)}`);
+  });
+
+  it("adds the date once the day it was asked on has passed", () => {
+    const at = new Date(2026, 11, 7, 9, 41).getTime();
+    expect(formatTurnTime(at, noon)).toBe(clock(at));
+    const tomorrow = new Date(2026, 11, 8, 8, 0).getTime();
+    expect(formatTurnTime(at, tomorrow)).not.toBe(clock(at));
+    expect(formatTurnTime(at, tomorrow)).toContain(clock(at));
   });
 });
