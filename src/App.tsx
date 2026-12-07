@@ -8,7 +8,7 @@ import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { FIRST_PAGE_ENTRIES, ForestCache, isPartialForest, markPartialForest, pageIsComplete } from "./forestCache";
 import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
-import { type ClipboardEvent, type ComponentProps, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { type ClipboardEvent, type ComponentProps, lazy, startTransition, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { appendFileMention, applyFileMention as insertFileMention, fileMentionQuery } from "./fileMentions";
 import { useChatChangedFiles } from "./chatChangedFiles";
@@ -729,7 +729,7 @@ function AppContent() {
   // cursor. The forest poll alone was too slow to be the only recovery.
   const [liveReplay] = useState(() => createLiveReplay({
     replay: (sessionId, afterSequence, limit) => bridgeApi.replaySessionEvents(sessionId, afterSequence, limit),
-    deliver: events => setAgentEvents(current => appendAgentEventBatch(current, events)),
+    deliver: events => startTransition(() => setAgentEvents(current => appendAgentEventBatch(current, events))),
   }));
   const browserSessionRef = useRef<string>();
   const workQueryError = workBoardQueryError ? friendlyError(workBoardQueryError, "Try again.") : undefined;
@@ -792,8 +792,12 @@ function AppContent() {
       setError(errorMessage(value));
       reloadHealth();
     });
+    // Streamed frames draw in a transition. Every chat's frames re-render the
+    // app, and with a long chat or several streaming at once that work filled
+    // the main thread: a keystroke waited behind it. A transition renders in
+    // slices and gives way to the keystroke, then carries on.
     const display = createDisplayScheduler(batch => {
-      setAgentEvents(current => appendAgentEventBatch(current, batch));
+      startTransition(() => setAgentEvents(current => appendAgentEventBatch(current, batch)));
     }, {
       frame: callback => window.requestAnimationFrame(callback),
       cancelFrame: id => window.cancelAnimationFrame(id),
