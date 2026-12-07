@@ -77,6 +77,34 @@ fn lan_address() -> Option<std::net::IpAddr> {
     socket.local_addr().ok().map(|addr| addr.ip())
 }
 
+/// Tears a VM down when dropped, so a failed assertion never leaves one
+/// running, holding the token's proxy binding, for its six-hour lifetime.
+pub(super) struct TeardownOnDrop<'a> {
+    provider: &'a dyn SandboxProvider,
+    handle: SandboxHandle,
+}
+
+impl<'a> TeardownOnDrop<'a> {
+    pub(super) fn new(provider: &'a dyn SandboxProvider, handle: SandboxHandle) -> Self {
+        Self { provider, handle }
+    }
+}
+
+impl std::ops::Deref for TeardownOnDrop<'_> {
+    type Target = SandboxHandle;
+    fn deref(&self) -> &SandboxHandle {
+        &self.handle
+    }
+}
+
+impl Drop for TeardownOnDrop<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.provider.teardown(&self.handle) {
+            eprintln!("teardown of {} failed: {error}", self.handle.id);
+        }
+    }
+}
+
 fn spec(script: &str, seconds: u64, env: &[(&str, &str)]) -> ExecSpec {
     ExecSpec {
         argv: vec!["bash".into(), "-c".into(), script.into()],
@@ -129,7 +157,7 @@ fn live_microsandbox_runs_an_agent_and_returns_its_branch() {
         local_repo: Some(repo.clone()),
     };
     let started = std::time::Instant::now();
-    let handle = provider.prepare(&task, &EgressPolicy::guardrail(), &secrets).unwrap();
+    let handle = TeardownOnDrop::new(provider.as_ref(), provider.prepare(&task, &EgressPolicy::guardrail(), &secrets).unwrap());
     println!("prepared {} in {:?}", handle.id, started.elapsed());
     let run = |script: &str, seconds: u64, env: &[(&str, &str)]| {
         let out = provider.exec(&handle, &spec(script, seconds, env)).unwrap();
@@ -185,4 +213,40 @@ fn live_microsandbox_runs_an_agent_and_returns_its_branch() {
     provider.teardown(&handle).unwrap();
     assert!(service.microsandbox().live_ids().is_empty());
     println!("done in {:?}", started.elapsed());
+}
+
+/// The guard tears the VM down when the test fails between prepare and its
+/// own teardown.
+#[test]
+fn a_failed_live_assertion_still_tears_the_vm_down() {
+    struct Recording(Mutex<Vec<String>>);
+    impl MsbCli for Recording {
+        fn run(&self, call: MsbCall<'_>) -> std::io::Result<ProcessOutput> {
+            self.0.lock().unwrap().push(call.args[0].clone());
+            Ok(ProcessOutput { status: Some(0), ..ProcessOutput::default() })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, _) = failing_repo(dir.path());
+    let msb = Arc::new(Recording(Mutex::default()));
+    let provider = MicrosandboxProvider::new(Ok(msb.clone() as Arc<dyn MsbCli>), Ok(()), MicrosandboxConfig::from_env(|_| None));
+    let task = TaskSpec {
+        owner_id: "local:person".into(),
+        org_id: None,
+        run_id: "run-guard".into(),
+        task_id: "task-guard".into(),
+        repo: RepoSlug::parse("acme/sum").unwrap(),
+        base_ref: "main".into(),
+        branch: TaskBranch::new("factory/run-guard/task-guard").unwrap(),
+        snapshot: None,
+        local_repo: Some(repo),
+    };
+    let handle = provider.prepare(&task, &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = TeardownOnDrop::new(&provider, handle);
+        panic!("an assertion failed");
+    }));
+    assert!(failed.is_err());
+    assert!(provider.live_ids().is_empty(), "the VM was torn down");
+    assert_eq!(msb.0.lock().unwrap().iter().filter(|verb| *verb == "remove").count(), 1);
 }
