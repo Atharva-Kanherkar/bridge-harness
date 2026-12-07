@@ -517,27 +517,73 @@ pub fn serve_http(route: &str, token: &str, body: &[u8]) -> (u16, String) {
     serve_for(&core, session_id, tool, body)
 }
 
+/// The tool listing a chat with this access is answered: the notes, memory,
+/// settings and history tools, and the app tools when `apps` allows them.
+fn tool_listing(db: &rusqlite::Connection, access: Access, apps: bool) -> Result<Value, crate::BridgeError> {
+    let label = if access == Access::Write { "write" } else { "read" };
+    let mut tools = access.tools();
+    if !apps {
+        tools.retain(|name| !name.starts_with("apps_"));
+    }
+    let tools = crate::apps::filter_tools(db, tools)?;
+    // The locked apps `apps_open` can open, for its description.
+    let personal_apps = if tools.contains(&"apps_open") { crate::apps::open::listing(db)? } else { Vec::new() };
+    Ok(json!({"access": label, "tools": tools, "personalApps": personal_apps}))
+}
+
+/// The listing for a reservation: what the top-level chat its create makes
+/// will be answered. A prewarmed chat's `bridge` server asks for it while the
+/// process boots, before the row exists, and keeps it for its whole life.
+fn reservation_listing(db: &rusqlite::Connection, harness: &str) -> Result<Value, crate::BridgeError> {
+    tool_listing(db, Access::Write, crate::apps::router::CHAT_HARNESSES.contains(&harness))
+}
+
+/// The tool listing a chat's `bridge` server is answered now, as the text
+/// the server reads: for its row, or for its reservation before the row
+/// exists. The `chatTools` component of a launch fingerprint.
+pub(crate) fn chat_tools_listing(core: &BridgeCore, session_id: &str) -> String {
+    let listed = match session_access(core, session_id) {
+        Some((access, _)) => core.try_db().and_then(|db| {
+            let apps = crate::apps::draft::eligible(&db, session_id)?;
+            tool_listing(&db, access, apps)
+        }),
+        None => match core.chat_prewarm.reserved_harness(session_id) {
+            Some(harness) => core.try_db().and_then(|db| reservation_listing(&db, &harness)),
+            None => return "unknown chat".to_owned(),
+        },
+    };
+    listed.map_or_else(|error| format!("error: {error}"), |listing| listing.to_string())
+}
+
 /// One request for a chat whose token already checked out, against `core`.
 pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, body: &[u8]) -> (u16, String) {
     let reply = |status: u16, value: Value| (status, value.to_string());
     let Some((access, actor)) = session_access(core, session_id) else {
+        // A reservation lists the tools its chat will have; a call waits for
+        // the row (no turn can make one before it exists).
+        if tool == "tools" {
+            if let Some(harness) = core.chat_prewarm.reserved_harness(session_id) {
+                return match core.try_db().and_then(|db| reservation_listing(&db, &harness)) {
+                    Ok(listing) => {
+                        let listing = listing.to_string();
+                        core.chat_prewarm.record_chat_tools(session_id, &listing);
+                        (200, listing)
+                    }
+                    Err(error) => reply(500, json!({"error": error.to_string()})),
+                };
+            }
+        }
         return reply(404, json!({"error": "unknown chat"}));
     };
     if tool == "tools" {
-        let label = if access == Access::Write { "write" } else { "read" };
-        let tools = match core.try_db().and_then(|db| {
-            let mut tools = access.tools();
-            if !crate::apps::draft::eligible(&db, session_id)? { tools.retain(|name| !name.starts_with("apps_")); }
-            let tools = crate::apps::filter_tools(&db, tools)?;
-            // The locked apps `apps_open` can open, for its description.
-            let apps = if tools.contains(&"apps_open") { crate::apps::open::listing(&db)? } else { Vec::new() };
-            Ok((tools, apps))
-        }) {
-            Ok(listed) => listed,
-            Err(error) => return reply(500, json!({"error": error.to_string()})),
+        let listed = core.try_db().and_then(|db| {
+            let apps = crate::apps::draft::eligible(&db, session_id)?;
+            tool_listing(&db, access, apps)
+        });
+        return match listed {
+            Ok(listing) => reply(200, listing),
+            Err(error) => reply(500, json!({"error": error.to_string()})),
         };
-        let (tools, apps) = tools;
-        return reply(200, json!({"access": label, "tools": tools, "personalApps": apps}));
     }
     // An app that is off refuses its tools at once, even in a chat that
     // listed them before the switch: the list is read when a chat launches.

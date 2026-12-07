@@ -8258,6 +8258,11 @@ pub fn save_harness_config(
     let harness = config.id.clone();
     let next = agent_config::save_harness(&core.db.lock().unwrap(), config)?;
     forget_account_keys(&harness, dropped_keys.unwrap_or_default());
+    // A warm Claude process was launched with the settings this replaces
+    // (enabled, accounts, defaults): it stops, and the draft warms again.
+    if harness == "claude" {
+        core.chat_prewarm.stop_all(core);
+    }
     if let Some(settings) = opencode_settings {
         let directory = opencode_directory(None)?;
         let _ = core.adapter_registry.refresh_opencode(settings, &directory);
@@ -8278,6 +8283,9 @@ pub fn reset_harness_config(
     let dropped_keys = keyed_accounts(core, id).unwrap_or_default();
     let next = agent_config::reset_harness(&core.db.lock().unwrap(), id)?;
     forget_account_keys(id, dropped_keys);
+    if id == "claude" {
+        core.chat_prewarm.stop_all(core);
+    }
     if crate::provider_accounts::supports_accounts(id) {
         core.events.publish(crate::events::CoreEvent::StateChanged);
     }
@@ -8339,7 +8347,13 @@ pub fn set_account_api_key(
     let db = core.db.lock().unwrap();
     agent_config::account(&db, harness, account)?;
     crate::account_secrets::save(harness, account, api_key)?;
-    agent_config::state(&db)
+    let state = agent_config::state(&db);
+    drop(db);
+    // A warm process may sign in with the key this replaces.
+    if harness == "claude" {
+        core.chat_prewarm.stop_all(core);
+    }
+    state
 }
 
 fn harness_accounts(core: &BridgeCore, harness: &str) -> Result<Vec<crate::provider_accounts::ProviderAccount>, BridgeError> {
@@ -11850,6 +11864,8 @@ pub fn cancel_account_sign_in(core: &Arc<BridgeCore>) -> Result<wire::AccountSta
     crate::bridge_account::cancel_sign_in(core)
 }
 pub fn sign_out_account(core: &Arc<BridgeCore>) -> Result<wire::AccountStatus, BridgeError> {
+    // A warm process belongs to the person who is signing out.
+    core.chat_prewarm.stop_all(core);
     crate::bridge_account::sign_out(core)
 }
 /// Bridge Cloud sync. See `cloud_sync`; each answers from local state at once
@@ -11935,11 +11951,41 @@ pub fn create_configured_chat_session(
     crate::chat_defaults::create_for_app(core, params, params.tool_selection.as_ref())
 }
 
+/// `sessions/create_configured_chat_session` as the wire carries it: with the
+/// optional `reservedId` of the draft's prewarm.
+pub fn create_configured_chat_session_reserved(
+    core: &Arc<BridgeCore>,
+    params: wire::CreateConfiguredChatSessionParams,
+) -> Result<wire::ConfiguredChatSessionResult, BridgeError> {
+    let reserved_id = params.reserved_id.clone();
+    let params = wire::CreateConfiguredChatParams::from(params);
+    crate::chat_defaults::create_for_app_reserved(core, &params, params.tool_selection.as_ref(), reserved_id.as_deref())
+}
+
 pub fn start_chat_session(
     core: &Arc<BridgeCore>,
     session_id: String,
 ) -> Result<wire::StartChatSessionResult, BridgeError> {
     live_turn::start_chat_session(core, session_id)
+}
+
+/// Start the Claude harness for a new chat draft while the person types.
+/// Answers at once. `owner` is the daemon connection that asked; its close
+/// stops what it started.
+pub fn prewarm_chat(
+    core: &Arc<BridgeCore>,
+    params: &wire::PrewarmChatParams,
+    owner: Option<String>,
+) -> Result<wire::PrewarmChatResult, BridgeError> {
+    core.chat_prewarm.prewarm(core, params, owner)
+}
+
+/// The draft of `reserved_id` closed: stop its warm process.
+pub fn cancel_chat_prewarm(
+    core: &Arc<BridgeCore>,
+    params: &wire::CancelChatPrewarmParams,
+) -> Result<wire::CancelChatPrewarmResult, BridgeError> {
+    Ok(wire::CancelChatPrewarmResult { cancelled: core.chat_prewarm.cancel(core, &params.reserved_id) })
 }
 pub fn get_chat_settings(core: &Arc<BridgeCore>, session_id: &str) -> Result<wire::ChatSessionSettings, BridgeError> {
     crate::chat_defaults::session_settings(&core.db.lock().unwrap(),session_id)

@@ -620,6 +620,9 @@ pub struct BridgeCore {
     /// The review runner's live state in this process: the steps it runs,
     /// the cancel token of each job it is driving, and its wake signal.
     pub reviews: crate::reviews::ReviewRuntime,
+    /// The prewarm of a new Claude chat: its reservations and its one warm
+    /// process. See [`crate::chat_prewarm`].
+    pub chat_prewarm: crate::chat_prewarm::ChatPrewarm,
 }
 
 /// An exclusive per-session lifecycle claim; released on drop.
@@ -729,6 +732,8 @@ impl BridgeCore {
     pub fn retire(&self) {
         self.retired.store(true, std::sync::atomic::Ordering::SeqCst);
         self.wake_limit_recovery();
+        // A warm process is no chat's yet; nothing else would stop it.
+        self.chat_prewarm.shutdown(self);
     }
 
     pub fn is_retired(&self) -> bool {
@@ -935,6 +940,7 @@ impl BridgeCore {
             usage_overview: crate::usage_overview::UsageOverviewService::default(),
             early_compaction: crate::early_compaction::Tracker::default(),
             reviews: crate::reviews::ReviewRuntime::default(),
+            chat_prewarm: crate::chat_prewarm::ChatPrewarm::default(),
         }
     }
 
@@ -1153,6 +1159,7 @@ impl BridgeCore {
             usage_overview: crate::usage_overview::UsageOverviewService::default(),
             early_compaction,
             reviews: crate::reviews::ReviewRuntime::default(),
+            chat_prewarm: crate::chat_prewarm::ChatPrewarm::default(),
         })
     }
 }

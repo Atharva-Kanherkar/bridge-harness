@@ -315,6 +315,144 @@ fn launch(
     spawn_prepared(prepared, on_progress)
 }
 
+/// A warm chat launch: the command [`start_chat`] would spawn for `request`,
+/// spawned with no startup narration and sent nothing, and its fingerprint.
+pub fn prewarm_chat(
+    request: StartRequest<'_>,
+    tools: Option<&ToolLaunch>,
+) -> Result<(StartedClaude, crate::adapters::LaunchFingerprint), BridgeError> {
+    let request = StartRequest { on_progress: None, ..request };
+    let prepared = prepare_command(request, None, tools)?;
+    let fingerprint = launch_fingerprint(&prepared.command, request.account, Path::new(request.cwd));
+    let started = spawn_prepared(prepared, None)?;
+    Ok((started, fingerprint))
+}
+
+/// The fingerprint of the launch [`start_chat`] would make for `request`.
+/// Prepares the command and spawns nothing.
+pub fn chat_fingerprint(
+    request: StartRequest<'_>,
+    tools: Option<&ToolLaunch>,
+) -> Result<crate::adapters::LaunchFingerprint, BridgeError> {
+    let prepared = prepare_command(request, None, tools)?;
+    Ok(launch_fingerprint(&prepared.command, request.account, Path::new(request.cwd)))
+}
+
+/// The sidecar config keys a chat launch writes. Each is its own fingerprint
+/// component; `sessionId` is not one, because it is the provider id a launch
+/// mints at random.
+const CONFIG_COMPONENTS: &[&str] = &[
+    "model", "cwd", "resume", "instructions", "writeMode", "networkAllowed", "outputDir", "plugins",
+    "mcpServers", "briefing", "timing", "effort", "speed", "toolSelection",
+];
+
+/// The variable that picks the SDK module: its own component, `sdk`.
+const SDK_ENV: &str = "BRIDGE_CLAUDE_SDK_ENTRY";
+
+/// What a prepared sidecar command runs, component by component: `program`
+/// (node, or the watchdog wrapper and its arguments), `sidecar`, `sdk`, one
+/// component per config key, `account` (the variables the account sets and
+/// removes), `env` (every other variable the command sets or removes),
+/// `currentDir`, and `settingsStamp` (the Claude settings files the CLI
+/// reads at boot).
+pub(crate) fn launch_fingerprint(
+    command: &Command,
+    account: Option<&crate::provider_accounts::AccountLaunch>,
+    cwd: &Path,
+) -> crate::adapters::LaunchFingerprint {
+    let mut fingerprint = crate::adapters::LaunchFingerprint::default();
+    let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let split = args.len().saturating_sub(2);
+    let mut program = vec![command.get_program().to_string_lossy().into_owned()];
+    program.extend(args[..split].iter().cloned());
+    fingerprint.insert("program", program.join("\0"));
+    fingerprint.insert("sidecar", args.get(split).map(String::as_str).unwrap_or_default());
+    let config: Value = args.get(split + 1).and_then(|text| serde_json::from_str(text).ok()).unwrap_or(Value::Null);
+    for key in CONFIG_COMPONENTS {
+        fingerprint.insert(key, config.get(*key).map_or_else(|| "absent".to_owned(), Value::to_string));
+    }
+    // A key this list does not name still counts, so a new config field can
+    // never make two different launches look the same.
+    if let Some(fields) = config.as_object() {
+        for (key, value) in fields.iter().filter(|(key, _)| key.as_str() != "sessionId" && !CONFIG_COMPONENTS.contains(&key.as_str())) {
+            fingerprint.insert(&format!("config.{key}"), value.to_string());
+        }
+    }
+    let account_names: std::collections::BTreeSet<String> = account
+        .map(|account| {
+            account
+                .set()
+                .map(|(name, _)| name.to_owned())
+                .chain(account.removed().iter().map(|name| (*name).to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut sdk = String::from("unset");
+    let mut account_delta = String::new();
+    let mut env = String::new();
+    let delta: std::collections::BTreeMap<String, Option<String>> = command
+        .get_envs()
+        .map(|(key, value)| (key.to_string_lossy().into_owned(), value.map(|value| value.to_string_lossy().into_owned())))
+        .collect();
+    for (key, value) in &delta {
+        let line = format!("{key}={}\n", value.as_deref().map_or_else(|| "<removed>".to_owned(), |value| format!("set:{value}")));
+        if key == SDK_ENV {
+            sdk = line;
+        } else if account_names.contains(key) {
+            account_delta.push_str(&line);
+        } else {
+            env.push_str(&line);
+        }
+    }
+    fingerprint.insert("sdk", sdk);
+    fingerprint.insert("account", account_delta);
+    fingerprint.insert("env", env);
+    fingerprint.insert(
+        "currentDir",
+        command.get_current_dir().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default(),
+    );
+    let config_dir = delta
+        .get("CLAUDE_CONFIG_DIR")
+        .cloned()
+        .flatten()
+        .map(PathBuf::from);
+    fingerprint.insert("settingsStamp", settings_stamp(cwd, config_dir.as_deref()));
+    fingerprint
+}
+
+/// The size and modification time of each Claude settings file the CLI
+/// reads when it boots: `settings.json` and `settings.local.json` in the
+/// config folder and in the project's `.claude/`, and the project's
+/// `.mcp.json`. `~/.claude.json` is left out: the CLI rewrites it constantly.
+pub(crate) fn settings_stamp(cwd: &Path, config_dir: Option<&Path>) -> String {
+    let config_dir = config_dir
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude")));
+    let mut files: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = config_dir {
+        files.push(dir.join("settings.json"));
+        files.push(dir.join("settings.local.json"));
+    }
+    files.push(cwd.join(".claude").join("settings.json"));
+    files.push(cwd.join(".claude").join("settings.local.json"));
+    files.push(cwd.join(".mcp.json"));
+    files
+        .iter()
+        .map(|path| match std::fs::metadata(path) {
+            Ok(metadata) => {
+                let modified = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |since| since.as_nanos());
+                format!("{}\t{}\t{modified}\n", path.display(), metadata.len())
+            }
+            Err(_) => format!("{}\tmissing\n", path.display()),
+        })
+        .collect()
+}
+
 /// One Claude launch, built and not yet spawned: the sidecar command, and
 /// what the spawn hands back beside the process.
 pub(crate) struct PreparedCommand {
@@ -2301,6 +2439,114 @@ mod tests {
             expected.get("CLAUDE_CONFIG_DIR"),
             Some(&Some(scratch.path().join("claude-work").to_string_lossy().into_owned()))
         );
+    }
+
+    /// A3: changing one input of a launch changes exactly the component that
+    /// carries it; the provider session id changes none.
+    #[test]
+    fn fingerprint_diff_is_exact() {
+        let scratch = tempfile::tempdir().unwrap();
+        let cwd_path = scratch.path().join("chats").join("chat-1");
+        std::fs::create_dir_all(&cwd_path).unwrap();
+        let cwd = cwd_path.to_string_lossy().into_owned();
+        let config_dir = scratch.path().join("claude-home");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let node = Path::new("/opt/node/bin/node");
+        let sidecar = Path::new("/opt/bridge/sidecar/claude-agent/index.mjs");
+        let fingerprint = |config: &Value, node: &Path, sidecar: &Path, cwd: &str, account: Option<&crate::provider_accounts::AccountLaunch>| {
+            let mut command = sidecar_command(node, sidecar, config, cwd, account, None).unwrap();
+            // Pin where the CLI reads its settings, so the stamp only follows
+            // the files this test touches.
+            if account.is_none() {
+                command.env("CLAUDE_CONFIG_DIR", &config_dir);
+            }
+            launch_fingerprint(&command, account, Path::new(cwd))
+        };
+        let base_config = top_level_chat_config(None, None);
+        let base = fingerprint(&base_config, node, sidecar, &cwd, None);
+        assert!(!base.is_empty());
+        let changed = |other: &crate::adapters::LaunchFingerprint| base.diff(other);
+
+        // The provider session id is random per launch: never a component.
+        let mut other_session = base_config.clone();
+        other_session["sessionId"] = json!("provider-2");
+        assert!(changed(&fingerprint(&other_session, node, sidecar, &cwd, None)).is_empty());
+
+        // Each config key is its own component.
+        for (key, value) in [
+            ("model", json!("claude-opus-5")),
+            ("instructions", json!("Another prompt.")),
+            ("writeMode", json!("Full")),
+            ("effort", json!("low")),
+            ("speed", json!("fast")),
+            ("plugins", json!([])),
+            ("mcpServers", json!({})),
+            ("timing", json!(false)),
+            ("networkAllowed", json!(false)),
+            ("resume", json!(true)),
+        ] {
+            let mut config = base_config.clone();
+            config[key] = value;
+            assert_eq!(changed(&fingerprint(&config, node, sidecar, &cwd, None)), [key], "{key}");
+        }
+        let tools = chosen_launch(None);
+        assert_eq!(
+            changed(&fingerprint(&top_level_chat_config(None, Some(&tools)), node, sidecar, &cwd, None)),
+            ["toolSelection"]
+        );
+        // A key no list names is still a component.
+        let mut extra = base_config.clone();
+        extra["future"] = json!(1);
+        assert_eq!(changed(&fingerprint(&extra, node, sidecar, &cwd, None)), ["config.future"]);
+
+        // The program and the sidecar entry.
+        assert_eq!(changed(&fingerprint(&base_config, Path::new("/usr/bin/node"), sidecar, &cwd, None)), ["program"]);
+        assert_eq!(changed(&fingerprint(&base_config, node, Path::new("/elsewhere/index.mjs"), &cwd, None)), ["sidecar"]);
+
+        // The settings the CLI reads at boot.
+        std::fs::write(config_dir.join("settings.json"), "{}").unwrap();
+        assert_eq!(changed(&fingerprint(&base_config, node, sidecar, &cwd, None)), ["settingsStamp"]);
+        let base = fingerprint(&base_config, node, sidecar, &cwd, None);
+        std::fs::create_dir_all(cwd_path.join(".claude")).unwrap();
+        std::fs::write(cwd_path.join(".mcp.json"), "{}").unwrap();
+        assert_eq!(base.diff(&fingerprint(&base_config, node, sidecar, &cwd, None)), ["settingsStamp"]);
+        let base = fingerprint(&base_config, node, sidecar, &cwd, None);
+
+        // The SDK module and any other variable.
+        let mut sdk = sidecar_command(node, sidecar, &base_config, &cwd, None, None).unwrap();
+        sdk.env("CLAUDE_CONFIG_DIR", &config_dir).env(SDK_ENV, "/elsewhere/sdk.mjs");
+        assert_eq!(base.diff(&launch_fingerprint(&sdk, None, Path::new(&cwd))), ["sdk"]);
+        let mut env = sidecar_command(node, sidecar, &base_config, &cwd, None, None).unwrap();
+        env.env("CLAUDE_CONFIG_DIR", &config_dir).env("EXTRA", "1");
+        assert_eq!(base.diff(&launch_fingerprint(&env, None, Path::new(&cwd))), ["env"]);
+
+        // An account sets its own variables, and moves the settings folder the
+        // CLI reads with them.
+        let account = crate::provider_accounts::prepare_launch(
+            "claude",
+            &crate::provider_accounts::ProviderAccount {
+                id: "work".into(),
+                label: "Work".into(),
+                home_path: scratch.path().join("claude-work").to_string_lossy().into_owned(),
+                shadow_home_path: String::new(),
+            },
+            &crate::provider_accounts::HostHomes {
+                home: scratch.path().join("home"),
+                claude_config_dir: None,
+                codex_home: None,
+                xdg_data_home: None,
+            },
+        )
+        .unwrap();
+        let own = {
+            let command = sidecar_command(node, sidecar, &base_config, &cwd, None, None).unwrap();
+            launch_fingerprint(&command, None, Path::new(&cwd))
+        };
+        assert_eq!(own.diff(&fingerprint(&base_config, node, sidecar, &cwd, Some(&account))), ["account", "settingsStamp"]);
+        // Equal launches have equal fingerprints.
+        assert!(fingerprint(&base_config, node, sidecar, &cwd, Some(&account))
+            .diff(&fingerprint(&base_config, node, sidecar, &cwd, Some(&account)))
+            .is_empty());
     }
 }
 

@@ -330,6 +330,9 @@ fn workspace_project(
         }
     }
 }
+/// The refusal of a resolve whose reviewed revision is no longer current.
+pub const STALE_DEFAULTS: &str = "New chat defaults changed. Review the refreshed choices before sending";
+
 pub fn resolve(
     db: &Connection,
     registry: &adapters::AdapterRegistry,
@@ -347,9 +350,7 @@ pub fn resolve(
         .as_ref()
         .is_some_and(|expected| *expected != revision)
     {
-        return Err(invalid(
-            "New chat defaults changed. Review the refreshed choices before sending",
-        ));
+        return Err(invalid(STALE_DEFAULTS));
     }
     let mut sources = BTreeMap::new();
     let mut combined = ChatDefaults::default();
@@ -633,10 +634,15 @@ pub fn root_write_mode(
     if crate::auto_run::launch_with_full_access(db, session_id)? {
         return Ok(Some(WriteMode::Full));
     }
-    Ok(snapshot(db, session_id)?.map(|s| match s.settings.access {
+    Ok(snapshot(db, session_id)?.map(|s| access_write_mode(s.settings.access)))
+}
+
+/// The write mode a root chat with this access launches under.
+pub fn access_write_mode(access: ChatAccess) -> WriteMode {
+    match access {
         ChatAccess::Ask => WriteMode::Shared,
         ChatAccess::Full => WriteMode::Full,
-    }))
+    }
 }
 
 /// Create a chat. `tool_selection` is its first tool choice: it commits in the
@@ -645,6 +651,16 @@ pub fn create(
     core: &Arc<BridgeCore>,
     params: &CreateConfiguredChatParams,
     tool_selection: Option<&bridge_protocol::messages::ChatToolSelection>,
+) -> Result<(String, ChatSessionSettings), BridgeError> {
+    create_reserved(core, params, tool_selection, None)
+}
+
+/// [`create`] with the `reservedId` a prewarm returned for the draft.
+pub fn create_reserved(
+    core: &Arc<BridgeCore>,
+    params: &CreateConfiguredChatParams,
+    tool_selection: Option<&bridge_protocol::messages::ChatToolSelection>,
+    reserved_id: Option<&str>,
 ) -> Result<(String, ChatSessionSettings), BridgeError> {
     if params.title.as_ref().is_some_and(|s| s.len() > 512) {
         return Err(invalid("Chat title is too long"));
@@ -665,7 +681,12 @@ pub fn create(
             expected_revision: Some(params.expected_revision.clone()),
         },
     )?;
-    let id = uuid::Uuid::new_v4().to_string();
+    // A reserved id is the chat's id only when this core issued it to a
+    // prewarm and no create used it. Anything else (unknown, expired, used,
+    // malformed) gets a fresh id; it never fails the create. The claim is
+    // given back unless the create commits.
+    let reservation = ReservationClaim::take(core, reserved_id);
+    let id = reservation.id().map(str::to_owned).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let auto_mode_requested = params.auto_mode.unwrap_or(false);
     let auto_isolate = auto_mode_requested
         && !resolved.create_worktree
@@ -814,9 +835,42 @@ pub fn create(
         }
     }
     if result.is_ok() {
+        reservation.commit();
         core.events.publish(crate::events::CoreEvent::StateChanged);
     }
     result
+}
+
+/// A create's hold on a reserved id: consumed when the create commits, given
+/// back when it does not.
+struct ReservationClaim<'core> {
+    core: &'core BridgeCore,
+    id: Option<String>,
+}
+
+impl<'core> ReservationClaim<'core> {
+    fn take(core: &'core BridgeCore, id: Option<&str>) -> Self {
+        let id = id.filter(|id| core.chat_prewarm.claim(id)).map(str::to_owned);
+        Self { core, id }
+    }
+
+    fn id(&self) -> Option<&str> {
+        self.id.as_deref()
+    }
+
+    fn commit(mut self) {
+        if let Some(id) = self.id.take() {
+            self.core.chat_prewarm.consume(&id);
+        }
+    }
+}
+
+impl Drop for ReservationClaim<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            self.core.chat_prewarm.give_back(&id);
+        }
+    }
 }
 
 /// What the app reads after creating a chat: the new session and its reviewed
@@ -826,7 +880,17 @@ pub fn create_for_app(
     params: &CreateConfiguredChatParams,
     tool_selection: Option<&bridge_protocol::messages::ChatToolSelection>,
 ) -> Result<ConfiguredChatSessionResult, BridgeError> {
-    let (session_id, configuration) = create(core, params, tool_selection)?;
+    create_for_app_reserved(core, params, tool_selection, None)
+}
+
+/// [`create_for_app`] with the `reservedId` a prewarm returned for the draft.
+pub fn create_for_app_reserved(
+    core: &Arc<BridgeCore>,
+    params: &CreateConfiguredChatParams,
+    tool_selection: Option<&bridge_protocol::messages::ChatToolSelection>,
+    reserved_id: Option<&str>,
+) -> Result<ConfiguredChatSessionResult, BridgeError> {
+    let (session_id, configuration) = create_reserved(core, params, tool_selection, reserved_id)?;
     let db = core.try_db()?;
     let session = store::session(&db, &session_id)?
         .ok_or_else(|| invalid("The created chat no longer exists"))?;
@@ -2345,6 +2409,19 @@ pub fn validate_launch(
     let Some(settings) = snapshot(db, session_id)? else {
         return Ok(false);
     };
+    validate_scoped_launch(db, registry, harness, model, effort, settings.settings.access)
+}
+
+/// [`validate_launch`] for a chat whose access snapshot is in hand: a draft's,
+/// before the create writes it. Always scoped.
+pub fn validate_scoped_launch(
+    db: &Connection,
+    registry: &adapters::AdapterRegistry,
+    harness: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    access: ChatAccess,
+) -> Result<bool, BridgeError> {
     let descriptors = registry.descriptors();
     validate_model(
         // The account is resolved by the launch itself, which names a removed
@@ -2358,7 +2435,7 @@ pub fn validate_launch(
         &descriptors,
         db,
     )?;
-    validate_access(harness, settings.settings.access, &descriptors)?;
+    validate_access(harness, access, &descriptors)?;
     Ok(true)
 }
 /// Forks/asides are independent roots, so authority must travel explicitly in
