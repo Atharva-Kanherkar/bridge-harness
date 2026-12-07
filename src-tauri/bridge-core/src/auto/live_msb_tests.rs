@@ -350,7 +350,9 @@ mod harness_e2e {
     use zeroize::Zeroizing;
 
     use super::{enabled, read_env};
-    use crate::auto::delivery::{Created, DeliveryError, GithubPulls, NewPull, PullRef, PushTarget};
+    use crate::auto::delivery::{
+        Created, DeliveryError, GithubPulls, GithubRest, NewPull, PullRef, PushTarget,
+    };
     use crate::auto::evidence::HostEvidenceStatus;
     use crate::auto::recipes::{antigravity_recipe, claude_recipe, codex_recipe, opencode_recipe};
     use crate::auto::runner::{
@@ -365,6 +367,8 @@ mod harness_e2e {
     const REPO_ENV: &str = "BRIDGE_AUTO_LIVE_REPO";
     const BASE_ENV: &str = "BRIDGE_AUTO_LIVE_BASE";
     const SLUG_ENV: &str = "BRIDGE_AUTO_LIVE_SLUG";
+    const PUSH_GITHUB_ENV: &str = "BRIDGE_AUTO_LIVE_PUSH_GITHUB";
+    const GITHUB_TOKEN_ENV: &str = "BRIDGE_AUTO_LIVE_GITHUB_TOKEN";
 
     #[derive(Default)]
     struct LocalPulls {
@@ -649,18 +653,47 @@ mod harness_e2e {
         executor: &DirectExecutor,
         expected_ledger_pkg: &str,
     ) {
-        let secret_values: Vec<Zeroizing<String>> =
+        let mut secret_values: Vec<Zeroizing<String>> =
             secrets.injected.iter().map(|s| s.value.clone()).collect();
         let base_ref = std::env::var(BASE_ENV).unwrap_or_else(|_| "master".into());
         let slug_str = std::env::var(SLUG_ENV)
             .unwrap_or_else(|_| "Atharva-Kanherkar/anime-vocab-coach".into());
         let slug = RepoSlug::parse(&slug_str).unwrap();
+        let push_github = std::env::var(PUSH_GITHUB_ENV)
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
 
         let dir = tempfile::tempdir().unwrap();
         let (repo, bare) = clone_into_temp(dir.path(), &base_ref);
         let provider = Arc::new(MicrosandboxProvider::from_env(read_env, "autolive"));
         let registry = Arc::new(AutoRunRegistry::new());
-        let pulls = LocalPulls::default();
+        let local_pulls = LocalPulls::default();
+        let github_pulls = if push_github {
+            Some(GithubRest::new().expect("github rest client"))
+        } else {
+            None
+        };
+        let delivery_token = if push_github {
+            let tok = std::env::var(GITHUB_TOKEN_ENV)
+                .or_else(|_| std::env::var("GITHUB_TOKEN"))
+                .unwrap_or_else(|_| {
+                    panic!("{PUSH_GITHUB_ENV}=1 requires {GITHUB_TOKEN_ENV} or GITHUB_TOKEN")
+                });
+            assert!(!tok.trim().is_empty(), "GitHub token must not be empty");
+            let z = Zeroizing::new(tok.trim().to_string());
+            secret_values.push(z.clone());
+            z
+        } else {
+            Zeroizing::new("ghp_localbaretesttoken123456".to_string())
+        };
+        let push_target = if push_github {
+            PushTarget::github(&slug)
+        } else {
+            PushTarget::local(&bare)
+        };
+        let pulls_ref: &dyn GithubPulls = match github_pulls.as_ref() {
+            Some(gh) => gh,
+            None => &local_pulls,
+        };
         let (title, steps, spec) = timer_feature_spec();
 
         let started = std::time::Instant::now();
@@ -690,11 +723,11 @@ mod harness_e2e {
             resume_from: None,
             db: None,
             delivery: Some(RemoteDeliveryConfig {
-                slug,
+                slug: slug.clone(),
                 base_branch: base_ref.clone(),
-                token: "ghp_localbaretesttoken123456",
-                target: PushTarget::local(&bare),
-                pulls: &pulls,
+                token: delivery_token.as_str(),
+                target: push_target,
+                pulls: pulls_ref,
                 allow_workflow_changes: false,
                 bridge_core: None,
                 workspace_id: None,
@@ -749,13 +782,30 @@ mod harness_e2e {
         println!("diff stat:\n{diff_stat}");
         assert_no_leaked_secrets("git patch", &patch, &secret_values);
 
-        let remote_ref = run_git(&bare, &["show-ref", &format!("refs/heads/{}", outcome.branch)]);
-        assert!(!remote_ref.is_empty(), "[{harness_id}] branch not pushed to bare remote");
         let pr = outcome.delivered_pr.as_ref().expect("delivered PR");
-        println!("delivered PR: #{} {}", pr.number, pr.url);
-        let created = pulls.created.lock().unwrap();
-        assert_eq!(created.len(), 1);
-        assert_no_leaked_secrets("PR body", &created[0].1, &secret_values);
+        println!(
+            "delivered PR: #{} {} (created={} updated={} branch={})",
+            pr.number, pr.url, pr.created, pr.updated, pr.branch
+        );
+        if push_github {
+            assert!(
+                pr.created || pr.updated,
+                "[{harness_id}] expected created or updated PR"
+            );
+            let expected_prefix =
+                format!("https://github.com/{}/{}/pull/", slug.owner(), slug.name());
+            assert!(
+                pr.url.starts_with(&expected_prefix),
+                "[{harness_id}] unexpected PR url: {}",
+                pr.url
+            );
+        } else {
+            let remote_ref = run_git(&bare, &["show-ref", &format!("refs/heads/{}", outcome.branch)]);
+            assert!(!remote_ref.is_empty(), "[{harness_id}] branch not pushed to bare remote");
+            let created = local_pulls.created.lock().unwrap();
+            assert_eq!(created.len(), 1);
+            assert_no_leaked_secrets("PR body", &created[0].1, &secret_values);
+        }
 
         let evidence = outcome.evidence.as_ref().expect("evidence bundle");
         println!("evidence items: {}", evidence.manifest.items.len());
