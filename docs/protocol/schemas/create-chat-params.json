@@ -9,6 +9,13 @@
     }
   },
   "properties": {
+    "autoMode": {
+      "description": "Start the chat in Auto mode (plan-approval gate before execution).",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "harness": {
       "$ref": "#/definitions/HarnessId"
     },

@@ -9,6 +9,19 @@
       ],
       "type": "string"
     },
+    "AutoRunState": {
+      "description": "Lifecycle phase of an Auto mode chat.",
+      "enum": [
+        "planning",
+        "awaiting_plan_approval",
+        "running",
+        "verifying",
+        "completed",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    },
     "CapabilityTier": {
       "description": "Mirrors `bridge_core::model::CapabilityTier`.",
       "enum": [
@@ -249,6 +262,31 @@
             "string",
             "null"
           ]
+        },
+        "autoMode": {
+          "description": "True when the chat runs in Auto mode (plan-approval gate followed by an unattended run). Absent on normal chats.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "autoNonInteractive": {
+          "description": "True after the human approves the Auto plan so downstream execution runs without further confirmation prompts. Absent before approval and on normal chats.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "autoRunState": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AutoRunState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Current lifecycle phase of an Auto mode chat. Absent on normal chats."
         },
         "contextPercent": {
           "anyOf": [

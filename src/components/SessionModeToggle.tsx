@@ -1,4 +1,4 @@
-import { MessageSquare, Network } from "lucide-react";
+import { MessageSquare, Network, Sparkles } from "lucide-react";
 import { SegmentedRadio } from "@/components/ui/segmented";
 import type { WorkspaceSessionKind } from "../types";
 
@@ -27,6 +27,45 @@ export function SessionModeToggle({ value, onChange, disabled, describedBy }: {
     options={SESSION_MODES.map(mode => {
       const Icon = mode.icon;
       return { value: mode.id, label: <><Icon className="size-3" strokeWidth={1.75} aria-hidden="true" />{mode.label}</>, hint: mode.description };
+    })}
+    onChange={onChange}
+    disabled={disabled}
+  />;
+}
+
+export type ChatRunMode = "normal" | "auto";
+
+export const CHAT_RUN_MODES: ReadonlyArray<{ id: ChatRunMode; label: string; description: string; icon: typeof MessageSquare }> = [
+  { id: "normal", label: "Normal", description: "Interactive chat — turn by turn with normal prompts.", icon: MessageSquare },
+  { id: "auto", label: "Auto", description: "Propose a plan and checklist once; after you approve, run end-to-end with no further prompts.", icon: Sparkles },
+];
+
+export function chatRunModeDescription(mode: ChatRunMode): string {
+  return CHAT_RUN_MODES.find(item => item.id === mode)!.description;
+}
+
+/** Top-centered `Normal | Auto` switch inside the regular chat pane.
+ *  Pairs with either `Direct` or `Orchestrator` and locks after the first message. */
+export function AutoModeToggle({ value, onChange, disabled, describedBy, className }: {
+  value: ChatRunMode;
+  onChange?: (mode: ChatRunMode) => void;
+  disabled?: boolean;
+  describedBy?: string;
+  className?: string;
+}) {
+  return <SegmentedRadio
+    label="Run mode"
+    describedBy={describedBy}
+    className={className}
+    value={value}
+    options={CHAT_RUN_MODES.map(mode => {
+      const Icon = mode.icon;
+      return {
+        value: mode.id,
+        label: <><Icon className="size-3" strokeWidth={1.75} aria-hidden="true" />{mode.label}</>,
+        hint: mode.description,
+        data: { "data-auto-mode": mode.id },
+      };
     })}
     onChange={onChange}
     disabled={disabled}

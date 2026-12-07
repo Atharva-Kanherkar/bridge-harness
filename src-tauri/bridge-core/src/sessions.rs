@@ -182,6 +182,7 @@ pub struct WorkspaceSessionPlan {
     workspace_title: String,
     workspace_path: Option<String>,
     worktree_source: Option<String>,
+    auto_mode: bool,
 }
 
 impl WorkspaceSessionPlan {
@@ -348,17 +349,32 @@ impl BridgeCore {
         title: Option<&str>,
         purpose: Option<&str>,
     ) -> Result<BridgeState, BridgeError> {
-        let Some(purpose) = purpose else {
-            return self.create_chat(harness, model, title);
-        };
-        if !crate::storage_agent::is_known_purpose(purpose) && !crate::notes::agent::is_known_purpose(purpose) {
-            return Err(BridgeError::Invalid(format!("unknown chat purpose {purpose:?}")));
+        self.create_purposed_chat_with_auto(harness, model, title, purpose, false)
+    }
+
+    pub fn create_purposed_chat_with_auto(
+        &self,
+        harness: &Harness,
+        model: Option<&str>,
+        title: Option<&str>,
+        purpose: Option<&str>,
+        auto_mode: bool,
+    ) -> Result<BridgeState, BridgeError> {
+        if let Some(purpose) = purpose {
+            if !crate::storage_agent::is_known_purpose(purpose) && !crate::notes::agent::is_known_purpose(purpose) {
+                return Err(BridgeError::Invalid(format!("unknown chat purpose {purpose:?}")));
+            }
         }
         let id = self.create_chat_id(harness, model, title)?;
-        self.db.lock().unwrap().execute(
-            "UPDATE sessions SET purpose=?2 WHERE id=?1",
-            params![id, purpose],
-        )?;
+        if purpose.is_some() || auto_mode {
+            let auto_state = auto_mode.then_some(crate::auto_run::state_to_storage(
+                crate::auto_run::AutoRunState::Planning,
+            ));
+            self.db.lock().unwrap().execute(
+                "UPDATE sessions SET purpose=COALESCE(?2, purpose), auto_mode=?3, auto_run_state=?4, auto_non_interactive=0 WHERE id=?1",
+                params![id, purpose, if auto_mode { 1 } else { 0 }, auto_state],
+            )?;
+        }
         self.state_snapshot()
     }
 
@@ -656,6 +672,25 @@ impl BridgeCore {
         direct_harness: Option<&Harness>,
         direct_model: Option<&str>,
     ) -> Result<WorkspaceSessionPlan, BridgeError> {
+        self.plan_workspace_session_with_options(
+            workspace_id,
+            isolated,
+            kind,
+            direct_harness,
+            direct_model,
+            false,
+        )
+    }
+
+    pub fn plan_workspace_session_with_options(
+        &self,
+        workspace_id: &str,
+        isolated: bool,
+        kind: WorkspaceSessionKind,
+        direct_harness: Option<&Harness>,
+        direct_model: Option<&str>,
+        auto_mode: bool,
+    ) -> Result<WorkspaceSessionPlan, BridgeError> {
         let (selection, workspace_title, workspace_path, project_id) = {
             let db = self.db.lock().unwrap();
             crate::project_archive::refuse_if_archived(&db, workspace_id)?;
@@ -699,6 +734,7 @@ impl BridgeCore {
             workspace_title,
             workspace_path,
             worktree_source,
+            auto_mode,
         })
     }
 
@@ -723,12 +759,15 @@ impl BridgeCore {
             WorkspaceSessionKind::Orchestrator => ("orchestrator", plan.selection.label.as_str()),
             WorkspaceSessionKind::Direct => ("direct", "Chat"),
         };
+        let auto_run_state = plan.auto_mode.then_some(crate::auto_run::state_to_storage(
+            crate::auto_run::AutoRunState::Planning,
+        ));
         let persisted = (|| -> Result<BridgeState, BridgeError> {
             let db = self.db.lock().unwrap();
             let transaction = db.unchecked_transaction()?;
             transaction.execute(
-                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,model,requested_tier,effort,kind,cwd,depth) VALUES(?1,?2,?3,?4,'idle','estimated',?5,?6,?7,?8,?9,0)",
-                params![plan.session_id, plan.workspace_id, plan.selection.adapter_id, label, plan.selection.model, plan.selection.tier.as_str(), plan.selection.effort.map(|effort| effort.as_str()), kind, cwd],
+                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,model,requested_tier,effort,kind,cwd,depth,auto_mode,auto_run_state,auto_non_interactive) VALUES(?1,?2,?3,?4,'idle','estimated',?5,?6,?7,?8,?9,0,?10,?11,0)",
+                params![plan.session_id, plan.workspace_id, plan.selection.adapter_id, label, plan.selection.model, plan.selection.tier.as_str(), plan.selection.effort.map(|effort| effort.as_str()), kind, cwd, if plan.auto_mode { 1 } else { 0 }, auto_run_state],
             )?;
             store::event(
                 &transaction,

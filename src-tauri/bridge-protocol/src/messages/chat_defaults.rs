@@ -125,6 +125,9 @@ pub struct CreateConfiguredChatParams {
     /// The first tool choice of the new chat. Absent keeps every tool.
     #[serde(default)]
     pub tool_selection: Option<ChatToolSelection>,
+    /// Start the chat in Auto mode (plan-approval gate before execution).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_mode: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -154,6 +157,9 @@ pub struct CreateConfiguredChatSessionParams {
     /// The first tool choice of the new chat. Absent keeps every tool.
     #[serde(default)]
     pub tool_selection: Option<ChatToolSelection>,
+    /// Start the chat in Auto mode (plan-approval gate before execution).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_mode: Option<bool>,
 }
 
 impl From<CreateConfiguredChatSessionParams> for CreateConfiguredChatParams {
@@ -164,6 +170,7 @@ impl From<CreateConfiguredChatSessionParams> for CreateConfiguredChatParams {
             expected_revision: params.expected_revision,
             title: params.title,
             tool_selection: params.tool_selection,
+            auto_mode: params.auto_mode,
         }
     }
 }

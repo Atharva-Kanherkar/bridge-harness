@@ -264,6 +264,13 @@
   },
   "description": "`sessions/create_configured_chat_session`: the same request as `sessions/create_configured_chat`, answered with the one chat it made.",
   "properties": {
+    "autoMode": {
+      "description": "Start the chat in Auto mode (plan-approval gate before execution).",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "expectedRevision": {
       "$ref": "#/definitions/ChatDefaultsRevision"
     },

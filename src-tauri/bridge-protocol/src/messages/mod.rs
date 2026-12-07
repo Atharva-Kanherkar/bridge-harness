@@ -308,6 +308,9 @@ typed_methods![
     (RecordClientLatency, RecordClientLatencyParams, UnitResult),
     (SendTurn, SendTurnParams, UnitResult),
     (SubmitInput, SubmitInputParams, SubmitInputResult),
+    (ApproveAutoPlan, ApproveAutoPlanParams, AutoRunActionResult),
+    (ReviseAutoPlan, ReviseAutoPlanParams, AutoRunActionResult),
+    (CancelAutoRun, CancelAutoRunParams, AutoRunActionResult),
     (
         DispatchAgentShortcut,
         DispatchAgentShortcutParams,
