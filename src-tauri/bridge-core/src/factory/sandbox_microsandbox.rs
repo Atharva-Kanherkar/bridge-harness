@@ -492,6 +492,20 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
     builder.create(path)
 }
 
+/// The manifest digest msb recorded for `image`, if it reports a
+/// well-formed one.
+fn image_digest(cli: &dyn MsbCli, image: &str) -> Option<String> {
+    let args = ["image", "inspect", "--format", "json", "--", image].iter().map(|arg| (*arg).to_string()).collect();
+    let out = cli.run(MsbCall { args, env: Vec::new(), timeout: QUICK_TIMEOUT, max_output: 1024 * 1024 }).ok()?;
+    if !out.success() {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let digest = value.get("digest")?.as_str()?;
+    let hex = digest.strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))).then(|| digest.to_string())
+}
+
 /// Creates `path` and any missing parents `0700`. With `tighten`, an
 /// existing `path` is made `0700` too.
 fn private_dir(path: &Path, tighten: bool) -> std::io::Result<()> {
@@ -612,7 +626,6 @@ impl SandboxProvider for MicrosandboxProvider {
         };
         let mut args = vec![
             "create".to_string(),
-            self.config.image.clone(),
             "--name".into(),
             vm.name.clone(),
             "--pull".into(),
@@ -632,6 +645,9 @@ impl SandboxProvider for MicrosandboxProvider {
             args.push("--secret".into());
             args.push(format!("{}@{}", secret.env, secret.hosts.join(",")));
         }
+        // After `--`, an image name can never be read as a flag.
+        args.push("--".into());
+        args.push(self.config.image.clone());
         let env: Vec<(&str, &str)> = secrets.injected.iter().map(|secret| (secret.env.as_str(), secret.value.as_str())).collect();
         let created = cli
             .run(MsbCall { args, env, timeout: CREATE_TIMEOUT, max_output: DEFAULT_EXEC_OUTPUT_BYTES })
@@ -655,7 +671,12 @@ impl SandboxProvider for MicrosandboxProvider {
             return Err(error);
         }
 
-        let digest = Some(format!("microsandbox:{}", self.config.image));
+        // A tag names different root filesystems on different machines and
+        // days: the attestation carries the content digest when msb has it.
+        let digest = Some(match image_digest(cli, &self.config.image) {
+            Some(digest) => format!("microsandbox:{}@{digest}", self.config.image),
+            None => format!("microsandbox:{}", self.config.image),
+        });
         self.live.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), Arc::new(vm));
         Ok(SandboxHandle { id, kind: self.kind(), run_id: task.run_id.clone(), task_id: task.task_id.clone(), sandbox_digest: digest, created_at: Utc::now() })
     }

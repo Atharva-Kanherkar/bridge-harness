@@ -42,7 +42,13 @@ struct FakeMsb {
     remove_fails_with: Option<String>,
     /// The `MSB_HOME` this msb reports.
     home: Option<PathBuf>,
+    /// What `msb image inspect` prints (`Ok`) or fails with (`Err`).
+    /// Default: a manifest with `IMAGE_DIGEST`.
+    image_inspect: Option<Result<String, String>>,
 }
+
+/// The manifest digest the fake msb reports by default.
+const IMAGE_DIGEST: &str = "sha256:abababababababababababababababababababababababababababababababab";
 
 #[derive(Clone, Copy)]
 enum CopyAs {
@@ -85,7 +91,7 @@ impl Blocker {
 impl FakeMsb {
     fn new(root: PathBuf) -> Self {
         std::fs::create_dir_all(&root).unwrap();
-        Self { root, calls: Mutex::default(), removed: Mutex::default(), fail_on: None, doctor_ok: true, blocker: Arc::default(), stat_broken: false, copy_as: Mutex::default(), fail_with: None, create_times_out: false, remove_fails_with: None, home: None }
+        Self { root, calls: Mutex::default(), removed: Mutex::default(), fail_on: None, doctor_ok: true, blocker: Arc::default(), stat_broken: false, copy_as: Mutex::default(), fail_with: None, create_times_out: false, remove_fails_with: None, home: None, image_inspect: None }
     }
 
     fn vm_dir(&self, name: &str) -> PathBuf {
@@ -213,6 +219,14 @@ impl MsbCli for FakeMsb {
             "doctor" if self.doctor_ok => Self::ok("all checks passed\n"),
             "doctor" => Self::fail("kvm: /dev/kvm is not accessible\nlibkrunfw: missing"),
             "create" if self.create_times_out => ProcessOutput { status: None, timed_out: true, ..ProcessOutput::default() },
+            "image" => {
+                assert_eq!(&args[..5], ["image", "inspect", "--format", "json", "--"], "{args:?}");
+                match &self.image_inspect {
+                    None => Self::ok(format!(r#"{{"config":{{"digest":"sha256:{}"}},"digest":"{IMAGE_DIGEST}"}}"#, "cd".repeat(32))),
+                    Some(Ok(stdout)) => Self::ok(stdout.clone()),
+                    Some(Err(stderr)) => Self::fail(stderr),
+                }
+            }
             "create" => {
                 let name = &args[args.iter().position(|arg| arg == "--name").unwrap() + 1];
                 std::fs::create_dir_all(self.vm_dir(name)).unwrap();
@@ -377,10 +391,10 @@ fn the_repo_goes_in_as_a_bundle_and_only_the_task_branch_comes_back() {
 
     let handle = provider.prepare(&task(Some(repo.clone())), &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
     assert_eq!(handle.kind, SandboxProviderKind::Microsandbox);
-    assert_eq!(handle.sandbox_digest.as_deref(), Some("microsandbox:node:22-bookworm"));
+    assert_eq!(handle.sandbox_digest, Some(format!("microsandbox:node:22-bookworm@{IMAGE_DIGEST}")));
     let create = &msb.calls_to("create")[0].args;
     let name = format!("bridge-{}", handle.id);
-    assert_eq!(create[1], DEFAULT_MSB_IMAGE);
+    assert_eq!(create[create.len() - 2..], ["--", DEFAULT_MSB_IMAGE], "the image comes last, after `--`: {create:?}");
     for pair in [["--name", name.as_str()], ["--pull", "if-missing"], ["--max-duration", "6h"], ["--label", MSB_LABEL], ["--net", "public"]] {
         assert!(create.windows(2).any(|w| w[0] == pair[0] && w[1] == pair[1]), "{pair:?} in {create:?}");
     }
@@ -496,6 +510,33 @@ fn errors_are_scrubbed_before_they_are_shortened() {
 
 fn provider_of(msb: FakeMsb) -> MicrosandboxProvider {
     provider(&Arc::new(msb))
+}
+
+#[test]
+fn an_image_is_never_a_flag_and_the_digest_is_recorded_only_when_well_formed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, _, repo) = seed_repo(dir.path());
+    let config = MicrosandboxConfig { image: "--net".into(), ..MicrosandboxConfig::from_env(|_| None) };
+    let msb = Arc::new(FakeMsb::new(dir.path().join("vms")));
+    let flagged = MicrosandboxProvider::new(Ok(msb.clone() as Arc<dyn MsbCli>), Ok(()), config);
+    let handle = flagged.prepare(&task(Some(repo.clone())), &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
+    let create = &msb.calls_to("create")[0].args;
+    let dashes = create.iter().position(|arg| arg == "--").unwrap();
+    assert_eq!(create[dashes..], ["--", "--net"], "{create:?}");
+    assert_eq!(create.iter().filter(|arg| *arg == "--net").count(), 2, "one is msb's own network flag, one the image: {create:?}");
+    flagged.teardown(&handle).unwrap();
+
+    let short = format!(r#"{{"digest":"sha256:{}"}}"#, "ab".repeat(31));
+    let upper = format!(r#"{{"digest":"sha256:{}"}}"#, "AB".repeat(32));
+    let nested_only = format!(r#"{{"config":{{"digest":"{IMAGE_DIGEST}"}}}}"#);
+    for (index, inspect) in [Err("error: image not found: x".to_string()), Ok("not json".into()), Ok(short), Ok(upper), Ok(nested_only)].into_iter().enumerate() {
+        let mut msb = FakeMsb::new(dir.path().join(format!("vms-{index}")));
+        msb.image_inspect = Some(inspect.clone());
+        let provider = provider_of(msb);
+        let handle = provider.prepare(&task(Some(repo.clone())), &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
+        assert_eq!(handle.sandbox_digest.as_deref(), Some("microsandbox:node:22-bookworm"), "{inspect:?}");
+        provider.teardown(&handle).unwrap();
+    }
 }
 
 #[test]
