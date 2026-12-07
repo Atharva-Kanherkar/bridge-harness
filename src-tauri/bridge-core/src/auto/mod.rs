@@ -6,8 +6,11 @@
 //! parses evidence contents to decide pass/fail, or gates run completion on
 //! evidence content.
 
+pub mod credentials;
 pub mod delivery;
 pub mod evidence;
+pub mod launcher;
+pub mod oauth_proxy;
 pub mod recipes;
 pub mod runner;
 pub mod toolchain;

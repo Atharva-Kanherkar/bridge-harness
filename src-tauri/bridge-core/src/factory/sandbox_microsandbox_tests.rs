@@ -270,6 +270,26 @@ impl MsbCli for FakeMsb {
                     Self::fail(&format!("error: sandbox '{name}' not found"))
                 }
             }
+            "snapshot" => match args.get(1).map(String::as_str) {
+                Some("inspect") => {
+                    let group = args.last().unwrap();
+                    if self.root.join("snapshots").join(group).is_dir() {
+                        Self::ok(format!("group: {group}\n"))
+                    } else {
+                        Self::fail(&format!("error: snapshot group '{group}' not found"))
+                    }
+                }
+                Some("create") => {
+                    let sbx_idx = args.iter().position(|arg| arg == "--sandbox").unwrap();
+                    let vm_name = &args[sbx_idx + 1];
+                    let group = args.last().unwrap();
+                    assert!(self.vm_dir(vm_name).is_dir(), "snapshot source VM missing: {vm_name}");
+                    let dest = self.root.join("snapshots").join(group);
+                    std::fs::create_dir_all(&dest).unwrap();
+                    Self::ok("")
+                }
+                other => panic!("unexpected msb snapshot subcommand {other:?}: {args:?}"),
+            },
             other => panic!("unexpected msb call {other}: {args:?}"),
         };
         Ok(out)
@@ -954,11 +974,13 @@ fn prepare_applies_task_resources_and_preflight_reports_capabilities() {
     let (_, _, repo) = seed_repo(dir.path());
     let msb = Arc::new(FakeMsb::new(dir.path().join("vms")));
     let config = MicrosandboxConfig { cpus: 8, memory: "16G".into(), ..MicrosandboxConfig::from_env(|_| None) };
-    let provider = MicrosandboxProvider::new(Ok(msb.clone() as Arc<dyn MsbCli>), Ok(()), config);
+    let provider = MicrosandboxProvider::new(Ok(msb.clone() as Arc<dyn MsbCli>), Ok(()), config)
+        .with_host_limits(HostResourceLimits { max_cpus: 8, max_memory_mib: 16384, max_disk_gib: 64 });
 
     let report = provider.preflight(&PreflightRequest::default()).unwrap();
     assert_eq!(report.capabilities.max_cpus, 8);
     assert_eq!(report.capabilities.max_memory_mib, 16384);
+    assert_eq!(report.capabilities.max_disk_gib, 64);
     assert_eq!(report.capabilities.gpu, None);
 
     let mut t = task(Some(repo));
@@ -977,6 +999,7 @@ fn prepare_applies_task_resources_and_preflight_reports_capabilities() {
     };
     assert_eq!(flag("--cpus"), "6");
     assert_eq!(flag("--memory"), "12288M");
+    assert_eq!(flag("--root-disk"), "20G");
     assert_eq!(flag("--max-duration"), "2100s");
     provider.teardown(&handle).unwrap();
 }
@@ -1071,4 +1094,55 @@ fn custom_placeholder_uses_secret_conf_and_validates() {
         ..ScopedSecretGrant::default()
     };
     assert_eq!(overlap.validate_injected().unwrap_err().code(), "invalid_secret");
+}
+
+#[test]
+fn probe_host_limits_reports_positive_values_and_snapshot_build_caches_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let probed = probe_host_limits(dir.path());
+    assert!(probed.max_cpus >= 1);
+    assert!(probed.max_memory_mib >= 512);
+    assert!(probed.max_disk_gib >= 1);
+
+    let (_, _, repo) = seed_repo(dir.path());
+    let msb = Arc::new(FakeMsb::new(dir.path().join("vms")));
+    let provider = provider(&msb);
+
+    let recipe = super::super::sandbox::SnapshotRecipe {
+        base_image: format!("node:22-bookworm@sha256:{}", "a".repeat(64)),
+        lockfiles: vec![super::super::sandbox::Lockfile {
+            path: "package-lock.json".into(),
+            contents: b"{}".to_vec(),
+        }],
+        install: vec!["true".into()],
+        registries: vec!["registry.npmjs.org:443".into()],
+    };
+    let key = recipe.key("o", "acme/app");
+
+    // Cache miss builds via temp VM, snapshots, and removes builder VM.
+    let first = provider.snapshot_build(&key, &recipe).unwrap();
+    assert!(!first.hit);
+    assert!(first.image.starts_with("bridge-snap-"));
+    assert_eq!(msb.calls_to("create").len(), 1);
+    assert!(msb.removed.lock().unwrap().iter().any(|name| name.starts_with("bridge-snapbuild-")));
+
+    // Second call with the same key hits cache without booting a builder VM.
+    let second = provider.snapshot_build(&key, &recipe).unwrap();
+    assert!(second.hit);
+    assert_eq!(second.image, first.image);
+    assert_eq!(msb.calls_to("create").len(), 1);
+
+    // prepare() with that SnapshotHandle boots via --from-snapshot <group> --disk-only without -- <image>.
+    let mut t = task(Some(repo));
+    t.snapshot = Some(second.clone());
+    let handle = provider.prepare(&t, &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
+    let creates = msb.calls_to("create");
+    let boot_args = &creates[1].args;
+    let snap_idx = boot_args.iter().position(|arg| arg == "--from-snapshot").expect("--from-snapshot");
+    assert_eq!(boot_args[snap_idx + 1], second.image);
+    assert!(boot_args.contains(&"--disk-only".to_string()));
+    assert!(!boot_args.contains(&"--pull".to_string()));
+    assert!(!boot_args.contains(&"--".to_string()));
+    assert!(handle.sandbox_digest.as_deref().unwrap_or("").starts_with("microsandbox:snapshot:bridge-snap-"));
+    provider.teardown(&handle).unwrap();
 }

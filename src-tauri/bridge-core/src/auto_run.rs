@@ -345,6 +345,59 @@ pub fn latest_auto_run(
     .map_err(Into::into)
 }
 
+/// Returns every `run_id` recorded in `auto_runs` for `session_id`.
+pub fn run_ids_for_session(db: &Connection, session_id: &str) -> Result<Vec<String>, BridgeError> {
+    let mut stmt = db.prepare("SELECT run_id FROM auto_runs WHERE session_id = ?1")?;
+    let rows = stmt
+        .query_map(params![session_id], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Returns every `run_id` recorded in `auto_runs` owned by sessions in `workspace_id`.
+pub fn run_ids_for_workspace(
+    db: &Connection,
+    workspace_id: &str,
+) -> Result<Vec<String>, BridgeError> {
+    let mut stmt = db.prepare(
+        "SELECT ar.run_id
+         FROM auto_runs ar
+         INNER JOIN sessions s ON s.id = ar.session_id
+         WHERE s.workspace_id = ?1",
+    )?;
+    let rows = stmt
+        .query_map(params![workspace_id], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Deletes `auto_runs` rows for `session_id` and removes their
+/// `<data_dir>/auto-artifacts/<run_id>` directories. Returns the count of
+/// removed artifact directories.
+pub fn cleanup_session_auto_artifacts(
+    db: &Connection,
+    data_dir: &std::path::Path,
+    session_id: &str,
+) -> Result<usize, BridgeError> {
+    let run_ids = run_ids_for_session(db, session_id)?;
+    db.execute("DELETE FROM auto_runs WHERE session_id = ?1", params![session_id])?;
+    Ok(crate::auto::evidence::prune_run_artifacts(data_dir, &run_ids))
+}
+
+/// Returns `(goal, proposal)` for the most recently approved plan on `session_id`.
+pub fn latest_approved_plan(
+    db: &Connection,
+    session_id: &str,
+) -> Result<Option<(String, AutoPlanProposal)>, BridgeError> {
+    let Some(row) = read_latest_proposal_row(db, session_id)? else {
+        return Ok(None);
+    };
+    if row.status != "approved" {
+        return Ok(None);
+    }
+    Ok(Some((row.goal, row.proposal)))
+}
+
 /// Classify a free-text Auto goal into a default [`AutoGoalKind`].
 pub fn infer_goal_kind(goal: &str) -> AutoGoalKind {
     let lower = goal.to_ascii_lowercase();
@@ -1336,26 +1389,41 @@ pub fn handle_submit_input(
             publish_events(core, events);
             Ok(true)
         }
+        AutoSubmitOutcome::Passthrough(AutoRunState::Completed) => {
+            crate::auto::launcher::try_resume_completed_run(core, session_id, text)
+        }
         AutoSubmitOutcome::NotAuto | AutoSubmitOutcome::Passthrough(_) => Ok(false),
     }
 }
 
 /// Approve the plan and start the run it describes.
 ///
-/// The provider starts before the approval is recorded: a chat whose harness
-/// cannot start keeps its plan pending, so the human can fix that and approve
-/// again. Once the approval is recorded, the approved plan goes to the
-/// provider as the first turn. If that send fails the run is marked failed
-/// instead of sitting in `running` with nothing behind it.
+/// When an isolated sandbox provider is available, approval starts
+/// `execute_auto_run` on a tracked background thread using scoped SQLite lock
+/// acquisitions. If an available provider cannot satisfy the requested GPU or
+/// resource limits, approval fails before recording so the plan stays pending.
+///
+/// When no isolated sandbox provider is installed, the provider starts on the
+/// host before approval is recorded and receives the host-safe [`run_prompt`].
 pub fn approve_with_events(
     core: &Arc<BridgeCore>,
     session_id: &str,
     plan_id: &str,
 ) -> Result<(Session, Option<AutoPlanProposal>), BridgeError> {
-    let goal = {
+    let (goal, pending_proposal) = {
         let db = core.try_db()?;
-        approvable_plan(&db, session_id, plan_id)?.1.goal
+        let stored = approvable_plan(&db, session_id, plan_id)?.1;
+        (stored.goal, stored.proposal)
     };
+    if let Some(launched) = crate::auto::launcher::try_launch_approved_run(
+        core,
+        session_id,
+        plan_id,
+        &goal,
+        &pending_proposal,
+    )? {
+        return Ok(launched);
+    }
     crate::live_turn::start_chat_session(core, session_id.to_owned())?;
     let outcome = {
         let db = core.try_db()?;

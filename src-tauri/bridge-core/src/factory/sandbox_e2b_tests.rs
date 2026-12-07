@@ -352,3 +352,114 @@ fn decoder_caps_output_and_rejects_truncated_frames() {
     let rpc_error = end_of_stream(br#"{"error":{"code":"not_found","message":"cwd missing"}}"#);
     assert!(decode_connect_process_stream(&rpc_error, 1024).unwrap_err().to_string().contains("cwd missing"));
 }
+
+#[test]
+fn export_file_streams_over_50_mib_without_calling_buffered_read_file() {
+    use sha2::{Digest as _, Sha256};
+
+    struct ChunkedReader {
+        prefix: Vec<u8>,
+        prefix_pos: usize,
+        remaining_fill: u64,
+    }
+
+    impl std::io::Read for ChunkedReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.prefix_pos < self.prefix.len() {
+                let n = (self.prefix.len() - self.prefix_pos).min(buf.len());
+                buf[..n].copy_from_slice(&self.prefix[self.prefix_pos..self.prefix_pos + n]);
+                self.prefix_pos += n;
+                return Ok(n);
+            }
+            if self.remaining_fill == 0 {
+                return Ok(0);
+            }
+            let n = usize::try_from(self.remaining_fill.min(buf.len() as u64)).unwrap();
+            buf[..n].fill(b'A');
+            self.remaining_fill -= n as u64;
+            Ok(n)
+        }
+    }
+
+    struct StreamingTransport {
+        inner: FakeVm,
+        stream_path: String,
+        stream_prefix: Vec<u8>,
+        stream_fill: u64,
+    }
+
+    impl E2bTransport for StreamingTransport {
+        fn create_sandbox(&self, config: &E2bConfig, request: &E2bCreateRequest) -> Result<E2bCreatedSandbox, SandboxError> {
+            self.inner.create_sandbox(config, request)
+        }
+        fn exec_command(&self, envd_url: &str, access_token: Option<&str>, spec: &ExecSpec, cwd: &str) -> Result<ProcessOutput, SandboxError> {
+            self.inner.exec_command(envd_url, access_token, spec, cwd)
+        }
+        fn read_file(&self, _envd_url: &str, _access_token: Option<&str>, remote_path: &str, _cap: u64) -> Result<Vec<u8>, SandboxError> {
+            panic!("export_file must stream instead of calling read_file for {remote_path}");
+        }
+        fn read_file_stream(
+            &self,
+            envd_url: &str,
+            access_token: Option<&str>,
+            remote_path: &str,
+            cap: u64,
+        ) -> Result<Box<dyn std::io::Read + Send>, SandboxError> {
+            FakeVm::check_auth(envd_url, access_token);
+            assert_eq!(remote_path, self.stream_path);
+            let total = self.stream_prefix.len() as u64 + self.stream_fill;
+            if total > cap {
+                return Err(SandboxError::invalid("artifact_too_large", "too large"));
+            }
+            Ok(Box::new(ChunkedReader {
+                prefix: self.stream_prefix.clone(),
+                prefix_pos: 0,
+                remaining_fill: self.stream_fill,
+            }))
+        }
+        fn upload_file(&self, envd_url: &str, access_token: Option<&str>, remote_path: &str, bytes: Vec<u8>) -> Result<(), SandboxError> {
+            self.inner.upload_file(envd_url, access_token, remote_path, bytes)
+        }
+        fn delete_sandbox(&self, config: &E2bConfig, sandbox_id: &str) -> Result<(), SandboxError> {
+            self.inner.delete_sandbox(config, sandbox_id)
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (_, _, repo) = seed_repo(dir.path());
+    let prefix = format!("header-{ENVD_TOKEN}-end\n").into_bytes();
+    let fill = 52 * 1024 * 1024u64;
+    let transport = Arc::new(StreamingTransport {
+        inner: FakeVm::new(dir.path().join("home")),
+        stream_path: format!("{E2B_WORKSPACE}/artifacts/model.bin"),
+        stream_prefix: prefix,
+        stream_fill: fill,
+    });
+    let config = E2bConfig { api_key: zeroize::Zeroizing::new(API_KEY.into()), template_id: "base".into(), timeout_seconds: 60, api_url: "https://api.e2b.app".into(), domain: "e2b.app".into() };
+    let provider = E2bSandboxProvider::new(Some(config), transport);
+    let handle = provider.prepare(&task(Some(repo)), &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
+
+    let dest = dir.path().join("exported.bin");
+    let exported = provider.export_file(&handle, "artifacts/model.bin", &dest, 60 * 1024 * 1024).unwrap();
+    assert!(exported.redactions > 0, "expected envd token to be scrubbed from stream");
+    assert!(exported.bytes > 50 * 1024 * 1024);
+
+    // Verify digest matches disk file and secret never landed on disk.
+    let mut file = std::fs::File::open(&dest).unwrap();
+    let mut head = vec![0u8; 64];
+    std::io::Read::read_exact(&mut file, &mut head).unwrap();
+    let head_text = String::from_utf8_lossy(&head);
+    assert!(!head_text.contains(ENVD_TOKEN), "secret leaked into exported file: {head_text}");
+    let mut hasher = Sha256::new();
+    hasher.update(&head);
+    std::io::copy(&mut file, &mut hasher).unwrap();
+    assert_eq!(exported.sha256, format!("{:x}", hasher.finalize()));
+
+    // Oversized cap is rejected early before writing dest.
+    let too_small_dest = dir.path().join("rejected.bin");
+    let err = provider.export_file(&handle, "artifacts/model.bin", &too_small_dest, 1024).unwrap_err();
+    assert_eq!(err.code(), "artifact_too_large");
+    assert!(!too_small_dest.exists());
+
+    provider.teardown(&handle).unwrap();
+}

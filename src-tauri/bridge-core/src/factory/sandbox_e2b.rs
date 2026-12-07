@@ -170,6 +170,18 @@ pub trait E2bTransport: Send + Sync {
     ) -> Result<ProcessOutput, SandboxError>;
     /// Reads a file of at most `cap` bytes.
     fn read_file(&self, envd_url: &str, access_token: Option<&str>, remote_path: &str, cap: u64) -> Result<Vec<u8>, SandboxError>;
+    /// Opens a streaming reader for `remote_path`, rejecting responses whose
+    /// declared `Content-Length` already exceeds `cap`.
+    fn read_file_stream(
+        &self,
+        envd_url: &str,
+        access_token: Option<&str>,
+        remote_path: &str,
+        cap: u64,
+    ) -> Result<Box<dyn std::io::Read + Send>, SandboxError> {
+        let bytes = self.read_file(envd_url, access_token, remote_path, cap)?;
+        Ok(Box::new(std::io::Cursor::new(bytes)))
+    }
     /// Writes a file, creating its parent directories.
     fn upload_file(&self, envd_url: &str, access_token: Option<&str>, remote_path: &str, bytes: Vec<u8>) -> Result<(), SandboxError>;
     fn delete_sandbox(&self, config: &E2bConfig, sandbox_id: &str) -> Result<(), SandboxError>;
@@ -375,6 +387,34 @@ impl E2bTransport for HttpE2bTransport {
             return Err(SandboxError::invalid("artifact_too_large", format!("`{remote_path}` is larger than {cap} bytes.")));
         }
         Ok(bytes.to_vec())
+    }
+
+    fn read_file_stream(
+        &self,
+        envd_url: &str,
+        access_token: Option<&str>,
+        remote_path: &str,
+        cap: u64,
+    ) -> Result<Box<dyn std::io::Read + Send>, SandboxError> {
+        let url = reqwest::Url::parse_with_params(&format!("{envd_url}/files"), &[("path", remote_path)])
+            .map_err(|error| SandboxError::Runtime(error.to_string()))?;
+        let mut req = self.client.get(url).timeout(SETUP_TIMEOUT);
+        if let Some(token) = access_token {
+            req = req.header("X-Access-Token", token);
+        }
+        let response = req
+            .send()
+            .map_err(|error| SandboxError::Runtime(format!("E2B file download failed: {error}")))?;
+        let code = response.status();
+        if !code.is_success() {
+            return Err(SandboxError::invalid("invalid_artifact_path", format!("`{remote_path}` could not be read ({code}).")));
+        }
+        if let Some(len) = response.content_length() {
+            if len > cap {
+                return Err(SandboxError::invalid("artifact_too_large", format!("`{remote_path}` is larger than {cap} bytes.")));
+            }
+        }
+        Ok(Box::new(response))
     }
 
     fn upload_file(&self, envd_url: &str, access_token: Option<&str>, remote_path: &str, bytes: Vec<u8>) -> Result<(), SandboxError> {
@@ -661,11 +701,13 @@ impl SandboxProvider for E2bSandboxProvider {
         super::sandbox::validate_export_request(path, max_bytes)?;
         self.with_live(handle, |sandbox| {
             let remote = format!("{E2B_WORKSPACE}/{path}");
-            let bytes = self
-                .transport
-                .read_file(&sandbox.envd_url, sandbox.access_token.as_deref().map(String::as_str), &remote, max_bytes)?;
-            let mut cursor = std::io::Cursor::new(bytes);
-            super::sandbox::stream_scrub_and_hash(&mut cursor, path, dest, max_bytes, &sandbox.redactor)
+            let mut reader = self.transport.read_file_stream(
+                &sandbox.envd_url,
+                sandbox.access_token.as_deref().map(String::as_str),
+                &remote,
+                max_bytes,
+            )?;
+            super::sandbox::stream_scrub_and_hash(&mut reader, path, dest, max_bytes, &sandbox.redactor)
         })
     }
 

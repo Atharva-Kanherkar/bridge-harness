@@ -917,7 +917,15 @@ impl BridgeCore {
             notes: Arc::new(crate::notes::service::NotesService::open(scratch, Arc::new(|_: &str| false)).unwrap()),
             trail_reads: Default::default(),
             factory_outbox: Default::default(),
-            factory_sandboxes: Default::default(),
+            factory_sandboxes: std::sync::OnceLock::from(Arc::new(
+                crate::factory::sandbox_service::SandboxService::with_parts(
+                    "test".into(),
+                    std::env::temp_dir().join("bridge-test-worktrees"),
+                    Box::new(|| None),
+                    Box::new(|_| None),
+                    crate::factory::sandbox_service::SandboxService::test_providers(None),
+                ),
+            )),
             auto_runs: Default::default(),
             lifecycle_claims: Mutex::new(HashMap::new()),
             applied_tools: Mutex::new(HashMap::new()),

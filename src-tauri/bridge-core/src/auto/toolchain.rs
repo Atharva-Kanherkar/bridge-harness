@@ -614,6 +614,331 @@ fn apply_registry_flags(meta: &RegistryMetadata, run_time: DateTime<Utc>, flags:
     }
 }
 
+/// Default per-request HTTP timeout for [`HttpRegistryMetadataLookup`].
+pub const DEFAULT_REGISTRY_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+/// Default total wall-clock budget across all lookups in one run so large
+/// installs never stall finalization.
+pub const DEFAULT_REGISTRY_TOTAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+/// Default cap on extracted internal commands per log payload.
+const MAX_EXTRACTED_AGENT_COMMANDS: usize = 256;
+
+/// Best-effort read-only POSIX script collecting tails of shell history and
+/// agent JSONL tool-call logs inside the sandbox so agent-internal install
+/// commands (such as `curl ... | bash` run inside a Bash tool call) appear in
+/// the informational toolchain ledger.
+pub const AGENT_LOG_TELEMETRY_SCRIPT: &str = r#"
+for f in "$HOME/.bash_history" "$HOME/.ash_history" "$HOME/.sh_history" "$HOME/.zsh_history"; do
+  [ -r "$f" ] && tail -n 200 "$f" 2>/dev/null
+done
+for f in "$HOME"/.claude/projects/*/*.jsonl "$HOME"/.codex/sessions/*/*/*/*.jsonl; do
+  [ -r "$f" ] && tail -c 131072 "$f" 2>/dev/null
+done
+true
+"#;
+
+/// Base URLs for [`HttpRegistryMetadataLookup`]. Overridable for local mock tests.
+#[derive(Debug, Clone)]
+pub struct RegistryEndpoints {
+    pub npm: String,
+    pub pypi: String,
+    pub crates_io: String,
+}
+
+impl Default for RegistryEndpoints {
+    fn default() -> Self {
+        Self {
+            npm: "https://registry.npmjs.org".into(),
+            pypi: "https://pypi.org".into(),
+            crates_io: "https://crates.io".into(),
+        }
+    }
+}
+
+type RegistryCacheKey = (PackageManager, String, String);
+
+/// Non-blocking, caching HTTP [`RegistryMetadataLookup`] for PyPI, npm, and
+/// crates.io with strict per-request timeout and total run budget.
+///
+/// Offline/error/timeout responses return `None` (no flag added) and never fail
+/// a run.
+pub struct HttpRegistryMetadataLookup {
+    client: reqwest::blocking::Client,
+    endpoints: RegistryEndpoints,
+    deadline: std::time::Instant,
+    cache: std::sync::Mutex<std::collections::HashMap<RegistryCacheKey, Option<RegistryMetadata>>>,
+}
+
+impl HttpRegistryMetadataLookup {
+    pub fn new() -> Option<Self> {
+        Self::with_config(
+            RegistryEndpoints::default(),
+            DEFAULT_REGISTRY_REQUEST_TIMEOUT,
+            DEFAULT_REGISTRY_TOTAL_BUDGET,
+        )
+    }
+
+    pub fn with_config(
+        endpoints: RegistryEndpoints,
+        request_timeout: std::time::Duration,
+        total_budget: std::time::Duration,
+    ) -> Option<Self> {
+        let client = reqwest::blocking::Client::builder()
+            .connect_timeout(request_timeout)
+            .timeout(request_timeout)
+            .user_agent("bridge-auto-toolchain-ledger/1.0")
+            .build()
+            .ok()?;
+        Some(Self {
+            client,
+            endpoints,
+            deadline: std::time::Instant::now() + total_budget,
+            cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+        })
+    }
+
+    fn fetch_uncached(
+        &self,
+        manager: PackageManager,
+        name: &str,
+        version: &str,
+    ) -> Option<RegistryMetadata> {
+        let now = std::time::Instant::now();
+        if now >= self.deadline {
+            return None;
+        }
+        let url = match manager {
+            PackageManager::Npm => {
+                let encoded = name.replace('/', "%2f");
+                format!("{}/{encoded}", self.endpoints.npm.trim_end_matches('/'))
+            }
+            PackageManager::Pip => {
+                format!("{}/pypi/{name}/json", self.endpoints.pypi.trim_end_matches('/'))
+            }
+            PackageManager::Cargo => {
+                format!(
+                    "{}/api/v1/crates/{name}",
+                    self.endpoints.crates_io.trim_end_matches('/')
+                )
+            }
+            _ => return None,
+        };
+        let remaining = self.deadline.saturating_duration_since(now);
+        let resp = self.client.get(&url).timeout(remaining).send().ok()?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Some(RegistryMetadata {
+                known: false,
+                first_published_at: None,
+            });
+        }
+        if !status.is_success() {
+            return None;
+        }
+        let body: serde_json::Value = resp.json().ok()?;
+        let published = match manager {
+            PackageManager::Npm => parse_npm_published(&body, version),
+            PackageManager::Pip => parse_pypi_published(&body, version),
+            PackageManager::Cargo => parse_crates_published(&body, version),
+            _ => None,
+        };
+        Some(RegistryMetadata {
+            known: true,
+            first_published_at: published,
+        })
+    }
+}
+
+impl RegistryMetadataLookup for HttpRegistryMetadataLookup {
+    fn lookup(&self, manager: PackageManager, name: &str, version: &str) -> Option<RegistryMetadata> {
+        if !matches!(manager, PackageManager::Npm | PackageManager::Pip | PackageManager::Cargo) {
+            return None;
+        }
+        let key = (manager, name.to_string(), version.to_string());
+        if let Some(cached) = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .cloned()
+        {
+            return cached;
+        }
+        let fetched = self.fetch_uncached(manager, name, version);
+        self.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, fetched.clone());
+        fetched
+    }
+}
+
+fn parse_rfc3339(raw: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn parse_npm_published(body: &serde_json::Value, version: &str) -> Option<DateTime<Utc>> {
+    let time = body.get("time")?.as_object()?;
+    time.get(version)
+        .or_else(|| time.get("created"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(parse_rfc3339)
+}
+
+fn parse_pypi_published(body: &serde_json::Value, version: &str) -> Option<DateTime<Utc>> {
+    if let Some(files) = body
+        .get("releases")
+        .and_then(|r| r.get(version))
+        .and_then(serde_json::Value::as_array)
+    {
+        if let Some(ts) = files
+            .iter()
+            .filter_map(|f| f.get("upload_time_iso_8601").and_then(serde_json::Value::as_str))
+            .filter_map(parse_rfc3339)
+            .min()
+        {
+            return Some(ts);
+        }
+    }
+    body.get("urls")
+        .and_then(serde_json::Value::as_array)?
+        .iter()
+        .filter_map(|f| f.get("upload_time_iso_8601").and_then(serde_json::Value::as_str))
+        .filter_map(parse_rfc3339)
+        .min()
+}
+
+fn parse_crates_published(body: &serde_json::Value, version: &str) -> Option<DateTime<Utc>> {
+    if let Some(versions) = body.get("versions").and_then(serde_json::Value::as_array) {
+        if let Some(found) = versions
+            .iter()
+            .find(|v| v.get("num").and_then(serde_json::Value::as_str) == Some(version))
+            .and_then(|v| v.get("created_at").and_then(serde_json::Value::as_str))
+            .and_then(parse_rfc3339)
+        {
+            return Some(found);
+        }
+    }
+    body.get("crate")
+        .and_then(|c| c.get("created_at"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(parse_rfc3339)
+}
+
+/// Extracts candidate shell commands from agent stdout/stderr, shell history,
+/// or JSONL tool-call logs (Claude Code, Codex, OpenCode) for informational
+/// install flagging. Bounded and deduplicated.
+pub fn extract_agent_log_commands(raw_log: &str) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for line in raw_log.lines() {
+        if out.len() >= MAX_EXTRACTED_AGENT_COMMANDS {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('{') {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                collect_json_commands(&value, &mut seen, &mut out);
+                continue;
+            }
+        }
+        // Strip zsh extended history prefix (`: 1700000000:0;cmd`).
+        let candidate = trimmed
+            .strip_prefix(": ")
+            .and_then(|rest| rest.split_once(';').map(|(_, cmd)| cmd.trim()))
+            .unwrap_or(trimmed);
+        let lower = candidate.to_ascii_lowercase();
+        if looks_like_install_command(&lower) && seen.insert(candidate.to_string()) {
+            out.push(candidate.to_string());
+        }
+    }
+    out
+}
+
+fn looks_like_install_command(lower: &str) -> bool {
+    lower.contains("curl ")
+        || lower.contains("wget ")
+        || lower.contains("pip install")
+        || lower.contains("pip3 install")
+        || lower.contains("uv pip install")
+        || lower.contains("uv tool install")
+        || lower.contains("uv add ")
+        || lower.contains("npm install")
+        || lower.contains("npm i ")
+        || lower.contains("pnpm add ")
+        || lower.contains("yarn add ")
+        || lower.contains("apt-get install")
+        || lower.contains("apt install")
+        || lower.contains("apk add ")
+        || lower.contains("cargo install")
+        || lower.contains("conda install")
+}
+
+fn collect_json_commands(
+    value: &serde_json::Value,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<String>,
+) {
+    if out.len() >= MAX_EXTRACTED_AGENT_COMMANDS {
+        return;
+    }
+    match value {
+        serde_json::Value::Object(map) => {
+            for key in ["command", "cmd"] {
+                if let Some(cmd) = map.get(key).and_then(serde_json::Value::as_str) {
+                    let trimmed = cmd.trim();
+                    if !trimmed.is_empty()
+                        && looks_like_install_command(&trimmed.to_ascii_lowercase())
+                        && seen.insert(trimmed.to_string())
+                    {
+                        out.push(trimmed.to_string());
+                    }
+                }
+            }
+            for key in ["arguments", "input"] {
+                if let Some(raw) = map.get(key).and_then(serde_json::Value::as_str) {
+                    let trimmed = raw.trim();
+                    if trimmed.starts_with('{') {
+                        if let Ok(nested) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                            collect_json_commands(&nested, seen, out);
+                        }
+                    }
+                }
+            }
+            if let Some(arr) = map.get("command").and_then(serde_json::Value::as_array) {
+                let parts: Vec<&str> = arr.iter().filter_map(serde_json::Value::as_str).collect();
+                let joined = if parts.len() >= 3
+                    && matches!(parts[0], "sh" | "bash" | "/bin/sh" | "/bin/bash")
+                    && matches!(parts[1], "-c" | "-lc")
+                {
+                    parts[2].trim().to_string()
+                } else {
+                    parts.join(" ")
+                };
+                if !joined.is_empty()
+                    && looks_like_install_command(&joined.to_ascii_lowercase())
+                    && seen.insert(joined.clone())
+                {
+                    out.push(joined);
+                }
+            }
+            for child in map.values() {
+                collect_json_commands(child, seen, out);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_json_commands(item, seen, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 #[path = "toolchain_tests.rs"]
 mod tests;

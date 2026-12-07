@@ -155,6 +155,17 @@ impl SandboxService {
         })
     }
 
+    /// Returns a `'static` owned handle to the provider of `kind`, keeping the
+    /// parent [`SandboxService`] alive for background Auto sandbox runs.
+    pub fn provider_owned(self: &Arc<Self>, kind: SandboxProviderKind) -> Result<Arc<dyn SandboxProvider>, SandboxError> {
+        Ok(match kind {
+            SandboxProviderKind::Container => self.container().map_err(|unavailable| SandboxError::Unavailable { provider: "container", reason: unavailable.check.detail })?,
+            SandboxProviderKind::Microsandbox | SandboxProviderKind::E2b | SandboxProviderKind::LocalWorktree => {
+                Arc::new(OwnedServiceProvider { service: Arc::clone(self), kind })
+            }
+        })
+    }
+
     /// The GitHub App minter, `None` when unset, an error when misconfigured.
     fn minter(&self) -> Result<Option<Arc<dyn TokenMinter>>, String> {
         match GithubAppConfig::from_env(|key| (self.read_env)(key)) {
@@ -495,6 +506,53 @@ impl<P: SandboxProvider> SandboxProvider for Borrowed<'_, P> {
     }
     fn teardown(&self, handle: &super::sandbox::SandboxHandle) -> Result<(), SandboxError> {
         self.0.teardown(handle)
+    }
+}
+
+/// An owned `'static` provider handle backed by `Arc<SandboxService>`.
+struct OwnedServiceProvider {
+    service: Arc<SandboxService>,
+    kind: SandboxProviderKind,
+}
+
+impl OwnedServiceProvider {
+    fn inner(&self) -> &dyn SandboxProvider {
+        match self.kind {
+            SandboxProviderKind::Microsandbox => &self.service.microsandbox,
+            SandboxProviderKind::E2b => &self.service.e2b,
+            SandboxProviderKind::LocalWorktree => &self.service.local,
+            SandboxProviderKind::Container => unreachable!("container uses its own Arc"),
+        }
+    }
+}
+
+impl SandboxProvider for OwnedServiceProvider {
+    fn kind(&self) -> SandboxProviderKind {
+        self.kind
+    }
+    fn preflight(&self, request: &PreflightRequest) -> Result<PreflightReport, SandboxError> {
+        self.inner().preflight(request)
+    }
+    fn snapshot_build(&self, key: &super::sandbox::SnapshotKey, recipe: &super::sandbox::SnapshotRecipe) -> Result<super::sandbox::SnapshotHandle, SandboxError> {
+        self.inner().snapshot_build(key, recipe)
+    }
+    fn prepare(&self, task: &super::sandbox::TaskSpec, egress: &super::egress::EgressPolicy, secrets: &super::sandbox::ScopedSecretGrant) -> Result<super::sandbox::SandboxHandle, SandboxError> {
+        self.inner().prepare(task, egress, secrets)
+    }
+    fn exec(&self, handle: &super::sandbox::SandboxHandle, command: &super::sandbox::ExecSpec) -> Result<super::sandbox::ExecOutput, SandboxError> {
+        self.inner().exec(handle, command)
+    }
+    fn collect_artifacts(&self, handle: &super::sandbox::SandboxHandle, paths: &[String]) -> Result<Vec<super::sandbox::CollectedArtifact>, SandboxError> {
+        self.inner().collect_artifacts(handle, paths)
+    }
+    fn export_file(&self, handle: &super::sandbox::SandboxHandle, path: &str, dest: &Path, max_bytes: u64) -> Result<super::sandbox::ExportedFile, SandboxError> {
+        self.inner().export_file(handle, path, dest, max_bytes)
+    }
+    fn export_branch(&self, handle: &super::sandbox::SandboxHandle) -> Result<super::sandbox::ExportedBranch, SandboxError> {
+        self.inner().export_branch(handle)
+    }
+    fn teardown(&self, handle: &super::sandbox::SandboxHandle) -> Result<(), SandboxError> {
+        self.inner().teardown(handle)
     }
 }
 

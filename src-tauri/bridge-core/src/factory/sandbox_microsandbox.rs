@@ -299,6 +299,100 @@ struct LiveVm {
     staging: PathBuf,
 }
 
+/// Upper resource bounds probed from the local host for microsandbox preflight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostResourceLimits {
+    pub max_cpus: u32,
+    pub max_memory_mib: u32,
+    pub max_disk_gib: u32,
+}
+
+const MIN_PROBED_MEMORY_MIB: u32 = 512;
+const SNAPSHOT_GROUP_PREFIX: &str = "bridge-snap-";
+
+/// Probes local host CPU, RAM (capped at 75% to leave headroom for the host OS),
+/// and available disk space on the filesystem backing `disk_path`.
+pub fn probe_host_limits(disk_path: &Path) -> HostResourceLimits {
+    let max_cpus = std::thread::available_parallelism()
+        .map(|count| u32::try_from(count.get()).unwrap_or(u32::MAX))
+        .unwrap_or(1)
+        .max(1);
+    let max_memory_mib = probe_host_memory_mib().unwrap_or(4096).max(MIN_PROBED_MEMORY_MIB);
+    let max_disk_gib = probe_available_disk_gib(disk_path)
+        .unwrap_or(super::sandbox::DEFAULT_AUTO_DISK_GIB)
+        .max(1);
+    HostResourceLimits { max_cpus, max_memory_mib, max_disk_gib }
+}
+
+#[cfg(target_os = "macos")]
+fn probe_host_memory_mib() -> Option<u32> {
+    let mut bytes: u64 = 0;
+    let mut size = std::mem::size_of::<u64>();
+    let name = c"hw.memsize";
+    // SAFETY: sysctlbyname writes at most `size` bytes into `bytes`.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            (&raw mut bytes).cast::<libc::c_void>(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || bytes == 0 {
+        return None;
+    }
+    let mib = (bytes / (1024 * 1024)) * 3 / 4;
+    Some(u32::try_from(mib).unwrap_or(u32::MAX))
+}
+
+#[cfg(target_os = "linux")]
+fn probe_host_memory_mib() -> Option<u32> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kib: u64 = text
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()?;
+    let mib = (kib / 1024) * 3 / 4;
+    Some(u32::try_from(mib).unwrap_or(u32::MAX))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn probe_host_memory_mib() -> Option<u32> {
+    None
+}
+
+#[cfg(unix)]
+fn probe_available_disk_gib(path: &Path) -> Option<u32> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut candidate = path;
+    while !candidate.exists() {
+        candidate = candidate.parent()?;
+    }
+    let c_path = CString::new(candidate.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: `c_path` is NUL-terminated and `stat` is valid writable storage.
+    let rc = unsafe { libc::statvfs(c_path.as_ptr(), stat.as_mut_ptr()) };
+    if rc != 0 {
+        return None;
+    }
+    // SAFETY: `statvfs` returned 0, initializing `stat`.
+    let stat = unsafe { stat.assume_init() };
+    let block_size = if stat.f_frsize > 0 { u128::from(stat.f_frsize) } else { u128::from(stat.f_bsize) };
+    let avail_bytes = u128::from(stat.f_bavail).saturating_mul(block_size);
+    let gib = avail_bytes / (1024 * 1024 * 1024);
+    Some(u32::try_from(gib).unwrap_or(u32::MAX))
+}
+
+#[cfg(not(unix))]
+fn probe_available_disk_gib(_path: &Path) -> Option<u32> {
+    None
+}
+
 /// Finds `msb`, or says why it cannot.
 pub type DetectMsb = Box<dyn Fn() -> Result<Arc<dyn MsbCli>, String> + Send + Sync>;
 
@@ -310,6 +404,8 @@ pub struct MicrosandboxProvider {
     detect: Option<DetectMsb>,
     host: Result<(), String>,
     config: MicrosandboxConfig,
+    /// Optional explicit host limits for deterministic tests.
+    host_limits: Option<HostResourceLimits>,
     /// Each VM behind its own `Arc`: the lock is held only to look one up,
     /// never across an `msb` call, so one task's long command blocks no
     /// other task, `prepare`, `teardown` or `live_ids`.
@@ -318,13 +414,20 @@ pub struct MicrosandboxProvider {
 
 impl MicrosandboxProvider {
     pub fn new(cli: Result<Arc<dyn MsbCli>, String>, host: Result<(), String>, config: MicrosandboxConfig) -> Self {
-        Self { cli: Mutex::new(cli), detect: None, host, config, live: Mutex::default() }
+        Self { cli: Mutex::new(cli), detect: None, host, config, host_limits: None, live: Mutex::default() }
     }
 
     /// A provider that runs `detect` now, and again on each preflight or
     /// prepare until it finds `msb`.
     pub fn detecting(detect: DetectMsb, host: Result<(), String>, config: MicrosandboxConfig) -> Self {
-        Self { cli: Mutex::new(detect()), detect: Some(detect), host, config, live: Mutex::default() }
+        Self { cli: Mutex::new(detect()), detect: Some(detect), host, config, host_limits: None, live: Mutex::default() }
+    }
+
+    /// Overrides the host resource probe used by `preflight` (intended for tests).
+    #[must_use]
+    pub fn with_host_limits(mut self, limits: HostResourceLimits) -> Self {
+        self.host_limits = Some(limits);
+        self
     }
 
     /// The real provider for the Bridge whose instance label is `instance`.
@@ -593,6 +696,184 @@ fn parse_version(stdout: &str) -> Option<String> {
     (dotted && parts_ok).then(|| token.to_string())
 }
 
+impl MicrosandboxProvider {
+    fn resolved_capabilities(&self, cli: Option<&Arc<dyn MsbCli>>) -> super::sandbox::SandboxCapabilities {
+        let limits = match self.host_limits {
+            Some(explicit) => explicit,
+            None => {
+                let disk_root = cli
+                    .and_then(|c| c.msb_home())
+                    .unwrap_or_else(std::env::temp_dir);
+                let probed = probe_host_limits(&disk_root);
+                HostResourceLimits {
+                    max_cpus: probed.max_cpus.max(self.config.cpus),
+                    max_memory_mib: probed.max_memory_mib.max(super::sandbox::parse_memory_mib(&self.config.memory)),
+                    max_disk_gib: probed.max_disk_gib.max(super::sandbox::DEFAULT_AUTO_DISK_GIB),
+                }
+            }
+        };
+        super::sandbox::SandboxCapabilities {
+            max_cpus: limits.max_cpus,
+            max_memory_mib: limits.max_memory_mib,
+            max_disk_gib: limits.max_disk_gib,
+            gpu: None,
+        }
+    }
+
+    fn run_snapshot_install(
+        &self,
+        vm_name: &str,
+        recipe: &super::sandbox::SnapshotRecipe,
+        staging: &Path,
+        redactor: &Redactor,
+    ) -> Result<(), SandboxError> {
+        if !recipe.lockfiles.is_empty() {
+            let paths: Vec<String> = recipe.lockfiles.iter().map(|lock| lock.path.clone()).collect();
+            validate_artifact_paths(&paths)?;
+            let mkdir = self.exec_in(
+                vm_name,
+                &["mkdir".into(), "-p".into(), MSB_WORKSPACE.into()],
+                &BTreeMap::new(),
+                "/",
+                SETUP_TIMEOUT,
+            )?;
+            if !mkdir.success() {
+                return Err(SandboxError::Runtime(format!(
+                    "snapshot mkdir failed: {}",
+                    scrubbed_stderr(&mkdir, redactor)
+                )));
+            }
+            for (idx, lock) in recipe.lockfiles.iter().enumerate() {
+                let local = staging.join(format!("lock-{idx}"));
+                std::fs::write(&local, &lock.contents)
+                    .map_err(|error| SandboxError::Runtime(format!("write {}: {error}", local.display())))?;
+                let remote = format!("{MSB_WORKSPACE}/{}", lock.path);
+                if let Some(parent) = Path::new(&remote).parent().and_then(Path::to_str) {
+                    let mk = self.exec_in(
+                        vm_name,
+                        &["mkdir".into(), "-p".into(), parent.to_string()],
+                        &BTreeMap::new(),
+                        "/",
+                        SETUP_TIMEOUT,
+                    )?;
+                    if !mk.success() {
+                        return Err(SandboxError::Runtime(format!(
+                            "snapshot lockfile mkdir failed: {}",
+                            scrubbed_stderr(&mk, redactor)
+                        )));
+                    }
+                }
+                let cp = self.msb(
+                    vec!["copy".into(), "--quiet".into(), local.to_string_lossy().to_string(), format!("{vm_name}:{remote}")],
+                    SETUP_TIMEOUT,
+                )?;
+                if !cp.success() {
+                    return Err(SandboxError::Runtime(format!(
+                        "snapshot copy `{}` failed: {}",
+                        lock.path,
+                        scrubbed_stderr(&cp, redactor)
+                    )));
+                }
+            }
+        }
+        if !recipe.install.is_empty() {
+            let workdir = if recipe.lockfiles.is_empty() { "/" } else { MSB_WORKSPACE };
+            let out = self.exec_in(vm_name, &recipe.install, &BTreeMap::new(), workdir, CREATE_TIMEOUT)?;
+            if !out.success() {
+                return Err(SandboxError::Runtime(format!(
+                    "snapshot install failed (exit {:?}): {}",
+                    out.status,
+                    scrubbed_stderr(&out, redactor)
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn build_create_args(
+        &self,
+        vm: &LiveVm,
+        task: &TaskSpec,
+        from_snapshot: Option<&super::sandbox::SnapshotHandle>,
+        egress: &EgressPolicy,
+        secrets: &ScopedSecretGrant,
+    ) -> Result<(Vec<String>, Option<PathBuf>), SandboxError> {
+        let cpus = task.resources.as_ref().map_or(self.config.cpus, |res| res.cpus);
+        let memory = task
+            .resources
+            .as_ref()
+            .map_or_else(|| self.config.memory.clone(), |res| format!("{}M", res.memory_mib));
+        let root_disk = task
+            .resources
+            .as_ref()
+            .filter(|res| res.disk_gib > 0)
+            .map(|res| format!("{}G", res.disk_gib));
+        // Reserve headroom beyond the host wall-clock budget for VM seeding and
+        // post-run inventory, branch export, and evidence collection so the VM
+        // is never hard-killed before the host deadline fires.
+        let max_duration = task.resources.as_ref().map_or_else(
+            || self.config.max_duration.clone(),
+            |res| format!("{}s", res.max_wall_clock_secs.saturating_add(MSB_DURATION_MARGIN_SECS)),
+        );
+        let mut args = vec!["create".to_string(), "--name".into(), vm.name.clone()];
+        if let Some(snap) = from_snapshot {
+            args.push("--from-snapshot".into());
+            args.push(snap.image.clone());
+            args.push("--disk-only".into());
+        } else {
+            args.push("--pull".into());
+            args.push("if-missing".into());
+        }
+        args.extend([
+            "--quiet".to_string(),
+            "--cpus".into(),
+            cpus.to_string(),
+            "--memory".into(),
+            memory,
+            "--max-duration".into(),
+            max_duration,
+            "--label".into(),
+            MSB_LABEL.into(),
+        ]);
+        if let Some(disk_spec) = root_disk {
+            args.push("--root-disk".into());
+            args.push(disk_spec);
+        }
+        args.extend(msb_network_args(egress));
+        let secret_conf_path = secrets
+            .injected
+            .iter()
+            .any(|secret| secret.placeholder.is_some())
+            .then(|| vm.staging.join("secrets.json"));
+        if let Some(conf) = &secret_conf_path {
+            write_private_file(conf, &secret_conf(secrets).to_string())
+                .map_err(|error| SandboxError::Runtime(format!("write {}: {error}", conf.display())))?;
+            args.push("--secret-conf".into());
+            args.push(conf.to_string_lossy().to_string());
+        } else {
+            for secret in &secrets.injected {
+                args.push("--secret".into());
+                args.push(format!("{}@{}", secret.env, secret.hosts.join(",")));
+            }
+        }
+        if from_snapshot.is_none() {
+            // After `--`, an image name can never be read as a flag.
+            args.push("--".into());
+            args.push(self.config.image.clone());
+        }
+        Ok((args, secret_conf_path))
+    }
+}
+
+fn snapshot_group_name(key_digest: &str) -> String {
+    let prefix: String = key_digest
+        .chars()
+        .filter(char::is_ascii_hexdigit)
+        .take(24)
+        .collect();
+    format!("{SNAPSHOT_GROUP_PREFIX}{prefix}")
+}
+
 impl SandboxProvider for MicrosandboxProvider {
     fn kind(&self) -> SandboxProviderKind {
         SandboxProviderKind::Microsandbox
@@ -608,12 +889,7 @@ impl SandboxProvider for MicrosandboxProvider {
             vm_isolated: Some(true),
             egress_enforced: true,
             checks: Vec::new(),
-            capabilities: super::sandbox::SandboxCapabilities {
-                max_cpus: self.config.cpus,
-                max_memory_mib: super::sandbox::parse_memory_mib(&self.config.memory),
-                max_disk_gib: super::sandbox::DEFAULT_AUTO_DISK_GIB,
-                gpu: None,
-            },
+            capabilities: self.resolved_capabilities(None),
         };
         if let Err(reason) = &self.host {
             report.checks.push(PreflightCheck::new("host_supported", false, reason.clone()));
@@ -627,6 +903,7 @@ impl SandboxProvider for MicrosandboxProvider {
                 return Ok(report);
             }
         };
+        report.capabilities = self.resolved_capabilities(Some(&cli));
         let call = |args: &[&str]| cli.run(MsbCall { args: args.iter().map(|arg| (*arg).to_string()).collect(), env: Vec::new(), timeout: QUICK_TIMEOUT, max_output: 64 * 1024 });
         match call(&["--version"]) {
             Ok(out) if out.success() => {
@@ -667,6 +944,95 @@ impl SandboxProvider for MicrosandboxProvider {
         Ok(report)
     }
 
+    fn snapshot_build(
+        &self,
+        key: &super::sandbox::SnapshotKey,
+        recipe: &super::sandbox::SnapshotRecipe,
+    ) -> Result<super::sandbox::SnapshotHandle, SandboxError> {
+        let base_image = recipe.base_image.trim();
+        if base_image.is_empty() {
+            return Err(SandboxError::invalid("invalid_base_image", "Snapshot recipe base image cannot be empty."));
+        }
+        let cli = self.cli()?;
+        if let Some(home) = cli.msb_home() {
+            socket_room(&home).map_err(|reason| SandboxError::Unavailable { provider: "microsandbox", reason })?;
+        }
+        let digest = key.digest();
+        let group = snapshot_group_name(&digest);
+        let image_id = format!("sha256:{digest}");
+
+        let inspect = self.msb(vec!["snapshot".into(), "inspect".into(), group.clone()], QUICK_TIMEOUT)?;
+        if inspect.success() {
+            return Ok(super::sandbox::SnapshotHandle { key_digest: digest, image: group, image_id, hit: true });
+        }
+
+        let egress = if recipe.registries.is_empty() {
+            EgressPolicy::guardrail()
+        } else {
+            EgressPolicy::parse(&recipe.registries, &[])
+                .map_err(|error| SandboxError::invalid("invalid_egress_rule", error.to_string()))?
+        };
+        let id = new_sandbox_id()?;
+        let vm_name = format!("bridge-snapbuild-{id}");
+        let staging = std::env::temp_dir().join(format!("bridge-msb-snap-{id}"));
+        create_private_dir(&staging)
+            .map_err(|error| SandboxError::Runtime(format!("create {}: {error}", staging.display())))?;
+        let redactor = Redactor::new(Vec::<String>::new());
+
+        let mut args = vec![
+            "create".to_string(),
+            "--name".into(),
+            vm_name.clone(),
+            "--pull".into(),
+            "if-missing".into(),
+            "--quiet".into(),
+            "--cpus".into(),
+            self.config.cpus.to_string(),
+            "--memory".into(),
+            self.config.memory.clone(),
+            "--max-duration".into(),
+            self.config.max_duration.clone(),
+            "--label".into(),
+            MSB_LABEL.into(),
+        ];
+        args.extend(msb_network_args(&egress));
+        args.push("--".into());
+        args.push(base_image.to_string());
+
+        let result = self
+            .msb(args, CREATE_TIMEOUT)
+            .and_then(|out| {
+                if out.success() {
+                    Ok(())
+                } else {
+                    Err(SandboxError::Runtime(format!(
+                        "snapshot builder create failed: {}",
+                        scrubbed_stderr(&out, &redactor)
+                    )))
+                }
+            })
+            .and_then(|()| self.run_snapshot_install(&vm_name, recipe, &staging, &redactor))
+            .and_then(|()| {
+                let snap = self.msb(
+                    vec!["snapshot".into(), "create".into(), "--sandbox".into(), vm_name.clone(), group.clone()],
+                    CREATE_TIMEOUT,
+                )?;
+                if snap.success() {
+                    Ok(())
+                } else {
+                    Err(SandboxError::Runtime(format!(
+                        "msb snapshot create failed: {}",
+                        scrubbed_stderr(&snap, &redactor)
+                    )))
+                }
+            });
+
+        self.remove_vm(&vm_name, &redactor).ok();
+        std::fs::remove_dir_all(&staging).ok();
+        result?;
+        Ok(super::sandbox::SnapshotHandle { key_digest: digest, image: group, image_id, hit: false })
+    }
+
     fn prepare(&self, task: &TaskSpec, egress: &EgressPolicy, secrets: &ScopedSecretGrant) -> Result<SandboxHandle, SandboxError> {
         let cli = self.cli()?;
         if let Some(home) = cli.msb_home() {
@@ -695,53 +1061,17 @@ impl SandboxProvider for MicrosandboxProvider {
             branch: task.branch.clone(),
             staging,
         };
-        let cpus = task.resources.as_ref().map_or(self.config.cpus, |res| res.cpus);
-        let memory = task.resources.as_ref().map_or_else(|| self.config.memory.clone(), |res| format!("{}M", res.memory_mib));
-        // Reserve headroom beyond the host wall-clock budget for VM seeding and
-        // post-run inventory, branch export, and evidence collection so the VM
-        // is never hard-killed before the host deadline fires.
-        let max_duration = task.resources.as_ref().map_or_else(
-            || self.config.max_duration.clone(),
-            |res| format!("{}s", res.max_wall_clock_secs.saturating_add(MSB_DURATION_MARGIN_SECS)),
-        );
-        let mut args = vec![
-            "create".to_string(),
-            "--name".into(),
-            vm.name.clone(),
-            "--pull".into(),
-            "if-missing".into(),
-            "--quiet".into(),
-            "--cpus".into(),
-            cpus.to_string(),
-            "--memory".into(),
-            memory,
-            "--max-duration".into(),
-            max_duration,
-            "--label".into(),
-            MSB_LABEL.into(),
-        ];
-        args.extend(msb_network_args(egress));
-        let secret_conf_path = secrets
-            .injected
-            .iter()
-            .any(|secret| secret.placeholder.is_some())
-            .then(|| vm.staging.join("secrets.json"));
-        if let Some(conf) = &secret_conf_path {
-            if let Err(error) = write_private_file(conf, &secret_conf(secrets).to_string()) {
+        let from_snapshot = task
+            .snapshot
+            .as_ref()
+            .filter(|snap| snap.image.starts_with(SNAPSHOT_GROUP_PREFIX));
+        let (args, secret_conf_path) = match self.build_create_args(&vm, task, from_snapshot, egress, secrets) {
+            Ok(built) => built,
+            Err(error) => {
                 std::fs::remove_dir_all(&vm.staging).ok();
-                return Err(SandboxError::Runtime(format!("write {}: {error}", conf.display())));
+                return Err(error);
             }
-            args.push("--secret-conf".into());
-            args.push(conf.to_string_lossy().to_string());
-        } else {
-            for secret in &secrets.injected {
-                args.push("--secret".into());
-                args.push(format!("{}@{}", secret.env, secret.hosts.join(",")));
-            }
-        }
-        // After `--`, an image name can never be read as a flag.
-        args.push("--".into());
-        args.push(self.config.image.clone());
+        };
         let env: Vec<(&str, &str)> = secrets.injected.iter().map(|secret| (secret.env.as_str(), secret.value.as_str())).collect();
         let created = cli
             .run(MsbCall { args, env, timeout: CREATE_TIMEOUT, max_output: DEFAULT_EXEC_OUTPUT_BYTES })
@@ -770,9 +1100,13 @@ impl SandboxProvider for MicrosandboxProvider {
 
         // A tag names different root filesystems on different machines and
         // days: the attestation carries the content digest when msb has it.
-        let digest = Some(match image_digest(cli.as_ref(), &self.config.image) {
-            Some(digest) => format!("microsandbox:{}@{digest}", self.config.image),
-            None => format!("microsandbox:{}", self.config.image),
+        let digest = Some(if let Some(snap) = from_snapshot {
+            format!("microsandbox:snapshot:{}@{}", snap.image, snap.image_id)
+        } else {
+            match image_digest(cli.as_ref(), &self.config.image) {
+                Some(digest) => format!("microsandbox:{}@{digest}", self.config.image),
+                None => format!("microsandbox:{}", self.config.image),
+            }
         });
         self.live.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), Arc::new(vm));
         Ok(SandboxHandle { id, kind: self.kind(), run_id: task.run_id.clone(), task_id: task.task_id.clone(), sandbox_digest: digest, created_at: Utc::now() })

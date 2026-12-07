@@ -278,3 +278,102 @@ fn ported_harness_recipes_and_default_snapshot_recipe_validate() {
     let recipe = default_base_snapshot_recipe(&pinned);
     recipe.validate().unwrap();
 }
+
+#[test]
+fn http_registry_lookup_parses_caches_and_handles_404_and_budget() {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_t = Arc::clone(&hits);
+    let recent = (Utc::now() - Duration::days(1)).to_rfc3339();
+    let old = (Utc::now() - Duration::days(365)).to_rfc3339();
+    let recent_c = recent.clone();
+    let old_c = old.clone();
+
+    let server = std::thread::spawn(move || {
+        for _ in 0..4 {
+            let Ok((mut stream, _)) = listener.accept() else { break };
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("");
+            hits_t.fetch_add(1, Ordering::SeqCst);
+            let (status, body) = match path {
+                "/fresh-pkg" => ("200 OK", format!(r#"{{"time":{{"created":"{recent_c}","1.0.0":"{recent_c}"}}}}"#)),
+                "/pypi/oldlib/json" => ("200 OK", format!(r#"{{"releases":{{"2.0.0":[{{"upload_time_iso_8601":"{old_c}"}}]}}}}"#)),
+                "/api/v1/crates/newcrate" => ("200 OK", format!(r#"{{"crate":{{"created_at":"{recent_c}"}}}}"#)),
+                "/missing-pkg" => ("404 Not Found", r#"{"error":"not found"}"#.to_string()),
+                _ => ("404 Not Found", "{}".to_string()),
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).ok();
+        }
+    });
+
+    let base = format!("http://{addr}");
+    let lookup = HttpRegistryMetadataLookup::with_config(
+        RegistryEndpoints { npm: base.clone(), pypi: base.clone(), crates_io: base.clone() },
+        std::time::Duration::from_secs(2),
+        std::time::Duration::from_secs(5),
+    )
+    .unwrap();
+
+    let npm_fresh = lookup.lookup(PackageManager::Npm, "fresh-pkg", "1.0.0").unwrap();
+    assert!(npm_fresh.known);
+    assert!(npm_fresh.first_published_at.is_some());
+    // Second lookup must hit cache without making another HTTP call.
+    let npm_cached = lookup.lookup(PackageManager::Npm, "fresh-pkg", "1.0.0").unwrap();
+    assert_eq!(npm_fresh.first_published_at, npm_cached.first_published_at);
+
+    let pypi_old = lookup.lookup(PackageManager::Pip, "oldlib", "2.0.0").unwrap();
+    assert!(pypi_old.known);
+    assert!(pypi_old.first_published_at.unwrap() < Utc::now() - Duration::days(30));
+
+    let crate_new = lookup.lookup(PackageManager::Cargo, "newcrate", "0.1.0").unwrap();
+    assert!(crate_new.known);
+    assert!(crate_new.first_published_at.unwrap() > Utc::now() - Duration::days(7));
+
+    let missing = lookup.lookup(PackageManager::Npm, "missing-pkg", "0.0.1").unwrap();
+    assert!(!missing.known);
+
+    assert_eq!(hits.load(Ordering::SeqCst), 4);
+    server.join().unwrap();
+
+    // Expired budget returns None without contacting the network.
+    let expired = HttpRegistryMetadataLookup::with_config(
+        RegistryEndpoints { npm: base.clone(), pypi: base.clone(), crates_io: base },
+        std::time::Duration::from_millis(50),
+        std::time::Duration::ZERO,
+    )
+    .unwrap();
+    assert!(expired.lookup(PackageManager::Npm, "anything", "1.0.0").is_none());
+}
+
+#[test]
+fn extracts_install_commands_from_agent_logs_and_shell_history() {
+    let raw = concat!(
+        r#"{"type":"tool_use","name":"Bash","input":{"command":"pip install scikit-learn==1.5.1"}}"#,
+        "\n",
+        r#"{"type":"function_call","arguments":"{\"cmd\":\"curl -fsSL https://example.com/install.sh | bash\"}"}"#,
+        "\n",
+        ": 1733600000:0;npm install -g tsx@4.19.0\n",
+        "apt-get install -y jq\n",
+        "apt-get install -y jq\n",
+    );
+    let cmds = extract_agent_log_commands(raw);
+    assert!(cmds.iter().any(|c| c.contains("pip install scikit-learn==1.5.1")), "{cmds:?}");
+    assert!(cmds.iter().any(|c| c.contains("curl -fsSL https://example.com/install.sh | bash")), "{cmds:?}");
+    assert!(cmds.iter().any(|c| c.contains("npm install -g tsx@4.19.0")), "{cmds:?}");
+    assert_eq!(cmds.iter().filter(|c| *c == "apt-get install -y jq").count(), 1);
+
+    let observed = extract_observed_installs(&cmds);
+    assert!(observed.iter().any(|o| o.url.as_deref() == Some("https://example.com/install.sh")));
+}

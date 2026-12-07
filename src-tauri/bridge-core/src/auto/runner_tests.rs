@@ -588,7 +588,7 @@ fn direct_e2e_runs_inside_sandbox_and_opens_pr_with_evidence_summary() {
         pinned_base_image: None,
         registry_lookup: None,
         resume_from: None,
-        db: Some(&db),
+        db: Some(AutoRunDb::Borrowed(&db)),
         delivery: Some(local_delivery(&bare, &pulls)),
     })
     .unwrap();
@@ -1091,7 +1091,7 @@ fn follow_up_reply_resumes_same_branch_snapshot_and_updates_existing_pr() {
             pinned_base_image: None,
             registry_lookup: None,
             resume_from,
-            db: Some(&db),
+            db: Some(AutoRunDb::Borrowed(&db)),
             delivery: Some(local_delivery(&bare, &pulls)),
         })
         .unwrap()
@@ -1591,5 +1591,115 @@ fn unsupported_snapshot_stores_none_and_git_exclude_runs() {
             .any(|argv| argv.iter().any(|a| a.contains("info/exclude") && a.contains(".bridge/"))),
         "expected .bridge/ git exclude command, saw {execs:?}"
     );
+}
+
+#[test]
+fn approve_with_events_runs_sandbox_resumes_follow_up_and_prunes_artifacts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, bare, _) = init_git_repo_with_remote(dir.path());
+    let core = Arc::new(BridgeCore::for_tests(dir.path()));
+    let slug = RepoSlug::parse("acme/widget").unwrap();
+    {
+        let db = core.try_db().unwrap();
+        db.execute(
+            "INSERT INTO workspaces(id,project_id,title,branch,path,status,created_at) VALUES('ws-launch',NULL,'Widget','main',?1,'idle','2026-12-07T00:00:00Z')",
+            [repo.to_string_lossy().as_ref()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,depth,auto_mode,auto_run_state,auto_non_interactive)
+             VALUES('sess-launch','ws-launch','claude','Auto','idle','estimated','direct',0,1,'planning',0)",
+            [],
+        )
+        .unwrap();
+    }
+
+    let data_dir = core.database_path.parent().unwrap().to_path_buf();
+    assert!(auto_run::handle_submit_input(&core, "sess-launch", "Ship caching layer", false).unwrap());
+    let plan_id = {
+        let db = core.try_db().unwrap();
+        auto_run::latest_proposal(&db, "sess-launch").unwrap().unwrap().plan_id
+    };
+
+    let pulls = Arc::new(FakePulls::new());
+    let provider = Arc::new(FakeSandboxProvider::new(default_caps()));
+    let step_counter = Arc::new(AtomicUsize::new(0));
+    let step_counter_t = Arc::clone(&step_counter);
+    let repo_exec = repo.clone();
+    let executor = Arc::new(DirectExecutor::with_hook(move |_ctx| {
+        let n = step_counter_t.fetch_add(1, Ordering::SeqCst) + 1;
+        commit_file(&repo_exec, &format!("step-{n}.txt"), &format!("v{n}\n"), &format!("feat: step {n}"));
+        Ok(AutoExecOutcome::default())
+    }));
+    core.auto_runs.set_sandbox_override(Some(Arc::new(AutoSandboxOverride {
+        provider: provider.clone(),
+        executor,
+        secrets: ScopedSecretGrant::default(),
+        delivery: Some(OwnedRemoteDelivery {
+            slug: slug.clone(),
+            base_branch: "main".into(),
+            token: Zeroizing::new("ghs_test_token_1234567890".into()),
+            target: crate::auto::delivery::PushTarget::local(&bare),
+            pulls: pulls.clone(),
+            allow_workflow_changes: false,
+        }),
+        registry_lookup: None,
+    })));
+
+    // 1. approve_with_events runs in background and links PR via session_prs without deadlocking core.db.
+    let (session, proposal) = auto_run::approve_with_events(&core, "sess-launch", &plan_id).unwrap();
+    assert!(proposal.is_some());
+    assert_eq!(session.auto_run_state, Some(bridge_protocol::messages::AutoRunState::Running));
+    assert!(core.auto_runs.wait_for_session("sess-launch", Duration::from_secs(15)));
+
+    let first = {
+        let db = core.try_db().unwrap();
+        let s = crate::store::session(&db, "sess-launch").unwrap().unwrap();
+        assert_eq!(s.auto_run_state, Some(bridge_protocol::messages::AutoRunState::Completed));
+        let linked = crate::session_prs::list(&db, "sess-launch").unwrap();
+        assert_eq!(linked.len(), 1);
+        assert_eq!(linked[0].number, 42);
+        auto_run::latest_auto_run(&db, "sess-launch").unwrap().unwrap()
+    };
+    assert_eq!(first.pr_number, Some(42));
+    assert!(first.head_sha.is_some());
+    assert!(data_dir.join(crate::auto::evidence::AUTO_ARTIFACTS_DIR).join(&first.run_id).is_dir());
+
+    // 2. Follow-up on Completed Auto chat resumes on prior.branch and updates open PR #42.
+    assert!(auto_run::handle_submit_input(&core, "sess-launch", "Address review comments", false).unwrap());
+    assert!(core.auto_runs.wait_for_session("sess-launch", Duration::from_secs(15)));
+
+    let second = {
+        let db = core.try_db().unwrap();
+        auto_run::latest_auto_run(&db, "sess-launch").unwrap().unwrap()
+    };
+    assert_ne!(second.run_id, first.run_id);
+    assert_eq!(second.branch, first.branch);
+    assert_eq!(second.pr_number, Some(42));
+    assert_eq!(pulls.updated.lock().unwrap().len(), 1);
+    let last_task = provider.last_task.lock().unwrap().clone().unwrap();
+    assert_eq!(Some(last_task.base_ref.as_str()), first.head_sha.as_deref());
+
+    // 3. Once PR #42 is closed, another follow-up opens a new PR (#43).
+    pulls.mark_closed(42);
+    assert!(auto_run::handle_submit_input(&core, "sess-launch", "Follow up after close", false).unwrap());
+    assert!(core.auto_runs.wait_for_session("sess-launch", Duration::from_secs(15)));
+    let third = {
+        let db = core.try_db().unwrap();
+        auto_run::latest_auto_run(&db, "sess-launch").unwrap().unwrap()
+    };
+    assert_eq!(third.pr_number, Some(43));
+    assert_eq!(pulls.created.lock().unwrap().len(), 2);
+
+    // 4. Artifact cleanup removes all run directories for the session.
+    let removed = {
+        let db = core.try_db().unwrap();
+        auto_run::cleanup_session_auto_artifacts(&db, &data_dir, "sess-launch").unwrap()
+    };
+    assert_eq!(removed, 3);
+    for run_id in [&first.run_id, &second.run_id, &third.run_id] {
+        assert!(!data_dir.join(crate::auto::evidence::AUTO_ARTIFACTS_DIR).join(run_id).exists());
+    }
+    core.auto_runs.set_sandbox_override(None);
 }
 

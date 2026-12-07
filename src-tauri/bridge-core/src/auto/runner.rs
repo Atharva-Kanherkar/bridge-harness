@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use bridge_protocol::messages::{WorkspaceSessionKind, AutoGoalSpec, AutoResourceRequest};
@@ -35,8 +35,9 @@ use super::recipes::{
     DEFAULT_AUTO_BASE_IMAGE,
 };
 use super::toolchain::{
-    diff_inventories, extract_observed_installs, parse_inventory, RegistryMetadataLookup,
-    ToolchainInventory, ToolchainLedger, INVENTORY_SCRIPT,
+    diff_inventories, extract_agent_log_commands, extract_observed_installs, parse_inventory,
+    RegistryMetadataLookup, ToolchainInventory, ToolchainLedger, AGENT_LOG_TELEMETRY_SCRIPT,
+    INVENTORY_SCRIPT,
 };
 use crate::auto_run::{self, AutoRunRecord};
 use crate::factory::egress::EgressPolicy;
@@ -51,7 +52,56 @@ use crate::runtime::BridgeCore;
 use crate::session_prs;
 
 const INVENTORY_TIMEOUT: Duration = Duration::from_secs(60);
+const TELEMETRY_TIMEOUT: Duration = Duration::from_secs(20);
 const LOCAL_GIT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Scoped database access for [`execute_auto_run`].
+///
+/// Using [`AutoRunDb::Core`] acquires `core.db` only for each short SQLite
+/// query/upsert and drops the mutex immediately, so `session_prs::link_opened`
+/// cannot deadlock when linking the opened PR during `maybe_deliver_pr`.
+pub enum AutoRunDb<'a> {
+    Borrowed(&'a Connection),
+    Core(&'a Arc<BridgeCore>),
+}
+
+impl AutoRunDb<'_> {
+    pub(crate) fn with_conn<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<T, SandboxError>,
+    ) -> Result<T, SandboxError> {
+        match self {
+            Self::Borrowed(conn) => f(conn),
+            Self::Core(core) => {
+                let conn = core
+                    .try_db()
+                    .map_err(|err| SandboxError::Runtime(format!("open auto db: {err}")))?;
+                f(&conn)
+            }
+        }
+    }
+}
+
+/// Optional dependency override installed on [`AutoRunRegistry`] so integration
+/// tests can drive `approve_with_events` and follow-up resume through a fake
+/// sandbox provider, executor, and PR endpoint without touching host VMs.
+pub struct AutoSandboxOverride {
+    pub provider: Arc<dyn SandboxProvider>,
+    pub executor: Arc<dyn AutoExecutor>,
+    pub secrets: ScopedSecretGrant,
+    pub delivery: Option<OwnedRemoteDelivery>,
+    pub registry_lookup: Option<Arc<dyn RegistryMetadataLookup>>,
+}
+
+/// Owned remote PR delivery settings used by background Auto sandbox launches.
+pub struct OwnedRemoteDelivery {
+    pub slug: RepoSlug,
+    pub base_branch: String,
+    pub token: zeroize::Zeroizing<String>,
+    pub target: PushTarget,
+    pub pulls: Arc<dyn GithubPulls>,
+    pub allow_workflow_changes: bool,
+}
 
 struct ActiveAutoRun {
     run_id: String,
@@ -64,6 +114,9 @@ struct ActiveAutoRun {
 #[derive(Default)]
 pub struct AutoRunRegistry {
     active: Mutex<HashMap<String, ActiveAutoRun>>,
+    in_flight_tasks: Mutex<HashMap<String, usize>>,
+    task_idle: Condvar,
+    sandbox_override: Mutex<Option<Arc<AutoSandboxOverride>>>,
 }
 
 impl std::fmt::Debug for AutoRunRegistry {
@@ -218,6 +271,82 @@ impl AutoRunRegistry {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(session_id)
+    }
+
+    /// Installs or clears an injected sandbox provider/executor override used
+    /// by integration tests driving `approve_with_events` and follow-up resume.
+    pub fn set_sandbox_override(&self, override_cfg: Option<Arc<AutoSandboxOverride>>) {
+        *self
+            .sandbox_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = override_cfg;
+    }
+
+    pub(crate) fn sandbox_override(&self) -> Option<Arc<AutoSandboxOverride>> {
+        self.sandbox_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn begin_task(self: &Arc<Self>, session_id: &str) -> AutoTaskGuard {
+        let mut counts = self
+            .in_flight_tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *counts.entry(session_id.to_string()).or_insert(0) += 1;
+        AutoTaskGuard {
+            registry: Arc::clone(self),
+            session_id: session_id.to_string(),
+        }
+    }
+
+    /// Blocks until every tracked background Auto sandbox task for `session_id`
+    /// finishes (including DB state transitions and event publication), or
+    /// returns `false` on timeout.
+    pub fn wait_for_session(&self, session_id: &str, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut counts = self
+            .in_flight_tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while counts.get(session_id).copied().unwrap_or(0) > 0 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (next, wait_res) = self
+                .task_idle
+                .wait_timeout(counts, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            counts = next;
+            if wait_res.timed_out() && counts.get(session_id).copied().unwrap_or(0) > 0 {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+pub(crate) struct AutoTaskGuard {
+    registry: Arc<AutoRunRegistry>,
+    session_id: String,
+}
+
+impl Drop for AutoTaskGuard {
+    fn drop(&mut self) {
+        let mut counts = self
+            .registry
+            .in_flight_tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = counts.get_mut(&self.session_id) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                counts.remove(&self.session_id);
+            }
+        }
+        self.registry.task_idle.notify_all();
     }
 }
 
@@ -620,8 +749,9 @@ pub struct ExecuteAutoRunParams<'a> {
     /// Prior run record to resume on the same task branch, snapshot digest,
     /// and pull request.
     pub resume_from: Option<&'a AutoRunRecord>,
-    /// Optional SQLite connection for persisting `auto_runs` rows.
-    pub db: Option<&'a Connection>,
+    /// Scoped SQLite access for persisting `auto_runs` rows without holding
+    /// `BridgeCore::db` across sandbox execution or `session_prs::link_opened`.
+    pub db: Option<AutoRunDb<'a>>,
     /// Optional remote PR delivery settings (skipped automatically for
     /// local-only bootstrapped repositories).
     pub delivery: Option<RemoteDeliveryConfig<'a>>,
@@ -874,6 +1004,25 @@ fn capture_inventory(
     }
 }
 
+fn capture_agent_log_commands(
+    provider: &dyn SandboxProvider,
+    handle: &SandboxHandle,
+    exec_outcome: &AutoExecOutcome,
+) -> Vec<String> {
+    let mut cmds = extract_agent_log_commands(&exec_outcome.stdout);
+    cmds.extend(extract_agent_log_commands(&exec_outcome.stderr));
+    let spec = ExecSpec {
+        argv: vec!["sh".into(), "-c".into(), AGENT_LOG_TELEMETRY_SCRIPT.to_string()],
+        env: BTreeMap::new(),
+        workdir: None,
+        timeout: TELEMETRY_TIMEOUT,
+    };
+    if let Ok(out) = provider.exec(handle, &spec) {
+        cmds.extend(extract_agent_log_commands(&out.stdout));
+    }
+    cmds
+}
+
 fn build_redactor(params: &ExecuteAutoRunParams<'_>) -> Redactor {
     let mut values = Vec::new();
     for secret in &params.secrets.injected {
@@ -926,9 +1075,13 @@ struct ResolvedRunTarget {
 
 fn resolve_run_target(params: &ExecuteAutoRunParams<'_>) -> Result<ResolvedRunTarget, SandboxError> {
     if let Some(prior) = params.resume_from {
-        if let Some(db) = params.db {
+        if let Some(db) = &params.db {
             // Transition completed Auto session back to running when resuming.
-            auto_run::resume_completed_run(db, params.session_id).ok();
+            db.with_conn(|conn| {
+                auto_run::resume_completed_run(conn, params.session_id).ok();
+                Ok(())
+            })
+            .ok();
         }
         let branch = TaskBranch::new(&prior.branch)
             .map_err(|err| SandboxError::invalid("invalid_branch", err.to_string()))?;
@@ -1078,8 +1231,12 @@ fn build_cancelled_outcome(
         created_at: started_at,
         updated_at: now,
     };
-    if let Some(db) = params.db {
-        auto_run::upsert_auto_run(db, &record).ok();
+    if let Some(db) = &params.db {
+        db.with_conn(|conn| {
+            auto_run::upsert_auto_run(conn, &record).ok();
+            Ok(())
+        })
+        .ok();
     }
     let run_completed = json!({
         "type": "auto.run_completed",
@@ -1266,9 +1423,11 @@ fn finalize_auto_run(
         created_at: done.started_at,
         updated_at: now,
     };
-    if let Some(db) = params.db {
-        auto_run::upsert_auto_run(db, &record)
-            .map_err(|err| SandboxError::Runtime(format!("persist auto_runs row: {err}")))?;
+    if let Some(db) = &params.db {
+        db.with_conn(|conn| {
+            auto_run::upsert_auto_run(conn, &record)
+                .map_err(|err| SandboxError::Runtime(format!("persist auto_runs row: {err}")))
+        })?;
     }
 
     let evidence_collected = json!({
@@ -1391,6 +1550,7 @@ fn collect_run_evidence(
         ledger,
         redactor,
         export_max_bytes,
+        run_budget_bytes: 0,
     };
     collect_evidence(params.provider.as_ref(), handle, &ev_params)
 }
@@ -1454,7 +1614,9 @@ pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutco
 
     let timed_out = exec_ctx.was_timed_out();
     let after_inventory = capture_inventory(params.provider.as_ref(), &handle);
-    let observed = extract_observed_installs(exec_ctx.observed_commands());
+    let mut all_commands = exec_ctx.observed_commands().to_vec();
+    all_commands.extend(capture_agent_log_commands(params.provider.as_ref(), &handle, &exec_outcome));
+    let observed = extract_observed_installs(&all_commands);
     let ledger = diff_inventories(&base_inventory, &after_inventory, &observed, Utc::now(), params.registry_lookup);
     if guard.is_cancelled() {
         return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, &teardown));

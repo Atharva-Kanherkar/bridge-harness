@@ -176,10 +176,133 @@ describe("AutoPlanCard", () => {
     expect(text).toContain("plot");
     expect(text).toContain("reproduce script");
     expect(text).toContain("Save table to results/metrics.json");
-    expect(text).not.toContain("8 CPU");
-    expect(text).not.toContain("16 GiB RAM");
-    expect(text).not.toContain("64 GiB disk");
-    expect(text).not.toContain("2h limit");
+    expect(text).toContain("8 CPU");
+    expect(text).toContain("16 GiB RAM");
+    expect(text).toContain("64 GiB disk");
+    expect(text).toContain("2h limit");
+    expect(text).toContain("1x cuda GPU (24 GiB VRAM)");
+  });
+
+  it("edits goalSpec inline and submits updated fields through onReviseSpec", async () => {
+    const onReviseSpec = vi.fn().mockResolvedValue(undefined);
+    const item = makeItem({
+      data: {
+        planId: "plan-edit",
+        summary: "Analyze sales CSV",
+        steps: ["Load CSV", "Compute summary"],
+        revision: 1,
+        executionMode: "direct",
+        goalSpec: {
+          goalKind: "data_analysis",
+          deliverables: [
+            { id: "report", kind: "report", path: "out/report.md", inGit: true },
+          ],
+          evidence: [
+            {
+              id: "ev-1",
+              criterion: "Summary table generated",
+              kinds: ["document"],
+              hint: "Check out/report.md",
+            },
+          ],
+          resources: {
+            cpus: 4,
+            memoryMib: 4096,
+            diskGib: 20,
+            gpu: null,
+            maxWallClockSecs: 3600,
+          },
+        },
+      },
+    });
+    act(() => root.render(
+      <AutoPlanCard
+        item={item}
+        onApprove={vi.fn()}
+        onRequestChanges={vi.fn()}
+        onReviseSpec={onReviseSpec}
+        onCancel={vi.fn()}
+      />,
+    ));
+
+    act(() => { buttonByText("Edit spec")!.click(); });
+    expect(container.querySelector('[data-slot="auto-goal-spec-editor"]')).not.toBeNull();
+
+    const setInputValue = (el: HTMLInputElement | HTMLSelectElement, value: string) => {
+      const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")!.set!;
+      setter.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+
+    act(() => {
+      setInputValue(container.querySelector<HTMLSelectElement>('select[aria-label="Goal kind"]')!, "ml_model");
+      setInputValue(container.querySelector<HTMLInputElement>('input[aria-label="Deliverable 1 path"]')!, "artifacts/model.pt");
+      setInputValue(container.querySelector<HTMLInputElement>('input[aria-label="Evidence 1 criterion"]')!, "Held-out F1 >= 0.85");
+      setInputValue(container.querySelector<HTMLInputElement>('input[aria-label="Sandbox CPUs"]')!, "8");
+      setInputValue(container.querySelector<HTMLInputElement>('input[aria-label="Sandbox memory MiB"]')!, "8192");
+      setInputValue(container.querySelector<HTMLInputElement>('input[aria-label="Sandbox disk GiB"]')!, "40");
+      setInputValue(container.querySelector<HTMLInputElement>('input[aria-label="Revision note"]')!, "Need more CPU and RAM");
+    });
+
+    const inGit = container.querySelector<HTMLInputElement>('input[aria-label="Deliverable 1 in git"]')!;
+    act(() => { inGit.click(); });
+
+    const plotChip = [...container.querySelectorAll<HTMLButtonElement>('[aria-label="Evidence 1 kinds"] button')]
+      .find(btn => btn.textContent === "plot")!;
+    act(() => { plotChip.click(); });
+
+    await act(async () => { buttonByText("Save revision")!.click(); });
+    expect(onReviseSpec).toHaveBeenCalledTimes(1);
+    expect(onReviseSpec).toHaveBeenCalledWith("plan-edit", "Need more CPU and RAM", {
+      goalKind: "ml_model",
+      deliverables: [
+        { id: "report", kind: "report", path: "artifacts/model.pt", inGit: false },
+      ],
+      evidence: [
+        {
+          id: "ev-1",
+          criterion: "Held-out F1 >= 0.85",
+          kinds: ["document", "plot"],
+          hint: "Check out/report.md",
+        },
+      ],
+      resources: {
+        cpus: 8,
+        memoryMib: 8192,
+        diskGib: 40,
+        gpu: null,
+        maxWallClockSecs: 3600,
+      },
+    });
+    expect(container.querySelector('[data-slot="auto-goal-spec-editor"]')).toBeNull();
+  });
+
+  it("keeps editor open and surfaces inline error when onReviseSpec fails", async () => {
+    const onReviseSpec = vi.fn().mockRejectedValue(new Error("Invalid resource request"));
+    const item = makeItem({
+      data: {
+        planId: "plan-err",
+        summary: "Test error handling",
+        steps: ["Step 1"],
+        revision: 1,
+        executionMode: "direct",
+        goalSpec: {
+          goalKind: "code_change",
+          deliverables: [],
+          evidence: [{ id: "ev-1", criterion: "Tests pass", kinds: ["test_report"] }],
+          resources: { cpus: 4, memoryMib: 4096, diskGib: 20, maxWallClockSecs: 3600 },
+        },
+      },
+    });
+    act(() => root.render(
+      <AutoPlanCard item={item} onReviseSpec={onReviseSpec} onApprove={vi.fn()} onCancel={vi.fn()} />,
+    ));
+    act(() => { buttonByText("Edit spec")!.click(); });
+    await act(async () => { buttonByText("Save revision")!.click(); });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Invalid resource request");
+    expect(container.querySelector('[data-slot="auto-goal-spec-editor"]')).not.toBeNull();
   });
 });
 

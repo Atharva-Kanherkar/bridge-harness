@@ -27,6 +27,8 @@ pub const HOST_MANIFEST_NAME: &str = "evidence-manifest.json";
 pub const TOOLCHAIN_LEDGER_NAME: &str = "toolchain-ledger.json";
 /// Default streaming export ceiling (10 GiB) for oversized files (>50 MiB).
 pub const DEFAULT_EXPORT_MAX_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+/// Default cumulative per-run byte budget across `<data_dir>/auto-artifacts/<run_id>/`.
+pub const DEFAULT_RUN_ARTIFACT_BUDGET_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Subdirectory under `<data_dir>` holding Auto evidence bundles.
 pub const AUTO_ARTIFACTS_DIR: &str = "auto-artifacts";
 /// Fixed provenance label placed on every host evidence manifest.
@@ -169,6 +171,9 @@ pub struct CollectEvidenceParams<'a> {
     pub ledger: &'a ToolchainLedger,
     pub redactor: &'a Redactor,
     pub export_max_bytes: u64,
+    /// Cumulative per-run byte cap across `<data_dir>/auto-artifacts/<run_id>/`.
+    /// When `0`, defaults to [`DEFAULT_RUN_ARTIFACT_BUDGET_BYTES`].
+    pub run_budget_bytes: u64,
 }
 
 /// Output of [`collect_evidence`].
@@ -183,6 +188,52 @@ pub struct EvidenceCollectionResult {
 
 fn valid_run_id(run_id: &str) -> bool {
     is_contained_path(run_id) && !run_id.contains('/')
+}
+
+/// Removes `<data_dir>/auto-artifacts/<run_id>` for each safe `run_id` that
+/// exists on disk. Returns the number of directories removed. Unsafe IDs (path
+/// traversal / slashes) are silently skipped.
+pub fn prune_run_artifacts(data_dir: &Path, run_ids: &[String]) -> usize {
+    let base = data_dir.join(AUTO_ARTIFACTS_DIR);
+    let mut removed = 0usize;
+    for run_id in run_ids {
+        if !valid_run_id(run_id) {
+            continue;
+        }
+        let dir = base.join(run_id);
+        if dir.is_dir() && std::fs::remove_dir_all(&dir).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+struct ArtifactBudget {
+    limit: u64,
+    used: u64,
+}
+
+impl ArtifactBudget {
+    fn new(limit: u64) -> Self {
+        Self { limit, used: 0 }
+    }
+
+    fn remaining(&self) -> u64 {
+        self.limit.saturating_sub(self.used)
+    }
+
+    fn try_consume(&mut self, bytes: u64, rel: &str) -> Result<(), String> {
+        let next = self.used.saturating_add(bytes);
+        if next > self.limit {
+            return Err(format!(
+                "Skipped `{rel}`: per-run artifact byte budget ({} bytes) exceeded ({} remaining).",
+                self.limit,
+                self.remaining(),
+            ));
+        }
+        self.used = next;
+        Ok(())
+    }
 }
 
 /// Collects `.bridge/evidence/manifest.json`, referenced evidence files, the
@@ -208,6 +259,12 @@ pub fn collect_evidence(
     } else {
         params.export_max_bytes
     };
+    let run_budget_bytes = if params.run_budget_bytes == 0 {
+        DEFAULT_RUN_ARTIFACT_BUDGET_BYTES
+    } else {
+        params.run_budget_bytes
+    };
+    let mut budget = ArtifactBudget::new(run_budget_bytes);
 
     let bundle_dir = params.data_dir.join(AUTO_ARTIFACTS_DIR).join(params.run_id);
     std::fs::create_dir_all(&bundle_dir)
@@ -220,6 +277,7 @@ pub fn collect_evidence(
     let ledger_path = bundle_dir.join(TOOLCHAIN_LEDGER_NAME);
     std::fs::write(&ledger_path, ledger_bytes)
         .map_err(|error| SandboxError::Runtime(format!("write {}: {error}", ledger_path.display())))?;
+    budget.used = budget.used.saturating_add(ledger_bytes.len() as u64);
     let ledger_file = CollectedEvidenceFile {
         path: TOOLCHAIN_LEDGER_NAME.to_string(),
         stored_path: TOOLCHAIN_LEDGER_NAME.to_string(),
@@ -237,6 +295,7 @@ pub fn collect_evidence(
         &bundle_dir,
         params,
         export_max_bytes,
+        &mut budget,
     );
 
     // Always append the toolchain ledger item recorded from VM inventory snapshots.
@@ -262,6 +321,7 @@ pub fn collect_evidence(
         &items,
         params,
         export_max_bytes,
+        &mut budget,
     );
 
     let manifest = HostEvidenceManifest {
@@ -333,6 +393,7 @@ fn collect_manifest_items(
     bundle_dir: &Path,
     params: &CollectEvidenceParams<'_>,
     export_max_bytes: u64,
+    budget: &mut ArtifactBudget,
 ) -> Vec<HostEvidenceItem> {
     let mut items = Vec::new();
     let mut addressed: BTreeSet<String> = BTreeSet::new();
@@ -358,8 +419,14 @@ fn collect_manifest_items(
             let mut collected_files = Vec::new();
             let mut item_notes = Vec::new();
             let mut missing_or_refused = 0usize;
+            let target = FetchTarget {
+                bundle_dir,
+                subdir: "files",
+                redactor: params.redactor,
+                export_max_bytes,
+            };
             for rel in &raw_item.paths {
-                match fetch_workspace_file(provider, handle, rel, bundle_dir, "files", params.redactor, export_max_bytes) {
+                match fetch_workspace_file(provider, handle, rel, &target, budget) {
                     Ok(mut fetched) => collected_files.append(&mut fetched),
                     Err(reason) => {
                         missing_or_refused += 1;
@@ -408,6 +475,7 @@ fn collect_deliverables(
     items: &[HostEvidenceItem],
     params: &CollectEvidenceParams<'_>,
     export_max_bytes: u64,
+    budget: &mut ArtifactBudget,
 ) -> Vec<HostDeliverableRecord> {
     let mut deliverables = Vec::with_capacity(params.goal_spec.deliverables.len());
     for deliv in &params.goal_spec.deliverables {
@@ -450,7 +518,13 @@ fn collect_deliverables(
             });
             continue;
         }
-        match fetch_workspace_file(provider, handle, rel, bundle_dir, "deliverables", params.redactor, export_max_bytes) {
+        let target = FetchTarget {
+            bundle_dir,
+            subdir: "deliverables",
+            redactor: params.redactor,
+            export_max_bytes,
+        };
+        match fetch_workspace_file(provider, handle, rel, &target, budget) {
             Ok(fetched) if !fetched.is_empty() => {
                 let first = &fetched[0];
                 let note = (fetched.len() > 1)
@@ -491,19 +565,30 @@ fn collect_deliverables(
     deliverables
 }
 
+struct FetchTarget<'a> {
+    bundle_dir: &'a Path,
+    subdir: &'a str,
+    redactor: &'a Redactor,
+    export_max_bytes: u64,
+}
+
 fn fetch_workspace_file(
     provider: &dyn SandboxProvider,
     handle: &SandboxHandle,
     rel: &str,
-    bundle_dir: &Path,
-    subdir: &str,
-    redactor: &Redactor,
-    export_max_bytes: u64,
+    target: &FetchTarget<'_>,
+    budget: &mut ArtifactBudget,
 ) -> Result<Vec<CollectedEvidenceFile>, String> {
     if !is_contained_path(rel) {
         return Err(format!("Refused unsafe path `{rel}` outside the workspace."));
     }
-    let root = bundle_dir.join(subdir);
+    if budget.remaining() == 0 {
+        return Err(format!(
+            "Skipped `{rel}`: per-run artifact byte budget ({} bytes) exhausted.",
+            budget.limit
+        ));
+    }
+    let root = target.bundle_dir.join(target.subdir);
     match provider.collect_artifacts(handle, &[rel.to_string()]) {
         Ok(artifacts) => {
             if artifacts.is_empty() {
@@ -514,18 +599,19 @@ fn fetch_workspace_file(
                 if !is_contained_path(&art.path) {
                     return Err(format!("Refused unsafe artifact path `{}`.", art.path));
                 }
+                let (scrubbed, extra_redactions) = target.redactor.bytes(&art.bytes);
+                let bytes = scrubbed.len() as u64;
+                budget.try_consume(bytes, &art.path)?;
                 let dest = root.join(&art.path);
                 if let Some(parent) = dest.parent() {
                     std::fs::create_dir_all(parent)
                         .map_err(|error| format!("create directory for `{}`: {error}", art.path))?;
                 }
-                let (scrubbed, extra_redactions) = redactor.bytes(&art.bytes);
                 let sha256 = sha256_hex(&scrubbed);
-                let bytes = scrubbed.len() as u64;
                 std::fs::write(&dest, &scrubbed)
                     .map_err(|error| format!("write `{}`: {error}", art.path))?;
                 out.push(CollectedEvidenceFile {
-                    stored_path: format!("{subdir}/{}", art.path),
+                    stored_path: format!("{}/{}", target.subdir, art.path),
                     path: art.path,
                     sha256,
                     bytes,
@@ -535,13 +621,26 @@ fn fetch_workspace_file(
             Ok(out)
         }
         Err(err) if err.code() == "artifact_too_large" => {
+            let cap = target.export_max_bytes.min(budget.remaining());
             let dest = root.join(rel);
-            let exported = provider
-                .export_file(handle, rel, &dest, export_max_bytes)
-                .map_err(|export_err| format!("Could not export oversized file `{rel}`: {export_err}"))?;
+            let exported = match provider.export_file(handle, rel, &dest, cap) {
+                Ok(exp) => exp,
+                Err(export_err) => {
+                    std::fs::remove_file(&dest).ok();
+                    if export_err.code() == "artifact_too_large" && cap < target.export_max_bytes {
+                        return Err(format!(
+                            "Skipped `{rel}`: per-run artifact byte budget ({} bytes) exceeded ({} remaining).",
+                            budget.limit,
+                            budget.remaining(),
+                        ));
+                    }
+                    return Err(format!("Could not export oversized file `{rel}`: {export_err}"));
+                }
+            };
+            budget.used = budget.used.saturating_add(exported.bytes);
             Ok(vec![CollectedEvidenceFile {
                 path: rel.to_string(),
-                stored_path: format!("{subdir}/{rel}"),
+                stored_path: format!("{}/{rel}", target.subdir),
                 sha256: exported.sha256,
                 bytes: exported.bytes,
                 redactions: exported.redactions,

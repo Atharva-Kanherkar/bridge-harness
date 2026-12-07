@@ -176,6 +176,7 @@ fn collect_for_test(
             ledger: &ledger,
             redactor,
             export_max_bytes: DEFAULT_EXPORT_MAX_BYTES,
+            run_budget_bytes: 0,
         },
     )
 }
@@ -331,5 +332,82 @@ fn missing_manifest_invalid_json_missing_file_and_path_escapes_become_not_provid
 
     let bad_run_id = collect_for_test(&provider, &handle, &data_dir, "../escape", "claude", &redactor).unwrap_err();
     assert_eq!(bad_run_id.code(), "invalid_run_id");
+    provider.teardown(&handle).unwrap();
+}
+
+#[test]
+fn enforces_per_run_artifact_budget_and_prunes_run_directories_safely() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let (provider, handle, wt) = prepare_local_sandbox(dir.path());
+
+    std::fs::create_dir_all(wt.join("results")).unwrap();
+    std::fs::create_dir_all(wt.join("artifacts")).unwrap();
+    std::fs::create_dir_all(wt.join(".bridge/evidence")).unwrap();
+    std::fs::write(wt.join("results/small.json"), br#"{"ok":true}"#).unwrap();
+    std::fs::write(wt.join("results/big.png"), vec![b'P'; 4096]).unwrap();
+    std::fs::write(wt.join("artifacts/model.pt"), vec![b'W'; 4096]).unwrap();
+    let manifest = serde_json::json!({
+        "items": [
+            {
+                "request_id": "metrics",
+                "kind": "metrics",
+                "paths": ["results/small.json"],
+                "summary": "Small metrics",
+                "status": "passed"
+            },
+            {
+                "request_id": "ui-shot",
+                "kind": "screenshot",
+                "paths": ["results/big.png"],
+                "summary": "Big screenshot exceeding budget",
+                "status": "passed"
+            }
+        ]
+    });
+    std::fs::write(wt.join(AGENT_MANIFEST_PATH), manifest.to_string()).unwrap();
+
+    let ledger = sample_ledger();
+    let ledger_len = serde_json::to_vec_pretty(&ledger).unwrap().len() as u64;
+    let tight_budget = ledger_len + 200;
+    let spec = sample_goal_spec();
+    let redactor = Redactor::default();
+    let res = collect_evidence(
+        &provider,
+        &handle,
+        &CollectEvidenceParams {
+            data_dir: &data_dir,
+            run_id: "run-budget",
+            harness_id: "claude",
+            base: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            head: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            goal_spec: &spec,
+            ledger: &ledger,
+            redactor: &redactor,
+            export_max_bytes: DEFAULT_EXPORT_MAX_BYTES,
+            run_budget_bytes: tight_budget,
+        },
+    )
+    .unwrap();
+
+    let metrics = res.manifest.items.iter().find(|i| i.request_id == "metrics").unwrap();
+    assert_eq!(metrics.status, HostEvidenceStatus::Passed);
+    assert_eq!(metrics.files.len(), 1);
+
+    let shot = res.manifest.items.iter().find(|i| i.request_id == "ui-shot").unwrap();
+    assert_eq!(shot.status, HostEvidenceStatus::NotProvided);
+    assert!(shot.files.is_empty());
+    assert!(shot.note.as_deref().unwrap_or("").to_ascii_lowercase().contains("budget"));
+    assert!(!res.bundle_dir.join("files/results/big.png").exists());
+    assert!(!res.bundle_dir.join("files/artifacts/model.pt").exists());
+
+    // Prune ignores traversal IDs and deletes valid run directories.
+    let sentinel = data_dir.join("keep-me.txt");
+    std::fs::write(&sentinel, "safe").unwrap();
+    let removed = prune_run_artifacts(&data_dir, &["../keep-me.txt".to_string(), "run-budget".to_string()]);
+    assert_eq!(removed, 1);
+    assert!(sentinel.exists());
+    assert!(!res.bundle_dir.exists());
+
     provider.teardown(&handle).unwrap();
 }

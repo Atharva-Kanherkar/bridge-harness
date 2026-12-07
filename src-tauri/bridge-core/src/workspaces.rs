@@ -276,9 +276,16 @@ impl BridgeCore {
         if !external {
             git::remove_worktree(Path::new(&repo), Path::new(&path))?;
         }
-        {
+        let auto_run_ids = {
             let db = self.try_db()?;
+            let ids = crate::auto_run::run_ids_for_workspace(&db, workspace_id).unwrap_or_default();
             archive_workspace_records(&db, workspace_id, reclaimed_worktrees, || Ok(()))?;
+            ids
+        };
+        if !auto_run_ids.is_empty() {
+            if let Some(data_dir) = self.database_path.parent() {
+                crate::auto::evidence::prune_run_artifacts(data_dir, &auto_run_ids);
+            }
         }
         // The archive is committed; publish only now so a rolled-back
         // transaction can never announce itself.
@@ -364,6 +371,10 @@ fn archive_workspace_records_tx(
     )?;
     transaction.execute(
         "DELETE FROM usage_ledger WHERE workspace_id=?1",
+        params![workspace_id],
+    )?;
+    transaction.execute(
+        "DELETE FROM auto_runs WHERE session_id IN (SELECT id FROM sessions WHERE workspace_id=?1)",
         params![workspace_id],
     )?;
     transaction.execute(

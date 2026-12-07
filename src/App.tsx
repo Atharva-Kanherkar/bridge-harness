@@ -35,7 +35,7 @@ import { parseNoteLink } from "./noteLinks";
 import { appendAgentEventBatch } from "./agentEvents";
 import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
-import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionForestSnapshot, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
+import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, AutoGoalSpec, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionForestSnapshot, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
 import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
 import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
@@ -1809,6 +1809,12 @@ function AppContent() {
     setAutoRevisionTarget({ sessionId: currentSessionId, planId, revision });
     composerRef.current?.focus();
   }, [currentSessionId]);
+  const handleReviseAutoPlanSpec = useCallback(async (planId: string, feedback: string, goalSpec: AutoGoalSpec) => {
+    if (!currentSessionId) return;
+    const result = await bridgeApi.reviseAutoPlan(currentSessionId, planId, feedback, goalSpec);
+    setState(current => upsertSession(current, result.session));
+    setAutoRevisionTarget(current => (current?.sessionId === currentSessionId ? null : current));
+  }, [currentSessionId]);
   const handleCancelAutoRun = useCallback(async () => {
     if (!currentSessionId) return;
     const result = await bridgeApi.cancelAutoRun(currentSessionId);
@@ -3342,7 +3348,8 @@ function AppContent() {
         || target.autoRunState === "awaiting_plan_approval"
         || target.autoRunState == null
       );
-      if (!isAutoPlanGate && !liveStatuses.includes(target.status)) {
+      const isAutoCompleted = target.autoMode === true && target.autoRunState === "completed";
+      if (!isAutoPlanGate && !isAutoCompleted && !liveStatuses.includes(target.status)) {
         flight.starting();
         startedRef.current.add(target.id);
         const started = await bridgeApi.startChatSession(target.id);
@@ -4506,6 +4513,7 @@ function AppContent() {
                    onAnswerQuestion={resolveQuestion}
                    onApproveAutoPlan={session.autoMode ? handleApproveAutoPlan : undefined}
                    onRequestAutoPlanChanges={session.autoMode ? handleRequestAutoPlanChanges : undefined}
+                   onReviseAutoPlanSpec={session.autoMode ? handleReviseAutoPlanSpec : undefined}
                    onCancelAutoRun={session.autoMode ? handleCancelAutoRun : undefined}
                    onFollowUp={session.kind === "harness_subagent" ? undefined : followUpToComposer}
                    onContinue={continuesInComposer(session) ? continueToComposer : undefined}
