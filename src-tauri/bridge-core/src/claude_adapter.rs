@@ -310,6 +310,31 @@ fn launch(
     resume_session_id: Option<&str>,
     tools: Option<&ToolLaunch>,
 ) -> Result<StartedClaude, BridgeError> {
+    let on_progress = request.on_progress;
+    let prepared = prepare_command(request, resume_session_id, tools)?;
+    spawn_prepared(prepared, on_progress)
+}
+
+/// One Claude launch, built and not yet spawned: the sidecar command, and
+/// what the spawn hands back beside the process.
+pub(crate) struct PreparedCommand {
+    command: Command,
+    session_id: String,
+    model: String,
+    cwd: String,
+    resumed: bool,
+    context_inventory: Vec<AdapterContextInventory>,
+    diagnostics: Vec<crate::marketplace::CapabilityDiscoveryDiagnostic>,
+}
+
+/// Everything a launch decides before it spawns: the credential admission,
+/// the sidecar config, the argv, the cwd and the environment. Spawns nothing
+/// and never calls `on_progress`.
+pub(crate) fn prepare_command(
+    request: StartRequest<'_>,
+    resume_session_id: Option<&str>,
+    tools: Option<&ToolLaunch>,
+) -> Result<PreparedCommand, BridgeError> {
     let StartRequest {
         session_id: bridge_session_id,
         cwd,
@@ -322,7 +347,7 @@ fn launch(
         briefing,
         interactive,
         account,
-        on_progress,
+        on_progress: _,
     } = request;
     // Claude runs through the Claude Agent SDK, driven by a Node sidecar. One
     // long-lived streaming query serves every turn on a single session (fixing
@@ -473,10 +498,33 @@ fn launch(
         speed,
         tools,
     });
-    let mut command = crate::worker_sandbox::command(&node, read_only_sandbox)?;
+    let command = sidecar_command(&node, &sidecar, &config, cwd, account, read_only_sandbox)?;
+    Ok(PreparedCommand {
+        command,
+        session_id,
+        model: chosen_model.to_owned(),
+        cwd: cwd.to_owned(),
+        resumed: resume_session_id.is_some(),
+        context_inventory,
+        diagnostics: sdk_configuration.diagnostics,
+    })
+}
+
+/// The sidecar command of one launch: the program and argv, the cwd, the
+/// pipes and the environment delta, applied in the order a launch has always
+/// applied them.
+fn sidecar_command(
+    node: &Path,
+    sidecar: &Path,
+    config: &Value,
+    cwd: &str,
+    account: Option<&crate::provider_accounts::AccountLaunch>,
+    read_only_sandbox: Option<&crate::worker_sandbox::ReadOnlySandbox>,
+) -> Result<Command, BridgeError> {
+    let mut command = crate::worker_sandbox::command(node, read_only_sandbox)?;
     binary::hydrate_command_path(&mut command);
     command
-        .arg(&sidecar)
+        .arg(sidecar)
         .arg(config.to_string())
         .current_dir(
             read_only_sandbox
@@ -542,6 +590,16 @@ fn launch(
     }
     crate::credential_broker::apply_proxy_pass(&mut command);
     crate::adapters::configure_process_group(&mut command);
+    Ok(command)
+}
+
+/// Spawn a prepared launch and hand back its process, pipes and startup
+/// messages. Returns at once: it never waits on the sidecar's boot.
+pub(crate) fn spawn_prepared(
+    prepared: PreparedCommand,
+    on_progress: Option<crate::adapters::StartupProgress<'_>>,
+) -> Result<StartedClaude, BridgeError> {
+    let PreparedCommand { mut command, session_id, model, cwd, resumed, context_inventory, diagnostics } = prepared;
     if let Some(on_progress) = on_progress {
         on_progress(crate::adapters::StartupPhase::Spawning);
     }
@@ -575,14 +633,14 @@ fn launch(
         "subtype": "session_ready",
         "session_id": session_id,
         "cwd": cwd,
-        "model": chosen_model,
-        "resumed": resume_session_id.is_some(),
+        "model": model,
+        "resumed": resumed,
     })];
-    if !sdk_configuration.diagnostics.is_empty() {
+    if !diagnostics.is_empty() {
         startup_messages.push(json!({
             "type": "system",
             "subtype": "capability_discovery",
-            "diagnostics": sdk_configuration.diagnostics.clone(),
+            "diagnostics": diagnostics,
         }));
     }
     // Boundary named honestly: this is the fork plus the pipe handoff, not the
@@ -2161,6 +2219,87 @@ mod tests {
         assert_eq!(
             chosen,
             format!(r#"{},"toolSelection":{{"deniedMcpServers":["chrome-devtools","claude.ai Gmail"]}}}}"#, &today[..today.len() - 1])
+        );
+    }
+
+    /// The environment a command sets (`Some`) and removes (`None`).
+    fn env_delta(command: &Command) -> std::collections::BTreeMap<String, Option<String>> {
+        command
+            .get_envs()
+            .map(|(key, value)| (key.to_string_lossy().into_owned(), value.map(|value| value.to_string_lossy().into_owned())))
+            .collect()
+    }
+
+    /// The prepared command of the golden chat: argv, cwd and the environment
+    /// delta, with and without an account.
+    #[test]
+    fn top_level_chat_command_golden() {
+        let scratch = tempfile::tempdir().unwrap();
+        let cwd = scratch.path().join("chats").join("chat-1");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let cwd = cwd.to_string_lossy().into_owned();
+        let node = Path::new("/opt/node/bin/node");
+        let sidecar = Path::new("/opt/bridge/sidecar/claude-agent/index.mjs");
+        let config = top_level_chat_config(None, None);
+        let account = crate::provider_accounts::prepare_launch(
+            "claude",
+            &crate::provider_accounts::ProviderAccount {
+                id: "work".into(),
+                label: "Work".into(),
+                home_path: scratch.path().join("claude-work").to_string_lossy().into_owned(),
+                shadow_home_path: String::new(),
+            },
+            &crate::provider_accounts::HostHomes {
+                home: scratch.path().join("home"),
+                claude_config_dir: None,
+                codex_home: None,
+                xdg_data_home: None,
+            },
+        )
+        .unwrap();
+
+        let own = sidecar_command(node, sidecar, &config, &cwd, None, None).unwrap();
+        let signed = sidecar_command(node, sidecar, &config, &cwd, Some(&account), None).unwrap();
+        for command in [&own, &signed] {
+            // The node sidecar with the config as its one argument, run directly
+            // or under the parent-death watchdog.
+            let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+            let tail = [sidecar.to_string_lossy().into_owned(), config.to_string()];
+            if command.get_program() == node.as_os_str() {
+                assert_eq!(args, tail);
+            } else {
+                assert_eq!(command.get_program(), "/bin/sh");
+                assert_eq!(args[0], "-c");
+                assert_eq!(args[2..], [vec!["bridge-watchdog".to_owned(), node.to_string_lossy().into_owned()], tail.to_vec()].concat());
+            }
+            assert_eq!(command.get_current_dir(), Some(Path::new(&cwd)));
+        }
+
+        // The user's own login: the SDK module choice and the proxy pass, the
+        // hydrated PATH and the compile cache when they apply, nothing else.
+        let delta = env_delta(&own);
+        assert!(delta.contains_key("BRIDGE_CLAUDE_SDK_ENTRY"), "{delta:?}");
+        assert_eq!(delta.get(crate::credential_broker::PROXY_PASS_ENV), Some(&Some(crate::credential_broker::proxy_pass().to_owned())));
+        for key in delta.keys() {
+            assert!(
+                ["BRIDGE_CLAUDE_SDK_ENTRY", crate::credential_broker::PROXY_PASS_ENV, "PATH", "NODE_COMPILE_CACHE"].contains(&key.as_str()),
+                "unexpected variable {key}"
+            );
+        }
+
+        // An account adds exactly its own variables: the removed overrides,
+        // then its config folder.
+        let mut expected = delta.clone();
+        for name in account.removed() {
+            expected.insert((*name).to_owned(), None);
+        }
+        for (name, value) in account.set() {
+            expected.insert(name.to_owned(), Some(value.to_owned()));
+        }
+        assert_eq!(env_delta(&signed), expected);
+        assert_eq!(
+            expected.get("CLAUDE_CONFIG_DIR"),
+            Some(&Some(scratch.path().join("claude-work").to_string_lossy().into_owned()))
         );
     }
 }
