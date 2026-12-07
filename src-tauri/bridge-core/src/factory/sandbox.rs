@@ -906,16 +906,31 @@ fn bundle_base_ref(repo: &Path, base: &str, path: &Path, timeout: Duration) -> R
 
 /// Fetches only `refs/heads/<branch>` from a bundle a VM made into the
 /// source repository, with objects checked as they arrive and hooks off, and
-/// counts the commits past `base`. `head` is what the VM reported; a bundle
-/// whose ref points elsewhere is refused.
+/// counts the commits past `base`. `head` is what the VM reported. The
+/// bundle lands on a temporary ref first: the task branch moves only once
+/// that ref is `head` and the commits are counted.
 pub(super) fn fetch_bundled_branch(repo: &Path, bundle: &Path, branch: &TaskBranch, base: &str, head: String) -> Result<ExportedBranch, SandboxError> {
     let size = std::fs::metadata(bundle).map_err(|error| SandboxError::Runtime(error.to_string()))?.len();
     if size > MAX_BUNDLE_BYTES {
         return Err(SandboxError::invalid("branch_too_large", "The task branch bundle is larger than 2 GiB."));
     }
+    let landing = format!("refs/bridge-factory/{}", new_sandbox_id()?);
+    let commits = land_bundled_branch(repo, bundle, branch, base, &head, &landing);
+    git(repo, &["update-ref", "-d", &landing], GIT_TIMEOUT).ok();
+    let commits = commits?;
     let refname = format!("refs/heads/{}", branch.as_str());
+    let moved = git(repo, &["update-ref", &refname, &head], GIT_TIMEOUT)?;
+    if !moved.success() {
+        return Err(SandboxError::Runtime(format!("git update-ref {refname} failed: {}", moved.stderr_text())));
+    }
+    Ok(ExportedBranch { branch: branch.as_str().to_string(), head, base: base.to_string(), commits })
+}
+
+/// Fetches the bundle's task branch to `landing`, checks it is `head`, and
+/// counts the commits past `base`.
+fn land_bundled_branch(repo: &Path, bundle: &Path, branch: &TaskBranch, base: &str, head: &str, landing: &str) -> Result<u32, SandboxError> {
     let source = bundle.to_string_lossy().to_string();
-    let refspec = format!("+{refname}:{refname}");
+    let refspec = format!("+refs/heads/{}:{landing}", branch.as_str());
     let fetched = git(
         repo,
         &["-c", "fetch.fsckObjects=true", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", &source, &refspec],
@@ -924,14 +939,14 @@ pub(super) fn fetch_bundled_branch(repo: &Path, bundle: &Path, branch: &TaskBran
     if !fetched.success() {
         return Err(SandboxError::Runtime(format!("git fetch from the VM's bundle failed: {}", fetched.stderr_text())));
     }
-    let landed = git(repo, &["rev-parse", "--verify", "--quiet", &refname], GIT_TIMEOUT)?;
+    let landed = git(repo, &["rev-parse", "--verify", "--quiet", landing], GIT_TIMEOUT)?;
     if String::from_utf8_lossy(&landed.stdout).trim() != head {
         return Err(SandboxError::Runtime(format!("The VM's bundle did not carry {} at {head}.", branch.as_str())));
     }
     let range = format!("{base}..{head}");
     let counted = git(repo, &["rev-list", "--count", &range], GIT_TIMEOUT)?;
-    let commits = String::from_utf8_lossy(&counted.stdout).trim().parse().unwrap_or(0);
-    Ok(ExportedBranch { branch: branch.as_str().to_string(), head, base: base.to_string(), commits })
+    let commits = counted.success().then(|| String::from_utf8_lossy(&counted.stdout).trim().parse().ok()).flatten();
+    commits.ok_or_else(|| SandboxError::Runtime(format!("counting the commits in {range} failed: {}", counted.stderr_text())))
 }
 
 /// A full git object id: 40 (SHA-1) or 64 (SHA-256) lowercase hex digits.

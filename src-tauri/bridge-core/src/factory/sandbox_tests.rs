@@ -404,3 +404,41 @@ fn a_failed_base_bundle_leaves_nothing_behind() {
     assert!(std::fs::metadata(&path).unwrap().len() > 0);
     assert_eq!(BUNDLE_TIMEOUT, Duration::from_secs(600));
 }
+
+#[test]
+fn a_bundle_moves_the_task_branch_only_once_it_is_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, home, repo) = crate::factory::test_git::seed_repo(dir.path());
+    let git = |cwd: &Path, args: &[&str]| assert!(crate::factory::test_git::git(cwd, &home, args).status.success(), "git {args:?}");
+    let base = ref_at(&repo, &home, "refs/heads/main").unwrap();
+    // What a VM would make: one commit on the task branch, bundled past base.
+    let work = dir.path().join("work");
+    git(dir.path(), &["clone", "-q", repo.to_str().unwrap(), work.to_str().unwrap()]);
+    git(&work, &["checkout", "-q", "-b", "factory/t1"]);
+    std::fs::write(work.join("fix.txt"), "fixed\n").unwrap();
+    git(&work, &["add", "fix.txt"]);
+    git(&work, &["commit", "-qm", "fix"]);
+    let head = ref_at(&work, &home, "HEAD").unwrap();
+    let bundle = dir.path().join("out.bundle");
+    git(&work, &["bundle", "create", "--quiet", bundle.to_str().unwrap(), "refs/heads/factory/t1", &format!("^{base}")]);
+    // The source already has the task branch, at base.
+    git(&repo, &["update-ref", "refs/heads/factory/t1", &base]);
+    let branch = TaskBranch::new("factory/t1").unwrap();
+
+    // A bundle whose branch is not the head the VM reported moves nothing.
+    let lied = fetch_bundled_branch(&repo, &bundle, &branch, &base, "0".repeat(40)).unwrap_err();
+    assert!(lied.to_string().contains("did not carry"), "{lied}");
+    assert_eq!(ref_at(&repo, &home, "refs/heads/factory/t1").as_deref(), Some(base.as_str()), "the task branch is untouched");
+    assert!(hidden_refs(&repo, &home).is_empty(), "the landing ref is removed");
+
+    // Commits that cannot be counted are an error, not zero, and move nothing.
+    let uncounted = fetch_bundled_branch(&repo, &bundle, &branch, &"f".repeat(40), head.clone()).unwrap_err();
+    assert!(uncounted.to_string().contains("counting the commits"), "{uncounted}");
+    assert_eq!(ref_at(&repo, &home, "refs/heads/factory/t1").as_deref(), Some(base.as_str()));
+    assert!(hidden_refs(&repo, &home).is_empty());
+
+    let exported = fetch_bundled_branch(&repo, &bundle, &branch, &base, head.clone()).unwrap();
+    assert_eq!((exported.head.as_str(), exported.commits), (head.as_str(), 1));
+    assert_eq!(ref_at(&repo, &home, "refs/heads/factory/t1"), Some(head));
+    assert!(hidden_refs(&repo, &home).is_empty());
+}
