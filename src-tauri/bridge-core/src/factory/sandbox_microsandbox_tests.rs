@@ -29,6 +29,8 @@ struct FakeMsb {
     doctor_ok: bool,
     /// Hold any `exec` whose argv contains `block-here` until released.
     blocker: Arc<Blocker>,
+    /// `stat` fails as if the VM's agent were gone.
+    stat_broken: bool,
 }
 
 /// A gate an `exec` waits at, to keep one VM's command running.
@@ -64,7 +66,7 @@ impl Blocker {
 impl FakeMsb {
     fn new(root: PathBuf) -> Self {
         std::fs::create_dir_all(&root).unwrap();
-        Self { root, calls: Mutex::default(), removed: Mutex::default(), fail_on: None, doctor_ok: true, blocker: Arc::default() }
+        Self { root, calls: Mutex::default(), removed: Mutex::default(), fail_on: None, doctor_ok: true, blocker: Arc::default(), stat_broken: false }
     }
 
     fn vm_dir(&self, name: &str) -> PathBuf {
@@ -126,6 +128,21 @@ impl FakeMsb {
         }
         if argv[0] == "sleep" {
             return Self::fail(&format!("error: exec timed out after {timeout}"));
+        }
+        if argv[0] == "readlink" {
+            // GNU `readlink -f -- path`, mapped back to guest paths.
+            let host = PathBuf::from(self.guest(&name, argv.last().unwrap()));
+            let root = std::fs::canonicalize(self.vm_dir(&name)).unwrap();
+            return match std::fs::canonicalize(&host) {
+                Ok(real) => match real.strip_prefix(&root) {
+                    Ok(inside) => Self::ok(format!("/{}\n", inside.display())),
+                    Err(_) => Self::ok(format!("{}\n", real.display())),
+                },
+                Err(_) => Self::fail(""),
+            };
+        }
+        if argv[0] == "stat" && self.stat_broken {
+            return Self::fail(&format!("error: agent connection lost ({SECRET})"));
         }
         if argv[0] == "stat" {
             // GNU `stat -c '%F|%s' -- path`, which the host's BSD stat lacks.
@@ -464,14 +481,31 @@ fn artifacts_must_be_files_inside_the_workspace() {
     let msb = Arc::new(FakeMsb::new(dir.path().join("vms")));
     let provider = provider(&msb);
     let handle = provider.prepare(&task(Some(repo)), &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
-    sh(&provider, &handle, "mkdir out && printf 'ok' > out/a.txt && : > empty.txt && ln -s /etc/passwd link");
+    sh(&provider, &handle, "mkdir out && printf 'ok' > out/a.txt && : > empty.txt && ln -s /etc/passwd link && ln -s /etc etc && ln -s out alias");
     let got = provider.collect_artifacts(&handle, &["out/a.txt".into(), "empty.txt".into()]).unwrap();
     assert_eq!(got[0].bytes, b"ok");
     assert!(got[1].bytes.is_empty());
-    for bad in ["out", "link", "missing.txt"] {
+    // A link anywhere in the path is refused, a parent directory included.
+    for bad in ["out", "link", "missing.txt", "etc/passwd", "alias/a.txt", "out/missing/x"] {
         assert_eq!(provider.collect_artifacts(&handle, &[bad.into()]).unwrap_err().code(), "invalid_artifact_path", "{bad}");
     }
     assert!(provider.collect_artifacts(&handle, &["../etc/passwd".into()]).is_err());
+    provider.teardown(&handle).unwrap();
+}
+
+#[test]
+fn a_check_that_cannot_run_is_a_runtime_error_not_a_bad_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, _, repo) = seed_repo(dir.path());
+    let mut msb = FakeMsb::new(dir.path().join("vms"));
+    msb.stat_broken = true;
+    let msb = Arc::new(msb);
+    let provider = provider(&msb);
+    let handle = provider.prepare(&task(Some(repo)), &EgressPolicy::guardrail(), &injected()).unwrap();
+    sh(&provider, &handle, "printf ok > a.txt");
+    let error = provider.collect_artifacts(&handle, &["a.txt".into()]).unwrap_err();
+    assert_eq!(error.code(), "runtime_failed", "{error}");
+    assert!(!error.to_string().contains(SECRET), "{error}");
     provider.teardown(&handle).unwrap();
 }
 

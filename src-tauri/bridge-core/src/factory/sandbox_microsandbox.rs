@@ -334,13 +334,39 @@ impl MicrosandboxProvider {
         }
     }
 
-    /// A regular file's size in the VM, or an error naming `shown`.
+    /// A regular file's size in the VM, or an error naming `shown`. The path
+    /// must resolve to itself, so neither it nor any parent is a link that
+    /// could point outside the workspace. A path that does not exist is the
+    /// caller's mistake (`invalid_artifact_path`); a check that could not
+    /// run (a stopped VM, a timeout) is a runtime error.
     fn file_size(&self, vm: &LiveVm, path: &str, shown: &str) -> Result<u64, SandboxError> {
+        let not_a_file = || SandboxError::invalid("invalid_artifact_path", format!("`{shown}` is not a file in the sandbox."));
+        // msb's own failures (a stopped VM, a lost agent) start with
+        // `error:`; anything else is the tool saying the path is not there
+        // (GNU `readlink -f` says nothing at all).
+        let failed = |what: &str, out: &ProcessOutput| {
+            let detail = scrubbed_stderr(out, &vm.redactor);
+            if out.timed_out || detail.starts_with("error:") {
+                SandboxError::Runtime(format!("{what} `{shown}` failed in the VM: {}", if out.timed_out { "timed out" } else { detail.as_str() }))
+            } else {
+                not_a_file()
+            }
+        };
+        let resolved = self.exec_in(&vm.name, &["readlink".into(), "-f".into(), "--".into(), path.into()], &BTreeMap::new(), "/", QUICK_TIMEOUT)?;
+        if !resolved.success() {
+            return Err(failed("resolving", &resolved));
+        }
+        if String::from_utf8_lossy(&resolved.stdout).trim_end_matches('\n') != path {
+            return Err(SandboxError::invalid("invalid_artifact_path", format!("`{shown}` leaves the workspace or goes through a link.")));
+        }
         let out = self.exec_in(&vm.name, &["stat".into(), "-c".into(), "%F|%s".into(), "--".into(), path.into()], &BTreeMap::new(), "/", QUICK_TIMEOUT)?;
+        if !out.success() {
+            return Err(failed("stat on", &out));
+        }
         let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
         match text.split_once('|') {
-            Some(("regular file" | "regular empty file", size)) if out.success() => size.parse().map_err(|_| SandboxError::Runtime(format!("stat gave `{text}` for `{shown}`"))),
-            _ => Err(SandboxError::invalid("invalid_artifact_path", format!("`{shown}` is not a file in the sandbox."))),
+            Some(("regular file" | "regular empty file", size)) => size.parse().map_err(|_| SandboxError::Runtime(format!("stat gave `{text}` for `{shown}`"))),
+            _ => Err(not_a_file()),
         }
     }
 
@@ -372,6 +398,12 @@ impl MicrosandboxProvider {
         let vm = vm.ok_or_else(|| SandboxError::NotFound(handle.id.clone()))?;
         f(&vm)
     }
+}
+
+/// A failed call's stderr, scrubbed in full and then shortened.
+fn scrubbed_stderr(out: &ProcessOutput, redactor: &Redactor) -> String {
+    let (text, _) = redactor.text(String::from_utf8_lossy(&out.stderr).trim());
+    text.chars().take(600).collect()
 }
 
 /// A directory only this user can read: it holds the repository bundle, and
