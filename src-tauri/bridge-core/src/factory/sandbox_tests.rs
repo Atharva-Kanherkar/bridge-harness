@@ -329,6 +329,17 @@ fn injected_secrets_are_well_formed_at_the_edges() {
     for name in ["PATH", "HOME", "TMPDIR", "SHELL", "USER", "HTTPS_PROXY", "GIT_ASKPASS", "BRIDGE_X", "MSB_HOME", "SSL_CERT_FILE", "NODE_OPTIONS", "DOCKER_CONFIG", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "RUST_LOG"] {
         assert!(refused(good(name)), "`{name}` is reserved");
     }
+    // ... including TLS trust, the resolver, temp directories, the shell
+    // and the VM runtime.
+    for name in [
+        "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES", "XDG_CONFIG_HOME", "KRUN_LOG", "LIBKRUN_DEBUG", "MALLOC_CONF", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE",
+        "HOSTALIASES", "RES_OPTIONS", "LOCALDOMAIN", "GCONV_PATH", "ENV", "BASH_ENV", "IFS", "TMP", "TEMP", "TZDIR",
+    ] {
+        assert!(refused(good(name)), "`{name}` is reserved");
+    }
+    for name in ["ENVIRONMENT", "OPENAI_API_KEY", "TEMPLATE_KEY", "ANTHROPIC_API_KEY"] {
+        assert!(!refused(good(name)), "`{name}` is an ordinary name");
+    }
     for value in ["1234567", "has\0nul-inside", &"x".repeat(MAX_ARG_BYTES + 1)] {
         let mut secret = good("KEY");
         secret.value = Zeroizing::new(value.to_string());

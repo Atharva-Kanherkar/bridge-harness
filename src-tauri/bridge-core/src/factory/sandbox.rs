@@ -315,7 +315,30 @@ impl std::fmt::Debug for InjectedSecret {
 }
 
 /// Name prefixes an injected secret may not use.
-const RESERVED_SECRET_PREFIXES: [&str; 9] = ["GIT_", "BRIDGE_", "MSB_", "SSL_", "NODE_", "DOCKER_", "LD_", "DYLD_", "RUST_"];
+const RESERVED_SECRET_PREFIXES: [&str; 14] =
+    ["GIT_", "BRIDGE_", "MSB_", "SSL_", "NODE_", "DOCKER_", "LD_", "DYLD_", "RUST_", "OPENSSL_", "XDG_", "KRUN_", "LIBKRUN_", "MALLOC_"];
+/// Names that steer the process carrying an injected secret on the host:
+/// its user and shell, temp directories, TLS trust, the resolver and
+/// character conversion.
+const RESERVED_SECRET_NAMES: [&str; 17] = [
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "SHELL",
+    "USER",
+    "ENV",
+    "BASH_ENV",
+    "IFS",
+    "TZDIR",
+    "CURL_CA_BUNDLE",
+    "REQUESTS_CA_BUNDLE",
+    "HOSTALIASES",
+    "RES_OPTIONS",
+    "LOCALDOMAIN",
+    "GCONV_PATH",
+];
 
 /// The most injected secrets one sandbox takes.
 pub const MAX_INJECTED_SECRETS: usize = 8;
@@ -340,7 +363,7 @@ impl ScopedSecretGrant {
             // process (its loader, HOME, Docker config, msb state) is a name.
             let reserved = RESERVED_ENV.contains(&name)
                 || RESERVED_SECRET_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
-                || ["PATH", "HOME", "TMPDIR", "SHELL", "USER"].contains(&name);
+                || RESERVED_SECRET_NAMES.contains(&name);
             if !shaped || reserved || name.len() > 64 {
                 return Err(invalid(format!("`{name}` cannot be the name of an injected secret.")));
             }
