@@ -15,7 +15,7 @@ import { WorkflowEditor, type EditorSubmit } from "./workflows/WorkflowEditor";
 import { CLAUDE_CONNECTORS_URL, WorkflowRunView } from "./workflows/WorkflowRunView";
 import { ACTIVE_RUN_STATUSES, RUN_STATUS_LABEL, costLine, relativeTime, runTone, triggerSummary } from "./workflows/format";
 import { WorkflowTemplates } from "./workflows/WorkflowTemplates";
-import { CHIP, Dot, ErrorNote, OwnerBadge, StatusChip, shareErrorText } from "./workflows/parts";
+import { CHIP, Dot, ErrorNote, OwnerBadge, StatusChip, ownerLabel, shareErrorText, writableTeams } from "./workflows/parts";
 import { RadioGroup } from "@/components/ui/radio-group";
 import { WorkflowInbox } from "./workflows/WorkflowInbox";
 import { needsYouCount } from "./workflows/notify";
@@ -97,7 +97,11 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
   const [shareBusy, setShareBusy] = useState(false);
   const [shareFailure, setShareFailure] = useState<string | null>(null);
   const [shareNotice, setShareNotice] = useState<string | null>(null);
-  const teams = owners.filter(owner => owner.kind === "team");
+  // Only teams whose workflows the person can edit and delete afterwards.
+  const teams = writableTeams(owners);
+  // The workflow that was open when it left this Mac (a team removed the
+  // person, or the team deleted it): its open run stays readable.
+  const [removedId, setRemovedId] = useState<string | null>(null);
 
   // The teams a workflow can be shared with, read only while Workflows sync
   // is on: with sync off, sharing is refused anyway and Bridge Cloud is not
@@ -125,14 +129,16 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
     return () => { ticket += 1; void stop.then(unlisten => unlisten()).catch(() => undefined); };
   }, []);
 
-  const refreshList = useCallback(async () => {
+  const refreshList = useCallback(async (): Promise<WorkflowSummary[] | null> => {
     try {
       const [list, recent] = await Promise.all([bridgeApi.listWorkflows(), bridgeApi.listWorkflowRuns({ limit: 100 })]);
       setAllRuns(recent.runs);
       setRows(list.workflows);
+      return list.workflows;
     } catch (reason) {
       setError(friendlyError(reason, "Couldn't load the workflows."));
       setRows(current => current ?? []);
+      return null;
     }
   }, []);
 
@@ -142,6 +148,7 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
       bridgeApi.listWorkflowRuns({ workflowId, limit: 20 }),
     ]);
     setSelected(snapshot.workflow);
+    setRemovedId(current => current === workflowId ? null : current);
     setRuns(history.runs);
     setOpenRun(current => current ? history.runs.find(run => run.id === current.id) ?? current : current);
   }, []);
@@ -157,13 +164,29 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
     let disposed = false;
     const unlisten: Array<() => void> = [];
     const follow = () => {
-      void refreshList();
       const id = selectedId.current;
-      if (id) void refreshSelected(id).catch(() => {});
+      void refreshList().then(list => {
+        // Gone from the list: the open run keeps what it was last sent.
+        if (id && list && !list.some(row => row.id === id)) setRemovedId(id);
+        else if (id) void refreshSelected(id).catch(() => {});
+      });
+    };
+    // A run's change carries the whole run: the open one takes it at once,
+    // even if its workflow is deleted right after (a removed member's run).
+    const followRun = ({ run }: { run: WorkflowRun }) => {
+      setOpenRun(current => current?.id === run.id ? run : current);
+      follow();
     };
     void bridgeApi.onWorkflowsChanged(follow).then(stop => disposed ? stop() : unlisten.push(stop));
-    void bridgeApi.onWorkflowRunChanged(follow).then(stop => disposed ? stop() : unlisten.push(stop));
-    return () => { disposed = true; unlisten.forEach(stop => stop()); };
+    void bridgeApi.onWorkflowRunChanged(followRun).then(stop => disposed ? stop() : unlisten.push(stop));
+    // A team's workflows are there only for the signed-in person who belongs
+    // to the team: signing out, or in as someone else, changes the list.
+    const account = bridgeApi.onAccountChanged(follow);
+    return () => {
+      disposed = true;
+      unlisten.forEach(stop => stop());
+      void account.then(stop => stop()).catch(() => undefined);
+    };
   }, [refreshList, refreshSelected, selectedId]);
 
   // A drafted workflow opens in the editor before it paints; telling the
@@ -383,10 +406,11 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
     <Button size="xs" variant="secondary" onClick={() => setSettingsOpen(true)}><Settings2 size={13}/>Settings</Button>
   </>}/>;
 
+  const removed = selected !== null && removedId === selected.id;
   let body;
   if (selected && openRun) {
-    body = <WorkflowRunView workflow={selected} run={openRun} onBack={() => setOpenRun(null)} onContinue={onContinueInChat} queuePosition={queuePositions(allRuns).get(openRun.id) ?? null}/>;
-  } else if (selected) {
+    body = <WorkflowRunView workflow={selected} run={openRun} removed={removed} onBack={() => setOpenRun(null)} onContinue={onContinueInChat} queuePosition={queuePositions(allRuns).get(openRun.id) ?? null}/>;
+  } else if (selected && !removed) {
     const summary = rows?.find(row => row.id === selected.id);
     body = <WorkflowDetail workflow={selected} runs={runs} projects={projects} nextRunAt={summary?.nextRunAt ?? null} busy={busy}
       onBack={() => setSelected(null)}
@@ -480,13 +504,16 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
 
   return <div className="h-full min-h-0 overflow-y-auto"><div className={SCREEN_CONTENT}>
     {body}
+    {removed && !openRun && <p role="status" className="mt-3 rounded-panel border border-border bg-card px-4 py-2.5 text-caption text-foreground">That workflow is no longer on this Mac.</p>}
     {shareNotice && <p role="status" className="mt-3 rounded-panel border border-border bg-card px-4 py-2.5 text-caption text-foreground">{shareNotice}</p>}
     <ErrorNote message={error}/>
     <WorkflowEditor key={editing ? (editing.workflow?.revisionId ?? (editing.initial ? `draft-${editing.initial.name}` : "new")) : "closed"} open={!!editing} workflow={editing?.workflow ?? null} initial={editing?.initial ?? null} notes={editing?.notes ?? []}
       options={options} projects={projects} busy={busy} error={editorError} onCancel={() => setEditing(null)} onSubmit={submit => void submitEditor(submit)}
       onRefreshConnectors={() => void refreshConnectors()} refreshing={refreshing}/>
     <Dialog open={confirmDelete} onOpenChange={next => { if (!next && !busy) setConfirmDelete(false); }}>{confirmDelete && selected && <DialogContent showCloseButton={!busy}>
-      <DialogHeader><DialogTitle>Delete this workflow?</DialogTitle><DialogDescription>Its runs and their record go too. Chats you continued from a run stay.</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>{selected.owner ? "Delete this workflow for the team?" : "Delete this workflow?"}</DialogTitle><DialogDescription>{selected.owner
+        ? `It is removed from ${ownerLabel(selected.owner)} for every member, with each member's runs of it. Copies members made to personal stay.`
+        : "Its runs and their record go too. Chats you continued from a run stay."}</DialogDescription></DialogHeader>
       <DialogPanel><p className="rounded-panel border border-border bg-muted p-3 text-caption text-foreground">{selected.definition.name}</p></DialogPanel>
       <DialogFooter><Button variant="ghost" disabled={busy} onClick={() => setConfirmDelete(false)}>Cancel</Button><Button variant="destructive" disabled={busy} onClick={() => void act(async () => {
         await bridgeApi.deleteWorkflow(selected.id);

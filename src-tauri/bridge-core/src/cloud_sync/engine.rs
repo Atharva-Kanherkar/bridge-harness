@@ -257,6 +257,20 @@ impl<'a> Session<'a> {
         Ok(me)
     }
 
+    /// Every later request gives up after `connect` to connect and `total`
+    /// in all, instead of a pass's longer limits.
+    pub fn with_timeouts(mut self, config: &Config, connect: Duration, total: Duration) -> Result<Self, PassError> {
+        self.pass.client = Client::with_timeouts(config, connect, total)?;
+        Ok(self)
+    }
+
+    /// Who the person is and which owners they belong to, without
+    /// registering this install as a device (a pass does that, under the
+    /// sync lock). A revoked session still drops the shared records here.
+    pub fn who_am_i(&mut self) -> Result<Me, PassError> {
+        self.pass.who_am_i()
+    }
+
     pub fn call<T>(&mut self, request: impl Fn(&Client, &str, &str) -> Result<T, CallError>) -> Result<T, CallError> {
         self.pass.call(request)
     }

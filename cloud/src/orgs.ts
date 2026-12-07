@@ -681,6 +681,12 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
   }
 
   const input = parseShareRecordInput(await readJson(ctx.request));
+  // A team's workflow is edited and removed only by its writers, so only a
+  // writer may share one there: nobody is left holding a copy they cannot
+  // change or take back.
+  if (input.collection === "workflow" && !target.canWrite) {
+    throw new HttpError(403, "role_required", "Only a team admin can share workflows with this team.");
+  }
   if (policyRefusal(target.policy, target.owner.kind, input.collection)) {
     throw new HttpError(
       403,

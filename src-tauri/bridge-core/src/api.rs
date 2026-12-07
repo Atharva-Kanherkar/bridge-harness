@@ -9433,13 +9433,19 @@ pub fn approve_workflow(core: &Arc<BridgeCore>, params: &wire::ApproveWorkflowPa
 }
 
 pub fn delete_workflow(core: &Arc<BridgeCore>, params: &wire::DeleteWorkflowParams) -> Result<wire::UnitResult, BridgeError> {
+    // A team's workflow is deleted for the whole team, through its owner in
+    // Bridge Cloud, and only by a person whose role may write there; the
+    // reconcile then removes this copy and stops its live runs.
+    let shared = crate::workflows::require(&*core.try_db()?, &params.workflow_id)?.owner.is_some();
+    if shared {
+        crate::cloud_sync::delete_shared_workflow(core, &params.workflow_id)?;
+        publish_workflows_changed(core, [params.workflow_id.clone()]);
+        return Ok(wire::UnitResult(()));
+    }
     // A run still going would otherwise keep working, unrecorded, in a folder
     // this removes. Stop it first.
     let cancelled = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if crate::workflows::require(&db, &params.workflow_id)?.owner.is_some() {
-            return Err(BridgeError::Invalid(crate::workflows::SHARED_NOT_DELETABLE.into()));
-        }
         crate::workflow_trigger::cancel_active(&db, &params.workflow_id, chrono::Utc::now())?
     };
     for session_id in cancelled.iter().filter_map(|run| run.session_id.as_deref()) {

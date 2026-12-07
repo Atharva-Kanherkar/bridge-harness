@@ -74,7 +74,7 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onBa
         {!readOnly && <Button size="xs" variant="ghost" disabled={busy} onClick={onEdit}><Pencil size={11}/>Edit</Button>}
         {shared && onCopy && <Button size="xs" variant="ghost" disabled={busy} onClick={onCopy}><Copy size={11}/>Copy to personal</Button>}
         {!shared && onShare && <Button size="xs" variant="ghost" disabled={busy} onClick={onShare}><Share2 size={11}/>Share with team</Button>}
-        {!shared && <Button size="xs" variant="ghost" disabled={busy} onClick={onDelete} aria-label="Delete workflow"><Trash2 size={11}/></Button>}
+        {!readOnly && <Button size="xs" variant="ghost" disabled={busy} onClick={onDelete} aria-label={shared ? "Delete workflow for the team" : "Delete workflow"}><Trash2 size={11}/></Button>}
       </>}/>
     {shared && <p className="mb-4 text-caption text-muted-foreground">
       {`Shared by ${ownerLabel(workflow.owner)}. It runs on your Mac with your connectors, and approving it is for you only.`}

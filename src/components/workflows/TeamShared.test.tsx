@@ -10,7 +10,7 @@ import type { CloudOwner, SyncStatus, Workflow, WorkflowRun } from "../../protoc
 import { WorkflowsScreen } from "../WorkflowsScreen";
 import { WorkflowDetail } from "./WorkflowDetail";
 import { WorkflowRunView } from "./WorkflowRunView";
-import { membershipFailureText, ownerLabel, shareErrorText } from "./parts";
+import { membershipFailureText, ownerLabel, shareErrorText, writableTeams } from "./parts";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -110,11 +110,29 @@ describe("read-only shared workflow", () => {
     expect(onCopy).toHaveBeenCalledTimes(1);
   });
 
-  it("lets a writer edit a shared workflow, but no one deletes it here", async () => {
+  it("lets a writer edit a shared workflow and delete it for the team", async () => {
     await renderDetail(makeWorkflow({ owner: ENGINEERING, readOnly: false }), { onCopy: noop });
     expect(button("Edit")).toBeDefined();
     expect(container.querySelector('[aria-label="Delete workflow"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Delete workflow for the team"]')).not.toBeNull();
     expect(container.textContent).not.toContain("Read-only");
+  });
+
+  it("tells a writer that deleting removes it for every member", async () => {
+    const shared = makeWorkflow({ id: "wf-team-standup", owner: ENGINEERING, readOnly: false });
+    vi.spyOn(bridgeApi, "getWorkflow").mockResolvedValue({ workflow: shared });
+    const remove = vi.spyOn(bridgeApi, "deleteWorkflow").mockResolvedValue(undefined);
+    await act(async () => root.render(<WorkflowsScreen projects={[]} onContinueInChat={noop}/>));
+    await settle();
+    await act(async () => openRow("Team standup notes")!.click());
+    await settle();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Delete workflow for the team"]')!.click());
+    await settle();
+    expect(document.body.textContent).toContain("Delete this workflow for the team?");
+    expect(document.body.textContent).toContain("It is removed from Team · Engineering for every member");
+    await act(async () => buttons().find(candidate => candidate.textContent?.trim() === "Delete")!.click());
+    await settle();
+    expect(remove).toHaveBeenCalledWith("wf-team-standup");
   });
 
   it("keeps edit and delete on a personal workflow, with no copy", async () => {
@@ -243,6 +261,28 @@ describe("Share with team", () => {
     expect(button("Share with team")).toBeUndefined();
   });
 
+  it("offers no share to a person who could not edit what they share", async () => {
+    vi.spyOn(bridgeApi, "syncStatus").mockResolvedValue({ available: true, syncing: false, collections: [{ collection: "workflow", enabled: true, pending: 0, lastSyncedAt: null }] });
+    vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: [
+      { id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "member" },
+      { id: "own_team_platform", kind: "team", name: "Platform", orgId: "org_acme", parentOwnerId: "own_org_acme", role: "member" },
+    ] });
+    await openMorningBrief();
+    expect(button("Share with team")).toBeUndefined();
+  });
+
+  it("lists only the teams the person can write", () => {
+    const acme = { id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "member" };
+    const eng = { id: "own_team_eng", kind: "team", name: "Engineering", orgId: "org_acme", role: "team_admin" };
+    const platform = { id: "own_team_platform", kind: "team", name: "Platform", orgId: "org_acme", role: "member" };
+    const other = { id: "own_team_other", kind: "team", name: "Other", orgId: "org_other", role: "member" };
+    expect(writableTeams([acme, eng, platform, other]).map(team => team.id)).toEqual(["own_team_eng"]);
+    // An owner or admin of the organization writes every team in it, and only in it.
+    expect(writableTeams([{ ...acme, role: "org_admin" }, eng, platform, other]).map(team => team.id)).toEqual(["own_team_eng", "own_team_platform"]);
+    expect(writableTeams([{ ...acme, role: "org_owner" }, platform]).map(team => team.id)).toEqual(["own_team_platform"]);
+    expect(writableTeams([{ ...acme, role: "org_admin", orgId: null }, platform])).toEqual([]);
+  });
+
   it("offers no share to a person in no team", async () => {
     vi.spyOn(bridgeApi, "syncStatus").mockResolvedValue({ available: true, syncing: false, collections: [{ collection: "workflow", enabled: true, pending: 0, lastSyncedAt: null }] });
     vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: [{ id: "own_org_acme", kind: "org", name: "Acme", role: "org_admin" }] });
@@ -329,5 +369,52 @@ describe("membership failure", () => {
     await settle();
     expect(container.textContent).toContain("Ran out of budget.");
     expect(container.textContent).not.toContain("no longer a member");
+  });
+});
+
+describe("the open run's workflow was deleted", () => {
+  const queued: WorkflowRun = {
+    id: "run-removed", workflowId: "wf-team-standup", revisionId: "rev-1", triggerKind: "manual", missedSlots: 0, dryRun: false, status: "queued",
+    failureCode: null, summary: null, sessionId: null, quotaUnknown: false,
+    costMicrousd: null, tokens: null, unread: false, scheduledFor: null, startedAt: null, finishedAt: null, createdAt: "2026-11-02T09:00:00Z",
+  };
+  const failed: WorkflowRun = {
+    ...queued, status: "failed", failureCode: "membership_unconfirmed", finishedAt: "2026-11-02T09:00:01Z",
+    summary: "You are no longer a member of Engineering, so this workflow no longer runs here.",
+  };
+
+  it("keeps the failed run readable, says the workflow left this Mac, and offers nothing to act on", async () => {
+    let runChanged: (payload: { run: WorkflowRun }) => void = noop;
+    let workflowsChanged: (payload: { workflowId: string }) => void = noop;
+    vi.spyOn(bridgeApi, "onWorkflowRunChanged").mockImplementation(async handler => { runChanged = handler; return noop; });
+    vi.spyOn(bridgeApi, "onWorkflowsChanged").mockImplementation(async handler => { workflowsChanged = handler; return noop; });
+    const runs = vi.spyOn(bridgeApi, "listWorkflowRuns").mockResolvedValue({ runs: [queued] });
+    await act(async () => root.render(<WorkflowsScreen projects={[]} onContinueInChat={noop} focusRun={{ workflowId: "wf-team-standup", runId: "run-removed" }}/>));
+    await settle();
+    expect(container.textContent).toContain("Waiting for a free slot");
+    expect(button("Stop")).toBeDefined();
+
+    // The run is settled, and a moment later the copy is gone with it.
+    const { workflows } = await bridgeApi.listWorkflows();
+    vi.spyOn(bridgeApi, "listWorkflows").mockResolvedValue({ workflows: workflows.filter(row => row.id !== "wf-team-standup") });
+    vi.spyOn(bridgeApi, "getWorkflow").mockRejectedValue(new Error("workflow wf-team-standup does not exist"));
+    runs.mockResolvedValue({ runs: [] });
+    await act(async () => runChanged({ run: failed }));
+    await settle();
+    await act(async () => workflowsChanged({ workflowId: "wf-team-standup" }));
+    await settle();
+
+    expect(container.textContent).toContain("You're no longer a member of Engineering, or Bridge couldn't confirm it.");
+    expect(container.textContent).toContain("You are no longer a member of Engineering, so this workflow no longer runs here.");
+    expect(container.textContent).toContain("This workflow is no longer on this Mac");
+    expect(container.textContent).not.toContain("Waiting for a free slot");
+    expect(button("Stop")).toBeUndefined();
+    expect(button("Continue in chat")).toBeUndefined();
+
+    // Back goes to the list, which no longer has it.
+    await act(async () => buttons().find(candidate => candidate.textContent?.includes("Team standup notes"))!.click());
+    await settle();
+    expect(container.textContent).not.toContain("Team · Engineering");
+    expect(container.textContent).toContain("That workflow is no longer on this Mac.");
   });
 });

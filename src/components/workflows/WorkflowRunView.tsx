@@ -144,13 +144,16 @@ export function runStepRows(workflow: Workflow, run: WorkflowRun): RunStepRow[] 
   });
 }
 
-export function WorkflowRunView({ workflow, run, onBack, onContinue, queuePosition = null }: {
+export function WorkflowRunView({ workflow, run, onBack, onContinue, queuePosition = null, removed = false }: {
   workflow: Workflow;
   run: WorkflowRun;
   onBack: () => void;
   onContinue: (result: ForkSessionResult) => void;
   /** Its place in line, when it waits for a free slot. */
   queuePosition?: number | null;
+  /** The workflow, and so this run, is no longer on this Mac: what is shown
+   *  is the last the run was sent, and nothing can act on it. */
+  removed?: boolean;
 }) {
   const [loaded, setLoaded] = useState<{ sessionId: string; events: AgentEvent[] } | null>(null);
   const request = useRef(0);
@@ -158,7 +161,7 @@ export function WorkflowRunView({ workflow, run, onBack, onContinue, queuePositi
   const [error, setError] = useState<string | null>(null);
   // The step a person chose to read; otherwise the current or last one.
   const [chosen, setChosen] = useState<string | null>(null);
-  const active = ACTIVE_RUN_STATUSES.includes(run.status);
+  const active = !removed && ACTIVE_RUN_STATUSES.includes(run.status);
   const sessionId = chosen ?? run.sessionId;
   const stepRows = runStepRows(workflow, run);
   const events = loaded && loaded.sessionId === sessionId ? loaded.events : [];
@@ -224,13 +227,14 @@ export function WorkflowRunView({ workflow, run, onBack, onContinue, queuePositi
       description={<span className="inline-flex flex-wrap items-center gap-2"><StatusChip label={RUN_STATUS_LABEL[run.status]} tone={runTone(run.status)}/><span>{meta}</span></span>}
       action={<>
         {active && <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act(() => bridgeApi.cancelWorkflowRun(run.id), "Couldn't stop the run.")}><Square size={11}/>Stop</Button>}
-        <Button size="xs" variant="secondary" disabled={busy || !sessionId} onClick={() => void continueInChat()}><MessageSquare size={11}/>Continue in chat</Button>
+        {!removed && <Button size="xs" variant="secondary" disabled={busy || !sessionId} onClick={() => void continueInChat()}><MessageSquare size={11}/>Continue in chat</Button>}
       </>}/>
     {run.event && <Card className="mb-3"><p className="text-caption font-medium text-muted-foreground">{eventCount > 1 ? `Started by ${eventCount} events, first:` : "Started by"}</p>
       <p className="mt-0.5 text-ui text-foreground">{run.event.url
         ? <Button variant="link" size="inline" onClick={() => void openExternalUrl(run.event!.url!)}>{run.event.title}<ExternalLink size={11}/></Button>
         : run.event.title}</p></Card>}
-    {run.status === "queued" && !run.sessionId && <Card className="mb-3"><p className="text-ui text-foreground">{queuedLine(queuePosition)}</p><p className="mt-0.5 text-caption text-muted-foreground">At most a few workflows run at once, so your plan is not spent in one burst. Change it in Workflow settings.</p></Card>}
+    {removed && <Card className="mb-3"><p role="status" className="text-ui text-foreground">This workflow is no longer on this Mac, so this run cannot go on or be continued.</p></Card>}
+    {!removed && run.status === "queued" && !run.sessionId && <Card className="mb-3"><p className="text-ui text-foreground">{queuedLine(queuePosition)}</p><p className="mt-0.5 text-caption text-muted-foreground">At most a few workflows run at once, so your plan is not spent in one burst. Change it in Workflow settings.</p></Card>}
     {/* A shared run that could not confirm the person is still in the team:
         one plain line, with core's reason (signed out, offline) under it. */}
     {run.failureCode === "membership_unconfirmed" ? <Card className="mb-3"><p className="text-ui leading-relaxed text-foreground">{membershipFailureText(workflow.owner)}</p>
@@ -251,7 +255,7 @@ export function WorkflowRunView({ workflow, run, onBack, onContinue, queuePositi
       </li>)}
     </ol>}
     <div className="rounded-panel border border-border bg-card px-4 py-2">
-      {!run.sessionId && <p className="py-3 text-caption text-muted-foreground">{run.status === "skipped" ? "Skipped: another run of this workflow was still going." : run.status === "queued" ? "It starts when a slot frees." : "This run has not started a conversation."}</p>}
+      {!run.sessionId && <p className="py-3 text-caption text-muted-foreground">{run.status === "skipped" ? "Skipped: another run of this workflow was still going." : run.status === "queued" && !removed ? "It starts when a slot frees." : "This run has not started a conversation."}</p>}
       {sessionId && steps.length === 0 && (active
         ? <SkeletonRows label="Working" rows={3} lead="dot" framed={false} density="menu" />
         : <p className="py-3 text-caption text-muted-foreground">Nothing was recorded for this run.</p>)}
@@ -266,7 +270,7 @@ export function WorkflowRunView({ workflow, run, onBack, onContinue, queuePositi
             // event text written by others, so no rich fences.
             ? <div className="mt-0.5 break-words text-caption text-muted-foreground [&_.md]:text-caption!"><Markdown text={step.detail} richFences={false}/></div>
             : <p className="mt-0.5 whitespace-pre-wrap break-words text-caption text-muted-foreground">{step.detail}</p>}
-          {step.pending && <div className="mt-2.5 flex flex-wrap gap-1.5">
+          {step.pending && !removed && <div className="mt-2.5 flex flex-wrap gap-1.5">
             <Button size="xs" disabled={busy} onClick={() => void act(() => bridgeApi.resolveApproval(sessionId!, step.pending!.sequence, "accept"), "Couldn't allow that step.")}><Check size={10}/>Allow once</Button>
             <Button size="xs" variant="secondary" disabled={busy} onClick={() => void act(() => bridgeApi.alwaysAllowWorkflowTool(workflow.id, sessionId!, step.pending!.sequence, step.identity ?? step.title), "Couldn't allow that tool for this workflow.")}><ShieldCheck size={10}/>Always allow for this workflow</Button>
             <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act(() => bridgeApi.resolveApproval(sessionId!, step.pending!.sequence, "decline"), "Couldn't decline that step.")}><X size={10}/>Decline</Button>
@@ -275,6 +279,6 @@ export function WorkflowRunView({ workflow, run, onBack, onContinue, queuePositi
       </div>)}</div>
     </div>
     <ErrorNote message={error}/>
-    <p className="mt-3 text-caption text-muted-foreground">This run is read-only. Continue in chat to keep going by hand in a normal chat.</p>
+    {!removed && <p className="mt-3 text-caption text-muted-foreground">This run is read-only. Continue in chat to keep going by hand in a normal chat.</p>}
   </div>;
 }

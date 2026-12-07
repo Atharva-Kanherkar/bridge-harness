@@ -1187,7 +1187,11 @@ fn a_pulled_record_with_stale_always_allow_applies_the_rest() {
 
 fn team_macs() -> (FakeCloud, Mac, Mac) {
     let cloud = cloud_with(&[("ana", "tok_a"), ("ben", "tok_b")]);
-    cloud.with(|state| state.team_owners.push(TEAM.into()));
+    // Ana, who shares, is the team's admin; Ben is a plain member.
+    cloud.with(|state| {
+        state.team_owners.push(TEAM.into());
+        state.team_admins.insert(("ana".into(), TEAM.into()));
+    });
     (cloud, Mac::new("ana", "tok_a"), Mac::new("ben", "tok_b"))
 }
 
@@ -1585,9 +1589,11 @@ fn shared_with_ben() -> (FakeCloud, Mac, Mac, String) {
     (cloud, ana, ben, shared)
 }
 
-/// Contract test 8: a member the team removed cannot start its workflow.
-/// The refresh before the run finds the team gone, so the copy and the run
-/// go with it and no agent ever starts.
+/// Contract tests 8 and 16: a member the team removed cannot start its
+/// workflow. The refresh before the run finds the team gone: the run is
+/// settled failed with the membership sentence and published, whole, before
+/// the copy and the run go, so the open run view can show why. No agent ever
+/// starts.
 #[test]
 fn a_removed_member_cannot_start_a_run_of_the_teams_workflow() {
     let (cloud, _ana, ben, shared) = shared_with_ben();
@@ -1596,9 +1602,29 @@ fn a_removed_member_cannot_start_a_run_of_the_teams_workflow() {
     ben.confirm_with(&cloud, Arc::new(FakeAuth::with("tok_b")));
     cloud.with(|state| state.team_owners.clear());
     let asked = cloud.requests_matching("GET /v1/me");
+    let mut events = ben.core.events.subscribe();
 
     crate::workflow_run::execute(&ben.core, run);
 
+    // The failed run is told first, then the workflow's removal.
+    let mut order = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        match event {
+            CoreEvent::WorkflowRunChanged { run } if run.id == run_id => {
+                assert_eq!(run.status, wire::WorkflowRunStatus::Failed);
+                assert_eq!(run.failure_code.as_deref(), Some(crate::workflow_run::MEMBERSHIP_UNCONFIRMED));
+                assert_eq!(
+                    run.summary.as_deref(),
+                    Some("You are no longer a member of Team, so this workflow no longer runs here."),
+                    "the cached team name, before the cache forgets it"
+                );
+                order.push("run failed");
+            }
+            CoreEvent::WorkflowsChanged { workflow_id } if workflow_id == shared => order.push("workflow gone"),
+            _ => {}
+        }
+    }
+    assert_eq!(order, vec!["run failed", "workflow gone"]);
     assert_eq!(cloud.requests_matching("GET /v1/me"), asked + 1, "one refresh, no retry");
     assert!(ben.get(&shared).is_none(), "the removed member's copy is gone");
     assert!(ben.run_row(&run_id).is_none(), "and its run with it");
@@ -1642,7 +1668,8 @@ fn a_refresh_that_cannot_confirm_membership_fails_the_run_closed() {
             }
             Case::ServerError => {
                 cloud.with(|state| state.fail_with = Some(503));
-                (1, team, "Bridge Cloud had a problem (error 503). Bridge will try again.")
+                // Asked once more before failing.
+                (2, team, "Bridge Cloud had a problem (error 503). Bridge will try again.")
             }
             Case::SignInRefused => {
                 *auth.token.lock().unwrap() = Some("tok_unknown".into());
@@ -1664,9 +1691,9 @@ fn a_refresh_that_cannot_confirm_membership_fails_the_run_closed() {
             settled.summary.as_deref(),
             Some(format!("Bridge could not confirm that you still belong to {team}, so the run did not start. {why}").as_str()),
         );
-        assert_eq!(cloud.request_count() - before, expected_requests, "asked at most once, never retried");
+        assert_eq!(cloud.request_count() - before, expected_requests, "a failing cloud is asked once more, nothing else is retried");
         assert_eq!(ben.workflow_sessions(), 0, "no agent started");
-        assert!(ben.get(&shared).is_some(), "the copy stays until membership is known");
+        assert!(ben.owned().iter().any(|(id, _)| id == &shared), "the copy stays until membership is known");
     }
 }
 
@@ -1862,4 +1889,218 @@ fn a_shared_copy_stores_no_grants_and_is_never_gathered() {
         assert!(gathered.changes.iter().all(|change| change.record_id != shared), "{watermark:?}");
         assert!(gathered.refused.iter().all(|refusal| refusal.record_id != shared), "{watermark:?}");
     }
+}
+
+// --- review fixes: sharing, unsharing, who sees a copy, the check's cost ------
+
+/// Contract test 17: sharing the same workflow again updates the team's copy
+/// instead of making another, and pushes nothing when it is unchanged.
+#[test]
+fn sharing_again_updates_the_teams_copy_instead_of_making_another() {
+    let (cloud, ana, ben) = team_macs();
+    let saved = ana.save(None, &slack_workflow("Standup"));
+    let id = saved.workflow.id.clone();
+    let first = ana.share(&cloud, &id).unwrap();
+    ana.sync(&cloud);
+
+    // Unchanged: same record, no push, no new copy.
+    let pushes_before = pushes(&cloud);
+    let again = ana.share(&cloud, &id).unwrap();
+    assert_eq!(again.workflow_id, first.workflow_id);
+    assert_eq!(pushes(&cloud), pushes_before, "nothing changed, nothing pushed");
+    assert_eq!(cloud.requests_matching("records:share"), 1);
+    assert_eq!(cloud.records(TEAM).len(), 1);
+    assert_eq!(cloud.records(TEAM)[&first.workflow_id].rev, 1);
+
+    // Changed: the same record moves to its next revision.
+    ana.save(Some(&id), &slack_workflow("Standup, renamed"));
+    let updated = ana.share(&cloud, &id).unwrap();
+    assert_eq!(updated.workflow_id, first.workflow_id);
+    assert_eq!(cloud.requests_matching("records:share"), 1);
+    let team = cloud.records(TEAM);
+    assert_eq!(team.len(), 1);
+    let record = &team[&first.workflow_id];
+    assert_eq!((record.rev, record.payload["name"].as_str()), (2, Some("Standup, renamed")));
+    assert_eq!(record.payload["shared_from"]["record_id"], id.as_str());
+    assert!(record.payload.get("always_allow").is_none());
+    assert_eq!(ana.get(&first.workflow_id).unwrap().definition.name, "Standup, renamed", "applied here at once");
+
+    ben.sync(&cloud);
+    let shared: Vec<_> = ben.owned().into_iter().filter(|(_, owner)| owner.is_some()).collect();
+    assert_eq!(shared, vec![(first.workflow_id.clone(), Some(TEAM.to_owned()))], "one copy for Ben");
+}
+
+/// Contract test 17: a person who could not edit the result is refused
+/// before anything is uploaded or shared.
+#[test]
+fn a_member_who_cannot_write_the_team_cannot_share_with_it() {
+    let (cloud, _ana, ben) = team_macs();
+    let own = ben.save(None, &slack_workflow("Mine")).workflow.id;
+    let refused = ben.share(&cloud, &own).unwrap_err();
+    assert_eq!(refused.to_string(), crate::cloud_sync::orgs::SHARE_NEEDS_WRITE);
+    assert_eq!(pushes(&cloud), 0, "nothing uploaded");
+    assert_eq!(cloud.requests_matching("records:share"), 0);
+    assert!(cloud.records(TEAM).is_empty());
+}
+
+impl Mac {
+    fn delete_shared(&self, cloud: &FakeCloud, person: &str, workflow_id: &str) -> Result<(), crate::BridgeError> {
+        let record = store::shared_record(&self.db(), TEAM, "workflow", workflow_id).unwrap().expect("the team record is mirrored here");
+        crate::cloud_sync::orgs::delete_shared_workflow_with(&self.core, &cloud.config, &self.auth, person, record)
+    }
+}
+
+/// Contract test 17: a writer deletes a shared workflow for the whole team
+/// with a tombstone; a member cannot.
+#[test]
+fn a_writer_unshares_for_everyone_and_a_member_cannot() {
+    let (cloud, ana, ben, shared) = shared_with_ben();
+    ana.sync(&cloud);
+    assert!(ana.get(&shared).is_some());
+
+    // Ben, a member: refused, nothing pushed, his copy stays.
+    let pushes_before = pushes(&cloud);
+    let refused = ben.delete_shared(&cloud, "ben", &shared).unwrap_err();
+    assert_eq!(refused.to_string(), workflows::SHARED_NOT_DELETABLE);
+    assert_eq!(pushes(&cloud), pushes_before);
+    assert!(ben.get(&shared).is_some());
+
+    // Ana, the team's admin: a tombstone, and her copy goes at once.
+    ana.delete_shared(&cloud, "ana", &shared).unwrap();
+    assert!(cloud.records(TEAM)[&shared].deleted, "a tombstone in the team");
+    assert!(ana.get(&shared).is_none());
+    assert!(store::shared_record(&ana.db(), TEAM, "workflow", &shared).unwrap().is_none());
+
+    // Ben's next pass removes his.
+    ben.sync(&cloud);
+    assert!(ben.owned().iter().all(|(id, _)| id != &shared));
+}
+
+/// Contract test 18: a shared copy is there only for the signed-in person
+/// whose cached owners hold its owner. Signed out it cannot be listed, read,
+/// run or copied, and comes back with its runs when they sign in again.
+#[test]
+fn signed_out_a_shared_copy_is_not_there_and_comes_back_on_sign_in() {
+    let (_cloud, _ana, ben, shared) = shared_with_ben();
+    let run = ben.claimed_shared_run(&shared, "req_before_sign_out").run.id;
+    let account: (String, String) =
+        ben.db().query_row("SELECT user_id, email FROM bridge_account", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+    ben.db().execute("DELETE FROM bridge_account", []).unwrap();
+
+    let hidden = |mac: &Mac| {
+        let db = mac.db();
+        assert!(workflows::get(&db, &shared).unwrap().is_none());
+        assert!(workflows::list(&db, None).unwrap().iter().all(|row| row.id != shared));
+        assert!(workflow_trigger::list_runs(&db, None, false, 50).unwrap().iter().all(|listed| listed.id != run));
+        assert!(workflows::copy_to_personal(&db, &mac.data_dir(), &shared).is_err(), "no copy for whoever is here");
+        assert!(workflows::set_enabled(&db, &shared, true).is_err());
+        let claimed = workflow_trigger::claim(&db, &shared, &Occasion::manual(&shared, "req_hidden"), false, Utc::now()).unwrap();
+        assert!(matches!(claimed, ClaimOutcome::Refused(_)), "{claimed:?}");
+    };
+    hidden(&ben);
+    assert!(ben.owned().iter().any(|(id, _)| id == &shared), "its rows stay");
+
+    // Ben signs in again: his copy and its run are there.
+    ben.db()
+        .execute(
+            "INSERT INTO bridge_account(id, user_id, email, name, signed_in_at) VALUES(1, ?1, ?2, 'Test Person', 'now')",
+            params![account.0, account.1],
+        )
+        .unwrap();
+    assert!(ben.get(&shared).is_some());
+    assert!(workflow_trigger::list_runs(&ben.db(), None, false, 50).unwrap().iter().any(|listed| listed.id == run));
+
+    // Someone else signs in on Ben's Mac: none of Ben's team is theirs.
+    ben.db().execute("UPDATE bridge_account SET user_id='cy', email='cy@example.com'", []).unwrap();
+    hidden(&ben);
+}
+
+/// Contract test 18: a shared copy whose owner the person's cached list
+/// lacks never shows the raw owner id as its name.
+#[test]
+fn a_badge_without_a_cached_owner_names_no_raw_id() {
+    let (_cloud, _ana, ben, shared) = shared_with_ben();
+    let as_ana = workflows::get_for(&ben.db(), &shared, "ana").unwrap().unwrap();
+    let owner = as_ana.owner.expect("still a team's workflow");
+    assert_eq!((owner.id.as_str(), owner.kind.as_str(), owner.name.as_str()), (TEAM, "team", ""));
+}
+
+/// Contract test 20: `has_team_data` is the person's own. Another person's
+/// leftover team rows make no request for someone who never joined a team.
+#[test]
+fn another_persons_team_data_makes_no_request() {
+    let (cloud, _ana, ben, _shared) = shared_with_ben();
+    assert!(store::has_team_data(&ben.db(), "ben").unwrap());
+    ben.db().execute("UPDATE bridge_account SET user_id='cy', email='cy@example.com'", []).unwrap();
+    assert!(!store::has_team_data(&ben.db(), "cy").unwrap());
+    let before = cloud.request_count();
+    let outcome = engine::run(&ben.core, Some(&cloud.config), &ben.auth, &ben.collections(), Utc::now());
+    assert_eq!(outcome, Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(cloud.request_count(), before, "no request for cy");
+}
+
+/// Contract test 20: an edit that leaves the team's definition as it is
+/// (here, one that only carries `alwaysAllow`) pushes nothing.
+#[test]
+fn an_unchanged_shared_edit_pushes_nothing() {
+    let (cloud, ana, _ben, shared) = shared_with_ben();
+    ana.sync(&cloud);
+    let current = ana.get(&shared).unwrap();
+    let pushes_before = pushes(&cloud);
+    let same = wire::WorkflowDefinition { always_allow: vec![SLACK_POST.to_owned()], ..current.definition.clone() };
+    let result = ana.edit_shared(&cloud, "ana", &shared, &same).unwrap();
+    assert_eq!(pushes(&cloud), pushes_before, "no push");
+    assert_eq!(cloud.records(TEAM)[&shared].rev, 1, "no team revision");
+    assert_eq!(result.workflow.revision, current.revision, "no local revision");
+
+    // A real change still goes.
+    let renamed = wire::WorkflowDefinition { name: "Standup (renamed)".into(), ..current.definition };
+    ana.edit_shared(&cloud, "ana", &shared, &renamed).unwrap();
+    assert_eq!(pushes(&cloud), pushes_before + 1);
+    assert_eq!(cloud.records(TEAM)[&shared].rev, 2);
+}
+
+/// Contract test 19: the membership check asks with the sync lock free, so
+/// a slow cloud holds up no pass, share or owner list behind a run.
+#[test]
+fn the_membership_check_asks_without_the_sync_lock() {
+    let (cloud, _ana, ben, _shared) = shared_with_ben();
+    ben.confirm_with(&cloud, Arc::new(FakeAuth::with("tok_b")));
+    cloud.with(|state| state.hold = Some(("GET /v1/me".into(), std::time::Duration::from_millis(1500))));
+    let arrived = cloud.arrived_matching("GET /v1/me");
+    let core = ben.core.clone();
+    let check = std::thread::spawn(move || crate::cloud_sync::orgs::membership_refusal(&core, TEAM));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while cloud.arrived_matching("GET /v1/me") == arrived {
+        assert!(std::time::Instant::now() < deadline, "the check never asked");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let waited = std::time::Instant::now();
+    drop(ben.core.sync.exclusive());
+    assert!(waited.elapsed() < std::time::Duration::from_millis(1000), "the sync lock was held through the request");
+    assert_eq!(check.join().unwrap(), None, "and the member was confirmed");
+}
+
+/// Contract test 19: one failing answer is asked once more before a run
+/// fails, and the check gives up well before a pass would.
+#[test]
+fn one_failed_membership_answer_is_asked_again() {
+    let (cloud, _ana, ben, shared) = shared_with_ben();
+    ben.confirm_with(&cloud, Arc::new(FakeAuth::with("tok_b")));
+    let run = ben.claimed_shared_run(&shared, "req_blip");
+    cloud.with(|state| state.fail_next = Some((503, 1)));
+    let asked = cloud.requests_matching("GET /v1/me");
+    assert!(
+        !crate::workflow_run::failed_for_membership(&ben.core, &run.run, &run.lease_owner, false).unwrap(),
+        "the second answer confirmed it"
+    );
+    assert_eq!(cloud.requests_matching("GET /v1/me"), asked + 2);
+
+    use crate::cloud_sync::orgs::{membership_retryable, MEMBERSHIP_CONNECT_TIMEOUT, MEMBERSHIP_TIMEOUT};
+    assert!(membership_retryable(&PassError::Unreachable));
+    assert!(membership_retryable(&PassError::Server(503)));
+    for settled in [PassError::SignInAgain, PassError::PersonChanged, PassError::DeviceRevoked, PassError::Rejected(400), PassError::Malformed] {
+        assert!(!membership_retryable(&settled), "{settled:?}");
+    }
+    assert!(MEMBERSHIP_TIMEOUT <= std::time::Duration::from_secs(8) && MEMBERSHIP_CONNECT_TIMEOUT < MEMBERSHIP_TIMEOUT);
 }

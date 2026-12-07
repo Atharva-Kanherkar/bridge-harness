@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { WorkflowOwner } from "../../protocol/generated/protocol";
+import type { CloudOwner, WorkflowOwner } from "../../protocol/generated/protocol";
 import type { Tone } from "./format";
 import { errorMessage, friendlyError } from "../../errors";
 
@@ -65,6 +65,19 @@ export function OwnerBadge({ owner }: { owner: WorkflowOwner | null | undefined 
 export function membershipFailureText(owner: WorkflowOwner | null | undefined): string {
   const name = owner?.name.trim() || "the team";
   return `You're no longer a member of ${name}, or Bridge couldn't confirm it. Sign in and try again.`;
+}
+
+const ORG_WRITERS = new Set(["org_owner", "org_admin"]);
+
+/**
+ * The teams a person may share a workflow with: those whose workflows they
+ * can edit and delete afterwards, as core's `can_write_owner` decides (a team
+ * admin, or an owner or admin of the team's organization).
+ */
+export function writableTeams(owners: CloudOwner[]): CloudOwner[] {
+  const orgWriter = new Set(owners.filter(owner => owner.kind === "org" && ORG_WRITERS.has(owner.role) && owner.orgId).map(owner => owner.orgId));
+  return owners.filter(owner => owner.kind === "team"
+    && (owner.role === "team_admin" || ORG_WRITERS.has(owner.role) || (owner.orgId != null && orgWriter.has(owner.orgId))));
 }
 
 // Sharing refusals as Bridge Cloud codes them, for a daemon or path that

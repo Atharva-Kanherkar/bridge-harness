@@ -167,9 +167,14 @@ pub(crate) struct Client {
 
 impl Client {
     pub fn new(config: &Config) -> Result<Self, CallError> {
+        Self::with_timeouts(config, CONNECT_TIMEOUT, HTTP_TIMEOUT)
+    }
+
+    /// A client whose requests give up sooner, for a check someone waits on.
+    pub fn with_timeouts(config: &Config, connect: Duration, total: Duration) -> Result<Self, CallError> {
         let http = reqwest::blocking::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(HTTP_TIMEOUT)
+            .connect_timeout(connect)
+            .timeout(total)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| CallError::Unreachable)?;

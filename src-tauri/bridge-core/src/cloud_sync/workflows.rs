@@ -854,6 +854,16 @@ pub(crate) fn shared_edit_payload(
     Ok(Ok(payload))
 }
 
+/// Whether two team payloads hold the same definition, read the way a pull
+/// reads them, grants and provenance aside. One this build cannot read is
+/// never the same.
+pub(crate) fn same_shared_definition(scope_key: &str, next: &Value, mirrored: &Value) -> bool {
+    let read = |payload: &Value| {
+        parse_workflow(scope_key, payload).map(|definition| workflow_payload(&wire::WorkflowDefinition { always_allow: Vec::new(), ..definition }))
+    };
+    matches!((read(next), read(mirrored)), (Some(next), Some(mirrored)) if next == mirrored)
+}
+
 #[cfg(test)]
 mod regex_tests {
     use super::*;

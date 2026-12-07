@@ -685,19 +685,41 @@ pub(crate) fn failed_for_membership(
 ) -> Result<bool, BridgeError> {
     let owner = workflows::cloud_owner(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &run.workflow_id)?;
     let Some(owner_id) = owner else { return Ok(false) };
-    let Some(summary) = crate::cloud_sync::orgs::membership_refusal(core, &owner_id) else { return Ok(false) };
-    // A removed member's copy may be gone already, with this run.
+    // A removed member's copy goes with the refreshed owner list, and this
+    // run with it: settle and publish the run first, so whoever watches it
+    // reads why it failed.
+    let mut settled: Option<Result<(), BridgeError>> = None;
+    let refusal = crate::cloud_sync::orgs::membership_refusal_then(core, &owner_id, &mut |summary| {
+        settled = Some(settle_membership(core, run, lease_owner, quota_unknown, summary));
+    });
+    let Some(summary) = refusal else { return Ok(false) };
+    match settled {
+        Some(result) => result?,
+        None => settle_membership(core, run, lease_owner, quota_unknown, &summary)?,
+    }
+    Ok(true)
+}
+
+/// Settle a run the membership check refused, and tell clients with the
+/// whole run, which may be deleted right after.
+fn settle_membership(
+    core: &Arc<BridgeCore>,
+    run: &wire::WorkflowRun,
+    lease_owner: &str,
+    quota_unknown: bool,
+    summary: &str,
+) -> Result<(), BridgeError> {
     if workflow_trigger::finish(
         &core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
         &run.id,
         lease_owner,
         wire::WorkflowRunStatus::Failed,
-        &Outcome { failure_code: Some(MEMBERSHIP_UNCONFIRMED.into()), summary: Some(summary), quota_unknown, ..Outcome::default() },
+        &Outcome { failure_code: Some(MEMBERSHIP_UNCONFIRMED.into()), summary: Some(summary.to_owned()), quota_unknown, ..Outcome::default() },
         Utc::now(),
     )? {
         workflow_trigger::publish_runs(core, std::slice::from_ref(&run.id));
     }
-    Ok(true)
+    Ok(())
 }
 
 /// How a turn's end settles its run, or None when the lease was lost and

@@ -257,7 +257,9 @@ pub fn list_runs(
     }
     let mut statement = db.prepare(&format!(
         "{SELECT_RUN} WHERE (?1 IS NULL OR workflow_id=?1) AND (?2=0 OR unread=1)
-         ORDER BY created_at DESC, rowid DESC LIMIT ?3"
+           AND workflow_id IN (SELECT w.id FROM workflows w WHERE {visible})
+         ORDER BY created_at DESC, rowid DESC LIMIT ?3",
+        visible = workflows::VISIBLE,
     ))?;
     let runs = statement
         .query_map(params![workflow_id, unread_only, limit], read_run)?

@@ -972,6 +972,15 @@ const SELECT_WORKFLOW: &str = "SELECT w.id, w.enabled, w.disabled_reason, r.id, 
      FROM workflows w JOIN workflow_revisions r ON r.id = w.current_revision_id
      LEFT JOIN workflow_approvals a ON a.revision_id = r.id AND a.person_id = ?1";
 
+/// Whether the workflow `w` is there for whoever uses this Mac now: a
+/// personal one always; a team's or organization's only while someone is
+/// signed in and their cached owner list (`sync_owners`, from their last
+/// `/v1/me`) holds its owner. Signed out, or with another person signed in,
+/// a shared copy cannot be read, run or copied, though its rows stay.
+pub(crate) const VISIBLE: &str = "(w.cloud_owner_id IS NULL OR EXISTS(
+        SELECT 1 FROM sync_owners o JOIN bridge_account b ON b.id = 1 AND o.person_id = b.user_id
+        WHERE o.owner_id = w.cloud_owner_id))";
+
 fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     Ok(Row {
         id: row.get(0)?,
@@ -1003,7 +1012,8 @@ fn owner_of(db: &Connection, person: &str, owner_id: &str) -> Result<wire::Workf
             |row| row.get(0),
         )
         .optional()?;
-    Ok(wire::WorkflowOwner { id: owner_id.to_owned(), kind: kind.unwrap_or_else(|| "team".into()), name: owner_id.to_owned() })
+    // Never the bare id as a name: the badge reads "Team" or "Org" alone.
+    Ok(wire::WorkflowOwner { id: owner_id.to_owned(), kind: kind.unwrap_or_else(|| "team".into()), name: String::new() })
 }
 
 /// Who owns a workflow, and whether `person` may not change its definition:
@@ -1060,12 +1070,23 @@ pub fn get(db: &Connection, workflow_id: &str) -> Result<Option<wire::Workflow>,
     get_for(db, workflow_id, &person)
 }
 
-/// One workflow at its current revision, as `person` sees it, or `None`.
+/// One workflow at its current revision, as `person` sees it, or `None`,
+/// also when it is a shared copy that is not [`VISIBLE`] now.
 pub fn get_for(db: &Connection, workflow_id: &str, person: &str) -> Result<Option<wire::Workflow>, BridgeError> {
+    let row = db
+        .query_row(&format!("{SELECT_WORKFLOW} WHERE w.id=?2 AND {VISIBLE}"), params![person, workflow_id], read_row)
+        .optional()?;
+    row.map(|row| into_workflow(db, person, row)).transpose()
+}
+
+/// One stored workflow as the current person sees it, visible now or not:
+/// for sync, which keeps every copy whoever is signed in.
+fn get_stored(db: &Connection, workflow_id: &str) -> Result<Option<wire::Workflow>, BridgeError> {
+    let person = current_person(db)?;
     let row = db
         .query_row(&format!("{SELECT_WORKFLOW} WHERE w.id=?2"), params![person, workflow_id], read_row)
         .optional()?;
-    row.map(|row| into_workflow(db, person, row)).transpose()
+    row.map(|row| into_workflow(db, &person, row)).transpose()
 }
 
 /// One workflow, or a refusal that names it.
@@ -1081,7 +1102,7 @@ pub fn list(
 ) -> Result<Vec<wire::WorkflowSummary>, BridgeError> {
     let now = Utc::now();
     let person = current_person(db)?;
-    let mut statement = db.prepare(&format!("{SELECT_WORKFLOW} ORDER BY w.updated_at DESC, w.id"))?;
+    let mut statement = db.prepare(&format!("{SELECT_WORKFLOW} WHERE {VISIBLE} ORDER BY w.updated_at DESC, w.id"))?;
     let rows = statement.query_map(params![person], read_row)?.collect::<Result<Vec<_>, _>>()?;
     rows.into_iter()
         .map(|row| {
@@ -1436,7 +1457,7 @@ fn apply_pulled(
     let revision_id = Uuid::new_v4().to_string();
     let trimmed_name = definition.name.trim();
 
-    match get(tx, workflow_id)? {
+    match get_stored(tx, workflow_id)? {
         None => {
             tx.execute(
                 "INSERT INTO workflows(id,name,project_id,enabled,disabled_reason,current_revision_id,created_at,updated_at,cloud_owner_id)

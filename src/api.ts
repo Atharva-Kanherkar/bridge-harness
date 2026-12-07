@@ -2275,7 +2275,11 @@ mockWorkflowRuns.unshift({
   startedAt: null, finishedAt: "2026-10-30T09:05:00.000Z", createdAt: "2026-10-30T09:05:00.000Z",
 });
 
-/** Mock mode's `workflows/share_workflow`: a team copy, read-only unless the person admins the team. */
+/** Which team copy each of the person's own workflows became, by team, as `shared_from` does. */
+const mockSharedFrom = new Map<string, string>();
+
+/** Mock mode's `workflows/share_workflow`: only into a team the person can
+ *  write, and sharing again updates that team's copy instead of adding one. */
 function mockShareWorkflow(workflowId: string, teamOwnerId: string): ShareWorkflowResult {
   const source = mockRequireWorkflow(workflowId);
   if (source.owner) throw new Error("Only your own workflows can be shared with a team.");
@@ -2283,11 +2287,22 @@ function mockShareWorkflow(workflowId: string, teamOwnerId: string): ShareWorkfl
   if (source.definition.projectId) throw new Error(`Workflow "${source.definition.name}" cannot be shared: it is tied to a local project.`);
   const team = mockListCloudOwners().owners.find(owner => owner.id === teamOwnerId && owner.kind === "team");
   if (!team) throw new Error("Choose a team you belong to before sharing.");
-  const id = `wf-shared-${Math.random().toString(36).slice(2, 10)}`;
+  const owners = mockListCloudOwners().owners;
+  const orgWriter = owners.some(owner => owner.kind === "org" && owner.orgId && owner.orgId === team.orgId && (owner.role === "org_owner" || owner.role === "org_admin"));
+  if (team.role === "member" && !orgWriter) throw new Error("Only a team admin can share workflows with this team.");
   const stamp = new Date().toISOString();
+  const earlier = mockSharedFrom.get(`${team.id}/${workflowId}`);
+  if (earlier && mockWorkflows.some(workflow => workflow.id === earlier)) {
+    mockWorkflows = mockWorkflows.map(workflow => workflow.id === earlier
+      ? { ...workflow, definition: { ...structuredClone(source.definition), alwaysAllow: [] }, updatedAt: stamp }
+      : workflow);
+    return { workflowId: earlier, teamOwnerId: team.id, teamName: team.name };
+  }
+  const id = `wf-shared-${Math.random().toString(36).slice(2, 10)}`;
+  mockSharedFrom.set(`${team.id}/${workflowId}`, id);
   mockWorkflows = [...mockWorkflows, {
     id, enabled: false, disabledReason: "synced", revisionId: `${id}-r1`, revision: 1, approved: false, approvedAt: null,
-    approvedByMe: false, myAlwaysAllow: [], owner: { id: team.id, kind: team.kind, name: team.name }, readOnly: team.role === "member",
+    approvedByMe: false, myAlwaysAllow: [], owner: { id: team.id, kind: team.kind, name: team.name }, readOnly: false,
     definition: { ...structuredClone(source.definition), alwaysAllow: [] }, createdAt: stamp, updatedAt: stamp,
   }];
   return { workflowId: id, teamOwnerId: team.id, teamName: team.name };
@@ -2425,7 +2440,9 @@ export const mockWorkflowApi = {
     return { workflow: structuredClone(next) };
   },
   remove(workflowId: string): void {
-    if (mockRequireWorkflow(workflowId).owner) throw new Error("A team's workflow cannot be deleted here. Turn it off, or leave the team.");
+    // A team's workflow is deleted for the team, by a person who may write it.
+    const workflow = mockRequireWorkflow(workflowId);
+    if (workflow.owner && workflow.readOnly !== false) throw new Error("This workflow is shared by a team, so it cannot be deleted here. Turn it off, or leave the team.");
     mockWorkflows = mockWorkflows.filter(workflow => workflow.id !== workflowId);
     mockWorkflowRuns = mockWorkflowRuns.filter(run => run.workflowId !== workflowId);
   },

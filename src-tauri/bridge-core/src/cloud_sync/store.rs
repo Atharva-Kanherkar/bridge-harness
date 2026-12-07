@@ -951,17 +951,15 @@ pub(crate) fn shared_owners(db: &Connection, person_id: &str) -> Result<Vec<Stri
 }
 
 /// Whether this install holds anything a team or organization owns for
-/// `person_id`, or any shared copy at all: the owners `/me` listed for them,
-/// mirrored shared records, and shared memories, rules and workflows. Only
-/// then does a pass with every collection off still ask `/me`, so a departed
-/// owner's data goes; someone who never joined a team makes no request.
+/// `person_id`: an owner `/me` listed for them, or one they synced. Every
+/// mirrored record, shared memory, rule and workflow belongs to such an
+/// owner, and `drop_departed` clears only those, so only then does a pass
+/// with every collection off still ask `/me`. Someone who never joined a
+/// team makes no request, whatever another person left on this Mac.
 pub(crate) fn has_team_data(db: &Connection, person_id: &str) -> Result<bool, BridgeError> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sync_state WHERE person_id = ?1 AND owner_kind IN ('team', 'org'))
-             OR EXISTS(SELECT 1 FROM sync_owners WHERE person_id = ?1 AND kind IN ('team', 'org'))
-             OR EXISTS(SELECT 1 FROM sync_shared_records)
-             OR EXISTS(SELECT 1 FROM memory_records WHERE cloud_owner_id IS NOT NULL)
-             OR EXISTS(SELECT 1 FROM workflows WHERE cloud_owner_id IS NOT NULL)",
+             OR EXISTS(SELECT 1 FROM sync_owners WHERE person_id = ?1 AND kind IN ('team', 'org'))",
         [person_id],
         |row| row.get(0),
     )?)
