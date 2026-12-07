@@ -27,6 +27,7 @@ pub mod analytics;
 pub mod attention;
 pub mod attention_presence;
 pub mod attention_wait;
+pub mod auto_run;
 pub mod api;
 pub mod apps;
 pub mod app_preferences;

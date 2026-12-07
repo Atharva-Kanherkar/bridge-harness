@@ -416,10 +416,19 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// complete, ask, activity, assists, work sessions, history, the dashboard
 /// overview and the harness connectors). Additive: a 1.86 client still pairs
 /// and never calls them; a 1.86 daemon refuses a 1.87 client.
+///
+/// **1.88 adds Auto mode plan-approval gate**: optional `autoMode` on chat
+/// creation, `autoMode` / `autoRunState` / `autoNonInteractive` on `Session`,
+/// and `sessions/approve_auto_plan`, `sessions/revise_auto_plan`, and
+/// `sessions/cancel_auto_run`. Additive: a 1.87 client pairs and never calls
+/// them; a 1.87 daemon refuses a 1.88 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: EVERYWHERE_MINOR,
+    minor: AUTO_PLAN_GATE_MINOR,
 };
+
+/// The first minor with Auto mode plan-approval gate methods.
+pub const AUTO_PLAN_GATE_MINOR: u32 = 88;
 
 /// The first minor with the `everywhere/*` methods.
 pub const EVERYWHERE_MINOR: u32 = 87;
@@ -1049,8 +1058,19 @@ mod tests {
     #[test]
     fn everywhere_is_additive() {
         let current = ProtocolVersion { major: 1, minor: EVERYWHERE_MINOR };
-        assert_eq!(PROTOCOL_VERSION, current);
+        assert!(PROTOCOL_VERSION.accepts(current));
         for minor in [80, 81, 82, 83, WORKFLOW_IMPORT_MINOR, FACTORY_MINOR, FACTORY_SANDBOX_MINOR] {
+            let before = ProtocolVersion { major: 1, minor };
+            assert!(current.accepts(before));
+            assert!(!before.accepts(current));
+        }
+    }
+
+    #[test]
+    fn auto_plan_gate_is_additive() {
+        let current = ProtocolVersion { major: 1, minor: AUTO_PLAN_GATE_MINOR };
+        assert_eq!(PROTOCOL_VERSION, current);
+        for minor in [FACTORY_MINOR, FACTORY_SANDBOX_MINOR, EVERYWHERE_MINOR] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(current.accepts(before));
             assert!(!before.accepts(current));

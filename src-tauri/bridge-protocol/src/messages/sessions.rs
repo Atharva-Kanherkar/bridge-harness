@@ -439,6 +439,9 @@ pub struct CreateChatParams {
     /// system prompt; absent is an ordinary chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
+    /// Start the chat in Auto mode (plan-approval gate before execution).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_mode: Option<bool>,
 }
 
 /// Create a direct chat with an exact identity result for concurrent clients.
@@ -591,6 +594,9 @@ pub struct CreateWorkspaceSessionParams {
     /// Selected model for a direct workspace chat. Ignored for orchestrators.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Start the session in Auto mode (plan-approval gate before execution).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_mode: Option<bool>,
 }
 
 /// The session kind chosen when a workspace chat is created. Fixed for the
@@ -600,6 +606,55 @@ pub struct CreateWorkspaceSessionParams {
 pub enum WorkspaceSessionKind {
     Orchestrator,
     Direct,
+}
+
+/// Proposed plan and verification checklist produced by an Auto mode chat
+/// before any mutating work begins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoPlanProposal {
+    pub plan_id: String,
+    pub summary: String,
+    pub steps: Vec<String>,
+    pub verification_checklist: Vec<String>,
+    pub revision: u32,
+    pub execution_mode: WorkspaceSessionKind,
+}
+
+/// `sessions/approve_auto_plan`: approve the active proposed plan for an Auto
+/// mode chat and transition it to an unattended run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApproveAutoPlanParams {
+    pub session_id: String,
+    pub plan_id: String,
+}
+
+/// `sessions/revise_auto_plan`: request changes to the active proposed plan in
+/// an Auto mode chat, producing a new revision awaiting approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviseAutoPlanParams {
+    pub session_id: String,
+    pub plan_id: String,
+    pub feedback: String,
+}
+
+/// `sessions/cancel_auto_run`: cancel an active Auto mode chat run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CancelAutoRunParams {
+    pub session_id: String,
+}
+
+/// Response returned by Auto plan lifecycle mutations (`approve_auto_plan`,
+/// `revise_auto_plan`, `cancel_auto_run`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoRunActionResult {
+    pub session: Session,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<AutoPlanProposal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1229,7 +1284,7 @@ mod tests {
 
     #[test]
     fn session_params_round_trip_and_omit_absent_options() {
-        let create = CreateChatParams { harness: HarnessId::parse("codex").unwrap(), model: None, title: None, purpose: None };
+        let create = CreateChatParams { harness: HarnessId::parse("codex").unwrap(), model: None, title: None, purpose: None, auto_mode: None };
         let wire = serde_json::to_value(&create).unwrap();
         assert_eq!(wire, json!({"harness": "codex"}), "absent options stay off the wire");
         assert_eq!(round_trip(&create), create);
@@ -1266,6 +1321,7 @@ mod tests {
             kind: None,
             harness: None,
             model: None,
+            auto_mode: None,
         };
         assert_eq!(
             serde_json::to_value(&session).unwrap(),
@@ -1277,9 +1333,34 @@ mod tests {
             kind: Some(WorkspaceSessionKind::Direct),
             harness: Some(HarnessId::parse("codex").unwrap()),
             model: Some("gpt-5".into()),
+            auto_mode: None,
         };
         assert_eq!(serde_json::to_value(&direct).unwrap(), json!({"workspaceId": "w-1", "kind": "direct", "harness": "codex", "model": "gpt-5"}));
         assert_eq!(round_trip(&direct), direct);
+        let auto = CreateWorkspaceSessionParams { auto_mode: Some(true), ..direct };
+        assert_eq!(serde_json::to_value(&auto).unwrap()["autoMode"], json!(true));
+        assert_eq!(round_trip(&auto), auto);
+        let proposal = AutoPlanProposal {
+            plan_id: "plan-1".into(),
+            summary: "Add feature".into(),
+            steps: vec!["Inspect files".into(), "Write code".into()],
+            verification_checklist: vec!["Run tests".into()],
+            revision: 1,
+            execution_mode: WorkspaceSessionKind::Direct,
+        };
+        assert_eq!(round_trip(&proposal), proposal);
+        assert_eq!(
+            round_trip(&ApproveAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into() }),
+            ApproveAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into() }
+        );
+        assert_eq!(
+            round_trip(&ReviseAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into(), feedback: "Add unit test".into() }),
+            ReviseAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into(), feedback: "Add unit test".into() }
+        );
+        assert_eq!(
+            round_trip(&CancelAutoRunParams { session_id: "s-1".into() }),
+            CancelAutoRunParams { session_id: "s-1".into() }
+        );
         assert!(serde_json::from_value::<CreateWorkspaceSessionParams>(json!({"workspaceId": "w-1", "kind": "worker"})).is_err());
         let activate =
             ActivateSessionEntryParams { session_id: "s-1".into(), entry_id: "e-9".into() };

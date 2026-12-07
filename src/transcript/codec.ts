@@ -39,6 +39,71 @@ function objectValue(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
+function stringListValue(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0);
+}
+
+function decodeAutoPlanEvent(
+  kind: string,
+  envelope: TranscriptEnvelope,
+  data: Record<string, unknown>,
+  title: string | undefined,
+  text: string,
+  status: string | undefined,
+): TranscriptEvent | null {
+  if (kind === "auto.plan_proposed") {
+    const planId = stringValue(data.planId) ?? envelope.itemId?.replace(/^auto-plan:/, "") ?? `plan-${envelope.sequence || envelope.eventId}`;
+    const revision = numberValue(data.revision) ?? 1;
+    const summary = stringValue(data.summary) ?? text;
+    const executionMode = data.executionMode === "direct" ? "direct" : "orchestrator";
+    return {
+      type: "auto.plan_proposed",
+      envelope,
+      planId,
+      previousPlanId: stringValue(data.previousPlanId),
+      title: title ?? `Plan & checklist (v${revision})`,
+      summary,
+      steps: stringListValue(data.steps),
+      verificationChecklist: stringListValue(data.verificationChecklist),
+      revision,
+      executionMode,
+      feedback: stringValue(data.feedback),
+      status: status ?? "pending",
+    };
+  }
+  if (kind === "auto.plan_approved") {
+    const planId = stringValue(data.planId) ?? envelope.itemId?.replace(/^auto-plan:/, "") ?? "";
+    if (!planId) return null;
+    const revision = numberValue(data.revision);
+    const executionMode = data.executionMode === "direct"
+      ? "direct"
+      : data.executionMode === "orchestrator"
+        ? "orchestrator"
+        : undefined;
+    return {
+      type: "auto.plan_approved",
+      envelope,
+      planId,
+      revision,
+      executionMode,
+      nonInteractive: data.nonInteractive !== false,
+      title: title ?? (revision ? `Plan v${revision} approved` : "Plan approved"),
+      text: text || "Approved by human. Running end-to-end with no further prompts.",
+    };
+  }
+  if (kind === "auto.run_cancelled") {
+    return {
+      type: "auto.run_cancelled",
+      envelope,
+      planId: stringValue(data.planId) ?? envelope.itemId?.replace(/^auto-plan:/, ""),
+      title: title ?? "Auto run cancelled",
+      text: text || "Auto run was cancelled.",
+    };
+  }
+  return null;
+}
+
 function numberValue(value: unknown): number | undefined {
   if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
   if (typeof value === "string" && value.trim()) {
@@ -307,6 +372,8 @@ export function normalizeAgentEvent(raw: AgentEvent): TranscriptEvent {
     const surface = surfaceFor(kind, data);
     return { type: "tool.progress", envelope, surface, title, outputDelta: text, status, tool: tool(surface) };
   }
+  const autoPlan = decodeAutoPlanEvent(kind, envelope, data, title, text, status);
+  if (autoPlan) return autoPlan;
   if (kind.startsWith("plan.")) {
     return { type: "plan.updated", envelope, title: title ?? "Plan", text, status };
   }
@@ -759,6 +826,8 @@ export function normalizeSessionEntry(entry: SessionEntry): TranscriptEvent | nu
   if (kind.startsWith("artifact.")) {
     return { type: "artifact.ready", envelope, title, text: body, status };
   }
+  const autoPlan = decodeAutoPlanEvent(kind, envelope, flat, title, body, status);
+  if (autoPlan) return autoPlan;
   if (kind === "plan.updated" || kind.startsWith("plan.")) {
     return { type: "plan.updated", envelope, title, text: body, status };
   }

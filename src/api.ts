@@ -35,6 +35,7 @@ import { daemonCallStamp, getDaemonConnection, reportDaemonCallFailure, reportDa
 import { asWireKind, readWireKind } from "./transcript/wire";
 import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
+import type { AutoPlanProposal, AutoRunActionResult } from "./types";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
 import type { ApiKeysSnapshot, ChatApiKey, SaveApiKeyParams, SavedApiKey } from "./types";
@@ -1703,6 +1704,8 @@ function snapshot() { return structuredClone(mockState); }
 let mockArchivedProjects: { workspace: BridgeState["workspaces"][number]; archivedAt: string; chats: number; sessions: BridgeState["sessions"] }[] = [];
 function emitState() { stateListeners.forEach(listener => listener()); }
 function emitMemoryChanged(scopeKey: string) { memoryListeners.forEach(listener => listener({ scopeKey })); }
+const mockAutoPlans = new Map<string, AutoPlanProposal>();
+
 function appendAgent(sessionId: string, kind: string, fields: Partial<AgentEvent> = {}) {
   const event = agentEvent(nextEventId++, sessionId, kind, fields);
   // After the stored history too, as the core's log is: a demo chat's forest
@@ -2506,7 +2509,7 @@ export const bridgeApi = {
     const settings = mockResolveSettings(mockState,mockHealth.adapters,mockConfigState.agents,params);
     const id=crypto.randomUUID();
     if (params.toolSelection) mockSaveFirstToolChoice(id,settings.model,params.toolSelection);
-    mockState.sessions.push({ id, workspaceId: params.workspaceId ?? null, harness: settings.model.harness, label: settings.target.kind === "direct" ? "Chat" : "Orchestrator", status: "idle", startedAt:null, endedAt:null, contextPercent:null,usagePercent:null,metricSource:"estimated",providerSessionId:null,activeTurnId:null,model:settings.model.model ?? null,account:normalizeAccount(settings.model.harness,settings.model.account),effort:settings.effort,requestedTier:"standard",restorationMode:"fresh",continuationFidelity:"native",title:params.title ?? null,kind:settings.target.kind === "direct" ? "direct" : "orchestrator",cwd:settings.createWorktree ? `/tmp/bridge/worktrees/${id}` : mockState.workspaces.find(w=>w.id===params.workspaceId)?.path ?? null });
+    mockState.sessions.push({ id, workspaceId: params.workspaceId ?? null, harness: settings.model.harness, label: settings.target.kind === "direct" ? "Chat" : "Orchestrator", status: "idle", startedAt:null, endedAt:null, contextPercent:null,usagePercent:null,metricSource:"estimated",providerSessionId:null,activeTurnId:null,model:settings.model.model ?? null,account:normalizeAccount(settings.model.harness,settings.model.account),effort:settings.effort,requestedTier:"standard",restorationMode:"fresh",continuationFidelity:"native",title:params.title ?? null,kind:settings.target.kind === "direct" ? "direct" : "orchestrator",cwd:settings.createWorktree ? `/tmp/bridge/worktrees/${id}` : mockState.workspaces.find(w=>w.id===params.workspaceId)?.path ?? null, ...(params.autoMode ? { autoMode: true, autoRunState: "planning" as const } : {}) });
     const configuration={revision:1,settings};mockSessionSettings.set(id,configuration);emitState();return {sessionId:id,state:snapshot(),configuration};
   },
   createConfiguredChatSession: async (params: CreateConfiguredChatParams): Promise<ConfiguredChatSessionResult> => {
@@ -4614,10 +4617,10 @@ export const bridgeApi = {
     mockState.workspaces.push({ id, projectId: null, city: null, title, branch: null, path: null, status: "idle", dirtyFiles: 0, additions: 0, deletions: 0, createdAt: new Date().toISOString() });
     emitState(); return snapshot();
   },
-  createChat: async (harness: Harness, model: string | null, title: string | null, purpose?: "storage" | "notes"): Promise<BridgeState> => {
-    if (hasBackend()) return call("sessions/create_chat", purpose ? { harness, model, title, purpose } : { harness, model, title });
+  createChat: async (harness: Harness, model: string | null, title: string | null, purpose?: "storage" | "notes", autoMode?: boolean): Promise<BridgeState> => {
+    if (hasBackend()) return call("sessions/create_chat", { harness, model, title, ...(purpose ? { purpose } : {}), ...(autoMode ? { autoMode } : {}) });
     const id = crypto.randomUUID();
-    mockState.sessions.push({ id, workspaceId: null, harness, label: title || "New chat", status: "idle", startedAt: null, endedAt: null, contextPercent: null, usagePercent: null, metricSource: "estimated", providerSessionId: null, activeTurnId: null, model, requestedTier: "fast", restorationMode: "fresh", continuationFidelity: "native", title, kind: "direct", cwd: null }); emitState(); return snapshot();
+    mockState.sessions.push({ id, workspaceId: null, harness, label: title || "New chat", status: "idle", startedAt: null, endedAt: null, contextPercent: null, usagePercent: null, metricSource: "estimated", providerSessionId: null, activeTurnId: null, model, requestedTier: "fast", restorationMode: "fresh", continuationFidelity: "native", title, kind: "direct", cwd: null, ...(autoMode ? { autoMode: true, autoRunState: "planning" as const } : {}) }); emitState(); return snapshot();
   },
   createAsideChat: async (sourceSessionId: string, harness: Harness, model: string | null, title: string | null): Promise<CreateAsideChatResult> => {
     if (hasBackend()) return call("sessions/create_aside_chat", { sourceSessionId, harness, model, title });
@@ -4654,13 +4657,13 @@ export const bridgeApi = {
       fidelity: "projected_at_boundary",
     };
   },
-  createWorkspaceSession: async (workspaceId: string, createWorktree = false, kind: WorkspaceSessionKind = "orchestrator", harness?: Harness, model?: string | null): Promise<BridgeState> => {
-    if (hasBackend()) return call("sessions/create_workspace_session", { workspaceId, createWorktree, kind, harness, model });
+  createWorkspaceSession: async (workspaceId: string, createWorktree = false, kind: WorkspaceSessionKind = "orchestrator", harness?: Harness, model?: string | null, autoMode?: boolean): Promise<BridgeState> => {
+    if (hasBackend()) return call("sessions/create_workspace_session", { workspaceId, createWorktree, kind, harness, model, ...(autoMode ? { autoMode } : {}) });
     const id = crypto.randomUUID();
     const workspace = mockState.workspaces.find(item => item.id === workspaceId);
     if (createWorktree && !workspace?.projectId) throw new Error("Connect a Git repository before creating an isolated worktree");
     const cwd = createWorktree ? `/tmp/bridge/worktrees/${id}` : workspace?.path ?? null;
-    mockState.sessions.push({ id, workspaceId, harness: kind === "direct" ? harness ?? "codex" : "codex", label: kind === "direct" ? "Chat" : "Orchestrator", status: "idle", startedAt: null, endedAt: null, contextPercent: null, usagePercent: null, metricSource: "estimated", providerSessionId: null, activeTurnId: null, model: kind === "direct" ? model ?? null : null, requestedTier: "fast", restorationMode: "fresh", continuationFidelity: "native", title: null, kind, cwd }); emitState(); return snapshot();
+    mockState.sessions.push({ id, workspaceId, harness: kind === "direct" ? harness ?? "codex" : "codex", label: kind === "direct" ? "Chat" : "Orchestrator", status: "idle", startedAt: null, endedAt: null, contextPercent: null, usagePercent: null, metricSource: "estimated", providerSessionId: null, activeTurnId: null, model: kind === "direct" ? model ?? null : null, requestedTier: "fast", restorationMode: "fresh", continuationFidelity: "native", title: null, kind, cwd, ...(autoMode ? { autoMode: true, autoRunState: "planning" as const } : {}) }); emitState(); return snapshot();
   },
   /** `account` is an extra sign-in's id, or the harness id for the user's own
    *  login; omitted keeps the chat's account on the same harness. */
@@ -4791,8 +4794,101 @@ export const bridgeApi = {
       emitState();
       return { disposition: "steeredActiveTurn", interceptions: [] };
     }
+    if (session.autoMode && (session.autoRunState === "planning" || session.autoRunState === "awaiting_plan_approval")) {
+      const prev = mockAutoPlans.get(sessionId);
+      const revision = (prev?.revision ?? 0) + 1;
+      const executionMode: WorkspaceSessionKind = session.kind === "direct" ? "direct" : "orchestrator";
+      const proposal: AutoPlanProposal = {
+        planId: `mock-plan-${nextEventId}`,
+        summary: prev ? `${prev.summary} (updated)` : text.trim(),
+        steps: executionMode === "direct"
+          ? ["Inspect the repository with the selected harness", "Implement the change and self-review", "Run automated verification and collect proof"]
+          : ["Inspect the repository and break down tasks", "Delegate build, review, and QA to available Bridge subagents", "Aggregate verification checks and collect proof"],
+        verificationChecklist: ["Build succeeds cleanly", "Automated tests pass", "Diff matches the approved scope"],
+        revision,
+        executionMode,
+      };
+      mockAutoPlans.set(sessionId, proposal);
+      session.autoRunState = "awaiting_plan_approval";
+      appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text });
+      appendAgent(sessionId, "auto.plan_proposed", {
+        itemId: `auto-plan:${proposal.planId}`,
+        role: "assistant",
+        title: `Plan & checklist (v${revision})`,
+        status: "pending",
+        text: proposal.summary,
+        data: { ...proposal, ...(prev ? { previousPlanId: prev.planId, feedback: text.trim() } : {}) },
+      });
+      emitState();
+      return { disposition: "startedNewTurn", interceptions: [] };
+    }
     await bridgeApi.sendTurn(sessionId, text);
     return { disposition: "startedNewTurn", interceptions: [] };
+  },
+  approveAutoPlan: async (sessionId: string, planId: string): Promise<AutoRunActionResult> => {
+    if (hasBackend()) return call("sessions/approve_auto_plan", { sessionId, planId });
+    const session = mockState.sessions.find(item => item.id === sessionId);
+    if (!session || !session.autoMode) throw new Error("Session is not an Auto mode chat");
+    const proposal = mockAutoPlans.get(sessionId);
+    if (!proposal || proposal.planId !== planId) throw new Error("Plan proposal is stale or missing");
+    session.autoRunState = "running";
+    session.autoNonInteractive = true;
+    appendAgent(sessionId, "auto.plan_approved", {
+      itemId: `auto-plan:${proposal.planId}`,
+      role: "assistant",
+      title: `Plan v${proposal.revision} approved`,
+      status: "approved",
+      text: "Approved by human. Running end-to-end with no further prompts.",
+      data: { planId: proposal.planId, revision: proposal.revision, executionMode: proposal.executionMode, nonInteractive: true },
+    });
+    emitState();
+    // As the core does: the approved plan is the first turn of the run.
+    await bridgeApi.sendTurn(sessionId, `Carry out this approved plan end to end.\n\nGoal:\n${proposal.summary}\n\nPlan:\n${proposal.steps.map((step, index) => `${index + 1}. ${step}`).join("\n")}`);
+    return { session: structuredClone(session), proposal: structuredClone(proposal) };
+  },
+  reviseAutoPlan: async (sessionId: string, planId: string, feedback: string): Promise<AutoRunActionResult> => {
+    if (hasBackend()) return call("sessions/revise_auto_plan", { sessionId, planId, feedback });
+    const session = mockState.sessions.find(item => item.id === sessionId);
+    if (!session || !session.autoMode) throw new Error("Session is not an Auto mode chat");
+    const prev = mockAutoPlans.get(sessionId);
+    if (!prev || prev.planId !== planId) throw new Error("Plan proposal is stale or missing");
+    const trimmed = feedback.trim();
+    if (!trimmed) throw new Error("Revision feedback cannot be empty");
+    const proposal: AutoPlanProposal = {
+      ...prev,
+      planId: `mock-plan-${nextEventId}`,
+      revision: prev.revision + 1,
+    };
+    mockAutoPlans.set(sessionId, proposal);
+    session.autoRunState = "awaiting_plan_approval";
+    appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text: trimmed });
+    appendAgent(sessionId, "auto.plan_proposed", {
+      itemId: `auto-plan:${proposal.planId}`,
+      role: "assistant",
+      title: `Plan & checklist (v${proposal.revision})`,
+      status: "pending",
+      text: proposal.summary,
+      data: { ...proposal, previousPlanId: prev.planId, feedback: trimmed },
+    });
+    emitState();
+    return { session: structuredClone(session), proposal: structuredClone(proposal) };
+  },
+  cancelAutoRun: async (sessionId: string): Promise<AutoRunActionResult> => {
+    if (hasBackend()) return call("sessions/cancel_auto_run", { sessionId });
+    const session = mockState.sessions.find(item => item.id === sessionId);
+    if (!session || !session.autoMode) throw new Error("Session is not an Auto mode chat");
+    const proposal = mockAutoPlans.get(sessionId) ?? null;
+    session.autoRunState = "cancelled";
+    appendAgent(sessionId, "auto.run_cancelled", {
+      itemId: proposal ? `auto-plan:${proposal.planId}` : `auto-run:${sessionId}`,
+      role: "system",
+      title: "Auto run cancelled",
+      status: "cancelled",
+      text: "Auto run was cancelled.",
+      data: proposal ? { planId: proposal.planId } : {},
+    });
+    emitState();
+    return { session: structuredClone(session), proposal: proposal ? structuredClone(proposal) : null };
   },
   voiceCapabilities: (sessionId?: string): Promise<VoiceCapabilitiesResult> => hasBackend()
     ? call("voice/voice_capabilities", { sessionId })

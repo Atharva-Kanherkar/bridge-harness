@@ -485,7 +485,7 @@ pub fn dispatch(
         }
         MethodName::CreateChat => {
             let p: wire::CreateChatParams = decode(method, params)?;
-            reply(api::create_chat(core, &p.harness.into(), p.model.as_deref(), p.title.as_deref(), p.purpose.as_deref()))
+            reply(api::create_chat_with_auto(core, &p.harness.into(), p.model.as_deref(), p.title.as_deref(), p.purpose.as_deref(), p.auto_mode.unwrap_or(false)))
         }
         MethodName::CreateAsideChat => {
             let p: wire::CreateAsideChatParams = decode(method, params)?;
@@ -494,13 +494,14 @@ pub fn dispatch(
         MethodName::CreateWorkspaceSession => {
             let p: wire::CreateWorkspaceSessionParams = decode(method, params)?;
             let direct_harness = p.harness.map(Into::into);
-            reply(api::create_workspace_session_with_model(
+            reply(api::create_workspace_session_with_options(
                 core,
                 &p.workspace_id,
                 p.create_worktree.unwrap_or(false),
                 p.kind.unwrap_or(wire::WorkspaceSessionKind::Orchestrator),
                 direct_harness.as_ref(),
                 p.model.as_deref(),
+                p.auto_mode.unwrap_or(false),
             ))
         }
         MethodName::StartSession => {
@@ -538,6 +539,18 @@ pub fn dispatch(
         MethodName::SubmitInput => {
             let p: wire::SubmitInputParams = decode(method, params)?;
             reply(api::submit_input_with_preference(core, p.session_id, p.text, p.attachments.unwrap_or_default(), p.active_turn_input))
+        }
+        MethodName::ApproveAutoPlan => {
+            let p: wire::ApproveAutoPlanParams = decode(method, params)?;
+            reply(api::approve_auto_plan(core, &p.session_id, &p.plan_id))
+        }
+        MethodName::ReviseAutoPlan => {
+            let p: wire::ReviseAutoPlanParams = decode(method, params)?;
+            reply(api::revise_auto_plan(core, &p.session_id, &p.plan_id, &p.feedback))
+        }
+        MethodName::CancelAutoRun => {
+            let p: wire::CancelAutoRunParams = decode(method, params)?;
+            reply(api::cancel_auto_run(core, &p.session_id))
         }
         MethodName::VoiceCapabilities => { let p: wire::VoiceCapabilitiesParams = decode(method, params)?; reply(api::voice_capabilities(core, p)) }
         MethodName::VoiceStart => { let p: wire::VoiceStartParams = decode(method, params)?; reply(api::voice_start(core, p)) }

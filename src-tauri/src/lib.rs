@@ -1752,14 +1752,14 @@ async fn save_app_preferences(values: bridge_protocol::messages::AppPreferenceVa
 #[tauri::command]
 async fn resolve_chat_settings(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:Option<bridge_protocol::messages::ChatDefaultsRevision>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ResolvedChatSettings, BridgeError> { api::resolve_chat_settings(state.inner(),&bridge_protocol::messages::ResolveChatSettingsParams {workspace_id,overrides,expected_revision}) }
 #[tauri::command]
-async fn create_configured_chat(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatResult, BridgeError> {
+async fn create_configured_chat(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatResult, BridgeError> {
     let core=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
 #[tauri::command]
-async fn create_configured_chat_session(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatSessionResult, BridgeError> {
+async fn create_configured_chat_session(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatSessionResult, BridgeError> {
     let core=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat_session(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat_session(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
 #[tauri::command]
 async fn get_chat_settings(session_id:String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ChatSessionSettings, BridgeError> { api::get_chat_settings(state.inner(),&session_id) }
@@ -2898,9 +2898,47 @@ async fn create_chat(
     model: Option<String>,
     title: Option<String>,
     purpose: Option<String>,
+    auto_mode: Option<bool>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<BridgeState, BridgeError> {
-    api::create_chat(state.inner(), &harness, model.as_deref(), title.as_deref(), purpose.as_deref())
+    api::create_chat_with_auto(
+        state.inner(),
+        &harness,
+        model.as_deref(),
+        title.as_deref(),
+        purpose.as_deref(),
+        auto_mode.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+async fn approve_auto_plan(
+    session_id: String,
+    plan_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::AutoRunActionResult, BridgeError> {
+    // Approval starts the provider, which can take a while: keep it on the
+    // blocking pool, as a chat start is.
+    let core = state.inner().clone();
+    blocking("Auto plan approval", move || api::approve_auto_plan(&core, &session_id, &plan_id)).await
+}
+
+#[tauri::command]
+async fn revise_auto_plan(
+    session_id: String,
+    plan_id: String,
+    feedback: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::AutoRunActionResult, BridgeError> {
+    api::revise_auto_plan(state.inner(), &session_id, &plan_id, &feedback)
+}
+
+#[tauri::command]
+async fn cancel_auto_run(
+    session_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::AutoRunActionResult, BridgeError> {
+    api::cancel_auto_run(state.inner(), &session_id)
 }
 
 /// Create a direct chat and return the exact identity committed by this call.
@@ -2952,15 +2990,16 @@ async fn create_workspace_session(
     kind: Option<bridge_core::sessions::WorkspaceSessionKind>,
     harness: Option<Harness>,
     model: Option<String>,
+    auto_mode: Option<bool>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<BridgeState, BridgeError> {
     // Worktree creation shells out to Git; keep it on the blocking pool.
     let core = state.inner().clone();
     blocking("Worktree creation", move || {
-        api::create_workspace_session_with_model(
+        api::create_workspace_session_with_options(
             &core, &workspace_id, create_worktree.unwrap_or(false),
             kind.unwrap_or(bridge_core::sessions::WorkspaceSessionKind::Orchestrator),
-            harness.as_ref(), model.as_deref(),
+            harness.as_ref(), model.as_deref(), auto_mode.unwrap_or(false),
         )
     })
     .await
@@ -5113,6 +5152,9 @@ pub fn run() -> i32 {
             record_client_latency,
             send_turn,
             submit_input,
+            approve_auto_plan,
+            revise_auto_plan,
+            cancel_auto_run,
             voice_capabilities,
             voice_start,
             voice_append,

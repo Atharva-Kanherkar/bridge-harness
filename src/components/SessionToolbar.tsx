@@ -44,6 +44,8 @@ export type SessionToolbarProps = {
   tierLabel?: string | null;
   /** Right-edge cluster beyond the window controls. */
   actions?: ReactNode;
+  /** Optional centered control (e.g. locked Normal | Auto mode pill on Auto sessions). */
+  center?: ReactNode;
   /** Leading cluster, before the title: the panel toggle and history chevrons
    * the sidebar header owns while it is on screen. Desktop only — below `sm`
    * the drawer's own "Open navigation" button is the way in. */
@@ -95,6 +97,7 @@ export function SessionToolbar({
   modelControl,
   tierLabel,
   actions,
+  center,
   leading,
   sidebarHidden = false,
   navOpen = false,
@@ -127,7 +130,7 @@ export function SessionToolbar({
         // A container, because the strip's room is the window minus the
         // sidebar: viewport breakpoints kept the trail chip on screen while
         // the title beside it had already collapsed to a single letter.
-        "@container/toolbar flex h-11 shrink-0 select-none items-center gap-2 border-b border-border pr-4 sm:pr-6",
+        "@container/toolbar relative flex h-11 shrink-0 select-none items-center gap-2 border-b border-border pr-4 sm:pr-6",
         sidebarHidden ? "u-traffic-inset pl-24" : "pl-4 sm:pl-6",
       )}
       // The window has no native titlebar, so this strip is the grab handle:
@@ -154,6 +157,12 @@ export function SessionToolbar({
         <h1 className="truncate text-ui font-semibold leading-4 text-foreground">{title}</h1>
         {projectName && <p className="truncate text-caption leading-4 text-muted-foreground">{projectName}</p>}
       </div></Tip>
+
+      {center && (
+        <div className="hidden shrink-0 items-center justify-center @min-[540px]/toolbar:flex">
+          {center}
+        </div>
+      )}
 
       {trail && onOpenTrail && (
         <TrailPeek

@@ -33,6 +33,7 @@ pub(super) fn create_params(
         expected_revision: settings.revision,
         title: None,
         tool_selection: None,
+        auto_mode: None,
     })
 }
 

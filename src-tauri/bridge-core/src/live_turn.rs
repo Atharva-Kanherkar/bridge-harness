@@ -13421,6 +13421,16 @@ fn submit_input_internal(
     if text.trim().is_empty() && attachments.is_empty() {
         return Err(BridgeError::Invalid("Message cannot be empty".into()));
     }
+    // Auto mode chats produce or revise a persisted plan card without booting
+    // a provider runtime, running mutating tools, or launching a sandbox until
+    // the human clicks Approve & Run.
+    if crate::auto_run::handle_submit_input(core, &session_id, &text, !attachments.is_empty())? {
+        return Ok(wire::SubmitInputResult {
+            disposition: wire::InputDisposition::StartedNewTurn,
+            queued_input_id: None,
+            interceptions: Vec::new(),
+        });
+    }
     // A user who can watch a worker go down the wrong path has to be able to say
     // so. The old blanket refusal made the worker focus view read-only, which
     // meant the only person who could see the mistake was the only one who could

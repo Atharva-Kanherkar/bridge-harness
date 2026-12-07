@@ -223,6 +223,7 @@ fn create_chat(core: &Arc<BridgeCore>, target: &Target) -> Result<String, String
         expected_revision: ChatDefaultsRevision::default(),
         title: Some(format!("Early compaction eval, {}", target.harness)),
         tool_selection: None,
+        auto_mode: None,
     };
     let deadline = Instant::now() + CREATE_LIMIT;
     loop {
