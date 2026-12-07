@@ -40,6 +40,8 @@ struct FakeMsb {
     create_times_out: bool,
     /// `msb remove` fails with this stderr.
     remove_fails_with: Option<String>,
+    /// The `MSB_HOME` this msb reports.
+    home: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy)]
@@ -83,7 +85,7 @@ impl Blocker {
 impl FakeMsb {
     fn new(root: PathBuf) -> Self {
         std::fs::create_dir_all(&root).unwrap();
-        Self { root, calls: Mutex::default(), removed: Mutex::default(), fail_on: None, doctor_ok: true, blocker: Arc::default(), stat_broken: false, copy_as: Mutex::default(), fail_with: None, create_times_out: false, remove_fails_with: None }
+        Self { root, calls: Mutex::default(), removed: Mutex::default(), fail_on: None, doctor_ok: true, blocker: Arc::default(), stat_broken: false, copy_as: Mutex::default(), fail_with: None, create_times_out: false, remove_fails_with: None, home: None }
     }
 
     fn vm_dir(&self, name: &str) -> PathBuf {
@@ -199,6 +201,10 @@ impl FakeMsb {
 }
 
 impl MsbCli for FakeMsb {
+    fn msb_home(&self) -> Option<PathBuf> {
+        self.home.clone()
+    }
+
     fn run(&self, call: MsbCall<'_>) -> std::io::Result<ProcessOutput> {
         let args = call.args.clone();
         self.calls.lock().unwrap().push(Call { args: args.clone(), env: call.env.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect() });
@@ -701,6 +707,22 @@ fn preflight_reports_each_state() {
     let doctor = report.checks.iter().find(|check| check.name == "msb_doctor").unwrap();
     assert!(!doctor.ok && doctor.detail.contains("/dev/kvm"), "{doctor:?}");
 
+    // A state directory too long for msb's sockets fails here, not at
+    // `msb create`.
+    let max = if cfg!(target_os = "macos") { 103 } else { 107 };
+    let mut deep = FakeMsb::new(dir.path().join("vms3"));
+    deep.home = Some(PathBuf::from(format!("/{}", "a".repeat(max - 52))));
+    let deep = provider(&Arc::new(deep));
+    let report = deep.preflight(&request).unwrap();
+    assert!(!report.available);
+    let socket = report.checks.iter().find(|check| check.name == "socket_path").unwrap();
+    assert!(!socket.ok && socket.detail.contains(MSB_HOME_ENV), "{socket:?}");
+    let error = deep.prepare(&task(None), &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap_err();
+    assert_eq!(error.code(), "provider_unavailable");
+    let mut fits = FakeMsb::new(dir.path().join("vms4"));
+    fits.home = Some(PathBuf::from(format!("/{}", "a".repeat(max - 53))));
+    assert!(provider(&Arc::new(fits)).preflight(&request).unwrap().available);
+
     let report = provider(&msb).preflight(&request).unwrap();
     assert!(report.available, "{report:?}");
     assert_eq!(report.version.as_deref(), Some("0.8.4"));
@@ -721,7 +743,7 @@ fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Optio
 
 #[test]
 fn the_state_dir_is_short_and_overridable() {
-    assert_eq!(default_state_dir(env(&[("HOME", "/Users/a")]), "0123456789abcdef"), Some(PathBuf::from("/Users/a/.bridge/microsandbox/01234567")));
+    assert_eq!(default_state_dir(env(&[("HOME", "/Users/a")]), "0123456789abcdef"), Some(PathBuf::from("/Users/a/.bridge/msb/012345")));
     assert_eq!(default_state_dir(env(&[("HOME", "/Users/a"), (MSB_HOME_ENV, "/tmp/m")]), "0123456789abcdef"), Some(PathBuf::from("/tmp/m")));
     assert_eq!(default_state_dir(env(&[]), "x"), None);
     assert_eq!(MicrosandboxConfig::from_env(env(&[(MSB_IMAGE_ENV, " python:3.12 ")])).image, "python:3.12");
@@ -748,8 +770,9 @@ fn process_msb_runs_with_an_isolated_environment() {
     assert!(out.success(), "{out:?}");
     let env = std::fs::read_to_string(dump.with_extension("env")).unwrap();
     let vars: std::collections::BTreeMap<&str, &str> = env.lines().filter_map(|line| line.split_once('=')).collect();
-    assert_eq!(vars["MSB_HOME"], state.join("home").to_string_lossy());
-    assert_eq!(vars["DOCKER_CONFIG"], state.join("docker").to_string_lossy());
+    assert_eq!(vars["MSB_HOME"], state.join("m").to_string_lossy());
+    assert_eq!(vars["DOCKER_CONFIG"], state.join("d").to_string_lossy());
+    assert_eq!(msb.msb_home(), Some(state.join("m")));
     assert_eq!(vars["HOME"], state.to_string_lossy());
     assert_eq!(vars["TOKEN"], SECRET);
     let allowed = ["PATH", "HOME", "TMPDIR", "MSB_HOME", "DOCKER_CONFIG", "TOKEN", "PWD", "SHLVL", "_", "OLDPWD"];
@@ -758,18 +781,18 @@ fn process_msb_runs_with_an_isolated_environment() {
     assert_eq!(std::fs::read_to_string(dump.with_extension("docker")).unwrap().trim(), "{}");
     assert!(!std::fs::read_to_string(dump.with_extension("args")).unwrap().contains(SECRET));
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    for private in [state.clone(), state.join("home"), state.join("docker")] {
+    for private in [state.clone(), state.join("m"), state.join("d")] {
         assert_eq!(mode(&private), 0o700, "{} is private", private.display());
     }
     // A directory left 0755 by an older Bridge is tightened; the Docker
     // config already there is kept as it is.
-    std::fs::set_permissions(state.join("home"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::write(state.join("docker/config.json"), "{\"kept\":true}\n").unwrap();
+    std::fs::set_permissions(state.join("m"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(state.join("d/config.json"), "{\"kept\":true}\n").unwrap();
     assert!(msb.run(MsbCall { args: strings(&["ls"]), env: Vec::new(), timeout: Duration::from_secs(10), max_output: 4096 }).unwrap().success());
-    assert_eq!(mode(&state.join("home")), 0o700);
+    assert_eq!(mode(&state.join("m")), 0o700);
     assert!(std::fs::read_to_string(dump.with_extension("docker")).unwrap().contains("kept"));
     // Nothing staged is left beside the config.
-    assert_eq!(std::fs::read_dir(state.join("docker")).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(state.join("d")).unwrap().count(), 1);
     // Many msb calls at once all read a whole config.
     let fresh = dir.path().join("fresh");
     let msb = ProcessMsb::detect(|key| (key == MSB_BIN_ENV).then(|| bin.clone()), fresh.clone()).unwrap();
@@ -778,8 +801,8 @@ fn process_msb_runs_with_an_isolated_environment() {
             scope.spawn(|| assert!(msb.run(MsbCall { args: strings(&["ls"]), env: Vec::new(), timeout: Duration::from_secs(10), max_output: 4096 }).unwrap().success()));
         }
     });
-    assert_eq!(std::fs::read_to_string(fresh.join("docker/config.json")).unwrap(), "{}\n");
-    assert_eq!(std::fs::read_dir(fresh.join("docker")).unwrap().count(), 1);
+    assert_eq!(std::fs::read_to_string(fresh.join("d/config.json")).unwrap(), "{}\n");
+    assert_eq!(std::fs::read_dir(fresh.join("d")).unwrap().count(), 1);
 
     assert!(ProcessMsb::detect(|key| (key == MSB_BIN_ENV).then(|| "/no/such/msb".to_string()), state).is_err());
 }

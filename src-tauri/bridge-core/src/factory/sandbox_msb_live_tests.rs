@@ -8,7 +8,7 @@
 //!
 //! The Claude OAuth token comes from `CLAUDE_CODE_OAUTH_TOKEN`, else from the
 //! `Claude Code-credentials` Keychain item. It is never printed. msb state
-//! defaults to `~/.bridge/microsandbox/livetest` so the image stays cached
+//! defaults to `~/.bridge/msb/livetest` so the image stays cached
 //! between runs (`BRIDGE_FACTORY_MSB_HOME` overrides it).
 
 use std::net::{TcpListener, UdpSocket};
@@ -31,7 +31,7 @@ fn enabled() -> bool {
 
 fn read_env(key: &str) -> Option<String> {
     match key {
-        MSB_HOME_ENV => std::env::var(key).ok().or_else(|| std::env::var("HOME").ok().map(|home| format!("{home}/.bridge/microsandbox/livetest"))),
+        MSB_HOME_ENV => std::env::var(key).ok().or_else(|| std::env::var("HOME").ok().map(|home| format!("{home}/.bridge/msb/livetest"))),
         _ => std::env::var(key).ok(),
     }
 }

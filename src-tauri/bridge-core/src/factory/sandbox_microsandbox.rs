@@ -42,7 +42,7 @@ use super::sandbox::{
 pub const MSB_BIN_ENV: &str = "BRIDGE_FACTORY_MSB_BIN";
 /// The OCI image tasks boot from.
 pub const MSB_IMAGE_ENV: &str = "BRIDGE_FACTORY_MSB_IMAGE";
-/// Where msb keeps its state. Default: `~/.bridge/microsandbox/<instance>`.
+/// Where msb keeps its state. Default: `~/.bridge/msb/<first 6 of instance>`.
 pub const MSB_HOME_ENV: &str = "BRIDGE_FACTORY_MSB_HOME";
 /// git, node and python3: enough for the agent harnesses to install.
 pub const DEFAULT_MSB_IMAGE: &str = "node:22-bookworm";
@@ -73,6 +73,30 @@ pub struct MsbCall<'a> {
 /// The `msb` CLI. Tests substitute a fake VM.
 pub trait MsbCli: Send + Sync {
     fn run(&self, call: MsbCall<'_>) -> std::io::Result<ProcessOutput>;
+
+    /// The `MSB_HOME` msb runs with, when Bridge chose it.
+    fn msb_home(&self) -> Option<PathBuf> {
+        None
+    }
+}
+
+/// What msb adds under `MSB_HOME` for a VM's control socket:
+/// `/run/sandboxes/<24 hex>/control.sock`.
+const SOCKET_SUFFIX_BYTES: usize = 52;
+/// The longest Unix socket path, less its terminating NUL.
+const MAX_SOCKET_PATH_BYTES: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
+
+/// Whether msb's sockets fit under `home`.
+fn socket_room(home: &Path) -> Result<(), String> {
+    let len = home.as_os_str().len() + SOCKET_SUFFIX_BYTES;
+    if len <= MAX_SOCKET_PATH_BYTES {
+        Ok(())
+    } else {
+        Err(format!(
+            "msb's state directory {} is too long for its Unix sockets ({len} of {MAX_SOCKET_PATH_BYTES} bytes); set {MSB_HOME_ENV} to a shorter path",
+            home.display()
+        ))
+    }
 }
 
 /// The real `msb`, run with a cleared environment.
@@ -93,18 +117,19 @@ impl ProcessMsb {
         Ok(Self { program, state })
     }
 
-    fn msb_home(&self) -> PathBuf {
-        self.state.join("home")
+    /// One letter, to leave msb's socket paths room.
+    fn home_dir(&self) -> PathBuf {
+        self.state.join("m")
     }
 
     fn docker_config(&self) -> PathBuf {
-        self.state.join("docker")
+        self.state.join("d")
     }
 }
 
 impl MsbCli for ProcessMsb {
     fn run(&self, call: MsbCall<'_>) -> std::io::Result<ProcessOutput> {
-        let home = self.msb_home();
+        let home = self.home_dir();
         let docker = self.docker_config();
         // msb's database, sockets and VM disks live here: this user only. A
         // state directory the person chose keeps its own mode.
@@ -138,6 +163,10 @@ impl MsbCli for ProcessMsb {
             .env("DOCKER_CONFIG", &docker);
         run_process(command, None, call.timeout, call.max_output)
     }
+
+    fn msb_home(&self) -> Option<PathBuf> {
+        Some(self.home_dir())
+    }
 }
 
 /// The default `MSB_HOME` parent for the Bridge whose instance label is
@@ -147,8 +176,8 @@ pub fn default_state_dir(read_env: impl Fn(&str) -> Option<String>, instance: &s
         return Some(PathBuf::from(chosen));
     }
     let home = read_env("HOME").filter(|value| !value.is_empty())?;
-    let short: String = instance.chars().take(8).collect();
-    Some(Path::new(&home).join(".bridge").join("microsandbox").join(short))
+    let short: String = instance.chars().take(6).collect();
+    Some(Path::new(&home).join(".bridge").join("msb").join(short))
 }
 
 /// Whether this machine can run microsandbox VMs at all.
@@ -528,6 +557,15 @@ impl SandboxProvider for MicrosandboxProvider {
                 return Ok(report);
             }
         }
+        if let Some(home) = cli.msb_home() {
+            match socket_room(&home) {
+                Ok(()) => report.checks.push(PreflightCheck::new("socket_path", true, format!("msb's sockets fit under {}", home.display()))),
+                Err(reason) => {
+                    report.checks.push(PreflightCheck::new("socket_path", false, reason));
+                    return Ok(report);
+                }
+            }
+        }
         let doctor = call(&["doctor"]);
         let (ok, detail) = match &doctor {
             Ok(out) if out.success() => (true, "msb doctor: host setup is ready".to_string()),
@@ -546,6 +584,9 @@ impl SandboxProvider for MicrosandboxProvider {
 
     fn prepare(&self, task: &TaskSpec, egress: &EgressPolicy, secrets: &ScopedSecretGrant) -> Result<SandboxHandle, SandboxError> {
         let cli = self.cli()?;
+        if let Some(home) = cli.msb_home() {
+            socket_room(&home).map_err(|reason| SandboxError::Unavailable { provider: "microsandbox", reason })?;
+        }
         if secrets.git_token.is_some() {
             return Err(SandboxError::invalid("token_not_allowed", "A microsandbox VM never holds a Factory GitHub token: the branch comes out as a bundle."));
         }
