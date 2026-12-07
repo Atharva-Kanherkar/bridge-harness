@@ -35,7 +35,7 @@ describe("chat prewarm bindings", () => {
     ]);
   });
 
-  // PR5: a 1.88 daemon has neither method.
+  // PR5: a 1.91 daemon has neither method.
   it("resolves skipped, marked unsupported, when the daemon has no such method", async () => {
     const missing = JSON.stringify({ code: -32601, kind: "method_not_found", message: "unknown method sessions/prewarm_chat" });
     pinDaemon(async () => { throw missing; });

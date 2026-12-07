@@ -339,8 +339,9 @@ release, documented in `docs/latency.md` and the PR.
 
 ### Protocol
 
-Additive, minor bump to the next free minor (89 at the time of writing;
-`PREWARM_CHAT_MINOR`, `bridge-protocol/src/handshake.rs:425-431`):
+Additive, minor bump to the next free minor (92 after rebasing onto team
+shared workflows' 91; 89 at the time of writing;
+`PREWARM_CHAT_MINOR`, `bridge-protocol/src/handshake.rs:440-450`):
 
 - `sessions/prewarm_chat`: `PrewarmChatParams { workspaceId, overrides,
   expectedRevision, toolSelection?, speed?, reservedId? }`
@@ -355,10 +356,10 @@ Additive, minor bump to the next free minor (89 at the time of writing;
   skip_serializing_if = "Option::is_none")`, like `autoMode`).
 - Naming follows `sessions/<verb>_<noun>` (`create_chat_id`,
   `start_chat_session`, `cancel_auto_run`).
-- A 1.88 client never sends either method or the field, so it pairs; a 1.88
+- A 1.91 client never sends either method or the field, so it pairs; a 1.91
   daemon answers the new methods "method not found", the app treats that as
   `skipped`, and the field is only ever sent with an id the new method
-  returned, so a 1.88 daemon never sees it.
+  returned, so a 1.91 daemon never sees it.
 - Wired in `bridged/src/dispatch.rs`, as thin `spawn_blocking` Tauri commands,
   and in `src/api.ts` (mock mode answers `skipped`). Artifacts regenerated.
 
@@ -610,11 +611,11 @@ pids, fixed clock.
 ### Protocol pairing
 
 - **PR1** `handshake::tests::chat_prewarm_is_additive`: `PROTOCOL_VERSION`
-  equals `PREWARM_CHAT_MINOR`; it accepts 1.88 and earlier; 1.88 does not
+  equals `PREWARM_CHAT_MINOR`; it accepts 1.91 and earlier; 1.91 does not
   accept it; both methods parse.
 - **PR2** params round-trip with and without `reservedId`; without it the
   bytes equal C6's.
-- **PR3** bridged: a 1.88 client creates and starts a chat with no prewarm;
+- **PR3** bridged: a 1.91 client creates and starts a chat with no prewarm;
   the new methods validate their params
   (as `dispatch_validates_params_against_the_contract`).
 - **PR4** `cargo test -p bridge-protocol` artifact drift test green after
@@ -718,7 +719,7 @@ deadline, pinned)`) runs beside it. After every step:
 
    ```bash
    node scripts/latency-experiment.mjs chat --data-dir "$D" --harness claude \
-     --model <m> --effort <e> --n 10 --minor 89 --arms cold,prewarm --prewarm 5000
+     --model <m> --effort <e> --n 10 --minor 92 --arms cold,prewarm --prewarm 5000
    ```
 
    Each run's first send is cold or adopted and its second send is a follow-up.
