@@ -10,9 +10,12 @@
 #   cargo +nightly fuzz run workflow_grants corpus/workflow_grants seeds/workflow_grants -- -max_total_time=300
 #   cargo +nightly fuzz run workflow_backfill corpus/workflow_backfill seeds/workflow_backfill -- -max_total_time=300
 #   cargo +nightly fuzz run shared_workflows corpus/shared_workflows seeds/shared_workflows -- -max_total_time=300
+#   cargo +nightly fuzz run clone_guard_scrub corpus/clone_guard_scrub seeds/clone_guard_scrub -- -max_total_time=300
 #   cargo +nightly fuzz run workflow_import corpus/workflow_import seeds/workflow_import -- -max_total_time=300
 #   cargo +nightly fuzz run factory_blueprint corpus/factory_blueprint seeds/factory_blueprint -- -max_total_time=300
 #   cargo +nightly fuzz run factory_machine corpus/factory_machine seeds/factory_machine -- -max_total_time=300
+#   cargo +nightly fuzz run everywhere_reply corpus/everywhere_reply seeds/everywhere_reply -- -max_total_time=300
+#   cargo +nightly fuzz run everywhere_policy corpus/everywhere_policy seeds/everywhere_policy -- -max_total_time=300
 #
 # Its own workspace so the main build never compiles libfuzzer.
 [package]
@@ -95,6 +98,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "clone_guard_scrub"
+path = "fuzz_targets/clone_guard_scrub.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "workflow_grants"
 path = "fuzz_targets/workflow_grants.rs"
 test = false
@@ -130,6 +140,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "factory_e2b_connect"
+path = "fuzz_targets/factory_e2b_connect.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "factory_egress"
 path = "fuzz_targets/factory_egress.rs"
 test = false
@@ -139,6 +156,20 @@ bench = false
 [[bin]]
 name = "factory_git_push"
 path = "fuzz_targets/factory_git_push.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "everywhere_reply"
+path = "fuzz_targets/everywhere_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "everywhere_policy"
+path = "fuzz_targets/everywhere_policy.rs"
 test = false
 doc = false
 bench = false

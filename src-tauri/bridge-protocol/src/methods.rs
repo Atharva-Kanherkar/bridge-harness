@@ -391,6 +391,17 @@ methods![
     (GetSuggestionSettings, "models", "get_suggestion_settings"),
     (SaveSuggestionSettings, "models", "save_suggestion_settings"),
     (SuggestCompletion, "models", "suggest_completion"),
+    // Bridge Everywhere: autocomplete in every app, Ask, and work sessions
+    (GetEverywhereSettings, "everywhere", "get_everywhere_settings"),
+    (SaveEverywhereSettings, "everywhere", "save_everywhere_settings"),
+    (EverywhereComplete, "everywhere", "everywhere_complete"),
+    (EverywhereAsk, "everywhere", "everywhere_ask"),
+    (RecordEverywhereActivity, "everywhere", "record_everywhere_activity"),
+    (RecordEverywhereAssist, "everywhere", "record_everywhere_assist"),
+    (ListEverywhereSessions, "everywhere", "list_everywhere_sessions"),
+    (DeleteEverywhereHistory, "everywhere", "delete_everywhere_history"),
+    (GetEverywhereOverview, "everywhere", "get_everywhere_overview"),
+    (ListEverywhereConnectors, "everywhere", "list_everywhere_connectors"),
     // account — who is signed in to Bridge itself; no method carries a token
     (AccountStatus, "account", "account_status"),
     (BeginAccountSignIn, "account", "begin_account_sign_in"),

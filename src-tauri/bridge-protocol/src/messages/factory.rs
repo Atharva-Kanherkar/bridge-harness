@@ -121,9 +121,20 @@ wire_enum! {
 wire_enum! {
     /// Where a Factory task runs.
     FactorySandboxProvider {
+        /// A local microVM run by microsandbox (`msb`) on Apple Silicon or
+        /// Linux with KVM: root and open internet inside, private networks,
+        /// the host and cloud metadata refused at the edge. The repository
+        /// goes in and the task branch comes out as git bundles; injected
+        /// secrets stay on the host as placeholders.
+        Microsandbox => "microsandbox",
         /// A rootless Docker or Podman container with no host mounts and
-        /// default-deny egress. The default.
+        /// default-deny egress through Bridge's egress proxy.
         Container => "container",
+        /// An E2B Firecracker microVM, configured by
+        /// `BRIDGE_FACTORY_E2B_API_KEY` (and `_API_URL` for a self-hosted
+        /// control plane). The repository goes in and the task branch comes
+        /// out as git bundles; no token enters the VM.
+        E2b => "e2b",
         /// A plain git worktree on the host. No egress control, so only for a
         /// person's own runs at L0 or L1, by explicit choice.
         LocalWorktree => "localWorktree",
@@ -428,6 +439,15 @@ pub struct SandboxPreflightParams {
 #[serde(rename_all = "camelCase")]
 pub struct SandboxPreflightResult {
     pub providers: Vec<FactorySandboxStatus>,
+    /// The provider auto mode would pick: the most isolated one that is
+    /// available and, with a `runId`, admitted for that run. Absent when no
+    /// provider qualifies; `recommendedReason` then says why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<FactorySandboxProvider>,
+    /// Why nothing is recommended, or why an explicit
+    /// `BRIDGE_FACTORY_SANDBOX_PROVIDER` choice was not honored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_reason: Option<String>,
     pub egress_proxy: FactoryEgressProxyStatus,
     pub github_app: FactoryGithubAppStatus,
     pub snapshots: FactorySnapshotCacheStatus,

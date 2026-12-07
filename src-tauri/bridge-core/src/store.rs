@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 128;
+const LATEST_SCHEMA_VERSION: i64 = 129;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1008,12 +1008,15 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // Bridge Factory: owner-scoped initiatives, runs, revisions, tasks,
             // decisions, the outbox and the hash-chained audit log.
             126 => crate::factory::store::install_store(&transaction)?,
+            // Bridge Everywhere: work sessions, their activity, assists,
+            // writing samples and the apps seen in front.
+            127 => crate::everywhere::store::install(&transaction)?,
             // Workflow approvals and "always allow" grants per person, the
             // person on each write, and the owner a shared workflow will
             // carry. Backfills today's approvals and grants as the signed-in
             // person's (or `local`'s), then logs later grant changes for
             // personal sync. See `workflows::install_people`.
-            127 => {
+            128 => {
                 crate::bridge_account::install_last_person(&transaction)?;
                 crate::workflows::install_people(&transaction)?;
                 crate::cloud_sync::store::install_workflow_grant_sync(&transaction)?;
@@ -1021,7 +1024,7 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // A workflow shared by a team or organization belongs to its
             // owner: its writes and grants stay out of the personal change
             // log. See `cloud_sync::store::install_shared_workflow_sync`.
-            128 => crate::cloud_sync::store::install_shared_workflow_sync(&transaction)?,
+            129 => crate::cloud_sync::store::install_shared_workflow_sync(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"

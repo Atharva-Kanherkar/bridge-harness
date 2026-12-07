@@ -1,13 +1,17 @@
-//! Where a Factory task runs: the sandbox contract and the local worktree
-//! provider.
+//! Where a Factory task runs: the sandbox contract, the local worktree
+//! provider, and the git and scrubbing helpers the providers share.
 //!
-//! A [`SandboxProvider`] boots a task from a dependency snapshot, runs
-//! commands in it, hands back artifacts and tears it down. The default is the
-//! container provider (`sandbox_container`): no host mounts, no route out
-//! except Bridge's egress proxy, no real secret inside. The local worktree
-//! provider here is the opt-in exception for a person's own L0 and L1 runs:
-//! it runs on the host, so it enforces neither egress nor branch scope, and
-//! admission (`admission`) keeps it away from orgs and higher tiers.
+//! A [`SandboxProvider`] prepares a task, runs commands in it, hands back
+//! artifacts and the task branch, and tears it down. Auto mode
+//! (`sandbox_service`) picks the first that is available and admitted:
+//! - `sandbox_container`: a rootless container with no host mounts and no
+//!   route out except Bridge's egress proxy; pushes through the git gateway.
+//! - `sandbox_e2b`: an E2B microVM, seeded and drained with git bundles.
+//! - [`LocalWorktreeSandboxProvider`]: a plain worktree, by explicit choice,
+//!   for a person's own L0 and L1 runs.
+//!
+//! No GitHub token enters an E2B sandbox: its task branch comes back through
+//! [`SandboxProvider::export_branch`] and Bridge pushes it.
 //!
 //! Everything a sandbox returns (exec output, artifacts) is scrubbed: the
 //! sandbox's own pass and any token Bridge holds for it are replaced, then
@@ -287,6 +291,124 @@ pub struct ScopedSecretGrant {
     /// The repository token the git gateway adds upstream. Revoked at
     /// teardown.
     pub git_token: Option<Arc<EphemeralToken>>,
+    /// Secrets the sandbox's commands may use without holding them, such as
+    /// a model API key. Only a provider that swaps the value in outside the
+    /// sandbox accepts these; the rest refuse them.
+    pub injected: Vec<InjectedSecret>,
+}
+
+/// A secret the sandbox sees only as a placeholder under `env`. The provider
+/// substitutes `value` on requests to `hosts`, outside the sandbox, and
+/// refuses the placeholder anywhere else.
+#[derive(Clone)]
+pub struct InjectedSecret {
+    pub env: String,
+    pub value: Zeroizing<String>,
+    /// Hostnames or `*.` wildcards, without ports.
+    pub hosts: Vec<String>,
+}
+
+impl std::fmt::Debug for InjectedSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InjectedSecret").field("env", &self.env).field("value", &REDACTED).field("hosts", &self.hosts).finish()
+    }
+}
+
+/// Name prefixes an injected secret may not use.
+const RESERVED_SECRET_PREFIXES: [&str; 14] =
+    ["GIT_", "BRIDGE_", "MSB_", "SSL_", "NODE_", "DOCKER_", "LD_", "DYLD_", "RUST_", "OPENSSL_", "XDG_", "KRUN_", "LIBKRUN_", "MALLOC_"];
+/// Names that steer the process carrying an injected secret on the host:
+/// its user and shell, temp directories, TLS trust, the resolver and
+/// character conversion.
+const RESERVED_SECRET_NAMES: [&str; 17] = [
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "SHELL",
+    "USER",
+    "ENV",
+    "BASH_ENV",
+    "IFS",
+    "TZDIR",
+    "CURL_CA_BUNDLE",
+    "REQUESTS_CA_BUNDLE",
+    "HOSTALIASES",
+    "RES_OPTIONS",
+    "LOCALDOMAIN",
+    "GCONV_PATH",
+];
+
+/// The most injected secrets one sandbox takes.
+pub const MAX_INJECTED_SECRETS: usize = 8;
+/// The most hosts one injected secret may reach.
+pub const MAX_SECRET_HOSTS: usize = 8;
+
+impl ScopedSecretGrant {
+    /// Every injected secret is well formed: an env-shaped, unreserved name
+    /// used once, a value long enough to scrub, and real host names.
+    pub fn validate_injected(&self) -> Result<(), SandboxError> {
+        let invalid = |message: String| SandboxError::invalid("invalid_secret", message);
+        if self.injected.len() > MAX_INJECTED_SECRETS {
+            return Err(invalid(format!("At most {MAX_INJECTED_SECRETS} injected secrets.")));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for secret in &self.injected {
+            let name = secret.env.as_str();
+            let shaped = name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+                && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+            // The value travels in the environment of the provider's own
+            // process on the host (`msb create`), so nothing that steers that
+            // process (its loader, HOME, Docker config, msb state) is a name.
+            let reserved = RESERVED_ENV.contains(&name)
+                || RESERVED_SECRET_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+                || RESERVED_SECRET_NAMES.contains(&name);
+            if !shaped || reserved || name.len() > 64 {
+                return Err(invalid(format!("`{name}` cannot be the name of an injected secret.")));
+            }
+            if !seen.insert(name) {
+                return Err(invalid(format!("`{name}` is injected twice.")));
+            }
+            // msb writes the value into HTTP headers: a CR or LF would end
+            // the header and start another.
+            if secret.value.len() < 8 || secret.value.len() > MAX_ARG_BYTES || secret.value.chars().any(char::is_control) {
+                return Err(invalid(format!("The value of `{name}` must be 8 to {MAX_ARG_BYTES} bytes with no control characters.")));
+            }
+            if secret.hosts.is_empty() || secret.hosts.len() > MAX_SECRET_HOSTS {
+                return Err(invalid(format!("`{name}` needs 1 to {MAX_SECRET_HOSTS} hosts.")));
+            }
+            for host in &secret.hosts {
+                // Hosts go to the provider as written, so they must already be
+                // in the form a rule prints: trimmed, lowercase, no trailing dot.
+                let canonical = !host.contains(':')
+                    && !host.contains(',')
+                    && HostRule::parse(host).is_ok_and(|rule| rule.to_string() == format!("{host}:{}", rule.port()));
+                if !canonical {
+                    return Err(invalid(format!("`{}` is not a host name `{name}` may be sent to.", host.escape_debug())));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// For a provider that would have to put an injected secret inside the
+    /// sandbox: refuse rather than leak it.
+    pub fn refuse_injected(&self, provider: &str) -> Result<(), SandboxError> {
+        if self.injected.is_empty() {
+            Ok(())
+        } else {
+            Err(SandboxError::invalid(
+                "secret_injection_unsupported",
+                format!("A {provider} sandbox cannot keep an injected secret outside the sandbox. Use the microsandbox provider."),
+            ))
+        }
+    }
+
+    /// The injected values, for a provider's scrubber.
+    pub fn injected_values(&self) -> impl Iterator<Item = String> + '_ {
+        self.injected.iter().map(|secret| secret.value.as_str().to_string())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -332,15 +454,36 @@ pub struct CollectedArtifact {
     pub redactions: usize,
 }
 
-/// The provider contract from the issue.
+/// A task branch handed back by [`SandboxProvider::export_branch`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportedBranch {
+    pub branch: String,
+    /// The branch head, now present in the source repository.
+    pub head: String,
+    /// The commit the task started from.
+    pub base: String,
+    /// Commits on the branch past `base`.
+    pub commits: u32,
+}
+
+/// The plug-and-play sandbox provider contract.
 pub trait SandboxProvider: Send + Sync {
     fn kind(&self) -> SandboxProviderKind;
     /// Never an error for "not available": that is a report.
     fn preflight(&self, request: &PreflightRequest) -> Result<PreflightReport, SandboxError>;
-    fn snapshot_build(&self, key: &SnapshotKey, recipe: &SnapshotRecipe) -> Result<SnapshotHandle, SandboxError>;
+    fn snapshot_build(&self, _key: &SnapshotKey, _recipe: &SnapshotRecipe) -> Result<SnapshotHandle, SandboxError> {
+        Err(SandboxError::Unsupported("This sandbox provider does not build local container snapshots."))
+    }
     fn prepare(&self, task: &TaskSpec, egress: &EgressPolicy, secrets: &ScopedSecretGrant) -> Result<SandboxHandle, SandboxError>;
     fn exec(&self, handle: &SandboxHandle, command: &ExecSpec) -> Result<ExecOutput, SandboxError>;
     fn collect_artifacts(&self, handle: &SandboxHandle, paths: &[String]) -> Result<Vec<CollectedArtifact>, SandboxError>;
+    /// Hands the task branch back to the source repository so Bridge, not the
+    /// sandbox, pushes it. Only `refs/heads/<task branch>` is copied, so a
+    /// sandbox can never move another ref. The container provider pushes
+    /// through Bridge's git gateway instead and has nothing to export.
+    fn export_branch(&self, _handle: &SandboxHandle) -> Result<ExportedBranch, SandboxError> {
+        Err(SandboxError::Unsupported("This sandbox pushes through Bridge's git gateway; it has no branch to export."))
+    }
     /// Removes everything the sandbox holds and revokes its token. Tries
     /// every step, reports failures together, and succeeds on a sandbox that
     /// is already gone.
@@ -564,13 +707,14 @@ pub fn run_process(mut command: Command, stdin: Option<&[u8]>, timeout: Duration
     };
     let out_reader = std::thread::spawn(move || read_capped(stdout, cap));
     let err_reader = std::thread::spawn(move || read_capped(stderr, cap));
-    let deadline = Instant::now() + timeout;
+    // A timeout too large to add to the clock means no deadline.
+    let deadline = Instant::now().checked_add(timeout);
     let mut timed_out = false;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break Some(status);
         }
-        if Instant::now() >= deadline {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             timed_out = true;
             #[cfg(unix)]
             if let Ok(pid) = i32::try_from(child.id()) {
@@ -619,28 +763,26 @@ pub fn scrubbed_artifact(path: String, bytes: &[u8], redactor: &Redactor) -> Col
 }
 
 // ---------------------------------------------------------------------------
-// Local worktree
+// Shared local git worktree helpers
 
-struct LocalSandbox {
-    repo: PathBuf,
-    worktree: PathBuf,
-    home: PathBuf,
-    redactor: Redactor,
-}
-
-/// A detached `git worktree` on the host. Opt-in for a person's own L0 and
-/// L1 runs only: it enforces neither egress nor branch scope.
-pub struct LocalWorktreeSandboxProvider {
-    root: PathBuf,
-    live: Mutex<BTreeMap<String, LocalSandbox>>,
+pub(super) struct WorktreeCheckout {
+    /// The source repository the task came from.
+    pub repo: PathBuf,
+    /// The task's worktree of `repo`.
+    pub worktree: PathBuf,
+    pub home: PathBuf,
+    pub redactor: Redactor,
+    /// The commit the task branch started from.
+    pub base: String,
+    pub branch: TaskBranch,
 }
 
 /// The host's `PATH`: a local worktree uses the host's own toolchain.
-fn host_path() -> String {
+pub(super) fn host_path() -> String {
     std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into())
 }
 
-fn git(dir: &Path, args: &[&str], timeout: Duration) -> Result<ProcessOutput, SandboxError> {
+pub(super) fn git(dir: &Path, args: &[&str], timeout: Duration) -> Result<ProcessOutput, SandboxError> {
     let mut command = crate::git::git_command(dir);
     command
         .args(["-c", "credential.helper="])
@@ -656,23 +798,210 @@ fn git(dir: &Path, args: &[&str], timeout: Duration) -> Result<ProcessOutput, Sa
     run_process(command, None, timeout, 1024 * 1024).map_err(|error| SandboxError::Runtime(format!("git could not run: {error}")))
 }
 
+pub(super) fn git_version() -> Option<String> {
+    git(&std::env::temp_dir(), &["--version"], Duration::from_secs(10))
+        .ok()
+        .filter(ProcessOutput::success)
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
-impl LocalWorktreeSandboxProvider {
-    /// Worktrees live under `root` (Bridge's data directory).
-    pub fn new(root: PathBuf) -> Self {
-        Self { root, live: Mutex::default() }
+/// `base_ref` as a commit of `repo`.
+pub(super) fn resolve_base(repo: &Path, base_ref: &str) -> Result<String, SandboxError> {
+    if base_ref.starts_with('-') || base_ref.is_empty() {
+        return Err(SandboxError::invalid("invalid_base_ref", "The base ref is not a ref."));
     }
+    let spec = format!("{base_ref}^{{commit}}");
+    let out = git(repo, &["rev-parse", "--verify", "--quiet", "--end-of-options", &spec], GIT_TIMEOUT)?;
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.success() || sha.is_empty() {
+        return Err(SandboxError::invalid("invalid_base_ref", format!("`{base_ref}` is not a commit in the repository.")));
+    }
+    Ok(sha)
+}
 
-    fn with_live<T>(&self, handle: &SandboxHandle, f: impl FnOnce(&LocalSandbox) -> Result<T, SandboxError>) -> Result<T, SandboxError> {
-        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-        let sandbox = live.get(&handle.id).ok_or_else(|| SandboxError::NotFound(handle.id.clone()))?;
-        f(sandbox)
-    }
+fn local_repo(task: &TaskSpec) -> Result<&PathBuf, SandboxError> {
+    task.local_repo
+        .as_ref()
+        .ok_or_else(|| SandboxError::invalid("no_local_repo", "A local sandbox needs the repository's path."))
+}
 
-    pub fn live_ids(&self) -> Vec<String> {
-        self.live.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect()
+pub(super) fn prepare_worktree(root: &Path, task: &TaskSpec, redactor: Redactor) -> Result<(String, WorktreeCheckout), SandboxError> {
+    let repo = local_repo(task)?;
+    let base = resolve_base(repo, &task.base_ref)?;
+    let id = new_sandbox_id()?;
+    let worktree = root.join(&id);
+    let home = root.join(format!("{id}.home"));
+    std::fs::create_dir_all(&home).map_err(|error| SandboxError::Runtime(error.to_string()))?;
+    let path = worktree.to_string_lossy().to_string();
+    let added = git(repo, &["worktree", "add", "--detach", "--", &path, &base], GIT_TIMEOUT)?;
+    if !added.success() {
+        std::fs::remove_dir_all(&home).ok();
+        return Err(SandboxError::Runtime(format!("git worktree add failed: {}", added.stderr_text())));
     }
+    let switched = git(&worktree, &["checkout", "-q", "-B", task.branch.as_str()], GIT_TIMEOUT)?;
+    let checkout = WorktreeCheckout { repo: repo.clone(), worktree, home, redactor, base, branch: task.branch.clone() };
+    if !switched.success() {
+        remove_worktree(&checkout);
+        return Err(SandboxError::Runtime(format!("git checkout failed: {}", switched.stderr_text())));
+    }
+    Ok((id, checkout))
+}
+
+/// Who commits inside a sandbox that has no git identity of its own.
+pub(super) const FALLBACK_COMMITTER: (&str, &str) = ("Bridge Factory", "factory@bridge.invalid");
+
+/// The largest repository bundle Bridge moves into or out of a VM.
+pub const MAX_BUNDLE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Writes a bundle of `base` from the host repository to `path`, through a
+/// short-lived hidden ref (a bundle records refs, not bare commits). A VM
+/// inits a repository and fetches `refs/bridge-factory/*` from it: a plain
+/// `git clone` of the bundle would copy nothing, its one ref being outside
+/// `refs/heads`.
+pub(super) fn write_base_bundle(repo: &Path, base: &str, path: &Path) -> Result<(), SandboxError> {
+    write_base_bundle_within(repo, base, path, BUNDLE_TIMEOUT)
+}
+
+/// Packing or fsck-fetching a repository near the 2 GiB bundle cap takes
+/// minutes, not seconds.
+const BUNDLE_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// `write_base_bundle` with its own timeout. Any failure removes the
+/// bundle and git's lock file, which a killed git leaves behind.
+fn write_base_bundle_within(repo: &Path, base: &str, path: &Path, timeout: Duration) -> Result<(), SandboxError> {
+    let written = bundle_base_ref(repo, base, path, timeout);
+    if written.is_err() {
+        let mut lock = path.as_os_str().to_owned();
+        lock.push(".lock");
+        std::fs::remove_file(path).ok();
+        std::fs::remove_file(lock).ok();
+    }
+    written
+}
+
+fn bundle_base_ref(repo: &Path, base: &str, path: &Path, timeout: Duration) -> Result<(), SandboxError> {
+    let refname = format!("refs/bridge-factory/{}", new_sandbox_id()?);
+    let created = git(repo, &["update-ref", &refname, base], GIT_TIMEOUT)?;
+    if !created.success() {
+        return Err(SandboxError::Runtime(format!("git update-ref failed: {}", created.stderr_text())));
+    }
+    let target = path.to_string_lossy().to_string();
+    let bundled = git(repo, &["bundle", "create", "--quiet", &target, &refname], timeout);
+    git(repo, &["update-ref", "-d", &refname], GIT_TIMEOUT).ok();
+    let bundled = bundled?;
+    if bundled.timed_out {
+        return Err(SandboxError::Runtime(format!("git bundle timed out after {} s", timeout.as_secs())));
+    }
+    if !bundled.success() {
+        return Err(SandboxError::Runtime(format!("git bundle failed: {}", bundled.stderr_text())));
+    }
+    let size = std::fs::metadata(path).map_err(|error| SandboxError::Runtime(error.to_string()))?.len();
+    if size > MAX_BUNDLE_BYTES {
+        return Err(SandboxError::invalid("repository_too_large", "The repository bundle is larger than 2 GiB."));
+    }
+    Ok(())
+}
+
+/// Fetches only `refs/heads/<branch>` from a bundle a VM made into the
+/// source repository, with objects checked as they arrive and hooks off, and
+/// counts the commits past `base`. `head` is what the VM reported. The
+/// bundle lands on a temporary ref first: the task branch moves only once
+/// that ref is `head` and the commits are counted.
+pub(super) fn fetch_bundled_branch(repo: &Path, bundle: &Path, branch: &TaskBranch, base: &str, head: String) -> Result<ExportedBranch, SandboxError> {
+    let size = std::fs::metadata(bundle).map_err(|error| SandboxError::Runtime(error.to_string()))?.len();
+    if size > MAX_BUNDLE_BYTES {
+        return Err(SandboxError::invalid("branch_too_large", "The task branch bundle is larger than 2 GiB."));
+    }
+    let landing = format!("refs/bridge-factory/{}", new_sandbox_id()?);
+    let commits = land_bundled_branch(repo, bundle, branch, base, &head, &landing);
+    git(repo, &["update-ref", "-d", &landing], GIT_TIMEOUT).ok();
+    let commits = commits?;
+    let refname = format!("refs/heads/{}", branch.as_str());
+    let moved = git(repo, &["update-ref", &refname, &head], GIT_TIMEOUT)?;
+    if !moved.success() {
+        return Err(SandboxError::Runtime(format!("git update-ref {refname} failed: {}", moved.stderr_text())));
+    }
+    Ok(ExportedBranch { branch: branch.as_str().to_string(), head, base: base.to_string(), commits })
+}
+
+/// Fetches the bundle's task branch to `landing`, checks it is `head`, and
+/// counts the commits past `base`.
+fn land_bundled_branch(repo: &Path, bundle: &Path, branch: &TaskBranch, base: &str, head: &str, landing: &str) -> Result<u32, SandboxError> {
+    let source = bundle.to_string_lossy().to_string();
+    let refspec = format!("+refs/heads/{}:{landing}", branch.as_str());
+    let fetched = git(
+        repo,
+        &["-c", "fetch.fsckObjects=true", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", &source, &refspec],
+        BUNDLE_TIMEOUT,
+    )?;
+    if !fetched.success() {
+        return Err(SandboxError::Runtime(format!("git fetch from the VM's bundle failed: {}", fetched.stderr_text())));
+    }
+    let landed = git(repo, &["rev-parse", "--verify", "--quiet", landing], GIT_TIMEOUT)?;
+    if String::from_utf8_lossy(&landed.stdout).trim() != head {
+        return Err(SandboxError::Runtime(format!("The VM's bundle did not carry {} at {head}.", branch.as_str())));
+    }
+    let range = format!("{base}..{head}");
+    let counted = git(repo, &["rev-list", "--count", &range], GIT_TIMEOUT)?;
+    let commits = counted.success().then(|| String::from_utf8_lossy(&counted.stdout).trim().parse().ok()).flatten();
+    commits.ok_or_else(|| SandboxError::Runtime(format!("counting the commits in {range} failed: {}", counted.stderr_text())))
+}
+
+/// A full git object id: 40 (SHA-1) or 64 (SHA-256) lowercase hex digits.
+pub(super) fn is_object_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether `head` is already in `repo` and reachable from `base`: a branch
+/// reset back past its base, with nothing new to bring out.
+pub(super) fn is_ancestor(repo: &Path, head: &str, base: &str) -> bool {
+    git(repo, &["merge-base", "--is-ancestor", head, base], GIT_TIMEOUT).is_ok_and(|out| out.success())
+}
+
+/// The exported branch's commit count past its base, read from the source.
+pub(super) fn exported(checkout: &WorktreeCheckout, head: String) -> Result<ExportedBranch, SandboxError> {
+    let range = format!("{}..{head}", checkout.base);
+    let counted = git(&checkout.repo, &["rev-list", "--count", &range], GIT_TIMEOUT)?;
+    let commits = String::from_utf8_lossy(&counted.stdout).trim().parse().unwrap_or(0);
+    Ok(ExportedBranch { branch: checkout.branch.as_str().to_string(), head, base: checkout.base.clone(), commits })
+}
+
+pub(super) fn collect_local_artifacts(
+    worktree: &Path,
+    paths: &[String],
+    redactor: &Redactor,
+) -> Result<Vec<CollectedArtifact>, SandboxError> {
+    validate_artifact_paths(paths)?;
+    let mut total = 0;
+    let mut raw = Vec::new();
+    for path in paths {
+        collect_local(worktree, path, &mut total, &mut raw)?;
+    }
+    Ok(raw.into_iter().map(|(path, bytes)| scrubbed_artifact(path, &bytes, redactor)).collect())
+}
+
+pub(super) fn remove_worktree(checkout: &WorktreeCheckout) -> Vec<String> {
+    let mut failures = Vec::new();
+    let path = checkout.worktree.to_string_lossy().to_string();
+    match git(&checkout.repo, &["worktree", "remove", "--force", "--", &path], GIT_TIMEOUT) {
+        Ok(output) if output.success() || !checkout.worktree.exists() => {}
+        Ok(output) => failures.push(format!("git worktree remove: {}", output.stderr_text())),
+        Err(error) => failures.push(error.to_string()),
+    }
+    if checkout.worktree.exists() {
+        if let Err(error) = std::fs::remove_dir_all(&checkout.worktree) {
+            failures.push(format!("remove {}: {error}", checkout.worktree.display()));
+        }
+    }
+    git(&checkout.repo, &["worktree", "prune"], GIT_TIMEOUT).ok();
+    if checkout.home.exists() {
+        if let Err(error) = std::fs::remove_dir_all(&checkout.home) {
+            failures.push(format!("remove {}: {error}", checkout.home.display()));
+        }
+    }
+    failures
 }
 
 fn collect_local(worktree: &Path, path: &str, total: &mut u64, out: &mut Vec<(String, Vec<u8>)>) -> Result<(), SandboxError> {
@@ -708,19 +1037,46 @@ fn collect_local(worktree: &Path, path: &str, total: &mut u64, out: &mut Vec<(St
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Local worktree
+
+/// A detached `git worktree` on the host. Opt-in for a person's own L0 and
+/// L1 runs only: it enforces neither egress nor branch scope.
+pub struct LocalWorktreeSandboxProvider {
+    root: PathBuf,
+    live: Mutex<BTreeMap<String, WorktreeCheckout>>,
+}
+
+impl LocalWorktreeSandboxProvider {
+    /// Worktrees live under `root` (Bridge's data directory).
+    pub fn new(root: PathBuf) -> Self {
+        Self { root, live: Mutex::default() }
+    }
+
+    fn with_live<T>(&self, handle: &SandboxHandle, f: impl FnOnce(&WorktreeCheckout) -> Result<T, SandboxError>) -> Result<T, SandboxError> {
+        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        let sandbox = live.get(&handle.id).ok_or_else(|| SandboxError::NotFound(handle.id.clone()))?;
+        f(sandbox)
+    }
+
+    pub fn live_ids(&self) -> Vec<String> {
+        self.live.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect()
+    }
+}
+
 impl SandboxProvider for LocalWorktreeSandboxProvider {
     fn kind(&self) -> SandboxProviderKind {
         SandboxProviderKind::LocalWorktree
     }
 
     fn preflight(&self, _request: &PreflightRequest) -> Result<PreflightReport, SandboxError> {
-        let version = git(&std::env::temp_dir(), &["--version"], Duration::from_secs(10)).ok().filter(ProcessOutput::success);
+        let version = git_version();
         let git_found = version.is_some();
         let checks = vec![
             PreflightCheck::new(
                 "git_available",
                 git_found,
-                version.as_ref().map_or_else(|| "git was not found on PATH".to_string(), |out| String::from_utf8_lossy(&out.stdout).trim().to_string()),
+                version.clone().unwrap_or_else(|| "git was not found on PATH".to_string()),
             ),
             PreflightCheck::new("egress_enforced", false, "A local worktree runs on the host: egress and branch scope are not enforced."),
         ];
@@ -728,7 +1084,7 @@ impl SandboxProvider for LocalWorktreeSandboxProvider {
             kind: self.kind(),
             available: git_found,
             engine: Some("git worktree".into()),
-            version: version.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string()),
+            version,
             rootless: None,
             vm_isolated: Some(false),
             egress_enforced: false,
@@ -736,38 +1092,13 @@ impl SandboxProvider for LocalWorktreeSandboxProvider {
         })
     }
 
-    fn snapshot_build(&self, _key: &SnapshotKey, _recipe: &SnapshotRecipe) -> Result<SnapshotHandle, SandboxError> {
-        Err(SandboxError::Unsupported("A local worktree uses the host's own toolchain; it has no snapshots."))
-    }
-
     fn prepare(&self, task: &TaskSpec, _egress: &EgressPolicy, secrets: &ScopedSecretGrant) -> Result<SandboxHandle, SandboxError> {
         if secrets.git_token.is_some() {
             return Err(SandboxError::invalid("token_not_allowed", "A local worktree never holds a Factory GitHub token."));
         }
-        let repo = task
-            .local_repo
-            .as_ref()
-            .ok_or_else(|| SandboxError::invalid("no_local_repo", "A local worktree needs the repository's path."))?;
-        if task.base_ref.starts_with('-') || task.base_ref.is_empty() {
-            return Err(SandboxError::invalid("invalid_base_ref", "The base ref is not a ref."));
-        }
-        let id = new_sandbox_id()?;
-        let worktree = self.root.join(&id);
-        let home = self.root.join(format!("{id}.home"));
-        std::fs::create_dir_all(&home).map_err(|error| SandboxError::Runtime(error.to_string()))?;
-        let path = worktree.to_string_lossy().to_string();
-        let added = git(repo, &["worktree", "add", "--detach", "--", &path, &task.base_ref], GIT_TIMEOUT)?;
-        if !added.success() {
-            std::fs::remove_dir_all(&home).ok();
-            return Err(SandboxError::Runtime(format!("git worktree add failed: {}", added.stderr_text())));
-        }
-        let switched = git(&worktree, &["checkout", "-q", "-B", task.branch.as_str()], GIT_TIMEOUT)?;
-        let sandbox = LocalSandbox { repo: repo.clone(), worktree, home, redactor: Redactor::default() };
-        if !switched.success() {
-            remove_local(&sandbox);
-            return Err(SandboxError::Runtime(format!("git checkout failed: {}", switched.stderr_text())));
-        }
-        self.live.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), sandbox);
+        secrets.refuse_injected("local worktree")?;
+        let (id, checkout) = prepare_worktree(&self.root, task, Redactor::default())?;
+        self.live.lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), checkout);
         Ok(SandboxHandle {
             id,
             kind: self.kind(),
@@ -799,20 +1130,26 @@ impl SandboxProvider for LocalWorktreeSandboxProvider {
     }
 
     fn collect_artifacts(&self, handle: &SandboxHandle, paths: &[String]) -> Result<Vec<CollectedArtifact>, SandboxError> {
-        validate_artifact_paths(paths)?;
+        self.with_live(handle, |sandbox| collect_local_artifacts(&sandbox.worktree, paths, &sandbox.redactor))
+    }
+
+    /// A worktree shares the source repository's refs: the branch is already
+    /// there, so this only reads its head.
+    fn export_branch(&self, handle: &SandboxHandle) -> Result<ExportedBranch, SandboxError> {
         self.with_live(handle, |sandbox| {
-            let mut total = 0;
-            let mut raw = Vec::new();
-            for path in paths {
-                collect_local(&sandbox.worktree, path, &mut total, &mut raw)?;
+            let refname = format!("refs/heads/{}", sandbox.branch.as_str());
+            let out = git(&sandbox.repo, &["rev-parse", "--verify", "--quiet", &refname], GIT_TIMEOUT)?;
+            let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !out.success() || head.is_empty() {
+                return Err(SandboxError::invalid("branch_missing", format!("The worktree has no {} branch.", sandbox.branch.as_str())));
             }
-            Ok(raw.into_iter().map(|(path, bytes)| scrubbed_artifact(path, &bytes, &sandbox.redactor)).collect())
+            exported(sandbox, head)
         })
     }
 
     fn teardown(&self, handle: &SandboxHandle) -> Result<(), SandboxError> {
         let Some(sandbox) = self.live.lock().unwrap_or_else(PoisonError::into_inner).remove(&handle.id) else { return Ok(()) };
-        let failures = remove_local(&sandbox);
+        let failures = remove_worktree(&sandbox);
         if failures.is_empty() {
             Ok(())
         } else {
@@ -821,28 +1158,6 @@ impl SandboxProvider for LocalWorktreeSandboxProvider {
     }
 }
 
-fn remove_local(sandbox: &LocalSandbox) -> Vec<String> {
-    let mut failures = Vec::new();
-    let path = sandbox.worktree.to_string_lossy().to_string();
-    match git(&sandbox.repo, &["worktree", "remove", "--force", "--", &path], GIT_TIMEOUT) {
-        Ok(output) if output.success() || !sandbox.worktree.exists() => {}
-        Ok(output) => failures.push(format!("git worktree remove: {}", output.stderr_text())),
-        Err(error) => failures.push(error.to_string()),
-    }
-    if sandbox.worktree.exists() {
-        if let Err(error) = std::fs::remove_dir_all(&sandbox.worktree) {
-            failures.push(format!("remove {}: {error}", sandbox.worktree.display()));
-        }
-    }
-    git(&sandbox.repo, &["worktree", "prune"], GIT_TIMEOUT).ok();
-    if sandbox.home.exists() {
-        if let Err(error) = std::fs::remove_dir_all(&sandbox.home) {
-            failures.push(format!("remove {}: {error}", sandbox.home.display()));
-        }
-    }
-    failures
-}
-
 #[cfg(test)]
 #[path = "sandbox_tests.rs"]
-mod tests;
+pub(crate) mod tests;

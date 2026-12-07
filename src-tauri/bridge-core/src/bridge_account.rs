@@ -139,7 +139,7 @@ pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Migration 127: who last signed in to Bridge on this Mac. One row, an id
+/// Migration 128: who last signed in to Bridge on this Mac. One row, an id
 /// and nothing else; signing out never clears it. Workflow approvals and
 /// grants belong to a person, and a signed-out Mac acts as the last person
 /// who signed in on it (see [`acting_person_id`]).

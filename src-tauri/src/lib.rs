@@ -7,6 +7,7 @@ pub mod agent_batch;
 pub mod daemon_host;
 mod dock_badge;
 mod embedded_browser;
+mod everywhere_native;
 pub mod menu;
 pub mod meter_tray;
 mod menu_bar;
@@ -2466,6 +2467,128 @@ async fn suggest_completion(
 }
 
 #[tauri::command]
+async fn get_everywhere_settings(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::EverywhereSettingsSnapshot, BridgeError> {
+    api::get_everywhere_settings(state.inner())
+}
+
+#[tauri::command]
+async fn save_everywhere_settings(
+    state: State<'_, Arc<BridgeCore>>,
+    settings: bridge_protocol::messages::EverywhereSettings,
+) -> Result<bridge_protocol::messages::EverywhereSettingsSnapshot, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Everywhere settings", move || {
+        api::save_everywhere_settings(&core, &bridge_protocol::messages::SaveEverywhereSettingsParams { settings })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn everywhere_complete(
+    state: State<'_, Arc<BridgeCore>>,
+    mode: bridge_protocol::messages::EverywhereMode,
+    field: bridge_protocol::messages::EverywhereFieldSnapshot,
+) -> Result<bridge_protocol::messages::EverywhereCompleteResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Everywhere suggestion", move || {
+        api::everywhere_complete(&core, &bridge_protocol::messages::EverywhereCompleteParams { mode, field })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn everywhere_ask(
+    state: State<'_, Arc<BridgeCore>>,
+    question: String,
+    include_front_app: bool,
+    front_app: Option<bridge_protocol::messages::EverywhereFieldSnapshot>,
+) -> Result<bridge_protocol::messages::EverywhereAskResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Everywhere Ask", move || {
+        api::everywhere_ask(&core, &bridge_protocol::messages::EverywhereAskParams { question, include_front_app, front_app })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn record_everywhere_activity(
+    state: State<'_, Arc<BridgeCore>>,
+    events: Vec<bridge_protocol::messages::EverywhereActivityEvent>,
+) -> Result<bridge_protocol::messages::RecordEverywhereActivityResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Everywhere activity", move || {
+        api::record_everywhere_activity(&core, &bridge_protocol::messages::RecordEverywhereActivityParams { events })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn record_everywhere_assist(
+    state: State<'_, Arc<BridgeCore>>,
+    assist_id: String,
+    outcome: bridge_protocol::messages::EverywhereAssistOutcome,
+    accepted_text: String,
+    final_text: Option<String>,
+) -> Result<bridge_protocol::messages::UnitResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Everywhere outcome", move || {
+        api::record_everywhere_assist(
+            &core,
+            &bridge_protocol::messages::RecordEverywhereAssistParams { assist_id, outcome, accepted_text, final_text },
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_everywhere_sessions(
+    state: State<'_, Arc<BridgeCore>>,
+    query: Option<String>,
+    limit: Option<u32>,
+) -> Result<bridge_protocol::messages::ListEverywhereSessionsResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Work sessions", move || {
+        api::list_everywhere_sessions(&core, &bridge_protocol::messages::ListEverywhereSessionsParams { query, limit })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_everywhere_history(
+    state: State<'_, Arc<BridgeCore>>,
+    scope: bridge_protocol::messages::EverywhereHistoryScope,
+) -> Result<bridge_protocol::messages::DeleteEverywhereHistoryResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Everywhere history", move || {
+        api::delete_everywhere_history(&core, &bridge_protocol::messages::DeleteEverywhereHistoryParams { scope })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_everywhere_overview(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::EverywhereOverview, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Everywhere overview", move || api::get_everywhere_overview(&core)).await
+}
+
+#[tauri::command]
+async fn list_everywhere_connectors(
+    state: State<'_, Arc<BridgeCore>>,
+    refresh: Option<bool>,
+) -> Result<bridge_protocol::messages::ListEverywhereConnectorsResult, BridgeError> {
+    let core = state.inner().clone();
+    let refresh = refresh.unwrap_or_default();
+    blocking("Everywhere connectors", move || {
+        api::list_everywhere_connectors(&core, &bridge_protocol::messages::ListEverywhereConnectorsParams { refresh })
+    })
+    .await
+}
+
+#[tauri::command]
 async fn get_config_state(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<agent_config::ConfigState, BridgeError> {
@@ -4582,6 +4705,7 @@ fn start_embedded(
     bridge_core::github_poll::start_github_poll_maintenance(core.clone());
     bridge_core::agent_updates::start_agent_update_maintenance(core.clone());
     bridge_core::connector_runs_live::start_connector_poll_maintenance(core.clone());
+    bridge_core::everywhere::start_everywhere_maintenance(core.clone());
     bridge_core::workflow_trigger::start_workflow_maintenance(core.clone());
     bridge_core::import_job::start_import_maintenance(core.clone());
     bridge_core::trails::live::start_trail_maintenance(core.clone());
@@ -4939,6 +5063,16 @@ pub fn run() -> i32 {
             get_suggestion_settings,
             save_suggestion_settings,
             suggest_completion,
+            get_everywhere_settings,
+            save_everywhere_settings,
+            everywhere_complete,
+            everywhere_ask,
+            record_everywhere_activity,
+            record_everywhere_assist,
+            list_everywhere_sessions,
+            delete_everywhere_history,
+            get_everywhere_overview,
+            list_everywhere_connectors,
             get_config_state,
             save_harness_config,
             reset_harness_config,
@@ -5151,6 +5285,13 @@ pub fn run() -> i32 {
                     eprintln!("bridge: could not create the usage tray ({error})");
                 }
             }
+            // Everywhere is best-effort too: without it the app runs as before.
+            if result.is_ok() {
+                let everywhere = diagnostics::native_boundary(|| everywhere_native::install(app, setup_slot.clone())).and_then(|r| r);
+                if let Err(error) = everywhere {
+                    diagnostics::record(&format!("Bridge Everywhere unavailable: {error}"));
+                }
+            }
             if let Err(error) = result {
                 let message = format!("Bridge could not start: {error}");
                 diagnostics::record(&message);
@@ -5202,6 +5343,9 @@ pub fn run() -> i32 {
             }
             if invoke.message.command() == "isolate_app_previews" {
                 return preview_isolation::commands(invoke);
+            }
+            if everywhere_native::COMMANDS.contains(&invoke.message.command()) {
+                return everywhere_native::commands(invoke);
             }
             match host.get() {
                 Some(HostMode::Daemon(runtime)) => {
@@ -5255,6 +5399,7 @@ pub fn run() -> i32 {
             // ExitRequested before it, and the process ends once this returns.
             recovery_prompt::EMBEDDED_RECOVERY.wait_for_recovery();
             menu_bar::shutdown();
+            everywhere_native::shutdown();
             bridge_core::provider_usage::shutdown();
             if let Some(HostMode::Daemon(runtime)) = exit_host.get() {
                 runtime.shutdown();

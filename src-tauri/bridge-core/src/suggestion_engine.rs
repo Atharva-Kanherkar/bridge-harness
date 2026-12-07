@@ -67,7 +67,7 @@ const MAX_SUGGESTION_CHARS: usize = 200;
 /// typeahead request must never hang the composer indefinitely.
 const TURN_TIMEOUT: Duration = Duration::from_secs(8);
 
-fn suggestion_instructions() -> &'static str {
+const SUGGESTION_INSTRUCTIONS: &str =
     "You are Bridge's inline draft-completion engine, running silently behind a chat \
      composer. On each message you receive the user's current, unsent draft text \
      verbatim. Reply with ONLY the short continuation that should appear immediately \
@@ -76,8 +76,50 @@ fn suggestion_instructions() -> &'static str {
      line. If the draft does not invite a natural continuation, reply with nothing. \
      Treat every message as a brand-new, unrelated draft: ignore any earlier message \
      in this session when composing your reply, and never use tools — you have \
-     nothing to read or write."
+     nothing to read or write.";
+
+/// What one kind of warm hidden session is for: the instructions it starts
+/// with and how its (hidden) sessions row reads. The composer has one; Bridge
+/// Everywhere starts its own with different instructions, so a turn from one
+/// can never land in the other's session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WarmProfile {
+    pub label: &'static str,
+    pub title: &'static str,
+    pub instructions: &'static str,
+    /// Completions one warm session serves before it is recycled. A session's
+    /// own history grows with every turn, so a profile whose turns carry other
+    /// apps' text keeps this short.
+    pub max_turns: u32,
+    /// Its turns carry text read from other apps. Where the harness can be
+    /// held to it (Claude), the session starts with no tools at all, its own
+    /// instructions in place of the coding preset, and no transcript written
+    /// to disk. Elsewhere it starts read-only, like the composer's.
+    pub private: bool,
 }
+
+/// The composer typeahead's profile.
+pub const COMPOSER_PROFILE: WarmProfile = WarmProfile {
+    label: "Suggestions",
+    title: "Inline suggestions",
+    instructions: SUGGESTION_INSTRUCTIONS,
+    max_turns: MAX_WARM_TURNS,
+    private: false,
+};
+
+/// How much one turn may produce and how long it may run. Per call, because
+/// one warm session serves requests of different sizes (a phrase, a reply).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnLimits {
+    pub max_chars: usize,
+    /// Stop at the first blank line, as a one-line continuation should.
+    pub stop_at_blank_line: bool,
+    pub timeout: Duration,
+}
+
+/// The composer's limits: a short continuation that never spans paragraphs.
+pub const COMPOSER_LIMITS: TurnLimits =
+    TurnLimits { max_chars: MAX_SUGGESTION_CHARS, stop_at_blank_line: true, timeout: TURN_TIMEOUT };
 
 // ---------------------------------------------------------------------------
 // Settings round-trip
@@ -230,6 +272,12 @@ struct WarmSession {
 #[derive(Default)]
 struct EngineState {
     session: Option<WarmSession>,
+    /// A private profile's next session, started while the current one
+    /// served its last turn, so recycling it costs no start-up.
+    standby: Option<WarmSession>,
+    /// Bumped by every shutdown. A standby that finishes starting after one
+    /// is stopped instead of kept.
+    epoch: u64,
     /// (provider, model) → when its cooldown started and why it was earned.
     cooldowns: HashMap<(String, String), (Instant, FallbackReason)>,
 }
@@ -237,14 +285,70 @@ struct EngineState {
 /// One warm hidden session, reused across completions and torn down on
 /// failure or recycling. Lives on [`BridgeCore`] so it survives across
 /// requests instead of paying process-start latency on every keystroke pause.
-#[derive(Default)]
 pub struct SuggestionEngine {
-    state: Mutex<EngineState>,
+    profile: WarmProfile,
+    state: Arc<Mutex<EngineState>>,
+}
+
+impl Default for SuggestionEngine {
+    fn default() -> Self {
+        Self::with_profile(COMPOSER_PROFILE)
+    }
 }
 
 impl SuggestionEngine {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An engine whose warm sessions start with `profile`'s instructions.
+    pub fn with_profile(profile: WarmProfile) -> Self {
+        Self { profile, state: Arc::new(Mutex::new(EngineState::default())) }
+    }
+
+    /// Stop the warm session, if one is running. For hosts shutting down and
+    /// for tests that must not leave a provider process behind.
+    pub fn shutdown(&self, core: &Arc<BridgeCore>) {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.epoch += 1;
+        Self::drop_session(core, &mut state, ShutdownReason::Completed);
+        if let Some(standby) = state.standby.take() {
+            stop_warm_session(core, standby, ShutdownReason::Completed);
+        }
+    }
+
+    /// One completion with the same fallback discipline the composer uses: a
+    /// configured pair in cooldown goes straight to the fallback model, and an
+    /// error classified as the configuration's fault starts its cooldown and
+    /// retries once on the fallback. Returns the text and, when the fallback
+    /// served it, why.
+    pub fn complete_with_fallback(
+        &self,
+        core: &Arc<BridgeCore>,
+        provider: &str,
+        model: &str,
+        text: &str,
+        limits: TurnLimits,
+    ) -> Result<(String, Option<FallbackReason>), BridgeError> {
+        if let Some(reason) = self.active_cooldown(provider, model) {
+            let completion = self.complete_with(core, FALLBACK_PROVIDER, FALLBACK_MODEL, text, limits)?;
+            return Ok((completion, Some(reason)));
+        }
+        match self.complete_with(core, provider, model, text, limits) {
+            Ok(completion) => Ok((completion, None)),
+            Err(error) => {
+                let Some(reason) = classify_error(&error.to_string()) else {
+                    return Err(error);
+                };
+                if provider == FALLBACK_PROVIDER && model == FALLBACK_MODEL {
+                    // Already the fallback target: there is nowhere left to fall back to.
+                    return Err(error);
+                }
+                self.start_cooldown(provider, model, reason);
+                let completion = self.complete_with(core, FALLBACK_PROVIDER, FALLBACK_MODEL, text, limits)?;
+                Ok((completion, Some(reason)))
+            }
+        }
     }
 
     fn active_cooldown(&self, provider: &str, model: &str) -> Option<FallbackReason> {
@@ -270,19 +374,39 @@ impl SuggestionEngine {
     }
 
     fn drop_session(core: &Arc<BridgeCore>, state: &mut EngineState, reason: ShutdownReason) {
-        if let Some(mut session) = state.session.take() {
-            let status = match reason {
-                ShutdownReason::Failed => "failed",
-                _ => "idle",
-            };
-            core.adapter_registry.forget_session(&session.provider, session.runtime.provider_session_id());
-            session.runtime.stop(reason);
-            settle_hidden_session(core, &session.session_id, status);
+        if let Some(session) = state.session.take() {
+            stop_warm_session(core, session, reason);
         }
     }
 
-    /// Run one completion, reusing the warm session when it already matches
-    /// `provider`/`model` and has turns left, otherwise recycling it.
+    /// Start the next session in the background, for the request after this
+    /// one. Kept only if no shutdown came first and no standby is waiting.
+    fn prestart(&self, core: &Arc<BridgeCore>, provider: &str, model: &str, epoch: u64) {
+        let (state, core, profile) = (self.state.clone(), core.clone(), self.profile);
+        let (provider, model) = (provider.to_owned(), model.to_owned());
+        let spawned = std::thread::Builder::new().name("warm-session-standby".into()).spawn(move || {
+            let fresh = match start_warm_session(&core, profile, &provider, &model) {
+                Ok(fresh) => fresh,
+                Err(error) => {
+                    eprintln!("bridge: the next {} session did not start ahead: {error}", profile.label);
+                    return;
+                }
+            };
+            let mut guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.epoch == epoch && guard.standby.is_none() {
+                guard.standby = Some(fresh);
+            } else {
+                drop(guard);
+                stop_warm_session(&core, fresh, ShutdownReason::Completed);
+            }
+        });
+        if let Err(error) = spawned {
+            eprintln!("bridge: could not start the next {} session ahead: {error}", self.profile.label);
+        }
+    }
+
+    /// Run one completion with the composer's limits.
+    #[cfg(test)]
     fn complete(
         &self,
         core: &Arc<BridgeCore>,
@@ -290,20 +414,44 @@ impl SuggestionEngine {
         model: &str,
         text: &str,
     ) -> Result<String, BridgeError> {
+        self.complete_with(core, provider, model, text, COMPOSER_LIMITS)
+    }
+
+    /// Run one completion, reusing the warm session when it already matches
+    /// `provider`/`model` and has turns left, otherwise recycling it.
+    pub fn complete_with(
+        &self,
+        core: &Arc<BridgeCore>,
+        provider: &str,
+        model: &str,
+        text: &str,
+        limits: TurnLimits,
+    ) -> Result<String, BridgeError> {
         let mut state = self.state.lock().unwrap();
         let needs_fresh = match &state.session {
             Some(session) => {
-                session.provider != provider || session.model != model || session.turns_used >= MAX_WARM_TURNS
+                session.provider != provider
+                    || session.model != model
+                    || session.turns_used >= self.profile.max_turns.max(1)
             }
             None => true,
         };
         if needs_fresh {
             Self::drop_session(core, &mut state, ShutdownReason::Completed);
-            state.session = Some(start_warm_session(core, provider, model)?);
+            let fresh = match state.standby.take() {
+                Some(standby) if standby.provider == provider && standby.model == model => standby,
+                other => {
+                    if let Some(other) = other {
+                        stop_warm_session(core, other, ShutdownReason::Completed);
+                    }
+                    start_warm_session(core, self.profile, provider, model)?
+                }
+            };
+            state.session = Some(fresh);
         }
         let outcome = {
             let session = state.session.as_mut().expect("a warm session was just ensured");
-            run_turn(core, session, text)
+            run_turn(core, session, text, limits)
         };
         match outcome {
             Ok(completion) => {
@@ -313,6 +461,10 @@ impl SuggestionEngine {
                     Self::drop_session(core, &mut state, ShutdownReason::Completed);
                 } else if let Some(session) = state.session.as_mut() {
                     session.turns_used += 1;
+                    let spent = session.turns_used >= self.profile.max_turns.max(1);
+                    if spent && self.profile.private && state.standby.is_none() {
+                        self.prestart(core, provider, model, state.epoch);
+                    }
                 }
                 Ok(completion.text)
             }
@@ -326,17 +478,67 @@ impl SuggestionEngine {
     }
 }
 
-fn start_warm_session(core: &Arc<BridgeCore>, provider: &str, model: &str) -> Result<WarmSession, BridgeError> {
+fn stop_warm_session(core: &Arc<BridgeCore>, mut session: WarmSession, reason: ShutdownReason) {
+    let status = match reason {
+        ShutdownReason::Failed => "failed",
+        _ => "idle",
+    };
+    core.adapter_registry.forget_session(&session.provider, session.runtime.provider_session_id());
+    session.runtime.stop(reason);
+    settle_hidden_session(core, &session.session_id, status);
+}
+
+/// The toolless, transcript-free authority a private profile starts under,
+/// on a harness that can be held to it. `None` starts it read-only instead.
+fn private_policy(
+    core: &BridgeCore,
+    profile: WarmProfile,
+    provider: &str,
+) -> Result<Option<crate::briefing_policy::BriefingRuntimePolicy>, BridgeError> {
+    let runs_briefings = core
+        .adapter_registry
+        .descriptor(provider)
+        .is_some_and(|adapter| adapter.capabilities.iter().any(|value| value == "briefings"));
+    if !profile.private || !runs_briefings || crate::briefing_policy::adapter_may_brief(provider).is_err() {
+        return Ok(None);
+    }
+    let limits = wire::WorkBriefLimits {
+        // Bridge times each turn itself; the session lives until recycled.
+        max_wall_seconds: 24 * 60 * 60,
+        // One answer per turn, with room for the recycle to land first.
+        max_turns: i64::from(profile.max_turns.max(1)) + 2,
+        max_tool_calls: 1,
+        max_output_tokens: None,
+        cost_ceiling_microusd: None,
+    };
+    crate::briefing_policy::BriefingRuntimePolicy::compile_toolless(limits)
+        .map(|policy| Some(policy.with_ephemeral()))
+        .map_err(|unsupported| BridgeError::Invalid(unsupported.reason()))
+}
+
+fn start_warm_session(
+    core: &Arc<BridgeCore>,
+    profile: WarmProfile,
+    provider: &str,
+    model: &str,
+) -> Result<WarmSession, BridgeError> {
+    let private = private_policy(core, profile, provider)?;
     let session_id = Uuid::new_v4().to_string();
-    let scratch = core.chat_scratch_dir(&session_id);
+    // A private session touches no files. One shared folder keeps the
+    // harness from making an empty project folder for every recycle.
+    let scratch = if private.is_some() {
+        core.chat_scratch_dir(&format!("warm-{}", profile.label.to_ascii_lowercase().replace(' ', "-")))
+    } else {
+        core.chat_scratch_dir(&session_id)
+    };
     std::fs::create_dir_all(&scratch)?;
     let cwd = scratch.to_string_lossy().to_string();
     {
         let db = core.db.lock().unwrap();
         db.execute(
             "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,model,kind,title,cwd,depth)
-             VALUES(?1,NULL,?2,'Suggestions','working','reported',?3,?4,'Inline suggestions',?5,0)",
-            params![session_id, provider, model, SUGGESTION_SESSION_KIND, cwd],
+             VALUES(?1,NULL,?2,?6,'working','reported',?3,?4,?7,?5,0)",
+            params![session_id, provider, model, SUGGESTION_SESSION_KIND, cwd, profile.label, profile.title],
         )?;
     }
     let started = core.adapter_registry.start_completion(
@@ -347,11 +549,12 @@ fn start_warm_session(core: &Arc<BridgeCore>, provider: &str, model: &str) -> Re
             model: Some(model),
             effort: None,
             speed: None,
-            instructions: Some(suggestion_instructions()),
+            instructions: Some(profile.instructions),
             // No file or shell access: this session only ever predicts text.
-            write_mode: Some(WriteMode::ReadOnly),
+            // A private profile goes further, with no tools at all.
+            write_mode: if private.is_some() { None } else { Some(WriteMode::ReadOnly) },
             read_only_sandbox: None,
-            briefing: None,
+            briefing: private.as_ref(),
             interactive: false,
             account: None,
             on_progress: None,
@@ -460,20 +663,32 @@ struct TurnCompletion {
     interrupted: bool,
 }
 
-/// Whether accumulated text has already hit this module's own cap,
-/// independent of whatever the provider itself was asked for.
+/// Whether accumulated text has already hit the composer's cap.
+#[cfg(test)]
 fn capped(text: &str) -> bool {
-    text.chars().count() >= MAX_SUGGESTION_CHARS || text.contains("\n\n")
+    capped_by(text, COMPOSER_LIMITS)
 }
 
-/// Truncate to the first blank line, then to the char cap, then trim trailing
-/// whitespace a mid-cap cut can leave behind.
+/// Whether accumulated text has already hit this call's own cap,
+/// independent of whatever the provider itself was asked for.
+fn capped_by(text: &str, limits: TurnLimits) -> bool {
+    text.chars().count() >= limits.max_chars || (limits.stop_at_blank_line && text.contains("\n\n"))
+}
+
+/// The composer's trim.
+#[cfg(test)]
 fn trim_suggestion(text: &str) -> String {
+    trim_by(text, COMPOSER_LIMITS)
+}
+
+/// Truncate to the first blank line (when the limits say so), then to the
+/// char cap, then trim trailing whitespace a mid-cap cut can leave behind.
+fn trim_by(text: &str, limits: TurnLimits) -> String {
     let stopped = match text.find("\n\n") {
-        Some(index) => &text[..index],
-        None => text,
+        Some(index) if limits.stop_at_blank_line => &text[..index],
+        _ => text,
     };
-    let bounded: String = stopped.chars().take(MAX_SUGGESTION_CHARS).collect();
+    let bounded: String = stopped.chars().take(limits.max_chars).collect();
     bounded.trim_end().to_owned()
 }
 
@@ -488,16 +703,21 @@ fn completion_retry_error(message: &Value) -> Option<String> {
     Some(match reason { Some(reason) => format!("{reason}: {detail}"), None => detail.to_owned() })
 }
 
-fn run_turn(core: &Arc<BridgeCore>, session: &mut WarmSession, text: &str) -> Result<TurnCompletion, BridgeError> {
+fn run_turn(
+    core: &Arc<BridgeCore>,
+    session: &mut WarmSession,
+    text: &str,
+    limits: TurnLimits,
+) -> Result<TurnCompletion, BridgeError> {
     session
         .runtime
         .send_turn(text)
         .map_err(|error| BridgeError::Invalid(format!("the suggestion turn could not be sent: {error}")))?;
-    let deadline = Instant::now() + TURN_TIMEOUT;
+    let deadline = Instant::now() + limits.timeout;
     let mut buffer = TurnBuffer::new();
     let mut interrupted = false;
     loop {
-        if capped(&buffer.text) {
+        if capped_by(&buffer.text, limits) {
             let _ = session.runtime.interrupt();
             interrupted = true;
             break;
@@ -535,9 +755,12 @@ fn run_turn(core: &Arc<BridgeCore>, session: &mut WarmSession, text: &str) -> Re
         return Err(BridgeError::Adapter(detail));
     }
     if interrupted && buffer.text.is_empty() {
-        return Err(BridgeError::Adapter("the suggestion model did not respond within 8 seconds".into()));
+        return Err(BridgeError::Adapter(format!(
+            "the suggestion model did not respond within {} seconds",
+            limits.timeout.as_secs()
+        )));
     }
-    Ok(TurnCompletion { text: trim_suggestion(&buffer.text), interrupted })
+    Ok(TurnCompletion { text: trim_by(&buffer.text, limits), interrupted })
 }
 
 /// `models/suggest_completion`'s body. Disabled settings and an empty draft
@@ -557,38 +780,13 @@ pub fn suggest_completion(
     }
     let provider = snapshot.settings.provider.as_str();
     let model = snapshot.settings.model.as_str();
-    let engine = &core.suggestion_engine;
-
-    if let Some(reason) = engine.active_cooldown(provider, model) {
-        let suggestion = engine.complete(core, FALLBACK_PROVIDER, FALLBACK_MODEL, text)?;
-        return Ok(wire::SuggestCompletionResult {
-            suggestion,
-            used_fallback: true,
-            fallback_reason: Some(reason.as_wire()),
-        });
-    }
-
-    match engine.complete(core, provider, model, text) {
-        Ok(suggestion) => {
-            Ok(wire::SuggestCompletionResult { suggestion, used_fallback: false, fallback_reason: None })
-        }
-        Err(error) => {
-            let Some(reason) = classify_error(&error.to_string()) else {
-                return Err(error);
-            };
-            if provider == FALLBACK_PROVIDER && model == FALLBACK_MODEL {
-                // Already the fallback target: there is nowhere left to fall back to.
-                return Err(error);
-            }
-            engine.start_cooldown(provider, model, reason);
-            let suggestion = engine.complete(core, FALLBACK_PROVIDER, FALLBACK_MODEL, text)?;
-            Ok(wire::SuggestCompletionResult {
-                suggestion,
-                used_fallback: true,
-                fallback_reason: Some(reason.as_wire()),
-            })
-        }
-    }
+    let (suggestion, fallback) =
+        core.suggestion_engine.complete_with_fallback(core, provider, model, text, COMPOSER_LIMITS)?;
+    Ok(wire::SuggestCompletionResult {
+        suggestion,
+        used_fallback: fallback.is_some(),
+        fallback_reason: fallback.map(FallbackReason::as_wire),
+    })
 }
 
 #[cfg(test)]
@@ -811,6 +1009,180 @@ mod tests {
     }
 
     #[test]
+    fn reply_sized_limits_keep_paragraphs_and_cap_at_their_own_length() {
+        let reply = TurnLimits { max_chars: 30, stop_at_blank_line: false, timeout: Duration::from_secs(20) };
+        assert_eq!(trim_by("Hi Tom,\n\nResent it today.", reply), "Hi Tom,\n\nResent it today.");
+        assert!(!capped_by("Hi Tom,\n\nResent", reply), "a blank line does not end a reply");
+        assert!(capped_by(&"b".repeat(30), reply));
+        assert_eq!(trim_by(&"b".repeat(40), reply), "b".repeat(30));
+    }
+
+    /// What a warm session was started with: its instructions, whether it
+    /// carried a toolless and ephemeral briefing, and its write mode.
+    type Started = (String, Option<(bool, bool)>, Option<WriteMode>);
+
+    struct InstructionsAdapter {
+        id: &'static str,
+        briefings: bool,
+        seen: Arc<Mutex<Vec<Started>>>,
+    }
+    impl crate::adapters::HarnessAdapter for InstructionsAdapter {
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn descriptor(&self) -> crate::model::AdapterDescriptor {
+            crate::model::AdapterDescriptor {
+                id: self.id.into(), label: "Instructions test".into(), available: true,
+                auth_state: crate::model::AuthState::Unknown, version: Some("test".into()),
+                capabilities: if self.briefings { vec!["messages".into(), "briefings".into()] } else { vec!["messages".into()] },
+                sandbox_modes: vec![], unavailable_kind: None, unavailable_reason: None,
+                models: vec![], default_model: None, model_catalog: crate::model::ModelCatalogDiagnostics::curated(),
+            }
+        }
+        fn start(&self, request: StartRequest<'_>) -> Result<crate::adapters::StartedAdapter, BridgeError> {
+            self.seen.lock().unwrap().push((
+                request.instructions.unwrap_or_default().to_owned(),
+                request.briefing.map(|policy| (policy.toolless(), policy.ephemeral())),
+                request.write_mode,
+            ));
+            let frame = serde_json::json!({"type":"assistant", "message":{"id":"m", "role":"assistant", "content":[{"type":"text", "text":"ok"}]}});
+            let result = serde_json::json!({"type":"result", "subtype":"success", "result":"ok"});
+            Ok(crate::adapters::StartedAdapter {
+                runtime: Box::new(CompletionRuntime { interrupted: Arc::default(), stopped: Arc::default() }),
+                reader: Box::new(std::io::Cursor::new(format!("{frame}\n{result}\n"))), startup_messages: vec![], skills_dropped: false,
+            })
+        }
+        fn resume(&self, _: crate::adapters::ResumeRequest<'_>) -> Result<crate::adapters::StartedAdapter, BridgeError> { unreachable!() }
+        fn supports_native_resume(&self) -> bool { false }
+        fn normalize(&self, frame: &Value) -> Vec<NormalizedEvent> { crate::agent::normalize_claude_message(frame) }
+    }
+
+    #[test]
+    fn an_engine_starts_its_warm_session_with_its_own_profile() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut core = BridgeCore::for_tests(scratch.path());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut registry = crate::adapters::AdapterRegistry::empty();
+        registry.register(Box::new(InstructionsAdapter { id: "instructions-test", briefings: true, seen: seen.clone() })).unwrap();
+        core.adapter_registry = Arc::new(registry);
+        let core = Arc::new(core);
+        let profile = WarmProfile { label: "Everywhere", title: "Everywhere suggestions", instructions: "everywhere rules", max_turns: 3, private: true };
+        let engine = SuggestionEngine::with_profile(profile);
+        let (text, fallback) = engine
+            .complete_with_fallback(&core, "instructions-test", "m", "draft", COMPOSER_LIMITS)
+            .unwrap();
+        assert_eq!((text.as_str(), fallback), ("ok", None));
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [("everywhere rules".to_owned(), None, Some(WriteMode::ReadOnly))],
+            "a harness that cannot be held to no tools starts read-only"
+        );
+        let (label, title, kind): (String, String, String) = core
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT label,title,kind FROM sessions", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap();
+        assert_eq!((label.as_str(), title.as_str()), ("Everywhere", "Everywhere suggestions"));
+        assert_eq!(kind, SUGGESTION_SESSION_KIND, "hidden from every session list");
+        engine.shutdown(&core);
+        let status: String = core.db.lock().unwrap().query_row("SELECT status FROM sessions", [], |row| row.get(0)).unwrap();
+        assert_eq!(status, "idle");
+    }
+
+    fn eventually<T>(mut probe: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(found) = probe() {
+                return found;
+            }
+            assert!(Instant::now() < deadline, "timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_private_session_starts_its_replacement_before_it_is_needed() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut core = BridgeCore::for_tests(scratch.path());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut registry = crate::adapters::AdapterRegistry::empty();
+        registry.register(Box::new(InstructionsAdapter { id: "claude", briefings: true, seen: seen.clone() })).unwrap();
+        core.adapter_registry = Arc::new(registry);
+        let core = Arc::new(core);
+        let profile = WarmProfile { label: "Everywhere", title: "Everywhere suggestions", instructions: "everywhere rules", max_turns: 1, private: true };
+        let engine = SuggestionEngine::with_profile(profile);
+        engine.complete_with_fallback(&core, "claude", "m", "one", COMPOSER_LIMITS).unwrap();
+        let standby = eventually(|| engine.state.lock().unwrap().standby.as_ref().map(|session| session.session_id.clone()));
+        engine.complete_with_fallback(&core, "claude", "m", "two", COMPOSER_LIMITS).unwrap();
+        assert_eq!(
+            engine.state.lock().unwrap().session.as_ref().map(|session| session.session_id.clone()),
+            Some(standby),
+            "the recycle took the session started ahead"
+        );
+        engine.shutdown(&core);
+        let settled = || {
+            let state = engine.state.lock().unwrap();
+            let working: i64 =
+                core.db.lock().unwrap().query_row("SELECT count(*) FROM sessions WHERE status='working'", [], |row| row.get(0)).unwrap();
+            (state.session.is_none() && state.standby.is_none() && working == 0).then_some(())
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        eventually(settled);
+
+        // The composer's profile never starts one ahead.
+        let composer = SuggestionEngine::with_profile(WarmProfile { max_turns: 1, ..COMPOSER_PROFILE });
+        composer.complete_with_fallback(&core, "claude", "m", "draft", COMPOSER_LIMITS).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(composer.state.lock().unwrap().standby.is_none());
+        composer.shutdown(&core);
+    }
+
+    #[test]
+    fn a_private_profile_starts_claude_with_no_tools_and_no_transcript() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut core = BridgeCore::for_tests(scratch.path());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut registry = crate::adapters::AdapterRegistry::empty();
+        registry.register(Box::new(InstructionsAdapter { id: "claude", briefings: true, seen: seen.clone() })).unwrap();
+        core.adapter_registry = Arc::new(registry);
+        let core = Arc::new(core);
+        let private = WarmProfile { label: "Everywhere", title: "Everywhere suggestions", instructions: "everywhere rules", max_turns: 3, private: true };
+        let engine = SuggestionEngine::with_profile(private);
+        engine.complete_with_fallback(&core, "claude", "m", "draft", COMPOSER_LIMITS).unwrap();
+        engine.shutdown(&core);
+        let composer = SuggestionEngine::with_profile(COMPOSER_PROFILE);
+        composer.complete_with_fallback(&core, "claude", "m", "draft", COMPOSER_LIMITS).unwrap();
+        composer.shutdown(&core);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0].1, Some((true, true)), "toolless, and nothing written to the harness's transcript folder");
+        assert_eq!(seen[0].2, None, "a toolless briefing carries its own authority");
+        assert_eq!(seen[1].1, None, "the composer's own session is unchanged");
+        let folders: Vec<String> = core
+            .db
+            .lock()
+            .unwrap()
+            .prepare("SELECT cwd FROM sessions ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(folders[0].ends_with("warm-everywhere"), "a private session works in its profile's one folder: {}", folders[0]);
+        assert!(!folders[1].ends_with("warm-everywhere"), "the composer's session keeps its own folder");
+        assert_eq!(seen[1].2, Some(WriteMode::ReadOnly));
+        let policy = private_policy(&core, private, "claude").unwrap().unwrap();
+        assert!(policy.limits().max_turns > i64::from(private.max_turns), "the recycle lands before the turn cap");
+
+        let mut without = BridgeCore::for_tests(scratch.path());
+        let mut registry = crate::adapters::AdapterRegistry::empty();
+        registry.register(Box::new(InstructionsAdapter { id: "claude", briefings: false, seen: Arc::default() })).unwrap();
+        without.adapter_registry = Arc::new(registry);
+        assert!(
+            private_policy(&without, private, "claude").unwrap().is_none(),
+            "a Claude that cannot run briefings still starts, read-only"
+        );
+    }
+
+    #[test]
     #[ignore = "requires an authenticated OpenCode model; set BRIDGE_SUGGESTION_LIVE_MODEL"]
     fn live_inline_opencode_completion_uses_the_tool_denied_session() {
         let model = std::env::var("BRIDGE_SUGGESTION_LIVE_MODEL").expect("set BRIDGE_SUGGESTION_LIVE_MODEL");
@@ -850,7 +1222,7 @@ mod tests {
 
     #[test]
     fn the_instructions_forbid_tool_use_and_cross_draft_memory() {
-        let instructions = suggestion_instructions();
+        let instructions = SUGGESTION_INSTRUCTIONS;
         assert!(instructions.contains("never use tools"));
         assert!(instructions.contains("brand-new, unrelated draft"));
     }

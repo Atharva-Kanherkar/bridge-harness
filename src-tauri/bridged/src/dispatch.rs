@@ -1245,6 +1245,41 @@ pub fn dispatch(
             reply(api::suggest_completion(core, &p))
         }
 
+        MethodName::GetEverywhereSettings => reply(api::get_everywhere_settings(core)),
+        MethodName::SaveEverywhereSettings => {
+            let p: wire::SaveEverywhereSettingsParams = decode(method, params)?;
+            reply(api::save_everywhere_settings(core, &p))
+        }
+        MethodName::EverywhereComplete => {
+            let p: wire::EverywhereCompleteParams = decode(method, params)?;
+            reply(api::everywhere_complete(core, &p))
+        }
+        MethodName::EverywhereAsk => {
+            let p: wire::EverywhereAskParams = decode(method, params)?;
+            reply(api::everywhere_ask(core, &p))
+        }
+        MethodName::RecordEverywhereActivity => {
+            let p: wire::RecordEverywhereActivityParams = decode(method, params)?;
+            reply(api::record_everywhere_activity(core, &p))
+        }
+        MethodName::RecordEverywhereAssist => {
+            let p: wire::RecordEverywhereAssistParams = decode(method, params)?;
+            reply(api::record_everywhere_assist(core, &p))
+        }
+        MethodName::ListEverywhereSessions => {
+            let p: wire::ListEverywhereSessionsParams = decode(method, params)?;
+            reply(api::list_everywhere_sessions(core, &p))
+        }
+        MethodName::DeleteEverywhereHistory => {
+            let p: wire::DeleteEverywhereHistoryParams = decode(method, params)?;
+            reply(api::delete_everywhere_history(core, &p))
+        }
+        MethodName::GetEverywhereOverview => reply(api::get_everywhere_overview(core)),
+        MethodName::ListEverywhereConnectors => {
+            let p: wire::ListEverywhereConnectorsParams = decode(method, params)?;
+            reply(api::list_everywhere_connectors(core, &p))
+        }
+
         MethodName::GetConfigState => reply(api::get_config_state(core)),
         MethodName::SaveHarnessConfig => {
             let p: wire::SaveHarnessConfigParams = decode(method, params)?;
@@ -2053,6 +2088,8 @@ mod tests {
             assert_eq!(result["providers"][0]["kind"], "localWorktree");
             assert_eq!(result["providers"][0]["egressEnforced"], false);
             assert_eq!(result["egressProxy"]["listening"], false);
+            // A narrowed preflight answers about one provider; it picks nothing.
+            assert!(result.get("recommended").is_none() && result.get("recommendedReason").is_none(), "{result}");
             result["providers"][0]["admission"].clone()
         };
         assert_eq!(local(&low), json!({"admitted": true}));

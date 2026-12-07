@@ -180,6 +180,8 @@ fn processes_time_out_cap_output_and_take_stdin() {
     assert_eq!(capped.stdout.len(), 1000);
     assert!(capped.truncated);
 
+    let unbounded = run_process(Command::new("true"), None, Duration::MAX, 1024).unwrap();
+    assert!(unbounded.success() && !unbounded.timed_out);
     let cat = run_process(Command::new("cat"), Some(b"through stdin"), Duration::from_secs(5), 1024).unwrap();
     assert!(cat.success());
     assert_eq!(cat.stdout, b"through stdin");
@@ -274,7 +276,7 @@ fn a_local_worktree_refuses_tokens_snapshots_and_missing_repos() {
     let dir = tempfile::tempdir().unwrap();
     let provider = LocalWorktreeSandboxProvider::new(dir.path().to_path_buf());
     let token = EphemeralToken::new("ghs_x".into(), RepoSlug::parse("acme/app").unwrap(), Utc::now());
-    let secrets = ScopedSecretGrant { git_token: Some(Arc::new(token)) };
+    let secrets = ScopedSecretGrant { git_token: Some(Arc::new(token)), ..ScopedSecretGrant::default() };
     let task = local_task(dir.path());
     assert_eq!(provider.prepare(&task, &EgressPolicy::deny_all(), &secrets).unwrap_err().code(), "token_not_allowed");
     let mut no_repo = task.clone();
@@ -285,6 +287,158 @@ fn a_local_worktree_refuses_tokens_snapshots_and_missing_repos() {
     assert_eq!(provider.prepare(&option, &EgressPolicy::deny_all(), &ScopedSecretGrant::default()).unwrap_err().code(), "invalid_base_ref");
     let recipe = recipe();
     assert_eq!(provider.snapshot_build(&recipe.key("o", "acme/app"), &recipe).unwrap_err().code(), "unsupported");
+    let injected = ScopedSecretGrant { injected: vec![injected_secret("MODEL_KEY")], ..ScopedSecretGrant::default() };
+    assert_eq!(provider.prepare(&local_task(dir.path()), &EgressPolicy::deny_all(), &injected).unwrap_err().code(), "secret_injection_unsupported");
+}
+
+/// A well-formed injected secret named `env`, for any provider's tests.
+pub(crate) fn injected_secret(env: &str) -> InjectedSecret {
+    InjectedSecret { env: env.into(), value: Zeroizing::new("model-key-0123456789".into()), hosts: vec!["api.example.com".into()] }
+}
+
+fn grant(secrets: Vec<InjectedSecret>) -> ScopedSecretGrant {
+    ScopedSecretGrant { injected: secrets, ..ScopedSecretGrant::default() }
+}
+
+fn refused(secret: InjectedSecret) -> bool {
+    grant(vec![secret]).validate_injected().is_err_and(|error| error.code() == "invalid_secret")
+}
+
+#[test]
+fn injected_secrets_are_well_formed_at_the_edges() {
+    let good = injected_secret;
+    assert!(grant(vec![]).validate_injected().is_ok());
+    let mut edges = good(&"A".repeat(64));
+    assert_eq!(edges.env.len(), 64);
+    edges.value = Zeroizing::new("12345678".into());
+    edges.hosts = (0..MAX_SECRET_HOSTS).map(|n| format!("h{n}.example.com")).collect();
+    assert!(grant(vec![edges.clone(), good("_UNDERSCORE"), good("K9")]).validate_injected().is_ok(), "names, values and host counts at their limits pass");
+    let at_limit: Vec<InjectedSecret> = (0..MAX_INJECTED_SECRETS).map(|n| good(&format!("KEY_{n}"))).collect();
+    assert!(grant(at_limit.clone()).validate_injected().is_ok());
+
+    let mut over = at_limit;
+    over.push(good("ONE_MORE"));
+    assert!(grant(over).validate_injected().is_err());
+    assert!(grant(vec![good("TWICE"), good("TWICE")]).validate_injected().is_err());
+
+    let long_name = format!("{}5", edges.env);
+    for name in ["", "lower", "9STARTS_WITH_DIGIT", "HAS-DASH", "HAS SPACE", long_name.as_str()] {
+        assert!(refused(good(name)), "`{name}` is refused");
+    }
+    // Names that would steer the host process carrying the value.
+    for name in ["PATH", "HOME", "TMPDIR", "SHELL", "USER", "HTTPS_PROXY", "GIT_ASKPASS", "BRIDGE_X", "MSB_HOME", "SSL_CERT_FILE", "NODE_OPTIONS", "DOCKER_CONFIG", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "RUST_LOG"] {
+        assert!(refused(good(name)), "`{name}` is reserved");
+    }
+    // ... including TLS trust, the resolver, temp directories, the shell
+    // and the VM runtime.
+    for name in [
+        "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES", "XDG_CONFIG_HOME", "KRUN_LOG", "LIBKRUN_DEBUG", "MALLOC_CONF", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE",
+        "HOSTALIASES", "RES_OPTIONS", "LOCALDOMAIN", "GCONV_PATH", "ENV", "BASH_ENV", "IFS", "TMP", "TEMP", "TZDIR",
+    ] {
+        assert!(refused(good(name)), "`{name}` is reserved");
+    }
+    for name in ["ENVIRONMENT", "OPENAI_API_KEY", "TEMPLATE_KEY", "ANTHROPIC_API_KEY"] {
+        assert!(!refused(good(name)), "`{name}` is an ordinary name");
+    }
+    let trailing_newline = "token-from-a-file\n";
+    for value in ["1234567", "has\0nul-inside", trailing_newline, "token\r\nX-Injected: yes", "tab\tinside-value", "del\u{7f}inside-value", &"x".repeat(MAX_ARG_BYTES + 1)] {
+        let mut secret = good("KEY");
+        secret.value = Zeroizing::new(value.to_string());
+        assert!(refused(secret), "a value of {} bytes is refused", value.len());
+    }
+    let mut biggest = good("KEY");
+    biggest.value = Zeroizing::new("x".repeat(MAX_ARG_BYTES));
+    assert!(!refused(biggest));
+
+    let too_many: Vec<String> = (0..=MAX_SECRET_HOSTS).map(|n| format!("h{n}.example.com")).collect();
+    for hosts in [vec![], too_many, vec!["*".into()], vec!["api.example.com:443".into()], vec!["a.example.com,b.example.com".into()], vec!["10.0.0.1".into()], vec!["localhost".into()], vec!["a.*.example.com".into()],
+        // Not canonical: providers get hosts exactly as written.
+        vec![" api.example.com\n".into()], vec!["API.EXAMPLE.COM".into()], vec!["api.example.com.".into()], vec!["*.Example.com".into()]] {
+        let mut secret = good("KEY");
+        secret.hosts = hosts.clone();
+        assert!(refused(secret), "hosts {hosts:?} are refused");
+    }
+    let mut wildcard = good("KEY");
+    wildcard.hosts = vec!["*.anthropic.com".into()];
+    assert!(!refused(wildcard), "a subdomain wildcard is a host rule");
+}
+
+#[test]
+fn an_injected_secret_never_prints_its_value() {
+    let secret = injected_secret("MODEL_KEY");
+    let shown = format!("{secret:?}");
+    assert!(shown.contains("MODEL_KEY") && !shown.contains("model-key-0123456789"), "{shown}");
+    assert_eq!(grant(vec![secret]).injected_values().collect::<Vec<_>>(), vec!["model-key-0123456789".to_string()]);
 }
 
 use std::collections::BTreeSet;
+
+fn ref_at(repo: &Path, home: &Path, refname: &str) -> Option<String> {
+    let out = crate::factory::test_git::git(repo, home, &["rev-parse", "--verify", "--quiet", refname]);
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn hidden_refs(repo: &Path, home: &Path) -> String {
+    String::from_utf8_lossy(&crate::factory::test_git::git(repo, home, &["for-each-ref", "refs/bridge-factory"]).stdout).to_string()
+}
+
+#[test]
+fn a_failed_base_bundle_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, home, repo) = crate::factory::test_git::seed_repo(dir.path());
+    let base = ref_at(&repo, &home, "refs/heads/main").unwrap();
+    let path = dir.path().join("base.bundle");
+    let lock = dir.path().join("base.bundle.lock");
+    // A stale bundle from an earlier try, then a git killed at once.
+    std::fs::write(&path, "stale").unwrap();
+    let error = write_base_bundle_within(&repo, &base, &path, Duration::ZERO).unwrap_err();
+    assert!(error.to_string().contains("timed out"), "{error}");
+    assert!(!path.exists() && !lock.exists(), "no partial bundle or lock is left");
+    assert!(hidden_refs(&repo, &home).is_empty());
+    // An unknown base fails before git bundle runs, and also leaves nothing.
+    std::fs::write(&path, "stale").unwrap();
+    assert!(write_base_bundle(&repo, &"f".repeat(40), &path).is_err());
+    assert!(!path.exists());
+
+    write_base_bundle(&repo, &base, &path).unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() > 0);
+    assert_eq!(BUNDLE_TIMEOUT, Duration::from_secs(600));
+}
+
+#[test]
+fn a_bundle_moves_the_task_branch_only_once_it_is_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, home, repo) = crate::factory::test_git::seed_repo(dir.path());
+    let git = |cwd: &Path, args: &[&str]| assert!(crate::factory::test_git::git(cwd, &home, args).status.success(), "git {args:?}");
+    let base = ref_at(&repo, &home, "refs/heads/main").unwrap();
+    // What a VM would make: one commit on the task branch, bundled past base.
+    let work = dir.path().join("work");
+    git(dir.path(), &["clone", "-q", repo.to_str().unwrap(), work.to_str().unwrap()]);
+    git(&work, &["checkout", "-q", "-b", "factory/t1"]);
+    std::fs::write(work.join("fix.txt"), "fixed\n").unwrap();
+    git(&work, &["add", "fix.txt"]);
+    git(&work, &["commit", "-qm", "fix"]);
+    let head = ref_at(&work, &home, "HEAD").unwrap();
+    let bundle = dir.path().join("out.bundle");
+    git(&work, &["bundle", "create", "--quiet", bundle.to_str().unwrap(), "refs/heads/factory/t1", &format!("^{base}")]);
+    // The source already has the task branch, at base.
+    git(&repo, &["update-ref", "refs/heads/factory/t1", &base]);
+    let branch = TaskBranch::new("factory/t1").unwrap();
+
+    // A bundle whose branch is not the head the VM reported moves nothing.
+    let lied = fetch_bundled_branch(&repo, &bundle, &branch, &base, "0".repeat(40)).unwrap_err();
+    assert!(lied.to_string().contains("did not carry"), "{lied}");
+    assert_eq!(ref_at(&repo, &home, "refs/heads/factory/t1").as_deref(), Some(base.as_str()), "the task branch is untouched");
+    assert!(hidden_refs(&repo, &home).is_empty(), "the landing ref is removed");
+
+    // Commits that cannot be counted are an error, not zero, and move nothing.
+    let uncounted = fetch_bundled_branch(&repo, &bundle, &branch, &"f".repeat(40), head.clone()).unwrap_err();
+    assert!(uncounted.to_string().contains("counting the commits"), "{uncounted}");
+    assert_eq!(ref_at(&repo, &home, "refs/heads/factory/t1").as_deref(), Some(base.as_str()));
+    assert!(hidden_refs(&repo, &home).is_empty());
+
+    let exported = fetch_bundled_branch(&repo, &bundle, &branch, &base, head.clone()).unwrap();
+    assert_eq!((exported.head.as_str(), exported.commits), (head.as_str(), 1));
+    assert_eq!(ref_at(&repo, &home, "refs/heads/factory/t1"), Some(head));
+    assert!(hidden_refs(&repo, &home).is_empty());
+}

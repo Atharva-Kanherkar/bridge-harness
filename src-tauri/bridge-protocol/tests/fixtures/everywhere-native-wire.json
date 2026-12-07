@@ -1,0 +1,160 @@
+{
+  "about": "Requests the native layer sends and replies it reads. The Swift tests encode their wire structs and must produce these requests; bridge-everywhere's Rust tests parse them as the protocol's params.",
+  "requests": {
+    "complete": {
+      "method": "everywhere/everywhere_complete",
+      "params": {
+        "mode": "continue",
+        "field": {
+          "bundleId": "com.apple.mail",
+          "appName": "Mail",
+          "windowTitle": "Re: October invoice",
+          "role": "AXTextArea",
+          "textBefore": "The October invoice total was",
+          "textAfter": "",
+          "selectedText": "",
+          "visibleText": "Tom Becker (Acme) wrote:\nCould you confirm the October invoice total?"
+        }
+      }
+    },
+    "completeWithUrl": {
+      "method": "everywhere/everywhere_complete",
+      "params": {
+        "mode": "rewrite",
+        "field": {
+          "bundleId": "com.apple.mail",
+          "appName": "Mail",
+          "windowTitle": "Re: October invoice",
+          "role": "AXTextArea",
+          "textBefore": "The October invoice total was",
+          "textAfter": "",
+          "selectedText": "",
+          "visibleText": "Tom Becker (Acme) wrote:\nCould you confirm the October invoice total?",
+          "subrole": "AXSearchField",
+          "url": "https://mail.example.com/thread/1"
+        }
+      }
+    },
+    "ask": {
+      "method": "everywhere/everywhere_ask",
+      "params": {
+        "question": "What did I work on today?",
+        "includeFrontApp": true,
+        "frontApp": {
+          "bundleId": "com.apple.mail",
+          "appName": "Mail",
+          "windowTitle": "Re: October invoice",
+          "role": "AXTextArea",
+          "textBefore": "The October invoice total was",
+          "textAfter": "",
+          "selectedText": "",
+          "visibleText": "Tom Becker (Acme) wrote:\nCould you confirm the October invoice total?"
+        }
+      }
+    },
+    "askAlone": {
+      "method": "everywhere/everywhere_ask",
+      "params": {
+        "question": "What is PAY-19 about?",
+        "includeFrontApp": false
+      }
+    },
+    "activity": {
+      "method": "everywhere/record_everywhere_activity",
+      "params": {
+        "events": [
+          {
+            "observedAt": "2026-12-05T12:00:00.000Z",
+            "bundleId": "com.apple.mail",
+            "appName": "Mail",
+            "windowTitle": "Inbox",
+            "text": "Tom Becker: October invoice"
+          },
+          {
+            "observedAt": "2026-12-05T12:01:30.000Z",
+            "bundleId": "com.apple.Safari",
+            "appName": "Safari",
+            "windowTitle": "PAY-19"
+          }
+        ]
+      }
+    },
+    "assist": {
+      "method": "everywhere/record_everywhere_assist",
+      "params": {
+        "assistId": "a1",
+        "outcome": "partial",
+        "acceptedText": " $4,180.00,",
+        "finalText": "The October invoice total was $4,180.00,"
+      }
+    },
+    "assistDismissed": {
+      "method": "everywhere/record_everywhere_assist",
+      "params": {
+        "assistId": "a2",
+        "outcome": "dismissed",
+        "acceptedText": ""
+      }
+    },
+    "pause": {
+      "method": "everywhere/pause",
+      "params": {
+        "paused": true
+      }
+    }
+  },
+  "replies": {
+    "complete": {
+      "assistId": "a1",
+      "mode": "continue",
+      "text": " $4,180.00, due December 15.",
+      "sources": [
+        {
+          "id": "S1",
+          "kind": "session",
+          "app": "Numbers",
+          "title": "Acme invoices",
+          "excerpt": "October total 4,180.00",
+          "link": null
+        }
+      ],
+      "usedFallback": false
+    },
+    "ask": {
+      "answer": "You finished the Acme October invoice and read PAY-19.",
+      "sources": [
+        {
+          "id": "S1",
+          "kind": "session",
+          "app": "Numbers",
+          "title": "Acme invoices",
+          "excerpt": "October total 4,180.00",
+          "link": null
+        },
+        {
+          "id": "S2",
+          "kind": "connector",
+          "app": "Linear",
+          "title": "PAY-19 Refund flow",
+          "excerpt": "Prorate annual plans",
+          "link": "https://linear.app/acme/issue/PAY-19"
+        }
+      ],
+      "usedFallback": false,
+      "unrestrictedCalls": [
+        {
+          "harness": "codex",
+          "app": "Linear",
+          "tool": "search_issues",
+          "ok": true
+        },
+        {
+          "harness": "codex",
+          "app": "Linear",
+          "tool": "update_issue",
+          "ok": false
+        }
+      ]
+    }
+  }
+}

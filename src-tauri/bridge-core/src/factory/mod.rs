@@ -20,6 +20,8 @@ pub mod machine;
 pub mod policy_merge;
 pub mod sandbox;
 pub mod sandbox_container;
+pub mod sandbox_e2b;
+pub mod sandbox_microsandbox;
 pub mod sandbox_service;
 pub mod store;
 #[cfg(test)]

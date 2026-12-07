@@ -38,7 +38,7 @@ describe("the api boundary consumes the generated contract", () => {
     // desktop's windows, a local bus in a browser tab. These are the only
     // channels allowed through it.
     const relayed = [...source.matchAll(/\bshellListen(?:<[^>]*>)?\(([^,]+),/g)].map(match => match[1].trim()).filter(target => target !== "name: string");
-    expect(relayed).toEqual(['"bridge-provider-usage-overviews"', '"bridge-menu-bar-settings-changed"', '"bridge-usage-overview"']);
+    expect(relayed).toEqual(['"bridge-provider-usage-overviews"', '"bridge-menu-bar-settings-changed"', '"bridge-usage-overview"', '"bridge-everywhere-settings-changed"']);
   });
 
   it("only calls methods the generated registry declares", () => {

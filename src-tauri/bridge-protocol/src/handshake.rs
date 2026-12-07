@@ -408,27 +408,37 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// { provider?, runId? }` reports each sandbox provider's readiness, the
 /// egress proxy, the GitHub App and, with a `runId`, whether that run may use
 /// each provider. Additive: a 1.85 client pairs and never calls it; a 1.85
-/// daemon refuses a 1.86 client.
+/// daemon refuses a 1.86 client. The provider kinds `e2b` and
+/// `microsandbox` and the optional `recommended` and `recommendedReason`
+/// fields joined this method before any client used it.
 ///
-/// **1.87 makes workflow approvals and "always allow" per person**: optional
-/// `approvedByMe` and `myAlwaysAllow` on `Workflow`. Additive: a 1.86 client
+/// **1.87 adds Bridge Everywhere**: the `everywhere/*` methods (settings,
+/// complete, ask, activity, assists, work sessions, history, the dashboard
+/// overview and the harness connectors). Additive: a 1.86 client still pairs
+/// and never calls them; a 1.86 daemon refuses a 1.87 client.
+///
+/// **1.88 makes workflow approvals and "always allow" per person**: optional
+/// `approvedByMe` and `myAlwaysAllow` on `Workflow`. Additive: a 1.87 client
 /// still pairs and reads `approved`, which now answers for the current
-/// person; a 1.86 daemon refuses a 1.87 client.
+/// person; a 1.87 daemon refuses a 1.88 client.
 ///
-/// **1.88 shares workflows with a team**: `workflows/share_workflow` and
+/// **1.89 shares workflows with a team**: `workflows/share_workflow` and
 /// `workflows/copy_workflow_to_personal`, plus optional `owner` and `readOnly`
-/// on `Workflow` and `WorkflowSummary`. Additive: a 1.87 client still pairs
-/// and ignores the optional fields; a 1.87 daemon refuses a 1.88 client.
+/// on `Workflow` and `WorkflowSummary`. Additive: a 1.88 client still pairs
+/// and ignores the optional fields; a 1.88 daemon refuses a 1.89 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: TEAM_SHARED_WORKFLOWS_MINOR,
 };
 
 /// The first minor where a team shares workflows.
-pub const TEAM_SHARED_WORKFLOWS_MINOR: u32 = 88;
+pub const TEAM_SHARED_WORKFLOWS_MINOR: u32 = 89;
 
 /// The first minor with per-person workflow approvals and grants.
-pub const WORKFLOW_PEOPLE_MINOR: u32 = 87;
+pub const WORKFLOW_PEOPLE_MINOR: u32 = 88;
+
+/// The first minor with the `everywhere/*` methods.
+pub const EVERYWHERE_MINOR: u32 = 87;
 
 /// The first minor with `factory/sandbox_preflight`.
 pub const FACTORY_SANDBOX_MINOR: u32 = 86;
@@ -1053,6 +1063,17 @@ mod tests {
     }
 
     #[test]
+    fn everywhere_is_additive() {
+        let current = ProtocolVersion { major: 1, minor: EVERYWHERE_MINOR };
+        assert!(PROTOCOL_VERSION.accepts(current));
+        for minor in [80, 81, 82, 83, WORKFLOW_IMPORT_MINOR, FACTORY_MINOR, FACTORY_SANDBOX_MINOR] {
+            let before = ProtocolVersion { major: 1, minor };
+            assert!(current.accepts(before));
+            assert!(!before.accepts(current));
+        }
+    }
+
+    #[test]
     fn reverify_superseded_is_additive() {
         let current = ProtocolVersion { major: 1, minor: REVERIFY_SUPERSEDED_MINOR };
         assert!(PROTOCOL_VERSION.accepts(current));
@@ -1429,7 +1450,7 @@ mod tests {
     fn the_factory_methods_are_additive_over_1_84() {
         let before = ProtocolVersion { major: 1, minor: WORKFLOW_IMPORT_MINOR };
         let factory = ProtocolVersion { major: 1, minor: FACTORY_MINOR };
-        assert!(PROTOCOL_VERSION.accepts(factory));
+        assert!(PROTOCOL_VERSION.accepts(factory), "later minors keep the factory methods");
         assert!(factory.accepts(before), "a 1.84 client never calls the factory methods");
         assert!(!before.accepts(factory), "a 1.85 client needs them");
         for method in ["factory/run_start", "factory/blueprint_approve", "factory/decision_resolve", "factory/initiative_get"] {
@@ -1441,30 +1462,30 @@ mod tests {
     fn sandbox_preflight_is_additive_over_1_85() {
         let before = ProtocolVersion { major: 1, minor: FACTORY_MINOR };
         let sandboxes = ProtocolVersion { major: 1, minor: FACTORY_SANDBOX_MINOR };
-        assert!(PROTOCOL_VERSION.accepts(sandboxes));
+        assert!(PROTOCOL_VERSION.accepts(sandboxes), "later minors keep the preflight");
         assert!(sandboxes.accepts(before), "a 1.85 client never calls the preflight");
         assert!(!before.accepts(sandboxes), "a 1.86 client needs it");
         assert!(MethodName::parse("factory/sandbox_preflight").is_some());
     }
 
     #[test]
-    fn per_person_workflow_approvals_are_additive_over_1_86() {
-        let before = ProtocolVersion { major: 1, minor: FACTORY_SANDBOX_MINOR };
+    fn per_person_workflow_approvals_are_additive_over_1_87() {
+        let before = ProtocolVersion { major: 1, minor: EVERYWHERE_MINOR };
         let people = ProtocolVersion { major: 1, minor: WORKFLOW_PEOPLE_MINOR };
-        assert_eq!(WORKFLOW_PEOPLE_MINOR, FACTORY_SANDBOX_MINOR + 1);
+        assert_eq!(WORKFLOW_PEOPLE_MINOR, EVERYWHERE_MINOR + 1);
         assert!(PROTOCOL_VERSION.accepts(people));
-        assert!(people.accepts(before), "a 1.86 client ignores approvedByMe and myAlwaysAllow");
-        assert!(!before.accepts(people), "a 1.87 client reads approvals per person");
+        assert!(people.accepts(before), "a 1.87 client ignores approvedByMe and myAlwaysAllow");
+        assert!(!before.accepts(people), "a 1.88 client reads approvals per person");
     }
 
     #[test]
-    fn team_shared_workflows_are_additive_over_1_87() {
+    fn team_shared_workflows_are_additive_over_1_88() {
         let before = ProtocolVersion { major: 1, minor: WORKFLOW_PEOPLE_MINOR };
         let shared = ProtocolVersion { major: 1, minor: TEAM_SHARED_WORKFLOWS_MINOR };
         assert_eq!(TEAM_SHARED_WORKFLOWS_MINOR, WORKFLOW_PEOPLE_MINOR + 1);
         assert_eq!(PROTOCOL_VERSION, shared);
-        assert!(shared.accepts(before), "a 1.87 client ignores owner and readOnly and never shares a workflow");
-        assert!(!before.accepts(shared), "a 1.88 client needs workflows/share_workflow");
+        assert!(shared.accepts(before), "a 1.88 client ignores owner and readOnly and never shares a workflow");
+        assert!(!before.accepts(shared), "a 1.89 client needs workflows/share_workflow");
         for method in ["workflows/share_workflow", "workflows/copy_workflow_to_personal"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }

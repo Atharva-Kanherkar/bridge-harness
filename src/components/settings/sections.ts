@@ -4,7 +4,7 @@
 
 /** A page the rail can land on. */
 export type PageId =
-  | "account" | "general" | "notifications" | "voice" | "composer" | "menuBar" | "iphone"
+  | "account" | "general" | "notifications" | "voice" | "composer" | "everywhere" | "menuBar" | "iphone"
   | "chatDefaults" | "codingAgents" | "models" | "agents" | "permissions" | "keys"
   | "import" | "archives" | "data"
   | "workers" | "prompts" | "work"
@@ -25,6 +25,7 @@ export const PAGES: Record<PageId, PageInfo> = {
   notifications: { label: "Notifications", description: "Toasts, banners and sounds for each kind of notice, and quiet hours.", group: "basics" },
   voice: { label: "Voice", description: "Dictate, review, then send. Private English speech recognition on your Mac.", group: "basics" },
   composer: { label: "Typing & search", description: "Text suggestions while you type, and how Bridge searches chat history.", group: "basics" },
+  everywhere: { label: "Everywhere", description: "Suggestions, replies and answers in every app you type in, from your own work.", group: "basics" },
   menuBar: { label: "Menu bar", description: "Account limits, tokens, and spend at a glance.", group: "basics" },
   iphone: { label: "iPhone", description: "Notifications and agent limits on your iPhone's Dynamic Island.", group: "basics" },
   chatDefaults: { label: "New chats", description: "How new chats start. Each chat can change its own settings.", group: "agents" },
@@ -43,7 +44,7 @@ export const PAGES: Record<PageId, PageInfo> = {
 };
 
 export const RAIL_GROUPS: { id: RailGroupId; label: string; pages: PageId[] }[] = [
-  { id: "basics", label: "Basics", pages: ["account", "general", "notifications", "voice", "composer", "menuBar", "iphone"] },
+  { id: "basics", label: "Basics", pages: ["account", "general", "notifications", "voice", "composer", "everywhere", "menuBar", "iphone"] },
   { id: "agents", label: "Agents & models", pages: ["chatDefaults", "codingAgents", "models", "agents", "permissions", "keys"] },
   { id: "data", label: "Data", pages: ["import", "archives", "data"] },
   { id: "advanced", label: "Advanced", pages: ["workers", "prompts", "work"] },

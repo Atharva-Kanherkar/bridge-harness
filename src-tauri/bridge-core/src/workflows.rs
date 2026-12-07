@@ -84,7 +84,7 @@ pub fn current_person(db: &Connection) -> Result<String, BridgeError> {
     Ok(crate::bridge_account::acting_person_id(db)?.unwrap_or_else(|| LOCAL_PERSON.to_owned()))
 }
 
-/// Migration 127: approvals per `(revision, person)`, "always allow" grants
+/// Migration 128: approvals per `(revision, person)`, "always allow" grants
 /// per `(workflow, person, tool)`, the person on each effect, and the owner
 /// column a shared workflow will carry. Existing approvals and the current
 /// revision's `always_allow` become the signed-in person's (or `local`'s), so
@@ -1849,7 +1849,7 @@ mod tests {
         assert!(legacy.is_none());
     }
 
-    /// Contract test 11: migration 127 keeps existing workflows approved and
+    /// Contract test 11: migration 128 keeps existing workflows approved and
     /// their always-allowed tools granted, for the signed-in person.
     #[test]
     fn migration_127_backfills_approvals_and_grants_for_the_signed_in_person() {
@@ -1878,7 +1878,7 @@ mod tests {
                  DROP TABLE workflow_grants;
                  ALTER TABLE workflow_run_effects DROP COLUMN decided_by_person;
                  ALTER TABLE workflows DROP COLUMN cloud_owner_id;
-                 DELETE FROM schema_version WHERE version>=127;",
+                 DELETE FROM schema_version WHERE version>=128;",
             )
             .unwrap();
             db.execute(
@@ -1916,7 +1916,7 @@ mod tests {
     }
 
     /// Found by fuzzing: a current revision whose definition is a blob, or
-    /// text that is not UTF-8, failed migration 127 and so the whole upgrade.
+    /// text that is not UTF-8, failed migration 128 and so the whole upgrade.
     /// The backfill reads it as bytes; anything it cannot read as a list of
     /// strings grants nothing.
     #[test]
@@ -1951,7 +1951,7 @@ mod tests {
                  DROP TABLE workflow_grants;
                  ALTER TABLE workflow_run_effects DROP COLUMN decided_by_person;
                  ALTER TABLE workflows DROP COLUMN cloud_owner_id;
-                 DELETE FROM schema_version WHERE version>=127;",
+                 DELETE FROM schema_version WHERE version>=128;",
             )
             .unwrap();
             let update = "UPDATE workflow_revisions SET definition=?2 WHERE id=?1";

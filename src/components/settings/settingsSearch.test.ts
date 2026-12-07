@@ -48,7 +48,13 @@ describe("the search index", () => {
   });
 
   it("finds the inline suggestion model on Typing & search, not on Models", () => {
-    expect(filterSettingsRows("suggestion", SETTINGS_ROWS).map(group => group.page)).toEqual(["composer"]);
+    expect(filterSettingsRows("suggestion", SETTINGS_ROWS).map(group => group.page)).toEqual(["composer", "everywhere"]);
+  });
+
+  it("finds every Everywhere control on the Everywhere page", () => {
+    for (const query of ["tab twice", "screen shares", "connectors in everywhere", "everywhere history", "practice field"]) {
+      expect(filterSettingsRows(query, SETTINGS_ROWS).map(group => group.page)).toEqual(["everywhere"]);
+    }
   });
 
   it("finds Input while running on New chats, the only place it is set", () => {

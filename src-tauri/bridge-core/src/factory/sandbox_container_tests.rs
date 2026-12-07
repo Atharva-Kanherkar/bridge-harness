@@ -217,7 +217,7 @@ fn assert_hardened(call: &[String]) {
 fn a_task_container_is_isolated_unmounted_and_reaches_out_only_through_the_proxy() {
     let s = setup();
     let snap = snapshot(&s, "{}");
-    let secrets = ScopedSecretGrant { git_token: Some(token()) };
+    let secrets = ScopedSecretGrant { git_token: Some(token()), ..ScopedSecretGrant::default() };
     let handle = s.provider.prepare(&task(Some(snap.clone())), &policy(), &secrets).unwrap();
     assert_eq!(handle.sandbox_digest.as_deref(), Some(snap.image_id.as_str()));
     let (container, sidecar, network) = names(&handle.id);
@@ -283,8 +283,10 @@ fn prepare_refuses_bad_requests_before_touching_the_engine() {
         assert_eq!(s.provider.prepare(&bad, &policy(), &none).unwrap_err().code(), "invalid_base_ref", "{base}");
     }
     let other = Arc::new(EphemeralToken::new("ghs_other_repo_token_123".into(), RepoSlug::parse("acme/other").unwrap(), Utc::now()));
-    let mismatch = ScopedSecretGrant { git_token: Some(other) };
-    assert_eq!(s.provider.prepare(&task(Some(snap)), &policy(), &mismatch).unwrap_err().code(), "token_repo_mismatch");
+    let mismatch = ScopedSecretGrant { git_token: Some(other), ..ScopedSecretGrant::default() };
+    assert_eq!(s.provider.prepare(&task(Some(snap.clone())), &policy(), &mismatch).unwrap_err().code(), "token_repo_mismatch");
+    let injected = ScopedSecretGrant { git_token: Some(token()), injected: vec![crate::factory::sandbox::tests::injected_secret("MODEL_KEY")] };
+    assert_eq!(s.provider.prepare(&task(Some(snap)), &policy(), &injected).unwrap_err().code(), "secret_injection_unsupported");
     assert!(s.cli.calls().is_empty());
 }
 
@@ -293,7 +295,7 @@ fn a_failed_prepare_removes_what_started_and_revokes_the_token() {
     let s = setup();
     let snap = snapshot(&s, "{}");
     s.cli.fail_on("exec", "fatal: could not read from remote repository");
-    let secrets = ScopedSecretGrant { git_token: Some(token()) };
+    let secrets = ScopedSecretGrant { git_token: Some(token()), ..ScopedSecretGrant::default() };
     let error = s.provider.prepare(&task(Some(snap)), &policy(), &secrets).unwrap_err();
     assert_eq!(error.code(), "runtime_failed");
     let calls = s.cli.calls();
@@ -410,7 +412,7 @@ fn snapshots_found_on_disk_are_evicted_before_ones_used_this_session() {
 fn teardown_removes_everything_revokes_once_and_is_idempotent() {
     let s = setup();
     let snap = snapshot(&s, "{}");
-    let handle = s.provider.prepare(&task(Some(snap)), &policy(), &ScopedSecretGrant { git_token: Some(token()) }).unwrap();
+    let handle = s.provider.prepare(&task(Some(snap)), &policy(), &ScopedSecretGrant { git_token: Some(token()), ..ScopedSecretGrant::default() }).unwrap();
     let before = s.cli.calls().len();
     s.provider.teardown(&handle).unwrap();
     let (container, sidecar, network) = names(&handle.id);
@@ -436,7 +438,7 @@ fn teardown_removes_everything_revokes_once_and_is_idempotent() {
 fn teardown_tries_every_step_and_reports_failures_together() {
     let s = setup_with(Engine::Docker, FakeMinter { refuse: true, ..FakeMinter::default() }, 8);
     let snap = snapshot(&s, "{}");
-    let handle = s.provider.prepare(&task(Some(snap)), &policy(), &ScopedSecretGrant { git_token: Some(token()) }).unwrap();
+    let handle = s.provider.prepare(&task(Some(snap)), &policy(), &ScopedSecretGrant { git_token: Some(token()), ..ScopedSecretGrant::default() }).unwrap();
     s.cli.fail_on("rm -f", "permission denied");
     s.cli.fail_on("network rm", "network has active endpoints");
     let SandboxError::Teardown(failures) = s.provider.teardown(&handle).unwrap_err() else { panic!("not a teardown error") };
@@ -477,7 +479,7 @@ fn orphans_from_a_crash_are_reaped_and_live_sandboxes_kept() {
 fn exec_runs_as_the_sandbox_user_with_validated_env_and_scrubbed_output() {
     let s = setup();
     let snap = snapshot(&s, "{}");
-    let handle = s.provider.prepare(&task(Some(snap)), &policy(), &ScopedSecretGrant { git_token: Some(token()) }).unwrap();
+    let handle = s.provider.prepare(&task(Some(snap)), &policy(), &ScopedSecretGrant { git_token: Some(token()), ..ScopedSecretGrant::default() }).unwrap();
     let pass_url = s.cli.calls().iter().find(|call| call.iter().any(|arg| arg == "remote")).unwrap().last().unwrap().clone();
     let pass = pass_url.split(':').nth(2).unwrap().split('@').next().unwrap().to_string();
     s.cli
@@ -524,7 +526,7 @@ fn tar_of(entries: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
 fn artifacts_are_copied_by_tar_checked_for_links_and_scrubbed() {
     let s = setup();
     let snap = snapshot(&s, "{}");
-    let handle = s.provider.prepare(&task(Some(snap)), &policy(), &ScopedSecretGrant { git_token: Some(token()) }).unwrap();
+    let handle = s.provider.prepare(&task(Some(snap)), &policy(), &ScopedSecretGrant { git_token: Some(token()), ..ScopedSecretGrant::default() }).unwrap();
     {
         let mut world = s.cli.world.lock().unwrap();
         world.copies.insert(

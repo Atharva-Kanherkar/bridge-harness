@@ -250,7 +250,7 @@ pub(crate) fn install_workflow_sync(transaction: &Transaction<'_>) -> Result<(),
     Ok(())
 }
 
-/// Migration 127: a person's "always allow" grants travel with the personal
+/// Migration 128: a person's "always allow" grants travel with the personal
 /// `workflow` record (its `always_allow`), so adding or removing one logs the
 /// workflow. Installed after the backfill, which changes nothing a pushed
 /// payload did not already carry.
@@ -271,7 +271,7 @@ pub(crate) fn install_workflow_grant_sync(transaction: &Transaction<'_>) -> Resu
     Ok(())
 }
 
-/// Migration 128: a team's or organization's workflow (`cloud_owner_id` set)
+/// Migration 129: a team's or organization's workflow (`cloud_owner_id` set)
 /// belongs to its owner, so neither its own writes nor a person's grants on it
 /// enter the change log: it is never gathered and pushed as the person's own.
 /// Runs, effects, steps and transcripts have no trigger at all.

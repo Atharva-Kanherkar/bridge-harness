@@ -325,3 +325,63 @@ an `engine_reachable` check that failed and a detail, not an error.
     accepted list only names the task branch.
 - Mutation-test `egress.rs`, `git_gateway.rs`'s ref check and `admission.rs`,
   scoped to those files.
+
+# Plug-and-play providers and auto selection
+
+Added after P2 so Factory auto mode can pick a sandbox per run, starting
+with a hosted microVM. Everything above still holds: the container
+provider, the egress proxy and the git gateway are unchanged, and the stack
+built on them keeps working. Local microVMs (microsandbox), Vercel Sandbox
+and Daytona join through the same contract in later PRs.
+
+## Design decisions locked before code
+
+- `e2b` joins `container` and `localWorktree`: an E2B microVM, seeded and
+  drained with git bundles.
+- Auto mode picks the first provider that is available and admitted, in
+  the order `container`, `e2b`, `localWorktree`.
+- `BRIDGE_FACTORY_SANDBOX_PROVIDER` pins one provider. A pin that cannot
+  run, or a misspelled one, is refused with the reason; it is never
+  swapped for another provider.
+- With nothing usable at L2 and above, auto mode refuses and says how to
+  get a sandbox (start Docker or set an E2B key).
+- No GitHub token enters an E2B sandbox. Its task branch comes back with
+  `export_branch`: the host fetches only `refs/heads/<task branch>` from
+  the bundle, with `fetch.fsckObjects` on and hooks off. The container keeps
+  pushing through the git gateway.
+- E2B is configured only by `BRIDGE_FACTORY_E2B_API_KEY`; a bare
+  `E2B_API_KEY` exported for other tools never routes runs to a cloud VM.
+
+## Functional behavior
+
+### E2B (`factory/sandbox_e2b.rs`)
+
+- The base commit goes in as a bundle through a temporary hidden ref that
+  is deleted after. The VM inits a repo and fetches that ref (a plain clone
+  of a bundle whose only ref is outside `refs/heads` copies nothing).
+- A seed failure deletes the VM. A refused task never creates one.
+- `export_branch` bundles `refs/heads/<branch> ^base` in the VM; a branch
+  with no new commits returns `commits: 0` and writes no ref.
+- An `end` event with no `exitCode` is exit 0 (proto3 JSON omits zero); an
+  `end.error` is not success. Only the first `end` counts, and its error
+  note is capped.
+- Egress: guardrail opens the internet and denies private ranges;
+  allowlist opens its hosts and denies `0.0.0.0/0`; an empty allowlist
+  turns internet access off.
+
+### Preflight RPC
+
+- A full preflight adds `recommended?` and `recommendedReason?`; a narrowed
+  one (with `provider`) adds neither.
+
+## Tests
+
+- `sandbox_e2b_tests.rs`: a fake VM that runs the real git commands proves
+  the bundle round trip, seed-failure cleanup, scrubbing, the network
+  mapping, `from_env` ignoring `E2B_API_KEY`, and the decoder cases.
+- `sandbox_service_tests.rs`: auto selection order (a running engine
+  outranks E2B, a stopped one falls through to it), refusals with how-to,
+  pins refused not swapped, `select_for_auto` agrees with preflight.
+- `admission_tests.rs`: the container and E2B at every tier, solo or org.
+- Fuzz `factory_e2b_connect`: the Connect stream decoder on arbitrary
+  bytes.

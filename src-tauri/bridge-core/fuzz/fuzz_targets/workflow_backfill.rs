@@ -1,4 +1,4 @@
-//! Migration 127 on raw bytes: whatever an older store holds as a workflow's
+//! Migration 128 on raw bytes: whatever an older store holds as a workflow's
 //! current definition, the upgrade never panics and never fails. Its
 //! `alwaysAllow`, when it is a list of strings, becomes the signed-in person's
 //! (or `local`'s) grants, and anything else grants nothing. The revision's
@@ -55,7 +55,7 @@ fn definition() -> wire::WorkflowDefinition {
     }
 }
 
-/// A store as it was at schema 126, with one approved workflow, built once.
+/// A store as it was at schema 127, with one approved workflow, built once.
 fn template() -> &'static Template {
     static TEMPLATE: OnceLock<Template> = OnceLock::new();
     TEMPLATE.get_or_init(|| {
@@ -73,7 +73,7 @@ fn template() -> &'static Template {
              DROP TABLE workflow_grants;
              ALTER TABLE workflow_run_effects DROP COLUMN decided_by_person;
              ALTER TABLE workflows DROP COLUMN cloud_owner_id;
-             DELETE FROM schema_version WHERE version>=127;
+             DELETE FROM schema_version WHERE version>=128;
              PRAGMA wal_checkpoint(TRUNCATE);",
         )
         .unwrap();
