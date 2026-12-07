@@ -182,7 +182,7 @@ impl MicrosandboxConfig {
 ///   enforces domain rules only with TLS interception on.
 /// - An allowlist with no rules and no private networks: no network.
 pub fn msb_network_args(egress: &EgressPolicy) -> Vec<String> {
-    let private = egress.private_networks().iter().map(|net| format!("allow@{net}"));
+    let private = egress.private_networks().iter().map(|net| format!("allow@{}", msb_cidr(net)));
     let mut rules: Vec<String> = Vec::new();
     let (profile, intercept) = match egress.mode() {
         EgressMode::Guardrail => {
@@ -212,6 +212,15 @@ pub fn msb_network_args(egress: &EgressPolicy) -> Vec<String> {
         args.push("--tls-intercept".into());
     }
     args
+}
+
+/// A network as an msb rule target: msb splits a rule on `:`, so an IPv6
+/// network goes in brackets.
+fn msb_cidr(net: &ipnet::IpNet) -> String {
+    match net {
+        ipnet::IpNet::V6(_) => format!("[{net}]"),
+        ipnet::IpNet::V4(_) => net.to_string(),
+    }
 }
 
 struct LiveVm {

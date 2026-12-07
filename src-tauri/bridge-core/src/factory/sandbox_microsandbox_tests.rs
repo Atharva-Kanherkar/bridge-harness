@@ -205,6 +205,16 @@ fn guardrail_keeps_the_internet_and_refuses_metadata_first() {
 }
 
 #[test]
+fn ipv6_networks_go_to_msb_in_brackets() {
+    let guardrail = EgressPolicy::guardrail_with_private(&["fd12:3456::/48".into(), "10.20.0.0/16".into()]).unwrap();
+    let args = msb_network_args(&guardrail);
+    assert!(args.contains(&"allow@[fd12:3456::/48]".to_string()), "{args:?}");
+    assert!(args.contains(&"allow@10.20.0.0/16".to_string()), "IPv4 stays bare (msb refuses it bracketed): {args:?}");
+    let allowlist = EgressPolicy::parse(&["registry.npmjs.org".into()], &["fd12:3456::/48".into()]).unwrap();
+    assert!(msb_network_args(&allowlist).contains(&"allow@[fd12:3456::/48]".to_string()));
+}
+
+#[test]
 fn an_allowlist_opens_only_its_hosts_and_an_empty_one_has_no_network() {
     let policy = EgressPolicy::parse(&["registry.npmjs.org".into(), "*.githubusercontent.com".into(), "git.example.com:8443".into()], &["10.0.0.0/8".into()]).unwrap();
     assert_eq!(
