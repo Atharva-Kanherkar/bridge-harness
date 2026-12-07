@@ -314,11 +314,18 @@ pub struct InjectedSecret {
     pub value: Zeroizing<String>,
     /// Hostnames or `*.` wildcards, without ports.
     pub hosts: Vec<String>,
+    /// Custom placeholder shown inside the sandbox (`None` lets the provider pick).
+    pub placeholder: Option<String>,
 }
 
 impl std::fmt::Debug for InjectedSecret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("InjectedSecret").field("env", &self.env).field("value", &REDACTED).field("hosts", &self.hosts).finish()
+        f.debug_struct("InjectedSecret")
+            .field("env", &self.env)
+            .field("value", &REDACTED)
+            .field("hosts", &self.hosts)
+            .field("placeholder", &self.placeholder)
+            .finish()
     }
 }
 
@@ -352,6 +359,9 @@ const RESERVED_SECRET_NAMES: [&str; 17] = [
 pub const MAX_INJECTED_SECRETS: usize = 8;
 /// The most hosts one injected secret may reach.
 pub const MAX_SECRET_HOSTS: usize = 8;
+/// Custom placeholder length bounds (long enough not to collide, within msb's 1024-byte cap).
+pub const MIN_PLACEHOLDER_BYTES: usize = 16;
+pub const MAX_PLACEHOLDER_BYTES: usize = 1024;
 
 impl ScopedSecretGrant {
     /// Every injected secret is well formed: an env-shaped, unreserved name
@@ -362,6 +372,7 @@ impl ScopedSecretGrant {
             return Err(invalid(format!("At most {MAX_INJECTED_SECRETS} injected secrets.")));
         }
         let mut seen = std::collections::BTreeSet::new();
+        let mut placeholders = std::collections::BTreeSet::new();
         for secret in &self.injected {
             let name = secret.env.as_str();
             let shaped = name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
@@ -394,6 +405,19 @@ impl ScopedSecretGrant {
                     && HostRule::parse(host).is_ok_and(|rule| rule.to_string() == format!("{host}:{}", rule.port()));
                 if !canonical {
                     return Err(invalid(format!("`{}` is not a host name `{name}` may be sent to.", host.escape_debug())));
+                }
+            }
+            if let Some(placeholder) = &secret.placeholder {
+                let printable = placeholder.bytes().all(|b| b.is_ascii_graphic());
+                let sized = (MIN_PLACEHOLDER_BYTES..=MAX_PLACEHOLDER_BYTES).contains(&placeholder.len());
+                let overlaps = placeholder.contains(secret.value.as_str()) || secret.value.contains(placeholder.as_str());
+                if !printable || !sized || overlaps {
+                    return Err(invalid(format!(
+                        "The placeholder for `{name}` must be {MIN_PLACEHOLDER_BYTES} to {MAX_PLACEHOLDER_BYTES} printable ASCII bytes, distinct from the value."
+                    )));
+                }
+                if !placeholders.insert(placeholder.as_str()) {
+                    return Err(invalid(format!("The placeholder for `{name}` is used twice.")));
                 }
             }
         }

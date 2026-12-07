@@ -475,7 +475,7 @@ impl AutoExecutor for DirectExecutor {
             workdir: None,
             timeout: ctx.remaining(),
         })?;
-        if ctx.was_cancelled() || ctx.was_timed_out() {
+        if ctx.was_cancelled() || ctx.was_timed_out() || install.exit_code != Some(0) {
             return Ok(AutoExecOutcome {
                 exit_code: install.exit_code,
                 stdout: install.stdout,
@@ -831,12 +831,22 @@ pub fn build_sandbox_prompt(
             "\nWrite `{AGENT_MANIFEST_PATH}` with JSON `{{\"items\":[{{\"request_id\",\"kind\",\"paths\",\"summary\",\"status\":\"passed|failed|not_run\",\"command\"}}],\"notes\"}}` covering:\n"
         ));
         for req in &goal_spec.evidence {
+            let kinds: Vec<String> = req
+                .kinds
+                .iter()
+                .filter_map(|k| serde_json::to_value(k).ok().and_then(|v| v.as_str().map(str::to_string)))
+                .collect();
+            let kind_note = if kinds.is_empty() {
+                String::new()
+            } else {
+                format!(" [kind: {}]", kinds.join("|"))
+            };
             let hint = req
                 .hint
                 .as_deref()
                 .map(|h| format!(" (hint: {h})"))
                 .unwrap_or_default();
-            prompt.push_str(&format!("- {}: {}{hint}\n", req.id, req.criterion));
+            prompt.push_str(&format!("- {}{kind_note}: {}{hint}\n", req.id, req.criterion));
         }
     }
     prompt

@@ -47,9 +47,13 @@ if command -v conda >/dev/null 2>&1; then
   conda list --export 2>/dev/null | grep -v '^#' | LC_ALL=C sort
 fi
 printf 'SECTION:path\n'
+scan_path="$PATH:${HOME:-/root}/.local/bin"
+seen_dirs=":"
 IFS=':'
-for dir in $PATH; do
-  [ -d "$dir" ] || continue
+for dir in $scan_path; do
+  [ -n "$dir" ] && [ -d "$dir" ] || continue
+  case "$seen_dirs" in *":$dir:"*) continue ;; esac
+  seen_dirs="$seen_dirs$dir:"
   for bin in "$dir"/*; do
     [ -f "$bin" ] && [ -x "$bin" ] || continue
     name="${bin##*/}"
@@ -393,7 +397,11 @@ fn is_piped_shell_install(lower: &str) -> bool {
         } else {
             first
         };
-        let base = shell.rsplit('/').next().unwrap_or(shell);
+        let base = shell
+            .rsplit('/')
+            .next()
+            .unwrap_or(shell)
+            .trim_end_matches(|c: char| matches!(c, ';' | '&' | ')' | '\'' | '"'));
         matches!(base, "sh" | "bash" | "zsh" | "dash" | "ash")
     })
 }

@@ -479,6 +479,7 @@ fn direct_e2e_runs_inside_sandbox_and_opens_pr_with_evidence_summary() {
             env: "CLAUDE_CODE_OAUTH_TOKEN".into(),
             value: Zeroizing::new(secret.into()),
             hosts: vec!["api.anthropic.com".into()],
+            placeholder: None,
         }],
     };
 
@@ -1385,4 +1386,87 @@ fn auto_runs_persistence_round_trip_updates_and_returns_latest() {
     };
     auto_run::upsert_auto_run(&db, &r2).unwrap();
     assert_eq!(auto_run::latest_auto_run(&db, "s-db").unwrap(), Some(r2));
+}
+
+#[test]
+fn direct_executor_runs_all_registered_harness_recipes() {
+    let executor = DirectExecutor::new();
+    for (harness, expected_cmd) in [
+        ("claude", "claude -p \"$FACTORY_PROMPT\""),
+        ("codex", "codex exec --skip-git-repo-check"),
+        ("opencode", "opencode run -m"),
+        ("antigravity", "agy -p \"$FACTORY_PROMPT\" --dangerously-skip-permissions"),
+        ("antigravity-acp", "agy -p \"$FACTORY_PROMPT\" --dangerously-skip-permissions"),
+        ("agy", "agy -p \"$FACTORY_PROMPT\" --dangerously-skip-permissions"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = Arc::new(FakeSandboxProvider::new(default_caps()));
+        let registry = Arc::new(AutoRunRegistry::new());
+        let spec = sample_spec(AutoGoalKind::CodeChange);
+        let outcome = execute_auto_run(ExecuteAutoRunParams {
+            registry,
+            provider,
+            executor: &executor,
+            session_id: &format!("s-{harness}"),
+            run_id: &format!("r-{harness}"),
+            owner_id: "owner-1",
+            harness_id: harness,
+            model: None,
+            goal_title: "Add helper",
+            steps: &["Implement helper".into()],
+            goal_spec: &spec,
+            follow_up_instruction: None,
+            local_repo: None,
+            workspace_root: &dir.path().join("ws"),
+            data_dir: &dir.path().join("data"),
+            base_ref: "main",
+            repo_slug: RepoSlug::parse("acme/demo").unwrap(),
+            secrets: ScopedSecretGrant::default(),
+            extra_redaction_values: vec![],
+            export_max_bytes: 0,
+            pinned_base_image: None,
+            registry_lookup: None,
+            resume_from: None,
+            db: None,
+            delivery: None,
+        })
+        .unwrap_or_else(|e| panic!("harness `{harness}` failed: {e}"));
+        assert_eq!(outcome.status, AutoRunStatus::Completed, "{harness}");
+        assert!(
+            outcome.exec.stdout.contains(expected_cmd),
+            "harness `{harness}` stdout did not contain `{expected_cmd}`: {}",
+            outcome.exec.stdout
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let err = execute_auto_run(ExecuteAutoRunParams {
+        registry: Arc::new(AutoRunRegistry::new()),
+        provider: Arc::new(FakeSandboxProvider::new(default_caps())),
+        executor: &executor,
+        session_id: "s-bad",
+        run_id: "r-bad",
+        owner_id: "owner-1",
+        harness_id: "unknown-harness",
+        model: None,
+        goal_title: "Add helper",
+        steps: &[],
+        goal_spec: &sample_spec(AutoGoalKind::CodeChange),
+        follow_up_instruction: None,
+        local_repo: None,
+        workspace_root: &dir.path().join("ws"),
+        data_dir: &dir.path().join("data"),
+        base_ref: "main",
+        repo_slug: RepoSlug::parse("acme/demo").unwrap(),
+        secrets: ScopedSecretGrant::default(),
+        extra_redaction_values: vec![],
+        export_max_bytes: 0,
+        pinned_base_image: None,
+        registry_lookup: None,
+        resume_from: None,
+        db: None,
+        delivery: None,
+    })
+    .unwrap_err();
+    assert_eq!(err.code(), "auto.unsupported_harness");
 }

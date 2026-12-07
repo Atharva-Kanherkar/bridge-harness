@@ -294,7 +294,7 @@ fn a_local_worktree_refuses_tokens_snapshots_and_missing_repos() {
 
 /// A well-formed injected secret named `env`, for any provider's tests.
 pub(crate) fn injected_secret(env: &str) -> InjectedSecret {
-    InjectedSecret { env: env.into(), value: Zeroizing::new("model-key-0123456789".into()), hosts: vec!["api.example.com".into()] }
+    InjectedSecret { env: env.into(), value: Zeroizing::new("model-key-0123456789".into()), hosts: vec!["api.example.com".into()], placeholder: None }
 }
 
 fn grant(secrets: Vec<InjectedSecret>) -> ScopedSecretGrant {

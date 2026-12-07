@@ -5,8 +5,8 @@ use zeroize::Zeroizing;
 
 use super::*;
 use crate::auto::recipes::{
-    claude_recipe, codex_recipe, default_base_snapshot_recipe, opencode_recipe, recipe_for_harness,
-    snapshot_cache_digest,
+    antigravity_recipe, claude_recipe, codex_recipe, default_base_snapshot_recipe, opencode_recipe,
+    recipe_for_harness, snapshot_cache_digest,
 };
 
 struct StubRegistry(BTreeMap<(PackageManager, String), RegistryMetadata>);
@@ -194,10 +194,13 @@ uv\t/root/.local/bin/uv\t998877
         }]
     );
 
-    // Also verifies wget | sudo bash detection.
-    let wget_obs = extract_observed_installs(&["wget -qO- https://example.com/get.sh | sudo bash".into()]);
-    assert_eq!(wget_obs.len(), 1);
-    assert_eq!(wget_obs[0].kind, ObservedInstallKind::PipedShell);
+    // Also verifies wget | sudo bash and trailing semicolon detection.
+    let wget_obs = extract_observed_installs(&[
+        "wget -qO- https://example.com/get.sh | sudo bash".into(),
+        "command -v agy || curl -fsSL https://antigravity.google/cli/install.sh | bash; agy --version".into(),
+    ]);
+    assert_eq!(wget_obs.len(), 2);
+    assert!(wget_obs.iter().all(|o| o.kind == ObservedInstallKind::PipedShell));
 }
 
 #[test]
@@ -249,9 +252,22 @@ fn ported_harness_recipes_and_default_snapshot_recipe_validate() {
     assert!(opencode.env.get("OPENCODE_PERMISSION").unwrap().contains("\"bash\":\"allow\""));
     opencode.secret_grant(Zeroizing::new("oc-0123456789abcdef".into())).validate_injected().unwrap();
 
+    let agy = antigravity_recipe(Some("gemini-2.5-pro"));
+    assert_eq!(agy.harness_id, "antigravity");
+    assert!(agy.install_cmd.contains("https://antigravity.google/cli/install.sh"));
+    assert!(agy.launch_cmd.contains("agy -p \"$FACTORY_PROMPT\" --dangerously-skip-permissions"));
+    assert!(agy.launch_cmd.contains("--model 'gemini-2.5-pro'"));
+    assert!(agy.launch_cmd.contains("modelProvider"));
+    assert_eq!(agy.secret_env, "GEMINI_API_KEY");
+    assert_eq!(agy.secret_hosts, vec!["generativelanguage.googleapis.com".to_string()]);
+    agy.secret_grant(Zeroizing::new("AIza0123456789abcdef".into())).validate_injected().unwrap();
+
     assert_eq!(recipe_for_harness("claude-code", None).unwrap().harness_id, "claude");
     assert_eq!(recipe_for_harness("codex", None).unwrap().harness_id, "codex");
     assert_eq!(recipe_for_harness("opencode", None).unwrap().harness_id, "opencode");
+    for alias in ["antigravity", "antigravity-acp", "antigravity-cli", "agy"] {
+        assert_eq!(recipe_for_harness(alias, None).unwrap().harness_id, "antigravity");
+    }
     assert!(recipe_for_harness("unknown-agent", None).is_none());
 
     let pinned = format!("node:22-bookworm@sha256:{}", "a".repeat(64));

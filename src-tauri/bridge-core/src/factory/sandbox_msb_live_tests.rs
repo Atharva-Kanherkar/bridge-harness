@@ -184,7 +184,7 @@ fn live_microsandbox_runs_an_agent_and_returns_its_branch() {
     let (repo, home) = failing_repo(dir.path());
     let token = claude_token();
     let secrets = ScopedSecretGrant {
-        injected: vec![InjectedSecret { env: TOKEN_ENV.into(), value: token.clone(), hosts: vec!["api.anthropic.com".into()] }],
+        injected: vec![InjectedSecret { env: TOKEN_ENV.into(), value: token.clone(), hosts: vec!["api.anthropic.com".into()], placeholder: None }],
         ..ScopedSecretGrant::default()
     };
     let task = TaskSpec {

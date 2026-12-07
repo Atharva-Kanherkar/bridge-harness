@@ -528,6 +528,28 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
     builder.create(path)
 }
 
+/// Writes a 0600 file in staging for `msb --secret-conf` (references env vars only, never values).
+fn write_private_file(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(contents.as_bytes())
+}
+
+/// Builds `msb --secret-conf` JSON with `$msb_env` references and optional custom placeholders.
+pub fn secret_conf(secrets: &ScopedSecretGrant) -> serde_json::Value {
+    let entries = secrets.injected.iter().map(|secret| {
+        let mut entry = serde_json::json!({ "value": { "$msb_env": secret.env }, "allow": secret.hosts });
+        if let Some(placeholder) = &secret.placeholder {
+            entry["placeholder"] = serde_json::Value::String(placeholder.clone());
+        }
+        (secret.env.clone(), entry)
+    });
+    serde_json::Value::Object(entries.collect())
+}
+
 /// The manifest digest msb recorded for `image`, if it reports a
 /// well-formed one.
 fn image_digest(cli: &dyn MsbCli, image: &str) -> Option<String> {
@@ -689,9 +711,23 @@ impl SandboxProvider for MicrosandboxProvider {
             MSB_LABEL.into(),
         ];
         args.extend(msb_network_args(egress));
-        for secret in &secrets.injected {
-            args.push("--secret".into());
-            args.push(format!("{}@{}", secret.env, secret.hosts.join(",")));
+        let secret_conf_path = secrets
+            .injected
+            .iter()
+            .any(|secret| secret.placeholder.is_some())
+            .then(|| vm.staging.join("secrets.json"));
+        if let Some(conf) = &secret_conf_path {
+            if let Err(error) = write_private_file(conf, &secret_conf(secrets).to_string()) {
+                std::fs::remove_dir_all(&vm.staging).ok();
+                return Err(SandboxError::Runtime(format!("write {}: {error}", conf.display())));
+            }
+            args.push("--secret-conf".into());
+            args.push(conf.to_string_lossy().to_string());
+        } else {
+            for secret in &secrets.injected {
+                args.push("--secret".into());
+                args.push(format!("{}@{}", secret.env, secret.hosts.join(",")));
+            }
         }
         // After `--`, an image name can never be read as a flag.
         args.push("--".into());
@@ -700,6 +736,9 @@ impl SandboxProvider for MicrosandboxProvider {
         let created = cli
             .run(MsbCall { args, env, timeout: CREATE_TIMEOUT, max_output: DEFAULT_EXEC_OUTPUT_BYTES })
             .map_err(|error| SandboxError::Runtime(format!("msb could not run: {error}")));
+        if let Some(conf) = &secret_conf_path {
+            std::fs::remove_file(conf).ok();
+        }
         let created = match created {
             Ok(out) if out.success() => Ok(()),
             Ok(out) if out.timed_out => Err(SandboxError::Runtime(format!(

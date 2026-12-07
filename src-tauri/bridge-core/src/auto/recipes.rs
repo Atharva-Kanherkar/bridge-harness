@@ -44,6 +44,7 @@ impl HarnessRecipe {
                 env: self.secret_env.to_string(),
                 value: token,
                 hosts: self.secret_hosts.clone(),
+                placeholder: None,
             }],
         }
     }
@@ -115,12 +116,50 @@ pub fn opencode_recipe(model: Option<&str>) -> HarnessRecipe {
     }
 }
 
+/// Antigravity CLI (`agy`) recipe: installs the standalone native binary from
+/// `antigravity.google/cli/install.sh` into `$HOME/.local/bin`, enables Gemini
+/// API key mode (`modelProvider: "gemini"`) when `GEMINI_API_KEY` is injected,
+/// and invokes headless print mode with `--dangerously-skip-permissions`.
+pub fn antigravity_recipe(model: Option<&str>) -> HarnessRecipe {
+    let model_flag = model
+        .filter(|m| !m.trim().is_empty())
+        .map(|m| format!(" --model {}", shell_quote(m)))
+        .unwrap_or_default();
+    HarnessRecipe {
+        harness_id: "antigravity",
+        install_cmd: concat!(
+            "export PATH=\"${HOME:-/root}/.local/bin:$PATH\"; ",
+            "command -v agy >/dev/null 2>&1 || curl -fsSL https://antigravity.google/cli/install.sh | bash; ",
+            "agy --version"
+        )
+        .into(),
+        launch_cmd: format!(
+            concat!(
+                "export PATH=\"${{HOME:-/root}}/.local/bin:$PATH\"; ",
+                "if [ -n \"${{GEMINI_API_KEY:-}}\" ]; then ",
+                "cfg=\"${{HOME:-/root}}/.gemini/antigravity-cli/settings.json\"; ",
+                "mkdir -p \"$(dirname \"$cfg\")\"; ",
+                "[ -f \"$cfg\" ] || printf '{{\"modelProvider\":\"gemini\"}}\\n' > \"$cfg\"; ",
+                "fi; ",
+                "agy -p \"$FACTORY_PROMPT\" --dangerously-skip-permissions{model_flag}"
+            ),
+            model_flag = model_flag
+        ),
+        env: BTreeMap::new(),
+        secret_env: "GEMINI_API_KEY",
+        secret_hosts: vec!["generativelanguage.googleapis.com".into()],
+    }
+}
+
 /// Resolves a launch recipe for a known harness identifier.
 pub fn recipe_for_harness(harness_id: &str, model: Option<&str>) -> Option<HarnessRecipe> {
     match harness_id.trim().to_ascii_lowercase().as_str() {
         "claude" | "claude-code" | "claude_code" => Some(claude_recipe(model, None)),
         "codex" | "openai-codex" => Some(codex_recipe(model)),
         "opencode" | "open-code" => Some(opencode_recipe(model)),
+        "antigravity" | "antigravity-acp" | "antigravity-cli" | "agy" => {
+            Some(antigravity_recipe(model))
+        }
         _ => None,
     }
 }

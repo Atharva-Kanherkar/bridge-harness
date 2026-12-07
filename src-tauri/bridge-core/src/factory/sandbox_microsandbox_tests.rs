@@ -297,7 +297,7 @@ fn provider(msb: &Arc<FakeMsb>) -> MicrosandboxProvider {
 
 fn injected() -> ScopedSecretGrant {
     ScopedSecretGrant {
-        injected: vec![InjectedSecret { env: "CLAUDE_CODE_OAUTH_TOKEN".into(), value: Zeroizing::new(SECRET.into()), hosts: vec!["api.anthropic.com".into()] }],
+        injected: vec![InjectedSecret { env: "CLAUDE_CODE_OAUTH_TOKEN".into(), value: Zeroizing::new(SECRET.into()), hosts: vec!["api.anthropic.com".into()], placeholder: None }],
         ..ScopedSecretGrant::default()
     }
 }
@@ -486,7 +486,7 @@ const PLAIN_SECRET: &str = "harmless-looking-value-0042-zz";
 
 fn plain_secret() -> ScopedSecretGrant {
     ScopedSecretGrant {
-        injected: vec![InjectedSecret { env: "PLAIN_TOKEN".into(), value: Zeroizing::new(PLAIN_SECRET.into()), hosts: vec!["api.example.com".into()] }],
+        injected: vec![InjectedSecret { env: "PLAIN_TOKEN".into(), value: Zeroizing::new(PLAIN_SECRET.into()), hosts: vec!["api.example.com".into()], placeholder: None }],
         ..ScopedSecretGrant::default()
     }
 }
@@ -1017,4 +1017,58 @@ fn export_file_scrubs_hashes_and_cleans_up_staging() {
     assert_eq!(provider.export_file(&handle, "../etc/passwd", &small_dest, 1024).unwrap_err().code(), "invalid_artifact_path");
 
     provider.teardown(&handle).unwrap();
+}
+
+#[test]
+fn custom_placeholder_uses_secret_conf_and_validates() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, _, repo) = seed_repo(dir.path());
+    let msb = Arc::new(FakeMsb::new(dir.path().join("vms")));
+    let provider = provider(&msb);
+
+    let placeholder = "eyJhbGciOiJub25lIn0.eyJleHAiOjQxfQ.cGxhY2Vob2xkZXI".to_string();
+    let grant = ScopedSecretGrant {
+        injected: vec![InjectedSecret {
+            env: "FACTORY_CHATGPT_TOKEN".into(),
+            value: Zeroizing::new("real-jwt-token-value-987654321".into()),
+            hosts: vec!["chatgpt.com".into()],
+            placeholder: Some(placeholder.clone()),
+        }],
+        ..ScopedSecretGrant::default()
+    };
+    let conf_json = secret_conf(&grant);
+    assert_eq!(conf_json["FACTORY_CHATGPT_TOKEN"]["value"]["$msb_env"], "FACTORY_CHATGPT_TOKEN");
+    assert_eq!(conf_json["FACTORY_CHATGPT_TOKEN"]["placeholder"], placeholder);
+    assert!(!conf_json.to_string().contains("real-jwt-token-value"));
+
+    let handle = provider.prepare(&task(Some(repo)), &EgressPolicy::guardrail(), &grant).unwrap();
+    let create = &msb.calls_to("create")[0].args;
+    let idx = create.iter().position(|arg| arg == "--secret-conf").expect("--secret-conf flag");
+    let conf_path = PathBuf::from(&create[idx + 1]);
+    assert!(!create.iter().any(|arg| arg == "--secret"));
+    assert!(!conf_path.exists(), "secrets.json removed right after msb create");
+    provider.teardown(&handle).unwrap();
+
+    // Validation: too short, overlapping, or duplicate placeholders rejected.
+    let short = ScopedSecretGrant {
+        injected: vec![InjectedSecret {
+            env: "TOK".into(),
+            value: Zeroizing::new("real-secret-value-123".into()),
+            hosts: vec!["api.example.com".into()],
+            placeholder: Some("too-short".into()),
+        }],
+        ..ScopedSecretGrant::default()
+    };
+    assert_eq!(short.validate_injected().unwrap_err().code(), "invalid_secret");
+
+    let overlap = ScopedSecretGrant {
+        injected: vec![InjectedSecret {
+            env: "TOK".into(),
+            value: Zeroizing::new("real-secret-value-123".into()),
+            hosts: vec!["api.example.com".into()],
+            placeholder: Some("prefix-real-secret-value-123-suffix".into()),
+        }],
+        ..ScopedSecretGrant::default()
+    };
+    assert_eq!(overlap.validate_injected().unwrap_err().code(), "invalid_secret");
 }
