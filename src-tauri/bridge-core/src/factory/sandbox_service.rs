@@ -401,6 +401,7 @@ fn report(kind: SandboxProviderKind, result: Result<PreflightReport, SandboxErro
             egress_enforced: report.egress_enforced,
             checks: report.checks.iter().map(check).collect(),
             admission: None,
+            capabilities: None,
         },
         Err(error) => wire::FactorySandboxStatus {
             kind,
@@ -412,6 +413,7 @@ fn report(kind: SandboxProviderKind, result: Result<PreflightReport, SandboxErro
             egress_enforced: matches!(kind, SandboxProviderKind::Microsandbox | SandboxProviderKind::Container | SandboxProviderKind::E2b),
             checks: vec![wire::FactorySandboxCheck { name: "preflight".into(), ok: false, detail: error.to_string() }],
             admission: None,
+            capabilities: None,
         },
     }
 }
@@ -427,6 +429,7 @@ fn unavailable_status(kind: SandboxProviderKind, unavailable: &Unavailable) -> w
         egress_enforced: true,
         checks: vec![check(&unavailable.check)],
         admission: None,
+        capabilities: None,
     }
 }
 

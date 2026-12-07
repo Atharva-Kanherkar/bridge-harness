@@ -174,6 +174,7 @@ export interface AutoPlanProposed extends Framed {
   title: string;
   summary: string;
   steps: string[];
+  goalSpec?: import("../types").AutoGoalSpec;
   verificationChecklist: string[];
   revision: number;
   executionMode: "direct" | "orchestrator";

@@ -11,7 +11,10 @@
 use std::sync::Arc;
 
 use bridge_protocol::messages::WorkspaceSessionKind;
-pub use bridge_protocol::messages::{AutoPlanProposal, AutoRunState};
+pub use bridge_protocol::messages::{
+    AutoDeliverable, AutoEvidenceRequest, AutoGoalKind, AutoGoalSpec, AutoPlanProposal,
+    AutoResourceRequest, AutoRunState, DeliverableKind, EvidenceKind, GpuKind, GpuRequest,
+};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::json;
@@ -157,7 +160,14 @@ fn schema_installed(connection: &Connection) -> Result<bool, BridgeError> {
             [],
             |row| row.get(0),
         )?;
-    Ok(has_table)
+    if !has_table {
+        return Ok(false);
+    }
+    let mut proposal_cols = connection.prepare("PRAGMA table_info(auto_plan_proposals)")?;
+    let proposal_names: Vec<String> = proposal_cols
+        .query_map([], |row| row.get(1))?
+        .collect::<Result<_, _>>()?;
+    Ok(proposal_names.iter().any(|name| name == "goal_spec_json"))
 }
 
 /// Install the Auto mode columns on `sessions` and the `auto_plan_proposals`
@@ -191,6 +201,7 @@ pub(crate) fn install_store(connection: &mut Connection) -> Result<(), BridgeErr
             summary TEXT NOT NULL,
             steps_json TEXT NOT NULL,
             verification_checklist_json TEXT NOT NULL,
+            goal_spec_json TEXT,
             execution_mode TEXT NOT NULL,
             status TEXT NOT NULL,
             created_at TEXT NOT NULL,
@@ -199,8 +210,311 @@ pub(crate) fn install_store(connection: &mut Connection) -> Result<(), BridgeErr
         CREATE INDEX IF NOT EXISTS idx_auto_plan_proposals_session
             ON auto_plan_proposals(session_id, revision DESC);",
     )?;
+    store::add_column_if_missing(
+        &transaction,
+        "auto_plan_proposals",
+        "goal_spec_json",
+        "TEXT",
+    )?;
     transaction.commit()?;
     Ok(())
+}
+
+/// Classify a free-text Auto goal into a default [`AutoGoalKind`].
+pub fn infer_goal_kind(goal: &str) -> AutoGoalKind {
+    let lower = goal.to_ascii_lowercase();
+    if [
+        "train ",
+        "fine-tune",
+        "finetune",
+        "scikit-learn",
+        "sklearn",
+        "pytorch",
+        "tensorflow",
+        "ml model",
+        "classifier",
+        "neural network",
+        "model weights",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return AutoGoalKind::MlModel;
+    }
+    if [
+        "research paper",
+        "latex",
+        "literature review",
+        "whitepaper",
+        "citation",
+        "write a paper",
+        "write a report",
+        "technical report",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return AutoGoalKind::ResearchDocument;
+    }
+    if [
+        "data analysis",
+        "analyze the data",
+        "analyse the data",
+        "jupyter",
+        "notebook",
+        "exploratory analysis",
+        "csv analysis",
+        "dataset analysis",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return AutoGoalKind::DataAnalysis;
+    }
+    if [
+        "new project",
+        "from scratch",
+        "scaffold a new",
+        "create a new app",
+        "build a new app",
+        "build a new library",
+        "greenfield",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return AutoGoalKind::NewProject;
+    }
+    AutoGoalKind::CodeChange
+}
+
+/// Default structured deliverables, typed evidence requests, and resource
+/// limits proposed for a goal kind. Evidence requests are editable by the
+/// human before approval and are never Bridge-enforced verification gates.
+pub fn default_goal_spec(
+    goal: &str,
+    goal_kind: AutoGoalKind,
+    feedback_history: &[String],
+) -> AutoGoalSpec {
+    let clean_goal = summarize_goal(goal);
+    let (deliverables, mut evidence) = match goal_kind {
+        AutoGoalKind::MlModel => (
+            vec![
+                AutoDeliverable {
+                    id: "task-branch".into(),
+                    kind: DeliverableKind::Branch,
+                    path: None,
+                    in_git: true,
+                },
+                AutoDeliverable {
+                    id: "model-weights".into(),
+                    kind: DeliverableKind::ModelWeights,
+                    path: Some("artifacts/model".into()),
+                    in_git: false,
+                },
+            ],
+            vec![
+                AutoEvidenceRequest {
+                    id: "metrics".into(),
+                    criterion: "Held-out evaluation metrics across seeds".into(),
+                    kinds: vec![EvidenceKind::Metrics, EvidenceKind::Plot],
+                    hint: Some("metrics on held-out split, multiple seeds with mean and sd".into()),
+                },
+                AutoEvidenceRequest {
+                    id: "model-card".into(),
+                    criterion: "Model card and reproducibility script".into(),
+                    kinds: vec![EvidenceKind::ModelCard, EvidenceKind::ReproduceScript],
+                    hint: Some("data split, seeds, compute used, and rerun command".into()),
+                },
+                AutoEvidenceRequest {
+                    id: "command-log".into(),
+                    criterion: "Training and evaluation command output".into(),
+                    kinds: vec![EvidenceKind::CommandLog],
+                    hint: None,
+                },
+            ],
+        ),
+        AutoGoalKind::ResearchDocument => (
+            vec![
+                AutoDeliverable {
+                    id: "task-branch".into(),
+                    kind: DeliverableKind::Branch,
+                    path: None,
+                    in_git: true,
+                },
+                AutoDeliverable {
+                    id: "document".into(),
+                    kind: DeliverableKind::Document,
+                    path: Some("output/paper.pdf".into()),
+                    in_git: true,
+                },
+            ],
+            vec![
+                AutoEvidenceRequest {
+                    id: "compiled-document".into(),
+                    criterion: "Compiled PDF and figure generation scripts".into(),
+                    kinds: vec![EvidenceKind::Document, EvidenceKind::ReproduceScript],
+                    hint: Some("include final PDF plus script that regenerates figures".into()),
+                },
+                AutoEvidenceRequest {
+                    id: "citations".into(),
+                    criterion: "Citation verification report for referenced sources".into(),
+                    kinds: vec![EvidenceKind::CitationReport],
+                    hint: Some("verify cited titles, authors, and links exist".into()),
+                },
+            ],
+        ),
+        AutoGoalKind::DataAnalysis => (
+            vec![
+                AutoDeliverable {
+                    id: "task-branch".into(),
+                    kind: DeliverableKind::Branch,
+                    path: None,
+                    in_git: true,
+                },
+                AutoDeliverable {
+                    id: "report".into(),
+                    kind: DeliverableKind::Report,
+                    path: Some("results/report.md".into()),
+                    in_git: true,
+                },
+            ],
+            vec![
+                AutoEvidenceRequest {
+                    id: "notebook".into(),
+                    criterion: "Executed notebook or reproduce script with output tables".into(),
+                    kinds: vec![EvidenceKind::Notebook, EvidenceKind::ReproduceScript],
+                    hint: Some("re-run from top to bottom on a clean kernel".into()),
+                },
+                AutoEvidenceRequest {
+                    id: "charts".into(),
+                    criterion: "Summary charts and key quantitative metrics".into(),
+                    kinds: vec![EvidenceKind::Plot, EvidenceKind::Metrics],
+                    hint: None,
+                },
+            ],
+        ),
+        AutoGoalKind::NewProject => (
+            vec![AutoDeliverable {
+                id: "task-branch".into(),
+                kind: DeliverableKind::Branch,
+                path: None,
+                in_git: true,
+            }],
+            vec![
+                AutoEvidenceRequest {
+                    id: "goal".into(),
+                    criterion: format!("Goal satisfied: {clean_goal}"),
+                    kinds: vec![EvidenceKind::CommandLog],
+                    hint: None,
+                },
+                AutoEvidenceRequest {
+                    id: "tests".into(),
+                    criterion: "Build and automated tests pass cleanly".into(),
+                    kinds: vec![EvidenceKind::TestReport, EvidenceKind::CommandLog],
+                    hint: Some("include build/test command and exit summary".into()),
+                },
+            ],
+        ),
+        AutoGoalKind::CodeChange | AutoGoalKind::Other => (
+            vec![AutoDeliverable {
+                id: "task-branch".into(),
+                kind: DeliverableKind::Branch,
+                path: None,
+                in_git: true,
+            }],
+            vec![
+                AutoEvidenceRequest {
+                    id: "goal".into(),
+                    criterion: format!("Goal satisfied: {clean_goal}"),
+                    kinds: vec![EvidenceKind::CommandLog],
+                    hint: None,
+                },
+                AutoEvidenceRequest {
+                    id: "scope".into(),
+                    criterion: "Diff stays scoped to the approved plan with no unrelated changes".into(),
+                    kinds: vec![EvidenceKind::CommandLog],
+                    hint: Some("git diff --stat summary".into()),
+                },
+                AutoEvidenceRequest {
+                    id: "tests".into(),
+                    criterion: "Build and automated tests pass cleanly".into(),
+                    kinds: vec![EvidenceKind::TestReport, EvidenceKind::CommandLog],
+                    hint: None,
+                },
+            ],
+        ),
+    };
+
+    if let Some(latest) = feedback_history.last().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        evidence.push(AutoEvidenceRequest {
+            id: "revision".into(),
+            criterion: format!("Requested revision addressed: {latest}"),
+            kinds: vec![EvidenceKind::CommandLog, EvidenceKind::Other],
+            hint: None,
+        });
+    }
+
+    AutoGoalSpec {
+        goal_kind,
+        deliverables,
+        evidence,
+        resources: AutoResourceRequest::default(),
+    }
+}
+
+/// Validate that every workspace-relative deliverable path in `spec` stays
+/// contained inside the workspace root.
+pub fn validate_goal_spec(spec: &AutoGoalSpec) -> Result<(), BridgeError> {
+    for deliverable in &spec.deliverables {
+        if let Some(path) = deliverable.path.as_deref() {
+            if !crate::factory::sandbox::is_contained_path(path) {
+                return Err(BridgeError::Invalid(format!(
+                    "Deliverable `{}` has invalid workspace-relative path `{path}`",
+                    deliverable.id,
+                )));
+            }
+        }
+    }
+    if spec.resources.cpus == 0 || spec.resources.memory_mib == 0 || spec.resources.disk_gib == 0 {
+        return Err(BridgeError::Invalid(
+            "Auto resource request cpus, memoryMib, and diskGib must be positive".into(),
+        ));
+    }
+    if spec.resources.max_wall_clock_secs == 0 {
+        return Err(BridgeError::Invalid(
+            "Auto resource request maxWallClockSecs must be positive".into(),
+        ));
+    }
+    if let Some(gpu) = &spec.resources.gpu {
+        if gpu.count == 0 {
+            return Err(BridgeError::Invalid(
+                "Auto GPU request count must be positive".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn checklist_from_spec(spec: &AutoGoalSpec) -> Vec<String> {
+    spec.evidence.iter().map(|item| item.criterion.clone()).collect()
+}
+
+fn spec_from_legacy_checklist(checklist: Vec<String>) -> AutoGoalSpec {
+    let evidence = checklist
+        .into_iter()
+        .enumerate()
+        .map(|(index, criterion)| AutoEvidenceRequest {
+            id: format!("check-{}", index + 1),
+            criterion,
+            kinds: vec![EvidenceKind::CommandLog],
+            hint: None,
+        })
+        .collect();
+    AutoGoalSpec {
+        evidence,
+        ..AutoGoalSpec::default()
+    }
 }
 
 /// Build a structured plan proposal for a goal (and any accumulated revision
@@ -226,13 +540,13 @@ pub fn build_plan_proposal(
             format!("Inspect relevant repository files and tests for: {clean_goal}"),
             "Implement the minimal, focused changes using the selected harness directly".into(),
             "Run the project build, typecheck, and targeted test suite to self-review the diff".into(),
-            "Exercise the updated behavior end-to-end and prepare a PR with verification evidence".into(),
+            "Write requested evidence artifacts and .bridge/evidence/manifest.json for the PR".into(),
         ],
         WorkspaceSessionKind::Orchestrator => vec![
             format!("Inspect repository structure and partition work for: {clean_goal}"),
             "Delegate implementation tasks to available Bridge subagents".into(),
             "Delegate code review and targeted test verification to available Bridge subagents".into(),
-            "Synthesize results, verify the app end-to-end, and prepare a PR with evidence".into(),
+            "Synthesize results, write .bridge/evidence/manifest.json, and prepare a PR".into(),
         ],
     };
 
@@ -243,20 +557,14 @@ pub fn build_plan_proposal(
         }
     }
 
-    let mut verification_checklist = vec![
-        format!("Goal satisfied: {clean_goal}"),
-        "Diff stays scoped to the approved plan with no unrelated changes".into(),
-        "Build and automated tests pass cleanly".into(),
-    ];
-    if let Some(latest) = feedback_history.last().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        verification_checklist.push(format!("Requested revision addressed: {latest}"));
-    }
+    let goal_kind = infer_goal_kind(goal);
+    let goal_spec = default_goal_spec(goal, goal_kind, feedback_history);
 
     AutoPlanProposal {
         plan_id: Uuid::new_v4().to_string(),
         summary,
         steps,
-        verification_checklist,
+        goal_spec,
         revision,
         execution_mode,
     }
@@ -312,9 +620,20 @@ fn read_latest_proposal_row(
     db: &Connection,
     session_id: &str,
 ) -> Result<Option<StoredProposal>, BridgeError> {
-    let row: Option<(String, i64, String, Option<String>, String, String, String, String, String)> =
-        db.query_row(
-            "SELECT plan_id, revision, goal, feedback, summary, steps_json, verification_checklist_json, execution_mode, status
+    let row: Option<(
+        String,
+        i64,
+        String,
+        Option<String>,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+    )> = db
+        .query_row(
+            "SELECT plan_id, revision, goal, feedback, summary, steps_json, verification_checklist_json, goal_spec_json, execution_mode, status
              FROM auto_plan_proposals
              WHERE session_id=?1
              ORDER BY revision DESC
@@ -331,6 +650,7 @@ fn read_latest_proposal_row(
                     r.get(6)?,
                     r.get(7)?,
                     r.get(8)?,
+                    r.get(9)?,
                 ))
             },
         )
@@ -343,6 +663,7 @@ fn read_latest_proposal_row(
         summary,
         steps_json,
         checklist_json,
+        goal_spec_json,
         execution_mode,
         status,
     )) = row
@@ -350,14 +671,19 @@ fn read_latest_proposal_row(
         return Ok(None);
     };
     let steps: Vec<String> = serde_json::from_str(&steps_json).unwrap_or_default();
-    let verification_checklist: Vec<String> =
-        serde_json::from_str(&checklist_json).unwrap_or_default();
+    let goal_spec: AutoGoalSpec = goal_spec_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<AutoGoalSpec>(raw).ok())
+        .unwrap_or_else(|| {
+            let legacy: Vec<String> = serde_json::from_str(&checklist_json).unwrap_or_default();
+            spec_from_legacy_checklist(legacy)
+        });
     Ok(Some(StoredProposal {
         proposal: AutoPlanProposal {
             plan_id,
             summary,
             steps,
-            verification_checklist,
+            goal_spec,
             revision: u32::try_from(revision.max(1)).unwrap_or(1),
             execution_mode: execution_mode_from_kind(&execution_mode),
         },
@@ -398,14 +724,16 @@ fn insert_proposal(
 ) -> Result<(), BridgeError> {
     let steps_json = serde_json::to_string(&proposal.steps)
         .map_err(|error| BridgeError::Invalid(error.to_string()))?;
-    let checklist_json = serde_json::to_string(&proposal.verification_checklist)
+    let checklist_json = serde_json::to_string(&checklist_from_spec(&proposal.goal_spec))
+        .map_err(|error| BridgeError::Invalid(error.to_string()))?;
+    let goal_spec_json = serde_json::to_string(&proposal.goal_spec)
         .map_err(|error| BridgeError::Invalid(error.to_string()))?;
     tx.execute(
         "INSERT INTO auto_plan_proposals(
             plan_id, session_id, revision, goal, feedback, summary,
-            steps_json, verification_checklist_json, execution_mode, status,
+            steps_json, verification_checklist_json, goal_spec_json, execution_mode, status,
             created_at, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
         params![
             proposal.plan_id,
             session_id,
@@ -415,6 +743,7 @@ fn insert_proposal(
             proposal.summary,
             steps_json,
             checklist_json,
+            goal_spec_json,
             execution_mode_to_storage(proposal.execution_mode),
             status,
             now,
@@ -457,7 +786,7 @@ fn record_plan_proposed_event(
         "planId": proposal.plan_id,
         "summary": proposal.summary,
         "steps": proposal.steps,
-        "verificationChecklist": proposal.verification_checklist,
+        "goalSpec": proposal.goal_spec,
         "revision": proposal.revision,
         "executionMode": execution_mode_to_storage(proposal.execution_mode),
     });
@@ -520,6 +849,7 @@ pub fn propose_plan(
     goal: &str,
     proposal: AutoPlanProposal,
 ) -> Result<AutoActionOutcome, BridgeError> {
+    validate_goal_spec(&proposal.goal_spec)?;
     let meta = read_session_meta(db, session_id)?;
     if !meta.auto_mode {
         return Err(BridgeError::Invalid(
@@ -629,11 +959,26 @@ pub fn revise_plan(
     plan_id: &str,
     feedback: &str,
 ) -> Result<AutoActionOutcome, BridgeError> {
+    revise_plan_with_spec(db, session_id, plan_id, feedback, None)
+}
+
+/// Request changes to the currently active pending plan proposal, optionally
+/// replacing its structured [`AutoGoalSpec`] with the human's edited copy.
+pub fn revise_plan_with_spec(
+    db: &Connection,
+    session_id: &str,
+    plan_id: &str,
+    feedback: &str,
+    goal_spec: Option<AutoGoalSpec>,
+) -> Result<AutoActionOutcome, BridgeError> {
     let trimmed = feedback.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() && goal_spec.is_none() {
         return Err(BridgeError::Invalid(
             "Revision feedback cannot be empty".into(),
         ));
+    }
+    if let Some(spec) = &goal_spec {
+        validate_goal_spec(spec)?;
     }
     let meta = read_session_meta(db, session_id)?;
     if !meta.auto_mode {
@@ -660,10 +1005,16 @@ pub fn revise_plan(
     }
 
     let mut history = read_feedback_history(db, session_id)?;
-    history.push(trimmed.to_owned());
+    if !trimmed.is_empty() {
+        history.push(trimmed.to_owned());
+    }
     let next_revision = latest.proposal.revision.saturating_add(1);
     let execution_mode = execution_mode_from_kind(&meta.kind);
-    let revised = build_plan_proposal(&latest.goal, &history, next_revision, execution_mode);
+    let mut revised = build_plan_proposal(&latest.goal, &history, next_revision, execution_mode);
+    if let Some(edited) = goal_spec {
+        revised.goal_spec = edited;
+    }
+    let note_for_storage = (!trimmed.is_empty()).then_some(trimmed);
     let now = Utc::now().to_rfc3339();
 
     let tx = db.unchecked_transaction()?;
@@ -673,12 +1024,15 @@ pub fn revise_plan(
     )?;
     // Walk explicitly through Planning before re-entering AwaitingPlanApproval.
     set_session_state(&tx, session_id, AutoRunState::Planning, Some(false))?;
-    let user_event = record_user_message(&tx, session_id, &meta.harness, trimmed)?;
+    let mut events = Vec::new();
+    if let Some(note) = note_for_storage {
+        events.push(record_user_message(&tx, session_id, &meta.harness, note)?);
+    }
     insert_proposal(
         &tx,
         session_id,
         &latest.goal,
-        Some(trimmed),
+        note_for_storage,
         &revised,
         "pending",
         &now,
@@ -690,21 +1044,21 @@ pub fn revise_plan(
         AutoRunState::AwaitingPlanApproval,
         Some(false),
     )?;
-    let plan_event = record_plan_proposed_event(
+    events.push(record_plan_proposed_event(
         &tx,
         session_id,
         &meta.harness,
         &revised,
         Some(&latest.proposal.plan_id),
-        Some(trimmed),
-    )?;
+        note_for_storage,
+    )?);
     let _ = latest.feedback;
     let session = load_session_required(&tx, session_id)?;
     tx.commit()?;
     Ok(AutoActionOutcome {
         session,
         proposal: Some(revised),
-        events: vec![user_event, plan_event],
+        events,
     })
 }
 
@@ -742,20 +1096,67 @@ fn approvable_plan(
     Ok((meta, latest))
 }
 
+fn format_evidence_kinds(kinds: &[EvidenceKind]) -> String {
+    kinds
+        .iter()
+        .map(|kind| {
+            serde_json::to_value(kind)
+                .ok()
+                .and_then(|v| v.as_str().map(ToOwned::to_owned))
+                .unwrap_or_else(|| "other".into())
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// The first message of an approved run: the goal in full (the plan card only
-/// carries a shortened one), then the plan and checklist the human approved.
+/// carries a shortened one), the approved steps, deliverables, typed evidence
+/// requests, and the `.bridge/evidence/manifest.json` contract.
 pub fn run_prompt(goal: &str, proposal: &AutoPlanProposal) -> String {
+    let spec = &proposal.goal_spec;
     let mut prompt = format!(
-        "Carry out this approved plan end to end. I reviewed and approved it, so do not stop to ask me to confirm it.\n\nGoal:\n{}\n\nPlan:\n",
+        "Carry out this approved plan end to end. I reviewed and approved it, so do not stop to ask me to confirm it. Check your own work against each evidence request and fix what you find before finishing, within the wall-clock limit of {}s.\n\nGoal ({}):\n{}\n\nPlan:\n",
+        spec.resources.max_wall_clock_secs,
+        spec.goal_kind.as_str(),
         goal.trim(),
     );
     for (index, step) in proposal.steps.iter().enumerate() {
         prompt.push_str(&format!("{}. {step}\n", index + 1));
     }
-    prompt.push_str("\nVerification checklist:\n");
-    for check in &proposal.verification_checklist {
-        prompt.push_str(&format!("- {check}\n"));
+    if !spec.deliverables.is_empty() {
+        prompt.push_str("\nDeliverables:\n");
+        for item in &spec.deliverables {
+            let kind = serde_json::to_value(item.kind)
+                .ok()
+                .and_then(|v| v.as_str().map(ToOwned::to_owned))
+                .unwrap_or_else(|| "file".into());
+            let path_note = item
+                .path
+                .as_deref()
+                .map(|p| format!(" at `{p}`"))
+                .unwrap_or_default();
+            let git_note = if item.in_git {
+                "commit to task branch"
+            } else {
+                "do NOT commit to git; Bridge collects by digest"
+            };
+            prompt.push_str(&format!("- [{}] {kind}{path_note} ({git_note})\n", item.id));
+        }
     }
+    prompt.push_str("\nEvidence requests (self-check and report each in .bridge/evidence/manifest.json):\n");
+    for req in &spec.evidence {
+        let kinds = format_evidence_kinds(&req.kinds);
+        prompt.push_str(&format!("- [{}] {} (kinds: {kinds})", req.id, req.criterion));
+        if let Some(hint) = req.hint.as_deref().filter(|h| !h.trim().is_empty()) {
+            prompt.push_str(&format!(" | hint: {hint}"));
+        }
+        prompt.push('\n');
+    }
+    prompt.push_str(
+        "\nWhen finished, write `.bridge/evidence/manifest.json` with:\n\
+         {\"items\":[{\"request_id\":\"<id>\",\"kind\":\"<evidence_kind>\",\"paths\":[\"<relative/path>\"],\"summary\":\"<what you checked and observed>\",\"status\":\"passed|failed|not_run\",\"command\":\"<optional command>\"}],\"notes\":\"<optional notes for human reviewer>\"}\n\
+         Use workspace-relative paths only. You may install any needed packages or tools inside the sandbox; every install is recorded automatically.",
+    );
     prompt.trim_end().to_owned()
 }
 
@@ -795,7 +1196,7 @@ pub fn approve_plan(
                 "nonInteractive": true,
                 "summary": latest.proposal.summary,
                 "steps": latest.proposal.steps,
-                "verificationChecklist": latest.proposal.verification_checklist,
+                "goalSpec": latest.proposal.goal_spec,
             }),
         },
         &json!({ "adapter": meta.harness, "autoMode": true }),
@@ -970,12 +1371,44 @@ pub fn revise_with_events(
     plan_id: &str,
     feedback: &str,
 ) -> Result<(Session, Option<AutoPlanProposal>), BridgeError> {
+    revise_with_events_and_spec(core, session_id, plan_id, feedback, None)
+}
+
+pub fn revise_with_events_and_spec(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    plan_id: &str,
+    feedback: &str,
+    goal_spec: Option<AutoGoalSpec>,
+) -> Result<(Session, Option<AutoPlanProposal>), BridgeError> {
     let outcome = {
         let db = core.try_db()?;
-        revise_plan(&db, session_id, plan_id, feedback)?
+        revise_plan_with_spec(&db, session_id, plan_id, feedback, goal_spec)?
     };
     publish_events(core, outcome.events);
     Ok((outcome.session, outcome.proposal))
+}
+
+/// Re-enter `Running` from `Completed` when a follow-up reply in the same chat
+/// resumes the run on the existing task branch.
+pub fn resume_completed_run(db: &Connection, session_id: &str) -> Result<AutoRunState, BridgeError> {
+    let meta = read_session_meta(db, session_id)?;
+    if !meta.auto_mode {
+        return Err(BridgeError::Invalid(
+            "Session is not an Auto mode chat".into(),
+        ));
+    }
+    let current = meta.auto_run_state.unwrap_or(AutoRunState::Planning);
+    if current != AutoRunState::Completed {
+        return Err(BridgeError::Invalid(format!(
+            "Can only resume a completed Auto run, found {}",
+            state_to_storage(current),
+        )));
+    }
+    let tx = db.unchecked_transaction()?;
+    set_session_state(&tx, session_id, AutoRunState::Running, Some(true))?;
+    tx.commit()?;
+    Ok(AutoRunState::Running)
 }
 
 pub fn cancel_with_events(
@@ -1038,7 +1471,7 @@ mod tests {
         assert_eq!(proposal.revision, 1);
         assert_eq!(proposal.execution_mode, WorkspaceSessionKind::Direct);
         assert!(!proposal.steps.is_empty());
-        assert!(!proposal.verification_checklist.is_empty());
+        assert!(!proposal.goal_spec.evidence.is_empty());
         assert_eq!(events.len(), 2);
         assert_eq!(events[1].kind, EVENT_PLAN_PROPOSED);
 
@@ -1231,9 +1664,10 @@ mod tests {
         for step in &proposal.steps {
             assert!(prompt.contains(step.as_str()));
         }
-        for check in &proposal.verification_checklist {
-            assert!(prompt.contains(check.as_str()));
+        for req in &proposal.goal_spec.evidence {
+            assert!(prompt.contains(req.criterion.as_str()));
         }
+        assert!(prompt.contains(".bridge/evidence/manifest.json"));
     }
 
     #[test]
@@ -1245,5 +1679,77 @@ mod tests {
             _ => unreachable!(),
         };
         assert!(revise_plan(&db, "s-empty", &p.plan_id, "   ").is_err());
+    }
+
+    #[test]
+    fn default_goal_spec_infers_goal_kind_and_evidence_requests() {
+        assert_eq!(infer_goal_kind("Train a scikit-learn classifier on iris"), AutoGoalKind::MlModel);
+        assert_eq!(infer_goal_kind("Write a LaTeX research paper with citations"), AutoGoalKind::ResearchDocument);
+        assert_eq!(infer_goal_kind("Run an exploratory Jupyter notebook data analysis"), AutoGoalKind::DataAnalysis);
+        assert_eq!(infer_goal_kind("Scaffold a new app from scratch"), AutoGoalKind::NewProject);
+        assert_eq!(infer_goal_kind("Fix sidebar padding bug"), AutoGoalKind::CodeChange);
+
+        let ml = default_goal_spec("Train a classifier", AutoGoalKind::MlModel, &[]);
+        assert!(ml.deliverables.iter().any(|d| d.kind == DeliverableKind::ModelWeights && !d.in_git));
+        assert!(ml.evidence.iter().any(|e| e.kinds.contains(&EvidenceKind::Metrics)));
+
+        let paper = default_goal_spec("Write a paper", AutoGoalKind::ResearchDocument, &[]);
+        assert!(paper.evidence.iter().any(|e| e.kinds.contains(&EvidenceKind::CitationReport)));
+    }
+
+    #[test]
+    fn revise_plan_with_spec_persists_edited_spec_and_rejects_path_escape() {
+        let (_dir, db) = test_db();
+        insert_session(&db, "s-spec", "direct", true);
+        let p = match submit_goal_or_revision(&db, "s-spec", "Train an ML model").unwrap() {
+            AutoSubmitOutcome::Handled { proposal, .. } => proposal,
+            _ => unreachable!(),
+        };
+
+        let mut bad = p.goal_spec.clone();
+        bad.deliverables.push(AutoDeliverable {
+            id: "escape".into(),
+            kind: DeliverableKind::File,
+            path: Some("../etc/passwd".into()),
+            in_git: false,
+        });
+        assert!(revise_plan_with_spec(&db, "s-spec", &p.plan_id, "", Some(bad)).is_err());
+
+        let mut edited = p.goal_spec.clone();
+        edited.evidence.push(AutoEvidenceRequest {
+            id: "custom".into(),
+            criterion: "Confusion matrix plot".into(),
+            kinds: vec![EvidenceKind::Plot],
+            hint: Some("results/cm.png".into()),
+        });
+        edited.resources.max_wall_clock_secs = 900;
+        let updated = revise_plan_with_spec(&db, "s-spec", &p.plan_id, "", Some(edited.clone()))
+            .unwrap()
+            .proposal
+            .unwrap();
+        assert_eq!(updated.revision, 2);
+        assert_eq!(updated.goal_spec, edited);
+        assert_eq!(latest_proposal(&db, "s-spec").unwrap().unwrap().goal_spec, edited);
+    }
+
+    #[test]
+    fn legacy_proposal_row_without_goal_spec_json_decodes_cleanly() {
+        let (_dir, db) = test_db();
+        insert_session(&db, "s-legacy", "direct", true);
+        db.execute(
+            "INSERT INTO auto_plan_proposals(
+                plan_id, session_id, revision, goal, feedback, summary,
+                steps_json, verification_checklist_json, goal_spec_json, execution_mode, status,
+                created_at, updated_at
+             ) VALUES ('p-old', 's-legacy', 1, 'Legacy goal', NULL, 'Old plan',
+                '[\"Step 1\"]', '[\"Build cleanly\",\"Tests pass\"]', NULL, 'direct', 'pending',
+                '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let loaded = latest_proposal(&db, "s-legacy").unwrap().unwrap();
+        assert_eq!(loaded.goal_spec.evidence.len(), 2);
+        assert_eq!(loaded.goal_spec.evidence[0].criterion, "Build cleanly");
+        assert_eq!(loaded.goal_spec.evidence[1].criterion, "Tests pass");
     }
 }

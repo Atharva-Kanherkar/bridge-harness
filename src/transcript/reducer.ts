@@ -381,6 +381,7 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
         previousPlanId: event.previousPlanId,
         summary: event.summary,
         steps: event.steps,
+        goalSpec: event.goalSpec,
         verificationChecklist: event.verificationChecklist,
         revision: event.revision,
         executionMode: event.executionMode,

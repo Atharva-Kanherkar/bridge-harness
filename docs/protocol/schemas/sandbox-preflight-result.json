@@ -140,6 +140,17 @@
         "available": {
           "type": "boolean"
         },
+        "capabilities": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SandboxCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Resource ceilings advertised by the provider."
+        },
         "checks": {
           "items": {
             "$ref": "#/definitions/FactorySandboxCheck"
@@ -204,6 +215,53 @@
       "required": [
         "cached",
         "capacity"
+      ],
+      "type": "object"
+    },
+    "GpuKind": {
+      "description": "Accelerator family requested by a plan or advertised by a sandbox provider.",
+      "enum": [
+        "cuda",
+        "rocm",
+        "metal",
+        "vulkan",
+        "any"
+      ],
+      "type": "string"
+    },
+    "SandboxCapabilities": {
+      "description": "Resource ceiling reported by a sandbox provider during preflight.",
+      "properties": {
+        "gpu": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GpuKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "maxCpus": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "maxDiskGib": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "maxMemoryMib": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "maxCpus",
+        "maxDiskGib",
+        "maxMemoryMib"
       ],
       "type": "object"
     }
