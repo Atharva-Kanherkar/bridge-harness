@@ -492,7 +492,10 @@ function AppContent() {
     const previous = draftOwnerRef.current;
     if (previous === selectedSessionId) return;
     draftOwnerRef.current = selectedSessionId;
-    if (previous) drafts.put(previous, liveDraftRef.current);
+    // The text from the ref, not this render: the composer hands App its
+    // keystrokes in a transition, so a chat opened mid-word can render before
+    // the last ones land.
+    if (previous) drafts.put(previous, { ...liveDraftRef.current, text: composerDraftRef.current.text });
     const next = selectedSessionId ? drafts.take(selectedSessionId) : EMPTY_DRAFT;
     setComposer(next.text);
     setAttachments(next.attachments);
@@ -4560,7 +4563,7 @@ function AppContent() {
                     layout="dock"
                     value={composer}
                     onChange={value => { setComposer(value); setHarnessShortcutFailure(undefined); setSlashDismissed(false); setSlashIndex(0); setMentionDismissed(false); setMentionIndex(0); setAgentShortcutDismissed(false); setAgentShortcutIndex(0); setHarnessShortcutDismissed(false); setHarnessShortcutIndex(0); refreshReferences(value); }}
-                    onSelectionChange={(start, end) => setComposerSelection([start, end])}
+                    onSelectionChange={(start, end) => setComposerSelection(current => current?.[0] === start && current[1] === end ? current : [start, end])}
                     onSubmit={() => void sendPrompt()}
                     onKeyDown={onComposerKeyDown}
                     onPaste={handleComposerPaste}
