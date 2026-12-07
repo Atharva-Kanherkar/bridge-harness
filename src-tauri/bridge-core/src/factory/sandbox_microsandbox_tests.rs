@@ -977,7 +977,7 @@ fn prepare_applies_task_resources_and_preflight_reports_capabilities() {
     };
     assert_eq!(flag("--cpus"), "6");
     assert_eq!(flag("--memory"), "12288M");
-    assert_eq!(flag("--max-duration"), "1800s");
+    assert_eq!(flag("--max-duration"), "2100s");
     provider.teardown(&handle).unwrap();
 }
 

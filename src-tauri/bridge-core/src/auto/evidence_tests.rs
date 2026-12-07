@@ -117,6 +117,111 @@ fn sample_goal_spec() -> AutoGoalSpec {
     }
 }
 
+fn write_large_weights(path: &Path, mib: u8) -> String {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let mut hasher = Sha256Context::new(&SHA256);
+    let mut f = std::fs::File::create(path).unwrap();
+    let block = vec![0u8; 1024 * 1024];
+    for i in 0..mib {
+        let mut chunk = block.clone();
+        chunk[0] = i;
+        hasher.update(&chunk);
+        f.write_all(&chunk).unwrap();
+    }
+    hasher.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn assert_non_gating_completion_db(db_path: &Path) {
+    let db = crate::store::open(db_path).unwrap();
+    for sql in [
+        "INSERT INTO projects(id,name,path,created_at) VALUES('p1','P','/tmp/p','2026-12-07T00:00:00Z')",
+        "INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w1','p1','x','W','main','/tmp/w','idle','2026-12-07T00:00:00Z')",
+        "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,continuation_fidelity) VALUES('s1','w1','claude','Auto','idle','estimated','direct','native')",
+        "INSERT INTO completion_contracts(id,workspace_id,session_id,schema_version,acceptance_criteria,markdown_committed,status,created_at,updated_at) VALUES('c1','w1','s1',1,'[]',0,'active','2026-12-07T00:00:00Z','2026-12-07T00:00:00Z')",
+        "INSERT INTO eval_plans(id,contract_id,schema_version,risk,plan,created_at) VALUES('pl1','c1',1,'low','{}','2026-12-07T00:00:00Z')",
+        "INSERT INTO eval_attempts(id,plan_id,session_id,repository_head,dirty_digest,repository_path,status,started_at) VALUES('a1','pl1','s1','head','dirty','/tmp/w','verifying','2026-12-07T00:00:00Z')",
+    ] {
+        db.execute(sql, []).unwrap();
+    }
+    assert!(!completion::completion_allows_ready(&db, "s1").unwrap());
+    let status: String = db
+        .query_row("SELECT status FROM eval_attempts WHERE id = 'a1'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(status, "verifying");
+    assert_ne!(status, serde_json::to_value(CompletionVerdict::Verified).unwrap().as_str().unwrap());
+}
+
+fn collect_for_test(
+    provider: &dyn SandboxProvider,
+    handle: &SandboxHandle,
+    data_dir: &Path,
+    run_id: &str,
+    harness_id: &str,
+    redactor: &Redactor,
+) -> Result<EvidenceCollectionResult, SandboxError> {
+    let ledger = sample_ledger();
+    let spec = sample_goal_spec();
+    collect_evidence(
+        provider,
+        handle,
+        &CollectEvidenceParams {
+            data_dir,
+            run_id,
+            harness_id,
+            base: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            head: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            goal_spec: &spec,
+            ledger: &ledger,
+            redactor,
+            export_max_bytes: DEFAULT_EXPORT_MAX_BYTES,
+        },
+    )
+}
+
+fn assert_manifest_and_check_runs(res: &EvidenceCollectionResult, secret: &str, expected_weights_sha: &str) {
+    assert_eq!(res.manifest.reported_by, "agent");
+    assert!(res.manifest_path.exists());
+    let manifest_disk = std::fs::read_to_string(&res.manifest_path).unwrap();
+    assert!(!manifest_disk.contains(secret));
+    assert_eq!(res.manifest_sha256, sha256_hex(manifest_disk.as_bytes()));
+
+    let metrics_item = res.manifest.items.iter().find(|i| i.request_id == "metrics").unwrap();
+    assert_eq!(metrics_item.status, HostEvidenceStatus::Passed);
+    assert!(metrics_item.summary.as_deref().unwrap().contains(REDACTED));
+    let stored_metrics = std::fs::read(res.bundle_dir.join(&metrics_item.files[0].stored_path)).unwrap();
+    let stored_text = String::from_utf8(stored_metrics.clone()).unwrap();
+    assert!(!stored_text.contains(secret) && stored_text.contains(REDACTED));
+    assert_eq!(metrics_item.files[0].sha256, sha256_hex(&stored_metrics));
+
+    let shot_item = res.manifest.items.iter().find(|i| i.request_id == "ui-shot").unwrap();
+    assert_eq!(shot_item.status, HostEvidenceStatus::Failed);
+    let missing_req = res.manifest.items.iter().find(|i| i.request_id == "unaddressed").unwrap();
+    assert_eq!(missing_req.status, HostEvidenceStatus::NotProvided);
+
+    let ledger_item = res.manifest.items.iter().find(|i| i.kind == EvidenceKind::ToolchainLedger).unwrap();
+    assert_eq!(ledger_item.status, HostEvidenceStatus::Passed);
+    let ledger_disk = std::fs::read(res.bundle_dir.join(TOOLCHAIN_LEDGER_NAME)).unwrap();
+    assert_eq!(ledger_item.files[0].sha256, sha256_hex(&ledger_disk));
+
+    let weights = res.manifest.deliverables.iter().find(|d| d.id == "weights").unwrap();
+    assert!(!weights.in_git);
+    assert_eq!(weights.bytes, Some(51 * 1024 * 1024));
+    assert_eq!(weights.sha256.as_deref(), Some(expected_weights_sha));
+    assert!(res.bundle_dir.join(weights.stored_path.as_deref().unwrap()).exists());
+
+    let find_cr = |id: &str| res.check_runs.iter().find(|c| c.check_id == id).expect(id);
+    assert!(res.check_runs.iter().all(|c| !c.required && c.executor == "agent:claude"));
+    assert_eq!(find_cr("auto:metrics").kind, EvalKind::Deterministic);
+    assert_eq!(find_cr("auto:metrics").status, CheckStatus::Passed);
+    assert_eq!(find_cr("auto:ui-shot").kind, EvalKind::UserTesting);
+    assert_eq!(find_cr("auto:ui-shot").status, CheckStatus::Failed);
+    assert_eq!(find_cr("auto:extra-skip").kind, EvalKind::Scrutiny);
+    assert_eq!(find_cr("auto:extra-skip").status, CheckStatus::Skipped);
+    assert_eq!(find_cr("auto:unaddressed").status, CheckStatus::Skipped);
+}
+
 #[test]
 fn collects_valid_manifest_scrubs_secrets_exports_large_file_and_maps_check_runs() {
     let dir = tempfile::tempdir().unwrap();
@@ -124,27 +229,11 @@ fn collects_valid_manifest_scrubs_secrets_exports_large_file_and_maps_check_runs
     let (provider, handle, wt) = prepare_local_sandbox(dir.path());
     let secret = "top-secret-api-key-0123456789";
 
-    // Write evidence files including one containing a secret.
     std::fs::create_dir_all(wt.join("results")).unwrap();
     std::fs::write(wt.join("results/metrics.json"), format!("{{\"acc\":0.94,\"token\":\"{secret}\"}}")).unwrap();
     std::fs::write(wt.join("results/shot.png"), [0x89u8, 0x50, 0x4E, 0x47, 0x00, 0x01]).unwrap();
+    let expected_weights_sha = write_large_weights(&wt.join("artifacts/model.bin"), 51);
 
-    // Write a >50 MiB non-git deliverable binary (51 MiB) to exercise streaming export_file.
-    std::fs::create_dir_all(wt.join("artifacts")).unwrap();
-    let mut hasher = Sha256Context::new(&SHA256);
-    {
-        let mut f = std::fs::File::create(wt.join("artifacts/model.bin")).unwrap();
-        let block = vec![0u8; 1024 * 1024];
-        for i in 0..51u8 {
-            let mut chunk = block.clone();
-            chunk[0] = i;
-            hasher.update(&chunk);
-            f.write_all(&chunk).unwrap();
-        }
-    }
-    let expected_weights_sha: String = hasher.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
-
-    // Write agent manifest with passed + failed + not_run items.
     std::fs::create_dir_all(wt.join(".bridge/evidence")).unwrap();
     let manifest_json = serde_json::json!({
         "items": [
@@ -176,119 +265,10 @@ fn collects_valid_manifest_scrubs_secrets_exports_large_file_and_maps_check_runs
     std::fs::write(wt.join(AGENT_MANIFEST_PATH), manifest_json.to_string()).unwrap();
 
     let redactor = Redactor::new([secret.to_string()]);
-    let ledger = sample_ledger();
-    let spec = sample_goal_spec();
-    let res = collect_evidence(
-        &provider,
-        &handle,
-        &CollectEvidenceParams {
-            data_dir: &data_dir,
-            run_id: "run-ev-1",
-            harness_id: "claude",
-            base: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            head: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            goal_spec: &spec,
-            ledger: &ledger,
-            redactor: &redactor,
-            export_max_bytes: DEFAULT_EXPORT_MAX_BYTES,
-        },
-    )
-    .unwrap();
-
-    assert_eq!(res.manifest.reported_by, "agent");
-    assert_eq!(res.manifest.ledger_digest, ledger.digest);
-    assert!(res.manifest_path.exists());
-    let manifest_disk = std::fs::read_to_string(&res.manifest_path).unwrap();
-    assert!(!manifest_disk.contains(secret));
-    assert_eq!(res.manifest_sha256, sha256_hex(manifest_disk.as_bytes()));
-
-    // Metrics file scrubbed on disk and SHA-256 matches scrubbed bytes.
-    let metrics_item = res.manifest.items.iter().find(|i| i.request_id == "metrics").unwrap();
-    assert_eq!(metrics_item.status, HostEvidenceStatus::Passed);
-    assert!(metrics_item.summary.as_deref().unwrap().contains(REDACTED));
-    let stored_metrics = std::fs::read(res.bundle_dir.join(&metrics_item.files[0].stored_path)).unwrap();
-    let stored_text = String::from_utf8(stored_metrics.clone()).unwrap();
-    assert!(!stored_text.contains(secret));
-    assert!(stored_text.contains(REDACTED));
-    assert_eq!(metrics_item.files[0].sha256, sha256_hex(&stored_metrics));
-
-    // Agent-reported `failed` passes through unchanged without failing collection.
-    let shot_item = res.manifest.items.iter().find(|i| i.request_id == "ui-shot").unwrap();
-    assert_eq!(shot_item.status, HostEvidenceStatus::Failed);
-
-    // Unaddressed planned request becomes `not_provided`.
-    let missing_req = res.manifest.items.iter().find(|i| i.request_id == "unaddressed").unwrap();
-    assert_eq!(missing_req.status, HostEvidenceStatus::NotProvided);
-
-    // Host toolchain ledger item added with host SHA-256.
-    let ledger_item = res.manifest.items.iter().find(|i| i.kind == EvidenceKind::ToolchainLedger).unwrap();
-    assert_eq!(ledger_item.status, HostEvidenceStatus::Passed);
-    assert_eq!(ledger_item.files.len(), 1);
-    let ledger_disk = std::fs::read(res.bundle_dir.join(TOOLCHAIN_LEDGER_NAME)).unwrap();
-    assert_eq!(ledger_item.files[0].sha256, sha256_hex(&ledger_disk));
-
-    // Non-git >50 MiB deliverable streamed via export_file and hashed on host.
-    let weights = res.manifest.deliverables.iter().find(|d| d.id == "weights").unwrap();
-    assert!(!weights.in_git);
-    assert_eq!(weights.bytes, Some(51 * 1024 * 1024));
-    assert_eq!(weights.sha256.as_deref(), Some(expected_weights_sha.as_str()));
-    assert!(res.bundle_dir.join(weights.stored_path.as_deref().unwrap()).exists());
-
-    // CheckRun mapping: required == false, executor == agent:claude, kind & status rules.
-    let find_cr = |id: &str| res.check_runs.iter().find(|c| c.check_id == id).expect(id);
-    assert!(res.check_runs.iter().all(|c| !c.required && c.executor == "agent:claude"));
-    assert_eq!(find_cr("auto:metrics").kind, EvalKind::Deterministic);
-    assert_eq!(find_cr("auto:metrics").status, CheckStatus::Passed);
-    assert_eq!(find_cr("auto:ui-shot").kind, EvalKind::UserTesting);
-    assert_eq!(find_cr("auto:ui-shot").status, CheckStatus::Failed);
-    assert_eq!(find_cr("auto:extra-skip").kind, EvalKind::Scrutiny);
-    assert_eq!(find_cr("auto:extra-skip").status, CheckStatus::Skipped);
-    assert_eq!(find_cr("auto:unaddressed").status, CheckStatus::Skipped);
-
-    // Assert completion_allows_ready stays false when a session records non-gating agent checks.
-    let db = crate::store::open(&dir.path().join("bridge.db")).unwrap();
-    db.execute(
-        "INSERT INTO projects(id,name,path,created_at) VALUES('p1','P','/tmp/p','2026-12-07T00:00:00Z')",
-        [],
-    )
-    .unwrap();
-    db.execute(
-        "INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at)
-         VALUES('w1','p1','x','W','main','/tmp/w','idle','2026-12-07T00:00:00Z')",
-        [],
-    )
-    .unwrap();
-    db.execute(
-        "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,continuation_fidelity)
-         VALUES('s1','w1','claude','Auto','idle','estimated','direct','native')",
-        [],
-    )
-    .unwrap();
-    db.execute(
-        "INSERT INTO completion_contracts(id,workspace_id,session_id,schema_version,acceptance_criteria,markdown_committed,status,created_at,updated_at)
-         VALUES('c1','w1','s1',1,'[]',0,'active','2026-12-07T00:00:00Z','2026-12-07T00:00:00Z')",
-        [],
-    )
-    .unwrap();
-    db.execute(
-        "INSERT INTO eval_plans(id,contract_id,schema_version,risk,plan,created_at)
-         VALUES('pl1','c1',1,'low','{}','2026-12-07T00:00:00Z')",
-        [],
-    )
-    .unwrap();
-    db.execute(
-        "INSERT INTO eval_attempts(id,plan_id,session_id,repository_head,dirty_digest,repository_path,status,started_at)
-         VALUES('a1','pl1','s1','head','dirty','/tmp/w','verifying','2026-12-07T00:00:00Z')",
-        [],
-    )
-    .unwrap();
-    assert!(!completion::completion_allows_ready(&db, "s1").unwrap());
-    let status: String = db
-        .query_row("SELECT status FROM eval_attempts WHERE id = 'a1'", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(status, "verifying");
-    assert_ne!(status, serde_json::to_value(CompletionVerdict::Verified).unwrap().as_str().unwrap());
-
+    let res = collect_for_test(&provider, &handle, &data_dir, "run-ev-1", "claude", &redactor).unwrap();
+    assert_eq!(res.manifest.ledger_digest, sample_ledger().digest);
+    assert_manifest_and_check_runs(&res, secret, &expected_weights_sha);
+    assert_non_gating_completion_db(&dir.path().join("bridge.db"));
     provider.teardown(&handle).unwrap();
 }
 
@@ -297,27 +277,11 @@ fn missing_manifest_invalid_json_missing_file_and_path_escapes_become_not_provid
     let dir = tempfile::tempdir().unwrap();
     let data_dir = dir.path().join("data");
     let (provider, handle, wt) = prepare_local_sandbox(dir.path());
-    let ledger = sample_ledger();
     let spec = sample_goal_spec();
     let redactor = Redactor::default();
 
     // 1. Missing manifest -> all requests not_provided, run does not fail.
-    let res_missing = collect_evidence(
-        &provider,
-        &handle,
-        &CollectEvidenceParams {
-            data_dir: &data_dir,
-            run_id: "run-missing",
-            harness_id: "codex",
-            base: "a",
-            head: "b",
-            goal_spec: &spec,
-            ledger: &ledger,
-            redactor: &redactor,
-            export_max_bytes: DEFAULT_EXPORT_MAX_BYTES,
-        },
-    )
-    .unwrap();
+    let res_missing = collect_for_test(&provider, &handle, &data_dir, "run-missing", "codex", &redactor).unwrap();
     for req in &spec.evidence {
         let item = res_missing.manifest.items.iter().find(|i| i.request_id == req.id).unwrap();
         assert_eq!(item.status, HostEvidenceStatus::NotProvided);
@@ -326,31 +290,15 @@ fn missing_manifest_invalid_json_missing_file_and_path_escapes_become_not_provid
     // 2. Invalid JSON manifest -> all requests not_provided + note recorded.
     std::fs::create_dir_all(wt.join(".bridge/evidence")).unwrap();
     std::fs::write(wt.join(AGENT_MANIFEST_PATH), "{ not valid json").unwrap();
-    let res_bad_json = collect_evidence(
-        &provider,
-        &handle,
-        &CollectEvidenceParams {
-            data_dir: &data_dir,
-            run_id: "run-bad-json",
-            harness_id: "codex",
-            base: "a",
-            head: "b",
-            goal_spec: &spec,
-            ledger: &ledger,
-            redactor: &redactor,
-            export_max_bytes: DEFAULT_EXPORT_MAX_BYTES,
-        },
-    )
-    .unwrap();
-    assert!(res_bad_json.manifest.notes.iter().any(|n| n.contains("Invalid agent evidence manifest JSON")));
+    let res_bad = collect_for_test(&provider, &handle, &data_dir, "run-bad-json", "codex", &redactor).unwrap();
+    assert!(res_bad.manifest.notes.iter().any(|n| n.contains("Invalid agent evidence manifest JSON")));
     for req in &spec.evidence {
-        let item = res_bad_json.manifest.items.iter().find(|i| i.request_id == req.id).unwrap();
+        let item = res_bad.manifest.items.iter().find(|i| i.request_id == req.id).unwrap();
         assert_eq!(item.status, HostEvidenceStatus::NotProvided);
     }
 
     // 3. Path escapes & missing files refused without reading outside workspace or writing outside bundle_dir.
-    let outside_secret = dir.path().join("outside-secret.txt");
-    std::fs::write(&outside_secret, "DO_NOT_READ").unwrap();
+    std::fs::write(dir.path().join("outside-secret.txt"), "DO_NOT_READ").unwrap();
     let escape_manifest = serde_json::json!({
         "items": [
             {
@@ -370,22 +318,7 @@ fn missing_manifest_invalid_json_missing_file_and_path_escapes_become_not_provid
         ]
     });
     std::fs::write(wt.join(AGENT_MANIFEST_PATH), escape_manifest.to_string()).unwrap();
-    let res_escape = collect_evidence(
-        &provider,
-        &handle,
-        &CollectEvidenceParams {
-            data_dir: &data_dir,
-            run_id: "run-escape",
-            harness_id: "opencode",
-            base: "a",
-            head: "b",
-            goal_spec: &spec,
-            ledger: &ledger,
-            redactor: &redactor,
-            export_max_bytes: DEFAULT_EXPORT_MAX_BYTES,
-        },
-    )
-    .unwrap();
+    let res_escape = collect_for_test(&provider, &handle, &data_dir, "run-escape", "opencode", &redactor).unwrap();
     let esc_item = res_escape.manifest.items.iter().find(|i| i.request_id == "metrics").unwrap();
     assert_eq!(esc_item.status, HostEvidenceStatus::NotProvided);
     assert!(esc_item.files.is_empty());
@@ -396,24 +329,7 @@ fn missing_manifest_invalid_json_missing_file_and_path_escapes_become_not_provid
     assert_eq!(miss_item.status, HostEvidenceStatus::NotProvided);
     assert!(miss_item.files.is_empty());
 
-    // Unsafe run_id itself is rejected.
-    let bad_run_id = collect_evidence(
-        &provider,
-        &handle,
-        &CollectEvidenceParams {
-            data_dir: &data_dir,
-            run_id: "../escape",
-            harness_id: "claude",
-            base: "a",
-            head: "b",
-            goal_spec: &spec,
-            ledger: &ledger,
-            redactor: &redactor,
-            export_max_bytes: DEFAULT_EXPORT_MAX_BYTES,
-        },
-    )
-    .unwrap_err();
+    let bad_run_id = collect_for_test(&provider, &handle, &data_dir, "../escape", "claude", &redactor).unwrap_err();
     assert_eq!(bad_run_id.code(), "invalid_run_id");
-
     provider.teardown(&handle).unwrap();
 }

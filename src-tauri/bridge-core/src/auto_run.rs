@@ -413,6 +413,38 @@ pub fn infer_goal_kind(goal: &str) -> AutoGoalKind {
     AutoGoalKind::CodeChange
 }
 
+fn branch_deliverable() -> AutoDeliverable {
+    AutoDeliverable {
+        id: "task-branch".into(),
+        kind: DeliverableKind::Branch,
+        path: None,
+        in_git: true,
+    }
+}
+
+fn file_deliverable(id: &str, kind: DeliverableKind, path: &str, in_git: bool) -> AutoDeliverable {
+    AutoDeliverable {
+        id: id.into(),
+        kind,
+        path: Some(path.into()),
+        in_git,
+    }
+}
+
+fn evidence_req(
+    id: &str,
+    criterion: impl Into<String>,
+    kinds: Vec<EvidenceKind>,
+    hint: Option<&str>,
+) -> AutoEvidenceRequest {
+    AutoEvidenceRequest {
+        id: id.into(),
+        criterion: criterion.into(),
+        kinds,
+        hint: hint.map(str::to_string),
+    }
+}
+
 /// Default structured deliverables, typed evidence requests, and resource
 /// limits proposed for a goal kind. Evidence requests are editable by the
 /// human before approval and are never Bridge-enforced verification gates.
@@ -425,159 +457,59 @@ pub fn default_goal_spec(
     let (deliverables, mut evidence) = match goal_kind {
         AutoGoalKind::MlModel => (
             vec![
-                AutoDeliverable {
-                    id: "task-branch".into(),
-                    kind: DeliverableKind::Branch,
-                    path: None,
-                    in_git: true,
-                },
-                AutoDeliverable {
-                    id: "model-weights".into(),
-                    kind: DeliverableKind::ModelWeights,
-                    path: Some("artifacts/model".into()),
-                    in_git: false,
-                },
+                branch_deliverable(),
+                file_deliverable("model-weights", DeliverableKind::ModelWeights, "artifacts/model", false),
             ],
             vec![
-                AutoEvidenceRequest {
-                    id: "metrics".into(),
-                    criterion: "Held-out evaluation metrics across seeds".into(),
-                    kinds: vec![EvidenceKind::Metrics, EvidenceKind::Plot],
-                    hint: Some("metrics on held-out split, multiple seeds with mean and sd".into()),
-                },
-                AutoEvidenceRequest {
-                    id: "model-card".into(),
-                    criterion: "Model card and reproducibility script".into(),
-                    kinds: vec![EvidenceKind::ModelCard, EvidenceKind::ReproduceScript],
-                    hint: Some("data split, seeds, compute used, and rerun command".into()),
-                },
-                AutoEvidenceRequest {
-                    id: "command-log".into(),
-                    criterion: "Training and evaluation command output".into(),
-                    kinds: vec![EvidenceKind::CommandLog],
-                    hint: None,
-                },
+                evidence_req("metrics", "Held-out evaluation metrics across seeds", vec![EvidenceKind::Metrics, EvidenceKind::Plot], Some("metrics on held-out split, multiple seeds with mean and sd")),
+                evidence_req("model-card", "Model card and reproducibility script", vec![EvidenceKind::ModelCard, EvidenceKind::ReproduceScript], Some("data split, seeds, compute used, and rerun command")),
+                evidence_req("command-log", "Training and evaluation command output", vec![EvidenceKind::CommandLog], None),
             ],
         ),
         AutoGoalKind::ResearchDocument => (
             vec![
-                AutoDeliverable {
-                    id: "task-branch".into(),
-                    kind: DeliverableKind::Branch,
-                    path: None,
-                    in_git: true,
-                },
-                AutoDeliverable {
-                    id: "document".into(),
-                    kind: DeliverableKind::Document,
-                    path: Some("output/paper.pdf".into()),
-                    in_git: true,
-                },
+                branch_deliverable(),
+                file_deliverable("document", DeliverableKind::Document, "output/paper.pdf", true),
             ],
             vec![
-                AutoEvidenceRequest {
-                    id: "compiled-document".into(),
-                    criterion: "Compiled PDF and figure generation scripts".into(),
-                    kinds: vec![EvidenceKind::Document, EvidenceKind::ReproduceScript],
-                    hint: Some("include final PDF plus script that regenerates figures".into()),
-                },
-                AutoEvidenceRequest {
-                    id: "citations".into(),
-                    criterion: "Citation verification report for referenced sources".into(),
-                    kinds: vec![EvidenceKind::CitationReport],
-                    hint: Some("verify cited titles, authors, and links exist".into()),
-                },
+                evidence_req("compiled-document", "Compiled PDF and figure generation scripts", vec![EvidenceKind::Document, EvidenceKind::ReproduceScript], Some("include final PDF plus script that regenerates figures")),
+                evidence_req("citations", "Citation verification report for referenced sources", vec![EvidenceKind::CitationReport], Some("verify cited titles, authors, and links exist")),
             ],
         ),
         AutoGoalKind::DataAnalysis => (
             vec![
-                AutoDeliverable {
-                    id: "task-branch".into(),
-                    kind: DeliverableKind::Branch,
-                    path: None,
-                    in_git: true,
-                },
-                AutoDeliverable {
-                    id: "report".into(),
-                    kind: DeliverableKind::Report,
-                    path: Some("results/report.md".into()),
-                    in_git: true,
-                },
+                branch_deliverable(),
+                file_deliverable("report", DeliverableKind::Report, "results/report.md", true),
             ],
             vec![
-                AutoEvidenceRequest {
-                    id: "notebook".into(),
-                    criterion: "Executed notebook or reproduce script with output tables".into(),
-                    kinds: vec![EvidenceKind::Notebook, EvidenceKind::ReproduceScript],
-                    hint: Some("re-run from top to bottom on a clean kernel".into()),
-                },
-                AutoEvidenceRequest {
-                    id: "charts".into(),
-                    criterion: "Summary charts and key quantitative metrics".into(),
-                    kinds: vec![EvidenceKind::Plot, EvidenceKind::Metrics],
-                    hint: None,
-                },
+                evidence_req("notebook", "Executed notebook or reproduce script with output tables", vec![EvidenceKind::Notebook, EvidenceKind::ReproduceScript], Some("re-run from top to bottom on a clean kernel")),
+                evidence_req("charts", "Summary charts and key quantitative metrics", vec![EvidenceKind::Plot, EvidenceKind::Metrics], None),
             ],
         ),
         AutoGoalKind::NewProject => (
-            vec![AutoDeliverable {
-                id: "task-branch".into(),
-                kind: DeliverableKind::Branch,
-                path: None,
-                in_git: true,
-            }],
+            vec![branch_deliverable()],
             vec![
-                AutoEvidenceRequest {
-                    id: "goal".into(),
-                    criterion: format!("Goal satisfied: {clean_goal}"),
-                    kinds: vec![EvidenceKind::CommandLog],
-                    hint: None,
-                },
-                AutoEvidenceRequest {
-                    id: "tests".into(),
-                    criterion: "Build and automated tests pass cleanly".into(),
-                    kinds: vec![EvidenceKind::TestReport, EvidenceKind::CommandLog],
-                    hint: Some("include build/test command and exit summary".into()),
-                },
+                evidence_req("goal", format!("Goal satisfied: {clean_goal}"), vec![EvidenceKind::CommandLog], None),
+                evidence_req("tests", "Build and automated tests pass cleanly", vec![EvidenceKind::TestReport, EvidenceKind::CommandLog], Some("include build/test command and exit summary")),
             ],
         ),
         AutoGoalKind::CodeChange | AutoGoalKind::Other => (
-            vec![AutoDeliverable {
-                id: "task-branch".into(),
-                kind: DeliverableKind::Branch,
-                path: None,
-                in_git: true,
-            }],
+            vec![branch_deliverable()],
             vec![
-                AutoEvidenceRequest {
-                    id: "goal".into(),
-                    criterion: format!("Goal satisfied: {clean_goal}"),
-                    kinds: vec![EvidenceKind::CommandLog],
-                    hint: None,
-                },
-                AutoEvidenceRequest {
-                    id: "scope".into(),
-                    criterion: "Diff stays scoped to the approved plan with no unrelated changes".into(),
-                    kinds: vec![EvidenceKind::CommandLog],
-                    hint: Some("git diff --stat summary".into()),
-                },
-                AutoEvidenceRequest {
-                    id: "tests".into(),
-                    criterion: "Build and automated tests pass cleanly".into(),
-                    kinds: vec![EvidenceKind::TestReport, EvidenceKind::CommandLog],
-                    hint: None,
-                },
+                evidence_req("goal", format!("Goal satisfied: {clean_goal}"), vec![EvidenceKind::CommandLog], None),
+                evidence_req("scope", "Diff stays scoped to the approved plan with no unrelated changes", vec![EvidenceKind::CommandLog], Some("git diff --stat summary")),
+                evidence_req("tests", "Build and automated tests pass cleanly", vec![EvidenceKind::TestReport, EvidenceKind::CommandLog], None),
             ],
         ),
     };
 
     if let Some(latest) = feedback_history.last().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        evidence.push(AutoEvidenceRequest {
-            id: "revision".into(),
-            criterion: format!("Requested revision addressed: {latest}"),
-            kinds: vec![EvidenceKind::CommandLog, EvidenceKind::Other],
-            hint: None,
-        });
+        evidence.push(evidence_req(
+            "revision",
+            format!("Requested revision addressed: {latest}"),
+            vec![EvidenceKind::CommandLog, EvidenceKind::Other],
+            None,
+        ));
     }
 
     AutoGoalSpec {
@@ -665,13 +597,13 @@ pub fn build_plan_proposal(
             format!("Inspect relevant repository files and tests for: {clean_goal}"),
             "Implement the minimal, focused changes using the selected harness directly".into(),
             "Run the project build, typecheck, and targeted test suite to self-review the diff".into(),
-            "Write requested evidence artifacts and .bridge/evidence/manifest.json for the PR".into(),
+            "Exercise the updated behavior end-to-end and prepare a PR with verification evidence".into(),
         ],
         WorkspaceSessionKind::Orchestrator => vec![
             format!("Inspect repository structure and partition work for: {clean_goal}"),
             "Delegate implementation tasks to available Bridge subagents".into(),
             "Delegate code review and targeted test verification to available Bridge subagents".into(),
-            "Synthesize results, write .bridge/evidence/manifest.json, and prepare a PR".into(),
+            "Synthesize results, verify the app end-to-end, and prepare a PR with evidence".into(),
         ],
     };
 
@@ -1221,67 +1153,23 @@ fn approvable_plan(
     Ok((meta, latest))
 }
 
-fn format_evidence_kinds(kinds: &[EvidenceKind]) -> String {
-    kinds
-        .iter()
-        .map(|kind| {
-            serde_json::to_value(kind)
-                .ok()
-                .and_then(|v| v.as_str().map(ToOwned::to_owned))
-                .unwrap_or_else(|| "other".into())
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// The first message of an approved run: the goal in full (the plan card only
-/// carries a shortened one), the approved steps, deliverables, typed evidence
-/// requests, and the `.bridge/evidence/manifest.json` contract.
+/// The first message of an approved run on the host path: the goal in full
+/// (the plan card only carries a shortened one), then the plan and checklist
+/// the human approved. Sandbox-specific instructions live exclusively in
+/// `crate::auto::runner::build_sandbox_prompt` so host runs are never told they
+/// execute inside an isolated sandbox.
 pub fn run_prompt(goal: &str, proposal: &AutoPlanProposal) -> String {
-    let spec = &proposal.goal_spec;
     let mut prompt = format!(
-        "Carry out this approved plan end to end. I reviewed and approved it, so do not stop to ask me to confirm it. Check your own work against each evidence request and fix what you find before finishing, within the wall-clock limit of {}s.\n\nGoal ({}):\n{}\n\nPlan:\n",
-        spec.resources.max_wall_clock_secs,
-        spec.goal_kind.as_str(),
+        "Carry out this approved plan end to end. I reviewed and approved it, so do not stop to ask me to confirm it.\n\nGoal:\n{}\n\nPlan:\n",
         goal.trim(),
     );
     for (index, step) in proposal.steps.iter().enumerate() {
         prompt.push_str(&format!("{}. {step}\n", index + 1));
     }
-    if !spec.deliverables.is_empty() {
-        prompt.push_str("\nDeliverables:\n");
-        for item in &spec.deliverables {
-            let kind = serde_json::to_value(item.kind)
-                .ok()
-                .and_then(|v| v.as_str().map(ToOwned::to_owned))
-                .unwrap_or_else(|| "file".into());
-            let path_note = item
-                .path
-                .as_deref()
-                .map(|p| format!(" at `{p}`"))
-                .unwrap_or_default();
-            let git_note = if item.in_git {
-                "commit to task branch"
-            } else {
-                "do NOT commit to git; Bridge collects by digest"
-            };
-            prompt.push_str(&format!("- [{}] {kind}{path_note} ({git_note})\n", item.id));
-        }
+    prompt.push_str("\nVerification checklist:\n");
+    for req in &proposal.goal_spec.evidence {
+        prompt.push_str(&format!("- {}\n", req.criterion));
     }
-    prompt.push_str("\nEvidence requests (self-check and report each in .bridge/evidence/manifest.json):\n");
-    for req in &spec.evidence {
-        let kinds = format_evidence_kinds(&req.kinds);
-        prompt.push_str(&format!("- [{}] {} (kinds: {kinds})", req.id, req.criterion));
-        if let Some(hint) = req.hint.as_deref().filter(|h| !h.trim().is_empty()) {
-            prompt.push_str(&format!(" | hint: {hint}"));
-        }
-        prompt.push('\n');
-    }
-    prompt.push_str(
-        "\nWhen finished, write `.bridge/evidence/manifest.json` with:\n\
-         {\"items\":[{\"request_id\":\"<id>\",\"kind\":\"<evidence_kind>\",\"paths\":[\"<relative/path>\"],\"summary\":\"<what you checked and observed>\",\"status\":\"passed|failed|not_run\",\"command\":\"<optional command>\"}],\"notes\":\"<optional notes for human reviewer>\"}\n\
-         Use workspace-relative paths only. You may install any needed packages or tools inside the sandbox; every install is recorded automatically.",
-    );
     prompt.trim_end().to_owned()
 }
 
@@ -1793,7 +1681,9 @@ mod tests {
         for req in &proposal.goal_spec.evidence {
             assert!(prompt.contains(req.criterion.as_str()));
         }
-        assert!(prompt.contains(".bridge/evidence/manifest.json"));
+        assert!(!prompt.contains(".bridge/evidence/manifest.json"));
+        assert!(!prompt.contains("inside the sandbox"));
+        assert!(!prompt.contains("wall-clock limit"));
     }
 
     #[test]

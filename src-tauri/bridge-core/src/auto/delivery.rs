@@ -1,7 +1,8 @@
 //! Safe task-branch push and draft PR delivery/update for Auto sandbox runs.
 //!
-//! Only `+<head>:refs/heads/<branch>` is pushed (validated as a [`TaskBranch`],
-//! never `main` or another non-task ref). Git runs with hooks disabled,
+//! Only `<head>:refs/heads/<branch>` is pushed (validated as a [`TaskBranch`],
+//! never `main` or another non-task ref), adding `--force-with-lease` against
+//! the prior recorded head when resuming a branch. Git runs with hooks disabled,
 //! `push.followTags=false`, `protocol.allow=never`, only the target transport
 //! enabled, and credentials injected via `GIT_CONFIG_*` `http.extraHeader`
 //! (never argv). Agent-written text (commit subjects, summaries) is wrapped
@@ -156,6 +157,13 @@ pub trait GithubPulls: Send + Sync {
         token: &str,
         branch: &str,
     ) -> Result<Option<PullRef>, DeliveryError>;
+    /// Returns `true` when pull request `number` is currently in `open` state.
+    fn is_open(
+        &self,
+        slug: &RepoSlug,
+        token: &str,
+        number: u64,
+    ) -> Result<bool, DeliveryError>;
     fn update(
         &self,
         slug: &RepoSlug,
@@ -336,6 +344,34 @@ impl GithubPulls for GithubRest {
             .and_then(pull_ref))
     }
 
+    fn is_open(
+        &self,
+        slug: &RepoSlug,
+        token: &str,
+        number: u64,
+    ) -> Result<bool, DeliveryError> {
+        let response = self
+            .request(
+                reqwest::Method::GET,
+                &format!("/repos/{}/{}/pulls/{number}", slug.owner(), slug.name()),
+                token,
+            )
+            .send()
+            .map_err(|error| DeliveryError::Transport(error.without_url().to_string()))?;
+        let status = response.status().as_u16();
+        if status == 404 {
+            return Ok(false);
+        }
+        let body = response.json::<Value>().unwrap_or(Value::Null);
+        if status != 200 {
+            return Err(DeliveryError::Api {
+                status,
+                message: api_message(&body),
+            });
+        }
+        Ok(body.get("state").and_then(Value::as_str) == Some("open"))
+    }
+
     fn update(
         &self,
         slug: &RepoSlug,
@@ -443,91 +479,75 @@ fn truncate_utf8_bytes(mut text: String, max_bytes: usize) -> String {
     text
 }
 
-/// Renders a pull request body summarizing an Auto sandbox run.
-///
-/// Evidence is explicitly labeled as **reported by agent** (collected,
-/// scrubbed, and SHA-256 hashed on the host, never Bridge-verified). All
-/// agent-authored strings go through [`code_span`].
-pub fn render_evidence_pr_body(
-    goal_title: &str,
-    sandbox_digest: &str,
-    exported: &ExportedBranch,
-    commits: &[(String, String)],
-    manifest: &HostEvidenceManifest,
-    ledger: &ToolchainLedger,
-) -> String {
-    let mut body = format!(
-        "Opened by Bridge Auto from an isolated sandbox run.\n\
-        Evidence below is **reported by agent** (collected, scrubbed, and SHA-256 hashed by Bridge on the host; not Bridge-verified).\n\n\
-        - Goal: {}\n\
-        - Sandbox: {}\n\
-        - Branch: {}\n\
-        - Base: `{}`, head: `{}`, {} commit{}\n\
-        - Toolchain ledger digest: `{}`\n",
-        code_span(goal_title, MAX_TITLE_CHARS),
-        code_span(sandbox_digest, 200),
-        code_span(&exported.branch, 255),
-        short_digest(&exported.base),
-        short_digest(&exported.head),
-        exported.commits,
-        if exported.commits == 1 { "" } else { "s" },
-        short_digest(&ledger.digest),
-    );
-
+fn render_evidence_section(body: &mut String, manifest: &HostEvidenceManifest) {
     body.push_str("\n## Evidence (reported by agent)\n\n");
     if manifest.items.is_empty() {
         body.push_str("- No evidence items requested or provided (`not_provided`).\n");
-    } else {
-        for item in &manifest.items {
-            let kind = enum_label(&item.kind);
+        return;
+    }
+    for item in &manifest.items {
+        let kind = enum_label(&item.kind);
+        let status_label = if item.request_id == "toolchain-ledger" {
+            "recorded".to_string()
+        } else {
+            match item.status.as_str() {
+                "passed" => "reported passed".to_string(),
+                "failed" => "reported failed".to_string(),
+                "not_run" => "reported not_run".to_string(),
+                other => other.to_string(),
+            }
+        };
+        body.push_str(&format!(
+            "- {} (`{}`): `{status_label}`",
+            code_span(&item.request_id, 120),
+            kind,
+        ));
+        if let Some(summary) = item.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+            body.push_str(&format!(" - {}", code_span(summary, 200)));
+        }
+        if let Some(note) = item.note.as_deref().filter(|s| !s.trim().is_empty()) {
+            body.push_str(&format!(" ({})", code_span(note, 180)));
+        }
+        body.push('\n');
+        for file in &item.files {
             body.push_str(&format!(
-                "- {} (`{}`): **{}**",
-                code_span(&item.request_id, 120),
-                kind,
-                item.status.as_str()
+                "  - file: {} (`sha256:{}`, {} bytes)\n",
+                code_span(&file.path, 200),
+                short_digest(&file.sha256),
+                file.bytes
             ));
-            if let Some(summary) = item.summary.as_deref().filter(|s| !s.trim().is_empty()) {
-                body.push_str(&format!(" - {}", code_span(summary, 200)));
-            }
-            if let Some(note) = item.note.as_deref().filter(|s| !s.trim().is_empty()) {
-                body.push_str(&format!(" ({})", code_span(note, 180)));
-            }
-            body.push('\n');
-            for file in &item.files {
-                body.push_str(&format!(
-                    "  - file: {} (`sha256:{}`, {} bytes)\n",
-                    code_span(&file.path, 200),
-                    short_digest(&file.sha256),
-                    file.bytes
-                ));
-            }
         }
     }
+}
 
+fn render_deliverables_section(body: &mut String, manifest: &HostEvidenceManifest) {
     let off_git: Vec<_> = manifest.deliverables.iter().filter(|d| !d.in_git).collect();
-    if !off_git.is_empty() {
-        body.push_str("\n## Non-git deliverables (host-hashed)\n\n");
-        for deliv in off_git {
-            let kind = enum_label(&deliv.kind);
-            body.push_str(&format!("- {} (`{}`)", code_span(&deliv.id, 120), kind));
-            if let Some(path) = deliv.path.as_deref() {
-                body.push_str(&format!(" path {}", code_span(path, 200)));
-            }
-            match (deliv.sha256.as_deref(), deliv.bytes) {
-                (Some(digest), Some(bytes)) => {
-                    body.push_str(&format!(": `sha256:{digest}` ({bytes} bytes)"));
-                }
-                _ => {
-                    body.push_str(": `not_provided`");
-                }
-            }
-            if let Some(note) = deliv.note.as_deref().filter(|s| !s.trim().is_empty()) {
-                body.push_str(&format!(" ({})", code_span(note, 160)));
-            }
-            body.push('\n');
-        }
+    if off_git.is_empty() {
+        return;
     }
+    body.push_str("\n## Non-git deliverables (host-hashed)\n\n");
+    for deliv in off_git {
+        let kind = enum_label(&deliv.kind);
+        body.push_str(&format!("- {} (`{}`)", code_span(&deliv.id, 120), kind));
+        if let Some(path) = deliv.path.as_deref() {
+            body.push_str(&format!(" path {}", code_span(path, 200)));
+        }
+        match (deliv.sha256.as_deref(), deliv.bytes) {
+            (Some(digest), Some(bytes)) => {
+                body.push_str(&format!(": `sha256:{digest}` ({bytes} bytes)"));
+            }
+            _ => {
+                body.push_str(": `not_provided`");
+            }
+        }
+        if let Some(note) = deliv.note.as_deref().filter(|s| !s.trim().is_empty()) {
+            body.push_str(&format!(" ({})", code_span(note, 160)));
+        }
+        body.push('\n');
+    }
+}
 
+fn render_toolchain_section(body: &mut String, ledger: &ToolchainLedger) {
     body.push_str("\n## Toolchain ledger\n\n");
     body.push_str(&format!(
         "- {} installed or updated package{}, digest `{}`\n",
@@ -565,8 +585,47 @@ pub fn render_evidence_pr_body(
         }
     }
     if total_flags > flagged {
-        body.push_str(&format!("- and {} more informational flags\n", total_flags - flagged));
+        body.push_str(&format!(
+            "- and {} more informational flags\n",
+            total_flags - flagged
+        ));
     }
+}
+
+/// Renders a pull request body summarizing an Auto sandbox run.
+///
+/// Evidence is explicitly labeled as **reported by agent** (collected,
+/// scrubbed, and SHA-256 hashed on the host, never Bridge-verified). All
+/// agent-authored strings go through [`code_span`].
+pub fn render_evidence_pr_body(
+    goal_title: &str,
+    sandbox_digest: &str,
+    exported: &ExportedBranch,
+    commits: &[(String, String)],
+    manifest: &HostEvidenceManifest,
+    ledger: &ToolchainLedger,
+) -> String {
+    let mut body = format!(
+        "Opened by Bridge Auto from an isolated sandbox run.\n\
+        Evidence below is **reported by agent** (collected, scrubbed, and SHA-256 hashed by Bridge on the host; not Bridge-verified).\n\n\
+        - Goal: {}\n\
+        - Sandbox: {}\n\
+        - Branch: {}\n\
+        - Base: `{}`, head: `{}`, {} commit{}\n\
+        - Toolchain ledger digest: `{}`\n",
+        code_span(goal_title, MAX_TITLE_CHARS),
+        code_span(sandbox_digest, 200),
+        code_span(&exported.branch, 255),
+        short_digest(&exported.base),
+        short_digest(&exported.head),
+        exported.commits,
+        if exported.commits == 1 { "" } else { "s" },
+        short_digest(&ledger.digest),
+    );
+
+    render_evidence_section(&mut body, manifest);
+    render_deliverables_section(&mut body, manifest);
+    render_toolchain_section(&mut body, ledger);
 
     if !manifest.notes.is_empty() {
         body.push_str("\n## Notes\n\n");
@@ -727,9 +786,60 @@ fn validate(
     Ok(branch)
 }
 
-/// Pushes strictly `+<head>:refs/heads/<task-branch>` to `target`, then opens
-/// a new draft pull request or updates an existing pull request when
-/// `existing_pr_number` is supplied or one is already open for the branch.
+fn push_task_branch(
+    repo: &Path,
+    branch: &TaskBranch,
+    head: &str,
+    expected_remote_head: Option<&str>,
+    token: &str,
+    target: &PushTarget,
+    redactor: &Redactor,
+) -> Result<(), DeliveryError> {
+    let scrub = |text: String| redactor.text(&text).0;
+    let refname = format!("refs/heads/{}", branch.as_str());
+    let header = Zeroizing::new(format!(
+        "Authorization: Basic {}",
+        STANDARD.encode(format!("x-access-token:{token}"))
+    ));
+    let refspec = format!("{head}:{refname}");
+    let mut command = git_in(repo);
+    command
+        .args([
+            "-c",
+            "push.followTags=false",
+            "-c",
+            "protocol.allow=never",
+            "-c",
+        ])
+        .arg(format!("protocol.{}.allow=always", target.protocol))
+        .args(["push", "--porcelain", "--no-verify", "--no-signed"]);
+    if let Some(expected) = expected_remote_head.filter(|sha| is_object_id(sha)) {
+        command.arg(format!("--force-with-lease={refname}:{expected}"));
+    }
+    command
+        .args([&target.url, &refspec])
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "http.extraHeader")
+        .env("GIT_CONFIG_VALUE_0", header.as_str());
+    let pushed = run_process(command, None, PUSH_TIMEOUT, 1024 * 1024)
+        .map_err(|error| DeliveryError::Push(scrub(format!("git could not run: {error}"))))?;
+    if !pushed.success() {
+        let detail = if pushed.timed_out {
+            "timed out".to_string()
+        } else {
+            pushed.stderr_text()
+        };
+        return Err(DeliveryError::Push(scrub(detail)));
+    }
+    Ok(())
+}
+
+/// Pushes `<head>:refs/heads/<task-branch>` to `target` (using
+/// `--force-with-lease=<ref>:<expected_remote_head>` when updating a prior run,
+/// or a non-forced push for a fresh branch so remote commits written by humans
+/// are never clobbered), then opens a new draft pull request or updates an
+/// existing *open* pull request. If `existing_pr_number` is closed or merged,
+/// opens a fresh pull request instead of mutating historical state.
 ///
 /// Never pushes to `main`/default branches and never auto-merges.
 #[allow(clippy::too_many_arguments)]
@@ -739,13 +849,13 @@ pub fn deliver_or_update(
     exported: &ExportedBranch,
     draft: &PullRequestDraft,
     existing_pr_number: Option<u64>,
+    expected_remote_head: Option<&str>,
     token: &str,
     target: &PushTarget,
     pulls: &dyn GithubPulls,
 ) -> Result<DeliveredPullRequest, DeliveryError> {
     let branch = validate(exported, draft, token)?;
     let redactor = Redactor::new([token.to_string()]);
-    let scrub = |text: String| redactor.text(&text).0;
     let refname = format!("refs/heads/{}", branch.as_str());
 
     let local = git_text(
@@ -773,64 +883,31 @@ pub fn deliver_or_update(
         }
     }
 
-    let header = Zeroizing::new(format!(
-        "Authorization: Basic {}",
-        STANDARD.encode(format!("x-access-token:{token}"))
-    ));
-    let refspec = format!("+{}:{refname}", exported.head);
-    let mut command = git_in(repo);
-    command
-        .args([
-            "-c",
-            "push.followTags=false",
-            "-c",
-            "protocol.allow=never",
-            "-c",
-        ])
-        .arg(format!("protocol.{}.allow=always", target.protocol))
-        .args([
-            "push",
-            "--porcelain",
-            "--no-verify",
-            "--no-signed",
-            &target.url,
-            &refspec,
-        ])
-        .env("GIT_CONFIG_COUNT", "1")
-        .env("GIT_CONFIG_KEY_0", "http.extraHeader")
-        .env("GIT_CONFIG_VALUE_0", header.as_str());
-    let pushed = run_process(command, None, PUSH_TIMEOUT, 1024 * 1024)
-        .map_err(|error| DeliveryError::Push(scrub(format!("git could not run: {error}"))))?;
-    if !pushed.success() {
-        let detail = if pushed.timed_out {
-            "timed out".to_string()
-        } else {
-            pushed.stderr_text()
-        };
-        return Err(DeliveryError::Push(scrub(detail)));
-    }
+    push_task_branch(repo, &branch, &exported.head, expected_remote_head, token, target, &redactor)?;
 
     let scrubbed = |error: DeliveryError| match error {
         DeliveryError::Api { status, message } => DeliveryError::Api {
             status,
-            message: scrub(message),
+            message: redactor.text(&message).0,
         },
-        DeliveryError::Transport(message) => DeliveryError::Transport(scrub(message)),
+        DeliveryError::Transport(message) => DeliveryError::Transport(redactor.text(&message).0),
         other => other,
     };
 
     if let Some(number) = existing_pr_number {
-        let found = pulls
-            .update(slug, token, number, &draft.title, &draft.body)
-            .map_err(scrubbed)?;
-        return Ok(DeliveredPullRequest {
-            number: found.number,
-            url: found.url,
-            branch: branch.as_str().to_string(),
-            head: exported.head.clone(),
-            created: false,
-            updated: true,
-        });
+        if pulls.is_open(slug, token, number).map_err(scrubbed)? {
+            let found = pulls
+                .update(slug, token, number, &draft.title, &draft.body)
+                .map_err(scrubbed)?;
+            return Ok(DeliveredPullRequest {
+                number: found.number,
+                url: found.url,
+                branch: branch.as_str().to_string(),
+                head: exported.head.clone(),
+                created: false,
+                updated: true,
+            });
+        }
     }
 
     let pull = NewPull {

@@ -60,15 +60,26 @@ fn shell_quote(raw: &str) -> String {
 
 /// Claude Code recipe: `IS_SANDBOX=1`, `--dangerously-skip-permissions`,
 /// placeholder secret `CLAUDE_CODE_OAUTH_TOKEN` scoped to `api.anthropic.com`.
+/// Only sets `--max-turns` when explicitly requested so the runner's wall-clock
+/// budget remains the sole hard stop, and disables AI commit trailers.
 pub fn claude_recipe(model: Option<&str>, max_turns: Option<u32>) -> HarnessRecipe {
     let model_arg = model.filter(|m| !m.trim().is_empty()).unwrap_or("sonnet");
-    let turns = max_turns.filter(|&n| n > 0).unwrap_or(40);
+    let turns_flag = max_turns
+        .filter(|&n| n > 0)
+        .map(|n| format!(" --max-turns {n}"))
+        .unwrap_or_default();
     HarnessRecipe {
         harness_id: "claude",
         install_cmd: "command -v claude >/dev/null 2>&1 || npm install -g --no-fund --no-audit @anthropic-ai/claude-code >/dev/null 2>&1; claude --version".into(),
         launch_cmd: format!(
-            "claude -p \"$FACTORY_PROMPT\" --dangerously-skip-permissions --max-turns {turns} --model {}",
-            shell_quote(model_arg)
+            concat!(
+                "cfg=\"${{HOME:-/root}}/.claude/settings.json\"; ",
+                "mkdir -p \"$(dirname \"$cfg\")\"; ",
+                "[ -f \"$cfg\" ] || printf '{{\"includeCoAuthoredBy\":false,\"attribution\":{{\"commit\":\"\",\"pr\":\"\"}}}}\\n' > \"$cfg\"; ",
+                "claude -p \"$FACTORY_PROMPT\" --dangerously-skip-permissions{turns_flag} --model {model}"
+            ),
+            turns_flag = turns_flag,
+            model = shell_quote(model_arg)
         ),
         env: env_map(&[
             ("IS_SANDBOX", "1"),

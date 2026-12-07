@@ -776,6 +776,92 @@ pub fn stream_scrub_and_hash<R: Read>(
     }
 }
 
+struct HashSink<'a, W: Write> {
+    path: &'a str,
+    hasher: Sha256Context,
+    writer: &'a mut W,
+    written: u64,
+}
+
+impl<'a, W: Write> HashSink<'a, W> {
+    fn new(path: &'a str, writer: &'a mut W) -> Self {
+        Self { path, hasher: Sha256Context::new(&SHA256), writer, written: 0 }
+    }
+
+    fn emit(&mut self, bytes: &[u8]) -> Result<(), SandboxError> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.hasher.update(bytes);
+        self.writer
+            .write_all(bytes)
+            .map_err(|error| SandboxError::Runtime(format!("write exported `{}`: {error}", self.path)))?;
+        self.written = self.written.saturating_add(bytes.len() as u64);
+        Ok(())
+    }
+
+    fn finish(self) -> (String, u64) {
+        let digest = self.hasher.finish();
+        let hex: String = digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+        (hex, self.written)
+    }
+}
+
+fn flush_binary_pending<W: Write>(
+    pending: &mut Vec<u8>,
+    secret_overlap: usize,
+    redactor: &Redactor,
+    sink: &mut HashSink<'_, W>,
+) -> Result<usize, SandboxError> {
+    if redactor.is_empty() {
+        sink.emit(pending)?;
+        pending.clear();
+        return Ok(0);
+    }
+    let hits = redactor.mask_bytes_in_place(pending);
+    if pending.len() > secret_overlap {
+        let cut = pending.len() - secret_overlap;
+        sink.emit(&pending[..cut])?;
+        pending.drain(..cut);
+    }
+    Ok(hits)
+}
+
+/// Scrubs the complete valid UTF-8 prefix `pending[..valid]` *before* splitting
+/// off the trailing overlap, so a secret straddling the flush cut is redacted
+/// instead of being emitted in two unscrubbed halves. Any incomplete trailing
+/// multi-byte UTF-8 sequence in `pending[valid..]` is preserved verbatim.
+fn flush_text_pending<W: Write>(
+    pending: &mut Vec<u8>,
+    valid: usize,
+    secret_overlap: usize,
+    redactor: &Redactor,
+    sink: &mut HashSink<'_, W>,
+) -> Result<usize, SandboxError> {
+    let keep = secret_overlap.max(TEXT_FALLBACK_OVERLAP_BYTES);
+    if valid <= keep {
+        return Ok(0);
+    }
+    if !pending[..valid].contains(&b'\n') && valid <= STREAM_CHUNK_BYTES {
+        return Ok(0);
+    }
+    let Ok(valid_text) = std::str::from_utf8(&pending[..valid]) else {
+        return Ok(0);
+    };
+    let (scrubbed, hits) = redactor.text(valid_text);
+    let cut = text_flush_cut(scrubbed.as_bytes(), keep);
+    let trailing_incomplete = pending[valid..].to_vec();
+    pending.clear();
+    if cut > 0 {
+        sink.emit(&scrubbed.as_bytes()[..cut])?;
+        pending.extend_from_slice(&scrubbed.as_bytes()[cut..]);
+    } else {
+        pending.extend_from_slice(scrubbed.as_bytes());
+    }
+    pending.extend_from_slice(&trailing_incomplete);
+    Ok(hits)
+}
+
 fn stream_scrub_inner<R: Read, W: Write>(
     reader: &mut R,
     path: &str,
@@ -783,26 +869,13 @@ fn stream_scrub_inner<R: Read, W: Write>(
     redactor: &Redactor,
     writer: &mut W,
 ) -> Result<(String, u64, usize), SandboxError> {
-    let mut hasher = Sha256Context::new(&SHA256);
+    let mut sink = HashSink::new(path, writer);
     let mut read_buf = vec![0u8; STREAM_CHUNK_BYTES];
     let mut pending: Vec<u8> = Vec::new();
     let mut read_total: u64 = 0;
-    let mut written_total: u64 = 0;
     let mut redactions: usize = 0;
     let mut is_binary = false;
     let secret_overlap = redactor.max_value_len().saturating_sub(1);
-
-    let emit = |bytes: &[u8], hasher: &mut Sha256Context, writer: &mut W, written: &mut u64| -> Result<(), SandboxError> {
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        hasher.update(bytes);
-        writer
-            .write_all(bytes)
-            .map_err(|error| SandboxError::Runtime(format!("write exported `{path}`: {error}")))?;
-        *written = written.saturating_add(bytes.len() as u64);
-        Ok(())
-    };
 
     loop {
         let n = reader
@@ -819,73 +892,30 @@ fn stream_scrub_inner<R: Read, W: Write>(
             ));
         }
         let chunk = &read_buf[..n];
-
-        if is_binary && redactor.is_empty() && pending.is_empty() {
-            emit(chunk, &mut hasher, writer, &mut written_total)?;
-            continue;
-        }
-
         if !is_binary && chunk.contains(&0) {
             is_binary = true;
-            if redactor.is_empty() && pending.is_empty() {
-                emit(chunk, &mut hasher, writer, &mut written_total)?;
-                continue;
-            }
         }
-
-        pending.extend_from_slice(chunk);
-
-        if is_binary {
-            if redactor.is_empty() {
-                emit(&pending, &mut hasher, writer, &mut written_total)?;
-                pending.clear();
-            } else {
-                redactions += redactor.mask_bytes_in_place(&mut pending);
-                if pending.len() > secret_overlap {
-                    let cut = pending.len() - secret_overlap;
-                    emit(&pending[..cut], &mut hasher, writer, &mut written_total)?;
-                    pending.drain(..cut);
-                }
-            }
+        if is_binary && redactor.is_empty() && pending.is_empty() {
+            sink.emit(chunk)?;
             continue;
         }
-
+        pending.extend_from_slice(chunk);
+        if is_binary {
+            redactions += flush_binary_pending(&mut pending, secret_overlap, redactor, &mut sink)?;
+            continue;
+        }
         match std::str::from_utf8(&pending) {
             Ok(_) => {
-                let cut = text_flush_cut(&pending, secret_overlap);
-                if cut > 0 {
-                    let segment = std::str::from_utf8(&pending[..cut]).expect("valid utf-8 prefix");
-                    let (scrubbed, hits) = redactor.text(segment);
-                    redactions += hits;
-                    emit(scrubbed.as_bytes(), &mut hasher, writer, &mut written_total)?;
-                    pending.drain(..cut);
-                }
+                let valid = pending.len();
+                redactions += flush_text_pending(&mut pending, valid, secret_overlap, redactor, &mut sink)?;
             }
             Err(err) if err.error_len().is_none() => {
-                // Incomplete multi-byte UTF-8 sequence at end of chunk; flush up to valid_up_to.
                 let valid = err.valid_up_to();
-                let cut = text_flush_cut(&pending[..valid], secret_overlap);
-                if cut > 0 {
-                    let segment = std::str::from_utf8(&pending[..cut]).expect("valid utf-8 prefix");
-                    let (scrubbed, hits) = redactor.text(segment);
-                    redactions += hits;
-                    emit(scrubbed.as_bytes(), &mut hasher, writer, &mut written_total)?;
-                    pending.drain(..cut);
-                }
+                redactions += flush_text_pending(&mut pending, valid, secret_overlap, redactor, &mut sink)?;
             }
             Err(_) => {
                 is_binary = true;
-                if redactor.is_empty() {
-                    emit(&pending, &mut hasher, writer, &mut written_total)?;
-                    pending.clear();
-                } else {
-                    redactions += redactor.mask_bytes_in_place(&mut pending);
-                    if pending.len() > secret_overlap {
-                        let cut = pending.len() - secret_overlap;
-                        emit(&pending[..cut], &mut hasher, writer, &mut written_total)?;
-                        pending.drain(..cut);
-                    }
-                }
+                redactions += flush_binary_pending(&mut pending, secret_overlap, redactor, &mut sink)?;
             }
         }
     }
@@ -895,33 +925,32 @@ fn stream_scrub_inner<R: Read, W: Write>(
             if let Ok(text) = std::str::from_utf8(&pending) {
                 let (scrubbed, hits) = redactor.text(text);
                 redactions += hits;
-                emit(scrubbed.as_bytes(), &mut hasher, writer, &mut written_total)?;
+                sink.emit(scrubbed.as_bytes())?;
             } else {
                 redactions += redactor.mask_bytes_in_place(&mut pending);
-                emit(&pending, &mut hasher, writer, &mut written_total)?;
+                sink.emit(&pending)?;
             }
         } else {
             if !redactor.is_empty() {
                 redactions += redactor.mask_bytes_in_place(&mut pending);
             }
-            emit(&pending, &mut hasher, writer, &mut written_total)?;
+            sink.emit(&pending)?;
         }
     }
 
-    let digest = hasher.finish();
-    let hex: String = digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+    let (hex, written_total) = sink.finish();
     Ok((hex, written_total, redactions))
 }
 
-fn text_flush_cut(valid_utf8: &[u8], secret_overlap: usize) -> usize {
-    if let Some(pos) = valid_utf8.iter().rposition(|&b| b == b'\n') {
-        return pos + 1;
-    }
-    let keep = secret_overlap.max(TEXT_FALLBACK_OVERLAP_BYTES);
-    if valid_utf8.len() <= STREAM_CHUNK_BYTES || valid_utf8.len() <= keep {
+fn text_flush_cut(valid_utf8: &[u8], keep: usize) -> usize {
+    if valid_utf8.len() <= keep {
         return 0;
     }
-    let mut cut = valid_utf8.len() - keep;
+    let safe_limit = valid_utf8.len() - keep;
+    if let Some(pos) = valid_utf8[..safe_limit].iter().rposition(|&b| b == b'\n') {
+        return pos + 1;
+    }
+    let mut cut = safe_limit;
     // Step back to a UTF-8 character boundary.
     while cut > 0 && (valid_utf8[cut] & 0b1100_0000) == 0b1000_0000 {
         cut -= 1;

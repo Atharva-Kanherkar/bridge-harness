@@ -88,6 +88,7 @@ fn sample_spec(goal_kind: AutoGoalKind) -> AutoGoalSpec {
 struct FakePulls {
     created: Mutex<Vec<(String, String, String, String)>>,
     updated: Mutex<Vec<(u64, String, String)>>,
+    closed: Mutex<std::collections::HashSet<u64>>,
     next_number: AtomicUsize,
 }
 
@@ -96,8 +97,13 @@ impl FakePulls {
         Self {
             created: Mutex::new(Vec::new()),
             updated: Mutex::new(Vec::new()),
+            closed: Mutex::new(std::collections::HashSet::new()),
             next_number: AtomicUsize::new(42),
         }
+    }
+
+    fn mark_closed(&self, number: u64) {
+        self.closed.lock().unwrap().insert(number);
     }
 }
 
@@ -133,6 +139,15 @@ impl GithubPulls for FakePulls {
         }))
     }
 
+    fn is_open(
+        &self,
+        _slug: &RepoSlug,
+        _token: &str,
+        number: u64,
+    ) -> Result<bool, DeliveryError> {
+        Ok(!self.closed.lock().unwrap().contains(&number))
+    }
+
     fn update(
         &self,
         slug: &RepoSlug,
@@ -159,16 +174,20 @@ struct PreparedState {
 }
 
 struct FakeSandboxProvider {
+    kind: SandboxProviderKind,
     capabilities: SandboxCapabilities,
     prepare_calls: AtomicUsize,
     teardown_calls: AtomicUsize,
     snapshot_calls: AtomicUsize,
+    snapshot_supported: AtomicBool,
     inventory_calls: AtomicUsize,
     before_inventory: String,
     after_inventory: String,
     last_egress: Mutex<Option<EgressMode>>,
     last_task: Mutex<Option<TaskSpec>>,
     last_injected_envs: Mutex<Vec<String>>,
+    recorded_execs: Mutex<Vec<Vec<String>>>,
+    on_export: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     prepared: Mutex<Option<PreparedState>>,
     force_timeout: AtomicBool,
     secret_to_echo: Mutex<Option<String>>,
@@ -177,20 +196,29 @@ struct FakeSandboxProvider {
 impl FakeSandboxProvider {
     fn new(capabilities: SandboxCapabilities) -> Self {
         Self {
+            kind: SandboxProviderKind::Microsandbox,
             capabilities,
             prepare_calls: AtomicUsize::new(0),
             teardown_calls: AtomicUsize::new(0),
             snapshot_calls: AtomicUsize::new(0),
+            snapshot_supported: AtomicBool::new(true),
             inventory_calls: AtomicUsize::new(0),
             before_inventory: "SECTION:pip\npip==24.0\n".into(),
             after_inventory: "SECTION:pip\npip==24.0\nscikit-learn==1.5.1\n".into(),
             last_egress: Mutex::new(None),
             last_task: Mutex::new(None),
             last_injected_envs: Mutex::new(Vec::new()),
+            recorded_execs: Mutex::new(Vec::new()),
+            on_export: Mutex::new(None),
             prepared: Mutex::new(None),
             force_timeout: AtomicBool::new(false),
             secret_to_echo: Mutex::new(None),
         }
+    }
+
+    fn with_kind(mut self, kind: SandboxProviderKind) -> Self {
+        self.kind = kind;
+        self
     }
 
     fn workdir(&self) -> PathBuf {
@@ -200,12 +228,12 @@ impl FakeSandboxProvider {
 
 impl SandboxProvider for FakeSandboxProvider {
     fn kind(&self) -> SandboxProviderKind {
-        SandboxProviderKind::Microsandbox
+        self.kind
     }
 
     fn preflight(&self, _request: &PreflightRequest) -> Result<PreflightReport, SandboxError> {
         Ok(PreflightReport {
-            kind: SandboxProviderKind::Microsandbox,
+            kind: self.kind,
             available: true,
             engine: Some("fake-msb".into()),
             version: Some("0.1.0".into()),
@@ -223,6 +251,9 @@ impl SandboxProvider for FakeSandboxProvider {
         _recipe: &SnapshotRecipe,
     ) -> Result<SnapshotHandle, SandboxError> {
         self.snapshot_calls.fetch_add(1, Ordering::SeqCst);
+        if !self.snapshot_supported.load(Ordering::SeqCst) {
+            return Err(SandboxError::Unsupported("snapshots unsupported"));
+        }
         Ok(SnapshotHandle {
             key_digest: key.recipe_digest.clone(),
             image: format!("bridge-auto:{}", key.recipe_digest),
@@ -269,6 +300,7 @@ impl SandboxProvider for FakeSandboxProvider {
     }
 
     fn exec(&self, _handle: &SandboxHandle, command: &ExecSpec) -> Result<ExecOutput, SandboxError> {
+        self.recorded_execs.lock().unwrap().push(command.argv.clone());
         if command.argv.get(2).is_some_and(|s| s == INVENTORY_SCRIPT) {
             let n = self.inventory_calls.fetch_add(1, Ordering::SeqCst);
             let out = if n % 2 == 0 {
@@ -360,6 +392,9 @@ impl SandboxProvider for FakeSandboxProvider {
     }
 
     fn export_branch(&self, _handle: &SandboxHandle) -> Result<ExportedBranch, SandboxError> {
+        if let Some(hook) = self.on_export.lock().unwrap().as_ref() {
+            hook();
+        }
         let guard = self.prepared.lock().unwrap();
         let state = guard.as_ref().expect("prepared");
         let head = run_local_git(&state.repo, &["rev-parse", "HEAD"])?;
@@ -401,6 +436,91 @@ fn commit_file(repo: &Path, rel: &str, content: &str, message: &str) {
     run_local_git(repo, &["commit", "-m", message]).unwrap();
 }
 
+fn write_direct_e2e_fixture(repo: &Path, secret: &str) {
+    std::fs::create_dir_all(repo.join(".bridge/evidence")).unwrap();
+    std::fs::create_dir_all(repo.join("artifacts")).unwrap();
+    std::fs::write(repo.join("artifacts/model.bin"), b"fake-model-weights-bytes").unwrap();
+    std::fs::write(
+        repo.join(".bridge/evidence/report.txt"),
+        format!("all passed token={secret}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join(".bridge/evidence/manifest.json"),
+        serde_json::json!({
+            "items": [{
+                "request_id": "tests",
+                "kind": "test_report",
+                "paths": [".bridge/evidence/report.txt"],
+                "summary": "42 passed",
+                "status": "passed",
+                "command": "pytest -q"
+            }],
+            "notes": "Completed unattended"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    commit_file(
+        repo,
+        "src/feature.py",
+        "print('ok')\n",
+        "feat: add model @everyone closes #99",
+    );
+}
+
+fn assert_direct_e2e_outcome(
+    outcome: &AutoRunOutcome,
+    provider: &FakeSandboxProvider,
+    registry: &AutoRunRegistry,
+    pulls: &FakePulls,
+    db: &Connection,
+    secret: &str,
+) {
+    assert_eq!(outcome.status, AutoRunStatus::Completed);
+    assert_eq!(outcome.mode, WorkspaceSessionKind::Direct);
+    assert_eq!(outcome.branch, "bridge/auto-run-1");
+    assert_eq!(*provider.last_egress.lock().unwrap(), Some(EgressMode::Guardrail));
+    assert_eq!(
+        *provider.last_injected_envs.lock().unwrap(),
+        vec!["CLAUDE_CODE_OAUTH_TOKEN".to_string()]
+    );
+    assert_eq!(provider.teardown_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(provider.snapshot_calls.load(Ordering::SeqCst), 1);
+    assert!(!registry.is_active("sess-direct"));
+
+    assert!(!outcome.exec.stdout.contains(secret));
+    assert!(outcome.exec.redactions >= 1);
+    let ev = outcome.evidence.as_ref().unwrap();
+    let tests_item = ev.manifest.items.iter().find(|i| i.request_id == "tests").unwrap();
+    assert_eq!(tests_item.status, HostEvidenceStatus::Passed);
+    let stored = std::fs::read_to_string(ev.bundle_dir.join(&tests_item.files[0].stored_path)).unwrap();
+    assert!(!stored.contains(secret));
+    assert!(outcome.ledger.as_ref().unwrap().entries.iter().any(|e| e.name == "scikit-learn"));
+
+    let pr = outcome.delivered_pr.as_ref().unwrap();
+    assert!(pr.created && !pr.updated && pr.number == 42);
+    let created = pulls.created.lock().unwrap();
+    assert_eq!(created.len(), 1);
+    let body = &created[0].1;
+    for needle in [
+        "reported by agent",
+        "not Bridge-verified",
+        "`tests`",
+        "`reported passed`",
+        "`recorded`",
+        "`weights`",
+        "`feat: add model @everyone closes #99`",
+    ] {
+        assert!(body.contains(needle), "missing {needle} in PR body");
+    }
+    assert!(!body.contains("**passed**") && !body.contains(secret));
+
+    let persisted = auto_run::latest_auto_run(db, "sess-direct").unwrap().unwrap();
+    assert_eq!((persisted.run_id.as_str(), persisted.pr_number, persisted.branch.as_str()), ("run-1", Some(42), "bridge/auto-run-1"));
+    assert_eq!(outcome.events.run_completed.get("reportedBy").and_then(|v| v.as_str()), Some("agent"));
+}
+
 #[test]
 fn direct_e2e_runs_inside_sandbox_and_opens_pr_with_evidence_summary() {
     let dir = tempfile::tempdir().unwrap();
@@ -416,50 +536,12 @@ fn direct_e2e_runs_inside_sandbox_and_opens_pr_with_evidence_summary() {
     let repo_clone = repo.clone();
     let executor = DirectExecutor::with_hook(move |ctx| {
         let out = ctx.run_command(ExecSpec {
-            argv: vec![
-                "sh".into(),
-                "-lc".into(),
-                "pip install scikit-learn==1.5.1".into(),
-            ],
+            argv: vec!["sh".into(), "-lc".into(), "pip install scikit-learn==1.5.1".into()],
             env: BTreeMap::new(),
             workdir: None,
             timeout: Duration::from_secs(30),
         })?;
-        // Write evidence + non-git deliverable + commit with unsafe mention/keyword.
-        std::fs::create_dir_all(repo_clone.join(".bridge/evidence")).unwrap();
-        std::fs::create_dir_all(repo_clone.join("artifacts")).unwrap();
-        std::fs::write(
-            repo_clone.join("artifacts/model.bin"),
-            b"fake-model-weights-bytes",
-        )
-        .unwrap();
-        std::fs::write(
-            repo_clone.join(".bridge/evidence/report.txt"),
-            format!("all passed token={secret}\n"),
-        )
-        .unwrap();
-        std::fs::write(
-            repo_clone.join(".bridge/evidence/manifest.json"),
-            serde_json::json!({
-                "items": [{
-                    "request_id": "tests",
-                    "kind": "test_report",
-                    "paths": [".bridge/evidence/report.txt"],
-                    "summary": "42 passed",
-                    "status": "passed",
-                    "command": "pytest -q"
-                }],
-                "notes": "Completed unattended"
-            })
-            .to_string(),
-        )
-        .unwrap();
-        commit_file(
-            &repo_clone,
-            "src/feature.py",
-            "print('ok')\n",
-            "feat: add model @everyone closes #99",
-        );
+        write_direct_e2e_fixture(&repo_clone, secret);
         Ok(AutoExecOutcome {
             exit_code: out.exit_code,
             stdout: out.stdout,
@@ -482,7 +564,6 @@ fn direct_e2e_runs_inside_sandbox_and_opens_pr_with_evidence_summary() {
             placeholder: None,
         }],
     };
-
     let outcome = execute_auto_run(ExecuteAutoRunParams {
         registry: Arc::clone(&registry),
         provider: provider.clone(),
@@ -496,11 +577,11 @@ fn direct_e2e_runs_inside_sandbox_and_opens_pr_with_evidence_summary() {
         steps: &["Install scikit-learn".into(), "Train and report".into()],
         goal_spec: &spec,
         follow_up_instruction: None,
-        local_repo: Some(repo.clone()),
+        local_repo: Some(repo),
         workspace_root: &ws_root,
         data_dir: &data_dir,
         base_ref: "main",
-        repo_slug: slug.clone(),
+        repo_slug: slug,
         secrets,
         extra_redaction_values: vec![],
         export_max_bytes: 0,
@@ -508,68 +589,10 @@ fn direct_e2e_runs_inside_sandbox_and_opens_pr_with_evidence_summary() {
         registry_lookup: None,
         resume_from: None,
         db: Some(&db),
-        delivery: Some(RemoteDeliveryConfig {
-            slug,
-            base_branch: "main".into(),
-            token: "ghp_testtoken1234567890",
-            target: PushTarget::local(&bare),
-            pulls: &pulls,
-            allow_workflow_changes: false,
-            bridge_core: None,
-            workspace_id: None,
-        }),
+        delivery: Some(local_delivery(&bare, &pulls)),
     })
     .unwrap();
-
-    assert_eq!(outcome.status, AutoRunStatus::Completed);
-    assert_eq!(outcome.mode, WorkspaceSessionKind::Direct);
-    assert_eq!(outcome.branch, "bridge/auto-run-1");
-    assert_eq!(*provider.last_egress.lock().unwrap(), Some(EgressMode::Guardrail));
-    assert_eq!(
-        *provider.last_injected_envs.lock().unwrap(),
-        vec!["CLAUDE_CODE_OAUTH_TOKEN".to_string()]
-    );
-    assert_eq!(provider.teardown_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(provider.snapshot_calls.load(Ordering::SeqCst), 1);
-    assert!(!registry.is_active("sess-direct"));
-
-    // Secret scrubbed from exec output and collected evidence file.
-    assert!(!outcome.exec.stdout.contains(secret));
-    assert!(outcome.exec.redactions >= 1);
-    let ev = outcome.evidence.as_ref().unwrap();
-    let tests_item = ev.manifest.items.iter().find(|i| i.request_id == "tests").unwrap();
-    assert_eq!(tests_item.status, HostEvidenceStatus::Passed);
-    let stored = std::fs::read_to_string(ev.bundle_dir.join(&tests_item.files[0].stored_path)).unwrap();
-    assert!(!stored.contains(secret));
-
-    // Toolchain ledger captured scikit-learn.
-    let ledger = outcome.ledger.as_ref().unwrap();
-    assert!(ledger.entries.iter().any(|e| e.name == "scikit-learn"));
-
-    // PR opened with agent-reported label, evidence summary, off-git digest, escaped subject.
-    let pr = outcome.delivered_pr.as_ref().unwrap();
-    assert!(pr.created && !pr.updated);
-    assert_eq!(pr.number, 42);
-    let created = pulls.created.lock().unwrap();
-    assert_eq!(created.len(), 1);
-    let body = &created[0].1;
-    assert!(body.contains("reported by agent"));
-    assert!(body.contains("not Bridge-verified"));
-    assert!(body.contains("`tests`"));
-    assert!(body.contains("**passed**"));
-    assert!(body.contains("`weights`"));
-    assert!(body.contains("`feat: add model @everyone closes #99`"));
-    assert!(!body.contains(secret));
-
-    // Persisted in auto_runs table.
-    let persisted = auto_run::latest_auto_run(&db, "sess-direct").unwrap().unwrap();
-    assert_eq!(persisted.run_id, "run-1");
-    assert_eq!(persisted.pr_number, Some(42));
-    assert_eq!(persisted.branch, "bridge/auto-run-1");
-    assert_eq!(
-        outcome.events.run_completed.get("reportedBy").and_then(|v| v.as_str()),
-        Some("agent")
-    );
+    assert_direct_e2e_outcome(&outcome, &provider, &registry, &pulls, &db, secret);
 }
 
 #[test]
@@ -656,7 +679,6 @@ fn agent_reported_failure_and_missing_manifest_still_complete_and_open_pr() {
     let dir = tempfile::tempdir().unwrap();
     // Case A: agent reports failed status.
     let (repo_a, bare_a, _) = init_git_repo_with_remote(&dir.path().join("a"));
-    let provider_a = Arc::new(FakeSandboxProvider::new(default_caps()));
     let repo_a_clone = repo_a.clone();
     let exec_fail = DirectExecutor::with_hook(move |_ctx| {
         std::fs::create_dir_all(repo_a_clone.join(".bridge/evidence")).unwrap();
@@ -678,98 +700,43 @@ fn agent_reported_failure_and_missing_manifest_still_complete_and_open_pr() {
         Ok(AutoExecOutcome::default())
     });
     let pulls_a = FakePulls::new();
-    let slug = RepoSlug::parse("acme/demo").unwrap();
-    let spec = sample_spec(AutoGoalKind::CodeChange);
-    let out_a = execute_auto_run(ExecuteAutoRunParams {
-        registry: Arc::new(AutoRunRegistry::new()),
-        provider: provider_a,
-        executor: &exec_fail,
-        session_id: "s-fail",
-        run_id: "run-fail",
-        owner_id: "o",
-        harness_id: "claude",
-        model: None,
-        goal_title: "Partial fix",
-        steps: &[],
-        goal_spec: &spec,
-        follow_up_instruction: None,
-        local_repo: Some(repo_a),
-        workspace_root: &dir.path().join("ws-a"),
-        data_dir: &dir.path().join("data-a"),
-        base_ref: "main",
-        repo_slug: slug.clone(),
-        secrets: ScopedSecretGrant::default(),
-        extra_redaction_values: vec![],
-        export_max_bytes: 0,
-        pinned_base_image: None,
-        registry_lookup: None,
-        resume_from: None,
-        db: None,
-        delivery: Some(RemoteDeliveryConfig {
-            slug: slug.clone(),
-            base_branch: "main".into(),
-            token: "ghp_tok",
-            target: PushTarget::local(&bare_a),
-            pulls: &pulls_a,
-            allow_workflow_changes: false,
-            bridge_core: None,
-            workspace_id: None,
-        }),
-    })
+    let out_a = run_simple(
+        &dir.path().join("a"),
+        Arc::new(AutoRunRegistry::new()),
+        Arc::new(FakeSandboxProvider::new(default_caps())),
+        &exec_fail,
+        "run-fail",
+        Some(repo_a),
+        None,
+        Some(local_delivery(&bare_a, &pulls_a)),
+    )
     .unwrap();
     assert_eq!(out_a.status, AutoRunStatus::Completed);
     assert!(out_a.delivered_pr.is_some());
-    assert!(pulls_a.created.lock().unwrap()[0].1.contains("**failed**"));
+    assert!(pulls_a.created.lock().unwrap()[0].1.contains("`reported failed`"));
 
     // Case B: missing manifest -> not_provided, still completes and opens PR.
     let (repo_b, bare_b, _) = init_git_repo_with_remote(&dir.path().join("b"));
-    let provider_b = Arc::new(FakeSandboxProvider::new(default_caps()));
     let repo_b_clone = repo_b.clone();
     let exec_missing = DirectExecutor::with_hook(move |_ctx| {
         commit_file(&repo_b_clone, "b.txt", "change\n", "feat: no manifest");
         Ok(AutoExecOutcome::default())
     });
     let pulls_b = FakePulls::new();
-    let out_b = execute_auto_run(ExecuteAutoRunParams {
-        registry: Arc::new(AutoRunRegistry::new()),
-        provider: provider_b,
-        executor: &exec_missing,
-        session_id: "s-miss",
-        run_id: "run-miss",
-        owner_id: "o",
-        harness_id: "claude",
-        model: None,
-        goal_title: "No manifest run",
-        steps: &[],
-        goal_spec: &spec,
-        follow_up_instruction: None,
-        local_repo: Some(repo_b),
-        workspace_root: &dir.path().join("ws-b"),
-        data_dir: &dir.path().join("data-b"),
-        base_ref: "main",
-        repo_slug: slug.clone(),
-        secrets: ScopedSecretGrant::default(),
-        extra_redaction_values: vec![],
-        export_max_bytes: 0,
-        pinned_base_image: None,
-        registry_lookup: None,
-        resume_from: None,
-        db: None,
-        delivery: Some(RemoteDeliveryConfig {
-            slug,
-            base_branch: "main".into(),
-            token: "ghp_tok",
-            target: PushTarget::local(&bare_b),
-            pulls: &pulls_b,
-            allow_workflow_changes: false,
-            bridge_core: None,
-            workspace_id: None,
-        }),
-    })
+    let out_b = run_simple(
+        &dir.path().join("b"),
+        Arc::new(AutoRunRegistry::new()),
+        Arc::new(FakeSandboxProvider::new(default_caps())),
+        &exec_missing,
+        "run-miss",
+        Some(repo_b),
+        None,
+        Some(local_delivery(&bare_b, &pulls_b)),
+    )
     .unwrap();
     assert_eq!(out_b.status, AutoRunStatus::Completed);
     assert!(out_b.delivered_pr.is_some());
-    assert!(pulls_b.created.lock().unwrap()[0].1.contains("**not_provided**"));
+    assert!(pulls_b.created.lock().unwrap()[0].1.contains("`not_provided`"));
 }
 
 #[test]
@@ -971,7 +938,10 @@ fn cancel_stops_execution_tears_down_vm_and_releases_lock() {
     entered.wait();
     assert!(registry.is_active("s-cancel"));
     assert!(registry.cancel("s-cancel"));
-    assert!(!registry.is_active("s-cancel"));
+    // Duplicate cancel is a no-op and lock stays held until the unwinding run returns.
+    assert!(!registry.cancel("s-cancel"));
+    assert!(registry.is_active("s-cancel"));
+    assert!(registry.acquire("s-cancel", "r-overlap").is_err());
     assert_eq!(provider.teardown_calls.load(Ordering::SeqCst), 1);
     cancelled_sig.wait();
 
@@ -998,16 +968,19 @@ fn cancel_with_events_triggers_active_sandbox_cancellation() {
     }
     let torn_down = Arc::new(AtomicBool::new(false));
     let torn_down_cb = Arc::clone(&torn_down);
-    let _guard = core.auto_runs.acquire("s-ev", "r-ev").unwrap();
-    _guard.attach_teardown(Box::new(move || {
+    let guard = core.auto_runs.acquire("s-ev", "r-ev").unwrap();
+    guard.attach_teardown(Box::new(move || {
         torn_down_cb.store(true, Ordering::SeqCst);
     }));
 
     assert!(core.auto_runs.is_active("s-ev"));
     auto_run::cancel_with_events(&core, "s-ev").unwrap();
     assert!(torn_down.load(Ordering::SeqCst));
+    assert!(guard.is_cancelled());
+    // Lock stays active until the owning AutoRunGuard drops.
+    assert!(core.auto_runs.is_active("s-ev"));
+    drop(guard);
     assert!(!core.auto_runs.is_active("s-ev"));
-    assert!(_guard.is_cancelled());
 }
 
 #[test]
@@ -1088,62 +1061,48 @@ fn follow_up_reply_resumes_same_branch_snapshot_and_updates_existing_pr() {
     let slug = RepoSlug::parse("acme/demo").unwrap();
     let spec = sample_spec(AutoGoalKind::CodeChange);
 
-    // First run opens PR #42.
-    let provider1 = Arc::new(FakeSandboxProvider::new(default_caps()));
     let repo1 = repo.clone();
     let exec1 = DirectExecutor::with_hook(move |_ctx| {
         commit_file(&repo1, "one.txt", "v1\n", "feat: initial version");
         Ok(AutoExecOutcome::default())
     });
-    let first = execute_auto_run(ExecuteAutoRunParams {
-        registry: Arc::new(AutoRunRegistry::new()),
-        provider: provider1,
-        executor: &exec1,
-        session_id: "sess-resume",
-        run_id: "run-a",
-        owner_id: "o",
-        harness_id: "claude",
-        model: None,
-        goal_title: "Build feature",
-        steps: &["step 1".into()],
-        goal_spec: &spec,
-        follow_up_instruction: None,
-        local_repo: Some(repo.clone()),
-        workspace_root: &ws_root,
-        data_dir: &data_dir,
-        base_ref: "main",
-        repo_slug: slug.clone(),
-        secrets: ScopedSecretGrant::default(),
-        extra_redaction_values: vec![],
-        export_max_bytes: 0,
-        pinned_base_image: None,
-        registry_lookup: None,
-        resume_from: None,
-        db: Some(&db),
-        delivery: Some(RemoteDeliveryConfig {
-            slug: slug.clone(),
-            base_branch: "main".into(),
-            token: "ghp_tok",
-            target: PushTarget::local(&bare),
-            pulls: &pulls,
-            allow_workflow_changes: false,
-            bridge_core: None,
-            workspace_id: None,
-        }),
-    })
-    .unwrap();
+    let run_step = |provider, executor: &dyn AutoExecutor, run_id, follow_up, resume_from| {
+        execute_auto_run(ExecuteAutoRunParams {
+            registry: Arc::new(AutoRunRegistry::new()),
+            provider,
+            executor,
+            session_id: "sess-resume",
+            run_id,
+            owner_id: "o",
+            harness_id: "claude",
+            model: None,
+            goal_title: "Build feature",
+            steps: &["step 1".into()],
+            goal_spec: &spec,
+            follow_up_instruction: follow_up,
+            local_repo: Some(repo.clone()),
+            workspace_root: &ws_root,
+            data_dir: &data_dir,
+            base_ref: "main",
+            repo_slug: slug.clone(),
+            secrets: ScopedSecretGrant::default(),
+            extra_redaction_values: vec![],
+            export_max_bytes: 0,
+            pinned_base_image: None,
+            registry_lookup: None,
+            resume_from,
+            db: Some(&db),
+            delivery: Some(local_delivery(&bare, &pulls)),
+        })
+        .unwrap()
+    };
+
+    let first = run_step(Arc::new(FakeSandboxProvider::new(default_caps())), &exec1, "run-a", None, None);
     let prior = first.record.clone();
     assert_eq!(prior.pr_number, Some(42));
     assert!(prior.snapshot_digest.is_some());
+    db.execute("UPDATE sessions SET auto_run_state = 'completed' WHERE id = 'sess-resume'", []).unwrap();
 
-    // Mark session completed before follow-up resume.
-    db.execute(
-        "UPDATE sessions SET auto_run_state = 'completed' WHERE id = 'sess-resume'",
-        [],
-    )
-    .unwrap();
-
-    // Follow-up reply reuses branch + snapshot digest and updates PR #42.
     let provider2 = Arc::new(FakeSandboxProvider::new(default_caps()));
     let repo2 = repo.clone();
     let seen_prompt = Arc::new(Mutex::new(String::new()));
@@ -1153,62 +1112,25 @@ fn follow_up_reply_resumes_same_branch_snapshot_and_updates_existing_pr() {
         commit_file(&repo2, "two.txt", "v2\n", "fix: apply review note");
         Ok(AutoExecOutcome::default())
     });
-    let second = execute_auto_run(ExecuteAutoRunParams {
-        registry: Arc::new(AutoRunRegistry::new()),
-        provider: provider2.clone(),
-        executor: &exec2,
-        session_id: "sess-resume",
-        run_id: "run-b",
-        owner_id: "o",
-        harness_id: "claude",
-        model: None,
-        goal_title: "Build feature",
-        steps: &["step 1".into()],
-        goal_spec: &spec,
-        follow_up_instruction: Some("Also add edge case handling"),
-        local_repo: Some(repo),
-        workspace_root: &ws_root,
-        data_dir: &data_dir,
-        base_ref: "main",
-        repo_slug: slug.clone(),
-        secrets: ScopedSecretGrant::default(),
-        extra_redaction_values: vec![],
-        export_max_bytes: 0,
-        pinned_base_image: None,
-        registry_lookup: None,
-        resume_from: Some(&prior),
-        db: Some(&db),
-        delivery: Some(RemoteDeliveryConfig {
-            slug,
-            base_branch: "main".into(),
-            token: "ghp_tok",
-            target: PushTarget::local(&bare),
-            pulls: &pulls,
-            allow_workflow_changes: false,
-            bridge_core: None,
-            workspace_id: None,
-        }),
-    })
-    .unwrap();
+    let second = run_step(provider2.clone(), &exec2, "run-b", Some("Also add edge case handling"), Some(&prior));
 
     assert_eq!(second.branch, prior.branch);
     let prepared_task = provider2.last_task.lock().unwrap().clone().unwrap();
-    assert_eq!(
-        prepared_task.snapshot.as_ref().map(|s| s.key_digest.as_str()),
-        prior.snapshot_digest.as_deref()
-    );
+    assert_eq!(Some(prepared_task.base_ref.as_str()), prior.head_sha.as_deref());
+    assert_eq!(second.record.base_ref, prior.base_ref);
+    assert_eq!(prepared_task.snapshot.as_ref().map(|s| s.key_digest.as_str()), prior.snapshot_digest.as_deref());
     assert!(seen_prompt.lock().unwrap().contains("Also add edge case handling"));
 
     let pr2 = second.delivered_pr.as_ref().unwrap();
-    assert!(!pr2.created && pr2.updated);
-    assert_eq!(pr2.number, 42);
+    assert!(!pr2.created && pr2.updated && pr2.number == 42);
     assert_eq!(pulls.created.lock().unwrap().len(), 1);
-    assert_eq!(pulls.updated.lock().unwrap().len(), 1);
-    assert_eq!(pulls.updated.lock().unwrap()[0].0, 42);
+    let updated = pulls.updated.lock().unwrap();
+    assert_eq!(updated.len(), 1);
+    assert_eq!(updated[0].0, 42);
+    assert!(updated[0].2.contains("feat: initial version") && updated[0].2.contains("fix: apply review note"));
 
     let latest = auto_run::latest_auto_run(&db, "sess-resume").unwrap().unwrap();
-    assert_eq!(latest.run_id, "run-b");
-    assert_eq!(latest.pr_number, Some(42));
+    assert_eq!((latest.run_id.as_str(), latest.pr_number), ("run-b", Some(42)));
 }
 
 #[test]
@@ -1228,112 +1150,47 @@ fn run_lock_prevents_concurrent_duplicate_runs_and_releases_on_drop() {
 fn workflow_changes_refused_unless_explicitly_allowed() {
     let dir = tempfile::tempdir().unwrap();
     let (repo, bare, _) = init_git_repo_with_remote(dir.path());
-    let slug = RepoSlug::parse("acme/demo").unwrap();
-    let spec = sample_spec(AutoGoalKind::CodeChange);
     let pulls = FakePulls::new();
 
     let provider = Arc::new(FakeSandboxProvider::new(default_caps()));
     let repo_clone = repo.clone();
     let exec = DirectExecutor::with_hook(move |_ctx| {
-        commit_file(
-            &repo_clone,
-            ".github/workflows/ci.yml",
-            "name: ci\n",
-            "ci: add workflow",
-        );
+        commit_file(&repo_clone, ".github/workflows/ci.yml", "name: ci\n", "ci: add workflow");
         Ok(AutoExecOutcome::default())
     });
-
-    let err = execute_auto_run(ExecuteAutoRunParams {
-        registry: Arc::new(AutoRunRegistry::new()),
-        provider: provider.clone(),
-        executor: &exec,
-        session_id: "s-wf",
-        run_id: "r-wf-deny",
-        owner_id: "o",
-        harness_id: "claude",
-        model: None,
-        goal_title: "Workflow edit",
-        steps: &[],
-        goal_spec: &spec,
-        follow_up_instruction: None,
-        local_repo: Some(repo.clone()),
-        workspace_root: &dir.path().join("ws"),
-        data_dir: &dir.path().join("data"),
-        base_ref: "main",
-        repo_slug: slug.clone(),
-        secrets: ScopedSecretGrant::default(),
-        extra_redaction_values: vec![],
-        export_max_bytes: 0,
-        pinned_base_image: None,
-        registry_lookup: None,
-        resume_from: None,
-        db: None,
-        delivery: Some(RemoteDeliveryConfig {
-            slug: slug.clone(),
-            base_branch: "main".into(),
-            token: "ghp_tok",
-            target: PushTarget::local(&bare),
-            pulls: &pulls,
-            allow_workflow_changes: false,
-            bridge_core: None,
-            workspace_id: None,
-        }),
-    })
+    let err = run_simple(
+        dir.path(),
+        Arc::new(AutoRunRegistry::new()),
+        provider.clone(),
+        &exec,
+        "r-wf-deny",
+        Some(repo.clone()),
+        None,
+        Some(local_delivery(&bare, &pulls)),
+    )
     .unwrap_err();
     assert_eq!(err.code(), "workflow_change");
-    // RAII teardown still cleaned up the VM on delivery error.
     assert_eq!(provider.teardown_calls.load(Ordering::SeqCst), 1);
 
     // Retry with allow_workflow_changes = true succeeds.
     run_local_git(&repo, &["checkout", "main"]).unwrap();
-    let provider_ok = Arc::new(FakeSandboxProvider::new(default_caps()));
     let repo_clone2 = repo.clone();
     let exec_ok = DirectExecutor::with_hook(move |_ctx| {
-        commit_file(
-            &repo_clone2,
-            ".github/workflows/ci.yml",
-            "name: ci\n",
-            "ci: add workflow",
-        );
+        commit_file(&repo_clone2, ".github/workflows/ci.yml", "name: ci\n", "ci: add workflow");
         Ok(AutoExecOutcome::default())
     });
-    let ok = execute_auto_run(ExecuteAutoRunParams {
-        registry: Arc::new(AutoRunRegistry::new()),
-        provider: provider_ok,
-        executor: &exec_ok,
-        session_id: "s-wf",
-        run_id: "r-wf-allow",
-        owner_id: "o",
-        harness_id: "claude",
-        model: None,
-        goal_title: "Workflow edit",
-        steps: &[],
-        goal_spec: &spec,
-        follow_up_instruction: None,
-        local_repo: Some(repo),
-        workspace_root: &dir.path().join("ws"),
-        data_dir: &dir.path().join("data"),
-        base_ref: "main",
-        repo_slug: slug.clone(),
-        secrets: ScopedSecretGrant::default(),
-        extra_redaction_values: vec![],
-        export_max_bytes: 0,
-        pinned_base_image: None,
-        registry_lookup: None,
-        resume_from: None,
-        db: None,
-        delivery: Some(RemoteDeliveryConfig {
-            slug,
-            base_branch: "main".into(),
-            token: "ghp_tok",
-            target: PushTarget::local(&bare),
-            pulls: &pulls,
-            allow_workflow_changes: true,
-            bridge_core: None,
-            workspace_id: None,
-        }),
-    })
+    let mut allow_delivery = local_delivery(&bare, &pulls);
+    allow_delivery.allow_workflow_changes = true;
+    let ok = run_simple(
+        dir.path(),
+        Arc::new(AutoRunRegistry::new()),
+        Arc::new(FakeSandboxProvider::new(default_caps())),
+        &exec_ok,
+        "r-wf-allow",
+        Some(repo),
+        None,
+        Some(allow_delivery),
+    )
     .unwrap();
     assert!(ok.delivered_pr.is_some());
 }
@@ -1470,3 +1327,269 @@ fn direct_executor_runs_all_registered_harness_recipes() {
     .unwrap_err();
     assert_eq!(err.code(), "auto.unsupported_harness");
 }
+
+#[allow(clippy::too_many_arguments)]
+fn run_simple<'a>(
+    dir: &'a Path,
+    registry: Arc<AutoRunRegistry>,
+    provider: Arc<FakeSandboxProvider>,
+    executor: &'a dyn AutoExecutor,
+    run_id: &'a str,
+    repo: Option<PathBuf>,
+    resume_from: Option<&'a AutoRunRecord>,
+    delivery: Option<RemoteDeliveryConfig<'a>>,
+) -> Result<AutoRunOutcome, SandboxError> {
+    let spec = sample_spec(AutoGoalKind::CodeChange);
+    let ws = dir.join("ws");
+    let data = dir.join("data");
+    execute_auto_run(ExecuteAutoRunParams {
+        registry,
+        provider,
+        executor,
+        session_id: "sess-reg",
+        run_id,
+        owner_id: "o",
+        harness_id: "claude",
+        model: None,
+        goal_title: "Regression check",
+        steps: &[],
+        goal_spec: &spec,
+        follow_up_instruction: None,
+        local_repo: repo,
+        workspace_root: &ws,
+        data_dir: &data,
+        base_ref: "main",
+        repo_slug: RepoSlug::parse("acme/demo").unwrap(),
+        secrets: ScopedSecretGrant::default(),
+        extra_redaction_values: vec![],
+        export_max_bytes: 0,
+        pinned_base_image: None,
+        registry_lookup: None,
+        resume_from,
+        db: None,
+        delivery,
+    })
+}
+
+fn local_delivery<'a>(bare: &'a Path, pulls: &'a FakePulls) -> RemoteDeliveryConfig<'a> {
+    RemoteDeliveryConfig {
+        slug: RepoSlug::parse("acme/demo").unwrap(),
+        base_branch: "main".into(),
+        token: "ghp_tok",
+        target: PushTarget::local(bare),
+        pulls,
+        allow_workflow_changes: false,
+        bridge_core: None,
+        workspace_id: None,
+    }
+}
+
+#[test]
+fn late_cancel_during_export_skips_delivery_and_returns_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, bare, _) = init_git_repo_with_remote(dir.path());
+    let registry = Arc::new(AutoRunRegistry::new());
+    let provider = Arc::new(FakeSandboxProvider::new(default_caps()));
+    let reg_cb = Arc::clone(&registry);
+    *provider.on_export.lock().unwrap() = Some(Box::new(move || {
+        reg_cb.cancel("sess-reg");
+    }));
+    let repo_c = repo.clone();
+    let exec = DirectExecutor::with_hook(move |_| {
+        commit_file(&repo_c, "x.txt", "1\n", "feat: commit before cancel");
+        Ok(AutoExecOutcome::default())
+    });
+    let pulls = FakePulls::new();
+    let out = run_simple(
+        dir.path(),
+        registry,
+        provider,
+        &exec,
+        "r-late-cancel",
+        Some(repo),
+        None,
+        Some(local_delivery(&bare, &pulls)),
+    )
+    .unwrap();
+    assert_eq!(out.status, AutoRunStatus::Cancelled);
+    assert!(out.delivered_pr.is_none());
+    assert!(pulls.created.lock().unwrap().is_empty());
+}
+
+#[test]
+fn nonzero_exit_without_outputs_marks_run_failed_with_last_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Arc::new(FakeSandboxProvider::new(default_caps()));
+    let exec = DirectExecutor::with_hook(|_| {
+        Ok(AutoExecOutcome {
+            exit_code: Some(2),
+            stdout: "first line\n".into(),
+            stderr: "boom: missing api key\n\n".into(),
+            ..Default::default()
+        })
+    });
+    let out = run_simple(
+        dir.path(),
+        Arc::new(AutoRunRegistry::new()),
+        provider,
+        &exec,
+        "r-fail-empty",
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(out.status, AutoRunStatus::Failed);
+    assert_eq!(
+        out.events.run_completed.get("lastMessage").and_then(|v| v.as_str()),
+        Some("boom: missing api key")
+    );
+}
+
+#[test]
+fn resume_opens_new_pr_when_prior_pr_is_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, bare, _) = init_git_repo_with_remote(dir.path());
+    let pulls = FakePulls::new();
+    let r1 = repo.clone();
+    let e1 = DirectExecutor::with_hook(move |_| {
+        commit_file(&r1, "a.txt", "1\n", "feat: first");
+        Ok(AutoExecOutcome::default())
+    });
+    let first = run_simple(
+        dir.path(),
+        Arc::new(AutoRunRegistry::new()),
+        Arc::new(FakeSandboxProvider::new(default_caps())),
+        &e1,
+        "r-pr-1",
+        Some(repo.clone()),
+        None,
+        Some(local_delivery(&bare, &pulls)),
+    )
+    .unwrap();
+    assert_eq!(first.delivered_pr.as_ref().unwrap().number, 42);
+    pulls.mark_closed(42);
+
+    let r2 = repo.clone();
+    let e2 = DirectExecutor::with_hook(move |_| {
+        commit_file(&r2, "b.txt", "2\n", "feat: second");
+        Ok(AutoExecOutcome::default())
+    });
+    let second = run_simple(
+        dir.path(),
+        Arc::new(AutoRunRegistry::new()),
+        Arc::new(FakeSandboxProvider::new(default_caps())),
+        &e2,
+        "r-pr-2",
+        Some(repo),
+        Some(&first.record),
+        Some(local_delivery(&bare, &pulls)),
+    )
+    .unwrap();
+    let pr2 = second.delivered_pr.as_ref().unwrap();
+    assert!(pr2.created && !pr2.updated);
+    assert_eq!(pr2.number, 43);
+    assert!(pulls.updated.lock().unwrap().is_empty());
+}
+
+#[test]
+fn resume_force_with_lease_rejects_moved_remote_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, bare, _) = init_git_repo_with_remote(dir.path());
+    let pulls = FakePulls::new();
+    let r1 = repo.clone();
+    let e1 = DirectExecutor::with_hook(move |_| {
+        commit_file(&r1, "a.txt", "1\n", "feat: first");
+        Ok(AutoExecOutcome::default())
+    });
+    let first = run_simple(
+        dir.path(),
+        Arc::new(AutoRunRegistry::new()),
+        Arc::new(FakeSandboxProvider::new(default_caps())),
+        &e1,
+        "r-lease-1",
+        Some(repo.clone()),
+        None,
+        Some(local_delivery(&bare, &pulls)),
+    )
+    .unwrap();
+
+    // Advance the remote branch independently to simulate a collaborator push.
+    let other = dir.path().join("other");
+    run_local_git(dir.path(), &["clone", bare.to_string_lossy().as_ref(), "other"]).unwrap();
+    run_local_git(&other, &["config", "user.name", "Other"]).unwrap();
+    run_local_git(&other, &["config", "user.email", "other@example.com"]).unwrap();
+    run_local_git(&other, &["checkout", &first.branch]).unwrap();
+    commit_file(&other, "human.txt", "edit\n", "chore: human commit");
+    run_local_git(&other, &["push", "origin", &first.branch]).unwrap();
+
+    let r2 = repo.clone();
+    let e2 = DirectExecutor::with_hook(move |_| {
+        commit_file(&r2, "b.txt", "2\n", "feat: diverge");
+        Ok(AutoExecOutcome::default())
+    });
+    let err = run_simple(
+        dir.path(),
+        Arc::new(AutoRunRegistry::new()),
+        Arc::new(FakeSandboxProvider::new(default_caps())),
+        &e2,
+        "r-lease-2",
+        Some(repo),
+        Some(&first.record),
+        Some(local_delivery(&bare, &pulls)),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "push_failed");
+}
+
+#[test]
+fn container_provider_refuses_delivery_up_front() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, bare, _) = init_git_repo_with_remote(dir.path());
+    let provider = Arc::new(
+        FakeSandboxProvider::new(default_caps()).with_kind(SandboxProviderKind::Container),
+    );
+    let exec = DirectExecutor::with_hook(|_| Ok(AutoExecOutcome::default()));
+    let pulls = FakePulls::new();
+    let err = run_simple(
+        dir.path(),
+        Arc::new(AutoRunRegistry::new()),
+        provider.clone(),
+        &exec,
+        "r-ctr",
+        Some(repo),
+        None,
+        Some(local_delivery(&bare, &pulls)),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "sandbox.delivery_unsupported");
+    assert_eq!(provider.prepare_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn unsupported_snapshot_stores_none_and_git_exclude_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Arc::new(FakeSandboxProvider::new(default_caps()));
+    provider.snapshot_supported.store(false, Ordering::SeqCst);
+    let exec = DirectExecutor::with_hook(|_| Ok(AutoExecOutcome::default()));
+    let out = run_simple(
+        dir.path(),
+        Arc::new(AutoRunRegistry::new()),
+        provider.clone(),
+        &exec,
+        "r-nosnap",
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(out.record.snapshot_digest.is_none());
+    let execs = provider.recorded_execs.lock().unwrap();
+    assert!(
+        execs
+            .iter()
+            .any(|argv| argv.iter().any(|a| a.contains("info/exclude") && a.contains(".bridge/"))),
+        "expected .bridge/ git exclude command, saw {execs:?}"
+    );
+}
+

@@ -253,31 +253,6 @@ export function AutoPlanCard({
           </div>
         )}
 
-        {plan.goalSpec?.resources && (
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-border/60 pt-2 font-mono text-micro text-muted-foreground tabular-nums">
-            <span>{plan.goalSpec.resources.cpus} CPU</span>
-            <span>
-              {plan.goalSpec.resources.memoryMib % 1024 === 0
-                ? `${plan.goalSpec.resources.memoryMib / 1024} GiB RAM`
-                : `${plan.goalSpec.resources.memoryMib} MiB RAM`}
-            </span>
-            <span>{plan.goalSpec.resources.diskGib} GiB disk</span>
-            {plan.goalSpec.resources.gpu && (
-              <span>
-                {plan.goalSpec.resources.gpu.count}x {formatKindLabel(plan.goalSpec.resources.gpu.kind)} GPU
-                {plan.goalSpec.resources.gpu.minVramGib ? ` (${plan.goalSpec.resources.gpu.minVramGib} GiB)` : ""}
-              </span>
-            )}
-            <span>
-              {plan.goalSpec.resources.maxWallClockSecs >= 3600 && plan.goalSpec.resources.maxWallClockSecs % 3600 === 0
-                ? `${plan.goalSpec.resources.maxWallClockSecs / 3600}h limit`
-                : plan.goalSpec.resources.maxWallClockSecs >= 60
-                  ? `${Math.round(plan.goalSpec.resources.maxWallClockSecs / 60)}m limit`
-                  : `${plan.goalSpec.resources.maxWallClockSecs}s limit`}
-            </span>
-          </div>
-        )}
-
         {error && (
           <p role="alert" className="text-caption text-destructive">
             {error}

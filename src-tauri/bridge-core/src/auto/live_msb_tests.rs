@@ -10,6 +10,7 @@
 //! ```
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,48 +43,72 @@ fn read_env(key: &str) -> Option<String> {
     }
 }
 
-#[test]
-#[ignore = "boots a live microsandbox VM and installs scikit-learn (set BRIDGE_FACTORY_LIVE_MSB=1)"]
-fn live_msb_trains_sklearn_model_and_writes_metrics_evidence() {
-    if !enabled() {
-        return;
+fn run_live_script(
+    provider: Arc<MicrosandboxProvider>,
+    dir: &Path,
+    id: &str,
+    goal_title: &str,
+    spec: &AutoGoalSpec,
+    script: &'static str,
+) -> crate::auto::runner::AutoRunOutcome {
+    let executor = DirectExecutor::with_hook(move |ctx| {
+        let out = ctx.run_command(ExecSpec {
+            argv: vec!["sh".into(), "-lc".into(), script.to_string()],
+            env: BTreeMap::new(),
+            workdir: None,
+            timeout: Duration::from_secs(540),
+        })?;
+        assert_eq!(out.exit_code, Some(0), "stderr: {}", out.stderr);
+        Ok(AutoExecOutcome {
+            exit_code: out.exit_code,
+            stdout: out.stdout,
+            stderr: out.stderr,
+            redactions: out.redactions,
+            delegated_steps: 0,
+        })
+    });
+    execute_auto_run(ExecuteAutoRunParams {
+        registry: Arc::new(AutoRunRegistry::new()),
+        provider,
+        executor: &executor,
+        session_id: id,
+        run_id: &format!("{id}-1"),
+        owner_id: "local",
+        harness_id: "claude",
+        model: None,
+        goal_title,
+        steps: &[goal_title.into()],
+        goal_spec: spec,
+        follow_up_instruction: None,
+        local_repo: None,
+        workspace_root: &dir.join("ws"),
+        data_dir: &dir.join("data"),
+        base_ref: "main",
+        repo_slug: RepoSlug::parse(&format!("local/{id}")).unwrap(),
+        secrets: ScopedSecretGrant::default(),
+        extra_redaction_values: vec![],
+        export_max_bytes: 0,
+        pinned_base_image: None,
+        registry_lookup: None,
+        resume_from: None,
+        db: None,
+        delivery: None,
+    })
+    .unwrap()
+}
+
+fn live_resources(max_wall_clock_secs: u64) -> AutoResourceRequest {
+    AutoResourceRequest {
+        cpus: 2,
+        memory_mib: 2048,
+        disk_gib: 10,
+        gpu: None,
+        max_wall_clock_secs,
     }
-    let dir = tempfile::tempdir().unwrap();
-    let provider = Arc::new(MicrosandboxProvider::from_env(read_env, "auto-live-ml"));
-    let registry = Arc::new(AutoRunRegistry::new());
+}
 
-    let spec = AutoGoalSpec {
-        goal_kind: AutoGoalKind::MlModel,
-        deliverables: vec![
-            AutoDeliverable {
-                id: "model".into(),
-                kind: DeliverableKind::ModelWeights,
-                path: Some("results/model.pkl".into()),
-                in_git: false,
-            },
-            AutoDeliverable {
-                id: "code".into(),
-                kind: DeliverableKind::Branch,
-                path: None,
-                in_git: true,
-            },
-        ],
-        evidence: vec![AutoEvidenceRequest {
-            id: "metrics".into(),
-            criterion: "Report held-out accuracy on Iris dataset".into(),
-            kinds: vec![EvidenceKind::Metrics],
-            hint: Some("results/metrics.json".into()),
-        }],
-        resources: AutoResourceRequest {
-            cpus: 2,
-            memory_mib: 2048,
-            disk_gib: 10,
-            gpu: None,
-            max_wall_clock_secs: 600,
-        },
-    };
-
-    let script = r#"set -eu
+const SKLEARN_SCRIPT: &str = r#"set -eu
+python3 -m pip --version >/dev/null 2>&1 || (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-pip >/dev/null 2>&1)
 python3 -m pip install --quiet --break-system-packages scikit-learn
 mkdir -p results .bridge/evidence
 python3 - <<'PY'
@@ -114,119 +139,7 @@ with open(".bridge/evidence/manifest.json", "w") as f:
 PY
 "#;
 
-    let executor = DirectExecutor::with_hook(move |ctx| {
-        let out = ctx.run_command(ExecSpec {
-            argv: vec!["sh".into(), "-lc".into(), script.to_string()],
-            env: BTreeMap::new(),
-            workdir: None,
-            timeout: Duration::from_secs(540),
-        })?;
-        assert_eq!(out.exit_code, Some(0), "stderr: {}", out.stderr);
-        Ok(AutoExecOutcome {
-            exit_code: out.exit_code,
-            stdout: out.stdout,
-            stderr: out.stderr,
-            redactions: out.redactions,
-            delegated_steps: 0,
-        })
-    });
-
-    let outcome = execute_auto_run(ExecuteAutoRunParams {
-        registry,
-        provider: provider.clone(),
-        executor: &executor,
-        session_id: "live-ml",
-        run_id: "live-ml-1",
-        owner_id: "local",
-        harness_id: "claude",
-        model: None,
-        goal_title: "Train tiny scikit-learn model",
-        steps: &["Install scikit-learn and train Iris classifier".into()],
-        goal_spec: &spec,
-        follow_up_instruction: None,
-        local_repo: None,
-        workspace_root: &dir.path().join("ws"),
-        data_dir: &dir.path().join("data"),
-        base_ref: "main",
-        repo_slug: RepoSlug::parse("local/live-ml").unwrap(),
-        secrets: ScopedSecretGrant::default(),
-        extra_redaction_values: vec![],
-        export_max_bytes: 0,
-        pinned_base_image: None,
-        registry_lookup: None,
-        resume_from: None,
-        db: None,
-        delivery: None,
-    })
-    .unwrap();
-
-    assert_eq!(outcome.status, AutoRunStatus::Completed);
-    let ledger = outcome.ledger.expect("toolchain ledger");
-    assert!(
-        ledger.entries.iter().any(|e| e.name.eq_ignore_ascii_case("scikit-learn")),
-        "expected scikit-learn in ledger: {:?}",
-        ledger.entries
-    );
-    let evidence = outcome.evidence.expect("evidence bundle");
-    let metrics = evidence
-        .manifest
-        .items
-        .iter()
-        .find(|i| i.request_id == "metrics")
-        .expect("metrics item");
-    assert_eq!(metrics.status, HostEvidenceStatus::Passed);
-    assert_eq!(metrics.files.len(), 1);
-    assert_eq!(metrics.files[0].sha256.len(), 64);
-    assert!(evidence
-        .manifest
-        .deliverables
-        .iter()
-        .any(|d| d.id == "model" && !d.in_git && d.sha256.is_some()));
-    assert!(provider.live_ids().is_empty());
-}
-
-#[test]
-#[ignore = "boots a live microsandbox VM and builds a LaTeX/PDF document (set BRIDGE_FACTORY_LIVE_MSB=1)"]
-fn live_msb_builds_latex_document_and_citation_report() {
-    if !enabled() {
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let provider = Arc::new(MicrosandboxProvider::from_env(read_env, "auto-live-tex"));
-    let registry = Arc::new(AutoRunRegistry::new());
-
-    let spec = AutoGoalSpec {
-        goal_kind: AutoGoalKind::ResearchDocument,
-        deliverables: vec![AutoDeliverable {
-            id: "paper".into(),
-            kind: DeliverableKind::Document,
-            path: Some("paper/paper.pdf".into()),
-            in_git: false,
-        }],
-        evidence: vec![
-            AutoEvidenceRequest {
-                id: "pdf".into(),
-                criterion: "Compiled PDF document".into(),
-                kinds: vec![EvidenceKind::Document],
-                hint: Some("paper/paper.pdf".into()),
-            },
-            AutoEvidenceRequest {
-                id: "citations".into(),
-                criterion: "Verified bibliography / citation report".into(),
-                kinds: vec![EvidenceKind::CitationReport],
-                hint: Some("paper/citations.json".into()),
-            },
-        ],
-        resources: AutoResourceRequest {
-            cpus: 2,
-            memory_mib: 2048,
-            disk_gib: 10,
-            gpu: None,
-            max_wall_clock_secs: 600,
-        },
-    };
-
-    let script = r#"set -eu
+const LATEX_SCRIPT: &str = r#"set -eu
 mkdir -p paper .bridge/evidence
 cat > paper/paper.tex <<'TEX'
 \documentclass{article}
@@ -271,61 +184,72 @@ cat > .bridge/evidence/manifest.json <<'JSON'
 JSON
 "#;
 
-    let executor = DirectExecutor::with_hook(move |ctx| {
-        let out = ctx.run_command(ExecSpec {
-            argv: vec!["sh".into(), "-lc".into(), script.to_string()],
-            env: BTreeMap::new(),
-            workdir: None,
-            timeout: Duration::from_secs(540),
-        })?;
-        assert_eq!(out.exit_code, Some(0), "stderr: {}", out.stderr);
-        Ok(AutoExecOutcome {
-            exit_code: out.exit_code,
-            stdout: out.stdout,
-            stderr: out.stderr,
-            redactions: out.redactions,
-            delegated_steps: 0,
-        })
-    });
+#[test]
+#[ignore = "boots a live microsandbox VM and installs scikit-learn (set BRIDGE_FACTORY_LIVE_MSB=1)"]
+fn live_msb_trains_sklearn_model_and_writes_metrics_evidence() {
+    if !enabled() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Arc::new(MicrosandboxProvider::from_env(read_env, "auto-live-ml"));
+    let spec = AutoGoalSpec {
+        goal_kind: AutoGoalKind::MlModel,
+        deliverables: vec![
+            AutoDeliverable { id: "model".into(), kind: DeliverableKind::ModelWeights, path: Some("results/model.pkl".into()), in_git: false },
+            AutoDeliverable { id: "code".into(), kind: DeliverableKind::Branch, path: None, in_git: true },
+        ],
+        evidence: vec![AutoEvidenceRequest {
+            id: "metrics".into(),
+            criterion: "Report held-out accuracy on Iris dataset".into(),
+            kinds: vec![EvidenceKind::Metrics],
+            hint: Some("results/metrics.json".into()),
+        }],
+        resources: live_resources(600),
+    };
+    let outcome = run_live_script(provider.clone(), dir.path(), "live-ml", "Train tiny scikit-learn model", &spec, SKLEARN_SCRIPT);
+    assert_eq!(outcome.status, AutoRunStatus::Completed);
+    let ledger = outcome.ledger.expect("toolchain ledger");
+    assert!(
+        ledger.entries.iter().any(|e| e.name.eq_ignore_ascii_case("scikit-learn")),
+        "expected scikit-learn in ledger: {:?}",
+        ledger.entries
+    );
+    let evidence = outcome.evidence.expect("evidence bundle");
+    let metrics = evidence.manifest.items.iter().find(|i| i.request_id == "metrics").expect("metrics item");
+    assert_eq!(metrics.status, HostEvidenceStatus::Passed);
+    assert_eq!(metrics.files.len(), 1);
+    assert_eq!(metrics.files[0].sha256.len(), 64);
+    assert!(evidence.manifest.deliverables.iter().any(|d| d.id == "model" && !d.in_git && d.sha256.is_some()));
+    assert!(provider.live_ids().is_empty());
+}
 
-    let outcome = execute_auto_run(ExecuteAutoRunParams {
-        registry,
-        provider: provider.clone(),
-        executor: &executor,
-        session_id: "live-tex",
-        run_id: "live-tex-1",
-        owner_id: "local",
-        harness_id: "claude",
-        model: None,
-        goal_title: "Compile LaTeX document and citation report",
-        steps: &["Install TeX tooling, compile PDF, write citation report".into()],
-        goal_spec: &spec,
-        follow_up_instruction: None,
-        local_repo: None,
-        workspace_root: &dir.path().join("ws"),
-        data_dir: &dir.path().join("data"),
-        base_ref: "main",
-        repo_slug: RepoSlug::parse("local/live-tex").unwrap(),
-        secrets: ScopedSecretGrant::default(),
-        extra_redaction_values: vec![],
-        export_max_bytes: 0,
-        pinned_base_image: None,
-        registry_lookup: None,
-        resume_from: None,
-        db: None,
-        delivery: None,
-    })
-    .unwrap();
-
+#[test]
+#[ignore = "boots a live microsandbox VM and builds a LaTeX/PDF document (set BRIDGE_FACTORY_LIVE_MSB=1)"]
+fn live_msb_builds_latex_document_and_citation_report() {
+    if !enabled() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Arc::new(MicrosandboxProvider::from_env(read_env, "auto-live-tex"));
+    let spec = AutoGoalSpec {
+        goal_kind: AutoGoalKind::ResearchDocument,
+        deliverables: vec![AutoDeliverable {
+            id: "paper".into(),
+            kind: DeliverableKind::Document,
+            path: Some("paper/paper.pdf".into()),
+            in_git: false,
+        }],
+        evidence: vec![
+            AutoEvidenceRequest { id: "pdf".into(), criterion: "Compiled PDF document".into(), kinds: vec![EvidenceKind::Document], hint: Some("paper/paper.pdf".into()) },
+            AutoEvidenceRequest { id: "citations".into(), criterion: "Verified bibliography / citation report".into(), kinds: vec![EvidenceKind::CitationReport], hint: Some("paper/citations.json".into()) },
+        ],
+        resources: live_resources(600),
+    };
+    let outcome = run_live_script(provider.clone(), dir.path(), "live-tex", "Compile LaTeX document and citation report", &spec, LATEX_SCRIPT);
     assert_eq!(outcome.status, AutoRunStatus::Completed);
     let evidence = outcome.evidence.expect("evidence bundle");
     for id in ["pdf", "citations"] {
-        let item = evidence
-            .manifest
-            .items
-            .iter()
-            .find(|i| i.request_id == id)
-            .expect(id);
+        let item = evidence.manifest.items.iter().find(|i| i.request_id == id).expect(id);
         assert_eq!(item.status, HostEvidenceStatus::Passed);
         assert_eq!(item.files.len(), 1);
         assert_eq!(item.files[0].sha256.len(), 64);
@@ -338,6 +262,7 @@ mod harness_e2e {
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
@@ -403,6 +328,15 @@ mod harness_e2e {
             Ok(None)
         }
 
+        fn is_open(
+            &self,
+            _slug: &RepoSlug,
+            _token: &str,
+            _number: u64,
+        ) -> Result<bool, DeliveryError> {
+            Ok(true)
+        }
+
         fn update(
             &self,
             slug: &RepoSlug,
@@ -419,8 +353,7 @@ mod harness_e2e {
     }
 
     fn run_git(cwd: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
-            .current_dir(cwd)
+        let out = crate::git::git_command(cwd)
             .args(args)
             .output()
             .expect("spawn git");
@@ -646,6 +579,82 @@ mod harness_e2e {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn verify_live_feature_outcome(
+        harness_id: &str,
+        expected_ledger_pkg: &str,
+        base_ref: &str,
+        slug: &RepoSlug,
+        push_github: bool,
+        dir: &Path,
+        repo: &Path,
+        bare: &Path,
+        local_pulls: &LocalPulls,
+        secret_values: &[Zeroizing<String>],
+        outcome: &crate::auto::runner::AutoRunOutcome,
+    ) {
+        assert_no_leaked_secrets("stdout", &outcome.exec.stdout, secret_values);
+        assert_no_leaked_secrets("stderr", &outcome.exec.stderr, secret_values);
+
+        let ledger = outcome.ledger.as_ref().expect("toolchain ledger");
+        println!(
+            "ledger entries ({}): {:?}",
+            ledger.entries.len(),
+            ledger.entries.iter().map(|e| format!("{:?}:{}@{}", e.manager, e.name, e.version)).collect::<Vec<_>>()
+        );
+        assert!(
+            ledger.entries.iter().any(|e| e.name.to_ascii_lowercase().contains(&expected_ledger_pkg.to_ascii_lowercase())),
+            "[{harness_id}] expected `{expected_ledger_pkg}` in ledger"
+        );
+        assert_eq!(outcome.status, AutoRunStatus::Completed, "[{harness_id}] status");
+        assert_eq!(outcome.exec.exit_code, Some(0), "[{harness_id}] agent exit code");
+
+        let exported = outcome.exported.as_ref().expect("exported branch");
+        println!("exported branch={} commits={} head={}", exported.branch, exported.commits, exported.head);
+        assert!(exported.commits >= 1, "[{harness_id}] expected >= 1 commit");
+
+        let diff_stat = run_git(repo, &["diff", "--stat", &format!("{base_ref}..{}", exported.head)]);
+        let patch = run_git(repo, &["log", "-p", &format!("{base_ref}..{}", exported.head)]);
+        println!("diff stat:\n{diff_stat}");
+        assert_no_leaked_secrets("git patch", &patch, secret_values);
+
+        let pr = outcome.delivered_pr.as_ref().expect("delivered PR");
+        println!("delivered PR: #{} {} (created={} updated={} branch={})", pr.number, pr.url, pr.created, pr.updated, pr.branch);
+        if push_github {
+            assert!(pr.created || pr.updated, "[{harness_id}] expected created or updated PR");
+            let expected_prefix = format!("https://github.com/{}/{}/pull/", slug.owner(), slug.name());
+            assert!(pr.url.starts_with(&expected_prefix), "[{harness_id}] unexpected PR url: {}", pr.url);
+        } else {
+            let remote_ref = run_git(bare, &["show-ref", &format!("refs/heads/{}", outcome.branch)]);
+            assert!(!remote_ref.is_empty(), "[{harness_id}] branch not pushed to bare remote");
+            let created = local_pulls.created.lock().unwrap();
+            assert_eq!(created.len(), 1);
+            assert_no_leaked_secrets("PR body", &created[0].1, secret_values);
+        }
+
+        let evidence = outcome.evidence.as_ref().expect("evidence bundle");
+        println!("evidence items: {}", evidence.manifest.items.len());
+        for item in &evidence.manifest.items {
+            println!("  item id={} kind={:?} status={:?} files={} summary={:?}", item.request_id, item.kind, item.status, item.files.len(), item.summary);
+            for f in &item.files {
+                assert_eq!(f.sha256.len(), 64);
+                let host_path = dir.join("data").join("auto-artifacts").join(format!("avc-{harness_id}")).join(&f.stored_path);
+                if let Ok(text) = std::fs::read_to_string(&host_path) {
+                    assert_no_leaked_secrets(&f.path, &text, secret_values);
+                }
+            }
+        }
+        assert!(
+            evidence.check_runs.iter().all(|c| !c.required && c.executor == format!("agent:{harness_id}")),
+            "[{harness_id}] non-gating check_runs invariant failed"
+        );
+        let checks = evidence.manifest.items.iter().find(|i| i.request_id == "checks").expect("checks evidence item");
+        assert_eq!(checks.status, HostEvidenceStatus::Passed, "[{harness_id}] checks status");
+        assert!(!checks.files.is_empty(), "[{harness_id}] checks log missing");
+        let report_deliv = evidence.manifest.deliverables.iter().find(|d| d.id == "report").expect("report deliverable");
+        assert!(!report_deliv.in_git && report_deliv.sha256.is_some(), "[{harness_id}] report deliverable not exported");
+    }
+
     fn run_live_feature(
         harness_id: &str,
         model: Option<&str>,
@@ -665,19 +674,12 @@ mod harness_e2e {
         let dir = tempfile::tempdir().unwrap();
         let (repo, bare) = clone_into_temp(dir.path(), &base_ref);
         let provider = Arc::new(MicrosandboxProvider::from_env(read_env, "autolive"));
-        let registry = Arc::new(AutoRunRegistry::new());
         let local_pulls = LocalPulls::default();
-        let github_pulls = if push_github {
-            Some(GithubRest::new().expect("github rest client"))
-        } else {
-            None
-        };
+        let github_pulls = push_github.then(|| GithubRest::new().expect("github rest client"));
         let delivery_token = if push_github {
             let tok = std::env::var(GITHUB_TOKEN_ENV)
                 .or_else(|_| std::env::var("GITHUB_TOKEN"))
-                .unwrap_or_else(|_| {
-                    panic!("{PUSH_GITHUB_ENV}=1 requires {GITHUB_TOKEN_ENV} or GITHUB_TOKEN")
-                });
+                .unwrap_or_else(|_| panic!("{PUSH_GITHUB_ENV}=1 requires {GITHUB_TOKEN_ENV} or GITHUB_TOKEN"));
             assert!(!tok.trim().is_empty(), "GitHub token must not be empty");
             let z = Zeroizing::new(tok.trim().to_string());
             secret_values.push(z.clone());
@@ -685,20 +687,13 @@ mod harness_e2e {
         } else {
             Zeroizing::new("ghp_localbaretesttoken123456".to_string())
         };
-        let push_target = if push_github {
-            PushTarget::github(&slug)
-        } else {
-            PushTarget::local(&bare)
-        };
-        let pulls_ref: &dyn GithubPulls = match github_pulls.as_ref() {
-            Some(gh) => gh,
-            None => &local_pulls,
-        };
+        let push_target = if push_github { PushTarget::github(&slug) } else { PushTarget::local(&bare) };
+        let pulls_ref: &dyn GithubPulls = github_pulls.as_ref().map_or(&local_pulls, |gh| gh);
         let (title, steps, spec) = timer_feature_spec();
 
         let started = std::time::Instant::now();
         let outcome = execute_auto_run(ExecuteAutoRunParams {
-            registry,
+            registry: Arc::new(AutoRunRegistry::new()),
             provider: provider.clone(),
             executor,
             session_id: &format!("live-{harness_id}"),
@@ -734,125 +729,20 @@ mod harness_e2e {
             }),
         })
         .unwrap_or_else(|err| panic!("[{harness_id}] execute_auto_run error: {err}"));
-        let elapsed = started.elapsed().as_secs();
 
         println!(
-            "=== [{harness_id}] elapsed={elapsed}s status={:?} exit={:?} redactions={} ===",
-            outcome.status, outcome.exec.exit_code, outcome.exec.redactions
+            "=== [{harness_id}] elapsed={}s status={:?} exit={:?} redactions={} ===",
+            started.elapsed().as_secs(), outcome.status, outcome.exec.exit_code, outcome.exec.redactions
         );
         println!("--- stdout tail ---\n{}", tail(&outcome.exec.stdout, 1200));
         if !outcome.exec.stderr.trim().is_empty() {
             println!("--- stderr tail ---\n{}", tail(&outcome.exec.stderr, 800));
         }
-
-        assert_no_leaked_secrets("stdout", &outcome.exec.stdout, &secret_values);
-        assert_no_leaked_secrets("stderr", &outcome.exec.stderr, &secret_values);
         assert!(provider.live_ids().is_empty(), "[{harness_id}] leaked live VM");
-
-        let ledger = outcome.ledger.as_ref().expect("toolchain ledger");
-        println!(
-            "ledger entries ({}): {:?}",
-            ledger.entries.len(),
-            ledger
-                .entries
-                .iter()
-                .map(|e| format!("{:?}:{}@{}", e.manager, e.name, e.version))
-                .collect::<Vec<_>>()
+        verify_live_feature_outcome(
+            harness_id, expected_ledger_pkg, &base_ref, &slug, push_github,
+            dir.path(), &repo, &bare, &local_pulls, &secret_values, &outcome,
         );
-        assert!(
-            ledger
-                .entries
-                .iter()
-                .any(|e| e.name.to_ascii_lowercase().contains(&expected_ledger_pkg.to_ascii_lowercase())),
-            "[{harness_id}] expected `{expected_ledger_pkg}` in ledger"
-        );
-
-        assert_eq!(outcome.status, AutoRunStatus::Completed, "[{harness_id}] status");
-        assert_eq!(outcome.exec.exit_code, Some(0), "[{harness_id}] agent exit code");
-
-        let exported = outcome.exported.as_ref().expect("exported branch");
-        println!(
-            "exported branch={} commits={} head={}",
-            exported.branch, exported.commits, exported.head
-        );
-        assert!(exported.commits >= 1, "[{harness_id}] expected >= 1 commit");
-
-        let diff_stat = run_git(&repo, &["diff", "--stat", &format!("{base_ref}..{}", exported.head)]);
-        let patch = run_git(&repo, &["log", "-p", &format!("{base_ref}..{}", exported.head)]);
-        println!("diff stat:\n{diff_stat}");
-        assert_no_leaked_secrets("git patch", &patch, &secret_values);
-
-        let pr = outcome.delivered_pr.as_ref().expect("delivered PR");
-        println!(
-            "delivered PR: #{} {} (created={} updated={} branch={})",
-            pr.number, pr.url, pr.created, pr.updated, pr.branch
-        );
-        if push_github {
-            assert!(
-                pr.created || pr.updated,
-                "[{harness_id}] expected created or updated PR"
-            );
-            let expected_prefix =
-                format!("https://github.com/{}/{}/pull/", slug.owner(), slug.name());
-            assert!(
-                pr.url.starts_with(&expected_prefix),
-                "[{harness_id}] unexpected PR url: {}",
-                pr.url
-            );
-        } else {
-            let remote_ref = run_git(&bare, &["show-ref", &format!("refs/heads/{}", outcome.branch)]);
-            assert!(!remote_ref.is_empty(), "[{harness_id}] branch not pushed to bare remote");
-            let created = local_pulls.created.lock().unwrap();
-            assert_eq!(created.len(), 1);
-            assert_no_leaked_secrets("PR body", &created[0].1, &secret_values);
-        }
-
-        let evidence = outcome.evidence.as_ref().expect("evidence bundle");
-        println!("evidence items: {}", evidence.manifest.items.len());
-        for item in &evidence.manifest.items {
-            println!(
-                "  item id={} kind={:?} status={:?} files={} summary={:?}",
-                item.request_id,
-                item.kind,
-                item.status,
-                item.files.len(),
-                item.summary
-            );
-            for f in &item.files {
-                assert_eq!(f.sha256.len(), 64);
-                let host_path = dir
-                    .path()
-                    .join("data")
-                    .join("auto-artifacts")
-                    .join(format!("avc-{harness_id}"))
-                    .join(&f.stored_path);
-                if let Ok(text) = std::fs::read_to_string(&host_path) {
-                    assert_no_leaked_secrets(&f.path, &text, &secret_values);
-                }
-            }
-        }
-        assert!(
-            evidence
-                .check_runs
-                .iter()
-                .all(|c| !c.required && c.executor == format!("agent:{harness_id}")),
-            "[{harness_id}] non-gating check_runs invariant failed"
-        );
-        let checks = evidence
-            .manifest
-            .items
-            .iter()
-            .find(|i| i.request_id == "checks")
-            .expect("checks evidence item");
-        assert_eq!(checks.status, HostEvidenceStatus::Passed, "[{harness_id}] checks status");
-        assert!(!checks.files.is_empty(), "[{harness_id}] checks log missing");
-        let report_deliv = evidence
-            .manifest
-            .deliverables
-            .iter()
-            .find(|d| d.id == "report")
-            .expect("report deliverable");
-        assert!(!report_deliv.in_git && report_deliv.sha256.is_some(), "[{harness_id}] report deliverable not exported");
     }
 
     #[test]
@@ -1019,5 +909,129 @@ mod harness_e2e {
             Some(0),
             "unauthenticated agy -p must exit non-zero cleanly"
         );
+        assert_eq!(
+            outcome.status,
+            AutoRunStatus::Failed,
+            "non-zero exit with zero deliverables must record Failed"
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_probe_step(
+        provider: Arc<MicrosandboxProvider>,
+        ws_root: &Path,
+        data_dir: &Path,
+        spec: &AutoGoalSpec,
+        session_id: &str,
+        run_id: &str,
+        follow_up: Option<&str>,
+        resume_from: Option<&crate::auto_run::AutoRunRecord>,
+        cmd: &'static str,
+        timeout_secs: u64,
+        expect_zero: bool,
+    ) -> crate::auto::runner::AutoRunOutcome {
+        let exec = DirectExecutor::with_hook(move |ctx| {
+            let out = ctx.run_command(ExecSpec {
+                argv: vec!["sh".into(), "-lc".into(), cmd.into()],
+                env: BTreeMap::new(),
+                workdir: None,
+                timeout: Duration::from_secs(timeout_secs),
+            })?;
+            if expect_zero {
+                assert_eq!(out.exit_code, Some(0), "stderr: {}", out.stderr);
+            }
+            Ok(AutoExecOutcome {
+                exit_code: out.exit_code,
+                stdout: out.stdout,
+                stderr: out.stderr,
+                redactions: 0,
+                delegated_steps: 0,
+            })
+        });
+        execute_auto_run(ExecuteAutoRunParams {
+            registry: Arc::new(AutoRunRegistry::new()),
+            provider,
+            executor: &exec,
+            session_id,
+            run_id,
+            owner_id: "local",
+            harness_id: "claude",
+            model: None,
+            goal_title: "Probe auto run",
+            steps: &[],
+            goal_spec: spec,
+            follow_up_instruction: follow_up,
+            local_repo: None,
+            workspace_root: ws_root,
+            data_dir,
+            base_ref: "main",
+            repo_slug: RepoSlug::parse("local/probe").unwrap(),
+            secrets: ScopedSecretGrant::default(),
+            extra_redaction_values: vec![],
+            export_max_bytes: 0,
+            pinned_base_image: None,
+            registry_lookup: None,
+            resume_from,
+            db: None,
+            delivery: None,
+        })
+        .expect(run_id)
+    }
+
+    #[test]
+    #[ignore = "boots live msb VMs to verify follow-up resume preserves commits, .bridge/ is excluded, and wall-clock overrun reports TimedOut (set BRIDGE_FACTORY_LIVE_MSB=1)"]
+    fn live_msb_resume_preserves_commits_and_timeout_reports_timed_out() {
+        if !enabled() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let provider = Arc::new(MicrosandboxProvider::from_env(read_env, "auto-live-probes"));
+        let ws_root = dir.path().join("ws");
+        let data_dir = dir.path().join("data");
+        let spec = AutoGoalSpec {
+            goal_kind: AutoGoalKind::CodeChange,
+            deliverables: vec![AutoDeliverable {
+                id: "code".into(),
+                kind: DeliverableKind::Branch,
+                path: None,
+                in_git: true,
+            }],
+            evidence: vec![],
+            resources: AutoResourceRequest {
+                cpus: 2,
+                memory_mib: 2048,
+                disk_gib: 10,
+                gpu: None,
+                max_wall_clock_secs: 120,
+            },
+        };
+
+        let run1 = run_probe_step(
+            provider.clone(), &ws_root, &data_dir, &spec, "live-resume", "live-resume-1", None, None,
+            "set -eu; mkdir -p .bridge/evidence; echo '{\"items\":[]}' > .bridge/evidence/manifest.json; echo v1 > one.txt; git add -A && git commit -m 'feat: one'",
+            60, true,
+        );
+        assert_eq!(run1.status, AutoRunStatus::Completed);
+        assert!(run1.record.snapshot_digest.is_none(), "msb must not store fake snapshot_digest");
+        let files_run1 = run_git(&run1.repo_path, &["show", "--stat", "--name-only", run1.record.head_sha.as_deref().unwrap()]);
+        assert!(files_run1.contains("one.txt") && !files_run1.contains(".bridge/"), "unexpected run1 files: {files_run1}");
+
+        let run2 = run_probe_step(
+            provider.clone(), &ws_root, &data_dir, &spec, "live-resume", "live-resume-2", Some("Add two.txt"), Some(&run1.record),
+            "set -eu; test -f one.txt; echo v2 > two.txt; git add two.txt && git commit -m 'feat: two'",
+            60, true,
+        );
+        assert_eq!(run2.status, AutoRunStatus::Completed);
+        let log = run_git(&run2.repo_path, &["log", "--oneline", &format!("main..{}", run2.record.head_sha.as_deref().unwrap())]);
+        assert!(log.contains("feat: one") && log.contains("feat: two"), "expected both commits: {log}");
+
+        let mut short_spec = spec;
+        short_spec.resources.max_wall_clock_secs = 15;
+        let run_to = run_probe_step(
+            provider.clone(), &ws_root, &data_dir, &short_spec, "live-timeout", "live-timeout-1", None, None,
+            "sleep 120", 120, false,
+        );
+        assert_eq!(run_to.status, AutoRunStatus::TimedOut, "host wall clock must fire TimedOut before VM hard-stop");
+        assert!(provider.live_ids().is_empty(), "leaked live VM");
     }
 }

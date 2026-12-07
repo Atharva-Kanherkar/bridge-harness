@@ -229,12 +229,82 @@ pub fn collect_evidence(
     };
 
     let mut notes = Vec::new();
-    let parsed_manifest = match provider.collect_artifacts(handle, &[AGENT_MANIFEST_PATH.to_string()]) {
+    let parsed_manifest = read_agent_manifest(provider, handle, params.redactor, &mut notes);
+    let mut items = collect_manifest_items(
+        provider,
+        handle,
+        parsed_manifest,
+        &bundle_dir,
+        params,
+        export_max_bytes,
+    );
+
+    // Always append the toolchain ledger item recorded from VM inventory snapshots.
+    let ledger_summary = format!(
+        "{} toolchain package/binary change(s) recorded by VM inventory diff",
+        params.ledger.entries.len()
+    );
+    items.push(HostEvidenceItem {
+        request_id: "toolchain-ledger".to_string(),
+        kind: EvidenceKind::ToolchainLedger,
+        status: HostEvidenceStatus::Passed,
+        summary: Some(ledger_summary),
+        command: None,
+        files: vec![ledger_file],
+        note: None,
+    });
+
+    // Record deliverables; reuse any file already collected as evidence to avoid duplicate disk copies.
+    let deliverables = collect_deliverables(
+        provider,
+        handle,
+        &bundle_dir,
+        &items,
+        params,
+        export_max_bytes,
+    );
+
+    let manifest = HostEvidenceManifest {
+        run_id: params.run_id.to_string(),
+        base: params.base.to_string(),
+        head: params.head.to_string(),
+        sandbox_digest: handle.sandbox_digest.clone(),
+        ledger_digest: params.ledger.digest.clone(),
+        reported_by: REPORTED_BY_AGENT.to_string(),
+        items,
+        deliverables,
+        notes,
+    };
+
+    let manifest_json = canonical_json(&serde_json::to_value(&manifest).unwrap_or_default());
+    let manifest_sha256 = sha256_hex(manifest_json.as_bytes());
+    let manifest_path = bundle_dir.join(HOST_MANIFEST_NAME);
+    std::fs::write(&manifest_path, manifest_json.as_bytes())
+        .map_err(|error| SandboxError::Runtime(format!("write {}: {error}", manifest_path.display())))?;
+
+    let check_runs = manifest_to_check_runs(&manifest, params.harness_id);
+
+    Ok(EvidenceCollectionResult {
+        bundle_dir,
+        manifest_path,
+        manifest_sha256,
+        manifest,
+        check_runs,
+    })
+}
+
+fn read_agent_manifest(
+    provider: &dyn SandboxProvider,
+    handle: &SandboxHandle,
+    redactor: &Redactor,
+    notes: &mut Vec<String>,
+) -> Option<AgentEvidenceManifest> {
+    match provider.collect_artifacts(handle, &[AGENT_MANIFEST_PATH.to_string()]) {
         Ok(arts) => match arts.into_iter().next() {
             Some(art) => match serde_json::from_slice::<AgentEvidenceManifest>(&art.bytes) {
                 Ok(manifest) => {
                     if let Some(agent_note) = manifest.notes.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        let (scrubbed, _) = params.redactor.text(agent_note);
+                        let (scrubbed, _) = redactor.text(agent_note);
                         notes.push(scrubbed);
                     }
                     Some(manifest)
@@ -253,11 +323,19 @@ pub fn collect_evidence(
             notes.push(format!("Could not read `{AGENT_MANIFEST_PATH}`: {error}"));
             None
         }
-    };
+    }
+}
 
+fn collect_manifest_items(
+    provider: &dyn SandboxProvider,
+    handle: &SandboxHandle,
+    parsed_manifest: Option<AgentEvidenceManifest>,
+    bundle_dir: &Path,
+    params: &CollectEvidenceParams<'_>,
+    export_max_bytes: u64,
+) -> Vec<HostEvidenceItem> {
     let mut items = Vec::new();
     let mut addressed: BTreeSet<String> = BTreeSet::new();
-
     if let Some(agent_manifest) = parsed_manifest {
         for raw_item in agent_manifest.items {
             let req_id = raw_item.request_id.trim().to_string();
@@ -280,17 +358,8 @@ pub fn collect_evidence(
             let mut collected_files = Vec::new();
             let mut item_notes = Vec::new();
             let mut missing_or_refused = 0usize;
-
             for rel in &raw_item.paths {
-                match fetch_workspace_file(
-                    provider,
-                    handle,
-                    rel,
-                    &bundle_dir,
-                    "files",
-                    params.redactor,
-                    export_max_bytes,
-                ) {
+                match fetch_workspace_file(provider, handle, rel, bundle_dir, "files", params.redactor, export_max_bytes) {
                     Ok(mut fetched) => collected_files.append(&mut fetched),
                     Err(reason) => {
                         missing_or_refused += 1;
@@ -298,19 +367,12 @@ pub fn collect_evidence(
                     }
                 }
             }
-
             let status = match raw_item.status {
                 AgentEvidenceStatus::Failed => HostEvidenceStatus::Failed,
                 AgentEvidenceStatus::NotRun => HostEvidenceStatus::NotRun,
-                AgentEvidenceStatus::Passed => {
-                    if missing_or_refused > 0 {
-                        HostEvidenceStatus::NotProvided
-                    } else {
-                        HostEvidenceStatus::Passed
-                    }
-                }
+                AgentEvidenceStatus::Passed if missing_or_refused > 0 => HostEvidenceStatus::NotProvided,
+                AgentEvidenceStatus::Passed => HostEvidenceStatus::Passed,
             };
-
             items.push(HostEvidenceItem {
                 request_id: if req_id.is_empty() { "unnamed".to_string() } else { req_id },
                 kind: raw_item.kind,
@@ -322,8 +384,6 @@ pub fn collect_evidence(
             });
         }
     }
-
-    // Any planned AutoEvidenceRequest not addressed becomes `not_provided`.
     for req in &params.goal_spec.evidence {
         if addressed.contains(&req.id) {
             continue;
@@ -338,23 +398,17 @@ pub fn collect_evidence(
             note: Some("Not addressed in agent evidence manifest.".to_string()),
         });
     }
+    items
+}
 
-    // Always append the host-collected toolchain ledger item.
-    let ledger_summary = format!(
-        "{} toolchain package/binary change(s) recorded by host inventory diff",
-        params.ledger.entries.len()
-    );
-    items.push(HostEvidenceItem {
-        request_id: "toolchain-ledger".to_string(),
-        kind: EvidenceKind::ToolchainLedger,
-        status: HostEvidenceStatus::Passed,
-        summary: Some(ledger_summary),
-        command: None,
-        files: vec![ledger_file],
-        note: None,
-    });
-
-    // Record deliverables; export `in_git == false` deliverables outside git by digest.
+fn collect_deliverables(
+    provider: &dyn SandboxProvider,
+    handle: &SandboxHandle,
+    bundle_dir: &Path,
+    items: &[HostEvidenceItem],
+    params: &CollectEvidenceParams<'_>,
+    export_max_bytes: u64,
+) -> Vec<HostDeliverableRecord> {
     let mut deliverables = Vec::with_capacity(params.goal_spec.deliverables.len());
     for deliv in &params.goal_spec.deliverables {
         if deliv.in_git {
@@ -383,22 +437,24 @@ pub fn collect_evidence(
             });
             continue;
         };
-        match fetch_workspace_file(
-            provider,
-            handle,
-            rel,
-            &bundle_dir,
-            "deliverables",
-            params.redactor,
-            export_max_bytes,
-        ) {
+        if let Some(existing) = items.iter().flat_map(|item| item.files.iter()).find(|file| file.path == rel) {
+            deliverables.push(HostDeliverableRecord {
+                id: deliv.id.clone(),
+                kind: deliv.kind,
+                path: Some(rel.to_string()),
+                in_git: false,
+                stored_path: Some(existing.stored_path.clone()),
+                sha256: Some(existing.sha256.clone()),
+                bytes: Some(existing.bytes),
+                note: None,
+            });
+            continue;
+        }
+        match fetch_workspace_file(provider, handle, rel, bundle_dir, "deliverables", params.redactor, export_max_bytes) {
             Ok(fetched) if !fetched.is_empty() => {
                 let first = &fetched[0];
-                let note = if fetched.len() > 1 {
-                    Some(format!("Exported {} files under deliverables/{rel}", fetched.len()))
-                } else {
-                    None
-                };
+                let note = (fetched.len() > 1)
+                    .then(|| format!("Exported {} files under deliverables/{rel}", fetched.len()));
                 deliverables.push(HostDeliverableRecord {
                     id: deliv.id.clone(),
                     kind: deliv.kind,
@@ -432,34 +488,7 @@ pub fn collect_evidence(
             }),
         }
     }
-
-    let manifest = HostEvidenceManifest {
-        run_id: params.run_id.to_string(),
-        base: params.base.to_string(),
-        head: params.head.to_string(),
-        sandbox_digest: handle.sandbox_digest.clone(),
-        ledger_digest: params.ledger.digest.clone(),
-        reported_by: REPORTED_BY_AGENT.to_string(),
-        items,
-        deliverables,
-        notes,
-    };
-
-    let manifest_json = canonical_json(&serde_json::to_value(&manifest).unwrap_or_default());
-    let manifest_sha256 = sha256_hex(manifest_json.as_bytes());
-    let manifest_path = bundle_dir.join(HOST_MANIFEST_NAME);
-    std::fs::write(&manifest_path, manifest_json.as_bytes())
-        .map_err(|error| SandboxError::Runtime(format!("write {}: {error}", manifest_path.display())))?;
-
-    let check_runs = manifest_to_check_runs(&manifest, params.harness_id);
-
-    Ok(EvidenceCollectionResult {
-        bundle_dir,
-        manifest_path,
-        manifest_sha256,
-        manifest,
-        check_runs,
-    })
+    deliverables
 }
 
 fn fetch_workspace_file(

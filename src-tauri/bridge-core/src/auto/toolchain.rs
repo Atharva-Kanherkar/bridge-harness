@@ -466,6 +466,42 @@ fn matches_observed(entry_name: &str, obs: &ObservedInstall) -> bool {
     false
 }
 
+fn apply_observed_installs(
+    name: &str,
+    observed: &[ObservedInstall],
+    matched_piped: &mut BTreeSet<usize>,
+    source: &mut Option<String>,
+    overwrite_source: bool,
+    flags: &mut Vec<ToolchainFlag>,
+) {
+    for (idx, obs) in observed.iter().enumerate() {
+        if !matches_observed(name, obs) {
+            continue;
+        }
+        match obs.kind {
+            ObservedInstallKind::RawUrl => {
+                if let Some(url) = &obs.url {
+                    if overwrite_source || source.is_none() {
+                        *source = Some(url.clone());
+                    }
+                    flags.push(ToolchainFlag::RawUrlInstall { url: url.clone() });
+                }
+            }
+            ObservedInstallKind::PipedShell => {
+                matched_piped.insert(idx);
+                if let Some(url) = &obs.url {
+                    if overwrite_source || source.is_none() {
+                        *source = Some(url.clone());
+                    }
+                }
+                flags.push(ToolchainFlag::PipedShellInstall {
+                    command: obs.command.clone(),
+                });
+            }
+        }
+    }
+}
+
 /// Computes the canonical [`ToolchainLedger`] representing packages and `PATH`
 /// executables added or changed between `base` and `after`.
 ///
@@ -491,41 +527,18 @@ pub fn diff_inventories(
 
         let mut flags = Vec::new();
         let mut resolved_source = source.clone();
-
-        if let Some(src) = source {
-            if src.starts_with("http://") || src.starts_with("https://") {
-                flags.push(ToolchainFlag::RawUrlInstall { url: src.clone() });
-            }
+        if let Some(src) = source
+            .as_ref()
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+        {
+            flags.push(ToolchainFlag::RawUrlInstall { url: src.clone() });
         }
-
-        for (idx, obs) in observed.iter().enumerate() {
-            if matches_observed(name, obs) {
-                match obs.kind {
-                    ObservedInstallKind::RawUrl => {
-                        if let Some(url) = &obs.url {
-                            resolved_source.get_or_insert_with(|| url.clone());
-                            flags.push(ToolchainFlag::RawUrlInstall { url: url.clone() });
-                        }
-                    }
-                    ObservedInstallKind::PipedShell => {
-                        matched_piped.insert(idx);
-                        if let Some(url) = &obs.url {
-                            resolved_source.get_or_insert_with(|| url.clone());
-                        }
-                        flags.push(ToolchainFlag::PipedShellInstall { command: obs.command.clone() });
-                    }
-                }
-            }
-        }
-
+        apply_observed_installs(name, observed, &mut matched_piped, &mut resolved_source, false, &mut flags);
         if manager.has_public_registry() {
-            if let Some(lookup) = registry {
-                if let Some(meta) = lookup.lookup(*manager, name, version) {
-                    apply_registry_flags(&meta, run_time, &mut flags);
-                }
+            if let Some(meta) = registry.and_then(|l| l.lookup(*manager, name, version)) {
+                apply_registry_flags(&meta, run_time, &mut flags);
             }
         }
-
         entries.push(ToolchainEntry {
             manager: *manager,
             name: name.clone(),
@@ -545,28 +558,9 @@ pub fn diff_inventories(
         if !changed {
             continue;
         }
-
         let mut flags = Vec::new();
         let mut source = Some(full_path.clone());
-        for (idx, obs) in observed.iter().enumerate() {
-            if matches_observed(name, obs) {
-                match obs.kind {
-                    ObservedInstallKind::RawUrl => {
-                        if let Some(url) = &obs.url {
-                            source = Some(url.clone());
-                            flags.push(ToolchainFlag::RawUrlInstall { url: url.clone() });
-                        }
-                    }
-                    ObservedInstallKind::PipedShell => {
-                        matched_piped.insert(idx);
-                        if let Some(url) = &obs.url {
-                            source = Some(url.clone());
-                        }
-                        flags.push(ToolchainFlag::PipedShellInstall { command: obs.command.clone() });
-                    }
-                }
-            }
-        }
+        apply_observed_installs(name, observed, &mut matched_piped, &mut source, true, &mut flags);
         new_path_indices.push(entries.len());
         entries.push(ToolchainEntry {
             manager: PackageManager::Path,

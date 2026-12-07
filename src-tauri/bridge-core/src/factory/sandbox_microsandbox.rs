@@ -57,6 +57,10 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(600);
 const CREATE_TIMEOUT: Duration = Duration::from_secs(900);
 /// Extra time Bridge waits past a command's own timeout for msb to report it.
 const EXEC_GRACE: Duration = Duration::from_secs(30);
+/// Headroom added to `max_wall_clock_secs` when computing `msb create --max-duration`
+/// so the host wall-clock deadline fires before the VM is hard-killed and post-run
+/// evidence/branch export can finish cleanly.
+pub const MSB_DURATION_MARGIN_SECS: u64 = 300;
 /// A label on every Factory VM, so they can be found after a crash.
 pub const MSB_LABEL: &str = "bridge-factory";
 
@@ -693,7 +697,13 @@ impl SandboxProvider for MicrosandboxProvider {
         };
         let cpus = task.resources.as_ref().map_or(self.config.cpus, |res| res.cpus);
         let memory = task.resources.as_ref().map_or_else(|| self.config.memory.clone(), |res| format!("{}M", res.memory_mib));
-        let max_duration = task.resources.as_ref().map_or_else(|| self.config.max_duration.clone(), |res| format!("{}s", res.max_wall_clock_secs));
+        // Reserve headroom beyond the host wall-clock budget for VM seeding and
+        // post-run inventory, branch export, and evidence collection so the VM
+        // is never hard-killed before the host deadline fires.
+        let max_duration = task.resources.as_ref().map_or_else(
+            || self.config.max_duration.clone(),
+            |res| format!("{}s", res.max_wall_clock_secs.saturating_add(MSB_DURATION_MARGIN_SECS)),
+        );
         let mut args = vec![
             "create".to_string(),
             "--name".into(),

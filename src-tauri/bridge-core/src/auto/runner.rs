@@ -43,8 +43,8 @@ use crate::factory::egress::EgressPolicy;
 use crate::factory::git_tokens::{RepoSlug, TaskBranch, AUTO_BRANCH_PREFIX};
 use crate::factory::sandbox::{
     run_process, ExecOutput, ExecSpec, ExportedBranch, PreflightReport, PreflightRequest, Redactor,
-    SandboxError, SandboxHandle, SandboxProvider, ScopedSecretGrant, SnapshotHandle, SnapshotKey,
-    TaskSpec,
+    SandboxError, SandboxHandle, SandboxProvider, SandboxProviderKind, ScopedSecretGrant,
+    SnapshotHandle, SnapshotKey, TaskSpec,
 };
 use crate::github_surface::{GithubRepository, Mergeability, PullRequestBrief, PullRequestState};
 use crate::runtime::BridgeCore;
@@ -188,18 +188,22 @@ impl AutoRunRegistry {
         }
     }
 
-    /// Cancels the active Auto run for `session_id`, invoking its sandbox
-    /// teardown callback immediately and releasing the session lock.
+    /// Cancels the active Auto run for `session_id` and invokes its sandbox
+    /// teardown callback immediately. The session lock entry stays registered
+    /// until the running thread drops its [`AutoRunGuard`], preventing a second
+    /// run from starting while the cancelled run unwinds.
     pub fn cancel(&self, session_id: &str) -> bool {
         let teardown = {
             let mut map = self
                 .active
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(mut entry) = map.remove(session_id) else {
+            let Some(entry) = map.get_mut(session_id) else {
                 return false;
             };
-            entry.cancel_flag.store(true, Ordering::SeqCst);
+            if entry.cancel_flag.swap(true, Ordering::SeqCst) {
+                return false;
+            }
             entry.teardown_cb.take()
         };
         if let Some(cb) = teardown {
@@ -240,7 +244,7 @@ impl TeardownGuard {
         let torn_down = Arc::clone(&self.torn_down);
         Box::new(move || {
             if !torn_down.swap(true, Ordering::SeqCst) {
-                let _ = provider.teardown(&handle);
+                provider.teardown(&handle).ok();
             }
         })
     }
@@ -256,7 +260,7 @@ impl TeardownGuard {
 impl Drop for TeardownGuard {
     fn drop(&mut self) {
         if !self.torn_down.swap(true, Ordering::SeqCst) {
-            let _ = self.provider.teardown(&self.handle);
+            self.provider.teardown(&self.handle).ok();
         }
     }
 }
@@ -265,6 +269,7 @@ impl Drop for TeardownGuard {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoRunStatus {
     Completed,
+    Failed,
     TimedOut,
     Cancelled,
 }
@@ -273,6 +278,7 @@ impl AutoRunStatus {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Completed => "completed",
+            Self::Failed => "failed",
             Self::TimedOut => "timed_out",
             Self::Cancelled => "cancelled",
         }
@@ -905,235 +911,212 @@ fn sanitize_branch_suffix(raw: &str) -> String {
     }
 }
 
-/// Runs an approved Auto goal end to end inside a sandbox.
-pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutcome, SandboxError> {
-    let guard = params.registry.acquire(params.session_id, params.run_id)?;
+struct ResolvedRunTarget {
+    repo_path: PathBuf,
+    is_local_only: bool,
+    branch: TaskBranch,
+    /// Original PR base branch/ref preserved across resumes.
+    base_ref: String,
+    /// Commit or ref used to seed the sandbox VM (`prior.head_sha` when resuming).
+    seed_ref: String,
+    prior_head_sha: Option<String>,
+    prior_snapshot: Option<SnapshotHandle>,
+    existing_pr_number: Option<u64>,
+}
 
-    // Preflight capability/resource check strictly BEFORE prepare().
-    preflight_provider_resources(params.provider.as_ref(), &params.goal_spec.resources)?;
-
-    // Determine branch, repository, cached snapshot, and existing PR number.
-    let (repo_path, is_local_only, branch, base_ref, prior_snapshot, existing_pr_number) =
-        if let Some(prior) = params.resume_from {
-            if let Some(db) = params.db {
-                // Transition completed Auto session back to running when resuming.
-                let _ = auto_run::resume_completed_run(db, params.session_id);
-            }
-            let branch = TaskBranch::new(&prior.branch)
-                .map_err(|err| SandboxError::invalid("invalid_branch", err.to_string()))?;
-            let prior_repo = PathBuf::from(&prior.repo_path);
-            let local_only = params.local_repo.is_none() && params.delivery.is_none();
-            let snap = prior.snapshot_digest.as_ref().map(|digest| SnapshotHandle {
-                key_digest: digest.clone(),
-                image: format!("bridge-auto:{digest}"),
-                image_id: format!("sha256:{digest}"),
-                hit: true,
-            });
-            (
-                prior_repo,
-                local_only,
-                branch,
-                prior.base_ref.clone(),
-                snap,
-                prior.pr_number,
-            )
-        } else {
-            let (repo_path, local_only) = bootstrap_local_repo_if_needed(
-                params.local_repo.clone(),
-                params.workspace_root,
-                params.run_id,
-            )?;
-            let branch_name = format!(
-                "{AUTO_BRANCH_PREFIX}{}",
-                sanitize_branch_suffix(params.run_id)
-            );
-            let branch = TaskBranch::new(&branch_name)
-                .map_err(|err| SandboxError::invalid("invalid_branch", err.to_string()))?;
-            (
-                repo_path,
-                local_only,
-                branch,
-                params.base_ref.to_string(),
-                None,
-                None,
-            )
-        };
-
-    let redactor = build_redactor(&params);
-    let wall_clock_secs = params.goal_spec.resources.max_wall_clock_secs.max(1);
-    let task = TaskSpec {
-        owner_id: params.owner_id.to_string(),
-        org_id: None,
-        run_id: params.run_id.to_string(),
-        task_id: params.session_id.to_string(),
-        repo: params.repo_slug.clone(),
-        base_ref: base_ref.clone(),
-        branch: branch.clone(),
-        snapshot: prior_snapshot,
-        local_repo: Some(repo_path.clone()),
-        resources: Some(params.goal_spec.resources.clone()),
-    };
-
-    let handle = params
-        .provider
-        .prepare(&task, &EgressPolicy::guardrail(), &params.secrets)?;
-    let teardown = TeardownGuard::new(Arc::clone(&params.provider), handle.clone());
-    guard.attach_teardown(teardown.cancel_callback());
-
-    let started_at = Utc::now().to_rfc3339();
-    let deadline = Instant::now() + Duration::from_secs(wall_clock_secs);
-
-    let base_inventory = if guard.is_cancelled() {
-        ToolchainInventory::default()
-    } else {
-        capture_inventory(params.provider.as_ref(), &handle)
-    };
-
-    let prompt = build_sandbox_prompt(
-        params.goal_title,
-        params.steps,
-        params.goal_spec,
-        params.follow_up_instruction,
-        wall_clock_secs,
-    );
-    let mut exec_ctx = AutoExecContext {
-        provider: params.provider.as_ref(),
-        handle: &handle,
-        goal_title: params.goal_title,
-        steps: params.steps,
-        goal_spec: params.goal_spec,
-        harness_id: params.harness_id,
-        model: params.model,
-        prompt,
-        cancel_flag: guard.cancel_flag(),
-        deadline,
-        observed_commands: Vec::new(),
-        timed_out: false,
-        cancelled: false,
-        redactor: &redactor,
-    };
-
-    let exec_outcome = if guard.is_cancelled() {
-        AutoExecOutcome::default()
-    } else {
-        params.executor.execute(&mut exec_ctx)?
-    };
-
-    if exec_ctx.was_cancelled() || guard.is_cancelled() {
-        let _ = teardown.teardown_now();
-        let now = Utc::now().to_rfc3339();
-        let record = AutoRunRecord {
-            run_id: params.run_id.to_string(),
-            session_id: params.session_id.to_string(),
-            branch: branch.as_str().to_string(),
-            base_ref: base_ref.clone(),
-            head_sha: None,
-            repo_path: repo_path.to_string_lossy().to_string(),
-            snapshot_digest: params
-                .resume_from
-                .and_then(|r| r.snapshot_digest.clone()),
-            ledger_digest: None,
-            manifest_path: None,
-            pr_number: existing_pr_number,
-            pr_url: params.resume_from.and_then(|r| r.pr_url.clone()),
-            status: AutoRunStatus::Cancelled.as_str().to_string(),
-            created_at: started_at,
-            updated_at: now,
-        };
+fn resolve_run_target(params: &ExecuteAutoRunParams<'_>) -> Result<ResolvedRunTarget, SandboxError> {
+    if let Some(prior) = params.resume_from {
         if let Some(db) = params.db {
-            let _ = auto_run::upsert_auto_run(db, &record);
+            // Transition completed Auto session back to running when resuming.
+            auto_run::resume_completed_run(db, params.session_id).ok();
         }
-        let run_completed = json!({
-            "type": "auto.run_completed",
-            "sessionId": params.session_id,
-            "runId": params.run_id,
-            "status": AutoRunStatus::Cancelled.as_str(),
-            "branch": branch.as_str(),
-            "reportedBy": REPORTED_BY_AGENT,
+        let branch = TaskBranch::new(&prior.branch)
+            .map_err(|err| SandboxError::invalid("invalid_branch", err.to_string()))?;
+        let prior_repo = PathBuf::from(&prior.repo_path);
+        let local_only = params.local_repo.is_none() && params.delivery.is_none();
+        let prior_head_sha = prior.head_sha.clone().filter(|s| !s.trim().is_empty());
+        let seed_ref = prior_head_sha
+            .as_deref()
+            .filter(|sha| {
+                run_local_git(&prior_repo, &["rev-parse", "--verify", "--quiet", &format!("{sha}^{{commit}}")]).is_ok()
+            })
+            .map_or_else(|| prior.base_ref.clone(), str::to_string);
+        let prior_snapshot = prior.snapshot_digest.as_ref().map(|digest| SnapshotHandle {
+            key_digest: digest.clone(),
+            image: format!("bridge-auto:{digest}"),
+            image_id: format!("sha256:{digest}"),
+            hit: true,
         });
-        return Ok(AutoRunOutcome {
-            status: AutoRunStatus::Cancelled,
-            mode: params.executor.mode(),
-            run_id: params.run_id.to_string(),
-            session_id: params.session_id.to_string(),
-            branch: branch.as_str().to_string(),
-            base_ref,
-            repo_path,
-            is_local_only,
-            exec: exec_outcome,
-            ledger: None,
-            exported: None,
-            evidence: None,
-            snapshot_cache_key: None,
-            snapshot_built: None,
-            delivered_pr: None,
-            record,
-            events: AutoRunEventPayloads {
-                evidence_collected: None,
-                run_completed,
-            },
+        return Ok(ResolvedRunTarget {
+            repo_path: prior_repo,
+            is_local_only: local_only,
+            branch,
+            base_ref: prior.base_ref.clone(),
+            seed_ref,
+            prior_head_sha,
+            prior_snapshot,
+            existing_pr_number: prior.pr_number,
         });
     }
-
-    let status = if exec_ctx.was_timed_out() {
-        AutoRunStatus::TimedOut
-    } else {
-        AutoRunStatus::Completed
-    };
-
-    // Post-run toolchain inventory diff (always attempted, including on timeout).
-    let after_inventory = capture_inventory(params.provider.as_ref(), &handle);
-    let observed = extract_observed_installs(exec_ctx.observed_commands());
-    let ledger = diff_inventories(
-        &base_inventory,
-        &after_inventory,
-        &observed,
-        Utc::now(),
-        params.registry_lookup,
-    );
-
-    // Export branch from sandbox (tolerate Unsupported providers cleanly).
-    let exported = match params.provider.export_branch(&handle) {
-        Ok(exp) => Some(exp),
-        Err(SandboxError::Unsupported(_)) => None,
-        Err(err) if status == AutoRunStatus::TimedOut => {
-            let _ = err;
-            None
-        }
-        Err(err) => return Err(err),
-    };
-
-    let (base_sha, head_sha) = match &exported {
-        Some(exp) => (exp.base.clone(), exp.head.clone()),
-        None => {
-            let head = run_local_git(&repo_path, &["rev-parse", "HEAD"])
-                .unwrap_or_else(|_| base_ref.clone());
-            (base_ref.clone(), head)
-        }
-    };
-
-    // Collect, scrub, and hash agent-provided evidence (never fails on missing/failed items).
-    let evidence = collect_evidence(
-        params.provider.as_ref(),
-        &handle,
-        &CollectEvidenceParams {
-            data_dir: params.data_dir,
-            run_id: params.run_id,
-            harness_id: params.harness_id,
-            base: &base_sha,
-            head: &head_sha,
-            goal_spec: params.goal_spec,
-            ledger: &ledger,
-            redactor: &redactor,
-            export_max_bytes: if params.export_max_bytes == 0 {
-                DEFAULT_EXPORT_MAX_BYTES
-            } else {
-                params.export_max_bytes
-            },
-        },
+    let (repo_path, local_only) = bootstrap_local_repo_if_needed(
+        params.local_repo.clone(),
+        params.workspace_root,
+        params.run_id,
     )?;
+    let branch_name = format!("{AUTO_BRANCH_PREFIX}{}", sanitize_branch_suffix(params.run_id));
+    let branch = TaskBranch::new(&branch_name)
+        .map_err(|err| SandboxError::invalid("invalid_branch", err.to_string()))?;
+    Ok(ResolvedRunTarget {
+        repo_path,
+        is_local_only: local_only,
+        branch,
+        base_ref: params.base_ref.to_string(),
+        seed_ref: params.base_ref.to_string(),
+        prior_head_sha: None,
+        prior_snapshot: None,
+        existing_pr_number: None,
+    })
+}
 
-    // Best-effort snapshot caching keyed by sha256(canonical_json({ recipeDigest, ledgerDigest })).
+/// Ensures `.bridge/` is ignored locally inside the VM repo so agent `git add -A`
+/// calls never commit Bridge bookkeeping files into the user's pull request.
+fn ensure_bridge_git_exclude(provider: &dyn SandboxProvider, handle: &SandboxHandle) {
+    let script = concat!(
+        "ex=$(git rev-parse --git-path info/exclude 2>/dev/null || echo .git/info/exclude); ",
+        "mkdir -p \"$(dirname \"$ex\")\" && ",
+        "(grep -qxF '.bridge/' \"$ex\" 2>/dev/null || printf '.bridge/\\n' >> \"$ex\")"
+    );
+    let spec = ExecSpec {
+        argv: vec!["sh".into(), "-c".into(), script.to_string()],
+        env: BTreeMap::new(),
+        workdir: None,
+        timeout: Duration::from_secs(15),
+    };
+    provider.exec(handle, &spec).ok();
+}
+
+/// Expands a resumed branch export (`prior_head..new_head`) back to the original
+/// PR base (`base_ref..new_head`) so workflow guards and PR commit listings cover
+/// the full branch rather than only the follow-up slice.
+fn expand_exported_for_pr(
+    repo_path: &Path,
+    exported: &ExportedBranch,
+    original_base_ref: &str,
+) -> ExportedBranch {
+    let Ok(orig_base) = run_local_git(
+        repo_path,
+        &["rev-parse", "--verify", "--quiet", &format!("{original_base_ref}^{{commit}}")],
+    ) else {
+        return exported.clone();
+    };
+    if orig_base == exported.base {
+        return exported.clone();
+    }
+    let range = format!("{orig_base}..{}", exported.head);
+    let total = run_local_git(repo_path, &["rev-list", "--count", &range])
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(exported.commits);
+    ExportedBranch {
+        branch: exported.branch.clone(),
+        head: exported.head.clone(),
+        base: orig_base,
+        commits: total,
+    }
+}
+
+fn last_output_line(exec: &AutoExecOutcome) -> Option<String> {
+    let candidate = [exec.stderr.as_str(), exec.stdout.as_str()]
+        .into_iter()
+        .find_map(|stream| stream.lines().rev().map(str::trim).find(|line| !line.is_empty()))?;
+    Some(candidate.chars().take(400).collect())
+}
+
+fn determine_run_status(
+    timed_out: bool,
+    exec: &AutoExecOutcome,
+    exported: Option<&ExportedBranch>,
+    evidence: &EvidenceCollectionResult,
+) -> AutoRunStatus {
+    if timed_out {
+        return AutoRunStatus::TimedOut;
+    }
+    let has_commits = exported.is_some_and(|exp| exp.commits > 0);
+    let has_off_git_deliverable = evidence
+        .manifest
+        .deliverables
+        .iter()
+        .any(|d| !d.in_git && d.sha256.is_some());
+    if exec.exit_code.is_some_and(|code| code != 0) && !has_commits && !has_off_git_deliverable {
+        return AutoRunStatus::Failed;
+    }
+    AutoRunStatus::Completed
+}
+
+fn build_cancelled_outcome(
+    params: &ExecuteAutoRunParams<'_>,
+    target: ResolvedRunTarget,
+    started_at: String,
+    exec: AutoExecOutcome,
+    teardown: &TeardownGuard,
+) -> AutoRunOutcome {
+    teardown.teardown_now().ok();
+    let now = Utc::now().to_rfc3339();
+    let record = AutoRunRecord {
+        run_id: params.run_id.to_string(),
+        session_id: params.session_id.to_string(),
+        branch: target.branch.as_str().to_string(),
+        base_ref: target.base_ref.clone(),
+        head_sha: target.prior_head_sha,
+        repo_path: target.repo_path.to_string_lossy().to_string(),
+        snapshot_digest: params.resume_from.and_then(|r| r.snapshot_digest.clone()),
+        ledger_digest: None,
+        manifest_path: None,
+        pr_number: target.existing_pr_number,
+        pr_url: params.resume_from.and_then(|r| r.pr_url.clone()),
+        status: AutoRunStatus::Cancelled.as_str().to_string(),
+        created_at: started_at,
+        updated_at: now,
+    };
+    if let Some(db) = params.db {
+        auto_run::upsert_auto_run(db, &record).ok();
+    }
+    let run_completed = json!({
+        "type": "auto.run_completed",
+        "sessionId": params.session_id,
+        "runId": params.run_id,
+        "status": AutoRunStatus::Cancelled.as_str(),
+        "branch": target.branch.as_str(),
+        "reportedBy": REPORTED_BY_AGENT,
+    });
+    AutoRunOutcome {
+        status: AutoRunStatus::Cancelled,
+        mode: params.executor.mode(),
+        run_id: params.run_id.to_string(),
+        session_id: params.session_id.to_string(),
+        branch: target.branch.as_str().to_string(),
+        base_ref: target.base_ref,
+        repo_path: target.repo_path,
+        is_local_only: target.is_local_only,
+        exec,
+        ledger: None,
+        exported: None,
+        evidence: None,
+        snapshot_cache_key: None,
+        snapshot_built: None,
+        delivered_pr: None,
+        record,
+        events: AutoRunEventPayloads {
+            evidence_collected: None,
+            run_completed,
+        },
+    }
+}
+
+fn try_build_snapshot(
+    params: &ExecuteAutoRunParams<'_>,
+    ledger: &ToolchainLedger,
+) -> (String, Option<SnapshotHandle>) {
     let pinned = params.pinned_base_image.unwrap_or(DEFAULT_AUTO_BASE_IMAGE);
     let recipe = default_base_snapshot_recipe(pinned);
     let recipe_digest = crate::factory::canonical::sha256_hex(
@@ -1152,109 +1135,140 @@ pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutco
         base_image_digest: pinned.to_string(),
         recipe_digest: cache_digest.clone(),
     };
-    let snapshot_built = params.provider.snapshot_build(&snapshot_key, &recipe).ok();
+    let built = params.provider.snapshot_build(&snapshot_key, &recipe).ok();
+    (cache_digest, built)
+}
 
-    // Optional remote PR delivery (skipped for local-only repos or 0-commit branches).
-    let mut delivered_pr = None;
-    if let (Some(delivery_cfg), Some(exp)) = (&params.delivery, &exported) {
-        if !is_local_only && exp.commits > 0 {
-            let commits = commit_subjects(&repo_path, exp).map_err(|err| {
-                SandboxError::Runtime(format!("read commit subjects: {err}"))
-            })?;
-            let sandbox_label = handle
-                .sandbox_digest
-                .as_deref()
-                .unwrap_or(params.provider.kind().as_str());
-            let title = pr_title(params.goal_title);
-            let body = render_evidence_pr_body(
-                params.goal_title,
-                sandbox_label,
-                exp,
-                &commits,
-                &evidence.manifest,
-                &ledger,
-            );
-            let draft = PullRequestDraft {
-                title: title.clone(),
-                body,
-                base: delivery_cfg.base_branch.clone(),
-                allow_workflow_changes: delivery_cfg.allow_workflow_changes,
-            };
-            let pr = deliver_or_update(
-                &repo_path,
-                &delivery_cfg.slug,
-                exp,
-                &draft,
-                existing_pr_number,
-                delivery_cfg.token,
-                &delivery_cfg.target,
-                delivery_cfg.pulls,
-            )
-            .map_err(|err| SandboxError::invalid(err.code(), err.to_string()))?;
-
-            if let (Some(core), Some(workspace_id)) =
-                (delivery_cfg.bridge_core, delivery_cfg.workspace_id)
-            {
-                let brief = PullRequestBrief {
-                    number: pr.number,
-                    title,
-                    state: PullRequestState::Open,
-                    is_draft: true,
-                    head_branch: pr.branch.clone(),
-                    head_sha: pr.head.clone(),
-                    url: pr.url.clone(),
-                    mergeability: Mergeability::Unknown,
-                    repository: GithubRepository {
-                        host: "github.com".into(),
-                        owner: delivery_cfg.slug.owner().to_string(),
-                        name: delivery_cfg.slug.name().to_string(),
-                    },
-                };
-                let _ = session_prs::link_opened(
-                    core,
-                    params.session_id,
-                    workspace_id,
-                    &repo_path,
-                    &brief,
-                    pr.created,
-                );
-            }
-            delivered_pr = Some(pr);
-        }
+fn maybe_deliver_pr(
+    params: &ExecuteAutoRunParams<'_>,
+    target: &ResolvedRunTarget,
+    handle: &SandboxHandle,
+    exported: Option<&ExportedBranch>,
+    evidence: &EvidenceCollectionResult,
+    ledger: &ToolchainLedger,
+) -> Result<Option<DeliveredPullRequest>, SandboxError> {
+    let (Some(delivery_cfg), Some(exp)) = (&params.delivery, exported) else {
+        return Ok(None);
+    };
+    if target.is_local_only || exp.commits == 0 {
+        return Ok(None);
     }
+    let pr_exp = if params.resume_from.is_some() {
+        expand_exported_for_pr(&target.repo_path, exp, &target.base_ref)
+    } else {
+        exp.clone()
+    };
+    let commits = commit_subjects(&target.repo_path, &pr_exp)
+        .map_err(|err| SandboxError::Runtime(format!("read commit subjects: {err}")))?;
+    let sandbox_label = handle
+        .sandbox_digest
+        .as_deref()
+        .unwrap_or(params.provider.kind().as_str());
+    let title = pr_title(params.goal_title);
+    let body = render_evidence_pr_body(
+        params.goal_title,
+        sandbox_label,
+        &pr_exp,
+        &commits,
+        &evidence.manifest,
+        ledger,
+    );
+    let draft = PullRequestDraft {
+        title: title.clone(),
+        body,
+        base: delivery_cfg.base_branch.clone(),
+        allow_workflow_changes: delivery_cfg.allow_workflow_changes,
+    };
+    let pr = deliver_or_update(
+        &target.repo_path,
+        &delivery_cfg.slug,
+        &pr_exp,
+        &draft,
+        target.existing_pr_number,
+        target.prior_head_sha.as_deref(),
+        delivery_cfg.token,
+        &delivery_cfg.target,
+        delivery_cfg.pulls,
+    )
+    .map_err(|err| SandboxError::invalid(err.code(), err.to_string()))?;
 
-    // Tear down VM explicitly before returning.
-    teardown.teardown_now()?;
+    if let (Some(core), Some(workspace_id)) = (delivery_cfg.bridge_core, delivery_cfg.workspace_id) {
+        let brief = PullRequestBrief {
+            number: pr.number,
+            title,
+            state: PullRequestState::Open,
+            is_draft: true,
+            head_branch: pr.branch.clone(),
+            head_sha: pr.head.clone(),
+            url: pr.url.clone(),
+            mergeability: Mergeability::Unknown,
+            repository: GithubRepository {
+                host: "github.com".into(),
+                owner: delivery_cfg.slug.owner().to_string(),
+                name: delivery_cfg.slug.name().to_string(),
+            },
+        };
+        session_prs::link_opened(core, params.session_id, workspace_id, &target.repo_path, &brief, pr.created).ok();
+    }
+    Ok(Some(pr))
+}
 
+struct CompletedRunArtifacts {
+    target: ResolvedRunTarget,
+    started_at: String,
+    head_sha: String,
+    timed_out: bool,
+    exec_outcome: AutoExecOutcome,
+    ledger: ToolchainLedger,
+    exported: Option<ExportedBranch>,
+    evidence: EvidenceCollectionResult,
+    cache_digest: String,
+    snapshot_built: Option<SnapshotHandle>,
+    delivered_pr: Option<DeliveredPullRequest>,
+}
+
+fn finalize_auto_run(
+    params: &ExecuteAutoRunParams<'_>,
+    done: CompletedRunArtifacts,
+) -> Result<AutoRunOutcome, SandboxError> {
+    let status = determine_run_status(
+        done.timed_out,
+        &done.exec_outcome,
+        done.exported.as_ref(),
+        &done.evidence,
+    );
+    let last_message = last_output_line(&done.exec_outcome);
+    let persisted_snapshot_digest = done.snapshot_built.as_ref().map(|s| s.key_digest.clone());
     let now = Utc::now().to_rfc3339();
-    let pr_number = delivered_pr
+    let pr_number = done
+        .delivered_pr
         .as_ref()
         .map(|p| p.number)
-        .or(existing_pr_number);
-    let pr_url = delivered_pr
+        .or(done.target.existing_pr_number);
+    let pr_url = done
+        .delivered_pr
         .as_ref()
         .map(|p| p.url.clone())
         .or_else(|| params.resume_from.and_then(|r| r.pr_url.clone()));
     let record = AutoRunRecord {
         run_id: params.run_id.to_string(),
         session_id: params.session_id.to_string(),
-        branch: branch.as_str().to_string(),
-        base_ref: base_ref.clone(),
-        head_sha: Some(head_sha.clone()),
-        repo_path: repo_path.to_string_lossy().to_string(),
-        snapshot_digest: Some(cache_digest.clone()),
-        ledger_digest: Some(ledger.digest.clone()),
-        manifest_path: Some(evidence.manifest_path.to_string_lossy().to_string()),
+        branch: done.target.branch.as_str().to_string(),
+        base_ref: done.target.base_ref.clone(),
+        head_sha: Some(done.head_sha.clone()),
+        repo_path: done.target.repo_path.to_string_lossy().to_string(),
+        snapshot_digest: persisted_snapshot_digest.clone(),
+        ledger_digest: Some(done.ledger.digest.clone()),
+        manifest_path: Some(done.evidence.manifest_path.to_string_lossy().to_string()),
         pr_number,
         pr_url: pr_url.clone(),
         status: status.as_str().to_string(),
-        created_at: started_at,
+        created_at: done.started_at,
         updated_at: now,
     };
     if let Some(db) = params.db {
-        auto_run::upsert_auto_run(db, &record).map_err(|err| {
-            SandboxError::Runtime(format!("persist auto_runs row: {err}"))
-        })?;
+        auto_run::upsert_auto_run(db, &record)
+            .map_err(|err| SandboxError::Runtime(format!("persist auto_runs row: {err}")))?;
     }
 
     let evidence_collected = json!({
@@ -1262,24 +1276,25 @@ pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutco
         "sessionId": params.session_id,
         "runId": params.run_id,
         "reportedBy": REPORTED_BY_AGENT,
-        "manifestPath": evidence.manifest_path.to_string_lossy(),
-        "manifestSha256": evidence.manifest_sha256,
-        "ledgerDigest": ledger.digest,
-        "itemCount": evidence.manifest.items.len(),
-        "checkRunCount": evidence.check_runs.len(),
+        "manifestPath": done.evidence.manifest_path.to_string_lossy(),
+        "manifestSha256": done.evidence.manifest_sha256,
+        "ledgerDigest": done.ledger.digest,
+        "itemCount": done.evidence.manifest.items.len(),
+        "checkRunCount": done.evidence.check_runs.len(),
     });
     let run_completed = json!({
         "type": "auto.run_completed",
         "sessionId": params.session_id,
         "runId": params.run_id,
         "status": status.as_str(),
-        "branch": branch.as_str(),
-        "headSha": head_sha,
-        "snapshotDigest": cache_digest,
-        "ledgerDigest": ledger.digest,
+        "branch": done.target.branch.as_str(),
+        "headSha": done.head_sha,
+        "snapshotDigest": persisted_snapshot_digest,
+        "ledgerDigest": done.ledger.digest,
         "prNumber": pr_number,
         "prUrl": pr_url,
-        "isLocalOnly": is_local_only,
+        "isLocalOnly": done.target.is_local_only,
+        "lastMessage": last_message,
         "reportedBy": REPORTED_BY_AGENT,
     });
 
@@ -1288,22 +1303,188 @@ pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutco
         mode: params.executor.mode(),
         run_id: params.run_id.to_string(),
         session_id: params.session_id.to_string(),
-        branch: branch.as_str().to_string(),
-        base_ref,
-        repo_path,
-        is_local_only,
-        exec: exec_outcome,
-        ledger: Some(ledger),
-        exported,
-        evidence: Some(evidence),
-        snapshot_cache_key: Some(cache_digest),
-        snapshot_built,
-        delivered_pr,
+        branch: done.target.branch.as_str().to_string(),
+        base_ref: done.target.base_ref,
+        repo_path: done.target.repo_path,
+        is_local_only: done.target.is_local_only,
+        exec: done.exec_outcome,
+        ledger: Some(done.ledger),
+        exported: done.exported,
+        evidence: Some(done.evidence),
+        snapshot_cache_key: done.snapshot_built.as_ref().map(|_| done.cache_digest),
+        snapshot_built: done.snapshot_built,
+        delivered_pr: done.delivered_pr,
         record,
         events: AutoRunEventPayloads {
             evidence_collected: Some(evidence_collected),
             run_completed,
         },
+    })
+}
+
+fn prepare_auto_sandbox(
+    params: &ExecuteAutoRunParams<'_>,
+    target: &ResolvedRunTarget,
+) -> Result<(SandboxHandle, TeardownGuard), SandboxError> {
+    let task = TaskSpec {
+        owner_id: params.owner_id.to_string(),
+        org_id: None,
+        run_id: params.run_id.to_string(),
+        task_id: params.session_id.to_string(),
+        repo: params.repo_slug.clone(),
+        base_ref: target.seed_ref.clone(),
+        branch: target.branch.clone(),
+        snapshot: target.prior_snapshot.clone(),
+        local_repo: Some(target.repo_path.clone()),
+        resources: Some(params.goal_spec.resources.clone()),
+    };
+    let handle = params
+        .provider
+        .prepare(&task, &EgressPolicy::guardrail(), &params.secrets)?;
+    let teardown = TeardownGuard::new(Arc::clone(&params.provider), handle.clone());
+    Ok((handle, teardown))
+}
+
+fn export_branch_and_refs(
+    params: &ExecuteAutoRunParams<'_>,
+    handle: &SandboxHandle,
+    target: &ResolvedRunTarget,
+    timed_out: bool,
+) -> Result<(Option<ExportedBranch>, String, String), SandboxError> {
+    let exported = match params.provider.export_branch(handle) {
+        Ok(exp) => Some(exp),
+        Err(SandboxError::Unsupported(_)) => None,
+        Err(_) if timed_out => None,
+        Err(err) => return Err(err),
+    };
+    let (base_sha, head_sha) = match &exported {
+        Some(exp) => (exp.base.clone(), exp.head.clone()),
+        None => {
+            let head = run_local_git(&target.repo_path, &["rev-parse", "HEAD"])
+                .unwrap_or_else(|_| target.base_ref.clone());
+            (target.base_ref.clone(), head)
+        }
+    };
+    Ok((exported, base_sha, head_sha))
+}
+
+fn collect_run_evidence(
+    params: &ExecuteAutoRunParams<'_>,
+    handle: &SandboxHandle,
+    base_sha: &str,
+    head_sha: &str,
+    ledger: &ToolchainLedger,
+    redactor: &Redactor,
+) -> Result<EvidenceCollectionResult, SandboxError> {
+    let export_max_bytes = if params.export_max_bytes == 0 {
+        DEFAULT_EXPORT_MAX_BYTES
+    } else {
+        params.export_max_bytes
+    };
+    let ev_params = CollectEvidenceParams {
+        data_dir: params.data_dir,
+        run_id: params.run_id,
+        harness_id: params.harness_id,
+        base: base_sha,
+        head: head_sha,
+        goal_spec: params.goal_spec,
+        ledger,
+        redactor,
+        export_max_bytes,
+    };
+    collect_evidence(params.provider.as_ref(), handle, &ev_params)
+}
+
+/// Runs an approved Auto goal end to end inside a sandbox.
+pub fn execute_auto_run(params: ExecuteAutoRunParams<'_>) -> Result<AutoRunOutcome, SandboxError> {
+    let guard = params.registry.acquire(params.session_id, params.run_id)?;
+    if params.delivery.is_some() && params.provider.kind() == SandboxProviderKind::Container {
+        return Err(SandboxError::invalid(
+            "sandbox.delivery_unsupported",
+            "The container sandbox provider does not support host branch export for Auto PR delivery. Use microsandbox or e2b instead.",
+        ));
+    }
+    preflight_provider_resources(params.provider.as_ref(), &params.goal_spec.resources)?;
+
+    let target = resolve_run_target(&params)?;
+    let redactor = build_redactor(&params);
+    let wall_clock_secs = params.goal_spec.resources.max_wall_clock_secs.max(1);
+    let (handle, teardown) = prepare_auto_sandbox(&params, &target)?;
+    guard.attach_teardown(teardown.cancel_callback());
+
+    let started_at = Utc::now().to_rfc3339();
+    if guard.is_cancelled() {
+        return Ok(build_cancelled_outcome(&params, target, started_at, AutoExecOutcome::default(), &teardown));
+    }
+
+    ensure_bridge_git_exclude(params.provider.as_ref(), &handle);
+    let base_inventory = capture_inventory(params.provider.as_ref(), &handle);
+    let prompt = build_sandbox_prompt(
+        params.goal_title,
+        params.steps,
+        params.goal_spec,
+        params.follow_up_instruction,
+        wall_clock_secs,
+    );
+    let mut exec_ctx = AutoExecContext {
+        provider: params.provider.as_ref(),
+        handle: &handle,
+        goal_title: params.goal_title,
+        steps: params.steps,
+        goal_spec: params.goal_spec,
+        harness_id: params.harness_id,
+        model: params.model,
+        prompt,
+        cancel_flag: guard.cancel_flag(),
+        deadline: Instant::now() + Duration::from_secs(wall_clock_secs),
+        observed_commands: Vec::new(),
+        timed_out: false,
+        cancelled: false,
+        redactor: &redactor,
+    };
+
+    let exec_outcome = if guard.is_cancelled() {
+        AutoExecOutcome::default()
+    } else {
+        params.executor.execute(&mut exec_ctx)?
+    };
+    if exec_ctx.was_cancelled() || guard.is_cancelled() {
+        return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, &teardown));
+    }
+
+    let timed_out = exec_ctx.was_timed_out();
+    let after_inventory = capture_inventory(params.provider.as_ref(), &handle);
+    let observed = extract_observed_installs(exec_ctx.observed_commands());
+    let ledger = diff_inventories(&base_inventory, &after_inventory, &observed, Utc::now(), params.registry_lookup);
+    if guard.is_cancelled() {
+        return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, &teardown));
+    }
+
+    let (exported, base_sha, head_sha) = match export_branch_and_refs(&params, &handle, &target, timed_out) {
+        Ok(res) if !guard.is_cancelled() => res,
+        Ok(_) => return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, &teardown)),
+        Err(_) if guard.is_cancelled() => return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, &teardown)),
+        Err(err) => return Err(err),
+    };
+    let evidence = match collect_run_evidence(&params, &handle, &base_sha, &head_sha, &ledger, &redactor) {
+        Ok(ev) if !guard.is_cancelled() => ev,
+        Ok(_) => return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, &teardown)),
+        Err(_) if guard.is_cancelled() => return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, &teardown)),
+        Err(err) => return Err(err),
+    };
+    let (cache_digest, snapshot_built) = try_build_snapshot(&params, &ledger);
+    if guard.is_cancelled() {
+        return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, &teardown));
+    }
+    let delivered_pr = maybe_deliver_pr(&params, &target, &handle, exported.as_ref(), &evidence, &ledger)?;
+    if guard.is_cancelled() {
+        return Ok(build_cancelled_outcome(&params, target, started_at, exec_outcome, &teardown));
+    }
+
+    teardown.teardown_now()?;
+    finalize_auto_run(&params, CompletedRunArtifacts {
+        target, started_at, head_sha, timed_out, exec_outcome, ledger,
+        exported, evidence, cache_digest, snapshot_built, delivered_pr,
     })
 }
 

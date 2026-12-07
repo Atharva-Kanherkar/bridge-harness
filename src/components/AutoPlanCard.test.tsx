@@ -176,11 +176,10 @@ describe("AutoPlanCard", () => {
     expect(text).toContain("plot");
     expect(text).toContain("reproduce script");
     expect(text).toContain("Save table to results/metrics.json");
-    expect(text).toContain("8 CPU");
-    expect(text).toContain("16 GiB RAM");
-    expect(text).toContain("64 GiB disk");
-    expect(text).toContain("1x cuda GPU (24 GiB)");
-    expect(text).toContain("2h limit");
+    expect(text).not.toContain("8 CPU");
+    expect(text).not.toContain("16 GiB RAM");
+    expect(text).not.toContain("64 GiB disk");
+    expect(text).not.toContain("2h limit");
   });
 });
 

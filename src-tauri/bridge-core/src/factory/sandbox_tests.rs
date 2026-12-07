@@ -612,3 +612,23 @@ fn select_for_auto_with_resources_enforces_gpu_and_capacity_before_prepare() {
     assert_eq!(caps.gpu, None);
     assert_eq!(caps.max_cpus, DEFAULT_AUTO_CPUS);
 }
+
+#[test]
+fn stream_scrub_redacts_secret_straddling_text_flush_boundary() {
+    let secret = "sk-test-boundary-secret-0123456789abcdefX";
+    assert_eq!(secret.len(), 41);
+    let redactor = Redactor::new([secret.to_string()]);
+    let dir = tempfile::tempdir().unwrap();
+
+    for offset in [262_134usize, 524_012, 524_270, 700_000] {
+        let mut payload = vec![b'a'; 900_000];
+        payload[offset..offset + secret.len()].copy_from_slice(secret.as_bytes());
+        let dest = dir.path().join(format!("out-{offset}.txt"));
+        let mut cursor = std::io::Cursor::new(&payload);
+        let exported = stream_scrub_and_hash(&mut cursor, "blob.txt", &dest, 2 * 1024 * 1024, &redactor).unwrap();
+        let written = std::fs::read_to_string(&dest).unwrap();
+        assert_eq!(exported.redactions, 1, "offset {offset} must redact once");
+        assert!(!written.contains(secret), "offset {offset} leaked secret verbatim");
+        assert!(written.contains(REDACTED), "offset {offset} missing redaction marker");
+    }
+}

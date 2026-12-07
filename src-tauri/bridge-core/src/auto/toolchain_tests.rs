@@ -239,6 +239,10 @@ fn ported_harness_recipes_and_default_snapshot_recipe_validate() {
     let claude = claude_recipe(None, None);
     assert_eq!(claude.env.get("IS_SANDBOX").map(String::as_str), Some("1"));
     assert!(claude.launch_cmd.contains("--dangerously-skip-permissions"));
+    assert!(!claude.launch_cmd.contains("--max-turns"));
+    assert!(claude.launch_cmd.contains("includeCoAuthoredBy"));
+    let claude_capped = claude_recipe(None, Some(12));
+    assert!(claude_capped.launch_cmd.contains("--max-turns 12"));
     let grant = claude.secret_grant(Zeroizing::new("tok-0123456789abcdef".into()));
     grant.validate_injected().unwrap();
 
