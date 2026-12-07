@@ -295,9 +295,15 @@ struct LiveVm {
     staging: PathBuf,
 }
 
+/// Finds `msb`, or says why it cannot.
+pub type DetectMsb = Box<dyn Fn() -> Result<Arc<dyn MsbCli>, String> + Send + Sync>;
+
 /// Factory sandbox provider backed by microsandbox microVMs.
 pub struct MicrosandboxProvider {
-    cli: Result<Arc<dyn MsbCli>, String>,
+    cli: Mutex<Result<Arc<dyn MsbCli>, String>>,
+    /// Looks for `msb` again while it is missing, so installing it needs no
+    /// restart.
+    detect: Option<DetectMsb>,
     host: Result<(), String>,
     config: MicrosandboxConfig,
     /// Each VM behind its own `Arc`: the lock is held only to look one up,
@@ -308,25 +314,41 @@ pub struct MicrosandboxProvider {
 
 impl MicrosandboxProvider {
     pub fn new(cli: Result<Arc<dyn MsbCli>, String>, host: Result<(), String>, config: MicrosandboxConfig) -> Self {
-        Self { cli, host, config, live: Mutex::default() }
+        Self { cli: Mutex::new(cli), detect: None, host, config, live: Mutex::default() }
+    }
+
+    /// A provider that runs `detect` now, and again on each preflight or
+    /// prepare until it finds `msb`.
+    pub fn detecting(detect: DetectMsb, host: Result<(), String>, config: MicrosandboxConfig) -> Self {
+        Self { cli: Mutex::new(detect()), detect: Some(detect), host, config, live: Mutex::default() }
     }
 
     /// The real provider for the Bridge whose instance label is `instance`.
-    pub fn from_env(read_env: impl Fn(&str) -> Option<String> + Copy, instance: &str) -> Self {
-        let cli = default_state_dir(read_env, instance)
-            .ok_or_else(|| format!("neither {MSB_HOME_ENV} nor HOME is set"))
-            .and_then(|state| ProcessMsb::detect(read_env, state))
-            .map(|msb| Arc::new(msb) as Arc<dyn MsbCli>);
-        Self::new(cli, host_support(), MicrosandboxConfig::from_env(read_env))
+    pub fn from_env(read_env: impl Fn(&str) -> Option<String> + Copy + Send + Sync + 'static, instance: &str) -> Self {
+        let state = default_state_dir(read_env, instance);
+        let detect: DetectMsb = Box::new(move || {
+            let state = state.clone().ok_or_else(|| format!("neither {MSB_HOME_ENV} nor HOME is set"))?;
+            ProcessMsb::detect(read_env, state).map(|msb| Arc::new(msb) as Arc<dyn MsbCli>)
+        });
+        Self::detecting(detect, host_support(), MicrosandboxConfig::from_env(read_env))
+    }
+
+    /// The `msb` found so far, looking again if it was missing.
+    fn current_cli(&self) -> Result<Arc<dyn MsbCli>, String> {
+        let mut cli = self.cli.lock().unwrap_or_else(PoisonError::into_inner);
+        if let (Err(_), Some(detect)) = (&*cli, &self.detect) {
+            *cli = detect();
+        }
+        cli.clone()
     }
 
     pub fn live_ids(&self) -> Vec<String> {
         self.live.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect()
     }
 
-    fn cli(&self) -> Result<&dyn MsbCli, SandboxError> {
+    fn cli(&self) -> Result<Arc<dyn MsbCli>, SandboxError> {
         self.host.as_ref().map_err(|reason| SandboxError::Unavailable { provider: "microsandbox", reason: reason.clone() })?;
-        self.cli.as_deref().map_err(|reason| SandboxError::Unavailable { provider: "microsandbox", reason: reason.clone() })
+        self.current_cli().map_err(|reason| SandboxError::Unavailable { provider: "microsandbox", reason })
     }
 
     fn msb(&self, args: Vec<String>, timeout: Duration) -> Result<ProcessOutput, SandboxError> {
@@ -566,10 +588,10 @@ impl SandboxProvider for MicrosandboxProvider {
             return Ok(report);
         }
         report.checks.push(PreflightCheck::new("host_supported", true, "Apple Silicon or Linux with KVM"));
-        let cli = match &self.cli {
+        let cli = match self.current_cli() {
             Ok(cli) => cli,
             Err(reason) => {
-                report.checks.push(PreflightCheck::new("msb_found", false, reason.clone()));
+                report.checks.push(PreflightCheck::new("msb_found", false, reason));
                 return Ok(report);
             }
         };
@@ -690,7 +712,7 @@ impl SandboxProvider for MicrosandboxProvider {
 
         // A tag names different root filesystems on different machines and
         // days: the attestation carries the content digest when msb has it.
-        let digest = Some(match image_digest(cli, &self.config.image) {
+        let digest = Some(match image_digest(cli.as_ref(), &self.config.image) {
             Some(digest) => format!("microsandbox:{}@{digest}", self.config.image),
             None => format!("microsandbox:{}", self.config.image),
         });

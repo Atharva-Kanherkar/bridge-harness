@@ -784,6 +784,38 @@ fn teardown_of_an_unknown_or_vanished_vm_succeeds() {
 }
 
 #[test]
+fn msb_installed_after_startup_is_found_without_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let installed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let msb = Arc::new(FakeMsb::new(dir.path().join("vms")));
+    let detect: DetectMsb = {
+        let (installed, looks, msb) = (installed.clone(), looks.clone(), msb.clone());
+        Box::new(move || {
+            looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if installed.load(std::sync::atomic::Ordering::SeqCst) {
+                Ok(msb.clone() as Arc<dyn MsbCli>)
+            } else {
+                Err(format!("msb is not on PATH. {INSTALL_HINT}"))
+            }
+        })
+    };
+    let provider = MicrosandboxProvider::detecting(detect, Ok(()), MicrosandboxConfig::from_env(|_| None));
+    let request = PreflightRequest::default();
+    assert!(!provider.preflight(&request).unwrap().available);
+    assert_eq!(provider.prepare(&task(None), &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap_err().code(), "provider_unavailable");
+
+    installed.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(provider.preflight(&request).unwrap().available, "found on the next preflight");
+    let seen = looks.load(std::sync::atomic::Ordering::SeqCst);
+    let (_, _, repo) = seed_repo(dir.path());
+    let handle = provider.prepare(&task(Some(repo)), &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
+    provider.teardown(&handle).unwrap();
+    assert!(provider.preflight(&request).unwrap().available);
+    assert_eq!(looks.load(std::sync::atomic::Ordering::SeqCst), seen, "once found, msb is not looked for again");
+}
+
+#[test]
 fn preflight_reports_each_state() {
     let dir = tempfile::tempdir().unwrap();
     let request = PreflightRequest::default();
