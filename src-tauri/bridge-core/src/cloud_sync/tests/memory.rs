@@ -447,15 +447,63 @@ fn memory_payload_contains_no_session_rationale_evidence_path_or_token() {
         "sess_private_123",
         "Secret local rationale",
         "/Users/alice/private.rs",
-        "9100",
         "sig_private_1",
         "2099-01-01",
         "src/**",
-        "4.5",
         "local pause",
         "tok_a",
     ] {
         assert!(!raw.contains(forbidden), "payload leaked {forbidden}: {raw}");
+    }
+    // The confidence and the outcome score are numbers, so they are checked as
+    // values: their digits can turn up inside a timestamp's fractional seconds.
+    for forbidden in [9100.0, 4.5] {
+        assert!(!holds_number(&payload, forbidden), "payload leaked {forbidden}: {raw}");
+    }
+}
+
+fn holds_number(value: &serde_json::Value, wanted: f64) -> bool {
+    match value {
+        serde_json::Value::Number(number) => number.as_f64() == Some(wanted),
+        serde_json::Value::String(text) => text.parse::<f64>().ok() == Some(wanted),
+        serde_json::Value::Array(items) => items.iter().any(|item| holds_number(item, wanted)),
+        serde_json::Value::Object(fields) => fields.values().any(|field| holds_number(field, wanted)),
+        _ => false,
+    }
+}
+
+#[test]
+fn a_timestamp_with_the_forbidden_digits_is_not_a_leak() {
+    let payload = serde_json::json!({ "valid_from": "2026-12-05T05:11:24.557347705+00:00", "created_at": "2026-12-05T05:11:24.349100123+00:00" });
+    assert!(!holds_number(&payload, 4.5));
+    assert!(!holds_number(&payload, 9100.0));
+    assert!(holds_number(&serde_json::json!({ "outcome_score": 4.5 }), 4.5));
+    assert!(holds_number(&serde_json::json!({ "nested": ["9100"] }), 9100.0));
+
+    // Random timestamps, many with the forbidden digits in their fractional
+    // seconds, never count; the number buried at a random depth always does.
+    let mut seed: u64 = 0x5eed;
+    let mut next = |n: u64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    for _ in 0..5000 {
+        // Seconds ending in 4 then a fraction starting with 5 spell "4.5", as
+        // in the run that failed ("…:24.557…").
+        let (second, fraction) = match next(3) {
+            0 => (4 + 10 * next(6), format!("5{:08}", next(100_000_000))),
+            1 => (next(60), format!("{:02}9100{:03}", next(100), next(1000))),
+            _ => (next(60), format!("{:09}", next(1_000_000_000))),
+        };
+        let stamp = format!("2026-{:02}-{:02}T{:02}:{:02}:{second:02}.{fraction}+00:00", 1 + next(12), 1 + next(28), next(24), next(60));
+        let payload = serde_json::json!({ "valid_from": stamp, "created_at": [stamp.clone()], "body": format!("score 4.5 at {stamp}") });
+        assert!(!holds_number(&payload, 4.5), "{payload}");
+        assert!(!holds_number(&payload, 9100.0), "{payload}");
+        let mut buried = if next(2) == 0 { serde_json::json!(4.5) } else { serde_json::json!("4.5") };
+        for _ in 0..next(4) {
+            buried = if next(2) == 0 { serde_json::json!([stamp.clone(), buried]) } else { serde_json::json!({ "at": stamp.clone(), "inner": buried }) };
+        }
+        assert!(holds_number(&buried, 4.5), "{buried}");
     }
 }
 
