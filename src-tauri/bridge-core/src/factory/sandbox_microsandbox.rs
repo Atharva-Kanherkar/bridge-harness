@@ -319,8 +319,7 @@ impl MicrosandboxProvider {
         if out.success() {
             Ok(out)
         } else {
-            let (stderr, _) = vm.redactor.text(&out.stderr_text());
-            Err(SandboxError::Runtime(format!("`{}` failed in the VM: {}", argv.join(" "), stderr.trim())))
+            Err(SandboxError::Runtime(format!("`{}` failed in the VM: {}", argv.join(" "), scrubbed_stderr(&out, &vm.redactor))))
         }
     }
 
@@ -329,8 +328,7 @@ impl MicrosandboxProvider {
         if out.success() {
             Ok(())
         } else {
-            let (stderr, _) = vm.redactor.text(&out.stderr_text());
-            Err(SandboxError::Runtime(format!("msb copy {from} {to} failed: {}", stderr.trim())))
+            Err(SandboxError::Runtime(format!("msb copy {from} {to} failed: {}", scrubbed_stderr(&out, &vm.redactor))))
         }
     }
 
@@ -370,13 +368,14 @@ impl MicrosandboxProvider {
         }
     }
 
-    fn remove_vm(&self, name: &str) -> Result<(), String> {
+    fn remove_vm(&self, name: &str, redactor: &Redactor) -> Result<(), String> {
         let out = self.msb(vec!["remove".into(), "--force".into(), name.to_string()], QUICK_TIMEOUT).map_err(|error| error.to_string())?;
-        let stderr = out.stderr_text().to_ascii_lowercase();
-        if out.success() || stderr.contains("not found") || stderr.contains("no such") {
+        let stderr = scrubbed_stderr(&out, redactor);
+        let lower = stderr.to_ascii_lowercase();
+        if out.success() || lower.contains("not found") || lower.contains("no such") {
             Ok(())
         } else {
-            Err(format!("msb remove {name}: {}", out.stderr_text().trim()))
+            Err(format!("msb remove {name}: {stderr}"))
         }
     }
 
@@ -430,7 +429,8 @@ fn remove_staged(local: &Path) {
     };
 }
 
-/// A failed call's stderr, scrubbed in full and then shortened.
+/// A failed call's stderr, scrubbed in full and only then shortened: cutting
+/// first could split a secret so the redactor no longer matches it.
 fn scrubbed_stderr(out: &ProcessOutput, redactor: &Redactor) -> String {
     let (text, _) = redactor.text(String::from_utf8_lossy(&out.stderr).trim());
     text.chars().take(600).collect()
@@ -563,17 +563,19 @@ impl SandboxProvider for MicrosandboxProvider {
             .map_err(|error| SandboxError::Runtime(format!("msb could not run: {error}")));
         let created = match created {
             Ok(out) if out.success() => Ok(()),
-            Ok(out) => {
-                let (stderr, _) = vm.redactor.text(&out.stderr_text());
-                Err(SandboxError::Runtime(format!("msb create failed: {}", stderr.trim())))
-            }
+            Ok(out) if out.timed_out => Err(SandboxError::Runtime(format!(
+                "msb create timed out after {} s (pulling the image or booting the VM): {}",
+                CREATE_TIMEOUT.as_secs(),
+                scrubbed_stderr(&out, &vm.redactor)
+            ))),
+            Ok(out) => Err(SandboxError::Runtime(format!("msb create failed: {}", scrubbed_stderr(&out, &vm.redactor)))),
             Err(error) => Err(error),
         };
         // Seed the VM; any failure removes it.
         let seeded = created.and_then(|()| self.seed(&vm, &bundle));
         std::fs::remove_file(&bundle).ok();
         if let Err(error) = seeded {
-            self.remove_vm(&vm.name).ok();
+            self.remove_vm(&vm.name, &vm.redactor).ok();
             std::fs::remove_dir_all(&vm.staging).ok();
             return Err(error);
         }
@@ -660,7 +662,7 @@ impl SandboxProvider for MicrosandboxProvider {
             return Ok(());
         };
         let mut failures = Vec::new();
-        if let Err(error) = self.remove_vm(&vm.name) {
+        if let Err(error) = self.remove_vm(&vm.name, &vm.redactor) {
             failures.push(error);
         }
         if vm.staging.exists() {

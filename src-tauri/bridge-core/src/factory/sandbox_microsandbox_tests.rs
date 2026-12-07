@@ -34,6 +34,12 @@ struct FakeMsb {
     /// What a copy out of the VM leaves on the host instead of the file, as
     /// if the VM changed it after `stat`.
     copy_as: Mutex<Option<CopyAs>>,
+    /// The stderr a `fail_on` failure prints (default: one naming SECRET).
+    fail_with: Option<String>,
+    /// `msb create` runs past its timeout.
+    create_times_out: bool,
+    /// `msb remove` fails with this stderr.
+    remove_fails_with: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -77,7 +83,7 @@ impl Blocker {
 impl FakeMsb {
     fn new(root: PathBuf) -> Self {
         std::fs::create_dir_all(&root).unwrap();
-        Self { root, calls: Mutex::default(), removed: Mutex::default(), fail_on: None, doctor_ok: true, blocker: Arc::default(), stat_broken: false, copy_as: Mutex::default() }
+        Self { root, calls: Mutex::default(), removed: Mutex::default(), fail_on: None, doctor_ok: true, blocker: Arc::default(), stat_broken: false, copy_as: Mutex::default(), fail_with: None, create_times_out: false, remove_fails_with: None }
     }
 
     fn vm_dir(&self, name: &str) -> PathBuf {
@@ -132,7 +138,7 @@ impl FakeMsb {
         let argv: Vec<String> = rest.cloned().collect();
         assert!(self.vm_dir(&name).is_dir(), "exec in a VM that does not exist: {name}");
         if self.fail_on.is_some_and(|needle| argv.iter().any(|arg| arg.contains(needle))) {
-            return Self::fail(&format!("fatal: no ({SECRET})"));
+            return Self::fail(&self.fail_with.clone().unwrap_or_else(|| format!("fatal: no ({SECRET})")));
         }
         if argv.iter().any(|arg| arg.contains("block-here")) {
             self.blocker.hold();
@@ -192,6 +198,7 @@ impl MsbCli for FakeMsb {
             "--version" => Self::ok("msb 0.8.4\n"),
             "doctor" if self.doctor_ok => Self::ok("all checks passed\n"),
             "doctor" => Self::fail("kvm: /dev/kvm is not accessible\nlibkrunfw: missing"),
+            "create" if self.create_times_out => ProcessOutput { status: None, timed_out: true, ..ProcessOutput::default() },
             "create" => {
                 let name = &args[args.iter().position(|arg| arg == "--name").unwrap() + 1];
                 std::fs::create_dir_all(self.vm_dir(name)).unwrap();
@@ -216,6 +223,7 @@ impl MsbCli for FakeMsb {
                     Err(error) => Self::fail(&format!("copy {}: {error}", from.display())),
                 }
             }
+            "remove" if self.remove_fails_with.is_some() => Self::fail(self.remove_fails_with.as_deref().unwrap()),
             "remove" => {
                 let name = args.last().unwrap();
                 assert!(args.contains(&"--force".to_string()));
@@ -434,6 +442,46 @@ fn a_seed_failure_removes_the_vm_and_scrubs_the_error() {
     assert_eq!(msb.removed.lock().unwrap().len(), 1, "a half-seeded VM is not left running");
     assert!(provider.live_ids().is_empty());
     assert!(std::fs::read_dir(msb.root.clone()).unwrap().next().is_none());
+}
+
+/// A secret no generic token detector recognizes, so only the redactor
+/// stands between it and an error message.
+const PLAIN_SECRET: &str = "harmless-looking-value-0042-zz";
+
+fn plain_secret() -> ScopedSecretGrant {
+    ScopedSecretGrant {
+        injected: vec![InjectedSecret { env: "PLAIN_TOKEN".into(), value: Zeroizing::new(PLAIN_SECRET.into()), hosts: vec!["api.example.com".into()] }],
+        ..ScopedSecretGrant::default()
+    }
+}
+
+#[test]
+fn errors_are_scrubbed_before_they_are_shortened() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, _, repo) = seed_repo(dir.path());
+    // The secret straddles the 600th character of stderr.
+    let mut msb = FakeMsb::new(dir.path().join("vms"));
+    msb.fail_on = Some("checkout");
+    msb.fail_with = Some(format!("{}{PLAIN_SECRET}", "x".repeat(590)));
+    let provider = provider(&Arc::new(msb));
+    let text = provider.prepare(&task(Some(repo.clone())), &EgressPolicy::guardrail(), &plain_secret()).unwrap_err().to_string();
+    assert!(!text.contains(&PLAIN_SECRET[..10]), "no prefix of the secret survives: {text}");
+
+    let mut msb = FakeMsb::new(dir.path().join("vms2"));
+    msb.create_times_out = true;
+    let text = provider_of(msb).prepare(&task(Some(repo.clone())), &EgressPolicy::guardrail(), &plain_secret()).unwrap_err().to_string();
+    assert!(text.contains("msb create timed out after 900 s"), "{text}");
+
+    let mut msb = FakeMsb::new(dir.path().join("vms3"));
+    msb.remove_fails_with = Some(format!("error: busy {PLAIN_SECRET}"));
+    let provider = provider_of(msb);
+    let handle = provider.prepare(&task(Some(repo)), &EgressPolicy::guardrail(), &plain_secret()).unwrap();
+    let text = provider.teardown(&handle).unwrap_err().to_string();
+    assert!(text.contains("busy") && !text.contains(PLAIN_SECRET), "{text}");
+}
+
+fn provider_of(msb: FakeMsb) -> MicrosandboxProvider {
+    provider(&Arc::new(msb))
 }
 
 #[test]
