@@ -3,7 +3,7 @@
 //
 //   node scripts/latency-experiment.mjs state --data-dir <dir> [--n 5]
 //   node scripts/latency-experiment.mjs chat  --data-dir <dir> --harness claude [--model m] [--effort e] [--n 3]
-//        [--arms cold,prewarm] [--prewarm 5000] [--followup cold,prewarm] [--minor 90]
+//        [--arms cold,prewarm] [--prewarm 5000] [--followup cold,prewarm] [--minor 92]
 //
 // `state` is read-only: it times `state/get_state`, the payload that
 // `create_configured_chat` and `start_chat` also return on every new chat.
