@@ -99,6 +99,13 @@
             "null"
           ]
         },
+        "approvedByMe": {
+          "description": "Whether the person signed in on this Mac (or `local`, signed out) approved the current revision. Approval is per person; `approved` carries the same answer for older clients.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "createdAt": {
           "type": "string"
         },
@@ -117,6 +124,34 @@
         },
         "id": {
           "type": "string"
+        },
+        "myAlwaysAllow": {
+          "description": "The tools this person always allows for this workflow. A definition's own `alwaysAllow` is ignored for decisions.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WorkflowOwner"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The team or organization this workflow is shared by. Absent for the person's own workflows."
+        },
+        "readOnly": {
+          "description": "True when this person may not change the definition: a shared workflow whose owner's role check refuses them. Approving, turning on and \"always allow\" stay per person and are never read-only.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "repoFileError": {
           "description": "Why the latest export to the repository failed, if it did.",
@@ -360,6 +395,27 @@
           "type": "boolean"
         }
       },
+      "type": "object"
+    },
+    "WorkflowOwner": {
+      "description": "The Bridge Cloud team or organization a shared workflow comes from.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "description": "`team` or `org`.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "name"
+      ],
       "type": "object"
     },
     "WorkflowStep": {

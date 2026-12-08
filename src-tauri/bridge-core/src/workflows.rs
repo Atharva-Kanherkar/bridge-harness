@@ -7,11 +7,18 @@
 //! Three rules carry the safety story and are enforced in Rust, never in a
 //! client:
 //!
-//! * **Revisions are immutable.** An edit inserts a revision; the only column
-//!   ever updated on one is `approved_at`, set once.
+//! * **Revisions are immutable.** An edit inserts a revision; nothing on one
+//!   is updated after. (`approved_at` was, before approvals moved to
+//!   `workflow_approvals`; it stays readable and is no longer written.)
+//! * **Approval and "always allow" are per person.** A person approves a
+//!   revision for themselves (`workflow_approvals`), and allows a tool for
+//!   themselves (`workflow_grants`). The person is the signed-in Bridge
+//!   account, or [`LOCAL_PERSON`] when signed out. A definition's own
+//!   `always_allow` is no longer written and never decides a call.
 //! * **Widening clears approval.** A revision that lets the workflow touch more
-//!   (a new server, read or write turned on, a new always-allowed tool, a
-//!   worktree, another harness, another project) waits for a person.
+//!   (a new server, read or write turned on, a worktree, another harness,
+//!   another project) waits for each person again; a narrowing one keeps each
+//!   person's own approval.
 //! * **No project means no project row.** A workflow without a project runs in
 //!   `<data_dir>/workflows/<id>/`, a folder Bridge owns. `projects.path` is a
 //!   real repository and stays one.
@@ -39,16 +46,25 @@ pub const DISABLED_PROJECT_REMOVED: &str = "project_removed";
 /// Why Bridge left a workflow turned off when it arrived from Bridge Cloud sync.
 pub const DISABLED_SYNCED: &str = "synced";
 
+/// The person on a signed-out Mac.
+pub const LOCAL_PERSON: &str = "local";
+
+/// Why an edit to a team or organization workflow was refused: this person's
+/// role may not write to its owner. Stable text; clients may match on it.
+pub const SHARED_READ_ONLY: &str =
+    "This workflow is shared by a team and is read-only for you. Copy it to personal to change it.";
+/// Why deleting a team or organization workflow here was refused.
+pub const SHARED_NOT_DELETABLE: &str =
+    "This workflow is shared by a team, so it cannot be deleted here. Turn it off, or leave the team.";
+
 /// Who wrote a revision. Stored, so an approval can be traced to its origin.
+/// (`always_allow` revisions exist in older stores; "always allow" is a grant
+/// now and writes no revision.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreatedBy {
     User,
     DraftFromText,
     DraftFromSession,
-    /// "Always allow for this workflow" on a real call. Approved by
-    /// construction when the revision it extends was approved: the person
-    /// made exactly this widening, and no other.
-    AlwaysAllow,
 }
 
 impl CreatedBy {
@@ -57,9 +73,261 @@ impl CreatedBy {
             Self::User => "user",
             Self::DraftFromText => "draft_from_text",
             Self::DraftFromSession => "draft_from_session",
-            Self::AlwaysAllow => "always_allow",
         }
     }
+}
+
+/// The person approving, allowing and answering on this Mac: the signed-in
+/// Bridge account's WorkOS id; when signed out, the last person who signed in
+/// here (signing out loses nothing); [`LOCAL_PERSON`] if nobody ever has.
+pub fn current_person(db: &Connection) -> Result<String, BridgeError> {
+    Ok(crate::bridge_account::acting_person_id(db)?.unwrap_or_else(|| LOCAL_PERSON.to_owned()))
+}
+
+/// Migration 128: approvals per `(revision, person)`, "always allow" grants
+/// per `(workflow, person, tool)`, the person on each effect, and the owner
+/// column a shared workflow will carry. Existing approvals and the current
+/// revision's `always_allow` become the signed-in person's (or `local`'s), so
+/// an upgrade keeps every workflow approved and every grant in force.
+pub fn install_people(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS workflow_approvals (
+            revision_id TEXT NOT NULL,
+            person_id TEXT NOT NULL,
+            approved_at TEXT NOT NULL,
+            PRIMARY KEY (revision_id, person_id)
+        );
+        CREATE TABLE IF NOT EXISTS workflow_grants (
+            workflow_id TEXT NOT NULL,
+            person_id TEXT NOT NULL,
+            tool_identity TEXT NOT NULL,
+            granted_at TEXT NOT NULL,
+            PRIMARY KEY (workflow_id, person_id, tool_identity)
+        );",
+    )?;
+    crate::store::add_column_if_missing(transaction, "workflow_run_effects", "decided_by_person", "TEXT")?;
+    crate::store::add_column_if_missing(transaction, "workflows", "cloud_owner_id", "TEXT")?;
+
+    let person = current_person(transaction)?;
+    transaction.execute(
+        "INSERT OR IGNORE INTO workflow_approvals(revision_id, person_id, approved_at)
+         SELECT id, ?1, approved_at FROM workflow_revisions WHERE approved_at IS NOT NULL",
+        params![person],
+    )?;
+    // The definition is read as raw bytes: one stored as a blob, or as text
+    // that is not UTF-8, must not fail the upgrade either.
+    let current: Vec<(String, Vec<u8>)> = {
+        let mut statement = transaction.prepare(
+            "SELECT w.id, r.definition FROM workflows w JOIN workflow_revisions r ON r.id = w.current_revision_id",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                let definition = row.get_ref(1)?.as_bytes_or_null().ok().flatten().map(<[u8]>::to_vec).unwrap_or_default();
+                Ok((row.get(0)?, definition))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    let stamp = now();
+    for (workflow_id, definition) in current {
+        // Read loosely: a revision this version cannot parse keeps no grant
+        // rather than failing the upgrade.
+        let identities = serde_json::from_slice::<serde_json::Value>(&definition)
+            .ok()
+            .and_then(|value| value.get("alwaysAllow").cloned())
+            .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok())
+            .unwrap_or_default();
+        for identity in identities {
+            transaction.execute(
+                "INSERT OR IGNORE INTO workflow_grants(workflow_id, person_id, tool_identity, granted_at) VALUES(?1,?2,?3,?4)",
+                params![workflow_id, person, identity, stamp],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Does `person` approve `revision_id`?
+pub fn approved_by(db: &Connection, revision_id: &str, person: &str) -> Result<bool, BridgeError> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workflow_approvals WHERE revision_id=?1 AND person_id=?2)",
+        params![revision_id, person],
+        |row| row.get(0),
+    )?)
+}
+
+/// The tools `person` always allows for `workflow_id`, sorted.
+pub fn grants_of(db: &Connection, workflow_id: &str, person: &str) -> Result<Vec<String>, BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT tool_identity FROM workflow_grants WHERE workflow_id=?1 AND person_id=?2 ORDER BY tool_identity",
+    )?;
+    let rows = statement
+        .query_map(params![workflow_id, person], |row| row.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    Ok(rows)
+}
+
+/// Does `person` always allow `identity` for `workflow_id`?
+pub fn has_grant(db: &Connection, workflow_id: &str, person: &str, identity: &str) -> Result<bool, BridgeError> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workflow_grants WHERE workflow_id=?1 AND person_id=?2 AND tool_identity=?3)",
+        params![workflow_id, person, identity],
+        |row| row.get(0),
+    )?)
+}
+
+/// Record that `person` always allows `identity` for `workflow_id`. Grants
+/// nothing else: no approval, no revision. Returns whether it was new.
+pub fn grant(db: &Connection, workflow_id: &str, person: &str, identity: &str) -> Result<bool, BridgeError> {
+    let inserted = db.execute(
+        "INSERT OR IGNORE INTO workflow_grants(workflow_id, person_id, tool_identity, granted_at) VALUES(?1,?2,?3,?4)",
+        params![workflow_id, person, identity, now()],
+    )?;
+    Ok(inserted > 0)
+}
+
+/// Make `person`'s grants for `workflow_id` exactly `identities` (personal
+/// sync: every copy belongs to the same person). Reports whether any tool was
+/// added, which the caller treats as widening: a pull is not the person acting
+/// here, so it never grants without their approval on this Mac.
+pub(crate) fn replace_grants(db: &Connection, workflow_id: &str, person: &str, identities: &[String]) -> Result<GrantChange, BridgeError> {
+    let current: BTreeSet<String> = grants_of(db, workflow_id, person)?.into_iter().collect();
+    let wanted: BTreeSet<String> = identities.iter().cloned().collect();
+    let mut change = GrantChange::default();
+    for gone in current.difference(&wanted) {
+        revoke(db, workflow_id, person, gone)?;
+        change.removed = true;
+    }
+    for identity in wanted.difference(&current) {
+        grant(db, workflow_id, person, identity)?;
+        change.added = true;
+    }
+    Ok(change)
+}
+
+/// What [`replace_grants`] changed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct GrantChange {
+    pub added: bool,
+    pub removed: bool,
+}
+
+/// Take back `person`'s "always allow" for `identity` on `workflow_id`.
+/// Returns whether there was one.
+pub fn revoke(db: &Connection, workflow_id: &str, person: &str, identity: &str) -> Result<bool, BridgeError> {
+    let deleted = db.execute(
+        "DELETE FROM workflow_grants WHERE workflow_id=?1 AND person_id=?2 AND tool_identity=?3",
+        params![workflow_id, person, identity],
+    )?;
+    Ok(deleted > 0)
+}
+
+/// Does `definition` let `identity` write at all? Only an exact tool identity
+/// on a server it grants writes ("ask"); a grant for any other tool means
+/// nothing and is never kept.
+pub fn allows_writes(definition: &wire::WorkflowDefinition, identity: &str) -> bool {
+    grants_allow_writes(&definition.grants, identity)
+}
+
+fn grants_allow_writes(grants: &[wire::WorkflowGrant], identity: &str) -> bool {
+    split_identity(identity).is_some_and(|(server, _)| {
+        grants
+            .iter()
+            .any(|grant| wire_server_name(&grant.server) == server && grant.write == wire::WorkflowWriteAccess::Ask)
+    })
+}
+
+/// The tools in `identities` that `definition` still lets write, each once,
+/// in their order: what a pushed or pulled `always_allow` may carry.
+pub(crate) fn writable_grants(definition: &wire::WorkflowDefinition, identities: &[String]) -> Vec<String> {
+    writable_under(&definition.grants, identities)
+}
+
+/// [`writable_grants`] against connector grants alone.
+pub(crate) fn writable_under(grants: &[wire::WorkflowGrant], identities: &[String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    identities
+        .iter()
+        .filter(|identity| grants_allow_writes(grants, identity) && seen.insert(identity.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Delete every person's grant on `workflow_id` for a tool `definition` no
+/// longer lets write: a revision that takes a connector's write away takes
+/// its "always allow" with it.
+fn prune_grants(db: &Connection, workflow_id: &str, definition: &wire::WorkflowDefinition) -> Result<(), BridgeError> {
+    let held: Vec<(String, String)> = {
+        let mut statement = db.prepare("SELECT person_id, tool_identity FROM workflow_grants WHERE workflow_id=?1")?;
+        let rows = statement
+            .query_map(params![workflow_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    for (person, identity) in held {
+        if !allows_writes(definition, &identity) {
+            revoke(db, workflow_id, &person, &identity)?;
+        }
+    }
+    Ok(())
+}
+
+/// Does `person` approve `workflow_id`'s current revision? A grant skips a
+/// card only then, so one that arrived by sync waits for their approval here.
+pub fn approves_current(db: &Connection, workflow_id: &str, person: &str) -> Result<bool, BridgeError> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workflows w JOIN workflow_approvals a ON a.revision_id = w.current_revision_id
+                       WHERE w.id=?1 AND a.person_id=?2)",
+        params![workflow_id, person],
+        |row| row.get(0),
+    )?)
+}
+
+/// Lapse `person`'s approval of `revision_id`, and nobody else's.
+fn lapse_approval(db: &Connection, revision_id: &str, person: &str) -> Result<(), BridgeError> {
+    db.execute(
+        "DELETE FROM workflow_approvals WHERE revision_id=?1 AND person_id=?2",
+        params![revision_id, person],
+    )?;
+    Ok(())
+}
+
+/// `local`'s approvals and grants, given before anyone ever signed in on this
+/// Mac, become the account's that signs in. Another person's rows are never
+/// claimed: a second person signing in starts with none of their own.
+pub fn claim_local(db: &Connection, person: &str) -> Result<(), BridgeError> {
+    if person == LOCAL_PERSON {
+        return Ok(());
+    }
+    db.execute(
+        "INSERT OR IGNORE INTO workflow_approvals(revision_id, person_id, approved_at)
+         SELECT revision_id, ?1, approved_at FROM workflow_approvals WHERE person_id=?2",
+        params![person, LOCAL_PERSON],
+    )?;
+    db.execute("DELETE FROM workflow_approvals WHERE person_id=?1", params![LOCAL_PERSON])?;
+    db.execute(
+        "INSERT OR IGNORE INTO workflow_grants(workflow_id, person_id, tool_identity, granted_at)
+         SELECT workflow_id, ?1, tool_identity, granted_at FROM workflow_grants WHERE person_id=?2",
+        params![person, LOCAL_PERSON],
+    )?;
+    db.execute("DELETE FROM workflow_grants WHERE person_id=?1", params![LOCAL_PERSON])?;
+    Ok(())
+}
+
+/// Copy every person's approval of `from` onto `to`: a revision that does not
+/// widen keeps each person's own approval.
+fn carry_approvals(db: &Connection, from: &str, to: &str) -> Result<(), BridgeError> {
+    db.execute(
+        "INSERT OR IGNORE INTO workflow_approvals(revision_id, person_id, approved_at)
+         SELECT ?2, person_id, approved_at FROM workflow_approvals WHERE revision_id=?1",
+        params![from, to],
+    )?;
+    Ok(())
+}
+
+/// A definition as stored from now on: "always allow" lives in grants.
+fn without_always_allow(definition: &wire::WorkflowDefinition) -> wire::WorkflowDefinition {
+    wire::WorkflowDefinition { always_allow: Vec::new(), ..definition.clone() }
 }
 
 /// Installs the workflow tables. Runs as one schema migration.
@@ -465,7 +733,9 @@ pub fn widens(previous: &wire::WorkflowDefinition, next: &wire::WorkflowDefiniti
             }
         }
     });
-    grant_widens || next.always_allow.iter().any(|identity| !previous.always_allow.contains(identity))
+    // "Always allow" is a person's grant, not part of the definition: it
+    // never widens a revision.
+    grant_widens
 }
 
 // --- connectors and cost -------------------------------------------------------------
@@ -693,11 +963,23 @@ struct Row {
     updated_at: String,
     repo_file_path: Option<String>,
     repo_file_error: Option<String>,
+    cloud_owner_id: Option<String>,
 }
 
-const SELECT_WORKFLOW: &str = "SELECT w.id, w.enabled, w.disabled_reason, r.id, r.revision, r.approved_at,
-        r.definition, w.created_at, w.updated_at, w.repo_file_path, w.repo_file_error
-     FROM workflows w JOIN workflow_revisions r ON r.id = w.current_revision_id";
+/// `?1` is the current person: `approved_at` is theirs.
+const SELECT_WORKFLOW: &str = "SELECT w.id, w.enabled, w.disabled_reason, r.id, r.revision, a.approved_at,
+        r.definition, w.created_at, w.updated_at, w.repo_file_path, w.repo_file_error, w.cloud_owner_id
+     FROM workflows w JOIN workflow_revisions r ON r.id = w.current_revision_id
+     LEFT JOIN workflow_approvals a ON a.revision_id = r.id AND a.person_id = ?1";
+
+/// Whether the workflow `w` is there for whoever uses this Mac now: a
+/// personal one always; a team's or organization's only while someone is
+/// signed in and their cached owner list (`sync_owners`, from their last
+/// `/v1/me`) holds its owner. Signed out, or with another person signed in,
+/// a shared copy cannot be read, run or copied, though its rows stay.
+pub(crate) const VISIBLE: &str = "(w.cloud_owner_id IS NULL OR EXISTS(
+        SELECT 1 FROM sync_owners o JOIN bridge_account b ON b.id = 1 AND o.person_id = b.user_id
+        WHERE o.owner_id = w.cloud_owner_id))";
 
 fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     Ok(Row {
@@ -712,34 +994,99 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         updated_at: row.get(8)?,
         repo_file_path: row.get(9)?,
         repo_file_error: row.get(10)?,
+        cloud_owner_id: row.get(11)?,
     })
 }
 
-fn into_workflow(row: Row) -> Result<wire::Workflow, BridgeError> {
+/// The team or organization a shared workflow comes from, named as this
+/// person's last `/v1/me` listed it; the mirrored record's kind and the bare
+/// id when that list no longer has it.
+fn owner_of(db: &Connection, person: &str, owner_id: &str) -> Result<wire::WorkflowOwner, BridgeError> {
+    if let Some(owner) = crate::cloud_sync::store::owner_by_id(db, person, owner_id)? {
+        return Ok(wire::WorkflowOwner { id: owner.owner_id, kind: owner.kind, name: owner.name });
+    }
+    let kind: Option<String> = db
+        .query_row(
+            "SELECT owner_kind FROM sync_shared_records WHERE owner_id=?1 LIMIT 1",
+            params![owner_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    // Never the bare id as a name: the badge reads "Team" or "Org" alone.
+    Ok(wire::WorkflowOwner { id: owner_id.to_owned(), kind: kind.unwrap_or_else(|| "team".into()), name: String::new() })
+}
+
+/// Who owns a workflow, and whether `person` may not change its definition:
+/// their own they always may; a shared one only when their role may write to
+/// its owner.
+fn ownership(db: &Connection, person: &str, cloud_owner_id: Option<&str>) -> Result<(Option<wire::WorkflowOwner>, bool), BridgeError> {
+    match cloud_owner_id {
+        None => Ok((None, false)),
+        Some(owner_id) => {
+            let writable = crate::cloud_sync::store::can_write_owner(db, person, owner_id)?;
+            Ok((Some(owner_of(db, person, owner_id)?), !writable))
+        }
+    }
+}
+
+/// The team or organization owner of a shared workflow, `None` for a personal
+/// one or one that does not exist.
+pub fn cloud_owner(db: &Connection, workflow_id: &str) -> Result<Option<String>, BridgeError> {
+    Ok(db
+        .query_row("SELECT cloud_owner_id FROM workflows WHERE id=?1", params![workflow_id], |row| row.get(0))
+        .optional()?
+        .flatten())
+}
+
+fn into_workflow(db: &Connection, person: &str, row: Row) -> Result<wire::Workflow, BridgeError> {
     let definition: wire::WorkflowDefinition = serde_json::from_str(&row.definition)
         .map_err(|error| BridgeError::Invalid(format!("stored workflow {} is unreadable: {error}", row.id)))?;
+    let approved = row.approved_at.is_some();
+    let my_always_allow = grants_of(db, &row.id, person)?;
+    let (owner, read_only) = ownership(db, person, row.cloud_owner_id.as_deref())?;
     Ok(wire::Workflow {
         id: row.id,
         enabled: row.enabled,
         disabled_reason: row.disabled_reason,
         revision_id: row.revision_id,
         revision: row.revision,
-        approved: row.approved_at.is_some(),
+        approved,
         approved_at: row.approved_at,
         definition,
         created_at: row.created_at,
         updated_at: row.updated_at,
         repo_file_path: row.repo_file_path,
         repo_file_error: row.repo_file_error,
+        approved_by_me: Some(approved),
+        my_always_allow: Some(my_always_allow),
+        owner,
+        read_only: Some(read_only),
     })
 }
 
-/// One workflow at its current revision, or `None`.
+/// One workflow at its current revision, as the current person sees it, or `None`.
 pub fn get(db: &Connection, workflow_id: &str) -> Result<Option<wire::Workflow>, BridgeError> {
+    let person = current_person(db)?;
+    get_for(db, workflow_id, &person)
+}
+
+/// One workflow at its current revision, as `person` sees it, or `None`,
+/// also when it is a shared copy that is not [`VISIBLE`] now.
+pub fn get_for(db: &Connection, workflow_id: &str, person: &str) -> Result<Option<wire::Workflow>, BridgeError> {
     let row = db
-        .query_row(&format!("{SELECT_WORKFLOW} WHERE w.id=?1"), params![workflow_id], read_row)
+        .query_row(&format!("{SELECT_WORKFLOW} WHERE w.id=?2 AND {VISIBLE}"), params![person, workflow_id], read_row)
         .optional()?;
-    row.map(into_workflow).transpose()
+    row.map(|row| into_workflow(db, person, row)).transpose()
+}
+
+/// One stored workflow as the current person sees it, visible now or not:
+/// for sync, which keeps every copy whoever is signed in.
+fn get_stored(db: &Connection, workflow_id: &str) -> Result<Option<wire::Workflow>, BridgeError> {
+    let person = current_person(db)?;
+    let row = db
+        .query_row(&format!("{SELECT_WORKFLOW} WHERE w.id=?2"), params![person, workflow_id], read_row)
+        .optional()?;
+    row.map(|row| into_workflow(db, &person, row)).transpose()
 }
 
 /// One workflow, or a refusal that names it.
@@ -754,11 +1101,12 @@ pub fn list(
     configuration: Option<&crate::marketplace::ClaudeSdkConfiguration>,
 ) -> Result<Vec<wire::WorkflowSummary>, BridgeError> {
     let now = Utc::now();
-    let mut statement = db.prepare(&format!("{SELECT_WORKFLOW} ORDER BY w.updated_at DESC, w.id"))?;
-    let rows = statement.query_map([], read_row)?.collect::<Result<Vec<_>, _>>()?;
+    let person = current_person(db)?;
+    let mut statement = db.prepare(&format!("{SELECT_WORKFLOW} WHERE {VISIBLE} ORDER BY w.updated_at DESC, w.id"))?;
+    let rows = statement.query_map(params![person], read_row)?.collect::<Result<Vec<_>, _>>()?;
     rows.into_iter()
         .map(|row| {
-            let workflow = into_workflow(row)?;
+            let workflow = into_workflow(db, &person, row)?;
             let next_run_at = crate::workflow_trigger::next_run_at(db, &workflow, now)?;
             let last_run = crate::workflow_trigger::latest_run(db, &workflow.id)?;
             let connectors = connector_states(&workflow.definition, configuration);
@@ -786,6 +1134,8 @@ pub fn list(
                 monthly_cost_estimate_microusd,
                 repo_file_path: workflow.repo_file_path,
                 repo_file_error: workflow.repo_file_error,
+                owner: workflow.owner,
+                read_only: workflow.read_only,
             })
         })
         .collect()
@@ -807,35 +1157,32 @@ pub fn save(
             return Err(BridgeError::Invalid(format!("project {project_id} does not exist")));
         }
     }
+    // "Always allow" is a person's grant now; a definition never carries one.
+    let stored = without_always_allow(definition);
+    let definition = &stored;
     let stamp = now();
     let digest = definition_digest(definition)?;
     let json = serde_json::to_string(definition).map_err(|error| BridgeError::Invalid(error.to_string()))?;
     let revision_id = Uuid::new_v4().to_string();
     let transaction = db.unchecked_transaction()?;
 
-    let (id, revision, approved_at, old_project_id, old_repo_file_path) = match workflow_id {
-        None => (
-            Uuid::new_v4().to_string(),
-            1,
-            (created_by == CreatedBy::AlwaysAllow).then(|| stamp.clone()),
-            None,
-            None,
-        ),
+    // `carry_from`: the revision whose approvals, every person's, this one keeps.
+    let (id, revision, carry_from, old_project_id, old_repo_file_path) = match workflow_id {
+        None => (Uuid::new_v4().to_string(), 1, None, None, None),
         Some(id) => {
             let current = require(&transaction, id)?;
-            let approved_at = match created_by {
-                // Approved by construction, but only on top of an approved
-                // revision: one tool allowed from a card must never approve an
-                // edit that is still waiting for review.
-                CreatedBy::AlwaysAllow => current.approved_at.is_some().then(|| stamp.clone()),
-                _ if widens(&current.definition, definition) => None,
-                // Narrowing or rewording carries the approval it already had.
-                _ => current.approved_at.clone(),
-            };
+            // A shared definition changes only through its owner in Bridge
+            // Cloud (`cloud_sync::edit_shared_workflow`), never here.
+            if current.owner.is_some() {
+                return Err(BridgeError::Invalid(SHARED_READ_ONLY.into()));
+            }
+            // Narrowing or rewording carries each person's approval; widening
+            // carries nobody's.
+            let carry_from = (!widens(&current.definition, definition)).then(|| current.revision_id.clone());
             (
                 id.to_owned(),
                 current.revision + 1,
-                approved_at,
+                carry_from,
                 current.definition.project_id,
                 current.repo_file_path,
             )
@@ -851,10 +1198,14 @@ pub fn save(
     }
     transaction.execute(
         "INSERT INTO workflow_revisions(id,workflow_id,revision,schema_version,definition,digest,approved_at,created_by,created_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-        params![revision_id, id, revision, DEFINITION_SCHEMA_VERSION, json, digest, approved_at, created_by.as_str(), stamp],
+         VALUES(?1,?2,?3,?4,?5,?6,NULL,?7,?8)",
+        params![revision_id, id, revision, DEFINITION_SCHEMA_VERSION, json, digest, created_by.as_str(), stamp],
     )?;
+    if let Some(from) = carry_from.as_deref() {
+        carry_approvals(&transaction, from, &revision_id)?;
+    }
     if revision > 1 {
+        prune_grants(&transaction, &id, definition)?;
         transaction.execute(
             "UPDATE workflows SET name=?2, project_id=?3, current_revision_id=?4, updated_at=?5 WHERE id=?1",
             params![id, definition.name.trim(), definition.project_id, revision_id, stamp],
@@ -882,9 +1233,16 @@ pub fn save(
     Ok(wire::SaveWorkflowResult { needs_approval: !workflow.approved, workflow })
 }
 
-/// Approve the current revision. A stale revision id is refused: the person
-/// approved something that is no longer what would run.
+/// Approve the current revision for the current person. A stale revision id
+/// is refused: the person approved something that is no longer what would run.
 pub fn approve(db: &Connection, workflow_id: &str, revision_id: &str) -> Result<wire::Workflow, BridgeError> {
+    let person = current_person(db)?;
+    approve_as(db, workflow_id, revision_id, &person)?;
+    require(db, workflow_id)
+}
+
+/// Approve the current revision for `person`, and for nobody else.
+pub fn approve_as(db: &Connection, workflow_id: &str, revision_id: &str, person: &str) -> Result<(), BridgeError> {
     let workflow = require(db, workflow_id)?;
     if workflow.revision_id != revision_id {
         return Err(BridgeError::Invalid(format!(
@@ -893,10 +1251,10 @@ pub fn approve(db: &Connection, workflow_id: &str, revision_id: &str) -> Result<
         )));
     }
     db.execute(
-        "UPDATE workflow_revisions SET approved_at=?2 WHERE id=?1 AND approved_at IS NULL",
-        params![revision_id, now()],
+        "INSERT OR IGNORE INTO workflow_approvals(revision_id, person_id, approved_at) VALUES(?1,?2,?3)",
+        params![revision_id, person, now()],
     )?;
-    require(db, workflow_id)
+    Ok(())
 }
 
 /// Turn a workflow on or off. Turning on a workflow whose project is still
@@ -926,7 +1284,9 @@ pub fn set_enabled(db: &Connection, workflow_id: &str, enabled: bool) -> Result<
 
 /// Delete a workflow, its revisions, runs and effects, and its folder.
 pub fn delete(db: &Connection, data_dir: &Path, workflow_id: &str) -> Result<(), BridgeError> {
-    require(db, workflow_id)?;
+    if require(db, workflow_id)?.owner.is_some() {
+        return Err(BridgeError::Invalid(SHARED_NOT_DELETABLE.into()));
+    }
     let exported = exported_file(db, workflow_id)?;
     let transaction = db.unchecked_transaction()?;
     transaction.execute(
@@ -934,6 +1294,7 @@ pub fn delete(db: &Connection, data_dir: &Path, workflow_id: &str) -> Result<(),
         params![workflow_id],
     )?;
     transaction.execute("DELETE FROM workflow_runs WHERE workflow_id=?1", params![workflow_id])?;
+    forget_people(&transaction, workflow_id)?;
     transaction.execute("DELETE FROM workflow_revisions WHERE workflow_id=?1", params![workflow_id])?;
     transaction.execute("DELETE FROM workflows WHERE id=?1", params![workflow_id])?;
     transaction.commit()?;
@@ -945,6 +1306,16 @@ pub fn delete(db: &Connection, data_dir: &Path, workflow_id: &str) -> Result<(),
     if let Some((root, rel)) = exported {
         remove_exported_file(workflow_id, &root, &rel);
     }
+    Ok(())
+}
+
+/// Every person's approvals of a workflow's revisions, and their grants.
+fn forget_people(db: &Connection, workflow_id: &str) -> Result<(), BridgeError> {
+    db.execute(
+        "DELETE FROM workflow_approvals WHERE revision_id IN (SELECT id FROM workflow_revisions WHERE workflow_id=?1)",
+        params![workflow_id],
+    )?;
+    db.execute("DELETE FROM workflow_grants WHERE workflow_id=?1", params![workflow_id])?;
     Ok(())
 }
 
@@ -983,10 +1354,21 @@ pub fn reconcile_projects(db: &Connection) -> Result<(Vec<String>, Vec<String>),
 
 // --- sync helpers --------------------------------------------------------------
 
-/// Every workflow id on this device, in deterministic order, for initial sync gather.
+/// Every personal workflow id on this device, in deterministic order, for
+/// the initial personal sync gather. Shared workflows belong to their owner.
 pub(crate) fn workflow_ids(db: &Connection) -> Result<Vec<String>, BridgeError> {
-    let mut statement = db.prepare("SELECT id FROM workflows ORDER BY id")?;
+    let mut statement = db.prepare("SELECT id FROM workflows WHERE cloud_owner_id IS NULL ORDER BY id")?;
     let ids = statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
+    Ok(ids)
+}
+
+/// Every shared workflow on this device, as `(id, owner id)`.
+pub(crate) fn shared_workflow_ids(db: &Connection) -> Result<Vec<(String, String)>, BridgeError> {
+    let mut statement =
+        db.prepare("SELECT id, cloud_owner_id FROM workflows WHERE cloud_owner_id IS NOT NULL ORDER BY id")?;
+    let ids = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<Vec<(String, String)>, _>>()?;
     Ok(ids)
 }
 
@@ -996,49 +1378,120 @@ pub(crate) enum ApplyWorkflowOutcome {
     Created,
     Updated,
     Unchanged,
+    /// A workflow with this id exists here under another owner (personal
+    /// against shared, or another team): nothing was written.
+    Foreign,
+}
+
+/// Save a workflow's current definition as a new personal workflow: "Copy to
+/// personal" for a shared one. Approved by nobody, with no grants, whatever
+/// the source had. Validation is the caller's job, as for [`save`].
+pub fn copy_to_personal(db: &Connection, data_dir: &Path, workflow_id: &str) -> Result<wire::SaveWorkflowResult, BridgeError> {
+    let source = require(db, workflow_id)?;
+    save(db, data_dir, None, &without_always_allow(&source.definition), CreatedBy::User)
 }
 
 /// Apply a validated, portable workflow definition pulled from Bridge Cloud.
 ///
 /// A workflow new to this device arrives disabled (`enabled = 0`,
-/// `disabled_reason = "synced"`) and unapproved (`approved_at = NULL`), so its
-/// schedule, event and manual triggers stay off until the person enables and
-/// approves it here. Updating an existing workflow inserts the next immutable
-/// revision and clears approval whenever the new revision widens authority.
+/// `disabled_reason = "synced"`) and approved by nobody, so its schedule,
+/// event and manual triggers stay off until the person enables and approves
+/// it here. Updating an existing workflow inserts the next immutable revision
+/// and keeps each person's approval only when the new revision does not widen
+/// authority.
+///
+/// The payload's `always_allow` is the person's own grants (personal sync:
+/// every copy belongs to the same person), so it replaces the current
+/// person's grants and is not stored in the definition. A tool it adds lapses
+/// that person's approval here: sync never grants without them acting on
+/// this Mac.
 pub(crate) fn apply_synced_workflow(
     tx: &Transaction<'_>,
     workflow_id: &str,
     definition: &wire::WorkflowDefinition,
     at: &str,
 ) -> Result<ApplyWorkflowOutcome, BridgeError> {
+    let person = current_person(tx)?;
+    apply_pulled(tx, workflow_id, None, Some(&person), definition, at)
+}
+
+/// Apply a validated definition mirrored from a team or organization owner.
+/// Like a personal pull, it arrives off and approved by nobody, an update adds
+/// a revision, and a widening one lapses each person's approval while a
+/// narrowing one keeps it. Unlike one, it carries no grants: a payload's
+/// `always_allow` is ignored, so sharing can never hand out a permission.
+pub(crate) fn apply_shared_workflow(
+    tx: &Transaction<'_>,
+    workflow_id: &str,
+    owner_id: &str,
+    definition: &wire::WorkflowDefinition,
+    at: &str,
+) -> Result<ApplyWorkflowOutcome, BridgeError> {
+    apply_pulled(tx, workflow_id, Some(owner_id), None, definition, at)
+}
+
+/// `owner_id` is the shared owner (`None` for the person's own workflow);
+/// `grants_for` is the person whose grants the payload's `always_allow`
+/// replaces (personal sync only).
+fn apply_pulled(
+    tx: &Transaction<'_>,
+    workflow_id: &str,
+    owner_id: Option<&str>,
+    grants_for: Option<&str>,
+    definition: &wire::WorkflowDefinition,
+    at: &str,
+) -> Result<ApplyWorkflowOutcome, BridgeError> {
+    let present: Option<Option<String>> = tx
+        .query_row("SELECT cloud_owner_id FROM workflows WHERE id=?1", params![workflow_id], |row| row.get(0))
+        .optional()?;
+    if present.is_some_and(|current| current.as_deref() != owner_id) {
+        return Ok(ApplyWorkflowOutcome::Foreign);
+    }
+    // Only tools this definition lets write: a stale entry from an older
+    // build is dropped, never stored as a grant.
+    let grants = writable_grants(definition, &definition.always_allow);
+    let stored = without_always_allow(definition);
+    let definition = &stored;
     let digest = definition_digest(definition)?;
     let json = serde_json::to_string(definition).map_err(|error| BridgeError::Invalid(error.to_string()))?;
     let revision_id = Uuid::new_v4().to_string();
     let trimmed_name = definition.name.trim();
 
-    match get(tx, workflow_id)? {
+    match get_stored(tx, workflow_id)? {
         None => {
             tx.execute(
-                "INSERT INTO workflows(id,name,project_id,enabled,disabled_reason,current_revision_id,created_at,updated_at)
-                 VALUES(?1,?2,NULL,0,?3,?4,?5,?5)",
-                params![workflow_id, trimmed_name, DISABLED_SYNCED, revision_id, at],
+                "INSERT INTO workflows(id,name,project_id,enabled,disabled_reason,current_revision_id,created_at,updated_at,cloud_owner_id)
+                 VALUES(?1,?2,NULL,0,?3,?4,?5,?5,?6)",
+                params![workflow_id, trimmed_name, DISABLED_SYNCED, revision_id, at, owner_id],
             )?;
             tx.execute(
                 "INSERT INTO workflow_revisions(id,workflow_id,revision,schema_version,definition,digest,approved_at,created_by,created_at)
                  VALUES(?1,?2,1,?3,?4,?5,NULL,?6,?7)",
                 params![revision_id, workflow_id, DEFINITION_SCHEMA_VERSION, json, digest, CreatedBy::User.as_str(), at],
             )?;
+            if let Some(person) = grants_for {
+                replace_grants(tx, workflow_id, person, &grants)?;
+            }
             Ok(ApplyWorkflowOutcome::Created)
         }
         Some(current) => {
-            if current.definition == *definition {
-                return Ok(ApplyWorkflowOutcome::Unchanged);
-            }
-            let approved_at = if widens(&current.definition, definition) {
-                None
-            } else {
-                current.approved_at.clone()
+            // A pulled list removes this person's grants freely. One that
+            // adds a tool is widening: the pull is not the person acting
+            // here, so their approval on this Mac lapses and the grant skips
+            // no card until they approve again (`approves_current`).
+            let change = match grants_for {
+                Some(person) => replace_grants(tx, workflow_id, person, &grants)?,
+                None => GrantChange::default(),
             };
+            let lapse_for = grants_for.filter(|_| change.added);
+            if without_always_allow(&current.definition) == *definition {
+                if let Some(person) = lapse_for {
+                    lapse_approval(tx, &current.revision_id, person)?;
+                }
+                let changed = change.added || change.removed;
+                return Ok(if changed { ApplyWorkflowOutcome::Updated } else { ApplyWorkflowOutcome::Unchanged });
+            }
+            let carry = !widens(&current.definition, definition);
             let exported = exported_file(tx, workflow_id)?;
             let disabled_reason = if !current.enabled && current.disabled_reason.as_deref() == Some(DISABLED_PROJECT_REMOVED) {
                 Some(DISABLED_SYNCED)
@@ -1047,7 +1500,7 @@ pub(crate) fn apply_synced_workflow(
             };
             tx.execute(
                 "INSERT INTO workflow_revisions(id,workflow_id,revision,schema_version,definition,digest,approved_at,created_by,created_at)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                 VALUES(?1,?2,?3,?4,?5,?6,NULL,?7,?8)",
                 params![
                     revision_id,
                     workflow_id,
@@ -1055,11 +1508,19 @@ pub(crate) fn apply_synced_workflow(
                     DEFINITION_SCHEMA_VERSION,
                     json,
                     digest,
-                    approved_at,
                     CreatedBy::User.as_str(),
                     at,
                 ],
             )?;
+            if carry {
+                carry_approvals(tx, &current.revision_id, &revision_id)?;
+            }
+            if let Some(person) = lapse_for {
+                lapse_approval(tx, &revision_id, person)?;
+            }
+            // Every person's grant for a tool this revision no longer lets
+            // write goes with it.
+            prune_grants(tx, workflow_id, definition)?;
             // Synced workflows carry no project, so a repo file it exported
             // while bound to one goes with the binding.
             tx.execute(
@@ -1079,10 +1540,18 @@ pub(crate) fn apply_synced_workflow(
 /// Remove a workflow in response to a cloud tombstone inside `tx`. Returns
 /// `None` if the workflow did not exist locally, or `Some(active_session_ids)`
 /// for any in-flight runs whose sessions the caller should stop after commit.
-pub(crate) fn delete_synced_workflow(tx: &Transaction<'_>, workflow_id: &str) -> Result<Option<Vec<String>>, BridgeError> {
+///
+/// `owner_id` is the owner the removal comes from (`None` for the person's
+/// own): a personal tombstone never removes a shared workflow, nor one owner's
+/// removal another's.
+pub(crate) fn delete_synced_workflow(
+    tx: &Transaction<'_>,
+    workflow_id: &str,
+    owner_id: Option<&str>,
+) -> Result<Option<Vec<String>>, BridgeError> {
     let exists: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM workflows WHERE id=?1)",
-        params![workflow_id],
+        "SELECT EXISTS(SELECT 1 FROM workflows WHERE id=?1 AND cloud_owner_id IS ?2)",
+        params![workflow_id, owner_id],
         |row| row.get(0),
     )?;
     if !exists {
@@ -1110,6 +1579,7 @@ pub(crate) fn delete_synced_workflow(tx: &Transaction<'_>, workflow_id: &str) ->
     tx.execute("DELETE FROM workflow_runs WHERE workflow_id=?1", params![workflow_id])?;
     tx.execute("DELETE FROM workflow_events WHERE workflow_id=?1", params![workflow_id])?;
     tx.execute("DELETE FROM workflow_event_sources WHERE workflow_id=?1", params![workflow_id])?;
+    forget_people(tx, workflow_id)?;
     tx.execute("DELETE FROM workflow_revisions WHERE workflow_id=?1", params![workflow_id])?;
     tx.execute("DELETE FROM workflows WHERE id=?1", params![workflow_id])?;
     if let Some((root, rel)) = exported {
@@ -1226,13 +1696,19 @@ pub(crate) mod test_support {
         }
     }
 
-    /// Save and approve `definition`, returning the stored workflow.
+    /// Save and approve `definition` as the current person, returning the
+    /// stored workflow. Its `always_allow` becomes that person's grants, as
+    /// if they had pressed "Always allow" on each tool's card.
     pub(crate) fn save_approved(
         db: &rusqlite::Connection,
         data_dir: &std::path::Path,
         definition: &bridge_protocol::messages::WorkflowDefinition,
     ) -> bridge_protocol::messages::Workflow {
         let saved = super::save(db, data_dir, None, definition, super::CreatedBy::User).unwrap().workflow;
+        let person = super::current_person(db).unwrap();
+        for identity in &definition.always_allow {
+            super::grant(db, &saved.id, &person, identity).unwrap();
+        }
         super::approve(db, &saved.id, &saved.revision_id).unwrap()
     }
 
@@ -1400,16 +1876,18 @@ mod tests {
             save(&db, dir.path(), Some(&created.id), &definition(), CreatedBy::User).unwrap();
         }
 
-        // The always-allow path is approved by construction, on top of an
-        // approved revision.
+        // A definition's `always_allow` neither widens nor is stored: an
+        // older client sending its last list back keeps the approval.
         let mut writable = definition();
         writable.grants[0].write = wire::WorkflowWriteAccess::Ask;
         let current = save(&db, dir.path(), Some(&created.id), &writable, CreatedBy::User).unwrap().workflow;
         approve(&db, &created.id, &current.revision_id).unwrap();
         let mut always = writable.clone();
         always.always_allow = vec!["mcp__claude_ai_Slack__slack_send_message".into()];
-        let result = save(&db, dir.path(), Some(&created.id), &always, CreatedBy::AlwaysAllow).unwrap();
+        let result = save(&db, dir.path(), Some(&created.id), &always, CreatedBy::User).unwrap();
         assert!(!result.needs_approval);
+        assert!(result.workflow.definition.always_allow.is_empty(), "a definition never stores always_allow");
+        assert_eq!(result.workflow.my_always_allow, Some(vec![]), "and saving one grants nothing");
     }
 
     #[test]
@@ -1426,14 +1904,474 @@ mod tests {
         widened.grants.push(wire::WorkflowGrant { server: "claude_ai_Linear".into(), read: true, write: wire::WorkflowWriteAccess::Ask });
         assert!(save(&db, dir.path(), Some(&created.id), &widened, CreatedBy::User).unwrap().needs_approval);
 
-        // "Always allow" on that run's card records the tool and nothing else:
-        // the new connector still waits for a person.
-        let mut always = widened.clone();
-        always.always_allow = vec!["mcp__claude_ai_Slack__slack_send_message".into()];
-        let result = save(&db, dir.path(), Some(&created.id), &always, CreatedBy::AlwaysAllow).unwrap();
-        assert!(result.needs_approval, "a card must not approve the pending edit");
-        assert!(!result.workflow.approved);
-        assert!(result.workflow.definition.always_allow.contains(&"mcp__claude_ai_Slack__slack_send_message".to_owned()));
+        // "Always allow" on that run's card records the person's grant and
+        // nothing else: the new connector still waits for a person.
+        let person = current_person(&db).unwrap();
+        assert!(grant(&db, &created.id, &person, "mcp__claude_ai_Slack__slack_send_message").unwrap());
+        let after = require(&db, &created.id).unwrap();
+        assert!(!after.approved, "a grant must not approve the pending edit");
+        assert_eq!(after.approved_by_me, Some(false));
+        assert_eq!(after.my_always_allow, Some(vec!["mcp__claude_ai_Slack__slack_send_message".to_owned()]));
+        assert!(after.definition.always_allow.is_empty());
+    }
+
+    fn approvers(db: &Connection, revision_id: &str) -> Vec<String> {
+        let mut statement = db
+            .prepare("SELECT person_id FROM workflow_approvals WHERE revision_id=?1 ORDER BY person_id")
+            .unwrap();
+        statement.query_map(params![revision_id], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    fn sign_in(db: &Connection, person: &str) {
+        db.execute(
+            "INSERT INTO bridge_account(id, user_id, email, name, signed_in_at) VALUES(1, ?1, 'p@example.com', 'P', 'now')
+             ON CONFLICT(id) DO UPDATE SET user_id=excluded.user_id",
+            params![person],
+        )
+        .unwrap();
+    }
+
+    /// Contract test 3: a widening revision lapses each person's approval
+    /// separately; a narrowing one keeps each person's own.
+    #[test]
+    fn widening_lapses_each_persons_approval_and_narrowing_keeps_each() {
+        let (dir, db) = db();
+        let created = save(&db, dir.path(), None, &definition(), CreatedBy::User).unwrap().workflow;
+        approve_as(&db, &created.id, &created.revision_id, "person-a").unwrap();
+        approve_as(&db, &created.id, &created.revision_id, "person-b").unwrap();
+        assert_eq!(approvers(&db, &created.revision_id), ["person-a", "person-b"]);
+
+        // Approval belongs to whoever looks: a third person has none.
+        sign_in(&db, "person-a");
+        assert!(require(&db, &created.id).unwrap().approved);
+        assert_eq!(require(&db, &created.id).unwrap().approved_by_me, Some(true));
+        sign_in(&db, "person-c");
+        assert!(!require(&db, &created.id).unwrap().approved);
+        assert!(!approved_by(&db, &created.revision_id, "person-c").unwrap());
+
+        // Narrowing (rewording) keeps both, each with their own stamp.
+        let mut reworded = definition();
+        reworded.steps[0].instructions = "Say it shorter.".into();
+        let narrowed = save(&db, dir.path(), Some(&created.id), &reworded, CreatedBy::User).unwrap().workflow;
+        assert_eq!(approvers(&db, &narrowed.revision_id), ["person-a", "person-b"]);
+
+        // Widening lapses both; each approves again on their own.
+        let mut wide = reworded.clone();
+        wide.grants[0].write = wire::WorkflowWriteAccess::Ask;
+        let widened = save(&db, dir.path(), Some(&created.id), &wide, CreatedBy::User).unwrap().workflow;
+        assert!(approvers(&db, &widened.revision_id).is_empty());
+        approve_as(&db, &created.id, &widened.revision_id, "person-a").unwrap();
+        sign_in(&db, "person-a");
+        assert!(require(&db, &created.id).unwrap().approved);
+        sign_in(&db, "person-b");
+        assert!(!require(&db, &created.id).unwrap().approved, "A's approval is not B's");
+
+        // A stale revision is refused for anyone.
+        assert!(approve_as(&db, &created.id, &created.revision_id, "person-b").is_err());
+
+        // `approved_at` on the revision is no longer written.
+        let legacy: Option<String> = db
+            .query_row("SELECT approved_at FROM workflow_revisions WHERE id=?1", params![widened.revision_id], |row| row.get(0))
+            .unwrap();
+        assert!(legacy.is_none());
+    }
+
+    const SLACK_SEND: &str = "mcp__claude_ai_Slack__slack_send_message";
+    const SLACK_DELETE: &str = "mcp__claude_ai_Slack__slack_delete_message";
+    const LINEAR_SAVE: &str = "mcp__claude_ai_Linear__save_issue";
+
+    /// Slack and Linear, both granted writes ("ask").
+    fn writable_definition() -> wire::WorkflowDefinition {
+        let mut writable = definition();
+        writable.grants[0].write = wire::WorkflowWriteAccess::Ask;
+        writable.grants.push(wire::WorkflowGrant { server: "claude_ai_Linear".into(), read: true, write: wire::WorkflowWriteAccess::Ask });
+        writable
+    }
+
+    fn pull(db: &mut Connection, id: &str, definition: &wire::WorkflowDefinition) -> ApplyWorkflowOutcome {
+        let tx = db.transaction().unwrap();
+        let outcome = apply_synced_workflow(&tx, id, definition, "now").unwrap();
+        tx.commit().unwrap();
+        outcome
+    }
+
+    /// Contract test 13: a pulled personal record never grants silently. A
+    /// tool it adds is stored but lapses this person's approval here, and
+    /// skips no card until they approve again; nobody else's approval moves.
+    #[test]
+    fn a_pulled_grant_lapses_the_persons_approval_and_waits_for_it() {
+        let (dir, mut db) = db();
+        sign_in(&db, "ada");
+        let created = save(&db, dir.path(), None, &writable_definition(), CreatedBy::User).unwrap().workflow;
+        approve_as(&db, &created.id, &created.revision_id, "ada").unwrap();
+        approve_as(&db, &created.id, &created.revision_id, "ben").unwrap();
+        grant(&db, &created.id, "ada", SLACK_SEND).unwrap();
+        assert!(approves_current(&db, &created.id, "ada").unwrap());
+
+        // The same definition, with two more tools in `always_allow`.
+        let mut pulled = writable_definition();
+        pulled.always_allow = vec![SLACK_SEND.into(), SLACK_DELETE.into(), LINEAR_SAVE.into()];
+        assert_eq!(pull(&mut db, &created.id, &pulled), ApplyWorkflowOutcome::Updated);
+        let after = require(&db, &created.id).unwrap();
+        assert_eq!(after.revision_id, created.revision_id, "no revision for a grant");
+        assert_eq!(after.my_always_allow, Some(vec![LINEAR_SAVE.to_owned(), SLACK_DELETE.to_owned(), SLACK_SEND.to_owned()]));
+        assert!(!after.approved, "a pulled grant waits for the person's approval here");
+        assert!(!approves_current(&db, &created.id, "ada").unwrap());
+        assert_eq!(approvers(&db, &created.revision_id), ["ben"], "nobody else's approval moves");
+
+        // Approving here is the person acting: the grants count from then on.
+        approve_as(&db, &created.id, &created.revision_id, "ada").unwrap();
+        assert!(approves_current(&db, &created.id, "ada").unwrap());
+
+        // The same list again changes nothing and lapses nothing.
+        assert_eq!(pull(&mut db, &created.id, &pulled), ApplyWorkflowOutcome::Unchanged);
+        assert!(require(&db, &created.id).unwrap().approved);
+    }
+
+    /// A pulled revision that also adds a grant: the new revision is not
+    /// approved for the person even when it narrows, and others keep theirs.
+    #[test]
+    fn a_pulled_revision_with_a_new_grant_lapses_only_that_persons_approval() {
+        let (dir, mut db) = db();
+        sign_in(&db, "ada");
+        let created = save(&db, dir.path(), None, &writable_definition(), CreatedBy::User).unwrap().workflow;
+        approve_as(&db, &created.id, &created.revision_id, "ada").unwrap();
+        approve_as(&db, &created.id, &created.revision_id, "ben").unwrap();
+        let mut pulled = writable_definition();
+        pulled.steps[0].instructions = "Say it shorter.".into();
+        pulled.always_allow = vec![SLACK_SEND.into()];
+        assert_eq!(pull(&mut db, &created.id, &pulled), ApplyWorkflowOutcome::Updated);
+        let after = require(&db, &created.id).unwrap();
+        assert_ne!(after.revision_id, created.revision_id);
+        assert_eq!(approvers(&db, &after.revision_id), ["ben"]);
+        assert_eq!(after.my_always_allow, Some(vec![SLACK_SEND.to_owned()]));
+
+        // A rewording pull that adds nothing keeps the person's approval.
+        approve_as(&db, &created.id, &after.revision_id, "ada").unwrap();
+        let mut again = pulled.clone();
+        again.steps[0].instructions = "Shorter still.".into();
+        assert_eq!(pull(&mut db, &created.id, &again), ApplyWorkflowOutcome::Updated);
+        let kept = require(&db, &created.id).unwrap();
+        assert_eq!(approvers(&db, &kept.revision_id), ["ada", "ben"]);
+    }
+
+    /// A pulled list removes grants freely, approval kept.
+    #[test]
+    fn a_pulled_list_removes_grants_and_keeps_approval() {
+        let (dir, mut db) = db();
+        sign_in(&db, "ada");
+        let created = save(&db, dir.path(), None, &writable_definition(), CreatedBy::User).unwrap().workflow;
+        approve_as(&db, &created.id, &created.revision_id, "ada").unwrap();
+        grant(&db, &created.id, "ada", SLACK_SEND).unwrap();
+        grant(&db, &created.id, "ada", LINEAR_SAVE).unwrap();
+        grant(&db, &created.id, "ben", SLACK_SEND).unwrap();
+        let mut pulled = writable_definition();
+        pulled.always_allow = vec![LINEAR_SAVE.into()];
+        assert_eq!(pull(&mut db, &created.id, &pulled), ApplyWorkflowOutcome::Updated);
+        let after = require(&db, &created.id).unwrap();
+        assert_eq!(after.my_always_allow, Some(vec![LINEAR_SAVE.to_owned()]));
+        assert!(after.approved, "removing a grant never needs approval");
+        assert_eq!(grants_of(&db, &created.id, "ben").unwrap(), [SLACK_SEND], "only the person's own list");
+    }
+
+    /// A pulled `always_allow` entry the definition does not let write is
+    /// never stored, even when the caller did not filter it.
+    #[test]
+    fn a_pulled_grant_without_write_is_never_stored() {
+        let (dir, mut db) = db();
+        sign_in(&db, "ada");
+        let created = save(&db, dir.path(), None, &definition(), CreatedBy::User).unwrap().workflow;
+        let mut pulled = definition();
+        pulled.always_allow = vec![SLACK_SEND.into()];
+        assert_eq!(pull(&mut db, &created.id, &pulled), ApplyWorkflowOutcome::Unchanged);
+        assert_eq!(require(&db, &created.id).unwrap().my_always_allow, Some(vec![]));
+        // And a new workflow's list is filtered the same way.
+        let tx = db.transaction().unwrap();
+        let mut fresh = writable_definition();
+        fresh.always_allow = vec![SLACK_SEND.into(), "mcp__claude_ai_Gmail__send_email".into(), SLACK_SEND.into()];
+        assert_eq!(apply_synced_workflow(&tx, "wf-new", &fresh, "now").unwrap(), ApplyWorkflowOutcome::Created);
+        tx.commit().unwrap();
+        assert_eq!(grants_of(&db, "wf-new", "ada").unwrap(), [SLACK_SEND]);
+    }
+
+    /// Contract test 14: a saved revision that takes a tool's write away
+    /// deletes every person's grant for it, and keeps the rest.
+    #[test]
+    fn saving_a_revision_without_write_deletes_everyones_grants_for_it() {
+        let (dir, db) = db();
+        let created = save(&db, dir.path(), None, &writable_definition(), CreatedBy::User).unwrap().workflow;
+        for person in ["ada", "ben"] {
+            grant(&db, &created.id, person, SLACK_SEND).unwrap();
+            grant(&db, &created.id, person, LINEAR_SAVE).unwrap();
+        }
+        // A rewording keeps every grant.
+        let mut reworded = writable_definition();
+        reworded.steps[0].instructions = "Say it shorter.".into();
+        save(&db, dir.path(), Some(&created.id), &reworded, CreatedBy::User).unwrap();
+        assert_eq!(grants_of(&db, &created.id, "ada").unwrap().len(), 2);
+
+        // Slack write set to "never": its grants go, Linear's stay.
+        let mut no_slack_write = reworded.clone();
+        no_slack_write.grants[0].write = wire::WorkflowWriteAccess::Never;
+        save(&db, dir.path(), Some(&created.id), &no_slack_write, CreatedBy::User).unwrap();
+        for person in ["ada", "ben"] {
+            assert_eq!(grants_of(&db, &created.id, person).unwrap(), [LINEAR_SAVE], "{person}");
+        }
+        // Linear removed altogether: nothing left. Turning write back on
+        // brings no old grant back.
+        let mut slack_only = no_slack_write.clone();
+        slack_only.grants.truncate(1);
+        save(&db, dir.path(), Some(&created.id), &slack_only, CreatedBy::User).unwrap();
+        let mut writable_again = slack_only.clone();
+        writable_again.grants[0].write = wire::WorkflowWriteAccess::Ask;
+        save(&db, dir.path(), Some(&created.id), &writable_again, CreatedBy::User).unwrap();
+        for person in ["ada", "ben"] {
+            assert!(grants_of(&db, &created.id, person).unwrap().is_empty(), "{person}");
+        }
+    }
+
+    /// The same for a pulled revision, personal or a team's.
+    #[test]
+    fn a_pulled_revision_without_write_deletes_everyones_grants_for_it() {
+        let (dir, mut db) = db();
+        sign_in(&db, "ada");
+        let created = save(&db, dir.path(), None, &writable_definition(), CreatedBy::User).unwrap().workflow;
+        grant(&db, &created.id, "ada", SLACK_SEND).unwrap();
+        grant(&db, &created.id, "ben", SLACK_SEND).unwrap();
+        grant(&db, &created.id, "ben", LINEAR_SAVE).unwrap();
+        let mut pulled = writable_definition();
+        pulled.grants[0].write = wire::WorkflowWriteAccess::Never;
+        pulled.always_allow = vec![];
+        assert_eq!(pull(&mut db, &created.id, &pulled), ApplyWorkflowOutcome::Updated);
+        assert!(grants_of(&db, &created.id, "ada").unwrap().is_empty());
+        assert_eq!(grants_of(&db, &created.id, "ben").unwrap(), [LINEAR_SAVE]);
+
+        // A team's revision: members' grants on this Mac go the same way.
+        let tx = db.transaction().unwrap();
+        assert_eq!(apply_shared_workflow(&tx, "wf-team", "own_team", &writable_definition(), "now").unwrap(), ApplyWorkflowOutcome::Created);
+        tx.commit().unwrap();
+        grant(&db, "wf-team", "ada", SLACK_SEND).unwrap();
+        grant(&db, "wf-team", "ben", LINEAR_SAVE).unwrap();
+        let mut narrowed = writable_definition();
+        narrowed.grants[1].write = wire::WorkflowWriteAccess::Never;
+        let tx = db.transaction().unwrap();
+        assert_eq!(apply_shared_workflow(&tx, "wf-team", "own_team", &narrowed, "now").unwrap(), ApplyWorkflowOutcome::Updated);
+        tx.commit().unwrap();
+        assert_eq!(grants_of(&db, "wf-team", "ada").unwrap(), [SLACK_SEND]);
+        assert!(grants_of(&db, "wf-team", "ben").unwrap().is_empty());
+    }
+
+    #[test]
+    fn revoking_takes_back_only_that_persons_grant() {
+        let (dir, db) = db();
+        let created = save(&db, dir.path(), None, &writable_definition(), CreatedBy::User).unwrap().workflow;
+        grant(&db, &created.id, "ada", SLACK_SEND).unwrap();
+        grant(&db, &created.id, "ben", SLACK_SEND).unwrap();
+        assert!(revoke(&db, &created.id, "ada", SLACK_SEND).unwrap());
+        assert!(!revoke(&db, &created.id, "ada", SLACK_SEND).unwrap(), "a second revoke finds nothing");
+        assert!(!has_grant(&db, &created.id, "ada", SLACK_SEND).unwrap());
+        assert!(has_grant(&db, &created.id, "ben", SLACK_SEND).unwrap());
+    }
+
+    #[test]
+    fn writable_grants_keep_each_writable_tool_once_in_order() {
+        let mut def = writable_definition();
+        def.grants[1].write = wire::WorkflowWriteAccess::Never;
+        let identities = vec![
+            SLACK_DELETE.to_owned(),
+            LINEAR_SAVE.to_owned(),
+            "not an identity".to_owned(),
+            SLACK_SEND.to_owned(),
+            SLACK_DELETE.to_owned(),
+            "mcp__claude_ai_Gmail__send_email".to_owned(),
+        ];
+        assert_eq!(writable_grants(&def, &identities), [SLACK_DELETE, SLACK_SEND]);
+        assert!(allows_writes(&def, SLACK_SEND));
+        assert!(!allows_writes(&def, LINEAR_SAVE));
+        assert!(!allows_writes(&def, "mcp__claude_ai_Slack"));
+    }
+
+    /// Contract test 11: migration 128 keeps existing workflows approved and
+    /// their always-allowed tools granted, for the signed-in person.
+    #[test]
+    fn migration_127_backfills_approvals_and_grants_for_the_signed_in_person() {
+        for signed_in in [Some("user_01SIGNED"), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("bridge.db");
+            let db = crate::store::open(&path).unwrap();
+            if let Some(person) = signed_in {
+                sign_in(&db, person);
+            }
+            let mut writable = definition();
+            writable.grants[0].write = wire::WorkflowWriteAccess::Ask;
+            let approved = save(&db, dir.path(), None, &writable, CreatedBy::User).unwrap().workflow;
+            let pending = save(&db, dir.path(), None, &definition(), CreatedBy::User).unwrap().workflow;
+            // An older store: approval on the revision, grants in the definition.
+            let mut legacy = writable.clone();
+            legacy.always_allow = vec!["mcp__claude_ai_Slack__slack_send_message".into()];
+            db.execute_batch(
+                "DROP TABLE IF EXISTS bridge_last_person;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_grant_insert;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_grant_delete;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_insert;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_update;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_delete;
+                 DROP TABLE workflow_approvals;
+                 DROP TABLE workflow_grants;
+                 ALTER TABLE workflow_run_effects DROP COLUMN decided_by_person;
+                 ALTER TABLE workflows DROP COLUMN cloud_owner_id;
+                 DELETE FROM schema_version WHERE version>=128;",
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE workflow_revisions SET approved_at='2026-01-02T03:04:05Z', definition=?2 WHERE id=?1",
+                params![approved.revision_id, serde_json::to_string(&legacy).unwrap()],
+            )
+            .unwrap();
+            drop(db);
+
+            let db = crate::store::open(&path).unwrap();
+            let person = signed_in.unwrap_or(LOCAL_PERSON);
+            assert_eq!(current_person(&db).unwrap(), person);
+            let kept = require(&db, &approved.id).unwrap();
+            assert!(kept.approved, "an approved workflow stays approved");
+            assert_eq!(kept.approved_at.as_deref(), Some("2026-01-02T03:04:05Z"), "with its original stamp");
+            assert_eq!(approvers(&db, &approved.revision_id), [person]);
+            assert_eq!(kept.my_always_allow, Some(vec!["mcp__claude_ai_Slack__slack_send_message".to_owned()]));
+            assert!(!require(&db, &pending.id).unwrap().approved, "an unapproved one stays unapproved");
+            assert_eq!(require(&db, &pending.id).unwrap().my_always_allow, Some(vec![]));
+            for (table, column) in [("workflow_run_effects", "decided_by_person"), ("workflows", "cloud_owner_id")] {
+                let present: bool = db
+                    .query_row(
+                        &format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name=?1)"),
+                        params![column],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(present, "{table}.{column}");
+            }
+            let owner: Option<String> = db
+                .query_row("SELECT cloud_owner_id FROM workflows WHERE id=?1", params![approved.id], |row| row.get(0))
+                .unwrap();
+            assert!(owner.is_none(), "every existing workflow is personal");
+        }
+    }
+
+    /// Found by fuzzing: a current revision whose definition is a blob, or
+    /// text that is not UTF-8, failed migration 128 and so the whole upgrade.
+    /// The backfill reads it as bytes; anything it cannot read as a list of
+    /// strings grants nothing.
+    #[test]
+    fn migration_127_survives_any_stored_always_allow() {
+        enum Stored {
+            Text(&'static str),
+            Blob(&'static [u8]),
+            RawText(&'static [u8]),
+        }
+        let cases: [(Stored, &[&str]); 7] = [
+            (Stored::Blob(br#"{"alwaysAllow":["mcp__a__b"]}"#), &["mcp__a__b"]),
+            (Stored::RawText(b"{\"alwaysAllow\":[\"mcp__a__\xffb\"]}"), &[]),
+            (Stored::RawText(br#"{"alwaysAllow":["mcp__a__b"]}"#), &["mcp__a__b"]),
+            (Stored::Text(r#"{"alwaysAllow":["mcp__a__b",1]}"#), &[]),
+            (Stored::Text(r#"{"alwaysAllow":42}"#), &[]),
+            (Stored::Text(r#"{"alwaysAllow":["x","x",""]}"#), &["", "x"]),
+            (Stored::Text("not json"), &[]),
+        ];
+        for (stored, expected) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("bridge.db");
+            let db = crate::store::open(&path).unwrap();
+            let saved = save(&db, dir.path(), None, &definition(), CreatedBy::User).unwrap().workflow;
+            db.execute_batch(
+                "DROP TABLE IF EXISTS bridge_last_person;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_grant_insert;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_grant_delete;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_insert;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_update;
+                 DROP TRIGGER IF EXISTS sync_log_workflow_delete;
+                 DROP TABLE workflow_approvals;
+                 DROP TABLE workflow_grants;
+                 ALTER TABLE workflow_run_effects DROP COLUMN decided_by_person;
+                 ALTER TABLE workflows DROP COLUMN cloud_owner_id;
+                 DELETE FROM schema_version WHERE version>=128;",
+            )
+            .unwrap();
+            let update = "UPDATE workflow_revisions SET definition=?2 WHERE id=?1";
+            match stored {
+                Stored::Text(text) => db.execute(update, params![saved.revision_id, text]),
+                Stored::Blob(bytes) => db.execute(update, params![saved.revision_id, bytes]),
+                Stored::RawText(bytes) => db.execute(
+                    "UPDATE workflow_revisions SET definition=CAST(?2 AS TEXT) WHERE id=?1",
+                    params![saved.revision_id, bytes],
+                ),
+            }
+            .unwrap();
+            drop(db);
+
+            let db = crate::store::open(&path).expect("the upgrade never fails on a stored definition");
+            assert_eq!(grants_of(&db, &saved.id, LOCAL_PERSON).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn signing_in_claims_what_was_approved_and_allowed_signed_out() {
+        let (dir, db) = db();
+        let created = save(&db, dir.path(), None, &definition(), CreatedBy::User).unwrap().workflow;
+        assert_eq!(current_person(&db).unwrap(), LOCAL_PERSON);
+        approve(&db, &created.id, &created.revision_id).unwrap();
+        grant(&db, &created.id, LOCAL_PERSON, "mcp__claude_ai_Slack__slack_send_message").unwrap();
+        claim_local(&db, "user_01X").unwrap();
+        assert!(approved_by(&db, &created.revision_id, "user_01X").unwrap());
+        assert!(!approved_by(&db, &created.revision_id, LOCAL_PERSON).unwrap());
+        assert_eq!(grants_of(&db, &created.id, "user_01X").unwrap(), ["mcp__claude_ai_Slack__slack_send_message"]);
+        assert!(grants_of(&db, &created.id, LOCAL_PERSON).unwrap().is_empty());
+        // Claiming as `local` is a no-op.
+        claim_local(&db, LOCAL_PERSON).unwrap();
+        assert!(approved_by(&db, &created.revision_id, "user_01X").unwrap());
+    }
+
+    #[test]
+    fn a_grant_is_new_once_and_only_for_its_person_and_tool() {
+        let (dir, db) = db();
+        let created = save(&db, dir.path(), None, &definition(), CreatedBy::User).unwrap().workflow;
+        let send = "mcp__claude_ai_Slack__slack_send_message";
+        assert!(grant(&db, &created.id, "person-a", send).unwrap(), "the first grant is new");
+        assert!(!grant(&db, &created.id, "person-a", send).unwrap(), "the same grant again is not");
+        assert!(grant(&db, &created.id, "person-b", send).unwrap(), "another person's is their own");
+        assert!(grant(&db, &created.id, "person-a", "mcp__claude_ai_Slack__slack_delete_message").unwrap());
+        assert!(!has_grant(&db, &created.id, "person-c", send).unwrap());
+        assert_eq!(grants_of(&db, &created.id, "person-a").unwrap().len(), 2);
+    }
+
+    /// An older client sends its last `alwaysAllow` back on save. Save drops
+    /// it before validation, so a list the definition could not carry (here,
+    /// a tool on a server with no write grant) neither refuses the save nor
+    /// grants anything.
+    #[test]
+    fn saving_through_the_api_drops_a_stale_always_allow_before_validating() {
+        let (_scratch, core) = test_support::core();
+        let mut candidate = definition();
+        // No connector grants, so validation never asks Claude's configuration.
+        candidate.grants.clear();
+        candidate.always_allow = vec!["mcp__claude_ai_Slack__slack_send_message".into()];
+        let saved = crate::api::save_workflow(&core, &wire::SaveWorkflowParams { workflow_id: None, definition: candidate })
+            .expect("a stale always_allow is dropped, not refused")
+            .workflow;
+        assert!(saved.definition.always_allow.is_empty());
+        assert_eq!(saved.my_always_allow, Some(vec![]));
+    }
+
+    #[test]
+    fn deleting_a_workflow_forgets_its_approvals_and_grants() {
+        let (dir, db) = db();
+        let created = save(&db, dir.path(), None, &definition(), CreatedBy::User).unwrap().workflow;
+        approve(&db, &created.id, &created.revision_id).unwrap();
+        grant(&db, &created.id, LOCAL_PERSON, "mcp__claude_ai_Slack__slack_send_message").unwrap();
+        delete(&db, dir.path(), &created.id).unwrap();
+        let left: i64 = db
+            .query_row("SELECT (SELECT COUNT(*) FROM workflow_approvals) + (SELECT COUNT(*) FROM workflow_grants)", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
     }
 
     #[test]
@@ -1447,7 +2385,7 @@ mod tests {
     }
 
     #[test]
-    fn widening_covers_project_files_and_always_allow() {
+    fn widening_covers_project_files_and_never_always_allow() {
         let base = definition();
         let mut project = base.clone();
         project.project_id = Some("p".into());
@@ -1455,9 +2393,10 @@ mod tests {
         let mut files = project.clone();
         files.files = wire::WorkflowFiles::Worktree;
         assert!(widens(&project, &files));
+        // "Always allow" is a person's grant: it never widens a revision.
         let mut always = base.clone();
         always.always_allow.push("mcp__claude_ai_Slack__slack_send_message".into());
-        assert!(widens(&base, &always));
+        assert!(!widens(&base, &always));
         let mut reworded = base.clone();
         reworded.steps[0].instructions = "Say it shorter.".into();
         reworded.steps[0].model = "sonnet".into();
@@ -2005,7 +2944,7 @@ mod tests {
         let exported = repo.path().join(saved.repo_file_path.as_deref().unwrap());
         assert!(exported.is_file());
         let tx = db.transaction().unwrap();
-        assert!(delete_synced_workflow(&tx, &saved.id).unwrap().is_some());
+        assert!(delete_synced_workflow(&tx, &saved.id, None).unwrap().is_some());
         tx.commit().unwrap();
         assert!(!exported.exists(), "a tombstoned workflow's repo file is removed");
     }

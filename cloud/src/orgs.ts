@@ -52,6 +52,7 @@ import {
   readJson,
   strictQuery,
   validRecordRef,
+  withoutWorkflowGrants,
 } from "./validate";
 import {
   createWorkosOrgMembership,
@@ -680,6 +681,12 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
   }
 
   const input = parseShareRecordInput(await readJson(ctx.request));
+  // A team's workflow is edited and removed only by its writers, so only a
+  // writer may share one there: nobody is left holding a copy they cannot
+  // change or take back.
+  if (input.collection === "workflow" && !target.canWrite) {
+    throw new HttpError(403, "role_required", "Only people who can edit this team's workflows can share with it.");
+  }
   if (policyRefusal(target.policy, target.owner.kind, input.collection)) {
     throw new HttpError(
       403,
@@ -727,8 +734,12 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
   }
 
   const sharedId = `shr_${crypto.randomUUID().replace(/-/g, "")}`;
+  // A personal workflow carries its person's "Always allow" grants; a team
+  // copy must carry none, so they are stripped here. The owner store refuses
+  // any that get past this (T3).
+  const sourcePayload = parsedPayload as Record<string, unknown>;
   const copiedPayload = {
-    ...(parsedPayload as Record<string, unknown>),
+    ...(sourceRecord.collection === "workflow" ? withoutWorkflowGrants(sourcePayload) : sourcePayload),
     shared_from: {
       owner_id: sourceOwnerId,
       record_id: sourceRecord.id,

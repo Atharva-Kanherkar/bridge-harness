@@ -217,6 +217,34 @@ pub struct Workflow {
     /// Why the latest export to the repository failed, if it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_file_error: Option<String>,
+    /// Whether the person signed in on this Mac (or `local`, signed out)
+    /// approved the current revision. Approval is per person; `approved`
+    /// carries the same answer for older clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_by_me: Option<bool>,
+    /// The tools this person always allows for this workflow. A definition's
+    /// own `alwaysAllow` is ignored for decisions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub my_always_allow: Option<Vec<String>>,
+    /// The team or organization this workflow is shared by. Absent for the
+    /// person's own workflows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<WorkflowOwner>,
+    /// True when this person may not change the definition: a shared
+    /// workflow whose owner's role check refuses them. Approving, turning on
+    /// and "always allow" stay per person and are never read-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
+}
+
+/// The Bridge Cloud team or organization a shared workflow comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowOwner {
+    pub id: String,
+    /// `team` or `org`.
+    pub kind: String,
+    pub name: String,
 }
 
 /// One row of the workflow list.
@@ -253,6 +281,12 @@ pub struct WorkflowSummary {
     /// Why the latest export to the repository failed, if it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_file_error: Option<String>,
+    /// The team or organization this workflow is shared by, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<WorkflowOwner>,
+    /// True when this person may not change the definition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -663,6 +697,45 @@ pub struct SetWorkflowEnabledParams {
     pub enabled: bool,
 }
 
+/// Share one of the person's own, project-free workflows with a team they
+/// belong to. The team gets a copy of the current revision's definition with
+/// no "always allow" grants and no approvals; the personal workflow is
+/// unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShareWorkflowParams {
+    pub workflow_id: String,
+    pub team_owner_id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareWorkflowResult {
+    /// The team copy's id, which is also its local workflow id once pulled.
+    pub workflow_id: String,
+    pub team_owner_id: String,
+    pub team_name: String,
+}
+
+/// Save a shared workflow's current definition as a new personal workflow,
+/// approved by nobody and with no grants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CopyWorkflowToPersonalParams {
+    pub workflow_id: String,
+}
+
+/// Take back one of the current person's "always allow" grants on a workflow.
+/// Writes no revision and changes no approval; a grant that is not there is
+/// a no-op.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RevokeAlwaysAllowParams {
+    pub workflow_id: String,
+    /// The exact tool, `mcp__<server>__<tool>`.
+    pub tool_identity: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -710,6 +783,11 @@ mod tests {
         assert!(serde_json::from_value::<ApproveWorkflowParams>(json!({ "workflowId": "w", "revisionId": "r", "x": 1 })).is_err());
         assert!(serde_json::from_value::<DeleteWorkflowParams>(json!({ "workflowId": "w", "x": 1 })).is_err());
         assert!(serde_json::from_value::<SetWorkflowEnabledParams>(json!({ "workflowId": "w", "enabled": true, "x": 1 })).is_err());
+        assert!(serde_json::from_value::<ShareWorkflowParams>(json!({ "workflowId": "w", "teamOwnerId": "own_t", "alwaysAllow": [] })).is_err());
+        assert!(serde_json::from_value::<ShareWorkflowParams>(json!({ "workflowId": "w" })).is_err());
+        assert!(serde_json::from_value::<CopyWorkflowToPersonalParams>(json!({ "workflowId": "w", "x": 1 })).is_err());
+        assert!(serde_json::from_value::<RevokeAlwaysAllowParams>(json!({ "workflowId": "w", "toolIdentity": "mcp__a__b", "x": 1 })).is_err());
+        assert!(serde_json::from_value::<RevokeAlwaysAllowParams>(json!({ "workflowId": "w" })).is_err());
         assert!(serde_json::from_value::<WorkflowTrigger>(json!({ "kind": "schedule", "cron": "* * * * *", "timezone": "UTC", "x": 1 })).is_err());
     }
 

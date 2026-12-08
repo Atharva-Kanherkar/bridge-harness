@@ -16,7 +16,7 @@ import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, moc
 import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
 import type { AddTasteRuleParams, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
 import type { LimitRecoverySettings, LimitRecoveryStatus } from "./protocol/generated/protocol";
-import type { AlwaysAllowToolResult, RunWorkflowResult, WorkflowDraftResult, WorkflowImportResult, SaveWorkflowResult, Workflow, WorkflowDefinition, WorkflowEventSample, WorkflowList, WorkflowOptions, WorkflowRun, WorkflowRunList, WorkflowRunSnapshot, WorkflowSettings, WorkflowSettingsSnapshot, WorkflowSnapshot, WorkflowSummary, WorkflowTemplate, WorkflowTemplateList, WorkflowTrigger, WorkflowTriggerPreview } from "./protocol/generated/protocol";
+import type { AlwaysAllowToolResult, RunWorkflowResult, ShareWorkflowResult, WorkflowDraftResult, WorkflowImportResult, SaveWorkflowResult, Workflow, WorkflowDefinition, WorkflowEventSample, WorkflowList, WorkflowOptions, WorkflowRun, WorkflowRunList, WorkflowRunSnapshot, WorkflowSettings, WorkflowSettingsSnapshot, WorkflowSnapshot, WorkflowSummary, WorkflowTemplate, WorkflowTemplateList, WorkflowTrigger, WorkflowTriggerPreview } from "./protocol/generated/protocol";
 import type { DeliverQueuedInputResult, ListAttentionParams, ListAttentionResult, MarkAttentionSeenResult, MarkAttentionUnreadResult, ReportPresenceResult, UnreadSummary } from "./protocol/generated/protocol";
 import { mockListAttention, mockMarkAttentionSeen, mockMarkAttentionUnread, mockUnreadSummary, onMockAttentionChanged, pushMockAttention } from "./attentionMock";
 import { harnessLabel } from "./utils";
@@ -2255,6 +2255,60 @@ mockState.agentEvents.push(
   agentEvent(9103, "wf-steps-codex", "command.started", { data: { toolName: "rg -n 'lastRow' src/export" } }),
   agentEvent(9104, "wf-steps-codex", "assistant.message", { role: "assistant", text: "Found it: the export loop stops one row early. Fixing it and adding a test." }),
 );
+// A workflow the Engineering team shares: read-only for this member, off and
+// unapproved until they approve it for themselves. Its last run could not
+// confirm the membership, so `bun run dev` shows that failure too.
+mockWorkflows.push({
+  id: "wf-team-standup", enabled: false, disabledReason: "synced", revisionId: "wf-team-standup-r1", revision: 1,
+  approved: false, approvedAt: null, approvedByMe: false, myAlwaysAllow: [],
+  owner: { id: "own_team_eng", kind: "team", name: "Engineering" }, readOnly: true,
+  createdAt: "2026-10-30T09:00:00Z", updatedAt: "2026-10-30T09:00:00Z",
+  definition: {
+    ...structuredClone(mockWorkflowDefinition), name: "Team standup notes",
+    steps: [{ harness: "claude", model: "haiku", instructions: "List the Linear issues I moved since yesterday and write three lines for standup." }],
+    grants: [{ server: "claude.ai Linear", read: true, write: "never" }],
+  },
+});
+mockWorkflowRuns.unshift({
+  id: "run-team-standup-1", workflowId: "wf-team-standup", revisionId: "wf-team-standup-r1", triggerKind: "manual", missedSlots: 0,
+  dryRun: true, status: "failed", failureCode: "membership_unconfirmed", summary: "Bridge could not reach Bridge Cloud to confirm you are still in Engineering.",
+  sessionId: null, quotaUnknown: false, costMicrousd: null, tokens: null, unread: false, scheduledFor: null,
+  startedAt: null, finishedAt: "2026-10-30T09:05:00.000Z", createdAt: "2026-10-30T09:05:00.000Z",
+});
+
+/** Which team copy each of the person's own workflows became, by team, as `shared_from` does. */
+const mockSharedFrom = new Map<string, string>();
+
+/** Mock mode's `workflows/share_workflow`: only into a team the person can
+ *  write, and sharing again updates that team's copy instead of adding one. */
+function mockShareWorkflow(workflowId: string, teamOwnerId: string): ShareWorkflowResult {
+  const source = mockRequireWorkflow(workflowId);
+  if (source.owner) throw new Error("Only your own workflows can be shared with a team.");
+  if (!mockSyncStatus().collections.some(entry => entry.collection === "workflow" && entry.enabled)) throw new Error("Turn on Workflows sync before sharing with a team.");
+  if (source.definition.projectId) throw new Error(`Workflow "${source.definition.name}" cannot be shared: it is tied to a local project.`);
+  const team = mockListCloudOwners().owners.find(owner => owner.id === teamOwnerId && owner.kind === "team");
+  if (!team) throw new Error("Choose a team you belong to before sharing.");
+  const owners = mockListCloudOwners().owners;
+  const orgWriter = owners.some(owner => owner.kind === "org" && owner.orgId && owner.orgId === team.orgId && (owner.role === "org_owner" || owner.role === "org_admin"));
+  if (team.role === "member" && !orgWriter) throw new Error("Only people who can edit this team's workflows can share with it.");
+  const stamp = new Date().toISOString();
+  const earlier = mockSharedFrom.get(`${team.id}/${workflowId}`);
+  if (earlier && mockWorkflows.some(workflow => workflow.id === earlier)) {
+    mockWorkflows = mockWorkflows.map(workflow => workflow.id === earlier
+      ? { ...workflow, definition: { ...structuredClone(source.definition), alwaysAllow: [] }, updatedAt: stamp }
+      : workflow);
+    return { workflowId: earlier, teamOwnerId: team.id, teamName: team.name };
+  }
+  const id = `wf-shared-${Math.random().toString(36).slice(2, 10)}`;
+  mockSharedFrom.set(`${team.id}/${workflowId}`, id);
+  mockWorkflows = [...mockWorkflows, {
+    id, enabled: false, disabledReason: "synced", revisionId: `${id}-r1`, revision: 1, approved: false, approvedAt: null,
+    approvedByMe: false, myAlwaysAllow: [], owner: { id: team.id, kind: team.kind, name: team.name }, readOnly: false,
+    definition: { ...structuredClone(source.definition), alwaysAllow: [] }, createdAt: stamp, updatedAt: stamp,
+  }];
+  return { workflowId: id, teamOwnerId: team.id, teamName: team.name };
+}
+
 /** What the mock apps' badges count, from the other mocks, with core's rules. */
 function mockBadgeCounts(): MockBadgeCounts {
   return {
@@ -2280,7 +2334,8 @@ function mockWorkflowWidens(previous: WorkflowDefinition, next: WorkflowDefiniti
     const old = (previous.grants ?? []).find(candidate => candidate.server === grant.server);
     return !old || (grant.read && !old.read) || (grant.write === "ask" && old.write === "never");
   });
-  return grantWidens || (next.alwaysAllow ?? []).some(identity => !(previous.alwaysAllow ?? []).includes(identity));
+  // "Always allow" is a person's grant, never part of the definition: it does not widen.
+  return grantWidens;
 }
 
 function mockWorkflowSummary(workflow: Workflow): WorkflowSummary {
@@ -2290,6 +2345,7 @@ function mockWorkflowSummary(workflow: Workflow): WorkflowSummary {
     enabled: workflow.enabled, disabledReason: workflow.disabledReason, approved: workflow.approved,
     trigger: workflow.definition.trigger, harness: step.harness, model: step.model,
     files: workflow.definition.files, updatedAt: workflow.updatedAt,
+    owner: workflow.owner ?? null, readOnly: workflow.readOnly ?? false,
     nextRunAt: null,
     lastRun: mockWorkflowRuns.find(run => run.workflowId === workflow.id) ?? null,
     connectors: (workflow.definition.grants ?? []).map(grant => {
@@ -2357,6 +2413,7 @@ export const mockWorkflowApi = {
       return { workflow: structuredClone(workflow), needsApproval: true };
     }
     const current = mockRequireWorkflow(workflowId);
+    if (current.readOnly) throw new Error("This workflow is shared by a team and is read-only here. Copy it to personal to change it.");
     const approved = current.approved && !mockWorkflowWidens(current.definition, definition);
     const revision = current.revision + 1;
     const next: Workflow = { ...current, revision, revisionId: `${current.id}-r${revision}`, approved,
@@ -2367,7 +2424,14 @@ export const mockWorkflowApi = {
   approve(workflowId: string, revisionId: string): WorkflowSnapshot {
     const current = mockRequireWorkflow(workflowId);
     if (current.revisionId !== revisionId) throw new Error(`workflow ${workflowId} changed since revision ${revisionId}; review revision ${current.revision} instead`);
-    const next = { ...current, approved: true, approvedAt: current.approvedAt ?? new Date().toISOString() };
+    const next = { ...current, approved: true, approvedByMe: true, approvedAt: current.approvedAt ?? new Date().toISOString() };
+    mockWorkflows = mockWorkflows.map(workflow => workflow.id === workflowId ? next : workflow);
+    return { workflow: structuredClone(next) };
+  },
+  // Take back one of the person's "always allow" grants: no revision, approval kept.
+  revokeAlwaysAllow(workflowId: string, toolIdentity: string): WorkflowSnapshot {
+    const current = mockRequireWorkflow(workflowId);
+    const next = { ...current, myAlwaysAllow: (current.myAlwaysAllow ?? []).filter(identity => identity !== toolIdentity) };
     mockWorkflows = mockWorkflows.map(workflow => workflow.id === workflowId ? next : workflow);
     return { workflow: structuredClone(next) };
   },
@@ -2377,7 +2441,9 @@ export const mockWorkflowApi = {
     return { workflow: structuredClone(next) };
   },
   remove(workflowId: string): void {
-    mockRequireWorkflow(workflowId);
+    // A team's workflow is deleted for the team, by a person who may write it.
+    const workflow = mockRequireWorkflow(workflowId);
+    if (workflow.owner && workflow.readOnly !== false) throw new Error("This workflow is shared by a team, so it cannot be deleted here. Turn it off, or leave the team.");
     mockWorkflows = mockWorkflows.filter(workflow => workflow.id !== workflowId);
     mockWorkflowRuns = mockWorkflowRuns.filter(run => run.workflowId !== workflowId);
   },
@@ -3017,6 +3083,24 @@ export const bridgeApi = {
     if (hasBackend()) return call("workflows/set_workflow_enabled", { workflowId, enabled });
     return mockWorkflowApi.setEnabled(workflowId, enabled);
   },
+  // Share one of the person's own, project-free workflows with a team. The
+  // team gets the definition only: no "always allow" grants, no approvals.
+  shareWorkflow: async (workflowId: string, teamOwnerId: string): Promise<ShareWorkflowResult> => {
+    if (hasBackend()) return call("workflows/share_workflow", { workflowId, teamOwnerId });
+    return mockShareWorkflow(workflowId, teamOwnerId);
+  },
+  // "Copy to personal": a new personal workflow from a (shared) workflow's
+  // current definition, approved by nobody.
+  copyWorkflowToPersonal: async (workflowId: string): Promise<SaveWorkflowResult> => {
+    if (hasBackend()) return call("workflows/copy_workflow_to_personal", { workflowId });
+    const source = (await bridgeApi.getWorkflow(workflowId)).workflow;
+    return bridgeApi.saveWorkflow(null, source.definition);
+  },
+  // Take back one of the current person's "always allow" grants on a workflow.
+  revokeAlwaysAllow: async (workflowId: string, toolIdentity: string): Promise<WorkflowSnapshot> => {
+    if (hasBackend()) return call("workflows/revoke_always_allow", { workflowId, toolIdentity });
+    return mockWorkflowApi.revokeAlwaysAllow(workflowId, toolIdentity);
+  },
   workflowOptions: async (): Promise<WorkflowOptions> => {
     if (hasBackend()) return call("workflows/workflow_options");
     return structuredClone(mockWorkflowOptions);
@@ -3095,7 +3179,7 @@ export const bridgeApi = {
     return { draft: { definition, notes: [`Made from the chat "${definition.name}". Check the instructions read as a standing job, then set when it runs.`] } };
   },
   // "Always allow for this workflow" on a run's pending card: answers the card
-  // and records the tool in a new, already-approved revision.
+  // and records the tool as this person's grant. No revision, no approval.
   alwaysAllowWorkflowTool: async (workflowId: string, sessionId: string, eventId: number, toolIdentity: string): Promise<AlwaysAllowToolResult> => {
     if (hasBackend()) return call("workflows/always_allow_tool", { workflowId, sessionId, eventId, toolIdentity });
     throw new Error("Approving a workflow run's tool requires the desktop app.");

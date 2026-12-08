@@ -17,6 +17,12 @@ import {
 import type { Env } from "../src/env";
 import { SCHEMA, type OwnerStore } from "../src/owner-store";
 import {
+  carriesWorkflowGrants,
+  sharedRefusalFor,
+  withoutWorkflowGrants,
+  type Change,
+} from "../src/validate";
+import {
   callJson,
   change,
   CLIENT_ID,
@@ -478,6 +484,129 @@ describe("an organization on the C1 tables", () => {
     expect((await me(ana)).body.owners.map((o) => o.id)).toEqual([ana.ownerId]);
     expect(await pull(ana, "", org.store12)).toEqual(NOT_FOUND);
     expect(ids(await pull(ana))).toEqual([`${ana.sub}-rule`]);
+  });
+});
+
+const workflow = (id: string, extra: Record<string, unknown> = {}, base_rev = 0) =>
+  change({
+    collection: "workflow",
+    id,
+    scope_key: "account",
+    payload: { name: "Post standup", steps: [{ tool: "mcp__slack__post" }], ...extra },
+    base_rev,
+  });
+
+const refusedGrants = (id: string) => ({
+  status: 200,
+  body: { results: [{ status: "refused", collection: "workflow", id, reason: "workflow_grants_not_shared" }] },
+});
+
+const grantRefusal = (payload: unknown, overrides: Partial<Change> = {}) =>
+  sharedRefusalFor(change({ collection: "workflow", payload, ...overrides }));
+
+describe("workflow grants in an organization (T3)", () => {
+
+  it("refuses a team workflow push that carries always_allow or alwaysAllow, and stores nothing", async () => {
+    const org = await buildOrg();
+    const { ben } = org;
+    const before = (await pull(ben, "", org.marketing)).body.records.length;
+    expect(await push(ben, [workflow("wf-snake", { always_allow: ["mcp__slack__post"] })], org.marketing)).toEqual(
+      refusedGrants("wf-snake"),
+    );
+    expect(await push(ben, [workflow("wf-camel", { alwaysAllow: ["mcp__slack__post"] })], org.marketing)).toEqual(
+      refusedGrants("wf-camel"),
+    );
+    // A malformed value is still a claim to grants.
+    expect(await push(ben, [workflow("wf-odd", { always_allow: "mcp__slack__post" })], org.marketing)).toEqual(
+      refusedGrants("wf-odd"),
+    );
+    expect((await pull(ben, "", org.marketing)).body.records).toHaveLength(before);
+  });
+
+  it("refuses only the change with grants in a mixed push", async () => {
+    const org = await buildOrg();
+    const pushed = await push(
+      org.ben,
+      [workflow("wf-bad", { always_allow: ["mcp__slack__post"] }), workflow("wf-good"), rule("mk-rule", "fine")],
+      org.marketing,
+    );
+    expect(applied(pushed)).toEqual(["refused", "applied", "applied"]);
+    expect(ids(await pull(org.ben, "", org.marketing))).toEqual(
+      expect.arrayContaining(["wf-good", "mk-rule"]),
+    );
+    expect(ids(await pull(org.ben, "", org.marketing))).not.toContain("wf-bad");
+  });
+
+  it("refuses the same push to the organization's own owner, even from an org admin", async () => {
+    const org = await buildOrg();
+    expect(await push(org.dee, [workflow("wf-org", { always_allow: ["mcp__slack__post"] })], org.orgOwner)).toEqual(
+      refusedGrants("wf-org"),
+    );
+  });
+
+  it("applies a team workflow whose grants are empty, null or absent", async () => {
+    const org = await buildOrg();
+    const pushed = await push(
+      org.ben,
+      [
+        workflow("wf-empty", { always_allow: [] }),
+        workflow("wf-empty-camel", { alwaysAllow: [] }),
+        workflow("wf-null", { always_allow: null }),
+        workflow("wf-absent"),
+      ],
+      org.marketing,
+    );
+    expect(applied(pushed)).toEqual(["applied", "applied", "applied", "applied"]);
+  });
+
+  it("never refuses a team workflow tombstone", async () => {
+    const org = await buildOrg();
+    expect(applied(await push(org.ben, [workflow("wf-gone")], org.marketing))).toEqual(["applied"]);
+    const tombstone = { ...workflow("wf-gone", { always_allow: ["mcp__slack__post"] }, 1), deleted: true };
+    expect(applied(await push(org.ben, [tombstone], org.marketing))).toEqual(["applied"]);
+  });
+
+  it("keeps a person's own grants in personal sync", async () => {
+    const org = await buildOrg();
+    const { ana } = org;
+    const pushed = await push(ana, [
+      workflow("wf-mine", { always_allow: ["mcp__slack__post"] }),
+      workflow("wf-mine-camel", { alwaysAllow: ["mcp__slack__post"] }),
+    ]);
+    expect(applied(pushed)).toEqual(["applied", "applied"]);
+    const mine = (await pull(ana)).body.records.find((r) => r.id === "wf-mine");
+    expect(mine?.payload).toMatchObject({ always_allow: ["mcp__slack__post"] });
+  });
+
+  it("holds no other collection to the rule", async () => {
+    const org = await buildOrg();
+    const other = change({
+      collection: "taste_rule",
+      id: "tr-grants",
+      scope_key: "account",
+      payload: { kind: "prefer", body: "x", always_allow: ["mcp__slack__post"] },
+    });
+    expect(applied(await push(org.ben, [other], org.marketing))).toEqual(["applied"]);
+  });
+
+  it("names grants by any present value other than [] or null, in either spelling", () => {
+    for (const grantKey of ["always_allow", "alwaysAllow"]) {
+      expect(grantRefusal({ [grantKey]: ["t"] })).toBe("workflow_grants_not_shared");
+      expect(grantRefusal({ [grantKey]: {} })).toBe("workflow_grants_not_shared");
+      expect(grantRefusal({ [grantKey]: "" })).toBe("workflow_grants_not_shared");
+      expect(grantRefusal({ [grantKey]: false })).toBe("workflow_grants_not_shared");
+      expect(grantRefusal({ [grantKey]: 0 })).toBe("workflow_grants_not_shared");
+      expect(grantRefusal({ [grantKey]: [] })).toBeNull();
+      expect(grantRefusal({ [grantKey]: null })).toBeNull();
+      expect(grantRefusal({ [grantKey]: ["t"] }, { deleted: true })).toBeNull();
+      expect(grantRefusal({ [grantKey]: ["t"] }, { collection: "workflows" })).toBeNull();
+    }
+    expect(grantRefusal({ name: "x" })).toBeNull();
+    expect(grantRefusal([["always_allow"]])).toBeNull();
+    expect(grantRefusal("always_allow")).toBeNull();
+    expect(grantRefusal(null)).toBeNull();
+    expect(carriesWorkflowGrants({ always_allow: [], alwaysAllow: ["t"] })).toBe(true);
+    expect(withoutWorkflowGrants({ a: 1, always_allow: ["t"], alwaysAllow: ["t"] })).toEqual({ a: 1 });
   });
 });
 

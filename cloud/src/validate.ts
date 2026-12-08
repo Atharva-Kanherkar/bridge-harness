@@ -289,6 +289,7 @@ export type Refusal =
   | "payload_required"
   | "payload_too_large"
   | "locked"
+  | "workflow_grants_not_shared"
   | PolicyRefusal;
 
 /** Whether `collection` and `id` name a record the store could hold. */
@@ -323,6 +324,47 @@ export function refusalFor(change: Change): Refusal | null {
     if (payloadBytes(change.payload) > LIMITS.maxPayloadBytes) return "payload_too_large";
   }
   return null;
+}
+
+/**
+ * The payload keys a workflow definition may carry its "Always allow" grants
+ * under: `always_allow` is what the desktop sends; `alwaysAllow` is held to
+ * the same rule so a client that forgets to rename cannot slip grants past.
+ */
+export const WORKFLOW_GRANT_KEYS = ["always_allow", "alwaysAllow"] as const;
+
+/**
+ * Whether a payload carries workflow grants. Any present value other than
+ * `[]` or `null` counts: a malformed value is still a claim to grants, and a
+ * shared copy must claim none.
+ */
+export function carriesWorkflowGrants(payload: unknown): boolean {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return false;
+  const record = payload as Record<string, unknown>;
+  return WORKFLOW_GRANT_KEYS.some((key) => {
+    const value = record[key];
+    if (value === undefined || value === null) return false;
+    return !(Array.isArray(value) && value.length === 0);
+  });
+}
+
+/** A workflow payload with its grants removed and every other key kept. */
+export function withoutWorkflowGrants(payload: Record<string, unknown>): Record<string, unknown> {
+  const copy = { ...payload };
+  for (const key of WORKFLOW_GRANT_KEYS) delete copy[key];
+  return copy;
+}
+
+/**
+ * The extra rule for an owner inside an organization (a team or the org
+ * itself). "Always allow" grants belong to one person; a shared workflow
+ * that carried them would hand that person's permissions to every member.
+ * A personal owner is never held to this, because every copy there is the
+ * same person's. A tombstone carries no payload, so it is never refused here.
+ */
+export function sharedRefusalFor(change: Change): Refusal | null {
+  if (change.deleted || change.collection !== "workflow") return null;
+  return carriesWorkflowGrants(change.payload) ? "workflow_grants_not_shared" : null;
 }
 
 // ---------------------------------------------------------------- orgs & teams

@@ -167,9 +167,14 @@ pub(crate) struct Client {
 
 impl Client {
     pub fn new(config: &Config) -> Result<Self, CallError> {
+        Self::with_timeouts(config, CONNECT_TIMEOUT, HTTP_TIMEOUT)
+    }
+
+    /// A client whose requests give up sooner, for a check someone waits on.
+    pub fn with_timeouts(config: &Config, connect: Duration, total: Duration) -> Result<Self, CallError> {
         let http = reqwest::blocking::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(HTTP_TIMEOUT)
+            .connect_timeout(connect)
+            .timeout(total)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| CallError::Unreachable)?;
@@ -305,13 +310,14 @@ impl Client {
         token: &str,
         device_id: &str,
         team_owner_id: &str,
+        collection: &str,
         record_id: &str,
         source_owner_id: &str,
         source_rev: u64,
     ) -> Result<Result<SharedRecordAnswer, Refusal>, CallError> {
         let path = format!("/v1/owners/{}/records:share", path_segment(team_owner_id)?);
         let body = serde_json::json!({
-            "collection": super::taste_rules::NAME,
+            "collection": collection,
             "record_id": record_id,
             "source_owner_id": source_owner_id,
             "source_rev": source_rev,

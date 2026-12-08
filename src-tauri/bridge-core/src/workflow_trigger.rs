@@ -257,7 +257,9 @@ pub fn list_runs(
     }
     let mut statement = db.prepare(&format!(
         "{SELECT_RUN} WHERE (?1 IS NULL OR workflow_id=?1) AND (?2=0 OR unread=1)
-         ORDER BY created_at DESC, rowid DESC LIMIT ?3"
+           AND workflow_id IN (SELECT w.id FROM workflows w WHERE {visible})
+         ORDER BY created_at DESC, rowid DESC LIMIT ?3",
+        visible = workflows::VISIBLE,
     ))?;
     let runs = statement
         .query_map(params![workflow_id, unread_only, limit], read_run)?
@@ -1119,7 +1121,7 @@ mod tests {
         let mut definition = test_support::definition();
         definition.trigger = wire::WorkflowTrigger::Schedule { cron: cron.into(), timezone: "UTC".into() };
         let workflow = test_support::save_approved(db, dir, &definition);
-        db.execute("UPDATE workflow_revisions SET approved_at=?2 WHERE id=?1", params![workflow.revision_id, approved_at]).unwrap();
+        db.execute("UPDATE workflow_approvals SET approved_at=?2 WHERE revision_id=?1", params![workflow.revision_id, approved_at]).unwrap();
         db.execute("UPDATE workflows SET updated_at=?2 WHERE id=?1", params![workflow.id, approved_at]).unwrap();
         workflows::require(db, &workflow.id).unwrap()
     }

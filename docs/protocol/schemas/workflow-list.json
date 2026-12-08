@@ -195,6 +195,27 @@
         }
       ]
     },
+    "WorkflowOwner": {
+      "description": "The Bridge Cloud team or organization a shared workflow comes from.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "description": "`team` or `org`.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "name"
+      ],
+      "type": "object"
+    },
     "WorkflowRun": {
       "description": "One firing of a workflow.",
       "properties": {
@@ -496,9 +517,27 @@
             "null"
           ]
         },
+        "owner": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WorkflowOwner"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The team or organization this workflow is shared by, if any."
+        },
         "projectId": {
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "readOnly": {
+          "description": "True when this person may not change the definition.",
+          "type": [
+            "boolean",
             "null"
           ]
         },

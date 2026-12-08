@@ -774,6 +774,7 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
     expect(shared.body.record.id).toMatch(/^shr_/);
     expect(shared.body.record.id).not.toBe("tr_local_1");
 
+
     // Founder pulls the team record and sees the copy with shared_from and updated_by_person.
     const pulledTeam = await pull(founder, "", team.id);
     expect(pulledTeam.status).toBe(200);
@@ -832,5 +833,74 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
     });
     expect(adminShared.status).toBe(201);
     expect(await auditActionsForOrg(organization.id)).toContain("record.share");
+
+    // A workflow is shared only by someone who can edit and remove the team's
+    // copy afterwards: a plain member is refused on role, nothing is copied,
+    // even where the team lets members share without approval.
+    await callJson(`/v1/organizations/${organization.id}/teams/${team.id}`, {
+      method: "PATCH",
+      token: founder.token,
+      device: founder.device,
+      body: { share_requires_approval: false },
+    });
+    await push(member, [
+      change({ collection: "workflow", id: "wf_member_1", scope_key: "account", payload: { name: "Mine", steps: [] } }),
+    ]);
+    const memberWorkflow = await callJson(`/v1/owners/${team.id}/records:share`, {
+      method: "POST",
+      token: member.token,
+      device: member.device,
+      body: { collection: "workflow", record_id: "wf_member_1" },
+    });
+    expect(memberWorkflow.status).toBe(403);
+    expect(memberWorkflow.body.error).toBe("role_required");
+    expect((await pull(founder, "", team.id)).body.records.some((r) => r.collection === "workflow")).toBe(false);
+  });
+
+  it("strips a personal workflow's always-allow grants from the team copy it shares", async () => {
+    const founder = await person("founder");
+    const { organization } = await createOrg(founder, "Grant Org");
+    const team = (
+      await callJson<{ team: { id: string } }>(`/v1/organizations/${organization.id}/teams`, {
+        method: "POST",
+        token: founder.token,
+        device: founder.device,
+        body: { name: "Ops" },
+      })
+    ).body.team;
+
+    const definition = { name: "Post standup", steps: [{ tool: "mcp__slack__post", args: { channel: "#ops" } }] };
+    const pushed = await push(founder, [
+      change({
+        collection: "workflow",
+        id: "wf_local_1",
+        scope_key: "account",
+        payload: { ...definition, always_allow: ["mcp__slack__post"], alwaysAllow: ["mcp__slack__post"] },
+      }),
+    ]);
+    expect(pushed.body.results[0]).toMatchObject({ status: "applied" });
+
+    const shared = await callJson<{ record: { id: string; collection: string } }>(
+      `/v1/owners/${team.id}/records:share`,
+      {
+        method: "POST",
+        token: founder.token,
+        device: founder.device,
+        body: { collection: "workflow", record_id: "wf_local_1" },
+      },
+    );
+    expect(shared.status).toBe(201);
+    expect(shared.body.record.collection).toBe("workflow");
+
+    const pulledTeam = await pull(founder, "", team.id);
+    const copy = pulledTeam.body.records.find((r) => r.id === shared.body.record.id);
+    expect(copy?.payload).toEqual({
+      ...definition,
+      shared_from: { owner_id: founder.ownerId, record_id: "wf_local_1", person_id: founder.sub },
+    });
+
+    // The personal record keeps its person's grants.
+    const personal = (await pull(founder)).body.records.find((r) => r.id === "wf_local_1");
+    expect(personal?.payload).toMatchObject({ always_allow: ["mcp__slack__post"], alwaysAllow: ["mcp__slack__post"] });
   });
 });

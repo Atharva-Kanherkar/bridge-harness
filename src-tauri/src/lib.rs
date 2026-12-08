@@ -1028,6 +1028,45 @@ async fn approve_workflow(
 }
 
 #[tauri::command]
+async fn share_workflow(
+    workflow_id: String,
+    team_owner_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ShareWorkflowResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Share workflow", move || {
+        api::share_workflow(&core, &bridge_protocol::messages::ShareWorkflowParams { workflow_id, team_owner_id })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn copy_workflow_to_personal(
+    workflow_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::SaveWorkflowResult, BridgeError> {
+    let core = state.inner().clone();
+    // Validation may read Claude's connector configuration, a subprocess.
+    blocking("Workflow update", move || {
+        api::copy_workflow_to_personal(&core, &bridge_protocol::messages::CopyWorkflowToPersonalParams { workflow_id })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn revoke_always_allow(
+    workflow_id: String,
+    tool_identity: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::WorkflowSnapshot, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Workflow update", move || {
+        api::revoke_always_allow(&core, &bridge_protocol::messages::RevokeAlwaysAllowParams { workflow_id, tool_identity })
+    })
+    .await
+}
+
+#[tauri::command]
 async fn delete_workflow(
     workflow_id: String,
     state: State<'_, Arc<BridgeCore>>,
@@ -4908,6 +4947,9 @@ pub fn run() -> i32 {
             approve_workflow,
             delete_workflow,
             set_workflow_enabled,
+            share_workflow,
+            copy_workflow_to_personal,
+            revoke_always_allow,
             workflow_options,
             run_workflow,
             cancel_workflow_run,

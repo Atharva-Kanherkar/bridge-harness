@@ -134,6 +134,11 @@ fn signed_in(core: &BridgeCore) -> Result<Option<AccountUser>, PassError> {
     Ok(crate::bridge_account::stored_user(&db)?)
 }
 
+fn has_team_data(core: &BridgeCore, person_id: &str) -> Result<bool, PassError> {
+    let db = core.try_db()?;
+    Ok(store::has_team_data(&db, person_id)?)
+}
+
 /// The collections a pass works on: the ones the person turned on, and the
 /// ones the organization that manages them holds off for their own owner. A
 /// held collection never syncs for their own owner, but what their
@@ -164,7 +169,16 @@ pub(crate) fn run(
     let Some(person) = signed_in(core)? else { return Ok(Outcome::Idle(Idle::SignedOut)) };
     let on = in_pass(core, &person.id, collections)?;
     if on.is_empty() {
-        return Ok(Outcome::Idle(Idle::NothingOn));
+        // Removing a member takes effect at once (T9 of the team workflows
+        // contract), with every switch off too, for a person who has team or
+        // organization data here. Anyone else still makes no request.
+        if !has_team_data(core, &person.id)? {
+            return Ok(Outcome::Idle(Idle::NothingOn));
+        }
+        let mut pass = Pass::open(core, config, auth, person, Vec::new(), Vec::new(), now)?;
+        let me = pass.who_am_i()?;
+        pass.drop_departed(&me)?;
+        return Ok(Outcome::Synced { changed: pass.changed });
     }
     let mut pass = Pass::open(core, config, auth, person, on, collections.iter().map(|collection| collection.name()).collect(), now)?;
     let me = pass.who_am_i()?;
@@ -241,6 +255,20 @@ impl<'a> Session<'a> {
         let me = self.pass.who_am_i()?;
         self.pass.register(&me)?;
         Ok(me)
+    }
+
+    /// Every later request gives up after `connect` to connect and `total`
+    /// in all, instead of a pass's longer limits.
+    pub fn with_timeouts(mut self, config: &Config, connect: Duration, total: Duration) -> Result<Self, PassError> {
+        self.pass.client = Client::with_timeouts(config, connect, total)?;
+        Ok(self)
+    }
+
+    /// Who the person is and which owners they belong to, without
+    /// registering this install as a device (a pass does that, under the
+    /// sync lock). A revoked session still drops the shared records here.
+    pub fn who_am_i(&mut self) -> Result<Me, PassError> {
+        self.pass.who_am_i()
     }
 
     pub fn call<T>(&mut self, request: impl Fn(&Client, &str, &str) -> Result<T, CallError>) -> Result<T, CallError> {
@@ -426,7 +454,7 @@ impl Pass<'_> {
             .collect();
         self.policies = policies.iter().map(|row| (row.org_id.clone(), row.policy.clone())).collect();
         let mut dropped_any = false;
-        {
+        let workflows = {
             let mut db = self.core.try_db()?;
             let tx = db.transaction()?;
             for owner_id in store::shared_owners(&tx, &self.person.id)? {
@@ -438,8 +466,12 @@ impl Pass<'_> {
             }
             store::replace_owners(&tx, &self.person.id, &owner_rows, self.now)?;
             self.changed |= store::replace_org_policies(&tx, &self.person.id, &policies, self.now)?;
+            // A forgotten owner's workflows go with its records.
+            let workflows = if dropped_any { super::workflows::reconcile_shared(&tx)? } else { Default::default() };
             tx.commit()?;
-        }
+            workflows
+        };
+        workflows.finish(self.core);
         if dropped_any {
             self.core.events.publish(crate::events::CoreEvent::MemoryChanged {
                 scope_key: bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE.to_string(),
@@ -453,7 +485,7 @@ impl Pass<'_> {
     /// company that may no longer manage the person. Their own records stay.
     fn drop_all_shared(&mut self) -> Result<(), PassError> {
         self.same_person()?;
-        let dropped = {
+        let (dropped, workflows) = {
             let mut db = self.core.try_db()?;
             let tx = db.transaction()?;
             let owners = store::shared_owners(&tx, &self.person.id)?;
@@ -462,9 +494,12 @@ impl Pass<'_> {
             }
             store::clear_managed(&tx, &self.person.id)?;
             store::replace_org_policies(&tx, &self.person.id, &[], self.now)?;
+            // Their workflows go with their records, and their runs stop.
+            let workflows = if owners.is_empty() { Default::default() } else { super::workflows::reconcile_shared(&tx)? };
             tx.commit()?;
-            !owners.is_empty()
+            (!owners.is_empty(), workflows)
         };
+        workflows.finish(self.core);
         if dropped {
             self.core.events.publish(crate::events::CoreEvent::MemoryChanged {
                 scope_key: bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE.to_string(),
@@ -619,12 +654,15 @@ impl Pass<'_> {
         if !active.is_empty() && self.pull(&owner.id, &active)?.is_none() {
             // The membership ended between `/me` and this pull.
             self.same_person()?;
-            {
+            let workflows = {
                 let mut db = self.core.try_db()?;
                 let tx = db.transaction()?;
                 store::forget_owner(&tx, &owner.id)?;
+                let workflows = super::workflows::reconcile_shared(&tx)?;
                 tx.commit()?;
-            }
+                workflows
+            };
+            workflows.finish(self.core);
             self.changed = true;
             self.core.events.publish(crate::events::CoreEvent::MemoryChanged {
                 scope_key: bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE.to_string(),
@@ -759,8 +797,16 @@ impl Pass<'_> {
         let tx = db.transaction()?;
         if let Some(kind) = self.shared.clone() {
             let shared_wrote = apply_shared(&tx, owner_id, &kind, active, page)?;
+            // A team's workflows become local workflows of their own, off and
+            // unapproved, kept apart from the person's.
+            let workflows = if shared_wrote && active.iter().any(|collection| collection.name() == super::workflows::NAME) {
+                super::workflows::reconcile_shared(&tx)?
+            } else {
+                Default::default()
+            };
             tx.commit()?;
             drop(db);
+            workflows.finish(self.core);
             if shared_wrote {
                 self.changed = true;
                 self.core.events.publish(crate::events::CoreEvent::MemoryChanged {

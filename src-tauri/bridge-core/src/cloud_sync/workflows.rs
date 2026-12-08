@@ -1,9 +1,11 @@
 //! The `workflow` collection: portable workflow definitions and triggers, so a
 //! second Mac starts with the same repeatable jobs.
 //!
-//! Only the current revision's definition travels. Runs, effects, run steps,
-//! events, ingress items, approvals, and local enablement stay on the Mac that
-//! owns them. Any definition tied to a local project or containing an absolute
+//! Only the current revision's definition travels, with the person's own
+//! "always allow" grants as its `always_allow` (personal sync: every copy
+//! belongs to the same person; a pulled list replaces this person's grants
+//! here). Runs, effects, run steps, events, ingress items, approvals, and
+//! local enablement stay on the Mac that owns them. Any definition tied to a local project or containing an absolute
 //! path, local project/workspace id, credential reference/secret, or connector
 //! account id is refused before queueing with a visible reason rather than
 //! stripped and sent. Pulled workflows arrive disabled with their triggers off
@@ -27,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
 pub(crate) const NAME: &str = "workflow";
-const SCHEMA_VERSION: u32 = 1;
+pub(crate) const SCHEMA_VERSION: u32 = 1;
 const ACCOUNT: &str = "account";
 const MAX_MODEL_CHARS: usize = 200;
 const MAX_EFFORT_CHARS: usize = 64;
@@ -335,6 +337,10 @@ fn grant_payload(grant: &wire::WorkflowGrant) -> Value {
     })
 }
 
+pub(crate) fn fuzz_payload(definition: &wire::WorkflowDefinition) -> Value {
+    workflow_payload(definition)
+}
+
 fn workflow_payload(definition: &wire::WorkflowDefinition) -> Value {
     let steps: Vec<Value> = definition.steps.iter().map(step_payload).collect();
     let grants: Vec<Value> = definition.grants.iter().map(grant_payload).collect();
@@ -592,7 +598,11 @@ pub(crate) fn parse_workflow(scope_key: &str, payload: &Value) -> Option<wire::W
         .into_iter()
         .map(|grant| wire::WorkflowGrant { server: grant.server, read: grant.read, write: grant.write })
         .collect();
-    if !validate_grants_and_steps(&grants, &raw.always_allow, &steps) {
+    // An `always_allow` entry for a tool the definition does not let write
+    // (or one named twice) is dropped, not a reason to refuse the record: a
+    // stale record from an older build must not wedge sync.
+    let always_allow = workflows::writable_under(&grants, &raw.always_allow);
+    if !validate_grants_and_steps(&grants, &always_allow, &steps) {
         return None;
     }
     let budget = wire::WorkBriefLimits {
@@ -609,7 +619,7 @@ pub(crate) fn parse_workflow(scope_key: &str, payload: &Value) -> Option<wire::W
         steps,
         trigger,
         grants,
-        always_allow: raw.always_allow,
+        always_allow,
         files: wire::WorkflowFiles::None,
         budget,
         expected_result: raw.expected_result,
@@ -648,14 +658,29 @@ impl Collection for Workflows {
         let mut refused = Vec::new();
         for id in ids {
             match workflows::get(db, &id)? {
+                // A team's or organization's workflow belongs to its owner:
+                // never gathered as the person's own.
+                Some(workflow) if workflow.owner.is_some() => {}
                 Some(workflow) => {
-                    if let Some(reason) = portability_refusal_with(&workflow.definition, Some(&local_refs)) {
+                    // Personal sync carries the person's own grants as
+                    // `always_allow`: every copy belongs to the same person.
+                    // The stored definition's own list is never sent, nor a
+                    // grant for a tool the definition no longer lets write,
+                    // which another Mac would have to drop.
+                    let definition = wire::WorkflowDefinition {
+                        always_allow: workflows::writable_grants(
+                            &workflow.definition,
+                            &workflow.my_always_allow.clone().unwrap_or_default(),
+                        ),
+                        ..workflow.definition
+                    };
+                    if let Some(reason) = portability_refusal_with(&definition, Some(&local_refs)) {
                         refused.push(LocalRefusal { record_id: id, reason });
                     } else {
                         changes.push(LocalChange {
                             record_id: id,
                             scope_key: ACCOUNT.into(),
-                            payload: Some(workflow_payload(&workflow.definition)),
+                            payload: Some(workflow_payload(&definition)),
                         });
                     }
                 }
@@ -681,34 +706,55 @@ impl Collection for Workflows {
                 Ok(Applied::Done)
             }
             ApplyWorkflowOutcome::Unchanged => Ok(Applied::Done),
+            ApplyWorkflowOutcome::Foreign => Ok(Applied::Refused(REFUSED.into())),
         }
     }
 
     fn apply_tombstone(&self, tx: &Transaction<'_>, record_id: &str) -> Result<Applied, BridgeError> {
-        if let Some(active_sessions) = workflows::delete_synced_workflow(tx, record_id)? {
+        if let Some(active_sessions) = workflows::delete_synced_workflow(tx, record_id, None)? {
             self.mark_deleted(record_id, active_sessions);
         }
         Ok(Applied::Done)
     }
 
     fn applied(&self, core: &BridgeCore) {
-        let stop = std::mem::take(&mut *self.stop_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-        for session_id in stop {
+        SharedChanges {
+            stop_sessions: std::mem::take(&mut *self.stop_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner)),
+            touched: std::mem::take(&mut *self.touched.lock().unwrap_or_else(std::sync::PoisonError::into_inner)),
+            deleted: std::mem::take(&mut *self.deleted.lock().unwrap_or_else(std::sync::PoisonError::into_inner)),
+        }
+        .finish(core);
+    }
+}
+
+/// What a pass over local workflows changed, for the work that must wait for
+/// the transaction to commit: stopping live runs, the private folders, and
+/// telling clients.
+#[derive(Debug, Default)]
+pub(crate) struct SharedChanges {
+    pub touched: BTreeSet<String>,
+    pub deleted: BTreeSet<String>,
+    pub stop_sessions: Vec<String>,
+}
+
+impl SharedChanges {
+    /// Run after commit, with the database lock released: stopping a run
+    /// needs it.
+    pub(crate) fn finish(self, core: &BridgeCore) {
+        for session_id in self.stop_sessions {
             crate::workflow_run::stop_process(core, &session_id);
         }
         let data_dir = core
             .database_path
             .parent()
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-        let touched = std::mem::take(&mut *self.touched.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-        for workflow_id in touched {
+        for workflow_id in self.touched {
             if let Err(err) = std::fs::create_dir_all(workflows::workflow_home(&data_dir, &workflow_id)) {
                 eprintln!("bridge cloud sync: failed to create workflow home for {workflow_id}: {err}");
             }
             core.events.publish(CoreEvent::WorkflowsChanged { workflow_id });
         }
-        let deleted = std::mem::take(&mut *self.deleted.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-        for workflow_id in deleted {
+        for workflow_id in self.deleted {
             let home = workflows::workflow_home(&data_dir, &workflow_id);
             if home.exists() {
                 if let Err(err) = std::fs::remove_dir_all(&home) {
@@ -718,6 +764,104 @@ impl Collection for Workflows {
             core.events.publish(CoreEvent::WorkflowsChanged { workflow_id });
         }
     }
+}
+
+// --- team and organization workflows -------------------------------------------
+
+/// Make the local shared workflows match the `workflow` records mirrored from
+/// team and organization owners (`sync_shared_records`), inside `tx`.
+///
+/// Each mirrored record is a local workflow with the record's id and
+/// `cloud_owner_id` set: it arrives off and approved by nobody, with no
+/// grants, and an update adds a revision (a widening one lapses each person's
+/// approval). A local shared workflow whose record is gone (a tombstone, or
+/// its owner forgotten) is deleted with its runs, and its live runs are
+/// returned to stop. Personal workflows are never touched, and a record whose
+/// id is taken here by another owner is left alone.
+pub(crate) fn reconcile_shared(tx: &Transaction<'_>) -> Result<SharedChanges, BridgeError> {
+    let mirrored: Vec<(String, String, String, String)> = {
+        let mut statement = tx.prepare(
+            "SELECT owner_id, record_id, scope_key, payload FROM sync_shared_records WHERE collection = ?1 ORDER BY owner_id, record_id",
+        )?;
+        let rows = statement
+            .query_map([NAME], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    let mut changes = SharedChanges::default();
+    let mut wanted: BTreeSet<(String, String)> = BTreeSet::new();
+    let at = now();
+    for (owner_id, record_id, scope_key, payload) in mirrored {
+        wanted.insert((owner_id.clone(), record_id.clone()));
+        let Ok(payload) = serde_json::from_str::<Value>(&payload) else { continue };
+        // A record this build cannot use keeps whatever copy is here.
+        let Some(definition) = parse_workflow(&scope_key, &payload) else { continue };
+        let definition = wire::WorkflowDefinition { always_allow: Vec::new(), ..definition };
+        match workflows::apply_shared_workflow(tx, &record_id, &owner_id, &definition, &at)? {
+            ApplyWorkflowOutcome::Created | ApplyWorkflowOutcome::Updated => {
+                changes.touched.insert(record_id);
+            }
+            ApplyWorkflowOutcome::Unchanged | ApplyWorkflowOutcome::Foreign => {}
+        }
+    }
+    for (workflow_id, owner_id) in workflows::shared_workflow_ids(tx)? {
+        if wanted.contains(&(owner_id.clone(), workflow_id.clone())) {
+            continue;
+        }
+        if let Some(sessions) = workflows::delete_synced_workflow(tx, &workflow_id, Some(&owner_id))? {
+            changes.stop_sessions.extend(sessions);
+            changes.touched.remove(&workflow_id);
+            changes.deleted.insert(workflow_id);
+        }
+    }
+    Ok(changes)
+}
+
+/// The personal record a workflow syncs as (with the person's own grants, as
+/// personal sync sends it), or why it cannot leave this Mac. Sharing copies
+/// this record into the team; Bridge Cloud drops its grants on the way.
+pub(crate) fn shareable(db: &Connection, workflow: &wire::Workflow) -> Result<Result<Value, String>, BridgeError> {
+    let definition = wire::WorkflowDefinition {
+        always_allow: workflows::writable_grants(&workflow.definition, &workflow.my_always_allow.clone().unwrap_or_default()),
+        ..workflow.definition.clone()
+    };
+    let refs = load_local_device_refs(db)?;
+    Ok(match portability_refusal_with(&definition, Some(&refs)) {
+        Some(reason) => Err(reason.replace("was not synced", "cannot be shared")),
+        None => Ok(workflow_payload(&definition)),
+    })
+}
+
+/// A shared workflow's payload after an edit by a writer: the new definition
+/// with no grants, keeping the record's `shared_from` provenance.
+pub(crate) fn shared_edit_payload(
+    db: &Connection,
+    definition: &wire::WorkflowDefinition,
+    previous: &Value,
+) -> Result<Result<Value, String>, BridgeError> {
+    let definition = wire::WorkflowDefinition { always_allow: Vec::new(), ..definition.clone() };
+    let refs = load_local_device_refs(db)?;
+    if let Some(reason) = portability_refusal_with(&definition, Some(&refs)) {
+        return Ok(Err(reason.replace("was not synced", "cannot be shared")));
+    }
+    let mut payload = workflow_payload(&definition);
+    if let (Some(object), Some(from)) = (payload.as_object_mut(), previous.get("shared_from")) {
+        object.insert("shared_from".into(), from.clone());
+    }
+    if let Some(object) = payload.as_object_mut() {
+        object.remove("always_allow");
+    }
+    Ok(Ok(payload))
+}
+
+/// Whether two team payloads hold the same definition, read the way a pull
+/// reads them, grants and provenance aside. One this build cannot read is
+/// never the same.
+pub(crate) fn same_shared_definition(scope_key: &str, next: &Value, mirrored: &Value) -> bool {
+    let read = |payload: &Value| {
+        parse_workflow(scope_key, payload).map(|definition| workflow_payload(&wire::WorkflowDefinition { always_allow: Vec::new(), ..definition }))
+    };
+    matches!((read(next), read(mirrored)), (Some(next), Some(mirrored)) if next == mirrored)
 }
 
 #[cfg(test)]

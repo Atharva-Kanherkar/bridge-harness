@@ -155,7 +155,10 @@ unreachable WorkOS leaves a signed-in profile in place.
 
 `sync/*` is the app half of Bridge Cloud sync (`bridge_core::cloud_sync`). It
 is off until the person turns a collection on, and signed out, built without a
-cloud address, or with every collection off it makes no request at all.
+cloud address, or with every collection off it makes no request at all. The one
+exception is a signed-in member of a team or organization whose data is on this
+Mac: with every collection off a pass still asks `/v1/me`, and nothing else, so
+a removal from the team takes effect at once.
 
 | Method | Answers |
 | --- | --- |
@@ -169,6 +172,9 @@ cloud address, or with every collection off it makes no request at all.
 | `sync/list_cloud_owners` | `{ owners: [{ id, kind, name, orgId?, parentOwnerId?, role }] }`: organizations and teams the signed-in person belongs to (personal owners excluded) |
 | `sync/leave_cloud_owner` | `{ ownerId }` leaves an organization or team owner, drops its local shared records, and answers the fresh owner list; personal owners and sole `org_owner` memberships are refused |
 | `sync/share_taste_rule` | `{ recordId, teamOwnerId }` shares a personal taste rule with a team (creating a team-owned copy, leaving the personal rule unchanged) and answers `{ recordId, teamOwnerId, teamName }` |
+| `workflows/share_workflow` | `{ workflowId, teamOwnerId }` shares one of the person's own project-free workflows with a team: the team gets a copy of the current definition with no "always allow" grants and no approvals, and the answer is `{ workflowId, teamOwnerId, teamName }`. Every member's copy arrives off and unapproved, and is read-only (`readOnly`) unless their role may write to the team |
+| `workflows/revoke_always_allow` | `{ workflowId, toolIdentity }` removes the current person's "always allow" grant for that tool (a no-op if absent) and answers `{ workflow }`; it writes no revision and changes no approval |
+| `workflows/copy_workflow_to_personal` | `{ workflowId }` saves a workflow's current definition as a new personal workflow, approved by nobody, and answers like `workflows/save_workflow` |
 
 `sync/changed` is a refetch hint with an empty payload.
 

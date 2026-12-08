@@ -9399,13 +9399,26 @@ pub fn get_workflow(core: &Arc<BridgeCore>, params: &wire::GetWorkflowParams) ->
 
 /// Validate in Rust, then store a new workflow or a new revision.
 pub fn save_workflow(core: &Arc<BridgeCore>, params: &wire::SaveWorkflowParams) -> Result<wire::SaveWorkflowResult, BridgeError> {
-    let context = workflow_validation_context(core, !params.definition.grants.is_empty());
-    crate::workflows::validate(&params.definition, &context).map_err(BridgeError::Invalid)?;
+    // "Always allow" is a person's grant, given on a card; a saved definition
+    // never carries one (an older client may still send its last list back).
+    let definition = wire::WorkflowDefinition { always_allow: Vec::new(), ..params.definition.clone() };
+    let context = workflow_validation_context(core, !definition.grants.is_empty());
+    crate::workflows::validate(&definition, &context).map_err(BridgeError::Invalid)?;
+    // A team's workflow changes through its owner in Bridge Cloud, and only
+    // for a person whose role may write there.
+    if let Some(workflow_id) = params.workflow_id.as_deref() {
+        let shared = crate::workflows::cloud_owner(&*core.try_db()?, workflow_id)?.is_some();
+        if shared {
+            let result = crate::cloud_sync::edit_shared_workflow(core, workflow_id, &definition)?;
+            publish_workflows_changed(core, [result.workflow.id.clone()]);
+            return Ok(result);
+        }
+    }
     let result = crate::workflows::save(
         &core.db.lock().unwrap(),
         &workflow_data_dir(core),
         params.workflow_id.as_deref(),
-        &params.definition,
+        &definition,
         crate::workflows::CreatedBy::User,
     )?;
     publish_workflows_changed(core, [result.workflow.id.clone()]);
@@ -9420,11 +9433,19 @@ pub fn approve_workflow(core: &Arc<BridgeCore>, params: &wire::ApproveWorkflowPa
 }
 
 pub fn delete_workflow(core: &Arc<BridgeCore>, params: &wire::DeleteWorkflowParams) -> Result<wire::UnitResult, BridgeError> {
+    // A team's workflow is deleted for the whole team, through its owner in
+    // Bridge Cloud, and only by a person whose role may write there; the
+    // reconcile then removes this copy and stops its live runs.
+    let shared = crate::workflows::require(&*core.try_db()?, &params.workflow_id)?.owner.is_some();
+    if shared {
+        crate::cloud_sync::delete_shared_workflow(core, &params.workflow_id)?;
+        publish_workflows_changed(core, [params.workflow_id.clone()]);
+        return Ok(wire::UnitResult(()));
+    }
     // A run still going would otherwise keep working, unrecorded, in a folder
     // this removes. Stop it first.
     let cancelled = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        crate::workflows::require(&db, &params.workflow_id)?;
         crate::workflow_trigger::cancel_active(&db, &params.workflow_id, chrono::Utc::now())?
     };
     for session_id in cancelled.iter().filter_map(|run| run.session_id.as_deref()) {
@@ -9434,6 +9455,26 @@ pub fn delete_workflow(core: &Arc<BridgeCore>, params: &wire::DeleteWorkflowPara
     publish_workflows_changed(core, [params.workflow_id.clone()]);
     crate::cloud_sync::notify_local_change(core);
     Ok(wire::UnitResult(()))
+}
+
+/// Share one of the person's own, project-free workflows with a team.
+pub fn share_workflow(core: &Arc<BridgeCore>, params: &wire::ShareWorkflowParams) -> Result<wire::ShareWorkflowResult, BridgeError> {
+    crate::cloud_sync::share_workflow(core, &params.workflow_id, &params.team_owner_id)
+}
+
+/// "Copy to personal": a new personal workflow with the source's current
+/// definition, approved by nobody and with no grants.
+pub fn copy_workflow_to_personal(
+    core: &Arc<BridgeCore>,
+    params: &wire::CopyWorkflowToPersonalParams,
+) -> Result<wire::SaveWorkflowResult, BridgeError> {
+    let definition = crate::workflows::require(&*core.try_db()?, &params.workflow_id)?.definition;
+    let context = workflow_validation_context(core, !definition.grants.is_empty());
+    crate::workflows::validate(&definition, &context).map_err(BridgeError::Invalid)?;
+    let result = crate::workflows::copy_to_personal(&*core.try_db()?, &workflow_data_dir(core), &params.workflow_id)?;
+    publish_workflows_changed(core, [result.workflow.id.clone()]);
+    crate::cloud_sync::notify_local_change(core);
+    Ok(result)
 }
 
 pub fn set_workflow_enabled(core: &Arc<BridgeCore>, params: &wire::SetWorkflowEnabledParams) -> Result<wire::WorkflowSnapshot, BridgeError> {
@@ -9604,10 +9645,11 @@ pub fn list_workflow_runs(core: &Arc<BridgeCore>, params: &wire::ListWorkflowRun
 
 /// "Always allow for this workflow" (C9). The card is answered first, through
 /// the same resolver a click uses; only once the provider has its answer is
-/// the tool recorded in a new revision, approved by construction. A card that
-/// was already answered records nothing.
+/// the tool recorded as the answering person's grant. It writes no revision
+/// and approves nothing, and nobody else's run skips a card for it. A card
+/// that was already answered records nothing.
 pub fn always_allow_tool(core: &Arc<BridgeCore>, params: &wire::AlwaysAllowToolParams) -> Result<wire::AlwaysAllowToolResult, BridgeError> {
-    let (definition, workflow_id) = {
+    let workflow_id = {
         let db = core.db.lock().unwrap();
         let Some((run, _)) = crate::workflow_run::run_for_session(&db, &params.session_id)? else {
             return Err(BridgeError::Invalid("that session is not a workflow run".into()));
@@ -9620,21 +9662,14 @@ pub fn always_allow_tool(core: &Arc<BridgeCore>, params: &wire::AlwaysAllowToolP
         if asked != params.tool_identity {
             return Err(BridgeError::Invalid(format!("the card asks about `{asked}`, not `{}`", params.tool_identity)));
         }
-        let workflow = crate::workflows::require(&db, &params.workflow_id)?;
-        let mut definition = workflow.definition;
+        let definition = crate::workflows::require(&db, &params.workflow_id)?.definition;
         let Some((server, _)) = crate::workflows::split_identity(&params.tool_identity) else {
             return Err(BridgeError::Invalid(format!("`{}` is not an exact tool identity", params.tool_identity)));
         };
-        let writable = definition.grants.iter().any(|grant| {
-            crate::workflows::wire_server_name(&grant.server) == server && grant.write == wire::WorkflowWriteAccess::Ask
-        });
-        if !writable {
+        if !crate::workflows::allows_writes(&definition, &params.tool_identity) {
             return Err(BridgeError::Invalid(format!("`{server}` is not granted writes in this workflow")));
         }
-        if !definition.always_allow.contains(&params.tool_identity) {
-            definition.always_allow.push(params.tool_identity.clone());
-        }
-        (definition, params.workflow_id.clone())
+        params.workflow_id.clone()
     };
     let resolution = resolve_provider_permission(
         core,
@@ -9648,16 +9683,31 @@ pub fn always_allow_tool(core: &Arc<BridgeCore>, params: &wire::AlwaysAllowToolP
     if resolution.disposition != wire::InteractionResolutionDisposition::Resolved {
         return Err(BridgeError::Invalid("that card was already answered".into()));
     }
-    let saved = crate::workflows::save(
-        &core.db.lock().unwrap(),
-        &workflow_data_dir(core),
-        Some(&workflow_id),
-        &definition,
-        crate::workflows::CreatedBy::AlwaysAllow,
-    )?;
+    let workflow = {
+        let db = core.db.lock().unwrap();
+        let person = crate::workflows::current_person(&db)?;
+        crate::workflows::grant(&db, &workflow_id, &person, &params.tool_identity)?;
+        crate::workflows::require(&db, &workflow_id)?
+    };
     publish_workflows_changed(core, [workflow_id]);
     crate::cloud_sync::notify_local_change(core);
-    Ok(wire::AlwaysAllowToolResult { workflow: saved.workflow, resolution })
+    Ok(wire::AlwaysAllowToolResult { workflow, resolution })
+}
+
+/// Take back one of the current person's "always allow" grants. Writes no
+/// revision and touches no approval; a personal workflow's grants sync as its
+/// `always_allow`, so the change is logged like a new grant.
+pub fn revoke_always_allow(core: &Arc<BridgeCore>, params: &wire::RevokeAlwaysAllowParams) -> Result<wire::WorkflowSnapshot, BridgeError> {
+    let workflow = {
+        let db = core.db.lock().unwrap();
+        crate::workflows::require(&db, &params.workflow_id)?;
+        let person = crate::workflows::current_person(&db)?;
+        crate::workflows::revoke(&db, &params.workflow_id, &person, &params.tool_identity)?;
+        crate::workflows::require(&db, &params.workflow_id)?
+    };
+    publish_workflows_changed(core, [workflow.id.clone()]);
+    crate::cloud_sync::notify_local_change(core);
+    Ok(wire::WorkflowSnapshot { workflow })
 }
 
 /// What drafting may know: Claude's connector servers, the person's

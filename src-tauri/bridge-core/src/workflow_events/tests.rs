@@ -23,7 +23,7 @@ fn listening_workflow(db: &Connection, dir: &std::path::Path, trigger: wire::Wor
     let mut definition = test_support::definition();
     definition.trigger = trigger;
     let workflow = test_support::save_approved(db, dir, &definition);
-    db.execute("UPDATE workflow_revisions SET approved_at=?2 WHERE id=?1", params![workflow.revision_id, approved_at]).unwrap();
+    db.execute("UPDATE workflow_approvals SET approved_at=?2 WHERE revision_id=?1", params![workflow.revision_id, approved_at]).unwrap();
     db.execute("UPDATE workflows SET updated_at=?2 WHERE id=?1", params![workflow.id, approved_at]).unwrap();
     workflows::require(db, &workflow.id).unwrap()
 }
@@ -709,7 +709,7 @@ fn an_unapproved_event_workflow_records_nothing_and_starts_no_ingress() {
     let (dir, core) = test_support::core();
     let db = core.db.lock().unwrap();
     let draft = listening_workflow(&db, dir.path(), event_trigger(wire::WorkflowEventKind::SlackMention), "2026-11-20T00:00:00Z");
-    db.execute("UPDATE workflow_revisions SET approved_at=NULL WHERE id=?1", params![draft.revision_id]).unwrap();
+    db.execute("DELETE FROM workflow_approvals WHERE revision_id=?1", params![draft.revision_id]).unwrap();
     assert!(!workflows::require(&db, &draft.id).unwrap().approved);
     let fresh = [slack(ItemKind::Mention, "#eng", "Priya", "1.0", "2026-11-24T00:00:00Z")];
     assert_eq!(observe_inbox(&db, &fresh, at("2026-11-24T00:00:01Z")).unwrap(), 0);

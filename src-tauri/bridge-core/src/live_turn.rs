@@ -16694,8 +16694,14 @@ mod submit_input_tests {
         let allowed = crate::api::always_allow_tool(&core, &wire::AlwaysAllowToolParams {
             workflow_id, session_id: "chat".into(), event_id: card, tool_identity: "mcp__claude_ai_Slack__slack_delete_message".into(),
         }).unwrap();
-        assert!(allowed.workflow.approved, "an always-allow revision is approved by construction");
-        assert!(allowed.workflow.definition.always_allow.contains(&"mcp__claude_ai_Slack__slack_delete_message".to_owned()));
+        assert!(allowed.workflow.approved, "a grant leaves the approved revision as it was");
+        assert_eq!(allowed.workflow.revision, 1, "a grant writes no revision");
+        assert!(allowed.workflow.definition.always_allow.is_empty(), "the definition carries no grant");
+        assert_eq!(
+            allowed.workflow.my_always_allow,
+            Some(vec!["mcp__claude_ai_Slack__slack_delete_message".to_owned(), "mcp__claude_ai_Slack__slack_send_message".to_owned()]),
+            "the grant is the person's own"
+        );
         assert_eq!(handles.responded.lock().unwrap()[2], (serde_json::json!("wf-3"), "accept".to_owned()));
         let decisions: Vec<String> = crate::workflow_run::effects(&core.db.lock().unwrap(), &run_id).unwrap().into_iter().map(|(_, decision, _)| decision).collect();
         assert_eq!(decisions, vec!["always_allowed".to_owned(), "approved".to_owned()]);
