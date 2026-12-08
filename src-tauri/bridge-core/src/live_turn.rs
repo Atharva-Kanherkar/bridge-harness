@@ -2337,6 +2337,37 @@ pub(crate) fn prewarm_chat_launch(
     launched
 }
 
+/// The points of an adoption where a crash could land, for the orphan
+/// recovery test: before the row claims the warm process, between the claim
+/// and the removal of its ledger file, and after.
+#[cfg(test)]
+pub(crate) mod adoption_points {
+    use std::cell::RefCell;
+
+    type Observer = Box<dyn FnMut(&'static str, &rusqlite::Connection, &str)>;
+
+    thread_local! {
+        static OBSERVER: RefCell<Option<Observer>> = const { RefCell::new(None) };
+    }
+
+    /// Call `observer` at each point of the adoptions this thread runs.
+    pub(crate) fn observe(observer: impl FnMut(&'static str, &rusqlite::Connection, &str) + 'static) {
+        OBSERVER.with(|slot| *slot.borrow_mut() = Some(Box::new(observer)));
+    }
+
+    pub(crate) fn clear() {
+        OBSERVER.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    pub(super) fn at(point: &'static str, db: &rusqlite::Connection, session_id: &str) {
+        OBSERVER.with(|slot| {
+            if let Some(observer) = slot.borrow_mut().as_mut() {
+                observer(point, db, session_id);
+            }
+        });
+    }
+}
+
 /// Adopt `candidate` when the launch `request` would make has exactly its
 /// fingerprint; otherwise stop it. Returns the adopted launch and its ledger
 /// entry, or `None` for a cold launch. Records the outcome on `timing`.
@@ -3038,6 +3069,12 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
             started.runtime.stop(adapters::ShutdownReason::Failed);
             return Err(error);
         }
+        #[cfg(test)]
+        let adopted = warm_ledger.is_some();
+        #[cfg(test)]
+        if adopted {
+            adoption_points::at("before_claim", &db, &session_id);
+        }
         if let Err(error) = session_supervisor::SessionSupervisor::track_adapter_process(
             &db,
             &session_id,
@@ -3047,8 +3084,16 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
             started.runtime.stop(adapters::ShutdownReason::Failed);
             return Err(error);
         }
+        #[cfg(test)]
+        if adopted {
+            adoption_points::at("claimed", &db, &session_id);
+        }
         // The row claims the process now: the ledger entry can go.
         drop(warm_ledger.take());
+        #[cfg(test)]
+        if adopted {
+            adoption_points::at("released", &db, &session_id);
+        }
         restoration::set_head_state(&db, &session_id, mode, eligibility, Some(&thread_id))?;
         // The thread this launch actually got is what decides whether the frame
         // is owed: a resume onto the same thread already holds it, a fresh one

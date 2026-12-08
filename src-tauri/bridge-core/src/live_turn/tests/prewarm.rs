@@ -413,3 +413,133 @@ fn a_reservation_lists_the_tools_its_chat_will_have() {
     let after = crate::notes::tool::serve_for(&world.core, &id, "tools", b"");
     assert_eq!(before, after, "the reservation listed what the chat has");
 }
+
+/// O2: an adoption claims the chat row before it removes the ledger file.
+/// At each point a crash could land (before the claim, between the claim and
+/// the file removal, after both), what is on disk lets boot recovery
+/// (`recover_tracked_adapter_processes`, then `recover_in_dir`) kill the
+/// process exactly once, with no error.
+#[test]
+fn adoption_claims_the_row_before_dropping_the_ledger_file() {
+    use std::{cell::RefCell, rc::Rc};
+    let world = world();
+    let reserved = warm(&world, &direct());
+    let id = create(&world, &direct(), Some(&reserved));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    {
+        let seen = seen.clone();
+        let ledger_dir = world.dir.path().join("process-ledger");
+        adoption_points::observe(move |point, db, session| {
+            let claimed: bool =
+                db.query_row("SELECT adapter_pid IS NOT NULL FROM sessions WHERE id=?1", [session], |row| row.get(0)).unwrap();
+            let ledgered = std::fs::read_dir(&ledger_dir).map(|entries| entries.count()).unwrap_or(0) > 0;
+            seen.borrow_mut().push((point, claimed, ledgered));
+        });
+    }
+    let started = crate::api::start_chat_session(&world.core, id.clone());
+    adoption_points::clear();
+    started.unwrap();
+    assert_eq!(runtime_of(&world, &id).as_deref(), Some("warm-1"));
+    let seen = seen.borrow().clone();
+    assert_eq!(seen, [("before_claim", false, true), ("claimed", true, true), ("released", true, false)]);
+    for (point, claimed, ledgered) in seen {
+        assert_eq!(crash_and_recover(claimed, ledgered), (1, 0), "a crash at {point}");
+    }
+}
+
+/// What a crash leaves at one adoption point, recovered at the next boot: a
+/// live process in its own group, claimed by its chat row or not, with its
+/// ledger file or not, and its supervisor gone. Returns the kills and the
+/// identity mismatches recovery recorded, after checking the process is gone
+/// and no ledger file is left.
+fn crash_and_recover(claimed: bool, ledgered: bool) -> (i64, i64) {
+    let world = world();
+    let id = create(&world, &direct(), None);
+    let mut command = std::process::Command::new("sleep");
+    command.arg("30").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+    crate::adapters::configure_process_group(&mut command);
+    let mut child = command.spawn().unwrap();
+    let pid = child.id();
+    // Reap it the moment it dies, as launchd does for an orphan.
+    let reaper = std::thread::spawn(move || child.wait());
+    let root = world.dir.path().join("process-ledger");
+    let db = world.core.db.lock().unwrap();
+    if claimed {
+        session_supervisor::SessionSupervisor::track_adapter_process(&db, &id, pid).unwrap();
+    }
+    if ledgered {
+        let guard = crate::process_ledger::record_launch_in_dir(&root, crate::chat_prewarm::LEDGER_KIND, &id, pid);
+        for entry in std::fs::read_dir(&root).unwrap().flatten() {
+            let mut record: crate::process_ledger::LaunchRecord = serde_json::from_slice(&std::fs::read(entry.path()).unwrap()).unwrap();
+            record.supervisor_pid = u32::MAX - 1;
+            record.supervisor_identity = "long gone".into();
+            std::fs::write(entry.path(), serde_json::to_vec(&record).unwrap()).unwrap();
+        }
+        // The supervisor died: its guard never ran.
+        std::mem::forget(guard);
+    }
+    session_supervisor::SessionSupervisor::recover_tracked_adapter_processes(&db).unwrap();
+    crate::process_ledger::recover_in_dir(&db, &root).unwrap();
+    let count = |kind: &str| -> i64 { db.query_row("SELECT COUNT(*) FROM events WHERE kind=?1", [kind], |row| row.get(0)).unwrap() };
+    let kills = count("adapter.orphan_killed") + count("process.orphan_killed");
+    let mismatches = count("adapter.orphan_identity_mismatch") + count("process.orphan_identity_mismatch");
+    drop(db);
+    let status = reaper.join().unwrap().unwrap();
+    assert!(!status.success(), "the process was killed, not left to finish");
+    assert_eq!(std::fs::read_dir(&root).map(|entries| entries.count()).unwrap_or(0), 0, "no ledger file is left");
+    (kills, mismatches)
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig {
+        cases: std::env::var("BRIDGE_PREWARM_A4_CASES").ok().and_then(|cases| cases.parse().ok()).unwrap_or(24),
+        ..proptest::prelude::ProptestConfig::default()
+    })]
+
+    /// A4: whatever the draft's model, effort, speed, access, account, target,
+    /// tool choice and workspace, the launch warmed from the draft is the
+    /// launch its created chat makes from its row, so it is adopted.
+    #[test]
+    fn a_draft_and_its_created_chat_agree(
+        haiku in proptest::bool::ANY,
+        effort in 0usize..4,
+        fast in proptest::bool::ANY,
+        full in proptest::bool::ANY,
+        account in proptest::bool::ANY,
+        orchestrator in proptest::bool::ANY,
+        tools in proptest::bool::ANY,
+        workspace in proptest::bool::ANY,
+    ) {
+        let model = if haiku { "haiku" } else { "sonnet" };
+        let mut choice = json!({"harness": "claude", "model": model});
+        if account {
+            choice["account"] = json!("work");
+        }
+        let mut draft = Draft {
+            workspace: (workspace || orchestrator).then_some("w"),
+            // A tool choice is made for the account the chat runs on.
+            tools: tools.then(|| json!({"harness": "claude", "account": account.then_some("work"), "serversOff": ["github"]})),
+            // Only Sonnet lists a speed tier and effort levels here.
+            speed: (fast && !haiku).then_some("fast"),
+            ..direct()
+        }
+        .with("model", choice)
+        .with("access", json!(if full { "full" } else { "ask" }))
+        .with("target", json!({"kind": if orchestrator { "orchestrator" } else { "direct" }}));
+        if !haiku {
+            if let Some(level) = [None, Some("low"), Some("medium"), Some("high")][effort] {
+                draft = draft.with("effort", json!({"value": level}));
+            }
+        }
+        let world = world();
+        with_account(&world);
+        let reserved = warm(&world, &draft);
+        let id = create(&world, &draft, Some(&reserved));
+        proptest::prop_assert_eq!(&id, &reserved);
+        crate::api::start_chat_session(&world.core, id.clone()).unwrap();
+        let report = prewarm_report(&world, &id);
+        proptest::prop_assert_eq!(&report["outcome"], "adopted", "{}: {}", draft.overrides, report);
+        let log = world.log.lock().unwrap();
+        proptest::prop_assert_eq!(&log.fingerprinted, &log.warm, "{}", draft.overrides);
+    }
+}
