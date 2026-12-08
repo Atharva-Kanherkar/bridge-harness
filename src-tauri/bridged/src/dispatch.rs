@@ -1914,45 +1914,8 @@ mod tests {
         let error = dispatch(&core, MethodName::ListWorkflows, Some(json!({}))).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidParams.code());
 
-        // A personal workflow reads as writable and unowned; "Copy to
-        // personal" answers a new, unapproved workflow; sharing refuses
-        // grants in its params and needs Bridge Cloud.
-        assert_eq!(approved["workflow"]["readOnly"], false);
-        assert!(approved["workflow"].get("owner").is_none());
-        let copied = dispatch(&core, MethodName::CopyWorkflowToPersonal, Some(json!({ "workflowId": id }))).unwrap();
-        assert_ne!(copied["workflow"]["id"], json!(id));
-        assert_eq!(copied["needsApproval"], true);
-        let error = dispatch(&core, MethodName::ShareWorkflow, Some(json!({ "workflowId": id, "teamOwnerId": "own_t", "alwaysAllow": [] }))).unwrap_err();
-        assert_eq!(error.code, ErrorCode::InvalidParams.code());
-        assert!(dispatch(&core, MethodName::ShareWorkflow, Some(json!({ "workflowId": id, "teamOwnerId": "own_t" }))).is_err());
-
-        // Revoking takes back only the caller's grant, writes no revision,
-        // keeps approval, and logs the personal workflow for sync.
-        let send = "mcp__claude_ai_Slack__slack_send_message";
-        {
-            let db = core.db.lock().unwrap();
-            let me = bridge_core::workflows::current_person(&db).unwrap();
-            bridge_core::workflows::grant(&db, &id, &me, send).unwrap();
-            bridge_core::workflows::grant(&db, &id, "someone-else", send).unwrap();
-            db.execute("DELETE FROM sync_local_changes", []).unwrap();
-        }
-        let revoked = dispatch(&core, MethodName::RevokeAlwaysAllow, Some(json!({ "workflowId": id, "toolIdentity": send }))).unwrap();
-        assert_eq!(revoked["workflow"]["myAlwaysAllow"], json!([]));
-        assert_eq!(revoked["workflow"]["revisionId"], approved["workflow"]["revisionId"]);
-        assert_eq!(revoked["workflow"]["approved"], true);
-        {
-            let db = core.db.lock().unwrap();
-            assert_eq!(bridge_core::workflows::grants_of(&db, &id, "someone-else").unwrap(), [send]);
-            let logged: i64 = db
-                .query_row("SELECT COUNT(*) FROM sync_local_changes WHERE collection='workflow' AND record_id=?1", [&id], |row| row.get(0))
-                .unwrap();
-            assert_eq!(logged, 1, "a revoked grant is logged for personal sync");
-        }
-        // Again is a no-op, and unknown fields are refused.
-        dispatch(&core, MethodName::RevokeAlwaysAllow, Some(json!({ "workflowId": id, "toolIdentity": send }))).unwrap();
-        let error = dispatch(&core, MethodName::RevokeAlwaysAllow, Some(json!({ "workflowId": id, "toolIdentity": send, "x": 1 }))).unwrap_err();
-        assert_eq!(error.code, ErrorCode::InvalidParams.code());
-        assert!(dispatch(&core, MethodName::RevokeAlwaysAllow, Some(json!({ "workflowId": "missing", "toolIdentity": send }))).is_err());
+        copy_and_share_through_the_daemon(&core, &id, &approved);
+        revoke_through_the_daemon(&core, &id, &approved);
 
         // A run is dispatched for real. Turn Claude off first so it settles as
         // a provider failure without ever starting a provider in a test.
@@ -1983,6 +1946,51 @@ mod tests {
         let codex = options["harnesses"].as_array().unwrap().iter().find(|harness| harness["id"] == "codex").unwrap();
         assert_eq!(codex["connectorsAllowed"], false);
         assert!(codex["connectorsReason"].as_str().unwrap().contains("per-tool"));
+    }
+
+    /// A personal workflow reads as writable and unowned; "Copy to personal"
+    /// answers a new, unapproved workflow; sharing refuses grants in its
+    /// params and needs Bridge Cloud.
+    fn copy_and_share_through_the_daemon(core: &Arc<BridgeCore>, id: &str, approved: &Value) {
+        assert_eq!(approved["workflow"]["readOnly"], false);
+        assert!(approved["workflow"].get("owner").is_none());
+        let copied = dispatch(&core, MethodName::CopyWorkflowToPersonal, Some(json!({ "workflowId": id }))).unwrap();
+        assert_ne!(copied["workflow"]["id"], json!(id));
+        assert_eq!(copied["needsApproval"], true);
+        let error = dispatch(&core, MethodName::ShareWorkflow, Some(json!({ "workflowId": id, "teamOwnerId": "own_t", "alwaysAllow": [] }))).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams.code());
+        assert!(dispatch(&core, MethodName::ShareWorkflow, Some(json!({ "workflowId": id, "teamOwnerId": "own_t" }))).is_err());
+    }
+
+    /// Revoking takes back only the caller's grant, writes no revision, keeps
+    /// approval, and logs the personal workflow for sync.
+    fn revoke_through_the_daemon(core: &Arc<BridgeCore>, id: &str, approved: &Value) {
+        let send = "mcp__claude_ai_Slack__slack_send_message";
+        {
+            let db = core.db.lock().unwrap();
+            let me = bridge_core::workflows::current_person(&db).unwrap();
+            bridge_core::workflows::grant(&db, &id, &me, send).unwrap();
+            bridge_core::workflows::grant(&db, &id, "someone-else", send).unwrap();
+            db.execute("DELETE FROM sync_local_changes", []).unwrap();
+        }
+        let revoked = dispatch(&core, MethodName::RevokeAlwaysAllow, Some(json!({ "workflowId": id, "toolIdentity": send }))).unwrap();
+        assert_eq!(revoked["workflow"]["myAlwaysAllow"], json!([]));
+        assert_eq!(revoked["workflow"]["revisionId"], approved["workflow"]["revisionId"]);
+        assert_eq!(revoked["workflow"]["approved"], true);
+        {
+            let db = core.db.lock().unwrap();
+            assert_eq!(bridge_core::workflows::grants_of(&db, &id, "someone-else").unwrap(), [send]);
+            let logged: i64 = db
+                .query_row("SELECT COUNT(*) FROM sync_local_changes WHERE collection='workflow' AND record_id=?1", [&id], |row| row.get(0))
+                .unwrap();
+            assert_eq!(logged, 1, "a revoked grant is logged for personal sync");
+        }
+        // Again is a no-op, and unknown fields are refused.
+        dispatch(&core, MethodName::RevokeAlwaysAllow, Some(json!({ "workflowId": id, "toolIdentity": send }))).unwrap();
+        let error = dispatch(&core, MethodName::RevokeAlwaysAllow, Some(json!({ "workflowId": id, "toolIdentity": send, "x": 1 }))).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams.code());
+        assert!(dispatch(&core, MethodName::RevokeAlwaysAllow, Some(json!({ "workflowId": "missing", "toolIdentity": send }))).is_err());
+
     }
 
     /// Live: runs one real Claude workflow with no tools and waits for it to
