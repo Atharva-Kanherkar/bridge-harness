@@ -25,6 +25,17 @@ describe("api client", () => {
     expect(cloud.sent).toHaveLength(2);
   });
 
+  it("createOrganization posts the name and returns the organization id", async () => {
+    const cloud = new FakeCloud().on("POST /v1/organizations", {
+      organization: { id: "org_new", name: "Acme Labs", workos_organization_id: "org_w", created_at: "2026-12-09T00:00:00Z" },
+      owner: { id: "own_new", kind: "org", name: "Acme Labs", org_id: "org_new", role: "org_owner" },
+    });
+    const created = await apiFor(cloud).createOrganization("Acme Labs");
+    expect(created).toEqual({ id: "org_new", name: "Acme Labs" });
+    expect(cloud.sent).toHaveLength(1);
+    expect(cloud.sent[0]?.body).toEqual({ name: "Acme Labs" });
+  });
+
   it("refreshes once on 401 unauthorized, then gives up and says so", async () => {
     const cloud = new FakeCloud().on("GET /v1/me", refusal(401, "unauthorized"));
     let answers = 0;
