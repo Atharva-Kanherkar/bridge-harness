@@ -436,10 +436,18 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `workflows/copy_workflow_to_personal`, `workflows/revoke_always_allow`,
 /// plus optional `owner` and `readOnly` on `Workflow` and `WorkflowSummary`. Additive: a 1.90 client still pairs
 /// and ignores the optional fields; a 1.90 daemon refuses a 1.91 client.
+///
+/// **1.92 prewarms a new Claude chat**: `sessions/prewarm_chat` and
+/// `sessions/cancel_chat_prewarm`, and an optional `reservedId` on
+/// `sessions/create_configured_chat(_session)`. Additive: a 1.91 client pairs
+/// and never calls them; a 1.91 daemon refuses a 1.92 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: TEAM_SHARED_WORKFLOWS_MINOR,
+    minor: PREWARM_CHAT_MINOR,
 };
+
+/// The first minor with the chat prewarm methods.
+pub const PREWARM_CHAT_MINOR: u32 = 92;
 
 /// The first minor where a team shares workflows.
 pub const TEAM_SHARED_WORKFLOWS_MINOR: u32 = 91;
@@ -1090,6 +1098,21 @@ mod tests {
     }
 
     #[test]
+    fn chat_prewarm_is_additive() {
+        let current = ProtocolVersion { major: 1, minor: PREWARM_CHAT_MINOR };
+        assert_eq!(PROTOCOL_VERSION, current);
+        assert_eq!(PREWARM_CHAT_MINOR, TEAM_SHARED_WORKFLOWS_MINOR + 1);
+        for minor in [AUTO_SANDBOX_RUNNER_MINOR, WORKFLOW_PEOPLE_MINOR, TEAM_SHARED_WORKFLOWS_MINOR] {
+            let before = ProtocolVersion { major: 1, minor };
+            assert!(current.accepts(before), "a 1.{minor} client pairs");
+            assert!(!before.accepts(current), "a 1.{minor} daemon refuses a 1.92 client");
+        }
+        for method in ["sessions/prewarm_chat", "sessions/cancel_chat_prewarm"] {
+            assert!(crate::MethodName::parse(method).is_some(), "{method} parses");
+        }
+    }
+
+    #[test]
     fn auto_plan_gate_is_additive() {
         let current = ProtocolVersion { major: 1, minor: AUTO_PLAN_GATE_MINOR };
         assert!(PROTOCOL_VERSION.accepts(current));
@@ -1101,7 +1124,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_sandbox_runner_is_current_minor() {
+    fn auto_sandbox_runner_is_additive() {
         let current = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_RUNNER_MINOR };
         assert!(PROTOCOL_VERSION.accepts(current));
         for minor in [FACTORY_SANDBOX_MINOR, EVERYWHERE_MINOR, AUTO_PLAN_GATE_MINOR] {
@@ -1521,7 +1544,7 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: WORKFLOW_PEOPLE_MINOR };
         let shared = ProtocolVersion { major: 1, minor: TEAM_SHARED_WORKFLOWS_MINOR };
         assert_eq!(TEAM_SHARED_WORKFLOWS_MINOR, WORKFLOW_PEOPLE_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, shared);
+        assert!(PROTOCOL_VERSION.accepts(shared));
         assert!(shared.accepts(before), "a 1.90 client ignores owner and readOnly and never shares a workflow");
         assert!(!before.accepts(shared), "a 1.91 client needs workflows/share_workflow");
         for method in ["workflows/share_workflow", "workflows/copy_workflow_to_personal", "workflows/revoke_always_allow"] {

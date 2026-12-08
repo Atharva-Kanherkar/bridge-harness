@@ -160,6 +160,11 @@ pub struct CreateConfiguredChatSessionParams {
     /// Start the chat in Auto mode (plan-approval gate before execution).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_mode: Option<bool>,
+    /// The `reservedId` a `sessions/prewarm_chat` returned for this draft.
+    /// Used as the chat's id only when it is an outstanding reservation of
+    /// this daemon; anything else is ignored and a fresh id is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserved_id: Option<String>,
 }
 
 impl From<CreateConfiguredChatSessionParams> for CreateConfiguredChatParams {
@@ -182,6 +187,80 @@ impl From<CreateConfiguredChatSessionParams> for CreateConfiguredChatParams {
 pub struct ConfiguredChatSessionResult {
     pub session: super::state::Session,
     pub configuration: ChatSessionSettings,
+}
+
+/// `sessions/prewarm_chat`: start the Claude harness for a new chat draft
+/// while the person types. Answers at once; the spawn happens in the
+/// background. The draft passes its `reservedId` back on every later call.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PrewarmChatParams {
+    pub workspace_id: Option<String>,
+    pub overrides: ChatDefaults,
+    pub expected_revision: ChatDefaultsRevision,
+    /// The draft's first tool choice, as the create will carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_selection: Option<ChatToolSelection>,
+    /// The draft's speed tier, as the app applies it right after the create.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<String>,
+    /// The id an earlier call returned for this draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserved_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PrewarmOutcome {
+    /// A warm process for these settings is being started.
+    Warming,
+    /// A warm process (or its start) for these settings already exists; its
+    /// idle deadline moved.
+    Kept,
+    /// Nothing was started; `reason` says why.
+    Skipped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PrewarmSkipReason {
+    /// `BRIDGE_PREWARM=off`.
+    Disabled,
+    NotClaude,
+    Worktree,
+    Agent,
+    HarnessDisabled,
+    Unavailable,
+    /// The chat defaults changed since the draft resolved them.
+    StaleDefaults,
+    /// The `reservedId` already belongs to a created chat.
+    Consumed,
+    /// A chat just sent is still waiting for its warm process.
+    Pinned,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PrewarmChatResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserved_id: Option<String>,
+    pub outcome: PrewarmOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<PrewarmSkipReason>,
+}
+
+/// `sessions/cancel_chat_prewarm`: the draft closed. Naming another id, or
+/// one a chat already took, does nothing.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CancelChatPrewarmParams {
+    pub reserved_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelChatPrewarmResult {
+    pub cancelled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -260,5 +339,57 @@ mod tests {
             assert!(serde_json::from_value::<CreateConfiguredChatParams>(unknown.clone()).is_err());
             assert!(serde_json::from_value::<CreateConfiguredChatSessionParams>(unknown).is_err());
         }
+    }
+
+    /// PR2: the create params round-trip with and without a `reservedId`;
+    /// without it the bytes are today's.
+    #[test]
+    fn create_params_round_trip_a_reserved_id() {
+        let base = json!({
+            "workspaceId": null,
+            "overrides": {},
+            "expectedRevision": {"application": 1, "project": 0},
+            "title": null,
+        });
+        let without: CreateConfiguredChatSessionParams = serde_json::from_value(base.clone()).unwrap();
+        assert_eq!(without.reserved_id, None);
+        assert!(!serde_json::to_string(&without).unwrap().contains("reservedId"));
+        let mut with = base;
+        with["reservedId"] = json!("0b6f1c2e-6a0f-4f4f-8f53-0a6c2b0e9d11");
+        let parsed: CreateConfiguredChatSessionParams = serde_json::from_value(with.clone()).unwrap();
+        assert_eq!(parsed.reserved_id.as_deref(), Some("0b6f1c2e-6a0f-4f4f-8f53-0a6c2b0e9d11"));
+        assert_eq!(serde_json::to_value(&parsed).unwrap()["reservedId"], with["reservedId"]);
+        let round: CreateConfiguredChatSessionParams = serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
+        assert_eq!(round.reserved_id, parsed.reserved_id);
+        // The legacy create, which answers the whole state, takes no
+        // reservation: the app's Send uses the session variant.
+        assert!(serde_json::from_value::<CreateConfiguredChatParams>(with).is_err());
+    }
+
+    /// The prewarm methods' params and results: optional fields stay off the
+    /// wire when absent, and unknown fields are refused.
+    #[test]
+    fn prewarm_params_and_results_round_trip() {
+        let minimal = json!({"workspaceId": null, "overrides": {}, "expectedRevision": {"application": 1, "project": 0}});
+        let params: PrewarmChatParams = serde_json::from_value(minimal.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&params).unwrap(), minimal);
+        let mut full = minimal.clone();
+        full["speed"] = json!("fast");
+        full["reservedId"] = json!("r-1");
+        full["toolSelection"] = json!({"harness": "claude", "account": null, "serversOff": [], "codexAppsOff": false, "claudeSkills": null, "codexSkillsOff": []});
+        let params: PrewarmChatParams = serde_json::from_value(full.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&params).unwrap(), full);
+        let mut unknown = minimal;
+        unknown["autoMode"] = json!(true);
+        assert!(serde_json::from_value::<PrewarmChatParams>(unknown).is_err());
+
+        let skipped = PrewarmChatResult { reserved_id: None, outcome: PrewarmOutcome::Skipped, reason: Some(PrewarmSkipReason::NotClaude) };
+        assert_eq!(serde_json::to_value(&skipped).unwrap(), json!({"outcome": "skipped", "reason": "not_claude"}));
+        let warming = PrewarmChatResult { reserved_id: Some("r-1".into()), outcome: PrewarmOutcome::Warming, reason: None };
+        assert_eq!(serde_json::to_value(&warming).unwrap(), json!({"reservedId": "r-1", "outcome": "warming"}));
+
+        let cancel: CancelChatPrewarmParams = serde_json::from_value(json!({"reservedId": "r-1"})).unwrap();
+        assert_eq!(cancel.reserved_id, "r-1");
+        assert!(serde_json::from_value::<CancelChatPrewarmParams>(json!({"reservedId": "r-1", "x": 1})).is_err());
     }
 }

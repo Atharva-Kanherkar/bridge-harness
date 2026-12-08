@@ -277,6 +277,13 @@
     "overrides": {
       "$ref": "#/definitions/ChatDefaults"
     },
+    "reservedId": {
+      "description": "The `reservedId` a `sessions/prewarm_chat` returned for this draft. Used as the chat's id only when it is an outstanding reservation of this daemon; anything else is ignored and a fresh id is used.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "title": {
       "type": [
         "string",
