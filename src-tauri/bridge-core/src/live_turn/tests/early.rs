@@ -3,7 +3,7 @@
 //! with a window reading of a known size.
 
 use super::off_trace::{
-    claude_assistant, claude_compaction, claude_context_usage, claude_frame, claude_init, claude_result,
+    claude_assistant, claude_compaction, claude_frame, claude_init, claude_result,
     claude_status, claude_usage, codex, codex_compaction_end, codex_compaction_start, codex_item, codex_tokens,
     codex_turn, codex_turn_completed, codex_usage, CallLog, TraceHarness, TraceRuntime, CLAUDE_CHAT, CLAUDE_MODEL,
     CLAUDE_THREAD, CODEX_CHAT, CODEX_MODEL, CODEX_THREAD,
@@ -750,7 +750,7 @@ fn claude_frames(number: usize, text: &str, ending: Ending, used: u64) -> Vec<Va
         result,
     ];
     if matches!(ending, Ending::Completed | Ending::PromptControl) {
-        frames.push(claude_context_usage(used));
+        frames.push(claude_window(used));
     }
     frames.into_iter().map(claude_frame).collect()
 }
@@ -792,7 +792,7 @@ pub(super) fn claude_boundary(post: Option<i64>) -> Value {
 pub(super) fn claude_compaction_end(used: u64) -> Vec<Value> {
     vec![
         claude_result("", 0, claude_usage(0, 0, 0, 0), (15_619, 1_765, 76_248, 33_818, 0.009)),
-        claude_context_usage(used),
+        claude_window(used),
     ]
     .into_iter()
     .map(claude_frame)
@@ -819,9 +819,15 @@ pub(super) fn claude_compaction_with(post: Option<i64>, used: u64) -> Vec<Value>
     frames
 }
 
+/// A Claude window reading of `used` tokens in a 1,000,000 window, so a
+/// reading above the threshold stays inside its window.
+fn claude_window(used: u64) -> Value {
+    json!({"type": "context_usage", "usedTokens": used, "windowTokens": 1_000_000, "categories": []})
+}
+
 /// A Claude window reading frame.
 pub(super) fn claude_reading(used: u64) -> Value {
-    claude_frame(claude_context_usage(used))
+    claude_frame(claude_window(used))
 }
 
 /// The frames of `thread/compact/start` from the reply to the turn end.

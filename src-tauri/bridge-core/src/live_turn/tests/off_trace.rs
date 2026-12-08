@@ -441,7 +441,7 @@ pub(super) fn claude_result(text: &str, turns: u64, usage: Value, totals: (u64, 
 }
 
 pub(super) fn claude_context_usage(used: u64) -> Value {
-    json!({"type": "context_usage", "usedTokens": used, "windowTokens": 1_000_000, "categories": []})
+    json!({"type": "context_usage", "usedTokens": used, "windowTokens": 256_000, "categories": []})
 }
 
 fn claude_first_turn() -> Vec<Value> {
