@@ -150,6 +150,7 @@ Approvals, history, and usage tracking are on from the start.
 - [docs/compaction-and-resume.md](docs/compaction-and-resume.md) — checkpoints and session restoration
 - [docs/managed-agent-runtimes.md](docs/managed-agent-runtimes.md) — how Bridge installs and verifies agent runtimes
 - [docs/worktree-lifecycle.md](docs/worktree-lifecycle.md) — how task workspaces are created and reclaimed
+- [docs/phone-link.md](docs/phone-link.md): how the phone app pairs with a Mac and stays end-to-end encrypted
 - [docs/protocol/README.md](docs/protocol/README.md) — the RPC contract between the app and the runtime
 - [docs/work-brief.md](docs/work-brief.md) — the daily work briefing
 
