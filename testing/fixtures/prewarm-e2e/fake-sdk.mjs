@@ -13,7 +13,7 @@
 //   warm process that survives its supervisor.
 import { appendFileSync, mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 function textOf(message) {
   const content = message?.message?.content;
@@ -24,13 +24,14 @@ function textOf(message) {
 export function query({ prompt, options = {} }) {
   const sessionId = options.resume ?? options.sessionId ?? randomUUID();
   const cwd = options.cwd ?? process.cwd();
-  const records = resolve(cwd, "../../prewarm-e2e");
-  mkdirSync(records, { recursive: true });
+  // A chat runs in `<data dir>/chats/<id>`; nothing else is logged.
+  const records = basename(dirname(cwd)) === "chats" ? resolve(cwd, "../../prewarm-e2e") : null;
+  if (records) mkdirSync(records, { recursive: true });
   const usage = { input_tokens: 12, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
   const hook = { hook_id: "h1", hook_name: "SessionStart:startup", hook_event: "SessionStart" };
 
   async function* turn(text) {
-    appendFileSync(join(records, "turns.jsonl"), `${JSON.stringify({ pid: process.pid, model: options.model ?? "", prompt: text })}\n`);
+    if (records) appendFileSync(join(records, "turns.jsonl"), `${JSON.stringify({ pid: process.pid, model: options.model ?? "", prompt: text })}\n`);
     yield { type: "system", subtype: "status", status: "requesting", session_id: sessionId };
     yield {
       type: "assistant",
