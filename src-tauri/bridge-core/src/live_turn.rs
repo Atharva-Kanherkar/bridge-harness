@@ -3026,7 +3026,7 @@ fn spawn_reader_thread(
         // Hold the database guard from generation check through all session
         // mutations. A replacement launch either invalidates this generation
         // first, or waits and then overwrites this launch's terminal state.
-        let workspace = {
+        let (workspace, auto_run_failed) = {
             let db = state.db.lock().unwrap();
             let is_current_launch = reader_launch_is_current(
                 &db,
@@ -3063,11 +3063,27 @@ fn spawn_reader_thread(
                 .ok();
             // Workers and chats alike: their provider children ended with them.
             let _ = crate::harness_subagents::interrupt_children(&db, &session_id);
+            let mut auto_run_failed = None;
             if !is_worker {
                 stop_direct_session_after_reader_exit(&db, &session_id);
+                // The process ended under a run nobody stopped: no turn end
+                // will ever settle it, so it failed.
+                if !core.user_stop_requested.lock().unwrap().contains(&session_id) {
+                    auto_run_failed = crate::auto_run::settle_turn(
+                        &db,
+                        &session_id,
+                        crate::auto_run::TurnOutcome::Failed,
+                        Some(crate::auto_run::HARNESS_EXITED),
+                        None,
+                    )
+                    .unwrap_or(None);
+                }
             }
-            workspace
+            (workspace, auto_run_failed)
         };
+        if let Some(event) = auto_run_failed {
+            core.events.publish(CoreEvent::Agent(event));
+        }
         cleanup_reader_state(
             &state,
             &session_id,
@@ -3377,6 +3393,8 @@ fn handle_agent_value_timed(
     let mut observed_root_limit: Option<provider_limit::ProviderLimit> = None;
     let mut turn_completed = false;
     let mut turn_failed = false;
+    // Set when a turn end names a turn other than the one running.
+    let mut stale_turn = false;
     // The text of a provider error in this frame. An early compaction attempt
     // that fails keeps it.
     let mut provider_error: Option<String> = None;
@@ -3393,6 +3411,8 @@ fn handle_agent_value_timed(
     let mut finish_checkpointing = false;
     let mut finish_requested_shutdown = false;
     let mut recover_compaction = false;
+    // The Auto run this turn's end settled, published once the guard drops.
+    let mut auto_run_settled = None;
     let bridge_state_changed;
 
     {
@@ -3556,9 +3576,9 @@ fn handle_agent_value_timed(
         // normally, undoing the "stopped" status `stop_session` already
         // recorded synchronously. Drop that sibling too, so nothing here
         // fights the stop.
-        if normalized.iter().any(|event| event.kind == "error")
-            && state.user_stop_requested.lock().unwrap().remove(session_id)
-        {
+        let stop_swallowed = normalized.iter().any(|event| event.kind == "error")
+            && state.user_stop_requested.lock().unwrap().remove(session_id);
+        if stop_swallowed {
             normalized.retain(|event| {
                 event.kind != "error"
                     && !(event.kind == "turn.completed"
@@ -3582,6 +3602,9 @@ fn handle_agent_value_timed(
                 }
             }
         }
+        // Read before the turn's end retires the flag below: a redirected
+        // turn is not the end of an Auto run, the steer it delivers continues it.
+        let redirected = state.steer_requested.lock().unwrap().contains(session_id);
         // A maintenance turn uses the same provider process as the user chat,
         // but none of its content is conversation. `pending` covers the normal
         // path; the durable session status keeps the boundary alive after a
@@ -3677,6 +3700,16 @@ fn handle_agent_value_timed(
                 "turn.completed" => {
                     turn_completed = true;
                     turn_failed |= matches!(event.status.as_deref(), Some("failed" | "error"));
+                    // A boundary that names a turn other than the running one
+                    // is a late or repeated end of an earlier turn.
+                    let named_turn = event
+                        .data
+                        .pointer("/turn/id")
+                        .or_else(|| event.data.get("turnId"))
+                        .and_then(serde_json::Value::as_str);
+                    stale_turn |= named_turn.is_some_and(|named| {
+                        observed_turn_id.as_deref().is_some_and(|running| running != named)
+                    });
                     // The boundary a steer was waiting for. Its error frames
                     // were relabelled above; a later turn's are real.
                     state.steer_requested.lock().unwrap().remove(session_id);
@@ -4506,6 +4539,23 @@ fn handle_agent_value_timed(
             if let Ok(memory) = crate::memory_model::resolve(&db, &state.adapter_registry) {
                 let _ = crate::memory_extraction::enqueue_after_turn(&db, session_id, &memory, chrono::Utc::now());
             }
+            auto_run_settled = crate::auto_run::settle_host_turn(
+                &db,
+                session_id,
+                crate::auto_run::TurnEnd {
+                    depth: own_depth,
+                    turn_completed,
+                    turn_failed,
+                    redirected,
+                    stop_requested: stop_swallowed
+                        || state.user_stop_requested.lock().unwrap().contains(session_id),
+                    checkpoint_turn: checkpoint_turn_active || checkpoint_response_seen,
+                    prompt_control_turn: prompt_control_turn || completes_prompt_control,
+                    stale_turn,
+                },
+                provider_error.as_deref(),
+                observed_turn_id.as_deref(),
+            );
         }
         early_receipt = state.early_compaction.receipt(
             &crate::early_compaction::Frame {
@@ -4524,6 +4574,11 @@ fn handle_agent_value_timed(
             },
             Utc::now(),
         );
+    }
+
+    if let Some(event) = auto_run_settled {
+        state.events.publish(CoreEvent::Agent(event));
+        state.events.publish(CoreEvent::StateChanged);
     }
 
     if let Some(limit) = observed_root_limit {
@@ -11801,6 +11856,17 @@ fn fail_stalled_chat_turn(core: &Arc<BridgeCore>, session_id: &str, deadline: u6
             session_id,
             &format!("no output for {deadline}s; interrupted={interrupted}"),
         );
+        // The provider's own end of this turn is swallowed as the stop's
+        // fallout, so this synthetic end is the one that settles an Auto run.
+        if let Ok(Some(settled)) = crate::auto_run::settle_turn(
+            &db,
+            session_id,
+            crate::auto_run::TurnOutcome::Failed,
+            error.text.as_deref(),
+            None,
+        ) {
+            stored.push(settled);
+        }
         stored
     };
     if let Some(runtime) = state.adapters.lock().unwrap().get(session_id) {
@@ -12567,13 +12633,35 @@ const OFFER_BROWSER_CLONES: bool = false;
 /// because Bridge provides none: the agent brings its own automation.
 const PLAIN_BROWSER_CONTEXT: &str = "Browser access: when a task needs a browser (local app QA, UI tests, screenshots, extension tests, public pages), use ordinary browser automation such as Playwright with a fresh profile that is not signed in, or the available web/fetch tools. This includes localhost, 127.0.0.1, and [::1]. That is the only browser there is, apart from a browser tab the person attached to this chat, which is described separately when one exists. Bridge has no signed-in browser, no browser clone and no cookie import, so do not offer, request or wait for one. If a task needs the person's signed-in session, say that it cannot be done from here and ask how they want to proceed, for example with a test account. If automation is missing or fails, use another available tool, set it up within the task's permissions, or explain the limitation.";
 
+/// A delivery that failed, and whether the provider had already taken the
+/// input: a failure recording a send the provider accepted leaves its turn
+/// running.
+struct DeliveryFailure {
+    error: BridgeError,
+    accepted: bool,
+}
+
 /// Hand prepared text to the live provider and record it in the conversation.
 fn deliver_prepared_input(
     core: &Arc<BridgeCore>,
     session_id: &str,
     prepared: &PreparedInput,
     delivery: DeliveryMode,
-) -> Result<(), BridgeError> {
+) -> Result<(), DeliveryFailure> {
+    let repository_state = send_prepared_input(core, session_id, prepared, delivery)
+        .map_err(|error| DeliveryFailure { error, accepted: false })?;
+    persist_delivered_turn(core, session_id, prepared, delivery, repository_state)
+        .map_err(|error| DeliveryFailure { error, accepted: true })
+}
+
+/// Hand the input to the provider. Returns the repository state the delivery
+/// record is stamped with.
+fn send_prepared_input(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    prepared: &PreparedInput,
+    delivery: DeliveryMode,
+) -> Result<Option<crate::repo_stamp::Prepared>, BridgeError> {
     let state = core;
     let repository_state = delivery.persists_user_message()
         .then(|| crate::repo_stamp::Prepared::for_session(&state.db, session_id))
@@ -12672,7 +12760,7 @@ fn deliver_prepared_input(
             .unwrap()
             .record_delivered(session_id, frame.digest());
     }
-    persist_delivered_turn(state, session_id, prepared, delivery, repository_state)
+    Ok(repository_state)
 }
 
 /// Record the user message when this delivery owns it, then mark the session working.
@@ -13403,6 +13491,21 @@ fn answer_pending_question(
     }))
 }
 
+/// The error of a failed delivery. An Auto run the delivery resumed fails
+/// with it, unless the provider had already taken the input: that turn is
+/// running and its own end settles the run.
+fn fail_resumed_run(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    resumed_auto_run: bool,
+    failure: DeliveryFailure,
+) -> BridgeError {
+    if resumed_auto_run && !failure.accepted {
+        crate::auto_run::fail_undelivered_follow_up(core, session_id, &failure.error.to_string());
+    }
+    failure.error
+}
+
 fn submit_input_internal(
     core: &Arc<BridgeCore>,
     session_id: String,
@@ -13560,11 +13663,18 @@ fn submit_input_internal(
     let mut delivered_route = route;
     match route {
         session_input::InputRoute::NewTurn => {
-            deliver_prepared_input(core, &session_id, &prepared, DeliveryMode::Submitted)?;
+            // Only a message about to reach the provider resumes a completed
+            // Auto run. Queued input resumes it when the drain delivers it.
+            let resumed_auto_run = crate::auto_run::resume_for_follow_up(core, &session_id)?;
+            deliver_prepared_input(core, &session_id, &prepared, DeliveryMode::Submitted)
+                .map_err(|failure| fail_resumed_run(core, &session_id, resumed_auto_run, failure))?;
         }
         session_input::InputRoute::Steer => {
             await_acknowledged_turn(core, &session_id);
-            match deliver_prepared_input(core, &session_id, &prepared, DeliveryMode::Steered) {
+            let resumed_auto_run = crate::auto_run::resume_for_follow_up(core, &session_id)?;
+            match deliver_prepared_input(core, &session_id, &prepared, DeliveryMode::Steered)
+                .map_err(|failure| fail_resumed_run(core, &session_id, resumed_auto_run && !matches!(failure.error, BridgeError::Invalid(_)), failure))
+            {
                 Ok(()) => {
                     let db = state.db.lock().unwrap();
                     let _ = store::event(
@@ -13984,6 +14094,9 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
         images: Vec::new(),
         interceptions: Vec::new(),
     };
+    // A follow-up queued behind the turn that completed an Auto run resumes
+    // it, as a direct send would, so the turn it starts settles the run again.
+    let _ = crate::auto_run::resume_for_follow_up(core, session_id);
     match deliver_prepared_input(core, session_id, &prepared, DeliveryMode::QueuedDelivery) {
         Ok(()) => {
             let db = state.db.lock().unwrap();
@@ -13997,18 +14110,27 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
             );
             true
         }
-        Err(error) => {
-            let db = state.db.lock().unwrap();
-            // Back to the front of the queue: a transient adapter error should
-            // postpone the follow-up, never eat it.
-            let _ = session_input::release(&db, &queued.id);
-            let _ = store::event(
-                &db,
-                "session",
-                "session.input.delivery_failed",
-                session_id,
-                &error.to_string(),
-            );
+        Err(DeliveryFailure { error, accepted }) => {
+            {
+                let db = state.db.lock().unwrap();
+                // Back to the front of the queue: a transient adapter error should
+                // postpone the follow-up, never eat it.
+                let _ = session_input::release(&db, &queued.id);
+                let _ = store::event(
+                    &db,
+                    "session",
+                    "session.input.delivery_failed",
+                    session_id,
+                    &error.to_string(),
+                );
+            }
+            // The drain only delivers into an idle chat, so a running Auto
+            // run has no turn behind it once this input fails to land: the
+            // follow-up it resumed for, or the steer a redirect ended the
+            // last turn for.
+            if !accepted {
+                crate::auto_run::fail_undelivered_follow_up(core, session_id, &error.to_string());
+            }
             false
         }
     }
@@ -14694,6 +14816,8 @@ fn interrupt_parent_with_live_subagents(core: &Arc<BridgeCore>, session_id: &str
     let has_children:bool=core.db.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE parent_session_id=?1 AND kind='harness_subagent' AND status IN ('working','waiting','starting','ready'))",[session_id],|r|r.get(0))?;
     if !has_children {return Ok(false);}
     let _lifecycle=core.claim_session_lifecycle(session_id,"stop parent turn")?;
+    // Only a stop that holds the session cancels the run it stops.
+    crate::auto_run::cancel_on_user_stop(core, session_id);
     let request = {
         let adapters=core.adapters.lock().unwrap();
         let Some(runtime)=adapters.get(session_id) else {return Ok(false);};
@@ -14741,6 +14865,11 @@ enum TurnStop {
 
 fn stop_turn(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) -> Result<(), BridgeError> {
     let _lifecycle = core.claim_session_lifecycle(session_id, "cancel turn")?;
+    // A Stop that could not claim the session stopped nothing, so it cancels
+    // nothing either. A steer's fallback stop is not the person ending the run.
+    if cause == TurnStop::User {
+        crate::auto_run::cancel_on_user_stop(core, session_id);
+    }
     stop_turn_claimed(core, session_id, cause)
 }
 
@@ -14921,6 +15050,7 @@ pub fn stop_session(
         let db = state.db.lock().unwrap();
         return store::state(&db);
     }
+    crate::auto_run::cancel_on_user_stop(core, &session_id);
     stop_orchestrator_workers(core, &session_id, "parent session ended");
     let has_process = state.adapters.lock().unwrap().contains_key(&session_id);
     let shutdown_prompt = {

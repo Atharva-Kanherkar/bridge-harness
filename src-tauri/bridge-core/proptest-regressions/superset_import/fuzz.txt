@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f17bb8db000d63d57f23151d93bf144a5af4deb980197c0317da059535f99a6e # shrinks to specs = [Spec { id: "--w3-jkdj", harness: "claude-acp", workspace: 2, native: Some("u_3"), texts: [(true, "hGG's*.oCi*"), (false, "e%{kW4]f>,"), (false, "]Y:$k&f_Pv")] }, Spec { id: "ra-4-5-1i", harness: "opencode-acp", workspace: 2, native: Some("I-g-k_6RR"), texts: [(true, "GL!")] }, Spec { id: "222e-ve-", harness: "opencode-acp", workspace: 2, native: Some("_z8iE_L"), texts: [(true, "*Y|qeC:{n{"), (false, "\"{-"), (true, "l\"t/gAy0")] }, Spec { id: "boo-u-p-y-", harness: "codex", workspace: 2, native: Some("6vp_t12--iMGVidnhs82"), texts: [] }], mutations = [RenameHost("workspaces", "worktree_path"), HostJournal(1773188543979), HostJournal(1773188543980)]
+cc 37c5fb4131bb333815235513a9153bc9439909b51433f22a0c772d63d7d2a9cc # shrinks to host_head = 17, chat_head = 5, specs = [Spec { id: "7", harness: "pi-acp", workspace: 1, native: None, texts: [(false, "f{Y:=>C~/j")] }, Spec { id: "9-w", harness: "claude-acp", workspace: 2, native: None, texts: [(false, "M:bHPt}&C*"), (true, "ax-%N%=~\\z"), (true, "")] }, Spec { id: "4l2-r5", harness: "pi-acp", workspace: 2, native: None, texts: [(true, "&h1><b")] }], archived = false, garbage = [(3, Text("not json")), (4, Real(2.3258353206850907e266))]

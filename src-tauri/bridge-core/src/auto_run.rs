@@ -31,6 +31,14 @@ use crate::store;
 pub const EVENT_PLAN_PROPOSED: &str = "auto.plan_proposed";
 pub const EVENT_PLAN_APPROVED: &str = "auto.plan_approved";
 pub const EVENT_RUN_CANCELLED: &str = "auto.run_cancelled";
+/// The end of an approved run: `status` is `completed` or `failed` on the host
+/// path (the sandbox path also writes `timed_out` and `cancelled`).
+pub const EVENT_RUN_COMPLETED: &str = "auto.run_completed";
+
+/// Failure text when the harness process ends while the run is still going.
+pub const HARNESS_EXITED: &str = "The harness exited before the run finished.";
+/// Failure text for a run Bridge finds still going when it starts.
+pub const INTERRUPTED_AT_CLOSE: &str = "Interrupted when Bridge closed.";
 
 /// Outcome of inspecting a `submit_input` call against an Auto mode session.
 #[derive(Debug)]
@@ -1437,6 +1445,271 @@ pub fn cancel_with_events(
     Ok((outcome.session, outcome.proposal))
 }
 
+/// How the end of a host turn leaves a running Auto chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnOutcome {
+    Completed,
+    Failed,
+}
+
+impl TurnOutcome {
+    pub fn state(self) -> AutoRunState {
+        match self {
+            TurnOutcome::Completed => AutoRunState::Completed,
+            TurnOutcome::Failed => AutoRunState::Failed,
+        }
+    }
+}
+
+/// What the live turn handler knows about a frame batch, as plain flags.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TurnEnd {
+    /// Session depth; workers sit below zero-depth chats.
+    pub depth: i64,
+    /// The batch ended the turn (a `turn.completed` or a failed `error`).
+    pub turn_completed: bool,
+    /// The turn ended in failure.
+    pub turn_failed: bool,
+    /// The turn ended because a steer interrupted it; the steer runs next.
+    pub redirected: bool,
+    /// The person pressed Stop; its fallout is not a failure.
+    pub stop_requested: bool,
+    /// A compaction or checkpoint turn, not the run's own work.
+    pub checkpoint_turn: bool,
+    /// A prompt-control turn waiting on a mutation decision.
+    pub prompt_control_turn: bool,
+    /// The end names a turn other than the one now running: a late or
+    /// repeated boundary of an earlier turn.
+    pub stale_turn: bool,
+}
+
+/// Decide whether a turn end settles an Auto run, and how. Pure, so every
+/// branch is testable without a store: only an Auto chat in `running`, at
+/// depth zero, whose current turn ended for a reason other than a steer, a
+/// stop, a checkpoint, or a successful prompt-control pause settles.
+pub fn turn_outcome(
+    auto_mode: bool,
+    state: Option<AutoRunState>,
+    turn: TurnEnd,
+) -> Option<TurnOutcome> {
+    if !auto_mode || state != Some(AutoRunState::Running) || turn.depth != 0 {
+        return None;
+    }
+    if !turn.turn_completed
+        || turn.redirected
+        || turn.stop_requested
+        || turn.checkpoint_turn
+        || turn.stale_turn
+    {
+        return None;
+    }
+    if turn.turn_failed {
+        return Some(TurnOutcome::Failed);
+    }
+    if turn.prompt_control_turn {
+        return None;
+    }
+    Some(TurnOutcome::Completed)
+}
+
+fn approved_plan_id(db: &Connection, session_id: &str) -> Result<Option<String>, BridgeError> {
+    db.query_row(
+        "SELECT plan_id FROM auto_plan_proposals
+         WHERE session_id=?1 AND status='approved'
+         ORDER BY revision DESC LIMIT 1",
+        params![session_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+/// Move a `running` or `verifying` Auto chat to the outcome's terminal state
+/// and record `auto.run_completed`, in one transaction. A normal chat, or an
+/// Auto chat in any other state, is left alone and yields `None`.
+pub fn settle_turn(
+    db: &Connection,
+    session_id: &str,
+    outcome: TurnOutcome,
+    error: Option<&str>,
+    turn_id: Option<&str>,
+) -> Result<Option<AgentEvent>, BridgeError> {
+    let meta = read_session_meta(db, session_id)?;
+    if !meta.auto_mode {
+        return Ok(None);
+    }
+    let Some(current) = meta
+        .auto_run_state
+        .filter(|state| matches!(state, AutoRunState::Running | AutoRunState::Verifying))
+    else {
+        return Ok(None);
+    };
+    let next = outcome.state();
+    require_transition(current, next)?;
+    let plan_id = approved_plan_id(db, session_id)?;
+    let suffix = turn_id
+        .filter(|id| !id.is_empty())
+        .map_or_else(|| Uuid::new_v4().to_string(), str::to_owned);
+    let run_id = match plan_id.as_deref() {
+        Some(plan) => format!("host-{plan}-{suffix}"),
+        None => format!("host-{suffix}"),
+    };
+    let error = match outcome {
+        TurnOutcome::Completed => None,
+        TurnOutcome::Failed => Some(
+            error
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .unwrap_or("The run failed.")
+                .to_owned(),
+        ),
+    };
+    let (status, title) = match outcome {
+        TurnOutcome::Completed => ("completed", "Auto run completed"),
+        TurnOutcome::Failed => ("failed", "Auto run failed"),
+    };
+    let text = error.clone().unwrap_or_else(|| "The run finished.".to_owned());
+    let tx = db.unchecked_transaction()?;
+    set_session_state(&tx, session_id, next, Some(false))?;
+    let event = store::session_event_in_transaction(
+        &tx,
+        session_id,
+        &NormalizedEvent {
+            kind: EVENT_RUN_COMPLETED.into(),
+            item_id: Some(format!("auto-run:{run_id}")),
+            role: Some("system".into()),
+            status: Some(status.into()),
+            title: Some(title.into()),
+            text: Some(text),
+            data: json!({
+                "runId": run_id,
+                "status": status,
+                "source": "host",
+                "planId": plan_id,
+                "previousState": state_to_storage(current),
+                "error": error,
+                "turnId": turn_id,
+            }),
+        },
+        &json!({ "adapter": meta.harness, "autoMode": true }),
+    )?;
+    tx.commit()?;
+    Ok(Some(event))
+}
+
+/// Settle the run a host turn belonged to, if it settles one. Called by the
+/// live turn handler with the database guard held; the caller publishes the
+/// returned event once the guard is dropped. Never fails the turn.
+pub fn settle_host_turn(
+    db: &Connection,
+    session_id: &str,
+    turn: TurnEnd,
+    error: Option<&str>,
+    turn_id: Option<&str>,
+) -> Option<AgentEvent> {
+    let meta = read_session_meta(db, session_id).ok()?;
+    let outcome = turn_outcome(meta.auto_mode, meta.auto_run_state, turn)?;
+    settle_turn(db, session_id, outcome, error, turn_id)
+        .unwrap_or_else(|failure| {
+            eprintln!("[auto] could not settle run for {session_id}: {failure}");
+            None
+        })
+}
+
+/// Fail every Auto run left `running` or `verifying` by a previous process.
+/// `is_live` names sessions something in this process still drives.
+pub fn fail_interrupted_runs(
+    db: &Connection,
+    is_live: impl Fn(&str) -> bool,
+) -> Result<Vec<AgentEvent>, BridgeError> {
+    let ids: Vec<String> = db
+        .prepare(
+            "SELECT id FROM sessions
+             WHERE auto_mode=1 AND auto_run_state IN ('running','verifying')
+             ORDER BY id",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut events = Vec::new();
+    for id in ids.iter().filter(|id| !is_live(id)) {
+        events.extend(settle_turn(
+            db,
+            id,
+            TurnOutcome::Failed,
+            Some(INTERRUPTED_AT_CLOSE),
+            None,
+        )?);
+    }
+    Ok(events)
+}
+
+fn run_in_progress(db: &Connection, session_id: &str) -> bool {
+    read_session_meta(db, session_id).is_ok_and(|meta| {
+        meta.auto_mode
+            && matches!(
+                meta.auto_run_state,
+                Some(AutoRunState::Running | AutoRunState::Verifying)
+            )
+    })
+}
+
+/// A person's Stop on a chat whose Auto run is going cancels the run. Called
+/// once the stop holds the session, before it interrupts the provider, so the
+/// error frames the interrupt provokes find the run already cancelled and can
+/// never mark it failed. The check and the cancel share one guard: whichever
+/// of a stop and a turn end reaches the store first decides, and a run whose
+/// turn already failed stays failed.
+pub fn cancel_on_user_stop(core: &Arc<BridgeCore>, session_id: &str) {
+    let cancelled = {
+        let Ok(db) = core.try_db() else { return };
+        if !run_in_progress(&db, session_id) {
+            return;
+        }
+        cancel_run(&db, session_id)
+    };
+    match cancelled {
+        Ok(outcome) => {
+            core.auto_runs.cancel(session_id);
+            publish_events(core, outcome.events);
+        }
+        Err(error) => eprintln!("[auto] could not cancel run for {session_id} on stop: {error}"),
+    }
+}
+
+/// A follow-up that reaches the provider in a completed Auto chat resumes the
+/// run, so the turn it starts settles the run again. Failed and cancelled
+/// chats keep their state: a follow-up there is an ordinary turn.
+pub fn resume_for_follow_up(core: &Arc<BridgeCore>, session_id: &str) -> Result<bool, BridgeError> {
+    let resumed = {
+        let db = core.try_db()?;
+        let meta = read_session_meta(&db, session_id)?;
+        if meta.auto_mode && meta.auto_run_state == Some(AutoRunState::Completed) {
+            resume_completed_run(&db, session_id)?;
+            true
+        } else {
+            false
+        }
+    };
+    if resumed {
+        core.events.publish(CoreEvent::StateChanged);
+    }
+    Ok(resumed)
+}
+
+/// Input the run was waiting on never reached the provider: fail the run
+/// rather than leave it `running` with no turn behind it. Only a run still
+/// `running` or `verifying` is touched.
+pub fn fail_undelivered_follow_up(core: &Arc<BridgeCore>, session_id: &str, error: &str) {
+    let event = core.try_db().ok().and_then(|db| {
+        settle_turn(&db, session_id, TurnOutcome::Failed, Some(error), None)
+            .ok()
+            .flatten()
+    });
+    if let Some(event) = event {
+        publish_events(core, vec![event]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1767,5 +2040,368 @@ mod tests {
         assert_eq!(loaded.goal_spec.evidence.len(), 2);
         assert_eq!(loaded.goal_spec.evidence[0].criterion, "Build cleanly");
         assert_eq!(loaded.goal_spec.evidence[1].criterion, "Tests pass");
+    }
+
+    const ALL_STATES: [AutoRunState; 7] = [
+        AutoRunState::Planning,
+        AutoRunState::AwaitingPlanApproval,
+        AutoRunState::Running,
+        AutoRunState::Verifying,
+        AutoRunState::Completed,
+        AutoRunState::Failed,
+        AutoRunState::Cancelled,
+    ];
+
+    fn clean_end() -> TurnEnd {
+        TurnEnd {
+            turn_completed: true,
+            ..TurnEnd::default()
+        }
+    }
+
+    fn running(turn: TurnEnd) -> Option<TurnOutcome> {
+        turn_outcome(true, Some(AutoRunState::Running), turn)
+    }
+
+    #[test]
+    fn turn_outcome_settles_only_a_running_auto_chat_at_depth_zero() {
+        assert_eq!(running(clean_end()), Some(TurnOutcome::Completed));
+        assert_eq!(
+            running(TurnEnd { turn_failed: true, ..clean_end() }),
+            Some(TurnOutcome::Failed)
+        );
+        // A normal chat never settles, whatever the turn did.
+        assert_eq!(turn_outcome(false, Some(AutoRunState::Running), clean_end()), None);
+        assert_eq!(turn_outcome(false, None, clean_end()), None);
+        // Every state but running is left alone.
+        for state in ALL_STATES.into_iter().filter(|s| *s != AutoRunState::Running) {
+            assert_eq!(turn_outcome(true, Some(state), clean_end()), None, "{state:?}");
+            let failed = TurnEnd { turn_failed: true, ..clean_end() };
+            assert_eq!(turn_outcome(true, Some(state), failed), None, "{state:?}");
+        }
+        assert_eq!(turn_outcome(true, None, clean_end()), None);
+        // Workers and anything below the chat.
+        assert_eq!(running(TurnEnd { depth: 1, ..clean_end() }), None);
+        assert_eq!(running(TurnEnd { depth: -1, ..clean_end() }), None);
+    }
+
+    #[test]
+    fn turn_outcome_skips_frames_that_do_not_end_the_run() {
+        // Mid-turn frames.
+        assert_eq!(running(TurnEnd::default()), None);
+        assert_eq!(running(TurnEnd { turn_failed: true, ..TurnEnd::default() }), None);
+        // A steer's interrupt ends the turn but the run goes on.
+        assert_eq!(running(TurnEnd { redirected: true, ..clean_end() }), None);
+        assert_eq!(
+            running(TurnEnd { redirected: true, turn_failed: true, ..clean_end() }),
+            None
+        );
+        // A Stop is cancellation, never failure.
+        assert_eq!(running(TurnEnd { stop_requested: true, ..clean_end() }), None);
+        assert_eq!(
+            running(TurnEnd { stop_requested: true, turn_failed: true, ..clean_end() }),
+            None
+        );
+        // Compaction turns are maintenance, failed or not.
+        assert_eq!(running(TurnEnd { checkpoint_turn: true, ..clean_end() }), None);
+        assert_eq!(
+            running(TurnEnd { checkpoint_turn: true, turn_failed: true, ..clean_end() }),
+            None
+        );
+        // A late end of an earlier turn says nothing about the running one.
+        assert_eq!(running(TurnEnd { stale_turn: true, ..clean_end() }), None);
+        assert_eq!(
+            running(TurnEnd { stale_turn: true, turn_failed: true, ..clean_end() }),
+            None
+        );
+        // A prompt-control pause waits for a decision; its failure is real.
+        assert_eq!(running(TurnEnd { prompt_control_turn: true, ..clean_end() }), None);
+        assert_eq!(
+            running(TurnEnd { prompt_control_turn: true, turn_failed: true, ..clean_end() }),
+            Some(TurnOutcome::Failed)
+        );
+    }
+
+    #[test]
+    fn turn_outcome_invariants_hold_for_every_flag_combination() {
+        let states = std::iter::once(None).chain(ALL_STATES.into_iter().map(Some));
+        for state in states {
+            for bits in 0u16..512 {
+                let bit = |n: u16| bits & (1 << n) != 0;
+                let auto_mode = bit(0);
+                let turn = TurnEnd {
+                    depth: i64::from(bit(1)),
+                    turn_completed: bit(2),
+                    turn_failed: bit(3),
+                    redirected: bit(4),
+                    stop_requested: bit(5),
+                    checkpoint_turn: bit(6),
+                    prompt_control_turn: bit(7),
+                    stale_turn: bit(8),
+                };
+                let outcome = turn_outcome(auto_mode, state, turn);
+                let expected = (auto_mode
+                    && state == Some(AutoRunState::Running)
+                    && turn.depth == 0
+                    && turn.turn_completed
+                    && !turn.redirected
+                    && !turn.stop_requested
+                    && !turn.checkpoint_turn
+                    && !turn.stale_turn
+                    && (turn.turn_failed || !turn.prompt_control_turn))
+                    .then_some(if turn.turn_failed {
+                        TurnOutcome::Failed
+                    } else {
+                        TurnOutcome::Completed
+                    });
+                assert_eq!(outcome, expected, "{auto_mode} {state:?} {turn:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn turn_outcome_maps_to_terminal_states() {
+        assert_eq!(TurnOutcome::Completed.state(), AutoRunState::Completed);
+        assert_eq!(TurnOutcome::Failed.state(), AutoRunState::Failed);
+    }
+
+    /// An Auto chat whose plan was approved and is now `running`.
+    fn approved_running(db: &Connection, id: &str) -> String {
+        insert_session(db, id, "direct", true);
+        let proposal = match submit_goal_or_revision(db, id, "Add dark mode toggle").unwrap() {
+            AutoSubmitOutcome::Handled { proposal, .. } => proposal,
+            other => panic!("expected Handled, got {other:?}"),
+        };
+        approve_plan(db, id, &proposal.plan_id).unwrap();
+        proposal.plan_id
+    }
+
+    fn run_events(db: &Connection, id: &str) -> Vec<serde_json::Value> {
+        let mut statement = db
+            .prepare(
+                "SELECT payload FROM session_entries WHERE session_id=?1 AND kind=?2 ORDER BY sequence",
+            )
+            .unwrap();
+        statement
+            .query_map(params![id, EVENT_RUN_COMPLETED], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|payload| serde_json::from_str(&payload.unwrap()).unwrap())
+            .collect()
+    }
+
+    fn state_of(db: &Connection, id: &str) -> Option<AutoRunState> {
+        store::session(db, id).unwrap().unwrap().auto_run_state
+    }
+
+    #[test]
+    fn settle_turn_leaves_a_normal_chat_untouched() {
+        let (_dir, db) = test_db();
+        insert_session(&db, "s-normal", "direct", false);
+        let settled =
+            settle_turn(&db, "s-normal", TurnOutcome::Completed, None, Some("t1")).unwrap();
+        assert!(settled.is_none());
+        let failed =
+            settle_turn(&db, "s-normal", TurnOutcome::Failed, Some("boom"), None).unwrap();
+        assert!(failed.is_none());
+        let session = store::session(&db, "s-normal").unwrap().unwrap();
+        assert_eq!(session.auto_run_state, None);
+        assert!(run_events(&db, "s-normal").is_empty());
+        assert!(settle_turn(&db, "missing", TurnOutcome::Completed, None, None).is_err());
+    }
+
+    #[test]
+    fn settle_turn_ignores_auto_chats_that_are_not_running() {
+        let (_dir, db) = test_db();
+        insert_session(&db, "s-plan", "direct", true);
+        assert!(settle_turn(&db, "s-plan", TurnOutcome::Completed, None, None)
+            .unwrap()
+            .is_none());
+        submit_goal_or_revision(&db, "s-plan", "Add dark mode toggle").unwrap();
+        assert!(settle_turn(&db, "s-plan", TurnOutcome::Failed, Some("x"), None)
+            .unwrap()
+            .is_none());
+        assert_eq!(state_of(&db, "s-plan"), Some(AutoRunState::AwaitingPlanApproval));
+        for terminal in ["completed", "failed", "cancelled"] {
+            approved_running(&db, terminal);
+            db.execute(
+                "UPDATE sessions SET auto_run_state=?2 WHERE id=?1",
+                params![terminal, terminal],
+            )
+            .unwrap();
+            assert!(settle_turn(&db, terminal, TurnOutcome::Failed, Some("x"), None)
+                .unwrap()
+                .is_none());
+            assert_eq!(state_of(&db, terminal).map(state_to_storage), Some(terminal));
+            assert!(run_events(&db, terminal).is_empty());
+        }
+    }
+
+    #[test]
+    fn settle_turn_completes_a_running_run_with_one_event() {
+        let (dir, db) = test_db();
+        let plan_id = approved_running(&db, "s-auto");
+        let event = settle_turn(&db, "s-auto", TurnOutcome::Completed, Some("ignored"), Some("turn-7"))
+            .unwrap()
+            .expect("a running run settles");
+        let run_id = format!("host-{plan_id}-turn-7");
+        assert_eq!(event.kind, EVENT_RUN_COMPLETED);
+        assert_eq!(event.role.as_deref(), Some("system"));
+        assert_eq!(event.status.as_deref(), Some("completed"));
+        assert_eq!(event.title.as_deref(), Some("Auto run completed"));
+        assert_eq!(event.text.as_deref(), Some("The run finished."));
+        assert_eq!(event.item_id.as_deref(), Some(format!("auto-run:{run_id}").as_str()));
+        assert_eq!(
+            event.data,
+            json!({
+                "runId": run_id,
+                "status": "completed",
+                "source": "host",
+                "planId": plan_id,
+                "previousState": "running",
+                "error": null,
+                "turnId": "turn-7",
+            })
+        );
+        let session = store::session(&db, "s-auto").unwrap().unwrap();
+        assert_eq!(session.auto_run_state, Some(AutoRunState::Completed));
+        assert_eq!(session.auto_non_interactive, None);
+        // Settling again finds a completed run and writes nothing more.
+        assert!(settle_turn(&db, "s-auto", TurnOutcome::Failed, Some("late"), None)
+            .unwrap()
+            .is_none());
+        let stored = run_events(&db, "s-auto");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0]["providerMeta"]["autoMode"], json!(true));
+        assert_eq!(stored[0]["providerMeta"]["adapter"], json!("codex"));
+        drop(db);
+        // The outcome is durable: a reopened store reads it back.
+        let reopened = store::open(&dir.path().join("bridge.db")).unwrap();
+        assert_eq!(state_of(&reopened, "s-auto"), Some(AutoRunState::Completed));
+        assert_eq!(run_events(&reopened, "s-auto").len(), 1);
+    }
+
+    #[test]
+    fn settle_turn_fails_a_running_run_and_records_the_error() {
+        let (_dir, db) = test_db();
+        let plan_id = approved_running(&db, "s-auto");
+        let event = settle_turn(&db, "s-auto", TurnOutcome::Failed, Some("  rate limited  "), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.status.as_deref(), Some("failed"));
+        assert_eq!(event.title.as_deref(), Some("Auto run failed"));
+        assert_eq!(event.text.as_deref(), Some("rate limited"));
+        assert_eq!(event.data["error"], json!("rate limited"));
+        assert_eq!(event.data["status"], json!("failed"));
+        assert_eq!(event.data["turnId"], json!(null));
+        let run_id = event.data["runId"].as_str().unwrap();
+        let prefix = format!("host-{plan_id}-");
+        assert!(run_id.starts_with(&prefix), "{run_id}");
+        assert!(run_id.len() > prefix.len(), "{run_id}");
+        assert_eq!(state_of(&db, "s-auto"), Some(AutoRunState::Failed));
+        assert_eq!(run_events(&db, "s-auto").len(), 1);
+    }
+
+    #[test]
+    fn settle_turn_gives_a_failure_without_words_a_default_and_reads_verifying() {
+        let (_dir, db) = test_db();
+        approved_running(&db, "s-auto");
+        transition_state(&db, "s-auto", AutoRunState::Verifying).unwrap();
+        let event = settle_turn(&db, "s-auto", TurnOutcome::Failed, Some("   "), Some(""))
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.text.as_deref(), Some("The run failed."));
+        assert_eq!(event.data["previousState"], json!("verifying"));
+        assert!(!event.data["runId"].as_str().unwrap().ends_with('-'));
+        approved_running(&db, "s-none");
+        let none = settle_turn(&db, "s-none", TurnOutcome::Failed, None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(none.data["error"], json!("The run failed."));
+    }
+
+    #[test]
+    fn settle_turn_without_an_approved_plan_names_the_run_by_turn() {
+        let (_dir, db) = test_db();
+        insert_session(&db, "s-bare", "direct", true);
+        db.execute("UPDATE sessions SET auto_run_state='running' WHERE id='s-bare'", [])
+            .unwrap();
+        let event = settle_turn(&db, "s-bare", TurnOutcome::Completed, None, Some("t9"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.data["runId"], json!("host-t9"));
+        assert_eq!(event.data["planId"], json!(null));
+    }
+
+    #[test]
+    fn settle_host_turn_applies_the_turn_flags() {
+        let (_dir, db) = test_db();
+        approved_running(&db, "s-auto");
+        let redirected = TurnEnd { redirected: true, ..clean_end() };
+        assert!(settle_host_turn(&db, "s-auto", redirected, None, None).is_none());
+        assert_eq!(state_of(&db, "s-auto"), Some(AutoRunState::Running));
+        let failed = TurnEnd { turn_failed: true, ..clean_end() };
+        let event = settle_host_turn(&db, "s-auto", failed, Some("boom"), Some("t1")).unwrap();
+        assert_eq!(event.data["error"], json!("boom"));
+        assert_eq!(state_of(&db, "s-auto"), Some(AutoRunState::Failed));
+        assert!(settle_host_turn(&db, "missing", clean_end(), None, None).is_none());
+    }
+
+    #[test]
+    fn only_a_running_or_verifying_auto_run_counts_as_in_progress() {
+        let (_dir, db) = test_db();
+        insert_session(&db, "s-normal", "direct", false);
+        db.execute("UPDATE sessions SET auto_run_state='running' WHERE id='s-normal'", [])
+            .unwrap();
+        assert!(!run_in_progress(&db, "s-normal"));
+        assert!(!run_in_progress(&db, "missing"));
+        insert_session(&db, "s-auto", "direct", true);
+        for state in ALL_STATES {
+            db.execute(
+                "UPDATE sessions SET auto_run_state=?1 WHERE id='s-auto'",
+                [state_to_storage(state)],
+            )
+            .unwrap();
+            let expected = matches!(state, AutoRunState::Running | AutoRunState::Verifying);
+            assert_eq!(run_in_progress(&db, "s-auto"), expected, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn fail_interrupted_runs_fails_running_and_verifying_runs_only() {
+        let (_dir, db) = test_db();
+        approved_running(&db, "s-running");
+        approved_running(&db, "s-verifying");
+        transition_state(&db, "s-verifying", AutoRunState::Verifying).unwrap();
+        approved_running(&db, "s-live");
+        approved_running(&db, "s-done");
+        transition_state(&db, "s-done", AutoRunState::Completed).unwrap();
+        insert_session(&db, "s-plan", "direct", true);
+        insert_session(&db, "s-normal", "direct", false);
+        db.execute("UPDATE sessions SET auto_run_state='running' WHERE id='s-normal'", [])
+            .unwrap();
+
+        let events = fail_interrupted_runs(&db, |id| id == "s-live").unwrap();
+        let failed: Vec<&str> = events.iter().map(|event| event.session_id.as_str()).collect();
+        assert_eq!(failed, ["s-running", "s-verifying"]);
+        for event in &events {
+            assert_eq!(event.text.as_deref(), Some(INTERRUPTED_AT_CLOSE));
+            assert_eq!(event.data["error"], json!(INTERRUPTED_AT_CLOSE));
+        }
+        assert_eq!(state_of(&db, "s-running"), Some(AutoRunState::Failed));
+        assert_eq!(state_of(&db, "s-verifying"), Some(AutoRunState::Failed));
+        assert_eq!(state_of(&db, "s-live"), Some(AutoRunState::Running));
+        assert_eq!(state_of(&db, "s-done"), Some(AutoRunState::Completed));
+        assert_eq!(state_of(&db, "s-plan"), Some(AutoRunState::Planning));
+        let normal_state: String = db
+            .query_row("SELECT auto_run_state FROM sessions WHERE id='s-normal'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(normal_state, "running");
+        assert!(run_events(&db, "s-normal").is_empty());
+        // Only the live run is left for a later pass.
+        let again = fail_interrupted_runs(&db, |_| false).unwrap();
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].session_id, "s-live");
     }
 }

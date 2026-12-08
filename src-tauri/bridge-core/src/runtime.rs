@@ -983,6 +983,12 @@ impl BridgeCore {
         // survives a restart, and nor does a write waiting in one.
         crate::apps::open::remove_surfaces(&connection, None)?;
         session_supervisor::SessionSupervisor::reconcile_workspace_statuses(&connection)?;
+        // An Auto run still `running` belonged to a process that is gone. A
+        // fresh boot drives no adapter and no sandbox run yet, so none is live.
+        // Its failure is durable history; nobody is subscribed to publish to.
+        if let Err(error) = crate::auto_run::fail_interrupted_runs(&connection, |_| false) {
+            eprintln!("[auto] could not settle interrupted runs at boot: {error}");
+        }
         // No history snapshot here on purpose. `VACUUM INTO` plus a full-file
         // hash grows with total history, and running it before the daemon
         // bound its socket pushed readiness past the desktop shell's start
@@ -1608,6 +1614,63 @@ mod tests {
             })
             .unwrap();
         assert_eq!(name, "Demo");
+    }
+
+    #[test]
+    fn boot_fails_auto_runs_a_previous_process_left_running() {
+        let fixture = tempfile::tempdir().unwrap();
+        let data_dir = fixture.path();
+        {
+            let db = crate::store::open(&data_dir.join("bridge.db")).unwrap();
+            seed_fast_failing_opencode(&db, data_dir);
+            for (id, auto_mode, state) in [
+                ("auto-running", 1, Some("running")),
+                ("auto-verifying", 1, Some("verifying")),
+                ("auto-completed", 1, Some("completed")),
+                ("auto-waiting", 1, Some("awaiting_plan_approval")),
+                ("normal", 0, None),
+            ] {
+                db.execute(
+                    "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,depth,auto_mode,auto_run_state,auto_non_interactive)
+                     VALUES(?1,NULL,'codex','Chat','working','estimated','direct',0,?2,?3,?2)",
+                    rusqlite::params![id, auto_mode, state],
+                )
+                .unwrap();
+            }
+        }
+        let core = BridgeCore::boot(BootConfig {
+            data_dir: data_dir.to_path_buf(),
+            browser_extension_path: data_dir.join("no-extension"),
+            events: None,
+        })
+        .unwrap();
+        let db = core.db.lock().unwrap();
+        let state = |id: &str| -> Option<String> {
+            db.query_row("SELECT auto_run_state FROM sessions WHERE id=?1", [id], |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(state("auto-running").as_deref(), Some("failed"));
+        assert_eq!(state("auto-verifying").as_deref(), Some("failed"));
+        assert_eq!(state("auto-completed").as_deref(), Some("completed"));
+        assert_eq!(state("auto-waiting").as_deref(), Some("awaiting_plan_approval"));
+        assert_eq!(state("normal"), None);
+        let outcomes: Vec<(String, String)> = db
+            .prepare(
+                "SELECT session_id, json_extract(payload,'$.data.error') FROM session_entries
+                 WHERE kind='auto.run_completed' ORDER BY session_id",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            outcomes,
+            [
+                ("auto-running".to_owned(), crate::auto_run::INTERRUPTED_AT_CLOSE.to_owned()),
+                ("auto-verifying".to_owned(), crate::auto_run::INTERRUPTED_AT_CLOSE.to_owned()),
+            ]
+        );
     }
 
     #[test]
