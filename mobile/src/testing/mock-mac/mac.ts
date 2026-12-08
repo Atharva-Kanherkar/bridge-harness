@@ -1,0 +1,353 @@
+// A stand-in Mac that speaks the real phone link: the handshake, sealed
+// sign-in with tickets and device keys, and sealed JSON-RPC. The rules
+// follow bridged's listener (src-tauri/bridged/src/phone.rs). It knows no
+// transport: the WebSocket server and the in-memory dialer both drive it.
+// Development and tests only; Metro never bundles this directory.
+
+import {
+  hashTicket,
+  parseAuthRequest,
+  verifyProof,
+  type AuthReply,
+  type RejectCode
+} from '../../transport/encryption/auth'
+import { constantTimeEqual, fromBase64, fromUtf8, toBase64, toBase64Url, utf8 } from '../../transport/encryption/bytes'
+import { LINK_VERSION, MAX_HANDSHAKE_TEXT_BYTES } from '../../transport/encryption/constants'
+import { respondToHello, type PhoneLinkSession } from '../../transport/encryption/handshake'
+import { sha256Bytes, systemRandom, x25519PublicKey, type RandomBytes } from '../../transport/encryption/primitives'
+import { encodePairingLink, OFFER_TTL_MS, type PairingOffer } from '../../pairing/pairing-offer'
+import { RPC_CODES } from '../../transport/rpc/errors'
+
+/** The fixed development host key, so a phone paired with one run still trusts the next. */
+export const DEV_HOST_SECRET = sha256Bytes(utf8('bridge mock mac host key'))
+
+export const MIN_PHONE_API_VERSION = 1
+
+export type PairedDevice = { deviceKey: string; name: string; pairedAt: number; revoked?: boolean }
+
+export type MockMacOptions = {
+  hostSecret?: Uint8Array
+  macName?: string
+  now?: () => number
+  random?: RandomBytes
+  devices?: Record<string, PairedDevice>
+  onPaired?: (deviceId: string, device: PairedDevice) => void
+  /** What `authenticated` says. */
+  phoneApi?: { protocolVersion: number; minPhoneVersion: number }
+  /** What `protocol/handshake` answers. */
+  rpcVersion?: { major: number; minor: number }
+  serverVersion?: string
+  /** Answers for methods beyond the handshake and health; return undefined for "not found". */
+  handle?: (method: string, params: unknown) => unknown
+}
+
+export type MacPeer = {
+  sendText: (text: string) => void
+  sendBinary: (bytes: Uint8Array) => void
+  close: () => void
+}
+
+type Offer = { ticketHash: Uint8Array; expiresAt: number }
+
+function reject(code: RejectCode): { reply: AuthReply } {
+  return { reply: { type: 'rejected', code } }
+}
+
+export class MockMac {
+  readonly hostKey: Uint8Array
+  readonly macName: string
+  /** While true, signed-in requests get no answer: a Mac that hung. */
+  silent = false
+  /** Every JSON-RPC method a phone called, in order. */
+  readonly calls: string[] = []
+
+  /** @internal */
+  readonly hostSecret: Uint8Array
+  private readonly now: () => number
+  private readonly random: RandomBytes
+  private readonly devices: Map<string, PairedDevice>
+  private readonly offers = new Map<string, Offer>()
+  private readonly open = new Set<MacConnection>()
+
+  constructor(readonly options: MockMacOptions = {}) {
+    this.hostSecret = options.hostSecret ?? DEV_HOST_SECRET
+    this.hostKey = x25519PublicKey(this.hostSecret)
+    this.macName = options.macName ?? 'Mock Mac'
+    this.now = options.now ?? (() => Date.now())
+    this.random = options.random ?? systemRandom
+    this.devices = new Map(Object.entries(options.devices ?? {}))
+  }
+
+  /** A fresh single-use offer; any earlier unredeemed one stops working. */
+  createOffer(endpoints: string[], ttlMs: number = OFFER_TTL_MS): { offer: PairingOffer; link: string } {
+    this.offers.clear()
+    const deviceId = `ph_${toBase64Url(this.random(16))}`
+    const ticket = toBase64Url(this.random(32))
+    const ticketHash = hashTicket(ticket)
+    if (!ticketHash) {
+      throw new Error('ticket did not hash')
+    }
+    const expiresAt = this.now() + ttlMs
+    this.offers.set(deviceId, { ticketHash, expiresAt })
+    const offer: PairingOffer = {
+      v: LINK_VERSION,
+      macName: this.macName,
+      endpoints,
+      hostKey: toBase64(this.hostKey),
+      deviceId,
+      ticket,
+      expiresAt
+    }
+    return { offer, link: encodePairingLink(offer) }
+  }
+
+  paired(): Record<string, PairedDevice> {
+    return Object.fromEntries(this.devices)
+  }
+
+  /** Revoke a phone and close its sockets, as the Mac's Settings does. */
+  revoke(deviceId: string): void {
+    const device = this.devices.get(deviceId)
+    if (device) {
+      this.devices.set(deviceId, { ...device, revoked: true })
+    }
+    for (const connection of this.open) {
+      if (connection.deviceId === deviceId) {
+        connection.close()
+      }
+    }
+  }
+
+  get connections(): number {
+    return this.open.size
+  }
+
+  /** Close every socket, as a Mac that quits does. */
+  closeAll(): void {
+    for (const connection of this.open) {
+      connection.close()
+    }
+  }
+
+  /** A notification to every signed-in phone. */
+  notify(method: string, params?: unknown): void {
+    for (const connection of this.open) {
+      connection.notify(method, params)
+    }
+  }
+
+  accept(peer: MacPeer): MacConnection {
+    const connection = new MacConnection(this, peer)
+    this.open.add(connection)
+    return connection
+  }
+
+  /** @internal */
+  forget(connection: MacConnection): void {
+    this.open.delete(connection)
+  }
+
+  /** @internal The sign-in rules, in the Mac's order. */
+  signIn(text: string, transcriptHash: Uint8Array): { reply: AuthReply; deviceId?: string } {
+    const request = parseAuthRequest(text)
+    if (!request) {
+      return reject('bad_proof')
+    }
+    if (request.protocolVersion < MIN_PHONE_API_VERSION) {
+      return reject('incompatible')
+    }
+    const proof = fromBase64(request.proof, 64)
+    if (!proof) {
+      return reject('bad_proof')
+    }
+    const known = this.devices.get(request.deviceId)
+    if (request.method === 'ticket') {
+      const offer = this.offers.get(request.deviceId)
+      const presented = hashTicket(request.ticket)
+      if (!presented) {
+        return reject('bad_proof')
+      }
+      if (!offer) {
+        return known ? reject('ticket_used') : reject('unknown_device')
+      }
+      if (!constantTimeEqual(presented, offer.ticketHash)) {
+        return reject('bad_proof')
+      }
+      if (offer.expiresAt <= this.now()) {
+        return reject('ticket_expired')
+      }
+      const deviceKey = fromBase64(request.deviceKey, 32)
+      if (!deviceKey || !verifyProof('register', transcriptHash, deviceKey, proof)) {
+        return reject('bad_proof')
+      }
+      this.offers.delete(request.deviceId)
+      const device: PairedDevice = { deviceKey: request.deviceKey, name: request.deviceName, pairedAt: this.now() }
+      this.devices.set(request.deviceId, device)
+      this.options.onPaired?.(request.deviceId, device)
+    } else {
+      if (!known) {
+        return reject('unknown_device')
+      }
+      if (known.revoked) {
+        return reject('revoked')
+      }
+      const deviceKey = fromBase64(known.deviceKey, 32)
+      if (!deviceKey || !verifyProof('auth', transcriptHash, deviceKey, proof)) {
+        return reject('bad_proof')
+      }
+    }
+    const api = this.options.phoneApi ?? { protocolVersion: 1, minPhoneVersion: MIN_PHONE_API_VERSION }
+    return {
+      reply: { type: 'authenticated', deviceId: request.deviceId, ...api },
+      deviceId: request.deviceId
+    }
+  }
+
+  /** @internal One JSON-RPC request; undefined result means no answer. */
+  answer(method: string, params: unknown): { result: unknown } | { error: { code: number; message: string } } | null {
+    this.calls.push(method)
+    if (this.silent) {
+      return null
+    }
+    if (method === 'protocol/handshake') {
+      return {
+        result: {
+          protocolVersion: this.options.rpcVersion ?? { major: 1, minor: 92 },
+          server: { name: 'bridged', version: this.options.serverVersion ?? '0.0.0-mock' },
+          capabilities: ['health', 'protocol']
+        }
+      }
+    }
+    if (method === 'health/health') {
+      return { result: { ok: true, version: this.options.serverVersion ?? '0.0.0-mock' } }
+    }
+    const handled = this.options.handle?.(method, params)
+    if (handled !== undefined) {
+      return { result: handled }
+    }
+    return { error: { code: RPC_CODES.methodNotFound, message: 'The method is not in the registry' } }
+  }
+}
+
+type Stage = 'hello' | 'auth' | 'open' | 'closed'
+
+export class MacConnection {
+  deviceId: string | null = null
+  private stage: Stage = 'hello'
+  private session: PhoneLinkSession | null = null
+  private handshaken = false
+
+  constructor(
+    private readonly mac: MockMac,
+    private readonly peer: MacPeer
+  ) {}
+
+  onText(text: string): void {
+    if (this.stage !== 'hello' || utf8(text).length > MAX_HANDSHAKE_TEXT_BYTES) {
+      this.close()
+      return
+    }
+    try {
+      const { readyText, session, context } = respondToHello({
+        hostSecret: this.mac.hostSecret,
+        helloText: text
+      })
+      if (context.transport !== 'direct') {
+        this.close()
+        return
+      }
+      this.session = session
+      this.stage = 'auth'
+      this.peer.sendText(readyText)
+    } catch {
+      this.close()
+    }
+  }
+
+  onBinary(bytes: Uint8Array): void {
+    const session = this.session
+    if (!session || (this.stage !== 'auth' && this.stage !== 'open')) {
+      this.close()
+      return
+    }
+    let text: string | null
+    try {
+      const frame = session.open(bytes)
+      text = frame.kind === 'text' ? fromUtf8(frame.payload) : null
+    } catch {
+      text = null
+    }
+    if (text === null) {
+      this.close()
+      return
+    }
+    if (this.stage === 'auth') {
+      const { reply, deviceId } = this.mac.signIn(text, session.transcriptHash)
+      this.send(JSON.stringify(reply))
+      if (reply.type === 'rejected' || !deviceId) {
+        this.close()
+        return
+      }
+      this.deviceId = deviceId
+      this.stage = 'open'
+      return
+    }
+    this.onRequest(text)
+  }
+
+  onClose(): void {
+    this.stage = 'closed'
+    this.mac.forget(this)
+  }
+
+  notify(method: string, params?: unknown): void {
+    if (this.stage === 'open' && this.handshaken) {
+      this.send(JSON.stringify(params === undefined ? { jsonrpc: '2.0', method } : { jsonrpc: '2.0', method, params }))
+    }
+  }
+
+  close(): void {
+    if (this.stage === 'closed') {
+      return
+    }
+    this.stage = 'closed'
+    this.mac.forget(this)
+    this.peer.close()
+  }
+
+  private onRequest(text: string): void {
+    let request: { id?: unknown; method?: unknown; params?: unknown }
+    try {
+      request = JSON.parse(text) as typeof request
+    } catch {
+      this.close()
+      return
+    }
+    if (typeof request.method !== 'string' || typeof request.id !== 'number') {
+      this.close()
+      return
+    }
+    if (!this.handshaken && request.method !== 'protocol/handshake') {
+      this.reply(request.id, { error: { code: RPC_CODES.unauthorized, message: 'The connection has not authenticated' } })
+      return
+    }
+    const answer = this.mac.answer(request.method, request.params)
+    if (!answer) {
+      return
+    }
+    if (request.method === 'protocol/handshake' && 'result' in answer) {
+      this.handshaken = true
+    }
+    this.reply(request.id, answer)
+  }
+
+  private reply(id: number, answer: { result: unknown } | { error: { code: number; message: string } }): void {
+    this.send(JSON.stringify({ jsonrpc: '2.0', id, ...answer }))
+  }
+
+  private send(text: string): void {
+    if (this.session && this.stage !== 'closed') {
+      this.peer.sendBinary(this.session.sealText(text))
+    }
+  }
+}

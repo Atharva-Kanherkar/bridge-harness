@@ -9,6 +9,7 @@ Mac, and the phone is a remote control for a computer the person owns.
 | --- | --- |
 | The Mac (and a Rust phone, for tests) | [`src-tauri/bridge-phone-link`](../src-tauri/bridge-phone-link) |
 | The phone | [`mobile/src/transport/encryption`](../mobile/src/transport/encryption), [`mobile/src/pairing/pairing-offer.ts`](../mobile/src/pairing/pairing-offer.ts) |
+| The phone's connection (dial, sign-in, reconnect, liveness) | [`mobile/src/transport/connection`](../mobile/src/transport/connection) |
 | Golden vectors both check | [`testing/phone-link/vectors.json`](../testing/phone-link/vectors.json) |
 
 The two halves are written separately and must agree byte for byte. The Rust

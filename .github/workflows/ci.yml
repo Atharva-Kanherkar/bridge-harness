@@ -70,6 +70,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Expo, React Native and vitest need Node 22.13+; the socket tests use its WebSocket.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.13
@@ -86,6 +91,13 @@ jobs:
       # Includes the phone link golden vectors shared with the Rust crate.
       - name: Tests (vitest)
         run: bun run test
+
+      # Metro resolves and compiles every module the app ships; no Xcode needed.
+      - name: Bundle for iOS
+        run: bun run bundle:ios
+        env:
+          CI: '1'
+          EXPO_NO_TELEMETRY: '1'
 
   rust:
     name: Rust
