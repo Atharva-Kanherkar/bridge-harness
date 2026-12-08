@@ -28,6 +28,17 @@ one to the admin console (`cloud/admin`). No server change.
     Its WorkOS connection is not set up." (not the generic sign-in settings line,
     which is about an existing organization).
 - Cancel in the dialog closes it and sends nothing.
+- With two or more organizations the header picker keeps a fixed width, so "New
+  organization" stays on the header row.
+
+### Added during implementation: dialog layout
+
+Found by the e2e screenshots: a dialog whose header, panel and footer sit inside a
+`<form>` drew its footer outside the popup, because `DialogPanel`'s scroll area
+needs a flex-column parent. This affected the existing Invite and New team dialogs
+too. Every console dialog that wraps its content in a form makes the form
+`flex min-h-0 flex-col`; the e2e screenshots the New organization, Invite and New
+team dialogs to show the footer inside the popup.
 
 ## Unit Tests
 
@@ -61,8 +72,12 @@ one to the admin console (`cloud/admin`). No server change.
 
 ## E2E Tests
 
-- `cloud/admin/e2e/run.mjs` (fake WorkOS + local Worker) still passes. If it has a
-  signed-in flow with no organization, extend it to create one; otherwise N/A.
+- `cloud/admin/e2e/run.mjs` (fake WorkOS + local Worker + Chromium): the member
+  who administers nothing sees "Create an organization" naming Acme, with only
+  `POST /v1/devices` and `GET /v1/me` sent, axe and CSP clean in both themes; in
+  dark she creates "  Dee Labs  ", the request body is `{"name":"Dee Labs"}`, it
+  answers 201, the console opens the new organization and People lists her. The
+  owner opens New organization, creates Globex, and the picker shows Globex.
 
 ## Manual / cURL Tests
 
