@@ -348,6 +348,20 @@ fn check_cold_launch(world: &World, draft: Draft, expected: impl FnOnce(&str) ->
     }
     assert!(Path::new(&expected.cwd).is_dir(), "the start makes the folder");
 
+    assert_eq!(started.session.id, id);
+    check_rows_after_start(core, &id, &expected, &prompt);
+    check_forest_and_events(core, &id, &expected);
+
+    // What was published, in order. The startup entry is persisted and not
+    // published: the closing state hint covers it.
+    assert_eq!(published, ["SessionStartup:Spawning", "SessionStartup:Handshake", "StateChanged"]);
+
+    // The runtime is the one the adapter returned.
+    assert_eq!(warm_thread(core, &id).as_deref(), Some("provider-1"));
+}
+
+/// The chat row, the prompt compilation and the head a cold start leaves.
+fn check_rows_after_start(core: &BridgeCore, id: &str, expected: &Expected, prompt: &prompt_compiler::CompiledPrompt) {
     // The row after the start.
     let row: (String, Option<String>, String, Option<String>, Option<i64>, Option<String>, Option<String>, String) = core
         .db
@@ -355,7 +369,7 @@ fn check_cold_launch(world: &World, draft: Draft, expected: impl FnOnce(&str) ->
         .unwrap()
         .query_row(
             "SELECT status,provider_session_id,cwd,model,adapter_pid,adapter_process_identity,continuation_fidelity,kind FROM sessions WHERE id=?1",
-            [&id],
+            [id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
         )
         .unwrap();
@@ -367,7 +381,6 @@ fn check_cold_launch(world: &World, draft: Draft, expected: impl FnOnce(&str) ->
     assert!(row.5.is_some_and(|identity| !identity.is_empty()));
     assert_eq!(row.6.as_deref(), Some(ContinuationFidelity::Native.as_str()));
     assert_eq!(row.7, expected.kind);
-    assert_eq!(started.session.id, id);
 
     // One prompt compilation, of a fresh start.
     let compilations: Vec<(Option<String>, String, String, Option<String>, String, String, String)> = {
@@ -376,7 +389,7 @@ fn check_cold_launch(world: &World, draft: Draft, expected: impl FnOnce(&str) ->
             .prepare("SELECT turn_id,prefix_hash,harness,model,role,task_family,restoration_mode FROM prompt_compilations WHERE session_id=?1 ORDER BY id")
             .unwrap();
         let rows = statement
-            .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))
             .unwrap();
         rows.map(Result::unwrap).collect()
     };
@@ -393,27 +406,30 @@ fn check_cold_launch(world: &World, draft: Draft, expected: impl FnOnce(&str) ->
         .unwrap()
         .query_row(
             "SELECT native_provider_session_id,restoration_mode,resume_eligibility FROM session_heads WHERE session_id=?1",
-            [&id],
+            [id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
     assert_eq!(head, (Some("provider-1".into()), RestorationMode::Fresh.as_str().into(), ResumeEligibility::Fresh.as_str().into()));
+}
 
+/// The forest entries and the events a cold start leaves.
+fn check_forest_and_events(core: &BridgeCore, id: &str, expected: &Expected) {
     // The forest holds what the startup message became, after the hidden
     // context entry of an orchestrator.
     let entries: &[&str] = if expected.kind == "orchestrator" { &["session.context", "session.started"] } else { &["session.started"] };
-    assert_eq!(entry_kinds(core, &id), entries);
+    assert_eq!(entry_kinds(core, id), entries);
     let ready: Value = {
         let payload: String = core
             .db
             .lock()
             .unwrap()
-            .query_row("SELECT payload FROM session_entries WHERE session_id=?1 AND kind='session.started'", [&id], |r| r.get(0))
+            .query_row("SELECT payload FROM session_entries WHERE session_id=?1 AND kind='session.started'", [id], |r| r.get(0))
             .unwrap();
         serde_json::from_str(&payload).unwrap()
     };
     assert_eq!(ready["status"], "ready");
-    assert_eq!(ready["traceId"], id.as_str());
+    assert_eq!(ready["traceId"], id);
     assert_eq!(ready["providerMeta"], json!({"adapter": "claude", "method": null}));
     assert_eq!(
         ready["data"],
@@ -421,13 +437,13 @@ fn check_cold_launch(world: &World, draft: Draft, expected: impl FnOnce(&str) ->
     );
 
     // Events: the create, the start and one launch timing row.
-    assert_eq!(event_kinds(core, &id), ["chat.created", "session.started", "latency.launch"]);
+    assert_eq!(event_kinds(core, id), ["chat.created", "session.started", "latency.launch"]);
     let launch: Value = {
         let body: String = core
             .db
             .lock()
             .unwrap()
-            .query_row("SELECT body FROM events WHERE entity_id=?1 AND kind='latency.launch'", [&id], |r| r.get(0))
+            .query_row("SELECT body FROM events WHERE entity_id=?1 AND kind='latency.launch'", [id], |r| r.get(0))
             .unwrap();
         serde_json::from_str(&body).unwrap()
     };
@@ -436,13 +452,6 @@ fn check_cold_launch(world: &World, draft: Draft, expected: impl FnOnce(&str) ->
     assert_eq!(launch["harness"], "claude");
     let steps: Vec<&str> = launch["steps"].as_array().unwrap().iter().map(|step| step[0].as_str().unwrap()).collect();
     assert_eq!(steps, ["resolve", "prompt", "context", "spawn", "persist"]);
-
-    // What was published, in order. The startup entry is persisted and not
-    // published: the closing state hint covers it.
-    assert_eq!(published, ["SessionStartup:Spawning", "SessionStartup:Handshake", "StateChanged"]);
-
-    // The runtime is the one the adapter returned.
-    assert_eq!(warm_thread(core, &id).as_deref(), Some("provider-1"));
 }
 
 #[test]

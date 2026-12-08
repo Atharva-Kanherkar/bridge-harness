@@ -476,7 +476,7 @@ fn crash_and_recover(claimed: bool, ledgered: bool) -> (i64, i64) {
             std::fs::write(entry.path(), serde_json::to_vec(&record).unwrap()).unwrap();
         }
         // The supervisor died: its guard never ran.
-        std::mem::forget(guard);
+        let _never_dropped = std::mem::ManuallyDrop::new(guard);
     }
     session_supervisor::SessionSupervisor::recover_tracked_adapter_processes(&db).unwrap();
     crate::process_ledger::recover_in_dir(&db, &root).unwrap();

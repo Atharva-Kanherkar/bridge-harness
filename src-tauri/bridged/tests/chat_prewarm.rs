@@ -190,7 +190,7 @@ impl Rpc {
     }
 
     fn call(&mut self, method: &str, params: Value) -> Value {
-        self.request(method, params).unwrap_or_else(|error| panic!("{method} failed: {error}"))
+        self.request(method, params).map_err(|error| format!("{method} failed: {error}")).unwrap()
     }
 
     /// A direct Claude chat's overrides on `model`.
@@ -234,14 +234,15 @@ impl Rpc {
     fn start_and_send(&mut self, id: &str, text: &str) {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
-            match self.request("sessions/start_chat_session", json!({ "sessionId": id })) {
-                Ok(_) => break,
-                // Claude's discovery may still be running on a fresh daemon.
-                Err(error) if Instant::now() < deadline && error.to_string().contains("unavailable") => {
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-                Err(error) => panic!("start failed: {error}"),
+            let started = self.request("sessions/start_chat_session", json!({ "sessionId": id }));
+            // Claude's discovery may still be running on a fresh daemon.
+            let discovering =
+                started.as_ref().is_err_and(|error| Instant::now() < deadline && error.to_string().contains("unavailable"));
+            if !discovering {
+                started.map_err(|error| format!("start failed: {error}")).unwrap();
+                break;
             }
+            std::thread::sleep(Duration::from_millis(200));
         }
         self.call("sessions/submit_input", json!({ "sessionId": id, "text": text }));
     }
@@ -509,8 +510,8 @@ fn a_warm_process_orphaned_by_a_killed_daemon_is_reaped_at_the_next_boot() {
     std::thread::sleep(Duration::from_millis(300));
     assert!(alive(pid), "the warm process outlived the SIGKILLed daemon");
     // The dead daemon's socket and token are stale; the next one writes its own.
-    let _ = std::fs::remove_file(data_dir.join(bridged::SOCKET_FILE_NAME));
-    let _ = std::fs::remove_file(data_dir.join(TOKEN_FILE_NAME));
+    drop(std::fs::remove_file(data_dir.join(bridged::SOCKET_FILE_NAME)));
+    drop(std::fs::remove_file(data_dir.join(TOKEN_FILE_NAME)));
 
     let (_next, _rpc) = DaemonProcess::spawn(&data_dir, &[]);
     eventually("the next boot kills the orphan", Duration::from_secs(30), || (!alive(pid)).then_some(()));
