@@ -1,3 +1,4 @@
+import { errorMessage } from "./errors";
 import { mockDefaultsView, mockSaveDefaults, mockResolveSettings, mockSessionSettings } from "./chatDefaultsMock";
 import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./chatToolsMock";
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
@@ -273,7 +274,7 @@ const MISSING_METHOD = /method_not_found|unknown method|unknown command|not foun
 
 /** Whether a rejection says the host does not have the method. */
 function isMissingMethod(error: unknown): boolean {
-  return MISSING_METHOD.test(typeof error === "string" ? error : error instanceof Error ? error.message : String(error));
+  return MISSING_METHOD.test(errorMessage(error));
 }
 
 /** How often the desktop asks the daemon a cheap question while it is shown as unreachable. */
