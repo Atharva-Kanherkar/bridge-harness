@@ -121,11 +121,13 @@ describe("a team's page", () => {
     });
     await screen(fake);
     await click(byText("Add people"));
-    const options = () => [...document.querySelectorAll<HTMLElement>('[aria-label="People to add"] [role="checkbox"]')];
+    const rows = () => [...document.querySelectorAll<HTMLElement>('[aria-label="People to add"] > li')];
+    const options = () => rows().map((li) => li.querySelector<HTMLElement>('[role="checkbox"]')!);
+    const names = () => rows().map((li) => li.querySelector("label span")?.textContent);
     // Only people not in the team, by name.
-    expect(options().map((box) => box.getAttribute("aria-label"))).toEqual(["Add Cy", "Add Dee"]);
+    expect(names()).toEqual(["Cy", "Dee"]);
     await type(document.querySelector<HTMLInputElement>("#add-people-filter")!, "de");
-    expect(options().map((box) => box.getAttribute("aria-label"))).toEqual(["Add Dee"]);
+    expect(names()).toEqual(["Dee"]);
     await type(document.querySelector<HTMLInputElement>("#add-people-filter")!, "");
     await click(options()[0]!);
     await click(options()[1]!);
@@ -135,7 +137,8 @@ describe("a team's page", () => {
     expect(popup?.textContent).toContain("Added Cy.");
     expect(popup?.textContent).toContain("Dee was not added. They are already in this team.");
     // Cy is done; Dee stays picked, so trying again sends only Dee.
-    expect(options().map((box) => box.getAttribute("aria-label"))).toEqual(["Add Dee"]);
+    expect(names()).toEqual(["Dee"]);
+    expect(options()[0]?.getAttribute("aria-checked")).toBe("true");
     await click(inDialog("Add 1 person"));
     expect(fake.writes().map((sent) => sent.body)).toEqual([
       { person_id: "p_cy", role: "team_admin" },

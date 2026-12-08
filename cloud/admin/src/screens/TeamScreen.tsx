@@ -139,7 +139,6 @@ function AddPeopleDialog({
                           checked={picked.includes(person.person_id)}
                           disabled={busy}
                           onCheckedChange={(on) => toggle(person.person_id, on === true)}
-                          aria-label={`Add ${nameOf(person)}`}
                         />
                         <label htmlFor={id} className="flex min-w-0 flex-1 flex-col">
                           <span className="truncate text-ui">{nameOf(person)}</span>

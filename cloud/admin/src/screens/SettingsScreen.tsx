@@ -25,16 +25,19 @@ export function SettingsScreen({ api, org, reload }: ScreenProps) {
     setSaving(true);
     setSaved(null);
     setNameError(null);
+    let renamed: { name: string };
     try {
-      const renamed = await api.renameOrganization(org.id, trimmed);
-      setName(renamed.name);
-      setSaved(`Renamed to ${renamed.name}.`);
-      await reload();
+      renamed = await api.renameOrganization(org.id, trimmed);
     } catch (failure) {
       setNameError(failure);
-    } finally {
       setSaving(false);
+      return;
     }
+    // The header and picker read the name from the person's organizations.
+    await reload().catch((failure: unknown) => setNameError(failure));
+    setName(renamed.name);
+    setSaved(`Renamed to ${renamed.name}.`);
+    setSaving(false);
   };
 
   return (
