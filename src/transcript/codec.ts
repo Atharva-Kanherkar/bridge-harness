@@ -123,6 +123,11 @@ function decodeAutoPlanEvent(
       text: text || error || AUTO_RUN_OUTCOME_TEXT[outcome],
       error,
       branch,
+      prNumber: nonNegativeInt(data.prNumber),
+      prUrl: nonEmptyString(data.prUrl),
+      commitsAhead: nonNegativeInt(data.commitsAhead),
+      commandsPassed: nonNegativeInt(data.commandsPassed),
+      commandsFailed: nonNegativeInt(data.commandsFailed),
     };
   }
   return null;
@@ -130,6 +135,10 @@ function decodeAutoPlanEvent(
 
 function nonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+function nonNegativeInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
 }
 
 const AUTO_RUN_OUTCOMES: ReadonlySet<string> = new Set(["completed", "failed", "timed_out", "cancelled"]);

@@ -1,8 +1,10 @@
-//! An Auto chat end to end against the fake adapter: nothing launches while
-//! the plan waits, and approving it starts the run with the goal in full.
+//! An Auto chat end to end against the fake adapter: fresh Auto chats launch
+//! immediately without a plan-approval pause, inject the `auto_mode` prompt
+//! section, hold the wake assertion until turn end, and legacy pending plans
+//! remain approvable.
 
 use super::*;
-use bridge_protocol::messages::{AutoRunState, CreateConfiguredChatParams, TurnImage};
+use bridge_protocol::messages::{AutoRunState, ChatAccess, CreateConfiguredChatParams, TurnImage};
 
 fn auto_chat(fixture: &Fixture) -> TestResult<String> {
     let params = CreateConfiguredChatParams {
@@ -20,49 +22,71 @@ fn run_state(fixture: &Fixture, session: &str) -> TestResult<Option<AutoRunState
 }
 
 #[test]
-fn approving_the_plan_starts_the_run_and_nothing_starts_before_it() -> TestResult {
+fn sending_a_goal_in_an_auto_chat_starts_immediately_unattended() -> TestResult {
     let fixture = Fixture::new(SMALL)?;
     let session = auto_chat(&fixture)?;
     let goal = format!("Add a dark mode toggle. {}", "Keep every existing theme. ".repeat(12));
 
-    let gated = api::submit_input(&fixture.core, session.clone(), goal.clone())?;
-    assert_eq!(gated.disposition, InputDisposition::StartedNewTurn);
-    assert_eq!(
-        run_state(&fixture, &session)?,
-        Some(AutoRunState::AwaitingPlanApproval)
-    );
-    assert!(
-        lock(&fixture.script)?.asked.is_empty(),
-        "the adapter launched before the plan was approved"
-    );
-    let plan_id = {
+    // Before launch, Auto chats opt into WriteMode::Full unless waiting on a legacy plan.
+    {
         let db = fixture.core.try_db()?;
-        crate::auto_run::latest_proposal(&db, &session)?
-            .ok_or("the goal produced no plan")?
-            .plan_id
-    };
+        assert_eq!(
+            crate::chat_defaults::root_write_mode(&db, &session)?,
+            Some(crate::delegation::WriteMode::Full)
+        );
+    }
 
-    let approved = api::approve_auto_plan(&fixture.core, &session, &plan_id)?;
-    assert_eq!(approved.session.auto_run_state, Some(AutoRunState::Running));
+    let submitted = api::submit_input(&fixture.core, session.clone(), goal.clone())?;
+    assert_eq!(submitted.disposition, InputDisposition::StartedNewTurn);
+    assert_eq!(run_state(&fixture, &session)?, Some(AutoRunState::Running));
+    assert_eq!(fixture.core.sleep_guard.active_count(), 1);
     let reader = lock(&fixture.reader)?
         .take()
-        .ok_or("approval did not launch the adapter")?;
+        .ok_or("auto submit did not launch the adapter")?;
+    {
+        let db = fixture.core.try_db()?;
+        let row = store::session(&db, &session)?.ok_or("the Auto chat is gone")?;
+        assert_eq!(row.auto_non_interactive, Some(true));
+        // User bubble stays verbatim; no fake plan card is proposed.
+        assert!(crate::auto_run::latest_proposal(&db, &session)?.is_none());
+        let prompt = store::latest_prompt_compilation(&db, &session)?
+            .ok_or("no prompt compilation recorded")?;
+        assert!(
+            prompt
+                .sections_json
+                .as_deref()
+                .unwrap_or("")
+                .contains(crate::auto_run::AUTO_MODE_SECTION_ID),
+            "compiled prompt missing auto_mode section: {:?}",
+            prompt.sections_json
+        );
+    }
     {
         let script = lock(&fixture.script)?;
         let [(_, prompt)] = script.sent.as_slice() else {
-            return Err("approval should deliver exactly one message".into());
+            return Err("immediate auto send should deliver exactly one message".into());
         };
-        assert!(
-            prompt.contains(goal.trim()),
-            "the run prompt lost part of the goal: {prompt}"
-        );
-        // A host run is not told about the sandbox's evidence manifest.
-        assert!(prompt.contains("Verification checklist"));
-        assert!(!prompt.contains(".bridge/evidence/manifest.json"));
+        assert_eq!(prompt.trim(), goal.trim());
     }
-    // A second approval finds a running chat and starts nothing more.
-    assert!(api::approve_auto_plan(&fixture.core, &session, &plan_id).is_err());
-    assert_eq!(lock(&fixture.script)?.sent.len(), 1);
+    let (thread, turn) = {
+        let runtimes = lock(&fixture.core.adapters)?;
+        let runtime = runtimes.get(&session).ok_or("no live runtime")?;
+        (runtime.provider_session_id().to_owned(), runtime.current_turn())
+    };
+    fixture.frame(
+        &session,
+        &turn,
+        &thread,
+        "turn/started",
+        json!({ "turn": off_trace::codex_turn("run-1", "inProgress") }),
+    );
+    fixture.complete(&session, &turn, &thread, "run-1");
+    assert_eq!(run_state(&fixture, &session)?, Some(AutoRunState::Completed));
+    assert_eq!(
+        fixture.core.sleep_guard.active_count(),
+        0,
+        "sleep guard must release when the Auto turn settles"
+    );
 
     api::archive_chat(&fixture.core, &session)?;
     reader.close()?;
@@ -70,11 +94,22 @@ fn approving_the_plan_starts_the_run_and_nothing_starts_before_it() -> TestResul
 }
 
 #[test]
-fn a_stale_approval_and_an_attachment_leave_the_plan_waiting() -> TestResult {
+fn legacy_pending_plan_waits_for_approval_and_refuses_attachments() -> TestResult {
     let fixture = Fixture::new(SMALL)?;
     let session = auto_chat(&fixture)?;
-    api::submit_input(&fixture.core, session.clone(), "Build invoice export".into())?;
-
+    let goal = "Build invoice export";
+    let plan_id = {
+        let db = fixture.core.try_db()?;
+        let outcome = crate::auto_run::submit_goal_or_revision(&db, &session, goal)?;
+        match outcome {
+            crate::auto_run::AutoSubmitOutcome::Handled { proposal, .. } => proposal.plan_id,
+            other => return Err(format!("expected legacy proposal, got {other:?}").into()),
+        }
+    };
+    assert_eq!(
+        run_state(&fixture, &session)?,
+        Some(AutoRunState::AwaitingPlanApproval)
+    );
     assert!(api::approve_auto_plan(&fixture.core, &session, "not-the-plan").is_err());
     let image = TurnImage {
         media_type: "image/png".into(),
@@ -87,17 +122,24 @@ fn a_stale_approval_and_an_attachment_leave_the_plan_waiting() -> TestResult {
         vec![image],
     );
     assert!(refused.is_err(), "an attachment was dropped without a word");
-
-    assert_eq!(
-        run_state(&fixture, &session)?,
-        Some(AutoRunState::AwaitingPlanApproval)
-    );
     assert!(lock(&fixture.script)?.asked.is_empty());
     assert!(lock(&fixture.reader)?.is_none());
+
+    let approved = api::approve_auto_plan(&fixture.core, &session, &plan_id)?;
+    assert_eq!(approved.session.auto_run_state, Some(AutoRunState::Running));
+    assert_eq!(fixture.core.sleep_guard.active_count(), 1);
+    let reader = lock(&fixture.reader)?
+        .take()
+        .ok_or("approval did not launch the adapter")?;
+    assert!(api::approve_auto_plan(&fixture.core, &session, &plan_id).is_err());
+    assert_eq!(lock(&fixture.script)?.sent.len(), 1);
+
+    api::archive_chat(&fixture.core, &session)?;
+    reader.close()?;
     Ok(())
 }
 
-/// The approved run as the provider sees it: its reader, the turn slot the
+/// A running Auto chat as the provider sees it: its reader, the turn slot the
 /// reader shares with the runtime, and the provider thread.
 struct ApprovedRun {
     session: String,
@@ -109,19 +151,12 @@ struct ApprovedRun {
 fn approved_run(fixture: &Fixture) -> TestResult<ApprovedRun> {
     let session = auto_chat(fixture)?;
     api::submit_input(&fixture.core, session.clone(), "Add a dark mode toggle".into())?;
-    let plan_id = {
-        let db = fixture.core.try_db()?;
-        crate::auto_run::latest_proposal(&db, &session)?
-            .ok_or("the goal produced no plan")?
-            .plan_id
-    };
-    api::approve_auto_plan(&fixture.core, &session, &plan_id)?;
     let reader = lock(&fixture.reader)?
         .take()
-        .ok_or("approval did not launch the adapter")?;
+        .ok_or("auto submit did not launch the adapter")?;
     let (thread, turn) = {
         let runtimes = lock(&fixture.core.adapters)?;
-        let runtime = runtimes.get(&session).ok_or("approval left no runtime")?;
+        let runtime = runtimes.get(&session).ok_or("auto submit left no runtime")?;
         (runtime.provider_session_id().to_owned(), runtime.current_turn())
     };
     assert_eq!(run_state(fixture, &session)?, Some(AutoRunState::Running));
@@ -243,13 +278,17 @@ fn an_adapter_error_fails_the_run_with_its_words() -> TestResult {
     assert_eq!(outcome["title"], "Auto run failed");
     assert_eq!(outcome["text"], "Model overloaded");
     assert_eq!(outcome["data"]["error"], "Model overloaded");
-    // A follow-up in a failed chat is an ordinary turn: still failed after it.
+    // A follow-up in a failed Auto chat resumes the run and settles it again.
     api::submit_input(&fixture.core, run.session.clone(), "Try again".into())?;
-    assert_eq!(run_state(&fixture, &run.session)?, Some(AutoRunState::Failed));
+    assert_eq!(run_state(&fixture, &run.session)?, Some(AutoRunState::Running));
+    assert_eq!(fixture.core.sleep_guard.active_count(), 1);
     run.start_turn(&fixture, "run-2");
     fixture.complete(&run.session, &run.turn, &run.thread, "run-2");
-    assert_eq!(run_state(&fixture, &run.session)?, Some(AutoRunState::Failed));
-    assert_eq!(outcomes(&fixture, &run.session)?.len(), 1);
+    assert_eq!(run_state(&fixture, &run.session)?, Some(AutoRunState::Completed));
+    assert_eq!(fixture.core.sleep_guard.active_count(), 0);
+    let settled = outcomes(&fixture, &run.session)?;
+    assert_eq!(settled.len(), 2);
+    assert_eq!(settled[1]["status"], "completed");
     run.finish(&fixture)
 }
 
@@ -761,4 +800,134 @@ fn a_normal_chat_turn_end_is_untouched() -> TestResult {
     assert!(outcomes(&fixture, &session)?.is_empty());
     api::archive_chat(&fixture.core, &session)?;
     reader.close()
+}
+
+#[test]
+fn active_auto_run_auto_approves_permissions_except_protected_branch_pushes() -> TestResult {
+    let fixture = Fixture::new(SMALL)?;
+    let mut params = composer::create_params(&fixture.core, WORKSPACE)?;
+    params.auto_mode = Some(true);
+    params.overrides.access = Some(ChatAccess::Ask);
+    let session = composer::create(&fixture.core, &params)?;
+
+    let mut normal_params = composer::create_params(&fixture.core, WORKSPACE)?;
+    normal_params.overrides.access = Some(ChatAccess::Ask);
+    let normal = composer::create(&fixture.core, &normal_params)?;
+
+    let mut safe_perm = agent::NormalizedEvent::new("permission.requested");
+    safe_perm.data = json!({ "command": "git push -u origin auto/feat-1" });
+    let mut main_push = agent::NormalizedEvent::new("permission.requested");
+    main_push.data = json!({ "command": "git push origin main" });
+
+    // Before the run starts (Planning), permissions are NOT auto-approved.
+    {
+        let db = fixture.core.try_db()?;
+        assert!(!should_auto_approve_permission(&db, &session, &safe_perm));
+        assert!(!should_auto_approve_permission(&db, &normal, &safe_perm));
+    }
+
+    api::submit_input(&fixture.core, session.clone(), "Ship feature".into())?;
+    let reader = lock(&fixture.reader)?.take().ok_or("no reader")?;
+    let (thread, turn) = {
+        let runtimes = lock(&fixture.core.adapters)?;
+        let runtime = runtimes.get(&session).ok_or("no runtime")?;
+        (runtime.provider_session_id().to_owned(), runtime.current_turn())
+    };
+
+    // While running: ordinary commands & feature branch pushes auto-approve;
+    // pushing straight to main/master is NOT auto-approved by Auto mode alone;
+    // normal chats remain unaffected.
+    {
+        let db = fixture.core.try_db()?;
+        assert!(should_auto_approve_permission(&db, &session, &safe_perm));
+        assert!(!should_auto_approve_permission(&db, &session, &main_push));
+        assert!(!should_auto_approve_permission(&db, &normal, &safe_perm));
+    }
+
+    // After turn completes, Auto stops auto-approving permissions.
+    fixture.frame(
+        &session,
+        &turn,
+        &thread,
+        "turn/started",
+        json!({ "turn": off_trace::codex_turn("run-1", "inProgress") }),
+    );
+    fixture.complete(&session, &turn, &thread, "run-1");
+    {
+        let db = fixture.core.try_db()?;
+        assert!(!should_auto_approve_permission(&db, &session, &safe_perm));
+    }
+
+    api::archive_chat(&fixture.core, &session)?;
+    api::archive_chat(&fixture.core, &normal)?;
+    reader.close()
+}
+
+#[test]
+fn cancelled_auto_run_resumes_on_follow_up_and_settles() -> TestResult {
+    let fixture = Fixture::new(SMALL)?;
+    let run = approved_run(&fixture)?;
+    let session = run.session.clone();
+    run.start_turn(&fixture, "run-1");
+    api::interrupt_turn(&fixture.core, &session)?;
+    assert_eq!(run_state(&fixture, &session)?, Some(AutoRunState::Cancelled));
+    assert_eq!(fixture.core.sleep_guard.active_count(), 0);
+    run.fail_turn(&fixture, "run-1", "Turn aborted");
+    run.reader.close()?;
+
+    api::submit_input(&fixture.core, session.clone(), "Continue with tests".into())?;
+    assert_eq!(run_state(&fixture, &session)?, Some(AutoRunState::Running));
+    assert_eq!(fixture.core.sleep_guard.active_count(), 1);
+    let resumed_reader = lock(&fixture.reader)?
+        .take()
+        .ok_or("follow-up after stop did not launch a resumed adapter")?;
+    let (thread, turn) = {
+        let runtimes = lock(&fixture.core.adapters)?;
+        let runtime = runtimes.get(&session).ok_or("no resumed runtime")?;
+        (runtime.provider_session_id().to_owned(), runtime.current_turn())
+    };
+    fixture.frame(
+        &session,
+        &turn,
+        &thread,
+        "turn/started",
+        json!({ "turn": off_trace::codex_turn("run-2", "inProgress") }),
+    );
+    fixture.complete(&session, &turn, &thread, "run-2");
+    assert_eq!(run_state(&fixture, &session)?, Some(AutoRunState::Completed));
+    assert_eq!(fixture.core.sleep_guard.active_count(), 0);
+    assert_eq!(outcomes(&fixture, &session)?.len(), 1);
+    api::archive_chat(&fixture.core, &session)?;
+    resumed_reader.close()
+}
+
+#[test]
+fn auto_chat_creates_isolated_git_worktree_unless_opted_out() -> TestResult {
+    let fixture = Fixture::new(SMALL)?;
+    let isolated = {
+        let mut params = composer::create_params(&fixture.core, WORKSPACE)?;
+        params.auto_mode = Some(true);
+        // composer::create_params sets create_worktree = Some(false) for latency benchmarks.
+        params.overrides.create_worktree = None;
+        composer::create(&fixture.core, &params)?
+    };
+    let opted_out = {
+        let mut params = composer::create_params(&fixture.core, WORKSPACE)?;
+        params.auto_mode = Some(true);
+        params.overrides.create_worktree = Some(false);
+        composer::create(&fixture.core, &params)?
+    };
+    {
+        let db = fixture.core.try_db()?;
+        let owned = crate::worktree_registry::owned_by_session(&db, &isolated)?
+            .ok_or("auto chat on git workspace did not create an isolated worktree")?;
+        assert!(owned.branch.as_deref().is_some_and(|b| !b.is_empty()));
+        assert!(
+            crate::worktree_registry::owned_by_session(&db, &opted_out)?.is_none(),
+            "explicit create_worktree=false should opt out of automatic isolation"
+        );
+    }
+    api::archive_chat(&fixture.core, &isolated)?;
+    api::archive_chat(&fixture.core, &opted_out)?;
+    Ok(())
 }

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Ban, Check, CheckSquare, CircleAlert, Clock, FileText, GitBranch, MessageSquare, Network, PencilLine, Play, X } from "lucide-react";
+import { Ban, Check, CheckSquare, CircleAlert, Clock, ExternalLink, FileText, GitBranch, GitCommitHorizontal, GitPullRequest, MessageSquare, Network, PencilLine, Play, Terminal, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tip } from "@/components/ui/tooltip";
@@ -14,6 +14,11 @@ export type AutoRunOutcome = {
   text: string;
   error?: string;
   branch?: string;
+  prNumber?: number;
+  prUrl?: string;
+  commitsAhead?: number;
+  commandsPassed?: number;
+  commandsFailed?: number;
 };
 
 export type AutoPlanCardData = {
@@ -38,6 +43,21 @@ function optionalText(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
 
+function optionalCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
+function safeHttpUrl(value: unknown): string | undefined {
+  const raw = optionalText(value);
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function readOutcome(value: unknown): AutoRunOutcome | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const candidate = value as Record<string, unknown>;
@@ -47,6 +67,11 @@ function readOutcome(value: unknown): AutoRunOutcome | undefined {
     text: optionalText(candidate.text) ?? "",
     error: optionalText(candidate.error),
     branch: optionalText(candidate.branch),
+    prNumber: optionalCount(candidate.prNumber),
+    prUrl: safeHttpUrl(candidate.prUrl),
+    commitsAhead: optionalCount(candidate.commitsAhead),
+    commandsPassed: optionalCount(candidate.commandsPassed),
+    commandsFailed: optionalCount(candidate.commandsFailed),
   };
 }
 
@@ -343,7 +368,7 @@ export function AutoPlanCard({
       )}
 
       {outcome && (
-        <footer className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-border bg-muted/20 px-3.5 py-2 text-caption text-muted-foreground sm:px-4">
+        <footer className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-border bg-muted/20 px-3.5 py-2 text-caption text-muted-foreground sm:px-4">
           <outcome.icon
             className={cn(
               "size-3 shrink-0",
@@ -358,10 +383,39 @@ export function AutoPlanCard({
             {outcome.status === "failed" ? (outcome.error ?? (outcome.text || "The Auto run failed.")) : outcome.text}
           </span>
           {outcome.branch && (
-            <span className="inline-flex min-w-0 items-center gap-1 font-mono text-micro">
-              <GitBranch className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            <span className="inline-flex min-w-0 items-center gap-1 rounded-sm border border-border bg-muted/40 px-1.5 py-px font-mono text-micro text-foreground">
+              <GitBranch className="size-3 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
               <span className="truncate">{outcome.branch}</span>
             </span>
+          )}
+          {outcome.commitsAhead !== undefined && outcome.commitsAhead > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/40 px-1.5 py-px font-mono text-micro text-muted-foreground tabular-nums">
+              <GitCommitHorizontal className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              {outcome.commitsAhead} {outcome.commitsAhead === 1 ? "commit" : "commits"}
+            </span>
+          )}
+          {outcome.prUrl && (
+            <a
+              href={outcome.prUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-sm border border-border bg-card px-1.5 py-px font-mono text-micro font-medium text-foreground transition-colors hover:bg-accent"
+            >
+              <GitPullRequest className="size-3 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
+              {outcome.prNumber !== undefined ? `PR #${outcome.prNumber}` : "Pull request"}
+              <ExternalLink className="size-2.5 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
+            </a>
+          )}
+          {((outcome.commandsPassed ?? 0) > 0 || (outcome.commandsFailed ?? 0) > 0) && (
+            <Tip label="Commands observed by Bridge during this run">
+              <span className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/40 px-1.5 py-px font-mono text-micro text-muted-foreground tabular-nums">
+                <Terminal className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                {[
+                  (outcome.commandsPassed ?? 0) > 0 ? `${outcome.commandsPassed} passed` : null,
+                  (outcome.commandsFailed ?? 0) > 0 ? `${outcome.commandsFailed} failed` : null,
+                ].filter(Boolean).join(", ")}
+              </span>
+            </Tip>
           )}
         </footer>
       )}

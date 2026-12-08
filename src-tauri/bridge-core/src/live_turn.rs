@@ -74,13 +74,26 @@ pub fn live_available_capabilities(state: &BridgeCore) -> std::collections::Hash
 ///
 /// `restoration_context` stays: it is fixed for the launch and is genuinely
 /// part of the system context the launch is restoring into.
+#[cfg(test)]
 fn compile_orchestrator_prompt(
     stack: &prompt_sections::ResolvedPromptStack,
     configured_prompt: &str,
     checkpoint_context: Option<&str>,
 ) -> Result<prompt_compiler::CompiledPrompt, BridgeError> {
+    compile_orchestrator_prompt_with_auto(stack, configured_prompt, checkpoint_context, None)
+}
+
+fn compile_orchestrator_prompt_with_auto(
+    stack: &prompt_sections::ResolvedPromptStack,
+    configured_prompt: &str,
+    checkpoint_context: Option<&str>,
+    auto_section: Option<&str>,
+) -> Result<prompt_compiler::CompiledPrompt, BridgeError> {
     let mut compiler = compiler_for_stack(stack, prompts::PromptTarget::Orchestrator)?
         .project_rule("configured_project_rules", configured_prompt);
+    if let Some(section) = auto_section {
+        compiler = compiler.stable_section(crate::auto_run::AUTO_MODE_SECTION_ID, section);
+    }
     if let Some(context) = checkpoint_context {
         compiler = compiler.variable_section("restoration_context", context);
     }
@@ -96,13 +109,30 @@ fn compile_session_prompt(
     compile_purposed_session_prompt(stack, configured_prompt, checkpoint_context, None)
 }
 
-/// A direct chat created for one job (`sessions.purpose`) carries that job's
-/// brief as one more stable section.
+#[cfg(test)]
 fn compile_purposed_session_prompt(
     stack: &prompt_sections::ResolvedPromptStack,
     configured_prompt: &str,
     checkpoint_context: Option<&str>,
     purpose: Option<&str>,
+) -> Result<prompt_compiler::CompiledPrompt, BridgeError> {
+    compile_purposed_session_prompt_with_auto(
+        stack,
+        configured_prompt,
+        checkpoint_context,
+        purpose,
+        None,
+    )
+}
+
+/// A direct chat created for one job (`sessions.purpose`) carries that job's
+/// brief as one more stable section.
+fn compile_purposed_session_prompt_with_auto(
+    stack: &prompt_sections::ResolvedPromptStack,
+    configured_prompt: &str,
+    checkpoint_context: Option<&str>,
+    purpose: Option<&str>,
+    auto_section: Option<&str>,
 ) -> Result<prompt_compiler::CompiledPrompt, BridgeError> {
     let mut compiler = compiler_for_stack(stack, prompts::PromptTarget::DirectSession)?
         .project_rule("configured_project_rules", configured_prompt);
@@ -111,6 +141,9 @@ fn compile_purposed_session_prompt(
     }
     if let Some(brief) = crate::notes::agent::section(purpose) {
         compiler = compiler.stable_section(crate::notes::agent::SECTION_ID, brief);
+    }
+    if let Some(section) = auto_section {
+        compiler = compiler.stable_section(crate::auto_run::AUTO_MODE_SECTION_ID, section);
     }
     if let Some(context) = checkpoint_context {
         compiler = compiler.variable_section("restoration_context", context);
@@ -1384,18 +1417,24 @@ pub fn start_session(
             .to_string()
     });
     std::fs::create_dir_all(&path)?;
-    let (configured_prompt, prompt_stack) = {
+    let (configured_prompt, prompt_stack, auto_section) = {
         let db = state.db.lock().unwrap();
         (
             agent_config::orchestrator_prompt(&db, adapter_id),
             prompt_sections::resolve(&db, prompts::PromptTarget::Orchestrator, 0)?,
+            crate::auto_run::session_prompt_section(&db, &session_id),
         )
     };
     // Neither the capability contract nor the memory packet is compiled any
     // more, so this is the prompt a hot process was launched with and the one
     // a cold launch will deliver. The volatile pair is built past the early
     // return, where it becomes the session-context frame.
-    let hot_check_prompt = compile_orchestrator_prompt(&prompt_stack, &configured_prompt, None)?;
+    let hot_check_prompt = compile_orchestrator_prompt_with_auto(
+        &prompt_stack,
+        &configured_prompt,
+        None,
+        auto_section.as_deref(),
+    )?;
     let process_is_hot = state.adapters.lock().unwrap().contains_key(&session_id);
     if process_is_hot {
         let current_model: Option<String> = state
@@ -1502,8 +1541,13 @@ pub fn start_session(
     let checkpoint_instructions = checkpoint_context
         .as_deref()
         .map(|context| {
-            compile_orchestrator_prompt(&prompt_stack, &configured_prompt, Some(context))
-                .map(|prompt| prompt.instructions().to_owned())
+            compile_orchestrator_prompt_with_auto(
+                &prompt_stack,
+                &configured_prompt,
+                Some(context),
+                auto_section.as_deref(),
+            )
+            .map(|prompt| prompt.instructions().to_owned())
         })
         .transpose()?;
     let (mut started, restoration_mode, resume_eligibility) = match plan {
@@ -2110,13 +2154,15 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     // model/harness switch leaves behind — must not start empty. Project the
     // active branch now, exactly like start_session does, so the cold path can
     // inject it as labelled restoration context instead of dropping it.
-    let has_prior_history = {
+    let (has_prior_history, auto_section) = {
         let db = state.db.lock().unwrap();
-        db.query_row(
+        let has_prior_history = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM session_entries WHERE session_id=?1)",
             params![session_id],
             |row| row.get::<_, i64>(0),
-        )? == 1
+        )? == 1;
+        let auto_section = crate::auto_run::session_prompt_section(&db, &session_id);
+        (has_prior_history, auto_section)
     };
     let checkpoint_context = if has_prior_history {
         restoration::checkpoint_context(&state.db.lock().unwrap(), &session_id)?
@@ -2127,11 +2173,22 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     // its early-return audit must describe what the already-running process was
     // actually launched with, not what a future cold start would deliver.
     let hot_check_prompt = if is_orchestrator {
-        compile_orchestrator_prompt(&prompt_stack, &configured_prompt, None)?
+        compile_orchestrator_prompt_with_auto(
+            &prompt_stack,
+            &configured_prompt,
+            None,
+            auto_section.as_deref(),
+        )?
     } else if is_workflow {
         compile_workflow_session_prompt(&prompt_stack, &configured_prompt, None, purpose.as_deref().unwrap_or_default())?
     } else {
-        compile_purposed_session_prompt(&prompt_stack, &configured_prompt, None, purpose.as_deref())?
+        compile_purposed_session_prompt_with_auto(
+            &prompt_stack,
+            &configured_prompt,
+            None,
+            purpose.as_deref(),
+            auto_section.as_deref(),
+        )?
     };
     let process_is_hot = state.adapters.lock().unwrap().contains_key(&session_id);
     if process_is_hot {
@@ -2312,11 +2369,22 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
         .as_deref()
         .map(|context| {
             if is_orchestrator {
-                compile_orchestrator_prompt(&prompt_stack, &configured_prompt, Some(context))
+                compile_orchestrator_prompt_with_auto(
+                    &prompt_stack,
+                    &configured_prompt,
+                    Some(context),
+                    auto_section.as_deref(),
+                )
             } else if is_workflow {
                 compile_workflow_session_prompt(&prompt_stack, &configured_prompt, Some(context), purpose.as_deref().unwrap_or_default())
             } else {
-                compile_purposed_session_prompt(&prompt_stack, &configured_prompt, Some(context), purpose.as_deref())
+                compile_purposed_session_prompt_with_auto(
+                    &prompt_stack,
+                    &configured_prompt,
+                    Some(context),
+                    purpose.as_deref(),
+                    auto_section.as_deref(),
+                )
             }
         })
         .transpose()?;
@@ -3082,6 +3150,7 @@ fn spawn_reader_thread(
             (workspace, auto_run_failed)
         };
         if let Some(event) = auto_run_failed {
+            core.sleep_guard.release(&session_id);
             core.events.publish(CoreEvent::Agent(event));
         }
         cleanup_reader_state(
@@ -4577,6 +4646,8 @@ fn handle_agent_value_timed(
     }
 
     if let Some(event) = auto_run_settled {
+        state.sleep_guard.release(session_id);
+        crate::auto::host_delivery::spawn_if_completed(core, session_id, &event);
         state.events.publish(CoreEvent::Agent(event));
         state.events.publish(CoreEvent::StateChanged);
     }
@@ -7720,16 +7791,46 @@ fn queue_parent_prompt_notice(
     }
 }
 
+fn permission_command_text(event: &agent::NormalizedEvent) -> Option<&str> {
+    [
+        event.data.get("command"),
+        event.data.pointer("/tool_input/command"),
+        event.data.pointer("/toolCall/rawInput/command"),
+        event.data.pointer("/rawInput/command"),
+        event.data.pointer("/input/command"),
+        event.data.pointer("/data/command"),
+        event.data.pointer("/params/command"),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(serde_json::Value::as_str)
+    .or(event.title.as_deref())
+}
+
 fn should_auto_approve_permission(db: &Connection, session_id: &str, event: &agent::NormalizedEvent) -> bool {
     // Chat Full access never reaches a workflow run: its writes are outward
     // effects, decided by `workflow_run::permission_decision` or a person.
-    event.kind == "permission.requested"
+    let base_allowed = event.kind == "permission.requested"
         && !crate::workflow_run::is_workflow_session(db, session_id)
         && !matches!(event.data.get("approvalType")
             .or_else(|| event.data.pointer("/data/approvalType"))
             .and_then(serde_json::Value::as_str),
             Some("delegation_path_scope" | "prompt_mutation"))
-        && has_full_access(db, session_id)
+        && has_full_access(db, session_id);
+    if !base_allowed {
+        return false;
+    }
+    // Never auto-approve pushing directly to main/master when approval rests
+    // solely on an active Auto run rather than explicit Full access.
+    if permission_command_text(event)
+        .is_some_and(crate::auto_run::is_protected_branch_push_command)
+    {
+        return matches!(
+            crate::chat_defaults::explicit_access(db, session_id),
+            Ok(wire::ChatAccess::Full)
+        );
+    }
+    true
 }
 
 /// The approval seam's one read of the chat's access level.
@@ -11819,7 +11920,7 @@ fn fail_stalled_chat_turn(core: &Arc<BridgeCore>, session_id: &str, deadline: u6
     let mut ended = agent::NormalizedEvent::new("turn.completed");
     ended.status = Some("failed".into());
     ended.data = serde_json::json!({ "bridgeStall": true });
-    let stored: Vec<AgentEvent> = {
+    let (stored, settled_auto_run): (Vec<AgentEvent>, bool) = {
         let Ok((db, prepared)) = prepared.lock_current(&state.db, session_id) else { return };
         let session: rusqlite::Result<(String, Option<String>)> = db.query_row(
             "SELECT harness, workspace_id FROM sessions
@@ -11858,6 +11959,7 @@ fn fail_stalled_chat_turn(core: &Arc<BridgeCore>, session_id: &str, deadline: u6
         );
         // The provider's own end of this turn is swallowed as the stop's
         // fallout, so this synthetic end is the one that settles an Auto run.
+        let mut settled_auto_run = false;
         if let Ok(Some(settled)) = crate::auto_run::settle_turn(
             &db,
             session_id,
@@ -11865,10 +11967,14 @@ fn fail_stalled_chat_turn(core: &Arc<BridgeCore>, session_id: &str, deadline: u6
             error.text.as_deref(),
             None,
         ) {
+            settled_auto_run = true;
             stored.push(settled);
         }
-        stored
+        (stored, settled_auto_run)
     };
+    if settled_auto_run {
+        state.sleep_guard.release(session_id);
+    }
     if let Some(runtime) = state.adapters.lock().unwrap().get(session_id) {
         *runtime.current_turn().lock().unwrap() = None;
     }

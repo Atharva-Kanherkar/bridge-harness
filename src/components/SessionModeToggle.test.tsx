@@ -104,7 +104,10 @@ describe("AutoModeToggle", () => {
 
   it("describes both run modes", () => {
     expect(chatRunModeDescription("normal")).toContain("Interactive");
-    expect(chatRunModeDescription("auto")).toContain("approve");
+    const autoDescription = chatRunModeDescription("auto");
+    expect(autoDescription).toContain("worktree");
+    expect(autoDescription).toContain("awake");
+    expect(autoDescription).toContain("draft PR");
   });
 });
 

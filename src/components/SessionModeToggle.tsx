@@ -1,6 +1,7 @@
 import { MessageSquare, Network, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { SegmentedRadio } from "@/components/ui/segmented";
+import { Tip } from "@/components/ui/tooltip";
 import type { AutoRunState, WorkspaceSessionKind } from "../types";
 
 export const SESSION_MODES: ReadonlyArray<{ id: WorkspaceSessionKind; label: string; description: string; icon: typeof Network }> = [
@@ -38,7 +39,7 @@ export type ChatRunMode = "normal" | "auto";
 
 export const CHAT_RUN_MODES: ReadonlyArray<{ id: ChatRunMode; label: string; description: string; icon: typeof MessageSquare }> = [
   { id: "normal", label: "Normal", description: "Interactive chat, turn by turn with normal prompts.", icon: MessageSquare },
-  { id: "auto", label: "Auto", description: "Propose a plan and checklist once; after you approve, run end-to-end with no further prompts.", icon: Sparkles },
+  { id: "auto", label: "Auto", description: "Runs immediately in an isolated worktree with no confirmation prompts, keeps this Mac awake, and returns with a draft PR and command proof.", icon: Sparkles },
 ];
 
 export function chatRunModeDescription(mode: ChatRunMode): string {
@@ -88,7 +89,11 @@ const AUTO_RUN_STATE_PRESENTATION: Record<AutoRunState, { label: string; variant
 export function AutoRunStatePill({ state }: { state: AutoRunState | null | undefined }) {
   const presentation = state && Object.hasOwn(AUTO_RUN_STATE_PRESENTATION, state) ? AUTO_RUN_STATE_PRESENTATION[state] : undefined;
   if (!presentation) return null;
-  return <Badge variant={presentation.variant} size="sm" data-auto-run-state={state}>
+  const badge = <Badge variant={presentation.variant} size="sm" data-auto-run-state={state}>
     <span className="sr-only">Auto run: </span>{presentation.label}
   </Badge>;
+  if (state === "running" || state === "verifying") {
+    return <Tip label="Running unattended — keeping this Mac awake until the turn ends"><span className="inline-flex">{badge}</span></Tip>;
+  }
+  return badge;
 }

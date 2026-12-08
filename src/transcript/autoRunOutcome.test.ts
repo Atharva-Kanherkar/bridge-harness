@@ -265,6 +265,71 @@ describe("auto.run_completed reducer", () => {
     expect(outcomeOf(items[0].data)?.error).toBeUndefined();
   });
 
+  it("merges an async draft PR delivery update into the same runId card without duplicating it", () => {
+    const initial = live("auto.run_completed", {
+      sequence: 10,
+      itemId: "auto-run:run-pr",
+      status: "completed",
+      text: "The run finished.",
+      data: {
+        runId: "run-pr",
+        status: "completed",
+        branch: "auto/feat-x",
+        commandsPassed: 4,
+        commandsFailed: 0,
+      },
+    });
+    const delivered = live("auto.run_completed", {
+      sequence: 11,
+      itemId: "auto-run:run-pr",
+      status: "completed",
+      text: "The run finished.",
+      data: {
+        runId: "run-pr",
+        status: "completed",
+        branch: "auto/feat-x",
+        commitsAhead: 2,
+        prNumber: 99,
+        prUrl: "https://github.com/acme/repo/pull/99",
+      },
+    });
+    const items = reduceTranscript([decodeLive(initial), decodeLive(delivered)]);
+    expect(items).toHaveLength(1);
+    expect(items[0].itemId).toBe("auto-run:run-pr");
+    expect(items[0].identity).toBe("auto-run:run-pr");
+    expect(outcomeOf(items[0].data)).toMatchObject({
+      status: "completed",
+      branch: "auto/feat-x",
+      commitsAhead: 2,
+      prNumber: 99,
+      prUrl: "https://github.com/acme/repo/pull/99",
+      commandsPassed: 4,
+    });
+  });
+
+  it("keeps distinct immediate Auto runs as separate compact run markers", () => {
+    const first = live("auto.run_completed", hostPayload("completed", { planId: null, runId: "run-a" }));
+    const second = live("auto.run_completed", hostPayload("completed", { planId: null, runId: "run-b" }));
+    const items = reduceTranscript([decodeLive(first), decodeLive(second)]);
+    expect(items).toHaveLength(2);
+    expect(items.map(item => item.identity)).toEqual(["auto-run:run-a", "auto-run:run-b"]);
+  });
+
+  it("gives live and durable auto-plan and auto-run cards identical cross-projection identities", () => {
+    const livePlan = reduceTranscript([decodeLive(proposed("plan-dup"))])[0];
+    const durablePlan = reduceTranscript([decodeDurable(durable("auto.plan_proposed", {
+      itemId: "auto-plan:plan-dup",
+      data: { planId: "plan-dup", summary: "s", steps: [], verificationChecklist: [], revision: 1, executionMode: "direct" },
+    }, { id: "entry-99", sequence: 5 }))])[0];
+    expect(livePlan.identity).toBe("auto-plan:plan-dup");
+    expect(durablePlan.identity).toBe(livePlan.identity);
+
+    const liveRun = reduceTranscript([decodeLive(live("auto.run_completed", hostPayload("completed", { planId: null, runId: "run-dup" })))])[0];
+    const durableRun = reduceTranscript([decodeDurable(durable("auto.run_completed", hostPayload("completed", { planId: null, runId: "run-dup" }), { id: "entry-100", sequence: 6 }))])[0];
+    expect(liveRun.identity).toBe("auto-run:run-dup");
+    expect(durableRun.identity).toBe(liveRun.identity);
+  });
+
   it("leaves a normal chat untouched", () => {
     const events = [
       live("message.completed", { itemId: "u1", role: "user", status: "completed", text: "hi" }),

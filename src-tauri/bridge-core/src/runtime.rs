@@ -567,6 +567,8 @@ pub struct BridgeCore {
     pub factory_sandboxes: std::sync::OnceLock<Arc<crate::factory::sandbox_service::SandboxService>>,
     /// Active Auto sandbox run locks and cancellation callbacks.
     pub auto_runs: Arc<crate::auto::runner::AutoRunRegistry>,
+    /// Idle/AC-system sleep assertion held while local Auto runs are active.
+    pub sleep_guard: Arc<crate::sleep_guard::SleepGuard>,
     /// Sessions with an exclusive lifecycle operation in flight (adapter
     /// start, model switch), mapped to the operation name for error messages.
     /// Lifecycle flows span host-run blocking steps, so this claim — not the
@@ -919,6 +921,7 @@ impl BridgeCore {
             factory_outbox: Default::default(),
             factory_sandboxes: Default::default(),
             auto_runs: Default::default(),
+            sleep_guard: Default::default(),
             lifecycle_claims: Mutex::new(HashMap::new()),
             applied_tools: Mutex::new(HashMap::new()),
             workspace_operations: Mutex::new(HashMap::new()),
@@ -1136,6 +1139,7 @@ impl BridgeCore {
             factory_outbox: Default::default(),
             factory_sandboxes: Default::default(),
             auto_runs: Default::default(),
+            sleep_guard: Default::default(),
             lifecycle_claims: Mutex::new(HashMap::new()),
             applied_tools: Mutex::new(HashMap::new()),
             workspace_operations: Mutex::new(HashMap::new()),

@@ -236,6 +236,38 @@ describe("AutoPlanCard run outcome", () => {
     expect(card().textContent).toContain("Opened draft PR #12");
   });
 
+  it("renders commits, clickable https PR chip, and host-observed command counts without claiming verified", () => {
+    act(() => root.render(<AutoPlanCard item={approvedWith({
+      status: "completed",
+      text: "The run finished.",
+      branch: "auto/dark-mode",
+      commitsAhead: 2,
+      prNumber: 42,
+      prUrl: "https://github.com/acme/repo/pull/42",
+      commandsPassed: 3,
+      commandsFailed: 1,
+    })} />));
+    expect(card().textContent).toContain("auto/dark-mode");
+    expect(card().textContent).toContain("2 commits");
+    expect(card().textContent).toContain("3 passed, 1 failed");
+    expect(card().textContent?.toLowerCase()).not.toContain("verified");
+    const link = card().querySelector<HTMLAnchorElement>("a[href='https://github.com/acme/repo/pull/42']");
+    expect(link).not.toBeNull();
+    expect(link?.textContent).toContain("PR #42");
+    expect(link?.target).toBe("_blank");
+    expect(link?.rel).toBe("noreferrer");
+  });
+
+  it("drops unsafe non-http PR URL schemes", () => {
+    act(() => root.render(<AutoPlanCard item={approvedWith({
+      status: "completed",
+      text: "Done",
+      prNumber: 7,
+      prUrl: "javascript:alert(1)",
+    })} />));
+    expect(card().querySelector("a")).toBeNull();
+  });
+
   it("ignores an outcome whose status it does not know", () => {
     act(() => root.render(<AutoPlanCard item={approvedWith({ status: "exploded", text: "?" })} />));
     expect(card().getAttribute("data-auto-run-outcome")).toBeNull();

@@ -362,6 +362,7 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
       const held = fold.items.get(key);
       const item = held ?? place(fold, {
         key,
+        itemId: key,
         type: "auto-plan",
         eventId: envelope.eventId,
         text: event.summary,
@@ -370,6 +371,7 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
         entryId: envelope.entryId,
         identity: key,
       });
+      item.itemId = key;
       item.eventId = envelope.eventId;
       item.title = event.title;
       item.text = event.summary;
@@ -394,6 +396,7 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
       const key = `auto-plan:${event.planId}`;
       const existing = fold.items.get(key);
       if (existing) {
+        existing.itemId = key;
         existing.eventId = envelope.eventId;
         existing.status = "approved";
         existing.data = { ...existing.data, nonInteractive: event.nonInteractive };
@@ -401,6 +404,7 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
       }
       const item = place(fold, {
         key,
+        itemId: key,
         type: "auto-plan",
         eventId: envelope.eventId,
         title: event.title,
@@ -437,8 +441,10 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
         }
       }
       if (!settled) {
+        const key = `auto-cancelled:${envelope.sequence || envelope.eventId}`;
         place(fold, {
-          key: `auto-cancelled:${envelope.sequence || envelope.eventId}`,
+          key,
+          itemId: key,
           type: "auto-plan",
           eventId: envelope.eventId,
           title: event.title,
@@ -454,35 +460,65 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
           },
           sequence: envelope.sequence,
           entryId: envelope.entryId,
+          identity: key,
         });
       }
       return;
     }
 
     case "auto.run_completed": {
-      const outcome = {
+      const nextOutcome = {
         status: event.status,
         text: event.text,
         ...(event.error ? { error: event.error } : {}),
         ...(event.branch ? { branch: event.branch } : {}),
         ...(event.runId ? { runId: event.runId } : {}),
+        ...(event.prNumber !== undefined ? { prNumber: event.prNumber } : {}),
+        ...(event.prUrl ? { prUrl: event.prUrl } : {}),
+        ...(event.commitsAhead !== undefined ? { commitsAhead: event.commitsAhead } : {}),
+        ...(event.commandsPassed !== undefined ? { commandsPassed: event.commandsPassed } : {}),
+        ...(event.commandsFailed !== undefined ? { commandsFailed: event.commandsFailed } : {}),
       };
-      // The run's own plan when the producer names it, else the latest
-      // approved plan: a run only starts from an approved plan.
-      let target = event.planId ? fold.items.get(`auto-plan:${event.planId}`) : undefined;
+      const runKey = event.runId ? `auto-run:${event.runId}` : undefined;
+      // Match an existing standalone card for the same runId (e.g. async draft
+      // PR delivery update), else the run's named plan, else the latest
+      // approved plan (never overwriting an unrelated standalone run card).
+      let target = (runKey ? fold.items.get(runKey) : undefined)
+        ?? (event.planId ? fold.items.get(`auto-plan:${event.planId}`) : undefined);
       if (!target) {
         for (const candidate of fold.items.values()) {
-          if (candidate.type === "auto-plan" && candidate.status === "approved") target = candidate;
+          const isPlanCard = typeof candidate.data.revision === "number" && candidate.data.revision > 0;
+          if (candidate.type === "auto-plan" && candidate.status === "approved" && isPlanCard) {
+            target = candidate;
+          }
         }
       }
       if (target) {
+        const previous = target.data.outcome as Record<string, unknown> | undefined;
+        const sameRunAndStatus = Boolean(
+          previous
+          && event.runId
+          && previous.runId === event.runId
+          && previous.status === event.status,
+        );
+        const mergedOutcome = sameRunAndStatus
+          ? { ...previous, ...nextOutcome }
+          : nextOutcome;
         target.eventId = envelope.eventId;
-        target.data = { ...target.data, outcome };
+        target.title = target.data.revision === 0 ? event.title : target.title;
+        target.text = target.data.revision === 0 ? event.text : target.text;
+        target.data = {
+          ...target.data,
+          ...(event.runId ? { runId: event.runId } : {}),
+          outcome: mergedOutcome,
+        };
         return;
       }
-      // No plan on this branch: a compact run marker, as a cancel with no plan gets.
+      // No plan on this branch: a compact run marker keyed by runId when available.
+      const key = runKey ?? `auto-run:${envelope.sequence || envelope.eventId}`;
       place(fold, {
-        key: `auto-run:${event.runId ?? (envelope.sequence || envelope.eventId)}`,
+        key,
+        itemId: key,
         type: "auto-plan",
         eventId: envelope.eventId,
         title: event.title,
@@ -490,15 +526,17 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
         status: "approved",
         data: {
           planId: event.planId ?? "",
+          ...(event.runId ? { runId: event.runId } : {}),
           summary: "",
           steps: [],
           verificationChecklist: [],
           revision: 0,
           executionMode: "direct",
-          outcome,
+          outcome: nextOutcome,
         },
         sequence: envelope.sequence,
         entryId: envelope.entryId,
+        identity: key,
       });
       return;
     }

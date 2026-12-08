@@ -4809,7 +4809,7 @@ export const bridgeApi = {
       emitState();
       return { disposition: "steeredActiveTurn", interceptions: [] };
     }
-    if (session.autoMode && (session.autoRunState === "planning" || session.autoRunState === "awaiting_plan_approval")) {
+    if (session.autoMode && session.autoRunState === "awaiting_plan_approval") {
       const prev = mockAutoPlans.get(sessionId);
       const revision = (prev?.revision ?? 0) + 1;
       const executionMode: WorkspaceSessionKind = session.kind === "direct" ? "direct" : "orchestrator";
@@ -4845,6 +4845,10 @@ export const bridgeApi = {
       });
       emitState();
       return { disposition: "startedNewTurn", interceptions: [] };
+    }
+    if (session.autoMode && session.autoRunState !== "running") {
+      session.autoRunState = "running";
+      session.autoNonInteractive = true;
     }
     await bridgeApi.sendTurn(sessionId, text);
     return { disposition: "startedNewTurn", interceptions: [] };

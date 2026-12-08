@@ -214,6 +214,11 @@ export interface AutoRunCompleted extends Framed {
   text: string;
   error?: string;
   branch?: string;
+  prNumber?: number;
+  prUrl?: string;
+  commitsAhead?: number;
+  commandsPassed?: number;
+  commandsFailed?: number;
 }
 
 /* ── Approvals and interactions ────────────────────────────────────────── */
