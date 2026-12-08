@@ -199,6 +199,23 @@ export interface AutoRunCancelled extends Framed {
   text: string;
 }
 
+/** How an approved Auto run ended. A status outside this set never reaches
+ *  the transcript: the codec reads it as `failed`. */
+export type AutoRunOutcomeStatus = "completed" | "failed" | "timed_out" | "cancelled";
+
+export interface AutoRunCompleted extends Framed {
+  type: "auto.run_completed";
+  status: AutoRunOutcomeStatus;
+  runId?: string;
+  /** Absent when the producer does not know the plan; the reducer then settles
+   *  the latest approved plan. */
+  planId?: string;
+  title: string;
+  text: string;
+  error?: string;
+  branch?: string;
+}
+
 /* ── Approvals and interactions ────────────────────────────────────────── */
 
 export interface ApprovalRequested extends Framed {
@@ -422,6 +439,7 @@ export type TranscriptEvent =
   | AutoPlanProposed
   | AutoPlanApproved
   | AutoRunCancelled
+  | AutoRunCompleted
   | ApprovalRequested
   | ApprovalResolved
   | InteractionRequested

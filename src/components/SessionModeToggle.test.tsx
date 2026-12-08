@@ -2,8 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AutoModeToggle, SessionModeToggle, chatRunModeDescription, sessionModeDescription, type ChatRunMode } from "./SessionModeToggle";
-import type { WorkspaceSessionKind } from "../types";
+import { AutoModeToggle, AutoRunStatePill, SessionModeToggle, chatRunModeDescription, sessionModeDescription, type ChatRunMode } from "./SessionModeToggle";
+import type { AutoRunState, WorkspaceSessionKind } from "../types";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -105,5 +105,31 @@ describe("AutoModeToggle", () => {
   it("describes both run modes", () => {
     expect(chatRunModeDescription("normal")).toContain("Interactive");
     expect(chatRunModeDescription("auto")).toContain("approve");
+  });
+});
+
+describe("AutoRunStatePill", () => {
+  const pill = () => container.querySelector<HTMLElement>("[data-auto-run-state]");
+
+  it.each([
+    ["planning", "Planning", "text-muted-foreground"],
+    ["awaiting_plan_approval", "Awaiting approval", "text-info"],
+    ["running", "Running", "text-info"],
+    ["verifying", "Verifying", "text-info"],
+    ["completed", "Completed", "text-success"],
+    ["failed", "Failed", "text-destructive"],
+    ["cancelled", "Cancelled", "text-muted-foreground"],
+  ] as const)("shows %s as %s", (state, label, tone) => {
+    act(() => root.render(<AutoRunStatePill state={state as AutoRunState} />));
+    expect(pill()?.dataset.autoRunState).toBe(state);
+    expect(pill()?.textContent).toBe(`Auto run: ${label}`);
+    expect(pill()?.className).toContain(tone);
+  });
+
+  it("renders nothing without a known state", () => {
+    for (const state of [null, undefined, "exploded", "toString"]) {
+      act(() => root.render(<AutoRunStatePill state={state as AutoRunState | null | undefined} />));
+      expect(container.innerHTML).toBe("");
+    }
   });
 });

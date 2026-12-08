@@ -459,6 +459,50 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
       return;
     }
 
+    case "auto.run_completed": {
+      const outcome = {
+        status: event.status,
+        text: event.text,
+        ...(event.error ? { error: event.error } : {}),
+        ...(event.branch ? { branch: event.branch } : {}),
+        ...(event.runId ? { runId: event.runId } : {}),
+      };
+      // The run's own plan when the producer names it, else the latest
+      // approved plan: a run only starts from an approved plan.
+      let target = event.planId ? fold.items.get(`auto-plan:${event.planId}`) : undefined;
+      if (!target) {
+        for (const candidate of fold.items.values()) {
+          if (candidate.type === "auto-plan" && candidate.status === "approved") target = candidate;
+        }
+      }
+      if (target) {
+        target.eventId = envelope.eventId;
+        target.data = { ...target.data, outcome };
+        return;
+      }
+      // No plan on this branch: a compact run marker, as a cancel with no plan gets.
+      place(fold, {
+        key: `auto-run:${event.runId ?? (envelope.sequence || envelope.eventId)}`,
+        type: "auto-plan",
+        eventId: envelope.eventId,
+        title: event.title,
+        text: event.text,
+        status: "approved",
+        data: {
+          planId: event.planId ?? "",
+          summary: "",
+          steps: [],
+          verificationChecklist: [],
+          revision: 0,
+          executionMode: "direct",
+          outcome,
+        },
+        sequence: envelope.sequence,
+        entryId: envelope.entryId,
+      });
+      return;
+    }
+
     case "approval.requested": {
       const item = upsert(fold, event, "approval", { status: event.status, title: event.title });
       item.status = event.status;

@@ -393,6 +393,37 @@ describe("browser-mode live agent-event fan-out", () => {
   });
 });
 
+describe("mock Auto run outcome", () => {
+  it("moves an approved run to completed when its turn ends and records the outcome", async () => {
+    const seen: import("./types").AgentEvent[] = [];
+    const off = await bridgeApi.onAgentEvent(event => seen.push(event));
+    const created = await bridgeApi.createChat("claude", "sonnet", "auto outcome probe", undefined, true);
+    const chat = [...created.sessions].reverse().find(item => item.title === "auto outcome probe")!;
+    await bridgeApi.submitInput(chat.id, "ship it");
+    const plan = seen.find(event => event.sessionId === chat.id && readWireKind(event.kind) === "auto.plan_proposed")!;
+    const planId = (plan.data as { planId: string }).planId;
+    const result = await bridgeApi.approveAutoPlan(chat.id, planId);
+    // A follow-up turn in a finished run is a normal turn: no second outcome.
+    await bridgeApi.sendTurn(chat.id, "one more thing");
+    off();
+    expect(seen.filter(event => event.sessionId === chat.id && readWireKind(event.kind) === "auto.run_completed")).toHaveLength(1);
+
+    expect(result.session.autoRunState).toBe("completed");
+    const outcome = seen.find(event => event.sessionId === chat.id && readWireKind(event.kind) === "auto.run_completed")!;
+    expect(outcome).toMatchObject({ role: "system", status: "completed", title: "Auto run completed", itemId: `auto-run:mock-run-${planId}` });
+    expect(outcome.data).toMatchObject({ runId: `mock-run-${planId}`, status: "completed", source: "host", planId, previousState: "running", error: null });
+  });
+
+  it("leaves a normal chat's sessions without an Auto run state", async () => {
+    const created = await bridgeApi.createChat("claude", "sonnet", "normal outcome probe");
+    const chat = [...created.sessions].reverse().find(item => item.title === "normal outcome probe")!;
+    await bridgeApi.startChat(chat.id);
+    await bridgeApi.submitInput(chat.id, "hello");
+    const after = (await bridgeApi.createChat("claude", "sonnet", "probe two")).sessions.find(item => item.id === chat.id)!;
+    expect(after.autoRunState).toBeUndefined();
+  });
+});
+
 describe("reviews in browser mode", () => {
   it("lists no review jobs and refuses to start, decide or post instead of inventing a result", async () => {
     await expect(bridgeApi.listReviews("w1", 7)).resolves.toEqual({ jobs: [] });

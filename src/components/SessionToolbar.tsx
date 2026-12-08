@@ -159,7 +159,7 @@ export function SessionToolbar({
       </div></Tip>
 
       {center && (
-        <div className="hidden shrink-0 items-center justify-center @min-[540px]/toolbar:flex">
+        <div className="hidden shrink-0 items-center justify-center gap-2 @min-[540px]/toolbar:flex">
           {center}
         </div>
       )}

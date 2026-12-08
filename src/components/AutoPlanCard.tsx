@@ -1,11 +1,20 @@
 import { useState } from "react";
-import { Check, CheckSquare, FileText, MessageSquare, Network, PencilLine, Play, X } from "lucide-react";
+import { Ban, Check, CheckSquare, CircleAlert, Clock, FileText, GitBranch, MessageSquare, Network, PencilLine, Play, X } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { friendlyError } from "../errors";
 import type { ConversationItem } from "../transcript/item";
+import type { AutoRunOutcomeStatus } from "../transcript/events";
 import type { AutoEvidenceRequest, AutoGoalSpec, WorkspaceSessionKind } from "../types";
+
+export type AutoRunOutcome = {
+  status: AutoRunOutcomeStatus;
+  text: string;
+  error?: string;
+  branch?: string;
+};
 
 export type AutoPlanCardData = {
   planId: string;
@@ -19,7 +28,27 @@ export type AutoPlanCardData = {
   feedback?: string;
   nonInteractive: boolean;
   status: "pending" | "approved" | "superseded" | "cancelled";
+  /** How the approved run ended, once it has. */
+  outcome?: AutoRunOutcome;
 };
+
+const OUTCOME_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "timed_out", "cancelled"]);
+
+function optionalText(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+function readOutcome(value: unknown): AutoRunOutcome | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const candidate = value as Record<string, unknown>;
+  if (typeof candidate.status !== "string" || !OUTCOME_STATUSES.has(candidate.status)) return undefined;
+  return {
+    status: candidate.status as AutoRunOutcomeStatus,
+    text: optionalText(candidate.text) ?? "",
+    error: optionalText(candidate.error),
+    branch: optionalText(candidate.branch),
+  };
+}
 
 function readStringList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -82,6 +111,7 @@ export function readAutoPlanCardData(item: ConversationItem): AutoPlanCardData {
     feedback,
     nonInteractive,
     status,
+    outcome: readOutcome(item.data.outcome),
   };
 }
 
@@ -90,6 +120,17 @@ const STATUS_LABEL: Record<AutoPlanCardData["status"], string> = {
   approved: "Approved · unattended",
   superseded: "Superseded",
   cancelled: "Cancelled",
+};
+
+const OUTCOME_PRESENTATION: Record<AutoRunOutcomeStatus, {
+  label: string;
+  variant: "success" | "error" | "warning" | "muted";
+  icon: typeof Check;
+}> = {
+  completed: { label: "Completed", variant: "success", icon: Check },
+  failed: { label: "Failed", variant: "error", icon: CircleAlert },
+  timed_out: { label: "Timed out", variant: "warning", icon: Clock },
+  cancelled: { label: "Cancelled", variant: "muted", icon: Ban },
 };
 
 /** Inline plan & verification checklist gate card rendered in the transcript
@@ -111,6 +152,7 @@ export function AutoPlanCard({
   const [busy, setBusy] = useState<"approve" | "cancel" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pending = plan.status === "pending";
+  const outcome = plan.outcome ? { ...plan.outcome, ...OUTCOME_PRESENTATION[plan.outcome.status] } : undefined;
   const ModeIcon = plan.executionMode === "direct" ? MessageSquare : Network;
   const modeLabel = plan.executionMode === "direct" ? "Direct" : "Orchestrator";
   const modeHint = plan.executionMode === "direct"
@@ -150,6 +192,7 @@ export function AutoPlanCard({
       data-slot="auto-plan-card"
       data-auto-plan-status={plan.status}
       data-auto-plan-revision={plan.revision}
+      data-auto-run-outcome={outcome?.status}
       className={cn(
         "my-3.5 min-w-0 overflow-hidden rounded-lg border border-border bg-card",
         (plan.status === "superseded" || plan.status === "cancelled") && "opacity-75",
@@ -158,7 +201,7 @@ export function AutoPlanCard({
       <header className="flex flex-wrap items-center gap-2 border-b border-border px-3.5 py-2.5 sm:px-4">
         <FileText className="size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
         <b className="text-meta font-medium text-foreground">
-          {plan.revision > 0 ? "Plan & checklist" : (item.title || "Auto run")}
+          {plan.revision > 0 ? "Plan & checklist" : (outcome ? "Auto run" : (item.title || "Auto run"))}
         </b>
         {plan.revision > 0 && (
           <span className="rounded-sm border border-border px-1.5 py-px font-mono text-micro text-muted-foreground">
@@ -178,7 +221,12 @@ export function AutoPlanCard({
             {formatKindLabel(plan.goalSpec.goalKind)}
           </span>
         )}
-        <span
+        {outcome ? (
+          <Badge variant={outcome.variant} size="sm" className="ml-auto">
+            <outcome.icon aria-hidden="true" />
+            {outcome.label}
+          </Badge>
+        ) : <span
           className={cn(
             "ml-auto inline-flex items-center gap-1 text-caption font-medium",
             plan.status === "approved"
@@ -190,11 +238,11 @@ export function AutoPlanCard({
         >
           {plan.status === "approved" && <Check className="size-3" strokeWidth={2} aria-hidden="true" />}
           {STATUS_LABEL[plan.status]}
-        </span>
+        </span>}
       </header>
 
       <div className="space-y-3 px-3.5 py-3 sm:px-4">
-        {plan.summary && (
+        {plan.summary && !(outcome && plan.revision === 0) && (
           <p className="text-ui text-foreground">{plan.summary}</p>
         )}
 
@@ -294,7 +342,31 @@ export function AutoPlanCard({
         </footer>
       )}
 
-      {plan.status === "approved" && (
+      {outcome && (
+        <footer className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-border bg-muted/20 px-3.5 py-2 text-caption text-muted-foreground sm:px-4">
+          <outcome.icon
+            className={cn(
+              "size-3 shrink-0",
+              outcome.status === "completed" && "text-success",
+              outcome.status === "failed" && "text-destructive",
+              outcome.status === "timed_out" && "text-warning",
+            )}
+            strokeWidth={2}
+            aria-hidden="true"
+          />
+          <span className={cn("min-w-0", outcome.status === "failed" && "text-destructive")}>
+            {outcome.status === "failed" ? (outcome.error ?? (outcome.text || "The Auto run failed.")) : outcome.text}
+          </span>
+          {outcome.branch && (
+            <span className="inline-flex min-w-0 items-center gap-1 font-mono text-micro">
+              <GitBranch className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              <span className="truncate">{outcome.branch}</span>
+            </span>
+          )}
+        </footer>
+      )}
+
+      {!outcome && plan.status === "approved" && (
         <footer className="flex items-center gap-2 border-t border-border bg-muted/20 px-3.5 py-2 text-caption text-muted-foreground sm:px-4">
           <Check className="size-3 shrink-0 text-success" strokeWidth={2} aria-hidden="true" />
           <span>
