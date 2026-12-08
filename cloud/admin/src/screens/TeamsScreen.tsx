@@ -59,7 +59,9 @@ function TeamForm({
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogPopup>
+        {/* A flex column, as the popup is, so the panel's scroll area sizes to its content. */}
         <form
+          className="flex min-h-0 flex-col"
           onSubmit={(event) => {
             event.preventDefault();
             void submit();

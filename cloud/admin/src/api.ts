@@ -251,6 +251,12 @@ export class Api {
     return (await response.json()) as Me;
   }
 
+  /** Start an organization. The caller becomes its owner. */
+  async createOrganization(name: string): Promise<{ id: string; name: string }> {
+    const created = await this.request<{ organization: { id: string; name: string } }>("POST", "/v1/organizations", { name });
+    return { id: created.organization.id, name: created.organization.name };
+  }
+
   async teams(orgId: string): Promise<Team[]> {
     return (await this.request<{ teams: Team[] }>("GET", `/v1/organizations/${enc(orgId)}/teams`)).teams;
   }

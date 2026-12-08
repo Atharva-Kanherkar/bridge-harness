@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Console } from "./Console";
-import { apiFor, cleanup, FakeCloud, render } from "./test/harness";
+import { apiFor, byText, cleanup, click, FakeCloud, inDialog, refusal, render, type } from "./test/harness";
 
 const person = { id: "p_ada", email: "ada@acme.test", name: "Ada" };
 const org = (id: string, name: string, role: string) => ({ id: `own_${id}`, kind: "org", name, org_id: id, role });
@@ -17,12 +17,84 @@ beforeEach(() => window.history.replaceState(null, "", "/"));
 afterEach(cleanup);
 
 describe("console shell", () => {
-  it("tells a member or team admin it is for organization admins, and asks for nothing else", async () => {
+  it("offers to create an organization when this person administers none, and asks for nothing else", async () => {
+    const cloud = cloudWith([]);
+    const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
+    expect(host.querySelector("h1")?.textContent).toBe("Create an organization");
+    expect(host.querySelector<HTMLInputElement>("#org-name")).not.toBeNull();
+    expect(byText<HTMLButtonElement>("Create organization").disabled).toBe(true);
+    expect(host.textContent).not.toContain("You already belong to");
+    expect(cloud.sent.map((sent) => `${sent.method} ${sent.path}`)).toEqual(["GET /v1/me"]);
+  });
+
+  it("names the organizations a member or team admin already belongs to, and still offers the form", async () => {
     const cloud = cloudWith([org("org_1", "Acme", "member"), { id: "own_t", kind: "team", name: "Platform", org_id: "org_1", role: "team_admin" }]);
     const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
-    expect(host.textContent).toContain("This console is for organization admins");
-    expect(host.textContent).not.toContain("Acme");
+    expect(host.textContent).toContain("You already belong to Acme. To manage it, ask an admin there");
+    expect(host.textContent).not.toContain("Platform");
+    expect(host.querySelector("h1")?.textContent).toBe("Create an organization");
     expect(cloud.sent.map((sent) => `${sent.method} ${sent.path}`)).toEqual(["GET /v1/me"]);
+  });
+
+  it("creates an organization with the trimmed name and opens it", async () => {
+    let created = false;
+    const cloud = new FakeCloud()
+      .on("GET /v1/me", () => ({
+        person,
+        owners: [{ id: "own_p", kind: "person", name: "Ada", org_id: null, role: "member" }, ...(created ? [org("org_new", "Acme Labs", "org_owner")] : [])],
+      }))
+      .on("POST /v1/organizations", () => {
+        created = true;
+        return Response.json({ organization: { id: "org_new", name: "Acme Labs" }, owner: org("org_new", "Acme Labs", "org_owner") }, { status: 201 });
+      })
+      .on("GET /v1/organizations/org_new/teams", { teams: [] })
+      .on("GET /v1/organizations/org_new/people", { people: [] });
+    const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
+    await type(host.querySelector<HTMLInputElement>("#org-name")!, "  Acme Labs  ");
+    await click(byText("Create organization"));
+    expect(cloud.writes().map((sent) => [sent.path, sent.body])).toEqual([["/v1/organizations", { name: "Acme Labs" }]]);
+    expect(cloud.count("GET /v1/me")).toBe(2);
+    expect(window.location.pathname).toBe("/org_new/teams");
+    expect(host.querySelector("h1")?.textContent).toBe("Teams");
+    expect(host.textContent).toContain("Acme Labs");
+  });
+
+  it("keeps the name and explains a refusal", async () => {
+    const cloud = cloudWith([]).on("POST /v1/organizations", refusal(503, "workos_unavailable"));
+    const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
+    await type(host.querySelector<HTMLInputElement>("#org-name")!, "Acme Labs");
+    await click(byText("Create organization"));
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      "Bridge Cloud cannot create organizations yet. Its WorkOS connection is not set up.",
+    );
+    expect(host.querySelector<HTMLInputElement>("#org-name")?.value).toBe("Acme Labs");
+    expect(byText<HTMLButtonElement>("Create organization").disabled).toBe(false);
+    expect(window.location.pathname).toBe("/");
+    expect(cloud.count("GET /v1/me")).toBe(1);
+  });
+
+  it("does not send a blank name", async () => {
+    const cloud = cloudWith([]);
+    const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
+    await type(host.querySelector<HTMLInputElement>("#org-name")!, "   ");
+    const button = byText<HTMLButtonElement>("Create organization");
+    expect(button.disabled).toBe(true);
+    await click(button);
+    expect(cloud.writes()).toEqual([]);
+    expect(host.querySelector<HTMLInputElement>("#org-name")?.maxLength).toBe(100);
+  });
+
+  it("sends one request however many times the button is pressed", async () => {
+    let answer: (value: Response) => void = () => {};
+    const cloud = cloudWith([]).on("POST /v1/organizations", () => new Promise<Response>((resolve) => (answer = resolve)));
+    const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
+    await type(host.querySelector<HTMLInputElement>("#org-name")!, "Acme Labs");
+    const button = byText<HTMLButtonElement>("Create organization");
+    await click(button);
+    await click(button);
+    expect(cloud.count("POST /v1/organizations")).toBe(1);
+    expect(button.disabled).toBe(true);
+    answer(refusal(500, "internal"));
   });
 
   it("opens the one organization this person administers", async () => {
@@ -41,5 +113,40 @@ describe("console shell", () => {
     const picker = host.querySelector<HTMLElement>('[aria-label="Organization"]');
     expect(picker?.textContent).toContain("Acme");
     picker?.click();
+  });
+
+  it("offers New organization to an admin, and Cancel sends nothing", async () => {
+    let created = false;
+    const owners = () => [
+      { id: "own_p", kind: "person", name: "Ada", org_id: null, role: "member" },
+      org("org_1", "Acme", "org_admin"),
+      ...(created ? [org("org_new", "Globex", "org_owner")] : []),
+    ];
+    const cloud = new FakeCloud()
+      .on("GET /v1/me", () => ({ person, owners: owners() }))
+      .on("GET /v1/organizations/org_1/teams", { teams: [] })
+      .on("GET /v1/organizations/org_1/people", { people: [] })
+      .on("POST /v1/organizations", () => {
+        created = true;
+        return Response.json({ organization: { id: "org_new", name: "Globex" }, owner: org("org_new", "Globex", "org_owner") }, { status: 201 });
+      })
+      .on("GET /v1/organizations/org_new/teams", { teams: [] })
+      .on("GET /v1/organizations/org_new/people", { people: [] });
+    await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
+    expect(window.location.pathname).toBe("/org_1/teams");
+
+    await click(byText("New organization"));
+    expect(document.querySelector('[data-slot="dialog-popup"]')?.textContent).toContain("New organization");
+    await click(inDialog("Cancel"));
+    expect(document.querySelector('[data-slot="dialog-popup"]')).toBeNull();
+    expect(cloud.writes()).toEqual([]);
+
+    await click(byText("New organization"));
+    await type(document.querySelector<HTMLInputElement>("#org-name")!, "Globex");
+    await click(inDialog("Create organization"));
+    expect(cloud.writes().map((sent) => [sent.path, sent.body])).toEqual([["/v1/organizations", { name: "Globex" }]]);
+    expect(window.location.pathname).toBe("/org_new/teams");
+    expect(document.querySelector('[data-slot="dialog-popup"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Organization"]')?.textContent).toContain("Globex");
   });
 });

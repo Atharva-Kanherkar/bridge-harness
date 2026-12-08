@@ -58,7 +58,9 @@ function InviteDialog({ api, orgId, teams, onClose, onSent }: {
   return (
     <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogPopup>
+        {/* A flex column, as the popup is, so the panel's scroll area sizes to its content. */}
         <form
+          className="flex min-h-0 flex-col"
           onSubmit={(event) => {
             event.preventDefault();
             void submit();
