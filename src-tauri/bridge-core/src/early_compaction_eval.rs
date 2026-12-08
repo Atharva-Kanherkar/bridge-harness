@@ -214,7 +214,8 @@ impl World {
         let (model, native) = match case.harness.as_str() {
             "claude" => ("claude-haiku-5-5", NativeCompaction::WithFocus),
             "codex" => ("gpt-6.2-sol", NativeCompaction::WholeConversation),
-            _ => ("opencode-model", NativeCompaction::Unsupported),
+            "opencode" => ("opencode-model", NativeCompaction::WholeConversation),
+            _ => ("acp-model", NativeCompaction::Unsupported),
         };
         let tracker = Tracker::default();
         tracker.set_enabled(true);
@@ -319,7 +320,7 @@ impl World {
             model: step.model.clone().or_else(|| self.session.model.clone()),
             provider_session_id: Some(step.thread.clone().unwrap_or_else(|| self.launch.provider_session_id.clone())),
             used_tokens: step.used,
-            window_tokens: 200_000,
+            window_tokens: 1_000_000,
             source: step.source.clone().unwrap_or_else(|| default_source.to_owned()),
             created_at: self.now,
         });

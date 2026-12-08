@@ -7,7 +7,7 @@ import { SettingsGroup, SettingsRow, Switch } from "./kit";
  */
 export function EarlyCompactionSetting() {
   const { view, error, busy, set } = useEarlyCompaction();
-  return <SettingsGroup label="Context" note="Off by default">
+  return <SettingsGroup label="Context" note="On by default">
     <SettingsRow
       anchor="early-compaction"
       label="Early compaction"

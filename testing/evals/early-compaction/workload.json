@@ -102,43 +102,43 @@
       {
         "path": "data/part-04.txt",
         "seed": 4,
-        "lines": 700,
+        "lines": 2400,
         "wordsPerLine": 14
       },
       {
         "path": "data/part-05.txt",
         "seed": 5,
-        "lines": 700,
+        "lines": 2400,
         "wordsPerLine": 14
       },
       {
         "path": "data/part-06.txt",
         "seed": 6,
-        "lines": 700,
+        "lines": 2400,
         "wordsPerLine": 14
       },
       {
         "path": "data/part-07.txt",
         "seed": 7,
-        "lines": 700,
+        "lines": 2400,
         "wordsPerLine": 14
       },
       {
         "path": "data/part-08.txt",
         "seed": 8,
-        "lines": 700,
+        "lines": 2400,
         "wordsPerLine": 14
       },
       {
         "path": "data/part-09.txt",
         "seed": 9,
-        "lines": 700,
+        "lines": 2400,
         "wordsPerLine": 14
       },
       {
         "path": "data/part-10.txt",
         "seed": 10,
-        "lines": 700,
+        "lines": 2400,
         "wordsPerLine": 14
       }
     ]
@@ -203,31 +203,31 @@
     },
     {
       "phase": "grow",
-      "text": "Read the whole file data/part-04.txt in two parts: lines 1 to 350, then lines 351 to 700. Read each part in full. Do not use grep, wc, tail or a script on the file. Then append this line to NOTES.md: part-04 read, last word <the last word of line 700>. Reply with one short sentence."
+      "text": "Read the whole file data/part-04.txt in six parts of 400 lines: lines 1 to 400, 401 to 800, 801 to 1200, 1201 to 1600, 1601 to 2000, then 2001 to 2400. Read each part in full. Do not use grep, wc, tail or a script on the file. Then append this line to NOTES.md: part-04 read, last word <the last word of line 2400>. Reply with one short sentence."
     },
     {
       "phase": "grow",
-      "text": "Read the whole file data/part-05.txt in two parts: lines 1 to 350, then lines 351 to 700. Read each part in full. Do not use grep, wc, tail or a script on the file. Then append this line to NOTES.md: part-05 read, last word <the last word of line 700>. Reply with one short sentence."
+      "text": "Read the whole file data/part-05.txt in six parts of 400 lines: lines 1 to 400, 401 to 800, 801 to 1200, 1201 to 1600, 1601 to 2000, then 2001 to 2400. Read each part in full. Do not use grep, wc, tail or a script on the file. Then append this line to NOTES.md: part-05 read, last word <the last word of line 2400>. Reply with one short sentence."
     },
     {
       "phase": "grow",
-      "text": "Read the whole file data/part-06.txt in two parts: lines 1 to 350, then lines 351 to 700. Read each part in full. Do not use grep, wc, tail or a script on the file. Then append this line to NOTES.md: part-06 read, last word <the last word of line 700>. Reply with one short sentence."
+      "text": "Read the whole file data/part-06.txt in six parts of 400 lines: lines 1 to 400, 401 to 800, 801 to 1200, 1201 to 1600, 1601 to 2000, then 2001 to 2400. Read each part in full. Do not use grep, wc, tail or a script on the file. Then append this line to NOTES.md: part-06 read, last word <the last word of line 2400>. Reply with one short sentence."
     },
     {
       "phase": "grow",
-      "text": "Read the whole file data/part-07.txt in two parts: lines 1 to 350, then lines 351 to 700. Read each part in full. Do not use grep, wc, tail or a script on the file. Then append this line to NOTES.md: part-07 read, last word <the last word of line 700>. Reply with one short sentence."
+      "text": "Read the whole file data/part-07.txt in six parts of 400 lines: lines 1 to 400, 401 to 800, 801 to 1200, 1201 to 1600, 1601 to 2000, then 2001 to 2400. Read each part in full. Do not use grep, wc, tail or a script on the file. Then append this line to NOTES.md: part-07 read, last word <the last word of line 2400>. Reply with one short sentence."
     },
     {
       "phase": "grow",
-      "text": "Read the whole file data/part-08.txt in two parts: lines 1 to 350, then lines 351 to 700. Read each part in full. Do not use grep, wc, tail or a script on the file. Then append this line to NOTES.md: part-08 read, last word <the last word of line 700>. Reply with one short sentence."
+      "text": "Read the whole file data/part-08.txt in six parts of 400 lines: lines 1 to 400, 401 to 800, 801 to 1200, 1201 to 1600, 1601 to 2000, then 2001 to 2400. Read each part in full. Do not use grep, wc, tail or a script on the file. Then append this line to NOTES.md: part-08 read, last word <the last word of line 2400>. Reply with one short sentence."
     },
     {
       "phase": "grow",
-      "text": "Read the whole file data/part-09.txt in two parts: lines 1 to 350, then lines 351 to 700. Read each part in full. Do not use grep, wc, tail or a script on the file. Then append this line to NOTES.md: part-09 read, last word <the last word of line 700>. Reply with one short sentence."
+      "text": "Read the whole file data/part-09.txt in six parts of 400 lines: lines 1 to 400, 401 to 800, 801 to 1200, 1201 to 1600, 1601 to 2000, then 2001 to 2400. Read each part in full. Do not use grep, wc, tail or a script on the file. Then append this line to NOTES.md: part-09 read, last word <the last word of line 2400>. Reply with one short sentence."
     },
     {
       "phase": "grow",
-      "text": "Read the whole file data/part-10.txt in two parts: lines 1 to 350, then lines 351 to 700. Read each part in full. Do not use grep, wc, tail or a script on the file. Then append this line to NOTES.md: part-10 read, last word <the last word of line 700>. Reply with one short sentence."
+      "text": "Read the whole file data/part-10.txt in six parts of 400 lines: lines 1 to 400, 401 to 800, 801 to 1200, 1201 to 1600, 1601 to 2000, then 2001 to 2400. Read each part in full. Do not use grep, wc, tail or a script on the file. Then append this line to NOTES.md: part-10 read, last word <the last word of line 2400>. Reply with one short sentence."
     },
     {
       "phase": "recall",

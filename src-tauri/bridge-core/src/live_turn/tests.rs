@@ -2312,15 +2312,15 @@ fn an_early_fire_on_codex_sends_thread_compact_start() -> TestResult {
 }
 
 #[test]
-fn an_opencode_chat_is_never_fired() -> TestResult {
+fn an_opencode_turn_gives_a_due_mark_and_fires_only_on_a_bound_reading() -> TestResult {
     let world = World::new()?;
     world.switch(true)?;
     world.turn(OPENCODE_CHAT, LARGE)?;
-    assert!(world.mark(OPENCODE_CHAT).is_none(), "an OpenCode turn gave a due mark");
+    assert!(world.mark(OPENCODE_CHAT).is_some(), "the rule has no harness list, so each harness gets a mark");
+    // A mark with no turn id binds no reading, so nothing is sent.
     world.inject_mark(OPENCODE_CHAT, "opencode")?;
     world.fire();
     assert!(world.compacts(OPENCODE_CHAT).is_empty() && world.attempts(OPENCODE_CHAT)?.is_empty());
-    assert!(world.mark(OPENCODE_CHAT).is_none(), "harness_not_allowed drops the mark");
     Ok(())
 }
 

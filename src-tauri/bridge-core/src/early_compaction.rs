@@ -1,5 +1,6 @@
-//! Early native compaction: Bridge asks a top-level direct Claude or Codex
-//! chat to compact its own window at an idle turn boundary.
+//! Early native compaction: Bridge asks a top-level direct chat to compact
+//! its own window at an idle turn boundary. It covers each harness whose
+//! runtime reports native compaction.
 //!
 //! This file holds the pure rule and the memory of the trigger. The rule
 //! reads no file, no clock and no database. Each input comes in as a value,
@@ -19,9 +20,15 @@ use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::adapters::NativeCompaction;
 
-/// A bound window reading at or above this count fires. Provisional: the
-/// live eval and a ledger query set the final value.
-pub const THRESHOLD_TOKENS: i64 = 100_000;
+/// A bound window reading at or above this count fires. It is one token
+/// count for each model, so its share of the window differs: 30% of a
+/// 1,000,000 window, about 63% of 475,000 and 75% of 400,000. A window below
+/// it never fires, and the compaction of the harness covers that model.
+///
+/// From 30 days of the usage ledger: a Claude turn cost 0.97 USD below
+/// 100,000 tokens, about 1.85 USD from 100,000 to 400,000, 2.67 USD from
+/// 400,000 to 700,000 and 5.29 USD above that.
+pub const THRESHOLD_TOKENS: i64 = 300_000;
 /// A mark younger than this waits. The Claude reading comes after the turn
 /// end, and a person who types again soon wins.
 pub const IDLE_DELAY: Duration = Duration::from_secs(20);
@@ -35,9 +42,6 @@ pub const SETTLE_LIMIT: Duration = Duration::from_secs(300);
 pub const NEXT_READING_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// The open tool scan reads at most this many entries, newest first.
 pub const TOOL_SCAN_CAP: usize = 2_000;
-/// The harnesses of version 1. OpenCode and each other harness get a
-/// suppression, never a dispatch.
-pub const HARNESSES: [&str; 2] = ["claude", "codex"];
 
 // The idle release must not stop the process of a chat while its mark is
 // still warm.
@@ -296,10 +300,6 @@ pub struct Inputs {
     pub snapshot: Snapshot,
 }
 
-fn harness_allowed(harness: &str) -> bool {
-    HARNESSES.contains(&harness)
-}
-
 fn span(limit: Duration) -> TimeDelta {
     TimeDelta::from_std(limit).unwrap_or(TimeDelta::MAX)
 }
@@ -321,7 +321,7 @@ fn launch_is_current(mark: &DueMark, session: &SessionRow) -> bool {
 /// and the first match wins.
 pub mod rule {
     use super::{
-        harness_allowed, launch_is_current, parse_time, span, DueMark, Inputs, LaunchStop,
+        launch_is_current, parse_time, span, DueMark, Inputs, LaunchStop,
         MemoryInputs, Probe, Reading, SessionRow, CLAUDE_READING_SOURCE, DIRECT_KIND,
         IDLE_DELAY, IDLE_STATUSES, THRESHOLD_TOKENS, WARM_LIMIT,
     };
@@ -331,7 +331,6 @@ pub mod rule {
     pub enum Suppression {
         Disabled,
         OptedOut,
-        HarnessNotAllowed,
         NotDirect,
         HasParent,
         Unsupported,
@@ -354,10 +353,9 @@ pub mod rule {
     }
 
     /// The suppressions in the order of the checks.
-    pub const ORDER: [Suppression; 22] = [
+    pub const ORDER: [Suppression; 21] = [
         Suppression::Disabled,
         Suppression::OptedOut,
-        Suppression::HarnessNotAllowed,
         Suppression::NotDirect,
         Suppression::HasParent,
         Suppression::Unsupported,
@@ -379,9 +377,10 @@ pub mod rule {
         Suppression::BelowThreshold,
     ];
 
-    /// The suppressions that tell whether the rule covers a chat at all.
-    const SCOPE: [Suppression; 3] = [
-        Suppression::HarnessNotAllowed,
+    /// The suppressions that tell whether the rule covers a chat at all. The
+    /// harness is not one of them: the runtime of the chat tells whether it
+    /// can compact, and [`Suppression::Unsupported`] holds when it cannot.
+    const SCOPE: [Suppression; 2] = [
         Suppression::NotDirect,
         Suppression::HasParent,
     ];
@@ -400,7 +399,6 @@ pub mod rule {
             match self {
                 Self::Disabled => "disabled",
                 Self::OptedOut => "opted_out",
-                Self::HarnessNotAllowed => "harness_not_allowed",
                 Self::NotDirect => "not_direct",
                 Self::HasParent => "has_parent",
                 Self::Unsupported => "unsupported",
@@ -437,7 +435,6 @@ pub mod rule {
                 | Self::NoReading => MarkEffect::Keep,
                 Self::Disabled
                 | Self::OptedOut
-                | Self::HarnessNotAllowed
                 | Self::NotDirect
                 | Self::HasParent
                 | Self::Unsupported
@@ -510,7 +507,6 @@ pub mod rule {
 
     fn scope_holds(suppression: Suppression, session: &SessionRow) -> bool {
         match suppression {
-            Suppression::HarnessNotAllowed => !harness_allowed(&session.harness),
             Suppression::NotDirect => session.kind != DIRECT_KIND,
             Suppression::HasParent => session.parent_session_id.is_some() || session.depth > 0,
             _ => false,
@@ -541,9 +537,10 @@ pub mod rule {
 
     /// Bind the latest reading to the mark. Its thread, harness and model
     /// equal the current values of the session and of the mark. It is not
-    /// older than the launch, and its turn matches. Codex matches by turn
-    /// id. A Claude reading has no turn id, so it matches by its source and
-    /// a time at or after the turn end.
+    /// older than the launch, and its turn matches. A Claude reading has no
+    /// turn id, so it matches by its source and a time at or after the turn
+    /// end. Each other harness matches by turn id. A reading above its own
+    /// window is an estimate that went wrong, so it never binds.
     pub fn bind(mark: &DueMark, session: &SessionRow, reading: Option<&Reading>) -> Binding {
         let Some(reading) = reading else {
             return Binding::NoReading;
@@ -559,18 +556,18 @@ pub mod rule {
             && reading.model == session.model;
         let in_launch =
             parse_time(&launch.started_at).is_some_and(|started| reading.created_at >= started);
-        if !same_window || !in_launch {
+        let within_window = reading.used_tokens <= reading.window_tokens;
+        if !same_window || !in_launch || !within_window {
             return Binding::Mismatch;
         }
         let after_turn_end = reading.created_at >= mark.completed_at;
         let turn_matches = match mark.harness.as_str() {
-            "codex" => reading.turn_id.is_some() && reading.turn_id == mark.turn_id,
             "claude" => {
                 reading.source == CLAUDE_READING_SOURCE
                     && reading.turn_id.is_none()
                     && after_turn_end
             }
-            _ => false,
+            _ => reading.turn_id.is_some() && reading.turn_id == mark.turn_id,
         };
         if turn_matches {
             Binding::Bound
@@ -585,7 +582,6 @@ pub mod rule {
         let age = memory.now.signed_duration_since(memory.mark.completed_at);
         match suppression {
             Suppression::Disabled => !memory.enabled,
-            Suppression::HarnessNotAllowed => !harness_allowed(&memory.mark.harness),
             Suppression::LaunchMismatch => memory.mark.launch.is_none(),
             Suppression::LaunchAttemptFailed => memory.launch_stop == Some(LaunchStop::Failed),
             Suppression::LaunchAttemptIneffective => {
@@ -619,9 +615,7 @@ pub mod rule {
         match suppression {
             Suppression::Disabled => !snapshot.enabled,
             Suppression::OptedOut => snapshot.opted_out,
-            Suppression::HarnessNotAllowed | Suppression::NotDirect | Suppression::HasParent => {
-                scope_holds(suppression, session)
-            }
+            Suppression::NotDirect | Suppression::HasParent => scope_holds(suppression, session),
             Suppression::Unsupported => !snapshot.native_compaction.is_supported(),
             Suppression::NoRuntime => !snapshot.has_runtime,
             Suppression::LaunchMismatch => !launch_is_current(mark, session),
@@ -872,7 +866,6 @@ impl Tracker {
             && !frame.turn_failed
             && frame.direct
             && frame.depth == 0
-            && harness_allowed(frame.harness)
             && !frame.checkpoint_turn
             && !frame.prompt_control
             && !compaction_end;

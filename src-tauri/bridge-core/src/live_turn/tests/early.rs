@@ -29,7 +29,7 @@ const OPENCODE_THREAD: &str = "opencode-thread-1";
 /// The chats that the rule can fire on.
 pub(super) const FIRING_CHATS: [&str; 2] = [CLAUDE_CHAT, CODEX_CHAT];
 /// Above `THRESHOLD_TOKENS`, so a bound reading fires.
-pub(super) const LARGE: u64 = 150_000;
+pub(super) const LARGE: u64 = 350_000;
 /// The window that a compaction leaves, below the threshold.
 pub(super) const SMALL: u64 = 35_752;
 /// The figures of the Claude boundary in these frames.

@@ -822,7 +822,7 @@ describe("BridgeSidebar chat menu early compaction", () => {
     expect(optOut()?.textContent).toContain("Compact early");
     expect(optOut()?.textContent).toContain("context smaller at an idle turn end");
     expect(optOut()?.textContent).toContain("Clear the tick to keep this chat out.");
-    expect(optOut()?.textContent, "the item shows only while the switch is on").not.toContain("Off by default");
+    expect(optOut()?.textContent, "the item shows only while the switch is on").not.toContain("On by default");
 
     act(() => optOut()!.click()); await settle();
     expect(optOut()?.getAttribute("aria-checked")).toBe("false");
@@ -857,7 +857,6 @@ describe("BridgeSidebar chat menu early compaction", () => {
   it("the host decides which chat gets the opt-out", async () => {
     await bridgeApi.saveEarlyCompactionSettings(null, true);
     const outside = [
-      await mockChat("opencode", "OpenCode chat"),
       session("session-2", { title: "Orchestrator", harness: "codex", kind: "orchestrator", status: "ready" }),
       session("session-1w2", { title: "Worker", harness: "codex", kind: "worker", parentSessionId: "session-1", depth: 1, status: "ready" }),
       session("chat-unknown", { title: "Unknown chat", harness: "claude", kind: "direct", status: "ready" }),
@@ -888,7 +887,7 @@ describe("BridgeSidebar chat menu early compaction", () => {
     const codex = await mockChat("codex", "Codex chat");
     const opencode = await mockChat("opencode", "OpenCode chat");
     const cases: Array<[string, boolean]> = [
-      [claude.id, true], [codex.id, true], [opencode.id, false], ["session-2", false], ["session-1w", false], ["chat-unknown", false],
+      [claude.id, true], [codex.id, true], [opencode.id, true], ["session-2", false], ["session-1w", false], ["chat-unknown", false],
     ];
     for (const [id, eligible] of cases) {
       expect((await bridgeApi.earlyCompactionSettings(id)).sessionEligible, id).toBe(eligible);
