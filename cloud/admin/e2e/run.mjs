@@ -210,7 +210,8 @@ async function main() {
       await settled(page);
     }
 
-    // A member sees the admins-only page and nothing else, in both themes.
+    // A member who runs no organization is offered to create one, and the page asks for nothing else.
+    // In the second theme she creates it and lands on it.
     for (const scheme of ['light', 'dark']) {
       const { context, page } = await open(scheme);
       const calls = [];
@@ -218,10 +219,30 @@ async function main() {
         if (new URL(request.url()).origin === API && request.method() !== 'OPTIONS') calls.push(`${request.method()} ${new URL(request.url()).pathname}`);
       });
       await signIn(page, 'Dee');
-      check((await page.locator('h1').textContent()) === 'This console is for organization admins', `a member sees the admins-only page (${scheme})`);
-      check(JSON.stringify(calls) === JSON.stringify(['POST /v1/devices', 'GET /v1/me']), `a member's console asks for nothing else (${calls.join(', ')})`);
-      await axe(page, `admins-only (${scheme})`);
-      await csp(page, `admins-only (${scheme})`);
+      check((await page.locator('h1').textContent()) === 'Create an organization', `a member is offered to create an organization (${scheme})`);
+      check((await page.locator('main').textContent()).includes('You already belong to Acme.'), `the create page names the organization she is in (${scheme})`);
+      check(JSON.stringify(calls) === JSON.stringify(['POST /v1/devices', 'GET /v1/me']), `the create page asks for nothing else (${calls.join(', ')})`);
+      await axe(page, `create organization (${scheme})`);
+      await csp(page, `create organization (${scheme})`);
+      await page.screenshot({ path: join(OUT, `create-org-${scheme}.png`), fullPage: true });
+      if (scheme === 'dark') {
+        await page.getByLabel('Organization name').fill('  Dee Labs  ');
+        const created = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/v1/organizations'));
+        await page.getByRole('button', { name: 'Create organization' }).click();
+        const response = await created;
+        check(response.status() === 201, 'creating an organization answered 201');
+        check(response.request().postData() === '{"name":"Dee Labs"}', 'the request carries only the trimmed name');
+        const newOrg = (await response.json()).organization.id;
+        await page.waitForURL(`${CONSOLE}/${newOrg}/teams`);
+        await page.getByRole('heading', { level: 1, name: 'Teams' }).waitFor();
+        await settled(page);
+        check((await page.locator('header').textContent()).includes('Dee Labs'), 'the new organization opens with its name in the header');
+        await page.getByRole('navigation', { name: 'Console' }).getByRole('link', { name: 'People', exact: true }).click();
+        await page.getByRole('heading', { level: 1, name: 'People' }).waitFor();
+        await settled(page);
+        check((await page.locator('main').textContent()).includes('dee@acme.test'), 'People lists the creator');
+        await page.screenshot({ path: join(OUT, 'create-org-created-dark.png'), fullPage: true });
+      }
       await context.close();
     }
 
@@ -308,6 +329,41 @@ async function main() {
       await page.screenshot({ path: join(OUT, 'teams-dark.png'), fullPage: true });
       await visit(page, 'policy', 'Policy');
       await page.screenshot({ path: join(OUT, 'policy-dark.png'), fullPage: true });
+
+      // The invite dialog, for comparison with the new organization dialog's layout.
+      await visit(page, 'people', 'People');
+      await page.getByRole('button', { name: 'Invite', exact: true }).click();
+      await page.getByRole('dialog').waitFor();
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: join(OUT, 'invite-dialog-dark.png') });
+      await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+      await page.getByRole('dialog').waitFor({ state: 'detached' });
+
+      // The new team dialog uses the same form layout.
+      await visit(page, 'teams', 'Teams');
+      await page.getByRole('button', { name: 'New team', exact: true }).click();
+      await page.getByRole('dialog').waitFor();
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: join(OUT, 'team-dialog-dark.png') });
+      await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+      await page.getByRole('dialog').waitFor({ state: 'detached' });
+
+      // An owner starts a second organization from the header and the picker offers both.
+      await page.getByRole('button', { name: 'New organization' }).click();
+      const newDialog = page.getByRole('dialog');
+      await newDialog.waitFor();
+      await page.waitForTimeout(400);
+      await axe(page, 'new organization dialog (dark)');
+      await page.screenshot({ path: join(OUT, 'new-org-dialog-dark.png') });
+      await newDialog.getByLabel('Organization name').fill('Globex');
+      const second = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/v1/organizations'));
+      await newDialog.getByRole('button', { name: 'Create organization' }).click();
+      const secondOrg = (await (await second).json()).organization.id;
+      await page.waitForURL(`${CONSOLE}/${secondOrg}/teams`);
+      await settled(page);
+      const pickerText = await page.getByRole('combobox', { name: 'Organization' }).textContent();
+      await page.screenshot({ path: join(OUT, 'new-org-created-dark.png'), fullPage: true });
+      check(pickerText.includes('Globex'), `the picker switches to the new organization (${pickerText})`);
 
       // Sign out: the console's device is revoked, and the page waits for the person.
       const consoleDevice = await page.evaluate(() => JSON.parse(sessionStorage.getItem('bridge-admin-device') ?? '{}').id);
