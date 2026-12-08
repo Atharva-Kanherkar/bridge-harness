@@ -5,6 +5,7 @@
  */
 export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "organization.create": "Created the organization",
+  "organization.rename": "Renamed the organization",
   "team.create": "Created a team",
   "team.update": "Changed a team's sharing rule",
   "team.rename": "Renamed a team",
@@ -15,6 +16,8 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "membership.role_change": "Changed a role",
   "membership.leave": "Left",
   "invitation.create": "Invited someone",
+  "invitation.resend": "Sent an invitation again",
+  "invitation.revoke": "Cancelled an invitation",
   "records.push": "Changed records",
   "record.share": "Shared a rule with a team",
   "record.lock": "Locked a rule",

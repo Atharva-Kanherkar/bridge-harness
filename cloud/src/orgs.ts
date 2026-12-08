@@ -1,11 +1,14 @@
 import {
   acceptPendingInvite,
+  addMembership,
+  auditInviteResent,
   auditStatement,
   changeMembershipRole,
   countMembers,
   countOrgOwners,
   createOrganization,
   createTeamChecked,
+  dropPendingInvite,
   ensurePerson,
   getMemberRole,
   getMembershipSource,
@@ -27,10 +30,12 @@ import {
   parsePolicy,
   recordPendingInvite,
   removeMembership,
+  renameOrganization,
   updateTeam,
   type Actor,
   type OrgAccess,
   type OwnerAccess,
+  type PendingInvite,
   type Role,
 } from "./directory";
 import type { Env } from "./env";
@@ -38,8 +43,10 @@ import { policyRefusal, policyRestricts, publicPolicy, samePolicy, teamShareNeed
 import { badRequest, HttpError, json, notFound } from "./http";
 import type { Context } from "./routes";
 import {
+  INVITATION_ID,
   ORG_ID,
   OWNER_ID,
+  parseAddTeamMemberInput,
   parseAdminPortalInput,
   parseCascadeQuery,
   parseChangeRoleInput,
@@ -57,6 +64,10 @@ import {
 import {
   createWorkosOrgMembership,
   createWorkosOrganization,
+  renameWorkosOrganization,
+  resendWorkosInvitation,
+  revokeWorkosInvitation,
+  workosInvitationState,
   deleteWorkosOrgMembership,
   generateWorkosPortalLink,
   listWorkosOrgMemberships,
@@ -844,4 +855,166 @@ export async function signInStatusHandler(ctx: Context): Promise<Response> {
     directories = synced.status === "fulfilled" ? synced.value : null;
   }
   return json(200, { domains, connections, directories });
+}
+
+/** PATCH /v1/organizations/:org_id: rename, in WorkOS first, whose invitation emails carry the name. */
+export async function renameOrgHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const access = await requireOrgAccess(ctx);
+  requireOrgAdmin(access.role);
+  const { name } = parseCreateOrgInput(await readJson(ctx.request));
+  if (access.org.workos_organization_id) {
+    await renameWorkosOrganization(ctx.env, access.org.workos_organization_id, name);
+  }
+  if (!(await renameOrganization(ctx.env.DB, { orgId: access.org.id, name }, actorOf(ctx), iso(ctx.now)))) {
+    throw notFound();
+  }
+  return json(200, { organization: { id: access.org.id, name } });
+}
+
+const notInOrg = () =>
+  new HttpError(400, "not_in_organization", "Only people in the organization can join its teams.");
+
+/**
+ * POST /v1/organizations/:org_id/teams/:team_owner_id/members: someone
+ * already in the organization joins one of its teams. Whoever can write the
+ * team may add to it, as they may change roles in it and remove from it.
+ */
+export async function addTeamMemberHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const orgAccess = await requireOrgAccess(ctx);
+  const teamOwnerId = ctx.params[1] ?? "";
+  if (!OWNER_ID.test(teamOwnerId)) throw notFound();
+  const teamAccess = await ownerAccess(ctx.env.DB, ctx.caller.personId, teamOwnerId);
+  if (!teamAccess || teamAccess.owner.kind !== "team" || teamAccess.owner.org_id !== orgAccess.org.id) {
+    throw notFound();
+  }
+  if (!teamAccess.canWrite) throw new HttpError(403, "role_required");
+  if (await isDirectoryTeam(ctx.env.DB, teamOwnerId)) throw directoryTeam();
+
+  const input = parseAddTeamMemberInput(await readJson(ctx.request));
+  if (!(await getMemberRole(ctx.env.DB, orgAccess.orgOwnerId, input.person_id))) throw notInOrg();
+  if (await getMemberRole(ctx.env.DB, teamOwnerId, input.person_id)) throw new HttpError(409, "already_member");
+
+  const added = await addMembership(
+    ctx.env.DB,
+    { ownerId: teamOwnerId, personId: input.person_id, role: input.role, source: "manual" },
+    actorOf(ctx),
+    iso(ctx.now),
+  );
+  if (!added) {
+    // They left the organization, or joined the team, since the checks.
+    if (await getMemberRole(ctx.env.DB, teamOwnerId, input.person_id)) throw new HttpError(409, "already_member");
+    throw notInOrg();
+  }
+  return json(201, { member: { owner_id: teamOwnerId, person_id: input.person_id, role: input.role } });
+}
+
+/** GET /v1/organizations/:org_id/invitations: the pending ones, newest first. */
+export async function listInvitationsHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const access = await requireOrgAdminView(ctx);
+  const teams = new Map(
+    (await listOrgTeams(ctx.env.DB, access.org.id, access.org.policy)).map((team) => [team.id, team.name]),
+  );
+  const invitations = (access.org.policy.pending_invites ?? [])
+    .map((invite) => {
+      const teamName = invite.team_owner_id ? (teams.get(invite.team_owner_id) ?? null) : null;
+      return {
+        id: invite.invitation_id,
+        email: invite.email,
+        role: invite.role,
+        team_owner_id: teamName === null ? null : invite.team_owner_id,
+        team_name: teamName,
+        team_role: teamName === null ? null : invite.team_role,
+        invited_by: invite.invited_by,
+        created_at: invite.created_at,
+      };
+    })
+    .toSorted((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
+  return json(200, { invitations });
+}
+
+/** The pending invitation in the path, for an org owner or org admin. */
+async function requirePendingInvite(ctx: Context): Promise<{ access: OrgAccess; invite: PendingInvite; workosOrgId: string }> {
+  const access = await requireOrgAccess(ctx);
+  requireOrgAdmin(access.role);
+  const invitationId = ctx.params[1] ?? "";
+  const invite = INVITATION_ID.test(invitationId)
+    ? access.org.policy.pending_invites?.find((item) => item.invitation_id === invitationId)
+    : undefined;
+  if (!invite) throw new HttpError(404, "invitation_not_found");
+  const workosOrgId = access.org.workos_organization_id;
+  if (!workosOrgId) throw new HttpError(503, "workos_unavailable");
+  return { access, invite, workosOrgId };
+}
+
+/** What WorkOS says of an invitation it just refused to act on; null when it cannot say. */
+async function refusedInviteState(ctx: Context, invitationId: string, workosOrgId: string): Promise<string | null> {
+  try {
+    return await workosInvitationState(ctx.env, invitationId, workosOrgId);
+  } catch {
+    return null;
+  }
+}
+
+const inviteAccepted = () =>
+  new HttpError(409, "invitation_accepted", "They already accepted. They join the next time they open Bridge.");
+
+/** DELETE /v1/organizations/:org_id/invitations/:invitation_id */
+export async function revokeInvitationHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const { access, invite, workosOrgId } = await requirePendingInvite(ctx);
+  try {
+    await revokeWorkosInvitation(ctx.env, invite.invitation_id);
+  } catch (failure) {
+    const state = await refusedInviteState(ctx, invite.invitation_id, workosOrgId);
+    // Accepted: it stays pending, so their next sign-in still lets them in.
+    if (state === "accepted") throw inviteAccepted();
+    if (state !== "revoked" && state !== "expired") throw failure;
+  }
+  await dropPendingInvite(
+    ctx.env.DB,
+    { orgId: access.org.id, invitationId: invite.invitation_id, action: "invitation.revoke" },
+    actorOf(ctx),
+    iso(ctx.now),
+  );
+  return json(200, { revoked: true, invitation_id: invite.invitation_id });
+}
+
+/**
+ * POST /v1/organizations/:org_id/invitations/:invitation_id/resend. WorkOS
+ * only resends a pending invitation, so an expired one is replaced by a new
+ * one with the same role and team.
+ */
+export async function resendInvitationHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const { access, invite, workosOrgId } = await requirePendingInvite(ctx);
+  const now = iso(ctx.now);
+  try {
+    await resendWorkosInvitation(ctx.env, invite.invitation_id);
+  } catch (failure) {
+    const state = await refusedInviteState(ctx, invite.invitation_id, workosOrgId);
+    if (state === "accepted") throw inviteAccepted();
+    if (state === "revoked") {
+      await dropPendingInvite(ctx.env.DB, { orgId: access.org.id, invitationId: invite.invitation_id, action: null }, actorOf(ctx), now);
+      throw new HttpError(404, "invitation_not_found");
+    }
+    if (state !== "expired") throw failure;
+    const fresh = await sendWorkosInvitation(ctx.env, {
+      email: invite.email,
+      organizationId: workosOrgId,
+      inviterUserId: ctx.caller.personId,
+    });
+    // Same email and team: this replaces the expired entry.
+    await recordPendingInvite(
+      ctx.env.DB,
+      { orgId: access.org.id, invite: { ...invite, invitation_id: fresh.id, invited_by: ctx.caller.personId, created_at: now } },
+      actorOf(ctx),
+      now,
+    );
+    return json(200, { invitation: { id: fresh.id, email: invite.email } });
+  }
+  await auditInviteResent(ctx.env.DB, access.org.id, invite.invitation_id, actorOf(ctx), now);
+  return json(200, { invitation: { id: invite.invitation_id, email: invite.email } });
 }

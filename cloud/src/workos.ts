@@ -42,7 +42,7 @@ function apiKey(env: Env): string {
 
 async function workosRequest(
   env: Env,
-  method: "GET" | "POST" | "DELETE",
+  method: "GET" | "POST" | "PUT" | "DELETE",
   path: string,
   body?: Record<string, unknown>,
 ): Promise<Response> {
@@ -116,6 +116,32 @@ export async function sendWorkosInvitation(
     accept_invitation_url:
       typeof data.accept_invitation_url === "string" ? data.accept_invitation_url : null,
   };
+}
+
+/** Rename the WorkOS organization, whose name its invitation emails carry. */
+export async function renameWorkosOrganization(env: Env, organizationId: string, name: string): Promise<void> {
+  await workosRequest(env, "PUT", `/organizations/${encodeURIComponent(organizationId)}`, { name });
+}
+
+/** Where an invitation stands in WorkOS: `pending`, `accepted`, `expired` or `revoked`. */
+export async function workosInvitationState(
+  env: Env,
+  invitationId: string,
+  organizationId: string,
+): Promise<string | null> {
+  const response = await workosRequest(env, "GET", `/user_management/invitations/${encodeURIComponent(invitationId)}`);
+  const data = (await response.json()) as Record<string, unknown>;
+  if (data.id !== invitationId || data.organization_id !== organizationId) return null;
+  return typeof data.state === "string" ? data.state : null;
+}
+
+export async function revokeWorkosInvitation(env: Env, invitationId: string): Promise<void> {
+  await workosRequest(env, "POST", `/user_management/invitations/${encodeURIComponent(invitationId)}/revoke`);
+}
+
+/** Send a pending invitation's email again. WorkOS refuses one that is not pending. */
+export async function resendWorkosInvitation(env: Env, invitationId: string): Promise<void> {
+  await workosRequest(env, "POST", `/user_management/invitations/${encodeURIComponent(invitationId)}/resend`);
 }
 
 export async function workosInvitationAcceptedBy(
