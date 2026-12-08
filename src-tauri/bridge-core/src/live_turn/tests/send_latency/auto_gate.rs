@@ -56,8 +56,9 @@ fn approving_the_plan_starts_the_run_and_nothing_starts_before_it() -> TestResul
             prompt.contains(goal.trim()),
             "the run prompt lost part of the goal: {prompt}"
         );
-        assert!(prompt.contains("Evidence requests"));
-        assert!(prompt.contains(".bridge/evidence/manifest.json"));
+        // A host run is not told about the sandbox's evidence manifest.
+        assert!(prompt.contains("Verification checklist"));
+        assert!(!prompt.contains(".bridge/evidence/manifest.json"));
     }
     // A second approval finds a running chat and starts nothing more.
     assert!(api::approve_auto_plan(&fixture.core, &session, &plan_id).is_err());
