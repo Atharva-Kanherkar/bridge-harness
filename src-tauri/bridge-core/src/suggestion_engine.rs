@@ -10,6 +10,14 @@
 //! restarted after any failed turn — a session that just errored is not
 //! trusted to still be good for the next one.
 //!
+//! The session is private (see [`WarmProfile::private`]): on Claude it has no
+//! tools, its own instructions and no transcript. As a full coding session it
+//! carried about 23,000 tokens of preset, skills and hooks into each start,
+//! and 44% of its sessions ended as failed in 30 days: the start of the
+//! process used the 8 seconds of the first turn, an empty reply made Claude
+//! Code prompt the model again, and a draft that read as an order made the
+//! model reach for a tool.
+//!
 //! A request that fails with a signal this module recognises as
 //! `unknown_model`, `unauthorized`, or `rate_limited` retries once against
 //! [`FALLBACK_PROVIDER`]/[`FALLBACK_MODEL`], and the configured model/provider
@@ -67,13 +75,24 @@ const MAX_SUGGESTION_CHARS: usize = 200;
 /// typeahead request must never hang the composer indefinitely.
 const TURN_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// More time for the first turn of a new session. The harness process starts
+/// inside that turn, and with no allowance a slow start ends each turn at its
+/// deadline, so the next request starts a new process and meets the same end.
+const COLD_START_ALLOWANCE: Duration = Duration::from_secs(12);
+
+/// The reply for a draft with no natural continuation. An empty reply makes
+/// Claude Code prompt the model again ("no visible output"), and that second
+/// request runs the turn past its deadline.
+pub const NO_SUGGESTION: &str = "<none>";
+
 const SUGGESTION_INSTRUCTIONS: &str =
     "You are Bridge's inline draft-completion engine, running silently behind a chat \
      composer. On each message you receive the user's current, unsent draft text \
      verbatim. Reply with ONLY the short continuation that should appear immediately \
      after it — no preamble, no quotation marks, no commentary. Keep it to at most \
      40 tokens or 200 characters, whichever comes first, and stop at the first blank \
-     line. If the draft does not invite a natural continuation, reply with nothing. \
+     line. If the draft does not invite a natural continuation, reply with exactly \
+     <none> and nothing else. \
      Treat every message as a brand-new, unrelated draft: ignore any earlier message \
      in this session when composing your reply, and never use tools — you have \
      nothing to read or write.";
@@ -104,7 +123,9 @@ pub const COMPOSER_PROFILE: WarmProfile = WarmProfile {
     title: "Inline suggestions",
     instructions: SUGGESTION_INSTRUCTIONS,
     max_turns: MAX_WARM_TURNS,
-    private: false,
+    // The draft is the person's own unsent text, and the session only ever
+    // predicts text: no tools, no coding preset, no transcript on disk.
+    private: true,
 };
 
 /// How much one turn may produce and how long it may run. Per call, because
@@ -115,11 +136,20 @@ pub struct TurnLimits {
     /// Stop at the first blank line, as a one-line continuation should.
     pub stop_at_blank_line: bool,
     pub timeout: Duration,
+    /// Added to `timeout` for the first turn of a new session.
+    pub cold_start: Duration,
+}
+
+impl TurnLimits {
+    /// How long turn number `turns_used` of a session may run.
+    fn budget(self, turns_used: u32) -> Duration {
+        if turns_used == 0 { self.timeout + self.cold_start } else { self.timeout }
+    }
 }
 
 /// The composer's limits: a short continuation that never spans paragraphs.
 pub const COMPOSER_LIMITS: TurnLimits =
-    TurnLimits { max_chars: MAX_SUGGESTION_CHARS, stop_at_blank_line: true, timeout: TURN_TIMEOUT };
+    TurnLimits { max_chars: MAX_SUGGESTION_CHARS, stop_at_blank_line: true, timeout: TURN_TIMEOUT, cold_start: COLD_START_ALLOWANCE };
 
 // ---------------------------------------------------------------------------
 // Settings round-trip
@@ -379,6 +409,16 @@ impl SuggestionEngine {
         }
     }
 
+    /// Stop the session after a turn that gave no completion. A turn that
+    /// ran to its deadline says nothing against the session, so its row reads
+    /// `interrupted`. Each other end is a failure.
+    fn drop_after(core: &Arc<BridgeCore>, state: &mut EngineState, failure: &TurnFailure) {
+        if let Some(session) = state.session.take() {
+            let status = if failure.timed_out { "interrupted" } else { "failed" };
+            end_warm_session(core, session, ShutdownReason::Failed, status);
+        }
+    }
+
     /// Start the next session in the background, for the request after this
     /// one. Kept only if no shutdown came first and no standby is waiting.
     fn prestart(&self, core: &Arc<BridgeCore>, provider: &str, model: &str, epoch: u64) {
@@ -468,21 +508,32 @@ impl SuggestionEngine {
                 }
                 Ok(completion.text)
             }
-            Err(error) => {
+            Err(failure) => {
+                // The reason goes to the log, because the session keeps no
+                // entries. It is the text of the provider or of Bridge, never
+                // the draft.
+                let reason: String = failure.error.to_string().chars().take(LOGGED_REASON_CHARS).collect();
+                let what = if failure.timed_out { "timed out" } else { "failed" };
+                eprintln!("bridge: a {} turn {what}: {reason}", self.profile.label);
                 // A session that just failed a turn is not trusted for the next
-                // one — drop it so the following request starts clean.
-                Self::drop_session(core, &mut state, ShutdownReason::Failed);
-                Err(error)
+                // one — drop it so the following request starts clean. Late
+                // frames of a turn that timed out cannot be the next completion.
+                Self::drop_after(core, &mut state, &failure);
+                Err(failure.error)
             }
         }
     }
 }
 
-fn stop_warm_session(core: &Arc<BridgeCore>, mut session: WarmSession, reason: ShutdownReason) {
+fn stop_warm_session(core: &Arc<BridgeCore>, session: WarmSession, reason: ShutdownReason) {
     let status = match reason {
         ShutdownReason::Failed => "failed",
         _ => "idle",
     };
+    end_warm_session(core, session, reason, status);
+}
+
+fn end_warm_session(core: &Arc<BridgeCore>, mut session: WarmSession, reason: ShutdownReason, status: &str) {
     core.adapter_registry.forget_session(&session.provider, session.runtime.provider_session_id());
     session.runtime.stop(reason);
     settle_hidden_session(core, &session.session_id, status);
@@ -663,6 +714,23 @@ struct TurnCompletion {
     interrupted: bool,
 }
 
+/// A turn that gave no completion.
+struct TurnFailure {
+    error: BridgeError,
+    /// The turn ran to its deadline with no text. The provider reported no
+    /// error, so this is a slow answer and not a broken session.
+    timed_out: bool,
+}
+
+impl TurnFailure {
+    fn failed(error: BridgeError) -> Self {
+        Self { error, timed_out: false }
+    }
+}
+
+/// The log keeps at most this many characters of the reason of a failed turn.
+const LOGGED_REASON_CHARS: usize = 200;
+
 /// Whether accumulated text has already hit the composer's cap.
 #[cfg(test)]
 fn capped(text: &str) -> bool {
@@ -689,6 +757,10 @@ fn trim_by(text: &str, limits: TurnLimits) -> String {
         _ => text,
     };
     let bounded: String = stopped.chars().take(limits.max_chars).collect();
+    // The whole reply is the marker: the model had nothing to continue with.
+    if bounded.trim() == NO_SUGGESTION {
+        return String::new();
+    }
     bounded.trim_end().to_owned()
 }
 
@@ -708,12 +780,13 @@ fn run_turn(
     session: &mut WarmSession,
     text: &str,
     limits: TurnLimits,
-) -> Result<TurnCompletion, BridgeError> {
+) -> Result<TurnCompletion, TurnFailure> {
     session
         .runtime
         .send_turn(text)
-        .map_err(|error| BridgeError::Invalid(format!("the suggestion turn could not be sent: {error}")))?;
-    let deadline = Instant::now() + limits.timeout;
+        .map_err(|error| TurnFailure::failed(BridgeError::Invalid(format!("the suggestion turn could not be sent: {error}"))))?;
+    let budget = limits.budget(session.turns_used);
+    let deadline = Instant::now() + budget;
     let mut buffer = TurnBuffer::new();
     let mut interrupted = false;
     loop {
@@ -747,18 +820,21 @@ fn run_turn(
                     .runtime
                     .failure_context()
                     .unwrap_or_else(|| "the suggestion provider process ended".to_owned());
-                return Err(BridgeError::Adapter(detail));
+                return Err(TurnFailure::failed(BridgeError::Adapter(detail)));
             }
         }
     }
     if let Some(detail) = buffer.error {
-        return Err(BridgeError::Adapter(detail));
+        return Err(TurnFailure::failed(BridgeError::Adapter(detail)));
     }
     if interrupted && buffer.text.is_empty() {
-        return Err(BridgeError::Adapter(format!(
-            "the suggestion model did not respond within {} seconds",
-            limits.timeout.as_secs()
-        )));
+        return Err(TurnFailure {
+            error: BridgeError::Adapter(format!(
+                "the suggestion model did not respond within {} seconds",
+                budget.as_secs()
+            )),
+            timed_out: true,
+        });
     }
     Ok(TurnCompletion { text: trim_by(&buffer.text, limits), interrupted })
 }
@@ -1010,7 +1086,7 @@ mod tests {
 
     #[test]
     fn reply_sized_limits_keep_paragraphs_and_cap_at_their_own_length() {
-        let reply = TurnLimits { max_chars: 30, stop_at_blank_line: false, timeout: Duration::from_secs(20) };
+        let reply = TurnLimits { max_chars: 30, stop_at_blank_line: false, timeout: Duration::from_secs(20), cold_start: Duration::ZERO };
         assert_eq!(trim_by("Hi Tom,\n\nResent it today.", reply), "Hi Tom,\n\nResent it today.");
         assert!(!capped_by("Hi Tom,\n\nResent", reply), "a blank line does not end a reply");
         assert!(capped_by(&"b".repeat(30), reply));
@@ -1128,12 +1204,12 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         eventually(settled);
 
-        // The composer's profile never starts one ahead.
-        let composer = SuggestionEngine::with_profile(WarmProfile { max_turns: 1, ..COMPOSER_PROFILE });
-        composer.complete_with_fallback(&core, "claude", "m", "draft", COMPOSER_LIMITS).unwrap();
+        // A profile that is not private never starts one ahead.
+        let open = SuggestionEngine::with_profile(WarmProfile { max_turns: 1, private: false, ..COMPOSER_PROFILE });
+        open.complete_with_fallback(&core, "claude", "m", "draft", COMPOSER_LIMITS).unwrap();
         std::thread::sleep(Duration::from_millis(100));
-        assert!(composer.state.lock().unwrap().standby.is_none());
-        composer.shutdown(&core);
+        assert!(open.state.lock().unwrap().standby.is_none());
+        open.shutdown(&core);
     }
 
     #[test]
@@ -1152,10 +1228,16 @@ mod tests {
         let composer = SuggestionEngine::with_profile(COMPOSER_PROFILE);
         composer.complete_with_fallback(&core, "claude", "m", "draft", COMPOSER_LIMITS).unwrap();
         composer.shutdown(&core);
+        let open = SuggestionEngine::with_profile(WarmProfile { private: false, ..COMPOSER_PROFILE });
+        open.complete_with_fallback(&core, "claude", "m", "draft", COMPOSER_LIMITS).unwrap();
+        open.shutdown(&core);
         let seen = seen.lock().unwrap();
         assert_eq!(seen[0].1, Some((true, true)), "toolless, and nothing written to the harness's transcript folder");
         assert_eq!(seen[0].2, None, "a toolless briefing carries its own authority");
-        assert_eq!(seen[1].1, None, "the composer's own session is unchanged");
+        assert_eq!(seen[1].0, SUGGESTION_INSTRUCTIONS, "the composer starts with its own instructions");
+        assert_eq!(seen[1].1, Some((true, true)), "the composer's session is private too");
+        assert_eq!(seen[1].2, None);
+        assert_eq!(seen[2].1, None, "a profile that is not private starts as a read-only coding session");
         let folders: Vec<String> = core
             .db
             .lock()
@@ -1167,8 +1249,9 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert!(folders[0].ends_with("warm-everywhere"), "a private session works in its profile's one folder: {}", folders[0]);
-        assert!(!folders[1].ends_with("warm-everywhere"), "the composer's session keeps its own folder");
-        assert_eq!(seen[1].2, Some(WriteMode::ReadOnly));
+        assert!(folders[1].ends_with("warm-suggestions"), "the composer's sessions share one folder: {}", folders[1]);
+        assert!(!folders[2].contains("warm-"), "a session that is not private keeps its own folder: {}", folders[2]);
+        assert_eq!(seen[2].2, Some(WriteMode::ReadOnly));
         let policy = private_policy(&core, private, "claude").unwrap().unwrap();
         assert!(policy.limits().max_turns > i64::from(private.max_turns), "the recycle lands before the turn cap");
 
@@ -1225,5 +1308,111 @@ mod tests {
         let instructions = SUGGESTION_INSTRUCTIONS;
         assert!(instructions.contains("never use tools"));
         assert!(instructions.contains("brand-new, unrelated draft"));
+        assert!(instructions.contains(NO_SUGGESTION), "the model is never told to send an empty reply");
+        assert!(!instructions.contains("reply with nothing"));
+    }
+
+    #[test]
+    fn the_composer_profile_is_private() {
+        // Live: as a full coding session, 264 of 595 composer sessions ended
+        // as failed in 30 days, and each start carried about 23,000 tokens.
+        assert!(COMPOSER_PROFILE.private);
+        assert_eq!(COMPOSER_LIMITS.cold_start, COLD_START_ALLOWANCE);
+    }
+
+    #[test]
+    fn the_no_suggestion_reply_trims_to_empty() {
+        for reply in ["<none>", " <none>\n", "<none>\n\nmore"] {
+            assert_eq!(trim_suggestion(reply), "", "{reply:?}");
+        }
+        assert_eq!(trim_suggestion(" writes <none> when it has no idea"), " writes <none> when it has no idea");
+        let reply = TurnLimits { max_chars: 600, stop_at_blank_line: false, timeout: Duration::from_secs(10), cold_start: Duration::ZERO };
+        assert_eq!(trim_by("<none>", reply), "");
+    }
+
+    #[test]
+    fn the_first_turn_of_a_session_gets_the_cold_start_allowance() {
+        assert_eq!(COMPOSER_LIMITS.budget(0), TURN_TIMEOUT + COLD_START_ALLOWANCE);
+        assert_eq!(COMPOSER_LIMITS.budget(1), TURN_TIMEOUT);
+        assert_eq!(COMPOSER_LIMITS.budget(24), TURN_TIMEOUT);
+        assert_eq!(COLD_START_ALLOWANCE, Duration::from_secs(12));
+    }
+
+    /// A reader that gives no frame until its sender goes, then ends.
+    struct Silent(mpsc::Receiver<()>);
+    impl std::io::Read for Silent {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            // An error from `recv` means that the sender went: end of stream.
+            self.0.recv().ok();
+            Ok(0)
+        }
+    }
+    /// What its one session sends back: nothing at all, or a provider error.
+    #[derive(Clone, Copy)]
+    enum Reply { Silence, ProviderError }
+    struct SlowAdapter {
+        reply: Reply,
+        hold: Mutex<Vec<mpsc::Sender<()>>>,
+    }
+    impl crate::adapters::HarnessAdapter for SlowAdapter {
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn descriptor(&self) -> crate::model::AdapterDescriptor {
+            crate::model::AdapterDescriptor {
+                id: "slow-test".into(), label: "Slow test".into(), available: true,
+                auth_state: crate::model::AuthState::Unknown, version: Some("test".into()),
+                capabilities: vec!["messages".into()], sandbox_modes: vec![], unavailable_kind: None, unavailable_reason: None,
+                models: vec![], default_model: None, model_catalog: crate::model::ModelCatalogDiagnostics::curated(),
+            }
+        }
+        fn start(&self, _: StartRequest<'_>) -> Result<crate::adapters::StartedAdapter, BridgeError> {
+            let counter = || Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let reader: Box<dyn BufRead + Send> = match self.reply {
+                Reply::Silence => {
+                    let (sender, receiver) = mpsc::channel();
+                    self.hold.lock().unwrap().push(sender);
+                    Box::new(std::io::BufReader::new(Silent(receiver)))
+                }
+                Reply::ProviderError => {
+                    let result = serde_json::json!({"type":"result","subtype":"error_during_execution","is_error":true,"result":"API Error: 529 overloaded"});
+                    Box::new(std::io::Cursor::new(format!("{result}\n")))
+                }
+            };
+            Ok(crate::adapters::StartedAdapter {
+                runtime: Box::new(CompletionRuntime { interrupted: counter(), stopped: counter() }),
+                reader, startup_messages: vec![], skills_dropped: false,
+            })
+        }
+        fn resume(&self, _: crate::adapters::ResumeRequest<'_>) -> Result<crate::adapters::StartedAdapter, BridgeError> { unreachable!() }
+        fn supports_native_resume(&self) -> bool { false }
+        fn normalize(&self, frame: &Value) -> Vec<NormalizedEvent> { crate::agent::normalize_claude_message(frame) }
+    }
+
+    fn settled_status(reply: Reply) -> (String, String) {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut core = BridgeCore::for_tests(scratch.path());
+        let mut registry = crate::adapters::AdapterRegistry::empty();
+        registry.register(Box::new(SlowAdapter { reply, hold: Mutex::new(Vec::new()) })).unwrap();
+        core.adapter_registry = Arc::new(registry);
+        let core = Arc::new(core);
+        let engine = SuggestionEngine::new();
+        let limits = TurnLimits { max_chars: 200, stop_at_blank_line: true, timeout: Duration::from_millis(300), cold_start: Duration::from_millis(200) };
+        let error = engine.complete_with(&core, "slow-test", "m", "draft", limits).unwrap_err().to_string();
+        assert!(engine.state.lock().unwrap().session.is_none(), "the session is stopped either way");
+        let status: String = core.db.lock().unwrap().query_row("SELECT status FROM sessions", [], |row| row.get(0)).unwrap();
+        (status, error)
+    }
+
+    #[test]
+    fn a_timed_out_turn_settles_the_session_as_interrupted_not_failed() {
+        let (status, error) = settled_status(Reply::Silence);
+        assert_eq!(status, "interrupted");
+        assert!(error.contains("did not respond"), "{error}");
+    }
+
+    #[test]
+    fn a_provider_error_settles_the_session_as_failed() {
+        let (status, error) = settled_status(Reply::ProviderError);
+        assert_eq!(status, "failed");
+        assert!(error.contains("529"), "{error}");
     }
 }
