@@ -169,7 +169,7 @@ export function sameItems(left: readonly ConversationItem[], right: readonly Con
  * durable, the forest entry's payload); the autoincrement ids each store
  * assigns around that body do not agree, and were never meant to.
  */
-const IDENTITY_KEYS = ["itemId", "approvalId", "requestId", "questionId"] as const;
+const IDENTITY_KEYS = ["itemId", "planId", "runId", "approvalId", "requestId", "questionId"] as const;
 
 const INTERACTION_TYPES: ReadonlySet<ConversationItemType> = new Set(["approval", "permission", "question"]);
 

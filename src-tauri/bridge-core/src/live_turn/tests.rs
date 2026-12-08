@@ -207,6 +207,12 @@ struct Script {
     startup: Vec<Value>,
     /// The lines that the reader of the next launch reads before it waits.
     output: Vec<Value>,
+    /// The next send fails with this error, as for a broken pipe.
+    send_error: Option<String>,
+    /// Runtimes steer a live turn natively.
+    steers: bool,
+    /// The next steer is refused, as for a turn that ended before it landed.
+    refuse_steer: bool,
 }
 
 type Shared = Arc<Mutex<Script>>;
@@ -316,8 +322,21 @@ impl crate::adapters::AdapterRuntime for LiveRuntime {
         Arc::clone(&self.turn)
     }
     fn send_turn(&self, text: &str) -> Result<(), BridgeError> {
-        self.script.lock().unwrap().sent.push((self.number, text.to_owned()));
+        let mut script = self.script.lock().unwrap();
+        if let Some(error) = script.send_error.take() {
+            return Err(BridgeError::Adapter(error));
+        }
+        script.sent.push((self.number, text.to_owned()));
         Ok(())
+    }
+    fn supports_active_turn_steering(&self) -> bool {
+        self.script.lock().unwrap().steers
+    }
+    fn steer_turn(&self, text: &str, _: crate::adapters::TurnContext<'_>, _: &[bridge_protocol::messages::TurnImage]) -> Result<(), BridgeError> {
+        if std::mem::take(&mut self.script.lock().unwrap().refuse_steer) {
+            return Err(BridgeError::Invalid("no turn to steer".into()));
+        }
+        self.send_turn(text)
     }
     fn interrupt(&self) -> Result<(), BridgeError> {
         Ok(())

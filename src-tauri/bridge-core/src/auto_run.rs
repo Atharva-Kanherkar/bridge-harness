@@ -31,6 +31,14 @@ use crate::store;
 pub const EVENT_PLAN_PROPOSED: &str = "auto.plan_proposed";
 pub const EVENT_PLAN_APPROVED: &str = "auto.plan_approved";
 pub const EVENT_RUN_CANCELLED: &str = "auto.run_cancelled";
+/// The end of an approved run: `status` is `completed` or `failed` on the host
+/// path (the sandbox path also writes `timed_out` and `cancelled`).
+pub const EVENT_RUN_COMPLETED: &str = "auto.run_completed";
+
+/// Failure text when the harness process ends while the run is still going.
+pub const HARNESS_EXITED: &str = "The harness exited before the run finished.";
+/// Failure text for a run Bridge finds still going when it starts.
+pub const INTERRUPTED_AT_CLOSE: &str = "Interrupted when Bridge closed.";
 
 /// Outcome of inspecting a `submit_input` call against an Auto mode session.
 #[derive(Debug)]
@@ -97,13 +105,14 @@ pub fn is_active(state: AutoRunState) -> bool {
 
 /// Enforce the Auto mode state machine:
 ///
-/// `Planning -> AwaitingPlanApproval -> Running -> Verifying -> Completed | Failed | Cancelled`
-///
-/// Revising loops `AwaitingPlanApproval -> Planning` (incrementing `revision`).
-/// Self-fix verification loops `Verifying -> Running`. Any active state may
-/// transition to `Failed` or `Cancelled`.
+/// Immediate runs start `Planning -> Running -> Verifying -> Completed | Failed | Cancelled`.
+/// Legacy plan-gated runs also support `Planning -> AwaitingPlanApproval -> Running`
+/// (with `AwaitingPlanApproval -> Planning` for revisions). Self-fix verification
+/// loops `Verifying -> Running`. Any active state may transition to `Failed` or
+/// `Cancelled`.
 pub fn can_transition(from: AutoRunState, to: AutoRunState) -> bool {
     match (from, to) {
+        (AutoRunState::Planning, AutoRunState::Running) => true,
         (AutoRunState::Planning, AutoRunState::AwaitingPlanApproval) => true,
         (AutoRunState::AwaitingPlanApproval, AutoRunState::Planning) => true,
         (AutoRunState::AwaitingPlanApproval, AutoRunState::Running) => true,
@@ -1300,20 +1309,196 @@ fn publish_events(core: &Arc<BridgeCore>, events: Vec<AgentEvent>) {
     core.events.publish(CoreEvent::StateChanged);
 }
 
-/// True while a message to this chat would write or revise its plan instead
-/// of reaching the provider.
-fn plan_gate_open(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
-    let meta = read_session_meta(db, session_id)?;
-    Ok(meta.auto_mode
-        && matches!(
-            meta.auto_run_state.unwrap_or(AutoRunState::Planning),
-            AutoRunState::Planning | AutoRunState::AwaitingPlanApproval
-        ))
+/// Stable prompt section id injected into every Auto mode session.
+pub const AUTO_MODE_SECTION_ID: &str = "auto_mode";
+
+/// True for repository default branches that unattended runs must never push to directly.
+pub fn is_protected_branch(branch: &str) -> bool {
+    matches!(branch.trim(), "main" | "master")
 }
 
-/// Core-level `submit_input` hook: intercepts Auto mode chats in `Planning` or
-/// `AwaitingPlanApproval`, persists events, publishes live updates, and avoids
-/// starting any adapter or mutating tool.
+/// Conservative check for shell commands that invoke `git push` targeting
+/// `main` or `master` (including refspecs like `HEAD:main` or `refs/heads/main`).
+pub fn is_protected_branch_push_command(command: &str) -> bool {
+    let segments = command.split([';', '&', '|', '\n']);
+    for segment in segments {
+        let tokens: Vec<&str> = segment.split_whitespace().collect();
+        let mut cmd_idx = 0;
+        while let Some(tok) = tokens.get(cmd_idx) {
+            if tok.contains('=') && !tok.starts_with('-') {
+                cmd_idx += 1;
+                continue;
+            }
+            if matches!(*tok, "env" | "command" | "time" | "sudo" | "nice" | "nohup") {
+                cmd_idx += 1;
+                while tokens
+                    .get(cmd_idx)
+                    .is_some_and(|flag| flag.starts_with('-'))
+                {
+                    cmd_idx += 1;
+                }
+                continue;
+            }
+            break;
+        }
+        let Some(cmd) = tokens.get(cmd_idx) else {
+            continue;
+        };
+        if *cmd != "git" && !cmd.ends_with("/git") {
+            continue;
+        }
+        let rest = &tokens[cmd_idx + 1..];
+        let Some(push_idx) = rest.iter().position(|t| *t == "push") else {
+            continue;
+        };
+        let args = &rest[push_idx + 1..];
+        let mut positional = Vec::new();
+        let mut skip_next = false;
+        for arg in args {
+            if skip_next {
+                skip_next = false;
+                continue;
+            }
+            if matches!(*arg, "-o" | "--push-option" | "--receive-pack" | "--exec" | "--repo") {
+                skip_next = true;
+                continue;
+            }
+            if arg.starts_with('-') {
+                continue;
+            }
+            positional.push(*arg);
+        }
+        for spec in positional.iter().skip(1) {
+            let trimmed = spec.trim_start_matches('+');
+            let target = trimmed.rsplit(':').next().unwrap_or(trimmed);
+            let branch = target.strip_prefix("refs/heads/").unwrap_or(target);
+            if is_protected_branch(branch) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// System instructions injected into the stable prompt for Auto mode sessions
+/// so the user's message bubble stays verbatim while the agent works end-to-end
+/// without stopping for confirmations.
+pub fn auto_mode_instructions(
+    execution_mode: WorkspaceSessionKind,
+    branch: Option<&str>,
+) -> String {
+    let delegation_line = match execution_mode {
+        WorkspaceSessionKind::Orchestrator => {
+            "Decompose substantial work into focused subtasks and delegate to available Bridge subagents (in parallel when independent)."
+        }
+        WorkspaceSessionKind::Direct => {
+            "Work directly end-to-end (use built-in subagents when helpful for large tasks)."
+        }
+    };
+    let branch_line = match branch.map(str::trim).filter(|b| !b.is_empty()) {
+        Some(name) => format!(
+            "You are working on isolated branch `{name}`. Commit only to this branch; never commit directly to or push `main` or `master`, and never force-push shared branches."
+        ),
+        None => "Work on a dedicated feature branch when editing a Git repository. Never commit directly to or push `main` or `master`, and never force-push shared branches.".to_owned(),
+    };
+    format!(
+        "This is an unattended Auto run. Execute the user's request end-to-end right away without stopping to ask for confirmation, plan approval, or clarifying questions. Make pragmatic engineering decisions and note any assumptions in your final report. {delegation_line} {branch_line} Verify changes with real build, lint, and test commands relevant to what changed; for UI changes, capture real screenshots or recordings when browser automation is available. Never claim a check passed without running it and confirming exit code 0. When you made repository commits and a Git remote + `gh` CLI are available, commit cleanly, push your branch, and open a ready-made draft pull request (`gh pr create --draft`) whose description includes a concise summary of changes and real verification proof (commands run, results, and any captured artifacts). If a PR is already open for this branch, push new commits and update it. Never include AI attribution trailers. End with a concise report of what changed, the exact verification commands and outcomes, any proof artifacts, and the PR URL (or why no PR was opened)."
+    )
+}
+
+/// Resolve the Auto mode stable prompt section for `session_id`, or `None` for normal chats.
+pub fn session_prompt_section(db: &Connection, session_id: &str) -> Option<String> {
+    let meta = read_session_meta(db, session_id).ok()?;
+    if !meta.auto_mode {
+        return None;
+    }
+    let branch = crate::worktree_registry::owned_by_session(db, session_id)
+        .ok()
+        .flatten()
+        .and_then(|record| record.branch);
+    Some(auto_mode_instructions(
+        execution_mode_from_kind(&meta.kind),
+        branch.as_deref(),
+    ))
+}
+
+/// True when `session_id` or any ancestor session is currently executing an
+/// active non-interactive Auto run (`running` or `verifying`). Clears
+/// automatically once the run settles or is cancelled.
+pub fn is_non_interactive_in_ancestry(
+    db: &Connection,
+    session_id: &str,
+) -> Result<bool, BridgeError> {
+    let mut current = Some(session_id.to_owned());
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = current {
+        if !seen.insert(id.clone()) || seen.len() > 64 {
+            return Ok(false);
+        }
+        let row: Option<(Option<String>, i64, i64, Option<String>)> = db
+            .query_row(
+                "SELECT parent_session_id, auto_mode, auto_non_interactive, auto_run_state FROM sessions WHERE id=?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((parent, auto_mode, non_interactive, raw_state)) = row else {
+            return Ok(false);
+        };
+        let active_state = matches!(
+            raw_state.as_deref().and_then(state_from_storage),
+            Some(AutoRunState::Running | AutoRunState::Verifying)
+        );
+        if auto_mode != 0 && non_interactive != 0 && active_state {
+            return Ok(true);
+        }
+        current = parent;
+    }
+    Ok(false)
+}
+
+/// True when `session_id` should launch its provider adapter with `WriteMode::Full`
+/// for immediate unattended Auto execution (excludes legacy `awaiting_plan_approval`
+/// chats so unapproved legacy plans do not escalate early).
+pub fn launch_with_full_access(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
+    let row: Option<(i64, Option<String>)> = db
+        .query_row(
+            "SELECT auto_mode, auto_run_state FROM sessions WHERE id=?1",
+            params![session_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((auto_mode, raw_state)) = row else {
+        return Ok(false);
+    };
+    if auto_mode == 0 {
+        return Ok(false);
+    }
+    let state = raw_state.as_deref().and_then(state_from_storage);
+    Ok(matches!(
+        state,
+        None
+            | Some(
+                AutoRunState::Planning
+                    | AutoRunState::Running
+                    | AutoRunState::Verifying
+                    | AutoRunState::Completed
+                    | AutoRunState::Failed
+                    | AutoRunState::Cancelled
+            )
+    ))
+}
+
+/// True only while a legacy plan card is explicitly waiting for human approval.
+/// New Auto chats start running immediately on first send without a plan gate.
+fn plan_gate_open(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
+    let meta = read_session_meta(db, session_id)?;
+    Ok(meta.auto_mode && meta.auto_run_state == Some(AutoRunState::AwaitingPlanApproval))
+}
+
+/// Core-level `submit_input` hook: only intercepts legacy Auto chats that are
+/// still sitting in `AwaitingPlanApproval` so inline revisions keep working.
+/// New Auto chats (`Planning`) pass straight through for immediate unattended execution.
 pub fn handle_submit_input(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -1322,9 +1507,10 @@ pub fn handle_submit_input(
 ) -> Result<bool, BridgeError> {
     let outcome = {
         let db = core.try_db()?;
-        // The plan is built from text alone, so an image sent here would be
-        // dropped without a word. Refuse it instead.
-        if has_attachments && plan_gate_open(&db, session_id)? {
+        if !plan_gate_open(&db, session_id)? {
+            return Ok(false);
+        }
+        if has_attachments {
             return Err(BridgeError::Invalid(
                 "An Auto plan is written from text. Remove the attachments, or attach them after the plan is approved.".into(),
             ));
@@ -1340,7 +1526,7 @@ pub fn handle_submit_input(
     }
 }
 
-/// Approve the plan and start the run it describes.
+/// Approve a legacy pending plan and start the run it describes.
 ///
 /// The provider starts before the approval is recorded: a chat whose harness
 /// cannot start keeps its plan pending, so the human can fix that and approve
@@ -1361,12 +1547,14 @@ pub fn approve_with_events(
         let db = core.try_db()?;
         approve_plan(&db, session_id, plan_id)?
     };
+    core.sleep_guard.acquire(session_id);
     publish_events(core, outcome.events);
     let Some(proposal) = outcome.proposal else {
         return Ok((outcome.session, None));
     };
     let prompt = run_prompt(&goal, &proposal);
     if let Err(error) = crate::live_turn::submit_input(core, session_id.to_owned(), prompt) {
+        core.sleep_guard.release(session_id);
         let db = core.try_db()?;
         transition_state(&db, session_id, AutoRunState::Failed)?;
         drop(db);
@@ -1424,17 +1612,460 @@ pub fn resume_completed_run(db: &Connection, session_id: &str) -> Result<AutoRun
     Ok(AutoRunState::Running)
 }
 
+/// Start a fresh `Planning` Auto chat immediately or resume a terminal
+/// (`Completed`, `Failed`, `Cancelled`) Auto chat into `Running` with
+/// `auto_non_interactive = true`.
+pub fn enter_running_state(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
+    let meta = read_session_meta(db, session_id)?;
+    if !meta.auto_mode {
+        return Ok(false);
+    }
+    let current = meta.auto_run_state.unwrap_or(AutoRunState::Planning);
+    if !matches!(
+        current,
+        AutoRunState::Planning
+            | AutoRunState::Completed
+            | AutoRunState::Failed
+            | AutoRunState::Cancelled
+    ) {
+        return Ok(false);
+    }
+    let tx = db.unchecked_transaction()?;
+    set_session_state(&tx, session_id, AutoRunState::Running, Some(true))?;
+    tx.commit()?;
+    Ok(true)
+}
+
 pub fn cancel_with_events(
     core: &Arc<BridgeCore>,
     session_id: &str,
 ) -> Result<(Session, Option<AutoPlanProposal>), BridgeError> {
     core.auto_runs.cancel(session_id);
+    core.sleep_guard.release(session_id);
     let outcome = {
         let db = core.try_db()?;
         cancel_run(&db, session_id)?
     };
     publish_events(core, outcome.events);
     Ok((outcome.session, outcome.proposal))
+}
+
+/// Host-observed facts collected from SQLite when an Auto run settles.
+/// Never fabricated from agent prose and never emitted as a `Verified` gate.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostProofSummary {
+    pub branch: Option<String>,
+    pub pr_number: Option<u64>,
+    pub pr_url: Option<String>,
+    pub commands_passed: u64,
+    pub commands_failed: u64,
+}
+
+/// Read branch, linked PR, and real `command.completed` exit-code counts for
+/// `session_id` since the prior Auto run boundary.
+pub fn collect_host_proof(db: &Connection, session_id: &str) -> HostProofSummary {
+    let worktree_branch = crate::worktree_registry::owned_by_session(db, session_id)
+        .ok()
+        .flatten()
+        .and_then(|record| record.branch)
+        .filter(|branch| !branch.trim().is_empty());
+    let latest_pr = crate::session_prs::list(db, session_id)
+        .ok()
+        .and_then(|rows| rows.into_iter().last());
+    let branch = worktree_branch.or_else(|| {
+        latest_pr
+            .as_ref()
+            .map(|row| row.head_branch.clone())
+            .filter(|branch| !branch.trim().is_empty())
+    });
+    let (pr_number, pr_url) = match latest_pr {
+        Some(row) => (Some(row.number), Some(row.url)),
+        None => (None, None),
+    };
+    let since_seq: i64 = db
+        .query_row(
+            "SELECT COALESCE(MAX(sequence), 0) FROM session_entries
+             WHERE session_id=?1 AND kind IN ('auto.run_completed','auto.plan_approved','auto.run_cancelled')",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let (commands_passed, commands_failed) = count_command_outcomes(db, session_id, since_seq);
+    HostProofSummary {
+        branch,
+        pr_number,
+        pr_url,
+        commands_passed,
+        commands_failed,
+    }
+}
+
+fn count_command_outcomes(db: &Connection, session_id: &str, since_seq: i64) -> (u64, u64) {
+    let Ok(mut stmt) = db.prepare(
+        "SELECT
+            json_extract(payload, '$.data.exitCode'),
+            json_extract(payload, '$.status')
+         FROM session_entries
+         WHERE session_id=?1 AND kind='command.completed' AND sequence>?2",
+    ) else {
+        return (0, 0);
+    };
+    let Ok(rows) = stmt.query_map(params![session_id, since_seq], |row| {
+        Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<String>>(1)?))
+    }) else {
+        return (0, 0);
+    };
+    let mut passed = 0u64;
+    let mut failed = 0u64;
+    for row in rows.flatten() {
+        match row {
+            (Some(0), _) => passed += 1,
+            (Some(_), _) => failed += 1,
+            (None, Some(status)) if matches!(status.as_str(), "failed" | "error") => failed += 1,
+            (None, Some(status)) if status == "completed" => passed += 1,
+            _ => {}
+        }
+    }
+    (passed, failed)
+}
+
+/// How the end of a host turn leaves a running Auto chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnOutcome {
+    Completed,
+    Failed,
+}
+
+impl TurnOutcome {
+    pub fn state(self) -> AutoRunState {
+        match self {
+            TurnOutcome::Completed => AutoRunState::Completed,
+            TurnOutcome::Failed => AutoRunState::Failed,
+        }
+    }
+}
+
+/// What the live turn handler knows about a frame batch, as plain flags.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TurnEnd {
+    /// Session depth; workers sit below zero-depth chats.
+    pub depth: i64,
+    /// The batch ended the turn (a `turn.completed` or a failed `error`).
+    pub turn_completed: bool,
+    /// The turn ended in failure.
+    pub turn_failed: bool,
+    /// The turn ended because a steer interrupted it; the steer runs next.
+    pub redirected: bool,
+    /// The person pressed Stop; its fallout is not a failure.
+    pub stop_requested: bool,
+    /// A compaction or checkpoint turn, not the run's own work.
+    pub checkpoint_turn: bool,
+    /// A prompt-control turn waiting on a mutation decision.
+    pub prompt_control_turn: bool,
+    /// The end names a turn other than the one now running: a late or
+    /// repeated boundary of an earlier turn.
+    pub stale_turn: bool,
+}
+
+/// Decide whether a turn end settles an Auto run, and how. Pure, so every
+/// branch is testable without a store: only an Auto chat in `running`, at
+/// depth zero, whose current turn ended for a reason other than a steer, a
+/// stop, a checkpoint, or a successful prompt-control pause settles.
+pub fn turn_outcome(
+    auto_mode: bool,
+    state: Option<AutoRunState>,
+    turn: TurnEnd,
+) -> Option<TurnOutcome> {
+    if !auto_mode || state != Some(AutoRunState::Running) || turn.depth != 0 {
+        return None;
+    }
+    if !turn.turn_completed
+        || turn.redirected
+        || turn.stop_requested
+        || turn.checkpoint_turn
+        || turn.stale_turn
+    {
+        return None;
+    }
+    if turn.turn_failed {
+        return Some(TurnOutcome::Failed);
+    }
+    if turn.prompt_control_turn {
+        return None;
+    }
+    Some(TurnOutcome::Completed)
+}
+
+fn approved_plan_id(db: &Connection, session_id: &str) -> Result<Option<String>, BridgeError> {
+    db.query_row(
+        "SELECT plan_id FROM auto_plan_proposals
+         WHERE session_id=?1 AND status='approved'
+         ORDER BY revision DESC LIMIT 1",
+        params![session_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+fn attach_proof_fields(data: &mut serde_json::Value, proof: &HostProofSummary) {
+    if let Some(branch) = proof.branch.as_deref() {
+        data["branch"] = json!(branch);
+    }
+    if let Some(number) = proof.pr_number {
+        data["prNumber"] = json!(number);
+    }
+    if let Some(url) = proof.pr_url.as_deref() {
+        data["prUrl"] = json!(url);
+    }
+    if proof.commands_passed > 0 {
+        data["commandsPassed"] = json!(proof.commands_passed);
+    }
+    if proof.commands_failed > 0 {
+        data["commandsFailed"] = json!(proof.commands_failed);
+    }
+}
+
+/// Move a `running` or `verifying` Auto chat to the outcome's terminal state
+/// and record `auto.run_completed`, in one transaction. A normal chat, or an
+/// Auto chat in any other state, is left alone and yields `None`.
+pub fn settle_turn(
+    db: &Connection,
+    session_id: &str,
+    outcome: TurnOutcome,
+    error: Option<&str>,
+    turn_id: Option<&str>,
+) -> Result<Option<AgentEvent>, BridgeError> {
+    let meta = read_session_meta(db, session_id)?;
+    if !meta.auto_mode {
+        return Ok(None);
+    }
+    let Some(current) = meta
+        .auto_run_state
+        .filter(|state| matches!(state, AutoRunState::Running | AutoRunState::Verifying))
+    else {
+        return Ok(None);
+    };
+    let next = outcome.state();
+    require_transition(current, next)?;
+    let plan_id = approved_plan_id(db, session_id)?;
+    let proof = collect_host_proof(db, session_id);
+    let suffix = turn_id
+        .filter(|id| !id.is_empty())
+        .map_or_else(|| Uuid::new_v4().to_string(), str::to_owned);
+    let run_id = match plan_id.as_deref() {
+        Some(plan) => format!("host-{plan}-{suffix}"),
+        None => format!("host-{suffix}"),
+    };
+    let error = match outcome {
+        TurnOutcome::Completed => None,
+        TurnOutcome::Failed => Some(
+            error
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .unwrap_or("The run failed.")
+                .to_owned(),
+        ),
+    };
+    let (status, title) = match outcome {
+        TurnOutcome::Completed => ("completed", "Auto run completed"),
+        TurnOutcome::Failed => ("failed", "Auto run failed"),
+    };
+    let text = error.clone().unwrap_or_else(|| "The run finished.".to_owned());
+    let mut data = json!({
+        "runId": run_id,
+        "status": status,
+        "source": "host",
+        "planId": plan_id,
+        "previousState": state_to_storage(current),
+        "error": error,
+        "turnId": turn_id,
+    });
+    attach_proof_fields(&mut data, &proof);
+    let tx = db.unchecked_transaction()?;
+    set_session_state(&tx, session_id, next, Some(false))?;
+    let event = store::session_event_in_transaction(
+        &tx,
+        session_id,
+        &NormalizedEvent {
+            kind: EVENT_RUN_COMPLETED.into(),
+            item_id: Some(format!("auto-run:{run_id}")),
+            role: Some("system".into()),
+            status: Some(status.into()),
+            title: Some(title.into()),
+            text: Some(text),
+            data,
+        },
+        &json!({ "adapter": meta.harness, "autoMode": true }),
+    )?;
+    tx.commit()?;
+    Ok(Some(event))
+}
+
+/// Publish a follow-up `auto.run_completed` patch sharing `run_id` once
+/// host-side draft PR delivery opens or links a PR after turn end.
+#[allow(clippy::too_many_arguments)]
+pub fn record_pr_delivery_update(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    run_id: &str,
+    branch: &str,
+    commits_ahead: u64,
+    pr_number: u64,
+    pr_url: &str,
+    commands_passed: u64,
+    commands_failed: u64,
+) {
+    let updated = (|| -> Result<Option<AgentEvent>, BridgeError> {
+        let db = core.try_db()?;
+        let meta = read_session_meta(&db, session_id)?;
+        let plan_id = approved_plan_id(&db, session_id)?;
+        let mut data = json!({
+            "runId": run_id,
+            "status": "completed",
+            "source": "host",
+            "planId": plan_id,
+            "branch": branch,
+            "commitsAhead": commits_ahead,
+            "prNumber": pr_number,
+            "prUrl": pr_url,
+            "error": null,
+        });
+        if commands_passed > 0 {
+            data["commandsPassed"] = json!(commands_passed);
+        }
+        if commands_failed > 0 {
+            data["commandsFailed"] = json!(commands_failed);
+        }
+        let tx = db.unchecked_transaction()?;
+        let event = store::session_event_in_transaction(
+            &tx,
+            session_id,
+            &NormalizedEvent {
+                kind: EVENT_RUN_COMPLETED.into(),
+                item_id: Some(format!("auto-run:{run_id}")),
+                role: Some("system".into()),
+                status: Some("completed".into()),
+                title: Some("Auto run completed".into()),
+                text: Some("The run finished.".into()),
+                data,
+            },
+            &json!({ "adapter": meta.harness, "autoMode": true }),
+        )?;
+        tx.commit()?;
+        Ok(Some(event))
+    })();
+    if let Ok(Some(event)) = updated {
+        publish_events(core, vec![event]);
+    }
+}
+
+/// Settle the run a host turn belonged to, if it settles one. Called by the
+/// live turn handler with the database guard held; the caller publishes the
+/// returned event and releases `sleep_guard` once the guard is dropped.
+pub fn settle_host_turn(
+    db: &Connection,
+    session_id: &str,
+    turn: TurnEnd,
+    error: Option<&str>,
+    turn_id: Option<&str>,
+) -> Option<AgentEvent> {
+    let meta = read_session_meta(db, session_id).ok()?;
+    let outcome = turn_outcome(meta.auto_mode, meta.auto_run_state, turn)?;
+    settle_turn(db, session_id, outcome, error, turn_id)
+        .unwrap_or_else(|failure| {
+            eprintln!("[auto] could not settle run for {session_id}: {failure}");
+            None
+        })
+}
+
+/// Fail every Auto run left `running` or `verifying` by a previous process.
+/// `is_live` names sessions something in this process still drives.
+pub fn fail_interrupted_runs(
+    db: &Connection,
+    is_live: impl Fn(&str) -> bool,
+) -> Result<Vec<AgentEvent>, BridgeError> {
+    let ids: Vec<String> = db
+        .prepare(
+            "SELECT id FROM sessions
+             WHERE auto_mode=1 AND auto_run_state IN ('running','verifying')
+             ORDER BY id",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut events = Vec::new();
+    for id in ids.iter().filter(|id| !is_live(id)) {
+        events.extend(settle_turn(
+            db,
+            id,
+            TurnOutcome::Failed,
+            Some(INTERRUPTED_AT_CLOSE),
+            None,
+        )?);
+    }
+    Ok(events)
+}
+
+fn run_in_progress(db: &Connection, session_id: &str) -> bool {
+    read_session_meta(db, session_id).is_ok_and(|meta| {
+        meta.auto_mode
+            && matches!(
+                meta.auto_run_state,
+                Some(AutoRunState::Running | AutoRunState::Verifying)
+            )
+    })
+}
+
+/// A person's Stop on a chat whose Auto run is going cancels the run. Called
+/// once the stop holds the session, before it interrupts the provider, so the
+/// error frames the interrupt provokes find the run already cancelled and can
+/// never mark it failed.
+pub fn cancel_on_user_stop(core: &Arc<BridgeCore>, session_id: &str) {
+    let cancelled = {
+        let Ok(db) = core.try_db() else { return };
+        if !run_in_progress(&db, session_id) {
+            return;
+        }
+        cancel_run(&db, session_id)
+    };
+    match cancelled {
+        Ok(outcome) => {
+            core.auto_runs.cancel(session_id);
+            core.sleep_guard.release(session_id);
+            publish_events(core, outcome.events);
+        }
+        Err(error) => eprintln!("[auto] could not cancel run for {session_id} on stop: {error}"),
+    }
+}
+
+/// Start a fresh `Planning` Auto chat immediately or resume a terminal
+/// (`Completed`, `Failed`, `Cancelled`) Auto chat when a message is about to
+/// reach the provider. Holds `sleep_guard` until the turn settles or stops.
+pub fn resume_for_follow_up(core: &Arc<BridgeCore>, session_id: &str) -> Result<bool, BridgeError> {
+    let entered = {
+        let db = core.try_db()?;
+        enter_running_state(&db, session_id)?
+    };
+    if entered {
+        core.sleep_guard.acquire(session_id);
+        core.events.publish(CoreEvent::StateChanged);
+    }
+    Ok(entered)
+}
+
+/// Input the run was waiting on never reached the provider: fail the run
+/// rather than leave it `running` with no turn behind it. Only a run still
+/// `running` or `verifying` is touched.
+pub fn fail_undelivered_follow_up(core: &Arc<BridgeCore>, session_id: &str, error: &str) {
+    core.sleep_guard.release(session_id);
+    let event = core.try_db().ok().and_then(|db| {
+        settle_turn(&db, session_id, TurnOutcome::Failed, Some(error), None)
+            .ok()
+            .flatten()
+    });
+    if let Some(event) = event {
+        publish_events(core, vec![event]);
+    }
 }
 
 #[cfg(test)]
@@ -1651,8 +2282,8 @@ mod tests {
     }
 
     #[test]
-    fn cannot_jump_directly_from_planning_to_running() {
-        assert!(!can_transition(AutoRunState::Planning, AutoRunState::Running));
+    fn allows_direct_planning_to_running_while_rejecting_invalid_jumps() {
+        assert!(can_transition(AutoRunState::Planning, AutoRunState::Running));
         assert!(!can_transition(AutoRunState::Planning, AutoRunState::Verifying));
         assert!(!can_transition(AutoRunState::Planning, AutoRunState::Completed));
         assert!(!can_transition(AutoRunState::AwaitingPlanApproval, AutoRunState::Completed));
@@ -1767,5 +2398,498 @@ mod tests {
         assert_eq!(loaded.goal_spec.evidence.len(), 2);
         assert_eq!(loaded.goal_spec.evidence[0].criterion, "Build cleanly");
         assert_eq!(loaded.goal_spec.evidence[1].criterion, "Tests pass");
+    }
+
+    const ALL_STATES: [AutoRunState; 7] = [
+        AutoRunState::Planning,
+        AutoRunState::AwaitingPlanApproval,
+        AutoRunState::Running,
+        AutoRunState::Verifying,
+        AutoRunState::Completed,
+        AutoRunState::Failed,
+        AutoRunState::Cancelled,
+    ];
+
+    fn clean_end() -> TurnEnd {
+        TurnEnd {
+            turn_completed: true,
+            ..TurnEnd::default()
+        }
+    }
+
+    fn running(turn: TurnEnd) -> Option<TurnOutcome> {
+        turn_outcome(true, Some(AutoRunState::Running), turn)
+    }
+
+    #[test]
+    fn turn_outcome_settles_only_a_running_auto_chat_at_depth_zero() {
+        assert_eq!(running(clean_end()), Some(TurnOutcome::Completed));
+        assert_eq!(
+            running(TurnEnd { turn_failed: true, ..clean_end() }),
+            Some(TurnOutcome::Failed)
+        );
+        // A normal chat never settles, whatever the turn did.
+        assert_eq!(turn_outcome(false, Some(AutoRunState::Running), clean_end()), None);
+        assert_eq!(turn_outcome(false, None, clean_end()), None);
+        // Every state but running is left alone.
+        for state in ALL_STATES.into_iter().filter(|s| *s != AutoRunState::Running) {
+            assert_eq!(turn_outcome(true, Some(state), clean_end()), None, "{state:?}");
+            let failed = TurnEnd { turn_failed: true, ..clean_end() };
+            assert_eq!(turn_outcome(true, Some(state), failed), None, "{state:?}");
+        }
+        assert_eq!(turn_outcome(true, None, clean_end()), None);
+        // Workers and anything below the chat.
+        assert_eq!(running(TurnEnd { depth: 1, ..clean_end() }), None);
+        assert_eq!(running(TurnEnd { depth: -1, ..clean_end() }), None);
+    }
+
+    #[test]
+    fn turn_outcome_skips_frames_that_do_not_end_the_run() {
+        // Mid-turn frames.
+        assert_eq!(running(TurnEnd::default()), None);
+        assert_eq!(running(TurnEnd { turn_failed: true, ..TurnEnd::default() }), None);
+        // A steer's interrupt ends the turn but the run goes on.
+        assert_eq!(running(TurnEnd { redirected: true, ..clean_end() }), None);
+        assert_eq!(
+            running(TurnEnd { redirected: true, turn_failed: true, ..clean_end() }),
+            None
+        );
+        // A Stop is cancellation, never failure.
+        assert_eq!(running(TurnEnd { stop_requested: true, ..clean_end() }), None);
+        assert_eq!(
+            running(TurnEnd { stop_requested: true, turn_failed: true, ..clean_end() }),
+            None
+        );
+        // Compaction turns are maintenance, failed or not.
+        assert_eq!(running(TurnEnd { checkpoint_turn: true, ..clean_end() }), None);
+        assert_eq!(
+            running(TurnEnd { checkpoint_turn: true, turn_failed: true, ..clean_end() }),
+            None
+        );
+        // A late end of an earlier turn says nothing about the running one.
+        assert_eq!(running(TurnEnd { stale_turn: true, ..clean_end() }), None);
+        assert_eq!(
+            running(TurnEnd { stale_turn: true, turn_failed: true, ..clean_end() }),
+            None
+        );
+        // A prompt-control pause waits for a decision; its failure is real.
+        assert_eq!(running(TurnEnd { prompt_control_turn: true, ..clean_end() }), None);
+        assert_eq!(
+            running(TurnEnd { prompt_control_turn: true, turn_failed: true, ..clean_end() }),
+            Some(TurnOutcome::Failed)
+        );
+    }
+
+    #[test]
+    fn turn_outcome_invariants_hold_for_every_flag_combination() {
+        let states = std::iter::once(None).chain(ALL_STATES.into_iter().map(Some));
+        for state in states {
+            for bits in 0u16..512 {
+                let bit = |n: u16| bits & (1 << n) != 0;
+                let auto_mode = bit(0);
+                let turn = TurnEnd {
+                    depth: i64::from(bit(1)),
+                    turn_completed: bit(2),
+                    turn_failed: bit(3),
+                    redirected: bit(4),
+                    stop_requested: bit(5),
+                    checkpoint_turn: bit(6),
+                    prompt_control_turn: bit(7),
+                    stale_turn: bit(8),
+                };
+                let outcome = turn_outcome(auto_mode, state, turn);
+                let expected = (auto_mode
+                    && state == Some(AutoRunState::Running)
+                    && turn.depth == 0
+                    && turn.turn_completed
+                    && !turn.redirected
+                    && !turn.stop_requested
+                    && !turn.checkpoint_turn
+                    && !turn.stale_turn
+                    && (turn.turn_failed || !turn.prompt_control_turn))
+                    .then_some(if turn.turn_failed {
+                        TurnOutcome::Failed
+                    } else {
+                        TurnOutcome::Completed
+                    });
+                assert_eq!(outcome, expected, "{auto_mode} {state:?} {turn:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn turn_outcome_maps_to_terminal_states() {
+        assert_eq!(TurnOutcome::Completed.state(), AutoRunState::Completed);
+        assert_eq!(TurnOutcome::Failed.state(), AutoRunState::Failed);
+    }
+
+    /// An Auto chat whose plan was approved and is now `running`.
+    fn approved_running(db: &Connection, id: &str) -> String {
+        insert_session(db, id, "direct", true);
+        let proposal = match submit_goal_or_revision(db, id, "Add dark mode toggle").unwrap() {
+            AutoSubmitOutcome::Handled { proposal, .. } => proposal,
+            other => panic!("expected Handled, got {other:?}"),
+        };
+        approve_plan(db, id, &proposal.plan_id).unwrap();
+        proposal.plan_id
+    }
+
+    fn run_events(db: &Connection, id: &str) -> Vec<serde_json::Value> {
+        let mut statement = db
+            .prepare(
+                "SELECT payload FROM session_entries WHERE session_id=?1 AND kind=?2 ORDER BY sequence",
+            )
+            .unwrap();
+        statement
+            .query_map(params![id, EVENT_RUN_COMPLETED], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|payload| serde_json::from_str(&payload.unwrap()).unwrap())
+            .collect()
+    }
+
+    fn state_of(db: &Connection, id: &str) -> Option<AutoRunState> {
+        store::session(db, id).unwrap().unwrap().auto_run_state
+    }
+
+    #[test]
+    fn settle_turn_leaves_a_normal_chat_untouched() {
+        let (_dir, db) = test_db();
+        insert_session(&db, "s-normal", "direct", false);
+        let settled =
+            settle_turn(&db, "s-normal", TurnOutcome::Completed, None, Some("t1")).unwrap();
+        assert!(settled.is_none());
+        let failed =
+            settle_turn(&db, "s-normal", TurnOutcome::Failed, Some("boom"), None).unwrap();
+        assert!(failed.is_none());
+        let session = store::session(&db, "s-normal").unwrap().unwrap();
+        assert_eq!(session.auto_run_state, None);
+        assert!(run_events(&db, "s-normal").is_empty());
+        assert!(settle_turn(&db, "missing", TurnOutcome::Completed, None, None).is_err());
+    }
+
+    #[test]
+    fn settle_turn_ignores_auto_chats_that_are_not_running() {
+        let (_dir, db) = test_db();
+        insert_session(&db, "s-plan", "direct", true);
+        assert!(settle_turn(&db, "s-plan", TurnOutcome::Completed, None, None)
+            .unwrap()
+            .is_none());
+        submit_goal_or_revision(&db, "s-plan", "Add dark mode toggle").unwrap();
+        assert!(settle_turn(&db, "s-plan", TurnOutcome::Failed, Some("x"), None)
+            .unwrap()
+            .is_none());
+        assert_eq!(state_of(&db, "s-plan"), Some(AutoRunState::AwaitingPlanApproval));
+        for terminal in ["completed", "failed", "cancelled"] {
+            approved_running(&db, terminal);
+            db.execute(
+                "UPDATE sessions SET auto_run_state=?2 WHERE id=?1",
+                params![terminal, terminal],
+            )
+            .unwrap();
+            assert!(settle_turn(&db, terminal, TurnOutcome::Failed, Some("x"), None)
+                .unwrap()
+                .is_none());
+            assert_eq!(state_of(&db, terminal).map(state_to_storage), Some(terminal));
+            assert!(run_events(&db, terminal).is_empty());
+        }
+    }
+
+    #[test]
+    fn settle_turn_completes_a_running_run_with_one_event() {
+        let (dir, db) = test_db();
+        let plan_id = approved_running(&db, "s-auto");
+        let event = settle_turn(&db, "s-auto", TurnOutcome::Completed, Some("ignored"), Some("turn-7"))
+            .unwrap()
+            .expect("a running run settles");
+        let run_id = format!("host-{plan_id}-turn-7");
+        assert_eq!(event.kind, EVENT_RUN_COMPLETED);
+        assert_eq!(event.role.as_deref(), Some("system"));
+        assert_eq!(event.status.as_deref(), Some("completed"));
+        assert_eq!(event.title.as_deref(), Some("Auto run completed"));
+        assert_eq!(event.text.as_deref(), Some("The run finished."));
+        assert_eq!(event.item_id.as_deref(), Some(format!("auto-run:{run_id}").as_str()));
+        assert_eq!(
+            event.data,
+            json!({
+                "runId": run_id,
+                "status": "completed",
+                "source": "host",
+                "planId": plan_id,
+                "previousState": "running",
+                "error": null,
+                "turnId": "turn-7",
+            })
+        );
+        let session = store::session(&db, "s-auto").unwrap().unwrap();
+        assert_eq!(session.auto_run_state, Some(AutoRunState::Completed));
+        assert_eq!(session.auto_non_interactive, None);
+        // Settling again finds a completed run and writes nothing more.
+        assert!(settle_turn(&db, "s-auto", TurnOutcome::Failed, Some("late"), None)
+            .unwrap()
+            .is_none());
+        let stored = run_events(&db, "s-auto");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0]["providerMeta"]["autoMode"], json!(true));
+        assert_eq!(stored[0]["providerMeta"]["adapter"], json!("codex"));
+        drop(db);
+        // The outcome is durable: a reopened store reads it back.
+        let reopened = store::open(&dir.path().join("bridge.db")).unwrap();
+        assert_eq!(state_of(&reopened, "s-auto"), Some(AutoRunState::Completed));
+        assert_eq!(run_events(&reopened, "s-auto").len(), 1);
+    }
+
+    #[test]
+    fn settle_turn_fails_a_running_run_and_records_the_error() {
+        let (_dir, db) = test_db();
+        let plan_id = approved_running(&db, "s-auto");
+        let event = settle_turn(&db, "s-auto", TurnOutcome::Failed, Some("  rate limited  "), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.status.as_deref(), Some("failed"));
+        assert_eq!(event.title.as_deref(), Some("Auto run failed"));
+        assert_eq!(event.text.as_deref(), Some("rate limited"));
+        assert_eq!(event.data["error"], json!("rate limited"));
+        assert_eq!(event.data["status"], json!("failed"));
+        assert_eq!(event.data["turnId"], json!(null));
+        let run_id = event.data["runId"].as_str().unwrap();
+        let prefix = format!("host-{plan_id}-");
+        assert!(run_id.starts_with(&prefix), "{run_id}");
+        assert!(run_id.len() > prefix.len(), "{run_id}");
+        assert_eq!(state_of(&db, "s-auto"), Some(AutoRunState::Failed));
+        assert_eq!(run_events(&db, "s-auto").len(), 1);
+    }
+
+    #[test]
+    fn settle_turn_gives_a_failure_without_words_a_default_and_reads_verifying() {
+        let (_dir, db) = test_db();
+        approved_running(&db, "s-auto");
+        transition_state(&db, "s-auto", AutoRunState::Verifying).unwrap();
+        let event = settle_turn(&db, "s-auto", TurnOutcome::Failed, Some("   "), Some(""))
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.text.as_deref(), Some("The run failed."));
+        assert_eq!(event.data["previousState"], json!("verifying"));
+        assert!(!event.data["runId"].as_str().unwrap().ends_with('-'));
+        approved_running(&db, "s-none");
+        let none = settle_turn(&db, "s-none", TurnOutcome::Failed, None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(none.data["error"], json!("The run failed."));
+    }
+
+    #[test]
+    fn settle_turn_without_an_approved_plan_names_the_run_by_turn() {
+        let (_dir, db) = test_db();
+        insert_session(&db, "s-bare", "direct", true);
+        db.execute("UPDATE sessions SET auto_run_state='running' WHERE id='s-bare'", [])
+            .unwrap();
+        let event = settle_turn(&db, "s-bare", TurnOutcome::Completed, None, Some("t9"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.data["runId"], json!("host-t9"));
+        assert_eq!(event.data["planId"], json!(null));
+    }
+
+    #[test]
+    fn settle_host_turn_applies_the_turn_flags() {
+        let (_dir, db) = test_db();
+        approved_running(&db, "s-auto");
+        let redirected = TurnEnd { redirected: true, ..clean_end() };
+        assert!(settle_host_turn(&db, "s-auto", redirected, None, None).is_none());
+        assert_eq!(state_of(&db, "s-auto"), Some(AutoRunState::Running));
+        let failed = TurnEnd { turn_failed: true, ..clean_end() };
+        let event = settle_host_turn(&db, "s-auto", failed, Some("boom"), Some("t1")).unwrap();
+        assert_eq!(event.data["error"], json!("boom"));
+        assert_eq!(state_of(&db, "s-auto"), Some(AutoRunState::Failed));
+        assert!(settle_host_turn(&db, "missing", clean_end(), None, None).is_none());
+    }
+
+    #[test]
+    fn only_a_running_or_verifying_auto_run_counts_as_in_progress() {
+        let (_dir, db) = test_db();
+        insert_session(&db, "s-normal", "direct", false);
+        db.execute("UPDATE sessions SET auto_run_state='running' WHERE id='s-normal'", [])
+            .unwrap();
+        assert!(!run_in_progress(&db, "s-normal"));
+        assert!(!run_in_progress(&db, "missing"));
+        insert_session(&db, "s-auto", "direct", true);
+        for state in ALL_STATES {
+            db.execute(
+                "UPDATE sessions SET auto_run_state=?1 WHERE id='s-auto'",
+                [state_to_storage(state)],
+            )
+            .unwrap();
+            let expected = matches!(state, AutoRunState::Running | AutoRunState::Verifying);
+            assert_eq!(run_in_progress(&db, "s-auto"), expected, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn fail_interrupted_runs_fails_running_and_verifying_runs_only() {
+        let (_dir, db) = test_db();
+        approved_running(&db, "s-running");
+        approved_running(&db, "s-verifying");
+        transition_state(&db, "s-verifying", AutoRunState::Verifying).unwrap();
+        approved_running(&db, "s-live");
+        approved_running(&db, "s-done");
+        transition_state(&db, "s-done", AutoRunState::Completed).unwrap();
+        insert_session(&db, "s-plan", "direct", true);
+        insert_session(&db, "s-normal", "direct", false);
+        db.execute("UPDATE sessions SET auto_run_state='running' WHERE id='s-normal'", [])
+            .unwrap();
+
+        let events = fail_interrupted_runs(&db, |id| id == "s-live").unwrap();
+        let failed: Vec<&str> = events.iter().map(|event| event.session_id.as_str()).collect();
+        assert_eq!(failed, ["s-running", "s-verifying"]);
+        for event in &events {
+            assert_eq!(event.text.as_deref(), Some(INTERRUPTED_AT_CLOSE));
+            assert_eq!(event.data["error"], json!(INTERRUPTED_AT_CLOSE));
+        }
+        assert_eq!(state_of(&db, "s-running"), Some(AutoRunState::Failed));
+        assert_eq!(state_of(&db, "s-verifying"), Some(AutoRunState::Failed));
+        assert_eq!(state_of(&db, "s-live"), Some(AutoRunState::Running));
+        assert_eq!(state_of(&db, "s-done"), Some(AutoRunState::Completed));
+        assert_eq!(state_of(&db, "s-plan"), Some(AutoRunState::Planning));
+        let normal_state: String = db
+            .query_row("SELECT auto_run_state FROM sessions WHERE id='s-normal'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(normal_state, "running");
+        assert!(run_events(&db, "s-normal").is_empty());
+        // Only the live run is left for a later pass.
+        let again = fail_interrupted_runs(&db, |_| false).unwrap();
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].session_id, "s-live");
+    }
+
+    #[test]
+    fn detects_protected_branch_push_commands_without_blocking_feature_branches() {
+        assert!(is_protected_branch_push_command("git push origin main"));
+        assert!(is_protected_branch_push_command("git push -u origin master"));
+        assert!(is_protected_branch_push_command("git push origin +HEAD:main"));
+        assert!(is_protected_branch_push_command("git push origin HEAD:refs/heads/main"));
+        assert!(is_protected_branch_push_command("cargo test && git push origin main"));
+        assert!(is_protected_branch_push_command("echo hi; git push --force origin master"));
+
+        assert!(!is_protected_branch_push_command("git push -u origin auto/dark-mode"));
+        assert!(!is_protected_branch_push_command("git push origin HEAD:feat/main-menu"));
+        assert!(!is_protected_branch_push_command("git checkout main"));
+        assert!(!is_protected_branch_push_command("echo git push origin main"));
+    }
+
+    #[test]
+    fn auto_mode_prompt_instructions_reflect_mode_and_branch() {
+        let direct = auto_mode_instructions(WorkspaceSessionKind::Direct, Some("auto/feat-1"));
+        assert!(direct.contains("auto/feat-1"));
+        assert!(direct.contains("unattended"));
+
+        let orch = auto_mode_instructions(WorkspaceSessionKind::Orchestrator, None);
+        assert!(orch.contains("subagent") || orch.contains("delegate"));
+
+        let (_dir, db) = test_db();
+        insert_session(&db, "s-normal", "direct", false);
+        assert!(session_prompt_section(&db, "s-normal").is_none());
+
+        insert_session(&db, "s-auto", "direct", true);
+        let section = session_prompt_section(&db, "s-auto").expect("auto prompt section");
+        assert!(section.contains("unattended"));
+    }
+
+    #[test]
+    fn non_interactive_ancestry_covers_root_and_workers_only_while_active() {
+        let (_dir, db) = test_db();
+        insert_session(&db, "root-auto", "orchestrator", true);
+        insert_session(&db, "worker-1", "direct", false);
+        db.execute(
+            "UPDATE sessions SET parent_session_id='root-auto' WHERE id='worker-1'",
+            [],
+        )
+        .unwrap();
+
+        // Still in Planning -> not active yet.
+        assert!(!is_non_interactive_in_ancestry(&db, "root-auto").unwrap());
+        assert!(!is_non_interactive_in_ancestry(&db, "worker-1").unwrap());
+
+        assert!(enter_running_state(&db, "root-auto").unwrap());
+        assert!(is_non_interactive_in_ancestry(&db, "root-auto").unwrap());
+        assert!(is_non_interactive_in_ancestry(&db, "worker-1").unwrap());
+
+        // Settling clears non-interactive access for both root and worker.
+        settle_turn(&db, "root-auto", TurnOutcome::Completed, None, Some("t1")).unwrap();
+        assert!(!is_non_interactive_in_ancestry(&db, "root-auto").unwrap());
+        assert!(!is_non_interactive_in_ancestry(&db, "worker-1").unwrap());
+    }
+
+    #[test]
+    fn launch_with_full_access_and_enter_running_state_respect_legacy_gate() {
+        let (_dir, db) = test_db();
+        insert_session(&db, "s-normal", "direct", false);
+        assert!(!launch_with_full_access(&db, "s-normal").unwrap());
+        assert!(!enter_running_state(&db, "s-normal").unwrap());
+
+        insert_session(&db, "s-auto", "direct", true);
+        assert!(launch_with_full_access(&db, "s-auto").unwrap());
+
+        // Legacy awaiting_plan_approval pauses full-access launch and direct entry.
+        submit_goal_or_revision(&db, "s-auto", "Legacy plan").unwrap();
+        assert!(!launch_with_full_access(&db, "s-auto").unwrap());
+        assert!(!enter_running_state(&db, "s-auto").unwrap());
+
+        // Fresh/terminal states enter Running directly with auto_non_interactive = true.
+        for start in [
+            AutoRunState::Planning,
+            AutoRunState::Completed,
+            AutoRunState::Failed,
+            AutoRunState::Cancelled,
+        ] {
+            db.execute(
+                "UPDATE sessions SET auto_run_state=?1, auto_non_interactive=0 WHERE id='s-auto'",
+                [state_to_storage(start)],
+            )
+            .unwrap();
+            assert!(launch_with_full_access(&db, "s-auto").unwrap(), "{start:?}");
+            assert!(enter_running_state(&db, "s-auto").unwrap(), "{start:?}");
+            let session = store::session(&db, "s-auto").unwrap().unwrap();
+            assert_eq!(session.auto_run_state, Some(AutoRunState::Running));
+            assert_eq!(session.auto_non_interactive, Some(true));
+        }
+    }
+
+    #[test]
+    fn collect_host_proof_counts_command_exit_codes_since_last_boundary() {
+        let (_dir, db) = test_db();
+        insert_session(&db, "s-proof", "direct", true);
+        let record_cmd = |exit_code: i64| {
+            store::session_event(
+                &db,
+                "s-proof",
+                &NormalizedEvent {
+                    kind: "command.completed".into(),
+                    item_id: None,
+                    role: Some("tool".into()),
+                    status: Some(if exit_code == 0 { "completed" } else { "failed" }.into()),
+                    title: Some("cmd".into()),
+                    text: None,
+                    data: json!({ "exitCode": exit_code }),
+                },
+                &json!({}),
+            )
+            .unwrap();
+        };
+        // Prior run command should be excluded after auto.run_completed boundary.
+        record_cmd(1);
+        enter_running_state(&db, "s-proof").unwrap();
+        settle_turn(&db, "s-proof", TurnOutcome::Completed, None, Some("t0")).unwrap();
+
+        // Current run commands.
+        enter_running_state(&db, "s-proof").unwrap();
+        record_cmd(0);
+        record_cmd(0);
+        record_cmd(2);
+
+        let proof = collect_host_proof(&db, "s-proof");
+        assert_eq!(proof.commands_passed, 2);
+        assert_eq!(proof.commands_failed, 1);
     }
 }

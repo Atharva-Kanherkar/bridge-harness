@@ -233,6 +233,7 @@ pub mod sessions;
 pub mod settings_tools;
 pub mod skill_marketplace;
 pub mod slash;
+pub mod sleep_guard;
 pub mod repo_stamp;
 pub mod store;
 pub mod usage_import;

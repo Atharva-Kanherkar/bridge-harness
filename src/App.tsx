@@ -133,7 +133,7 @@ import type { Section as SettingsSection } from "./components/SettingsScreen";
 import { overviewUsage } from "./usageOverview";
 import { SteerComposer } from "./components/SteerComposer";
 import { ComposerPill } from "./components/ComposerPill";
-import { AutoModeToggle, SessionModeToggle, chatRunModeDescription, sessionModeDescription } from "./components/SessionModeToggle";
+import { AutoModeToggle, AutoRunStatePill, SessionModeToggle, chatRunModeDescription, sessionModeDescription } from "./components/SessionModeToggle";
 import { useActiveTurnInput } from "./activeTurnSettings";
 import { activeTurnAction, queuedFollowUps } from "./sessionInput";
 import { OrchestratorCreateDialog } from "./components/OrchestratorCreateDialog";
@@ -3337,11 +3337,7 @@ function AppContent() {
       if (flight.cancelled) return;
       const text = prepared.text;
       if (text !== submittedText) setPending(current => current.map(item => item.key === key ? { ...item, text, after: sendWatermark(target.id, text) } : item));
-      const isAutoPlanGate = target.autoMode === true && (
-        target.autoRunState === "planning"
-        || target.autoRunState === "awaiting_plan_approval"
-        || target.autoRunState == null
-      );
+      const isAutoPlanGate = target.autoMode === true && target.autoRunState === "awaiting_plan_approval";
       if (!isAutoPlanGate && !liveStatuses.includes(target.status)) {
         flight.starting();
         startedRef.current.add(target.id);
@@ -4335,7 +4331,7 @@ function AppContent() {
           onOpenTrail={openTrail}
           onAddToTrail={!session.parentSessionId ? () => setAddToTrail({ member: { kind: "session", ref: session.id }, title: chatName(session), workspaceId: session.workspaceId ?? null }) : undefined}
           projectName={workspace?.title}
-          center={session.autoMode ? <AutoModeToggle value="auto" disabled /> : undefined}
+          center={session.autoMode ? <><AutoModeToggle value="auto" disabled /><AutoRunStatePill state={session.autoRunState} /></> : undefined}
           sourceBadge={session.kind === "imported" ? importedChatBadge(importedSource?.tool, importedSource?.fingerprint) : undefined}
           leading={sidebarNav}
           sidebarHidden={sidebarCollapsed}
@@ -5299,7 +5295,7 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       onVoiceCancel={voice.cancel}
       onVoiceRetry={voice.retry}
       onVoiceSetup={onVoiceSetup}
-      placeholder={canStartChat ? (autoMode ? "Describe a goal, and Bridge will propose a plan for your approval" : "Ask Bridge anything, or type / for commands") : "Paste a repo, or install an agent…"}
+      placeholder={canStartChat ? (autoMode ? "Describe a task — Auto runs it unattended and returns with a PR and proof" : "Ask Bridge anything, or type / for commands") : "Paste a repo, or install an agent…"}
       // Opening a project (typing a bare repo URL, or the folder `+` below)
       // needs no adapter — only starting an actual chat turn does, and
       // submitNewChatDraft already guards that with its own adaptersReady

@@ -74,13 +74,26 @@ pub fn live_available_capabilities(state: &BridgeCore) -> std::collections::Hash
 ///
 /// `restoration_context` stays: it is fixed for the launch and is genuinely
 /// part of the system context the launch is restoring into.
+#[cfg(test)]
 fn compile_orchestrator_prompt(
     stack: &prompt_sections::ResolvedPromptStack,
     configured_prompt: &str,
     checkpoint_context: Option<&str>,
 ) -> Result<prompt_compiler::CompiledPrompt, BridgeError> {
+    compile_orchestrator_prompt_with_auto(stack, configured_prompt, checkpoint_context, None)
+}
+
+fn compile_orchestrator_prompt_with_auto(
+    stack: &prompt_sections::ResolvedPromptStack,
+    configured_prompt: &str,
+    checkpoint_context: Option<&str>,
+    auto_section: Option<&str>,
+) -> Result<prompt_compiler::CompiledPrompt, BridgeError> {
     let mut compiler = compiler_for_stack(stack, prompts::PromptTarget::Orchestrator)?
         .project_rule("configured_project_rules", configured_prompt);
+    if let Some(section) = auto_section {
+        compiler = compiler.stable_section(crate::auto_run::AUTO_MODE_SECTION_ID, section);
+    }
     if let Some(context) = checkpoint_context {
         compiler = compiler.variable_section("restoration_context", context);
     }
@@ -96,13 +109,30 @@ fn compile_session_prompt(
     compile_purposed_session_prompt(stack, configured_prompt, checkpoint_context, None)
 }
 
-/// A direct chat created for one job (`sessions.purpose`) carries that job's
-/// brief as one more stable section.
+#[cfg(test)]
 fn compile_purposed_session_prompt(
     stack: &prompt_sections::ResolvedPromptStack,
     configured_prompt: &str,
     checkpoint_context: Option<&str>,
     purpose: Option<&str>,
+) -> Result<prompt_compiler::CompiledPrompt, BridgeError> {
+    compile_purposed_session_prompt_with_auto(
+        stack,
+        configured_prompt,
+        checkpoint_context,
+        purpose,
+        None,
+    )
+}
+
+/// A direct chat created for one job (`sessions.purpose`) carries that job's
+/// brief as one more stable section.
+fn compile_purposed_session_prompt_with_auto(
+    stack: &prompt_sections::ResolvedPromptStack,
+    configured_prompt: &str,
+    checkpoint_context: Option<&str>,
+    purpose: Option<&str>,
+    auto_section: Option<&str>,
 ) -> Result<prompt_compiler::CompiledPrompt, BridgeError> {
     let mut compiler = compiler_for_stack(stack, prompts::PromptTarget::DirectSession)?
         .project_rule("configured_project_rules", configured_prompt);
@@ -111,6 +141,9 @@ fn compile_purposed_session_prompt(
     }
     if let Some(brief) = crate::notes::agent::section(purpose) {
         compiler = compiler.stable_section(crate::notes::agent::SECTION_ID, brief);
+    }
+    if let Some(section) = auto_section {
+        compiler = compiler.stable_section(crate::auto_run::AUTO_MODE_SECTION_ID, section);
     }
     if let Some(context) = checkpoint_context {
         compiler = compiler.variable_section("restoration_context", context);
@@ -1384,18 +1417,24 @@ pub fn start_session(
             .to_string()
     });
     std::fs::create_dir_all(&path)?;
-    let (configured_prompt, prompt_stack) = {
+    let (configured_prompt, prompt_stack, auto_section) = {
         let db = state.db.lock().unwrap();
         (
             agent_config::orchestrator_prompt(&db, adapter_id),
             prompt_sections::resolve(&db, prompts::PromptTarget::Orchestrator, 0)?,
+            crate::auto_run::session_prompt_section(&db, &session_id),
         )
     };
     // Neither the capability contract nor the memory packet is compiled any
     // more, so this is the prompt a hot process was launched with and the one
     // a cold launch will deliver. The volatile pair is built past the early
     // return, where it becomes the session-context frame.
-    let hot_check_prompt = compile_orchestrator_prompt(&prompt_stack, &configured_prompt, None)?;
+    let hot_check_prompt = compile_orchestrator_prompt_with_auto(
+        &prompt_stack,
+        &configured_prompt,
+        None,
+        auto_section.as_deref(),
+    )?;
     let process_is_hot = state.adapters.lock().unwrap().contains_key(&session_id);
     if process_is_hot {
         let current_model: Option<String> = state
@@ -1502,8 +1541,13 @@ pub fn start_session(
     let checkpoint_instructions = checkpoint_context
         .as_deref()
         .map(|context| {
-            compile_orchestrator_prompt(&prompt_stack, &configured_prompt, Some(context))
-                .map(|prompt| prompt.instructions().to_owned())
+            compile_orchestrator_prompt_with_auto(
+                &prompt_stack,
+                &configured_prompt,
+                Some(context),
+                auto_section.as_deref(),
+            )
+            .map(|prompt| prompt.instructions().to_owned())
         })
         .transpose()?;
     let (mut started, restoration_mode, resume_eligibility) = match plan {
@@ -2110,13 +2154,15 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     // model/harness switch leaves behind — must not start empty. Project the
     // active branch now, exactly like start_session does, so the cold path can
     // inject it as labelled restoration context instead of dropping it.
-    let has_prior_history = {
+    let (has_prior_history, auto_section) = {
         let db = state.db.lock().unwrap();
-        db.query_row(
+        let has_prior_history = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM session_entries WHERE session_id=?1)",
             params![session_id],
             |row| row.get::<_, i64>(0),
-        )? == 1
+        )? == 1;
+        let auto_section = crate::auto_run::session_prompt_section(&db, &session_id);
+        (has_prior_history, auto_section)
     };
     let checkpoint_context = if has_prior_history {
         restoration::checkpoint_context(&state.db.lock().unwrap(), &session_id)?
@@ -2127,11 +2173,22 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     // its early-return audit must describe what the already-running process was
     // actually launched with, not what a future cold start would deliver.
     let hot_check_prompt = if is_orchestrator {
-        compile_orchestrator_prompt(&prompt_stack, &configured_prompt, None)?
+        compile_orchestrator_prompt_with_auto(
+            &prompt_stack,
+            &configured_prompt,
+            None,
+            auto_section.as_deref(),
+        )?
     } else if is_workflow {
         compile_workflow_session_prompt(&prompt_stack, &configured_prompt, None, purpose.as_deref().unwrap_or_default())?
     } else {
-        compile_purposed_session_prompt(&prompt_stack, &configured_prompt, None, purpose.as_deref())?
+        compile_purposed_session_prompt_with_auto(
+            &prompt_stack,
+            &configured_prompt,
+            None,
+            purpose.as_deref(),
+            auto_section.as_deref(),
+        )?
     };
     let process_is_hot = state.adapters.lock().unwrap().contains_key(&session_id);
     if process_is_hot {
@@ -2312,11 +2369,22 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
         .as_deref()
         .map(|context| {
             if is_orchestrator {
-                compile_orchestrator_prompt(&prompt_stack, &configured_prompt, Some(context))
+                compile_orchestrator_prompt_with_auto(
+                    &prompt_stack,
+                    &configured_prompt,
+                    Some(context),
+                    auto_section.as_deref(),
+                )
             } else if is_workflow {
                 compile_workflow_session_prompt(&prompt_stack, &configured_prompt, Some(context), purpose.as_deref().unwrap_or_default())
             } else {
-                compile_purposed_session_prompt(&prompt_stack, &configured_prompt, Some(context), purpose.as_deref())
+                compile_purposed_session_prompt_with_auto(
+                    &prompt_stack,
+                    &configured_prompt,
+                    Some(context),
+                    purpose.as_deref(),
+                    auto_section.as_deref(),
+                )
             }
         })
         .transpose()?;
@@ -3026,7 +3094,7 @@ fn spawn_reader_thread(
         // Hold the database guard from generation check through all session
         // mutations. A replacement launch either invalidates this generation
         // first, or waits and then overwrites this launch's terminal state.
-        let workspace = {
+        let (workspace, auto_run_failed) = {
             let db = state.db.lock().unwrap();
             let is_current_launch = reader_launch_is_current(
                 &db,
@@ -3063,11 +3131,28 @@ fn spawn_reader_thread(
                 .ok();
             // Workers and chats alike: their provider children ended with them.
             let _ = crate::harness_subagents::interrupt_children(&db, &session_id);
+            let mut auto_run_failed = None;
             if !is_worker {
                 stop_direct_session_after_reader_exit(&db, &session_id);
+                // The process ended under a run nobody stopped: no turn end
+                // will ever settle it, so it failed.
+                if !core.user_stop_requested.lock().unwrap().contains(&session_id) {
+                    auto_run_failed = crate::auto_run::settle_turn(
+                        &db,
+                        &session_id,
+                        crate::auto_run::TurnOutcome::Failed,
+                        Some(crate::auto_run::HARNESS_EXITED),
+                        None,
+                    )
+                    .unwrap_or(None);
+                }
             }
-            workspace
+            (workspace, auto_run_failed)
         };
+        if let Some(event) = auto_run_failed {
+            core.sleep_guard.release(&session_id);
+            core.events.publish(CoreEvent::Agent(event));
+        }
         cleanup_reader_state(
             &state,
             &session_id,
@@ -3377,6 +3462,8 @@ fn handle_agent_value_timed(
     let mut observed_root_limit: Option<provider_limit::ProviderLimit> = None;
     let mut turn_completed = false;
     let mut turn_failed = false;
+    // Set when a turn end names a turn other than the one running.
+    let mut stale_turn = false;
     // The text of a provider error in this frame. An early compaction attempt
     // that fails keeps it.
     let mut provider_error: Option<String> = None;
@@ -3393,6 +3480,8 @@ fn handle_agent_value_timed(
     let mut finish_checkpointing = false;
     let mut finish_requested_shutdown = false;
     let mut recover_compaction = false;
+    // The Auto run this turn's end settled, published once the guard drops.
+    let mut auto_run_settled = None;
     let bridge_state_changed;
 
     {
@@ -3556,9 +3645,9 @@ fn handle_agent_value_timed(
         // normally, undoing the "stopped" status `stop_session` already
         // recorded synchronously. Drop that sibling too, so nothing here
         // fights the stop.
-        if normalized.iter().any(|event| event.kind == "error")
-            && state.user_stop_requested.lock().unwrap().remove(session_id)
-        {
+        let stop_swallowed = normalized.iter().any(|event| event.kind == "error")
+            && state.user_stop_requested.lock().unwrap().remove(session_id);
+        if stop_swallowed {
             normalized.retain(|event| {
                 event.kind != "error"
                     && !(event.kind == "turn.completed"
@@ -3582,6 +3671,9 @@ fn handle_agent_value_timed(
                 }
             }
         }
+        // Read before the turn's end retires the flag below: a redirected
+        // turn is not the end of an Auto run, the steer it delivers continues it.
+        let redirected = state.steer_requested.lock().unwrap().contains(session_id);
         // A maintenance turn uses the same provider process as the user chat,
         // but none of its content is conversation. `pending` covers the normal
         // path; the durable session status keeps the boundary alive after a
@@ -3677,6 +3769,16 @@ fn handle_agent_value_timed(
                 "turn.completed" => {
                     turn_completed = true;
                     turn_failed |= matches!(event.status.as_deref(), Some("failed" | "error"));
+                    // A boundary that names a turn other than the running one
+                    // is a late or repeated end of an earlier turn.
+                    let named_turn = event
+                        .data
+                        .pointer("/turn/id")
+                        .or_else(|| event.data.get("turnId"))
+                        .and_then(serde_json::Value::as_str);
+                    stale_turn |= named_turn.is_some_and(|named| {
+                        observed_turn_id.as_deref().is_some_and(|running| running != named)
+                    });
                     // The boundary a steer was waiting for. Its error frames
                     // were relabelled above; a later turn's are real.
                     state.steer_requested.lock().unwrap().remove(session_id);
@@ -4506,6 +4608,23 @@ fn handle_agent_value_timed(
             if let Ok(memory) = crate::memory_model::resolve(&db, &state.adapter_registry) {
                 let _ = crate::memory_extraction::enqueue_after_turn(&db, session_id, &memory, chrono::Utc::now());
             }
+            auto_run_settled = crate::auto_run::settle_host_turn(
+                &db,
+                session_id,
+                crate::auto_run::TurnEnd {
+                    depth: own_depth,
+                    turn_completed,
+                    turn_failed,
+                    redirected,
+                    stop_requested: stop_swallowed
+                        || state.user_stop_requested.lock().unwrap().contains(session_id),
+                    checkpoint_turn: checkpoint_turn_active || checkpoint_response_seen,
+                    prompt_control_turn: prompt_control_turn || completes_prompt_control,
+                    stale_turn,
+                },
+                provider_error.as_deref(),
+                observed_turn_id.as_deref(),
+            );
         }
         early_receipt = state.early_compaction.receipt(
             &crate::early_compaction::Frame {
@@ -4524,6 +4643,13 @@ fn handle_agent_value_timed(
             },
             Utc::now(),
         );
+    }
+
+    if let Some(event) = auto_run_settled {
+        state.sleep_guard.release(session_id);
+        crate::auto::host_delivery::spawn_if_completed(core, session_id, &event);
+        state.events.publish(CoreEvent::Agent(event));
+        state.events.publish(CoreEvent::StateChanged);
     }
 
     if let Some(limit) = observed_root_limit {
@@ -7665,16 +7791,46 @@ fn queue_parent_prompt_notice(
     }
 }
 
+fn permission_command_text(event: &agent::NormalizedEvent) -> Option<&str> {
+    [
+        event.data.get("command"),
+        event.data.pointer("/tool_input/command"),
+        event.data.pointer("/toolCall/rawInput/command"),
+        event.data.pointer("/rawInput/command"),
+        event.data.pointer("/input/command"),
+        event.data.pointer("/data/command"),
+        event.data.pointer("/params/command"),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(serde_json::Value::as_str)
+    .or(event.title.as_deref())
+}
+
 fn should_auto_approve_permission(db: &Connection, session_id: &str, event: &agent::NormalizedEvent) -> bool {
     // Chat Full access never reaches a workflow run: its writes are outward
     // effects, decided by `workflow_run::permission_decision` or a person.
-    event.kind == "permission.requested"
+    let base_allowed = event.kind == "permission.requested"
         && !crate::workflow_run::is_workflow_session(db, session_id)
         && !matches!(event.data.get("approvalType")
             .or_else(|| event.data.pointer("/data/approvalType"))
             .and_then(serde_json::Value::as_str),
             Some("delegation_path_scope" | "prompt_mutation"))
-        && has_full_access(db, session_id)
+        && has_full_access(db, session_id);
+    if !base_allowed {
+        return false;
+    }
+    // Never auto-approve pushing directly to main/master when approval rests
+    // solely on an active Auto run rather than explicit Full access.
+    if permission_command_text(event)
+        .is_some_and(crate::auto_run::is_protected_branch_push_command)
+    {
+        return matches!(
+            crate::chat_defaults::explicit_access(db, session_id),
+            Ok(wire::ChatAccess::Full)
+        );
+    }
+    true
 }
 
 /// The approval seam's one read of the chat's access level.
@@ -11764,7 +11920,7 @@ fn fail_stalled_chat_turn(core: &Arc<BridgeCore>, session_id: &str, deadline: u6
     let mut ended = agent::NormalizedEvent::new("turn.completed");
     ended.status = Some("failed".into());
     ended.data = serde_json::json!({ "bridgeStall": true });
-    let stored: Vec<AgentEvent> = {
+    let (stored, settled_auto_run): (Vec<AgentEvent>, bool) = {
         let Ok((db, prepared)) = prepared.lock_current(&state.db, session_id) else { return };
         let session: rusqlite::Result<(String, Option<String>)> = db.query_row(
             "SELECT harness, workspace_id FROM sessions
@@ -11801,8 +11957,24 @@ fn fail_stalled_chat_turn(core: &Arc<BridgeCore>, session_id: &str, deadline: u6
             session_id,
             &format!("no output for {deadline}s; interrupted={interrupted}"),
         );
-        stored
+        // The provider's own end of this turn is swallowed as the stop's
+        // fallout, so this synthetic end is the one that settles an Auto run.
+        let mut settled_auto_run = false;
+        if let Ok(Some(settled)) = crate::auto_run::settle_turn(
+            &db,
+            session_id,
+            crate::auto_run::TurnOutcome::Failed,
+            error.text.as_deref(),
+            None,
+        ) {
+            settled_auto_run = true;
+            stored.push(settled);
+        }
+        (stored, settled_auto_run)
     };
+    if settled_auto_run {
+        state.sleep_guard.release(session_id);
+    }
     if let Some(runtime) = state.adapters.lock().unwrap().get(session_id) {
         *runtime.current_turn().lock().unwrap() = None;
     }
@@ -12567,13 +12739,35 @@ const OFFER_BROWSER_CLONES: bool = false;
 /// because Bridge provides none: the agent brings its own automation.
 const PLAIN_BROWSER_CONTEXT: &str = "Browser access: when a task needs a browser (local app QA, UI tests, screenshots, extension tests, public pages), use ordinary browser automation such as Playwright with a fresh profile that is not signed in, or the available web/fetch tools. This includes localhost, 127.0.0.1, and [::1]. That is the only browser there is, apart from a browser tab the person attached to this chat, which is described separately when one exists. Bridge has no signed-in browser, no browser clone and no cookie import, so do not offer, request or wait for one. If a task needs the person's signed-in session, say that it cannot be done from here and ask how they want to proceed, for example with a test account. If automation is missing or fails, use another available tool, set it up within the task's permissions, or explain the limitation.";
 
+/// A delivery that failed, and whether the provider had already taken the
+/// input: a failure recording a send the provider accepted leaves its turn
+/// running.
+struct DeliveryFailure {
+    error: BridgeError,
+    accepted: bool,
+}
+
 /// Hand prepared text to the live provider and record it in the conversation.
 fn deliver_prepared_input(
     core: &Arc<BridgeCore>,
     session_id: &str,
     prepared: &PreparedInput,
     delivery: DeliveryMode,
-) -> Result<(), BridgeError> {
+) -> Result<(), DeliveryFailure> {
+    let repository_state = send_prepared_input(core, session_id, prepared, delivery)
+        .map_err(|error| DeliveryFailure { error, accepted: false })?;
+    persist_delivered_turn(core, session_id, prepared, delivery, repository_state)
+        .map_err(|error| DeliveryFailure { error, accepted: true })
+}
+
+/// Hand the input to the provider. Returns the repository state the delivery
+/// record is stamped with.
+fn send_prepared_input(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    prepared: &PreparedInput,
+    delivery: DeliveryMode,
+) -> Result<Option<crate::repo_stamp::Prepared>, BridgeError> {
     let state = core;
     let repository_state = delivery.persists_user_message()
         .then(|| crate::repo_stamp::Prepared::for_session(&state.db, session_id))
@@ -12672,7 +12866,7 @@ fn deliver_prepared_input(
             .unwrap()
             .record_delivered(session_id, frame.digest());
     }
-    persist_delivered_turn(state, session_id, prepared, delivery, repository_state)
+    Ok(repository_state)
 }
 
 /// Record the user message when this delivery owns it, then mark the session working.
@@ -13403,6 +13597,21 @@ fn answer_pending_question(
     }))
 }
 
+/// The error of a failed delivery. An Auto run the delivery resumed fails
+/// with it, unless the provider had already taken the input: that turn is
+/// running and its own end settles the run.
+fn fail_resumed_run(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    resumed_auto_run: bool,
+    failure: DeliveryFailure,
+) -> BridgeError {
+    if resumed_auto_run && !failure.accepted {
+        crate::auto_run::fail_undelivered_follow_up(core, session_id, &failure.error.to_string());
+    }
+    failure.error
+}
+
 fn submit_input_internal(
     core: &Arc<BridgeCore>,
     session_id: String,
@@ -13560,11 +13769,18 @@ fn submit_input_internal(
     let mut delivered_route = route;
     match route {
         session_input::InputRoute::NewTurn => {
-            deliver_prepared_input(core, &session_id, &prepared, DeliveryMode::Submitted)?;
+            // Only a message about to reach the provider resumes a completed
+            // Auto run. Queued input resumes it when the drain delivers it.
+            let resumed_auto_run = crate::auto_run::resume_for_follow_up(core, &session_id)?;
+            deliver_prepared_input(core, &session_id, &prepared, DeliveryMode::Submitted)
+                .map_err(|failure| fail_resumed_run(core, &session_id, resumed_auto_run, failure))?;
         }
         session_input::InputRoute::Steer => {
             await_acknowledged_turn(core, &session_id);
-            match deliver_prepared_input(core, &session_id, &prepared, DeliveryMode::Steered) {
+            let resumed_auto_run = crate::auto_run::resume_for_follow_up(core, &session_id)?;
+            match deliver_prepared_input(core, &session_id, &prepared, DeliveryMode::Steered)
+                .map_err(|failure| fail_resumed_run(core, &session_id, resumed_auto_run && !matches!(failure.error, BridgeError::Invalid(_)), failure))
+            {
                 Ok(()) => {
                     let db = state.db.lock().unwrap();
                     let _ = store::event(
@@ -13984,6 +14200,9 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
         images: Vec::new(),
         interceptions: Vec::new(),
     };
+    // A follow-up queued behind the turn that completed an Auto run resumes
+    // it, as a direct send would, so the turn it starts settles the run again.
+    let _ = crate::auto_run::resume_for_follow_up(core, session_id);
     match deliver_prepared_input(core, session_id, &prepared, DeliveryMode::QueuedDelivery) {
         Ok(()) => {
             let db = state.db.lock().unwrap();
@@ -13997,18 +14216,27 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
             );
             true
         }
-        Err(error) => {
-            let db = state.db.lock().unwrap();
-            // Back to the front of the queue: a transient adapter error should
-            // postpone the follow-up, never eat it.
-            let _ = session_input::release(&db, &queued.id);
-            let _ = store::event(
-                &db,
-                "session",
-                "session.input.delivery_failed",
-                session_id,
-                &error.to_string(),
-            );
+        Err(DeliveryFailure { error, accepted }) => {
+            {
+                let db = state.db.lock().unwrap();
+                // Back to the front of the queue: a transient adapter error should
+                // postpone the follow-up, never eat it.
+                let _ = session_input::release(&db, &queued.id);
+                let _ = store::event(
+                    &db,
+                    "session",
+                    "session.input.delivery_failed",
+                    session_id,
+                    &error.to_string(),
+                );
+            }
+            // The drain only delivers into an idle chat, so a running Auto
+            // run has no turn behind it once this input fails to land: the
+            // follow-up it resumed for, or the steer a redirect ended the
+            // last turn for.
+            if !accepted {
+                crate::auto_run::fail_undelivered_follow_up(core, session_id, &error.to_string());
+            }
             false
         }
     }
@@ -14694,6 +14922,8 @@ fn interrupt_parent_with_live_subagents(core: &Arc<BridgeCore>, session_id: &str
     let has_children:bool=core.db.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE parent_session_id=?1 AND kind='harness_subagent' AND status IN ('working','waiting','starting','ready'))",[session_id],|r|r.get(0))?;
     if !has_children {return Ok(false);}
     let _lifecycle=core.claim_session_lifecycle(session_id,"stop parent turn")?;
+    // Only a stop that holds the session cancels the run it stops.
+    crate::auto_run::cancel_on_user_stop(core, session_id);
     let request = {
         let adapters=core.adapters.lock().unwrap();
         let Some(runtime)=adapters.get(session_id) else {return Ok(false);};
@@ -14741,6 +14971,11 @@ enum TurnStop {
 
 fn stop_turn(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) -> Result<(), BridgeError> {
     let _lifecycle = core.claim_session_lifecycle(session_id, "cancel turn")?;
+    // A Stop that could not claim the session stopped nothing, so it cancels
+    // nothing either. A steer's fallback stop is not the person ending the run.
+    if cause == TurnStop::User {
+        crate::auto_run::cancel_on_user_stop(core, session_id);
+    }
     stop_turn_claimed(core, session_id, cause)
 }
 
@@ -14921,6 +15156,7 @@ pub fn stop_session(
         let db = state.db.lock().unwrap();
         return store::state(&db);
     }
+    crate::auto_run::cancel_on_user_stop(core, &session_id);
     stop_orchestrator_workers(core, &session_id, "parent session ended");
     let has_process = state.adapters.lock().unwrap().contains_key(&session_id);
     let shutdown_prompt = {

@@ -183,6 +183,135 @@ describe("AutoPlanCard", () => {
   });
 });
 
+describe("AutoPlanCard run outcome", () => {
+  function approvedWith(outcome: Record<string, unknown> | undefined, overrides: Partial<ConversationItem> = {}) {
+    return makeItem({
+      status: "approved",
+      data: { ...makeItem().data, nonInteractive: true, ...(outcome ? { outcome } : {}) },
+      ...overrides,
+    });
+  }
+  const card = () => container.querySelector('[data-slot="auto-plan-card"]')!;
+  const badge = () => card().querySelector('[data-slot="badge"]');
+
+  it.each([
+    ["completed", "Completed", "The approved plan ran to the end."],
+    ["timed_out", "Timed out", "The Auto run ran out of time."],
+    ["cancelled", "Cancelled", "The Auto run was cancelled."],
+  ])("shows a %s outcome with its label and sentence", (status, label, text) => {
+    act(() => root.render(<AutoPlanCard item={approvedWith({ status, text })} />));
+    expect(card().getAttribute("data-auto-run-outcome")).toBe(status);
+    expect(badge()?.textContent).toBe(label);
+    expect(card().textContent).toContain(text);
+    expect(card().textContent).not.toContain("Approved · unattended");
+    expect(card().textContent).not.toContain("Running end-to-end with no further prompts");
+    expect(buttonByText("Approve & Run")).toBeUndefined();
+  });
+
+  it("gives each outcome its own tone", () => {
+    const tones: Record<string, string> = { completed: "text-success", failed: "text-destructive", timed_out: "text-warning", cancelled: "text-muted-foreground" };
+    for (const [status, tone] of Object.entries(tones)) {
+      act(() => root.render(<AutoPlanCard item={approvedWith({ status, text: "x" })} />));
+      expect(badge()?.className).toContain(tone);
+    }
+  });
+
+  it("shows a failed run's error rather than its sentence", () => {
+    act(() => root.render(<AutoPlanCard item={approvedWith({ status: "failed", text: "Auto run failed", error: "adapter exited with status 1" })} />));
+    expect(badge()?.textContent).toBe("Failed");
+    expect(card().textContent).toContain("adapter exited with status 1");
+    expect(card().textContent).not.toContain("Auto run failed");
+  });
+
+  it("falls back to the text, then a default, for a failed run with no error", () => {
+    act(() => root.render(<AutoPlanCard item={approvedWith({ status: "failed", text: "Sandbox lost" })} />));
+    expect(card().textContent).toContain("Sandbox lost");
+    act(() => root.render(<AutoPlanCard item={approvedWith({ status: "failed", text: "" })} />));
+    expect(card().textContent).toContain("The Auto run failed.");
+  });
+
+  it("shows the run's branch when it has one", () => {
+    act(() => root.render(<AutoPlanCard item={approvedWith({ status: "completed", text: "Opened draft PR #12", branch: "auto/run-9" })} />));
+    expect(card().textContent).toContain("auto/run-9");
+    expect(card().textContent).toContain("Opened draft PR #12");
+  });
+
+  it("renders commits, clickable https PR chip, and host-observed command counts without claiming verified", () => {
+    act(() => root.render(<AutoPlanCard item={approvedWith({
+      status: "completed",
+      text: "The run finished.",
+      branch: "auto/dark-mode",
+      commitsAhead: 2,
+      prNumber: 42,
+      prUrl: "https://github.com/acme/repo/pull/42",
+      commandsPassed: 3,
+      commandsFailed: 1,
+    })} />));
+    expect(card().textContent).toContain("auto/dark-mode");
+    expect(card().textContent).toContain("2 commits");
+    expect(card().textContent).toContain("3 passed, 1 failed");
+    expect(card().textContent?.toLowerCase()).not.toContain("verified");
+    const link = card().querySelector<HTMLAnchorElement>("a[href='https://github.com/acme/repo/pull/42']");
+    expect(link).not.toBeNull();
+    expect(link?.textContent).toContain("PR #42");
+    expect(link?.target).toBe("_blank");
+    expect(link?.rel).toBe("noreferrer");
+  });
+
+  it("drops unsafe non-http PR URL schemes", () => {
+    act(() => root.render(<AutoPlanCard item={approvedWith({
+      status: "completed",
+      text: "Done",
+      prNumber: 7,
+      prUrl: "javascript:alert(1)",
+    })} />));
+    expect(card().querySelector("a")).toBeNull();
+  });
+
+  it("ignores an outcome whose status it does not know", () => {
+    act(() => root.render(<AutoPlanCard item={approvedWith({ status: "exploded", text: "?" })} />));
+    expect(card().getAttribute("data-auto-run-outcome")).toBeNull();
+    expect(badge()).toBeNull();
+    expect(card().textContent).toContain("Approved · unattended");
+  });
+
+  it("renders a run marker with no plan as a compact Auto run row", () => {
+    const marker = makeItem({
+      key: "auto-run:run-1",
+      title: "Auto run completed",
+      text: "The approved plan ran to the end.",
+      status: "approved",
+      data: { planId: "", summary: "", steps: [], verificationChecklist: [], revision: 0, executionMode: "direct", outcome: { status: "completed", text: "The approved plan ran to the end." } },
+    });
+    act(() => root.render(<AutoPlanCard item={marker} />));
+    expect(card().getAttribute("aria-label")).toBe("Auto run status");
+    expect(card().querySelector("header b")?.textContent).toBe("Auto run");
+    expect(badge()?.textContent).toBe("Completed");
+    // The sentence appears once, in the footer, not again as a summary.
+    expect(card().textContent?.split("The approved plan ran to the end.").length).toBe(2);
+    expect(card().textContent).not.toContain("Direct");
+  });
+
+  it("renders an outcome decoded from a durable entry end to end", () => {
+    const items = reduceTranscript([
+      normalizeAgentEvent({
+        id: 1, sessionId: "s1", sequence: 1, protocolVersion: 1, kind: asWireKind("auto.plan_approved"),
+        itemId: "auto-plan:p1", role: "assistant", status: "approved", title: null, text: null,
+        data: { planId: "p1", revision: 1, executionMode: "direct", nonInteractive: true }, providerMeta: {}, createdAt: "2026-12-08T00:00:01.000Z",
+      })!,
+      normalizeSessionEntry({
+        id: "e2", sessionId: "s1", parentEntryId: null, sequence: 2, semanticSchemaVersion: 2, kind: "auto.run_completed",
+        payload: { itemId: "auto-run:r1", role: "system", title: "Auto run failed", status: "failed", text: "boom", data: { runId: "r1", status: "failed", source: "host", planId: "p1", previousState: "running", error: "boom", turnId: null } },
+        providerEventId: null, contextVisibility: "eligible", tokenEstimate: null, createdAt: "2026-12-08T00:00:02.000Z",
+      })!,
+    ]);
+    expect(items).toHaveLength(1);
+    act(() => root.render(<AutoPlanCard item={items[0]} />));
+    expect(card().getAttribute("data-auto-run-outcome")).toBe("failed");
+    expect(card().textContent).toContain("boom");
+  });
+});
+
 describe("Auto plan transcript codec & reducer", () => {
   const live = (kind: string, overrides: Partial<AgentEvent> = {}): AgentEvent => ({
     id: 1,
