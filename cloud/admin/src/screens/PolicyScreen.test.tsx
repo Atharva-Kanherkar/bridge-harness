@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import type { Policy } from "../api";
-import { apiFor, byText, cleanup, click, FakeCloud, inDialog, ORG, render } from "../test/harness";
+import { apiFor, byText, cleanup, click, FakeCloud, inDialog, noReload, ORG, render } from "../test/harness";
 import { changeSentences, PolicyScreen, policyChanges } from "./PolicyScreen";
 
 const OPEN: Policy = {
@@ -33,7 +33,7 @@ describe("policy", () => {
     const fake = new FakeCloud()
       .on("GET /v1/organizations/org_1/policy", { policy: OPEN })
       .on("PATCH /v1/organizations/org_1/policy", (sent) => ({ policy: { ...OPEN, ...(sent.body as object) } }));
-    await render(<PolicyScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    await render(<PolicyScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     expect(byText<HTMLButtonElement>("Review changes").disabled).toBe(true);
     expect(byText<HTMLButtonElement>("Remove records the policy forbids").disabled).toBe(false);
     await click(document.querySelector<HTMLElement>('[aria-label="People the organization manages may sync their own data"]')!);
@@ -56,7 +56,7 @@ describe("policy", () => {
     const fake = new FakeCloud()
       .on("GET /v1/organizations/org_1/policy", { policy: { ...OPEN, collections_allowed: ["settings"] } })
       .on("POST /v1/organizations/org_1/policy/remove_records", { removed: { taste_rule: 2, memory: 0 } });
-    await render(<PolicyScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    await render(<PolicyScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     await click(byText("Remove records the policy forbids"));
     expect(fake.writes()).toHaveLength(0);
     await click(inDialog("Remove records"));

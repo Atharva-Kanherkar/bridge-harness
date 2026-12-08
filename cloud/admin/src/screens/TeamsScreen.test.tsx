@@ -2,7 +2,7 @@
 import { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Team } from "../api";
-import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, ORG, refusal, render, type } from "../test/harness";
+import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, refusal, render, type } from "../test/harness";
 import { TeamsScreen, teamTree } from "./TeamsScreen";
 
 const team = (id: string, name: string, parent = ORG.ownerId, directory = false): Team => ({
@@ -39,7 +39,7 @@ describe("teams", () => {
 
   it("creates a team inside a top-level team with one request", async () => {
     const fake = cloud().on("POST /v1/organizations/org_1/teams", { team: team("t_new", "Store 13", "t_a") });
-    await render(<TeamsScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    await render(<TeamsScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     await click(byText("New team"));
     await type(document.querySelector<HTMLInputElement>("#team-name")!, "Store 13");
     const trigger = document.querySelector<HTMLElement>('[aria-label="Parent team"]');
@@ -56,7 +56,7 @@ describe("teams", () => {
 
   it("renames with one request", async () => {
     const fake = cloud().on("PATCH /v1/organizations/org_1/teams/t_b", { team: team("t_b", "Brand") });
-    await render(<TeamsScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    await render(<TeamsScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     const row = [...document.querySelectorAll("li")].find((li) => li.textContent?.includes("Marketing"))!;
     await click([...row.querySelectorAll("button")].find((b) => b.textContent === "Rename")!);
     const input = document.querySelector<HTMLInputElement>("#team-name")!;
@@ -72,7 +72,7 @@ describe("teams", () => {
     const fake = cloud()
       .on("DELETE /v1/organizations/org_1/teams/t_a", { deleted_owner_ids: ["t_a", "t_a1"] })
       .on("DELETE /v1/organizations/org_1/teams/t_b", { deleted_owner_ids: ["t_b"] });
-    await render(<TeamsScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    await render(<TeamsScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     const rowFor = (name: string) => [...document.querySelectorAll("li")].find((li) => li.textContent?.startsWith(name))!;
     await click([...rowFor("Region East").querySelectorAll("button")].find((b) => b.textContent === "Delete")!);
     // Region East has no members of its own; its child team's member goes too.
@@ -89,7 +89,7 @@ describe("teams", () => {
 
   it("gives a directory team no actions and says why, and shows a refusal in words", async () => {
     const fake = cloud().on("DELETE /v1/organizations/org_1/teams/t_b", refusal(409, "team_not_empty"));
-    await render(<TeamsScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    await render(<TeamsScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     const data = [...document.querySelectorAll("li")].find((li) => li.textContent?.startsWith("Data"))!;
     expect(data.querySelectorAll("button")).toHaveLength(0);
     expect(data.textContent).toContain("Your identity provider manages this team");

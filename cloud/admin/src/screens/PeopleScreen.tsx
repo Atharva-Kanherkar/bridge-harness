@@ -14,7 +14,7 @@ import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import type { Api, InviteInput, PersonRow, Role, Team } from "../api";
+import type { Api, Invitation, InviteInput, PersonRow, Role, Team } from "../api";
 import type { ScreenProps } from "../Console";
 import { ConfirmDialog, Heading, Notice, ROLE_LABELS } from "../ui";
 
@@ -132,9 +132,109 @@ function InviteDialog({ api, orgId, teams, onClose, onSent }: {
   );
 }
 
+/** What an invitation gives: the organization role, and the team when there is one. */
+function invitationTerms(invitation: Invitation): string {
+  const role = ROLE_LABELS[invitation.role] ?? invitation.role;
+  const team = invitation.team_name ? `, ${invitation.team_name} (${ROLE_LABELS[invitation.team_role ?? "member"]})` : "";
+  return `${role}${team}. Sent ${invitation.created_at.slice(0, 10)}`;
+}
+
+function PendingInvitations({
+  api,
+  orgId,
+  invitations,
+  onChanged,
+}: {
+  api: Api;
+  orgId: string;
+  invitations: Invitation[];
+  onChanged: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [rowNotice, setRowNotice] = useState<{ id: string; error: unknown; tone: "error" | "success" } | null>(null);
+  const [cancelling, setCancelling] = useState<Invitation | null>(null);
+  if (invitations.length === 0) return null;
+
+  const resend = async (invitation: Invitation) => {
+    if (busy) return;
+    setBusy(invitation.id);
+    setRowNotice(null);
+    try {
+      await api.resendInvitation(orgId, invitation.id);
+      // An expired invitation comes back as a new one, so the list is read again.
+      await onChanged();
+      setRowNotice({ id: invitation.id, error: `Sent again to ${invitation.email}.`, tone: "success" });
+    } catch (failure) {
+      setRowNotice({ id: invitation.id, error: failure, tone: "error" });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <section aria-labelledby="pending-title" className="mt-6">
+      <h2 id="pending-title" className="mb-3 text-ui font-semibold">
+        Pending invitations
+      </h2>
+      {rowNotice && !invitations.some((item) => item.id === rowNotice.id) ? (
+        <div className="mb-3">
+          <Notice error={rowNotice.error} tone={rowNotice.tone} />
+        </div>
+      ) : null}
+      <ul className="divide-y divide-border rounded-card border border-border" aria-label="Pending invitations">
+        {invitations.map((invitation) => (
+          <li key={invitation.id} className="flex flex-wrap items-start gap-3 px-4 py-3">
+            <div className="min-w-0 flex-1 basis-64">
+              <span className="text-ui font-medium">{invitation.email}</span>
+              <p className="text-meta text-muted-foreground">{invitationTerms(invitation)}</p>
+              {rowNotice?.id === invitation.id ? <Notice error={rowNotice.error} tone={rowNotice.tone} /> : null}
+            </div>
+            <div className={cn("flex items-center gap-1", pendingClass(busy === invitation.id))}>
+              <Button variant="quiet" size="sm" disabled={busy !== null} onClick={() => void resend(invitation)}>
+                Resend
+              </Button>
+              <Button variant="destructive-quiet" size="sm" disabled={busy !== null} onClick={() => setCancelling(invitation)}>
+                Cancel
+              </Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <ConfirmDialog
+        open={cancelling !== null}
+        title={`Cancel the invitation to ${cancelling?.email ?? "them"}?`}
+        description="The link in their email stops working. You can invite them again later."
+        confirmLabel="Cancel invitation"
+        destructive
+        busy={busy !== null}
+        error={cancelling && rowNotice?.id === cancelling.id && rowNotice.tone === "error" ? rowNotice.error : null}
+        onClose={() => {
+          setCancelling(null);
+          setRowNotice(null);
+        }}
+        onConfirm={async () => {
+          if (!cancelling || busy) return;
+          setBusy(cancelling.id);
+          setRowNotice(null);
+          try {
+            await api.cancelInvitation(orgId, cancelling.id);
+            setCancelling(null);
+            await onChanged();
+          } catch (failure) {
+            setRowNotice({ id: cancelling.id, error: failure, tone: "error" });
+          } finally {
+            setBusy(null);
+          }
+        }}
+      />
+    </section>
+  );
+}
+
 export function PeopleScreen({ api, org, selfId }: ScreenProps) {
   const [people, setPeople] = useState<PersonRow[] | null>(null);
   const [teams, setTeams] = useState<Team[]>([]);
+  const [invitations, setInvitations] = useState<Invitation[]>([]);
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [inviting, setInviting] = useState(false);
@@ -144,9 +244,14 @@ export function PeopleScreen({ api, org, selfId }: ScreenProps) {
 
   const load = useCallback(async () => {
     try {
-      const [nextPeople, nextTeams] = await Promise.all([api.people(org.id), api.teams(org.id)]);
+      const [nextPeople, nextTeams, nextInvitations] = await Promise.all([
+        api.people(org.id),
+        api.teams(org.id),
+        api.invitations(org.id),
+      ]);
       setPeople(nextPeople);
       setTeams(nextTeams);
+      setInvitations(nextInvitations);
       setError(null);
     } catch (failure) {
       setError(failure);
@@ -243,6 +348,7 @@ export function PeopleScreen({ api, org, selfId }: ScreenProps) {
           })}
         </ul>
       )}
+      <PendingInvitations api={api} orgId={org.id} invitations={invitations} onChanged={load} />
       {inviting ? (
         <InviteDialog
           api={api}
@@ -252,6 +358,7 @@ export function PeopleScreen({ api, org, selfId }: ScreenProps) {
           onSent={(email) => {
             setInviting(false);
             setNotice(`Invitation sent to ${email}. They join when they accept it.`);
+            void load();
           }}
         />
       ) : null}
