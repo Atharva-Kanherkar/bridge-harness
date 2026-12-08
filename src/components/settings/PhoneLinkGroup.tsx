@@ -125,6 +125,16 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
     await run(() => api.savePhoneLinkSettings({ ...status.settings, enabled: on }), "Couldn't change that.");
   }
 
+  async function copyLink() {
+    if (!offer) return;
+    try {
+      await navigator.clipboard.writeText(offer.link);
+      if (alive.current) setNotice("Link copied. It works once, for ten minutes. Paste it only into Bridge on your iPhone.");
+    } catch {
+      if (alive.current) setFailure("Couldn't copy the link.");
+    }
+  }
+
   async function pair() {
     setBusy(true);
     setFailure(undefined);
@@ -210,10 +220,11 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
           </div>
           : <QrCode rows={offer.qr} label="Pairing code for controlling this Mac from Bridge for iPhone" />}
         <ol className="min-w-0 flex-1 list-decimal space-y-1.5 pl-4 text-ui text-muted-foreground">
-          <li>Open Bridge for iPhone and tap Pair a Mac.</li>
+          <li>Open Bridge for iPhone and tap Scan code.</li>
           <li>Point it at the code.</li>
           <li className="list-none pt-1">
             <span className="flex items-center gap-2">
+              <GhostButton disabled={expired} onClick={() => void copyLink()}>Copy link</GhostButton>
               <SkeletonDot label="Waiting for your iPhone" />
               <span className="text-meta">This closes when your iPhone pairs.</span>
             </span>

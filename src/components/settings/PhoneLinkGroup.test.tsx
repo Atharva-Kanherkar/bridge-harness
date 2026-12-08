@@ -129,3 +129,14 @@ it("a listener that could not start says why", async () => {
   await mount({ settings: { enabled: true, port: 4319 }, listening: false, endpoints: [], devices: [], lastError: "Bridge could not listen for phones on port 4319: busy" });
   expect(container.querySelector(".text-destructive")?.textContent).toContain("could not listen for phones on port 4319");
 });
+
+it("copies the link for pasting on the iPhone without showing it", async () => {
+  const writeText = vi.fn(async (_text: string) => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  await mount(status({ enabled: true, port: 4319 }));
+  await click(button("Pair iPhone"));
+  await click(button("Copy link"));
+  expect(writeText).toHaveBeenCalledWith(OFFER.link);
+  expect(container.textContent).toContain("Link copied.");
+  expect(container.textContent).not.toContain(OFFER.link);
+});

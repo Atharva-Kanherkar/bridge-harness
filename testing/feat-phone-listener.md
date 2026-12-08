@@ -133,6 +133,8 @@ Off by default. Nothing listens until a person turns it on.
   addresses, a Pair button that shows the QR code with a countdown, and the
   paired phones with rename and remove (with a confirmation).
 - The QR code disappears when the offer expires or a phone pairs.
+- Copy link puts the pairing link on the clipboard for pasting into the
+  phone app; the link is never shown as text.
 - Mock mode renders the group with demo data.
 
 ## Tests
