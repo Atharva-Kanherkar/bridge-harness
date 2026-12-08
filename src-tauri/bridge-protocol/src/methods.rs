@@ -427,6 +427,14 @@ methods![
     (RemoveCompanion, "companion", "remove_companion"),
     (SaveCompanionSettings, "companion", "save_companion_settings"),
     (SendCompanionTest, "companion", "send_companion_test"),
+    // phone: the Bridge phone app on the local network. Managed from the
+    // Mac only: none of these is on the phone's own allowlist.
+    (PhoneLinkStatus, "phone", "phone_link_status"),
+    (SavePhoneLinkSettings, "phone", "save_phone_link_settings"),
+    (CreatePhoneOffer, "phone", "create_phone_offer"),
+    (RenamePhoneDevice, "phone", "rename_phone_device"),
+    (RevokePhoneDevice, "phone", "revoke_phone_device"),
+    (ResetPhoneLink, "phone", "reset_phone_link"),
     // configuration
     (GetConfigState, "config", "get_config_state"),
     (SaveHarnessConfig, "config", "save_harness_config"),

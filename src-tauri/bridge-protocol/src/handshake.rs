@@ -436,10 +436,20 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `workflows/copy_workflow_to_personal`, `workflows/revoke_always_allow`,
 /// plus optional `owner` and `readOnly` on `Workflow` and `WorkflowSummary`. Additive: a 1.90 client still pairs
 /// and ignores the optional fields; a 1.90 daemon refuses a 1.91 client.
+///
+/// **1.92 lets the Bridge phone app in on the local network**:
+/// `phone/phone_link_status`, `save_phone_link_settings`,
+/// `create_phone_offer`, `rename_phone_device`, `revoke_phone_device` and
+/// `reset_phone_link`. A phone itself handshakes with no token: its signed-in
+/// device stands in for it, on the phone listener only. Additive: a 1.91
+/// client pairs and never calls them; a 1.91 daemon refuses a 1.92 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: TEAM_SHARED_WORKFLOWS_MINOR,
+    minor: PHONE_LINK_MINOR,
 };
+
+/// The first minor with the phone listener.
+pub const PHONE_LINK_MINOR: u32 = 92;
 
 /// The first minor where a team shares workflows.
 pub const TEAM_SHARED_WORKFLOWS_MINOR: u32 = 91;
@@ -1521,10 +1531,30 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: WORKFLOW_PEOPLE_MINOR };
         let shared = ProtocolVersion { major: 1, minor: TEAM_SHARED_WORKFLOWS_MINOR };
         assert_eq!(TEAM_SHARED_WORKFLOWS_MINOR, WORKFLOW_PEOPLE_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, shared);
+        assert!(PROTOCOL_VERSION.accepts(shared));
         assert!(shared.accepts(before), "a 1.90 client ignores owner and readOnly and never shares a workflow");
         assert!(!before.accepts(shared), "a 1.91 client needs workflows/share_workflow");
         for method in ["workflows/share_workflow", "workflows/copy_workflow_to_personal", "workflows/revoke_always_allow"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn the_phone_link_is_additive_over_1_91() {
+        let before = ProtocolVersion { major: 1, minor: TEAM_SHARED_WORKFLOWS_MINOR };
+        let phone = ProtocolVersion { major: 1, minor: PHONE_LINK_MINOR };
+        assert_eq!(PHONE_LINK_MINOR, TEAM_SHARED_WORKFLOWS_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, phone);
+        assert!(phone.accepts(before), "a 1.91 client never calls phone/*");
+        assert!(!before.accepts(phone), "a 1.92 client needs phone/phone_link_status");
+        for method in [
+            "phone/phone_link_status",
+            "phone/save_phone_link_settings",
+            "phone/create_phone_offer",
+            "phone/rename_phone_device",
+            "phone/revoke_phone_device",
+            "phone/reset_phone_link",
+        ] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
     }

@@ -1785,6 +1785,36 @@ async fn send_companion_test(state: State<'_, Arc<BridgeCore>>) -> Result<bridge
     blocking("Send a test to iPhone", move || api::send_companion_test(&core)).await
 }
 #[tauri::command]
+async fn phone_link_status(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Read the phone link", move || api::phone_link_status(&core)).await
+}
+#[tauri::command]
+async fn save_phone_link_settings(settings: bridge_protocol::messages::PhoneLinkSettings, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Save the phone link", move || api::save_phone_link_settings(&core, &bridge_protocol::messages::SavePhoneLinkSettingsParams { settings })).await
+}
+#[tauri::command]
+async fn create_phone_offer(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneOffer, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Pair a phone", move || api::create_phone_offer(&core)).await
+}
+#[tauri::command]
+async fn rename_phone_device(device_id: String, name: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Rename a phone", move || api::rename_phone_device(&core, &bridge_protocol::messages::RenamePhoneDeviceParams { device_id, name })).await
+}
+#[tauri::command]
+async fn revoke_phone_device(device_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Remove a phone", move || api::revoke_phone_device(&core, &bridge_protocol::messages::RevokePhoneDeviceParams { device_id })).await
+}
+#[tauri::command]
+async fn reset_phone_link(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Reset phone pairing", move || api::reset_phone_link(&core)).await
+}
+#[tauri::command]
 async fn get_app_preferences(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::get_app_preferences(state.inner()) }
 #[tauri::command]
 async fn save_app_preferences(values: bridge_protocol::messages::AppPreferenceValues, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::save_app_preferences(state.inner(), &bridge_protocol::messages::SaveAppPreferencesParams { values }) }
@@ -5022,6 +5052,12 @@ pub fn run() -> i32 {
             remove_companion,
             save_companion_settings,
             send_companion_test,
+            phone_link_status,
+            save_phone_link_settings,
+            create_phone_offer,
+            rename_phone_device,
+            revoke_phone_device,
+            reset_phone_link,
             get_app_preferences,
             save_app_preferences,
             resolve_chat_settings,

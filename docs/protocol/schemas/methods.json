@@ -2410,6 +2410,48 @@
       "resultSchema": "companion-test-result.json"
     },
     {
+      "command": "phone_link_status",
+      "domain": "phone",
+      "method": "phone/phone_link_status",
+      "paramsSchema": null,
+      "resultSchema": "phone-link-status.json"
+    },
+    {
+      "command": "save_phone_link_settings",
+      "domain": "phone",
+      "method": "phone/save_phone_link_settings",
+      "paramsSchema": "save-phone-link-settings-params.json",
+      "resultSchema": "phone-link-status.json"
+    },
+    {
+      "command": "create_phone_offer",
+      "domain": "phone",
+      "method": "phone/create_phone_offer",
+      "paramsSchema": null,
+      "resultSchema": "phone-offer.json"
+    },
+    {
+      "command": "rename_phone_device",
+      "domain": "phone",
+      "method": "phone/rename_phone_device",
+      "paramsSchema": "rename-phone-device-params.json",
+      "resultSchema": "phone-link-status.json"
+    },
+    {
+      "command": "revoke_phone_device",
+      "domain": "phone",
+      "method": "phone/revoke_phone_device",
+      "paramsSchema": "revoke-phone-device-params.json",
+      "resultSchema": "phone-link-status.json"
+    },
+    {
+      "command": "reset_phone_link",
+      "domain": "phone",
+      "method": "phone/reset_phone_link",
+      "paramsSchema": null,
+      "resultSchema": "phone-link-status.json"
+    },
+    {
       "command": "get_config_state",
       "domain": "config",
       "method": "config/get_config_state",
@@ -3224,7 +3266,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 91
+    "minor": 92
   },
   "reserved": {
     "cancel": "$/cancel",

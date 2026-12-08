@@ -35,6 +35,7 @@ mod limit_recovery;
 mod browser;
 mod clones;
 mod companion;
+mod phone;
 mod keys;
 mod common;
 mod completion;
@@ -80,6 +81,7 @@ pub use apps::*;
 pub use app_preferences::*;
 pub use approvals::*;
 pub use companion::*;
+pub use phone::*;
 pub use attention::*;
 pub use auth::*;
 pub use auto::*;
@@ -519,6 +521,12 @@ typed_methods![
     (RemoveCompanion, RemoveCompanionParams, CompanionList),
     (SaveCompanionSettings, SaveCompanionSettingsParams, CompanionSettings),
     (SendCompanionTest, _, CompanionTestResult),
+    (PhoneLinkStatus, _, PhoneLinkStatus),
+    (SavePhoneLinkSettings, SavePhoneLinkSettingsParams, PhoneLinkStatus),
+    (CreatePhoneOffer, _, PhoneOffer),
+    (RenamePhoneDevice, RenamePhoneDeviceParams, PhoneLinkStatus),
+    (RevokePhoneDevice, RevokePhoneDeviceParams, PhoneLinkStatus),
+    (ResetPhoneLink, _, PhoneLinkStatus),
     (GetAppPreferences, _, AppPreferences),
     (SaveAppPreferences, SaveAppPreferencesParams, AppPreferences),
     (ResolveChatSettings, ResolveChatSettingsParams, ResolvedChatSettings),

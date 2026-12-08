@@ -11908,6 +11908,25 @@ pub fn save_companion_settings(core: &Arc<BridgeCore>, params: &wire::SaveCompan
 pub fn send_companion_test(core: &Arc<BridgeCore>) -> Result<wire::CompanionTestResult, BridgeError> {
     crate::companion::send_test(core)
 }
+/// The phone listener runs in `bridged`; an embedded host reports it off.
+pub fn phone_link_status(core: &Arc<BridgeCore>) -> Result<wire::PhoneLinkStatus, BridgeError> {
+    crate::phone_link::status(core)
+}
+pub fn save_phone_link_settings(core: &Arc<BridgeCore>, params: &wire::SavePhoneLinkSettingsParams) -> Result<wire::PhoneLinkStatus, BridgeError> {
+    crate::phone_link::save_settings(core, &params.settings)
+}
+pub fn create_phone_offer(core: &Arc<BridgeCore>) -> Result<wire::PhoneOffer, BridgeError> {
+    crate::phone_link::create_offer(core)
+}
+pub fn rename_phone_device(core: &Arc<BridgeCore>, params: &wire::RenamePhoneDeviceParams) -> Result<wire::PhoneLinkStatus, BridgeError> {
+    crate::phone_link::rename_device(core, &params.device_id, &params.name)
+}
+pub fn revoke_phone_device(core: &Arc<BridgeCore>, params: &wire::RevokePhoneDeviceParams) -> Result<wire::PhoneLinkStatus, BridgeError> {
+    crate::phone_link::revoke_device(core, &params.device_id)
+}
+pub fn reset_phone_link(core: &Arc<BridgeCore>) -> Result<wire::PhoneLinkStatus, BridgeError> {
+    crate::phone_link::reset(core)
+}
 pub fn get_app_preferences(core: &Arc<BridgeCore>) -> Result<wire::AppPreferences, BridgeError> {
     crate::app_preferences::read(&core.db.lock().unwrap())
 }
