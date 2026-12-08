@@ -1,0 +1,323 @@
+//! The listener end to end on loopback: a test phone built from
+//! `bridge_phone_link`'s client half pairs, signs in and calls methods.
+
+use super::*;
+use bridge_core::phone_link::DEFAULT_PORT;
+use bridge_phone_link::{ClientHandshake, DeviceKey, LinkContext, PairingOffer, RejectCode, Session};
+use bridge_protocol::messages::PhoneLinkSettings;
+use serde_json::{json, Value};
+use std::net::Ipv4Addr;
+use tungstenite::client::IntoClientRequest;
+use tungstenite::stream::MaybeTlsStream;
+
+struct Mac {
+    _dir: tempfile::TempDir,
+    core: Arc<BridgeCore>,
+    state: Arc<DaemonState>,
+    supervisor: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Mac {
+    fn drop(&mut self) {
+        self.state.shutting_down.store(true, Ordering::SeqCst);
+        if let Some(supervisor) = self.supervisor.take() {
+            drop(supervisor.join());
+        }
+    }
+}
+
+fn mac(handshake_timeout: Duration) -> Mac {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(
+        BridgeCore::boot(bridge_core::BootConfig {
+            data_dir: dir.path().to_path_buf(),
+            browser_extension_path: dir.path().join("no-extension"),
+            events: None,
+        })
+        .unwrap(),
+    );
+    let mut state = DaemonState::for_tests(Duration::from_secs(2));
+    Arc::get_mut(&mut state).unwrap().handshake_timeout = handshake_timeout;
+    let events = EventHub::start(&core);
+    phone_link::save_settings(&core, &PhoneLinkSettings { enabled: true, port: 0 }).unwrap();
+    let supervisor = {
+        let (core, state) = (core.clone(), state.clone());
+        std::thread::spawn(move || supervise(core, state, events, IpAddr::V4(Ipv4Addr::LOCALHOST)))
+    };
+    let mac = Mac { _dir: dir, core, state, supervisor: Some(supervisor) };
+    wait_until(|| mac.port().is_some());
+    mac
+}
+
+impl Mac {
+    fn port(&self) -> Option<u16> {
+        phone_link::status(&self.core).unwrap().port
+    }
+
+    fn offer(&self) -> PairingOffer {
+        let port = self.port().unwrap();
+        let made = phone_link::create_offer_with(&self.core, vec![format!("ws://127.0.0.1:{port}")]).unwrap();
+        PairingOffer::decode(&made.link, chrono::Utc::now().timestamp_millis() as u64).unwrap()
+    }
+}
+
+fn wait_until(mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
+
+fn open(port: u16) -> Socket {
+    let (socket, _) = tungstenite::connect(format!("ws://127.0.0.1:{port}/")).unwrap();
+    if let MaybeTlsStream::Plain(stream) = socket.get_ref() {
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    }
+    socket
+}
+
+/// The key agreement, from the phone's side.
+fn agree(socket: &mut Socket, host_key: [u8; 32]) -> Session {
+    let client = ClientHandshake::new(&mut OsRng, host_key, LinkContext::direct()).unwrap();
+    socket.send(Message::text(client.hello_text())).unwrap();
+    let Message::Text(ready) = socket.read().unwrap() else { panic!("expected e2ee_ready") };
+    client.finish(ready.as_str()).unwrap()
+}
+
+struct Phone {
+    socket: Socket,
+    session: Session,
+}
+
+fn sign_in_with(mac: &Mac, request: impl FnOnce(&[u8; 32]) -> AuthRequest, host_key: [u8; 32]) -> Result<Phone, RejectCode> {
+    let mut socket = open(mac.port().unwrap());
+    let mut session = agree(&mut socket, host_key);
+    let request = request(session.transcript_hash());
+    socket.send(Message::binary(session.seal_text(&request.to_text()).unwrap())).unwrap();
+    let Message::Binary(frame) = socket.read().unwrap() else { panic!("expected a sealed reply") };
+    let (_, reply) = session.open(&frame).unwrap();
+    match AuthReply::parse(std::str::from_utf8(&reply).unwrap()).unwrap() {
+        AuthReply::Authenticated { protocol_version, min_phone_version, .. } => {
+            assert_eq!((protocol_version, min_phone_version), (PHONE_API_VERSION, MIN_PHONE_API_VERSION));
+            Ok(Phone { socket, session })
+        }
+        AuthReply::Rejected(code) => Err(code),
+    }
+}
+
+fn pair(mac: &Mac, offer: &PairingOffer, key: &DeviceKey) -> Result<Phone, RejectCode> {
+    sign_in_with(
+        mac,
+        |th| AuthRequest::ticket(key, th, &offer.device_id, &offer.ticket, "Test phone", PHONE_API_VERSION),
+        offer.host_key_bytes().unwrap(),
+    )
+}
+
+fn again(mac: &Mac, offer: &PairingOffer, key: &DeviceKey) -> Result<Phone, RejectCode> {
+    sign_in_with(mac, |th| AuthRequest::device_key(key, th, &offer.device_id, PHONE_API_VERSION), offer.host_key_bytes().unwrap())
+}
+
+impl Phone {
+    fn send(&mut self, value: Value) {
+        let sealed = self.session.seal_text(&value.to_string()).unwrap();
+        self.socket.send(Message::binary(sealed)).unwrap();
+    }
+
+    /// The next response, skipping notifications.
+    fn recv(&mut self) -> Value {
+        loop {
+            let Message::Binary(frame) = self.socket.read().unwrap() else { continue };
+            let (_, payload) = self.session.open(&frame).unwrap();
+            let value: Value = serde_json::from_slice(&payload).unwrap();
+            if value.get("id").is_some() {
+                return value;
+            }
+        }
+    }
+
+    fn call(&mut self, id: u64, method: &str, params: Value) -> Value {
+        let mut request = json!({ "jsonrpc": "2.0", "id": id, "method": method });
+        if !params.is_null() {
+            request["params"] = params;
+        }
+        self.send(request);
+        self.recv()
+    }
+
+    fn handshake(&mut self) -> Value {
+        self.call(
+            0,
+            "protocol/handshake",
+            json!({
+                "protocolVersion": { "major": bridge_protocol::PROTOCOL_VERSION.major, "minor": bridge_protocol::PROTOCOL_VERSION.minor },
+                "client": { "name": "phone-test", "version": "0" },
+            }),
+        )
+    }
+
+    /// True once the Mac has closed the socket.
+    fn closed_within(&mut self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline {
+            match self.socket.read() {
+                Ok(Message::Close(_)) | Err(_) => return true,
+                Ok(_) => {}
+            }
+        }
+        false
+    }
+}
+
+#[test]
+fn a_phone_pairs_signs_in_again_and_calls_only_its_methods() {
+    let mac = mac(Duration::from_secs(5));
+    let offer = mac.offer();
+    let key = DeviceKey::generate(&mut OsRng);
+
+    let mut phone = pair(&mac, &offer, &key).unwrap();
+    let accepted = phone.handshake();
+    assert!(accepted.get("result").is_some(), "{accepted}");
+    assert_eq!(phone.call(1, "health/health", json!(null))["error"], Value::Null);
+    wait_until(|| phone_link::status(&mac.core).unwrap().devices.first().is_some_and(|device| device.connected));
+
+    // Not on the allowlist: indistinguishable from a method that does not exist.
+    let refused = phone.call(2, "phone/reset_phone_link", json!(null));
+    let unknown = phone.call(3, "nothing/at_all", json!(null));
+    assert_eq!(refused["error"]["code"], unknown["error"]["code"]);
+    assert_eq!(refused["error"]["message"], "unknown method phone/reset_phone_link");
+    assert_eq!(phone_link::status(&mac.core).unwrap().devices.len(), 1, "the reset never ran");
+    drop(phone);
+
+    // The ticket is spent; the device key is the way back in.
+    assert_eq!(pair(&mac, &offer, &key).err(), Some(RejectCode::TicketUsed));
+    let mut phone = again(&mac, &offer, &key).unwrap();
+    assert!(phone.handshake().get("result").is_some());
+}
+
+#[test]
+fn revoking_closes_the_live_socket_and_refuses_the_key() {
+    let mac = mac(Duration::from_secs(5));
+    let offer = mac.offer();
+    let key = DeviceKey::generate(&mut OsRng);
+    let mut phone = pair(&mac, &offer, &key).unwrap();
+    phone.handshake();
+    phone_link::revoke_device(&mac.core, &offer.device_id).unwrap();
+    assert!(phone.closed_within(Duration::from_secs(3)));
+    assert_eq!(again(&mac, &offer, &key).err(), Some(RejectCode::Revoked));
+}
+
+#[test]
+fn turning_the_link_off_closes_phones_and_the_port() {
+    let mac = mac(Duration::from_secs(5));
+    let offer = mac.offer();
+    let key = DeviceKey::generate(&mut OsRng);
+    let mut phone = pair(&mac, &offer, &key).unwrap();
+    phone.handshake();
+    let port = mac.port().unwrap();
+    phone_link::save_settings(&mac.core, &PhoneLinkSettings { enabled: false, port: DEFAULT_PORT }).unwrap();
+    assert!(phone.closed_within(Duration::from_secs(3)));
+    wait_until(|| TcpStream::connect(("127.0.0.1", port)).is_err());
+}
+
+#[test]
+fn a_wrong_host_key_never_gets_a_ready() {
+    let mac = mac(Duration::from_secs(5));
+    let mut socket = open(mac.port().unwrap());
+    let client = ClientHandshake::new(&mut OsRng, [9u8; 32], LinkContext::direct()).unwrap();
+    socket.send(Message::text(client.hello_text())).unwrap();
+    // The Mac answers with its own key; the phone's pin refuses it.
+    let Message::Text(ready) = socket.read().unwrap() else { panic!("expected e2ee_ready") };
+    assert!(client.finish(ready.as_str()).is_err());
+}
+
+#[test]
+fn browsers_and_other_paths_are_refused_before_any_key_work() {
+    let mac = mac(Duration::from_secs(5));
+    let port = mac.port().unwrap();
+    let mut request = format!("ws://127.0.0.1:{port}/").into_client_request().unwrap();
+    request.headers_mut().insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+    match tungstenite::connect(request) {
+        Err(WsError::Http(response)) => assert_eq!(response.status(), StatusCode::FORBIDDEN),
+        other => panic!("expected 403, got {:?}", other.map(|_| ())),
+    }
+    // What the iOS WebSocket sends on its own: the address it dialed.
+    let mut native = format!("ws://127.0.0.1:{port}/").into_client_request().unwrap();
+    native.headers_mut().insert(header::ORIGIN, format!("http://127.0.0.1:{port}").parse().unwrap());
+    assert!(tungstenite::connect(native).is_ok());
+    match tungstenite::connect(format!("ws://127.0.0.1:{port}/rpc")) {
+        Err(WsError::Http(response)) => assert_eq!(response.status(), StatusCode::NOT_FOUND),
+        other => panic!("expected 404, got {:?}", other.map(|_| ())),
+    }
+}
+
+#[test]
+fn a_silent_phone_holds_no_slot_past_the_deadline() {
+    let mac = mac(Duration::from_millis(300));
+    let started = Instant::now();
+    let mut socket = open(mac.port().unwrap());
+    let closed = matches!(socket.read(), Ok(Message::Close(_)) | Err(_));
+    assert!(closed);
+    assert!(started.elapsed() < Duration::from_secs(3));
+    wait_until(|| mac.state.connections.load(Ordering::SeqCst) == 0);
+}
+
+#[test]
+fn an_oversized_hello_is_refused() {
+    let mac = mac(Duration::from_secs(5));
+    let mut socket = open(mac.port().unwrap());
+    drop(socket.send(Message::text("x".repeat(SIGN_IN_MESSAGE_LIMIT + 1))));
+    assert!(matches!(socket.read(), Ok(Message::Close(_)) | Err(_)));
+}
+
+#[test]
+fn five_failed_sign_ins_shut_the_address_out() {
+    let mac = mac(Duration::from_secs(5));
+    let port = mac.port().unwrap();
+    for _ in 0..5 {
+        let mut socket = open(port);
+        socket.send(Message::text("not a hello")).unwrap();
+        assert!(matches!(socket.read(), Ok(Message::Close(_)) | Err(_)));
+    }
+    wait_until(|| !mac.core.phone_link.allows(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    match tungstenite::connect(format!("ws://127.0.0.1:{port}/")) {
+        Err(WsError::Http(response)) => assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS),
+        other => panic!("expected 429, got {:?}", other.map(|_| ())),
+    }
+}
+
+#[test]
+fn only_the_dialed_address_passes_as_an_origin() {
+    assert!(origin_allowed(None, Some("192.168.1.4:4319")));
+    assert!(origin_allowed(Some("http://192.168.1.4:4319"), Some("192.168.1.4:4319")));
+    assert!(origin_allowed(Some("HTTP://Mac-Studio.local:4319"), Some("mac-studio.local:4319")));
+    assert!(origin_allowed(Some("http://[fd7a::1]:4319"), Some("[fd7a::1]:4319")));
+    for (origin, host) in [
+        ("https://evil.example", "192.168.1.4:4319"),
+        ("http://192.168.1.50", "192.168.1.4:4319"),
+        // DNS rebinding: the page's own public name, resolved to this Mac.
+        ("http://rebind.example:4319", "rebind.example:4319"),
+        ("http://.local:4319", ".local:4319"),
+        ("https://192.168.1.4:4319", "192.168.1.4:4319"),
+        ("null", "192.168.1.4:4319"),
+    ] {
+        assert!(!origin_allowed(Some(origin), Some(host)), "{origin} for {host}");
+    }
+    assert!(!origin_allowed(Some("http://192.168.1.4:4319"), None));
+}
+
+#[test]
+fn the_allowlists_leave_management_out() {
+    for method in PHONE_METHODS {
+        for refused in ["phone", "companion", "account", "keys", "sync", "workflows", "settings", "auth"] {
+            assert_ne!(method.domain(), refused, "{}", method.as_str());
+        }
+    }
+    let names: Vec<&str> = PHONE_NOTIFICATIONS.iter().map(|name| name.as_str()).collect();
+    for name in ["agent-event", "state-changed", "terminal-frame", "attention/changed", "stream-lagged"] {
+        assert!(names.contains(&name), "{name}");
+    }
+    assert!(!names.contains(&"notes/page_changed"));
+}

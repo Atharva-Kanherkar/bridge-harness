@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 129;
+const LATEST_SCHEMA_VERSION: i64 = 130;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1027,6 +1027,9 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // owner: its writes and grants stay out of the personal change
             // log. See `cloud_sync::store::install_shared_workflow_sync`.
             129 => crate::cloud_sync::store::install_shared_workflow_sync(&transaction)?,
+            // Phones paired with this Mac for the phone link: public device
+            // keys and ticket hashes only. See `phone_link::registry`.
+            130 => crate::phone_link::install_registry(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"

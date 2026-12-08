@@ -12,6 +12,8 @@ import { friendlyError } from "../../errors";
 import type { Companion, CompanionList, CompanionNotifyKind, CompanionPairing, CompanionSettings } from "../../protocol/generated/protocol";
 import { relativeTime } from "../workflows/format";
 import { GhostButton, PrimaryButton, SettingsBlockRow, SettingsGroup, SettingsPage, SettingsRow, Switch, TextButton } from "./kit";
+import { countdown, QrCode } from "./pairingCode";
+import { PhoneLinkGroup, type PhoneLinkApi } from "./PhoneLinkGroup";
 
 export type IphoneApi = Pick<typeof bridgeApi, "listCompanions" | "beginCompanionPairing" | "removeCompanion" | "saveCompanionSettings" | "sendCompanionTest" | "onAccountChanged">;
 
@@ -43,24 +45,7 @@ function describe(companion: Companion): string {
   return parts.filter(Boolean).join(" · ");
 }
 
-/** The QR code as the core drew it, black on white whatever the theme: a camera reads that best. */
-function QrCode({ rows, label }: { rows: string[]; label: string }) {
-  const margin = 4;
-  const side = rows.length + margin * 2;
-  const path = rows
-    .flatMap((row, y) => [...row].map((module, x) => (module === "1" ? `M${x + margin} ${y + margin}h1v1h-1z` : "")))
-    .join("");
-  return <svg role="img" aria-label={label} viewBox={`0 0 ${side} ${side}`} shapeRendering="crispEdges" className="size-44 shrink-0 rounded-lg bg-white">
-    <path d={path} className="fill-black" />
-  </svg>;
-}
-
-function countdown(expiresAt: string, now: number): string {
-  const left = Math.max(0, Math.round((Date.parse(expiresAt) - now) / 1000));
-  return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
-}
-
-export function IphonePage({ api = bridgeApi, onOpenAccount }: { api?: IphoneApi; onOpenAccount?: () => void }) {
+export function IphonePage({ api = bridgeApi, phoneApi = bridgeApi, onOpenAccount }: { api?: IphoneApi; phoneApi?: PhoneLinkApi; onOpenAccount?: () => void }) {
   const [list, setList] = useState<CompanionList>();
   const [readFailure, setReadFailure] = useState<string>();
   const [failure, setFailure] = useState<string>();
@@ -214,6 +199,7 @@ export function IphonePage({ api = bridgeApi, onOpenAccount }: { api?: IphoneApi
           />
         </SettingsGroup>
         : <SkeletonRows label="Loading your iPhones" rows={3} trailing />}
+      <PhoneLinkGroup api={phoneApi} />
     </SettingsPage>;
   }
 
@@ -270,6 +256,8 @@ export function IphonePage({ api = bridgeApi, onOpenAccount }: { api?: IphoneApi
       {problem && <p role="alert" className="px-3 py-2 text-caption text-destructive">{problem}</p>}
       {notice && <p role="status" className="px-3 py-2 text-caption text-muted-foreground">{notice}</p>}
     </SettingsGroup>
+
+    <PhoneLinkGroup api={phoneApi} />
 
     <SettingsGroup anchor="iphone-sends" label="What this Mac sends" note="Your other Macs keep their own choices.">
       <SettingsRow

@@ -10,6 +10,8 @@ Mac, and the phone is a remote control for a computer the person owns.
 | The Mac (and a Rust phone, for tests) | [`src-tauri/bridge-phone-link`](../src-tauri/bridge-phone-link) |
 | The phone | [`mobile/src/transport/encryption`](../mobile/src/transport/encryption), [`mobile/src/pairing/pairing-offer.ts`](../mobile/src/pairing/pairing-offer.ts) |
 | Golden vectors both check | [`testing/phone-link/vectors.json`](../testing/phone-link/vectors.json) |
+| The Mac's listener | [`src-tauri/bridged/src/phone.rs`](../src-tauri/bridged/src/phone.rs) |
+| Paired phones, the host key, offers and sign-in on the Mac | [`src-tauri/bridge-core/src/phone_link`](../src-tauri/bridge-core/src/phone_link) |
 
 The two halves are written separately and must agree byte for byte. The Rust
 test generates the vectors; the Rust test and the phone's vitest suite both
@@ -192,3 +194,42 @@ handshake or frame. New methods and new optional fields never bump it. Set
 `MIN_PHONE_API_VERSION` on the Mac, or `MIN_MAC_API_VERSION` on the phone,
 when a combination must stop working; the side that is too old is told to
 update.
+
+## The Mac's listener
+
+`bridged` serves phones on the local network while the person has
+Settings > iPhone > Control from your iPhone turned on. It is off by default.
+
+- **Where.** `0.0.0.0:4319`, or any free port when 4319 is taken. The pairing
+  offer lists this Mac's private IPv4 addresses, its Tailscale address
+  (`100.64.0.0/10`) and its `.local` name; never a public address.
+- **Host key.** `<data dir>/phone-link-host.key`, 32 bytes, mode 0600. A file
+  of the wrong size or wider mode is refused, never replaced: phones pinned
+  its public half. Reset pairing makes a new key and forgets every phone.
+- **Registry.** The `phone_devices` table holds, per phone, the SHA-256 of its
+  ticket, its Ed25519 public key once it paired, its name and timestamps. One
+  unredeemed offer at a time: a new one deletes the last. Revoked rows are
+  deleted after 30 days.
+- **Before any key agreement** the listener refuses a WebSocket upgrade a
+  web page made (an `Origin` other than the iOS WebSocket's own
+  `http://<Host>` for an IP or `.local` host, which also shuts out DNS
+  rebinding), a path other than `/`, an address with 5
+  failed sign-ins in a minute (HTTP 429, 30 seconds doubling up to 15
+  minutes), and anything past the daemon's connection cap (503). Until a
+  phone signs in no message may exceed 8 KiB.
+- **Deadline.** The upgrade, the handshake, sign-in and the JSON-RPC
+  `protocol/handshake` share one 10-second budget from TCP accept.
+- **After sign-in** the phone speaks the daemon's JSON-RPC, one line per
+  sealed text frame. Its `protocol/handshake` carries no token: the signed-in
+  device stands in for it on this listener only. It may call only the phone
+  allowlist (`PHONE_METHODS` in `phone.rs`: chats, approvals, attention and
+  terminals; never settings, accounts, keys, sync, pairing or workflow
+  management) and hears only its notifications. A method off the list reads
+  exactly like an unknown one.
+- **Revoking** a phone, resetting pairing or turning the switch off closes
+  that phone's socket within one poll.
+
+The Mac manages the link with `phone/phone_link_status`,
+`save_phone_link_settings`, `create_phone_offer`, `rename_phone_device`,
+`revoke_phone_device` and `reset_phone_link` (protocol 1.92). None of them is
+on the phone's allowlist.

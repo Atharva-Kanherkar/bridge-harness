@@ -529,6 +529,9 @@ pub struct BridgeCore {
     pub sync: crate::cloud_sync::SyncRuntime,
     /// Forwards notifications and agent limits to paired iPhones.
     pub companion: crate::companion::CompanionRuntime,
+    /// The Bridge phone app on the local network: the listener's report,
+    /// signed-in phones and the sign-in throttle. See `phone_link`.
+    pub phone_link: Arc<crate::phone_link::PhoneLinkRuntime>,
     /// Last time each session produced adapter output, used by the worker
     /// stall watchdog to detect a live-but-silent worker. Monotonic, in-memory
     /// only — process death is already handled by the reader-thread EOF path.
@@ -909,6 +912,7 @@ impl BridgeCore {
             account: Default::default(),
             sync: Default::default(),
             companion: Default::default(),
+            phone_link: Default::default(),
             session_context: Mutex::new(Default::default()),
             worker_activity: Mutex::new(HashMap::new()),
             chat_activity: Mutex::new(HashMap::new()),
@@ -1127,6 +1131,7 @@ impl BridgeCore {
             account: Default::default(),
             sync: Default::default(),
             companion: Default::default(),
+            phone_link: Default::default(),
             session_context: Mutex::new(Default::default()),
             worker_activity: Mutex::new(HashMap::new()),
             chat_activity: Mutex::new(HashMap::new()),
