@@ -39,7 +39,7 @@ export type ChatRunMode = "normal" | "auto";
 
 export const CHAT_RUN_MODES: ReadonlyArray<{ id: ChatRunMode; label: string; description: string; icon: typeof MessageSquare }> = [
   { id: "normal", label: "Normal", description: "Interactive chat, turn by turn with normal prompts.", icon: MessageSquare },
-  { id: "auto", label: "Auto", description: "Runs immediately in an isolated worktree with no confirmation prompts, keeps this Mac awake, and returns with a draft PR and command proof.", icon: Sparkles },
+  { id: "auto", label: "Auto", description: "Inspects the repo read-only to draft a plan for your approval, then runs unattended in an isolated worktree, keeps this Mac awake, and returns with a draft PR and command proof.", icon: Sparkles },
 ];
 
 export function chatRunModeDescription(mode: ChatRunMode): string {

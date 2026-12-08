@@ -1809,6 +1809,11 @@ function AppContent() {
     setAutoRevisionTarget({ sessionId: currentSessionId, planId, revision });
     composerRef.current?.focus();
   }, [currentSessionId]);
+  const handleRetryAutoPlan = useCallback((prompt: string) => {
+    const trimmed = prompt.trim();
+    if (!trimmed) return;
+    return sendPromptRef.current(trimmed);
+  }, []);
   const handleCancelAutoRun = useCallback(async () => {
     if (!currentSessionId) return;
     const result = await bridgeApi.cancelAutoRun(currentSessionId);
@@ -4502,6 +4507,7 @@ function AppContent() {
                    onAnswerQuestion={resolveQuestion}
                    onApproveAutoPlan={session.autoMode ? handleApproveAutoPlan : undefined}
                    onRequestAutoPlanChanges={session.autoMode ? handleRequestAutoPlanChanges : undefined}
+                   onRetryAutoPlan={session.autoMode ? handleRetryAutoPlan : undefined}
                    onCancelAutoRun={session.autoMode ? handleCancelAutoRun : undefined}
                    onFollowUp={session.kind === "harness_subagent" ? undefined : followUpToComposer}
                    onContinue={continuesInComposer(session) ? continueToComposer : undefined}
@@ -5295,7 +5301,7 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       onVoiceCancel={voice.cancel}
       onVoiceRetry={voice.retry}
       onVoiceSetup={onVoiceSetup}
-      placeholder={canStartChat ? (autoMode ? "Describe a task — Auto runs it unattended and returns with a PR and proof" : "Ask Bridge anything, or type / for commands") : "Paste a repo, or install an agent…"}
+      placeholder={canStartChat ? (autoMode ? "Describe a task — Auto inspects the repo, drafts a plan for approval, then runs unattended" : "Ask Bridge anything, or type / for commands") : "Paste a repo, or install an agent…"}
       // Opening a project (typing a bare repo URL, or the folder `+` below)
       // needs no adapter — only starting an actual chat turn does, and
       // submitNewChatDraft already guards that with its own adaptersReady

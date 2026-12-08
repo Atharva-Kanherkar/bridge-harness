@@ -394,13 +394,24 @@ describe("browser-mode live agent-event fan-out", () => {
 });
 
 describe("mock Auto run outcome", () => {
-  it("runs a fresh Auto chat immediately and records the completed outcome", async () => {
+  it("proposes a goal-specific plan, rewrites on revision, and completes after approval", async () => {
     const seen: import("./types").AgentEvent[] = [];
     const off = await bridgeApi.onAgentEvent(event => seen.push(event));
     const created = await bridgeApi.createChat("claude", "sonnet", "auto outcome probe", undefined, true);
     const chat = [...created.sessions].reverse().find(item => item.title === "auto outcome probe")!;
-    await bridgeApi.submitInput(chat.id, "ship it");
-    expect(seen.filter(event => event.sessionId === chat.id && readWireKind(event.kind) === "auto.plan_proposed")).toHaveLength(0);
+    await bridgeApi.submitInput(chat.id, "add invoice CSV export");
+    const proposed = seen.filter(event => event.sessionId === chat.id && readWireKind(event.kind) === "auto.plan_proposed");
+    expect(proposed).toHaveLength(1);
+    const v1Id = String(proposed[0].data.planId);
+    expect((proposed[0].data.steps as string[]).some(step => step.includes("add invoice CSV export"))).toBe(true);
+    expect(seen.filter(event => event.sessionId === chat.id && readWireKind(event.kind) === "auto.run_completed")).toHaveLength(0);
+
+    const revised = await bridgeApi.reviseAutoPlan(chat.id, v1Id, "include date range filters");
+    expect(revised.proposal?.revision).toBe(2);
+    expect(revised.proposal?.steps.some(step => step.includes("include date range filters"))).toBe(true);
+    const v2Id = revised.proposal!.planId;
+
+    await bridgeApi.approveAutoPlan(chat.id, v2Id);
     // A direct sendTurn after completion does not reopen the run: no second outcome.
     await bridgeApi.sendTurn(chat.id, "one more thing");
     off();
@@ -410,8 +421,8 @@ describe("mock Auto run outcome", () => {
     expect(after.autoRunState).toBe("completed");
     expect(after.autoNonInteractive).toBe(true);
     const outcome = seen.find(event => event.sessionId === chat.id && readWireKind(event.kind) === "auto.run_completed")!;
-    expect(outcome).toMatchObject({ role: "system", status: "completed", title: "Auto run completed", itemId: `auto-run:mock-run-${chat.id}` });
-    expect(outcome.data).toMatchObject({ runId: `mock-run-${chat.id}`, status: "completed", source: "host", planId: null, previousState: "running", error: null });
+    expect(outcome).toMatchObject({ role: "system", status: "completed", title: "Auto run completed", itemId: `auto-run:mock-run-${v2Id}` });
+    expect(outcome.data).toMatchObject({ runId: `mock-run-${v2Id}`, status: "completed", source: "host", planId: v2Id, previousState: "running", error: null });
   });
 
   it("leaves a normal chat's sessions without an Auto run state", async () => {

@@ -167,6 +167,18 @@ export interface PlanUpdated extends Framed {
   status?: string;
 }
 
+export interface AutoPlanPlanning extends Framed {
+  type: "auto.plan_planning";
+  planId: string;
+  previousPlanId?: string;
+  title: string;
+  text: string;
+  goal?: string;
+  feedback?: string;
+  revision: number;
+  executionMode: "direct" | "orchestrator";
+}
+
 export interface AutoPlanProposed extends Framed {
   type: "auto.plan_proposed";
   planId: string;
@@ -180,6 +192,19 @@ export interface AutoPlanProposed extends Framed {
   executionMode: "direct" | "orchestrator";
   feedback?: string;
   status: string;
+}
+
+export interface AutoPlanFailed extends Framed {
+  type: "auto.plan_failed";
+  planId: string;
+  previousPlanId?: string;
+  title: string;
+  text: string;
+  error: string;
+  goal?: string;
+  feedback?: string;
+  revision: number;
+  executionMode: "direct" | "orchestrator";
 }
 
 export interface AutoPlanApproved extends Framed {
@@ -441,7 +466,9 @@ export type TranscriptEvent =
   | ToolCallProgress
   | ToolCallCompleted
   | PlanUpdated
+  | AutoPlanPlanning
   | AutoPlanProposed
+  | AutoPlanFailed
   | AutoPlanApproved
   | AutoRunCancelled
   | AutoRunCompleted

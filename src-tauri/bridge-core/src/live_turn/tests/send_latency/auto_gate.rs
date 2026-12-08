@@ -1,7 +1,7 @@
 //! An Auto chat end to end against the fake adapter: fresh Auto chats launch
-//! immediately without a plan-approval pause, inject the `auto_mode` prompt
-//! section, hold the wake assertion until turn end, and legacy pending plans
-//! remain approvable.
+//! in `WriteMode::ReadOnly` to have the model inspect the repository and write
+//! a goal-specific plan, wait for human approval with no wake assertion or
+//! permission auto-approval, then relaunch in `WriteMode::Full` on approval.
 
 use super::*;
 use bridge_protocol::messages::{AutoRunState, ChatAccess, CreateConfiguredChatParams, TurnImage};
@@ -21,89 +21,172 @@ fn run_state(fixture: &Fixture, session: &str) -> TestResult<Option<AutoRunState
         .auto_run_state)
 }
 
-#[test]
-fn sending_a_goal_in_an_auto_chat_starts_immediately_unattended() -> TestResult {
-    let fixture = Fixture::new(SMALL)?;
-    let session = auto_chat(&fixture)?;
-    let goal = format!("Add a dark mode toggle. {}", "Keep every existing theme. ".repeat(12));
-
-    // Before launch, Auto chats opt into WriteMode::Full unless waiting on a legacy plan.
-    {
-        let db = fixture.core.try_db()?;
-        assert_eq!(
-            crate::chat_defaults::root_write_mode(&db, &session)?,
-            Some(crate::delegation::WriteMode::Full)
-        );
-    }
-
-    let submitted = api::submit_input(&fixture.core, session.clone(), goal.clone())?;
-    assert_eq!(submitted.disposition, InputDisposition::StartedNewTurn);
-    assert_eq!(run_state(&fixture, &session)?, Some(AutoRunState::Running));
-    assert_eq!(fixture.core.sleep_guard.active_count(), 1);
-    let reader = lock(&fixture.reader)?
-        .take()
-        .ok_or("auto submit did not launch the adapter")?;
-    {
-        let db = fixture.core.try_db()?;
-        let row = store::session(&db, &session)?.ok_or("the Auto chat is gone")?;
-        assert_eq!(row.auto_non_interactive, Some(true));
-        // User bubble stays verbatim; no fake plan card is proposed.
-        assert!(crate::auto_run::latest_proposal(&db, &session)?.is_none());
-        let prompt = store::latest_prompt_compilation(&db, &session)?
-            .ok_or("no prompt compilation recorded")?;
-        assert!(
-            prompt
-                .sections_json
-                .as_deref()
-                .unwrap_or("")
-                .contains(crate::auto_run::AUTO_MODE_SECTION_ID),
-            "compiled prompt missing auto_mode section: {:?}",
-            prompt.sections_json
-        );
-    }
-    {
-        let script = lock(&fixture.script)?;
-        let [(_, prompt)] = script.sent.as_slice() else {
-            return Err("immediate auto send should deliver exactly one message".into());
-        };
-        assert_eq!(prompt.trim(), goal.trim());
-    }
-    let (thread, turn) = {
-        let runtimes = lock(&fixture.core.adapters)?;
-        let runtime = runtimes.get(&session).ok_or("no live runtime")?;
-        (runtime.provider_session_id().to_owned(), runtime.current_turn())
-    };
+fn emit_assistant_and_complete(
+    fixture: &Fixture,
+    session: &str,
+    turn: &Arc<Mutex<Option<String>>>,
+    thread: &str,
+    turn_id: &str,
+    assistant_text: &str,
+) {
     fixture.frame(
-        &session,
-        &turn,
-        &thread,
+        session,
+        turn,
+        thread,
         "turn/started",
-        json!({ "turn": off_trace::codex_turn("run-1", "inProgress") }),
+        json!({ "turn": off_trace::codex_turn(turn_id, "inProgress") }),
     );
-    fixture.complete(&session, &turn, &thread, "run-1");
-    assert_eq!(run_state(&fixture, &session)?, Some(AutoRunState::Completed));
-    assert_eq!(
-        fixture.core.sleep_guard.active_count(),
-        0,
-        "sleep guard must release when the Auto turn settles"
+    fixture.frame(
+        session,
+        turn,
+        thread,
+        "item/completed",
+        json!({
+            "turnId": turn_id,
+            "item": {
+                "type": "agentMessage",
+                "id": format!("{turn_id}-reply"),
+                "text": assistant_text,
+                "phase": "final_answer",
+            },
+        }),
     );
+    fixture.frame(
+        session,
+        turn,
+        thread,
+        "turn/completed",
+        json!({ "turn": off_trace::codex_turn(turn_id, "completed") }),
+    );
+}
 
-    api::archive_chat(&fixture.core, &session)?;
-    reader.close()?;
+fn repo_entry_names(repo: &std::path::Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    Ok(std::fs::read_dir(repo)?
+        .filter_map(|e| e.ok().map(|entry| entry.file_name().to_string_lossy().into_owned()))
+        .collect())
+}
+
+fn live_thread_turn(
+    fixture: &Fixture,
+    session: &str,
+) -> Result<(String, Arc<Mutex<Option<String>>>), Box<dyn std::error::Error>> {
+    let runtimes = lock(&fixture.core.adapters)?;
+    let runtime = runtimes.get(session).ok_or("no live runtime")?;
+    Ok((runtime.provider_session_id().to_owned(), runtime.current_turn()))
+}
+
+fn assert_planning_bubble_and_prompt(fixture: &Fixture, session: &str, goal: &str) -> TestResult {
+    let db = fixture.core.try_db()?;
+    let row = store::session(&db, session)?.ok_or("the Auto chat is gone")?;
+    assert_eq!(row.auto_non_interactive, None);
+    let user_bubble: String = db.query_row(
+        "SELECT json_extract(payload, '$.text') FROM session_entries WHERE session_id=?1 AND kind='user.message' ORDER BY sequence DESC LIMIT 1",
+        [session],
+        |r| r.get(0),
+    )?;
+    assert_eq!(user_bubble, goal, "user bubble must remain verbatim");
+    let prompt = store::latest_prompt_compilation(&db, session)?
+        .ok_or("no prompt compilation recorded")?;
+    assert!(prompt.sections_json.as_deref().unwrap_or("").contains(crate::auto_run::AUTO_MODE_SECTION_ID));
+    drop(db);
+    let script = lock(&fixture.script)?;
+    let [(_, sent)] = script.sent.as_slice() else {
+        return Err("planning send should deliver exactly one message".into());
+    };
+    assert!(sent.contains(goal) && sent.contains("```auto-plan"));
     Ok(())
 }
 
 #[test]
-fn legacy_pending_plan_waits_for_approval_and_refuses_attachments() -> TestResult {
+fn sending_a_goal_plans_read_only_then_relaunches_full_on_approval() -> TestResult {
     let fixture = Fixture::new(SMALL)?;
     let session = auto_chat(&fixture)?;
+    let goal = "Add a dark mode toggle wired to system preferences.";
+    let before_entries = repo_entry_names(&fixture.repo)?;
+
+    // Before approval, Auto chats launch in ReadOnly mode.
+    {
+        let db = fixture.core.try_db()?;
+        assert_eq!(
+            crate::chat_defaults::root_write_mode(&db, &session)?,
+            Some(crate::delegation::WriteMode::ReadOnly)
+        );
+    }
+
+    let submitted = api::submit_input(&fixture.core, session.clone(), goal.to_owned())?;
+    assert_eq!(submitted.disposition, InputDisposition::StartedNewTurn);
+    assert_eq!(run_state(&fixture, &session)?, Some(AutoRunState::Planning));
+    assert_eq!(fixture.core.sleep_guard.active_count(), 0);
+    let plan_reader = lock(&fixture.reader)?
+        .take()
+        .ok_or("auto submit did not launch the read-only planning adapter")?;
+    assert_eq!(*lock(&fixture.write_modes)?, vec![Some(crate::delegation::WriteMode::ReadOnly)]);
+    assert_planning_bubble_and_prompt(&fixture, &session, goal)?;
+
+    let (thread, turn) = live_thread_turn(&fixture, &session)?;
+    let plan_reply = "Checked `src/theme.ts`.\n\n```auto-plan\n{\"summary\":\"Wire dark mode toggle to prefers-color-scheme and localStorage\",\"goalKind\":\"code_change\",\"steps\":[\"Add theme persistence helper in src/theme.ts\",\"Render toggle inside src/components/Header.tsx\"],\"verificationChecklist\":[\"bun run build succeeds\",\"theme toggle unit test passes\"]}\n```";
+    emit_assistant_and_complete(&fixture, &session, &turn, &thread, "plan-1", plan_reply);
+
+    assert_eq!(run_state(&fixture, &session)?, Some(AutoRunState::AwaitingPlanApproval));
+    assert_eq!(fixture.core.sleep_guard.active_count(), 0);
+    let proposal = {
+        let db = fixture.core.try_db()?;
+        crate::auto_run::latest_proposal(&db, &session)?.ok_or("missing proposed plan")?
+    };
+    assert_eq!(proposal.revision, 1);
+    assert_eq!(proposal.summary, "Wire dark mode toggle to prefers-color-scheme and localStorage");
+    assert!(proposal.steps[0].contains("src/theme.ts"));
+    assert_eq!(before_entries, repo_entry_names(&fixture.repo)?, "workspace must stay unchanged before approval");
+
+    // Approving stops the read-only adapter and relaunches with WriteMode::Full + sleep_guard.
+    let approved = api::approve_auto_plan(&fixture.core, &session, &proposal.plan_id)?;
+    assert_eq!(approved.session.auto_run_state, Some(AutoRunState::Running));
+    assert_eq!(approved.session.auto_non_interactive, Some(true));
+    assert_eq!(fixture.core.sleep_guard.active_count(), 1);
+    assert_eq!(
+        *lock(&fixture.write_modes)?,
+        vec![Some(crate::delegation::WriteMode::ReadOnly), Some(crate::delegation::WriteMode::Full)]
+    );
+    let exec_reader = lock(&fixture.reader)?
+        .take()
+        .ok_or("approval did not launch the Full execution adapter")?;
+    let (exec_thread, exec_turn) = live_thread_turn(&fixture, &session)?;
+    fixture.frame(&session, &exec_turn, &exec_thread, "turn/started", json!({ "turn": off_trace::codex_turn("run-1", "inProgress") }));
+    fixture.complete(&session, &exec_turn, &exec_thread, "run-1");
+    assert_eq!(run_state(&fixture, &session)?, Some(AutoRunState::Completed));
+    assert_eq!(fixture.core.sleep_guard.active_count(), 0);
+
+    api::archive_chat(&fixture.core, &session)?;
+    plan_reader.close()?;
+    exec_reader.close()?;
+    Ok(())
+}
+
+#[test]
+fn pending_plan_waits_for_approval_and_refuses_attachments_in_planning_and_gate() -> TestResult {
+    let fixture = Fixture::new(SMALL)?;
+    let session = auto_chat(&fixture)?;
+    let image = TurnImage {
+        media_type: "image/png".into(),
+        base64_data: "iVBORw0KGgo=".into(),
+    };
+    // Refused during initial Planning state too (no adapter spawned).
+    assert!(api::submit_input_with_attachments(
+        &fixture.core,
+        session.clone(),
+        "Match this mockup".into(),
+        vec![image.clone()],
+    )
+    .is_err());
+    assert!(lock(&fixture.reader)?.is_none());
+
     let goal = "Build invoice export";
     let plan_id = {
         let db = fixture.core.try_db()?;
         let outcome = crate::auto_run::submit_goal_or_revision(&db, &session, goal)?;
         match outcome {
             crate::auto_run::AutoSubmitOutcome::Handled { proposal, .. } => proposal.plan_id,
-            other => return Err(format!("expected legacy proposal, got {other:?}").into()),
+            other => return Err(format!("expected proposal, got {other:?}").into()),
         }
     };
     assert_eq!(
@@ -111,10 +194,6 @@ fn legacy_pending_plan_waits_for_approval_and_refuses_attachments() -> TestResul
         Some(AutoRunState::AwaitingPlanApproval)
     );
     assert!(api::approve_auto_plan(&fixture.core, &session, "not-the-plan").is_err());
-    let image = TurnImage {
-        media_type: "image/png".into(),
-        base64_data: "iVBORw0KGgo=".into(),
-    };
     let refused = api::submit_input_with_attachments(
         &fixture.core,
         session.clone(),
@@ -150,13 +229,20 @@ struct ApprovedRun {
 
 fn approved_run(fixture: &Fixture) -> TestResult<ApprovedRun> {
     let session = auto_chat(fixture)?;
-    api::submit_input(&fixture.core, session.clone(), "Add a dark mode toggle".into())?;
+    let plan_id = {
+        let db = fixture.core.try_db()?;
+        match crate::auto_run::submit_goal_or_revision(&db, &session, "Add a dark mode toggle")? {
+            crate::auto_run::AutoSubmitOutcome::Handled { proposal, .. } => proposal.plan_id,
+            other => return Err(format!("expected proposal, got {other:?}").into()),
+        }
+    };
+    api::approve_auto_plan(&fixture.core, &session, &plan_id)?;
     let reader = lock(&fixture.reader)?
         .take()
-        .ok_or("auto submit did not launch the adapter")?;
+        .ok_or("auto approve did not launch the adapter")?;
     let (thread, turn) = {
         let runtimes = lock(&fixture.core.adapters)?;
-        let runtime = runtimes.get(&session).ok_or("auto submit left no runtime")?;
+        let runtime = runtimes.get(&session).ok_or("auto approve left no runtime")?;
         (runtime.provider_session_id().to_owned(), runtime.current_turn())
     };
     assert_eq!(run_state(fixture, &session)?, Some(AutoRunState::Running));
@@ -827,6 +913,35 @@ fn active_auto_run_auto_approves_permissions_except_protected_branch_pushes() ->
     }
 
     api::submit_input(&fixture.core, session.clone(), "Ship feature".into())?;
+    let plan_reader = lock(&fixture.reader)?.take().ok_or("no plan reader")?;
+    // Even during an active planning turn, permissions are NOT auto-approved.
+    {
+        let db = fixture.core.try_db()?;
+        assert!(!should_auto_approve_permission(&db, &session, &safe_perm));
+        assert!(!should_auto_approve_permission(&db, &normal, &safe_perm));
+    }
+    let (plan_thread, plan_turn) = {
+        let runtimes = lock(&fixture.core.adapters)?;
+        let runtime = runtimes.get(&session).ok_or("no planning runtime")?;
+        (runtime.provider_session_id().to_owned(), runtime.current_turn())
+    };
+    emit_assistant_and_complete(
+        &fixture,
+        &session,
+        &plan_turn,
+        &plan_thread,
+        "plan-perm",
+        "```auto-plan\n{\"summary\":\"Ship feature\",\"steps\":[\"Edit src/lib.rs\"],\"verificationChecklist\":[\"cargo test\"]}\n```",
+    );
+    let plan_id = {
+        let db = fixture.core.try_db()?;
+        assert!(!should_auto_approve_permission(&db, &session, &safe_perm));
+        crate::auto_run::latest_proposal(&db, &session)?
+            .ok_or("missing proposed plan")?
+            .plan_id
+    };
+
+    api::approve_auto_plan(&fixture.core, &session, &plan_id)?;
     let reader = lock(&fixture.reader)?.take().ok_or("no reader")?;
     let (thread, turn) = {
         let runtimes = lock(&fixture.core.adapters)?;
@@ -860,6 +975,7 @@ fn active_auto_run_auto_approves_permissions_except_protected_branch_pushes() ->
 
     api::archive_chat(&fixture.core, &session)?;
     api::archive_chat(&fixture.core, &normal)?;
+    plan_reader.close()?;
     reader.close()
 }
 
@@ -929,5 +1045,310 @@ fn auto_chat_creates_isolated_git_worktree_unless_opted_out() -> TestResult {
     }
     api::archive_chat(&fixture.core, &isolated)?;
     api::archive_chat(&fixture.core, &opted_out)?;
+    Ok(())
+}
+
+#[test]
+fn revision_turn_rewrites_plan_and_rejects_stale_plan_id() -> TestResult {
+    let fixture = Fixture::new(SMALL)?;
+    let session = auto_chat(&fixture)?;
+    api::submit_input(&fixture.core, session.clone(), "Build invoice export".into())?;
+    let plan_reader = lock(&fixture.reader)?.take().ok_or("no plan reader")?;
+    let (thread, turn) = {
+        let runtimes = lock(&fixture.core.adapters)?;
+        let runtime = runtimes.get(&session).ok_or("no runtime")?;
+        (runtime.provider_session_id().to_owned(), runtime.current_turn())
+    };
+    emit_assistant_and_complete(
+        &fixture,
+        &session,
+        &turn,
+        &thread,
+        "plan-v1",
+        "```auto-plan\n{\"summary\":\"CSV invoice export\",\"steps\":[\"Add CSV encoder in src/csv.rs\",\"Expose GET /invoices.csv\"],\"verificationChecklist\":[\"cargo test csv\"]}\n```",
+    );
+    let v1 = {
+        let db = fixture.core.try_db()?;
+        crate::auto_run::latest_proposal(&db, &session)?.ok_or("missing v1")?
+    };
+    assert_eq!(v1.revision, 1);
+
+    // Text feedback launches a fresh read-only revision turn that includes v1 for full rewrite.
+    let revise_res = api::revise_auto_plan(&fixture.core, &session, &v1.plan_id, "Use streaming Parquet instead of CSV")?;
+    assert_eq!(revise_res.session.auto_run_state, Some(AutoRunState::Planning));
+    assert!(revise_res.proposal.is_none());
+    {
+        let script = lock(&fixture.script)?;
+        let last_prompt = &script.sent.last().ok_or("missing revision send")?.1;
+        assert!(last_prompt.contains("CSV invoice export"));
+        assert!(last_prompt.contains("Use streaming Parquet instead of CSV"));
+        assert!(last_prompt.contains("Rewrite the entire updated plan"));
+    }
+    emit_assistant_and_complete(
+        &fixture,
+        &session,
+        &turn,
+        &thread,
+        "plan-v2",
+        "```auto-plan\n{\"summary\":\"Streaming Parquet invoice export\",\"steps\":[\"Add arrow writer in src/parquet.rs\",\"Stream batches from GET /invoices.parquet\"],\"verificationChecklist\":[\"cargo test parquet\"]}\n```",
+    );
+    assert_eq!(
+        run_state(&fixture, &session)?,
+        Some(AutoRunState::AwaitingPlanApproval)
+    );
+    let v2 = {
+        let db = fixture.core.try_db()?;
+        crate::auto_run::latest_proposal(&db, &session)?.ok_or("missing v2")?
+    };
+    assert_eq!(v2.revision, 2);
+    assert_eq!(v2.summary, "Streaming Parquet invoice export");
+    assert!(!v2.steps.iter().any(|s| s.contains("csv.rs")));
+    // Stale v1 planId is rejected for both approve and revise.
+    assert!(api::approve_auto_plan(&fixture.core, &session, &v1.plan_id).is_err());
+    assert!(api::revise_auto_plan(&fixture.core, &session, &v1.plan_id, "more").is_err());
+    // Still only one ReadOnly launch across initial plan + warm revision.
+    assert_eq!(
+        *lock(&fixture.write_modes)?,
+        vec![Some(crate::delegation::WriteMode::ReadOnly)]
+    );
+
+    api::archive_chat(&fixture.core, &session)?;
+    plan_reader.close()
+}
+
+#[test]
+fn failed_or_stopped_planning_turn_stays_in_planning_and_allows_retry() -> TestResult {
+    let fixture = Fixture::new(SMALL)?;
+    let session = auto_chat(&fixture)?;
+    api::submit_input(&fixture.core, session.clone(), "Add keyboard shortcuts".into())?;
+    let plan_reader = lock(&fixture.reader)?.take().ok_or("no plan reader")?;
+    let (thread, turn) = {
+        let runtimes = lock(&fixture.core.adapters)?;
+        let runtime = runtimes.get(&session).ok_or("no runtime")?;
+        (runtime.provider_session_id().to_owned(), runtime.current_turn())
+    };
+    // Malformed / prose-only reply leaves session in Planning with auto.plan_failed.
+    emit_assistant_and_complete(
+        &fixture,
+        &session,
+        &turn,
+        &thread,
+        "plan-bad",
+        "I inspected src/App.tsx and here are some thoughts without JSON.",
+    );
+    assert_eq!(run_state(&fixture, &session)?, Some(AutoRunState::Planning));
+    assert_eq!(fixture.core.sleep_guard.active_count(), 0);
+    {
+        let db = fixture.core.try_db()?;
+        let failed_count: i64 = db.query_row(
+            "SELECT COUNT(*) FROM session_entries WHERE session_id=?1 AND kind='auto.plan_failed'",
+            [&session],
+            |r| r.get(0),
+        )?;
+        assert_eq!(failed_count, 1);
+    }
+
+    // Retry succeeds and moves to AwaitingPlanApproval.
+    api::submit_input(&fixture.core, session.clone(), "Add keyboard shortcuts".into())?;
+    emit_assistant_and_complete(
+        &fixture,
+        &session,
+        &turn,
+        &thread,
+        "plan-ok",
+        "```auto-plan\n{\"summary\":\"Add Cmd+K shortcut map\",\"steps\":[\"Register keybindings in src/shortcuts.ts\"],\"verificationChecklist\":[\"vitest shortcuts passes\"]}\n```",
+    );
+    assert_eq!(
+        run_state(&fixture, &session)?,
+        Some(AutoRunState::AwaitingPlanApproval)
+    );
+    let proposal = {
+        let db = fixture.core.try_db()?;
+        crate::auto_run::latest_proposal(&db, &session)?.ok_or("missing retry proposal")?
+    };
+    assert_eq!(proposal.summary, "Add Cmd+K shortcut map");
+
+    // Stop during an in-flight revision planning turn fails the row and keeps Planning for retry.
+    api::submit_input(&fixture.core, session.clone(), "Also add Vim j/k navigation".into())?;
+    assert_eq!(run_state(&fixture, &session)?, Some(AutoRunState::Planning));
+    crate::auto_run::cancel_on_user_stop(&fixture.core, &session);
+    assert_eq!(run_state(&fixture, &session)?, Some(AutoRunState::Planning));
+    {
+        let db = fixture.core.try_db()?;
+        let last_err: String = db.query_row(
+            "SELECT json_extract(payload, '$.data.error') FROM session_entries WHERE session_id=?1 AND kind='auto.plan_failed' ORDER BY sequence DESC LIMIT 1",
+            [&session],
+            |r| r.get(0),
+        )?;
+        assert_eq!(last_err, crate::auto_run::PLANNING_STOPPED);
+    }
+
+    api::archive_chat(&fixture.core, &session)?;
+    plan_reader.close()
+}
+
+#[test]
+fn approve_rolls_back_to_pending_when_full_relaunch_fails() -> TestResult {
+    let fixture = Fixture::new(SMALL)?;
+    let session = auto_chat(&fixture)?;
+    api::submit_input(&fixture.core, session.clone(), "Refactor router".into())?;
+    // Deliberately leave `fixture.reader` occupied so the next `start()` returns Err.
+    let (thread, turn) = {
+        let runtimes = lock(&fixture.core.adapters)?;
+        let runtime = runtimes.get(&session).ok_or("no runtime")?;
+        (runtime.provider_session_id().to_owned(), runtime.current_turn())
+    };
+    emit_assistant_and_complete(
+        &fixture,
+        &session,
+        &turn,
+        &thread,
+        "plan-rb",
+        "```auto-plan\n{\"summary\":\"Simplify router\",\"steps\":[\"Consolidate routes in src/router.rs\"],\"verificationChecklist\":[\"cargo test router\"]}\n```",
+    );
+    let plan_id = {
+        let db = fixture.core.try_db()?;
+        crate::auto_run::latest_proposal(&db, &session)?
+            .ok_or("missing proposal")?
+            .plan_id
+    };
+
+    assert!(api::approve_auto_plan(&fixture.core, &session, &plan_id).is_err());
+    assert_eq!(
+        run_state(&fixture, &session)?,
+        Some(AutoRunState::AwaitingPlanApproval)
+    );
+    assert_eq!(fixture.core.sleep_guard.active_count(), 0);
+    {
+        let db = fixture.core.try_db()?;
+        let approved_events: i64 = db.query_row(
+            "SELECT COUNT(*) FROM session_entries WHERE session_id=?1 AND kind='auto.plan_approved'",
+            [&session],
+            |r| r.get(0),
+        )?;
+        assert_eq!(approved_events, 0, "failed approve must not emit auto.plan_approved");
+        let status: String = db.query_row(
+            "SELECT status FROM auto_plan_proposals WHERE plan_id=?1",
+            [&plan_id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(status, "pending");
+    }
+
+    let reader = lock(&fixture.reader)?.take().ok_or("missing parked reader")?;
+    api::archive_chat(&fixture.core, &session)?;
+    reader.close()
+}
+
+#[test]
+fn two_different_goals_produce_distinct_goal_specific_plans() -> TestResult {
+    let f1 = Fixture::new(SMALL)?;
+    let s1 = auto_chat(&f1)?;
+    api::submit_input(&f1.core, s1.clone(), "Add OAuth PKCE login".into())?;
+    let r1 = lock(&f1.reader)?.take().ok_or("missing r1")?;
+    let (th1, tu1) = {
+        let runtimes = lock(&f1.core.adapters)?;
+        let rt = runtimes.get(&s1).ok_or("no rt1")?;
+        (rt.provider_session_id().to_owned(), rt.current_turn())
+    };
+    emit_assistant_and_complete(
+        &f1,
+        &s1,
+        &tu1,
+        &th1,
+        "p1",
+        "```auto-plan\n{\"summary\":\"Add OAuth PKCE flow\",\"steps\":[\"Implement code verifier in src/auth/pkce.rs\"],\"verificationChecklist\":[\"cargo test auth::pkce\"]}\n```",
+    );
+    let p1 = {
+        let db = f1.core.try_db()?;
+        crate::auto_run::latest_proposal(&db, &s1)?.ok_or("missing p1")?
+    };
+
+    let f2 = Fixture::new(SMALL)?;
+    let s2 = auto_chat(&f2)?;
+    api::submit_input(&f2.core, s2.clone(), "Fix virtualized table scroll jump".into())?;
+    let r2 = lock(&f2.reader)?.take().ok_or("missing r2")?;
+    let (th2, tu2) = {
+        let runtimes = lock(&f2.core.adapters)?;
+        let rt = runtimes.get(&s2).ok_or("no rt2")?;
+        (rt.provider_session_id().to_owned(), rt.current_turn())
+    };
+    emit_assistant_and_complete(
+        &f2,
+        &s2,
+        &tu2,
+        &th2,
+        "p2",
+        "```auto-plan\n{\"summary\":\"Stabilize table row measurement\",\"steps\":[\"Cache measured row heights in src/components/DataTable.tsx\"],\"verificationChecklist\":[\"vitest DataTable passes\"]}\n```",
+    );
+    let p2 = {
+        let db = f2.core.try_db()?;
+        crate::auto_run::latest_proposal(&db, &s2)?.ok_or("missing p2")?
+    };
+
+    assert_ne!(p1.summary, p2.summary);
+    assert_ne!(p1.steps, p2.steps);
+    assert!(p1.steps[0].contains("src/auth/pkce.rs"));
+    assert!(p2.steps[0].contains("src/components/DataTable.tsx"));
+
+    api::archive_chat(&f1.core, &s1)?;
+    api::archive_chat(&f2.core, &s2)?;
+    r1.close()?;
+    r2.close()
+}
+
+#[test]
+fn clamp_root_write_mode_downgrades_read_only_only_when_sandbox_unsupported() -> TestResult {
+    struct NoReadOnlyAdapter;
+    impl HarnessAdapter for NoReadOnlyAdapter {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn descriptor(&self) -> AdapterDescriptor {
+            let mut desc = Live {
+                id: "acp-like",
+                script: Shared::default(),
+            }
+            .descriptor();
+            desc.id = "acp-like".into();
+            desc.sandbox_modes = vec![
+                crate::model::SandboxMode::WorkspaceWrite,
+                crate::model::SandboxMode::DangerFullAccess,
+            ];
+            desc
+        }
+        fn start(&self, _: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+            Err(BridgeError::Invalid("unused".into()))
+        }
+        fn resume(&self, _: ResumeRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+            Err(BridgeError::Invalid("unused".into()))
+        }
+        fn supports_native_resume(&self) -> bool {
+            false
+        }
+        fn normalize(&self, _: &Value) -> Vec<agent::NormalizedEvent> {
+            Vec::new()
+        }
+    }
+
+    let mut registry = AdapterRegistry::empty();
+    registry.register(Box::new(Live {
+        id: "codex",
+        script: Shared::default(),
+    }))?;
+    registry.register(Box::new(NoReadOnlyAdapter))?;
+
+    assert_eq!(
+        clamp_root_write_mode(&registry, "codex", Some(crate::delegation::WriteMode::ReadOnly)),
+        Some(crate::delegation::WriteMode::ReadOnly)
+    );
+    assert_eq!(
+        clamp_root_write_mode(&registry, "acp-like", Some(crate::delegation::WriteMode::ReadOnly)),
+        Some(crate::delegation::WriteMode::Shared)
+    );
+    assert_eq!(
+        clamp_root_write_mode(&registry, "acp-like", Some(crate::delegation::WriteMode::Full)),
+        Some(crate::delegation::WriteMode::Full)
+    );
     Ok(())
 }
