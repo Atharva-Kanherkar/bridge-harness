@@ -3,7 +3,7 @@ import { useResolvedChatDraft } from "./useChatDefaults";
 import { ChatOptionsControl } from "./components/ChatOptionsControl";
 import { ChatToolsControl } from "./components/ChatToolsControl";
 import type { ActiveTurnInput, ChatDefaults, ChatSessionSettings, ChatToolSelection, SessionPullRequest } from "./protocol/generated/protocol";
-import { needsProviderSignIn, providerSignInForEvent, signInRetryPayload, userPromptPayload, type SignInRetry } from "./providerLogin";
+import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, userPromptPayload, type SignInRetry, type SignInTarget } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { FIRST_PAGE_ENTRIES, ForestCache, isPartialForest, markPartialForest, pageIsComplete } from "./forestCache";
 import { useEarlierHistory } from "./earlierHistory";
@@ -292,7 +292,7 @@ function AppContent() {
   const [view, setView] = useState<AppView>("workspace");
   // The personal app on screen in the `personal-app` view.
   const [personalAppId, setPersonalAppId] = useState<string | null>(null);
-  const loginSessionRef = useRef<{ id: string; harness: string } | undefined>();
+  const loginSessionRef = useRef<{ id: string; harness: string; account?: string | null } | undefined>();
   loginSessionRef.current = state.sessions.find(item => item.id === selectedSessionId);
   const [navPlaces, setNavPlaces] = useState<{ stack: AppPlace[]; index: number }>({
     stack: [{ view: "workspace", sessionId: null, paradigm: "single" }],
@@ -452,7 +452,7 @@ function AppContent() {
   // Image attachments pasted into the composer, waiting to ride the next send.
   // Cleared on success, restored on failure — a refused send must not eat the
   // user's clipboard work.
-  const [loginProvider, setLoginProvider] = useState<UsageProvider | null>(null);
+  const [loginTarget, setLoginTarget] = useState<SignInTarget | null>(null);
   // What to resend once sign-in succeeds. A failed send knows its exact
   // payload. A failed turn's prompt is read from the transcript at retry time,
   // when the forest has caught up with it.
@@ -812,8 +812,9 @@ function AppContent() {
       const target = loginSessionRef.current;
       if (active && target?.id === event.sessionId) {
         const provider = providerSignInForEvent(target.harness, event);
-        if (provider) {
-          setLoginProvider(current => current ?? provider);
+        const signIn = provider ? signInTarget(provider, target) : null;
+        if (signIn) {
+          setLoginTarget(current => current ?? signIn);
           setLoginRetry(current => current ?? { sessionId: target.id });
         }
       }
@@ -3628,8 +3629,9 @@ function AppContent() {
       setPending(current => current.filter(item => item.key !== key));
       const message = errorMessage(e);
       const provider = needsProviderSignIn(target.harness, message);
-      if (provider) {
-        setLoginProvider(provider);
+      const signIn = provider ? signInTarget(provider, target) : null;
+      if (signIn) {
+        setLoginTarget(signIn);
         setLoginRetry({ sessionId: target.id, payload: { text: retryText, attachments: sentAttachments } });
       }
       setError(message);
@@ -4138,7 +4140,7 @@ function AppContent() {
   // Account quota lives in the sidebar rail, reading the same provider
   // overviews the menu-bar meter does. The composer shows the model's own
   // context window instead: the two are different things.
-  const usageDot = <ChatUsageDot rail adapters={health?.adapters} onOpenUsage={() => setView("usage")} onSignIn={provider => setLoginProvider(provider)} />;
+  const usageDot = <ChatUsageDot rail adapters={health?.adapters} onOpenUsage={() => setView("usage")} onSignIn={provider => setLoginTarget({ provider })} />;
   const contextRing = session ? <ContextRing
     percent={session.contextPercent}
     model={session.model ? modelLabel(session.model) : null}
@@ -4766,7 +4768,7 @@ function AppContent() {
               if (pane === "browser") return <BrowserPane
                 key={session.id}
                 sessionId={session.id}
-                visible={dock.open && dock.pane === "browser" && !fullscreen && !modal && !loginProvider && !newProjectOpen && !forkDraft && !shortcutsOpen && !contextLensFor && !githubLinkChoice && !recallOpen && !navOpen}
+                visible={dock.open && dock.pane === "browser" && !fullscreen && !modal && !loginTarget && !newProjectOpen && !forkDraft && !shortcutsOpen && !contextLensFor && !githubLinkChoice && !recallOpen && !navOpen}
                 onAttachSelection={attachBrowserSelection}
                 onInvalidateSelection={(tabId, navigationId) => invalidateBrowserSelection(session.id, tabId, navigationId)}
               />;
@@ -4965,11 +4967,12 @@ function AppContent() {
     </div>
 
     <ProviderSignInDialog
-      provider={loginProvider}
-      label={loginProvider ? harnessLabel(loginProvider) : ""}
+      provider={loginTarget?.provider ?? null}
+      account={loginTarget?.account}
+      label={loginTarget ? signInLabel(loginTarget, providerAccounts) : ""}
       onRetry={retryAfterSignIn}
       onAuthChanged={() => void invalidateHealth()}
-      onClose={() => { setLoginProvider(null); setLoginRetry(null); void invalidateHealth(); }}
+      onClose={() => { setLoginTarget(null); setLoginRetry(null); void invalidateHealth(); }}
     />
     <OrchestratorCreateDialog
       open={modal === "orchestrator"}

@@ -34,16 +34,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function open(props: { onRetry?: () => void; onClose?: () => void; onAuthChanged?: () => void } = {}) {
+async function open(props: { onRetry?: () => void; onClose?: () => void; onAuthChanged?: () => void; account?: string; label?: string } = {}) {
   act(() => {
-    root.render(<ProviderSignInDialog provider="claude" label="Claude Code" onAuthChanged={props.onAuthChanged ?? (() => undefined)} onClose={props.onClose ?? (() => undefined)} onRetry={props.onRetry} />);
+    root.render(<ProviderSignInDialog provider="claude" account={props.account} label={props.label ?? "Claude Code"} onAuthChanged={props.onAuthChanged ?? (() => undefined)} onClose={props.onClose ?? (() => undefined)} onRetry={props.onRetry} />);
   });
   await flush();
 }
 
-async function finish(output = "Login successful.") {
-  act(() => emitChunk({ sessionId: "provider-login", terminalId: "claude", data: output } as TerminalChunk));
-  act(() => emitExit({ sessionId: "provider-login", terminalId: "claude" }));
+async function finish(output = "Login successful.", terminalId = "claude") {
+  act(() => emitChunk({ sessionId: "provider-login", terminalId, data: output } as TerminalChunk));
+  act(() => emitExit({ sessionId: "provider-login", terminalId }));
   await flush();
 }
 
@@ -174,6 +174,51 @@ describe("provider sign-in dialog", () => {
     await open();
     await finish();
     expect(document.body.textContent).toContain("Couldn't confirm sign-in");
+  });
+
+  describe("on an extra account", () => {
+    const personal = { account: "personal", label: "Claude · Personal" };
+
+    it("signs that account in, not the own login", async () => {
+      // The loop: a chat on Personal expired, the dialog signed the own login
+      // in, Personal stayed expired, and the retry reopened the dialog.
+      await open(personal);
+      expect(bridgeApi.startProviderLogin).toHaveBeenCalledWith("claude", "personal");
+      expect(document.body.textContent).toContain("Sign in to Claude · Personal");
+      expect(buttonByText("Check sign-in")).toBeUndefined();
+    });
+
+    it("confirms on the account's own exit without reading the own login's health", async () => {
+      const health = vi.spyOn(bridgeApi, "health").mockResolvedValue(healthWith("signed_out"));
+      const onRetry = vi.fn();
+      await open({ ...personal, onRetry });
+      // Output on the own login's terminal belongs to another sign-in.
+      await finish("Login successful.", "claude");
+      expect(document.body.textContent).toContain("Sign in to Claude · Personal");
+      await finish("Login successful.", "claude:account:personal");
+      expect(document.body.textContent).toContain("Signed in to Claude · Personal");
+      expect(health).not.toHaveBeenCalled();
+      act(() => buttonByText("Retry message")!.click());
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    });
+
+    it("reports the account's failure and retries the same account", async () => {
+      await open(personal);
+      await finish("OAuth error: authorization denied", "claude:account:personal");
+      expect(document.body.textContent).toContain("Sign-in didn't finish");
+      act(() => buttonByText("Try again")!.click());
+      await flush();
+      expect(bridgeApi.startProviderLogin).toHaveBeenNthCalledWith(2, "claude", "personal");
+    });
+
+    it("cancels the account's vendor process", async () => {
+      await open({ ...personal, onClose: () => {
+        root.render(<ProviderSignInDialog provider={null} label="" onAuthChanged={() => undefined} onClose={() => undefined} />);
+      } });
+      act(() => buttonByText("Cancel")!.click());
+      await flush();
+      expect(bridgeApi.cancelProviderLogin).toHaveBeenCalledWith("claude", "personal");
+    });
   });
 
   it("cancels the vendor process when the user cancels", async () => {
