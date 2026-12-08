@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AUDIT_ACTIONS, dayBound } from "../audit";
 import { act } from "react";
-import { apiFor, byText, choose, cleanup, click, FakeCloud, ORG, render, settle, type } from "../test/harness";
+import { apiFor, byText, choose, cleanup, click, FakeCloud, noReload, ORG, render, settle, type } from "../test/harness";
 import { AuditScreen, filtersFor } from "./AuditScreen";
 
 const event = (id: string, action = "policy.update", target_kind = "organization", target_id = "org_1") => ({
@@ -64,7 +64,7 @@ describe("audit log", () => {
         ],
         next_after: null,
       });
-    const host = await render(<AuditScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    const host = await render(<AuditScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     const on = [...host.querySelectorAll("tbody tr")].map((row) => row.querySelector("td:last-child")?.textContent);
     expect(on).toEqual(["Acme", "Acme", "Region East", "Cy", "owner own_gone"]);
   });
@@ -79,7 +79,7 @@ describe("audit log", () => {
           ? new Promise((done) => held.push(done))
           : { events: [event("aud_all")], next_after: "cursor_all" },
       );
-    const host = await render(<AuditScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    const host = await render(<AuditScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     expect(byText("Load more")).toBeTruthy();
     await choose("Action", "Created a team");
     // The new first page is on its way: the old cursor must not be followed with the new filter.
@@ -116,7 +116,7 @@ describe("audit log", () => {
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
       clicked.push(this.download);
     });
-    const host = await render(<AuditScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    const host = await render(<AuditScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     expect(host.querySelector("tbody tr")?.textContent).toContain("Ada");
     expect(host.querySelector("tbody tr")?.textContent).toContain("Changed the policy");
     await choose("Action", "Changed the policy");

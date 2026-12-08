@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { cn } from "@/lib/utils";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,6 +14,7 @@ import {
 import { pendingClass } from "@/components/ui/skeleton";
 import { ApiError } from "./api";
 import { GENERIC_MESSAGE } from "./errors";
+import { navigate } from "./router";
 
 /** A refusal or failure in words. */
 export function wordsFor(error: unknown): string {
@@ -114,3 +116,23 @@ export const ROLE_LABELS: Record<string, string> = {
   team_admin: "Team admin",
   member: "Member",
 };
+
+/** A link inside the console: a real `href`, opened in place unless a modifier asks for a new tab. */
+export function AppLink({ href, className, children }: { href: string; className?: string; children: ReactNode }) {
+  return (
+    <a
+      href={href}
+      className={cn(
+        "rounded-control underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring",
+        className,
+      )}
+      onClick={(event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+        event.preventDefault();
+        navigate(href);
+      }}
+    >
+      {children}
+    </a>
+  );
+}

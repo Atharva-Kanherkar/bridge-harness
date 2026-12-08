@@ -71,6 +71,11 @@ used for access.
 | `DELETE /v1/owners/{owner_id}` | Delete my cloud data: personal owner outside any organization, sole member only |
 | `GET /v1/organizations/{org_id}/people` | `{people}`: each member of the organization with `role`, `managed`, `directory_managed`, and their live teams (`owner_id`, `name`, `role`, `directory_managed`). `directory_managed` means the directory owns the membership, so role changes and removal are refused; `managed` alone refuses removal only. Org owner or org admin; anyone else 404 |
 | `GET /v1/organizations/{org_id}/sign_in` | `{domains, connections, directories}`: domains with `verified`, and each WorkOS SSO connection and directory with `type`, `state` and `name`. A list is `null` when WorkOS is not set up or that call failed; each is asked for on its own. Org owner or org admin; anyone else 404 |
+| `PATCH /v1/organizations/{org_id}` | `{name}`: rename the organization, in WorkOS first (its invitation emails carry the name), then in Bridge. Org owner or org admin (another member `403 role_required`); a WorkOS failure is `502 workos_error` and nothing changes. Writes `organization.rename` |
+| `POST /v1/organizations/{org_id}/teams/{team_owner_id}/members` | `{person_id, role?}` (`team_admin` or `member`, default `member`): add someone already in the organization to a team. Anyone who can write the team; `400 not_in_organization`, `409 already_member`, `409 directory_managed` for a directory team. Writes `membership.add` |
+| `GET /v1/organizations/{org_id}/invitations` | `{invitations}`: pending invitations, newest first, with `email`, `role`, `team_owner_id`, `team_name`, `team_role`, `invited_by`, `created_at`. Org owner or org admin; anyone else 404 |
+| `POST /v1/organizations/{org_id}/invitations/{invitation_id}/resend` | Send a pending invitation's email again (`invitation.resend`). An expired one is replaced by a new invitation with the same role and team (`invitation.create`); an accepted one is `409 invitation_accepted` |
+| `DELETE /v1/organizations/{org_id}/invitations/{invitation_id}` | Cancel: revoke it in WorkOS and drop it (`invitation.revoke`). An accepted one is `409 invitation_accepted` and stays, so the person still joins |
 | `POST /v1/organizations/{org_id}/admin_portal` | `{intent}` (`sso`, `dsync` or `domain_verification`): a WorkOS Admin Portal link for an `org_owner` or `org_admin`, valid five minutes, never stored |
 | `POST /v1/webhooks/workos` | WorkOS events, signed with `WORKOS_WEBHOOK_SECRET`; no bearer token (see below) |
 
@@ -210,10 +215,10 @@ fails when code writes one that is not here):
 
 | Action | Written when |
 | --- | --- |
-| `organization.create` | An organization is created |
+| `organization.create`, `organization.rename` | An organization is created or renamed |
 | `team.create`, `team.rename`, `team.update`, `team.delete`, `team.archive` | A team is made, renamed, has its sharing rule changed, is deleted, or its directory group is deleted |
 | `membership.add`, `membership.remove`, `membership.role_change`, `membership.leave` | Someone joins, is removed, changes role, or leaves |
-| `invitation.create` | Someone is invited |
+| `invitation.create`, `invitation.resend`, `invitation.revoke` | Someone is invited, an invitation is sent again, or one is cancelled |
 | `records.push`, `record.share` | Records change in an owner inside an organization, or a personal record is shared with a team |
 | `record.lock`, `record.unlock` | An organization rule is locked or unlocked |
 | `device.revoke`, `owner.delete` | A managed person is offboarded: their devices and own cloud copy |

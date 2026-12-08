@@ -36,6 +36,34 @@ describe("api client", () => {
     expect(cloud.sent[0]?.body).toEqual({ name: "Acme Labs" });
   });
 
+  it("team members, invitations and organization calls", async () => {
+    const cloud = new FakeCloud()
+      .on("PATCH /v1/organizations/org_1", { organization: { id: "org_1", name: "Acme Corp" } })
+      .on("POST /v1/owners/own_org1/leave", { left: true })
+      .on("PATCH /v1/organizations/org_1/teams/own_t1", { team: { id: "own_t1" } })
+      .on("POST /v1/organizations/org_1/teams/own_t1/members", { member: {} })
+      .on("GET /v1/organizations/org_1/invitations", { invitations: [{ id: "inv_1" }] })
+      .on("POST /v1/organizations/org_1/invitations/inv_1/resend", { invitation: {} })
+      .on("DELETE /v1/organizations/org_1/invitations/inv_1", { revoked: true });
+    const api = apiFor(cloud);
+    expect(await api.renameOrganization("org_1", "Acme Corp")).toEqual({ id: "org_1", name: "Acme Corp" });
+    await api.leave("own_org1");
+    await api.setShareApproval("org_1", "own_t1", true);
+    await api.addTeamMember("org_1", "own_t1", "user_dee", "team_admin");
+    expect(await api.invitations("org_1")).toEqual([{ id: "inv_1" }]);
+    await api.resendInvitation("org_1", "inv_1");
+    await api.cancelInvitation("org_1", "inv_1");
+    expect(cloud.sent.map((sent) => [sent.method, sent.path, sent.body])).toEqual([
+      ["PATCH", "/v1/organizations/org_1", { name: "Acme Corp" }],
+      ["POST", "/v1/owners/own_org1/leave", undefined],
+      ["PATCH", "/v1/organizations/org_1/teams/own_t1", { share_requires_approval: true }],
+      ["POST", "/v1/organizations/org_1/teams/own_t1/members", { person_id: "user_dee", role: "team_admin" }],
+      ["GET", "/v1/organizations/org_1/invitations", undefined],
+      ["POST", "/v1/organizations/org_1/invitations/inv_1/resend", undefined],
+      ["DELETE", "/v1/organizations/org_1/invitations/inv_1", undefined],
+    ]);
+  });
+
   it("refreshes once on 401 unauthorized, then gives up and says so", async () => {
     const cloud = new FakeCloud().on("GET /v1/me", refusal(401, "unauthorized"));
     let answers = 0;

@@ -133,6 +133,7 @@ const SCREENS = [
   ['policy', 'Policy'],
   ['rules', 'Rules'],
   ['audit', 'Audit log'],
+  ['settings', 'Settings'],
 ];
 
 async function main() {
@@ -269,6 +270,81 @@ async function main() {
       check((await page.getByRole('combobox', { name: 'Role for Cy Young' }).textContent()).includes('Admin'), 'the row shows the new role');
       await page.screenshot({ path: join(OUT, 'people-light.png'), fullPage: true });
 
+      // A team's page: add someone already in the organization, change their team role, take them out.
+      await visit(page, 'teams', 'Teams');
+      await page.getByRole('list', { name: 'Teams' }).getByRole('link', { name: 'Marketing', exact: true }).click();
+      await page.getByRole('heading', { level: 1, name: 'Marketing' }).waitFor();
+      await settled(page);
+      check(page.url().startsWith(`${CONSOLE}/${orgId}/teams/own_`), `the team opens on its own path (${page.url()})`);
+      await axe(page, 'team page (light)');
+      await page.getByRole('button', { name: 'Add people' }).click();
+      const addDialog = page.getByRole('dialog');
+      await addDialog.waitFor();
+      await addDialog.getByRole('checkbox', { name: 'Dee Member dee@acme.test' }).click();
+      await addDialog.getByRole('combobox', { name: 'Role in the team' }).click();
+      await page.getByRole('option', { name: 'Team admin', exact: true }).click();
+      await page.waitForTimeout(300);
+      await axe(page, 'add people dialog (light)');
+      await page.screenshot({ path: join(OUT, 'team-add-people-light.png') });
+      const addAnswer = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/members'));
+      await addDialog.getByRole('button', { name: 'Add 1 person' }).click();
+      const added = await addAnswer;
+      check(added.status() === 201, 'adding to a team answered 201');
+      check(JSON.parse(added.request().postData()).role === 'team_admin', 'the request carries the role chosen');
+      await addDialog.waitFor({ state: 'detached' });
+      await settled(page);
+      const members = page.getByRole('list', { name: 'Members' });
+      check((await members.textContent()).includes('dee@acme.test'), 'the team lists the person added');
+      const teamRole = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes('/members/'));
+      await page.getByRole('combobox', { name: 'Team role for Dee Member' }).click();
+      await page.getByRole('option', { name: 'Member', exact: true }).click();
+      check((await teamRole).status() === 200, 'a team role change answered 200');
+      const approval = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes('/teams/'));
+      await page.getByRole('switch', { name: 'Ask a team admin before sharing' }).click();
+      const approvalAnswer = await approval;
+      check(approvalAnswer.status() === 200 && approvalAnswer.request().postData() === '{"share_requires_approval":true}', 'the sharing switch sends only that key');
+      await settled(page);
+      await page.screenshot({ path: join(OUT, 'team-page-light.png'), fullPage: true });
+      await members.getByRole('button', { name: 'Remove' }).click();
+      const removed = page.waitForResponse((r) => r.request().method() === 'DELETE' && r.url().includes('/members/'));
+      await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click();
+      check((await removed).status() === 200, 'removing from a team answered 200');
+      await settled(page);
+      check(!(await page.locator('main').textContent()).includes('dee@acme.test'), 'the person leaves the team list');
+
+      // Pending invitations: send one, see it, send it again, cancel it.
+      await visit(page, 'people', 'People');
+      await page.getByRole('button', { name: 'Invite', exact: true }).click();
+      await page.getByRole('dialog').getByLabel('Email').fill('eve@acme.test');
+      await page.getByRole('dialog').getByRole('button', { name: 'Send invitation' }).click();
+      await page.getByRole('dialog').waitFor({ state: 'detached' });
+      const pending = page.getByRole('list', { name: 'Pending invitations' });
+      await pending.waitFor();
+      check((await pending.textContent()).includes('eve@acme.test'), 'a sent invitation shows as pending');
+      const resent = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/resend'));
+      await pending.getByRole('button', { name: 'Resend' }).click();
+      check((await resent).status() === 200, 'resend answered 200');
+      await settled(page);
+      check((await pending.textContent()).includes('Sent again to eve@acme.test.'), 'resend says it was sent');
+      await axe(page, 'pending invitations (light)');
+      await page.screenshot({ path: join(OUT, 'people-pending-light.png'), fullPage: true });
+      await pending.getByRole('button', { name: 'Cancel' }).click();
+      const cancelled = page.waitForResponse((r) => r.request().method() === 'DELETE' && r.url().includes('/invitations/'));
+      await page.getByRole('dialog').getByRole('button', { name: 'Cancel invitation' }).click();
+      check((await cancelled).status() === 200, 'cancel answered 200');
+      await page.getByRole('list', { name: 'Pending invitations' }).waitFor({ state: 'detached' });
+      check(true, 'the cancelled invitation leaves the list');
+
+      // Settings: rename the organization; the header follows.
+      await visit(page, 'settings', 'Settings');
+      await page.getByLabel('Name', { exact: true }).fill('Acme Corp');
+      const renamed = page.waitForResponse((r) => r.request().method() === 'PATCH' && /\/v1\/organizations\/[^/]+$/.test(new URL(r.url()).pathname));
+      await page.getByRole('button', { name: 'Save' }).click();
+      check((await renamed).status() === 200, 'renaming the organization answered 200');
+      await page.getByText('Renamed to Acme Corp.').waitFor();
+      check((await page.locator('header').textContent()).includes('Acme Corp'), 'the header shows the new name');
+      await page.screenshot({ path: join(OUT, 'settings-light.png'), fullPage: true });
+
       await visit(page, 'policy', 'Policy');
       await page.getByRole('switch', { name: 'People the organization manages may sync their own data' }).click();
       await page.getByRole('button', { name: 'Review changes' }).click();
@@ -288,6 +364,9 @@ async function main() {
       const actions = await page.locator('tbody tr td:nth-child(3)').allTextContents();
       check(actions.includes('Changed the policy'), 'the audit log shows the policy change');
       check(actions.includes('Changed a role'), 'the audit log shows the role change');
+      for (const label of ['Renamed the organization', 'Sent an invitation again', 'Cancelled an invitation', 'Added someone']) {
+        check(actions.includes(label), `the audit log shows "${label}"`);
+      }
       await page.screenshot({ path: join(OUT, 'audit-light.png'), fullPage: true });
 
       const filtered = page.waitForResponse((r) => r.url().includes('/audit?') && r.url().includes('action=policy.update'));
@@ -329,6 +408,21 @@ async function main() {
       await page.screenshot({ path: join(OUT, 'teams-dark.png'), fullPage: true });
       await visit(page, 'policy', 'Policy');
       await page.screenshot({ path: join(OUT, 'policy-dark.png'), fullPage: true });
+      await visit(page, 'settings', 'Settings');
+      await page.screenshot({ path: join(OUT, 'settings-dark.png'), fullPage: true });
+      await visit(page, 'teams', 'Teams');
+      await page.getByRole('list', { name: 'Teams' }).getByRole('link', { name: 'Region East', exact: true }).click();
+      await page.getByRole('heading', { level: 1, name: 'Region East' }).waitFor();
+      await settled(page);
+      await axe(page, 'team page (dark)');
+      await page.screenshot({ path: join(OUT, 'team-page-dark.png'), fullPage: true });
+      await page.getByRole('button', { name: 'Add people' }).click();
+      await page.getByRole('dialog').waitFor();
+      await page.waitForTimeout(400);
+      await axe(page, 'add people dialog (dark)');
+      await page.screenshot({ path: join(OUT, 'team-add-people-dark.png') });
+      await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+      await page.getByRole('dialog').waitFor({ state: 'detached' });
 
       // The invite dialog, for comparison with the new organization dialog's layout.
       await visit(page, 'people', 'People');

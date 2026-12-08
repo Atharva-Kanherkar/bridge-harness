@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { apiFor, byText, cleanup, click, FakeCloud, ORG, render } from "../test/harness";
+import { apiFor, byText, cleanup, click, FakeCloud, noReload, ORG, render } from "../test/harness";
 import { SignInScreen, UNAVAILABLE } from "./SignInScreen";
 
 afterEach(async () => {
@@ -23,7 +23,7 @@ describe("sign-in and directory", () => {
         link: `https://setup.workos.test/${(sent.body as { intent: string }).intent}`,
       }));
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
-    const host = await render(<SignInScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    const host = await render(<SignInScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     expect(host.textContent).toContain("acme.testVerified");
     expect(host.textContent).toContain("acme-labs.testNot verified");
     expect(host.textContent).toContain("OktaOktaSAMLactive");
@@ -50,7 +50,7 @@ describe("sign-in and directory", () => {
 
   it("says when WorkOS did not report the status", async () => {
     const fake = new FakeCloud().on("GET /v1/organizations/org_1/sign_in", { domains: [], connections: null, directories: null });
-    const host = await render(<SignInScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    const host = await render(<SignInScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     expect(host.textContent?.split(UNAVAILABLE)).toHaveLength(3);
   });
 });

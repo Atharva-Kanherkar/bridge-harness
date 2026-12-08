@@ -115,6 +115,17 @@ export interface InviteInput {
   team_role?: "team_admin" | "member";
 }
 
+export interface Invitation {
+  id: string;
+  email: string;
+  role: "org_admin" | "member";
+  team_owner_id: string | null;
+  team_name: string | null;
+  team_role: "team_admin" | "member" | null;
+  invited_by: string;
+  created_at: string;
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -257,6 +268,17 @@ export class Api {
     return { id: created.organization.id, name: created.organization.name };
   }
 
+  /** Rename an organization; WorkOS takes the name first, for its invitation emails. */
+  async renameOrganization(orgId: string, name: string): Promise<{ id: string; name: string }> {
+    return (await this.request<{ organization: { id: string; name: string } }>("PATCH", `/v1/organizations/${enc(orgId)}`, { name }))
+      .organization;
+  }
+
+  /** Leave an organization or team. The only owner of an organization is refused. */
+  leave(ownerId: string): Promise<unknown> {
+    return this.request("POST", `/v1/owners/${enc(ownerId)}/leave`);
+  }
+
   async teams(orgId: string): Promise<Team[]> {
     return (await this.request<{ teams: Team[] }>("GET", `/v1/organizations/${enc(orgId)}/teams`)).teams;
   }
@@ -268,6 +290,19 @@ export class Api {
 
   async renameTeam(orgId: string, teamId: string, name: string): Promise<Team> {
     return (await this.request<{ team: Team }>("PATCH", `/v1/organizations/${enc(orgId)}/teams/${enc(teamId)}`, { name })).team;
+  }
+
+  async setShareApproval(orgId: string, teamId: string, required: boolean): Promise<Team> {
+    return (
+      await this.request<{ team: Team }>("PATCH", `/v1/organizations/${enc(orgId)}/teams/${enc(teamId)}`, {
+        share_requires_approval: required,
+      })
+    ).team;
+  }
+
+  /** Put someone already in the organization in one of its teams. */
+  addTeamMember(orgId: string, teamId: string, personId: string, role: "team_admin" | "member"): Promise<unknown> {
+    return this.request("POST", `/v1/organizations/${enc(orgId)}/teams/${enc(teamId)}/members`, { person_id: personId, role });
   }
 
   async deleteTeam(orgId: string, teamId: string, cascade: boolean): Promise<string[]> {
@@ -286,6 +321,18 @@ export class Api {
   async invite(orgId: string, input: InviteInput): Promise<{ email: string }> {
     return (await this.request<{ invitation: { email: string } }>("POST", `/v1/organizations/${enc(orgId)}/invitations`, input))
       .invitation;
+  }
+
+  async invitations(orgId: string): Promise<Invitation[]> {
+    return (await this.request<{ invitations: Invitation[] }>("GET", `/v1/organizations/${enc(orgId)}/invitations`)).invitations;
+  }
+
+  resendInvitation(orgId: string, invitationId: string): Promise<unknown> {
+    return this.request("POST", `/v1/organizations/${enc(orgId)}/invitations/${enc(invitationId)}/resend`);
+  }
+
+  cancelInvitation(orgId: string, invitationId: string): Promise<unknown> {
+    return this.request("DELETE", `/v1/organizations/${enc(orgId)}/invitations/${enc(invitationId)}`);
   }
 
   changeRole(ownerId: string, personId: string, role: Role): Promise<unknown> {

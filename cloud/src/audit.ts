@@ -16,6 +16,7 @@ import { ORG_ID, queryInt, strictQuery } from "./validate";
  */
 export const AUDIT_ACTIONS = [
   "organization.create",
+  "organization.rename",
   "team.create",
   "team.update",
   "team.rename",
@@ -26,6 +27,8 @@ export const AUDIT_ACTIONS = [
   "membership.role_change",
   "membership.leave",
   "invitation.create",
+  "invitation.resend",
+  "invitation.revoke",
   "records.push",
   "record.share",
   "record.lock",

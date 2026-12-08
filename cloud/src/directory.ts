@@ -1050,6 +1050,81 @@ export async function recordPendingInvite(
   ]);
 }
 
+/**
+ * An audit row about the organization itself. `onlyIf` decides, inside the
+ * same batch, whether the change it records happened.
+ */
+function orgAuditStatement(
+  db: D1Database,
+  event: { orgId: string; action: AuditAction; detail: Record<string, unknown> },
+  actor: Actor,
+  now: string,
+  onlyIf = "1 = 1",
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO audit_events
+         (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+       SELECT ?1, ?2, ?3, ?4, ?5, 'organization', ?2, ?6, ?7 WHERE ${onlyIf}`,
+    )
+    .bind(newAuditId(), event.orgId, actor.personId, actor.deviceId, event.action, JSON.stringify(event.detail), now);
+}
+
+/**
+ * Take one invitation off the organization's pending list, with an audit row
+ * when `action` is given. False when it was not pending there.
+ */
+export async function dropPendingInvite(
+  db: D1Database,
+  input: { orgId: string; invitationId: string; action: "invitation.revoke" | null },
+  actor: Actor,
+  now: string,
+): Promise<boolean> {
+  const statements = [
+    db
+      .prepare(
+        `UPDATE organizations
+         SET policy = json_set(policy, '$.pending_invites', (
+           SELECT json_group_array(json(value)) FROM json_each(policy, '$.pending_invites')
+           WHERE json_extract(value, '$.invitation_id') <> ?2
+         ))
+         WHERE id = ?1 AND deleted_at IS NULL AND EXISTS (
+           SELECT 1 FROM json_each(policy, '$.pending_invites')
+           WHERE json_extract(value, '$.invitation_id') = ?2)`,
+      )
+      .bind(input.orgId, input.invitationId),
+  ];
+  if (input.action) {
+    statements.push(
+      orgAuditStatement(db, { orgId: input.orgId, action: input.action, detail: { invitation_id: input.invitationId } }, actor, now, "changes() = 1"),
+    );
+  }
+  const [dropped] = await db.batch(statements);
+  return dropped?.meta.changes === 1;
+}
+
+/** An invitation's email went out again. */
+export async function auditInviteResent(db: D1Database, orgId: string, invitationId: string, actor: Actor, now: string): Promise<void> {
+  await orgAuditStatement(db, { orgId, action: "invitation.resend", detail: { invitation_id: invitationId } }, actor, now).run();
+}
+
+/** The organization and its own owner take `name`. False when the organization is gone. */
+export async function renameOrganization(
+  db: D1Database,
+  input: { orgId: string; name: string },
+  actor: Actor,
+  now: string,
+): Promise<boolean> {
+  const [renamed] = await db.batch([
+    db.prepare("UPDATE organizations SET name = ?2 WHERE id = ?1 AND deleted_at IS NULL").bind(input.orgId, input.name),
+    orgAuditStatement(db, { orgId: input.orgId, action: "organization.rename", detail: { renamed: true } }, actor, now, "changes() = 1"),
+    db
+      .prepare("UPDATE owners SET name = ?2 WHERE org_id = ?1 AND kind = 'org' AND deleted_at IS NULL")
+      .bind(input.orgId, input.name),
+  ]);
+  return renamed?.meta.changes === 1;
+}
+
 export interface OrgWithPendingInvites {
   orgId: string;
   orgOwnerId: string;

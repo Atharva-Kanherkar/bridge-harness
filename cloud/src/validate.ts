@@ -484,6 +484,31 @@ export function parseInviteInput(body: unknown): InviteInput {
   return { email, role, team_owner_id: teamOwnerId, team_role: teamRole };
 }
 
+/** A person id as WorkOS issues it, in a path or a body. */
+const PERSON_ID = /^[A-Za-z0-9_.:|-]{1,255}$/;
+/** A WorkOS invitation id. */
+export const INVITATION_ID = /^[A-Za-z0-9_]{1,200}$/;
+
+export interface AddTeamMemberInput {
+  person_id: string;
+  role: "team_admin" | "member";
+}
+
+/** `POST /v1/organizations/{org_id}/teams/{team_owner_id}/members`. */
+export function parseAddTeamMemberInput(body: unknown): AddTeamMemberInput {
+  const obj = strictObject(body, ["person_id", "role"], "body");
+  requireKeys(obj, ["person_id"], "body");
+  const personId = string(obj.person_id, "body.person_id");
+  if (!PERSON_ID.test(personId)) throw badRequest("body.person_id: malformed");
+  let role: "team_admin" | "member" = "member";
+  if ("role" in obj && obj.role !== undefined) {
+    const raw = string(obj.role, "body.role");
+    if (raw !== "team_admin" && raw !== "member") throw badRequest("body.role: expected team_admin or member");
+    role = raw;
+  }
+  return { person_id: personId, role };
+}
+
 export function parseChangeRoleInput(body: unknown): { role: RoleInput } {
   const obj = strictObject(body, ["role"], "body");
   requireKeys(obj, ["role"], "body");

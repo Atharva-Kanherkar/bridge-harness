@@ -11,6 +11,7 @@ import { AuditScreen } from "./screens/AuditScreen";
 import { PeopleScreen } from "./screens/PeopleScreen";
 import { PolicyScreen } from "./screens/PolicyScreen";
 import { RulesScreen } from "./screens/RulesScreen";
+import { SettingsScreen } from "./screens/SettingsScreen";
 import { SignInScreen } from "./screens/SignInScreen";
 import { TeamsScreen } from "./screens/TeamsScreen";
 import { Notice } from "./ui";
@@ -30,6 +31,11 @@ export interface ScreenProps {
   org: OrgView;
   /** The signed-in person, who cannot remove themselves here. */
   selfId: string;
+  /**
+   * Read the person's organizations again, after a change to one of them (a
+   * rename, leaving). An organization they no longer run closes.
+   */
+  reload: () => Promise<void>;
 }
 
 export const SCREENS = [
@@ -39,6 +45,7 @@ export const SCREENS = [
   { slug: "policy", label: "Policy", Screen: PolicyScreen },
   { slug: "rules", label: "Rules", Screen: RulesScreen },
   { slug: "audit", label: "Audit log", Screen: AuditScreen },
+  { slug: "settings", label: "Settings", Screen: SettingsScreen },
 ] as const;
 
 /** The organizations whose org owner or org admin this person is. */
@@ -123,25 +130,28 @@ export function Console({
     };
   }, [api, email, name]);
 
+  /** Read the person again; the redirect below closes an organization they no longer run. */
+  const reload = useCallback(async () => {
+    const next = await api.me({ email, name });
+    // Commit the new list before any path change that follows reads it.
+    flushSync(() => setMe(next));
+  }, [api, email, name]);
+
   /** Read the person again so the new organization is in the list, then open it. */
   const openCreated = useCallback(
     async (createdId: string) => {
-      let next: Me;
       try {
-        next = await api.me({ email, name });
+        await reload();
       } catch (failure) {
         setError(failure);
         return;
       }
-      // Commit the new list before the path changes: a path to an organization
-      // the list does not hold yet sends the console back to the first one.
-      flushSync(() => {
-        setMe(next);
-        setCreating(false);
-      });
+      // A path to an organization the list does not hold yet sends the console
+      // back to the first one, so the list is committed first.
+      setCreating(false);
       navigate(`/${createdId}/teams`);
     },
-    [api, email, name],
+    [reload],
   );
 
   const orgs = useMemo(() => (me ? adminOrgs(me) : []), [me]);
@@ -222,7 +232,7 @@ export function Console({
         </ul>
       </nav>
       <main className="mx-auto max-w-page px-6 py-6">
-        <Screen key={org.id} api={api} org={org} selfId={me.person.id} />
+        <Screen key={org.id} api={api} org={org} selfId={me.person.id} reload={reload} />
       </main>
     </div>
   );
