@@ -23,6 +23,7 @@ import { readWireKind } from "./wire";
 import { readToolCall, type ToolCallDisplay } from "./toolCall";
 import { harnessLabel } from "../utils";
 import type {
+  AutoRunOutcomeStatus,
   MessageRole,
   ToolSurface,
   TranscriptEnvelope,
@@ -105,8 +106,62 @@ function decodeAutoPlanEvent(
       text: text || "Auto run was cancelled.",
     };
   }
+  if (kind === "auto.run_completed") {
+    // Two producers write this kind: the host turn path and sandbox runs. Only
+    // the status is shared, so every other field is optional here.
+    const outcome = autoRunOutcomeStatus(status ?? stringValue(data.status));
+    const error = nonEmptyString(data.error);
+    const branch = nonEmptyString(data.branch);
+    const runId = nonEmptyString(data.runId) ?? nonEmptyString(envelope.itemId?.replace(/^auto-run:/, ""));
+    return {
+      type: "auto.run_completed",
+      envelope,
+      status: outcome,
+      runId,
+      planId: nonEmptyString(data.planId),
+      title: title ?? AUTO_RUN_OUTCOME_TITLE[outcome],
+      text: text || error || AUTO_RUN_OUTCOME_TEXT[outcome],
+      error,
+      branch,
+      prNumber: nonNegativeInt(data.prNumber),
+      prUrl: nonEmptyString(data.prUrl),
+      commitsAhead: nonNegativeInt(data.commitsAhead),
+      commandsPassed: nonNegativeInt(data.commandsPassed),
+      commandsFailed: nonNegativeInt(data.commandsFailed),
+    };
+  }
   return null;
 }
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+function nonNegativeInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
+const AUTO_RUN_OUTCOMES: ReadonlySet<string> = new Set(["completed", "failed", "timed_out", "cancelled"]);
+
+/** A run that left `running` with a status this build does not know did not
+ *  provably succeed, so it reads as failed rather than vanishing. */
+function autoRunOutcomeStatus(value: string | undefined): AutoRunOutcomeStatus {
+  return value && AUTO_RUN_OUTCOMES.has(value) ? value as AutoRunOutcomeStatus : "failed";
+}
+
+const AUTO_RUN_OUTCOME_TITLE: Record<AutoRunOutcomeStatus, string> = {
+  completed: "Auto run completed",
+  failed: "Auto run failed",
+  timed_out: "Auto run timed out",
+  cancelled: "Auto run cancelled",
+};
+
+const AUTO_RUN_OUTCOME_TEXT: Record<AutoRunOutcomeStatus, string> = {
+  completed: "The approved plan ran to the end.",
+  failed: "The Auto run stopped before it finished.",
+  timed_out: "The Auto run ran out of time.",
+  cancelled: "The Auto run was cancelled.",
+};
 
 function numberValue(value: unknown): number | undefined {
   if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
