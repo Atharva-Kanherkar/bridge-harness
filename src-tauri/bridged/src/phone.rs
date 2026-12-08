@@ -1,0 +1,469 @@
+//! The phone listener: the Bridge phone app reaching this daemon on the local
+//! network. Off until the person turns it on in Settings > iPhone; a
+//! supervisor binds and unbinds it as the setting changes.
+//!
+//! A phone connection is a WebSocket. Before anything else it must, within
+//! the handshake deadline from TCP accept:
+//!
+//! 1. send `e2ee_hello` and receive `e2ee_ready` (`bridge_phone_link`), which
+//!    keys the sealed channel to this Mac's pinned host key;
+//! 2. sign in, sealed, with its pairing ticket or its device key.
+//!
+//! After that it is an ordinary connection through
+//! [`handle_connection`], with [`Principal::Phone`]: every JSON-RPC line is
+//! one sealed binary message, the token is not asked for, and only
+//! [`PHONE_METHODS`] and [`PHONE_NOTIFICATIONS`] pass. Revoking the phone,
+//! resetting pairing or turning the link off closes it within one poll.
+//!
+//! What this module refuses before any key agreement: a request a web page
+//! made (see [`origin_allowed`]), a path other than `/`, an address that
+//! failed sign-in too often (429), and anything past the connection cap
+//! (503).
+
+use crate::remote::{refuse_overloaded, DeadlineStream, CLOSE_FRAME_TIMEOUT, POLL_INTERVAL};
+use crate::server::{admit_state, handle_connection, spawn_with, Frame, FrameSink, FrameSource, Principal};
+use crate::{DaemonState, EventHub, MAX_FRAME_BYTES};
+use bridge_core::phone_link::{self, SignInError};
+use bridge_core::BridgeCore;
+use bridge_phone_link::{
+    respond, AuthReply, AuthRequest, Opener, PayloadKind, Sealer, MAX_HANDSHAKE_TEXT_BYTES, MIN_FRAME_LEN,
+    MIN_PHONE_API_VERSION, PHONE_API_VERSION,
+};
+use bridge_protocol::{MethodName, NotificationName};
+use rand_core::OsRng;
+use std::io::{ErrorKind, Write};
+use std::net::{IpAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tungstenite::http::{header, StatusCode};
+use tungstenite::protocol::WebSocketConfig;
+use tungstenite::{Error as WsError, Message, WebSocket};
+
+/// What a phone may call: read chats, answer them, approve, and drive the
+/// Mac's terminals. Never settings, accounts, keys, sync, pairing or
+/// workflow management. Widening this list is a security change.
+pub(crate) const PHONE_METHODS: &[MethodName] = &[
+    MethodName::Health,
+    MethodName::GetAppState,
+    MethodName::ListSessions,
+    MethodName::GetSession,
+    MethodName::GetSessionForestDigest,
+    MethodName::GetEarlierEntries,
+    MethodName::ReplaySessionEvents,
+    MethodName::SubmitInput,
+    MethodName::SendTurn,
+    MethodName::InterruptTurn,
+    MethodName::ResolveApproval,
+    MethodName::ResolveQuestion,
+    MethodName::ListAttention,
+    MethodName::MarkAttentionSeen,
+    MethodName::UnreadSummary,
+    MethodName::ListTerminals,
+    MethodName::CreateTerminal,
+    MethodName::OpenTerminal,
+    MethodName::WriteTerminal,
+    MethodName::ResizeTerminal,
+    MethodName::CloseTerminal,
+    MethodName::GetTerminalSnapshot,
+];
+
+/// What a phone hears: chat and terminal streams, refetch hints for state
+/// and attention, and the lag marker.
+pub(crate) const PHONE_NOTIFICATIONS: &[NotificationName] = &[
+    NotificationName::AgentEvent,
+    NotificationName::StateChanged,
+    NotificationName::SessionOutput,
+    NotificationName::SessionStartup,
+    NotificationName::TerminalFrame,
+    NotificationName::TerminalExited,
+    NotificationName::AttentionChanged,
+    NotificationName::StreamLagged,
+];
+
+/// While listening, how often the accept loop looks for new phones.
+const ACCEPT_POLL: Duration = Duration::from_millis(50);
+/// While off, how often the supervisor looks at the shutdown flag.
+const IDLE_POLL: Duration = Duration::from_millis(200);
+/// The setting is reread this often even without a change signal, and a
+/// failed bind is retried this often.
+const RECHECK: Duration = Duration::from_secs(5);
+
+/// Run until the daemon shuts down: keep a listener bound on `ip` exactly
+/// while the setting says so, and serve phones from it.
+pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: EventHub, ip: IpAddr) {
+    let mut bound: Option<(u16, TcpListener)> = None;
+    let mut recheck_at = Instant::now();
+    let mut changed = true;
+    while !state.shutting_down.load(Ordering::SeqCst) {
+        if changed || Instant::now() >= recheck_at {
+            recheck_at = Instant::now() + RECHECK;
+            let wanted = match phone_link::settings(&core) {
+                Ok(settings) => settings.enabled.then_some(settings.port),
+                Err(error) => {
+                    core.phone_link.report(None, Some(error.to_string()));
+                    None
+                }
+            };
+            match wanted {
+                None => {
+                    if bound.take().is_some() {
+                        core.phone_link.report(None, None);
+                    }
+                }
+                Some(port) if bound.as_ref().is_none_or(|(asked, _)| *asked != port) => {
+                    bound = None;
+                    match bind(&core, ip, port) {
+                        Ok(listener) => {
+                            core.phone_link.report(listener.local_addr().ok().map(|addr| addr.port()), None);
+                            bound = Some((port, listener));
+                        }
+                        Err(error) => core.phone_link.report(None, Some(error)),
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        changed = match &bound {
+            Some((_, listener)) => {
+                accept_ready(&core, &state, &events, listener);
+                core.phone_link.wait_for_change(ACCEPT_POLL)
+            }
+            None => core.phone_link.wait_for_change(IDLE_POLL),
+        };
+    }
+    core.phone_link.report(None, None);
+}
+
+fn bind(core: &BridgeCore, ip: IpAddr, port: u16) -> Result<TcpListener, String> {
+    // A key file that is wrong keeps the listener off rather than letting
+    // phones in under a key nobody paired with.
+    phone_link::host_key(core).map_err(|error| error.to_string())?;
+    let listener = match TcpListener::bind((ip, port)) {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == ErrorKind::AddrInUse && port != 0 => {
+            TcpListener::bind((ip, 0)).map_err(|error| format!("Bridge could not listen for phones: {error}"))?
+        }
+        Err(error) => return Err(format!("Bridge could not listen for phones on port {port}: {error}")),
+    };
+    listener.set_nonblocking(true).map_err(|error| format!("Bridge could not listen for phones: {error}"))?;
+    Ok(listener)
+}
+
+fn accept_ready(core: &Arc<BridgeCore>, state: &Arc<DaemonState>, events: &EventHub, listener: &TcpListener) {
+    loop {
+        match listener.accept() {
+            Ok((stream, peer)) => admit(core, state, events, stream, peer.ip()),
+            // WouldBlock: nobody waiting. Anything else (out of descriptors)
+            // is retried on the next poll.
+            Err(_) => return,
+        }
+    }
+}
+
+fn admit(core: &Arc<BridgeCore>, state: &Arc<DaemonState>, events: &EventHub, stream: TcpStream, peer: IpAddr) {
+    if stream.set_nonblocking(false).is_err() {
+        return;
+    }
+    if !core.phone_link.allows(peer) {
+        refuse_throttled(stream);
+        return;
+    }
+    if !admit_state(state) {
+        refuse_overloaded(stream);
+        return;
+    }
+    let accepted_at = Instant::now();
+    spawn_with(core.clone(), state.clone(), events.clone(), move |core, state, events| {
+        serve(core, state, events, stream, peer, accepted_at)
+    });
+}
+
+/// Too many failed sign-ins from this address: no upgrade, no key agreement.
+fn refuse_throttled(mut stream: TcpStream) {
+    drop(stream.set_write_timeout(Some(POLL_INTERVAL)));
+    drop(stream.write_all(
+        b"HTTP/1.1 429 Too Many Requests\r\nretry-after: 60\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+    ));
+}
+
+/// Why a phone did not get in: its own doing, which counts against its
+/// address, or a fault on this Mac, which does not.
+enum Fault {
+    Peer,
+    Mac,
+}
+
+fn serve(
+    core: &Arc<BridgeCore>,
+    state: &Arc<DaemonState>,
+    events: &EventHub,
+    stream: TcpStream,
+    peer: IpAddr,
+    accepted_at: Instant,
+) -> std::io::Result<()> {
+    // One budget from accept covers the upgrade, the key agreement, sign-in
+    // and the JSON-RPC handshake, so a peer cannot stretch any of them by
+    // dripping bytes.
+    let deadline = accepted_at + state.handshake_timeout;
+    let control = stream.try_clone()?;
+    let closed = Arc::new(AtomicBool::new(false));
+    let initial_write_timeout = state.write_timeout().min(POLL_INTERVAL).max(Duration::from_millis(1));
+    stream.set_write_timeout(Some(initial_write_timeout))?;
+    let stream = DeadlineStream {
+        stream,
+        read_deadline: Some(deadline),
+        write_deadline: Some(deadline),
+        current_write_timeout: initial_write_timeout,
+        closed: closed.clone(),
+        state: state.clone(),
+    };
+    let Some(mut socket) = upgrade(stream) else {
+        core.phone_link.sign_in_failed(peer);
+        return Ok(());
+    };
+    // Read before signing in: a revocation that lands between the sign-in
+    // and the first poll still moves the epoch past this.
+    let seen = core.phone_link.epoch();
+    let (device_id, sealer, opener) = match sign_in(core, &mut socket) {
+        Ok(signed) => signed,
+        Err(fault) => {
+            if matches!(fault, Fault::Peer) {
+                core.phone_link.sign_in_failed(peer);
+            }
+            socket.get_mut().write_deadline = Some(Instant::now() + CLOSE_FRAME_TIMEOUT);
+            drop(socket.close(None));
+            drop(socket.flush());
+            return Ok(());
+        }
+    };
+    phone_link::signed_in(core, peer);
+    socket.set_config(signed_in_config);
+    socket.get_mut().read_deadline = None;
+    socket.get_mut().write_deadline = None;
+    socket.get_ref().stream.set_read_timeout(Some(POLL_INTERVAL))?;
+    let _connected = core.phone_link.connect(&device_id);
+    let link = Arc::new(PhoneLink { wire: Mutex::new(Wire { socket, sealer }), control, closed });
+    let source = PhoneSource { link: link.clone(), opener, deadline, core: core.clone(), device_id, seen };
+    handle_connection(core, state, events, source, link, Principal::Phone)
+}
+
+/// Until a phone signs in, no message may be bigger than the hello or the
+/// sign-in, so a stranger cannot make the Mac buffer a large one.
+const SIGN_IN_MESSAGE_LIMIT: usize = 8 * 1024;
+
+/// After sign-in: the daemon's JSON-RPC frame cap plus the frame overhead.
+fn signed_in_config(config: &mut WebSocketConfig) {
+    let limit = MAX_FRAME_BYTES + MIN_FRAME_LEN;
+    *config = config.max_message_size(Some(limit)).max_frame_size(Some(limit));
+}
+
+fn upgrade(stream: DeadlineStream) -> Option<WebSocket<DeadlineStream>> {
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(SIGN_IN_MESSAGE_LIMIT))
+        .max_frame_size(Some(SIGN_IN_MESSAGE_LIMIT));
+    let check = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
+        let refuse = |status: StatusCode, reason: String| {
+            let mut refusal = ErrorResponse::new(Some(reason));
+            *refusal.status_mut() = status;
+            Err(refusal)
+        };
+        if request.uri().path() != "/" {
+            return refuse(StatusCode::NOT_FOUND, "not found".into());
+        }
+        let origin = request.headers().get(header::ORIGIN).map(|value| value.to_str().unwrap_or("?"));
+        let host = request.headers().get(header::HOST).and_then(|value| value.to_str().ok());
+        if !origin_allowed(origin, host) {
+            return refuse(StatusCode::FORBIDDEN, "this listener is for Bridge for iPhone".into());
+        }
+        Ok(response)
+    };
+    tungstenite::accept_hdr_with_config(stream, check, Some(config)).ok()
+}
+
+/// No `Origin`, or the one the iOS WebSocket sends by itself: the address it
+/// dialed, as `http://<Host>`, where that host is an IP literal or a `.local`
+/// name. A web page elsewhere sends its own origin, which never equals this
+/// Host; a page reaching the listener through DNS rebinding sends a public
+/// name, which is neither. Sign-in is the real gate; this keeps browsers off
+/// the key agreement entirely.
+fn origin_allowed(origin: Option<&str>, host: Option<&str>) -> bool {
+    let Some(origin) = origin else { return true };
+    let Some(host) = host else { return false };
+    let host = host.trim().to_ascii_lowercase();
+    if origin.trim().to_ascii_lowercase() != format!("http://{host}") {
+        return false;
+    }
+    let name = match host.strip_prefix('[') {
+        Some(bracketed) => bracketed.split_once(']').map(|(name, _)| name),
+        None => Some(host.rsplit_once(':').map_or(host.as_str(), |(name, _)| name)),
+    };
+    name.is_some_and(|name| name.parse::<IpAddr>().is_ok() || (name.ends_with(".local") && name.len() > ".local".len()))
+}
+
+/// Key agreement, then the sealed sign-in. `Ok` carries the device id and
+/// the two halves of the session.
+fn sign_in(core: &BridgeCore, socket: &mut WebSocket<DeadlineStream>) -> Result<(String, Sealer, Opener), Fault> {
+    let hello = match socket.read() {
+        Ok(Message::Text(text)) if text.len() <= MAX_HANDSHAKE_TEXT_BYTES => text,
+        _ => return Err(Fault::Peer),
+    };
+    let host = phone_link::host_key(core).map_err(|_| Fault::Mac)?;
+    let (ready, mut session) = respond(&mut OsRng, &host, hello.as_str()).map_err(|_| Fault::Peer)?;
+    socket.send(Message::text(ready)).map_err(|_| Fault::Peer)?;
+    let frame = match socket.read() {
+        Ok(Message::Binary(frame)) => frame,
+        _ => return Err(Fault::Peer),
+    };
+    let request = match session.open(&frame) {
+        Ok((PayloadKind::Text, payload)) => {
+            let text = std::str::from_utf8(&payload).map_err(|_| Fault::Peer)?;
+            AuthRequest::parse(text).map_err(|_| Fault::Peer)?
+        }
+        _ => return Err(Fault::Peer),
+    };
+    let transcript_hash = *session.transcript_hash();
+    let (reply, outcome) = match phone_link::sign_in(core, &request, &transcript_hash) {
+        Ok(device_id) => (
+            AuthReply::Authenticated {
+                device_id: device_id.clone(),
+                protocol_version: PHONE_API_VERSION,
+                min_phone_version: MIN_PHONE_API_VERSION,
+            },
+            Ok(device_id),
+        ),
+        Err(SignInError::Rejected(code)) => (AuthReply::Rejected(code), Err(Fault::Peer)),
+        Err(SignInError::Failed(error)) => {
+            bridge_core::diagnostics::record(&format!("bridged: phone sign-in failed on this Mac: {error}"));
+            return Err(Fault::Mac);
+        }
+    };
+    let sealed = session.seal_text(&reply.to_text()).map_err(|_| Fault::Mac)?;
+    socket.send(Message::binary(sealed)).map_err(|_| Fault::Peer)?;
+    let device_id = outcome?;
+    let (sealer, opener) = session.split();
+    Ok((device_id, sealer, opener))
+}
+
+/// The socket and the sealer under one lock, so frames go out in counter
+/// order whichever thread writes them.
+struct Wire {
+    socket: WebSocket<DeadlineStream>,
+    sealer: Sealer,
+}
+
+/// One phone connection shared by the reader and the event forwarder, as
+/// `remote::WsLink` is: `control` and `closed` sit outside the mutex so
+/// `close()` can interrupt a blocked write.
+struct PhoneLink {
+    wire: Mutex<Wire>,
+    control: TcpStream,
+    closed: Arc<AtomicBool>,
+}
+
+fn closed_error() -> std::io::Error {
+    std::io::Error::new(ErrorKind::BrokenPipe, "connection closed")
+}
+
+impl FrameSink for PhoneLink {
+    fn send(&self, frame: &[u8]) -> std::io::Result<()> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(closed_error());
+        }
+        let result = {
+            let mut wire = self.wire.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(closed_error());
+            }
+            match wire.sealer.seal(PayloadKind::Text, frame) {
+                Ok(sealed) => wire.socket.send(Message::binary(sealed)),
+                // Out of counters: the session is spent.
+                Err(error) => Err(WsError::Io(std::io::Error::other(error))),
+            }
+        };
+        result.map_err(|error| {
+            self.close();
+            match error {
+                WsError::ConnectionClosed | WsError::AlreadyClosed => closed_error(),
+                WsError::Io(error) => error,
+                other => std::io::Error::other(other),
+            }
+        })
+    }
+
+    fn close(&self) {
+        if !self.closed.load(Ordering::SeqCst) {
+            if let Ok(mut wire) = self.wire.try_lock() {
+                if !self.closed.load(Ordering::SeqCst) {
+                    wire.socket.get_mut().write_deadline = Some(Instant::now() + CLOSE_FRAME_TIMEOUT);
+                    drop(wire.socket.close(None));
+                    drop(wire.socket.flush());
+                    wire.socket.get_mut().write_deadline = None;
+                }
+            }
+        }
+        self.closed.store(true, Ordering::SeqCst);
+        drop(self.control.shutdown(std::net::Shutdown::Both));
+    }
+}
+
+struct PhoneSource {
+    link: Arc<PhoneLink>,
+    opener: Opener,
+    deadline: Instant,
+    core: Arc<BridgeCore>,
+    device_id: String,
+    /// The phone-link epoch this connection last checked it may stay at.
+    seen: u64,
+}
+
+impl FrameSource for PhoneSource {
+    fn handshake_deadline(&self) -> Option<Instant> {
+        Some(self.deadline)
+    }
+
+    fn next(&mut self) -> std::io::Result<Frame> {
+        if self.link.closed.load(Ordering::SeqCst) {
+            return Ok(Frame::Eof);
+        }
+        if !phone_link::still_allowed(&self.core, &self.device_id, &mut self.seen) {
+            self.link.close();
+            return Ok(Frame::Eof);
+        }
+        let message = {
+            let mut wire = self.link.wire.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.link.closed.load(Ordering::SeqCst) {
+                return Ok(Frame::Eof);
+            }
+            wire.socket.read()
+        };
+        match message {
+            // A frame that does not open poisons the opener: the connection
+            // ends here, it is never resynchronised.
+            Ok(Message::Binary(frame)) => match self.opener.open(&frame) {
+                Ok((PayloadKind::Text, payload)) => Ok(Frame::Line(payload)),
+                Ok((PayloadKind::Binary, _)) => Err(invalid("the phone sent bytes where a request belongs")),
+                Err(_) => Err(invalid("the phone sent a frame that did not open")),
+            },
+            Ok(Message::Text(_)) => Err(invalid("plaintext after the handshake")),
+            Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => Ok(Frame::Idle),
+            Ok(Message::Close(_)) | Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => Ok(Frame::Eof),
+            Err(WsError::Capacity(_)) => Ok(Frame::TooLong),
+            Err(WsError::Io(error)) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                // Lock released: let a waiting writer in before polling again.
+                std::thread::sleep(Duration::from_millis(2));
+                Ok(Frame::Idle)
+            }
+            Err(WsError::Io(error)) => Err(error),
+            Err(other) => Err(invalid(&other.to_string())),
+        }
+    }
+}
+
+fn invalid(message: &str) -> std::io::Error {
+    std::io::Error::new(ErrorKind::InvalidData, message.to_owned())
+}
+
+#[cfg(test)]
+mod tests;
