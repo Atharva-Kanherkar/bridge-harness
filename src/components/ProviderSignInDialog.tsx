@@ -24,9 +24,12 @@ export function loginOutputFailed(output: string): boolean {
  * Keychain), so only an explicit signed-out answer counts as a failure. A
  * provider that reports `unknown` after a clean exit is trusted; a manual
  * check while the vendor is running requires an explicit signed-in answer.
- * A health read that failed, or never mentioned the provider, proves nothing. */
-export async function providerSignInOutcome(provider: string, output: string, vendorExited = true): Promise<Outcome> {
+ * A health read that failed, or never mentioned the provider, proves nothing.
+ * Health describes the own login only, so an account's sign-in is judged by
+ * its CLI alone, the same way Settings judges it. */
+export async function providerSignInOutcome(provider: string, output: string, vendorExited = true, account?: string): Promise<Outcome> {
   if (FAILED_LOGIN.test(output)) return "failed";
+  if (account) return vendorExited ? "signed-in" : "unconfirmed";
   const health = await bridgeApi.health().catch(() => null);
   const state = health?.adapters.find(adapter => adapter.id === provider)?.authState;
   if (!state) return "unconfirmed";
@@ -36,8 +39,10 @@ export async function providerSignInOutcome(provider: string, output: string, ve
 
 /** Sign-in raised by a failed turn. It confirms the result before closing so
  * the user knows the provider is reachable again, and offers the retry. */
-export function ProviderSignInDialog({ provider, label, onRetry, onAuthChanged, onClose }: {
+export function ProviderSignInDialog({ provider, account, label, onRetry, onAuthChanged, onClose }: {
   provider: UsageProvider | null;
+  /** The extra account the failed chat runs on; absent for the own login. */
+  account?: string;
   label: string;
   onRetry?: () => void;
   onAuthChanged: () => void;
@@ -57,7 +62,7 @@ export function ProviderSignInDialog({ provider, label, onRetry, onAuthChanged, 
     vendorExitedRef.current = vendorExited;
     const run = ++runRef.current;
     setPhase("checking");
-    void providerSignInOutcome(provider, output, vendorExited).then(outcome => {
+    void providerSignInOutcome(provider, output, vendorExited, account).then(outcome => {
       onAuthChanged();
       if (runRef.current === run) setPhase(outcome);
     });
@@ -91,7 +96,7 @@ export function ProviderSignInDialog({ provider, label, onRetry, onAuthChanged, 
       {(phase === "signing-in" || phase === "checking") && provider && <DialogPanel scrollFade={false}>
         {phase === "checking"
           ? <SkeletonRegion label={`Checking your ${label} sign-in`}><SkeletonText lines={2} /></SkeletonRegion>
-          : <ProviderLoginPane key={attempt} bare provider={provider} label={label} onClose={close} onExited={output => check(output, true)} />}
+          : <ProviderLoginPane key={`${account ?? ""}:${attempt}`} bare provider={provider} account={account} label={label} onClose={close} onExited={output => check(output, true)} />}
       </DialogPanel>}
       <DialogFooter variant="bare">
         {phase === "signed-in"
@@ -111,7 +116,8 @@ export function ProviderSignInDialog({ provider, label, onRetry, onAuthChanged, 
               </>
               : <>
                 <Button variant="ghost" onClick={close}>Cancel</Button>
-                {phase === "signing-in" && <Button onClick={() => check("", false)}>Check sign-in</Button>}
+                {/* Nothing can confirm an account mid-flow; its CLI's exit does. */}
+                {phase === "signing-in" && !account && <Button onClick={() => check("", false)}>Check sign-in</Button>}
               </>}
       </DialogFooter>
     </DialogContent>

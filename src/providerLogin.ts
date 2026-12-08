@@ -4,6 +4,8 @@ import { readWireKind } from "./transcript/wire";
 import type { UsageProvider } from "./usage";
 import { attachmentUris, type ConversationItem } from "./conversation";
 import type { ComposerAttachment } from "./pasteAttachments";
+import { accountLabel, normalizeAccount, type AccountChoice } from "./providerAccounts";
+import { harnessLabel } from "./utils";
 
 /** Only a failed provider operation can start recovery; a generic 403 could
  * be a policy refusal and must never open an unrelated login flow. */
@@ -21,6 +23,23 @@ export function needsProviderSignIn(harness: string, message: string): UsageProv
 /** Live provider errors only. Transcript text mentioning login is not a request. */
 export function providerSignInForEvent(harness: string, event: Pick<AgentEvent, "kind" | "text">): UsageProvider | null {
   return readWireKind(event.kind) === "error" ? needsProviderSignIn(harness, event.text ?? "") : null;
+}
+
+/** Whom a sign-in is for: the provider, and the account a chat runs on when it
+ * is not the user's own login. A chat on an account must sign that account
+ * in; signing the own login in instead leaves the account expired, so the
+ * retry fails the same way and the dialog opens again. */
+export type SignInTarget = { provider: UsageProvider; account?: string };
+
+export function signInTarget(provider: UsageProvider, chat?: { harness: string; account?: string | null }): SignInTarget {
+  const account = chat ? normalizeAccount(chat.harness, chat.account) : null;
+  return account ? { provider, account } : { provider };
+}
+
+/** The dialog's name for a target, as Settings names an account sign-in. */
+export function signInLabel(target: SignInTarget, accounts: readonly AccountChoice[]): string {
+  const account = accountLabel(accounts, target.provider, target.account);
+  return account ? `${harnessLabel(target.provider)} · ${account}` : harnessLabel(target.provider);
 }
 
 export type SignInRetry = { sessionId: string; payload?: { text: string; attachments: ComposerAttachment[] } };
