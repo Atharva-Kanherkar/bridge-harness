@@ -48,7 +48,7 @@ Three faults found in a read of 30 days of the local Bridge database.
 
 `bridge-core`, `agent::tests`:
 - `a_heartbeat_of_the_chats_own_tool_call_is_not_a_subagent`: `tool_use` for `mcp__bridge__notes_create`, then `tool_progress` with `tool_use_id: "<id>-heartbeat-0"` and `parent_tool_use_id: "<id>"` gives events with no `subagent` tag and the item id `<id>`.
-- `a_heartbeat_of_a_subagents_tool_call_stays_with_that_subagent`.
+- `a_heartbeat_of_an_agent_call_or_of_a_subagents_tool_stays_with_the_subagent`.
 - `claude_child_messages_tools_and_progress_are_attributed` still passes.
 
 `bridge-core`, `harness_subagents::tests`:
@@ -65,13 +65,15 @@ Frontend (`vitest`):
 
 ## Integration / Functional Tests
 
-- `live_turn::tests::early`: the existing sweep tests pass. An OpenCode chat above the threshold now gets a dispatch when its runtime supports native compaction.
+- `live_turn::tests`: the existing sweep tests pass. An OpenCode turn now gives a due mark, and a mark that binds no reading sends nothing. The offline eval case `an opencode chat fires, because its runtime can compact` covers the fire.
+- `live_turn::tests::with_the_switch_off_send_frame_and_manual_compaction_traces_are_unchanged` passes with its recorded trace unchanged.
 - `cargo test -p bridge-core --lib early_compaction suggestion_engine harness_subagents agent::` passes.
 
 ## Smoke Tests
 
 - `bun run lint` and `node scripts/clippy-ratchet.mjs` report nothing new.
-- `bun run typecheck` (or the repo's tsc script) passes.
+- `bunx tsc --noEmit -p .` passes.
+- Known and not from this change: `live_turn::tests::send_latency::auto_gate::approving_the_plan_starts_the_run_and_nothing_starts_before_it` fails on `origin/main` at `f3049eb0e` too.
 
 ## E2E Tests
 
