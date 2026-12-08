@@ -56,7 +56,7 @@ export function pairErrorText(error: PairError): string {
     case 'unreachable':
       return t(
         'pair.error.unreachable',
-        'Can’t reach your Mac. Check that this iPhone is on the same network, that Control from your iPhone is on in Bridge on your Mac, and that Bridge may use the local network in Settings.'
+        'Can’t reach your Mac. Check that both are on the same network, that Control from your iPhone is on in Bridge on the Mac, and that the Mac’s firewall allows Bridge. On this iPhone, Settings > Bridge > Local Network must be on.'
       )
     case 'mac_key_changed':
       return t('pair.error.macKeyChanged', 'This code’s addresses reach a different Mac. Make a new code on your Mac.')
