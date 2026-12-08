@@ -1,7 +1,9 @@
 //! The early compaction switch: one global value and an opt-out for each chat.
 //!
-//! An absent row means off. A chat can only opt out, so no chat row turns the
-//! feature on. Only a chat that the rule covers can opt out. A write holds the input lease, so a save and a dispatch of the
+//! An absent row means on: early compaction is the default. A saved row with
+//! `enabled: false` turns it off, and a row that cannot be read reads as off.
+//! A chat can only opt out, so no chat row turns the feature on. Only a chat
+//! that the rule covers can opt out. A write holds the input lease, so a save and a dispatch of the
 //! sweep never interleave. Nothing here publishes an event or touches policy.
 
 use crate::{BridgeCore, BridgeError};
@@ -13,6 +15,8 @@ use std::sync::PoisonError;
 pub const GLOBAL_KIND: &str = "early_compaction_settings";
 pub const GLOBAL_ID: &str = "global";
 pub const OPT_OUT_KIND: &str = "early_compaction_opt_out";
+/// The switch when no row is stored.
+pub const DEFAULT_ENABLED: bool = true;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -54,7 +58,7 @@ pub fn global_enabled(db: &Connection) -> Result<bool, BridgeError> {
                 .map(|switch| switch.enabled)
                 .map_err(|error| BridgeError::Invalid(error.to_string()))
         })
-        .unwrap_or(Ok(false))
+        .unwrap_or(Ok(DEFAULT_ENABLED))
 }
 
 pub fn opted_out(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
@@ -89,8 +93,9 @@ pub fn view(db: &Connection, session_id: Option<&str>) -> Result<EarlyCompaction
     })
 }
 
-/// The value that startup and each write load into memory. A read failure
-/// gives off, so a damaged row never turns the feature on.
+/// The value that startup and each write load into memory. No row gives the
+/// default. A read failure gives off, so a damaged row never turns the
+/// feature on.
 pub fn stored_switch(db: &Connection) -> bool {
     global_enabled(db).unwrap_or(false)
 }
@@ -191,8 +196,8 @@ mod tests {
         seed(core, id, "claude", "direct", None, 0);
     }
 
-    /// An eligible Claude chat, an eligible Codex chat and one chat for each
-    /// reason that puts a chat outside the scope.
+    /// An eligible chat of each harness and one chat for each reason that
+    /// puts a chat outside the scope. The harness is not such a reason.
     fn scope(core: &BridgeCore) -> [(&'static str, bool); 6] {
         direct(core, "claude-chat");
         seed(core, "codex-chat", "codex", "direct", None, 0);
@@ -205,7 +210,7 @@ mod tests {
             ("missing-chat", false),
             ("worker-chat", false),
             ("deep-chat", false),
-            ("opencode-chat", false),
+            ("opencode-chat", true),
         ]
     }
 
@@ -221,16 +226,44 @@ mod tests {
             .unwrap()
     }
 
+    const ON: EarlyCompactionSettingsView =
+        EarlyCompactionSettingsView { enabled: true, global_enabled: true, session_opted_out: false, session_eligible: false };
+
     #[test]
-    fn the_switch_is_off_when_absent() {
+    fn the_switch_is_on_when_absent() {
         let (_scratch, core) = core();
         let db = core.db.lock().unwrap();
-        assert_eq!(view(&db, None).unwrap(), EarlyCompactionSettingsView::default());
-        assert_eq!(view(&db, Some("chat-1")).unwrap(), EarlyCompactionSettingsView::default());
+        assert_eq!(view(&db, None).unwrap(), ON);
+        assert_eq!(view(&db, Some("chat-1")).unwrap(), ON);
+        assert!(global_enabled(&db).unwrap());
+        assert!(stored_switch(&db), "startup loads the default into memory");
+        drop(db);
+        assert!(rows(&core).is_empty(), "the default writes no row");
+    }
+
+    #[test]
+    fn a_saved_off_switch_stays_off() {
+        let (_scratch, core) = core();
+        direct(&core, "chat-1");
+        save(&core, &global(Some(false))).unwrap();
+        let db = core.db.lock().unwrap();
         assert!(!stored_switch(&db));
+        assert_eq!(view(&db, None).unwrap(), EarlyCompactionSettingsView::default());
+        assert!(!view(&db, Some("chat-1")).unwrap().enabled);
         drop(db);
         assert!(!core.early_compaction.enabled());
-        assert!(rows(&core).is_empty());
+    }
+
+    #[test]
+    fn a_damaged_row_reads_as_off() {
+        let (_scratch, core) = core();
+        let db = core.db.lock().unwrap();
+        upsert(&db, GLOBAL_KIND, GLOBAL_ID, "not json").unwrap();
+        assert!(global_enabled(&db).is_err());
+        assert!(!stored_switch(&db), "a damaged row never turns the feature on");
+        // A row with no field is a saved row, so it is off too.
+        upsert(&db, GLOBAL_KIND, GLOBAL_ID, "{}").unwrap();
+        assert!(!stored_switch(&db));
     }
 
     #[test]
@@ -323,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn a_configuration_reset_turns_it_off() {
+    fn a_configuration_reset_returns_to_the_default() {
         let (_scratch, core) = core();
         direct(&core, "chat-1");
         let core = Arc::new(core);
@@ -334,11 +367,15 @@ mod tests {
         crate::api::reset_all_config(&core).unwrap();
 
         assert!(rows(&core).is_empty(), "a reset deletes both kinds");
-        assert!(!core.early_compaction.enabled());
+        assert!(core.early_compaction.enabled(), "no row is the default, and the default is on");
         assert_eq!(
             view(&core.db.lock().unwrap(), Some("chat-1")).unwrap(),
-            EarlyCompactionSettingsView { enabled: false, global_enabled: false, session_opted_out: false, session_eligible: true }
+            EarlyCompactionSettingsView { enabled: true, global_enabled: true, session_opted_out: false, session_eligible: true }
         );
+        // A saved off switch does not survive a reset either.
+        save(&core, &global(Some(false))).unwrap();
+        crate::api::reset_all_config(&core).unwrap();
+        assert!(core.early_compaction.enabled());
     }
 
     #[test]
@@ -405,10 +442,10 @@ mod tests {
         assert!(core.early_compaction.marks().is_empty(), "a due mark outlived the switch");
         save(&core, &global(Some(true))).unwrap();
         assert!(core.early_compaction.marks().is_empty());
-        // A reset turns the switch off too.
+        // A reset returns to the default, which is on, so the mark stays.
         core.early_compaction.accept(mark("chat-1"));
         crate::api::reset_all_config(&core).unwrap();
-        assert!(core.early_compaction.marks().is_empty(), "a due mark outlived the reset");
+        assert_eq!(core.early_compaction.marks().len(), 1);
     }
 
     #[test]

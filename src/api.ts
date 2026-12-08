@@ -2106,13 +2106,14 @@ function mockNotifyView(sessionId?: string): DelegationNotifySettingsView {
   return { level: sessionOverride ?? mockNotifyGlobal, globalLevel: mockNotifyGlobal, sessionOverride };
 }
 
-let mockEarlyCompactionGlobal = false;
+/** The Rust default: no stored row means on. */
+const MOCK_EARLY_COMPACTION_DEFAULT = true;
+let mockEarlyCompactionGlobal = MOCK_EARLY_COMPACTION_DEFAULT;
 const mockEarlyCompactionOptOuts = new Set<string>();
-/** The harnesses that the Rust rule allows. The host decides the scope, so only the mock names them. */
-const MOCK_EARLY_COMPACTION_HARNESSES: readonly string[] = ["claude", "codex"];
+/** The Rust rule covers a top-level direct chat of each harness. The host decides the scope. */
 function mockEarlyCompactionEligible(sessionId: string): boolean {
   const chat = mockState.sessions.find(item => item.id === sessionId);
-  return chat !== undefined && chat.kind === "direct" && !chat.parentSessionId && !chat.depth && MOCK_EARLY_COMPACTION_HARNESSES.includes(chat.harness);
+  return chat !== undefined && chat.kind === "direct" && !chat.parentSessionId && !chat.depth;
 }
 function mockEarlyCompactionView(sessionId?: string): EarlyCompactionSettings {
   const sessionOptedOut = sessionId ? mockEarlyCompactionOptOuts.has(sessionId) : false;
@@ -3542,7 +3543,7 @@ export const bridgeApi = {
     // Prompt-section overrides are configuration rows too: cleared, but their
     // history survives as appended reset revisions.
     mockPromptResetAll();
-    mockEarlyCompactionGlobal = false;
+    mockEarlyCompactionGlobal = MOCK_EARLY_COMPACTION_DEFAULT;
     mockEarlyCompactionOptOuts.clear();
     return Promise.resolve(structuredClone(mockConfigState));
   },

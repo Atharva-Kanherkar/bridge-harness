@@ -19,23 +19,24 @@ it("the switch reads and saves the global value in mock mode", async () => {
   await mount();
   expect(read).toHaveBeenCalledWith(undefined);
   expect(container.textContent).toContain("make its context smaller");
-  expect(container.textContent).toContain("Off by default");
-  expect(toggle().getAttribute("aria-checked")).toBe("false");
+  expect(container.textContent).toContain("On by default");
+  expect(toggle().getAttribute("aria-checked"), "no saved value means on").toBe("true");
   expect(toggle().disabled).toBe(false);
-
-  act(() => toggle().click()); await settle();
-  expect(save).toHaveBeenCalledWith(null, true);
-  expect(toggle().getAttribute("aria-checked")).toBe("true");
   expect(await bridgeApi.earlyCompactionSettings()).toEqual({ enabled: true, globalEnabled: true, sessionOptedOut: false, sessionEligible: false });
 
-  // A new mount reads the saved value back, and turning it off saves false.
-  act(() => root.unmount()); root = createRoot(container);
-  await mount();
-  expect(toggle().getAttribute("aria-checked")).toBe("true");
   act(() => toggle().click()); await settle();
-  expect(save).toHaveBeenLastCalledWith(null, false);
+  expect(save).toHaveBeenCalledWith(null, false);
   expect(toggle().getAttribute("aria-checked")).toBe("false");
   expect((await bridgeApi.earlyCompactionSettings()).globalEnabled).toBe(false);
+
+  // A new mount reads the saved value back, and turning it on saves true.
+  act(() => root.unmount()); root = createRoot(container);
+  await mount();
+  expect(toggle().getAttribute("aria-checked")).toBe("false");
+  act(() => toggle().click()); await settle();
+  expect(save).toHaveBeenLastCalledWith(null, true);
+  expect(toggle().getAttribute("aria-checked")).toBe("true");
+  expect((await bridgeApi.earlyCompactionSettings()).globalEnabled).toBe(true);
 });
 
 it("shows a refused save and keeps the last value", async () => {
@@ -43,5 +44,5 @@ it("shows a refused save and keeps the last value", async () => {
   await mount();
   act(() => toggle().click()); await settle();
   expect(container.querySelector('[role="alert"]')?.textContent).toBe("The store is read-only.");
-  expect(toggle().getAttribute("aria-checked")).toBe("false");
+  expect(toggle().getAttribute("aria-checked"), "the last value is the default, on").toBe("true");
 });

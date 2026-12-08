@@ -401,6 +401,22 @@ mod tests {
         assert_eq!(status, "completed");
     }
     #[test]
+    fn a_slow_tool_call_makes_no_child_row() {
+        let db = claude_db();
+        let mut state = crate::agent::ClaudeStreamState::default();
+        let frames = [
+            json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_slow","name":"mcp__bridge__notes_create","input":{}}]}}),
+            json!({"type":"tool_progress","tool_use_id":"toolu_slow-heartbeat-0","tool_name":"mcp__bridge__notes_create","parent_tool_use_id":"toolu_slow","elapsed_time_seconds":30}),
+        ];
+        for frame in frames {
+            for event in crate::agent::normalize_claude_message_with_state(&frame, &mut state) {
+                route(&db, "parent", &event, &json!({})).unwrap();
+            }
+        }
+        let count: i64 = db.query_row("SELECT count(*) FROM sessions WHERE kind='harness_subagent'", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 0, "a heartbeat of the chat's own tool call made a child");
+    }
+    #[test]
     fn a_report_about_an_unknown_task_never_creates_a_row() {
         // Live: 118 one-entry "Claude subagent" rows from shell and orphan
         // notifications after a restart.

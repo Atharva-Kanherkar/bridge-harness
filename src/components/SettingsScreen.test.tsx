@@ -354,15 +354,15 @@ describe("SettingsScreen", () => {
     });
 
     it("reads the early compaction switch again after Reset all", async () => {
-      await bridgeApi.saveEarlyCompactionSettings(null, true);
+      await bridgeApi.saveEarlyCompactionSettings(null, false);
       await render({ initialSection: "codingAgents" });
       const toggle = () => container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Early compaction"]');
-      expect(toggle()?.getAttribute("aria-checked")).toBe("true");
+      expect(toggle()?.getAttribute("aria-checked")).toBe("false");
       await open("Reset agents, models and instructions");
       await open("Reset everything");
       await act(async () => { await flush(); });
-      expect((await bridgeApi.earlyCompactionSettings()).globalEnabled).toBe(false);
-      expect(toggle()?.getAttribute("aria-checked"), "the switch still shows the value from before the reset").toBe("false");
+      expect((await bridgeApi.earlyCompactionSettings()).globalEnabled, "a reset returns to the default, which is on").toBe(true);
+      expect(toggle()?.getAttribute("aria-checked"), "the switch still shows the value from before the reset").toBe("true");
     });
   });
 });

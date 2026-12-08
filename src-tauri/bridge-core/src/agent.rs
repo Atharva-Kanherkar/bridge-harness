@@ -1920,6 +1920,7 @@ pub fn normalize_claude_message_with_state(
 ) -> Vec<NormalizedEvent> {
     if let Some(id) = message.get("parent_tool_use_id").or_else(|| message.pointer("/request/agentID")).and_then(Value::as_str) {
         if state.ignored_tasks.contains(id) { return vec![]; }
+        if let Some(events) = normalize_claude_tool_heartbeat(message, id, state) { return events; }
         let id = state.tasks.get(id).and_then(|task| task.get("tool_use_id")).and_then(Value::as_str)
             .or_else(|| state.task_aliases.get(id).map(String::as_str))
             .unwrap_or(id).to_owned();
@@ -2007,19 +2008,70 @@ pub fn normalize_claude_message_with_state(
     normalize_claude_message_inner(message, state)
 }
 
+/// Claude reports a slow tool call with `tool_progress` frames that name the
+/// call itself as their parent: the call `toolu_1` sends `toolu_1-heartbeat-0`
+/// with `parent_tool_use_id: "toolu_1"`. A parent is otherwise an `Agent`
+/// call, so each such frame once made a "Claude subagent" child that no frame
+/// ever closed, and the process exit closed it as interrupted. The frame is
+/// progress of the call it names. `None` means that the frame is not such a
+/// heartbeat, so the parent is an agent.
+fn normalize_claude_tool_heartbeat(message: &Value, parent: &str, state: &mut ClaudeStreamState) -> Option<Vec<NormalizedEvent>> {
+    if message.get("type").and_then(Value::as_str) != Some("tool_progress") {
+        return None;
+    }
+    let is_agent = state.tool_calls.get(parent).is_some_and(|call| call.is_subagent)
+        || state.tasks.values().any(|task| task.get("tool_use_id").and_then(Value::as_str) == Some(parent))
+        || state.task_aliases.contains_key(parent);
+    if is_agent {
+        return None;
+    }
+    let named_after_parent = message
+        .get("tool_use_id")
+        .and_then(Value::as_str)
+        .and_then(|tool| tool.strip_prefix(parent))
+        .is_some_and(|rest| rest.starts_with("-heartbeat"));
+    let owner = state.child_tool_owner.get(parent).cloned();
+    if !named_after_parent && owner.is_none() && !state.tool_calls.contains_key(parent) {
+        return None;
+    }
+    // The progress goes to the call that is open, under its own id.
+    let mut frame = message.clone();
+    frame["tool_use_id"] = json!(parent);
+    if let Some(fields) = frame.as_object_mut() {
+        fields.remove("parent_tool_use_id");
+    }
+    let Some(owner) = owner else {
+        return Some(normalize_claude_message_inner(&frame, state));
+    };
+    // A subagent made the call, so the progress is that subagent's.
+    let (agent, title) = claude_subagent_label(state, &owner);
+    let child = state.child_streams.entry(owner.clone()).or_default();
+    let mut events = normalize_claude_message_inner(&frame, child);
+    for event in &mut events {
+        tag_harness_subagent(event, &owner, &agent, &title);
+    }
+    Some(events)
+}
+
+/// The agent type and the title of the subagent that the tool call `owner`
+/// started, from its `task_started` frame.
+fn claude_subagent_label(state: &ClaudeStreamState, owner: &str) -> (String, String) {
+    state.tasks.values()
+        .find(|known| known.get("tool_use_id").and_then(Value::as_str) == Some(owner))
+        .map(|known| (
+            known.get("subagent_type").and_then(Value::as_str).unwrap_or("claude").to_owned(),
+            known.get("description").and_then(Value::as_str).unwrap_or("Claude subagent").to_owned(),
+        ))
+        .unwrap_or_else(|| ("claude".into(), "Claude subagent".into()))
+}
+
 /// A background shell or watcher. When a subagent started it, its frames go
 /// to that subagent's stream and carry its tag; otherwise they are the chat's.
 fn normalize_claude_background_task(message: &Value, task: &str, state: &mut ClaudeStreamState) -> Vec<NormalizedEvent> {
     let Some(owner) = state.child_task_owner.get(task).cloned() else {
         return normalize_claude_message_inner(message, state);
     };
-    let (agent, title) = state.tasks.values()
-        .find(|known| known.get("tool_use_id").and_then(Value::as_str) == Some(owner.as_str()))
-        .map(|known| (
-            known.get("subagent_type").and_then(Value::as_str).unwrap_or("claude").to_owned(),
-            known.get("description").and_then(Value::as_str).unwrap_or("Claude subagent").to_owned(),
-        ))
-        .unwrap_or_else(|| ("claude".into(), "Claude subagent".into()));
+    let (agent, title) = claude_subagent_label(state, &owner);
     let child = state.child_streams.entry(owner.clone()).or_default();
     let mut events = normalize_claude_message_inner(message, child);
     for event in &mut events {
@@ -5439,6 +5491,46 @@ mod harness_subagent_tests {
         // The chat's own shell stays the chat's.
         let own = normalize_claude_message_with_state(&json!({"type":"system","subtype":"task_started","task_id":"own","tool_use_id":"root-bash","task_type":"local_bash","description":"Dev server"}), &mut state);
         assert!(own.iter().all(|e| e.data.get("subagent").is_none()));
+    }
+    #[test]
+    fn a_heartbeat_of_the_chats_own_tool_call_is_not_a_subagent() {
+        // Live: 39 one-entry "Claude subagent" rows, each closed as interrupted
+        // by the process exit. Each came from a tool call that ran for 30 s.
+        let mut state = ClaudeStreamState::default();
+        let call = json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_slow","name":"mcp__bridge__notes_create","input":{"title":"Plan"}}]}});
+        assert!(normalize_claude_message_with_state(&call, &mut state).iter().all(|e| e.data.get("subagent").is_none()));
+        let heartbeat = json!({"type":"tool_progress","tool_use_id":"toolu_slow-heartbeat-0","tool_name":"mcp__bridge__notes_create","parent_tool_use_id":"toolu_slow","elapsed_time_seconds":30});
+        let events = normalize_claude_message_with_state(&heartbeat, &mut state);
+        assert!(!events.is_empty());
+        for event in &events {
+            assert!(event.data.get("subagent").is_none(), "a heartbeat got a subagent tag: {:?}", event.data);
+            assert_eq!(event.kind, "tool.progress");
+            assert_eq!(event.item_id.as_deref(), Some("toolu_slow"), "the progress belongs to the open call");
+        }
+        // The same holds when the call is no longer open: the id of the frame names its parent.
+        let late = normalize_claude_message_with_state(&heartbeat, &mut ClaudeStreamState::default());
+        assert!(!late.is_empty() && late.iter().all(|e| e.data.get("subagent").is_none()));
+        // A Bash call that runs long sends the same frame.
+        let mut state = ClaudeStreamState::default();
+        normalize_claude_message_with_state(&json!({"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"toolu_bash","name":"Bash","input":{"command":"cargo test"}}]}}), &mut state);
+        let events = normalize_claude_message_with_state(&json!({"type":"tool_progress","tool_use_id":"toolu_bash-heartbeat-1","tool_name":"Bash","parent_tool_use_id":"toolu_bash","elapsed_time_seconds":60}), &mut state);
+        assert!(!events.is_empty() && events.iter().all(|e| e.data.get("subagent").is_none() && e.item_id.as_deref() == Some("toolu_bash")));
+    }
+    #[test]
+    fn a_heartbeat_of_an_agent_call_or_of_a_subagents_tool_stays_with_the_subagent() {
+        let mut state = ClaudeStreamState::default();
+        normalize_claude_message_with_state(&json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"agent-call","name":"Agent","input":{"description":"Research","prompt":"Look"}}]}}), &mut state);
+        // Progress under an Agent call is the work of its subagent.
+        let events = normalize_claude_message_with_state(&json!({"type":"tool_progress","tool_use_id":"agent-call-heartbeat-0","tool_name":"Agent","parent_tool_use_id":"agent-call","elapsed_time_seconds":30}), &mut state);
+        assert!(!events.is_empty() && events.iter().all(|e| e.data["subagent"]["sessionId"] == "agent-call"));
+        // The subagent makes a slow call. Its heartbeat names that call, and it goes to the subagent, not to a new child.
+        normalize_claude_message_with_state(&json!({"type":"assistant","parent_tool_use_id":"agent-call","message":{"id":"m2","content":[{"type":"tool_use","id":"child-tool","name":"mcp__bridge__notes_read","input":{}}]}}), &mut state);
+        let events = normalize_claude_message_with_state(&json!({"type":"tool_progress","tool_use_id":"child-tool-heartbeat-0","tool_name":"mcp__bridge__notes_read","parent_tool_use_id":"child-tool","elapsed_time_seconds":30}), &mut state);
+        assert!(!events.is_empty());
+        for event in &events {
+            assert_eq!(event.data["subagent"]["sessionId"], "agent-call", "{:?}", event.data);
+            assert_eq!(event.item_id.as_deref(), Some("child-tool"));
+        }
     }
     #[test]
     fn claude_child_messages_tools_and_progress_are_attributed() {

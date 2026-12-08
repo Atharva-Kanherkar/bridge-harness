@@ -31,7 +31,7 @@ fn model_of(harness: &str) -> Option<String> {
 fn native(harness: &str) -> NativeCompaction {
     match harness {
         "claude" => NativeCompaction::WithFocus,
-        "codex" => NativeCompaction::WholeConversation,
+        "codex" | "opencode" => NativeCompaction::WholeConversation,
         _ => NativeCompaction::Unsupported,
     }
 }
@@ -80,7 +80,7 @@ fn reading(harness: &str, used_tokens: i64) -> Reading {
         model: model_of(harness),
         provider_session_id: Some("thread-1".to_owned()),
         used_tokens,
-        window_tokens: 200_000,
+        window_tokens: 1_000_000,
         source: if claude { "claude.context_usage" } else { "codex.token_usage" }.to_owned(),
         created_at: if claude { at(1) } else { at(-1) },
     }
@@ -94,11 +94,11 @@ fn snapshot(harness: &str) -> Snapshot {
         native_compaction: native(harness),
         has_runtime: true,
         state: ChatState::default(),
-        reading: Some(reading(harness, 150_000)),
+        reading: Some(reading(harness, 350_000)),
     }
 }
 
-/// Inputs that fire: 30 s after the turn end, 150,000 tokens.
+/// Inputs that fire: 30 s after the turn end, 350,000 tokens.
 fn firing(harness: &str) -> Inputs {
     Inputs {
         memory: MemoryInputs {
@@ -144,10 +144,6 @@ fn make_hold(suppression: Suppression, inputs: &mut Inputs) {
     match suppression {
         Suppression::Disabled => snapshot.enabled = false,
         Suppression::OptedOut => snapshot.opted_out = true,
-        Suppression::HarnessNotAllowed => {
-            memory.mark.harness = "opencode".to_owned();
-            snapshot.session.harness = "opencode".to_owned();
-        }
         Suppression::NotDirect => snapshot.session.kind = "orchestrator".to_owned(),
         Suppression::HasParent => {
             snapshot.session.parent_session_id = Some("parent-1".to_owned());
@@ -207,15 +203,55 @@ fn suppresses_opted_out() {
 }
 
 #[test]
-fn suppresses_harness_not_allowed_for_opencode() {
-    let mut inputs = firing("opencode");
-    inputs.snapshot.native_compaction = NativeCompaction::WholeConversation;
-    assert_eq!(rule::precheck(&inputs.memory), Some(Suppression::HarnessNotAllowed));
-    assert_eq!(rule::decide(&inputs), Decision::Suppress(Suppression::HarnessNotAllowed));
-    // The session row decides too, also when the mark names an allowed harness.
-    assert_suppressed("claude", Suppression::HarnessNotAllowed, |inputs| {
-        inputs.snapshot.session.harness = "opencode".to_owned();
+fn the_threshold_is_300k_tokens() {
+    assert_eq!(THRESHOLD_TOKENS, 300_000);
+    for harness in BOTH {
+        assert_fires(harness, |inputs| {
+            if let Some(reading) = inputs.snapshot.reading.as_mut() {
+                reading.used_tokens = 300_000;
+            }
+        });
+        assert_suppressed(harness, Suppression::BelowThreshold, |inputs| {
+            if let Some(reading) = inputs.snapshot.reading.as_mut() {
+                reading.used_tokens = 299_999;
+            }
+        });
+    }
+}
+
+#[test]
+fn fires_for_a_harness_that_can_compact() {
+    // The rule has no harness list: the runtime tells whether it can compact.
+    let inputs = firing("opencode");
+    assert_eq!(rule::precheck(&inputs.memory), None);
+    assert_eq!(rule::decide(&inputs), FIRE);
+    assert!(rule::in_scope(&session("opencode")));
+    // A reading of such a harness binds by turn id, as a Codex reading does.
+    assert_suppressed("opencode", Suppression::ReadingMismatch, |inputs| {
+        if let Some(reading) = inputs.snapshot.reading.as_mut() {
+            reading.turn_id = Some("turn-0".to_owned());
+            reading.created_at = at(1);
+        }
     });
+}
+
+#[test]
+fn suppresses_unsupported_for_a_harness_that_cannot_compact() {
+    let inputs = firing("antigravity-acp");
+    assert_eq!(inputs.snapshot.native_compaction, NativeCompaction::Unsupported);
+    assert_eq!(rule::precheck(&inputs.memory), None, "memory holds no harness list");
+    assert_eq!(rule::decide(&inputs), Decision::Suppress(Suppression::Unsupported));
+}
+
+#[test]
+fn a_reading_above_its_window_never_fires() {
+    for harness in ["claude", "codex", "opencode"] {
+        assert_suppressed(harness, Suppression::ReadingMismatch, |inputs| {
+            if let Some(reading) = inputs.snapshot.reading.as_mut() {
+                reading.used_tokens = 1_200_000;
+            }
+        });
+    }
 }
 
 #[test]
@@ -549,10 +585,9 @@ fn suppressions_are_checked_in_the_stated_order() {
     }
 }
 
-const STATED: [(&str, MarkEffect); 22] = [
+const STATED: [(&str, MarkEffect); 21] = [
     ("disabled", MarkEffect::Drop),
     ("opted_out", MarkEffect::Drop),
-    ("harness_not_allowed", MarkEffect::Drop),
     ("not_direct", MarkEffect::Drop),
     ("has_parent", MarkEffect::Drop),
     ("unsupported", MarkEffect::Drop),
@@ -624,7 +659,7 @@ fn a_codex_reading_binds_by_turn_id() {
     let due = mark("codex");
     let row = session("codex");
     let bind = |change: &dyn Fn(&mut Reading)| {
-        let mut latest = reading("codex", 150_000);
+        let mut latest = reading("codex", 350_000);
         change(&mut latest);
         rule::bind(&due, &row, Some(&latest))
     };
@@ -661,7 +696,7 @@ fn a_claude_reading_binds_by_launch_and_time_after_the_turn_end() {
     let due = mark("claude");
     let row = session("claude");
     let bind = |change: &dyn Fn(&mut Reading)| {
-        let mut latest = reading("claude", 150_000);
+        let mut latest = reading("claude", 350_000);
         change(&mut latest);
         rule::bind(&due, &row, Some(&latest))
     };
@@ -678,7 +713,7 @@ fn a_claude_reading_binds_by_launch_and_time_after_the_turn_end() {
     odd.launch = Some(Launch { started_at: "launch-1".to_owned(), provider_session_id: "thread-1".to_owned() });
     let mut odd_row = row.clone();
     odd_row.started_at = Some("launch-1".to_owned());
-    assert_eq!(rule::bind(&odd, &odd_row, Some(&reading("claude", 150_000))), Binding::Mismatch);
+    assert_eq!(rule::bind(&odd, &odd_row, Some(&reading("claude", 350_000))), Binding::Mismatch);
 }
 
 #[test]

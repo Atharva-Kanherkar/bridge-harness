@@ -68,10 +68,10 @@ pub const NAMING_PROFILE: WarmProfile = WarmProfile {
 
 /// Raw reply budgets. The JSON wrapper rides on top of the text's own cap,
 /// and a reply cut short does not parse, so these are generous.
-pub const CONTINUE_LIMITS: TurnLimits = TurnLimits { max_chars: 600, stop_at_blank_line: false, timeout: Duration::from_secs(10) };
-pub const WRITE_LIMITS: TurnLimits = TurnLimits { max_chars: 4_000, stop_at_blank_line: false, timeout: Duration::from_secs(30) };
-pub const ASK_LIMITS: TurnLimits = TurnLimits { max_chars: 4_500, stop_at_blank_line: false, timeout: Duration::from_secs(40) };
-pub const NAMING_LIMITS: TurnLimits = TurnLimits { max_chars: 600, stop_at_blank_line: false, timeout: Duration::from_secs(30) };
+pub const CONTINUE_LIMITS: TurnLimits = TurnLimits { max_chars: 600, stop_at_blank_line: false, timeout: Duration::from_secs(10), cold_start: Duration::ZERO };
+pub const WRITE_LIMITS: TurnLimits = TurnLimits { max_chars: 4_000, stop_at_blank_line: false, timeout: Duration::from_secs(30), cold_start: Duration::ZERO };
+pub const ASK_LIMITS: TurnLimits = TurnLimits { max_chars: 4_500, stop_at_blank_line: false, timeout: Duration::from_secs(40), cold_start: Duration::ZERO };
+pub const NAMING_LIMITS: TurnLimits = TurnLimits { max_chars: 600, stop_at_blank_line: false, timeout: Duration::from_secs(30), cold_start: Duration::ZERO };
 
 /// Which warm session a turn runs on. Separate lanes so a reply being written
 /// never waits behind typeahead, and naming never delays either.
