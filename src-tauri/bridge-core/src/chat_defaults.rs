@@ -627,6 +627,9 @@ pub fn root_write_mode(
     db: &Connection,
     session_id: &str,
 ) -> Result<Option<WriteMode>, BridgeError> {
+    if crate::auto_run::is_planning_phase(db, session_id) {
+        return Ok(Some(WriteMode::ReadOnly));
+    }
     if crate::auto_run::launch_with_full_access(db, session_id)? {
         return Ok(Some(WriteMode::Full));
     }

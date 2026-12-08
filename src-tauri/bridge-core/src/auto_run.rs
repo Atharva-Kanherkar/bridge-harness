@@ -28,12 +28,17 @@ use crate::runtime::BridgeCore;
 use crate::store;
 
 /// Durable event kinds written to `session_entries` for Auto mode plans.
+pub const EVENT_PLAN_PLANNING: &str = "auto.plan_planning";
 pub const EVENT_PLAN_PROPOSED: &str = "auto.plan_proposed";
+pub const EVENT_PLAN_FAILED: &str = "auto.plan_failed";
 pub const EVENT_PLAN_APPROVED: &str = "auto.plan_approved";
 pub const EVENT_RUN_CANCELLED: &str = "auto.run_cancelled";
 /// The end of an approved run: `status` is `completed` or `failed` on the host
 /// path (the sandbox path also writes `timed_out` and `cancelled`).
 pub const EVENT_RUN_COMPLETED: &str = "auto.run_completed";
+
+/// Failure text when the user stops an in-flight read-only planning turn.
+pub const PLANNING_STOPPED: &str = "Planning stopped. Send a message or retry to draft a plan.";
 
 /// Failure text when the harness process ends while the run is still going.
 pub const HARNESS_EXITED: &str = "The harness exited before the run finished.";
@@ -647,6 +652,208 @@ fn summarize_goal(text: &str) -> String {
     }
 }
 
+const MAX_PLAN_STEPS: usize = 25;
+const MAX_PLAN_CHECKS: usize = 25;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawModelPlan {
+    summary: Option<String>,
+    steps: Option<Vec<String>>,
+    #[serde(alias = "verification_checklist")]
+    verification_checklist: Option<Vec<String>>,
+    evidence: Option<Vec<RawModelEvidence>>,
+    #[serde(alias = "goal_kind")]
+    goal_kind: Option<AutoGoalKind>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawModelEvidence {
+    id: Option<String>,
+    criterion: String,
+    #[serde(default)]
+    kinds: Vec<EvidenceKind>,
+    hint: Option<String>,
+}
+
+fn fenced_blocks(text: &str) -> Vec<(String, String)> {
+    let mut blocks = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with("```") {
+            continue;
+        }
+        let fence_len = trimmed.bytes().take_while(|b| *b == b'`').count();
+        let tag = trimmed[fence_len..].trim().to_ascii_lowercase();
+        let mut body = Vec::new();
+        let mut closed = false;
+        for inner in lines.by_ref() {
+            let inner_trimmed = inner.trim_start();
+            let close_len = inner_trimmed.bytes().take_while(|b| *b == b'`').count();
+            if close_len >= fence_len && inner_trimmed[close_len..].trim().is_empty() {
+                closed = true;
+                break;
+            }
+            body.push(inner);
+        }
+        if closed {
+            blocks.push((tag, body.join("\n")));
+        }
+    }
+    blocks
+}
+
+fn parse_raw_plan_value(candidate: &str) -> Result<RawModelPlan, String> {
+    let value: serde_json::Value = serde_json::from_str(candidate.trim())
+        .map_err(|error| format!("Malformed plan JSON: {error}"))?;
+    if !value.is_object() {
+        return Err("Plan JSON must be an object.".into());
+    }
+    serde_json::from_value(value).map_err(|error| format!("Invalid plan JSON fields: {error}"))
+}
+
+fn extract_raw_model_plan(assistant_text: &str) -> Result<RawModelPlan, String> {
+    let blocks = fenced_blocks(assistant_text);
+    if let Some((_, body)) = blocks
+        .iter()
+        .rev()
+        .find(|(tag, _)| tag == "auto-plan" || tag == "auto_plan")
+    {
+        return parse_raw_plan_value(body);
+    }
+    for (tag, body) in blocks.iter().rev() {
+        if tag == "json" || tag.is_empty() {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(body.trim()) {
+                if value.get("steps").is_some() || value.get("summary").is_some() {
+                    return serde_json::from_value(value)
+                        .map_err(|error| format!("Invalid plan JSON fields: {error}"));
+                }
+            }
+        }
+    }
+    let trimmed = assistant_text.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        return parse_raw_plan_value(trimmed);
+    }
+    Err("The model did not return a structured ```auto-plan JSON block.".into())
+}
+
+fn clean_string_list(items: Vec<String>, limit: usize) -> Vec<String> {
+    items
+        .into_iter()
+        .map(|item| item.trim().to_owned())
+        .filter(|item| !item.is_empty())
+        .take(limit)
+        .collect()
+}
+
+fn build_model_evidence(
+    evidence: Option<Vec<RawModelEvidence>>,
+    checklist: Option<Vec<String>>,
+) -> Vec<AutoEvidenceRequest> {
+    if let Some(items) = evidence {
+        let cleaned: Vec<AutoEvidenceRequest> = items
+            .into_iter()
+            .filter_map(|item| {
+                let criterion = item.criterion.trim().to_owned();
+                if criterion.is_empty() {
+                    return None;
+                }
+                let kinds = if item.kinds.is_empty() {
+                    vec![EvidenceKind::CommandLog]
+                } else {
+                    item.kinds
+                };
+                let hint = item
+                    .hint
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty());
+                let id = item
+                    .id
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty());
+                Some((id, criterion, kinds, hint))
+            })
+            .take(MAX_PLAN_CHECKS)
+            .enumerate()
+            .map(|(index, (id, criterion, kinds, hint))| AutoEvidenceRequest {
+                id: id.unwrap_or_else(|| format!("check-{}", index + 1)),
+                criterion,
+                kinds,
+                hint,
+            })
+            .collect();
+        if !cleaned.is_empty() {
+            return cleaned;
+        }
+    }
+    clean_string_list(checklist.unwrap_or_default(), MAX_PLAN_CHECKS)
+        .into_iter()
+        .enumerate()
+        .map(|(index, criterion)| AutoEvidenceRequest {
+            id: format!("check-{}", index + 1),
+            criterion,
+            kinds: vec![EvidenceKind::CommandLog],
+            hint: None,
+        })
+        .collect()
+}
+
+/// Parse a structured [`AutoPlanProposal`] from the model's read-only planning
+/// turn reply. Returns a user-facing reason when the output is missing,
+/// malformed, or empty so the run stays retryable in `Planning`.
+pub fn parse_model_plan(
+    assistant_text: &str,
+    goal: &str,
+    revision: u32,
+    execution_mode: WorkspaceSessionKind,
+    plan_id: Option<String>,
+    base_goal_spec: Option<AutoGoalSpec>,
+) -> Result<AutoPlanProposal, String> {
+    if assistant_text.trim().is_empty() {
+        return Err("The planning turn ended without a response.".into());
+    }
+    let raw = extract_raw_model_plan(assistant_text)?;
+    let summary = raw
+        .summary
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Plan JSON is missing a non-empty \"summary\".".to_owned())?;
+    let steps = clean_string_list(raw.steps.unwrap_or_default(), MAX_PLAN_STEPS);
+    if steps.is_empty() {
+        return Err("Plan JSON must include at least one non-empty step in \"steps\".".into());
+    }
+    let evidence = build_model_evidence(raw.evidence, raw.verification_checklist);
+    if evidence.is_empty() {
+        return Err(
+            "Plan JSON must include at least one item in \"verificationChecklist\" or \"evidence\"."
+                .into(),
+        );
+    }
+    let mut goal_spec = match base_goal_spec {
+        Some(spec) => spec,
+        None => {
+            let kind = raw.goal_kind.unwrap_or_else(|| infer_goal_kind(goal));
+            default_goal_spec(goal, kind, &[])
+        }
+    };
+    if let Some(kind) = raw.goal_kind {
+        goal_spec.goal_kind = kind;
+    }
+    goal_spec.evidence = evidence;
+    validate_goal_spec(&goal_spec).map_err(|error| error.to_string())?;
+    Ok(AutoPlanProposal {
+        plan_id: plan_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
+        summary,
+        steps,
+        goal_spec,
+        revision,
+        execution_mode,
+    })
+}
+
 struct SessionAutoMeta {
     auto_mode: bool,
     auto_run_state: Option<AutoRunState>,
@@ -702,7 +909,7 @@ fn read_latest_proposal_row(
             "SELECT plan_id, revision, goal, feedback, summary, steps_json, verification_checklist_json, goal_spec_json, execution_mode, status
              FROM auto_plan_proposals
              WHERE session_id=?1
-             ORDER BY revision DESC
+             ORDER BY revision DESC, rowid DESC
              LIMIT 1",
             params![session_id],
             |r| {
@@ -853,6 +1060,7 @@ fn record_plan_proposed_event(
         "summary": proposal.summary,
         "steps": proposal.steps,
         "goalSpec": proposal.goal_spec,
+        "verificationChecklist": checklist_from_spec(&proposal.goal_spec),
         "revision": proposal.revision,
         "executionMode": execution_mode_to_storage(proposal.execution_mode),
     });
@@ -872,6 +1080,99 @@ fn record_plan_proposed_event(
             status: Some("pending".into()),
             title: Some(format!("Plan & checklist (v{})", proposal.revision)),
             text: Some(proposal.summary.clone()),
+            data,
+        },
+        &json!({ "adapter": harness, "autoMode": true }),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_plan_planning_event(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    harness: &str,
+    plan_id: &str,
+    revision: u32,
+    execution_mode: WorkspaceSessionKind,
+    goal: &str,
+    previous_plan_id: Option<&str>,
+    feedback: Option<&str>,
+) -> Result<AgentEvent, BridgeError> {
+    let mut data = json!({
+        "planId": plan_id,
+        "revision": revision,
+        "executionMode": execution_mode_to_storage(execution_mode),
+        "goal": goal,
+    });
+    if let Some(prev) = previous_plan_id {
+        data["previousPlanId"] = json!(prev);
+    }
+    if let Some(note) = feedback {
+        data["feedback"] = json!(note);
+    }
+    let summary = if revision > 1 {
+        "Revising plan from your feedback (read-only)…".to_owned()
+    } else {
+        "Reading repository files to write a tailored plan (read-only)…".to_owned()
+    };
+    store::session_event_in_transaction(
+        tx,
+        session_id,
+        &NormalizedEvent {
+            kind: EVENT_PLAN_PLANNING.into(),
+            item_id: Some(format!("auto-plan:{plan_id}")),
+            role: Some("assistant".into()),
+            status: Some("planning".into()),
+            title: Some(format!("Drafting plan (v{revision})")),
+            text: Some(summary),
+            data,
+        },
+        &json!({ "adapter": harness, "autoMode": true }),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_plan_failed_event(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    harness: &str,
+    plan_id: &str,
+    revision: u32,
+    execution_mode: WorkspaceSessionKind,
+    goal: &str,
+    previous_plan_id: Option<&str>,
+    feedback: Option<&str>,
+    error: &str,
+) -> Result<AgentEvent, BridgeError> {
+    let clean_error = error.trim();
+    let message = if clean_error.is_empty() {
+        "Planning did not produce a valid plan."
+    } else {
+        clean_error
+    };
+    let mut data = json!({
+        "planId": plan_id,
+        "revision": revision,
+        "executionMode": execution_mode_to_storage(execution_mode),
+        "goal": goal,
+        "error": message,
+    });
+    if let Some(prev) = previous_plan_id {
+        data["previousPlanId"] = json!(prev);
+    }
+    if let Some(note) = feedback {
+        data["feedback"] = json!(note);
+    }
+    store::session_event_in_transaction(
+        tx,
+        session_id,
+        &NormalizedEvent {
+            kind: EVENT_PLAN_FAILED.into(),
+            item_id: Some(format!("auto-plan:{plan_id}")),
+            role: Some("system".into()),
+            status: Some("failed".into()),
+            title: Some(format!("Plan v{revision} failed")),
+            text: Some(message.to_owned()),
             data,
         },
         &json!({ "adapter": harness, "autoMode": true }),
@@ -1076,7 +1377,18 @@ pub fn revise_plan_with_spec(
     }
     let next_revision = latest.proposal.revision.saturating_add(1);
     let execution_mode = execution_mode_from_kind(&meta.kind);
-    let mut revised = build_plan_proposal(&latest.goal, &history, next_revision, execution_mode);
+    let mut revised = if trimmed.is_empty() && goal_spec.is_some() {
+        AutoPlanProposal {
+            plan_id: Uuid::new_v4().to_string(),
+            summary: latest.proposal.summary.clone(),
+            steps: latest.proposal.steps.clone(),
+            goal_spec: latest.proposal.goal_spec.clone(),
+            revision: next_revision,
+            execution_mode,
+        }
+    } else {
+        build_plan_proposal(&latest.goal, &history, next_revision, execution_mode)
+    };
     if let Some(edited) = goal_spec {
         revised.goal_spec = edited;
     }
@@ -1246,7 +1558,10 @@ pub fn cancel_run(db: &Connection, session_id: &str) -> Result<AutoActionOutcome
     let latest = read_latest_proposal_row(db, session_id)?;
     let now = Utc::now().to_rfc3339();
     let tx = db.unchecked_transaction()?;
-    if let Some(row) = latest.as_ref().filter(|row| row.status == "pending") {
+    if let Some(row) = latest
+        .as_ref()
+        .filter(|row| row.status == "pending" || row.status == "planning")
+    {
         tx.execute(
             "UPDATE auto_plan_proposals SET status='cancelled', updated_at=?2 WHERE plan_id=?1",
             params![row.proposal.plan_id, now],
@@ -1406,20 +1721,170 @@ pub fn auto_mode_instructions(
     )
 }
 
+/// System instructions injected during the read-only Auto planning phase.
+pub fn auto_planning_instructions(execution_mode: WorkspaceSessionKind) -> String {
+    let mode_hint = match execution_mode {
+        WorkspaceSessionKind::Orchestrator => {
+            "Execution after approval will use Orchestrator mode (delegating independent subtasks to Bridge subagents)."
+        }
+        WorkspaceSessionKind::Direct => {
+            "Execution after approval will run in Direct mode on this harness."
+        }
+    };
+    format!(
+        "You are in the read-only planning phase of an Auto mode run. Do NOT create, edit, rename, or delete any files, do NOT run mutating shell commands, and do NOT commit, push, or open pull requests. Inspect the repository first using read-only tools so your plan names the real files, modules, and existing patterns involved. {mode_hint} Keep any narrative brief, then end your reply with exactly one fenced ```auto-plan JSON block with this shape: {{\"summary\":\"1-2 sentence goal-specific summary\",\"steps\":[\"Concrete step naming real files or areas\"],\"verificationChecklist\":[\"Concrete build, test, or UI check\"],\"goalKind\":\"code_change\"}}. Valid goalKind values: code_change, new_project, ml_model, research_document, data_analysis, other. When revising an earlier plan, rewrite the full updated plan rather than merely appending the requested change."
+    )
+}
+
+/// True while an Auto chat is drafting or waiting to approve a plan (`planning`
+/// or `awaiting_plan_approval`), when writes and auto-approvals are forbidden.
+pub fn is_planning_phase(db: &Connection, session_id: &str) -> bool {
+    read_session_meta(db, session_id).is_ok_and(|meta| {
+        meta.auto_mode
+            && matches!(
+                meta.auto_run_state,
+                None | Some(AutoRunState::Planning | AutoRunState::AwaitingPlanApproval)
+            )
+    })
+}
+
 /// Resolve the Auto mode stable prompt section for `session_id`, or `None` for normal chats.
 pub fn session_prompt_section(db: &Connection, session_id: &str) -> Option<String> {
     let meta = read_session_meta(db, session_id).ok()?;
     if !meta.auto_mode {
         return None;
     }
+    let mode = execution_mode_from_kind(&meta.kind);
+    if matches!(
+        meta.auto_run_state,
+        None | Some(AutoRunState::Planning | AutoRunState::AwaitingPlanApproval)
+    ) {
+        return Some(auto_planning_instructions(mode));
+    }
     let branch = crate::worktree_registry::owned_by_session(db, session_id)
         .ok()
         .flatten()
         .and_then(|record| record.branch);
-    Some(auto_mode_instructions(
-        execution_mode_from_kind(&meta.kind),
-        branch.as_deref(),
+    Some(auto_mode_instructions(mode, branch.as_deref()))
+}
+
+/// Wrap the user's message with a concise read-only plan-format contract for
+/// provider delivery while leaving the stored `user.message` bubble verbatim.
+pub fn planning_turn_provider_text(
+    db: &Connection,
+    session_id: &str,
+    user_text: &str,
+) -> Option<String> {
+    let meta = read_session_meta(db, session_id).ok()?;
+    if !meta.auto_mode || meta.auto_run_state != Some(AutoRunState::Planning) {
+        return None;
+    }
+    let latest = read_latest_proposal_row(db, session_id).ok().flatten();
+    let prior = read_latest_prior_plan_row(db, session_id).ok().flatten();
+    if let (Some(current), Some(previous)) = (
+        latest.as_ref().filter(|row| row.status == "planning" && row.feedback.is_some()),
+        prior.as_ref(),
+    ) {
+        let mut out = format!(
+            "Revise the Auto plan below (read-only; do NOT modify files). Rewrite the entire updated plan to address the requested changes — do not just append a line.\n\nOriginal goal:\n{}\n\nPrevious plan (v{}):\nSummary: {}\nSteps:\n",
+            current.goal.trim(),
+            previous.proposal.revision,
+            previous.proposal.summary.trim(),
+        );
+        for (index, step) in previous.proposal.steps.iter().enumerate() {
+            out.push_str(&format!("{}. {step}\n", index + 1));
+        }
+        out.push_str("\nPrevious verification checklist:\n");
+        for req in &previous.proposal.goal_spec.evidence {
+            out.push_str(&format!("- {}\n", req.criterion));
+        }
+        out.push_str(&format!(
+            "\nRequested changes:\n{}\n\nInspect any additional files read-only as needed, then reply with a single updated ```auto-plan JSON block containing \"summary\", \"steps\", \"verificationChecklist\", and optional \"goalKind\".",
+            user_text.trim(),
+        ));
+        return Some(out);
+    }
+    Some(format!(
+        "{}\n\n[Bridge read-only planning turn: inspect the repository without editing any files, then end with one fenced ```auto-plan JSON block containing \"summary\", \"steps\" (naming real files/areas), \"verificationChecklist\", and optional \"goalKind\".]",
+        user_text.trim(),
     ))
+}
+
+fn read_latest_prior_plan_row(
+    db: &Connection,
+    session_id: &str,
+) -> Result<Option<StoredProposal>, BridgeError> {
+    let row: Option<(
+        String,
+        i64,
+        String,
+        Option<String>,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+    )> = db
+        .query_row(
+            "SELECT plan_id, revision, goal, feedback, summary, steps_json, verification_checklist_json, goal_spec_json, execution_mode, status
+             FROM auto_plan_proposals
+             WHERE session_id=?1 AND status IN ('pending','superseded','approved')
+             ORDER BY revision DESC, rowid DESC
+             LIMIT 1",
+            params![session_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((
+        plan_id,
+        revision,
+        goal,
+        feedback,
+        summary,
+        steps_json,
+        checklist_json,
+        goal_spec_json,
+        execution_mode,
+        status,
+    )) = row
+    else {
+        return Ok(None);
+    };
+    let steps: Vec<String> = serde_json::from_str(&steps_json).unwrap_or_default();
+    let goal_spec: AutoGoalSpec = goal_spec_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<AutoGoalSpec>(raw).ok())
+        .unwrap_or_else(|| {
+            let legacy: Vec<String> = serde_json::from_str(&checklist_json).unwrap_or_default();
+            spec_from_legacy_checklist(legacy)
+        });
+    Ok(Some(StoredProposal {
+        proposal: AutoPlanProposal {
+            plan_id,
+            summary,
+            steps,
+            goal_spec,
+            revision: u32::try_from(revision.max(1)).unwrap_or(1),
+            execution_mode: execution_mode_from_kind(&execution_mode),
+        },
+        goal,
+        feedback,
+        status,
+    }))
 }
 
 /// True when `session_id` or any ancestor session is currently executing an
@@ -1458,8 +1923,8 @@ pub fn is_non_interactive_in_ancestry(
 }
 
 /// True when `session_id` should launch its provider adapter with `WriteMode::Full`
-/// for immediate unattended Auto execution (excludes legacy `awaiting_plan_approval`
-/// chats so unapproved legacy plans do not escalate early).
+/// for approved unattended Auto execution (never during `planning` or
+/// `awaiting_plan_approval`).
 pub fn launch_with_full_access(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
     let row: Option<(i64, Option<String>)> = db
         .query_row(
@@ -1477,62 +1942,209 @@ pub fn launch_with_full_access(db: &Connection, session_id: &str) -> Result<bool
     let state = raw_state.as_deref().and_then(state_from_storage);
     Ok(matches!(
         state,
-        None
-            | Some(
-                AutoRunState::Planning
-                    | AutoRunState::Running
-                    | AutoRunState::Verifying
-                    | AutoRunState::Completed
-                    | AutoRunState::Failed
-                    | AutoRunState::Cancelled
-            )
+        Some(
+            AutoRunState::Running
+                | AutoRunState::Verifying
+                | AutoRunState::Completed
+                | AutoRunState::Failed
+                | AutoRunState::Cancelled
+        )
     ))
 }
 
-/// True only while a legacy plan card is explicitly waiting for human approval.
-/// New Auto chats start running immediately on first send without a plan gate.
-fn plan_gate_open(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
-    let meta = read_session_meta(db, session_id)?;
-    Ok(meta.auto_mode && meta.auto_run_state == Some(AutoRunState::AwaitingPlanApproval))
+/// Start tracking an in-flight read-only planning turn right before the message
+/// reaches the provider. Idempotent if a `status='planning'` row was already
+/// opened (e.g. by [`revise_with_events_and_spec`]).
+pub fn begin_planning_turn(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    user_text: &str,
+) -> Result<bool, BridgeError> {
+    let trimmed = user_text.trim();
+    let event = {
+        let db = core.try_db()?;
+        let meta = read_session_meta(&db, session_id)?;
+        if !meta.auto_mode {
+            return Ok(false);
+        }
+        let current = meta.auto_run_state.unwrap_or(AutoRunState::Planning);
+        if current != AutoRunState::Planning {
+            return Ok(false);
+        }
+        if trimmed.is_empty() {
+            return Err(BridgeError::Invalid(
+                "Auto mode needs a text goal or revision note before approval".into(),
+            ));
+        }
+        let latest = read_latest_proposal_row(&db, session_id)?;
+        if latest.as_ref().is_some_and(|row| row.status == "planning") {
+            return Ok(true);
+        }
+        let prior = read_latest_prior_plan_row(&db, session_id)?;
+        let (goal, feedback, revision, previous_plan_id, goal_spec) = match prior {
+            Some(prev) if prev.status == "superseded" => (
+                prev.goal,
+                Some(trimmed.to_owned()),
+                prev.proposal.revision.saturating_add(1),
+                Some(prev.proposal.plan_id),
+                prev.proposal.goal_spec,
+            ),
+            _ => {
+                let kind = infer_goal_kind(trimmed);
+                (
+                    trimmed.to_owned(),
+                    None,
+                    1,
+                    None,
+                    default_goal_spec(trimmed, kind, &[]),
+                )
+            }
+        };
+        let execution_mode = execution_mode_from_kind(&meta.kind);
+        let plan_id = Uuid::new_v4().to_string();
+        let placeholder = AutoPlanProposal {
+            plan_id: plan_id.clone(),
+            summary: String::new(),
+            steps: Vec::new(),
+            goal_spec,
+            revision,
+            execution_mode,
+        };
+        let now = Utc::now().to_rfc3339();
+        let tx = db.unchecked_transaction()?;
+        set_session_state(&tx, session_id, AutoRunState::Planning, Some(false))?;
+        insert_proposal(
+            &tx,
+            session_id,
+            &goal,
+            feedback.as_deref(),
+            &placeholder,
+            "planning",
+            &now,
+        )?;
+        let event = record_plan_planning_event(
+            &tx,
+            session_id,
+            &meta.harness,
+            &plan_id,
+            revision,
+            execution_mode,
+            &goal,
+            previous_plan_id.as_deref(),
+            feedback.as_deref(),
+        )?;
+        tx.commit()?;
+        event
+    };
+    publish_events(core, vec![event]);
+    Ok(true)
 }
 
-/// Core-level `submit_input` hook: only intercepts legacy Auto chats that are
-/// still sitting in `AwaitingPlanApproval` so inline revisions keep working.
-/// New Auto chats (`Planning`) pass straight through for immediate unattended execution.
+/// Core-level `submit_input` hook: refuses image attachments while an Auto chat
+/// is still planning or awaiting approval, and routes messages typed while
+/// `AwaitingPlanApproval` into a fresh read-only model revision turn.
 pub fn handle_submit_input(
     core: &Arc<BridgeCore>,
     session_id: &str,
     text: &str,
     has_attachments: bool,
 ) -> Result<bool, BridgeError> {
-    let outcome = {
+    let pending_plan_id = {
         let db = core.try_db()?;
-        if !plan_gate_open(&db, session_id)? {
+        let meta = read_session_meta(&db, session_id)?;
+        if !meta.auto_mode {
             return Ok(false);
         }
-        if has_attachments {
+        let current = meta.auto_run_state.unwrap_or(AutoRunState::Planning);
+        if matches!(
+            current,
+            AutoRunState::Planning | AutoRunState::AwaitingPlanApproval
+        ) && has_attachments
+        {
             return Err(BridgeError::Invalid(
                 "An Auto plan is written from text. Remove the attachments, or attach them after the plan is approved.".into(),
             ));
         }
-        submit_goal_or_revision(&db, session_id, text)?
-    };
-    match outcome {
-        AutoSubmitOutcome::Handled { events, .. } => {
-            publish_events(core, events);
-            Ok(true)
+        if current != AutoRunState::AwaitingPlanApproval {
+            return Ok(false);
         }
-        AutoSubmitOutcome::NotAuto | AutoSubmitOutcome::Passthrough(_) => Ok(false),
-    }
+        let latest = read_latest_proposal_row(&db, session_id)?.ok_or_else(|| {
+            BridgeError::Invalid("No active Auto plan proposal found to revise".into())
+        })?;
+        if latest.status != "pending" {
+            return Err(BridgeError::Invalid(
+                "No pending Auto plan proposal found to revise".into(),
+            ));
+        }
+        latest.proposal.plan_id
+    };
+    begin_revision_planning_turn(core, session_id, &pending_plan_id, text, None)?;
+    Ok(true)
 }
 
-/// Approve a legacy pending plan and start the run it describes.
+fn finalize_approved_plan(
+    db: &Connection,
+    session_id: &str,
+    plan_id: &str,
+) -> Result<AutoActionOutcome, BridgeError> {
+    let meta = read_session_meta(db, session_id)?;
+    let latest = read_latest_proposal_row(db, session_id)?.ok_or_else(|| {
+        BridgeError::Invalid("No active Auto plan proposal found for this session".into())
+    })?;
+    if latest.status != "pending" || latest.proposal.plan_id != plan_id {
+        return Err(BridgeError::Invalid(format!(
+            "Plan {plan_id} is stale; current active plan is {}",
+            latest.proposal.plan_id,
+        )));
+    }
+    let now = Utc::now().to_rfc3339();
+    let tx = db.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE auto_plan_proposals SET status='approved', updated_at=?2 WHERE plan_id=?1",
+        params![latest.proposal.plan_id, now],
+    )?;
+    set_session_state(&tx, session_id, AutoRunState::Running, Some(true))?;
+    let event = store::session_event_in_transaction(
+        &tx,
+        session_id,
+        &NormalizedEvent {
+            kind: EVENT_PLAN_APPROVED.into(),
+            item_id: Some(format!("auto-plan:{}", latest.proposal.plan_id)),
+            role: Some("system".into()),
+            status: Some("approved".into()),
+            title: Some(format!("Plan v{} approved", latest.proposal.revision)),
+            text: Some(
+                "Approved by human. Running end-to-end with no further prompts.".into(),
+            ),
+            data: json!({
+                "planId": latest.proposal.plan_id,
+                "revision": latest.proposal.revision,
+                "executionMode": execution_mode_to_storage(latest.proposal.execution_mode),
+                "nonInteractive": true,
+                "summary": latest.proposal.summary,
+                "steps": latest.proposal.steps,
+                "goalSpec": latest.proposal.goal_spec,
+            }),
+        },
+        &json!({ "adapter": meta.harness, "autoMode": true }),
+    )?;
+    let session = load_session_required(&tx, session_id)?;
+    tx.commit()?;
+    Ok(AutoActionOutcome {
+        session,
+        proposal: Some(latest.proposal),
+        events: vec![event],
+    })
+}
+
+/// Approve a pending plan, relaunch the provider with full unattended access,
+/// and start the run it describes.
 ///
-/// The provider starts before the approval is recorded: a chat whose harness
-/// cannot start keeps its plan pending, so the human can fix that and approve
-/// again. Once the approval is recorded, the approved plan goes to the
-/// provider as the first turn. If that send fails the run is marked failed
-/// instead of sitting in `running` with nothing behind it.
+/// The session provisionally switches to `Running` before `start_chat_session`
+/// so any warm read-only planning adapter is replaced by a `WriteMode::Full`
+/// execution runtime with the execution system prompt. If starting the harness
+/// fails, the session rolls back to `AwaitingPlanApproval` and the plan remains
+/// pending with no `auto.plan_approved` event written.
 pub fn approve_with_events(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -1540,12 +2152,25 @@ pub fn approve_with_events(
 ) -> Result<(Session, Option<AutoPlanProposal>), BridgeError> {
     let goal = {
         let db = core.try_db()?;
-        approvable_plan(&db, session_id, plan_id)?.1.goal
+        let (_, stored) = approvable_plan(&db, session_id, plan_id)?;
+        let tx = db.unchecked_transaction()?;
+        set_session_state(&tx, session_id, AutoRunState::Running, Some(true))?;
+        tx.commit()?;
+        stored.goal
     };
-    crate::live_turn::start_chat_session(core, session_id.to_owned())?;
+    if let Err(error) = crate::live_turn::start_chat_session(core, session_id.to_owned()) {
+        if let Ok(db) = core.try_db() {
+            if let Ok(tx) = db.unchecked_transaction() {
+                set_session_state(&tx, session_id, AutoRunState::AwaitingPlanApproval, Some(false))
+                    .ok();
+                tx.commit().ok();
+            }
+        }
+        return Err(error);
+    }
     let outcome = {
         let db = core.try_db()?;
-        approve_plan(&db, session_id, plan_id)?
+        finalize_approved_plan(&db, session_id, plan_id)?
     };
     core.sleep_guard.acquire(session_id);
     publish_events(core, outcome.events);
@@ -1566,6 +2191,87 @@ pub fn approve_with_events(
     Ok((session, Some(proposal)))
 }
 
+fn begin_revision_planning_turn(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    plan_id: &str,
+    feedback: &str,
+    goal_spec: Option<AutoGoalSpec>,
+) -> Result<(Session, Option<AutoPlanProposal>), BridgeError> {
+    let trimmed = feedback.trim();
+    if trimmed.is_empty() {
+        return Err(BridgeError::Invalid(
+            "Revision feedback cannot be empty".into(),
+        ));
+    }
+    if let Some(spec) = &goal_spec {
+        validate_goal_spec(spec)?;
+    }
+    // Validate state & stale planId before starting the adapter.
+    {
+        let db = core.try_db()?;
+        let (meta, latest) = approvable_plan(&db, session_id, plan_id)?;
+        let _ = (meta, latest);
+    }
+    // Start (or reuse the warm) read-only planning adapter while still pending
+    // so a launch failure leaves the previous plan intact for retry.
+    crate::live_turn::start_chat_session(core, session_id.to_owned())?;
+    let event = {
+        let db = core.try_db()?;
+        let (meta, latest) = approvable_plan(&db, session_id, plan_id)?;
+        let next_revision = latest.proposal.revision.saturating_add(1);
+        let execution_mode = execution_mode_from_kind(&meta.kind);
+        let new_plan_id = Uuid::new_v4().to_string();
+        let placeholder = AutoPlanProposal {
+            plan_id: new_plan_id.clone(),
+            summary: String::new(),
+            steps: Vec::new(),
+            goal_spec: goal_spec.unwrap_or(latest.proposal.goal_spec),
+            revision: next_revision,
+            execution_mode,
+        };
+        let now = Utc::now().to_rfc3339();
+        let tx = db.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE auto_plan_proposals SET status='superseded', updated_at=?2 WHERE plan_id=?1",
+            params![latest.proposal.plan_id, now],
+        )?;
+        set_session_state(&tx, session_id, AutoRunState::Planning, Some(false))?;
+        insert_proposal(
+            &tx,
+            session_id,
+            &latest.goal,
+            Some(trimmed),
+            &placeholder,
+            "planning",
+            &now,
+        )?;
+        let event = record_plan_planning_event(
+            &tx,
+            session_id,
+            &meta.harness,
+            &new_plan_id,
+            next_revision,
+            execution_mode,
+            &latest.goal,
+            Some(&latest.proposal.plan_id),
+            Some(trimmed),
+        )?;
+        tx.commit()?;
+        event
+    };
+    publish_events(core, vec![event]);
+    if let Err(error) =
+        crate::live_turn::submit_input(core, session_id.to_owned(), trimmed.to_owned())
+    {
+        fail_undelivered_planning(core, session_id, &error.to_string());
+        return Err(error);
+    }
+    let db = core.try_db()?;
+    let session = load_session_required(&db, session_id)?;
+    Ok((session, None))
+}
+
 pub fn revise_with_events(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -1582,12 +2288,17 @@ pub fn revise_with_events_and_spec(
     feedback: &str,
     goal_spec: Option<AutoGoalSpec>,
 ) -> Result<(Session, Option<AutoPlanProposal>), BridgeError> {
-    let outcome = {
-        let db = core.try_db()?;
-        revise_plan_with_spec(&db, session_id, plan_id, feedback, goal_spec)?
-    };
-    publish_events(core, outcome.events);
-    Ok((outcome.session, outcome.proposal))
+    // Pure structured spec edits (no text feedback) save synchronously without
+    // spending a model turn; text feedback launches a real read-only revision turn.
+    if feedback.trim().is_empty() && goal_spec.is_some() {
+        let outcome = {
+            let db = core.try_db()?;
+            revise_plan_with_spec(&db, session_id, plan_id, feedback, goal_spec)?
+        };
+        publish_events(core, outcome.events);
+        return Ok((outcome.session, outcome.proposal));
+    }
+    begin_revision_planning_turn(core, session_id, plan_id, feedback, goal_spec)
 }
 
 /// Re-enter `Running` from `Completed` when a follow-up reply in the same chat
@@ -1612,9 +2323,9 @@ pub fn resume_completed_run(db: &Connection, session_id: &str) -> Result<AutoRun
     Ok(AutoRunState::Running)
 }
 
-/// Start a fresh `Planning` Auto chat immediately or resume a terminal
-/// (`Completed`, `Failed`, `Cancelled`) Auto chat into `Running` with
-/// `auto_non_interactive = true`.
+/// Resume a terminal (`Completed`, `Failed`, `Cancelled`) Auto chat into
+/// `Running` with `auto_non_interactive = true` on a follow-up message.
+/// Fresh `Planning` chats stay in `Planning` until a plan is approved.
 pub fn enter_running_state(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
     let meta = read_session_meta(db, session_id)?;
     if !meta.auto_mode {
@@ -1623,10 +2334,7 @@ pub fn enter_running_state(db: &Connection, session_id: &str) -> Result<bool, Br
     let current = meta.auto_run_state.unwrap_or(AutoRunState::Planning);
     if !matches!(
         current,
-        AutoRunState::Planning
-            | AutoRunState::Completed
-            | AutoRunState::Failed
-            | AutoRunState::Cancelled
+        AutoRunState::Completed | AutoRunState::Failed | AutoRunState::Cancelled
     ) {
         return Ok(false);
     }
@@ -1960,6 +2668,197 @@ pub fn record_pr_delivery_update(
     }
 }
 
+fn collect_planning_assistant_text(
+    db: &Connection,
+    session_id: &str,
+    plan_id: &str,
+) -> Result<String, BridgeError> {
+    let since_seq: i64 = db
+        .query_row(
+            "SELECT COALESCE(MAX(sequence), 0) FROM session_entries
+             WHERE session_id=?1 AND kind=?2 AND json_extract(payload, '$.data.planId')=?3",
+            params![session_id, EVENT_PLAN_PLANNING, plan_id],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let mut stmt = db.prepare(
+        "SELECT json_extract(payload, '$.text')
+         FROM session_entries
+         WHERE session_id=?1 AND kind='assistant.message' AND sequence>?2
+         ORDER BY sequence ASC",
+    )?;
+    let parts: Vec<String> = stmt
+        .query_map(params![session_id, since_seq], |row| {
+            row.get::<_, Option<String>>(0)
+        })?
+        .filter_map(Result::ok)
+        .flatten()
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .collect();
+    Ok(parts.join("\n\n"))
+}
+
+fn previous_superseded_plan_id(db: &Connection, session_id: &str, current_plan_id: &str) -> Option<String> {
+    db.query_row(
+        "SELECT plan_id FROM auto_plan_proposals
+         WHERE session_id=?1 AND plan_id<>?2 AND status='superseded'
+         ORDER BY revision DESC, rowid DESC LIMIT 1",
+        params![session_id, current_plan_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+/// Mark an in-flight `status='planning'` proposal as `failed` while keeping
+/// the session in `AutoRunState::Planning` so the human can retry cleanly.
+pub fn fail_planning_turn(
+    db: &Connection,
+    session_id: &str,
+    error: &str,
+) -> Result<Option<AgentEvent>, BridgeError> {
+    let meta = read_session_meta(db, session_id)?;
+    if !meta.auto_mode || meta.auto_run_state != Some(AutoRunState::Planning) {
+        return Ok(None);
+    }
+    let Some(row) = read_latest_proposal_row(db, session_id)?
+        .filter(|candidate| candidate.status == "planning")
+    else {
+        return Ok(None);
+    };
+    let prev_id = previous_superseded_plan_id(db, session_id, &row.proposal.plan_id);
+    let now = Utc::now().to_rfc3339();
+    let tx = db.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE auto_plan_proposals SET status='failed', updated_at=?2 WHERE plan_id=?1",
+        params![row.proposal.plan_id, now],
+    )?;
+    set_session_state(&tx, session_id, AutoRunState::Planning, Some(false))?;
+    let event = record_plan_failed_event(
+        &tx,
+        session_id,
+        &meta.harness,
+        &row.proposal.plan_id,
+        row.proposal.revision,
+        row.proposal.execution_mode,
+        &row.goal,
+        prev_id.as_deref(),
+        row.feedback.as_deref(),
+        error,
+    )?;
+    tx.commit()?;
+    Ok(Some(event))
+}
+
+/// Complete an in-flight read-only planning turn when the provider reports turn
+/// end. Returns `auto.plan_proposed` (moving the session to
+/// `AwaitingPlanApproval`) or `auto.plan_failed` (keeping `Planning` so the
+/// person can retry).
+pub fn settle_planning_turn(
+    db: &Connection,
+    session_id: &str,
+    turn: TurnEnd,
+    error: Option<&str>,
+) -> Option<AgentEvent> {
+    let meta = read_session_meta(db, session_id).ok()?;
+    if !meta.auto_mode || meta.auto_run_state != Some(AutoRunState::Planning) || turn.depth != 0 {
+        return None;
+    }
+    if !turn.turn_completed
+        || turn.redirected
+        || turn.stop_requested
+        || turn.checkpoint_turn
+        || turn.stale_turn
+        || (turn.prompt_control_turn && !turn.turn_failed)
+    {
+        return None;
+    }
+    let row = read_latest_proposal_row(db, session_id)
+        .ok()
+        .flatten()
+        .filter(|candidate| candidate.status == "planning")?;
+    if turn.turn_failed {
+        let reason = error
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or("The planning turn failed.");
+        return fail_planning_turn(db, session_id, reason).ok().flatten();
+    }
+    let assistant_text = collect_planning_assistant_text(db, session_id, &row.proposal.plan_id)
+        .unwrap_or_default();
+    let base_spec = if row.feedback.is_some() {
+        Some(row.proposal.goal_spec.clone())
+    } else {
+        None
+    };
+    let parsed = parse_model_plan(
+        &assistant_text,
+        &row.goal,
+        row.proposal.revision,
+        row.proposal.execution_mode,
+        Some(row.proposal.plan_id.clone()),
+        base_spec,
+    );
+    match parsed {
+        Ok(proposal) => {
+            let steps_json = serde_json::to_string(&proposal.steps).ok()?;
+            let checklist_json =
+                serde_json::to_string(&checklist_from_spec(&proposal.goal_spec)).ok()?;
+            let goal_spec_json = serde_json::to_string(&proposal.goal_spec).ok()?;
+            let prev_id = previous_superseded_plan_id(db, session_id, &proposal.plan_id);
+            let now = Utc::now().to_rfc3339();
+            let tx = db.unchecked_transaction().ok()?;
+            tx.execute(
+                "UPDATE auto_plan_proposals
+                 SET summary=?2, steps_json=?3, verification_checklist_json=?4,
+                     goal_spec_json=?5, status='pending', updated_at=?6
+                 WHERE plan_id=?1",
+                params![
+                    proposal.plan_id,
+                    proposal.summary,
+                    steps_json,
+                    checklist_json,
+                    goal_spec_json,
+                    now,
+                ],
+            )
+            .ok()?;
+            set_session_state(
+                &tx,
+                session_id,
+                AutoRunState::AwaitingPlanApproval,
+                Some(false),
+            )
+            .ok()?;
+            let event = record_plan_proposed_event(
+                &tx,
+                session_id,
+                &meta.harness,
+                &proposal,
+                prev_id.as_deref(),
+                row.feedback.as_deref(),
+            )
+            .ok()?;
+            tx.commit().ok()?;
+            Some(event)
+        }
+        Err(reason) => fail_planning_turn(db, session_id, &reason).ok().flatten(),
+    }
+}
+
+/// Publish `auto.plan_failed` when a planning turn failed to reach the provider.
+pub fn fail_undelivered_planning(core: &Arc<BridgeCore>, session_id: &str, error: &str) {
+    let event = core
+        .try_db()
+        .ok()
+        .and_then(|db| fail_planning_turn(&db, session_id, error).ok().flatten());
+    if let Some(event) = event {
+        publish_events(core, vec![event]);
+    }
+}
+
 /// Settle the run a host turn belonged to, if it settles one. Called by the
 /// live turn handler with the database guard held; the caller publishes the
 /// returned event and releases `sleep_guard` once the guard is dropped.
@@ -1979,7 +2878,8 @@ pub fn settle_host_turn(
         })
 }
 
-/// Fail every Auto run left `running` or `verifying` by a previous process.
+/// Fail every Auto run left `running` or `verifying` (or any in-flight
+/// `planning` proposal) by a previous process.
 /// `is_live` names sessions something in this process still drives.
 pub fn fail_interrupted_runs(
     db: &Connection,
@@ -2003,6 +2903,18 @@ pub fn fail_interrupted_runs(
             None,
         )?);
     }
+    let planning_ids: Vec<String> = db
+        .prepare(
+            "SELECT DISTINCT s.id FROM sessions s
+             JOIN auto_plan_proposals p ON p.session_id = s.id
+             WHERE s.auto_mode=1 AND s.auto_run_state='planning' AND p.status='planning'
+             ORDER BY s.id",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    for id in planning_ids.iter().filter(|id| !is_live(id)) {
+        events.extend(fail_planning_turn(db, id, INTERRUPTED_AT_CLOSE)?);
+    }
     Ok(events)
 }
 
@@ -2016,11 +2928,25 @@ fn run_in_progress(db: &Connection, session_id: &str) -> bool {
     })
 }
 
-/// A person's Stop on a chat whose Auto run is going cancels the run. Called
-/// once the stop holds the session, before it interrupts the provider, so the
-/// error frames the interrupt provokes find the run already cancelled and can
-/// never mark it failed.
+/// A person's Stop on a chat whose Auto run is going cancels the run (or marks
+/// an in-flight planning turn failed/retryable while keeping `planning`).
+/// Called once the stop holds the session, before it interrupts the provider,
+/// so the error frames the interrupt provokes cannot mark it failed twice.
 pub fn cancel_on_user_stop(core: &Arc<BridgeCore>, session_id: &str) {
+    let planning_failed = {
+        let Ok(db) = core.try_db() else { return };
+        if run_in_progress(&db, session_id) {
+            None
+        } else {
+            fail_planning_turn(&db, session_id, PLANNING_STOPPED)
+                .ok()
+                .flatten()
+        }
+    };
+    if let Some(event) = planning_failed {
+        publish_events(core, vec![event]);
+        return;
+    }
     let cancelled = {
         let Ok(db) = core.try_db() else { return };
         if !run_in_progress(&db, session_id) {
@@ -2038,9 +2964,9 @@ pub fn cancel_on_user_stop(core: &Arc<BridgeCore>, session_id: &str) {
     }
 }
 
-/// Start a fresh `Planning` Auto chat immediately or resume a terminal
-/// (`Completed`, `Failed`, `Cancelled`) Auto chat when a message is about to
-/// reach the provider. Holds `sleep_guard` until the turn settles or stops.
+/// Resume a terminal (`Completed`, `Failed`, `Cancelled`) Auto chat when a
+/// follow-up message is about to reach the provider. Holds `sleep_guard` until
+/// the turn settles or stops.
 pub fn resume_for_follow_up(core: &Arc<BridgeCore>, session_id: &str) -> Result<bool, BridgeError> {
     let entered = {
         let db = core.try_db()?;
@@ -2792,8 +3718,21 @@ mod tests {
         assert!(session_prompt_section(&db, "s-normal").is_none());
 
         insert_session(&db, "s-auto", "direct", true);
-        let section = session_prompt_section(&db, "s-auto").expect("auto prompt section");
-        assert!(section.contains("unattended"));
+        // Planning phase gets read-only planning instructions with the auto-plan contract.
+        let planning_section =
+            session_prompt_section(&db, "s-auto").expect("auto planning prompt section");
+        assert!(planning_section.contains("auto-plan"));
+        assert!(planning_section.to_lowercase().contains("read-only"));
+
+        // Running phase gets unattended execution instructions.
+        db.execute(
+            "UPDATE sessions SET auto_run_state='running', auto_non_interactive=1 WHERE id='s-auto'",
+            [],
+        )
+        .unwrap();
+        let running_section =
+            session_prompt_section(&db, "s-auto").expect("auto execution prompt section");
+        assert!(running_section.contains("unattended"));
     }
 
     #[test]
@@ -2807,11 +3746,20 @@ mod tests {
         )
         .unwrap();
 
-        // Still in Planning -> not active yet.
+        // Still in Planning -> not active yet, and enter_running_state must not bypass approval.
         assert!(!is_non_interactive_in_ancestry(&db, "root-auto").unwrap());
         assert!(!is_non_interactive_in_ancestry(&db, "worker-1").unwrap());
+        assert!(!enter_running_state(&db, "root-auto").unwrap());
 
-        assert!(enter_running_state(&db, "root-auto").unwrap());
+        // Propose & approve moves to Running and enables non-interactive ancestry.
+        let proposed = submit_goal_or_revision(&db, "root-auto", "Ship feature").unwrap();
+        let plan_id = match proposed {
+            AutoSubmitOutcome::Handled { proposal, .. } => proposal.plan_id,
+            AutoSubmitOutcome::Passthrough(_) | AutoSubmitOutcome::NotAuto => {
+                panic!("expected proposal")
+            }
+        };
+        approve_plan(&db, "root-auto", &plan_id).unwrap();
         assert!(is_non_interactive_in_ancestry(&db, "root-auto").unwrap());
         assert!(is_non_interactive_in_ancestry(&db, "worker-1").unwrap());
 
@@ -2822,23 +3770,26 @@ mod tests {
     }
 
     #[test]
-    fn launch_with_full_access_and_enter_running_state_respect_legacy_gate() {
+    fn launch_with_full_access_and_enter_running_state_respect_planning_gate() {
         let (_dir, db) = test_db();
         insert_session(&db, "s-normal", "direct", false);
         assert!(!launch_with_full_access(&db, "s-normal").unwrap());
         assert!(!enter_running_state(&db, "s-normal").unwrap());
 
         insert_session(&db, "s-auto", "direct", true);
-        assert!(launch_with_full_access(&db, "s-auto").unwrap());
-
-        // Legacy awaiting_plan_approval pauses full-access launch and direct entry.
-        submit_goal_or_revision(&db, "s-auto", "Legacy plan").unwrap();
+        // Planning never launches with Full access or bypasses the plan approval gate.
         assert!(!launch_with_full_access(&db, "s-auto").unwrap());
         assert!(!enter_running_state(&db, "s-auto").unwrap());
+        assert!(is_planning_phase(&db, "s-auto"));
 
-        // Fresh/terminal states enter Running directly with auto_non_interactive = true.
+        // AwaitingPlanApproval also stays read-only and blocks direct entry.
+        submit_goal_or_revision(&db, "s-auto", "Draft plan").unwrap();
+        assert!(!launch_with_full_access(&db, "s-auto").unwrap());
+        assert!(!enter_running_state(&db, "s-auto").unwrap());
+        assert!(is_planning_phase(&db, "s-auto"));
+
+        // Terminal states (already approved once) allow Full launch and follow-up resume.
         for start in [
-            AutoRunState::Planning,
             AutoRunState::Completed,
             AutoRunState::Failed,
             AutoRunState::Cancelled,
@@ -2848,6 +3799,7 @@ mod tests {
                 [state_to_storage(start)],
             )
             .unwrap();
+            assert!(!is_planning_phase(&db, "s-auto"), "{start:?}");
             assert!(launch_with_full_access(&db, "s-auto").unwrap(), "{start:?}");
             assert!(enter_running_state(&db, "s-auto").unwrap(), "{start:?}");
             let session = store::session(&db, "s-auto").unwrap().unwrap();
@@ -2879,11 +3831,15 @@ mod tests {
         };
         // Prior run command should be excluded after auto.run_completed boundary.
         record_cmd(1);
-        enter_running_state(&db, "s-proof").unwrap();
+        db.execute(
+            "UPDATE sessions SET auto_run_state='running', auto_non_interactive=1 WHERE id='s-proof'",
+            [],
+        )
+        .unwrap();
         settle_turn(&db, "s-proof", TurnOutcome::Completed, None, Some("t0")).unwrap();
 
-        // Current run commands.
-        enter_running_state(&db, "s-proof").unwrap();
+        // Current run commands (resumed from Completed).
+        assert!(enter_running_state(&db, "s-proof").unwrap());
         record_cmd(0);
         record_cmd(0);
         record_cmd(2);
@@ -2891,5 +3847,218 @@ mod tests {
         let proof = collect_host_proof(&db, "s-proof");
         assert_eq!(proof.commands_passed, 2);
         assert_eq!(proof.commands_failed, 1);
+    }
+
+    #[test]
+    fn parse_model_plan_accepts_fenced_auto_plan_json_and_raw_objects() {
+        let fenced = r#"Checked `src/theme.ts` and `src/App.tsx`.
+
+```auto-plan
+{
+  "summary": "Add dark mode switch wired to localStorage",
+  "goalKind": "code_change",
+  "steps": [
+    "Add theme token helper in src/theme.ts",
+    "Render switch inside src/components/Header.tsx"
+  ],
+  "verificationChecklist": [
+    "bun run build succeeds",
+    "bunx vitest run src/theme.test.ts passes"
+  ]
+}
+```"#;
+        let parsed = parse_model_plan(
+            fenced,
+            "Add dark mode",
+            1,
+            WorkspaceSessionKind::Direct,
+            Some("plan-1".into()),
+            None,
+        )
+        .expect("valid auto-plan fence");
+        assert_eq!(parsed.plan_id, "plan-1");
+        assert_eq!(parsed.summary, "Add dark mode switch wired to localStorage");
+        assert_eq!(parsed.steps.len(), 2);
+        assert!(parsed.steps[0].contains("src/theme.ts"));
+        assert_eq!(parsed.goal_spec.goal_kind, AutoGoalKind::CodeChange);
+        assert_eq!(parsed.goal_spec.evidence.len(), 2);
+
+        // Falls back to ```json block with structured `evidence` items.
+        let json_fence = r#"```json
+{"summary":"Train baseline","goalKind":"ml_model","steps":["Prepare dataset in scripts/prep.py"],"evidence":[{"criterion":"Validation F1 >= 0.85","kinds":["metrics"]}]}
+```"#;
+        let parsed_json = parse_model_plan(
+            json_fence,
+            "Train model",
+            2,
+            WorkspaceSessionKind::Orchestrator,
+            None,
+            None,
+        )
+        .expect("valid json fence");
+        assert_eq!(parsed_json.goal_spec.goal_kind, AutoGoalKind::MlModel);
+        assert_eq!(parsed_json.goal_spec.evidence[0].criterion, "Validation F1 >= 0.85");
+
+        // Falls back to raw JSON object and picks last closed auto-plan when multiple exist.
+        let multi = "```auto-plan\n{\"summary\":\"Old\",\"steps\":[\"Old step\"],\"verificationChecklist\":[\"Old check\"]}\n```\nUpdated:\n```auto_plan\n{\"summary\":\"Final\",\"steps\":[\"Final step\"],\"verificationChecklist\":[\"Final check\"]}\n```";
+        let parsed_multi = parse_model_plan(
+            multi,
+            "Goal",
+            1,
+            WorkspaceSessionKind::Direct,
+            None,
+            None,
+        )
+        .expect("last auto_plan fence wins");
+        assert_eq!(parsed_multi.summary, "Final");
+
+        let raw = r#"{"summary":"Export CSV","steps":["Add route in src/export.rs"],"verificationChecklist":["cargo test passes"]}"#;
+        let parsed_raw =
+            parse_model_plan(raw, "Export CSV", 1, WorkspaceSessionKind::Direct, None, None)
+                .expect("raw json fallback");
+        assert_eq!(parsed_raw.summary, "Export CSV");
+    }
+
+    #[test]
+    fn parse_model_plan_rejects_malformed_or_incomplete_output() {
+        for (label, text) in [
+            ("empty", ""),
+            ("prose only", "I read the repo and think we should refactor auth."),
+            ("unclosed fence", "```auto-plan\n{\"summary\":\"x\",\"steps\":[\"a\"],\"verificationChecklist\":[\"b\"]}"),
+            ("bad json", "```auto-plan\n{not json}\n```"),
+            ("missing summary", "```auto-plan\n{\"summary\":\"  \",\"steps\":[\"a\"],\"verificationChecklist\":[\"b\"]}\n```"),
+            ("empty steps", "```auto-plan\n{\"summary\":\"Valid\",\"steps\":[],\"verificationChecklist\":[\"b\"]}\n```"),
+            ("missing checks", "```auto-plan\n{\"summary\":\"Valid\",\"steps\":[\"a\"],\"verificationChecklist\":[]}\n```"),
+        ] {
+            let err = parse_model_plan(
+                text,
+                "Goal",
+                1,
+                WorkspaceSessionKind::Direct,
+                None,
+                None,
+            );
+            assert!(err.is_err(), "{label} should fail parsing, got {err:?}");
+        }
+    }
+
+    fn seed_planning_row(db: &Connection, session_id: &str, plan_id: &str, goal: &str) {
+        let now = Utc::now().to_rfc3339();
+        let placeholder = AutoPlanProposal {
+            plan_id: plan_id.into(),
+            summary: String::new(),
+            steps: Vec::new(),
+            goal_spec: default_goal_spec(goal, AutoGoalKind::CodeChange, &[]),
+            revision: 1,
+            execution_mode: WorkspaceSessionKind::Direct,
+        };
+        let tx = db.unchecked_transaction().unwrap();
+        insert_proposal(&tx, session_id, goal, None, &placeholder, "planning", &now).unwrap();
+        record_plan_planning_event(
+            &tx,
+            session_id,
+            "codex",
+            plan_id,
+            1,
+            WorkspaceSessionKind::Direct,
+            goal,
+            None,
+            None,
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    fn record_assistant_reply(db: &Connection, session_id: &str, item_id: &str, text: &str) {
+        store::session_event(
+            db,
+            session_id,
+            &NormalizedEvent {
+                kind: "message.completed".into(),
+                item_id: Some(item_id.into()),
+                role: Some("assistant".into()),
+                status: Some("completed".into()),
+                title: None,
+                text: Some(text.into()),
+                data: json!({}),
+            },
+            &json!({}),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn settle_planning_turn_handles_success_failure_and_retry() {
+        let (_dir, db) = test_db();
+        insert_session(&db, "s-plan", "direct", true);
+        seed_planning_row(&db, "s-plan", "p-fail", "Add search");
+
+        // Missing plan JSON -> auto.plan_failed, session stays in Planning.
+        record_assistant_reply(&db, "s-plan", "m-1", "Just prose without a plan block.");
+        let clean_end = TurnEnd {
+            depth: 0,
+            turn_completed: true,
+            turn_failed: false,
+            redirected: false,
+            stop_requested: false,
+            checkpoint_turn: false,
+            prompt_control_turn: false,
+            stale_turn: false,
+        };
+        let failed_ev = settle_planning_turn(&db, "s-plan", clean_end, None)
+            .expect("should emit auto.plan_failed");
+        assert_eq!(failed_ev.kind, EVENT_PLAN_FAILED);
+        assert_eq!(
+            store::session(&db, "s-plan").unwrap().unwrap().auto_run_state,
+            Some(AutoRunState::Planning)
+        );
+
+        // Retry at same revision=1 with valid plan -> rowid DESC selects new row and moves to AwaitingPlanApproval.
+        seed_planning_row(&db, "s-plan", "p-ok", "Add search");
+        record_assistant_reply(
+            &db,
+            "s-plan",
+            "m-2",
+            "```auto-plan\n{\"summary\":\"Add trigram search\",\"steps\":[\"Update src/search.rs\"],\"verificationChecklist\":[\"cargo test search passes\"]}\n```",
+        );
+        let proposed_ev = settle_planning_turn(&db, "s-plan", clean_end, None)
+            .expect("should emit auto.plan_proposed");
+        assert_eq!(proposed_ev.kind, EVENT_PLAN_PROPOSED);
+        assert_eq!(
+            store::session(&db, "s-plan").unwrap().unwrap().auto_run_state,
+            Some(AutoRunState::AwaitingPlanApproval)
+        );
+        let latest = latest_proposal(&db, "s-plan").unwrap().unwrap();
+        assert_eq!(latest.plan_id, "p-ok");
+        assert_eq!(latest.summary, "Add trigram search");
+        assert_eq!(latest.steps, vec!["Update src/search.rs"]);
+
+        // Pure goalSpec edit (empty feedback) preserves model summary and steps synchronously.
+        let mut custom_spec = latest.goal_spec.clone();
+        custom_spec.resources.max_wall_clock_secs = 1800;
+        let edited = revise_plan_with_spec(&db, "s-plan", "p-ok", "", Some(custom_spec)).unwrap();
+        let edited_prop = edited.proposal.expect("edited proposal");
+        assert_eq!(edited_prop.revision, 2);
+        assert_eq!(edited_prop.summary, "Add trigram search");
+        assert_eq!(edited_prop.steps, vec!["Update src/search.rs"]);
+        assert_eq!(edited_prop.goal_spec.resources.max_wall_clock_secs, 1800);
+    }
+
+    #[test]
+    fn fail_interrupted_runs_fails_stale_planning_proposals() {
+        let (_dir, db) = test_db();
+        insert_session(&db, "s-interrupted", "direct", true);
+        seed_planning_row(&db, "s-interrupted", "p-stale", "Add cache");
+        let interrupted_events = fail_interrupted_runs(&db, |_| false).unwrap();
+        assert!(
+            interrupted_events
+                .iter()
+                .any(|ev| ev.session_id == "s-interrupted" && ev.kind == EVENT_PLAN_FAILED),
+            "expected auto.plan_failed for interrupted planning row"
+        );
+        assert_eq!(
+            store::session(&db, "s-interrupted").unwrap().unwrap().auto_run_state,
+            Some(AutoRunState::Planning)
+        );
     }
 }

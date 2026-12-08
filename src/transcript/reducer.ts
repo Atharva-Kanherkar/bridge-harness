@@ -49,6 +49,35 @@ export function stripWorkerResultBlocks(text: string): string {
   return kept.join("\n").trim();
 }
 
+/** Strip closed ```auto-plan / ```auto_plan fenced blocks whose content is
+ *  rendered by `AutoPlanCard`. Unclosed fences stay visible so streaming or
+ *  malformed output is never silently swallowed. */
+export function stripAutoPlanBlocks(text: string): string {
+  const lines = text.split("\n");
+  const kept: string[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    const trimmed = lines[index].trimStart();
+    const fence = trimmed.match(/^(`{3,})\s*(.*)$/);
+    const tag = fence ? fence[2].trim().toLowerCase() : "";
+    if (fence && (tag === "auto-plan" || tag === "auto_plan")) {
+      const closeLen = fence[1].length;
+      const closing = lines.findIndex((line, candidate) => {
+        if (candidate <= index) return false;
+        const closeMatch = line.trimStart().match(/^(`{3,})\s*$/);
+        return closeMatch !== null && closeMatch[1].length >= closeLen;
+      });
+      if (closing >= 0) {
+        index = closing + 1;
+        continue;
+      }
+    }
+    kept.push(lines[index]);
+    index += 1;
+  }
+  return kept.join("\n").trim();
+}
+
 class StreamingCandidates {
   private nodes = new Map<ConversationItem, { previous?: ConversationItem; next?: ConversationItem }>();
   private tail?: ConversationItem;
@@ -165,7 +194,7 @@ export function reduceTranscript(events: TranscriptEvent[]): ConversationItem[] 
     .filter(item => !answeredByCard.has(item))
     .filter(item => item.type !== "message" || !fold.internal.has(item))
     .map(item => item.type === "message"
-      ? { ...item, text: stripBridgeFences(stripWorkerResultBlocks(item.text)) }
+      ? { ...item, text: stripBridgeFences(stripAutoPlanBlocks(stripWorkerResultBlocks(item.text))) }
       : item)
     .filter(item => item.type !== "reasoning" || item.text.trim().length > 0)
     .filter(item => item.type !== "message" || item.text.trim().length > 0);
@@ -351,6 +380,53 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
       return;
     }
 
+    case "auto.plan_planning": {
+      if (event.previousPlanId) {
+        const previous = fold.items.get(`auto-plan:${event.previousPlanId}`);
+        if (previous && previous.status === "pending") {
+          previous.status = "superseded";
+        }
+      }
+      const key = `auto-plan:${event.planId}`;
+      for (const [candidateKey, candidate] of fold.items) {
+        if (candidateKey !== key && candidate.type === "auto-plan" && candidate.status === "planning") {
+          fold.items.delete(candidateKey);
+        }
+      }
+      const held = fold.items.get(key);
+      if (held && held.status !== "planning") return;
+      const item = held ?? place(fold, {
+        key,
+        itemId: key,
+        type: "auto-plan",
+        eventId: envelope.eventId,
+        text: event.text,
+        status: "planning",
+        data: {},
+        sequence: envelope.sequence,
+        entryId: envelope.entryId,
+        identity: key,
+      });
+      item.itemId = key;
+      item.eventId = envelope.eventId;
+      item.title = event.title;
+      item.text = event.text;
+      item.status = "planning";
+      item.data = {
+        ...item.data,
+        planId: event.planId,
+        previousPlanId: event.previousPlanId,
+        summary: event.text,
+        goal: event.goal,
+        feedback: event.feedback,
+        steps: [],
+        verificationChecklist: [],
+        revision: event.revision,
+        executionMode: event.executionMode,
+      };
+      return;
+    }
+
     case "auto.plan_proposed": {
       if (event.previousPlanId) {
         const previous = fold.items.get(`auto-plan:${event.previousPlanId}`);
@@ -359,7 +435,13 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
         }
       }
       const key = `auto-plan:${event.planId}`;
+      for (const [candidateKey, candidate] of fold.items) {
+        if (candidateKey !== key && candidate.type === "auto-plan" && candidate.status === "planning") {
+          fold.items.delete(candidateKey);
+        }
+      }
       const held = fold.items.get(key);
+      const wasPlanning = held?.status === "planning";
       const item = held ?? place(fold, {
         key,
         itemId: key,
@@ -375,8 +457,12 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
       item.eventId = envelope.eventId;
       item.title = event.title;
       item.text = event.summary;
+      if (wasPlanning) {
+        item.sequence = envelope.sequence;
+        item.entryId = envelope.entryId;
+      }
       // Preserve a terminal status if a later settlement already ran on this plan.
-      if (!held || item.status === "pending") item.status = event.status;
+      if (!held || wasPlanning || item.status === "pending") item.status = event.status;
       item.data = {
         ...item.data,
         planId: event.planId,
@@ -388,6 +474,51 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
         revision: event.revision,
         executionMode: event.executionMode,
         feedback: event.feedback,
+        error: undefined,
+      };
+      return;
+    }
+
+    case "auto.plan_failed": {
+      const key = `auto-plan:${event.planId}`;
+      for (const [candidateKey, candidate] of fold.items) {
+        if (candidateKey !== key && candidate.type === "auto-plan" && candidate.status === "planning") {
+          fold.items.delete(candidateKey);
+        }
+      }
+      const held = fold.items.get(key);
+      if (held && held.status !== "planning" && held.status !== "failed") return;
+      const item = held ?? place(fold, {
+        key,
+        itemId: key,
+        type: "auto-plan",
+        eventId: envelope.eventId,
+        text: event.text,
+        status: "failed",
+        data: {},
+        sequence: envelope.sequence,
+        entryId: envelope.entryId,
+        identity: key,
+      });
+      item.itemId = key;
+      item.eventId = envelope.eventId;
+      item.title = event.title;
+      item.text = event.text;
+      item.sequence = envelope.sequence;
+      item.entryId = envelope.entryId;
+      item.status = "failed";
+      item.data = {
+        ...item.data,
+        planId: event.planId,
+        previousPlanId: event.previousPlanId,
+        summary: event.text,
+        error: event.error,
+        goal: event.goal,
+        feedback: event.feedback,
+        steps: [],
+        verificationChecklist: [],
+        revision: event.revision,
+        executionMode: event.executionMode,
       };
       return;
     }
@@ -427,14 +558,14 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
 
     case "auto.run_cancelled": {
       const target = event.planId ? fold.items.get(`auto-plan:${event.planId}`) : undefined;
-      if (target && target.status === "pending") {
+      if (target && (target.status === "pending" || target.status === "planning")) {
         target.eventId = envelope.eventId;
         target.status = "cancelled";
         return;
       }
       let settled = false;
       for (const candidate of fold.items.values()) {
-        if (candidate.type === "auto-plan" && candidate.status === "pending") {
+        if (candidate.type === "auto-plan" && (candidate.status === "pending" || candidate.status === "planning")) {
           candidate.eventId = envelope.eventId;
           candidate.status = "cancelled";
           settled = true;

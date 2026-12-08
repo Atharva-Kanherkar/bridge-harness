@@ -64,6 +64,7 @@ struct Fixture {
     size: Size,
     script: Shared,
     reader: Arc<Mutex<Option<ReaderControl>>>,
+    write_modes: Arc<Mutex<Vec<Option<crate::delegation::WriteMode>>>>,
     _scratch: tempfile::TempDir,
 }
 
@@ -88,12 +89,14 @@ impl Fixture {
 
         let script = Shared::default();
         let reader = Arc::new(Mutex::new(None));
+        let write_modes = Arc::new(Mutex::new(Vec::new()));
         let adapter = BenchmarkAdapter {
             live: Live {
                 id: "codex",
                 script: script.clone(),
             },
             reader: reader.clone(),
+            write_modes: write_modes.clone(),
         };
         let mut registry = AdapterRegistry::empty();
         registry.register(Box::new(adapter))?;
@@ -104,6 +107,7 @@ impl Fixture {
             size,
             script,
             reader,
+            write_modes,
             _scratch: scratch,
         })
     }
@@ -339,6 +343,7 @@ impl Fixture {
 struct BenchmarkAdapter {
     live: Live,
     reader: Arc<Mutex<Option<ReaderControl>>>,
+    write_modes: Arc<Mutex<Vec<Option<crate::delegation::WriteMode>>>>,
 }
 
 impl HarnessAdapter for BenchmarkAdapter {
@@ -351,6 +356,7 @@ impl HarnessAdapter for BenchmarkAdapter {
     }
 
     fn start(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+        let recorded_mode = request.write_mode;
         let mut started = self.live.start(request)?;
         let (close, wait_for_close) = mpsc::channel();
         let (ack, exited) = mpsc::channel();
@@ -360,6 +366,7 @@ impl HarnessAdapter for BenchmarkAdapter {
                 "the preceding benchmark reader is still open".into(),
             ));
         }
+        lock(&self.write_modes)?.push(recorded_mode);
         started.reader = Box::new(BufReader::new(BenchmarkReader {
             wait_for_close,
             ack,

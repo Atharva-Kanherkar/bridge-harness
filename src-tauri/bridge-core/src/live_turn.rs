@@ -1405,7 +1405,11 @@ pub fn start_session(
         )?
     };
     let dispatch_id = launch_plan.adapter_id.as_str();
-    let root_write_mode = crate::chat_defaults::root_write_mode(&state.db.lock().unwrap(), &session_id)?;
+    let root_write_mode = clamp_root_write_mode(
+        &state.adapter_registry,
+        dispatch_id,
+        crate::chat_defaults::root_write_mode(&state.db.lock().unwrap(), &session_id)?,
+    );
     // A new session has no row yet. The insert below writes it with no parent
     // and no worker runtime, so it is a top-level chat.
     // For an existing row, read its current state again for the launch settings.
@@ -2064,7 +2068,9 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     let root_write_mode = if is_workflow {
         crate::workflow_run::write_mode_for_session(&state.db.lock().unwrap(), &session_id)?
     } else {
-        crate::chat_defaults::root_write_mode(&state.db.lock().unwrap(), &session_id)?
+        let mode =
+            crate::chat_defaults::root_write_mode(&state.db.lock().unwrap(), &session_id)?;
+        clamp_root_write_mode(&state.adapter_registry, &dispatch_id, mode)
     };
     // Read the current row again for the launch settings after the workspace lock.
     let interactive = !is_workflow && crate::chat_defaults::is_top_level_chat(&state.db.lock().unwrap(), &session_id)?;
@@ -3094,7 +3100,7 @@ fn spawn_reader_thread(
         // Hold the database guard from generation check through all session
         // mutations. A replacement launch either invalidates this generation
         // first, or waits and then overwrites this launch's terminal state.
-        let (workspace, auto_run_failed) = {
+        let (workspace, auto_run_failed, auto_plan_failed) = {
             let db = state.db.lock().unwrap();
             let is_current_launch = reader_launch_is_current(
                 &db,
@@ -3132,6 +3138,7 @@ fn spawn_reader_thread(
             // Workers and chats alike: their provider children ended with them.
             let _ = crate::harness_subagents::interrupt_children(&db, &session_id);
             let mut auto_run_failed = None;
+            let mut auto_plan_failed = None;
             if !is_worker {
                 stop_direct_session_after_reader_exit(&db, &session_id);
                 // The process ended under a run nobody stopped: no turn end
@@ -3145,12 +3152,23 @@ fn spawn_reader_thread(
                         None,
                     )
                     .unwrap_or(None);
+                    if auto_run_failed.is_none() {
+                        auto_plan_failed = crate::auto_run::fail_planning_turn(
+                            &db,
+                            &session_id,
+                            crate::auto_run::HARNESS_EXITED,
+                        )
+                        .unwrap_or(None);
+                    }
                 }
             }
-            (workspace, auto_run_failed)
+            (workspace, auto_run_failed, auto_plan_failed)
         };
         if let Some(event) = auto_run_failed {
             core.sleep_guard.release(&session_id);
+            core.events.publish(CoreEvent::Agent(event));
+        }
+        if let Some(event) = auto_plan_failed {
             core.events.publish(CoreEvent::Agent(event));
         }
         cleanup_reader_state(
@@ -3480,8 +3498,9 @@ fn handle_agent_value_timed(
     let mut finish_checkpointing = false;
     let mut finish_requested_shutdown = false;
     let mut recover_compaction = false;
-    // The Auto run this turn's end settled, published once the guard drops.
+    // The Auto run or planning turn this turn's end settled, published once the guard drops.
     let mut auto_run_settled = None;
+    let mut auto_plan_settled = None;
     let bridge_state_changed;
 
     {
@@ -4608,23 +4627,32 @@ fn handle_agent_value_timed(
             if let Ok(memory) = crate::memory_model::resolve(&db, &state.adapter_registry) {
                 let _ = crate::memory_extraction::enqueue_after_turn(&db, session_id, &memory, chrono::Utc::now());
             }
+            let turn_end = crate::auto_run::TurnEnd {
+                depth: own_depth,
+                turn_completed,
+                turn_failed,
+                redirected,
+                stop_requested: stop_swallowed
+                    || state.user_stop_requested.lock().unwrap().contains(session_id),
+                checkpoint_turn: checkpoint_turn_active || checkpoint_response_seen,
+                prompt_control_turn: prompt_control_turn || completes_prompt_control,
+                stale_turn,
+            };
             auto_run_settled = crate::auto_run::settle_host_turn(
                 &db,
                 session_id,
-                crate::auto_run::TurnEnd {
-                    depth: own_depth,
-                    turn_completed,
-                    turn_failed,
-                    redirected,
-                    stop_requested: stop_swallowed
-                        || state.user_stop_requested.lock().unwrap().contains(session_id),
-                    checkpoint_turn: checkpoint_turn_active || checkpoint_response_seen,
-                    prompt_control_turn: prompt_control_turn || completes_prompt_control,
-                    stale_turn,
-                },
+                turn_end,
                 provider_error.as_deref(),
                 observed_turn_id.as_deref(),
             );
+            if auto_run_settled.is_none() {
+                auto_plan_settled = crate::auto_run::settle_planning_turn(
+                    &db,
+                    session_id,
+                    turn_end,
+                    provider_error.as_deref(),
+                );
+            }
         }
         early_receipt = state.early_compaction.receipt(
             &crate::early_compaction::Frame {
@@ -4648,6 +4676,10 @@ fn handle_agent_value_timed(
     if let Some(event) = auto_run_settled {
         state.sleep_guard.release(session_id);
         crate::auto::host_delivery::spawn_if_completed(core, session_id, &event);
+        state.events.publish(CoreEvent::Agent(event));
+        state.events.publish(CoreEvent::StateChanged);
+    }
+    if let Some(event) = auto_plan_settled {
         state.events.publish(CoreEvent::Agent(event));
         state.events.publish(CoreEvent::StateChanged);
     }
@@ -7807,7 +7839,29 @@ fn permission_command_text(event: &agent::NormalizedEvent) -> Option<&str> {
     .or(event.title.as_deref())
 }
 
+/// Downgrades `WriteMode::ReadOnly` to `WriteMode::Shared` only for adapters
+/// whose host capabilities do not support `SandboxMode::ReadOnly` (such as ACP
+/// and Cursor), so Auto planning turns can still launch while permission
+/// auto-approval remains disabled during planning.
+pub(crate) fn clamp_root_write_mode(
+    registry: &crate::adapters::AdapterRegistry,
+    dispatch_id: &str,
+    mode: Option<crate::delegation::WriteMode>,
+) -> Option<crate::delegation::WriteMode> {
+    if mode == Some(crate::delegation::WriteMode::ReadOnly)
+        && registry
+            .host_capabilities(dispatch_id)
+            .is_some_and(|caps| !caps.supports_sandbox(crate::model::SandboxMode::ReadOnly))
+    {
+        return Some(crate::delegation::WriteMode::Shared);
+    }
+    mode
+}
+
 fn should_auto_approve_permission(db: &Connection, session_id: &str, event: &agent::NormalizedEvent) -> bool {
+    if crate::auto_run::is_planning_phase(db, session_id) {
+        return false;
+    }
     // Chat Full access never reaches a workflow run: its writes are outward
     // effects, decided by `workflow_run::permission_decision` or a person.
     let base_allowed = event.kind == "permission.requested"
@@ -11870,6 +11924,35 @@ fn chat_stall_deadline(db: &Connection, session_id: &str) -> Option<u64> {
     })
 }
 
+/// Settle an active Auto run or fail an in-flight Auto planning turn when a
+/// stalled chat turn is interrupted synthetically. Returns `true` when an
+/// approved running Auto run settled (so the caller releases `sleep_guard`).
+fn settle_stalled_auto_state(
+    db: &rusqlite::Connection,
+    session_id: &str,
+    error_text: Option<&str>,
+    stored: &mut Vec<AgentEvent>,
+) -> bool {
+    if let Ok(Some(settled)) = crate::auto_run::settle_turn(
+        db,
+        session_id,
+        crate::auto_run::TurnOutcome::Failed,
+        error_text,
+        None,
+    ) {
+        stored.push(settled);
+        return true;
+    }
+    if let Ok(Some(failed)) = crate::auto_run::fail_planning_turn(
+        db,
+        session_id,
+        error_text.unwrap_or("The planning turn stalled."),
+    ) {
+        stored.push(failed);
+    }
+    false
+}
+
 /// Resolve a wedged chat turn: interrupt the provider, record one error and
 /// a failed turn boundary, and return the session to `ready` with its adapter
 /// intact so the next message needs no restart.
@@ -11957,19 +12040,7 @@ fn fail_stalled_chat_turn(core: &Arc<BridgeCore>, session_id: &str, deadline: u6
             session_id,
             &format!("no output for {deadline}s; interrupted={interrupted}"),
         );
-        // The provider's own end of this turn is swallowed as the stop's
-        // fallout, so this synthetic end is the one that settles an Auto run.
-        let mut settled_auto_run = false;
-        if let Ok(Some(settled)) = crate::auto_run::settle_turn(
-            &db,
-            session_id,
-            crate::auto_run::TurnOutcome::Failed,
-            error.text.as_deref(),
-            None,
-        ) {
-            settled_auto_run = true;
-            stored.push(settled);
-        }
+        let settled_auto_run = settle_stalled_auto_state(&db, session_id, error.text.as_deref(), &mut stored);
         (stored, settled_auto_run)
     };
     if settled_auto_run {
@@ -13612,6 +13683,15 @@ fn fail_resumed_run(
     failure.error
 }
 
+fn wrap_planning_input(core: &Arc<BridgeCore>, session_id: &str, prepared: &mut PreparedInput) {
+    let wrapped = core.db.lock().ok().and_then(|db| {
+        crate::auto_run::planning_turn_provider_text(&db, session_id, &prepared.provider_text)
+    });
+    if let Some(provider_text) = wrapped {
+        prepared.provider_text = provider_text;
+    }
+}
+
 fn submit_input_internal(
     core: &Arc<BridgeCore>,
     session_id: String,
@@ -13630,9 +13710,8 @@ fn submit_input_internal(
     if text.trim().is_empty() && attachments.is_empty() {
         return Err(BridgeError::Invalid("Message cannot be empty".into()));
     }
-    // Auto mode chats produce or revise a persisted plan card without booting
-    // a provider runtime, running mutating tools, or launching a sandbox until
-    // the human clicks Approve & Run.
+    // Auto mode chats refuse attachments before approval and route messages
+    // sent while awaiting approval into a fresh read-only model revision turn.
     if crate::auto_run::handle_submit_input(core, &session_id, &text, !attachments.is_empty())? {
         return Ok(wire::SubmitInputResult {
             disposition: wire::InputDisposition::StartedNewTurn,
@@ -13755,7 +13834,7 @@ fn submit_input_internal(
     // asked something mid-run will otherwise answer in prose and never emit its
     // envelope, so the reminder travels with the provider text while the
     // transcript keeps showing exactly what the person typed.
-    let prepared = match worker.as_ref() {
+    let mut prepared = match worker.as_ref() {
         Some(_) => PreparedInput {
             provider_text: worker_steer_envelope(&prepared.provider_text),
             ..prepared
@@ -13772,14 +13851,42 @@ fn submit_input_internal(
             // Only a message about to reach the provider resumes a completed
             // Auto run. Queued input resumes it when the drain delivers it.
             let resumed_auto_run = crate::auto_run::resume_for_follow_up(core, &session_id)?;
-            deliver_prepared_input(core, &session_id, &prepared, DeliveryMode::Submitted)
-                .map_err(|failure| fail_resumed_run(core, &session_id, resumed_auto_run, failure))?;
+            let started_planning =
+                crate::auto_run::begin_planning_turn(core, &session_id, &prepared.display_text)?;
+            if started_planning {
+                wrap_planning_input(core, &session_id, &mut prepared);
+            }
+            deliver_prepared_input(core, &session_id, &prepared, DeliveryMode::Submitted).map_err(
+                |failure| {
+                    if started_planning && !failure.accepted {
+                        crate::auto_run::fail_undelivered_planning(
+                            core,
+                            &session_id,
+                            &failure.error.to_string(),
+                        );
+                    }
+                    fail_resumed_run(core, &session_id, resumed_auto_run, failure)
+                },
+            )?;
         }
         session_input::InputRoute::Steer => {
             await_acknowledged_turn(core, &session_id);
             let resumed_auto_run = crate::auto_run::resume_for_follow_up(core, &session_id)?;
+            let original_provider_text = prepared.provider_text.clone();
+            let started_planning =
+                crate::auto_run::begin_planning_turn(core, &session_id, &prepared.display_text)?;
+            if started_planning {
+                wrap_planning_input(core, &session_id, &mut prepared);
+            }
             match deliver_prepared_input(core, &session_id, &prepared, DeliveryMode::Steered)
-                .map_err(|failure| fail_resumed_run(core, &session_id, resumed_auto_run && !matches!(failure.error, BridgeError::Invalid(_)), failure))
+                .map_err(|failure| {
+                    fail_resumed_run(
+                        core,
+                        &session_id,
+                        resumed_auto_run && !matches!(failure.error, BridgeError::Invalid(_)),
+                        failure,
+                    )
+                })
             {
                 Ok(()) => {
                     let db = state.db.lock().unwrap();
@@ -13797,6 +13904,7 @@ fn submit_input_internal(
                 // native steering. A worker is never interrupted, so its
                 // guidance waits for the boundary. Images cannot be held.
                 Err(BridgeError::Invalid(_)) if prepared.images.is_empty() => {
+                    prepared.provider_text = original_provider_text;
                     let redirect = session_input::interrupts_active_turn(worker.is_some(), turn_active, checkpointing);
                     let queued = hold_input(core, &session_id, &prepared, true, redirect)?;
                     if redirect {
@@ -14190,7 +14298,7 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
     if !claimed {
         return false;
     }
-    let prepared = PreparedInput {
+    let mut prepared = PreparedInput {
         display_text: queued.display_text.clone(),
         provider_text: queued.provider_text.clone(),
         // Policy already ran at submission time; the queued row is the result.
@@ -14203,6 +14311,11 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
     // A follow-up queued behind the turn that completed an Auto run resumes
     // it, as a direct send would, so the turn it starts settles the run again.
     let _ = crate::auto_run::resume_for_follow_up(core, session_id);
+    let started_planning = crate::auto_run::begin_planning_turn(core, session_id, &prepared.display_text)
+        .unwrap_or(false);
+    if started_planning {
+        wrap_planning_input(core, session_id, &mut prepared);
+    }
     match deliver_prepared_input(core, session_id, &prepared, DeliveryMode::QueuedDelivery) {
         Ok(()) => {
             let db = state.db.lock().unwrap();
@@ -14235,7 +14348,11 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
             // follow-up it resumed for, or the steer a redirect ended the
             // last turn for.
             if !accepted {
-                crate::auto_run::fail_undelivered_follow_up(core, session_id, &error.to_string());
+                if started_planning {
+                    crate::auto_run::fail_undelivered_planning(core, session_id, &error.to_string());
+                } else {
+                    crate::auto_run::fail_undelivered_follow_up(core, session_id, &error.to_string());
+                }
             }
             false
         }

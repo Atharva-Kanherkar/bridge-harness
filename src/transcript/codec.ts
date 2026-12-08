@@ -53,6 +53,23 @@ function decodeAutoPlanEvent(
   text: string,
   status: string | undefined,
 ): TranscriptEvent | null {
+  if (kind === "auto.plan_planning") {
+    const planId = stringValue(data.planId) ?? envelope.itemId?.replace(/^auto-plan:/, "") ?? `plan-${envelope.sequence || envelope.eventId}`;
+    const revision = numberValue(data.revision) ?? 1;
+    const executionMode = data.executionMode === "direct" ? "direct" : "orchestrator";
+    return {
+      type: "auto.plan_planning",
+      envelope,
+      planId,
+      previousPlanId: stringValue(data.previousPlanId),
+      title: title ?? (revision > 1 ? `Revising plan (v${revision})` : "Drafting plan"),
+      text: text || (revision > 1 ? "Revising plan from your feedback (read-only)…" : "Reading repository files to write a tailored plan (read-only)…"),
+      goal: stringValue(data.goal),
+      feedback: stringValue(data.feedback),
+      revision,
+      executionMode,
+    };
+  }
   if (kind === "auto.plan_proposed") {
     const planId = stringValue(data.planId) ?? envelope.itemId?.replace(/^auto-plan:/, "") ?? `plan-${envelope.sequence || envelope.eventId}`;
     const revision = numberValue(data.revision) ?? 1;
@@ -75,6 +92,25 @@ function decodeAutoPlanEvent(
       executionMode,
       feedback: stringValue(data.feedback),
       status: status ?? "pending",
+    };
+  }
+  if (kind === "auto.plan_failed") {
+    const planId = stringValue(data.planId) ?? envelope.itemId?.replace(/^auto-plan:/, "") ?? `plan-${envelope.sequence || envelope.eventId}`;
+    const revision = numberValue(data.revision) ?? 1;
+    const executionMode = data.executionMode === "direct" ? "direct" : "orchestrator";
+    const error = stringValue(data.error) ?? (text || "Planning did not produce a valid plan.");
+    return {
+      type: "auto.plan_failed",
+      envelope,
+      planId,
+      previousPlanId: stringValue(data.previousPlanId),
+      title: title ?? "Plan failed",
+      text: text || error,
+      error,
+      goal: stringValue(data.goal),
+      feedback: stringValue(data.feedback),
+      revision,
+      executionMode,
     };
   }
   if (kind === "auto.plan_approved") {

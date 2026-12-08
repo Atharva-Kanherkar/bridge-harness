@@ -4809,17 +4809,31 @@ export const bridgeApi = {
       emitState();
       return { disposition: "steeredActiveTurn", interceptions: [] };
     }
-    if (session.autoMode && session.autoRunState === "awaiting_plan_approval") {
-      const prev = mockAutoPlans.get(sessionId);
-      const revision = (prev?.revision ?? 0) + 1;
+    if (session.autoMode && (session.autoRunState === "planning" || session.autoRunState === "awaiting_plan_approval" || !session.autoRunState)) {
+      if (images.length > 0) {
+        throw new Error("An Auto plan is written from text. Remove the attachments, or attach them after the plan is approved.");
+      }
+      const prev = session.autoRunState === "awaiting_plan_approval" ? mockAutoPlans.get(sessionId) : undefined;
+      const goal = prev ? prev.summary : text.trim();
+      const revision = prev ? prev.revision + 1 : 1;
       const executionMode: WorkspaceSessionKind = session.kind === "direct" ? "direct" : "orchestrator";
+      const planId = `mock-plan-${nextEventId}`;
+      const trimmed = text.trim();
       const proposal: AutoPlanProposal = {
-        planId: `mock-plan-${nextEventId}`,
-        summary: prev ? `${prev.summary} (updated)` : text.trim(),
+        planId,
+        summary: prev ? `Revised plan for "${goal}": ${trimmed}` : trimmed,
         steps: executionMode === "direct"
-          ? ["Inspect the repository with the selected harness", "Implement the change and self-review", "Run automated verification and collect proof"]
-          : ["Inspect the repository and break down tasks", "Delegate build, review, and QA to available Bridge subagents", "Aggregate verification checks and collect proof"],
-        goalSpec: {
+          ? [
+              `Inspect repository files related to "${trimmed}"`,
+              `Implement "${trimmed}" with minimal scoped edits and self-review`,
+              `Run automated verification for "${trimmed}" and collect proof`,
+            ]
+          : [
+              `Inspect repository areas relevant to "${trimmed}" and break down tasks`,
+              `Delegate implementation and review of "${trimmed}" to Bridge subagents`,
+              `Run automated checks for "${trimmed}" and collect proof`,
+            ],
+        goalSpec: prev?.goalSpec ?? {
           goalKind: "code_change",
           deliverables: [{ id: "task-branch", kind: "branch", inGit: true }],
           evidence: [
@@ -4835,13 +4849,21 @@ export const bridgeApi = {
       mockAutoPlans.set(sessionId, proposal);
       session.autoRunState = "awaiting_plan_approval";
       appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text });
+      appendAgent(sessionId, "auto.plan_planning", {
+        itemId: `auto-plan:${planId}`,
+        role: "assistant",
+        title: revision > 1 ? `Revising plan (v${revision})` : "Drafting plan",
+        status: "planning",
+        text: revision > 1 ? "Revising plan from your feedback (read-only)…" : "Reading repository files to write a tailored plan (read-only)…",
+        data: { planId, revision, executionMode, goal, ...(prev ? { previousPlanId: prev.planId, feedback: trimmed } : {}) },
+      });
       appendAgent(sessionId, "auto.plan_proposed", {
         itemId: `auto-plan:${proposal.planId}`,
         role: "assistant",
         title: `Plan & checklist (v${revision})`,
         status: "pending",
         text: proposal.summary,
-        data: { ...proposal, ...(prev ? { previousPlanId: prev.planId, feedback: text.trim() } : {}) },
+        data: { ...proposal, verificationChecklist: proposal.goalSpec.evidence.map(e => e.criterion), ...(prev ? { previousPlanId: prev.planId, feedback: trimmed } : {}) },
       });
       emitState();
       return { disposition: "startedNewTurn", interceptions: [] };
@@ -4884,16 +4906,35 @@ export const bridgeApi = {
     if (!prev || prev.planId !== planId) throw new Error("Plan proposal is stale or missing");
     const trimmed = feedback.trim();
     if (!trimmed && !goalSpec) throw new Error("Revision feedback cannot be empty");
+    const nextPlanId = `mock-plan-${nextEventId}`;
+    const nextRevision = prev.revision + 1;
+    const nextGoalSpec = goalSpec ?? prev.goalSpec;
     const proposal: AutoPlanProposal = {
       ...prev,
-      goalSpec: goalSpec ?? prev.goalSpec,
-      planId: `mock-plan-${nextEventId}`,
-      revision: prev.revision + 1,
+      summary: trimmed ? `Updated plan (${trimmed}): ${prev.summary}` : prev.summary,
+      steps: trimmed
+        ? [
+            `Re-check repository areas affected by "${trimmed}"`,
+            `Apply revised approach: ${trimmed}`,
+            `Re-run verification checklist and capture proof`,
+          ]
+        : prev.steps,
+      goalSpec: nextGoalSpec,
+      planId: nextPlanId,
+      revision: nextRevision,
     };
     mockAutoPlans.set(sessionId, proposal);
     session.autoRunState = "awaiting_plan_approval";
     if (trimmed) {
       appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text: trimmed });
+      appendAgent(sessionId, "auto.plan_planning", {
+        itemId: `auto-plan:${nextPlanId}`,
+        role: "assistant",
+        title: `Revising plan (v${nextRevision})`,
+        status: "planning",
+        text: "Revising plan from your feedback (read-only)…",
+        data: { planId: nextPlanId, revision: nextRevision, executionMode: prev.executionMode, goal: prev.summary, previousPlanId: prev.planId, feedback: trimmed },
+      });
     }
     appendAgent(sessionId, "auto.plan_proposed", {
       itemId: `auto-plan:${proposal.planId}`,
@@ -4901,7 +4942,7 @@ export const bridgeApi = {
       title: `Plan & checklist (v${proposal.revision})`,
       status: "pending",
       text: proposal.summary,
-      data: { ...proposal, previousPlanId: prev.planId, ...(trimmed ? { feedback: trimmed } : {}) },
+      data: { ...proposal, verificationChecklist: nextGoalSpec.evidence.map(e => e.criterion), previousPlanId: prev.planId, ...(trimmed ? { feedback: trimmed } : {}) },
     });
     emitState();
     return { session: structuredClone(session), proposal: structuredClone(proposal) };

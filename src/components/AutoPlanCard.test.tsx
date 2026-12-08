@@ -489,4 +489,166 @@ describe("Auto plan transcript codec & reducer", () => {
     expect(items).toHaveLength(1);
     expect(items[0].data.goalSpec).toEqual(goalSpec);
   });
+
+  it("renders planning state with read-only note and cancel action, without approve button", async () => {
+    const onCancel = vi.fn().mockResolvedValue(undefined);
+    const item = makeItem({
+      status: "planning",
+      title: "Drafting plan",
+      text: "Reading repository files to write a tailored plan (read-only)…",
+      data: {
+        planId: "plan-draft",
+        summary: "Reading repository files to write a tailored plan (read-only)…",
+        goal: "Add timeline page",
+        steps: [],
+        verificationChecklist: [],
+        revision: 1,
+        executionMode: "direct",
+      },
+    });
+    act(() => root.render(<AutoPlanCard item={item} onApprove={vi.fn()} onCancel={onCancel} />));
+    const card = container.querySelector('[data-slot="auto-plan-card"]')!;
+    expect(card.getAttribute("data-auto-plan-status")).toBe("planning");
+    expect(card.textContent).toContain("Drafting plan…");
+    expect(card.textContent).toContain("Read-only pass");
+    expect(buttonByText("Approve & Run")).toBeUndefined();
+    await act(async () => { buttonByText("Cancel")!.click(); });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders failed state with error alert and invokes onRetry with feedback or goal", async () => {
+    const onRetry = vi.fn().mockResolvedValue(undefined);
+    const onCancel = vi.fn().mockResolvedValue(undefined);
+    const item = makeItem({
+      status: "failed",
+      title: "Plan failed",
+      text: "Missing auto-plan JSON block.",
+      data: {
+        planId: "plan-fail",
+        summary: "Missing auto-plan JSON block.",
+        error: "Missing auto-plan JSON block.",
+        goal: "Add dark mode",
+        feedback: "Use CSS tokens only",
+        steps: [],
+        verificationChecklist: [],
+        revision: 2,
+        executionMode: "direct",
+      },
+    });
+    act(() => root.render(<AutoPlanCard item={item} onRetry={onRetry} onCancel={onCancel} />));
+    const card = container.querySelector('[data-slot="auto-plan-card"]')!;
+    expect(card.getAttribute("data-auto-plan-status")).toBe("failed");
+    expect(card.textContent).toContain("Plan failed");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Missing auto-plan JSON block.");
+    await act(async () => { buttonByText("Retry")!.click(); });
+    expect(onRetry).toHaveBeenCalledWith("Use CSS tokens only");
+    await act(async () => { buttonByText("Cancel")!.click(); });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("reconciles auto.plan_planning into auto.plan_proposed at the bottom of the research turn with no duplicates and strips closed auto-plan fences", () => {
+    const items = reduceConversation([
+      live("message.completed", {
+        id: 1,
+        sequence: 1,
+        itemId: "u1",
+        role: "user",
+        status: "completed",
+        text: "Add dark mode",
+      }),
+      live("auto.plan_planning", {
+        id: 2,
+        sequence: 2,
+        itemId: "auto-plan:p1",
+        role: "assistant",
+        title: "Drafting plan",
+        status: "planning",
+        text: "Reading repository files…",
+        data: { planId: "p1", revision: 1, executionMode: "direct", goal: "Add dark mode" },
+      }),
+      live("message.completed", {
+        id: 3,
+        sequence: 3,
+        itemId: "a1",
+        role: "assistant",
+        status: "completed",
+        text: "Checked `src/theme.ts`.\n\n```auto-plan\n{\"summary\":\"Add dark mode\",\"steps\":[\"Edit src/theme.ts\"],\"verificationChecklist\":[\"bun run build\"]}\n```",
+      }),
+      live("auto.plan_proposed", {
+        id: 4,
+        sequence: 4,
+        itemId: "auto-plan:p1",
+        role: "assistant",
+        title: "Plan & checklist (v1)",
+        status: "pending",
+        text: "Add dark mode",
+        data: {
+          planId: "p1",
+          summary: "Add dark mode",
+          steps: ["Edit src/theme.ts"],
+          verificationChecklist: ["bun run build"],
+          revision: 1,
+          executionMode: "direct",
+        },
+      }),
+    ]);
+    const planCards = items.filter(entry => entry.type === "auto-plan");
+    expect(planCards).toHaveLength(1);
+    expect(planCards[0].status).toBe("pending");
+    expect(planCards[0].sequence).toBe(4);
+    // Final card sits after the assistant's research summary, with raw JSON fence stripped.
+    expect(items[items.length - 1].type).toBe("auto-plan");
+    const reply = items.find(entry => entry.type === "message" && entry.role === "assistant")!;
+    expect(reply.text).toBe("Checked `src/theme.ts`.");
+  });
+
+  it("cancels in-flight planning cards on auto.run_cancelled and settles failed planning cards", () => {
+    const failed = reduceConversation([
+      live("auto.plan_planning", {
+        id: 1,
+        sequence: 1,
+        itemId: "auto-plan:p-err",
+        role: "assistant",
+        status: "planning",
+        text: "Reading repo…",
+        data: { planId: "p-err", revision: 1, executionMode: "direct", goal: "Ship search" },
+      }),
+      live("auto.plan_failed", {
+        id: 2,
+        sequence: 2,
+        itemId: "auto-plan:p-err",
+        role: "assistant",
+        title: "Plan failed",
+        status: "failed",
+        text: "Provider error",
+        data: { planId: "p-err", revision: 1, executionMode: "direct", goal: "Ship search", error: "Provider error" },
+      }),
+    ]);
+    expect(failed).toHaveLength(1);
+    expect(failed[0].status).toBe("failed");
+    expect(failed[0].data.error).toBe("Provider error");
+
+    const cancelled = reduceConversation([
+      live("auto.plan_planning", {
+        id: 3,
+        sequence: 3,
+        itemId: "auto-plan:p-stop",
+        role: "assistant",
+        status: "planning",
+        text: "Reading repo…",
+        data: { planId: "p-stop", revision: 1, executionMode: "direct", goal: "Ship search" },
+      }),
+      live("auto.run_cancelled", {
+        id: 4,
+        sequence: 4,
+        itemId: "auto-plan:p-stop",
+        role: "system",
+        status: "cancelled",
+        text: "Cancelled",
+        data: { planId: "p-stop" },
+      }),
+    ]);
+    expect(cancelled).toHaveLength(1);
+    expect(cancelled[0].status).toBe("cancelled");
+  });
 });

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Ban, Check, CheckSquare, CircleAlert, Clock, ExternalLink, FileText, GitBranch, GitCommitHorizontal, GitPullRequest, MessageSquare, Network, PencilLine, Play, Terminal, X } from "lucide-react";
+import { Ban, Check, CheckSquare, CircleAlert, Clock, ExternalLink, FileText, GitBranch, GitCommitHorizontal, GitPullRequest, Loader2, MessageSquare, Network, PencilLine, Play, RotateCcw, Terminal, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tip } from "@/components/ui/tooltip";
@@ -30,9 +30,11 @@ export type AutoPlanCardData = {
   verificationChecklist: string[];
   revision: number;
   executionMode: WorkspaceSessionKind;
+  goal?: string;
   feedback?: string;
+  error?: string;
   nonInteractive: boolean;
-  status: "pending" | "approved" | "superseded" | "cancelled";
+  status: "planning" | "failed" | "pending" | "approved" | "superseded" | "cancelled";
   /** How the approved run ended, once it has. */
   outcome?: AutoRunOutcome;
 };
@@ -114,13 +116,15 @@ export function readAutoPlanCardData(item: ConversationItem): AutoPlanCardData {
     ? item.data.revision
     : 1;
   const executionMode: WorkspaceSessionKind = item.data.executionMode === "direct" ? "direct" : "orchestrator";
-  const feedback = typeof item.data.feedback === "string" && item.data.feedback.trim()
-    ? item.data.feedback
-    : undefined;
+  const goal = optionalText(item.data.goal);
+  const feedback = optionalText(item.data.feedback);
+  const error = optionalText(item.data.error);
   const nonInteractive = item.data.nonInteractive === true;
   const rawStatus = item.status ?? "pending";
   const status: AutoPlanCardData["status"] =
-    rawStatus === "approved" ? "approved"
+    rawStatus === "planning" ? "planning"
+    : rawStatus === "failed" ? "failed"
+    : rawStatus === "approved" ? "approved"
     : rawStatus === "superseded" ? "superseded"
     : rawStatus === "cancelled" ? "cancelled"
     : "pending";
@@ -133,7 +137,9 @@ export function readAutoPlanCardData(item: ConversationItem): AutoPlanCardData {
     verificationChecklist,
     revision,
     executionMode,
+    goal,
     feedback,
+    error,
     nonInteractive,
     status,
     outcome: readOutcome(item.data.outcome),
@@ -141,6 +147,8 @@ export function readAutoPlanCardData(item: ConversationItem): AutoPlanCardData {
 }
 
 const STATUS_LABEL: Record<AutoPlanCardData["status"], string> = {
+  planning: "Drafting plan…",
+  failed: "Plan failed",
   pending: "Awaiting approval",
   approved: "Approved · unattended",
   superseded: "Superseded",
@@ -165,24 +173,33 @@ export function AutoPlanCard({
   readOnly = false,
   onApprove,
   onRequestChanges,
+  onRetry,
   onCancel,
 }: {
   item: ConversationItem;
   readOnly?: boolean;
   onApprove?: (planId: string) => Promise<void> | void;
   onRequestChanges?: (planId: string, revision: number) => void;
+  onRetry?: (prompt: string) => Promise<void> | void;
   onCancel?: () => Promise<void> | void;
 }) {
   const plan = readAutoPlanCardData(item);
-  const [busy, setBusy] = useState<"approve" | "cancel" | null>(null);
+  const [busy, setBusy] = useState<"approve" | "retry" | "cancel" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pending = plan.status === "pending";
+  const planning = plan.status === "planning";
+  const failed = plan.status === "failed";
+  const retryPrompt = plan.feedback ?? plan.goal;
   const outcome = plan.outcome ? { ...plan.outcome, ...OUTCOME_PRESENTATION[plan.outcome.status] } : undefined;
   const ModeIcon = plan.executionMode === "direct" ? MessageSquare : Network;
   const modeLabel = plan.executionMode === "direct" ? "Direct" : "Orchestrator";
   const modeHint = plan.executionMode === "direct"
     ? "Selected harness runs build, self-review, and verification"
     : "Orchestrator delegates build, review, and QA to available Bridge subagents";
+
+  const showSummary = Boolean(plan.summary) && !(outcome && plan.revision === 0) && !failed;
+  const failureText = failed ? (plan.error ?? (plan.summary || "Planning did not produce a valid plan.")) : undefined;
+  const hasBody = showSummary || Boolean(failureText) || Boolean(plan.feedback) || plan.steps.length > 0 || plan.evidence.length > 0 || Boolean(error);
 
   const handleApprove = async () => {
     if (!onApprove || !plan.planId || busy) return;
@@ -192,6 +209,19 @@ export function AutoPlanCard({
       await onApprove(plan.planId);
     } catch (cause) {
       setError(friendlyError(cause, "Couldn't approve the plan."));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleRetry = async () => {
+    if (!onRetry || !retryPrompt || busy) return;
+    setBusy("retry");
+    setError(null);
+    try {
+      await onRetry(retryPrompt);
+    } catch (cause) {
+      setError(friendlyError(cause, "Couldn't retry planning."));
     } finally {
       setBusy(null);
     }
@@ -212,7 +242,7 @@ export function AutoPlanCard({
 
   return (
     <section
-      role={pending ? "region" : "status"}
+      role={pending || failed ? "region" : "status"}
       aria-label={plan.revision > 0 ? `Auto plan revision v${plan.revision}` : "Auto run status"}
       data-slot="auto-plan-card"
       data-auto-plan-status={plan.status}
@@ -251,6 +281,11 @@ export function AutoPlanCard({
             <outcome.icon aria-hidden="true" />
             {outcome.label}
           </Badge>
+        ) : failed ? (
+          <Badge variant="error" size="sm" className="ml-auto">
+            <CircleAlert aria-hidden="true" />
+            {STATUS_LABEL.failed}
+          </Badge>
         ) : <span
           className={cn(
             "ml-auto inline-flex items-center gap-1 text-caption font-medium",
@@ -261,77 +296,86 @@ export function AutoPlanCard({
                 : "text-muted-foreground",
           )}
         >
+          {planning && <Loader2 className="size-3 animate-spin" strokeWidth={2} aria-hidden="true" />}
           {plan.status === "approved" && <Check className="size-3" strokeWidth={2} aria-hidden="true" />}
           {STATUS_LABEL[plan.status]}
         </span>}
       </header>
 
-      <div className="space-y-3 px-3.5 py-3 sm:px-4">
-        {plan.summary && !(outcome && plan.revision === 0) && (
-          <p className="text-ui text-foreground">{plan.summary}</p>
-        )}
+      {hasBody && (
+        <div className="space-y-3 px-3.5 py-3 sm:px-4">
+          {showSummary && (
+            <p className={cn("text-ui", planning ? "text-muted-foreground" : "text-foreground")}>{plan.summary}</p>
+          )}
 
-        {plan.feedback && (
-          <p className="rounded-md border border-border bg-muted/30 px-2.5 py-1.5 text-caption text-muted-foreground">
-            <span className="font-medium text-foreground">Change requested:</span> {plan.feedback}
-          </p>
-        )}
+          {failureText && (
+            <p role="alert" className="text-ui text-destructive">
+              {failureText}
+            </p>
+          )}
 
-        {plan.steps.length > 0 && (
-          <div>
-            <h3 className="mb-1.5 text-caption font-medium text-muted-foreground">Plan steps</h3>
-            <ol className="space-y-1.5">
-              {plan.steps.map((step, index) => (
-                <li key={`${index}-${step}`} className="flex items-start gap-2 text-ui text-foreground">
-                  <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border font-mono text-micro text-muted-foreground tabular-nums">
-                    {index + 1}
-                  </span>
-                  <span className="min-w-0 leading-snug">{step}</span>
-                </li>
-              ))}
-            </ol>
-          </div>
-        )}
+          {plan.feedback && (
+            <p className="rounded-md border border-border bg-muted/30 px-2.5 py-1.5 text-caption text-muted-foreground">
+              <span className="font-medium text-foreground">Change requested:</span> {plan.feedback}
+            </p>
+          )}
 
-        {plan.evidence.length > 0 && (
-          <div>
-            <h3 className="mb-1.5 text-caption font-medium text-muted-foreground">
-              {plan.goalSpec ? "Evidence requests" : "Verification checklist"}
-            </h3>
-            <ul className="space-y-1.5">
-              {plan.evidence.map((req, index) => (
-                <li key={`${req.id || index}-${req.criterion}`} className="flex items-start gap-2 text-ui text-muted-foreground">
-                  <CheckSquare className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
-                  <div className="min-w-0 space-y-1">
-                    <span className="block leading-snug text-foreground">{req.criterion}</span>
-                    {Array.isArray(req.kinds) && req.kinds.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1">
-                        {req.kinds.map((kind) => (
-                          <span
-                            key={kind}
-                            className="rounded-sm border border-border bg-muted/40 px-1.5 py-px font-mono text-micro text-muted-foreground"
-                          >
-                            {formatKindLabel(kind)}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    {req.hint && (
-                      <p className="text-caption text-muted-foreground">{req.hint}</p>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+          {plan.steps.length > 0 && (
+            <div>
+              <h3 className="mb-1.5 text-caption font-medium text-muted-foreground">Plan steps</h3>
+              <ol className="space-y-1.5">
+                {plan.steps.map((step, index) => (
+                  <li key={`${index}-${step}`} className="flex items-start gap-2 text-ui text-foreground">
+                    <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border font-mono text-micro text-muted-foreground tabular-nums">
+                      {index + 1}
+                    </span>
+                    <span className="min-w-0 leading-snug">{step}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
 
-        {error && (
-          <p role="alert" className="text-caption text-destructive">
-            {error}
-          </p>
-        )}
-      </div>
+          {plan.evidence.length > 0 && (
+            <div>
+              <h3 className="mb-1.5 text-caption font-medium text-muted-foreground">
+                {plan.goalSpec ? "Evidence requests" : "Verification checklist"}
+              </h3>
+              <ul className="space-y-1.5">
+                {plan.evidence.map((req, index) => (
+                  <li key={`${req.id || index}-${req.criterion}`} className="flex items-start gap-2 text-ui text-muted-foreground">
+                    <CheckSquare className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
+                    <div className="min-w-0 space-y-1">
+                      <span className="block leading-snug text-foreground">{req.criterion}</span>
+                      {Array.isArray(req.kinds) && req.kinds.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          {req.kinds.map((kind) => (
+                            <span
+                              key={kind}
+                              className="rounded-sm border border-border bg-muted/40 px-1.5 py-px font-mono text-micro text-muted-foreground"
+                            >
+                              {formatKindLabel(kind)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {req.hint && (
+                        <p className="text-caption text-muted-foreground">{req.hint}</p>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {error && (
+            <p role="alert" className="text-caption text-destructive">
+              {error}
+            </p>
+          )}
+        </div>
+      )}
 
       {pending && !readOnly && (
         <footer className="flex flex-wrap items-center gap-2 border-t border-border bg-muted/20 px-3.5 py-2.5 sm:px-4">
@@ -353,6 +397,53 @@ export function AutoPlanCard({
             <PencilLine className="size-3" strokeWidth={1.75} aria-hidden="true" />
             Request changes
           </Button>
+          <Button
+            variant="quiet"
+            size="xs"
+            className="ml-auto"
+            onClick={() => void handleCancel()}
+            disabled={!onCancel || busy !== null}
+            aria-busy={busy === "cancel" || undefined}
+          >
+            <X className="size-3" strokeWidth={1.75} aria-hidden="true" />
+            Cancel
+          </Button>
+        </footer>
+      )}
+
+      {planning && !readOnly && onCancel && (
+        <footer className="flex flex-wrap items-center gap-2 border-t border-border bg-muted/20 px-3.5 py-2 sm:px-4">
+          <span className="text-caption text-muted-foreground">
+            Read-only pass — no files will be edited until you approve.
+          </span>
+          <Button
+            variant="quiet"
+            size="xs"
+            className="ml-auto"
+            onClick={() => void handleCancel()}
+            disabled={busy !== null}
+            aria-busy={busy === "cancel" || undefined}
+          >
+            <X className="size-3" strokeWidth={1.75} aria-hidden="true" />
+            Cancel
+          </Button>
+        </footer>
+      )}
+
+      {failed && !readOnly && (
+        <footer className="flex flex-wrap items-center gap-2 border-t border-border bg-muted/20 px-3.5 py-2.5 sm:px-4">
+          {retryPrompt && (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => void handleRetry()}
+              disabled={!onRetry || busy !== null}
+              aria-busy={busy === "retry" || undefined}
+            >
+              <RotateCcw className="size-3" strokeWidth={1.75} aria-hidden="true" />
+              Retry
+            </Button>
+          )}
           <Button
             variant="quiet"
             size="xs"
