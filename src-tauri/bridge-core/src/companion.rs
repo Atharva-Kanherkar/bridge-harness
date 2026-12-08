@@ -15,7 +15,7 @@
 //! rather than by pairing again.
 
 mod cloud;
-mod qr;
+pub(crate) mod qr;
 mod relay;
 mod settings;
 mod status;

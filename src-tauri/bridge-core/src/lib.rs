@@ -264,6 +264,7 @@ pub mod reviews;
 pub mod bridge_account;
 pub mod cloud_sync;
 pub mod companion;
+pub mod phone_link;
 pub mod taste;
 pub mod limit_recovery;
 pub mod dependency_seed;

@@ -790,7 +790,7 @@ pub(crate) fn replace_device(db: &Connection, person_id: &str, expected: &str, i
 }
 
 /// What the person will recognise in a device list: the computer's name.
-fn device_name() -> String {
+pub(crate) fn device_name() -> String {
     let mut buffer = [0u8; 256];
     // SAFETY: the buffer is valid for its length; gethostname writes at most
     // that many bytes and the result is read up to the first NUL.

@@ -462,6 +462,7 @@ dependencies = [
  "async-io",
  "async-process",
  "base64 0.22.1",
+ "bridge-phone-link",
  "bridge-protocol",
  "bzip2",
  "cap-std",
@@ -478,6 +479,7 @@ dependencies = [
  "portable-pty",
  "proptest",
  "qrcode",
+ "rand_core 0.6.4",
  "regex",
  "reqwest",
  "ring",
@@ -593,8 +595,10 @@ name = "bridged"
 version = "0.10.0"
 dependencies = [
  "bridge-core",
+ "bridge-phone-link",
  "bridge-protocol",
  "chrono",
+ "rand_core 0.6.4",
  "rusqlite",
  "serde",
  "serde_json",
