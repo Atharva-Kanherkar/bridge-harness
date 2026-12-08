@@ -940,3 +940,6 @@ fn reserved_ids_are_honoured_only_when_issued() {
     assert!(failed.is_err());
     assert_eq!(create(&world, &direct(), Some(&id)), id, "the failed create returned the reservation");
 }
+
+/// The slot against a reference model.
+mod model;

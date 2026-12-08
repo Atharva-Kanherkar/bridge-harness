@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 34aa1a6a412c57418a6029880033beb5d4a0745ac096ec4ea6bc5384730c5aee # shrinks to enabled = true, ops = [Tick { seconds: 120 }, Tick { seconds: 0 }, Prewarm { draft: 1, settings: 1, owner: 0 }, Prewarm { draft: 0, settings: 0, owner: 0 }, Prewarm { draft: 1, settings: 0, owner: 0 }, Send { draft: 1, settings: 0 }, Send { draft: 0, settings: 1 }, Send { draft: 1, settings: 0 }, Prewarm { draft: 0, settings: 2, owner: 1 }, Send { draft: 1, settings: 0 }, Died, Prewarm { draft: 1, settings: 0, owner: 1 }, Prewarm { draft: 0, settings: 2, owner: 0 }, Tick { seconds: 0 }, Cancel { draft: 0 }, Died, Prewarm { draft: 1, settings: 2, owner: 1 }, Died, Prewarm { draft: 1, settings: 0, owner: 1 }]
