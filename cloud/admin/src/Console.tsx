@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { flushSync } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select";
 import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import type { Api, Me, Role } from "./api";
+import { CreateOrganizationPage, NewOrganizationDialog } from "./CreateOrganization";
 import { navigate, usePath } from "./router";
 import { AuditScreen } from "./screens/AuditScreen";
 import { PeopleScreen } from "./screens/PeopleScreen";
@@ -46,16 +48,25 @@ export function adminOrgs(me: Me): OrgView[] {
     .map((owner) => ({ id: owner.org_id ?? "", ownerId: owner.id, name: owner.name, role: owner.role }));
 }
 
+/** Organizations this person belongs to without being able to run them here. */
+export function memberOrgNames(me: Me): string[] {
+  return me.owners
+    .filter((owner) => owner.kind === "org" && owner.role !== "org_owner" && owner.role !== "org_admin")
+    .map((owner) => owner.name);
+}
+
 function Header({
   email,
   orgs,
   org,
   onSignOut,
+  onNewOrganization,
 }: {
   email: string;
   orgs: OrgView[];
   org?: OrgView;
   onSignOut: () => void;
+  onNewOrganization?: () => void;
 }) {
   return (
     <header className="flex flex-wrap items-center gap-3 border-b border-border px-6 py-3">
@@ -67,9 +78,15 @@ function Header({
           options={orgs.map((item) => ({ value: item.id, label: item.name }))}
           onChange={(id) => navigate(`/${id}/teams`)}
           size="sm"
+          className="w-56"
         />
       ) : org ? (
         <span className="text-ui text-muted-foreground">{org.name}</span>
+      ) : null}
+      {onNewOrganization ? (
+        <Button variant="ghost" size="sm" onClick={onNewOrganization}>
+          New organization
+        </Button>
       ) : null}
       <span className="ml-auto truncate text-meta text-muted-foreground">{email}</span>
       <Button variant="ghost" size="sm" onClick={onSignOut}>
@@ -93,6 +110,7 @@ export function Console({
   const path = usePath();
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const [creating, setCreating] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -104,6 +122,27 @@ export function Console({
       live = false;
     };
   }, [api, email, name]);
+
+  /** Read the person again so the new organization is in the list, then open it. */
+  const openCreated = useCallback(
+    async (createdId: string) => {
+      let next: Me;
+      try {
+        next = await api.me({ email, name });
+      } catch (failure) {
+        setError(failure);
+        return;
+      }
+      // Commit the new list before the path changes: a path to an organization
+      // the list does not hold yet sends the console back to the first one.
+      flushSync(() => {
+        setMe(next);
+        setCreating(false);
+      });
+      navigate(`/${createdId}/teams`);
+    },
+    [api, email, name],
+  );
 
   const orgs = useMemo(() => (me ? adminOrgs(me) : []), [me]);
   const [, orgId = "", slug = ""] = path.split("/");
@@ -131,11 +170,7 @@ export function Console({
       <div className="min-h-dvh">
         <Header email={email} orgs={[]} onSignOut={onSignOut} />
         <main className="mx-auto flex max-w-md flex-col gap-3 px-6 py-16">
-          <h1 className="text-title font-semibold">This console is for organization admins</h1>
-          <p className="text-ui text-muted-foreground">
-            You are not an owner or admin of any organization in Bridge Cloud. Teams and rules you belong to are in
-            the Bridge app on your Mac.
-          </p>
+          <CreateOrganizationPage api={api} memberOf={memberOrgNames(me)} onCreated={openCreated} />
         </main>
       </div>
     );
@@ -155,7 +190,10 @@ export function Console({
   const { Screen } = screen;
   return (
     <div className="min-h-dvh">
-      <Header email={email} orgs={orgs} org={org} onSignOut={onSignOut} />
+      <Header email={email} orgs={orgs} org={org} onSignOut={onSignOut} onNewOrganization={() => setCreating(true)} />
+      {creating ? (
+        <NewOrganizationDialog api={api} onClose={() => setCreating(false)} onCreated={openCreated} />
+      ) : null}
       <nav aria-label="Console" className="border-b border-border px-6">
         <ul className="flex flex-wrap gap-1 py-2">
           {SCREENS.map((item) => {
