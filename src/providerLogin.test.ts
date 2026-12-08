@@ -38,7 +38,7 @@ describe("sign-in target", () => {
     // own login left Personal expired and reopened the dialog on every retry.
     const target = signInTarget("claude", { harness: "claude", account: "personal" });
     expect(target).toEqual({ provider: "claude", account: "personal" });
-    expect(signInLabel(target, accounts)).toBe("Claude · Personal");
+    expect(signInLabel(target!, accounts)).toBe("Claude · Personal");
   });
 
   it("keeps the own login for a chat without an account", () => {
@@ -46,6 +46,15 @@ describe("sign-in target", () => {
       expect(signInTarget("claude", { harness: "claude", account })).toEqual({ provider: "claude" });
     expect(signInTarget("claude")).toEqual({ provider: "claude" });
     expect(signInLabel({ provider: "claude" }, accounts)).toBe("Claude");
+  });
+
+  it("opens no CLI sign-in for an account its CLI cannot sign in", () => {
+    // OpenCode accounts take a pasted key and Cursor accounts an API key; a
+    // CLI login would refresh the own login and loop the same way.
+    expect(signInTarget("codex", { harness: "codex", account: "work" })).toEqual({ provider: "codex", account: "work" });
+    expect(signInTarget("opencode", { harness: "opencode", account: "go" })).toBeNull();
+    expect(signInTarget("cursor", { harness: "cursor", account: "team" })).toBeNull();
+    expect(signInTarget("cursor", { harness: "cursor", account: null })).toEqual({ provider: "cursor" });
   });
 
   it("names an account Settings no longer lists by its id", () => {

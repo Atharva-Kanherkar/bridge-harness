@@ -812,8 +812,9 @@ function AppContent() {
       const target = loginSessionRef.current;
       if (active && target?.id === event.sessionId) {
         const provider = providerSignInForEvent(target.harness, event);
-        if (provider) {
-          setLoginTarget(current => current ?? signInTarget(provider, target));
+        const signIn = provider ? signInTarget(provider, target) : null;
+        if (signIn) {
+          setLoginTarget(current => current ?? signIn);
           setLoginRetry(current => current ?? { sessionId: target.id });
         }
       }
@@ -3628,8 +3629,9 @@ function AppContent() {
       setPending(current => current.filter(item => item.key !== key));
       const message = errorMessage(e);
       const provider = needsProviderSignIn(target.harness, message);
-      if (provider) {
-        setLoginTarget(signInTarget(provider, target));
+      const signIn = provider ? signInTarget(provider, target) : null;
+      if (signIn) {
+        setLoginTarget(signIn);
         setLoginRetry({ sessionId: target.id, payload: { text: retryText, attachments: sentAttachments } });
       }
       setError(message);
@@ -4138,7 +4140,7 @@ function AppContent() {
   // Account quota lives in the sidebar rail, reading the same provider
   // overviews the menu-bar meter does. The composer shows the model's own
   // context window instead: the two are different things.
-  const usageDot = <ChatUsageDot rail adapters={health?.adapters} onOpenUsage={() => setView("usage")} onSignIn={provider => setLoginTarget(signInTarget(provider))} />;
+  const usageDot = <ChatUsageDot rail adapters={health?.adapters} onOpenUsage={() => setView("usage")} onSignIn={provider => setLoginTarget({ provider })} />;
   const contextRing = session ? <ContextRing
     percent={session.contextPercent}
     model={session.model ? modelLabel(session.model) : null}

@@ -4,7 +4,7 @@ import { readWireKind } from "./transcript/wire";
 import type { UsageProvider } from "./usage";
 import { attachmentUris, type ConversationItem } from "./conversation";
 import type { ComposerAttachment } from "./pasteAttachments";
-import { accountLabel, normalizeAccount, type AccountChoice } from "./providerAccounts";
+import { accountLabel, accountProvider, normalizeAccount, supportsAccounts, type AccountChoice } from "./providerAccounts";
 import { harnessLabel } from "./utils";
 
 /** Only a failed provider operation can start recovery; a generic 403 could
@@ -31,9 +31,13 @@ export function providerSignInForEvent(harness: string, event: Pick<AgentEvent, 
  * retry fails the same way and the dialog opens again. */
 export type SignInTarget = { provider: UsageProvider; account?: string };
 
-export function signInTarget(provider: UsageProvider, chat?: { harness: string; account?: string | null }): SignInTarget {
+/** Null when the chat's account cannot be signed in by its CLI: an account on
+ * an API key or a pasted key is fixed in Settings, and running the CLI's login
+ * would only refresh the own login again. */
+export function signInTarget(provider: UsageProvider, chat?: { harness: string; account?: string | null }): SignInTarget | null {
   const account = chat ? normalizeAccount(chat.harness, chat.account) : null;
-  return account ? { provider, account } : { provider };
+  if (!account) return { provider };
+  return supportsAccounts(provider) && accountProvider(provider).signIn === "cli" ? { provider, account } : null;
 }
 
 /** The dialog's name for a target, as Settings names an account sign-in. */

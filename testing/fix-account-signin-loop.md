@@ -25,11 +25,15 @@ dialog opens again.
 6. A chat on the own login (no account, blank, or the harness id) behaves as
    before: no account passed, health decides.
 7. The usage dot's sign-in stays an own-login sign-in.
+8. An account whose CLI cannot sign it in (OpenCode's pasted key, Cursor's
+   API key) opens no sign-in dialog: running the CLI's login would refresh
+   the own login and loop the same way. Its error stays on the chat.
 
 ## Tests
 
 - `src/providerLogin.test.ts`: `signInTarget` maps a chat's account, and the
-  own-login spellings map to no account (6).
+  own-login spellings map to no account, and non-CLI accounts get no
+  target (6, 8).
 - `src/components/ProviderSignInDialog.test.tsx`: account dialog starts the
   account login, shows the account label, reaches "Signed in" on exit without
   calling health, reports a failure line as failed, has no "Check sign-in"
