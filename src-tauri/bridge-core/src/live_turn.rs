@@ -2101,100 +2101,15 @@ fn derive_chat_launch(
         CapabilityTier::Fast
     };
     let configured_harness = agent_config::harness_config(&state.db.lock().unwrap(), adapter_id);
-    let chosen_model = if scoped_settings { row.model.clone() } else { row.model
-        .as_ref()
-        .filter(|value| !value.is_empty())
-        .cloned()
-        // A pinned model that has dropped out of the live catalogue resolves to
-        // the tier default instead of failing the session start with a raw
-        // provider "unknown model" error.
-        .map(|requested| {
-            match state
-                .adapter_registry
-                .resolve_pinned_model(adapter_id, &requested)
-            {
-                Ok(resolution) => {
-                    if let Some(warning) = resolution.warning {
-                        let db = state.db.lock().unwrap();
-                        let _ = store::event(
-                            &db,
-                            "capability",
-                            "capability.model_pin_fallback",
-                            session_id,
-                            &warning,
-                        );
-                    }
-                    resolution.actual_model
-                }
-                // No registered adapter to resolve against: keep the pin and let
-                // the adapter decide, exactly as before.
-                Err(_) => requested,
-            }
-        })
-        .or_else(|| {
-            let requested = configured_harness
-                .as_ref()
-                .and_then(|config| config.default_model.as_ref())?;
-            // Settings can outlive the discovered catalogue. Only apply their
-            // default when it resolves against the current models; otherwise
-            // leave an unpinned cold start to the provider's own default.
-            let resolution = state
-                .adapter_registry
-                .resolve_pinned_model(adapter_id, requested)
-                .ok()?;
-            if let Some(warning) = resolution.warning {
-                let db = state.db.lock().unwrap();
-                let _ = store::event(
-                    &db,
-                    "capability",
-                    "capability.model_pin_fallback",
-                    session_id,
-                    &warning,
-                );
-            }
-            Some(resolution.actual_model)
-        })
-        .or_else(|| {
-            state
-                .adapter_registry
-                .resolve_model(adapter_id, tier, None)
-                .ok()
-                .map(|resolution| resolution.actual_model)
-        }) };
-    timing.mark("resolve");
-    let (configured_prompt, prompt_stack) = {
-        let db = state.db.lock().unwrap();
-        let target = if is_orchestrator {
-            prompts::PromptTarget::Orchestrator
-        } else {
-            prompts::PromptTarget::DirectSession
-        };
-        let configured_prompt = if is_orchestrator {
-            agent_config::orchestrator_prompt(&db, adapter_id)
-        } else {
-            agent_config::session_prompt(&db, adapter_id)
-        };
-        (configured_prompt, prompt_sections::resolve(&db, target, 0)?)
-    };
-    // A chat with stored history but no resumable provider thread — the state a
-    // model/harness switch leaves behind — must not start empty. Project the
-    // active branch now, exactly like start_session does, so the cold path can
-    // inject it as labelled restoration context instead of dropping it.
-    let (has_prior_history, auto_section) = {
-        let db = state.db.lock().unwrap();
-        let has_prior_history = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM session_entries WHERE session_id=?1)",
-            params![session_id],
-            |row| row.get::<_, i64>(0),
-        )? == 1;
-        let auto_section = crate::auto_run::session_prompt_section(&db, session_id);
-        (has_prior_history, auto_section)
-    };
-    let checkpoint_context = if has_prior_history {
-        restoration::checkpoint_context(&state.db.lock().unwrap(), session_id)?
+    let chosen_model = if scoped_settings {
+        row.model.clone()
     } else {
-        None
+        resolve_chat_model(state, session_id, adapter_id, row.model.as_ref(), configured_harness.as_ref(), tier)
     };
+    timing.mark("resolve");
+    let (configured_prompt, prompt_stack) = chat_prompt_stack(state, adapter_id, is_orchestrator)?;
+    let (has_prior_history, checkpoint_context) = prior_history(state, session_id)?;
+    let auto_section = crate::auto_run::session_prompt_section(&state.db.lock().unwrap(), session_id);
     // Compiled without restoration context first, on purpose: the hot check and
     // its early-return audit must describe what the already-running process was
     // actually launched with, not what a future cold start would deliver.
@@ -2242,6 +2157,120 @@ fn derive_chat_launch(
         auto_section,
         hot_check_prompt,
     })
+}
+
+/// The configured prompt and the prompt sections a chat of this kind is
+/// compiled from.
+fn chat_prompt_stack(
+    state: &Arc<BridgeCore>,
+    adapter_id: &str,
+    is_orchestrator: bool,
+) -> Result<(String, prompt_sections::ResolvedPromptStack), BridgeError> {
+    let db = state.db.lock().unwrap();
+    let target = if is_orchestrator {
+        prompts::PromptTarget::Orchestrator
+    } else {
+        prompts::PromptTarget::DirectSession
+    };
+    let configured_prompt = if is_orchestrator {
+        agent_config::orchestrator_prompt(&db, adapter_id)
+    } else {
+        agent_config::session_prompt(&db, adapter_id)
+    };
+    Ok((configured_prompt, prompt_sections::resolve(&db, target, 0)?))
+}
+
+/// Whether the chat has stored history, and its checkpoint context when it
+/// does. A chat with stored history but no resumable provider thread (the
+/// state a model or harness switch leaves behind) must not start empty: the
+/// active branch is projected now, exactly like start_session does, so the
+/// cold path can inject it as labelled restoration context instead of
+/// dropping it.
+fn prior_history(state: &Arc<BridgeCore>, session_id: &str) -> Result<(bool, Option<String>), BridgeError> {
+    let has_prior_history = {
+        let db = state.db.lock().unwrap();
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_entries WHERE session_id=?1)",
+            params![session_id],
+            |row| row.get::<_, i64>(0),
+        )? == 1
+    };
+    let checkpoint_context = if has_prior_history {
+        restoration::checkpoint_context(&state.db.lock().unwrap(), session_id)?
+    } else {
+        None
+    };
+    Ok((has_prior_history, checkpoint_context))
+}
+
+/// The model of a chat launch whose settings were not validated as a scoped
+/// pair: the row's pin, else the harness default, else the tier default.
+fn resolve_chat_model(
+    state: &Arc<BridgeCore>,
+    session_id: &str,
+    adapter_id: &str,
+    pinned: Option<&String>,
+    configured_harness: Option<&agent_config::HarnessConfig>,
+    tier: CapabilityTier,
+) -> Option<String> {
+    pinned
+        .filter(|value| !value.is_empty())
+        .cloned()
+        // A pinned model that has dropped out of the live catalogue resolves to
+        // the tier default instead of failing the session start with a raw
+        // provider "unknown model" error.
+        .map(|requested| {
+            match state
+                .adapter_registry
+                .resolve_pinned_model(adapter_id, &requested)
+            {
+                Ok(resolution) => {
+                    if let Some(warning) = resolution.warning {
+                        let db = state.db.lock().unwrap();
+                        let _ = store::event(
+                            &db,
+                            "capability",
+                            "capability.model_pin_fallback",
+                            session_id,
+                            &warning,
+                        );
+                    }
+                    resolution.actual_model
+                }
+                // No registered adapter to resolve against: keep the pin and let
+                // the adapter decide, exactly as before.
+                Err(_) => requested,
+            }
+        })
+        .or_else(|| {
+            let requested = configured_harness
+                .and_then(|config| config.default_model.as_ref())?;
+            // Settings can outlive the discovered catalogue. Only apply their
+            // default when it resolves against the current models; otherwise
+            // leave an unpinned cold start to the provider's own default.
+            let resolution = state
+                .adapter_registry
+                .resolve_pinned_model(adapter_id, requested)
+                .ok()?;
+            if let Some(warning) = resolution.warning {
+                let db = state.db.lock().unwrap();
+                let _ = store::event(
+                    &db,
+                    "capability",
+                    "capability.model_pin_fallback",
+                    session_id,
+                    &warning,
+                );
+            }
+            Some(resolution.actual_model)
+        })
+        .or_else(|| {
+            state
+                .adapter_registry
+                .resolve_model(adapter_id, tier, None)
+                .ok()
+                .map(|resolution| resolution.actual_model)
+        })
 }
 
 /// The components of a chat launch's fingerprint that the core decides,

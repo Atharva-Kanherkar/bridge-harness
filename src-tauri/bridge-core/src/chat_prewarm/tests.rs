@@ -818,7 +818,8 @@ fn prewarm_params_loose(world: &World, draft: &Draft) -> bridge_protocol::messag
 fn the_pump_never_splits_a_line_at_adoption() {
     for _ in 0..50 {
         let (sender, feed) = Feed::new();
-        let mut pump = Pump::start(Box::new(std::io::BufReader::new(feed)), || {});
+        let pump = Pump::start(Box::new(std::io::BufReader::new(feed)), || {});
+        let shared = pump.shared.clone();
         sender.send(b"{\"type\":\"system\",".to_vec()).unwrap();
         let mut reader = pump.forward();
         sender.send(b"\"subtype\":\"half\"}\n".to_vec()).unwrap();
@@ -832,7 +833,7 @@ fn the_pump_never_splits_a_line_at_adoption() {
             }
             lines.push(line);
         }
-        let dropped = pump.shared.dropped.load(Ordering::SeqCst);
+        let dropped = shared.dropped.load(Ordering::SeqCst);
         for line in &lines {
             serde_json::from_str::<Value>(line.trim()).unwrap_or_else(|_| panic!("a split line: {line:?}"));
         }
@@ -849,7 +850,7 @@ fn the_pump_drains_a_noisy_boot() {
     let (theirs, ours) = std::os::unix::net::UnixStream::pair().unwrap();
     let exited = Arc::new(AtomicBool::new(false));
     let on_exit = exited.clone();
-    let mut pump = Pump::start(Box::new(std::io::BufReader::new(ours)), move || on_exit.store(true, Ordering::SeqCst));
+    let pump = Pump::start(Box::new(std::io::BufReader::new(ours)), move || on_exit.store(true, Ordering::SeqCst));
     let line = format!("{}\n", json!({"type": "system", "subtype": "noise", "pad": "x".repeat(1000)}));
     let lines = (1 << 20) / line.len() + 1;
     let (done, finished) = std::sync::mpsc::channel();

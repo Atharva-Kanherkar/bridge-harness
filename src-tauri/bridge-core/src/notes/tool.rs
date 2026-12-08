@@ -543,10 +543,7 @@ fn reservation_listing(db: &rusqlite::Connection, harness: &str) -> Result<Value
 /// exists. The `chatTools` component of a launch fingerprint.
 pub(crate) fn chat_tools_listing(core: &BridgeCore, session_id: &str) -> String {
     let listed = match session_access(core, session_id) {
-        Some((access, _)) => core.try_db().and_then(|db| {
-            let apps = crate::apps::draft::eligible(&db, session_id)?;
-            tool_listing(&db, access, apps)
-        }),
+        Some((access, _)) => row_listing(core, session_id, access),
         None => match core.chat_prewarm.reserved_harness(session_id) {
             Some(harness) => core.try_db().and_then(|db| reservation_listing(&db, &harness)),
             None => return "unknown chat".to_owned(),
@@ -555,32 +552,41 @@ pub(crate) fn chat_tools_listing(core: &BridgeCore, session_id: &str) -> String 
     listed.map_or_else(|error| format!("error: {error}"), |listing| listing.to_string())
 }
 
+/// The listing for a chat's row: its access, and its app tools when the chat
+/// may use apps.
+fn row_listing(core: &BridgeCore, session_id: &str, access: Access) -> Result<Value, crate::BridgeError> {
+    let db = core.try_db()?;
+    let apps = crate::apps::draft::eligible(&db, session_id)?;
+    tool_listing(&db, access, apps)
+}
+
+/// A request for an id with no row. A reservation lists the tools its chat
+/// will have; a call waits for the row (no turn can make one before it
+/// exists). Anything else is an unknown chat.
+fn serve_reservation(core: &BridgeCore, session_id: &str, tool: &str) -> (u16, String) {
+    let reply = |status: u16, value: Value| (status, value.to_string());
+    let harness = if tool == "tools" { core.chat_prewarm.reserved_harness(session_id) } else { None };
+    let Some(harness) = harness else {
+        return reply(404, json!({"error": "unknown chat"}));
+    };
+    match core.try_db().and_then(|db| reservation_listing(&db, &harness)) {
+        Ok(listing) => {
+            let listing = listing.to_string();
+            core.chat_prewarm.record_chat_tools(session_id, &listing);
+            (200, listing)
+        }
+        Err(error) => reply(500, json!({"error": error.to_string()})),
+    }
+}
+
 /// One request for a chat whose token already checked out, against `core`.
 pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, body: &[u8]) -> (u16, String) {
     let reply = |status: u16, value: Value| (status, value.to_string());
     let Some((access, actor)) = session_access(core, session_id) else {
-        // A reservation lists the tools its chat will have; a call waits for
-        // the row (no turn can make one before it exists).
-        if tool == "tools" {
-            if let Some(harness) = core.chat_prewarm.reserved_harness(session_id) {
-                return match core.try_db().and_then(|db| reservation_listing(&db, &harness)) {
-                    Ok(listing) => {
-                        let listing = listing.to_string();
-                        core.chat_prewarm.record_chat_tools(session_id, &listing);
-                        (200, listing)
-                    }
-                    Err(error) => reply(500, json!({"error": error.to_string()})),
-                };
-            }
-        }
-        return reply(404, json!({"error": "unknown chat"}));
+        return serve_reservation(core, session_id, tool);
     };
     if tool == "tools" {
-        let listed = core.try_db().and_then(|db| {
-            let apps = crate::apps::draft::eligible(&db, session_id)?;
-            tool_listing(&db, access, apps)
-        });
-        return match listed {
+        return match row_listing(core, session_id, access) {
             Ok(listing) => reply(200, listing),
             Err(error) => reply(500, json!({"error": error.to_string()})),
         };

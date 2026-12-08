@@ -210,7 +210,7 @@ impl Candidate {
     /// the chat row claims the process, so a crash at any point leaves the
     /// process covered by one recovery or the other.
     pub(crate) fn adopt(self) -> (StartedAdapter, LaunchGuard) {
-        let Warm { runtime, startup_messages, skills_dropped, mut pump, ledger, .. } = self.warm;
+        let Warm { runtime, startup_messages, skills_dropped, pump, ledger, .. } = self.warm;
         let reader = pump.forward();
         (
             StartedAdapter { runtime, reader: Box::new(reader), startup_messages, skills_dropped },
@@ -227,7 +227,7 @@ impl Candidate {
 /// The owner of a warm process's stdout until adoption.
 struct Pump {
     shared: Arc<PumpShared>,
-    receiver: Option<crate::frame_queue::FrameReceiver>,
+    receiver: crate::frame_queue::FrameReceiver,
 }
 
 #[derive(Default)]
@@ -282,13 +282,13 @@ impl Pump {
         if spawned.is_err() {
             shared.exited.store(true, Ordering::SeqCst);
         }
-        Self { shared, receiver: Some(receiver) }
+        Self { shared, receiver }
     }
 
     /// Switch to forwarding and hand out the reader of what follows.
-    fn forward(&mut self) -> ChannelReader {
+    fn forward(self) -> ChannelReader {
         *self.shared.forwarding.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        ChannelReader::new(self.receiver.take().expect("a pump forwards once"))
+        ChannelReader::new(self.receiver)
     }
 }
 
@@ -832,7 +832,8 @@ fn stop_warm(core: Option<&BridgeCore>, warm: Warm, reason: ShutdownReason) {
             .query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1)", [&reserved_id], |row| row.get::<_, bool>(0))
             .unwrap_or(true);
         if !has_row {
-            let _ = std::fs::remove_dir_all(scratch);
+            // Best effort: an empty folder left behind is harmless.
+            drop(std::fs::remove_dir_all(scratch));
         }
     }
 }
