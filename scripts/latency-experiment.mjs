@@ -209,11 +209,17 @@ async function chatMode() {
     }
     const t0 = performance.now();
     const settings = await client.call("sessions/resolve_chat_settings", { workspaceId: null, overrides, expectedRevision: null });
-    const created = await client.call("sessions/create_configured_chat", {
-      workspaceId: null, overrides, expectedRevision: settings.result.revision, title: null,
-      ...(prewarm?.reservedId ? { reservedId: prewarm.reservedId } : {}),
-    });
-    const sessionId = created.result.sessionId;
+    // Only `create_configured_chat_session` (what the app calls) takes a
+    // `reservedId`; the cold arm keeps the call the spike baseline used.
+    const created = prewarm?.reservedId
+      ? await client.call("sessions/create_configured_chat_session", {
+          workspaceId: null, overrides, expectedRevision: settings.result.revision, title: null,
+          reservedId: prewarm.reservedId,
+        })
+      : await client.call("sessions/create_configured_chat", {
+          workspaceId: null, overrides, expectedRevision: settings.result.revision, title: null,
+        });
+    const sessionId = created.result.sessionId ?? created.result.session.id;
     const createMs = Math.round(performance.now() - t0);
     const first = await send(client, sessionId, prompt, { cold: true });
     const warm = followupArms.has(arm) ? await send(client, sessionId, prompt, { cold: false }) : null;
@@ -221,13 +227,16 @@ async function chatMode() {
       run, arm, sessionId, prewarm,
       newChat: {
         resolve_chat_settings: { ms: Math.round(settings.timing.ms), bytes: settings.timing.bytes },
-        create_configured_chat: { ms: Math.round(created.timing.ms), bytes: created.timing.bytes },
+        create_chat: { ms: Math.round(created.timing.ms), bytes: created.timing.bytes },
         clickToCreated: createMs,
         firstSend: first,
         clickToFirstOutput: createMs + (first.marks["event.first_output"] ?? NaN),
       },
       warmSend: warm,
     });
+    // The sidecar writes its `bridge_timing` frame just after the result;
+    // archiving at once can stop it before the last turn's row is recorded.
+    await new Promise((resolve) => setTimeout(resolve, 2000));
     await client.call("sessions/archive_chat", { sessionId }).catch(() => undefined);
     console.error(`run ${run} ${arm}: click->first output ${results.at(-1).newChat.clickToFirstOutput} ms, warm ${warm?.marks["event.first_output"] ?? "-"} ms${prewarm ? `, prewarm ${prewarm.outcome ?? JSON.stringify(prewarm)}` : ""}`);
   }
