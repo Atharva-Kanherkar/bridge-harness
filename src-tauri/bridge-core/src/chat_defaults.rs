@@ -582,8 +582,27 @@ fn scoped_snapshot(
     Ok(None)
 }
 
-pub fn effective_access(db: &Connection, session_id: &str) -> Result<ChatAccess, BridgeError> {
+/// Access configured explicitly for the chat, its ancestry, or the global policy
+/// — excluding the implicit Full access granted while an Auto run is active.
+pub(crate) fn explicit_access(db: &Connection, session_id: &str) -> Result<ChatAccess, BridgeError> {
     if let Some(access) = scoped_access(db, session_id)? {
+        return Ok(access);
+    }
+    Ok(
+        if agent_config::permission_policy(db)?.auto_approve_provider_permissions {
+            ChatAccess::Full
+        } else {
+            ChatAccess::Ask
+        },
+    )
+}
+
+pub fn effective_access(db: &Connection, session_id: &str) -> Result<ChatAccess, BridgeError> {
+    let scoped = scoped_access(db, session_id)?;
+    if crate::auto_run::is_non_interactive_in_ancestry(db, session_id)? {
+        return Ok(ChatAccess::Full);
+    }
+    if let Some(access) = scoped {
         return Ok(access);
     }
     Ok(
@@ -608,6 +627,9 @@ pub fn root_write_mode(
     db: &Connection,
     session_id: &str,
 ) -> Result<Option<WriteMode>, BridgeError> {
+    if crate::auto_run::launch_with_full_access(db, session_id)? {
+        return Ok(Some(WriteMode::Full));
+    }
     Ok(snapshot(db, session_id)?.map(|s| match s.settings.access {
         ChatAccess::Ask => WriteMode::Shared,
         ChatAccess::Full => WriteMode::Full,
@@ -641,6 +663,16 @@ pub fn create(
         },
     )?;
     let id = uuid::Uuid::new_v4().to_string();
+    let auto_mode_requested = params.auto_mode.unwrap_or(false);
+    let auto_isolate = auto_mode_requested
+        && !resolved.create_worktree
+        && params.workspace_id.is_some()
+        && params.overrides.create_worktree != Some(false);
+    let worktree_kind = if resolved.target == ChatLaunchTarget::Direct {
+        WorkspaceSessionKind::Direct
+    } else {
+        WorkspaceSessionKind::Orchestrator
+    };
     let worktree = if resolved.create_worktree {
         let db = core.db.lock().unwrap();
         let (title, path): (String, String) = db.query_row(
@@ -659,6 +691,34 @@ pub fn create(
                 WorkspaceSessionKind::Orchestrator,
             )?,
         ))
+    } else if auto_isolate {
+        let workspace_row: Option<(String, Option<String>)> =
+            if let Some(workspace_id) = params.workspace_id.as_deref() {
+                core.try_db().ok().and_then(|db| {
+                    db.query_row(
+                        "SELECT title,path FROM workspaces WHERE id=?1",
+                        [workspace_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .ok()
+                })
+            } else {
+                None
+            };
+        if let Some((title, Some(path))) = workspace_row.filter(|(_, p)| p.as_deref().is_some_and(|s| !s.is_empty())) {
+            match sessions::prepare_workspace_worktree(
+                &core.worktrees,
+                &title,
+                std::path::Path::new(&path),
+                &id,
+                worktree_kind,
+            ) {
+                Ok(created) => Some((path, created)),
+                Err(_) => None,
+            }
+        } else {
+            None
+        }
     } else {
         None
     };

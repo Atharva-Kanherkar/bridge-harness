@@ -1,6 +1,8 @@
 import { MessageSquare, Network, Sparkles } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { SegmentedRadio } from "@/components/ui/segmented";
-import type { WorkspaceSessionKind } from "../types";
+import { Tip } from "@/components/ui/tooltip";
+import type { AutoRunState, WorkspaceSessionKind } from "../types";
 
 export const SESSION_MODES: ReadonlyArray<{ id: WorkspaceSessionKind; label: string; description: string; icon: typeof Network }> = [
   { id: "orchestrator", label: "Orchestrator", description: "Bridge plans the work and delegates to workers.", icon: Network },
@@ -37,7 +39,7 @@ export type ChatRunMode = "normal" | "auto";
 
 export const CHAT_RUN_MODES: ReadonlyArray<{ id: ChatRunMode; label: string; description: string; icon: typeof MessageSquare }> = [
   { id: "normal", label: "Normal", description: "Interactive chat, turn by turn with normal prompts.", icon: MessageSquare },
-  { id: "auto", label: "Auto", description: "Propose a plan and checklist once; after you approve, run end-to-end with no further prompts.", icon: Sparkles },
+  { id: "auto", label: "Auto", description: "Runs immediately in an isolated worktree with no confirmation prompts, keeps this Mac awake, and returns with a draft PR and command proof.", icon: Sparkles },
 ];
 
 export function chatRunModeDescription(mode: ChatRunMode): string {
@@ -70,4 +72,28 @@ export function AutoModeToggle({ value, onChange, disabled, describedBy, classNa
     onChange={onChange}
     disabled={disabled}
   />;
+}
+
+const AUTO_RUN_STATE_PRESENTATION: Record<AutoRunState, { label: string; variant: "info" | "success" | "error" | "muted" }> = {
+  planning: { label: "Planning", variant: "muted" },
+  awaiting_plan_approval: { label: "Awaiting approval", variant: "info" },
+  running: { label: "Running", variant: "info" },
+  verifying: { label: "Verifying", variant: "info" },
+  completed: { label: "Completed", variant: "success" },
+  failed: { label: "Failed", variant: "error" },
+  cancelled: { label: "Cancelled", variant: "muted" },
+};
+
+/** Where an Auto chat's run stands, beside the locked run-mode switch. Renders
+ *  nothing for a state this build does not know. */
+export function AutoRunStatePill({ state }: { state: AutoRunState | null | undefined }) {
+  const presentation = state && Object.hasOwn(AUTO_RUN_STATE_PRESENTATION, state) ? AUTO_RUN_STATE_PRESENTATION[state] : undefined;
+  if (!presentation) return null;
+  const badge = <Badge variant={presentation.variant} size="sm" data-auto-run-state={state}>
+    <span className="sr-only">Auto run: </span>{presentation.label}
+  </Badge>;
+  if (state === "running" || state === "verifying") {
+    return <Tip label="Running unattended — keeping this Mac awake until the turn ends"><span className="inline-flex">{badge}</span></Tip>;
+  }
+  return badge;
 }

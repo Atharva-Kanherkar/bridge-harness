@@ -4764,7 +4764,22 @@ export const bridgeApi = {
     appendAgent(sessionId, "message.delta", { itemId: assistantItemId, role: "assistant", status: "streaming", text: "I’ll handle that through the normalized adapter layer. " });
     if (mockFirstRunScenario()) appendAgent(sessionId, "file_change.completed", { itemId: `edit-${nextEventId}`, status: "completed", title: "README.md", data: { path: "README.md", additions: 3, deletions: 1, durationMs: 300, patch: MOCK_FIRST_RUN_PATCH } });
     appendAgent(sessionId, "message.completed", { itemId: assistantItemId, role: "assistant", status: "completed", text: "I’ll handle that through the normalized adapter layer. The GUI remains provider-neutral, and no agent TUI is rendered." });
-    session.status = "ready"; session.activeTurnId = null; emitState();
+    session.status = "ready"; session.activeTurnId = null;
+    // As the core does: an approved Auto run ends with its turn.
+    if (session.autoMode && session.autoRunState === "running") {
+      const proposal = mockAutoPlans.get(sessionId);
+      const runId = `mock-run-${proposal?.planId ?? sessionId}`;
+      session.autoRunState = "completed";
+      appendAgent(sessionId, "auto.run_completed", {
+        itemId: `auto-run:${runId}`,
+        role: "system",
+        title: "Auto run completed",
+        status: "completed",
+        text: "The approved plan ran to the end.",
+        data: { runId, status: "completed", source: "host", planId: proposal?.planId ?? null, previousState: "running", error: null, turnId: null },
+      });
+    }
+    emitState();
     // Core writes this row when a top-level chat's turn completes.
     if (!session.parentSessionId) pushMockAttention({ kind: "finished", sessionId, title: "Turn completed", body: `${session.title || session.label} · ${harnessLabel(session.harness)} finished its turn` });
   },
@@ -4795,7 +4810,7 @@ export const bridgeApi = {
       emitState();
       return { disposition: "steeredActiveTurn", interceptions: [] };
     }
-    if (session.autoMode && (session.autoRunState === "planning" || session.autoRunState === "awaiting_plan_approval")) {
+    if (session.autoMode && session.autoRunState === "awaiting_plan_approval") {
       const prev = mockAutoPlans.get(sessionId);
       const revision = (prev?.revision ?? 0) + 1;
       const executionMode: WorkspaceSessionKind = session.kind === "direct" ? "direct" : "orchestrator";
@@ -4831,6 +4846,10 @@ export const bridgeApi = {
       });
       emitState();
       return { disposition: "startedNewTurn", interceptions: [] };
+    }
+    if (session.autoMode && session.autoRunState !== "running") {
+      session.autoRunState = "running";
+      session.autoNonInteractive = true;
     }
     await bridgeApi.sendTurn(sessionId, text);
     return { disposition: "startedNewTurn", interceptions: [] };

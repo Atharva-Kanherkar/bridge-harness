@@ -13,6 +13,7 @@
 #   cargo +nightly fuzz run factory_machine corpus/factory_machine seeds/factory_machine -- -max_total_time=300
 #   cargo +nightly fuzz run everywhere_reply corpus/everywhere_reply seeds/everywhere_reply -- -max_total_time=300
 #   cargo +nightly fuzz run everywhere_policy corpus/everywhere_policy seeds/everywhere_policy -- -max_total_time=300
+#   cargo +nightly fuzz run auto_turn_outcome corpus/auto_turn_outcome seeds/auto_turn_outcome -- -max_total_time=300
 #
 # Its own workspace so the main build never compiles libfuzzer.
 [package]
@@ -153,6 +154,13 @@ bench = false
 [[bin]]
 name = "everywhere_policy"
 path = "fuzz_targets/everywhere_policy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "auto_turn_outcome"
+path = "fuzz_targets/auto_turn_outcome.rs"
 test = false
 doc = false
 bench = false

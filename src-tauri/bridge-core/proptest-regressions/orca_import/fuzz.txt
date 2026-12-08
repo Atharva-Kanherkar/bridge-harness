@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7ad8cc18b2a871d786087ac71a8f6c27f0c8c2c19e545834dadfb119842ee179 # shrinks to specs = [Spec { id: "a", agent: "claude", worktree: None, handle: None, host: "local", title: None, deleted: false, items: [] }], mutations = [RenameColumn("journal_items", "payload_json")]
