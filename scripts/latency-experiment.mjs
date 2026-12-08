@@ -3,6 +3,7 @@
 //
 //   node scripts/latency-experiment.mjs state --data-dir <dir> [--n 5]
 //   node scripts/latency-experiment.mjs chat  --data-dir <dir> --harness claude [--model m] [--effort e] [--n 3]
+//        [--arms cold,prewarm] [--prewarm 5000] [--followup cold,prewarm] [--minor 90]
 //
 // `state` is read-only: it times `state/get_state`, the payload that
 // `create_configured_chat` and `start_chat` also return on every new chat.
@@ -11,6 +12,13 @@
 // `deliverPrompt`): resolve settings, create the chat, prepare the turn, cold
 // start it, submit, then wait for the first output and the end of the turn.
 // A second, warm send follows in the same chat. Each run archives its chat.
+//
+// `--arms` interleaves arms per run. `cold` is the path above. `prewarm` asks
+// `sessions/prewarm_chat` for the run's settings first, waits `--prewarm` ms
+// (the person typing), then creates the chat with the returned `reservedId`,
+// so its first send adopts the warm harness. `--followup` names the arms whose
+// chats get the second send; the default is every arm. Compare the arms with
+// `latency.harness` `requestingMs` in `scripts/latency-report.mjs`.
 // It costs real model turns, so point it at a scratch data directory unless
 // you mean to add chats to your own.
 //
@@ -36,6 +44,10 @@ const model = flag("--model", null);
 const effort = flag("--effort", null);
 const prompt = flag("--prompt", "Reply with the single word: ok");
 const minor = Number(flag("--minor", 38));
+const arms = flag("--arms", "cold").split(",").filter(Boolean);
+const prewarmWaitMs = Number(flag("--prewarm", 5000));
+const followupArms = new Set(flag("--followup", arms.join(",")).split(",").filter(Boolean));
+for (const arm of arms) if (arm !== "cold" && arm !== "prewarm") throw new Error(`unknown arm ${arm}`);
 
 class Client {
   constructor(socketPath) {
@@ -182,23 +194,31 @@ async function send(client, sessionId, text, { cold }) {
 async function chatMode() {
   const client = await connect();
   const results = [];
-  for (let run = 0; run < runs; run++) {
+  for (let run = 0; run < runs; run++) for (const arm of arms) {
     const overrides = {
       target: { kind: "direct" },
       model: { harness, model },
       effort: { value: effort },
     };
+    let prewarm = null;
+    if (arm === "prewarm") {
+      const reviewed = await client.call("sessions/resolve_chat_settings", { workspaceId: null, overrides, expectedRevision: null });
+      const asked = await client.call("sessions/prewarm_chat", { workspaceId: null, overrides, expectedRevision: reviewed.result.revision });
+      prewarm = { ...asked.result, ms: Math.round(asked.timing.ms), waitedMs: prewarmWaitMs };
+      await new Promise((resolve) => setTimeout(resolve, prewarmWaitMs));
+    }
     const t0 = performance.now();
     const settings = await client.call("sessions/resolve_chat_settings", { workspaceId: null, overrides, expectedRevision: null });
     const created = await client.call("sessions/create_configured_chat", {
       workspaceId: null, overrides, expectedRevision: settings.result.revision, title: null,
+      ...(prewarm?.reservedId ? { reservedId: prewarm.reservedId } : {}),
     });
     const sessionId = created.result.sessionId;
     const createMs = Math.round(performance.now() - t0);
     const first = await send(client, sessionId, prompt, { cold: true });
-    const warm = await send(client, sessionId, prompt, { cold: false });
+    const warm = followupArms.has(arm) ? await send(client, sessionId, prompt, { cold: false }) : null;
     results.push({
-      run, sessionId,
+      run, arm, sessionId, prewarm,
       newChat: {
         resolve_chat_settings: { ms: Math.round(settings.timing.ms), bytes: settings.timing.bytes },
         create_configured_chat: { ms: Math.round(created.timing.ms), bytes: created.timing.bytes },
@@ -209,7 +229,7 @@ async function chatMode() {
       warmSend: warm,
     });
     await client.call("sessions/archive_chat", { sessionId }).catch(() => undefined);
-    console.error(`run ${run}: click->first output ${results.at(-1).newChat.clickToFirstOutput} ms, warm ${warm.marks["event.first_output"]} ms`);
+    console.error(`run ${run} ${arm}: click->first output ${results.at(-1).newChat.clickToFirstOutput} ms, warm ${warm?.marks["event.first_output"] ?? "-"} ms${prewarm ? `, prewarm ${prewarm.outcome ?? JSON.stringify(prewarm)}` : ""}`);
   }
   client.close();
   console.log(JSON.stringify({ mode: "chat", dataDir, harness, model, effort, results }, null, 2));
