@@ -557,6 +557,9 @@ fn the_kill_switch_reads_off_and_only_off() {
     for on in [None, Some(""), Some("on"), Some("1"), Some("true"), Some("yes"), Some("offline"), Some("no")] {
         assert!(switch_is_on(on), "{on:?}");
     }
+    // A core's slot follows the variable: on unless it says off.
+    let expected = switch_is_on(std::env::var("BRIDGE_PREWARM").ok().as_deref());
+    assert_eq!(ChatPrewarm::default().enabled, expected);
 }
 
 /// K2
@@ -685,11 +688,12 @@ fn claude_settings_changes_stop_the_warm_process() {
 #[test]
 fn shutdown_stops_the_warm_process() {
     let world = world();
-    warm(&world, &direct());
+    let id = warm(&world, &direct());
     world.core.retire();
     assert_eq!(world.core.chat_prewarm.warm_id(), None);
     assert_eq!(world.log.lock().unwrap().count("warm-1 stop"), 1);
     assert_eq!(prewarm(&world, &direct(), None), skipped(PrewarmSkipReason::Unavailable));
+    assert!(!world.core.chat_prewarm.claim(&id), "an outstanding id is released");
 }
 
 /// T7
@@ -939,6 +943,155 @@ fn reserved_ids_are_honoured_only_when_issued() {
         },
     );
     assert!(failed.is_err());
+    assert_eq!(create(&world, &direct(), Some(&id)), id, "the failed create returned the reservation");
+}
+
+/// S: a spawn in flight for another draft does not hold the slot (latest
+/// wins); a spawn in flight for a chat already created does.
+#[test]
+fn only_a_spawn_for_a_created_chat_holds_the_slot() {
+    let world = world();
+    world.gate.close();
+    let first = prewarm(&world, &direct(), None).reserved_id.unwrap();
+    world.gate.wait_entered(1);
+    let other = direct().with("effort", json!({"value": "high"}));
+    assert_eq!(prewarm(&world, &other, None).outcome, PrewarmOutcome::Warming, "another draft's spawn holds nothing");
+    assert_eq!(create(&world, &direct(), Some(&first)), first);
+    assert_eq!(prewarm(&world, &other, None), skipped(PrewarmSkipReason::Pinned), "the created chat's spawn holds the slot");
+    world.gate.open();
+    settle(&world);
+}
+
+/// A touch while the same request is spawning, or waiting behind another
+/// spawn, keeps it rather than starting it again.
+#[test]
+fn a_touch_keeps_a_request_in_flight_or_waiting() {
+    let world = world();
+    world.gate.close();
+    let first = prewarm(&world, &direct(), None).reserved_id.unwrap();
+    world.gate.wait_entered(1);
+    assert_eq!(prewarm(&world, &direct(), Some(&first)).outcome, PrewarmOutcome::Kept, "spawning");
+    let other = direct().with("effort", json!({"value": "high"}));
+    let second = prewarm(&world, &other, None).reserved_id.unwrap();
+    assert_eq!(prewarm(&world, &other, Some(&second)).outcome, PrewarmOutcome::Kept, "waiting");
+    world.gate.open();
+    settle(&world);
+    assert_eq!(world.core.chat_prewarm.counters().spawns, 2, "each request spawned once");
+}
+
+/// Latest wins: a spawn superseded while in flight is stopped when it lands,
+/// even when the request that superseded it is cancelled before then.
+#[test]
+fn a_superseded_spawn_is_stopped_when_it_lands() {
+    let world = world();
+    world.gate.close();
+    prewarm(&world, &direct(), None);
+    world.gate.wait_entered(1);
+    let other = direct().with("effort", json!({"value": "high"}));
+    let second = prewarm(&world, &other, None).reserved_id.unwrap();
+    assert!(world.core.chat_prewarm.cancel(&world.core, &second));
+    world.gate.open();
+    settle(&world);
+    eventually("the superseded spawn stops", || world.log.lock().unwrap().events == ["warm-1 spawn", "warm-1 stop"]);
+    assert_eq!(world.core.chat_prewarm.warm_id(), None);
+}
+
+/// T4: a settings change while a spawn is in flight stops that spawn when it
+/// lands, because it was launched with what no longer holds.
+#[test]
+fn a_spawn_in_flight_at_a_settings_change_is_stopped_when_it_lands() {
+    let world = world();
+    world.gate.close();
+    let id = prewarm(&world, &direct(), None).reserved_id.unwrap();
+    world.gate.wait_entered(1);
+    world.core.chat_prewarm.stop_all(&world.core);
+    world.gate.open();
+    settle(&world);
+    eventually("the stale spawn stops", || world.log.lock().unwrap().events == ["warm-1 spawn", "warm-1 stop"]);
+    assert_eq!(world.core.chat_prewarm.warm_id(), None);
+    assert_eq!(create(&world, &direct(), Some(&id)), id, "the reservation stays");
+}
+
+/// A chat that starts in a way that cannot adopt (a restore) discards its
+/// warm process; one still spawning is stopped when it lands, although its
+/// used reservation is still known.
+#[test]
+fn a_discarded_spawn_in_flight_is_stopped_when_it_lands() {
+    let world = world();
+    world.gate.close();
+    let id = prewarm(&world, &direct(), None).reserved_id.unwrap();
+    world.gate.wait_entered(1);
+    assert_eq!(create(&world, &direct(), Some(&id)), id);
+    world.core.chat_prewarm.discard(&world.core, &id);
+    world.gate.open();
+    settle(&world);
+    eventually("the discarded spawn stops", || world.log.lock().unwrap().events == ["warm-1 spawn", "warm-1 stop"]);
+    assert_eq!(world.core.chat_prewarm.warm_id(), None);
+}
+
+/// B1: the tool listing the warm process's `bridge` server was answered is
+/// what its fingerprint keeps, whatever the spawn computed.
+#[test]
+fn the_listing_a_warm_process_was_served_is_what_it_is_compared_by() {
+    let world = world();
+    let id = warm(&world, &direct());
+    let stale = {
+        let mut state = world.core.chat_prewarm.shared.lock();
+        let fingerprint = &mut state.warm.as_mut().unwrap().fingerprint;
+        fingerprint.insert(CHAT_TOOLS, "what the spawn saw");
+        fingerprint.clone()
+    };
+    let (status, listing) = crate::notes::tool::serve_for(&world.core, &id, "tools", b"");
+    assert_eq!(status, 200, "{listing}");
+    let mut expected = stale.clone();
+    expected.insert(CHAT_TOOLS, &listing);
+    let kept = world.core.chat_prewarm.shared.lock().warm.as_ref().unwrap().fingerprint.clone();
+    assert_eq!(kept, expected);
+    assert_eq!(kept.diff(&stale), [CHAT_TOOLS]);
+}
+
+/// A used id is refused to a late prewarm of its draft for the last
+/// `CONSUMED_KEPT` creates, and only the oldest beyond that is forgotten.
+#[test]
+fn the_last_consumed_ids_stay_refused() {
+    let world = world();
+    let ids: Vec<String> = (0..=CONSUMED_KEPT).map(|index| format!("00000000-0000-4000-8000-{index:012}")).collect();
+    for id in &ids {
+        world.core.chat_prewarm.shared.lock().reservations.insert(
+            id.clone(),
+            Reservation { owner: None, harness: "claude".into(), held: Held::Claimed, deadline: Instant::now() + IDLE_TTL },
+        );
+        world.core.chat_prewarm.consume(id);
+    }
+    assert_eq!(world.core.chat_prewarm.shared.lock().reservations.len(), CONSUMED_KEPT);
+    assert_eq!(prewarm(&world, &direct(), Some(&ids[1])), skipped(PrewarmSkipReason::Consumed), "the oldest kept id");
+    assert_eq!(prewarm(&world, &direct(), Some(&ids[CONSUMED_KEPT])), skipped(PrewarmSkipReason::Consumed));
+    assert_ne!(prewarm(&world, &direct(), Some(&ids[0])), skipped(PrewarmSkipReason::Consumed), "the oldest is forgotten");
+}
+
+/// A6: a create that fails after it claimed the id (here, making a worktree
+/// in a folder that is not a Git repository) gives the reservation back. The
+/// stale revision above fails before the claim, so it cannot show this.
+#[test]
+fn a_create_failing_after_its_claim_gives_the_id_back() {
+    let world = world();
+    let id = prewarm(&world, &direct(), None).reserved_id.unwrap();
+    settle(&world);
+    let worktree = Draft { workspace: Some("w"), ..direct() }.with("createWorktree", json!(true));
+    let params = prewarm_params(&world, &worktree, None);
+    let failed = crate::api::create_configured_chat_session_reserved(
+        &world.core,
+        bridge_protocol::messages::CreateConfiguredChatSessionParams {
+            workspace_id: params.workspace_id,
+            overrides: params.overrides,
+            expected_revision: params.expected_revision,
+            title: None,
+            tool_selection: None,
+            auto_mode: None,
+            reserved_id: Some(id.clone()),
+        },
+    );
+    assert!(failed.is_err(), "a worktree outside Git cannot be made");
     assert_eq!(create(&world, &direct(), Some(&id)), id, "the failed create returned the reservation");
 }
 

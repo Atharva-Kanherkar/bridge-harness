@@ -304,6 +304,115 @@ fn adoption_waits_for_an_in_flight_spawn_of_its_own_id() {
     settle(&world);
 }
 
+/// S2, one step earlier: the draft's request is still waiting behind another
+/// draft's spawn at Send. The start waits for it and adopts it.
+#[test]
+fn adoption_waits_for_a_request_of_its_own_id_still_queued() {
+    let world = world();
+    world.gate.close();
+    prewarm(&world, &direct().with("effort", json!({"value": "low"})), None);
+    world.gate.wait_entered(1);
+    let reserved = prewarm(&world, &direct(), None).reserved_id.unwrap();
+    let id = create(&world, &direct(), Some(&reserved));
+    let core = world.core.clone();
+    let start = std::thread::spawn(move || crate::api::start_chat_session(&core, id).map(|_| ()));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!start.is_finished(), "the start waits for the request of its own id");
+    world.gate.open();
+    start.join().unwrap().unwrap();
+    assert_eq!(runtime_of(&world, &reserved).as_deref(), Some("warm-2"));
+    assert_eq!(prewarm_report(&world, &reserved)["outcome"], "adopted");
+}
+
+/// S2's bound: a spawn of its own id that never lands holds the start for
+/// `ADOPTION_WAIT` at most, then the chat launches cold.
+#[test]
+fn a_spawn_that_never_lands_holds_the_start_for_the_adoption_wait_only() {
+    let world = world();
+    world.gate.close();
+    let reserved = prewarm(&world, &direct(), None).reserved_id.unwrap();
+    world.gate.wait_entered(1);
+    let id = create(&world, &direct(), Some(&reserved));
+    let begun = std::time::Instant::now();
+    crate::api::start_chat_session(&world.core, id).unwrap();
+    let waited = begun.elapsed();
+    assert!(waited >= std::time::Duration::from_secs(19), "{waited:?}");
+    assert!(waited < std::time::Duration::from_secs(40), "{waited:?}");
+    assert_eq!(runtime_of(&world, &reserved).as_deref(), Some("cold-1"));
+    assert_eq!(prewarm_report(&world, &reserved)["outcome"], "gone");
+    world.gate.open();
+    settle(&world);
+}
+
+/// A spawn of its own id that fails while the start waits for it releases
+/// the start at once, not at the end of the adoption wait.
+#[test]
+fn a_failed_spawn_releases_a_waiting_start_at_once() {
+    let world = world();
+    world.log.lock().unwrap().fail_warm = true;
+    world.gate.close();
+    let reserved = prewarm(&world, &direct(), None).reserved_id.unwrap();
+    world.gate.wait_entered(1);
+    let id = create(&world, &direct(), Some(&reserved));
+    let core = world.core.clone();
+    let start = std::thread::spawn(move || crate::api::start_chat_session(&core, id).map(|_| ()));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!start.is_finished(), "the start waits for the spawn of its own id");
+    let released = std::time::Instant::now();
+    world.gate.open();
+    start.join().unwrap().unwrap();
+    assert!(released.elapsed() < std::time::Duration::from_secs(10), "{:?}", released.elapsed());
+    assert_eq!(runtime_of(&world, &reserved).as_deref(), Some("cold-1"));
+    assert_eq!(prewarm_report(&world, &reserved)["outcome"], "gone");
+}
+
+/// An empty provider id is no provider id: the chat is still fresh, so it
+/// adopts its warm process rather than resuming.
+#[test]
+fn an_empty_provider_id_still_adopts() {
+    let world = world();
+    let reserved = warm(&world, &direct());
+    let id = create(&world, &direct(), Some(&reserved));
+    world.core.db.lock().unwrap().execute("UPDATE sessions SET provider_session_id='' WHERE id=?1", [&id]).unwrap();
+    crate::api::start_chat_session(&world.core, id.clone()).unwrap();
+    assert_eq!(runtime_of(&world, &id).as_deref(), Some("warm-1"));
+    assert_eq!(prewarm_report(&world, &id)["outcome"], "adopted");
+}
+
+/// The launch row's cwd, as before the `LaunchRow` refactor: an empty one is
+/// no cwd, so the chat launches in its scratch folder.
+#[test]
+fn an_empty_cwd_launches_in_the_scratch_folder() {
+    let world = world();
+    let id = create(&world, &direct(), None);
+    world.core.db.lock().unwrap().execute("UPDATE sessions SET cwd='' WHERE id=?1", [&id]).unwrap();
+    crate::api::start_chat_session(&world.core, id.clone()).unwrap();
+    let log = world.log.lock().unwrap();
+    assert_eq!(log.cold[0].0.cwd, world.core.chat_scratch_dir(&id).to_string_lossy());
+}
+
+/// A chat with forest entries never adopts, even when nothing in them
+/// projects into a restoration (so its plan is still `Fresh`).
+#[test]
+fn a_chat_with_entries_never_adopts() {
+    let world = world();
+    let reserved = warm(&world, &direct());
+    let id = create(&world, &direct(), Some(&reserved));
+    world
+        .core
+        .db
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO session_entries(id,session_id,sequence,kind,payload,created_at) VALUES('entry-1',?1,1,'note','{}','now')",
+            [&id],
+        )
+        .unwrap();
+    crate::api::start_chat_session(&world.core, id.clone()).unwrap();
+    let runtime = runtime_of(&world, &id).unwrap();
+    assert!(runtime.starts_with("cold-"), "{runtime}");
+}
+
 /// P1 and X1
 #[test]
 fn pre_turn_frames_are_dropped_whole() {
@@ -396,6 +505,44 @@ fn other_launchers_never_consult_the_slot() {
     assert_eq!(world.core.chat_prewarm.counters().consults, 0);
     assert_eq!(world.core.chat_prewarm.counters().fingerprints, 0);
     assert!(world.core.chat_prewarm.warm_id().is_some(), "the draft's process is untouched");
+}
+
+/// T8 at the gate itself: a candidate whose process exited is reported dead
+/// and stopped, and never fingerprinted. The start-level race test cannot pin
+/// this, because the worker usually clears a dead process first.
+#[test]
+fn the_gate_reports_a_dead_candidate_without_fingerprinting_it() {
+    let world = world();
+    let id = warm(&world, &direct());
+    let candidate = world.core.chat_prewarm.take(&id).unwrap();
+    world.log.lock().unwrap().feeds.remove("warm-1");
+    eventually("the pump sees the exit", || candidate.exited());
+    let cwd = world.dir.path().to_string_lossy().into_owned();
+    let request = adapters::StartRequest {
+        session_id: Some(&id),
+        cwd: &cwd,
+        model: None,
+        effort: None,
+        speed: None,
+        instructions: None,
+        write_mode: None,
+        read_only_sandbox: None,
+        briefing: None,
+        interactive: true,
+        account: None,
+        on_progress: None,
+    };
+    let prompt = {
+        let db = world.core.db.lock().unwrap();
+        let stack = prompt_sections::resolve(&db, prompts::PromptTarget::DirectSession, 0).unwrap();
+        compile_purposed_session_prompt(&stack, &agent_config::session_prompt(&db, "claude"), None, None).unwrap()
+    };
+    let mut timing = LaunchTiming::start();
+    let adopted = adopt_warm_launch(&world.core, candidate, &mut timing, "claude", request, None, &prompt);
+    assert!(adopted.is_none());
+    assert_eq!(timing.prewarm.map(|report| report.outcome), Some("dead"));
+    assert_eq!(world.core.chat_prewarm.counters().fingerprints, 0, "a dead process is not fingerprinted");
+    assert!(world.log.lock().unwrap().fingerprinted.is_empty());
 }
 
 /// B1

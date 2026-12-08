@@ -849,14 +849,6 @@ impl LaunchFingerprint {
         names.dedup();
         names
     }
-
-    pub fn components(&self) -> impl Iterator<Item = &str> {
-        self.parts.keys().map(String::as_str)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.parts.is_empty()
-    }
 }
 
 /// A warm chat launch: the process a chat start would spawn, spawned before
@@ -4325,6 +4317,46 @@ mod tests {
         // the test leaves nothing behind.
         let _ = terminate_process_group(supervisor.id());
     }
+    /// Adoption compares against what the Claude adapter answers, so it must
+    /// answer with the fingerprint of the launch it would make: never `None`
+    /// (no warm process could ever be adopted) and never an empty one.
+    #[test]
+    fn launch_fingerprint_is_what_the_claude_adapter_answers() {
+        let scratch = tempfile::tempdir().unwrap();
+        let cwd = scratch.path().to_string_lossy().into_owned();
+        let request = StartRequest {
+            session_id: Some("chat-1"),
+            cwd: &cwd,
+            model: Some("sonnet"),
+            effort: None,
+            speed: None,
+            instructions: None,
+            write_mode: None,
+            read_only_sandbox: None,
+            briefing: None,
+            interactive: true,
+            account: None,
+            on_progress: None,
+        };
+        // Built directly: `ClaudeAdapter::new` would start a model refresh.
+        let adapter = ClaudeAdapter {
+            streams: Mutex::new(HashMap::new()),
+            models: Arc::new(RwLock::new(model_catalog::resolve(
+                "claude",
+                Err("not discovered in this test".into()),
+                &claude_fallback_candidates(),
+                None,
+                chrono::Utc::now(),
+            ))),
+            notify: None,
+            refreshing: Arc::new(AtomicBool::new(false)),
+        };
+        let expected = claude_adapter::chat_fingerprint(request, None).expect("node and the in-repo sidecar resolve");
+        let answered = adapter.chat_fingerprint(request, None).unwrap().expect("Claude can be warmed");
+        assert_ne!(answered, LaunchFingerprint::default());
+        assert_eq!(answered, expected);
+    }
+
 }
 
 #[cfg(test)]

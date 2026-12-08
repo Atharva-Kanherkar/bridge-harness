@@ -358,10 +358,6 @@ impl ChatPrewarm {
         Self { enabled, shared: Arc::default() }
     }
 
-    pub fn enabled(&self) -> bool {
-        self.enabled
-    }
-
     pub fn counters(&self) -> Counters {
         Counters {
             spawns: self.shared.spawns.load(Ordering::SeqCst),

@@ -321,7 +321,7 @@ pub fn prewarm_chat(
     request: StartRequest<'_>,
     tools: Option<&ToolLaunch>,
 ) -> Result<(StartedClaude, crate::adapters::LaunchFingerprint), BridgeError> {
-    let request = StartRequest { on_progress: None, ..request };
+    // `prepare_command` ignores `on_progress`; the spawn gets none below.
     let prepared = prepare_command(request, None, tools)?;
     let fingerprint = launch_fingerprint(&prepared.command, request.account, Path::new(request.cwd));
     let started = spawn_prepared(prepared, None)?;
@@ -2464,7 +2464,7 @@ mod tests {
         };
         let base_config = top_level_chat_config(None, None);
         let base = fingerprint(&base_config, node, sidecar, &cwd, None);
-        assert!(!base.is_empty());
+        assert_ne!(base, crate::adapters::LaunchFingerprint::default());
         let changed = |other: &crate::adapters::LaunchFingerprint| base.diff(other);
 
         // The provider session id is random per launch: never a component.
