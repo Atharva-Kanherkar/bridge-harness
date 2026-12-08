@@ -2113,24 +2113,15 @@ fn derive_chat_launch(
     // Compiled without restoration context first, on purpose: the hot check and
     // its early-return audit must describe what the already-running process was
     // actually launched with, not what a future cold start would deliver.
-    let hot_check_prompt = if is_orchestrator {
-        compile_orchestrator_prompt_with_auto(
-            &prompt_stack,
-            &configured_prompt,
-            None,
-            auto_section.as_deref(),
-        )?
-    } else if is_workflow {
-        compile_workflow_session_prompt(&prompt_stack, &configured_prompt, None, row.purpose.as_deref().unwrap_or_default())?
-    } else {
-        compile_purposed_session_prompt_with_auto(
-            &prompt_stack,
-            &configured_prompt,
-            None,
-            row.purpose.as_deref(),
-            auto_section.as_deref(),
-        )?
-    };
+    let hot_check_prompt = compile_chat_prompt(
+        is_orchestrator,
+        is_workflow,
+        &prompt_stack,
+        &configured_prompt,
+        None,
+        row.purpose.as_deref(),
+        auto_section.as_deref(),
+    )?;
     // The effort is settled here, from the same settings as the model; only a
     // cold launch reads it.
     let configured_effort = configured_harness
@@ -2178,6 +2169,27 @@ fn chat_prompt_stack(
         agent_config::session_prompt(&db, adapter_id)
     };
     Ok((configured_prompt, prompt_sections::resolve(&db, target, 0)?))
+}
+
+/// The prompt of a chat launch, by its kind: the one compile both the hot
+/// check and a restoring cold launch go through, so Auto mode's section is in
+/// both, and in a warm launch's prefix hash.
+fn compile_chat_prompt(
+    is_orchestrator: bool,
+    is_workflow: bool,
+    stack: &prompt_sections::ResolvedPromptStack,
+    configured_prompt: &str,
+    checkpoint_context: Option<&str>,
+    purpose: Option<&str>,
+    auto_section: Option<&str>,
+) -> Result<prompt_compiler::CompiledPrompt, BridgeError> {
+    if is_orchestrator {
+        compile_orchestrator_prompt_with_auto(stack, configured_prompt, checkpoint_context, auto_section)
+    } else if is_workflow {
+        compile_workflow_session_prompt(stack, configured_prompt, checkpoint_context, purpose.unwrap_or_default())
+    } else {
+        compile_purposed_session_prompt_with_auto(stack, configured_prompt, checkpoint_context, purpose, auto_section)
+    }
 }
 
 /// Whether the chat has stored history, and its checkpoint context when it
@@ -2758,24 +2770,15 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     let checkpoint_prompt = checkpoint_context
         .as_deref()
         .map(|context| {
-            if is_orchestrator {
-                compile_orchestrator_prompt_with_auto(
-                    &prompt_stack,
-                    &configured_prompt,
-                    Some(context),
-                    auto_section.as_deref(),
-                )
-            } else if is_workflow {
-                compile_workflow_session_prompt(&prompt_stack, &configured_prompt, Some(context), purpose.as_deref().unwrap_or_default())
-            } else {
-                compile_purposed_session_prompt_with_auto(
-                    &prompt_stack,
-                    &configured_prompt,
-                    Some(context),
-                    purpose.as_deref(),
-                    auto_section.as_deref(),
-                )
-            }
+            compile_chat_prompt(
+                is_orchestrator,
+                is_workflow,
+                &prompt_stack,
+                &configured_prompt,
+                Some(context),
+                purpose.as_deref(),
+                auto_section.as_deref(),
+            )
         })
         .transpose()?;
     let checkpoint_instructions = checkpoint_prompt
