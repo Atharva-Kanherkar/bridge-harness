@@ -8,6 +8,8 @@ import type { AccountStatus, BeginAccountSignIn, CloudOwners, ShareTasteRuleResu
 import type { SharedCapabilities, SharedCapabilityKind } from "./protocol/generated/protocol";
 import type { CompanionList, CompanionPairing, CompanionSettings, CompanionTestResult } from "./protocol/generated/protocol";
 import { mockBeginCompanionPairing, mockListCompanions, mockRemoveCompanion, mockSaveCompanionSettings, mockSendCompanionTest } from "./companionMock";
+import type { PhoneLinkSettings, PhoneLinkStatus, PhoneOffer } from "./protocol/generated/protocol";
+import { mockCreatePhoneOffer, mockPhoneLinkStatus, mockRenamePhoneDevice, mockResetPhoneLink, mockRevokePhoneDevice, mockSavePhoneLinkSettings } from "./phoneLinkMock";
 import type { DeleteEverywhereHistoryResult, EverywhereHistoryScope, EverywhereOverview, EverywhereSettings, EverywhereSettingsSnapshot, ListEverywhereConnectorsResult, ListEverywhereSessionsResult } from "./protocol/generated/protocol";
 import { mockDeleteEverywhereHistory, mockEverywhereConnectors, mockEverywhereNativeStatus, mockEverywhereOverview, mockEverywhereSessions, mockEverywhereSettings, mockSaveEverywhereSettings } from "./everywhereMock";
 import { NATIVE_UNSUPPORTED, type EverywhereNativeStatus } from "./everywhere";
@@ -2541,6 +2543,15 @@ export const bridgeApi = {
   /** Local only: what this Mac forwards. */
   saveCompanionSettings: async (settings: CompanionSettings): Promise<CompanionSettings> => hasBackend() ? call("companion/save_companion_settings", { settings }) : mockSaveCompanionSettings(settings),
   sendCompanionTest: async (): Promise<CompanionTestResult> => hasBackend() ? call("companion/send_companion_test") : mockSendCompanionTest(),
+  /** The phone listener on this Mac's network, its addresses and the paired phones. */
+  phoneLinkStatus: async (): Promise<PhoneLinkStatus> => hasBackend() ? call("phone/phone_link_status") : mockPhoneLinkStatus(),
+  savePhoneLinkSettings: async (settings: PhoneLinkSettings): Promise<PhoneLinkStatus> => hasBackend() ? call("phone/save_phone_link_settings", { settings }) : mockSavePhoneLinkSettings(settings),
+  /** A single-use pairing link (valid ten minutes) and its QR code. Replaces the previous one. */
+  createPhoneOffer: async (): Promise<PhoneOffer> => hasBackend() ? call("phone/create_phone_offer") : mockCreatePhoneOffer(),
+  renamePhoneDevice: async (deviceId: string, name: string): Promise<PhoneLinkStatus> => hasBackend() ? call("phone/rename_phone_device", { deviceId, name }) : mockRenamePhoneDevice(deviceId, name),
+  revokePhoneDevice: async (deviceId: string): Promise<PhoneLinkStatus> => hasBackend() ? call("phone/revoke_phone_device", { deviceId }) : mockRevokePhoneDevice(deviceId),
+  /** A new key for this Mac: every phone must pair again. */
+  resetPhoneLink: async (): Promise<PhoneLinkStatus> => hasBackend() ? call("phone/reset_phone_link") : mockResetPhoneLink(),
   /** Refetch hint: read `syncStatus` and `listSyncDevices` again. Carries nothing. */
   onSyncChanged: async (handler: () => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe("sync/changed", () => handler());
