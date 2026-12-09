@@ -17,9 +17,10 @@ import { SelectField } from "@/components/ui/select";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
-import type { Api, PersonRow, Role, Team } from "../api";
+import type { Api, PersonRow, Role, Team, TelemetryLevel } from "../api";
 import type { ScreenProps } from "../Console";
 import { navigate } from "../router";
+import { levelName, TELEMETRY_LEVELS } from "../telemetry";
 import { AppLink, ConfirmDialog, Notice, ROLE_LABELS, wordsFor } from "../ui";
 import { DeleteTeamDialog, membersOf, TeamForm } from "./TeamParts";
 
@@ -192,6 +193,8 @@ export function TeamScreen({ api, org, teamId }: ScreenProps & { teamId: string 
   const [busy, setBusy] = useState<string | null>(null);
   const [rowError, setRowError] = useState<{ key: string; error: unknown } | null>(null);
   const [approval, setApproval] = useState<boolean | null>(null);
+  // The organization's own telemetry level, which a team may only lower.
+  const [orgLevel, setOrgLevel] = useState<TelemetryLevel | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -208,6 +211,20 @@ export function TeamScreen({ api, org, teamId }: ScreenProps & { teamId: string 
   useEffect(() => {
     void load();
   }, [load]);
+
+  const admin = org.role === "org_owner" || org.role === "org_admin";
+  useEffect(() => {
+    if (!admin) return;
+    let live = true;
+    // Without it the ceiling control stays hidden; the rest of the page still works.
+    api.policy(org.id).then(
+      (policy) => live && setOrgLevel(policy.telemetry_level),
+      () => live && setOrgLevel(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, org.id, admin]);
 
   const team = teams?.find((item) => item.id === teamId) ?? null;
   const parent = team ? teams?.find((item) => item.id === team.parent_owner_id) : undefined;
@@ -267,6 +284,22 @@ export function TeamScreen({ api, org, teamId }: ScreenProps & { teamId: string 
     } catch (failure) {
       setApproval(null);
       setRowError({ key: "approval", error: failure });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const setCeiling = async (value: string) => {
+    if (busy) return;
+    const level = value === "follow" ? null : (Number(value) as TelemetryLevel);
+    if (level === team.telemetry_level) return;
+    setBusy("telemetry");
+    setRowError(null);
+    try {
+      const saved = await api.setTeamTelemetryLevel(org.id, team.id, level);
+      setTeams((current) => current?.map((item) => (item.id === saved.id ? { ...item, ...saved } : item)) ?? null);
+    } catch (failure) {
+      setRowError({ key: "telemetry", error: failure });
     } finally {
       setBusy(null);
     }
@@ -347,6 +380,38 @@ export function TeamScreen({ api, org, teamId }: ScreenProps & { teamId: string 
           </div>
         ) : null}
       </div>
+
+      {admin && orgLevel !== null ? (
+        <div className="mb-6 rounded-card border border-border px-4 py-3">
+          <div className={cn("flex flex-wrap items-start gap-3", pendingClass(busy === "telemetry"))}>
+            <div className="min-w-0 flex-1 basis-64">
+              <p className="text-ui font-medium">Most this team records</p>
+              <p className="text-meta text-muted-foreground">
+                Agent telemetry for its members, and for the teams inside it, never goes above this. The organization
+                records {levelName(orgLevel)}.
+              </p>
+            </div>
+            <SelectField
+              label="Most this team records"
+              className="w-56"
+              value={team.telemetry_level === null ? "follow" : String(team.telemetry_level)}
+              disabled={busy !== null}
+              onChange={(value) => void setCeiling(value)}
+              options={[
+                { value: "follow", label: `Follow the organization (${levelName(orgLevel)})` },
+                ...TELEMETRY_LEVELS.filter(
+                  (item) => item.level <= orgLevel || item.level === team.telemetry_level,
+                ).map((item) => ({ value: String(item.level), label: item.name, disabled: item.level > orgLevel })),
+              ]}
+            />
+          </div>
+          {rowError?.key === "telemetry" ? (
+            <div className="mt-2">
+              <Notice error={rowError.error} />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-ui font-semibold">Members</h2>

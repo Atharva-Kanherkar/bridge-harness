@@ -63,6 +63,7 @@ export function ConfirmDialog({
   confirmLabel,
   destructive = false,
   busy = false,
+  confirmDisabled = false,
   error,
   children,
   onConfirm,
@@ -74,6 +75,8 @@ export function ConfirmDialog({
   confirmLabel: string;
   destructive?: boolean;
   busy?: boolean;
+  /** Holds the confirm button until something in `children` is done, such as typing a word. */
+  confirmDisabled?: boolean;
   error?: unknown;
   children?: ReactNode;
   onConfirm: () => void;
@@ -99,7 +102,7 @@ export function ConfirmDialog({
           <Button
             variant={destructive ? "destructive" : "default"}
             className={pendingClass(busy) || undefined}
-            disabled={busy}
+            disabled={busy || confirmDisabled}
             onClick={onConfirm}
           >
             {confirmLabel}

@@ -11,6 +11,7 @@ const team = (id: string, name: string, parent = ORG.ownerId, directory = false)
   org_id: ORG.id,
   parent_owner_id: parent,
   share_requires_approval: false,
+  telemetry_level: null,
   directory_managed: directory,
   created_at: "2026-12-01T00:00:00.000Z",
 });

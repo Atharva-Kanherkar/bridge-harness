@@ -12,6 +12,7 @@ const team = (id: string, name: string, extra: Partial<Team> = {}): Team => ({
   org_id: ORG.id,
   parent_owner_id: ORG.ownerId,
   share_requires_approval: false,
+  telemetry_level: null,
   directory_managed: false,
   created_at: "2026-12-01T00:00:00.000Z",
   ...extra,
@@ -50,10 +51,11 @@ const PEOPLE = [
   person("p_dee", "Dee"),
 ];
 
-function cloud(people: PersonRow[] = PEOPLE) {
+function cloud(people: PersonRow[] = PEOPLE, telemetryLevel = 3) {
   return new FakeCloud()
     .on("GET /v1/organizations/org_1/teams", { teams: TEAMS })
-    .on("GET /v1/organizations/org_1/people", { people });
+    .on("GET /v1/organizations/org_1/people", { people })
+    .on("GET /v1/organizations/org_1/policy", { policy: { telemetry_level: telemetryLevel } });
 }
 
 const open = (teamId: string) => window.history.replaceState(null, "", `/${ORG.id}/teams/${teamId}`);
@@ -182,9 +184,13 @@ describe("a team's page", () => {
     const fake = cloud();
     await screen(fake);
     expect(document.body.textContent).toContain("This team is not here any more.");
-    expect(fake.sent).toHaveLength(2);
+    expect(fake.sent).toHaveLength(3);
     expect(new Set(fake.sent.map((sent) => `${sent.method} ${sent.path}`))).toEqual(
-      new Set(["GET /v1/organizations/org_1/people", "GET /v1/organizations/org_1/teams"]),
+      new Set([
+        "GET /v1/organizations/org_1/people",
+        "GET /v1/organizations/org_1/teams",
+        "GET /v1/organizations/org_1/policy",
+      ]),
     );
   });
 
@@ -196,6 +202,39 @@ describe("a team's page", () => {
     for (const label of ["Rename", "Delete", "Add people", "Remove"]) expect(labels).not.toContain(label);
     expect(document.querySelector('[aria-label="Team role for Bo"]')).toBeNull();
     expect(document.querySelector<HTMLButtonElement>('[role="switch"]')?.disabled).toBe(true);
+    // How much it records is the organization's call, not the directory's.
+    expect(document.querySelector('[aria-label="Most this team records"]')).not.toBeNull();
+  });
+
+  it("caps what the team records, offering only levels up to the organization's", async () => {
+    const fake = cloud(PEOPLE, 2).on("PATCH /v1/organizations/org_1/teams/t_east", (sent) => ({
+      team: { ...TEAMS[0], telemetry_level: (sent.body as { telemetry_level: number | null }).telemetry_level },
+    }));
+    await screen(fake);
+    expect(document.body.textContent).toContain("The organization records Activity.");
+    const trigger = document.querySelector<HTMLElement>('[aria-label="Most this team records"]')!;
+    expect(trigger.textContent).toContain("Follow the organization (Activity)");
+    await act(async () => trigger.click());
+    const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => option.textContent);
+    expect(options).toEqual(["Follow the organization (Activity)", "Off", "Usage", "Activity"]);
+    await act(async () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await choose("Most this team records", "Usage");
+    await choose("Most this team records", "Follow the organization (Activity)");
+    expect(fake.writes().map((sent) => sent.body)).toEqual([{ telemetry_level: 1 }, { telemetry_level: null }]);
+  });
+
+  it("leaves the ceiling out for anyone but an org owner or admin, and when the policy cannot be read", async () => {
+    const member = { ...ORG, role: "member" as const };
+    const fake = cloud();
+    await render(<TeamsScreen api={apiFor(fake)} org={member} selfId="p_ada" reload={noReload} />);
+    expect(document.querySelector('[aria-label="Most this team records"]')).toBeNull();
+    expect(fake.count("GET /v1/organizations/org_1/policy")).toBe(0);
+    await cleanup();
+    open("t_east");
+    const failing = cloud().on("GET /v1/organizations/org_1/policy", refusal(500, "internal"));
+    await screen(failing);
+    expect(heading()).toBe("Region East");
+    expect(document.querySelector('[aria-label="Most this team records"]')).toBeNull();
   });
 
   it("renames, then deletes and opens the list", async () => {
