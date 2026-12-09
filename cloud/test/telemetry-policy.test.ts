@@ -9,7 +9,8 @@ import { addMembership, createTeam } from "../src/directory";
 import { HttpError } from "../src/http";
 import { effectiveTelemetry, publicPolicy, repositoryMatches, telemetryPart } from "../src/policy";
 import { parsePolicyPatch, parseUpdateTeamInput } from "../src/validate";
-import { callJson, FakeWorkOS, makeKey, signIn, type SignedIn, type SigningKey } from "./helpers";
+import { callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
+import { manage, now, orgFixture, type Org, type Person } from "./org-fixture";
 import { WorkosDirectoryFake } from "./workos-fake";
 
 const DEFAULTS = {
@@ -170,70 +171,7 @@ describe("effective telemetry", () => {
 // Routes, against local D1.
 
 let key: SigningKey;
-let unique = 0;
-const next = (prefix: string) => `${prefix}_${(unique += 1).toString().padStart(4, "0")}`;
-const now = () => new Date().toISOString();
-
-interface Person extends SignedIn {
-  sub: string;
-}
-
-async function person(prefix = "user"): Promise<Person> {
-  const sub = next(prefix);
-  return { ...(await signIn(key, sub, `${next("device")}_mac`)), sub };
-}
-
-interface Org {
-  id: string;
-  ownerId: string;
-  owner: Person;
-  admin: Person;
-  teamAdmin: Person;
-  member: Person;
-  teamA: string;
-  teamB: string;
-  parent: string;
-  sub: string;
-}
-
-/**
- * An organization with an owner, an org admin, a team admin of team A, and a
- * member. Teams A and B sit in the organization; team Sub sits in Parent.
- */
-async function organization(): Promise<Org> {
-  const owner = await person("owner");
-  const created = await callJson<{ organization: { id: string }; owner: { id: string } }>("/v1/organizations", {
-    method: "POST",
-    token: owner.token,
-    device: owner.device,
-    body: { name: "Acme" },
-  });
-  expect(created.status).toBe(201);
-  const id = created.body.organization.id;
-  const ownerId = created.body.owner.id;
-  const actor = { personId: owner.sub, deviceId: owner.device };
-  const team = async (name: string, parentOwnerId = ownerId) => {
-    const teamId = await createTeam(env.DB, { orgId: id, parentOwnerId, name }, actor, now());
-    if (!teamId) throw new Error("no team");
-    return teamId;
-  };
-  const teamA = await team("A");
-  const teamB = await team("B");
-  const parent = await team("Parent");
-  const sub = await team("Sub", parent);
-  const admin = await person("admin");
-  const teamAdmin = await person("teamadmin");
-  const member = await person("member");
-  for (const [who, role] of [
-    [admin, "org_admin"],
-    [teamAdmin, "member"],
-    [member, "member"],
-  ] as const) {
-    await addMembership(env.DB, { ownerId, personId: who.sub, role, source: "manual" }, actor, now());
-  }
-  await addMembership(env.DB, { ownerId: teamA, personId: teamAdmin.sub, role: "team_admin", source: "manual" }, actor, now());
-  return { id, ownerId, owner, admin, teamAdmin, member, teamA, teamB, parent, sub };
-}
+const { person, organization } = orgFixture(() => key);
 
 const patchPolicy = (org: Org, who: Person, body: unknown) =>
   callJson<{ policy: Record<string, unknown>; error?: string }>(`/v1/organizations/${org.id}/policy`, {
@@ -256,10 +194,6 @@ async function auditRows(orgId: string, action: string) {
     .bind(orgId, action)
     .all<{ target_id: string; detail: string }>();
   return results.map((row) => ({ target: row.target_id, detail: JSON.parse(row.detail) as Record<string, unknown> }));
-}
-
-async function manage(who: Person, orgId: string) {
-  await env.DB.prepare("UPDATE persons SET managed_org_id = ?2 WHERE id = ?1").bind(who.sub, orgId).run();
 }
 
 async function telemetryOf(who: Person, orgId: string) {

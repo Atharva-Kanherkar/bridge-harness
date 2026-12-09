@@ -56,6 +56,7 @@ import {
 import type { Env } from "./env";
 import type { ChangeResult, Page } from "./owner-store";
 import { policyRefusal } from "./policy";
+import { ingestTelemetryHandler } from "./telemetry-ingest";
 import { workosWebhook } from "./webhooks";
 import { badRequest, HttpError, json, notFound } from "./http";
 import {
@@ -407,6 +408,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/admin_portal",
     device: "registered",
     handle: adminPortalHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/telemetry:ingest$/,
+    name: "/v1/telemetry:ingest",
+    device: "registered",
+    handle: ingestTelemetryHandler,
   },
   {
     method: "GET",
