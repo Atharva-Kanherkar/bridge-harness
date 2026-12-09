@@ -54,10 +54,10 @@ pub(crate) fn clean_text(raw: &str, paths: Option<&Paths>) -> Option<CleanText> 
         Some(paths) => redact_paths(raw, paths),
         None => raw.to_owned(),
     };
-    let redacted = shorten_absolute_paths(&rooted);
-    let scrubbed = crate::history_tools::scrub(&redacted);
-    let sanitized = scrubbed != redacted;
-    let text = cap(scrubbed);
+    // Secrets first: a shortened path must never hide one from the scrub.
+    let scrubbed = crate::history_tools::scrub(&rooted);
+    let sanitized = scrubbed != rooted;
+    let text = cap(shorten_absolute_paths(&scrubbed));
     (!text.trim().is_empty()).then_some(CleanText { text, sanitized })
 }
 
@@ -79,19 +79,21 @@ fn redact_paths(text: &str, paths: &Paths) -> String {
     text
 }
 
-/// An absolute path of two or more parts, unquoted. It starts after the
-/// start of the text, whitespace or an opening mark (each maybe followed by
-/// markdown emphasis, `**/path**`), after `:` (`scp host:/path`), or after
-/// `file://`. A URL's `//` never starts one, nor does a relative path. A part
-/// may hold `\ `, and the path goes on over a space when the next words start
-/// with a capital or a digit and the last of them holds a `/`
-/// (`/Volumes/Client Share/acme/deck.key`).
+/// An absolute path of two or more parts. It starts after the start of the
+/// text, whitespace or an opening mark (each maybe followed by markdown
+/// emphasis, `**/x/y**`, `_/x/y_`, `~~/x/y~~`, or a short flag, `-I/x/y`),
+/// after `:` (`scp host:/x/y`), or after `file://` (`file://localhost` too).
+/// A URL's `//` never starts one, nor does a relative path. A part may hold
+/// `\ `, and the path goes on over up to three spaced words when the last of
+/// them holds a `/` (`/Volumes/client share/acme/deck.key`): a word that
+/// is in fact prose is cut with the path, which errs toward sending less.
 static ABSOLUTE_PATH: LazyLock<Option<Regex>> = LazyLock::new(|| {
     const PART: &str = r#"(?:[^\s"'`()\[\]{}<>,;|\\]|\\.)"#;
     const FIRST: &str = r#"(?:[^\s/"'`()\[\]{}<>,;|\\]|\\.)"#;
-    const WORD: &str = r#"[\p{Lu}0-9][^\s/"'`()\[\]{}<>,;|\\]*"#;
+    const WORD: &str = r#"[^\s/:"'`()\[\]{}<>,;|\\]+"#;
+    const MARK: &str = r#"(?:\*{1,3}|_{1,3}|~~|--?[A-Za-z]{1,2})?"#;
     Regex::new(&format!(
-        r#"(^\*{{0,3}}|[\s"'`(\[{{<=,;|>]\*{{0,3}}|:|file://)(/{FIRST}{PART}*/{PART}*(?:(?: {WORD}){{0,2}} {WORD}/{PART}*)*)"#
+        r#"(^{MARK}|[\s"'`(\[{{<=,;|>]{MARK}|:|file://(?:localhost)?)(/{FIRST}{PART}*/{PART}*(?:(?: {WORD}){{0,2}} {WORD}/{PART}*)*)"#
     ))
     .ok()
 });

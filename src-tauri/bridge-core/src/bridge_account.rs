@@ -672,7 +672,7 @@ fn adopt(core: &BridgeCore, inner: &mut Inner, session: Session) -> Result<(), B
         }
         // An organization that already records this person's agent work
         // here does so from this moment, not from the collector's next tick.
-        if let Err(error) = crate::team_telemetry::begin_on_sign_in(&db, chrono::Utc::now()) {
+        if let Err(error) = crate::team_telemetry::begin_on_sign_in(core, &db, chrono::Utc::now()) {
             eprintln!("bridge team telemetry: could not start at sign-in: {error}");
         }
     }

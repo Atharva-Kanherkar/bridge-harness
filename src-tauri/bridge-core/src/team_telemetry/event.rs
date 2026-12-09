@@ -272,3 +272,72 @@ pub(crate) fn wire_harness(stored: &str) -> Option<&'static str> {
         _ => "other",
     })
 }
+
+/// The server's `shortText`: 1 to `max` UTF-16 code units, no control
+/// character, not blank.
+pub(crate) fn short_text(value: &str, max: usize) -> bool {
+    let units = value.encode_utf16().count();
+    (1..=max).contains(&units)
+        && !value.chars().any(|character| (character as u32) < 0x20 || character as u32 == 0x7f)
+        && !value.trim().trim_matches('\u{feff}').is_empty()
+}
+
+/// `owner/name` as the server takes a repository: each part 1 to 100 of
+/// `A-Z a-z 0-9 . _ -`, never `.` or `..`.
+pub(crate) fn is_repo(value: &str) -> bool {
+    let part = |part: &str| {
+        (1..=100).contains(&part.len())
+            && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+            && part != "."
+            && part != ".."
+    };
+    value.split_once('/').is_some_and(|(owner, name)| part(owner) && part(name))
+}
+
+/// The server's largest count, token or cost.
+const MAX_COUNT: i64 = 1_000_000_000_000;
+
+impl Event {
+    /// The event as the server takes it: an optional field it would refuse
+    /// is left out, so one odd value never fails the batch it rides in. `None`
+    /// when what is left is not worth sending (a pull request with no valid
+    /// repository or number) or the time is more than a day ahead.
+    pub(crate) fn conformed(mut self, now: DateTime<Utc>) -> Option<Self> {
+        let at = parse_time(&self.at)?;
+        if at > now + chrono::Duration::hours(23) || at < now - chrono::Duration::days(729) {
+            return None;
+        }
+        let text = |value: Option<String>, max: usize| value.filter(|value| short_text(value, max));
+        let count = |value: Option<i64>| value.filter(|value| (0..=MAX_COUNT).contains(value));
+        self.model = text(self.model, 128);
+        self.serving_model = text(self.serving_model, 128);
+        self.repo = self.repo.filter(|repo| is_repo(repo));
+        self.tokens = self.tokens.map(|tokens| Tokens {
+            uncached_input: count(tokens.uncached_input),
+            cache_read: count(tokens.cache_read),
+            cache_write: count(tokens.cache_write),
+            output: count(tokens.output),
+            reasoning: count(tokens.reasoning),
+        });
+        self.tokens = self.tokens.filter(|tokens| !tokens.is_empty());
+        self.cost = self.cost.map(|cost| Cost {
+            reported_microusd: count(cost.reported_microusd),
+            estimated_microusd: count(cost.estimated_microusd),
+            price_source: text(cost.price_source, 64),
+        });
+        self.cost = self.cost.filter(|cost| cost.reported_microusd.is_some() || cost.estimated_microusd.is_some());
+        if let Some(quota) = self.quota.as_mut() {
+            quota.plan = text(quota.plan.take(), 64);
+            quota.used_percent = quota.used_percent.filter(|used| used.is_finite() && (0.0..=1000.0).contains(used));
+        }
+        if let Some(tool) = self.tool.as_mut() {
+            tool.name = text(tool.name.take(), 128);
+            tool.mcp_server = text(tool.mcp_server.take(), 128);
+        }
+        self.pr = self.pr.filter(|pr| is_repo(&pr.repo) && (1..=MAX_COUNT).contains(&pr.number));
+        if self.kind == Kind::PrLinked && self.pr.is_none() {
+            return None;
+        }
+        Some(self)
+    }
+}

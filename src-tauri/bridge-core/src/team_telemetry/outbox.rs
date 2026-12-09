@@ -260,15 +260,15 @@ pub(crate) fn commit(
         )?;
         let created = wire_time(now);
         for built in events {
-            let mut event = built.event.clone();
+            let Some(mut event) = built.event.clone().conformed(now) else { continue };
             event.event_id = super::event::event_id(capture_id, event.kind, &event.key);
             let payload = serde_json::to_string(&event).map_err(|error| BridgeError::Invalid(error.to_string()))?;
             let inserted = insert.execute(params![
                 event.event_id,
                 person_id,
                 org_id,
-                built.event.kind.level(),
-                built.event.repo,
+                event.kind.level(),
+                event.repo,
                 payload,
                 created,
             ])?;
@@ -342,60 +342,100 @@ pub(crate) fn enforce_cap(db: &Connection, cap: i64) -> Result<usize, BridgeErro
     Ok(removed)
 }
 
-/// The oldest rows of this person and organization, at most `max_events` and
-/// `max_bytes` of payload (always at least one row when any is waiting).
+/// A text longer than this is a long text to the server (`INLINE_TEXT_BYTES`).
+pub(crate) const INLINE_TEXT_BYTES: i64 = 2048;
+/// Long texts the server takes in one batch (`INGEST_LIMITS.maxLongTexts`).
+pub(crate) const MAX_LONG_TEXTS: usize = 64;
+
+/// One row ready to send.
+#[derive(Debug, Clone)]
+pub(crate) struct Row {
+    pub event_id: String,
+    pub payload: String,
+}
+
+/// The oldest rows of this person and organization, at most `max_events`,
+/// `max_bytes` of payload and [`MAX_LONG_TEXTS`] long texts (always at
+/// least one row when any is waiting).
 pub(crate) fn batch(
     db: &Connection,
     person_id: &str,
     org_id: &str,
     max_events: usize,
     max_bytes: usize,
-) -> Result<Vec<(i64, String)>, BridgeError> {
+) -> Result<Vec<Row>, BridgeError> {
     let mut statement = db.prepare_cached(
-        "SELECT id, payload FROM telemetry_outbox WHERE person_id = ?1 AND org_id = ?2 ORDER BY id LIMIT ?3",
+        "SELECT event_id, payload, COALESCE(CASE WHEN json_valid(payload) THEN length(CAST(json_extract(payload, '$.text') AS BLOB)) END, 0) > ?4
+         FROM telemetry_outbox WHERE person_id = ?1 AND org_id = ?2 ORDER BY id LIMIT ?3",
     )?;
-    let rows = statement.query_map(params![person_id, org_id, i64::try_from(max_events).unwrap_or(i64::MAX)], |row| {
-        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-    })?;
+    let rows = statement.query_map(
+        params![person_id, org_id, i64::try_from(max_events).unwrap_or(i64::MAX), INLINE_TEXT_BYTES],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?)),
+    )?;
     let mut out = Vec::new();
     let mut bytes = 0;
+    let mut long_texts = 0;
     for row in rows {
-        let (id, payload) = row?;
-        if !out.is_empty() && bytes + payload.len() + 1 > max_bytes {
+        let (event_id, payload, long) = row?;
+        let full = bytes + payload.len() + 1 > max_bytes || (long && long_texts >= MAX_LONG_TEXTS);
+        if !out.is_empty() && full {
             break;
         }
         bytes += payload.len() + 1;
-        out.push((id, payload));
+        long_texts += usize::from(long);
+        out.push(Row { event_id, payload });
     }
     Ok(out)
 }
 
-pub(crate) fn delete(db: &Connection, ids: &[i64]) -> Result<usize, BridgeError> {
+/// Rows by event id: an id names one row of one capture, so an answer that
+/// arrives after the capture changed never touches another capture's rows.
+pub(crate) fn delete(db: &Connection, event_ids: &[String]) -> Result<usize, BridgeError> {
     let transaction = db.unchecked_transaction()?;
     let mut removed = 0;
     {
-        let mut statement = transaction.prepare_cached("DELETE FROM telemetry_outbox WHERE id = ?1")?;
-        for id in ids {
-            removed += statement.execute([id])?;
+        let mut statement = transaction.prepare_cached("DELETE FROM telemetry_outbox WHERE event_id = ?1")?;
+        for event_id in event_ids {
+            removed += statement.execute([event_id])?;
         }
     }
     transaction.commit()?;
     Ok(removed)
 }
 
-/// Every row of the person: the server said capture is off for them.
-pub(crate) fn clear(db: &Connection, person_id: &str) -> Result<usize, BridgeError> {
-    Ok(db.execute("DELETE FROM telemetry_outbox WHERE person_id = ?1", [person_id])?)
+/// Whether `capture_id` is still this person's capture.
+pub(crate) fn is_current(db: &Connection, person_id: &str, capture_id: &str) -> Result<bool, BridgeError> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM team_telemetry_state WHERE person_id = ?1 AND capture_id = ?2)",
+        params![person_id, capture_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// The server said capture is off for this capture: its rows, cursors and
+/// entry log go, so nothing from the time it was off is ever sent. Nothing
+/// happens when the capture changed meanwhile.
+pub(crate) fn pause(db: &Connection, person_id: &str, capture_id: &str) -> Result<bool, BridgeError> {
+    let transaction = db.unchecked_transaction()?;
+    if !is_current(&transaction, person_id, capture_id)? {
+        return Ok(false);
+    }
+    transaction.execute("DELETE FROM telemetry_outbox WHERE person_id = ?1", [person_id])?;
+    transaction.execute("DELETE FROM team_telemetry_cursors WHERE person_id = ?1", [person_id])?;
+    transaction.execute("DELETE FROM team_telemetry_entry_log", [])?;
+    transaction.commit()?;
+    Ok(true)
 }
 
 /// The batch failed for a reason that may pass: count the attempt on its rows.
-pub(crate) fn mark_attempt(db: &Connection, ids: &[i64], next: DateTime<Utc>) -> Result<(), BridgeError> {
+pub(crate) fn mark_attempt(db: &Connection, event_ids: &[String], next: DateTime<Utc>) -> Result<(), BridgeError> {
     let transaction = db.unchecked_transaction()?;
     {
-        let mut statement = transaction
-            .prepare_cached("UPDATE telemetry_outbox SET attempt_count = attempt_count + 1, next_attempt_at = ?2 WHERE id = ?1")?;
-        for id in ids {
-            statement.execute(params![id, wire_time(next)])?;
+        let mut statement = transaction.prepare_cached(
+            "UPDATE telemetry_outbox SET attempt_count = attempt_count + 1, next_attempt_at = ?2 WHERE event_id = ?1",
+        )?;
+        for event_id in event_ids {
+            statement.execute(params![event_id, wire_time(next)])?;
         }
     }
     transaction.commit()?;
@@ -415,32 +455,78 @@ pub(crate) enum Uploaded<'a> {
     Dropped { error: &'a str },
 }
 
-pub(crate) fn record(db: &Connection, person_id: &str, outcome: Uploaded<'_>) -> Result<(), BridgeError> {
+/// What an upload of `capture_id` came to; nothing when the capture changed
+/// meanwhile.
+pub(crate) fn record(db: &Connection, person_id: &str, capture_id: &str, outcome: Uploaded<'_>) -> Result<(), BridgeError> {
     match outcome {
         Uploaded::Sent { at } => db.execute(
-            "UPDATE team_telemetry_state SET last_upload_at = ?2, last_error = NULL, failures = 0, next_upload_at = NULL
-             WHERE person_id = ?1",
-            params![person_id, wire_time(at)],
+            "UPDATE team_telemetry_state SET last_upload_at = ?3, last_error = NULL, failures = 0, next_upload_at = NULL
+             WHERE person_id = ?1 AND capture_id = ?2",
+            params![person_id, capture_id, wire_time(at)],
         )?,
         Uploaded::Paused { policy_at, at } => db.execute(
-            "UPDATE team_telemetry_state SET paused_policy_at = ?2, last_error = ?3, failures = 0, next_upload_at = NULL
-             WHERE person_id = ?1",
-            params![person_id, policy_at, format!("Capture is off for this account ({}).", wire_time(at))],
+            "UPDATE team_telemetry_state SET paused_policy_at = ?3, last_error = ?4, failures = 0, next_upload_at = NULL
+             WHERE person_id = ?1 AND capture_id = ?2",
+            params![person_id, capture_id, policy_at, format!("Capture is off for this account ({}).", wire_time(at))],
         )?,
         Uploaded::Failed { error, next } => db.execute(
-            "UPDATE team_telemetry_state SET last_error = ?2, failures = failures + 1, next_upload_at = ?3
-             WHERE person_id = ?1",
-            params![person_id, error, wire_time(next)],
+            "UPDATE team_telemetry_state SET last_error = ?3, failures = failures + 1, next_upload_at = ?4
+             WHERE person_id = ?1 AND capture_id = ?2",
+            params![person_id, capture_id, error, wire_time(next)],
         )?,
-        Uploaded::Dropped { error } => {
-            db.execute("UPDATE team_telemetry_state SET last_error = ?2 WHERE person_id = ?1", params![person_id, error])?
-        }
+        Uploaded::Dropped { error } => db.execute(
+            "UPDATE team_telemetry_state SET last_error = ?3 WHERE person_id = ?1 AND capture_id = ?2",
+            params![person_id, capture_id, error],
+        )?,
     };
     Ok(())
 }
 
-/// The policy changed since the server said off: uploads may start again.
-pub(crate) fn resume(db: &Connection, person_id: &str) -> Result<(), BridgeError> {
-    db.execute("UPDATE team_telemetry_state SET paused_policy_at = NULL WHERE person_id = ?1", [person_id])?;
+/// The policy changed since the server said off: capture starts again from
+/// `now`. Part of the caller's transaction, which also writes every source's
+/// starting cursor.
+pub(crate) fn resume(transaction: &Transaction<'_>, person_id: &str, now: DateTime<Utc>) -> Result<(), BridgeError> {
+    transaction.execute(
+        "UPDATE team_telemetry_state SET paused_policy_at = NULL, capture_since = ?2 WHERE person_id = ?1",
+        params![person_id, wire_time(now)],
+    )?;
+    transaction.execute("DELETE FROM team_telemetry_cursors WHERE person_id = ?1", [person_id])?;
+    transaction.execute("DELETE FROM team_telemetry_entry_log", [])?;
     Ok(())
+}
+
+/// The level and scope the last read applied (the `policy` row of
+/// `team_telemetry_cursors`): a wider policy later never reaches back past it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Applied {
+    pub level: u8,
+    pub repositories: Option<Vec<String>>,
+}
+
+pub(crate) const APPLIED: &str = "policy";
+
+impl Applied {
+    pub(crate) fn of(telemetry: &EffectiveTelemetry) -> Self {
+        Self { level: telemetry.level, repositories: telemetry.repositories.clone() }
+    }
+
+    /// Whether `telemetry` allows something this does not: a higher level,
+    /// or a repository pattern this scope lacks.
+    pub(crate) fn widened_by(&self, telemetry: &EffectiveTelemetry) -> bool {
+        telemetry.level > self.level
+            || match (&self.repositories, &telemetry.repositories) {
+                (Some(_), None) => true,
+                (Some(before), Some(now)) => now.iter().any(|pattern| !before.contains(pattern)),
+                (None, _) => false,
+            }
+    }
+}
+
+pub(crate) fn applied(db: &Connection, person_id: &str) -> Result<Option<Applied>, BridgeError> {
+    Ok(cursor(db, person_id, APPLIED)?.and_then(|raw| serde_json::from_str(&raw).ok()))
+}
+
+pub(crate) fn set_applied(db: &Connection, person_id: &str, telemetry: &EffectiveTelemetry) -> Result<(), BridgeError> {
+    let raw = serde_json::to_string(&Applied::of(telemetry)).map_err(|error| BridgeError::Invalid(error.to_string()))?;
+    set_cursor(db, person_id, APPLIED, &raw)
 }

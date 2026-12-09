@@ -102,6 +102,16 @@ fn answer(state: &mut State, body: Value) -> (u16, Value) {
     if let Some(Reply::Refuse(status, code)) = reply {
         return (status, json!({ "error": code }));
     }
+    // As the Worker does: at most 64 texts over 2048 bytes in one batch.
+    let long_texts = body["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|event| event["text"].as_str().is_some_and(|text| text.len() > 2048))
+        .count();
+    if long_texts > 64 {
+        return (400, json!({ "error": "bad_request" }));
+    }
     state.batches.push(body.clone());
     let mut accepted = 0;
     let mut duplicates = 0;

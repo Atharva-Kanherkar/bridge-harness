@@ -115,6 +115,9 @@ impl Sessions {
             .or_insert_with(|| {
                 crate::taste::repository::origin_of(Path::new(path))
                     .map(|(owner, name)| format!("{owner}/{name}").to_lowercase())
+                    // A remote the server would not take as a repository
+                    // counts as none, in scope checks too.
+                    .filter(|repo| super::event::is_repo(repo))
             })
             .clone()
     }
@@ -516,44 +519,47 @@ pub(crate) fn bridge_sessions(
 }
 
 /// `session.started` or `session.ended` for sessions found in transcripts
-/// outside Bridge, unless Bridge ran them.
+/// outside Bridge, unless Bridge ran them. Read in the order the importer
+/// last wrote them (`updated_at`, its own clock), not by their start or end:
+/// a scan finds sessions in no particular order, and moves a session's start
+/// earlier or its end later as it reads more. Times are compared parsed, so
+/// transcripts that write them differently still compare right.
 pub(crate) fn import_sessions(reader: &Connection, pass: &Pass<'_>, edge: Edge, cursor: Option<&str>) -> Result<Batch, BridgeError> {
     let column = edge.column();
     let Some((after_time, after_rowid)) = pair_position(cursor) else {
         let end: Option<(String, i64)> = reader
-            .query_row(
-                &format!(
-                    "SELECT {column}, rowid FROM agent_usage_sessions WHERE {column} IS NOT NULL
-                     ORDER BY {column} DESC, rowid DESC LIMIT 1"
-                ),
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+            .query_row("SELECT updated_at, rowid FROM agent_usage_sessions ORDER BY updated_at DESC, rowid DESC LIMIT 1", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
             .optional()?;
         let (time, rowid) = end.unwrap_or_default();
         return Ok(Batch::start(pair(&time, rowid)));
     };
     let mut statement = reader.prepare_cached(&format!(
-        "SELECT s.rowid, s.native_session_id, s.agent, s.{column},
+        "SELECT s.rowid, s.native_session_id, s.agent, s.{column}, s.updated_at,
                 COALESCE(s.native_session_id IN (SELECT provider_session_id FROM sessions WHERE provider_session_id IS NOT NULL), 0)
          FROM agent_usage_sessions s
-         WHERE s.{column} IS NOT NULL AND (s.{column}, s.rowid) > (?1, ?2) ORDER BY s.{column}, s.rowid LIMIT ?3"
+         WHERE (s.updated_at, s.rowid) > (?1, ?2) ORDER BY s.updated_at, s.rowid LIMIT ?3"
     ))?;
-    let rows: Vec<(i64, String, String, String, bool)> = statement
+    let rows: Vec<(i64, String, String, Option<String>, String, bool)> = statement
         .query_map(params![after_time, after_rowid, BATCH_ROWS], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
         })?
         .collect::<Result<_, _>>()?;
     let more = i64::try_from(rows.len()).unwrap_or(0) >= BATCH_ROWS;
     let mut batch = Batch { position: pair(&after_time, after_rowid), events: Vec::new(), more };
-    for (rowid, native, agent, time, ran_in_bridge) in rows {
-        batch.position = pair(&time, rowid);
+    for (rowid, native, agent, time, updated, ran_in_bridge) in rows {
+        batch.position = pair(&updated, rowid);
+        let Some(time) = time else { continue };
         let Some(at) = after_since(pass, parse_time(&time)) else { continue };
         let Some(harness) = wire_harness(&agent) else { continue };
         if ran_in_bridge {
             continue;
         }
-        let mut built = usage(edge.kind(), &edge.key("import", &native, &time), at);
+        // A start is one event however often the session is written; each
+        // new end is another.
+        let at_key = parse_time(&time).map_or(time.clone(), super::event::wire_time);
+        let mut built = usage(edge.kind(), &edge.key("import", &native, &at_key), at);
         built.event.session_id = Some(wire_id(&native));
         built.event.harness = Some(harness);
         built.event.origin = Some(Origin::Import);

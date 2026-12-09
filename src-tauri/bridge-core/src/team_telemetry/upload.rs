@@ -40,6 +40,8 @@ pub(crate) struct Upload<'a> {
     pub auth: &'a dyn Auth,
     pub person_id: &'a str,
     pub org_id: &'a str,
+    /// Every row and state change of this run belongs to this capture.
+    pub capture_id: &'a str,
     /// The stored policy's `updated_at`, kept on a pause.
     pub policy_at: &'a str,
     /// When a flush (quit, sign-out) must be done: no batch starts after
@@ -64,9 +66,13 @@ fn answer_of(result: Result<Result<serde_json::Value, Refusal>, CallError>) -> A
             (409, "telemetry_off") | (403, "not_managed") => Answer::Off,
             (403, "device_not_registered") => Answer::NotRegistered,
             (413, _) => Answer::TooLarge,
-            (429 | 500..=599, _) => Answer::Transient(format!("Bridge Cloud had a problem (error {}). Bridge will try again.", refusal.status)),
             (400, code) => Answer::Bad(format!("Bridge Cloud refused a batch of agent telemetry ({}).", if code.is_empty() { "bad_request" } else { code })),
-            (status, code) => Answer::Bad(format!("Bridge Cloud refused agent telemetry (error {status}{}).", if code.is_empty() { String::new() } else { format!(", {code}") })),
+            // Anything else (a timeout, a proxy's 403, a 404 mid-deploy, a
+            // 5xx) may pass: the batch waits rather than going.
+            (status, code) => Answer::Transient(format!(
+                "Bridge Cloud could not take agent telemetry (error {status}{}). Bridge will try again.",
+                if code.is_empty() { String::new() } else { format!(", {code}") }
+            )),
         },
         Err(error) => Answer::Transient(PassError::from(error).message()),
     }
@@ -94,6 +100,7 @@ pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
     let mut sent = 0;
     let mut batches = 0;
     let mut registered_again = false;
+    let mut dropped = None;
     while batches < upload.max_batches {
         if let Some(deadline) = upload.deadline {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -109,7 +116,7 @@ pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
         if rows.is_empty() {
             break;
         }
-        let (ids, events, broken) = parsed(&rows);
+        let (ids, events, broken) = parsed(rows);
         if !broken.is_empty() {
             // Never written by this code; a row that does not read back
             // would otherwise stop every upload behind it.
@@ -129,27 +136,32 @@ pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
             Answer::Accepted => {
                 let db = core.try_db()?;
                 outbox::delete(&db, &ids)?;
-                outbox::record(&db, upload.person_id, Uploaded::Sent { at: now })?;
+                outbox::record(&db, upload.person_id, upload.capture_id, Uploaded::Sent { at: now })?;
                 sent += ids.len();
             }
             Answer::Off => {
+                // Everything of this capture goes, cursors too: nothing from
+                // the time it is off is sent when it comes back.
                 let db = core.try_db()?;
-                outbox::clear(&db, upload.person_id)?;
-                outbox::record(&db, upload.person_id, Uploaded::Paused { policy_at: upload.policy_at, at: now })?;
+                if outbox::pause(&db, upload.person_id, upload.capture_id)? {
+                    outbox::record(&db, upload.person_id, upload.capture_id, Uploaded::Paused { policy_at: upload.policy_at, at: now })?;
+                }
                 return Ok(Ended::Paused);
             }
+            // One event the server refuses fails its whole batch: halve
+            // until it is alone, so it never takes the others with it.
+            Answer::Bad(_) | Answer::TooLarge if ids.len() > 1 => size = (ids.len() / 2).max(1),
             Answer::Bad(error) => {
-                // A batch the server will never take: drop it rather than
+                // An event the server will never take: drop it rather than
                 // retry it forever, and say so.
-                let db = core.try_db()?;
-                outbox::delete(&db, &ids)?;
-                outbox::record(&db, upload.person_id, Uploaded::Dropped { error: &error })?;
+                core.try_db().and_then(|db| outbox::delete(&db, &ids))?;
+                dropped = Some(error);
+                size = MAX_BATCH_EVENTS;
             }
-            Answer::TooLarge if size > 1 => size = (ids.len() / 2).max(1),
             Answer::TooLarge => {
-                let db = core.try_db()?;
-                outbox::delete(&db, &ids)?;
-                outbox::record(&db, upload.person_id, Uploaded::Dropped { error: "An event was too large for Bridge Cloud." })?;
+                core.try_db().and_then(|db| outbox::delete(&db, &ids))?;
+                dropped = Some("An event was too large for Bridge Cloud.".to_owned());
+                size = MAX_BATCH_EVENTS;
             }
             Answer::NotRegistered if !registered_again => {
                 // A Mac whose sync never ran: register it as a pass would, once.
@@ -162,22 +174,26 @@ pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
             Answer::Transient(error) => return fail_batch(upload, &ids, &error),
         }
     }
+    if let Some(error) = dropped {
+        // Said after the batches that went, so a later one does not hide it.
+        outbox::record(&*core.try_db()?, upload.person_id, upload.capture_id, Uploaded::Dropped { error: &error })?;
+    }
     Ok(Ended::Done { sent })
 }
 
 /// The rows that read back as JSON, their events, and the ids of any that
 /// do not.
-fn parsed(rows: &[(i64, String)]) -> (Vec<i64>, Vec<serde_json::Value>, Vec<i64>) {
+fn parsed(rows: Vec<outbox::Row>) -> (Vec<String>, Vec<serde_json::Value>, Vec<String>) {
     let mut ids = Vec::with_capacity(rows.len());
     let mut events = Vec::with_capacity(rows.len());
     let mut broken = Vec::new();
-    for (id, payload) in rows {
-        match serde_json::from_str::<serde_json::Value>(payload) {
+    for row in rows {
+        match serde_json::from_str::<serde_json::Value>(&row.payload) {
             Ok(event) if event.is_object() => {
-                ids.push(*id);
+                ids.push(row.event_id);
                 events.push(event);
             }
-            _ => broken.push(*id),
+            _ => broken.push(row.event_id),
         }
     }
     (ids, events, broken)
@@ -187,10 +203,10 @@ fn fail(upload: &Upload<'_>, error: &str) -> Result<Ended, BridgeError> {
     fail_batch(upload, &[], error)
 }
 
-fn fail_batch(upload: &Upload<'_>, ids: &[i64], error: &str) -> Result<Ended, BridgeError> {
+fn fail_batch(upload: &Upload<'_>, ids: &[String], error: &str) -> Result<Ended, BridgeError> {
     let next = next_attempt(upload.core, upload.person_id, Utc::now());
     let db = upload.core.try_db()?;
     outbox::mark_attempt(&db, ids, next)?;
-    outbox::record(&db, upload.person_id, Uploaded::Failed { error, next })?;
+    outbox::record(&db, upload.person_id, upload.capture_id, Uploaded::Failed { error, next })?;
     Ok(Ended::Backoff)
 }

@@ -62,6 +62,9 @@ pub struct TeamTelemetryRuntime {
     signal: Mutex<Signal>,
     wake: Condvar,
     started: AtomicBool,
+    /// Held by a tick and by each flush for their whole run: two never read
+    /// the same cursors or upload the same rows at once.
+    pass: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -89,6 +92,10 @@ impl TeamTelemetryRuntime {
             signal = self.wake.wait_timeout(signal, remaining).map_or_else(|poisoned| poisoned.into_inner().0, |(guard, _)| guard);
         }
         signal.woken = false;
+    }
+
+    fn pass(&self) -> MutexGuard<'_, ()> {
+        self.pass.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn next_wait(&self) -> Duration {
@@ -173,6 +180,7 @@ fn forget_other_captures(core: &BridgeCore, person_id: Option<&str>) -> Result<(
 /// One tick: read the policy, start or stop capture, purge what may no
 /// longer leave, read every source, and upload when due.
 pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn Auth, now: DateTime<Utc>) -> Result<Tick, BridgeError> {
+    let _pass = core.team_telemetry.pass();
     let Some((person_id, policy_at, telemetry)) = core.with_read(signed_in)? else {
         // Nothing done while signed out is ever sent: the next sign-in
         // starts a new capture.
@@ -192,14 +200,21 @@ pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn A
         let db = core.try_db()?;
         begin_capture(&db, &person_id, &telemetry, now)?;
     }
-    let Some(state) = core.with_read(|db| outbox::state(db, &person_id))? else { return Ok(Tick::Off) };
+    let Some(mut state) = core.with_read(|db| outbox::state(db, &person_id))? else { return Ok(Tick::Off) };
     if let Some(paused) = state.paused_policy_at.as_deref() {
         if paused == policy_at {
             // Nothing is read while paused; capture resumes at the end.
             core.try_db()?.execute("DELETE FROM team_telemetry_entry_log", [])?;
             return Ok(Tick::Paused);
         }
-        core.try_db().and_then(|db| outbox::resume(&db, &person_id))?;
+        // The policy changed since the server said off: capture starts
+        // again from now, every cursor at its end, as a new capture does.
+        {
+            let db = core.try_db()?;
+            resume_capture(&db, &person_id, &telemetry, now)?;
+        }
+        let Some(resumed) = core.with_read(|db| outbox::state(db, &person_id))? else { return Ok(Tick::Off) };
+        state = resumed;
     }
     {
         let db = core.try_db()?;
@@ -207,8 +222,7 @@ pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn A
         outbox::enforce_cap(&db, outbox::OUTBOX_CAP_BYTES)?;
     }
     scan_imports_when_due(core);
-    let pass = Pass { telemetry: &telemetry, since: state.capture_since, now };
-    let enqueued = collect(core, &person_id, &org_id, &state.capture_id, &pass)?;
+    let enqueued = collect_all(core, &person_id, &org_id, &state, &telemetry, now)?;
     {
         let db = core.try_db()?;
         outbox::trim_entry_log(&db, &person_id, Source::Entries.name())?;
@@ -222,6 +236,7 @@ pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn A
                 auth,
                 person_id: &person_id,
                 org_id: &org_id,
+                capture_id: &state.capture_id,
                 policy_at: &policy_at,
                 deadline: None,
                 max_batches: BATCHES_PER_UPLOAD,
@@ -230,11 +245,6 @@ pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn A
         _ => None,
     };
     if uploaded == Some(upload::Ended::Paused) {
-        // The server is the authority: forget the cursors too, so nothing
-        // from the time it said off is sent when capture comes back.
-        let db = core.try_db()?;
-        db.execute("DELETE FROM team_telemetry_cursors WHERE person_id = ?1", [&person_id])?;
-        db.execute("DELETE FROM team_telemetry_entry_log", [])?;
         return Ok(Tick::Paused);
     }
     Ok(Tick::Capturing { enqueued, uploaded })
@@ -254,23 +264,83 @@ pub(crate) fn begin_capture(db: &Connection, person_id: &str, telemetry: &Effect
     if !signed_in || !outbox::start_capture(&transaction, person_id, org_id, now)? {
         return Ok(false);
     }
-    let pass = Pass { telemetry, since: now, now };
-    let mut sessions = Sessions::default();
-    for source in Source::ALL {
-        let start = source.read(&transaction, &pass, &mut sessions, None)?;
-        outbox::set_cursor(&transaction, person_id, source.name(), &start.position)?;
-    }
+    start_cursors(&transaction, person_id, telemetry, now, &Source::ALL)?;
+    outbox::set_applied(&transaction, person_id, telemetry)?;
     transaction.commit()?;
     Ok(true)
+}
+
+/// Each of `sources`' cursors at its current end.
+fn start_cursors(db: &Connection, person_id: &str, telemetry: &EffectiveTelemetry, now: DateTime<Utc>, sources: &[Source]) -> Result<(), BridgeError> {
+    let pass = Pass { telemetry, since: now, now };
+    let mut sessions = Sessions::default();
+    for source in sources {
+        let start = source.read(db, &pass, &mut sessions, None)?;
+        outbox::set_cursor(db, person_id, source.name(), &start.position)?;
+    }
+    Ok(())
+}
+
+/// Capture comes back after the server said off: from `now`, with every
+/// cursor at its end, so nothing from the time it was off is ever sent.
+fn resume_capture(db: &Connection, person_id: &str, telemetry: &EffectiveTelemetry, now: DateTime<Utc>) -> Result<(), BridgeError> {
+    let transaction = db.unchecked_transaction()?;
+    outbox::resume(&transaction, person_id, now)?;
+    start_cursors(&transaction, person_id, telemetry, now, &Source::ALL)?;
+    outbox::set_applied(&transaction, person_id, telemetry)?;
+    transaction.commit()?;
+    Ok(())
+}
+
+/// The sources only a level above Usage or a repository in scope opens.
+const GATED: [Source; 2] = [Source::Entries, Source::PullRequests];
+
+/// Read every source under `telemetry`. When it allows more than the policy
+/// the last read applied (a higher level, a wider scope), what was written
+/// before now is read under that narrower policy first and the rest of it
+/// skipped: raising the level never reaches back.
+fn collect_all(
+    core: &BridgeCore,
+    person_id: &str,
+    org_id: &str,
+    state: &outbox::State,
+    telemetry: &EffectiveTelemetry,
+    now: DateTime<Utc>,
+) -> Result<usize, BridgeError> {
+    let applied = core.with_read(|db| outbox::applied(db, person_id))?;
+    let mut enqueued = 0;
+    if let Some(applied) = applied.as_ref().filter(|applied| applied.widened_by(telemetry)) {
+        let narrower = EffectiveTelemetry { level: applied.level, repositories: applied.repositories.clone(), ..telemetry.clone() };
+        enqueued += collect(core, person_id, org_id, &state.capture_id, &Pass { telemetry: &narrower, since: state.capture_since, now })?;
+        let db = core.try_db()?;
+        let transaction = db.unchecked_transaction()?;
+        if outbox::is_current(&transaction, person_id, &state.capture_id)? {
+            start_cursors(&transaction, person_id, telemetry, now, &GATED)?;
+            outbox::set_applied(&transaction, person_id, telemetry)?;
+        }
+        transaction.commit()?;
+    } else if applied.as_ref() != Some(&outbox::Applied::of(telemetry)) {
+        let db = core.try_db()?;
+        if outbox::is_current(&db, person_id, &state.capture_id)? {
+            outbox::set_applied(&db, person_id, telemetry)?;
+        }
+    }
+    enqueued += collect(core, person_id, org_id, &state.capture_id, &Pass { telemetry, since: state.capture_since, now })?;
+    Ok(enqueued)
 }
 
 /// Someone just signed in (`db` still holds the lock the sign-in wrote
 /// under): when an organization already had them above Off here, capture
 /// starts now, not at the next tick. Otherwise it starts once sync reads
 /// their policy.
-pub(crate) fn begin_on_sign_in(db: &Connection, now: DateTime<Utc>) -> Result<bool, BridgeError> {
+pub(crate) fn begin_on_sign_in(core: &BridgeCore, db: &Connection, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     let Some((person_id, _, telemetry)) = signed_in(db)? else { return Ok(false) };
-    begin_capture(db, &person_id, &telemetry, now)
+    let started = begin_capture(db, &person_id, &telemetry, now)?;
+    if started {
+        // Its collector may sleep five minutes while nobody is signed in.
+        wake(core);
+    }
+    Ok(started)
 }
 
 fn upload_due(core: &BridgeCore, state: &outbox::State, now: DateTime<Utc>) -> bool {
@@ -415,6 +485,7 @@ pub fn flush_on_quit(core: &Arc<BridgeCore>, budget: Duration) {
 
 pub(crate) fn flush(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn Auth, budget: Duration) -> Result<Option<upload::Ended>, BridgeError> {
     let deadline = Instant::now() + budget;
+    let _pass = core.team_telemetry.pass();
     let Some(config) = config else { return Ok(None) };
     let Some(capture) = flushable(core)? else { return Ok(None) };
     if capture.state.next_upload_at.is_some_and(|next| next > Utc::now()) {
@@ -455,14 +526,15 @@ pub(crate) fn flush_signing_out(
     now: DateTime<Utc>,
 ) -> Result<Option<upload::Ended>, BridgeError> {
     let deadline = Instant::now() + budget;
+    let _pass = core.team_telemetry.pass();
     let Some(config) = config else { return Ok(None) };
     let Some(capture) = flushable(core)? else { return Ok(None) };
-    let pass = Pass { telemetry: &capture.telemetry, since: capture.state.capture_since, now };
-    collect(core, &capture.person_id, &capture.org_id, &capture.state.capture_id, &pass)?;
+    collect_all(core, &capture.person_id, &capture.org_id, &capture.state, &capture.telemetry, now)?;
     capture.send(core, config, auth, deadline, usize::MAX)
 }
 
-/// The signed-in person's running capture, when the server has not said off.
+/// The signed-in person's running capture, unless the server said off (only
+/// a tick resumes a capture).
 struct Flushable {
     person_id: String,
     org_id: String,
@@ -477,10 +549,10 @@ fn flushable(core: &BridgeCore) -> Result<Option<Flushable>, BridgeError> {
         return Ok(None);
     };
     let Some(state) = core.with_read(|db| outbox::state(db, &person_id))? else { return Ok(None) };
-    let policy_at = policy_at.unwrap_or_default();
-    if state.paused_policy_at.as_deref() == Some(policy_at.as_str()) {
+    if state.paused_policy_at.is_some() {
         return Ok(None);
     }
+    let policy_at = policy_at.unwrap_or_default();
     Ok(Some(Flushable { person_id, org_id, policy_at, telemetry, state }))
 }
 
@@ -499,6 +571,7 @@ impl Flushable {
             auth,
             person_id: &self.person_id,
             org_id: &self.org_id,
+            capture_id: &self.state.capture_id,
             policy_at: &self.policy_at,
             deadline: Some(deadline),
             max_batches,

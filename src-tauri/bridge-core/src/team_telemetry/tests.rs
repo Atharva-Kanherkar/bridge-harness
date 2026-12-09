@@ -168,8 +168,8 @@ impl Mac {
         );
         self.sql(
             "INSERT INTO agent_usage_sessions (id, source_id, native_session_id, agent, provider, started_at, ended_at, created_at, updated_at)
-             VALUES (?1, 'src', ?1, ?2, 'anthropic', ?3, ?4, 'now', 'now')",
-            params![native, agent, at.to_rfc3339(), (at + chrono::Duration::minutes(5)).to_rfc3339()],
+             VALUES (?1, 'src', ?1, ?2, 'anthropic', ?3, ?4, ?5, ?5)",
+            params![native, agent, at.to_rfc3339(), (at + chrono::Duration::minutes(5)).to_rfc3339(), Utc::now().to_rfc3339()],
         );
         self.sql(
             "INSERT INTO agent_usage_observations (id, source_id, session_id, native_record_id, occurred_at, model, input_semantics,
@@ -762,14 +762,20 @@ fn queued_more(mac: &Mac, at: DateTime<Utc>) {
 }
 
 #[test]
-fn a_refused_batch_is_dropped_and_a_too_large_one_is_halved() {
+fn a_refused_batch_is_halved_until_only_the_event_at_fault_goes_and_a_too_large_one_is_halved() {
     let cloud = FakeIngest::start();
     let mac = Mac::managed(1);
     mac.tick(None, t(0));
     queued(&mac, 3);
-    cloud.reply_next(Reply::Refuse(400, "bad_request"));
+    // The server refuses the batch of 4 for one event, then its half, then
+    // that event alone: only it is dropped.
+    for _ in 0..3 {
+        cloud.reply_next(Reply::Refuse(400, "bad_request"));
+    }
     mac.tick(Some(&cloud), t(5));
     assert_eq!(mac.count("telemetry_outbox"), 0);
+    assert_eq!(cloud.state.lock().unwrap().stored.len(), 3, "the other three still arrive");
+    assert_eq!(cloud.requests(), 4, "4, 2, 1 refused, then the other three at once");
     assert_eq!(mac.state().last_error.as_deref(), Some("Bridge Cloud refused a batch of agent telemetry (bad_request)."));
 
     queued_more(&mac, t(6));
@@ -777,8 +783,23 @@ fn a_refused_batch_is_dropped_and_a_too_large_one_is_halved() {
     cloud.reply_next(Reply::Refuse(413, "body_too_large"));
     mac.tick(Some(&cloud), t(8));
     assert_eq!(mac.count("telemetry_outbox"), 0);
-    let sizes = cloud.state.lock().unwrap().batches.iter().map(|batch| batch["events"].as_array().unwrap().len()).collect::<Vec<_>>();
+    let sizes = cloud.state.lock().unwrap().batches.iter().skip(1).map(|batch| batch["events"].as_array().unwrap().len()).collect::<Vec<_>>();
     assert_eq!(sizes, [1, 1], "halved from 2 to 1 and sent, then the other one");
+    assert_eq!(mac.state().last_error, None, "the next clean pass clears the drop");
+}
+
+#[test]
+fn a_timeout_a_proxy_refusal_or_a_missing_route_keeps_the_batch() {
+    for (status, code) in [(408, "timeout"), (403, "forbidden"), (404, "not_found")] {
+        let cloud = FakeIngest::start();
+        let mac = Mac::managed(1);
+        mac.tick(None, t(0));
+        queued(&mac, 2);
+        cloud.reply_next(Reply::Refuse(status, code));
+        let ended = mac.tick(Some(&cloud), t(5));
+        assert!(matches!(ended, Tick::Capturing { uploaded: Some(upload::Ended::Backoff), .. }), "{status}: {ended:?}");
+        assert_eq!(mac.count("telemetry_outbox"), 3, "{status}");
+    }
 }
 
 #[test]
@@ -1123,12 +1144,16 @@ fn the_transcript_scan_never_holds_the_database_long() {
             longest
         })
     };
+    let started = Instant::now();
     let imported = super::scan_in_chunks(&core, &env);
+    let took = started.elapsed();
     done.store(true, Ordering::SeqCst);
     let longest = waiter.join().unwrap();
-    eprintln!("scan imported {imported}; longest wait for the database {longest:?}");
+    eprintln!("scan imported {imported} in {took:?}; longest wait for the database {longest:?}");
     assert_eq!(imported, 10_000);
-    assert!(longest < Duration::from_millis(250), "a writer waited {longest:?}");
+    // Against the scan's own time, so a loaded machine does not fail it: one
+    // lock held for the whole scan would make a writer wait about all of it.
+    assert!(longest < took / 4, "a writer waited {longest:?} of a {took:?} scan");
 }
 
 // The second review of #1451.
@@ -1143,7 +1168,7 @@ fn a_capture_covers_everything_after_its_start_however_long_its_first_read_waits
         let telemetry = effective_telemetry_in(&db).unwrap();
         assert!(begin_capture(&db, PERSON, &telemetry, t(0)).unwrap());
     }
-    assert_eq!(mac.count("team_telemetry_cursors"), i64::try_from(Source::ALL.len()).unwrap(), "every cursor starts with the capture");
+    assert_eq!(mac.count("team_telemetry_cursors"), i64::try_from(Source::ALL.len() + 1).unwrap(), "every cursor and the policy start with the capture");
     mac.session("chat", "claude", Some(&mac.acme), t(1));
     mac.turn("chat", "claude", t(1), 7, None, None);
     mac.entry("chat", "user.message", json!({ "text": "typed during the scan" }), t(1));
@@ -1160,11 +1185,13 @@ fn signing_in_starts_the_capture_at_once_when_the_organization_already_records_t
     let mac = Mac::new();
     // A guest: nothing starts, nothing is written.
     mac.sign_in(PERSON);
-    assert!(!begin_on_sign_in(&mac.core.db.lock().unwrap(), t(0)).unwrap());
+    assert!(!begin_on_sign_in(&mac.core, &mac.core.db.lock().unwrap(), t(0)).unwrap());
     assert_eq!(mac.count("team_telemetry_state"), 0);
+    assert!(!mac.core.team_telemetry.signal().woken);
     // Managed at level 3 here when they last signed in.
     mac.policy(PERSON, 3, None, "read-1");
-    assert!(begin_on_sign_in(&mac.core.db.lock().unwrap(), t(1)).unwrap());
+    assert!(begin_on_sign_in(&mac.core, &mac.core.db.lock().unwrap(), t(1)).unwrap());
+    assert!(mac.core.team_telemetry.signal().woken, "the collector reads it now, not after its idle wait");
     mac.session("chat", "claude", Some(&mac.acme), t(1) + chrono::Duration::seconds(1));
     mac.entry("chat", "user.message", json!({ "text": "a second after signing in" }), t(1) + chrono::Duration::seconds(1));
     mac.tick(None, t(2));
@@ -1209,7 +1236,17 @@ fn absolute_paths_leave_in_no_shape_the_review_found() {
         // Left alone: URLs, relative paths, prose and arithmetic.
         ("docs at https://example.com/a/b and http://localhost:8080/api/v1", "docs at https://example.com/a/b and http://localhost:8080/api/v1"),
         ("edit src/main.rs and ./tests/a.rs, 3/4 done, and/or later", "edit src/main.rs and ./tests/a.rs, 3/4 done, and/or later"),
-        ("I edited /tmp/a/b and then src/c.rs", "I edited …/b and then src/c.rs"),
+        // A spaced word may be prose: it goes with the path rather than
+        // leave a path behind.
+        ("I edited /tmp/a/b and then src/c.rs", "I edited …/c.rs"),
+        ("open /Volumes/client share/acme-merger/term-sheet.pdf now", "open …/term-sheet.pdf now"),
+        ("open /Volumes/Client and Co/acme-merger/deck.pdf now", "open …/deck.pdf now"),
+        ("see _/opt/clients/acme-merger/deck.key_ please", "see _…/deck.key_ please"),
+        ("was ~~/opt/clients/acme-merger/deck.key~~", "was ~~…/deck.key~~"),
+        ("gcc -I/opt/clients/acme-merger/include main.c", "gcc -I…/include main.c"),
+        ("see file://localhost/opt/clients/acme-merger/plan.md", "see file://localhost…/plan.md"),
+        ("run `cat /Volumes/client share/acme-merger/deck.pdf` now", "run `cat …/deck.pdf` now"),
+        ("home is ~/notes/plan.md", "home is ~/notes/plan.md"),
         ("\"/ is the root\" and 'it's /'", "\"/ is the root\" and 'it's /'"),
     ] {
         assert_eq!(shorten(text), sent, "{text}");
@@ -1292,4 +1329,179 @@ fn an_acp_tool_is_sent_under_its_protocol_kind_never_its_title() {
     let names: Vec<Value> = of_kind(&events, "tool.completed").into_iter().map(|event| event["tool"]["name"].clone()).collect();
     assert_eq!(names, [json!("execute"), json!("read"), Value::Null]);
     assert!(!serde_json::to_string(&events).unwrap().contains("rm -rf"));
+}
+
+// The third review of #1451.
+
+#[test]
+fn a_batch_carries_at_most_64_long_texts_as_the_server_takes() {
+    let cloud = FakeIngest::start();
+    let mac = Mac::managed(4);
+    mac.tick(None, t(0));
+    mac.session("chat", "claude", Some(&mac.acme), t(1));
+    for n in 0..70 {
+        mac.entry("chat", "assistant.message", json!({ "text": format!("reply {n} {}", "lorem ipsum ".repeat(180)) }), t(2));
+    }
+    mac.tick(Some(&cloud), t(3));
+    let state = cloud.state.lock().unwrap();
+    assert_eq!(state.arrived.len(), state.batches.len(), "no batch was refused");
+    let long = |batch: &Value| batch["events"].as_array().unwrap().iter().filter(|event| event["text"].as_str().is_some_and(|text| text.len() > 2048)).count();
+    assert_eq!(state.batches.iter().map(long).collect::<Vec<_>>(), [64, 6]);
+    assert_eq!(state.stored.len(), 71, "every reply and the session start");
+}
+
+#[test]
+fn raising_the_level_or_widening_the_scope_never_reaches_back() {
+    // 1 to 4: nothing from level 1's time is read at level 4.
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    mac.session("chat", "claude", Some(&mac.acme), t(1));
+    mac.entry("chat", "user.message", json!({ "text": "PRIVATE-AT-LEVEL-1" }), t(2));
+    mac.entry("chat", "assistant.message", json!({ "text": "a reply at level 1" }), t(2));
+    mac.sql(
+        "INSERT INTO session_pull_requests (session_id, workspace_id, repo_host, repo_owner, repo_name, number, url, title,
+           head_branch, head_sha, attribution, snapshot, fetched_at, created_at)
+         VALUES ('chat', 'w', 'github.com', 'acme', 'api', 7, 'u', 't', 'b', 'sha', 'opened', '{\"state\":\"open\"}', ?1, ?1)",
+        [t(2).to_rfc3339()],
+    );
+    mac.policy(PERSON, 4, None, "read-2");
+    mac.tick(None, t(3));
+    mac.entry("chat", "user.message", json!({ "text": "after the raise" }), t(4));
+    mac.tick(None, t(5));
+    let events = mac.outbox();
+    assert!(!serde_json::to_string(&events).unwrap().contains("LEVEL-1"));
+    assert_eq!(of_kind(&events, "prompt").iter().map(|event| event["text"].clone()).collect::<Vec<_>>(), [json!("after the raise")]);
+    assert!(of_kind(&events, "reply").is_empty() && of_kind(&events, "pr.linked").is_empty());
+
+    // 2 to 3: what level 2 allowed then still goes; the prompt from then does not.
+    let mac = Mac::managed(2);
+    mac.tick(None, t(0));
+    mac.session("chat", "claude", Some(&mac.acme), t(1));
+    mac.entry("chat", "tool.completed", json!({ "itemId": "x1", "data": { "name": "Read" } }), t(2));
+    mac.entry("chat", "user.message", json!({ "text": "PRIVATE-AT-LEVEL-2" }), t(2));
+    mac.policy(PERSON, 3, None, "read-2");
+    mac.tick(None, t(3));
+    let events = mac.outbox();
+    assert_eq!(of_kind(&events, "tool.completed").len(), 1);
+    assert!(of_kind(&events, "prompt").is_empty());
+
+    // A wider scope: a repository that came into scope sends only what follows.
+    let mac = Mac::managed(2);
+    mac.policy(PERSON, 2, Some(&["other/*"]), "read-1");
+    mac.tick(None, t(0));
+    mac.session("chat", "claude", Some(&mac.acme), t(1));
+    mac.entry("chat", "tool.completed", json!({ "itemId": "x1", "data": { "name": "Read" } }), t(2));
+    mac.policy(PERSON, 2, Some(&["other/*", "acme/*"]), "read-2");
+    mac.tick(None, t(3));
+    mac.entry("chat", "tool.completed", json!({ "itemId": "x2", "data": { "name": "Edit" } }), t(4));
+    mac.tick(None, t(5));
+    let tools: Vec<Value> = of_kind(&mac.outbox(), "tool.completed").into_iter().map(|event| event["tool"]["name"].clone()).collect();
+    assert_eq!(tools, [json!("Edit")]);
+}
+
+#[test]
+fn work_done_while_paused_never_leaves_whichever_upload_heard_it() {
+    let cloud = FakeIngest::start();
+    let mac = Mac::managed(3);
+    mac.tick(None, t(0));
+    queued(&mac, 1);
+    mac.tick(None, t(2));
+    // The quit flush is the one that hears it.
+    cloud.reply_next(Reply::Refuse(409, "telemetry_off"));
+    assert_eq!(super::flush(&mac.core, Some(&cloud.config), &mac.auth, Duration::from_secs(2)).unwrap(), Some(upload::Ended::Paused));
+    assert_eq!(mac.count("team_telemetry_cursors"), 0);
+    assert_eq!(mac.count("telemetry_outbox"), 0);
+    mac.turn("chat", "claude", t(3), 99, None, None);
+    mac.entry("chat", "user.message", json!({ "text": "PAUSED-WORK" }), t(3));
+    mac.sql("INSERT INTO human_activity_chats (minute, session_id) VALUES (?1, 'chat')", [t(10).timestamp() / 60]);
+    assert_eq!(mac.tick(None, t(15)), Tick::Paused);
+    // The policy is read again: capture starts over from then.
+    mac.policy(PERSON, 3, None, "read-2");
+    mac.tick(None, t(20));
+    assert_eq!(mac.state().capture_since, t(20));
+    mac.tick(None, t(61));
+    let events = mac.outbox();
+    assert!(!serde_json::to_string(&events).unwrap().contains("PAUSED-WORK"));
+    assert!(of_kind(&events, "turn.usage").is_empty(), "{events:?}");
+    assert!(of_kind(&events, "presence.minute").is_empty(), "{events:?}");
+}
+
+#[test]
+fn an_answer_for_an_old_capture_never_touches_the_next_ones_rows() {
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    queued(&mac, 1);
+    mac.tick(None, t(2));
+    let old = mac.state().capture_id;
+    let (old_ids, old_rows): (Vec<String>, Vec<i64>) = {
+        let db = mac.core.db.lock().unwrap();
+        let mut statement = db.prepare("SELECT event_id, id FROM telemetry_outbox ORDER BY id").unwrap();
+        statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))).unwrap().map(Result::unwrap).unzip()
+    };
+    // Signed out mid-upload; the same person signs back in and works.
+    crate::bridge_account::clear_user(&mac.core.db.lock().unwrap()).unwrap();
+    mac.sign_in(PERSON);
+    mac.tick(None, t(3));
+    mac.turn("chat", "claude", t(4), 5, None, None);
+    mac.turn("chat", "claude", t(4), 6, None, None);
+    mac.tick(None, t(5));
+    let new_rows: Vec<i64> = {
+        let db = mac.core.db.lock().unwrap();
+        let mut statement = db.prepare("SELECT id FROM telemetry_outbox ORDER BY id").unwrap();
+        statement.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+    };
+    assert_eq!(new_rows, old_rows, "SQLite gave the new rows the old ids");
+    // The old upload's answers land now.
+    let db = mac.core.db.lock().unwrap();
+    assert_eq!(outbox::delete(&db, &old_ids).unwrap(), 0);
+    assert!(!outbox::pause(&db, PERSON, &old).unwrap());
+    outbox::record(&db, PERSON, &old, outbox::Uploaded::Failed { error: "late", next: t(60) }).unwrap();
+    drop(db);
+    assert_eq!(mac.count("telemetry_outbox"), 2);
+    assert_eq!(mac.state().failures, 0);
+    assert_eq!(mac.state().last_error, None);
+}
+
+#[test]
+fn a_field_the_server_would_refuse_is_left_out_not_sent() {
+    use super::event::{Cost, Event, PullRequest};
+    let mut turn = Event::new(Kind::TurnUsage, "k", t(0));
+    turn.model = Some(String::new());
+    turn.serving_model = Some("m".repeat(150));
+    turn.repo = Some("acme/bad repo!".into());
+    turn.cost = Some(Cost { reported_microusd: Some(5), estimated_microusd: None, price_source: Some("\u{7}bell".into()) });
+    let sent = turn.conformed(t(0)).unwrap();
+    assert_eq!((sent.model, sent.serving_model, sent.repo), (None, None, None));
+    assert_eq!(sent.cost, Some(Cost { reported_microusd: Some(5), estimated_microusd: None, price_source: None }));
+    let mut pr = Event::new(Kind::PrLinked, "k", t(0));
+    pr.pr = Some(PullRequest { repo: "acme/api".into(), number: 0, state: Some("open") });
+    assert!(pr.conformed(t(0)).is_none(), "a pull request numbered 0 is not one");
+    assert!(Event::new(Kind::TurnUsage, "k", t(0) + chrono::Duration::days(2)).conformed(t(0)).is_none());
+
+    // Through the collector, the turn still goes.
+    let cloud = FakeIngest::start();
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    let id = mac.turn("chat", "claude", t(1), 3, None, None);
+    mac.sql("UPDATE usage_ledger SET model = '', serving_model = ?2 WHERE id = ?1", params![id, "m".repeat(150)]);
+    mac.tick(Some(&cloud), t(2));
+    let turns = cloud.events();
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].get("model").is_none() && turns[0].get("serving_model").is_none());
+}
+
+#[test]
+fn a_terminal_session_found_by_a_later_scan_still_starts() {
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    mac.imported("codex-later", "codex", t(5), 3);
+    mac.tick(None, t(6));
+    // A later scan finds a session that started earlier.
+    mac.imported("claude-earlier", "claude", t(1), 4);
+    mac.tick(None, t(7));
+    let events = mac.outbox();
+    let mut started: Vec<&str> = of_kind(&events, "session.started").iter().filter_map(|event| event["session_id"].as_str()).collect();
+    started.sort_unstable();
+    assert_eq!(started, ["claude-earlier", "codex-later"]);
+    assert_eq!(of_kind(&events, "session.ended").len(), 2);
 }
