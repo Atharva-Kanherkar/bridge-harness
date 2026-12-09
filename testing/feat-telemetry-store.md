@@ -14,7 +14,7 @@ validator is covered case by case and the rollups by a randomized property test.
 ### Store: `OrgTelemetry` Durable Object
 
 - SQLite-backed class `OrgTelemetry`, binding `ORG_TELEMETRY`, addressed by `idFromName(org_id)`. Migration tag `v3` with `new_sqlite_classes: ["OrgTelemetry"]` at the top level (environments inherit `migrations`, as `v1` and `v2` already do); the binding is declared in each environment.
-- Trusts its caller: the Worker decides who, which org, and what level. The store records the org id it was first given and refuses (throws) a call naming another org.
+- Trusts its caller: the Worker decides who, which org, and what level. The store records the org id it was first given; a call naming another org stores and reads nothing and answers `{ refused: "another_organization" }` (the Worker treats it as a server error).
 - Exported `SCHEMA`, additive only, with the tables from #1426: `events`, `rollup_daily`, `rollup_hourly_presence`, `quota_latest`, `sessions`, plus `rollup_team_daily` (same measures keyed by `day, team_id, harness, model, repo, billing_mode`) so team totals never scan events.
 - `events` primary key `event_id`; a repeated id is a duplicate whatever its body (first write wins) and changes nothing else.
 - `sessions` primary key `(person_id, session_id)`, so one person can never write into another person's session row.
