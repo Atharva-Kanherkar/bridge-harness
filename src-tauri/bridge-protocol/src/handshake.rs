@@ -436,10 +436,19 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `workflows/copy_workflow_to_personal`, `workflows/revoke_always_allow`,
 /// plus optional `owner` and `readOnly` on `Workflow` and `WorkflowSummary`. Additive: a 1.90 client still pairs
 /// and ignores the optional fields; a 1.90 daemon refuses a 1.91 client.
+///
+/// **1.92 tells a managed person what their company records of their agent
+/// work**: optional `telemetry` on `SyncStatus` and
+/// `sync/acknowledge_telemetry_notice`. Additive: a 1.91 client still pairs
+/// and ignores the field; a 1.91 daemon refuses a 1.92 client, which needs the
+/// new method.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: TEAM_SHARED_WORKFLOWS_MINOR,
+    minor: TELEMETRY_POLICY_MINOR,
 };
+
+/// The first minor where a managed person learns their telemetry level.
+pub const TELEMETRY_POLICY_MINOR: u32 = 92;
 
 /// The first minor where a team shares workflows.
 pub const TEAM_SHARED_WORKFLOWS_MINOR: u32 = 91;
@@ -1521,11 +1530,22 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: WORKFLOW_PEOPLE_MINOR };
         let shared = ProtocolVersion { major: 1, minor: TEAM_SHARED_WORKFLOWS_MINOR };
         assert_eq!(TEAM_SHARED_WORKFLOWS_MINOR, WORKFLOW_PEOPLE_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, shared);
+        assert!(PROTOCOL_VERSION.accepts(shared));
         assert!(shared.accepts(before), "a 1.90 client ignores owner and readOnly and never shares a workflow");
         assert!(!before.accepts(shared), "a 1.91 client needs workflows/share_workflow");
         for method in ["workflows/share_workflow", "workflows/copy_workflow_to_personal", "workflows/revoke_always_allow"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn telemetry_policy_is_additive_over_1_91() {
+        let before = ProtocolVersion { major: 1, minor: TEAM_SHARED_WORKFLOWS_MINOR };
+        let telemetry = ProtocolVersion { major: 1, minor: TELEMETRY_POLICY_MINOR };
+        assert_eq!(TELEMETRY_POLICY_MINOR, TEAM_SHARED_WORKFLOWS_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, telemetry);
+        assert!(telemetry.accepts(before), "a 1.91 client ignores telemetry on SyncStatus");
+        assert!(!before.accepts(telemetry), "a 1.92 client needs sync/acknowledge_telemetry_notice");
+        assert!(MethodName::parse("sync/acknowledge_telemetry_notice").is_some());
     }
 }

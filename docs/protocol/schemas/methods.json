@@ -2333,6 +2333,13 @@
       "resultSchema": "sync-status.json"
     },
     {
+      "command": "acknowledge_telemetry_notice",
+      "domain": "sync",
+      "method": "sync/acknowledge_telemetry_notice",
+      "paramsSchema": null,
+      "resultSchema": "sync-status.json"
+    },
+    {
       "command": "list_sync_devices",
       "domain": "sync",
       "method": "sync/list_sync_devices",
@@ -3224,7 +3231,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 91
+    "minor": 92
   },
   "reserved": {
     "cancel": "$/cancel",
