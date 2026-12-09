@@ -9,6 +9,7 @@ mod dock_badge;
 mod embedded_browser;
 mod everywhere_native;
 pub mod menu;
+mod main_window;
 pub mod meter_tray;
 mod menu_bar;
 pub mod window_chrome;
@@ -5389,6 +5390,11 @@ pub fn run() -> i32 {
                     let _ = window.hide();
                 }
             }
+            // On macOS closing the main window hides it: the app, the meter and
+            // an owned daemon keep running, so schedules still fire. Quit ends it.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                main_window::handle_close_requested(window, api);
+            }
         })
         .invoke_handler(move |invoke| {
             // Child browser pages are untrusted even when their address matches
@@ -5446,6 +5452,11 @@ pub fn run() -> i32 {
             } else if let Some(HostMode::Failed(message)) = exit_host.get() {
                 show_startup_failure(app, message);
             }
+        }
+        // A Dock-icon click brings back a main window that close hid.
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { has_visible_windows, .. } = &event {
+            main_window::handle_reopen(app, *has_visible_windows);
         }
         // An in-process database recovery is never cut off by a quit: the
         // quit is held off and carried out once the recovery has ended.
