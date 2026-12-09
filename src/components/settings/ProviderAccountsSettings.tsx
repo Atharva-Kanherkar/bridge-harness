@@ -5,7 +5,8 @@
 // own CLI against the account's folder, a key handed to a private agent
 // server for that folder, or an API key Bridge keeps in the macOS Keychain.
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CircleAlert } from "lucide-react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import { ProviderLoginPane } from "../ProviderLoginPane";
@@ -17,6 +18,22 @@ import {
 import {
   Field, GhostButton, PrimaryButton, SettingsBlockRow, SettingsGroup, SettingsRow, StatusPill, Switch, TextButton,
 } from "./kit";
+
+/** A row of the Accounts group: the own login (no id) or an extra account. */
+type LoginRow = { id?: string; label: string };
+const OWN_LOGIN: LoginRow = { label: "Your own login" };
+/** The email each row's login was last signed in with, by account id; the
+ *  own login's under `own`. Absent where the agent's CLI recorded none. */
+export type SignIns = { own?: string; accounts: Record<string, string> };
+
+/** The first other row holding the same sign-in as `row`, compared without
+ *  case. Two rows on one sign-in share one subscription and its limits. */
+export function sameSignInAs(row: LoginRow, rows: LoginRow[], signIns: SignIns): LoginRow | undefined {
+  const emailOf = (item: LoginRow) => (item.id ? signIns.accounts[item.id] : signIns.own)?.toLowerCase();
+  const mine = emailOf(row);
+  if (!mine) return undefined;
+  return rows.find(other => other.id !== row.id && emailOf(other) === mine);
+}
 
 /** Hand an account's key to wherever its agent keeps it. */
 async function saveAccountKey(harness: AccountHarness, account: string, key: string): Promise<void> {
@@ -41,11 +58,48 @@ export function ProviderAccountsSettings({ harness, label, accounts, disabled, o
   const [keyFor, setKeyFor] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [savedKey, setSavedKey] = useState<string | null>(null);
-  const [loginAccount, setLoginAccount] = useState<ProviderAccount | null>(null);
-  // The last account sign-in's verdict, so the pane closing is never silent.
-  const [loginResult, setLoginResult] = useState<{ account: ProviderAccount; ok: boolean } | null>(null);
-  const startLogin = (account: ProviderAccount) => { setLoginResult(null); setLoginAccount(account); };
+  const [loginAccount, setLoginAccount] = useState<LoginRow | null>(null);
+  // The last sign-in's verdict, so the pane closing is never silent.
+  const [loginResult, setLoginResult] = useState<{ account: LoginRow; ok: boolean } | null>(null);
+  const startLogin = (account: LoginRow) => { setLoginResult(null); setLoginAccount(account); };
   const busy = disabled || saving;
+
+  // Which sign-in each row holds. A sign-in ends the same way whichever
+  // account the browser picked, so without this two rows can hold one
+  // subscription, or each other's, and nothing says so.
+  const readsSignIns = harness === "claude" || harness === "codex";
+  const [signIns, setSignIns] = useState<SignIns>({ accounts: {} });
+  const ticket = useRef(0);
+  const readSignIns = useCallback(async () => {
+    if (!readsSignIns) return;
+    const mine = ++ticket.current;
+    // Best effort: a failed read leaves the rows as they were before this.
+    const view = await bridgeApi.getSharedCapabilities(harness).catch(() => undefined);
+    if (!view || mine !== ticket.current) return;
+    setSignIns({
+      own: view.signedInAs ?? undefined,
+      accounts: Object.fromEntries(view.accounts.flatMap(account => account.signedInAs ? [[account.id, account.signedInAs]] : [])),
+    });
+  }, [harness, readsSignIns]);
+  const accountKey = accounts.map(account => `${account.id}:${account.homePath ?? ""}:${account.shadowHomePath ?? ""}`).join("|");
+  useEffect(() => {
+    void readSignIns();
+    return () => { ticket.current += 1; };
+  }, [readSignIns, accountKey]);
+  const rows: LoginRow[] = [OWN_LOGIN, ...accounts];
+  const emailOf = (row: LoginRow) => row.id ? signIns.accounts[row.id] : signIns.own;
+  const describe = (row: LoginRow, folder: string) => {
+    const email = emailOf(row);
+    if (!email) return folder;
+    const twin = sameSignInAs(row, rows, signIns);
+    return <>
+      <span className="block truncate font-mono text-caption">{folder}</span>
+      <span className="block truncate text-meta">
+        Signed in as {email}
+        {twin && <span className="text-foreground"> · Same sign-in as {twin.label}</span>}
+      </span>
+    </>;
+  };
 
   const save = async (next: ProviderAccount[]) => {
     setSaving(true);
@@ -71,7 +125,12 @@ export function ProviderAccountsSettings({ harness, label, accounts, disabled, o
   };
 
   return <SettingsGroup label="Accounts" note="Use another subscription, chosen per chat">
-    <SettingsRow label="Your own login" description={provider.ownLogin} mono control={<StatusPill>Default</StatusPill>} />
+    <SettingsRow label={OWN_LOGIN.label} description={describe(OWN_LOGIN, provider.ownLogin)} mono={!signIns.own}
+      control={<span className="flex items-center gap-2">
+        {provider.signIn === "cli" && <TextButton disabled={busy} ariaLabel="Sign in to your own login"
+          onClick={() => startLogin(OWN_LOGIN)}>Sign in</TextButton>}
+        <StatusPill>Default</StatusPill>
+      </span>} />
     {accounts.map(account => keyFor === account.id && provider.key
       ? <KeyEntry key={account.id} label={`${account.label}: ${provider.key.label}`} help={provider.key.help} disabled={busy}
           onCancel={() => setKeyFor(null)}
@@ -79,8 +138,8 @@ export function ProviderAccountsSettings({ harness, label, accounts, disabled, o
       : <SettingsRow
           key={account.id}
           label={account.label}
-          description={accountDescription(harness, account)}
-          mono
+          description={describe(account, accountDescription(harness, account))}
+          mono={!signIns.accounts[account.id]}
           saved={savedKey === account.id}
           control={<span className="flex items-center gap-1">
             {provider.signIn === "cli" && <TextButton disabled={busy} ariaLabel={`Sign in to ${account.label}`}
@@ -108,11 +167,14 @@ export function ProviderAccountsSettings({ harness, label, accounts, disabled, o
         />}
     {loginAccount && <ProviderLoginPane
       provider={harness}
-      label={`${label} · ${loginAccount.label}`}
+      label={loginAccount.id ? `${label} · ${loginAccount.label}` : label}
       account={loginAccount.id}
       onClose={() => setLoginAccount(null)}
-      onExited={output => {
+      onExited={async output => {
         const ok = !loginOutputFailed(output);
+        // Read who it signed in as before the verdict, so the verdict names
+        // the sign-in and never says "signed in" and then changes its mind.
+        if (ok) await readSignIns();
         setLoginResult({ account: loginAccount, ok });
         setLoginAccount(null);
         // A new login has limits of its own; read them now rather than at
@@ -121,18 +183,54 @@ export function ProviderAccountsSettings({ harness, label, accounts, disabled, o
       }}
     />}
     {!loginAccount && loginResult && <SettingsBlockRow>
-      <div role="status" className="flex items-center justify-between gap-3">
-        <p className={loginResult.ok ? "text-meta text-foreground" : "text-meta text-destructive"}>
-          {loginResult.ok
-            ? `${loginResult.account.label} is signed in. Pick it from the model picker in any chat.`
-            : `${loginResult.account.label}'s sign-in didn't finish.`}
-        </p>
-        {loginResult.ok
-          ? <TextButton onClick={() => setLoginResult(null)}>Done</TextButton>
-          : <TextButton disabled={busy} onClick={() => startLogin(loginResult.account)}>Try again</TextButton>}
-      </div>
+      <LoginVerdict
+        row={loginResult.account}
+        ok={loginResult.ok}
+        email={emailOf(loginResult.account)}
+        twin={sameSignInAs(loginResult.account, rows, signIns)}
+        disabled={busy}
+        onAgain={() => startLogin(loginResult.account)}
+        onDone={() => setLoginResult(null)}
+      />
     </SettingsBlockRow>}
   </SettingsGroup>;
+}
+
+/** How a sign-in ended: who it signed in as, and whether another row already
+ *  holds that sign-in, which is how two rows end up on one subscription. */
+function LoginVerdict({ row, ok, email, twin, disabled, onAgain, onDone }: {
+  row: LoginRow;
+  ok: boolean;
+  email?: string;
+  twin?: LoginRow;
+  disabled?: boolean;
+  onAgain: () => void;
+  onDone: () => void;
+}) {
+  const pick = row.id ? " Pick it from the model picker in any chat." : "";
+  if (!ok) return <div role="status" className="flex items-center justify-between gap-3">
+    <p className="text-meta text-destructive">{row.label}'s sign-in didn't finish.</p>
+    <TextButton disabled={disabled} onClick={onAgain}>Try again</TextButton>
+  </div>;
+  if (email && twin) return <div role="alert" className="flex items-center justify-between gap-3">
+    <p className="flex gap-2 text-meta leading-relaxed text-foreground">
+      <CircleAlert size={14} aria-hidden className="mt-0.5 shrink-0" />
+      <span>
+        {row.label} signed in as {email}, the same sign-in as {twin.label}. They share one subscription and its limits.
+        To use another one, sign in again and pick the other account in your browser.
+      </span>
+    </p>
+    <span className="flex shrink-0 items-center gap-1">
+      <TextButton disabled={disabled} onClick={onAgain}>Sign in again</TextButton>
+      <TextButton onClick={onDone}>Keep it</TextButton>
+    </span>
+  </div>;
+  return <div role="status" className="flex items-center justify-between gap-3">
+    <p className="text-meta text-foreground">
+      {email ? `${row.label} is signed in as ${email}.` : `${row.label} is signed in.`}{pick}
+    </p>
+    <TextButton onClick={onDone}>Done</TextButton>
+  </div>;
 }
 
 function accountDescription(harness: AccountHarness, account: ProviderAccount): string {
