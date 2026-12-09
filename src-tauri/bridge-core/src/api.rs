@@ -8430,10 +8430,12 @@ fn shared_capabilities_with(
                 })
                 .collect(),
             kept: report.kept,
+            signed_in_as: shared::signed_in_as(agent, &shared::account_identity_config(&folder)),
         });
     }
     Ok(wire::SharedCapabilities {
         harness: harness.to_owned(),
+        signed_in_as: shared::signed_in_as(agent, &home.config),
         shared_home: home.home.to_string_lossy().into_owned(),
         shared: shared::shared_items(&home)
             .into_iter()
@@ -10317,6 +10319,50 @@ mod tests {
         // Resetting the harness deletes them all.
         super::reset_harness_config(&core, "cursor").unwrap();
         assert_eq!(crate::account_secrets::read("cursor", "api-team").unwrap(), None);
+    }
+
+    #[test]
+    fn shared_capabilities_name_the_sign_in_each_claude_login_holds() {
+        let scratch = tempfile::tempdir().unwrap();
+        let homes = tempfile::tempdir().unwrap();
+        let home = homes.path().to_path_buf();
+        let mut host = crate::provider_accounts::HostHomes { home: home.clone(), claude_config_dir: None, codex_home: None, xdg_data_home: None };
+        let core = std::sync::Arc::new(crate::runtime::BridgeCore::for_tests(scratch.path()));
+        let mut claude = crate::agent_config::state(&core.db.lock().unwrap()).unwrap().harnesses.into_iter().find(|item| item.id == "claude").unwrap();
+        claude.advanced = serde_json::json!({"accounts": [
+            {"id": "personal", "label": "Personal", "homePath": "~/.claude_personal"},
+            {"id": "work", "label": "Work", "homePath": "~/.claude_work"},
+            {"id": "same", "label": "Same folder", "homePath": "~/.claude"},
+        ]});
+        super::save_harness_config(&core, claude).unwrap();
+        let login = |email: &str| format!(r#"{{"oauthAccount": {{"emailAddress": "{email}", "accountUuid": "secret-id"}}}}"#);
+        std::fs::create_dir_all(home.join(".claude_personal/skills/mine")).unwrap();
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(home.join(".claude.json"), login("own@example.com")).unwrap();
+        std::fs::write(home.join(".claude_personal/.claude.json"), login("own@example.com")).unwrap();
+        // An account on the own login's folder reads the file inside it.
+        std::fs::write(home.join(".claude/.claude.json"), login("inside@example.com")).unwrap();
+
+        let view = super::shared_capabilities_with(&core, "claude", &host).unwrap();
+        assert_eq!(view.signed_in_as.as_deref(), Some("own@example.com"));
+        let by_id = |view: &super::wire::SharedCapabilities, id: &str| view.accounts.iter().find(|account| account.id == id).unwrap().signed_in_as.clone();
+        assert_eq!(by_id(&view, "personal").as_deref(), Some("own@example.com"));
+        assert_eq!(by_id(&view, "work"), None, "never signed in");
+        assert_eq!(by_id(&view, "same").as_deref(), Some("inside@example.com"));
+        let wire = serde_json::to_value(&view).unwrap();
+        assert_eq!(wire["signedInAs"], "own@example.com");
+        assert!(wire["accounts"][1].get("signedInAs").is_none(), "absent, not null");
+        assert!(!wire.to_string().contains("secret-id"), "only the email leaves the file");
+
+        // The adopt result carries the same fields.
+        let view = super::adopt_shared_capability_with(&core, "claude", "personal", super::wire::SharedCapabilityKind::Skill, "mine", &host).unwrap();
+        assert_eq!(view.signed_in_as.as_deref(), Some("own@example.com"));
+        assert_eq!(by_id(&view, "personal").as_deref(), Some("own@example.com"));
+
+        // With CLAUDE_CONFIG_DIR set, the own login's record is inside it.
+        host.claude_config_dir = Some(home.join(".claude"));
+        let view = super::shared_capabilities_with(&core, "claude", &host).unwrap();
+        assert_eq!(view.signed_in_as.as_deref(), Some("inside@example.com"));
     }
 
     #[test]

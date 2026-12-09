@@ -446,10 +446,18 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.93 shows what this Mac sends of the person's agent work**:
 /// `account/telemetry_status`. Additive: a 1.92 client still pairs and never
 /// asks; a 1.92 daemon refuses a 1.93 client, which needs the new method.
+///
+/// **1.94 says which sign-in each agent account holds**: optional
+/// `signedInAs` on `SharedCapabilities` and `AccountCapabilities`, the email
+/// the login's CLI recorded. Additive: a 1.93 client still pairs and ignores
+/// the field; a 1.93 daemon refuses a 1.94 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: TEAM_TELEMETRY_STATUS_MINOR,
+    minor: ACCOUNT_SIGN_IN_IDENTITY_MINOR,
 };
+
+/// The first minor where an account's reading names its sign-in.
+pub const ACCOUNT_SIGN_IN_IDENTITY_MINOR: u32 = 94;
 
 /// The first minor where the app reads what this Mac sends of agent work.
 pub const TEAM_TELEMETRY_STATUS_MINOR: u32 = 93;
@@ -1561,9 +1569,19 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: TELEMETRY_POLICY_MINOR };
         let status = ProtocolVersion { major: 1, minor: TEAM_TELEMETRY_STATUS_MINOR };
         assert_eq!(TEAM_TELEMETRY_STATUS_MINOR, TELEMETRY_POLICY_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, status);
+        assert!(PROTOCOL_VERSION.accepts(status));
         assert!(status.accepts(before), "a 1.92 client never asks for the telemetry status");
         assert!(!before.accepts(status), "a 1.93 client needs account/telemetry_status");
         assert!(MethodName::parse("account/telemetry_status").is_some());
+    }
+
+    #[test]
+    fn account_sign_in_identity_is_additive_over_1_93() {
+        let before = ProtocolVersion { major: 1, minor: TEAM_TELEMETRY_STATUS_MINOR };
+        let identity = ProtocolVersion { major: 1, minor: ACCOUNT_SIGN_IN_IDENTITY_MINOR };
+        assert_eq!(ACCOUNT_SIGN_IN_IDENTITY_MINOR, TEAM_TELEMETRY_STATUS_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, identity);
+        assert!(identity.accepts(before), "a 1.93 client ignores signedInAs");
+        assert!(!before.accepts(identity), "a 1.94 client reads signedInAs");
     }
 }
