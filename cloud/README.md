@@ -78,6 +78,8 @@ used for access.
 | `DELETE /v1/organizations/{org_id}/invitations/{invitation_id}` | Cancel: revoke it in WorkOS and drop it (`invitation.revoke`). An accepted one is `409 invitation_accepted` and stays, so the person still joins |
 | `POST /v1/organizations/{org_id}/admin_portal` | `{intent}` (`sso`, `dsync` or `domain_verification`): a WorkOS Admin Portal link for an `org_owner` or `org_admin`, valid five minutes, never stored |
 | `POST /v1/webhooks/workos` | WorkOS events, signed with `WORKOS_WEBHOOK_SECRET`; no bearer token (see below) |
+| `POST /v1/telemetry:ingest` | `{schema: 1, events}`: a managed person's agent telemetry, from a registered device. See "Agent telemetry store" |
+| `GET /v1/organizations/{org_id}/telemetry/{overview,people,people/{person_id},sessions,sessions/{session_id},teams,repositories}` | What the organization's telemetry adds up to. Org owner or org admin; anyone else 404. See "Agent telemetry store" |
 
 Limits: `collection` matches `^[a-z][a-z0-9_]{1,31}$`, `payload` at most 64 KB
 of JSON, at most 100 changes per push and 500 records per pull, `scope_key` is
@@ -249,6 +251,96 @@ fails when code writes one that is not here):
 | `policy.update`, `policy.remove_records` | The organization's policy changed, or an admin removed records it forbids |
 | `policy.telemetry_changed` | The organization's agent telemetry keys, or one team's ceiling (`team_owner_id`), changed; before and after |
 | `audit.export` | Someone exported the log |
+
+## Agent telemetry store
+
+Each organization's agent telemetry (#1424) lives in its own SQLite-backed
+Durable Object, `OrgTelemetry` (binding `ORG_TELEMETRY`, `idFromName(org_id)`,
+`src/org-telemetry.ts`). No query, job or agent reaches two organizations
+through one object, and deleting an organization's telemetry is deleting one
+object and one R2 prefix. It is one-way: nothing in it is ever synced back to
+a device, and it is never an owner's records.
+
+**Ingest.** `POST /v1/telemetry:ingest` takes `{schema: 1, events}`: 1 to 500
+events of event contract v1, at most 1 MiB, from a registered device. The
+person comes from the token, the organization (`persons.managed_org_id`, which
+they must still be a member of), their teams and the teams those sit in from
+the directory, and the device from `x-bridge-device`; `person_id`, `org_id`
+and unknown keys in an event are not stored. Every field above the person's
+effective level, or outside the repository scope at Activity and above, is
+dropped before the store sees it: tool, approval and pull request details
+need Activity, a prompt's text needs Prompts, a reply's or tool output's text
+needs Transcripts. The event itself always stays. Times must be real
+calendar moments (no `2026-02-31`, no hour `24`), ids and repository sides
+are never `.` or `..`, every count is a whole number up to 10^12, and short
+text fields are printable and not blank.
+
+| Answer | When |
+| --- | --- |
+| `202 {accepted, duplicates, dropped_fields}` | Stored. An `event_id` already stored is a duplicate whatever its body, and changes nothing |
+| `400 bad_request` | The batch is out of shape; `detail` names the first field. Or more than 64 texts over 2 KB survived the filter: split the batch. Nothing is stored |
+| `403 not_managed` | No live organization manages the caller, or they left it |
+| `409 telemetry_off` | The caller's effective level is Off: the device stops sending |
+| `503 telemetry_content_unavailable` | A body over 2 KB survived the filter and `TELEMETRY_CONTENT_KEY` is not set. Nothing is stored; the device retries later |
+
+**Store.** Tables `events`, `rollup_daily`, `rollup_team_daily`,
+`rollup_hourly_presence`, `quota_latest` and `sessions` (`SCHEMA`, additive
+only, pinned by a test). Rollups move in the same transaction as the events
+they come from and always equal a recount of `events`. A sum nobody reported
+stays `null` (unknown), never `0`. Reads add up with `TOTAL()`, so a sum past
+the 64-bit integer range reads as a large number instead of failing. A tool
+call counts in a session only when its details survived the filter.
+
+**Long bodies.** Text over 2 KB goes to R2 (`TELEMETRY_CONTENT`) at
+`org/<org_id>/<yyyy-mm>/<event_id>`, encrypted with AES-256-GCM under the
+organization's own data key, with the object key as additional data. The data
+key is stored in the organization's object, wrapped by the Worker secret
+`TELEMETRY_CONTENT_KEY`, so deleting it leaves every body of that organization
+unreadable before the objects are gone; reading never makes a new key, and a
+missing or wrong secret reads as no text. A batch writes at most 8 bodies at
+a time. No route returns text yet: the slice that shows it audits every read.
+
+**Reads.** `GET /v1/organizations/{org_id}/telemetry/...` returns aggregates
+only, never events, to a registered device. `from` and `to` are inclusive UTC
+days (`YYYY-MM-DD` from 1970-01-01; by default the 30 days ending today; at
+most 366). Person and session ids in the path are percent-decoded. Lists take `limit` (1 to 200,
+default 50) and the opaque `cursor` from the previous page's `next_cursor`.
+People, teams and repositories are listed by id or name, never ranked. A
+session id two people hold needs `?person_id=`. For now only org owners and
+org admins read; #1428 adds the team admin and member views.
+
+| Path | Returns |
+| --- | --- |
+| `overview` | `totals`, `by_day`, `by_harness`, `by_billing_mode`, `people_reporting` |
+| `people` | One row per person with data, with `name` and `email` |
+| `people/{person_id}` | That person's `totals`, `by_day`, `by_harness`, and latest plan reading per harness and window (`quota`) |
+| `sessions` | Sessions started in the range, newest first; `?person_id=` narrows |
+| `sessions/{session_id}` | One session's counts |
+| `teams` | One row per team; a team counts everyone in it and in the teams inside it |
+| `repositories` | One row per repository; work with no repository is `repo: null` |
+
+**Size.** A SQLite-backed Durable Object holds at most 10 GB on Workers Paid
+(1 GB on Free); past it, writes fail with `SQLITE_FULL` and reads keep
+working ([limits](https://developers.cloudflare.com/durable-objects/platform/limits/)).
+A busy Usage-level mix of turns and active minutes measures about 408 bytes
+per event with every rollup and index (a test keeps it under 1 KiB). A heavy
+person sends about 700 events a day (200 turns, 400 active minutes, tools),
+about 285 KB, so one object holds about 35,000 person-days: about 195 such
+people at the default 180-day retention, or about 48 at 730 days. An
+organization larger than that needs the store sharded by year
+(`idFromName(org_id + ":" + yyyy)`) and read by fanning in, or active minutes
+kept in `rollup_hourly_presence` only. Decide with real numbers from staging.
+
+**Before an environment's first deploy with this store** (once, by someone
+with the Cloudflare account):
+
+```bash
+npx wrangler r2 bucket create bridge-telemetry-staging      # and bridge-telemetry-production
+openssl rand -base64 32 | npx wrangler secret put TELEMETRY_CONTENT_KEY --env staging
+```
+
+The secret is 32 random bytes in base64. Changing it makes every existing data
+key, and so every stored body, unreadable.
 
 ## Enterprise sign-in
 

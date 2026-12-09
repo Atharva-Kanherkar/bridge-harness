@@ -120,7 +120,7 @@ async function requireOwnerAccess(ctx: Context): Promise<OwnerAccess> {
  * or a member included, gets 404, as for the audit log: these lists are the
  * admin console's, not theirs to know about.
  */
-async function requireOrgAdminView(ctx: Context): Promise<OrgAccess> {
+export async function requireOrgAdminView(ctx: Context): Promise<OrgAccess> {
   const access = await requireOrgAccess(ctx);
   if (!ORG_ADMIN_ROLES.includes(access.role)) throw notFound();
   return access;

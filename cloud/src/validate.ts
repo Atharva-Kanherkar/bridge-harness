@@ -146,12 +146,12 @@ export async function readBody(request: Request, maxBytes: number = LIMITS.maxBo
   return body;
 }
 
-export async function readJson(request: Request): Promise<unknown> {
+export async function readJson(request: Request, maxBytes: number = LIMITS.maxBodyBytes): Promise<unknown> {
   const type = request.headers.get("content-type") ?? "";
   if (!/^application\/json(\s*;|$)/i.test(type)) {
     throw new HttpError(415, "unsupported_media_type");
   }
-  const bytes = await readBody(request);
+  const bytes = await readBody(request, maxBytes);
   try {
     return JSON.parse(new TextDecoder().decode(bytes));
   } catch {

@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
@@ -36,6 +36,8 @@ export default defineConfig({
           TEST_APNS_PUBLIC_KEY: apnsKey.publicKey.export({ type: "spki", format: "pem" }).toString(),
           ADMIN_ORIGIN: "https://admin.test",
           API_ORIGIN: "https://cloud.test",
+          // Wraps each organization's telemetry data key; made per run.
+          TELEMETRY_CONTENT_KEY: randomBytes(32).toString("base64"),
         },
         // A stand-in for the built console, so the tests never need a build.
         assets: {

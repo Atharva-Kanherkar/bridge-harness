@@ -212,6 +212,51 @@ export async function listOwners(db: D1Database, personId: string): Promise<Owne
   });
 }
 
+/**
+ * Whose telemetry a batch is, from the directory alone (#1424 rule 4): the
+ * organization that manages the person, its stored policy, and the person's
+ * teams in it with the teams those sit in. Null when no live organization
+ * manages the person or they are no longer one of its members, the same
+ * people `/v1/me` tells Off.
+ */
+export interface TelemetrySource {
+  orgId: string;
+  policy: OrgPolicy;
+  teamIds: string[];
+}
+
+export async function telemetrySource(db: D1Database, personId: string): Promise<TelemetrySource | null> {
+  const org = await db
+    .prepare(
+      `SELECT p.managed_org_id AS org_id, org.policy
+       FROM persons p
+       JOIN organizations org ON org.id = p.managed_org_id AND org.deleted_at IS NULL
+       JOIN owners o ON o.org_id = org.id AND o.kind = 'org'
+       JOIN memberships m ON m.owner_id = o.id AND m.person_id = p.id
+       WHERE p.id = ?1 AND ${VISIBLE_OWNER}`,
+    )
+    .bind(personId)
+    .first<{ org_id: string; policy: string | null }>();
+  if (!org) return null;
+  const { results } = await db
+    .prepare(
+      `SELECT o.id, o.parent_owner_id,
+              (SELECT parent.kind FROM owners parent
+               WHERE parent.id = o.parent_owner_id AND parent.deleted_at IS NULL) AS parent_kind
+       FROM memberships m
+       JOIN owners o ON o.id = m.owner_id
+       WHERE m.person_id = ?1 AND o.org_id = ?2 AND o.kind = 'team' AND ${VISIBLE_OWNER}`,
+    )
+    .bind(personId, org.org_id)
+    .all<{ id: string; parent_owner_id: string | null; parent_kind: string | null }>();
+  const teamIds = new Set<string>();
+  for (const row of results) {
+    teamIds.add(row.id);
+    if (row.parent_owner_id && row.parent_kind === "team") teamIds.add(row.parent_owner_id);
+  }
+  return { orgId: org.org_id, policy: parsePolicy(org.policy), teamIds: [...teamIds].toSorted() };
+}
+
 export type Role = OwnerView["role"];
 const ORG_ADMIN_ROLES: readonly Role[] = ["org_owner", "org_admin"];
 

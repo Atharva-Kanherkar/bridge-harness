@@ -378,6 +378,10 @@ async function main() {
       const raisedResponse = await raised;
       check(raisedResponse.status() === 200, 'raising agent telemetry answered 200');
       check(JSON.stringify(JSON.parse(raisedResponse.request().postData())) === '{"telemetry_level":3}', 'the PATCH carries only telemetry_level');
+      await page.getByRole('dialog').waitFor({ state: 'detached' });
+      check((await page.getByText('Included with Prompts').count()) === 2, 'Usage and Activity read as included with Prompts');
+      await page.waitForTimeout(300);
+      await page.locator('[aria-labelledby="telemetry-title"]').screenshot({ path: join(OUT, 'policy-telemetry-included-light.png') });
 
       await visit(page, 'audit', 'Audit log');
       const actions = await page.locator('tbody tr td:nth-child(3)').allTextContents();
@@ -428,6 +432,8 @@ async function main() {
       await page.screenshot({ path: join(OUT, 'teams-dark.png'), fullPage: true });
       await visit(page, 'policy', 'Policy');
       await page.screenshot({ path: join(OUT, 'policy-dark.png'), fullPage: true });
+      await page.waitForTimeout(300);
+      await page.locator('[aria-labelledby="telemetry-title"]').screenshot({ path: join(OUT, 'policy-telemetry-included-dark.png') });
       await visit(page, 'settings', 'Settings');
       await page.screenshot({ path: join(OUT, 'settings-dark.png'), fullPage: true });
       await visit(page, 'teams', 'Teams');

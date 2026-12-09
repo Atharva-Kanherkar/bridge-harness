@@ -1,4 +1,5 @@
 import type { CompanionHub } from "./companion-hub";
+import type { OrgTelemetry } from "./org-telemetry";
 import type { OwnerStore } from "./owner-store";
 
 export interface Env {
@@ -8,6 +9,20 @@ export interface Env {
   WORKOS_CLIENT_IDS: string;
   /** One per person: their paired phones. */
   COMPANION_HUB: DurableObjectNamespace<CompanionHub>;
+  /** One per organization: its agent telemetry (`org-telemetry.ts`). */
+  ORG_TELEMETRY: DurableObjectNamespace<OrgTelemetry>;
+  /**
+   * Prompt and transcript bodies over 2 KB, encrypted per organization, at
+   * `org/<org_id>/<yyyy-mm>/<event_id>`.
+   */
+  TELEMETRY_CONTENT: R2Bucket;
+  /**
+   * Base64 of 32 random bytes (`wrangler secret put TELEMETRY_CONTENT_KEY`).
+   * It wraps each organization's data key for the bodies in R2. Unset, a batch
+   * holding a body that must go to R2 answers 503
+   * `telemetry_content_unavailable` and the rest of telemetry is unaffected.
+   */
+  TELEMETRY_CONTENT_KEY?: string;
   /**
    * APNs token auth. With any of these missing, pairing and events answer 503
    * `push_unavailable` and the rest of the API is unaffected. The key is a

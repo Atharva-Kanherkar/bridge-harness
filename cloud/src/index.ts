@@ -9,6 +9,7 @@ import { parseDeviceHeader } from "./validate";
 import { workosApiBase } from "./workos-base";
 
 export { CompanionHub } from "./companion-hub";
+export { OrgTelemetry } from "./org-telemetry";
 export { OwnerStore } from "./owner-store";
 
 const deviceRevoked = () => new HttpError(401, "device_revoked");

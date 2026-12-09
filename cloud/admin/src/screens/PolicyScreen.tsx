@@ -1,3 +1,4 @@
+import { Check } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -11,6 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import type { Policy, PolicyPatch, TelemetryLevel } from "../api";
 import type { ScreenProps } from "../Console";
 import {
+  levelName,
   parseRepositories,
   READER_OPTIONS,
   recordedNames,
@@ -327,15 +329,35 @@ export function PolicyScreen({ api, org }: ScreenProps) {
                 onValueChange={(value) => setDraft({ ...draft, telemetry_level: Number(value) as TelemetryLevel })}
               >
                 <div className="mt-3 flex flex-col gap-3">
-                  {TELEMETRY_LEVELS.map((item) => (
-                    <label key={item.level} className="flex items-start gap-3">
-                      <Radio value={String(item.level)} aria-label={item.name} className="mt-0.5" />
-                      <span className="min-w-0">
-                        <span className="block text-ui font-medium">{item.name}</span>
-                        <span className="block text-meta text-muted-foreground">{item.adds}</span>
-                      </span>
-                    </label>
-                  ))}
+                  {TELEMETRY_LEVELS.map((item) => {
+                    // One level is chosen; every level from Usage up to it is recorded too.
+                    const included = item.level >= 1 && item.level < draft.telemetry_level;
+                    const markId = `telemetry-included-${item.level}`;
+                    return (
+                      <label key={item.level} className="flex items-start gap-3">
+                        <Radio
+                          value={String(item.level)}
+                          aria-label={item.name}
+                          aria-describedby={included ? markId : undefined}
+                          className="mt-0.5"
+                        />
+                        <span className="min-w-0">
+                          <span className="flex flex-wrap items-center gap-x-2">
+                            <span className="text-ui font-medium">{item.name}</span>
+                            {included ? (
+                              <span id={markId} className="inline-flex items-center gap-1 text-meta text-muted-foreground">
+                                <Check aria-hidden="true" size={12} strokeWidth={2.25} className="text-foreground" />
+                                Included with {levelName(draft.telemetry_level)}
+                              </span>
+                            ) : null}
+                          </span>
+                          <span className={`block text-meta ${included ? "text-foreground" : "text-muted-foreground"}`}>
+                            {item.adds}
+                          </span>
+                        </span>
+                      </label>
+                    );
+                  })}
                 </div>
               </RadioGroup>
             </div>
