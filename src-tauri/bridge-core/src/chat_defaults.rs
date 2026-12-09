@@ -583,12 +583,9 @@ fn scoped_snapshot(
     Ok(None)
 }
 
-/// Access configured explicitly for the chat, its ancestry, or the global policy
-/// — excluding the implicit Full access granted while an Auto run is active.
-pub(crate) fn explicit_access(db: &Connection, session_id: &str) -> Result<ChatAccess, BridgeError> {
-    if let Some(access) = scoped_access(db, session_id)? {
-        return Ok(access);
-    }
+/// The legacy global policy, for a chat with no access of its own. The only
+/// read of that policy: every access lookup falls back through here.
+fn legacy_global_access(db: &Connection) -> Result<ChatAccess, BridgeError> {
     Ok(
         if agent_config::permission_policy(db)?.auto_approve_provider_permissions {
             ChatAccess::Full
@@ -596,6 +593,15 @@ pub(crate) fn explicit_access(db: &Connection, session_id: &str) -> Result<ChatA
             ChatAccess::Ask
         },
     )
+}
+
+/// Access configured explicitly for the chat, its ancestry, or the global policy
+/// — excluding the implicit Full access granted while an Auto run is active.
+pub(crate) fn explicit_access(db: &Connection, session_id: &str) -> Result<ChatAccess, BridgeError> {
+    if let Some(access) = scoped_access(db, session_id)? {
+        return Ok(access);
+    }
+    legacy_global_access(db)
 }
 
 pub fn effective_access(db: &Connection, session_id: &str) -> Result<ChatAccess, BridgeError> {
@@ -606,13 +612,7 @@ pub fn effective_access(db: &Connection, session_id: &str) -> Result<ChatAccess,
     if let Some(access) = scoped {
         return Ok(access);
     }
-    Ok(
-        if agent_config::permission_policy(db)?.auto_approve_provider_permissions {
-            ChatAccess::Full
-        } else {
-            ChatAccess::Ask
-        },
-    )
+    legacy_global_access(db)
 }
 
 /// A top-level chat a person reads: no parent and no worker runtime.
