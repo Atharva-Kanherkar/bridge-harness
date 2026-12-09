@@ -1052,6 +1052,49 @@ pub(crate) fn has_team_data(db: &Connection, person_id: &str) -> Result<bool, Br
     )?)
 }
 
+/// Migration 132: when a pass with nothing on last asked `/v1/me` whether
+/// an organization manages the person, as wall-clock time (a monotonic
+/// clock stops while the Mac sleeps).
+pub(crate) fn install_management_checks(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sync_management_checks (
+            person_id TEXT PRIMARY KEY,
+            checked_at TEXT NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
+/// How often a pass with nothing on asks whether an organization now
+/// manages a person nothing here says it does.
+pub(crate) const MANAGEMENT_CHECK_EVERY: chrono::Duration = chrono::Duration::hours(24);
+
+/// Whether a pass with nothing on should ask `/v1/me` for `person_id`: never
+/// asked, a day since, signed in again since, or the clock went back.
+pub(crate) fn management_check_due(db: &Connection, person_id: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
+    let checked: Option<String> =
+        db.query_row("SELECT checked_at FROM sync_management_checks WHERE person_id = ?1", [person_id], |row| row.get(0)).optional()?;
+    let Some(checked) = checked.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&Utc)) else {
+        return Ok(true);
+    };
+    let signed_in: Option<String> =
+        db.query_row("SELECT signed_in_at FROM bridge_account WHERE id = 1 AND user_id = ?1", [person_id], |row| row.get(0)).optional()?;
+    let signed_in_since = signed_in
+        .as_deref()
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .is_some_and(|at| at.with_timezone(&Utc) > checked);
+    Ok(signed_in_since || checked > now || now - checked >= MANAGEMENT_CHECK_EVERY)
+}
+
+pub(crate) fn management_checked(db: &Connection, person_id: &str, now: DateTime<Utc>) -> Result<(), BridgeError> {
+    db.execute(
+        "INSERT INTO sync_management_checks (person_id, checked_at) VALUES (?1, ?2)
+         ON CONFLICT (person_id) DO UPDATE SET checked_at = excluded.checked_at",
+        params![person_id, stamp(now)],
+    )?;
+    Ok(())
+}
+
 /// Whether an organization may manage `person_id`: they signed in through
 /// one, or a pass already read its telemetry policy. Such a person's pass
 /// asks `/me` with every collection off, so a change to what the

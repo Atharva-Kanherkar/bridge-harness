@@ -439,6 +439,36 @@ fn zero_requests_when_signed_out_or_without_an_address_and_one_a_day_with_everyt
 }
 
 #[test]
+fn the_daily_management_check_counts_wall_clock_time_and_sync_now_or_a_new_sign_in_asks_at_once() {
+    let cloud = cloud_with(&[("ana", "tok_ana")]);
+    let mac = Install::new(None, "tok_ana");
+    mac.sign_in("ana");
+    let me = || cloud.requests_matching("/v1/me");
+    let at = chrono::Utc::now();
+    let hours = |hours: i64| at + chrono::Duration::hours(hours);
+    assert_eq!(mac.sync_at(Some(&cloud), at), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(me(), 1);
+    // A Mac asleep most of the day still counts the hours it slept.
+    assert_eq!(mac.sync_at(Some(&cloud), hours(23)), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(me(), 1);
+    assert_eq!(mac.sync_at(Some(&cloud), hours(24)), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(me(), 2, "a day later by the wall clock");
+    // Sync now asks within the day.
+    run_now(&mac.core).unwrap();
+    assert_eq!(mac.sync_at(Some(&cloud), hours(25)), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(me(), 3);
+    assert_eq!(mac.sync_at(Some(&cloud), hours(26)), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(me(), 3, "only that once");
+    // So does signing in again.
+    mac.core.db.lock().unwrap().execute("UPDATE bridge_account SET signed_in_at = ?1", [store::stamp(hours(27))]).unwrap();
+    assert_eq!(mac.sync_at(Some(&cloud), hours(27) + chrono::Duration::seconds(5)), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(me(), 4);
+    // A clock set back asks rather than waiting for a day that already went.
+    assert_eq!(mac.sync_at(Some(&cloud), hours(2)), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(me(), 5);
+}
+
+#[test]
 fn two_stores_converge_after_create_edit_and_delete_on_either_side() {
     let cloud = cloud_with(&[("ana", "tok_mac1"), ("ana", "tok_mac2")]);
     cloud.sign_in("ana", "tok_mac2", "session_mac2");

@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 131;
+const LATEST_SCHEMA_VERSION: i64 = 132;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1033,6 +1033,9 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // Agent telemetry waiting to upload to the managing organization,
             // each source's cursor, and the last upload. See `team_telemetry`.
             131 => crate::team_telemetry::outbox::install(&transaction)?,
+            // When a pass with nothing on last asked whether an organization
+            // manages the person.
+            132 => crate::cloud_sync::store::install_management_checks(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"

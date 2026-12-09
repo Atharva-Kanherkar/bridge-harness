@@ -35,10 +35,9 @@ pub struct SyncRuntime {
     /// runs between the start of a delete and the end of its local cleanup, and
     /// concurrent calls cannot register two devices for this Mac after a revoke.
     exclusive: Mutex<()>,
-    /// The person whose `/v1/me` a pass with nothing on last asked, and
-    /// when: an organization that manages them through its directory is
-    /// found within a day, though nothing here names it.
-    management_checked: Mutex<Option<(String, std::time::Instant)>>,
+    /// "Sync now" asked: the next pass asks `/v1/me` even with nothing on
+    /// and its daily check done.
+    check_requested: AtomicBool,
     /// The cloud a shared workflow's run confirms membership with, in place
     /// of the configured address and the Bridge account. Tests only.
     #[cfg(test)]
@@ -76,21 +75,14 @@ pub(crate) struct WorkerState {
     pub last_error: Option<String>,
 }
 
-/// How often a pass with nothing on asks whether an organization now
-/// manages a person nothing here says it does.
-pub(crate) const MANAGEMENT_CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
-
 impl SyncRuntime {
-    /// Whether a pass with nothing on should ask `/v1/me` for `person_id`
-    /// to find an organization that manages them.
-    pub(crate) fn management_check_due(&self, person_id: &str) -> bool {
-        let checked = self.management_checked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        checked.as_ref().is_none_or(|(person, at)| person != person_id || at.elapsed() >= MANAGEMENT_CHECK_EVERY)
+    /// The next pass asks `/v1/me` whatever its daily check says.
+    pub(crate) fn request_management_check(&self) {
+        self.check_requested.store(true, Ordering::SeqCst);
     }
 
-    pub(crate) fn management_checked(&self, person_id: &str) {
-        *self.management_checked.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some((person_id.to_owned(), std::time::Instant::now()));
+    pub(crate) fn take_management_check_request(&self) -> bool {
+        self.check_requested.swap(false, Ordering::SeqCst)
     }
 
     fn signal(&self) -> std::sync::MutexGuard<'_, Signal> {

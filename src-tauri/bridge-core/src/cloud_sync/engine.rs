@@ -167,6 +167,9 @@ pub(crate) fn run(
     collections: &[Arc<dyn Collection>],
     now: DateTime<Utc>,
 ) -> Result<Outcome, PassError> {
+    // "Sync now" asks whether an organization manages the person, whatever
+    // the daily check says.
+    let requested = core.sync.take_management_check_request();
     let Some(config) = config else { return Ok(Outcome::Idle(Idle::NoAddress)) };
     let Some(person) = signed_in(core)? else { return Ok(Outcome::Idle(Idle::SignedOut)) };
     let on = in_pass(core, &person.id, collections)?;
@@ -178,13 +181,12 @@ pub(crate) fn run(
         // day whether an organization manages them through its directory
         // (#1427): they may have signed in before their company used Bridge.
         let checking = !asks_with_nothing_on(core, &person.id)?;
-        if checking && !core.sync.management_check_due(&person.id) {
+        if checking && !requested && !store::management_check_due(&*core.try_db()?, &person.id, now)? {
             return Ok(Outcome::Idle(Idle::NothingOn));
         }
-        let person_id = person.id.clone();
         let mut pass = Pass::open(core, config, auth, person, Vec::new(), Vec::new(), now)?;
         let me = pass.who_am_i()?;
-        core.sync.management_checked(&person_id);
+        pass.management_checked()?;
         pass.drop_departed(&me)?;
         if checking && !pass.changed {
             // Asked, and nothing manages them: still nothing on.
@@ -194,7 +196,7 @@ pub(crate) fn run(
     }
     let mut pass = Pass::open(core, config, auth, person, on, collections.iter().map(|collection| collection.name()).collect(), now)?;
     let me = pass.who_am_i()?;
-    core.sync.management_checked(&pass.person.id);
+    pass.management_checked()?;
     pass.register(&me)?;
     pass.drop_departed(&me)?;
     if !pass.managed_gate(&me)? {
@@ -384,6 +386,13 @@ impl Pass<'_> {
             Err(CallError::Unauthorized | CallError::DeviceRevoked) => self.as_a_new_device(),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// `/v1/me` answered for this person: the daily check is done.
+    fn management_checked(&self) -> Result<(), PassError> {
+        self.same_person()?;
+        store::management_checked(&*self.core.try_db()?, &self.person.id, self.now)?;
+        Ok(())
     }
 
     fn check(&self, me: Me) -> Result<Me, PassError> {

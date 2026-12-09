@@ -203,8 +203,10 @@ pub(crate) fn set_collection_with(
     status_with(core, config, account_available)
 }
 
-/// Wake the worker and answer the status as it is now.
+/// Wake the worker and answer the status as it is now. The pass asks
+/// whether an organization manages the person, even with nothing on.
 pub fn run_now(core: &BridgeCore) -> Result<SyncStatus, BridgeError> {
+    core.sync.request_management_check();
     wake(core);
     status(core)
 }
