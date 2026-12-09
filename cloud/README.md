@@ -270,12 +270,15 @@ and unknown keys in an event are not stored. Every field above the person's
 effective level, or outside the repository scope at Activity and above, is
 dropped before the store sees it: tool, approval and pull request details
 need Activity, a prompt's text needs Prompts, a reply's or tool output's text
-needs Transcripts. The event itself always stays.
+needs Transcripts. The event itself always stays. Times must be real
+calendar moments (no `2026-02-31`, no hour `24`), ids and repository sides
+are never `.` or `..`, every count is a whole number up to 10^12, and short
+text fields are printable and not blank.
 
 | Answer | When |
 | --- | --- |
 | `202 {accepted, duplicates, dropped_fields}` | Stored. An `event_id` already stored is a duplicate whatever its body, and changes nothing |
-| `400 bad_request` | The batch is out of shape; `detail` names the first field. Nothing is stored |
+| `400 bad_request` | The batch is out of shape; `detail` names the first field. Or more than 64 texts over 2 KB survived the filter: split the batch. Nothing is stored |
 | `403 not_managed` | No live organization manages the caller, or they left it |
 | `409 telemetry_off` | The caller's effective level is Off: the device stops sending |
 | `503 telemetry_content_unavailable` | A body over 2 KB survived the filter and `TELEMETRY_CONTENT_KEY` is not set. Nothing is stored; the device retries later |
@@ -284,19 +287,23 @@ needs Transcripts. The event itself always stays.
 `rollup_hourly_presence`, `quota_latest` and `sessions` (`SCHEMA`, additive
 only, pinned by a test). Rollups move in the same transaction as the events
 they come from and always equal a recount of `events`. A sum nobody reported
-stays `null` (unknown), never `0`.
+stays `null` (unknown), never `0`. Reads add up with `TOTAL()`, so a sum past
+the 64-bit integer range reads as a large number instead of failing. A tool
+call counts in a session only when its details survived the filter.
 
 **Long bodies.** Text over 2 KB goes to R2 (`TELEMETRY_CONTENT`) at
 `org/<org_id>/<yyyy-mm>/<event_id>`, encrypted with AES-256-GCM under the
 organization's own data key, with the object key as additional data. The data
 key is stored in the organization's object, wrapped by the Worker secret
 `TELEMETRY_CONTENT_KEY`, so deleting it leaves every body of that organization
-unreadable before the objects are gone. No route returns text yet: the slice
-that shows it audits every read.
+unreadable before the objects are gone; reading never makes a new key, and a
+missing or wrong secret reads as no text. A batch writes at most 8 bodies at
+a time. No route returns text yet: the slice that shows it audits every read.
 
 **Reads.** `GET /v1/organizations/{org_id}/telemetry/...` returns aggregates
-only, never events. `from` and `to` are inclusive UTC days (`YYYY-MM-DD`; by
-default the 30 days ending today; at most 366). Lists take `limit` (1 to 200,
+only, never events, to a registered device. `from` and `to` are inclusive UTC
+days (`YYYY-MM-DD` from 1970-01-01; by default the 30 days ending today; at
+most 366). Person and session ids in the path are percent-decoded. Lists take `limit` (1 to 200,
 default 50) and the opaque `cursor` from the previous page's `next_cursor`.
 People, teams and repositories are listed by id or name, never ranked. A
 session id two people hold needs `?person_id=`. For now only org owners and
