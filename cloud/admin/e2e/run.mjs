@@ -360,9 +360,29 @@ async function main() {
       check(savedResponse.status() === 200, 'policy change answered 200');
       check(JSON.stringify(JSON.parse(savedResponse.request().postData())) === '{"personal_sync":"off"}', 'the PATCH carries only the changed key');
 
+      // Raising agent telemetry to Prompts asks for the level's name first.
+      await page.getByRole('dialog').waitFor({ state: 'detached' });
+      await page.getByRole('radio', { name: /^Prompts/ }).click();
+      await page.getByRole('button', { name: 'Review changes' }).click();
+      const raise = page.getByRole('dialog');
+      await raise.waitFor();
+      const saveRaise = raise.getByRole('button', { name: 'Save policy' });
+      check(await saveRaise.isDisabled(), 'raising to Prompts holds Save until the level is typed');
+      await raise.locator('#telemetry-confirm').fill('prompts');
+      check(await saveRaise.isEnabled(), 'typing prompts enables Save');
+      await page.waitForTimeout(300);
+      await axe(page, 'telemetry confirm dialog (light)');
+      await page.screenshot({ path: join(OUT, 'policy-telemetry-confirm-light.png') });
+      const raised = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().endsWith('/policy'));
+      await saveRaise.click();
+      const raisedResponse = await raised;
+      check(raisedResponse.status() === 200, 'raising agent telemetry answered 200');
+      check(JSON.stringify(JSON.parse(raisedResponse.request().postData())) === '{"telemetry_level":3}', 'the PATCH carries only telemetry_level');
+
       await visit(page, 'audit', 'Audit log');
       const actions = await page.locator('tbody tr td:nth-child(3)').allTextContents();
       check(actions.includes('Changed the policy'), 'the audit log shows the policy change');
+      check(actions.includes('Changed agent telemetry'), 'the audit log shows the telemetry change');
       check(actions.includes('Changed a role'), 'the audit log shows the role change');
       for (const label of ['Renamed the organization', 'Sent an invitation again', 'Cancelled an invitation', 'Added someone']) {
         check(actions.includes(label), `the audit log shows "${label}"`);

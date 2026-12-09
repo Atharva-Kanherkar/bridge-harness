@@ -213,13 +213,13 @@ describe("a team's page", () => {
     await screen(fake);
     expect(document.body.textContent).toContain("The organization records Activity.");
     const trigger = document.querySelector<HTMLElement>('[aria-label="Most this team records"]')!;
-    expect(trigger.textContent).toContain("Follow the organization (Activity)");
+    expect(trigger.textContent).toContain("Follow the organization");
     await act(async () => trigger.click());
     const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => option.textContent);
-    expect(options).toEqual(["Follow the organization (Activity)", "Off", "Usage", "Activity"]);
+    expect(options).toEqual(["Follow the organization", "Off", "Usage", "Activity"]);
     await act(async () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     await choose("Most this team records", "Usage");
-    await choose("Most this team records", "Follow the organization (Activity)");
+    await choose("Most this team records", "Follow the organization");
     expect(fake.writes().map((sent) => sent.body)).toEqual([{ telemetry_level: 1 }, { telemetry_level: null }]);
   });
 

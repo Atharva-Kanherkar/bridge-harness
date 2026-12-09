@@ -398,7 +398,7 @@ export function TeamScreen({ api, org, teamId }: ScreenProps & { teamId: string 
               disabled={busy !== null}
               onChange={(value) => void setCeiling(value)}
               options={[
-                { value: "follow", label: `Follow the organization (${levelName(orgLevel)})` },
+                { value: "follow", label: "Follow the organization" },
                 ...TELEMETRY_LEVELS.filter(
                   (item) => item.level <= orgLevel || item.level === team.telemetry_level,
                 ).map((item) => ({ value: String(item.level), label: item.name, disabled: item.level > orgLevel })),
