@@ -29,6 +29,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "directory.event": "Applied a directory change",
   "admin_portal.link": "Opened the WorkOS setup page",
   "policy.update": "Changed the policy",
+  "policy.telemetry_changed": "Changed agent telemetry",
   "policy.remove_records": "Removed records the policy forbids",
   "audit.export": "Exported the audit log",
 };

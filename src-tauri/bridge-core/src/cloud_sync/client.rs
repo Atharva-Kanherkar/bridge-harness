@@ -70,6 +70,15 @@ pub(crate) struct Owner {
     /// On an `org` owner: the organization's policy.
     #[serde(default)]
     pub policy: Option<super::policy::OrgPolicy>,
+    /// On an `org` owner: what it records of this person's agent work.
+    #[serde(default, deserialize_with = "lenient_telemetry")]
+    pub telemetry: Option<super::policy::OwnerTelemetry>,
+}
+
+/// A `telemetry` this build cannot read is absent, which reads as Off.
+fn lenient_telemetry<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<super::policy::OwnerTelemetry>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[derive(Debug, Clone, Deserialize)]

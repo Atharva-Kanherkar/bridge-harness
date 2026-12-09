@@ -6,7 +6,7 @@
 use super::client::{CallError, Client, Me, Owner, PushResult, WireChange, PUSH_BATCH};
 use super::collection::{valid_record_id, valid_scope_key, Applied, Collection, LocalChange, PulledRecord};
 use super::config::Config;
-use super::policy::OrgPolicy;
+use super::policy::{EffectiveTelemetry, OrgPolicy};
 use super::store::{self, Device, OutboxRow};
 use crate::runtime::BridgeCore;
 use crate::BridgeError;
@@ -453,6 +453,13 @@ impl Pass<'_> {
             })
             .collect();
         self.policies = policies.iter().map(|row| (row.org_id.clone(), row.policy.clone())).collect();
+        // What the organization that manages this person records of their
+        // agent work; nothing for a person no organization manages.
+        let telemetry = me.person.managed_org_id.as_deref().and_then(|org_id| {
+            let row = policies.iter().find(|row| row.org_id == org_id)?;
+            let owner = me.owners.iter().find(|owner| owner.kind == "org" && owner.org_id.as_deref() == Some(org_id));
+            Some(EffectiveTelemetry::from_cloud(org_id, &row.org_name, &row.policy, owner.and_then(|owner| owner.telemetry.as_ref())))
+        });
         let mut dropped_any = false;
         let workflows = {
             let mut db = self.core.try_db()?;
@@ -466,6 +473,10 @@ impl Pass<'_> {
             }
             store::replace_owners(&tx, &self.person.id, &owner_rows, self.now)?;
             self.changed |= store::replace_org_policies(&tx, &self.person.id, &policies, self.now)?;
+            self.changed |= match &telemetry {
+                Some(telemetry) => store::record_telemetry(&tx, &self.person.id, telemetry, self.now)?,
+                None => store::clear_telemetry(&tx, &self.person.id)?,
+            };
             // A forgotten owner's workflows go with its records.
             let workflows = if dropped_any { super::workflows::reconcile_shared(&tx)? } else { Default::default() };
             tx.commit()?;
@@ -494,6 +505,7 @@ impl Pass<'_> {
             }
             store::clear_managed(&tx, &self.person.id)?;
             store::replace_org_policies(&tx, &self.person.id, &[], self.now)?;
+            store::clear_telemetry(&tx, &self.person.id)?;
             // Their workflows go with their records, and their runs stop.
             let workflows = if owners.is_empty() { Default::default() } else { super::workflows::reconcile_shared(&tx)? };
             tx.commit()?;

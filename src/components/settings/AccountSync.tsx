@@ -10,11 +10,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { friendlyError } from "../../errors";
-import type { CloudOwner, CloudOwners, SyncDevices, SyncManagedNotice, SyncStatus } from "../../protocol/generated/protocol";
+import type { CloudOwner, CloudOwners, SyncDevices, SyncManagedNotice, SyncStatus, SyncTelemetry } from "../../protocol/generated/protocol";
 import { relativeTime } from "../workflows/format";
 import { GhostButton, SettingsGroup, SettingsRow, StatusPill, Switch, TextButton } from "./kit";
 
-export type AccountSyncApi = Pick<typeof bridgeApi, "syncStatus" | "setSyncCollection" | "acknowledgeManagedNotice" | "listSyncDevices" | "revokeSyncDevice" | "deleteCloudData" | "listCloudOwners" | "leaveCloudOwner" | "onSyncChanged" | "onAccountChanged">;
+export type AccountSyncApi = Pick<typeof bridgeApi, "syncStatus" | "setSyncCollection" | "acknowledgeManagedNotice" | "acknowledgeTelemetryNotice" | "listSyncDevices" | "revokeSyncDevice" | "deleteCloudData" | "listCloudOwners" | "leaveCloudOwner" | "onSyncChanged" | "onAccountChanged">;
 
 function markPending(setter: React.Dispatch<React.SetStateAction<Set<string>>>, key: string, active: boolean) {
   setter(current => {
@@ -77,6 +77,56 @@ function ManagedNotice({ notice, busy, failure, onAcknowledge }: {
   </SettingsGroup>;
 }
 
+/** What each telemetry level adds, from Usage (1) to Transcripts (4). */
+export const TELEMETRY_LEVELS: { name: string; records: string }[] = [
+  { name: "Usage", records: "Sessions, turns, tokens, cost, models, harness, plan limit readings, active minutes and repository names." },
+  { name: "Activity", records: "The names of the tools, MCP servers, skills and subagents your agents use, with outcome and duration, your approvals, and linked PRs." },
+  { name: "Prompts", records: "The text of your own prompts, with secrets stripped on this Mac first." },
+  { name: "Transcripts", records: "Agent replies and tool input and output, with secrets stripped on this Mac first and size capped." },
+];
+
+/** One line: who records what, and where. */
+export function telemetryLine(telemetry: SyncTelemetry): string {
+  const name = telemetry.organizationName;
+  if (telemetry.level <= 0) return `${name} does not record your agent work.`;
+  const names = TELEMETRY_LEVELS.slice(0, telemetry.level).map(level => level.name);
+  const repositories = telemetry.repositories;
+  if (repositories == null || telemetry.level < 2) return `${name} records: ${names.join(", ")}`;
+  if (repositories.length === 0) return `${name} records: Usage`;
+  return `${name} records: Usage everywhere; ${names.slice(1).join(", ")} in ${repositories.join(", ")}`;
+}
+
+/** What the company that manages the account records of its agent work. Read only. */
+function AgentTelemetry({ telemetry, busy, failure, onAcknowledge }: {
+  telemetry: SyncTelemetry;
+  busy: boolean;
+  failure?: string;
+  onAcknowledge: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const name = telemetry.organizationName;
+  const recorded = TELEMETRY_LEVELS.slice(0, Math.max(0, telemetry.level));
+  const list = (label: string) => <ul aria-label={label} className="flex list-disc flex-col gap-1.5 pl-5 text-caption text-muted-foreground">
+    {recorded.map(level => <li key={level.name}><span className="text-foreground">{level.name}:</span> {level.records}</li>)}
+  </ul>;
+  return <SettingsGroup label="Agent telemetry" note={`Set by ${name}.`}>
+    {telemetry.noticePending && <div role="region" aria-label={`${name} now records more of your agent work`} className="flex flex-col gap-3 px-3 py-3">
+      <p className="text-ui font-medium text-foreground">{name} now records more of your agent work</p>
+      {list("Now recorded")}
+      {failure && <p role="alert" className="text-caption text-destructive">{failure}</p>}
+      <div><Button size="xs" loading={busy} onClick={onAcknowledge}>Got it</Button></div>
+    </div>}
+    <SettingsRow
+      label="What your organization records"
+      description={telemetryLine(telemetry)}
+      control={recorded.length > 0 && !telemetry.noticePending
+        ? <TextButton onClick={() => setOpen(current => !current)}>{open ? "Hide" : "See what is recorded"}</TextButton>
+        : undefined}
+    />
+    {open && !telemetry.noticePending && recorded.length > 0 && <div className="px-3 py-3">{list("What is recorded")}</div>}
+  </SettingsGroup>;
+}
+
 function seen(iso: string | null | undefined): string {
   const ago = relativeTime(iso, Date.now());
   return ago ? `Last seen ${ago}` : "Never seen";
@@ -112,6 +162,8 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
   const [deleteFailure, setDeleteFailure] = useState<string>();
   const [acknowledging, setAcknowledging] = useState(false);
   const [acknowledgeFailure, setAcknowledgeFailure] = useState<string>();
+  const [acknowledgingTelemetry, setAcknowledgingTelemetry] = useState(false);
+  const [telemetryFailure, setTelemetryFailure] = useState<string>();
   const alive = useRef(true);
 
   // Status, devices, and owners each have a ticket, taken when an operation
@@ -284,6 +336,20 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
     }
   }
 
+  async function acknowledgeTelemetry() {
+    const mine = ++statusTicket.current;
+    setAcknowledgingTelemetry(true);
+    setTelemetryFailure(undefined);
+    try {
+      const next = await api.acknowledgeTelemetryNotice();
+      if (alive.current && mine === statusTicket.current) setStatus(next);
+    } catch (error) {
+      if (alive.current) { setTelemetryFailure(friendlyError(error, "Couldn't save that you read this. Try again.")); readStatus(false); }
+    } finally {
+      if (alive.current) setAcknowledgingTelemetry(false);
+    }
+  }
+
   function closeLeaveDialog() {
     setLeavingOwner(undefined);
     setLeaveFailure(undefined);
@@ -339,6 +405,7 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
 
   return <>
     {status.managed && <ManagedNotice notice={status.managed} busy={acknowledging} failure={acknowledgeFailure} onAcknowledge={() => void acknowledgeManaged()} />}
+    {status.telemetry && <AgentTelemetry telemetry={status.telemetry} busy={acknowledgingTelemetry} failure={telemetryFailure} onAcknowledge={() => void acknowledgeTelemetry()} />}
 
     <SettingsGroup anchor="account-sync" label="Sync" note="Optional. Each collection is off until you turn it on.">
       {status.collections.map(item => {

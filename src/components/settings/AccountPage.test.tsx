@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AccountStatus, CloudOwners, SyncDevices, SyncStatus } from "../../protocol/generated/protocol";
 import { AccountPage } from "./AccountPage";
+import { TELEMETRY_LEVELS, telemetryLine } from "./AccountSync";
 import { filterSettingsRows, PAGE_ROWS, SETTINGS_ROWS, SYNC_ROWS } from "./settingsSearch";
 
 let container: HTMLDivElement;
@@ -64,6 +65,7 @@ function host(initial: AccountStatus, sync: SyncStatus = SYNC_OFF, devices: Sync
     syncStatus: vi.fn(async () => syncState),
     setSyncCollection: vi.fn(async (collection: string, enabled: boolean) => (syncState = { ...syncState, collections: syncState.collections.map(item => item.collection === collection ? { ...item, enabled } : item) })),
     acknowledgeManagedNotice: vi.fn(async () => (syncState = syncState.managed ? { ...syncState, managed: { ...syncState.managed, acknowledged: true } } : syncState)),
+    acknowledgeTelemetryNotice: vi.fn(async () => (syncState = syncState.telemetry ? { ...syncState, telemetry: { ...syncState.telemetry, noticePending: false } } : syncState)),
     listSyncDevices: vi.fn(async () => deviceState),
     revokeSyncDevice: vi.fn(async (id: string) => (deviceState = { devices: deviceState.devices.filter(device => device.id !== id) })),
     listCloudOwners: vi.fn(async () => ownerState),
@@ -550,4 +552,89 @@ it("is found by settings search for sync, organizations, devices and delete clou
   }
   const ids = SYNC_ROWS.map(row => row.id);
   expect(ids).toEqual(expect.arrayContaining(["account-sync", "account-organizations", "account-devices", "account-delete-cloud-data"]));
+});
+
+// ------------------------------------------------- agent telemetry (TD1)
+
+const recording = (level: number, repositories?: string[] | null, noticePending = false): SyncStatus => ({
+  ...SYNC_OFF,
+  managed: { organizationName: "Acme", acknowledged: true },
+  telemetry: { organizationName: "Acme", level, ...(repositories === undefined ? {} : { repositories }), noticePending },
+});
+
+const telemetryRow = () => [...container.querySelectorAll("div, li, section")]
+  .find(node => node.textContent?.startsWith("What your organization records"));
+
+it("says in one line what the company records, and where", async () => {
+  expect(telemetryLine({ organizationName: "Acme", level: 0, noticePending: false })).toBe("Acme does not record your agent work.");
+  expect(telemetryLine({ organizationName: "Acme", level: 3, noticePending: false })).toBe("Acme records: Usage, Activity, Prompts");
+  expect(telemetryLine({ organizationName: "Acme", level: 3, repositories: ["acme/*", "acme-labs/*"], noticePending: false }))
+    .toBe("Acme records: Usage everywhere; Activity, Prompts in acme/*, acme-labs/*");
+  expect(telemetryLine({ organizationName: "Acme", level: 4, repositories: [], noticePending: false })).toBe("Acme records: Usage");
+  expect(telemetryLine({ organizationName: "Acme", level: 1, repositories: ["acme/*"], noticePending: false })).toBe("Acme records: Usage");
+
+  await mount(SIGNED_IN, undefined, recording(3, ["acme/*"]));
+  expect(container.textContent).toContain("Agent telemetry");
+  expect(container.textContent).toContain("Set by Acme.");
+  expect(telemetryRow()?.textContent).toContain("Acme records: Usage everywhere; Activity, Prompts in acme/*");
+});
+
+it("lists what each recorded level includes on request", async () => {
+  await mount(SIGNED_IN, undefined, recording(2));
+  expect(container.querySelector("[aria-label='What is recorded']")).toBeNull();
+  await act(async () => button("See what is recorded")?.click());
+  const items = [...container.querySelectorAll("[aria-label='What is recorded'] li")].map(item => item.textContent);
+  expect(items).toEqual([`Usage: ${TELEMETRY_LEVELS[0]?.records}`, `Activity: ${TELEMETRY_LEVELS[1]?.records}`]);
+  await act(async () => button("Hide")?.click());
+  expect(container.querySelector("[aria-label='What is recorded']")).toBeNull();
+});
+
+it("offers nothing to see when the company records nothing", async () => {
+  await mount(SIGNED_IN, undefined, recording(0));
+  expect(telemetryRow()?.textContent).toContain("Acme does not record your agent work.");
+  expect(button("See what is recorded")).toBeUndefined();
+  expect(container.querySelector("[aria-label='Acme now records more of your agent work']")).toBeNull();
+});
+
+it("tells a person once when the company records more, until they read it", async () => {
+  const { api } = await mount(SIGNED_IN, undefined, recording(3, null, true));
+  const notice = container.querySelector("[role=region][aria-label='Acme now records more of your agent work']");
+  expect(notice?.textContent).toContain("Acme now records more of your agent work");
+  expect([...notice!.querySelectorAll("li")].map(item => item.textContent?.split(":")[0])).toEqual(["Usage", "Activity", "Prompts"]);
+  await act(async () => button("Got it")?.click());
+  expect(api.acknowledgeTelemetryNotice).toHaveBeenCalledTimes(1);
+  expect(api.acknowledgeManagedNotice).not.toHaveBeenCalled();
+  expect(container.querySelector("[aria-label='Acme now records more of your agent work']")).toBeNull();
+  expect(telemetryRow()?.textContent).toContain("Acme records: Usage, Activity, Prompts");
+});
+
+it("keeps the telemetry notice and says so when saving that it was read fails", async () => {
+  const { api } = await mount(SIGNED_IN, undefined, recording(1, null, true));
+  api.acknowledgeTelemetryNotice.mockRejectedValueOnce("Sign in to Bridge to sync.");
+  await act(async () => button("Got it")?.click());
+  expect(container.querySelector("[role=alert]")?.textContent).toContain("Sign in to Bridge to sync.");
+  expect(container.querySelector("[aria-label='Acme now records more of your agent work']")).not.toBeNull();
+});
+
+it("shows no telemetry for an account no company records", async () => {
+  await mount(SIGNED_IN, undefined, SYNC_OFF);
+  expect(container.textContent).not.toContain("Agent telemetry");
+});
+
+it("draws the telemetry group with theme tokens only, the same in light and dark", async () => {
+  const classes = () => [...container.querySelectorAll("[aria-label='Acme now records more of your agent work'], [aria-label='Acme now records more of your agent work'] *")]
+    .map(node => node.getAttribute("class") ?? "").join(" ");
+  await mount(SIGNED_IN, undefined, recording(4, null, true));
+  const light = classes();
+  expect(light).toContain("text-muted-foreground");
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  document.documentElement.classList.add("dark");
+  try {
+    await mount(SIGNED_IN, undefined, recording(4, null, true));
+    expect(classes()).toBe(light);
+    expect(light).not.toMatch(/(bg|text|border)-(white|black|gray|zinc|slate|neutral)|#[0-9a-f]{3,6}/i);
+  } finally {
+    document.documentElement.classList.remove("dark");
+  }
 });

@@ -284,6 +284,11 @@ interface PolicyView {
   about_me_memory: "allowed" | "off";
   personal_sync: "allowed" | "off";
   share_needs_team_admin: boolean;
+  telemetry_level: number;
+  telemetry_scope: { repositories: string[] | null };
+  telemetry_member_visibility: string;
+  telemetry_content_readers: string;
+  telemetry_retention_days: number;
 }
 
 const DEFAULT_POLICY: PolicyView = {
@@ -292,7 +297,17 @@ const DEFAULT_POLICY: PolicyView = {
   about_me_memory: "allowed",
   personal_sync: "allowed",
   share_needs_team_admin: false,
+  telemetry_level: 0,
+  telemetry_scope: { repositories: null },
+  telemetry_member_visibility: "own",
+  telemetry_content_readers: "org_admins",
+  telemetry_retention_days: 180,
 };
+
+/** What a `policy.update` row holds: the policy without its telemetry keys. */
+function syncPart(policy: PolicyView): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(policy).filter(([name]) => !name.startsWith("telemetry_")));
+}
 
 function readPolicy(org: Org, who: Person) {
   return callJson<{ policy: PolicyView }>(`/v1/organizations/${org.id}/policy`, { token: who.token, device: who.device });
@@ -373,9 +388,9 @@ describe("policy", () => {
     const rows = (await readLog(org, org.owner, "?action=policy.update")).body.events;
     expect(rows).toHaveLength(2);
     expect(rows[0]?.actor_person_id).toBe(org.admin.sub);
-    expect(rows[0]?.detail).toEqual({ before: first.body.policy, after: second.body.policy });
+    expect(rows[0]?.detail).toEqual({ before: syncPart(first.body.policy), after: syncPart(second.body.policy) });
     expect(rows[1]?.actor_person_id).toBe(org.owner.sub);
-    expect(rows[1]?.detail).toEqual({ before: DEFAULT_POLICY, after: first.body.policy });
+    expect(rows[1]?.detail).toEqual({ before: syncPart(DEFAULT_POLICY), after: syncPart(first.body.policy) });
 
     const raw = await storedPolicy(org.id);
     expect(raw.pending_invites).toEqual([{ invitation_id: "inv_keep", email: "keep@example.net" }]);
