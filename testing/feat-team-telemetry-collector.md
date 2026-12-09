@@ -123,3 +123,23 @@ Against a fake ingest server (`tiny_http`, the `cloud_sync/tests/fake.rs` patter
 - `quota.reading` reads every provider's cached plan windows, not only the providers shown in the menu bar: Claude is off there by default, so the menu bar filter dropped every Claude reading.
 - The cap deletes exactly the oldest rows of a level that cover the excess (one window-function delete per level) instead of fixed chunks.
 - Tool kinds add `subagent` and `skill`, which event contract v1 allows.
+
+## Review of #1451 (amends the sections above)
+
+Blocking:
+- **R1 Ids unique per Mac.** `start_capture` stores a random `capture_id` (UUID v7) in `team_telemetry_state`. Every `event_id` is SHA-256 of `bridge-telemetry:v1:<capture_id>:<kind>:<key>`, so two Macs (or two people) never mint the same id, and a resend from the same capture still repeats it. Test: two Macs in one org with the same ledger ids, presence minutes and quota readings upload to one fake ingest and every event is stored.
+- **R2 Nothing done while signed out leaves.** Signing out (`bridge_account::clear_user`) forgets every capture state, cursor and outbox row on the Mac in the same call. A tick that finds nobody signed in does the same, and a tick for one person forgets every other person's capture. Test: sign out, chat, sign back in: nothing from the signed-out chat is ever built; a second person signing in without a sign-out never inherits the first one's cursors.
+- **R3 Policy reaches a directory-managed person.** A signed-in person with every collection off, no team data and no organization on the account still asks `/v1/me` once per day per running Bridge (and once at start), so an organization that manages them through directory sync is found. Anyone the answer shows as managed then asks every pass. Test: such a person learns level 2 on the first pass; a second pass within the day makes no request.
+
+Important:
+- **R4** `turn.usage` skips ledger rows whose `source` ends in `.progress` (workflow snapshots replaced by the final row). Test: a progress row and its final row send one turn.
+- **R5** Session, presence and entry events come only from sessions a person drives: top-level `direct` and `orchestrator` sessions. Turns of any other session (briefings, suggestions, subagents, workflows) still send `turn.usage` for spend, without `session_id`. Test: background sessions send no session events; their turns arrive without a session id.
+- **R6** `tool.name` is only a real tool name (`data.name` or `data.tool` of the completed or started entry) matching `[A-Za-z0-9_.:-]{1,128}`; commands are `command`, file changes `file_change`; otherwise the name is absent. Never a title. `mcp_server` follows the same rule. Test: a background Bash completion whose title is a command line sends `name: command` and no part of the command.
+- **R7** Prompts and replies get the same path redaction as tool output, and any absolute path left after the workspace (`.`) and home (`~`) replacement becomes `…/<last segment>`. Test: prompt and reply with the workspace path, a home path and `/etc/...` arrive with none of them.
+
+Moderate:
+- **R8** Entries are read through `team_telemetry_entry_log` (`seq INTEGER PRIMARY KEY AUTOINCREMENT, entry_id`), filled by an insert trigger on `session_entries` for the kinds the collector reads, only while a capture state exists. The cursor is `seq`, which SQLite never reuses, so deleting the newest entries (archiving a workspace) cannot hide the next ones. Read rows are deleted each tick. Test: archive the newest entries, then new prompts still arrive.
+- **R9** `antigravity-acp` is sent as `antigravity` everywhere. Test in the harness mapping.
+- **R10** The transcript scan runs in chunks of 250 records with the database free between chunks, and the policy read for a tick and `account/telemetry_status` uses a read connection. Test: during a scan of a 5,000-record backlog, another thread never waits more than 250 ms for the writer lock (debug build). Measured live with the #1037 marks before and after.
+
+CI: `scripts/test/cloud-deploy.test.mjs` expects the `ORG_TELEMETRY` binding #1450 added, and checks each environment has its own telemetry bucket.
