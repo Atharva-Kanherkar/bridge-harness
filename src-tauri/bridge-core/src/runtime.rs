@@ -1179,11 +1179,15 @@ fn build_clone_orchestrator(
     let orchestrator = crate::clone_orchestrator::CloneOrchestrator::new(supervisor, tool);
     // The lease is enforced here: every few seconds, destroy any clone whose
     // time is up. The thread holds only a Weak, so it ends with the core.
+    // Tests build thousands of cores; a 15 s sleep kept each one's thread
+    // alive long enough that a full macOS run hit the thread limit.
+    const SWEEP_EVERY: std::time::Duration =
+        std::time::Duration::from_secs(if cfg!(test) { 1 } else { 15 });
     let weak = Arc::downgrade(&orchestrator);
     std::thread::Builder::new()
         .name("bridge-clone-lease".into())
         .spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_secs(15));
+            std::thread::sleep(SWEEP_EVERY);
             let Some(orchestrator) = weak.upgrade() else { break };
             orchestrator.sweep_expired();
         })
