@@ -527,6 +527,8 @@ pub struct BridgeCore {
     /// Bridge Cloud sync's worker: registered collections, its wake signal
     /// and the last pass. See `cloud_sync`.
     pub sync: crate::cloud_sync::SyncRuntime,
+    /// The team telemetry collector's wake signal. See `team_telemetry`.
+    pub team_telemetry: crate::team_telemetry::TeamTelemetryRuntime,
     /// Forwards notifications and agent limits to paired iPhones.
     pub companion: crate::companion::CompanionRuntime,
     /// Last time each session produced adapter output, used by the worker
@@ -729,6 +731,7 @@ impl BridgeCore {
     pub fn retire(&self) {
         self.retired.store(true, std::sync::atomic::Ordering::SeqCst);
         self.wake_limit_recovery();
+        crate::team_telemetry::wake(self);
     }
 
     pub fn is_retired(&self) -> bool {
@@ -908,6 +911,7 @@ impl BridgeCore {
             attention_presence: crate::attention_presence::PresenceRegistry::default(),
             account: Default::default(),
             sync: Default::default(),
+            team_telemetry: Default::default(),
             companion: Default::default(),
             session_context: Mutex::new(Default::default()),
             worker_activity: Mutex::new(HashMap::new()),
@@ -1126,6 +1130,7 @@ impl BridgeCore {
             attention_presence: crate::attention_presence::PresenceRegistry::default(),
             account: Default::default(),
             sync: Default::default(),
+            team_telemetry: Default::default(),
             companion: Default::default(),
             session_context: Mutex::new(Default::default()),
             worker_activity: Mutex::new(HashMap::new()),

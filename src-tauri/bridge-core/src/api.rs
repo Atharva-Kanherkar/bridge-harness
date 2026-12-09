@@ -11868,6 +11868,12 @@ pub fn acknowledge_managed_notice(core: &Arc<BridgeCore>) -> Result<wire::SyncSt
     crate::cloud_sync::acknowledge_managed_notice(core)
 }
 /// The person read what their company now records of their agent work.
+/// What this Mac sends of the signed-in person's agent work to the
+/// organization that manages them, and how the uploads are going.
+pub fn telemetry_status(core: &Arc<BridgeCore>) -> Result<wire::TeamTelemetryStatus, BridgeError> {
+    crate::team_telemetry::telemetry_status(core)
+}
+
 pub fn acknowledge_telemetry_notice(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
     crate::cloud_sync::acknowledge_telemetry_notice(core)
 }

@@ -1059,6 +1059,7 @@ pub fn dispatch(
         MethodName::RunSyncNow => reply(api::run_sync_now(core)),
         MethodName::AcknowledgeManagedNotice => reply(api::acknowledge_managed_notice(core)),
         MethodName::AcknowledgeTelemetryNotice => reply(api::acknowledge_telemetry_notice(core)),
+        MethodName::TelemetryStatus => reply(api::telemetry_status(core)),
         MethodName::ListSyncDevices => reply(api::list_sync_devices(core)),
         MethodName::RevokeSyncDevice => { let p:wire::RevokeSyncDeviceParams=decode(method,params)?; reply(api::revoke_sync_device(core,&p)) },
         MethodName::DeleteCloudData => reply(api::delete_cloud_data(core)),

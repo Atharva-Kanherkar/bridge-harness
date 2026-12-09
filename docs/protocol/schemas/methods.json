@@ -2305,6 +2305,13 @@
       "resultSchema": "account-status.json"
     },
     {
+      "command": "telemetry_status",
+      "domain": "account",
+      "method": "account/telemetry_status",
+      "paramsSchema": null,
+      "resultSchema": "team-telemetry-status.json"
+    },
+    {
       "command": "sync_status",
       "domain": "sync",
       "method": "sync/sync_status",
@@ -3231,7 +3238,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 92
+    "minor": 93
   },
   "reserved": {
     "cancel": "$/cancel",

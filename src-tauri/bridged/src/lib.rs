@@ -450,6 +450,7 @@ impl Daemon {
         bridge_core::limit_recovery::start_limit_recovery_maintenance(core.clone());
         bridge_core::bridge_account::start_account_refresh(core.clone());
         bridge_core::cloud_sync::start_cloud_sync(core.clone());
+        bridge_core::team_telemetry::start_team_telemetry(core.clone());
         bridge_core::companion::start_companion_relay(core.clone());
         bridge_core::notes::live::start_note_maintenance(core.clone());
         bridge_core::live_turn::start_queued_input_maintenance(core.clone());
@@ -470,6 +471,9 @@ impl Daemon {
     pub fn shutdown(&self, drain_timeout: Duration) {
         self.state.ready.store(false, Ordering::SeqCst);
         self.state.shutting_down.store(true, Ordering::SeqCst);
+        // Agent telemetry still waiting goes now, within a bounded wait; the
+        // rest goes at the next start.
+        bridge_core::team_telemetry::flush_on_quit(&self.core, bridge_core::team_telemetry::QUIT_FLUSH_BUDGET);
         // The next owner of the directory may start in this same process;
         // this core's maintenance loops must not act on its rows after that.
         self.core.retire();

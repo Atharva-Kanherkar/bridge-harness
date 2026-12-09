@@ -138,6 +138,7 @@ separate from provider accounts and never touches a vendor credential.
 | `account/begin_account_sign_in` | `{ authorizationUrl }`, and starts a one-shot `127.0.0.1` callback listener |
 | `account/cancel_account_sign_in` | the status after closing that listener |
 | `account/sign_out_account` | the status after removing the session |
+| `account/telemetry_status` | `{ level, scope: { repositories? }, pending, lastUploadAt?, lastError? }`: what this Mac sends of the person's agent work to the organization that manages them (level 0 when none does), how many events wait, and how the last upload went |
 
 `account/changed` is a refetch hint with an empty payload.
 
