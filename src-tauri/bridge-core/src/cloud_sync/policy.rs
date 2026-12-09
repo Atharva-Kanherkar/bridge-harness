@@ -11,7 +11,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// Agent telemetry levels: 0 Off, 1 Usage, 2 Activity, 3 Prompts, 4
 /// Transcripts. Each records everything below it.
 pub const TELEMETRY_OFF: u8 = 0;
+pub const TELEMETRY_USAGE: u8 = 1;
 pub const TELEMETRY_ACTIVITY: u8 = 2;
+pub const TELEMETRY_PROMPTS: u8 = 3;
 pub const TELEMETRY_TRANSCRIPTS: u8 = 4;
 
 /// A value Bridge Cloud sent that this build cannot read is treated as

@@ -1,0 +1,120 @@
+//! A stand-in for `POST /v1/telemetry:ingest` (#1426): stores events by id
+//! as the real one does, answers duplicates, and can be told to refuse, fail
+//! or hold a request. The pattern of `cloud_sync/tests/fake.rs`.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::cloud_sync::Config;
+
+/// What the next request gets instead of a normal answer.
+#[derive(Debug, Clone)]
+pub(super) enum Reply {
+    /// Refuse with this status and error code; nothing is stored.
+    Refuse(u16, &'static str),
+    /// Store the batch, then fail with 503 as if the answer were lost.
+    StoreThenFail,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    pub replies: VecDeque<Reply>,
+    /// Every body received, in order.
+    pub batches: Vec<Value>,
+    /// Event ids stored, as the real store keeps them.
+    pub stored: BTreeSet<String>,
+    /// Requests seen, `METHOD path`.
+    pub arrived: Vec<String>,
+    /// Hold every answer this long.
+    pub hold: Option<Duration>,
+}
+
+pub(super) struct FakeIngest {
+    pub config: Config,
+    pub state: Arc<Mutex<State>>,
+}
+
+impl FakeIngest {
+    pub fn start() -> Self {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let state = Arc::new(Mutex::new(State::default()));
+        let shared = state.clone();
+        std::thread::spawn(move || {
+            for mut request in server.incoming_requests() {
+                let mut body = String::new();
+                request.as_reader().read_to_string(&mut body).ok();
+                let line = format!("{} {}", request.method().as_str(), request.url());
+                let (status, answer, hold) = {
+                    let mut state = shared.lock().unwrap();
+                    state.arrived.push(line.clone());
+                    let hold = state.hold;
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                    let (status, answer) = if line == "POST /v1/telemetry:ingest" {
+                        answer(&mut state, parsed)
+                    } else {
+                        (404, json!({ "error": "not_found" }))
+                    };
+                    (status, answer, hold)
+                };
+                std::thread::spawn(move || {
+                    if let Some(hold) = hold {
+                        std::thread::sleep(hold);
+                    }
+                    request
+                        .respond(
+                            tiny_http::Response::from_string(answer.to_string())
+                                .with_status_code(status)
+                                .with_header("Content-Type: application/json".parse::<tiny_http::Header>().unwrap()),
+                        )
+                        .ok();
+                });
+            }
+        });
+        Self { config: Config::parse(&format!("http://127.0.0.1:{port}")).unwrap(), state }
+    }
+
+    pub fn reply_next(&self, reply: Reply) {
+        self.state.lock().unwrap().replies.push_back(reply);
+    }
+
+    /// Every event received, from every batch, in order.
+    pub fn events(&self) -> Vec<Value> {
+        self.state
+            .lock()
+            .unwrap()
+            .batches
+            .iter()
+            .flat_map(|batch| batch["events"].as_array().cloned().unwrap_or_default())
+            .collect()
+    }
+
+    pub fn requests(&self) -> usize {
+        self.state.lock().unwrap().arrived.len()
+    }
+}
+
+fn answer(state: &mut State, body: Value) -> (u16, Value) {
+    let reply = state.replies.pop_front();
+    if let Some(Reply::Refuse(status, code)) = reply {
+        return (status, json!({ "error": code }));
+    }
+    state.batches.push(body.clone());
+    let mut accepted = 0;
+    let mut duplicates = 0;
+    for event in body["events"].as_array().into_iter().flatten() {
+        let id = event["event_id"].as_str().unwrap_or_default().to_owned();
+        if state.stored.insert(id) {
+            accepted += 1;
+        } else {
+            duplicates += 1;
+        }
+    }
+    match reply {
+        Some(Reply::StoreThenFail) => (503, json!({ "error": "unavailable" })),
+        _ => (202, json!({ "accepted": accepted, "duplicates": duplicates, "dropped_fields": 0 })),
+    }
+}

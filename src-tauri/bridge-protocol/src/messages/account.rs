@@ -47,6 +47,34 @@ pub struct AccountStatus {
     pub available: bool,
 }
 
+/// What the organization that manages the signed-in person records of their
+/// agent work, and how sending it is going (`account/telemetry_status`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamTelemetryStatus {
+    /// 0 Off, 1 Usage, 2 Activity, 3 Prompts, 4 Transcripts. Off when nobody
+    /// is signed in or no organization manages the person.
+    pub level: u8,
+    pub scope: TeamTelemetryScope,
+    /// Events on this Mac waiting to upload.
+    pub pending: u64,
+    /// When a batch last uploaded, RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_upload_at: Option<String>,
+    /// Why the last upload did not go, in words a person can act on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamTelemetryScope {
+    /// `owner/name` patterns levels 2 to 4 apply in; `None` is every
+    /// repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repositories: Option<Vec<String>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BeginAccountSignIn {
