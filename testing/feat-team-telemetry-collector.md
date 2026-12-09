@@ -1,0 +1,118 @@
+# feat/team-telemetry-collector: Test Contract
+
+TD3 of the Team Dashboard epic (#1424), issue #1427: Bridge on each Mac
+turns what it already records into telemetry events (event contract v1),
+filters them to the organization's level and scope, strips secrets, and
+uploads them to `POST /v1/telemetry:ingest` (#1426, live on staging) in the
+background. "Rules every slice keeps" in #1424 apply. Out of scope: screens
+(TD4 to TD7), OTLP (#1442), Linux, and recording which credential a session
+ran on (see Billing mode). Mutation testing and fuzzing are skipped (standing
+decision); the mappers and filter are covered case by case and the ledger by
+a reconciliation test.
+
+## Functional Behavior
+
+### When it runs
+
+- New module `bridge-core/src/team_telemetry/` (`mod.rs`, `event.rs`, `filter.rs`, `sources.rs`, `outbox.rs`, `upload.rs`, `tests/`), its own named thread started by each host next to `start_cloud_sync` (`bridged` and the embedded app). It never shares a lock with a turn beyond short database transactions.
+- Each tick reads `cloud_sync::effective_telemetry(core)` from the local database (no network). Signed out, no managing organization (`org_id` none), or level 0: the tick builds nothing, writes nothing, sends nothing, and deletes the person's cursors so that raising the level later starts from that moment.
+- Capture start: the first tick that finds level ≥ 1 for a person and organization records `capture_since` (now) and starts every cursor at the current end of its source. Nothing that happened before `capture_since` is ever sent (rule 1: capture is off until raised); this also keeps one person's history from being uploaded under another person who signs in on the same Mac.
+- Tick cadence: every 60 s while capture is on, every 5 min while it is off; woken at once when the cloud sync pass records a changed telemetry policy. Uploads at most once a minute; after a failure, exponential backoff with jitter from 1 min to 30 min.
+- Policy refresh: a cloud sync pass with every sync switch off still asks `/v1/me` (and so refreshes the telemetry policy) when the signed-in account came through an organization (`bridge_account.organization_id` set) or a telemetry policy row is stored for the person. Anyone else still makes no request.
+
+### Events (event contract v1)
+
+- `event_id`: a UUID (version 8 layout) derived from SHA-256 of `bridge-telemetry:v1:<kind>:<stable source key>`, so the same source row always makes the same id and a resend is a server-side duplicate.
+- `at`: RFC 3339 UTC with milliseconds. `person_id`, `org_id` and `device_id` are never in the body.
+- `harness`: `claude`, `codex`, `opencode`, `cursor`, `pi`, `grok`, `gemini`, `antigravity` as stored; any other agent is `other`. `shell` sessions send nothing.
+- `repo`: `owner/name` lowercased from the session's workspace `origin` remote (`taste::repository::origin_of`, cached per path); absent when there is none. Never a path or branch.
+- Ids the server would refuse (`[A-Za-z0-9._:-]{1,128}`, not `.` or `..`) are replaced by a hash of themselves.
+- `billing_mode`: `api_key` for a session on an extra account whose login is an API key (`provider_accounts` driver `ApiKey`); `unknown` otherwise. Bridge does not record which credential a session ran on; a follow-up records it at launch. Never guessed from the model.
+- Absent means not reported: no field is sent as `0` or `""` to stand for unknown.
+
+### Sources (one cursor per person per source in `team_telemetry_cursors`)
+
+| Kind | Level | Source | Cursor |
+| --- | --- | --- | --- |
+| `turn.usage` (`origin: bridge`) | 1 | `usage_ledger` rows with `source LIKE 'provider.%'`: `turn_id`, `model`, `serving_model`, tokens (`uncached_input`, `cache_read`, `cache_write`, `output`, `reasoning`, each only when not null), cost (`provider_reported` → `reported_microusd`, `model_priced` → `estimated_microusd`, `price_source` = the ledger's `cost_source`) | ledger `id` |
+| `turn.usage` (`origin: import`) | 1 | `agent_usage_observations` from complete sources whose session's `native_session_id` matches no Bridge session's `provider_session_id` (a turn run through Bridge is never counted twice); no `repo` | observation rowid |
+| `session.started` / `session.ended` | 1 | `sessions.started_at` / `ended_at` (Bridge), `agent_usage_sessions.started_at` / `ended_at` (import). One `session.started` per session id (a resume is a duplicate); one `session.ended` per distinct end time | timestamp per table |
+| `quota.reading` | 1 | `usage_overview::cached_quota_windows` plus the cached `plan`: window `session` → `5h`, `weekly` → `7d`, `weekly-opus`/`weekly-sonnet`/`weekly-oauth` → `7d_model`; other windows are skipped. Sent only when `used_percent` or `resets_at` changed, at most once per window per 15 min | last sent per window |
+| `presence.minute` | 1 | `human_activity_chats` joined to the chat's harness; one event per minute, sent only once its hour has ended | last sent hour |
+| `tool.completed` | 2 | `session_entries` `tool.completed`, `command.completed`, `file_change.completed` through `tool_facts`: `name`, `kind` (`mcp` when the name is an MCP tool, with `mcp_server`; else `builtin`), `success` | entry rowid |
+| `approval.decided` | 2 | `permission.resolved` entries: `accept*` → `allow`, `decline`/`cancel` → `deny`, `resolvedBy: policy` → `auto` | entry rowid |
+| `pr.linked` | 2 | `session_pull_requests`: `pr.repo`, `number`, `state` (`open`, `closed`, `merged`); again when the state changes | `fetched_at` |
+| `prompt` | 3 | `user.message` entries, `text` | entry rowid |
+| `reply` | 4 | `assistant.message` entries, `text` | entry rowid |
+| `tool.io` | 4 | the same tool entries, `text` = the tool's output with paths redacted | entry rowid |
+
+- A source whose kind needs a level above the current one is not read at all; its cursor still moves to the end, so raising the level later never sends the past.
+- Every event carries `session_id` (Bridge session id, or the import's native id) where the source has one, and `harness`, `repo` when known.
+
+### Filter (rule 2, before anything enters the outbox)
+
+- An event whose kind needs a level above the effective level is not built.
+- At levels 2 to 4, an event of a level 2 to 4 kind from a session whose `repo` is outside `telemetry_scope.repositories` (or has no repo under a non-null scope) is not built; that session's level 1 events still go.
+- `text`: `secret_interception::sanitize`, then the `history_tools::scrub` patterns; a text that changed is sent sanitized and counted (`sanitized` in status). Capped at 16384 UTF-8 bytes on a character boundary. Tool output also has the workspace path replaced by `.` and the home directory by `~`.
+- The device never sends `tool`, `approval`, `pr` or `text` on a level 1 kind.
+
+### Outbox (`telemetry_outbox`, migration 131)
+
+- `telemetry_outbox(id INTEGER PRIMARY KEY, event_id TEXT UNIQUE, person_id, org_id, level INTEGER, repo TEXT, payload TEXT, created_at, attempt_count, next_attempt_at)`; `team_telemetry_cursors(person_id, source, position, PRIMARY KEY(person_id, source))`; `team_telemetry_state(person_id PRIMARY KEY, org_id, capture_since, last_upload_at, last_error, sanitized, paused_policy_at)`.
+- Events and the cursor that produced them are written in one transaction (at most 500 events per transaction), so a crash re-reads from the last committed cursor and never double-enqueues (`event_id` unique, `INSERT OR IGNORE`).
+- Each tick first deletes outbox rows above the current level, rows of level ≥ 2 whose repo is now outside the scope, and rows of any other person or organization.
+- Cap 50 MB of payload: past it, delete the oldest level 4 rows, then level 3, then level 2. Level 1 is never dropped by the cap.
+
+### Upload
+
+- Batches of at most 500 events and at most 900 KB of JSON, oldest first, only rows of the signed-in person and current organization, through `cloud_sync::engine::Session` (token refresh on 401, same-person check) and `json_call`.
+- `202`: delete the batch's rows; `last_upload_at` = now; `last_error` cleared.
+- `409 telemetry_off` or `403 not_managed`: delete every outbox row of the person, record `paused_policy_at` = the stored policy's `updated_at`, and stop uploading until the cloud sync pass stores a different policy.
+- `400`: the batch is a bug on this side. Delete it, record `last_error` = the server's detail, and carry on (no poison batch).
+- `413`: halve the batch size and retry at once.
+- Unreachable, `429`, `5xx`, malformed answer: keep the rows, `attempt_count + 1`, back off.
+- Quit: `team_telemetry::flush_on_quit(core, 2 s)` from `Daemon::shutdown` (before `retire`) and the embedded app's exit, one batch at most, connect and total time inside the budget; it never delays quit past it.
+- The database lock is never held across a network call.
+
+### Status: `account/telemetry_status`
+
+- Result `{ level, scope: { repositories }, pending, last_upload_at, last_error }` (`level` 0 to 4; `pending` = outbox rows of the signed-in person). No params; unknown params refused like every method. Protocol minor version bumped; schemas and TypeScript regenerated; Tauri command and daemon dispatch; `src/api.ts` with a mock.
+
+## Unit Tests
+
+`bridge-core/src/team_telemetry/tests/`:
+- Event ids: same source row → same id; different kinds → different ids; valid UUID text.
+- Mappers, each from fixture rows: ledger row → `turn.usage` with tokens and cost mapped and absent fields absent; import observation → `origin: import`; an observation whose session Bridge ran is skipped; session start and end; quota windows mapped, unchanged reading not resent, changed reading within 15 min held; presence only for ended hours, one per minute; tool, command and file change entries → `tool.completed` with success; MCP tool → `kind: mcp` and `mcp_server`; approvals mapped for each decision; PR link and a state change; prompt, reply, tool output.
+- Harness mapping including `other` and `shell` (nothing sent).
+- Filter, every level 0 to 4 × scope `null`, `["acme/*"]`, `[]` × session in scope, out of scope, no repo: which kinds are built.
+- Text: a prompt holding a fake API key arrives without it and counts once in `sanitized`; 20 KB text capped to 16384 bytes on a character boundary; tool output paths redacted.
+- Outbox: unique `event_id`; purge above level; purge out of scope; other person's rows dropped; 50 MB cap drops level 4, then 3, then 2, never 1.
+- Capture start: rows before `capture_since` are never sent; level 0 makes no outbox rows and clears cursors; lowering 3 → 1 purges level 2 and 3 rows before the next upload.
+- Reconciliation: 200 random ledger rows across 3 sessions and 2 harnesses: the `turn.usage` events' token and cost sums equal the ledger's.
+
+## Integration / Functional Tests
+
+Against a fake ingest server (`tiny_http`, the `cloud_sync/tests/fake.rs` pattern) and a real `BridgeCore::for_tests` database:
+- Signed out, guest (no telemetry row), level 0: a full session on every harness leaves `telemetry_outbox` empty and the server sees no request.
+- Level 1: Claude, Codex and OpenCode sessions through Bridge plus an imported terminal Claude session each send `session.started`, `turn.usage` and `session.ended`, tokens equal to the ledger, and no `tool`, `text`, path or branch anywhere in any body.
+- Level 3: a prompt with a fake API key arrives sanitized.
+- Scope `acme/*`: a session in `other/repo` sends level 1 kinds only.
+- Upload: `202` empties the outbox; `409 telemetry_off` clears it and stops until the policy changes; `400` drops the batch and records the detail; `413` halves; `503` backs off with the attempt count rising; a 501-event outbox goes in two batches.
+- Kill mid-upload: the server stores the batch but the answer is lost; after restart the same rows are resent and the server reports them as duplicates; nothing is lost and nothing is stored twice.
+- The upload never holds the database: with the fake server holding the request, another thread takes the writer lock at once (template `a_slow_server_never_blocks_the_database_or_a_wake`).
+- Quit flush returns within its budget against a server that never answers.
+- Cloud sync: with every switch off, an account that came through an organization refreshes the telemetry policy; a personal account with no team data still makes no request.
+- `account/telemetry_status` answers the level, scope, pending count, last upload and last error.
+
+## Smoke Tests
+
+- `cargo test -p bridge-core team_telemetry` and `cargo test -p bridge-core cloud_sync` (never the whole crate or `-p bridged --test daemon` on this Mac), `cargo test -p bridge-protocol`, `cargo clippy` ratchet (`node scripts/clippy-ratchet.mjs`), `bun run lint`, `bun run typecheck`, generated protocol artifacts up to date.
+- Live against staging (the route is deployed): a test that posts one level 1 event with a device token is not possible without a signed-in managed account; covered by the fake server. The `401` shape check from TD2 stays.
+
+## E2E Tests
+
+- No UI in this slice. The collector runs in the real `BridgeCore` against a real database in the integration tests above; the HTTP path is the real `reqwest` client against the fake server.
+
+## Manual / cURL Tests
+
+- None beyond the staging `401` check (`curl -X POST $B/v1/telemetry:ingest` → 401). A full Mac-to-staging run needs a managed account on staging, which the user holds.
