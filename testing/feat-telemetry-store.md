@@ -58,6 +58,14 @@ validator is covered case by case and the rollups by a randomized property test.
   - `teams`: one row per team id from `rollup_team_daily`, with the team's `name` (null when the team is gone), ordered by team id.
   - `repositories`: one row per repo, ordered by repo; `null` repo shown as `repo: null`.
 
+### Console: levels read as cumulative (asked for in review of #1449)
+
+- The "What is recorded" choice stays one radio group (one level, as the policy stores it).
+- Every level from Usage up to, but not including, the chosen one shows a check and "Included with {chosen level}" beside its name, and its name and description read in the normal text colour, so choosing Prompts visibly includes Usage and Activity.
+- The chosen level has no mark (its radio is filled). Levels below the choice and Off show no mark. Choosing Off or Usage shows no marks.
+- The marks follow the draft as it changes, before saving.
+- Semantic tokens only, light and dark.
+
 ### Deploy
 
 - `wrangler.jsonc`: `ORG_TELEMETRY` binding and `TELEMETRY_CONTENT` R2 binding at the top level and in both environments (`bridge-telemetry-dev`, `bridge-telemetry-staging`, `bridge-telemetry-production`).
@@ -68,6 +76,10 @@ validator is covered case by case and the rollups by a randomized property test.
 `cloud/test/telemetry-ingest.test.ts`:
 - Parser: accepts a full event of each kind; rejects each bad field above (one case per rule), 0 and 501 events, `schema: 2`, extra top-level key, repeated `event_id` in a batch, `at` too far ahead or too old, text over 16 KB.
 - Filter: level 1 drops `tool`, `approval`, `pr` and `text` and counts them; level 2 keeps `tool`, drops prompt `text`; level 3 keeps prompt `text`, drops reply `text`; level 4 keeps both; out-of-scope repo at level 4 drops level 2+ fields; missing repo with a scope drops them; `person_id`/`org_id`/unknown keys counted and not kept.
+
+`cloud/admin/src/screens/PolicyScreen.test.tsx`:
+- Level 3 saved: Usage and Activity show "Included with Prompts", Prompts and Transcripts and Off show none.
+- Choosing Transcripts in the draft marks Usage, Activity and Prompts; choosing Off clears every mark.
 
 `cloud/test/org-telemetry.test.ts` (Durable Object through `runInDurableObject`):
 - `SCHEMA` pinned.
@@ -101,7 +113,8 @@ validator is covered case by case and the rollups by a randomized property test.
 
 ## E2E Tests
 
-N/A: no screen and no device collector in this slice. The Worker-level tests above run the real routing, auth, D1, Durable Object and R2 (Miniflare) path.
+- `bun run admin:e2e` still passes, with screenshots of the Policy screen at Prompts in light and dark showing the included marks.
+- No device collector in this slice. The Worker-level tests above run the real routing, auth, D1, Durable Object and R2 (Miniflare) path.
 
 ## Manual / cURL Tests
 
