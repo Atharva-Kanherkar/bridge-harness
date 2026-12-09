@@ -1118,6 +1118,23 @@ fn a_person_signed_in_through_an_organization_learns_its_telemetry_with_every_co
 }
 
 #[test]
+fn a_person_their_directory_manages_learns_the_telemetry_policy_though_nothing_here_names_the_organization() {
+    let cloud = bens_cloud();
+    cloud.with(|state| {
+        state.managed_org = Some("org_1".into());
+        state.org_policy = Some(json!({ "telemetry_level": 2 }));
+        state.org_telemetry = Some(json!({ "level": 2 }));
+    });
+    // Signed in before the company used Bridge: no organization on the
+    // account, no team data, every collection off.
+    let ben = Install::new(None, "tok_ben");
+    ben.sign_in("ben");
+    synced(ben.sync(&cloud));
+    assert_eq!(super::effective_telemetry(&ben.core).unwrap().level, 2);
+    assert_eq!(cloud.requests_matching("/v1/owners/"), 0, "nothing synced");
+}
+
+#[test]
 fn a_guest_is_never_recorded_whatever_the_organization_records() {
     let cloud = bens_cloud();
     cloud.with(|state| {

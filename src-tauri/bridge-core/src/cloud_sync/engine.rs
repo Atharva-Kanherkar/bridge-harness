@@ -174,18 +174,27 @@ pub(crate) fn run(
         // Removing a member takes effect at once (T9 of the team workflows
         // contract), with every switch off too, for a person who has team or
         // organization data here; and an organization's telemetry policy
-        // still arrives for a person it may manage. Anyone else still makes
-        // no request.
-        if !asks_with_nothing_on(core, &person.id)? {
+        // still arrives for a person it may manage. Anyone else asks once a
+        // day whether an organization manages them through its directory
+        // (#1427): they may have signed in before their company used Bridge.
+        let checking = !asks_with_nothing_on(core, &person.id)?;
+        if checking && !core.sync.management_check_due(&person.id) {
             return Ok(Outcome::Idle(Idle::NothingOn));
         }
+        let person_id = person.id.clone();
         let mut pass = Pass::open(core, config, auth, person, Vec::new(), Vec::new(), now)?;
         let me = pass.who_am_i()?;
+        core.sync.management_checked(&person_id);
         pass.drop_departed(&me)?;
+        if checking && !pass.changed {
+            // Asked, and nothing manages them: still nothing on.
+            return Ok(Outcome::Idle(Idle::NothingOn));
+        }
         return Ok(Outcome::Synced { changed: pass.changed });
     }
     let mut pass = Pass::open(core, config, auth, person, on, collections.iter().map(|collection| collection.name()).collect(), now)?;
     let me = pass.who_am_i()?;
+    core.sync.management_checked(&pass.person.id);
     pass.register(&me)?;
     pass.drop_departed(&me)?;
     if !pass.managed_gate(&me)? {
@@ -465,7 +474,7 @@ impl Pass<'_> {
             Some(EffectiveTelemetry::from_cloud(org_id, &row.org_name, &row.policy, owner.and_then(|owner| owner.telemetry.as_ref())))
         });
         let mut dropped_any = false;
-        let mut telemetry_changed = false;
+        let telemetry_changed: bool;
         let workflows = {
             let mut db = self.core.try_db()?;
             let tx = db.transaction()?;

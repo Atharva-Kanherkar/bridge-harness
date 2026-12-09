@@ -413,7 +413,7 @@ fn synced(outcome: Result<Outcome, PassError>) {
 }
 
 #[test]
-fn zero_requests_when_signed_out_without_an_address_or_with_everything_off() {
+fn zero_requests_when_signed_out_or_without_an_address_and_one_a_day_with_everything_off() {
     let cloud = cloud_with(&[("ana", "tok_ana")]);
     let no_address = Install::new(Some("ana"), "tok_ana");
     no_address.put("a", json!({ "v": 1 }));
@@ -423,12 +423,18 @@ fn zero_requests_when_signed_out_without_an_address_or_with_everything_off() {
     signed_out.put("a", json!({ "v": 1 }));
     assert_eq!(signed_out.sync(&cloud), Ok(Outcome::Idle(Idle::SignedOut)));
 
+    assert_eq!(cloud.request_count(), 0, "not one request to Bridge Cloud");
+
+    // Everything off: one /v1/me a day finds an organization that manages
+    // the person through its directory (#1427), and nothing else is asked.
     let all_off = Install::new(None, "tok_ana");
     all_off.sign_in("ana");
     all_off.put("a", json!({ "v": 1 }));
     assert_eq!(all_off.sync(&cloud), Ok(Outcome::Idle(Idle::NothingOn)));
-
-    assert_eq!(cloud.request_count(), 0, "not one request to Bridge Cloud");
+    assert_eq!(cloud.request_count(), 1);
+    assert_eq!(cloud.requests_matching("/v1/me"), 1);
+    assert_eq!(all_off.sync(&cloud), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(cloud.request_count(), 1, "not again the same day");
     assert_eq!(all_off.auth.refreshes.load(Ordering::SeqCst), 0, "not even a token refresh");
 }
 
