@@ -1,0 +1,373 @@
+// The per-organization telemetry store (#1426), driven directly: its schema,
+// rollups that always equal a recount of the events, and long bodies in R2.
+
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import {
+  contentObjectKey,
+  EVENT_KINDS,
+  INLINE_TEXT_BYTES,
+  SCHEMA,
+  type EventKind,
+  type IngestSource,
+  type OrgTelemetry,
+  type TelemetryEvent,
+} from "../src/org-telemetry";
+
+let orgs = 0;
+const newOrg = () => `org_${(orgs += 1).toString(16).padStart(32, "0")}`;
+const storeOf = (orgId: string) => env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName(orgId));
+
+const eventId = (n: number) => `00000000-0000-7000-8000-${n.toString(16).padStart(12, "0")}`;
+
+function source(orgId: string, personId = "user_a", teamIds: string[] = []): IngestSource {
+  return { orgId, personId, deviceId: "device_mac_01", teamIds, level: 4 };
+}
+
+/** A small seeded generator, so a failing batch can be replayed. */
+function random(seed: number) {
+  let state = seed >>> 0;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const int = (max: number) => Math.floor(next() * max);
+  const pick = <T>(items: readonly T[]): T => items[int(items.length)] as T;
+  const maybe = <T>(value: T): T | undefined => (next() < 0.5 ? value : undefined);
+  /** The same items in a seeded random order, so ids do not arrive in the order they were made. */
+  const shuffled = <T>(items: readonly T[]): T[] => {
+    const out = [...items];
+    for (let index = out.length - 1; index > 0; index -= 1) {
+      const other = int(index + 1);
+      [out[index], out[other]] = [out[other] as T, out[index] as T];
+    }
+    return out;
+  };
+  return { int, pick, maybe, shuffled, chance: (p: number) => next() < p };
+}
+
+type Random = ReturnType<typeof random>;
+
+function randomEvent(rng: Random, n: number): TelemetryEvent {
+  const kind: EventKind = rng.pick(EVENT_KINDS);
+  const minute = rng.int(4 * 24 * 60);
+  const at = new Date(Date.UTC(2026, 11, 1) + minute * 60_000 + rng.int(60) * 1000).toISOString();
+  const event: TelemetryEvent = { event_id: eventId(n), kind, at };
+  const set = <K extends keyof TelemetryEvent>(key: K, value: TelemetryEvent[K] | undefined) => {
+    if (value !== undefined) event[key] = value;
+  };
+  set("session_id", rng.maybe(`session_${rng.int(6)}`));
+  set("harness", rng.maybe(rng.pick(["claude", "codex", "opencode"])));
+  set("model", rng.maybe(rng.pick(["opus", "gpt", "sonnet"])));
+  set("repo", rng.maybe(rng.pick(["acme/api", "acme/web"])));
+  set("billing_mode", rng.maybe(rng.pick(["subscription", "api_key"] as const)));
+  if (kind === "turn.usage") {
+    const tokens: Record<string, number> = {};
+    for (const field of ["uncached_input", "cache_read", "cache_write", "output", "reasoning"]) {
+      if (rng.chance(0.6)) tokens[field] = rng.int(5000);
+    }
+    if (rng.chance(0.8)) event.tokens = tokens;
+    const cost: Record<string, number> = {};
+    if (rng.chance(0.4)) cost.reported_microusd = rng.int(100_000);
+    if (rng.chance(0.5)) cost.estimated_microusd = rng.int(100_000);
+    if (rng.chance(0.8)) event.cost = cost;
+  }
+  if (kind === "quota.reading") {
+    event.quota = { used_percent: rng.int(101), plan: "max" };
+    if (rng.chance(0.85)) event.quota.window = rng.pick(["5h", "7d", "7d_model"] as const);
+    // Readings that share a moment, so ties are decided too.
+    if (rng.chance(0.3)) event.at = "2026-12-02T10:00:00.000Z";
+  }
+  if (kind === "tool.completed" && rng.chance(0.8)) {
+    event.tool = { name: "Bash", kind: "builtin", success: rng.chance(0.7), duration_ms: rng.int(900) };
+  }
+  if (kind === "approval.decided" && rng.chance(0.8)) {
+    event.approval = { decision: rng.pick(["allow", "deny", "auto"] as const), tool: "Bash" };
+  }
+  if ((kind === "prompt" || kind === "reply") && rng.chance(0.7)) event.text = `text ${n}`;
+  return event;
+}
+
+const SUM_TOKEN = (field: string) => `json_extract(tokens, '$.${field}')`;
+const TOKEN_TOTAL = `CASE WHEN ${["uncached_input", "cache_read", "cache_write", "output", "reasoning"]
+  .map((field) => `${SUM_TOKEN(field)} IS NULL`)
+  .join(" AND ")} THEN NULL ELSE ${["uncached_input", "cache_read", "cache_write", "output", "reasoning"]
+  .map((field) => `COALESCE(${SUM_TOKEN(field)}, 0)`)
+  .join(" + ")} END`;
+
+const MEASURE_RECOUNT = `
+  SUM(kind = 'session.started') AS sessions,
+  SUM(kind = 'turn.usage') AS turns,
+  ${["uncached_input", "cache_read", "cache_write", "output", "reasoning"]
+    .map((field) => `SUM(CASE WHEN kind = 'turn.usage' THEN ${SUM_TOKEN(field)} END) AS ${field}`)
+    .join(",\n  ")},
+  SUM(CASE WHEN kind = 'turn.usage' THEN json_extract(cost, '$.reported_microusd') END) AS reported_microusd,
+  SUM(CASE WHEN kind = 'turn.usage' THEN json_extract(cost, '$.estimated_microusd') END) AS estimated_microusd,
+  SUM(kind = 'turn.usage' AND json_extract(cost, '$.reported_microusd') IS NULL
+      AND json_extract(cost, '$.estimated_microusd') IS NULL) AS unpriced_turns,
+  SUM(kind = 'presence.minute') AS active_minutes`;
+const MEASURE_COLUMNS = `sessions, turns, uncached_input, cache_read, cache_write, output, reasoning,
+  reported_microusd, estimated_microusd, unpriced_turns, active_minutes`;
+const ROLLED_KINDS = "kind IN ('turn.usage', 'session.started', 'presence.minute')";
+
+/** Each derived table next to the same table recounted from `events`. */
+const PAIRS: [string, string][] = [
+  [
+    `SELECT day, person_id, harness, model, repo, billing_mode, ${MEASURE_COLUMNS}
+     FROM rollup_daily ORDER BY 1, 2, 3, 4, 5, 6`,
+    `SELECT substr(at, 1, 10) AS day, person_id, COALESCE(harness, '') AS harness, COALESCE(model, '') AS model,
+       COALESCE(repo, '') AS repo, COALESCE(billing_mode, '') AS billing_mode, ${MEASURE_RECOUNT}
+     FROM events WHERE ${ROLLED_KINDS} GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 1, 2, 3, 4, 5, 6`,
+  ],
+  [
+    `SELECT day, team_id, harness, model, repo, billing_mode, ${MEASURE_COLUMNS}
+     FROM rollup_team_daily ORDER BY 1, 2, 3, 4, 5, 6`,
+    `SELECT substr(at, 1, 10) AS day, team.value AS team_id, COALESCE(harness, '') AS harness,
+       COALESCE(model, '') AS model, COALESCE(repo, '') AS repo, COALESCE(billing_mode, '') AS billing_mode,
+       ${MEASURE_RECOUNT}
+     FROM events, json_each(events.team_ids) AS team WHERE ${ROLLED_KINDS}
+     GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 1, 2, 3, 4, 5, 6`,
+  ],
+  [
+    "SELECT hour, person_id, harness, minutes FROM rollup_hourly_presence ORDER BY 1, 2, 3",
+    `SELECT substr(at, 1, 13) AS hour, person_id, COALESCE(harness, '') AS harness, COUNT(*) AS minutes
+     FROM events WHERE kind = 'presence.minute' GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`,
+  ],
+  [
+    `SELECT person_id, harness, "window", used_percent, resets_at, plan, at, event_id
+     FROM quota_latest ORDER BY 1, 2, 3`,
+    `SELECT person_id, COALESCE(harness, '') AS harness, json_extract(quota, '$.window') AS "window",
+       json_extract(quota, '$.used_percent') AS used_percent, json_extract(quota, '$.resets_at') AS resets_at,
+       json_extract(quota, '$.plan') AS plan, at, event_id
+     FROM events AS e
+     WHERE kind = 'quota.reading' AND json_extract(quota, '$.window') IS NOT NULL AND NOT EXISTS (
+       SELECT 1 FROM events AS f
+       WHERE f.kind = 'quota.reading' AND f.person_id = e.person_id
+         AND COALESCE(f.harness, '') = COALESCE(e.harness, '')
+         AND json_extract(f.quota, '$.window') = json_extract(e.quota, '$.window')
+         AND (f.at > e.at OR (f.at = e.at AND f.event_id > e.event_id)))
+     ORDER BY 1, 2, 3`,
+  ],
+  [
+    `SELECT person_id, session_id, harness, repo, started_at, first_at, ended_at, turns, tokens_total,
+       estimated_microusd, tool_calls, tool_failures, denials, has_text
+     FROM sessions ORDER BY 1, 2`,
+    `SELECT person_id, session_id,
+       (SELECT h.harness FROM events AS h WHERE h.person_id = e.person_id AND h.session_id = e.session_id
+          AND h.harness IS NOT NULL ORDER BY h.rowid LIMIT 1) AS harness,
+       (SELECT r.repo FROM events AS r WHERE r.person_id = e.person_id AND r.session_id = e.session_id
+          AND r.repo IS NOT NULL ORDER BY r.rowid LIMIT 1) AS repo,
+       MIN(CASE WHEN kind = 'session.started' THEN at END) AS started_at,
+       MIN(at) AS first_at,
+       MAX(CASE WHEN kind = 'session.ended' THEN at END) AS ended_at,
+       SUM(kind = 'turn.usage') AS turns,
+       SUM(CASE WHEN kind = 'turn.usage' THEN ${TOKEN_TOTAL} END) AS tokens_total,
+       SUM(CASE WHEN kind = 'turn.usage' THEN json_extract(cost, '$.estimated_microusd') END) AS estimated_microusd,
+       SUM(kind = 'tool.completed') AS tool_calls,
+       COALESCE(SUM(kind = 'tool.completed' AND json_extract(tool, '$.success') = 0), 0) AS tool_failures,
+       COALESCE(SUM(kind = 'approval.decided' AND json_extract(approval, '$.decision') = 'deny'), 0) AS denials,
+       MAX(text_inline IS NOT NULL OR text_ref IS NOT NULL) AS has_text
+     FROM events AS e WHERE session_id IS NOT NULL GROUP BY person_id, session_id ORDER BY 1, 2`,
+  ],
+];
+
+async function expectRollupsMatchEvents(orgId: string) {
+  await runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => {
+    for (const [stored, recount] of PAIRS) {
+      expect(state.storage.sql.exec(stored).toArray(), stored).toEqual(state.storage.sql.exec(recount).toArray());
+    }
+  });
+}
+
+async function rowCount(orgId: string, table: string): Promise<number> {
+  return runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) =>
+    Number(state.storage.sql.exec(`SELECT COUNT(*) AS n FROM ${table}`).one().n),
+  );
+}
+
+async function sha256(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+describe("the store's schema", () => {
+  // Additive only. A change here is deliberate: add, never alter, then update the pin.
+  const ORG_TELEMETRY_SCHEMA_SHA256 = "f4c3a667c1c139f3761a178c9442378467ec26ea63e4058994b8ac5c1956da58";
+
+  it("is pinned", async () => {
+    expect(await sha256(SCHEMA.join("\n"))).toBe(ORG_TELEMETRY_SCHEMA_SHA256);
+  });
+});
+
+const reading = (n: number, at: string, used: number): TelemetryEvent => ({
+  event_id: eventId(n),
+  kind: "quota.reading",
+  at,
+  harness: "claude",
+  quota: { window: "5h", used_percent: used },
+});
+
+describe("rollups", () => {
+  it("equal a recount of the events for random batches with repeats", async () => {
+    const filled = new Map<string, number>();
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const orgId = newOrg();
+      const rng = random(seed);
+      const people = ["user_a", "user_b", "user_c"];
+      const teams = ["own_team_1", "own_team_2", "own_team_3"];
+      const sent: TelemetryEvent[] = [];
+      let n = seed * 10_000;
+      for (let batch = 0; batch < 6; batch += 1) {
+        const events: TelemetryEvent[] = [];
+        for (let index = 0; index < 1 + rng.int(40); index += 1) events.push(randomEvent(rng, (n += 1)));
+        // Some ids sent before come back, a few with a different body: the first stays.
+        for (const earlier of sent) {
+          if (rng.chance(0.1)) events.push(rng.chance(0.5) ? earlier : { ...earlier, kind: "turn.usage", tokens: { output: 9 } });
+        }
+        const person = rng.pick(people);
+        const memberOf = teams.filter(() => rng.chance(0.5));
+        const result = await storeOf(orgId).ingest(source(orgId, person, memberOf), rng.shuffled(events));
+        if ("refused" in result) throw new Error("refused");
+        expect(result.accepted + result.duplicates, `seed ${seed}`).toBe(events.length);
+        sent.push(...events.filter((event) => !sent.some((other) => other.event_id === event.event_id)));
+      }
+      expect(await rowCount(orgId, "events"), `seed ${seed}`).toBe(sent.length);
+      await expectRollupsMatchEvents(orgId);
+      for (const table of ["rollup_daily", "rollup_team_daily", "rollup_hourly_presence", "quota_latest", "sessions"]) {
+        filled.set(table, (filled.get(table) ?? 0) + (await rowCount(orgId, table)));
+      }
+    }
+    // Every derived table was exercised, so the comparison above is not vacuous.
+    for (const [table, rows] of filled) expect(rows, table).toBeGreaterThan(20);
+  });
+
+  it("change nothing when the same event comes twice", async () => {
+    const orgId = newOrg();
+    const turn: TelemetryEvent = {
+      event_id: eventId(1),
+      kind: "turn.usage",
+      at: "2026-12-03T09:00:00.000Z",
+      session_id: "session_1",
+      harness: "claude",
+      tokens: { output: 40 },
+      cost: { estimated_microusd: 1200 },
+    };
+    expect(await storeOf(orgId).ingest(source(orgId), [turn])).toEqual({ accepted: 1, duplicates: 0 });
+    expect(await storeOf(orgId).ingest(source(orgId), [turn, { ...turn, tokens: { output: 999 } }])).toEqual({
+      accepted: 0,
+      duplicates: 2,
+    });
+    await runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => {
+      expect(state.storage.sql.exec("SELECT turns, output, estimated_microusd FROM rollup_daily").toArray()).toEqual([
+        { turns: 1, output: 40, estimated_microusd: 1200 },
+      ]);
+    });
+  });
+
+  it("keep the latest plan reading, and on a tie the larger event id, whichever arrives first", async () => {
+    const orgId = newOrg();
+    const tie = "2026-12-03T09:00:00.000Z";
+    await storeOf(orgId).ingest(source(orgId), [reading(9, tie, 90), reading(3, tie, 30)]);
+    await storeOf(orgId).ingest(source(orgId), [reading(1, "2026-12-03T08:00:00.000Z", 10)]);
+    await runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => {
+      expect(state.storage.sql.exec('SELECT "window", used_percent, event_id FROM quota_latest').toArray()).toEqual([
+        { window: "5h", used_percent: 90, event_id: eventId(9) },
+      ]);
+    });
+    await storeOf(orgId).ingest(source(orgId), [reading(2, "2026-12-03T10:00:00.000Z", 20)]);
+    await runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => {
+      expect(state.storage.sql.exec("SELECT used_percent FROM quota_latest").one().used_percent).toBe(20);
+    });
+  });
+
+  it("keep a measure nobody reported as unknown, never zero", async () => {
+    const orgId = newOrg();
+    await storeOf(orgId).ingest(source(orgId), [
+      { event_id: eventId(1), kind: "turn.usage", at: "2026-12-03T09:00:00.000Z", tokens: { output: 5 } },
+      { event_id: eventId(2), kind: "turn.usage", at: "2026-12-03T09:01:00.000Z", tokens: { output: 7 } },
+    ]);
+    await runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => {
+      expect(
+        state.storage.sql
+          .exec(
+            "SELECT harness, turns, output, cache_read, reported_microusd, estimated_microusd, unpriced_turns FROM rollup_daily",
+          )
+          .toArray(),
+      ).toEqual([
+        {
+          harness: "",
+          turns: 2,
+          output: 12,
+          cache_read: null,
+          reported_microusd: null,
+          estimated_microusd: null,
+          unpriced_turns: 2,
+        },
+      ]);
+    });
+  });
+});
+
+async function objectBytes(key: string): Promise<Uint8Array> {
+  const object = await env.TELEMETRY_CONTENT.get(key);
+  if (!object) throw new Error(`no object at ${key}`);
+  return new Uint8Array(await object.arrayBuffer());
+}
+
+describe("long bodies", () => {
+  const marker = "TOP-SECRET-PROMPT-MARKER";
+
+  it("go to R2 encrypted, and read back whole", async () => {
+    const orgId = newOrg();
+    const text = `${marker} ${"x".repeat(3000)}`;
+    const event: TelemetryEvent = { event_id: eventId(1), kind: "prompt", at: "2026-12-03T09:00:00.000Z", text };
+    await storeOf(orgId).ingest(source(orgId), [event]);
+    const key = contentObjectKey(orgId, event);
+    expect(key).toBe(`org/${orgId}/2026-12/${eventId(1)}`);
+    const bytes = await objectBytes(key);
+    expect(new TextDecoder("latin1").decode(bytes)).not.toContain(marker);
+    await runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => {
+      expect(state.storage.sql.exec("SELECT text_inline, text_ref FROM events").toArray()).toEqual([
+        { text_inline: null, text_ref: key },
+      ]);
+    });
+    expect(await storeOf(orgId).readText(orgId, eventId(1))).toBe(text);
+  });
+
+  it("read as nothing once tampered with", async () => {
+    const orgId = newOrg();
+    const event: TelemetryEvent = { event_id: eventId(1), kind: "reply", at: "2026-12-03T09:00:00.000Z", text: "y".repeat(5000) };
+    await storeOf(orgId).ingest(source(orgId), [event]);
+    const key = contentObjectKey(orgId, event);
+    const bytes = await objectBytes(key);
+    bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 1;
+    await env.TELEMETRY_CONTENT.put(key, bytes);
+    expect(await storeOf(orgId).readText(orgId, eventId(1))).toBeNull();
+  });
+
+  it(`stay in the row up to ${INLINE_TEXT_BYTES} bytes`, async () => {
+    const orgId = newOrg();
+    const text = "z".repeat(INLINE_TEXT_BYTES);
+    const event: TelemetryEvent = { event_id: eventId(1), kind: "prompt", at: "2026-12-03T09:00:00.000Z", text };
+    await storeOf(orgId).ingest(source(orgId), [event]);
+    expect(await env.TELEMETRY_CONTENT.get(contentObjectKey(orgId, event))).toBeNull();
+    expect(await storeOf(orgId).readText(orgId, eventId(1))).toBe(text);
+  });
+});
+
+describe("the organization", () => {
+  it("is fixed by the first call: another organization's batch is refused", async () => {
+    const orgId = newOrg();
+    const event: TelemetryEvent = { event_id: eventId(1), kind: "session.started", at: "2026-12-03T09:00:00.000Z" };
+    await storeOf(orgId).ingest(source(orgId), [event]);
+    expect(await storeOf(orgId).ingest(source(newOrg()), [{ ...event, event_id: eventId(2) }])).toEqual({
+      refused: "another_organization",
+    });
+    expect(await storeOf(orgId).readText(newOrg(), eventId(1))).toBeNull();
+    expect(await rowCount(orgId, "events")).toBe(1);
+  });
+});
