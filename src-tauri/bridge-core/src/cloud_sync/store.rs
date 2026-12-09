@@ -1052,6 +1052,19 @@ pub(crate) fn has_team_data(db: &Connection, person_id: &str) -> Result<bool, Br
     )?)
 }
 
+/// Whether an organization may manage `person_id`: they signed in through
+/// one, or a pass already read its telemetry policy. Such a person's pass
+/// asks `/me` with every collection off, so a change to what the
+/// organization records reaches this Mac.
+pub(crate) fn may_be_managed(db: &Connection, person_id: &str) -> Result<bool, BridgeError> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM bridge_account WHERE id = 1 AND user_id = ?1 AND TRIM(COALESCE(organization_id, '')) != '')
+             OR EXISTS(SELECT 1 FROM sync_telemetry WHERE person_id = ?1)",
+        [person_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// The cloud no longer serves this owner to this install: drop every local
 /// copy of its records and all the bookkeeping for it.
 pub(crate) fn forget_owner(tx: &Transaction<'_>, owner_id: &str) -> Result<(), BridgeError> {
