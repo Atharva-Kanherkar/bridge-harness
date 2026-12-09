@@ -57,6 +57,15 @@ import type { Env } from "./env";
 import type { ChangeResult, Page } from "./owner-store";
 import { policyRefusal } from "./policy";
 import { ingestTelemetryHandler } from "./telemetry-ingest";
+import {
+  telemetryOverviewHandler,
+  telemetryPeopleHandler,
+  telemetryPersonHandler,
+  telemetryRepositoriesHandler,
+  telemetrySessionHandler,
+  telemetrySessionsHandler,
+  telemetryTeamsHandler,
+} from "./telemetry-read";
 import { workosWebhook } from "./webhooks";
 import { badRequest, HttpError, json, notFound } from "./http";
 import {
@@ -408,6 +417,55 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/admin_portal",
     device: "registered",
     handle: adminPortalHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/overview$/,
+    name: "/v1/organizations/:org_id/telemetry/overview",
+    device: "any",
+    handle: telemetryOverviewHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/people$/,
+    name: "/v1/organizations/:org_id/telemetry/people",
+    device: "any",
+    handle: telemetryPeopleHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/people\/([^/]+)$/,
+    name: "/v1/organizations/:org_id/telemetry/people/:person_id",
+    device: "any",
+    handle: telemetryPersonHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/sessions$/,
+    name: "/v1/organizations/:org_id/telemetry/sessions",
+    device: "any",
+    handle: telemetrySessionsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/sessions\/([^/]+)$/,
+    name: "/v1/organizations/:org_id/telemetry/sessions/:session_id",
+    device: "any",
+    handle: telemetrySessionHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/teams$/,
+    name: "/v1/organizations/:org_id/telemetry/teams",
+    device: "any",
+    handle: telemetryTeamsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/repositories$/,
+    name: "/v1/organizations/:org_id/telemetry/repositories",
+    device: "any",
+    handle: telemetryRepositoriesHandler,
   },
   {
     method: "POST",

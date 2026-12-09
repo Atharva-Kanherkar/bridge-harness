@@ -371,3 +371,72 @@ describe("the organization", () => {
     expect(await rowCount(orgId, "events")).toBe(1);
   });
 });
+
+/** A turn and an active minute as a busy Usage-level day sends them. */
+const usageTurn = (n: number, minute: number): TelemetryEvent => ({
+  event_id: eventId(n),
+  kind: "turn.usage",
+  at: new Date(Date.UTC(2026, 11, 3, 9) + minute * 60_000).toISOString(),
+  session_id: `session_${Math.floor(minute / 60)}`,
+  turn_id: `turn_${n}`,
+  origin: "bridge",
+  harness: "claude",
+  harness_version: "2.1.0",
+  model: "claude-opus-5-5",
+  serving_model: "claude-opus-5-5-20261101",
+  billing_mode: "subscription",
+  repo: "acme/api",
+  tokens: { uncached_input: 1200, cache_read: 45_000, cache_write: 3000, output: 900, reasoning: 200 },
+  cost: { estimated_microusd: 81_000, price_source: "list" },
+});
+const usageMinute = (n: number, at: number): TelemetryEvent => ({
+  event_id: eventId(n),
+  kind: "presence.minute",
+  at: new Date(Date.UTC(2026, 11, 3, 9) + at * 60_000).toISOString(),
+  session_id: `session_${Math.floor(at / 60)}`,
+  harness: "claude",
+  repo: "acme/api",
+});
+
+describe("reads", () => {
+  it("page through 120 people 50 at a time, each once", async () => {
+    const orgId = newOrg();
+    const people = Array.from({ length: 120 }, (_, index) => `user_${index.toString().padStart(3, "0")}`);
+    let n = 0;
+    for (const personId of people) {
+      await storeOf(orgId).ingest(source(orgId, personId), [
+        { event_id: eventId((n += 1)), kind: "session.started", at: "2026-12-03T09:00:00.000Z" },
+      ]);
+    }
+    const range = { from: "2026-12-01", to: "2026-12-31" };
+    const seen: string[] = [];
+    const sizes: number[] = [];
+    let after: string | null = null;
+    do {
+      const page = await storeOf(orgId).people(orgId, range, after, 50);
+      if ("refused" in page) throw new Error("refused");
+      sizes.push(page.rows.length);
+      seen.push(...page.rows.map((row) => row.person_id));
+      after = page.next;
+    } while (after !== null);
+    expect(sizes).toEqual([50, 50, 20]);
+    expect(seen).toEqual(people);
+  });
+
+  it("take under 1 KiB of storage per event for a typical Usage day, the README's figure", async () => {
+    const orgId = newOrg();
+    const empty = await runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => state.storage.sql.databaseSize);
+    let n = 0;
+    for (let batch = 0; batch < 4; batch += 1) {
+      const events: TelemetryEvent[] = [];
+      for (let index = 0; index < 250; index += 1) {
+        const at = batch * 250 + index;
+        events.push(usageTurn((n += 1), at), usageMinute((n += 1), at));
+      }
+      await storeOf(orgId).ingest(source(orgId, "user_a", ["own_team_1"]), events);
+    }
+    const full = await runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => state.storage.sql.databaseSize);
+    const perEvent = (full - empty) / n;
+    expect(perEvent).toBeLessThan(1024);
+  });
+});

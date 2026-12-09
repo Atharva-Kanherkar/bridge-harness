@@ -15,6 +15,7 @@ import {
   type Actor,
 } from "../src/directory";
 import type { Env } from "../src/env";
+import worker from "../src/index";
 import { SCHEMA, type OwnerStore } from "../src/owner-store";
 import {
   carriesWorkflowGrants,
@@ -36,6 +37,8 @@ import {
   type SignedIn,
   type SigningKey,
 } from "./helpers";
+import { manage, orgFixture } from "./org-fixture";
+import { WorkosDirectoryFake } from "./workos-fake";
 
 let key: SigningKey;
 let unique = 0;
@@ -615,6 +618,87 @@ async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
+
+describe("agent telemetry between organizations (#1426)", () => {
+  const { organization } = orgFixture(() => key);
+
+  // Creating an organization through the API talks to WorkOS's directory.
+  beforeEach(() => {
+    const workos = new FakeWorkOS();
+    workos.publish(CLIENT_ID, key);
+    workos.install();
+    new WorkosDirectoryFake().install(workos);
+  });
+
+  it("answers 404 for every read of another organization, guessed ids included, and never opens its store", async () => {
+    const a = await organization();
+    const b = await organization();
+    // Org B has telemetry: a managed member sent a session.
+    const raised = await callJson(`/v1/organizations/${b.id}/policy`, {
+      method: "PATCH",
+      token: b.owner.token,
+      device: b.owner.device,
+      body: { telemetry_level: 2 },
+    });
+    expect(raised.status).toBe(200);
+    await manage(b.member, b.id);
+    const sent = await callJson("/v1/telemetry:ingest", {
+      method: "POST",
+      token: b.member.token,
+      device: b.member.device,
+      body: {
+        schema: 1,
+        events: [{ event_id: crypto.randomUUID(), kind: "session.started", at: new Date().toISOString(), session_id: "s_b" }],
+      },
+    });
+    expect(sent.status).toBe(202);
+
+    // Every store the Worker addresses while org A's owner and admin try org B's paths.
+    const opened: string[] = [];
+    const namespace = env.ORG_TELEMETRY;
+    const watched = {
+      ...env,
+      ORG_TELEMETRY: {
+        idFromName: (name: string) => {
+          opened.push(name);
+          return namespace.idFromName(name);
+        },
+        get: (id: DurableObjectId) => namespace.get(id),
+      },
+    } as unknown as Env;
+    const paths = [
+      "overview",
+      "people",
+      `people/${b.member.sub}`,
+      "sessions",
+      "sessions/s_b",
+      `sessions/s_b?person_id=${b.member.sub}`,
+      "teams",
+      "repositories",
+    ];
+    for (const who of [a.owner, a.admin]) {
+      for (const path of paths) {
+        const response = await worker.fetch(
+          new Request(`https://cloud.test/v1/organizations/${b.id}/telemetry/${path}`, {
+            headers: { authorization: `Bearer ${who.token}`, "x-bridge-device": who.device },
+          }),
+          watched,
+        );
+        expect({ status: response.status, body: await response.json() }, path).toEqual(NOT_FOUND);
+      }
+    }
+    expect(opened).toEqual([]);
+    // Org A's own paths read org A's store only.
+    const own = await worker.fetch(
+      new Request(`https://cloud.test/v1/organizations/${a.id}/telemetry/overview`, {
+        headers: { authorization: `Bearer ${a.owner.token}`, "x-bridge-device": a.owner.device },
+      }),
+      watched,
+    );
+    expect(own.status).toBe(200);
+    expect(opened).toEqual([a.id]);
+  });
+});
 
 describe("the schema C5 proves", () => {
   // Pinned to main before C5. A change here is the finding C5 exists to

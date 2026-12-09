@@ -390,3 +390,213 @@ describe("POST /v1/telemetry:ingest", () => {
     });
   });
 });
+
+// The read API: aggregates of what was ingested, for org owners and admins.
+
+const read = <T = Record<string, unknown>>(org: Org, who: Person, path: string) =>
+  callJson<T & { error?: string; detail?: string }>(`/v1/organizations/${org.id}/telemetry/${path}`, {
+    token: who.token,
+    device: who.device,
+  });
+
+const today = () => new Date().toISOString().slice(0, 10);
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+async function seeded() {
+  const org = await organization();
+  await setLevel(org, 2);
+  await manage(org.member, org.id);
+  await manage(org.teamAdmin, org.id);
+  await join(org, org.member, org.sub);
+  const member = [
+    fresh("session.started", { session_id: "s_m1", at: minutesAgo(30), billing_mode: "subscription" }),
+    fresh("turn.usage", {
+      session_id: "s_m1",
+      at: minutesAgo(29),
+      billing_mode: "subscription",
+      tokens: { output: 100, cache_read: 50 },
+      cost: { estimated_microusd: 2000 },
+    }),
+    fresh("presence.minute", { session_id: "s_m1", at: minutesAgo(29) }),
+    fresh("quota.reading", { session_id: undefined, at: minutesAgo(28), quota: { window: "5h", used_percent: 61, plan: "max" } }),
+    fresh("session.started", { session_id: "shared", at: minutesAgo(20), repo: undefined, harness: "codex" }),
+  ];
+  const teamAdmin = [
+    fresh("session.started", { session_id: "s_t1", at: minutesAgo(10), billing_mode: "api_key", repo: "acme/web" }),
+    fresh("turn.usage", {
+      session_id: "s_t1",
+      at: minutesAgo(9),
+      billing_mode: "api_key",
+      repo: "acme/web",
+      tokens: { output: 10 },
+      cost: { reported_microusd: 300 },
+    }),
+    fresh("session.started", { session_id: "shared", at: minutesAgo(5) }),
+  ];
+  expect((await ingest(org.member, member)).status).toBe(202);
+  expect((await ingest(org.teamAdmin, teamAdmin)).status).toBe(202);
+  return org;
+}
+
+describe("GET /v1/organizations/:org_id/telemetry/...", () => {
+  it("adds up the organization for an org admin", async () => {
+    const org = await seeded();
+    const overview = await read<{
+      from: string;
+      to: string;
+      totals: Record<string, unknown>;
+      by_harness: { harness: string | null; turns: number }[];
+      by_billing_mode: { billing_mode: string | null; turns: number }[];
+      people_reporting: number;
+    }>(org, org.admin, "overview");
+    expect(overview.status).toBe(200);
+    expect(overview.body.to).toBe(today());
+    expect(overview.body.totals).toEqual({
+      sessions: 4,
+      turns: 2,
+      tokens: { uncached_input: null, cache_read: 50, cache_write: null, output: 110, reasoning: null },
+      cost: { reported_microusd: 300, estimated_microusd: 2000 },
+      unpriced_turns: 0,
+      active_minutes: 1,
+    });
+    expect(overview.body.by_billing_mode.map((row) => [row.billing_mode, row.turns])).toEqual([
+      [null, 0],
+      ["api_key", 1],
+      ["subscription", 1],
+    ]);
+    expect(overview.body.by_harness.map((row) => row.harness)).toEqual(["claude", "codex"]);
+    expect(overview.body.people_reporting).toBe(2);
+  });
+
+  it("lists people by id with their names, and one person's page with plan readings", async () => {
+    const org = await seeded();
+    const people = await read<{ people: { person_id: string; turns: number; name: unknown }[]; next_cursor: unknown }>(
+      org,
+      org.owner,
+      "people",
+    );
+    expect(people.body.people.map((row) => row.person_id)).toEqual([org.member.sub, org.teamAdmin.sub].toSorted());
+    expect(people.body.next_cursor).toBeNull();
+    const first = await read<{ people: unknown[]; next_cursor: string }>(org, org.owner, "people?limit=1");
+    const second = await read<{ people: { person_id: string }[]; next_cursor: unknown }>(
+      org,
+      org.owner,
+      `people?limit=1&cursor=${first.body.next_cursor}`,
+    );
+    expect(first.body.people).toHaveLength(1);
+    expect(second.body.people).toHaveLength(1);
+    expect(second.body.next_cursor).toBeNull();
+
+    const page = await read<{ person: { id: string }; totals: { turns: number }; quota: unknown[] }>(
+      org,
+      org.admin,
+      `people/${org.member.sub}`,
+    );
+    expect(page.status).toBe(200);
+    expect(page.body.person.id).toBe(org.member.sub);
+    expect(page.body.totals.turns).toBe(1);
+    expect(page.body.quota).toEqual([
+      expect.objectContaining({ harness: "claude", window: "5h", used_percent: 61, plan: "max" }),
+    ]);
+    // A member with nothing sent yet reads as zeros; a stranger is not here at all.
+    expect((await read(org, org.admin, `people/${org.owner.sub}`)).status).toBe(200);
+    expect((await read(org, org.admin, "people/user_somebody_else")).status).toBe(404);
+  });
+
+  it("lists sessions newest first, a page at a time, and opens one", async () => {
+    const org = await seeded();
+    const all = await read<{ sessions: { session_id: string; person_id: string; turns: number }[] }>(
+      org,
+      org.admin,
+      "sessions",
+    );
+    expect(all.body.sessions.map((row) => row.session_id)).toEqual(["shared", "s_t1", "shared", "s_m1"]);
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: { body: { sessions: { session_id: string }[]; next_cursor: string | null } } = await read(
+        org,
+        org.admin,
+        `sessions?limit=3${cursor ? `&cursor=${cursor}` : ""}`,
+      );
+      seen.push(...page.body.sessions.map((row) => row.session_id));
+      cursor = page.body.next_cursor;
+    } while (cursor);
+    expect(seen).toEqual(["shared", "s_t1", "shared", "s_m1"]);
+    const mine = await read<{ sessions: { session_id: string }[] }>(org, org.admin, `sessions?person_id=${org.member.sub}`);
+    expect(mine.body.sessions.map((row) => row.session_id)).toEqual(["shared", "s_m1"]);
+
+    const opened = await read<{ session: { turns: number; tokens_total: number; estimated_microusd: number } }>(
+      org,
+      org.admin,
+      "sessions/s_m1",
+    );
+    expect(opened.body.session).toEqual(
+      expect.objectContaining({ turns: 1, tokens_total: 150, estimated_microusd: 2000, has_text: false }),
+    );
+    // Two people hold "shared": without a person it is no answer, with one it is theirs.
+    expect((await read(org, org.admin, "sessions/shared")).status).toBe(404);
+    const theirs = await read<{ session: { person_id: string; harness: string } }>(
+      org,
+      org.admin,
+      `sessions/shared?person_id=${org.member.sub}`,
+    );
+    expect(theirs.body.session).toEqual(expect.objectContaining({ person_id: org.member.sub, harness: "codex" }));
+    expect((await read(org, org.admin, "sessions/nope")).status).toBe(404);
+  });
+
+  it("adds up teams, counting a sub-team's people in its parent, and repositories", async () => {
+    const org = await seeded();
+    const teams = await read<{ teams: { team_id: string; name: string | null; turns: number }[] }>(org, org.admin, "teams");
+    expect(teams.body.teams.map((row) => [row.team_id, row.name, row.turns])).toEqual(
+      [
+        [org.parent, "Parent", 1],
+        [org.sub, "Sub", 1],
+        [org.teamA, "A", 1],
+      ].toSorted((a, b) => String(a[0]).localeCompare(String(b[0]))),
+    );
+    const repos = await read<{ repositories: { repo: string | null; turns: number; sessions: number }[] }>(
+      org,
+      org.admin,
+      "repositories",
+    );
+    expect(repos.body.repositories.map((row) => [row.repo, row.turns])).toEqual([
+      [null, 0],
+      ["acme/api", 1],
+      ["acme/web", 1],
+    ]);
+  });
+
+  it("is the organization admins' alone: everyone else gets 404", async () => {
+    const org = await seeded();
+    const other = await organization();
+    const paths = ["overview", "people", `people/${org.member.sub}`, "sessions", "sessions/s_m1", "teams", "repositories"];
+    for (const path of paths) {
+      for (const who of [org.member, org.teamAdmin, other.owner]) {
+        expect((await read(org, who, path)).status, `${path}`).toBe(404);
+      }
+      expect((await read(org, org.owner, path)).status, path).toBe(200);
+    }
+  });
+
+  it("refuses a malformed range, limit or cursor", async () => {
+    const org = await seeded();
+    const cases: [string, string][] = [
+      ["overview?from=2026-13-01", "query.from: a day as YYYY-MM-DD"],
+      ["overview?from=2026-12-09&to=2026-12-01", "query.from: on or before to"],
+      ["overview?from=2025-01-01&to=2026-12-01", "query.from: at most 366 days up to to"],
+      ["people?limit=0", "query.limit: 1 to 200"],
+      ["people?limit=201", "query.limit: 1 to 200"],
+      ["people?cursor=nope", "query.cursor: not a cursor from this list"],
+      ["overview?person=1", "query: unknown parameter"],
+    ];
+    for (const [path, detail] of cases) {
+      expect(await read(org, org.admin, path), path).toEqual({ status: 400, body: { error: "bad_request", detail } });
+    }
+    const teams = await read<{ next_cursor: string | null }>(org, org.admin, "teams?limit=1");
+    expect(await read(org, org.admin, `people?cursor=${teams.body.next_cursor}`)).toEqual({
+      status: 400,
+      body: { error: "bad_request", detail: "query.cursor: not a cursor from this list" },
+    });
+  });
+});

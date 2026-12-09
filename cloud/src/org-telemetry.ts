@@ -120,6 +120,70 @@ export interface OtherOrganization {
 
 const otherOrganization: OtherOrganization = { refused: "another_organization" };
 
+/** Days in UTC, inclusive, as `YYYY-MM-DD`. */
+export interface DayRange {
+  from: string;
+  to: string;
+}
+
+/** Sums over the rollups. A count is 0 when nothing happened; a sum nobody reported is null. */
+export interface Totals {
+  sessions: number;
+  turns: number;
+  tokens: Record<TokenField, number | null>;
+  cost: { reported_microusd: number | null; estimated_microusd: number | null };
+  unpriced_turns: number;
+  active_minutes: number;
+}
+
+export interface Overview {
+  totals: Totals;
+  by_day: (Totals & { day: string })[];
+  by_harness: (Totals & { harness: string | null })[];
+  by_billing_mode: (Totals & { billing_mode: string | null })[];
+  people_reporting: number;
+}
+
+export interface PersonView {
+  /** Whether this person ever sent anything here, in any range. */
+  known: boolean;
+  totals: Totals;
+  by_day: (Totals & { day: string })[];
+  by_harness: (Totals & { harness: string | null })[];
+  quota: {
+    harness: string | null;
+    window: string;
+    used_percent: number | null;
+    resets_at: string | null;
+    plan: string | null;
+    at: string;
+  }[];
+}
+
+export interface SessionView {
+  person_id: string;
+  session_id: string;
+  harness: string | null;
+  repo: string | null;
+  started_at: string;
+  ended_at: string | null;
+  turns: number;
+  tokens_total: number | null;
+  estimated_microusd: number | null;
+  tool_calls: number;
+  tool_failures: number;
+  denials: number;
+  has_text: boolean;
+}
+
+/** One page of a list, and the key of its last row when there is more. */
+export interface Paged<Row, Key> {
+  rows: Row[];
+  next: Key | null;
+}
+
+export type SessionKey = [startedAt: string, personId: string, sessionId: string];
+
 /** Text longer than this many UTF-8 bytes goes to R2; shorter stays in the row. */
 export const INLINE_TEXT_BYTES = 2048;
 
@@ -312,6 +376,65 @@ function tokensTotal(tokens: Tokens | undefined): number | null {
   return values.length > 0 ? values.reduce((sum, value) => sum + value, 0) : null;
 }
 
+const SUMMED = [
+  ...COUNTERS.map((column) => `SUM(${column}) AS ${column}`),
+  ...SUMS.map((column) => `SUM(${column}) AS ${column}`),
+].join(", ");
+
+type SummedRow = Record<(typeof COUNTERS)[number] | (typeof SUMS)[number], number | null>;
+
+const orNull = (value: unknown): number | null => (typeof value === "number" ? value : null);
+
+function totalsOf(row: Partial<SummedRow> | undefined): Totals {
+  return {
+    sessions: orNull(row?.sessions) ?? 0,
+    turns: orNull(row?.turns) ?? 0,
+    tokens: {
+      uncached_input: orNull(row?.uncached_input),
+      cache_read: orNull(row?.cache_read),
+      cache_write: orNull(row?.cache_write),
+      output: orNull(row?.output),
+      reasoning: orNull(row?.reasoning),
+    },
+    cost: { reported_microusd: orNull(row?.reported_microusd), estimated_microusd: orNull(row?.estimated_microusd) },
+    unpriced_turns: orNull(row?.unpriced_turns) ?? 0,
+    active_minutes: orNull(row?.active_minutes) ?? 0,
+  };
+}
+
+/** A rollup key stored as `''` because the event did not carry it. */
+const keyOrNull = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
+
+/** The first moment after a day, for comparing ISO times against a day range. */
+function dayAfter(day: string): string {
+  return new Date(Date.parse(`${day}T00:00:00.000Z`) + 86_400_000).toISOString();
+}
+
+const SESSION_STARTED = "COALESCE(started_at, first_at)";
+
+type SessionRow = Omit<SessionView, "has_text" | "started_at"> & { started: string; has_text: number };
+
+function sessionView(row: SessionRow): SessionView {
+  return {
+    person_id: row.person_id,
+    session_id: row.session_id,
+    harness: row.harness,
+    repo: row.repo,
+    started_at: row.started,
+    ended_at: row.ended_at,
+    turns: row.turns,
+    tokens_total: row.tokens_total,
+    estimated_microusd: row.estimated_microusd,
+    tool_calls: row.tool_calls,
+    tool_failures: row.tool_failures,
+    denials: row.denials,
+    has_text: row.has_text === 1,
+  };
+}
+
+const SESSION_COLUMNS = `person_id, session_id, harness, repo, ${SESSION_STARTED} AS started, ended_at, turns,
+  tokens_total, estimated_microusd, tool_calls, tool_failures, denials, has_text`;
+
 export class OrgTelemetry extends DurableObject<Env> {
   /** Ingests run one at a time, so the duplicate check, R2 write and insert act as one step. */
   private queue: Promise<unknown> = Promise.resolve();
@@ -501,5 +624,180 @@ export class OrgTelemetry extends DurableObject<Env> {
     const object = await this.env.TELEMETRY_CONTENT.get(row.text_ref);
     if (!object) return null;
     return openBody(await this.contentKey(orgId), row.text_ref, new Uint8Array(await object.arrayBuffer()));
+  }
+
+  // Reads. Aggregates only (#1424 rule 9): no method returns events or text,
+  // and every list is a page.
+
+  private summed<Row>(query: string, ...binds: unknown[]): (Row & SummedRow)[] {
+    return this.ctx.storage.sql.exec<Row & SummedRow>(query, ...binds).toArray();
+  }
+
+  async overview(orgId: string, range: DayRange): Promise<Overview | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const within = "FROM rollup_daily WHERE day BETWEEN ? AND ?";
+    const total = this.summed(`SELECT ${SUMMED} ${within}`, range.from, range.to)[0];
+    const people = this.ctx.storage.sql
+      .exec<{ n: number }>(`SELECT COUNT(DISTINCT person_id) AS n ${within}`, range.from, range.to)
+      .one();
+    return {
+      totals: totalsOf(total),
+      by_day: this.summed<{ day: string }>(`SELECT day, ${SUMMED} ${within} GROUP BY day ORDER BY day`, range.from, range.to)
+        .map((row) => ({ day: row.day, ...totalsOf(row) })),
+      by_harness: this.summed<{ harness: string }>(
+        `SELECT harness, ${SUMMED} ${within} GROUP BY harness ORDER BY harness`,
+        range.from,
+        range.to,
+      ).map((row) => ({ harness: keyOrNull(row.harness), ...totalsOf(row) })),
+      by_billing_mode: this.summed<{ billing_mode: string }>(
+        `SELECT billing_mode, ${SUMMED} ${within} GROUP BY billing_mode ORDER BY billing_mode`,
+        range.from,
+        range.to,
+      ).map((row) => ({ billing_mode: keyOrNull(row.billing_mode), ...totalsOf(row) })),
+      people_reporting: people.n,
+    };
+  }
+
+  /** People with data in the range, by id: a list, never a ranking. */
+  async people(
+    orgId: string,
+    range: DayRange,
+    after: string | null,
+    limit: number,
+  ): Promise<Paged<Totals & { person_id: string }, string> | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const rows = this.summed<{ person_id: string }>(
+      `SELECT person_id, ${SUMMED} FROM rollup_daily
+       WHERE day BETWEEN ? AND ? AND person_id > ?
+       GROUP BY person_id ORDER BY person_id LIMIT ?`,
+      range.from,
+      range.to,
+      after ?? "",
+      limit + 1,
+    );
+    const page = rows.slice(0, limit).map((row) => ({ person_id: row.person_id, ...totalsOf(row) }));
+    return { rows: page, next: rows.length > limit ? (page.at(-1)?.person_id ?? null) : null };
+  }
+
+  async person(orgId: string, range: DayRange, personId: string): Promise<PersonView | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const within = "FROM rollup_daily WHERE person_id = ? AND day BETWEEN ? AND ?";
+    const known = sql.exec("SELECT 1 FROM events WHERE person_id = ? LIMIT 1", personId).toArray().length > 0;
+    return {
+      known,
+      totals: totalsOf(this.summed(`SELECT ${SUMMED} ${within}`, personId, range.from, range.to)[0]),
+      by_day: this.summed<{ day: string }>(
+        `SELECT day, ${SUMMED} ${within} GROUP BY day ORDER BY day`,
+        personId,
+        range.from,
+        range.to,
+      ).map((row) => ({ day: row.day, ...totalsOf(row) })),
+      by_harness: this.summed<{ harness: string }>(
+        `SELECT harness, ${SUMMED} ${within} GROUP BY harness ORDER BY harness`,
+        personId,
+        range.from,
+        range.to,
+      ).map((row) => ({ harness: keyOrNull(row.harness), ...totalsOf(row) })),
+      quota: sql
+        .exec<{ harness: string; window: string; used_percent: number | null; resets_at: string | null; plan: string | null; at: string }>(
+          `SELECT harness, "window", used_percent, resets_at, plan, at FROM quota_latest
+           WHERE person_id = ? ORDER BY harness, "window"`,
+          personId,
+        )
+        .toArray()
+        .map((row) => ({ ...row, harness: keyOrNull(row.harness) })),
+    };
+  }
+
+  /** Sessions started in the range, newest first. */
+  async sessions(
+    orgId: string,
+    range: DayRange,
+    personId: string | null,
+    after: SessionKey | null,
+    limit: number,
+  ): Promise<Paged<SessionView, SessionKey> | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const binds: unknown[] = [`${range.from}T00:00:00.000Z`, dayAfter(range.to)];
+    let where = `${SESSION_STARTED} >= ? AND ${SESSION_STARTED} < ?`;
+    if (personId !== null) {
+      where += " AND person_id = ?";
+      binds.push(personId);
+    }
+    if (after) {
+      where += ` AND (${SESSION_STARTED} < ? OR (${SESSION_STARTED} = ? AND (person_id, session_id) > (?, ?)))`;
+      binds.push(after[0], after[0], after[1], after[2]);
+    }
+    const rows = this.ctx.storage.sql
+      .exec<SessionRow>(
+        `SELECT ${SESSION_COLUMNS} FROM sessions WHERE ${where}
+         ORDER BY ${SESSION_STARTED} DESC, person_id, session_id LIMIT ?`,
+        ...binds,
+        limit + 1,
+      )
+      .toArray();
+    const page = rows.slice(0, limit).map(sessionView);
+    const last = page.at(-1);
+    return { rows: page, next: rows.length > limit && last ? [last.started_at, last.person_id, last.session_id] : null };
+  }
+
+  /** One session. Without a person, an id two people hold is no answer at all. */
+  async session(orgId: string, sessionId: string, personId: string | null): Promise<SessionView | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const rows = this.ctx.storage.sql
+      .exec<SessionRow>(
+        `SELECT ${SESSION_COLUMNS} FROM sessions WHERE session_id = ?${personId === null ? "" : " AND person_id = ?"} LIMIT 2`,
+        ...(personId === null ? [sessionId] : [sessionId, personId]),
+      )
+      .toArray();
+    return rows.length === 1 && rows[0] ? sessionView(rows[0]) : null;
+  }
+
+  /** Teams with data in the range, by id. A team counts everyone in it or in a team inside it. */
+  async teams(
+    orgId: string,
+    range: DayRange,
+    after: string | null,
+    limit: number,
+  ): Promise<Paged<Totals & { team_id: string }, string> | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const rows = this.summed<{ team_id: string }>(
+      `SELECT team_id, ${SUMMED} FROM rollup_team_daily
+       WHERE day BETWEEN ? AND ? AND team_id > ?
+       GROUP BY team_id ORDER BY team_id LIMIT ?`,
+      range.from,
+      range.to,
+      after ?? "",
+      limit + 1,
+    );
+    const page = rows.slice(0, limit).map((row) => ({ team_id: row.team_id, ...totalsOf(row) }));
+    return { rows: page, next: rows.length > limit ? (page.at(-1)?.team_id ?? null) : null };
+  }
+
+  /** Repositories with data in the range, by name; work with no repository first, as null. */
+  async repositories(
+    orgId: string,
+    range: DayRange,
+    after: string | null,
+    limit: number,
+  ): Promise<Paged<Totals & { repo: string | null }, string> | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const rows = this.summed<{ repo: string }>(
+      `SELECT repo, ${SUMMED} FROM rollup_daily
+       WHERE day BETWEEN ? AND ? AND (? IS NULL OR repo > ?)
+       GROUP BY repo ORDER BY repo LIMIT ?`,
+      range.from,
+      range.to,
+      after,
+      after,
+      limit + 1,
+    );
+    const page = rows.slice(0, limit);
+    const last = page.at(-1);
+    return {
+      rows: page.map((row) => ({ repo: keyOrNull(row.repo), ...totalsOf(row) })),
+      next: rows.length > limit && last ? last.repo : null,
+    };
   }
 }
