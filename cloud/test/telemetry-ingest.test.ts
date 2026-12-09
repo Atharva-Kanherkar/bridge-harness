@@ -8,6 +8,7 @@ import { HttpError } from "../src/http";
 import worker from "../src/index";
 import { EVENT_KINDS, type EventKind, type OrgTelemetry, type TelemetryEvent } from "../src/org-telemetry";
 import { filterEvent, parseBatch, parseEvent } from "../src/telemetry-ingest";
+import { encodeCursor } from "../src/telemetry-read";
 import { call, callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
 import { join, manage, orgFixture, type Org, type Person } from "./org-fixture";
 import { WorkosDirectoryFake } from "./workos-fake";
@@ -94,9 +95,9 @@ describe("an event", () => {
       [{ ...base, turn_id: "x".repeat(129) }, "e.turn_id: 1 to 128"],
       [{ ...base, origin: "cloud" }, "e.origin: one of bridge, import, otlp"],
       [{ ...base, harness: "vim" }, "e.harness: one of"],
-      [{ ...base, harness_version: "x".repeat(65) }, "e.harness_version: a string of 1 to 64"],
-      [{ ...base, model: 7 }, "e.model: a string of 1 to 128"],
-      [{ ...base, serving_model: "" }, "e.serving_model: a string of 1 to 128"],
+      [{ ...base, harness_version: "x".repeat(65) }, "e.harness_version: printable text of 1 to 64"],
+      [{ ...base, model: 7 }, "e.model: printable text of 1 to 128"],
+      [{ ...base, serving_model: "" }, "e.serving_model: printable text of 1 to 128"],
       [{ ...base, billing_mode: "free" }, "e.billing_mode: one of"],
       [{ ...base, repo: "acme" }, "e.repo: owner/name"],
       [{ ...base, repo: "acme/api/x" }, "e.repo: owner/name"],
@@ -121,6 +122,65 @@ describe("an event", () => {
       [{ ...base, tokens: null }, "e.tokens: an object with only"],
     ];
     for (const [event, detail] of cases) expect(one(event), detail).toContain(`400 ${detail}`);
+  });
+
+  it("is refused for what only looks right: a day the month lacks, hour 24, dot ids, huge counts, control characters", () => {
+    const base = full("turn.usage");
+    const time = "e.at: an RFC 3339 time";
+    const cases: [Record<string, unknown>, string][] = [
+      [{ ...base, at: "2026-02-31T10:00:00Z" }, time],
+      [{ ...base, at: "2026-04-31T10:00:00Z" }, time],
+      [{ ...base, at: "2026-02-29T10:00:00Z" }, time],
+      [{ ...base, at: "2026-00-10T10:00:00Z" }, time],
+      [{ ...base, at: "2026-12-00T10:00:00Z" }, time],
+      [{ ...base, at: "2026-12-09T24:00:00Z" }, time],
+      [{ ...base, at: "2026-12-09T10:60:00Z" }, time],
+      [{ ...base, at: "2026-12-09T10:00:60Z" }, time],
+      [{ ...base, at: "2026-12-09T10:00:00+24:00" }, time],
+      [{ ...base, at: "2026-12-09T10:00:00+05:60" }, time],
+      [{ ...base, quota: { resets_at: "9999-12-31T23:59:59-23:59" } }, "e.quota.resets_at: an RFC 3339 time"],
+      [{ ...base, quota: { resets_at: "0000-01-01T00:00:00+00:01" } }, "e.quota.resets_at: an RFC 3339 time"],
+      [{ ...base, session_id: "." }, "e.session_id: 1 to 128"],
+      [{ ...base, session_id: ".." }, "e.session_id: 1 to 128"],
+      [{ ...base, turn_id: ".." }, "e.turn_id: 1 to 128"],
+      [{ ...base, device_id: "." }, "e.device_id: 1 to 128"],
+      [{ ...base, repo: "../.." }, "e.repo: owner/name"],
+      [{ ...base, repo: "./." }, "e.repo: owner/name"],
+      [{ ...base, repo: "acme/.." }, "e.repo: owner/name"],
+      [{ ...base, pr: { repo: "../api" } }, "e.pr.repo: owner/name"],
+      [{ ...base, tokens: { output: 1_000_000_000_001 } }, "e.tokens.output: a whole number from 0 to 1000000000000"],
+      [{ ...base, tokens: { cache_read: Number.MAX_SAFE_INTEGER } }, "e.tokens.cache_read: a whole number"],
+      [{ ...base, cost: { reported_microusd: 1e13 } }, "e.cost.reported_microusd: a whole number"],
+      [{ ...base, tool: { duration_ms: 1e13 } }, "e.tool.duration_ms: a whole number"],
+      [{ ...base, pr: { number: 1e13 } }, "e.pr.number: a whole number"],
+      [{ ...base, model: "  \u0000\u001b[31mred\r\n" }, "e.model: printable text"],
+      [{ ...base, model: "   " }, "e.model: printable text"],
+      [{ ...base, harness_version: "2.1\n" }, "e.harness_version: printable text"],
+      [{ ...base, serving_model: "x\u007f" }, "e.serving_model: printable text"],
+      [{ ...base, cost: { price_source: "\t" } }, "e.cost.price_source: printable text"],
+      [{ ...base, quota: { plan: "max\u0000" } }, "e.quota.plan: printable text"],
+      [{ ...base, tool: { name: "\u0000\n" } }, "e.tool.name: printable text"],
+      [{ ...base, tool: { mcp_server: " " } }, "e.tool.mcp_server: printable text"],
+      [{ ...base, tool: { error_class: "a\rb" } }, "e.tool.error_class: printable text"],
+      [{ ...base, approval: { tool: "\u001b" } }, "e.approval.tool: printable text"],
+      [{ ...base, pr: { state: "open\n" } }, "e.pr.state: printable text"],
+    ];
+    for (const [event, detail] of cases) expect(one(event), JSON.stringify(event.at ?? detail)).toContain(`400 ${detail}`);
+  });
+
+  it("is accepted at the edges of what is real", () => {
+    const base = full("turn.usage");
+    const edges: Record<string, unknown>[] = [
+      { ...base, at: "2026-02-28T23:59:59Z" },
+      { ...base, at: "2025-12-31T23:59:59.999999999+23:59" },
+      { ...base, quota: { resets_at: "2028-02-29T00:00:00Z" } },
+      { ...base, quota: { resets_at: "9999-12-31T23:59:59Z" } },
+      { ...base, quota: { resets_at: "0000-01-01T00:00:00Z" } },
+      { ...base, repo: "acme/.github", session_id: "claude:session:42", turn_id: "a.b" },
+      { ...base, tokens: { output: 1_000_000_000_000 }, cost: { estimated_microusd: 1_000_000_000_000 } },
+      { ...base, model: "claude opus é", text: "" },
+    ];
+    for (const event of edges) expect(one(event), JSON.stringify(event)).toBe("accepted");
   });
 
   it("counts, and does not keep, person_id, org_id, unknown keys and another device's id", () => {
@@ -228,6 +288,9 @@ function fresh(kind: EventKind, overrides: Record<string, unknown> = {}): Record
   };
 }
 
+/** 65 replies whose text is long enough for R2: one more than a batch may keep. */
+const longReplies = () => Array.from({ length: 65 }, () => fresh("reply", { text: "r".repeat(2049) }));
+
 const ingest = (who: Person, events: unknown[], extra: Record<string, unknown> = {}) =>
   callJson<{ accepted?: number; duplicates?: number; dropped_fields?: number; error?: string }>("/v1/telemetry:ingest", {
     method: "POST",
@@ -309,8 +372,26 @@ describe("POST /v1/telemetry:ingest", () => {
       { kind: "prompt", text_inline: null, text_ref: null, tool: null, level: 1 },
       { kind: "tool.completed", text_inline: null, text_ref: null, tool: null, level: 1 },
     ]);
+    // Tool counts are Activity: a level 1 session shows none, not a call that never failed.
     const stored = await rows(org.id, "SELECT tool_calls, tool_failures, has_text FROM sessions");
-    expect(stored).toEqual([{ tool_calls: 1, tool_failures: 0, has_text: 0 }]);
+    expect(stored).toEqual([{ tool_calls: 0, tool_failures: 0, has_text: 0 }]);
+  });
+
+  it("counts tools only where the scope keeps them, and text only when there is some", async () => {
+    const org = await organization();
+    await setLevel(org, 4, { telemetry_scope: { repositories: ["acme/*"] } });
+    await manage(org.member, org.id);
+    const failed = { name: "Bash", success: false };
+    const answer = await ingest(org.member, [
+      fresh("tool.completed", { session_id: "inside", tool: failed }),
+      fresh("tool.completed", { session_id: "outside", repo: "personal/secret", tool: failed }),
+      fresh("prompt", { session_id: "outside", repo: "acme/api", text: "" }),
+    ]);
+    expect(answer).toEqual({ status: 202, body: { accepted: 3, duplicates: 0, dropped_fields: 1 } });
+    expect(await rows(org.id, "SELECT session_id, tool_calls, tool_failures, has_text FROM sessions ORDER BY session_id")).toEqual([
+      { session_id: "inside", tool_calls: 1, tool_failures: 1, has_text: 0 },
+      { session_id: "outside", tool_calls: 0, tool_failures: 0, has_text: 0 },
+    ]);
   });
 
   it("keeps prompts at level 3 and stores the same batch only once", async () => {
@@ -377,6 +458,23 @@ describe("POST /v1/telemetry:ingest", () => {
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: "telemetry_content_unavailable" });
     expect(await rows(org.id, "SELECT * FROM events")).toEqual([]);
+  });
+
+  it("keeps at most 64 long texts from one batch, counted after the level filter", async () => {
+    const org = await organization();
+    await setLevel(org, 4);
+    await manage(org.member, org.id);
+    expect(await ingest(org.member, longReplies())).toEqual({
+      status: 400,
+      body: { error: "bad_request", detail: "body.events: at most 64 texts over 2048 bytes in one batch" },
+    });
+    expect(await rows(org.id, "SELECT * FROM events")).toEqual([]);
+    expect((await ingest(org.member, longReplies().slice(1))).status).toBe(202);
+    await setLevel(org, 1);
+    expect(await ingest(org.member, longReplies())).toEqual({
+      status: 202,
+      body: { accepted: 65, duplicates: 0, dropped_fields: 65 },
+    });
   });
 
   it("refuses a body over 1 MiB and a bad batch before reading the directory", async () => {
@@ -582,7 +680,14 @@ describe("GET /v1/organizations/:org_id/telemetry/...", () => {
   it("refuses a malformed range, limit or cursor", async () => {
     const org = await seeded();
     const cases: [string, string][] = [
-      ["overview?from=2026-13-01", "query.from: a day as YYYY-MM-DD"],
+      ["overview?from=2026-13-01", "query.from: a day as YYYY-MM-DD, 1970-01-01 or later"],
+      ["overview?to=0000-01-01", "query.to: a day as YYYY-MM-DD, 1970-01-01 or later"],
+      ["overview?to=0000-01-29", "query.to: a day as YYYY-MM-DD, 1970-01-01 or later"],
+      ["overview?to=1969-12-31", "query.to: a day as YYYY-MM-DD, 1970-01-01 or later"],
+      ["overview?to=10000-01-01", "query.to: a day as YYYY-MM-DD, 1970-01-01 or later"],
+      [`sessions?cursor=${encodeCursor("sessions", ["not-a-date", "a", "b"])}`, "query.cursor: not a cursor from this list"],
+      [`sessions?cursor=${encodeCursor("sessions", ["2026-12-09T10:00:00.000Z", "a b", "s"])}`, "query.cursor: not a cursor from this list"],
+      [`people?cursor=${encodeCursor("people", "has space")}`, "query.cursor: not a cursor from this list"],
       ["overview?from=2026-12-09&to=2026-12-01", "query.from: on or before to"],
       ["overview?from=2025-01-01&to=2026-12-01", "query.from: at most 366 days up to to"],
       ["people?limit=0", "query.limit: 1 to 200"],
@@ -598,5 +703,45 @@ describe("GET /v1/organizations/:org_id/telemetry/...", () => {
       status: 400,
       body: { error: "bad_request", detail: "query.cursor: not a cursor from this list" },
     });
+    // A good cursor with what `atob` would also take: padding, '+', '/', a space.
+    const people = await read<{ next_cursor: string }>(org, org.admin, "people?limit=1");
+    expect(people.body.next_cursor).toMatch(/^[A-Za-z0-9_-]+$/);
+    for (const damaged of [`${people.body.next_cursor}=`, `${people.body.next_cursor}%20`, `+${people.body.next_cursor}`, `/${people.body.next_cursor}`]) {
+      expect((await read(org, org.admin, `people?limit=1&cursor=${damaged}`)).status, damaged).toBe(400);
+    }
+    const last = await read(org, org.admin, "overview?from=9999-12-01&to=9999-12-31");
+    expect(last.status).toBe(200);
+  });
+
+  it("needs a registered device on every path", async () => {
+    const org = await seeded();
+    const paths = ["overview", "people", `people/${org.member.sub}`, "sessions", "sessions/s_m1", "teams", "repositories"];
+    for (const path of paths) {
+      const answer = await callJson(`/v1/organizations/${org.id}/telemetry/${path}`, {
+        token: org.admin.token,
+        device: "device_never_registered",
+      });
+      expect(answer, path).toEqual({ status: 403, body: { error: "device_not_registered" } });
+    }
+  });
+
+  it("reads person and session ids percent-encoded, as a client's encodeURIComponent writes them", async () => {
+    const org = await organization();
+    await setLevel(org, 2);
+    const sso = await person("auth0|member:a");
+    await join(org, sso, org.ownerId);
+    await manage(sso, org.id);
+    expect(sso.sub).toContain("|");
+    expect((await ingest(sso, [fresh("session.started", { session_id: "claude:session:42" })])).status).toBe(202);
+    const page = await read<{ person: { id: string } }>(org, org.admin, `people/${encodeURIComponent(sso.sub)}`);
+    expect(page.status).toBe(200);
+    expect(page.body.person.id).toBe(sso.sub);
+    const session = await read<{ session: { session_id: string } }>(org, org.admin, `sessions/${encodeURIComponent("claude:session:42")}`);
+    expect(session.status).toBe(200);
+    expect(session.body.session.session_id).toBe("claude:session:42");
+    expect((await read(org, org.admin, "sessions/claude:session:42")).status).toBe(200);
+    for (const bad of ["people/%E0%A4%A", "sessions/%E0%A4%A", "sessions/%2e%2e", "people/%2e%2e"]) {
+      expect((await read(org, org.admin, bad)).status, bad).toBe(404);
+    }
   });
 });

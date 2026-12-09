@@ -88,7 +88,7 @@ function randomEvent(rng: Random, n: number): TelemetryEvent {
   if (kind === "approval.decided" && rng.chance(0.8)) {
     event.approval = { decision: rng.pick(["allow", "deny", "auto"] as const), tool: "Bash" };
   }
-  if ((kind === "prompt" || kind === "reply") && rng.chance(0.7)) event.text = `text ${n}`;
+  if ((kind === "prompt" || kind === "reply") && rng.chance(0.7)) event.text = rng.chance(0.1) ? "" : `text ${n}`;
   return event;
 }
 
@@ -167,10 +167,10 @@ const PAIRS: [string, string][] = [
        SUM(kind = 'turn.usage') AS turns,
        SUM(CASE WHEN kind = 'turn.usage' THEN ${TOKEN_TOTAL} END) AS tokens_total,
        SUM(CASE WHEN kind = 'turn.usage' THEN json_extract(cost, '$.estimated_microusd') END) AS estimated_microusd,
-       SUM(kind = 'tool.completed') AS tool_calls,
+       SUM(kind = 'tool.completed' AND tool IS NOT NULL) AS tool_calls,
        COALESCE(SUM(kind = 'tool.completed' AND json_extract(tool, '$.success') = 0), 0) AS tool_failures,
        COALESCE(SUM(kind = 'approval.decided' AND json_extract(approval, '$.decision') = 'deny'), 0) AS denials,
-       MAX(text_inline IS NOT NULL OR text_ref IS NOT NULL) AS has_text
+       MAX(COALESCE(text_inline, '') != '' OR text_ref IS NOT NULL) AS has_text
      FROM events AS e WHERE session_id IS NOT NULL GROUP BY person_id, session_id ORDER BY 1, 2`,
   ],
 ];
@@ -349,6 +349,30 @@ describe("long bodies", () => {
     expect(await storeOf(orgId).readText(orgId, eventId(1))).toBeNull();
   });
 
+  it("read as nothing, and make no key, once the key is gone or the secret does not open it", async () => {
+    const orgId = newOrg();
+    const event: TelemetryEvent = { event_id: eventId(1), kind: "reply", at: "2026-12-03T09:00:00.000Z", text: "q".repeat(3000) };
+    await storeOf(orgId).ingest(source(orgId), [event]);
+    const otherSecret = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+    for (const secret of [undefined, otherSecret, env.TELEMETRY_CONTENT_KEY]) {
+      const read = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry) => {
+        // A fresh start under this secret: nothing cached from before.
+        Reflect.set(instance, "dataKey", null);
+        Reflect.set(instance, "env", { ...env, TELEMETRY_CONTENT_KEY: secret });
+        return instance.readText(orgId, eventId(1));
+      });
+      expect(read, secret === undefined ? "no secret" : secret).toBe(secret === env.TELEMETRY_CONTENT_KEY ? event.text : null);
+    }
+    // Deleting the key shreds every body (#1436); reading must not make a new one.
+    const shredded = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry, state) => {
+      Reflect.set(instance, "dataKey", null);
+      state.storage.kv.delete("content_key");
+      const text = await instance.readText(orgId, eventId(1));
+      return { text, key: state.storage.kv.get("content_key") ?? null };
+    });
+    expect(shredded).toEqual({ text: null, key: null });
+  });
+
   it(`stay in the row up to ${INLINE_TEXT_BYTES} bytes`, async () => {
     const orgId = newOrg();
     const text = "z".repeat(INLINE_TEXT_BYTES);
@@ -421,6 +445,47 @@ describe("reads", () => {
     } while (after !== null);
     expect(sizes).toEqual([50, 50, 20]);
     expect(seen).toEqual(people);
+  });
+
+  it("still add up when a sum passes the 64-bit integer range", async () => {
+    const orgId = newOrg();
+    // The Worker caps each count at 10^12. The store trusts its caller, so go
+    // past that: 1100 rows of 2^53 - 1 add up past 2^63, where SUM() throws.
+    const events: TelemetryEvent[] = Array.from({ length: 1100 }, (_, index) => ({
+      event_id: eventId(index + 1),
+      kind: "turn.usage",
+      at: "2026-12-03T09:00:00.000Z",
+      model: `model_${index}`,
+      repo: "acme/api",
+      tokens: { output: Number.MAX_SAFE_INTEGER },
+    }));
+    await storeOf(orgId).ingest(source(orgId, "user_a", ["team_1"]), events);
+    const store = storeOf(orgId);
+    const range = { from: "2026-12-01", to: "2026-12-31" };
+    const answers = [
+      await store.overview(orgId, range),
+      await store.person(orgId, range, "user_a"),
+      await store.people(orgId, range, null, 10),
+      await store.teams(orgId, range, null, 10),
+      await store.repositories(orgId, range, null, 10),
+    ];
+    for (const answer of answers) {
+      if ("refused" in answer) throw new Error("refused");
+      const totals = "rows" in answer ? answer.rows[0] : answer.totals;
+      expect(totals?.turns).toBe(1100);
+      expect(totals?.tokens.output).toBeGreaterThan(2 ** 63);
+      expect(totals?.tokens.reasoning).toBeNull();
+    }
+  });
+
+  it("find a session that started on the last day a range can name", async () => {
+    const orgId = newOrg();
+    await storeOf(orgId).ingest(source(orgId), [
+      { event_id: eventId(1), kind: "session.started", at: "9999-12-31T23:59:59.999Z", session_id: "last" },
+    ]);
+    const page = await storeOf(orgId).sessions(orgId, { from: "9999-12-01", to: "9999-12-31" }, null, null, 10);
+    if ("refused" in page) throw new Error("refused");
+    expect(page.rows.map((row) => row.session_id)).toEqual(["last"]);
   });
 
   it("take under 1 KiB of storage per event for a typical Usage day, the README's figure", async () => {

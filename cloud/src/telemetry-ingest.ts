@@ -32,6 +32,10 @@ export const INGEST_LIMITS = {
   maxTextBytes: 16 * 1024,
   maxAheadMs: 24 * 60 * 60 * 1000,
   maxAgeMs: 730 * 24 * 60 * 60 * 1000,
+  /** Any token, cost, duration or number: far past any real turn, and small enough that one turn's token total stays exact. */
+  maxCount: 1_000_000_000_000,
+  /** Texts long enough for R2 that one batch may keep, so one batch holds the store briefly. */
+  maxLongTexts: 64,
 } as const;
 
 const EVENT_KEYS = new Set([
@@ -59,8 +63,10 @@ const EVENT_KEYS = new Set([
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BRIDGE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
-const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
-const REPO = /^[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}$/;
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))$/;
+const REPO = /^([A-Za-z0-9._-]{1,100})\/([A-Za-z0-9._-]{1,100})$/;
+/** A path segment a URL would resolve away. */
+const isDotSegment = (value: string) => value === "." || value === "..";
 
 const ORIGINS = ["bridge", "import", "otlp"] as const;
 const HARNESSES = ["claude", "codex", "opencode", "cursor", "pi", "grok", "antigravity", "gemini", "other"] as const;
@@ -75,9 +81,18 @@ const isObject = (value: unknown): value is Fields =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const utf8Bytes = (text: string) => new TextEncoder().encode(text).byteLength;
 
+/** Printable: no control character, and not blank. */
+function printable(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  return value.trim().length > 0;
+}
+
 function shortText(value: unknown, where: string, max: number): string {
-  if (typeof value !== "string" || value.length === 0 || value.length > max) {
-    throw badRequest(`${where}: a string of 1 to ${max} characters`);
+  if (typeof value !== "string" || value.length === 0 || value.length > max || !printable(value)) {
+    throw badRequest(`${where}: printable text of 1 to ${max} characters`);
   }
   return value;
 }
@@ -90,29 +105,60 @@ function oneOf<T extends string>(value: unknown, where: string, options: readonl
 }
 
 function count(value: unknown, where: string): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-    throw badRequest(`${where}: a whole number, 0 or more`);
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > INGEST_LIMITS.maxCount) {
+    throw badRequest(`${where}: a whole number from 0 to ${INGEST_LIMITS.maxCount}`);
   }
   return value;
 }
 
 function bridgeId(value: unknown, where: string): string {
-  if (typeof value !== "string" || !BRIDGE_ID.test(value)) {
-    throw badRequest(`${where}: 1 to 128 of letters, digits, '.', '_', ':' or '-'`);
+  if (typeof value !== "string" || !BRIDGE_ID.test(value) || isDotSegment(value)) {
+    throw badRequest(`${where}: 1 to 128 of letters, digits, '.', '_', ':' or '-', not '.' or '..'`);
   }
   return value;
 }
 
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+function daysIn(year: number, month: number): number {
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  return month === 2 && leap ? 29 : (DAYS_IN_MONTH[month - 1] ?? 0);
+}
+
+/** Whether the written date, time and offset exist: `Date.parse` rolls 2026-02-31 over to March. */
+function realMoment(match: RegExpExecArray): boolean {
+  const part = (index: number) => Number(match[index] ?? 0);
+  const month = part(2);
+  const day = part(3);
+  return (
+    month >= 1 &&
+    month <= 12 &&
+    day >= 1 &&
+    day <= daysIn(part(1), month) &&
+    part(4) <= 23 &&
+    part(5) <= 59 &&
+    part(6) <= 59 &&
+    part(7) <= 23 &&
+    part(8) <= 59
+  );
+}
+
 /** An RFC 3339 moment as ISO 8601 UTC, so a day or hour is a prefix of it. */
 function moment(value: unknown, where: string): { iso: string; ms: number } {
-  const ms = typeof value === "string" && RFC3339.test(value) ? Date.parse(value) : Number.NaN;
-  if (!Number.isFinite(ms)) throw badRequest(`${where}: an RFC 3339 time such as 2026-12-09T10:00:00Z`);
-  return { iso: new Date(ms).toISOString(), ms };
+  const match = typeof value === "string" ? RFC3339.exec(value) : null;
+  const ms = match && realMoment(match) ? Date.parse(match[0]) : Number.NaN;
+  const iso = Number.isFinite(ms) ? new Date(ms).toISOString() : "";
+  // An offset can carry 0000-01-01 or 9999-12-31 past a 4-digit UTC year.
+  if (!/^\d{4}-/.test(iso)) throw badRequest(`${where}: an RFC 3339 time such as 2026-12-09T10:00:00Z`);
+  return { iso, ms };
 }
 
 function repository(value: unknown, where: string): string {
-  if (typeof value !== "string" || !REPO.test(value)) throw badRequest(`${where}: owner/name from the git remote`);
-  return value.toLowerCase();
+  const match = typeof value === "string" ? REPO.exec(value) : null;
+  if (!match || match.slice(1).some((part) => part === undefined || isDotSegment(part))) {
+    throw badRequest(`${where}: owner/name from the git remote`);
+  }
+  return match[0].toLowerCase();
 }
 
 /** A nested object whose every key is one of `keys`. */
@@ -311,8 +357,11 @@ export async function ingestTelemetryHandler(ctx: Context): Promise<Response> {
     dropped += filtered.dropped;
     return filtered.event;
   });
-  const needsKey = events.some((event) => event.text !== undefined && utf8Bytes(event.text) > INLINE_TEXT_BYTES);
-  if (needsKey && !wrappingKeyBytes(ctx.env.TELEMETRY_CONTENT_KEY)) {
+  const longTexts = events.filter((event) => event.text !== undefined && utf8Bytes(event.text) > INLINE_TEXT_BYTES).length;
+  if (longTexts > INGEST_LIMITS.maxLongTexts) {
+    throw badRequest(`body.events: at most ${INGEST_LIMITS.maxLongTexts} texts over ${INLINE_TEXT_BYTES} bytes in one batch`);
+  }
+  if (longTexts > 0 && !wrappingKeyBytes(ctx.env.TELEMETRY_CONTENT_KEY)) {
     throw new HttpError(503, "telemetry_content_unavailable");
   }
 

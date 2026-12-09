@@ -186,6 +186,8 @@ export type SessionKey = [startedAt: string, personId: string, sessionId: string
 
 /** Text longer than this many UTF-8 bytes goes to R2; shorter stays in the row. */
 export const INLINE_TEXT_BYTES = 2048;
+/** R2 writes in flight at once while a batch holds the store. */
+const R2_PUTS_AT_ONCE = 8;
 
 const COUNTERS = ["sessions", "turns", "unpriced_turns", "active_minutes"] as const;
 /** Sums that stay NULL (unknown) until some event reports them: never a made-up 0. */
@@ -376,9 +378,14 @@ function tokensTotal(tokens: Tokens | undefined): number | null {
   return values.length > 0 ? values.reduce((sum, value) => sum + value, 0) : null;
 }
 
+/**
+ * `TOTAL()` adds in floating point and never fails, where `SUM()` throws once
+ * a sum passes 2^63 and would fail every read of the range. A column nobody
+ * reported still reads as null.
+ */
 const SUMMED = [
-  ...COUNTERS.map((column) => `SUM(${column}) AS ${column}`),
-  ...SUMS.map((column) => `SUM(${column}) AS ${column}`),
+  ...COUNTERS.map((column) => `TOTAL(${column}) AS ${column}`),
+  ...SUMS.map((column) => `CASE WHEN COUNT(${column}) = 0 THEN NULL ELSE TOTAL(${column}) END AS ${column}`),
 ].join(", ");
 
 type SummedRow = Record<(typeof COUNTERS)[number] | (typeof SUMS)[number], number | null>;
@@ -404,11 +411,6 @@ function totalsOf(row: Partial<SummedRow> | undefined): Totals {
 
 /** A rollup key stored as `''` because the event did not carry it. */
 const keyOrNull = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
-
-/** The first moment after a day, for comparing ISO times against a day range. */
-function dayAfter(day: string): string {
-  return new Date(Date.parse(`${day}T00:00:00.000Z`) + 86_400_000).toISOString();
-}
 
 const SESSION_STARTED = "COALESCE(started_at, first_at)";
 
@@ -459,9 +461,26 @@ export class OrgTelemetry extends DurableObject<Env> {
     return owner === undefined || owner === orgId;
   }
 
-  /** The organization's data key, made on first use. Throws when the secret is missing. */
-  private async contentKey(orgId: string): Promise<CryptoKey> {
+  /**
+   * The organization's stored data key, or null when there is none (never
+   * made, or deleted to shred every body), the secret is unset, or the secret
+   * does not unwrap it. Never makes or stores a key.
+   */
+  private async storedContentKey(orgId: string): Promise<CryptoKey | null> {
     if (this.dataKey) return this.dataKey;
+    const wrapping = wrappingKeyBytes(this.env.TELEMETRY_CONTENT_KEY);
+    const stored = this.ctx.storage.kv.get<WrappedKey>(DATA_KEY);
+    if (!wrapping || !stored) return null;
+    try {
+      this.dataKey = await unwrapKey(wrapping, orgId, stored);
+    } catch {
+      return null;
+    }
+    return this.dataKey;
+  }
+
+  /** The organization's data key, made on first write. Throws when the secret is missing or wrong. */
+  private async contentKey(orgId: string): Promise<CryptoKey> {
     const wrapping = wrappingKeyBytes(this.env.TELEMETRY_CONTENT_KEY);
     if (!wrapping) throw new Error("telemetry_content_unavailable");
     const kv = this.ctx.storage.kv;
@@ -470,10 +489,9 @@ export class OrgTelemetry extends DurableObject<Env> {
       // Two first uses can both make one; the first stored wins.
       if (kv.get<WrappedKey>(DATA_KEY) === undefined) kv.put(DATA_KEY, made);
     }
-    const stored = kv.get<WrappedKey>(DATA_KEY);
-    if (!stored) throw new Error("telemetry_content_unavailable");
-    this.dataKey = await unwrapKey(wrapping, orgId, stored);
-    return this.dataKey;
+    const key = await this.storedContentKey(orgId);
+    if (!key) throw new Error("telemetry_content_unavailable");
+    return key;
   }
 
   private stored(eventId: string): boolean {
@@ -496,12 +514,20 @@ export class OrgTelemetry extends DurableObject<Env> {
         return !this.stored(event.event_id);
       });
       const refs = new Map<string, string>();
-      for (const event of fresh) {
-        if (event.text === undefined || textBytes(event.text) <= INLINE_TEXT_BYTES) continue;
-        const key = contentObjectKey(source.orgId, event);
-        const body = await sealBody(await this.contentKey(source.orgId), key, event.text);
-        await this.env.TELEMETRY_CONTENT.put(key, body);
-        refs.set(event.event_id, key);
+      const long = fresh.flatMap((event) =>
+        event.text !== undefined && textBytes(event.text) > INLINE_TEXT_BYTES ? [{ event, text: event.text }] : [],
+      );
+      if (long.length > 0) {
+        const dataKey = await this.contentKey(source.orgId);
+        for (let start = 0; start < long.length; start += R2_PUTS_AT_ONCE) {
+          await Promise.all(
+            long.slice(start, start + R2_PUTS_AT_ONCE).map(async ({ event, text }) => {
+              const key = contentObjectKey(source.orgId, event);
+              await this.env.TELEMETRY_CONTENT.put(key, await sealBody(dataKey, key, text));
+              refs.set(event.event_id, key);
+            }),
+          );
+        }
       }
       let accepted = 0;
       this.ctx.storage.transactionSync(() => {
@@ -598,10 +624,11 @@ export class OrgTelemetry extends DurableObject<Env> {
         turn ? 1 : 0,
         turn ? tokensTotal(event.tokens) : null,
         turn ? (event.cost?.estimated_microusd ?? null) : null,
-        event.kind === "tool.completed" ? 1 : 0,
+        // The level filter removes `tool` where tool activity is not allowed.
+        event.kind === "tool.completed" && event.tool !== undefined ? 1 : 0,
         event.kind === "tool.completed" && event.tool?.success === false ? 1 : 0,
         event.kind === "approval.decided" && event.approval?.decision === "deny" ? 1 : 0,
-        event.text !== undefined ? 1 : 0,
+        event.text !== undefined && event.text.length > 0 ? 1 : 0,
       );
     }
   }
@@ -623,7 +650,9 @@ export class OrgTelemetry extends DurableObject<Env> {
     if (row.text_ref === null) return row.text_inline;
     const object = await this.env.TELEMETRY_CONTENT.get(row.text_ref);
     if (!object) return null;
-    return openBody(await this.contentKey(orgId), row.text_ref, new Uint8Array(await object.arrayBuffer()));
+    const key = await this.storedContentKey(orgId);
+    if (!key) return null;
+    return openBody(key, row.text_ref, new Uint8Array(await object.arrayBuffer()));
   }
 
   // Reads. Aggregates only (#1424 rule 9): no method returns events or text,
@@ -719,8 +748,9 @@ export class OrgTelemetry extends DurableObject<Env> {
     limit: number,
   ): Promise<Paged<SessionView, SessionKey> | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
-    const binds: unknown[] = [`${range.from}T00:00:00.000Z`, dayAfter(range.to)];
-    let where = `${SESSION_STARTED} >= ? AND ${SESSION_STARTED} < ?`;
+    // Every stored time is `toISOString` with milliseconds, so the day's last one is .999.
+    const binds: unknown[] = [`${range.from}T00:00:00.000Z`, `${range.to}T23:59:59.999Z`];
+    let where = `${SESSION_STARTED} BETWEEN ? AND ?`;
     if (personId !== null) {
       where += " AND person_id = ?";
       binds.push(personId);

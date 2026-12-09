@@ -23,9 +23,10 @@ const DAY_MS = 86_400_000;
 const dayMs = (day: string) => Date.parse(`${day}T00:00:00.000Z`);
 const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
+/** A real day from 1970 on. Earlier days hold no telemetry, and counting a default range back from year 0000 leaves ISO's 4-digit years. */
 function parseDay(raw: string, name: string): string {
-  if (!DAY.test(raw) || !Number.isFinite(dayMs(raw)) || dayOf(dayMs(raw)) !== raw) {
-    throw badRequest(`query.${name}: a day as YYYY-MM-DD`);
+  if (!DAY.test(raw) || raw < "1970-01-01" || !Number.isFinite(dayMs(raw)) || dayOf(dayMs(raw)) !== raw) {
+    throw badRequest(`query.${name}: a day as YYYY-MM-DD, 1970-01-01 or later`);
   }
   return raw;
 }
@@ -57,6 +58,8 @@ function toBase64Url(text: string): string {
 }
 
 function fromBase64Url(text: string): string | null {
+  // `atob` also takes '+', '/', '=' and spaces; a cursor this API wrote has none of them.
+  if (!/^[A-Za-z0-9_-]*$/.test(text)) return null;
   try {
     const binary = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
@@ -87,9 +90,28 @@ export function decodeCursor<Key>(raw: string | undefined, list: string, valid: 
   return cursor.key;
 }
 
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
 const isText = (key: unknown): key is string => typeof key === "string" && key.length <= 512;
+const isPersonKey = (key: unknown): key is string => typeof key === "string" && PERSON_ID.test(key);
+/** A session cursor's key: the stored start time, person id and session id of the last row. */
 const isSessionKey = (key: unknown): key is SessionKey =>
-  Array.isArray(key) && key.length === 3 && key.every((part) => typeof part === "string" && part.length <= 512);
+  Array.isArray(key) &&
+  key.length === 3 &&
+  typeof key[0] === "string" &&
+  ISO_TIME.test(key[0]) &&
+  isPersonKey(key[1]) &&
+  typeof key[2] === "string" &&
+  SESSION_ID.test(key[2]);
+
+/** A path id percent-decoded, as a client's `encodeURIComponent` wrote it; null when it does not decode. */
+function pathId(ctx: Context): string | null {
+  try {
+    return decodeURIComponent(ctx.params[1] ?? "");
+  } catch {
+    return null;
+  }
+}
 
 function answered<R extends object | null>(result: R): Exclude<R, OtherOrganization> {
   if (result !== null && "refused" in result) {
@@ -157,7 +179,7 @@ export async function telemetryPeopleHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["from", "to", "limit", "cursor"]);
   const range = parseRange(query, ctx.now);
   const limit = parseLimit(query);
-  const after = decodeCursor(query.get("cursor"), "people", isText);
+  const after = decodeCursor(query.get("cursor"), "people", isPersonKey);
   const { orgId, store } = await orgStore(ctx);
   const page = answered(await store.people(orgId, range, after, limit));
   const names = await peopleNames(ctx.env.DB, page.rows.map((row) => row.person_id));
@@ -175,9 +197,9 @@ export async function telemetryPeopleHandler(ctx: Context): Promise<Response> {
 export async function telemetryPersonHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["from", "to"]);
   const range = parseRange(query, ctx.now);
-  const personId = ctx.params[1] ?? "";
+  const personId = pathId(ctx);
   const { orgId, store } = await orgStore(ctx);
-  if (!PERSON_ID.test(personId)) throw notFound();
+  if (personId === null || !PERSON_ID.test(personId)) throw notFound();
   const { known, ...view } = answered(await store.person(orgId, range, personId));
   if (!known && !(await isOrgMember(ctx.env.DB, orgId, personId))) throw notFound();
   const names = await peopleNames(ctx.env.DB, [personId]);
@@ -208,9 +230,9 @@ export async function telemetrySessionHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["person_id"]);
   const personId = query.get("person_id") ?? null;
   if (personId !== null && !PERSON_ID.test(personId)) throw badRequest("query.person_id: malformed");
-  const sessionId = ctx.params[1] ?? "";
+  const sessionId = pathId(ctx);
   const { orgId, store } = await orgStore(ctx);
-  if (!SESSION_ID.test(sessionId)) throw notFound();
+  if (sessionId === null || !SESSION_ID.test(sessionId)) throw notFound();
   const session = answered(await store.session(orgId, sessionId, personId));
   if (!session) throw notFound();
   return json(200, { session });
