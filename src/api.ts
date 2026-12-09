@@ -4981,7 +4981,7 @@ export const bridgeApi = {
         role: "assistant",
         title: revision > 1 ? `Revising plan (v${revision})` : "Drafting plan",
         status: "planning",
-        text: revision > 1 ? "Revising plan from your feedback (read-only)…" : "Reading repository files to write a tailored plan (read-only)…",
+        text: revision > 1 ? "Revising plan from your feedback (read-only)" : "Reading repository files to write a tailored plan (read-only)",
         data: { planId, revision, executionMode, goal, ...(prev ? { previousPlanId: prev.planId, feedback: trimmed } : {}) },
       });
       appendAgent(sessionId, "auto.plan_proposed", {
@@ -5059,7 +5059,7 @@ export const bridgeApi = {
         role: "assistant",
         title: `Revising plan (v${nextRevision})`,
         status: "planning",
-        text: "Revising plan from your feedback (read-only)…",
+        text: "Revising plan from your feedback (read-only)",
         data: { planId: nextPlanId, revision: nextRevision, executionMode: prev.executionMode, goal: prev.summary, previousPlanId: prev.planId, feedback: trimmed },
       });
     }
