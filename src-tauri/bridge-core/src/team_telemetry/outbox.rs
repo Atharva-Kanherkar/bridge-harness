@@ -124,19 +124,27 @@ pub(crate) fn state(db: &Connection, person_id: &str) -> Result<Option<State>, B
 
 /// Capture starts now for this person and organization, unless it already
 /// runs for them. Another organization starts over: its cursors, outbox and
-/// counters belong to the one before.
-pub(crate) fn start_capture(db: &Connection, person_id: &str, org_id: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
-    if state(db, person_id)?.is_some_and(|state| state.org_id == org_id) {
+/// counters belong to the one before. Part of the caller's transaction, which
+/// also writes every source's starting cursor.
+pub(crate) fn start_capture(transaction: &Transaction<'_>, person_id: &str, org_id: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
+    if state(transaction, person_id)?.is_some_and(|state| state.org_id == org_id) {
         return Ok(false);
     }
-    let transaction = db.unchecked_transaction()?;
-    forget_person(&transaction, person_id)?;
+    forget_person(transaction, person_id)?;
     transaction.execute(
         "INSERT INTO team_telemetry_state (person_id, org_id, capture_id, capture_since) VALUES (?1, ?2, ?3, ?4)",
         params![person_id, org_id, uuid::Uuid::now_v7().to_string(), wire_time(now)],
     )?;
-    transaction.commit()?;
     Ok(true)
+}
+
+pub(crate) fn set_cursor(db: &Connection, person_id: &str, source: &str, position: &str) -> Result<(), BridgeError> {
+    db.execute(
+        "INSERT INTO team_telemetry_cursors (person_id, source, position) VALUES (?1, ?2, ?3)
+         ON CONFLICT (person_id, source) DO UPDATE SET position = excluded.position",
+        params![person_id, source, position],
+    )?;
+    Ok(())
 }
 
 /// Capture is off for this person: nothing of theirs is kept, so raising the
@@ -221,7 +229,9 @@ pub(crate) struct Built {
 }
 
 /// A source's events and where its cursor now stands, written in one
-/// transaction. Returns how many events were new.
+/// transaction, only while `capture_id` is still this person's capture: a
+/// batch read before a sign-out forgot it never revives it. Returns how many
+/// events were new.
 pub(crate) fn commit(
     db: &Connection,
     person_id: &str,
@@ -233,6 +243,14 @@ pub(crate) fn commit(
     now: DateTime<Utc>,
 ) -> Result<usize, BridgeError> {
     let transaction = db.unchecked_transaction()?;
+    let current: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM team_telemetry_state WHERE person_id = ?1 AND org_id = ?2 AND capture_id = ?3)",
+        params![person_id, org_id, capture_id],
+        |row| row.get(0),
+    )?;
+    if !current {
+        return Ok(0);
+    }
     let mut added = 0;
     let mut sanitized = 0_i64;
     {
@@ -260,11 +278,7 @@ pub(crate) fn commit(
             }
         }
     }
-    transaction.execute(
-        "INSERT INTO team_telemetry_cursors (person_id, source, position) VALUES (?1, ?2, ?3)
-         ON CONFLICT (person_id, source) DO UPDATE SET position = excluded.position",
-        params![person_id, source, position],
-    )?;
+    set_cursor(&transaction, person_id, source, position)?;
     if sanitized > 0 {
         transaction.execute(
             "UPDATE team_telemetry_state SET sanitized = sanitized + ?2 WHERE person_id = ?1",

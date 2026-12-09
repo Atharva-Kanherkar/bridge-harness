@@ -190,7 +190,7 @@ pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn A
     let policy_at = policy_at.unwrap_or_default();
     {
         let db = core.try_db()?;
-        outbox::start_capture(&db, &person_id, &org_id, now)?;
+        begin_capture(&db, &person_id, &telemetry, now)?;
     }
     let Some(state) = core.with_read(|db| outbox::state(db, &person_id))? else { return Ok(Tick::Off) };
     if let Some(paused) = state.paused_policy_at.as_deref() {
@@ -223,7 +223,7 @@ pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn A
                 person_id: &person_id,
                 org_id: &org_id,
                 policy_at: &policy_at,
-                timeouts: None,
+                deadline: None,
                 max_batches: BATCHES_PER_UPLOAD,
             })?)
         }
@@ -238,6 +238,39 @@ pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn A
         return Ok(Tick::Paused);
     }
     Ok(Tick::Capturing { enqueued, uploaded })
+}
+
+/// Start a capture for `person_id` under `telemetry`'s organization unless one
+/// runs, with every source's cursor at its end in the same transaction: the
+/// capture covers exactly what happens from `now`, however long its first
+/// read waits. Only while they are the one signed in. Returns whether a
+/// capture started.
+pub(crate) fn begin_capture(db: &Connection, person_id: &str, telemetry: &EffectiveTelemetry, now: DateTime<Utc>) -> Result<bool, BridgeError> {
+    let Some(org_id) = telemetry.org_id.as_deref().filter(|_| telemetry.level > crate::cloud_sync::policy::TELEMETRY_OFF) else {
+        return Ok(false);
+    };
+    let transaction = db.unchecked_transaction()?;
+    let signed_in = crate::bridge_account::stored_user(&transaction)?.is_some_and(|user| user.id == person_id);
+    if !signed_in || !outbox::start_capture(&transaction, person_id, org_id, now)? {
+        return Ok(false);
+    }
+    let pass = Pass { telemetry, since: now, now };
+    let mut sessions = Sessions::default();
+    for source in Source::ALL {
+        let start = source.read(&transaction, &pass, &mut sessions, None)?;
+        outbox::set_cursor(&transaction, person_id, source.name(), &start.position)?;
+    }
+    transaction.commit()?;
+    Ok(true)
+}
+
+/// Someone just signed in (`db` still holds the lock the sign-in wrote
+/// under): when an organization already had them above Off here, capture
+/// starts now, not at the next tick. Otherwise it starts once sync reads
+/// their policy.
+pub(crate) fn begin_on_sign_in(db: &Connection, now: DateTime<Utc>) -> Result<bool, BridgeError> {
+    let Some((person_id, _, telemetry)) = signed_in(db)? else { return Ok(false) };
+    begin_capture(db, &person_id, &telemetry, now)
 }
 
 fn upload_due(core: &BridgeCore, state: &outbox::State, now: DateTime<Utc>) -> bool {
@@ -381,31 +414,96 @@ pub fn flush_on_quit(core: &Arc<BridgeCore>, budget: Duration) {
 }
 
 pub(crate) fn flush(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn Auth, budget: Duration) -> Result<Option<upload::Ended>, BridgeError> {
+    let deadline = Instant::now() + budget;
     let Some(config) = config else { return Ok(None) };
+    let Some(capture) = flushable(core)? else { return Ok(None) };
+    if capture.state.next_upload_at.is_some_and(|next| next > Utc::now()) {
+        return Ok(None);
+    }
+    capture.send(core, config, auth, deadline, 1)
+}
+
+/// How long signing out waits to send what was captured while signed in.
+pub const SIGN_OUT_FLUSH_BUDGET: Duration = Duration::from_secs(2);
+
+/// The person is signing out and their token still works: read every source
+/// once more and send what waits within [`SIGN_OUT_FLUSH_BUDGET`], even
+/// during a backoff. What does not fit goes with the capture. Never fails the
+/// sign-out or holds it past the budget, whatever the network does (a token
+/// refresh included): a request still out after it ends on its own, and
+/// nothing it reads is committed once the sign-out forgot the capture.
+pub fn flush_before_sign_out(core: &Arc<BridgeCore>) {
+    let core = core.clone();
+    let (done, finished) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("bridge-team-telemetry-sign-out".into()).spawn(move || {
+        let auth = AccountAuth(core.clone());
+        if let Err(error) = flush_signing_out(&core, Config::resolve().as_ref(), &auth, SIGN_OUT_FLUSH_BUDGET, Utc::now()) {
+            eprintln!("bridge team telemetry: could not send before signing out: {error}");
+        }
+        done.send(()).ok();
+    });
+    if spawned.is_ok() {
+        finished.recv_timeout(SIGN_OUT_FLUSH_BUDGET).ok();
+    }
+}
+
+pub(crate) fn flush_signing_out(
+    core: &Arc<BridgeCore>,
+    config: Option<&Config>,
+    auth: &dyn Auth,
+    budget: Duration,
+    now: DateTime<Utc>,
+) -> Result<Option<upload::Ended>, BridgeError> {
+    let deadline = Instant::now() + budget;
+    let Some(config) = config else { return Ok(None) };
+    let Some(capture) = flushable(core)? else { return Ok(None) };
+    let pass = Pass { telemetry: &capture.telemetry, since: capture.state.capture_since, now };
+    collect(core, &capture.person_id, &capture.org_id, &capture.state.capture_id, &pass)?;
+    capture.send(core, config, auth, deadline, usize::MAX)
+}
+
+/// The signed-in person's running capture, when the server has not said off.
+struct Flushable {
+    person_id: String,
+    org_id: String,
+    policy_at: String,
+    telemetry: EffectiveTelemetry,
+    state: outbox::State,
+}
+
+fn flushable(core: &BridgeCore) -> Result<Option<Flushable>, BridgeError> {
     let Some((person_id, policy_at, telemetry)) = core.with_read(signed_in)? else { return Ok(None) };
-    let Some(org_id) = telemetry.org_id.clone().filter(|_| telemetry.level > 0) else { return Ok(None) };
+    let Some(org_id) = telemetry.org_id.clone().filter(|_| telemetry.level > crate::cloud_sync::policy::TELEMETRY_OFF) else {
+        return Ok(None);
+    };
     let Some(state) = core.with_read(|db| outbox::state(db, &person_id))? else { return Ok(None) };
     let policy_at = policy_at.unwrap_or_default();
-    if state.paused_policy_at.as_deref() == Some(policy_at.as_str()) || state.next_upload_at.is_some_and(|next| next > Utc::now()) {
+    if state.paused_policy_at.as_deref() == Some(policy_at.as_str()) {
         return Ok(None);
     }
-    {
-        let db = core.try_db()?;
-        outbox::purge(&db, &person_id, &telemetry)?;
+    Ok(Some(Flushable { person_id, org_id, policy_at, telemetry, state }))
+}
+
+impl Flushable {
+    fn send(&self, core: &Arc<BridgeCore>, config: &Config, auth: &dyn Auth, deadline: Instant, max_batches: usize) -> Result<Option<upload::Ended>, BridgeError> {
+        {
+            let db = core.try_db()?;
+            outbox::purge(&db, &self.person_id, &self.telemetry)?;
+        }
+        if core.with_read(|db| outbox::pending(db, &self.person_id))? == 0 {
+            return Ok(None);
+        }
+        Ok(Some(upload::run(&upload::Upload {
+            core,
+            config,
+            auth,
+            person_id: &self.person_id,
+            org_id: &self.org_id,
+            policy_at: &self.policy_at,
+            deadline: Some(deadline),
+            max_batches,
+        })?))
     }
-    if core.with_read(|db| outbox::pending(db, &person_id))? == 0 {
-        return Ok(None);
-    }
-    Ok(Some(upload::run(&upload::Upload {
-        core,
-        config,
-        auth,
-        person_id: &person_id,
-        org_id: &org_id,
-        policy_at: &policy_at,
-        timeouts: Some((budget / 2, budget)),
-        max_batches: 1,
-    })?))
 }
 
 /// `account/telemetry_status`: what the managing organization records of the

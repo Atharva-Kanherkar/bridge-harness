@@ -166,60 +166,181 @@ fn usage(kind: Kind, key: &str, at: DateTime<Utc>) -> Built {
 
 // Usage (level 1).
 
+/// A workflow turn whose live (`.progress`) rows the ledger cursor passed
+/// while it ran.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct OpenTurn {
+    session: String,
+    turn: Option<String>,
+    /// When a pass first found the turn over, in epoch seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    over_at: Option<i64>,
+}
+
+/// The ledger cursor: the last row read, and the workflow turns still open.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct LedgerPosition {
+    id: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    open: Vec<OpenTurn>,
+}
+
+impl LedgerPosition {
+    fn parse(raw: Option<&str>) -> Option<Self> {
+        let raw = raw?;
+        raw.parse().ok().map(|id| Self { id, open: Vec::new() }).or_else(|| serde_json::from_str(raw).ok())
+    }
+
+    fn render(&self) -> String {
+        if self.open.is_empty() {
+            self.id.to_string()
+        } else {
+            serde_json::to_string(self).unwrap_or_else(|_| self.id.to_string())
+        }
+    }
+}
+
+/// How long a workflow turn stays over with no final row before its live
+/// rows are its spend: the final row lands right after the turn ends.
+pub(crate) const PROGRESS_SETTLE: Duration = Duration::minutes(1);
+
+const LEDGER_COLUMNS: &str = "id, session_id, turn_id, harness, model, serving_model, uncached_input_tokens, cache_read_tokens,
+                cache_write_tokens, output_tokens, reasoning_tokens, cost_microusd, cost_source, created_at, source";
+
+type LedgerRow = (i64, String, Option<String>, Option<String>, Option<String>, Option<String>, [Option<i64>; 5], Option<i64>, Option<String>, String, String);
+
+fn ledger_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LedgerRow> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        [row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?],
+        row.get(11)?,
+        row.get(12)?,
+        row.get(13)?,
+        row.get(14)?,
+    ))
+}
+
 /// `turn.usage` from Bridge's own ledger: one row per provider-reported turn.
+/// A workflow writes `.progress` rows while its turn runs and replaces them
+/// with a final row; when the final row reports nothing (a crash), the
+/// progress rows stay as the turn's spend. So a progress row is passed while
+/// its turn runs, and sent only once the turn is over and no final row came.
 pub(crate) fn ledger(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessions, cursor: Option<&str>) -> Result<Batch, BridgeError> {
-    let Some(after) = integer_position(cursor) else {
+    let Some(mut position) = LedgerPosition::parse(cursor) else {
         let end: i64 = reader.query_row("SELECT COALESCE(MAX(id), 0) FROM usage_ledger", [], |row| row.get(0))?;
         return Ok(Batch::start(end.to_string()));
     };
-    let mut statement = reader.prepare_cached(
-        "SELECT id, session_id, turn_id, harness, model, serving_model, uncached_input_tokens, cache_read_tokens,
-                cache_write_tokens, output_tokens, reasoning_tokens, cost_microusd, cost_source, created_at
-         FROM usage_ledger WHERE id > ?1 AND source LIKE 'provider.%' AND source NOT LIKE '%.progress'
-         ORDER BY id LIMIT ?2",
-    )?;
-    type Row = (i64, String, Option<String>, Option<String>, Option<String>, Option<String>, [Option<i64>; 5], Option<i64>, Option<String>, String);
-    let rows: Vec<Row> = statement
-        .query_map(params![after, BATCH_ROWS], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-                row.get(5)?,
-                [row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?],
-                row.get(11)?,
-                row.get(12)?,
-                row.get(13)?,
-            ))
-        })?
-        .collect::<Result<_, _>>()?;
+    let mut statement = reader.prepare_cached(&format!(
+        "SELECT {LEDGER_COLUMNS} FROM usage_ledger WHERE id > ?1 AND source LIKE 'provider.%' ORDER BY id LIMIT ?2"
+    ))?;
+    let rows: Vec<LedgerRow> = statement.query_map(params![position.id, BATCH_ROWS], ledger_row)?.collect::<Result<_, _>>()?;
     let more = i64::try_from(rows.len()).unwrap_or(0) >= BATCH_ROWS;
-    let mut batch = Batch { position: after.to_string(), events: Vec::new(), more };
-    for (id, session_id, turn_id, harness, model, serving_model, tokens, cost, cost_source, created_at) in rows {
-        batch.position = id.to_string();
-        let Some(at) = after_since(pass, parse_time(&created_at)) else { continue };
-        let facts = sessions.facts(reader, &session_id)?.unwrap_or_else(|| SessionFacts {
-            harness: harness.as_deref().and_then(wire_harness),
-            billing_mode: Some(BillingMode::Unknown),
-            ..SessionFacts::default()
-        });
-        if facts.harness.is_none() {
+    let mut events = Vec::new();
+    for row in rows {
+        position.id = row.0;
+        if row.10.ends_with(".progress") {
+            let turn = OpenTurn { session: row.1, turn: row.2, over_at: None };
+            if !position.open.iter().any(|open| open.session == turn.session && open.turn == turn.turn) {
+                position.open.push(turn);
+            }
             continue;
         }
-        let mut built = usage(Kind::TurnUsage, &format!("ledger:{id}"), at);
-        let event = &mut built.event;
-        with_session(event, &session_id, &facts);
-        event.turn_id = turn_id.as_deref().map(wire_id);
-        event.model = model;
-        event.serving_model = serving_model;
-        event.billing_mode = facts.billing_mode;
-        event.tokens = Some(tokens_of(tokens)).filter(|tokens| !tokens.is_empty());
-        event.cost = cost_of(cost, None, cost_source);
-        batch.events.push(built);
+        events.extend(turn_usage(reader, pass, sessions, row)?);
     }
-    Ok(batch)
+    let mut still_open = Vec::new();
+    for mut turn in std::mem::take(&mut position.open) {
+        match settle(reader, pass, &mut turn)? {
+            Settled::Open => still_open.push(turn),
+            Settled::Gone => {}
+            Settled::Spend => {
+                let mut statement = reader.prepare_cached(&format!(
+                    "SELECT {LEDGER_COLUMNS} FROM usage_ledger
+                     WHERE session_id = ?1 AND turn_id IS ?2 AND source LIKE 'provider.%.progress' AND id <= ?3 ORDER BY id"
+                ))?;
+                // A row past the cursor opens the turn again when it is read.
+                let rows: Vec<LedgerRow> =
+                    statement.query_map(params![turn.session, turn.turn, position.id], ledger_row)?.collect::<Result<_, _>>()?;
+                for row in rows {
+                    events.extend(turn_usage(reader, pass, sessions, row)?);
+                }
+            }
+        }
+    }
+    position.open = still_open;
+    Ok(Batch { position: position.render(), events, more })
+}
+
+enum Settled {
+    /// Still running, or over for less than [`PROGRESS_SETTLE`].
+    Open,
+    /// A final row stands for the turn, or nothing is left of it.
+    Gone,
+    /// Over with no final row: its progress rows are its spend.
+    Spend,
+}
+
+fn settle(reader: &Connection, pass: &Pass<'_>, turn: &mut OpenTurn) -> Result<Settled, BridgeError> {
+    let (finished, live): (bool, bool) = reader.query_row(
+        "SELECT EXISTS(SELECT 1 FROM usage_ledger WHERE session_id = ?1 AND turn_id IS ?2
+                         AND source LIKE 'provider.%' AND source NOT LIKE '%.progress'),
+                EXISTS(SELECT 1 FROM usage_ledger WHERE session_id = ?1 AND turn_id IS ?2 AND source LIKE 'provider.%.progress')",
+        params![turn.session, turn.turn],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if finished || !live {
+        return Ok(Settled::Gone);
+    }
+    let running: bool = reader
+        .query_row(
+            "SELECT status IN ('working', 'waiting') AND (?2 IS NULL OR active_turn_id IS ?2) FROM sessions WHERE id = ?1",
+            params![turn.session, turn.turn],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    let now = pass.now.timestamp();
+    match (running, turn.over_at) {
+        (true, _) => {
+            turn.over_at = None;
+            Ok(Settled::Open)
+        }
+        (false, None) => {
+            turn.over_at = Some(now);
+            Ok(Settled::Open)
+        }
+        (false, Some(over_at)) if now - over_at >= PROGRESS_SETTLE.num_seconds() => Ok(Settled::Spend),
+        (false, Some(_)) => Ok(Settled::Open),
+    }
+}
+
+/// One ledger row as `turn.usage`, unless it is from before capture or from
+/// a shell.
+fn turn_usage(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessions, row: LedgerRow) -> Result<Option<Built>, BridgeError> {
+    let (id, session_id, turn_id, harness, model, serving_model, tokens, cost, cost_source, created_at, _) = row;
+    let Some(at) = after_since(pass, parse_time(&created_at)) else { return Ok(None) };
+    let facts = sessions.facts(reader, &session_id)?.unwrap_or_else(|| SessionFacts {
+        harness: harness.as_deref().and_then(wire_harness),
+        billing_mode: Some(BillingMode::Unknown),
+        ..SessionFacts::default()
+    });
+    if facts.harness.is_none() {
+        return Ok(None);
+    }
+    let mut built = usage(Kind::TurnUsage, &format!("ledger:{id}"), at);
+    let event = &mut built.event;
+    with_session(event, &session_id, &facts);
+    event.turn_id = turn_id.as_deref().map(wire_id);
+    event.model = model;
+    event.serving_model = serving_model;
+    event.billing_mode = facts.billing_mode;
+    event.tokens = Some(tokens_of(tokens)).filter(|tokens| !tokens.is_empty());
+    event.cost = cost_of(cost, None, cost_source);
+    Ok(Some(built))
 }
 
 fn tokens_of([uncached_input, cache_read, cache_write, output, reasoning]: [Option<i64>; 5]) -> Tokens {
@@ -700,9 +821,14 @@ fn tool_of(reader: &Connection, entry: &SessionEntry) -> Result<Option<Tool>, Br
     Ok(Some(Tool { name, kind, mcp_server, success }))
 }
 
+/// The tool kinds the Agent Client Protocol names (`acp_events`), the only
+/// names an ACP tool that declares none is sent under.
+const ACP_TOOL_KINDS: [&str; 10] = ["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"];
+
 /// The name the harness gave the tool (`data.name` or `data.tool` of the
 /// completed or started entry), only when it looks like a tool name; a
-/// background shell task is `command`.
+/// background shell task is `command`; an ACP tool (Cursor, Antigravity),
+/// which names none, is its started entry's kind.
 fn declared_name(entry: &SessionEntry, started: &[SessionEntry]) -> Option<String> {
     let declared = std::iter::once(&entry.payload)
         .chain(started.iter().map(|started| &started.payload))
@@ -710,15 +836,19 @@ fn declared_name(entry: &SessionEntry, started: &[SessionEntry]) -> Option<Strin
         .filter_map(Value::as_str)
         .map(str::trim)
         .find(|name| !name.is_empty());
-    match declared {
-        Some(name) => is_tool_name(name).then(|| name.to_owned()),
-        None => entry
-            .payload
-            .get("itemId")
-            .and_then(Value::as_str)
-            .is_some_and(|item| item.starts_with("background-task:"))
-            .then(|| "command".to_owned()),
+    if let Some(name) = declared {
+        return is_tool_name(name).then(|| name.to_owned());
     }
+    let background = entry.payload.get("itemId").and_then(Value::as_str).is_some_and(|item| item.starts_with("background-task:"));
+    if background {
+        return Some("command".to_owned());
+    }
+    started
+        .iter()
+        .filter(|started| started.kind == "tool.started")
+        .filter_map(|started| started.payload.pointer("/data/kind").and_then(Value::as_str))
+        .find_map(|kind| ACP_TOOL_KINDS.iter().find(|known| **known == kind))
+        .map(|kind| (*kind).to_owned())
 }
 
 /// 1 to 128 of `A-Z a-z 0-9 _ . : -`: a tool or server name, never a path,

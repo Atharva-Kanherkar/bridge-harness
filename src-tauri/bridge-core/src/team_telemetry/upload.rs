@@ -4,7 +4,7 @@
 //! across a request.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
@@ -42,8 +42,9 @@ pub(crate) struct Upload<'a> {
     pub org_id: &'a str,
     /// The stored policy's `updated_at`, kept on a pause.
     pub policy_at: &'a str,
-    /// Shorter limits for the quit flush.
-    pub timeouts: Option<(Duration, Duration)>,
+    /// When a flush (quit, sign-out) must be done: no batch starts after
+    /// it, and each request may take only what is left.
+    pub deadline: Option<Instant>,
     pub max_batches: usize,
 }
 
@@ -86,12 +87,6 @@ pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
         Err(PassError::PersonChanged) => return Ok(Ended::Done { sent: 0 }),
         Err(error) => return fail(upload, &error.message()),
     };
-    if let Some((connect, total)) = upload.timeouts {
-        session = match session.with_timeouts(upload.config, connect, total) {
-            Ok(session) => session,
-            Err(error) => return fail(upload, &error.message()),
-        };
-    }
     if session.person_id() != upload.person_id {
         return Ok(Ended::Done { sent: 0 });
     }
@@ -100,6 +95,16 @@ pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
     let mut batches = 0;
     let mut registered_again = false;
     while batches < upload.max_batches {
+        if let Some(deadline) = upload.deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            session = match session.with_timeouts(upload.config, left / 2, left) {
+                Ok(session) => session,
+                Err(error) => return fail(upload, &error.message()),
+            };
+        }
         let rows = core.with_read(|db| outbox::batch(db, upload.person_id, upload.org_id, size, MAX_BATCH_BYTES))?;
         if rows.is_empty() {
             break;

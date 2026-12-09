@@ -79,23 +79,55 @@ fn redact_paths(text: &str, paths: &Paths) -> String {
     text
 }
 
-/// An absolute path of two or more parts, after a start, a space or an
-/// opening mark; a URL's `//` and a relative path never match.
+/// An absolute path of two or more parts, unquoted. It starts after the
+/// start of the text, whitespace or an opening mark (each maybe followed by
+/// markdown emphasis, `**/path**`), after `:` (`scp host:/path`), or after
+/// `file://`. A URL's `//` never starts one, nor does a relative path. A part
+/// may hold `\ `, and the path goes on over a space when the next words start
+/// with a capital or a digit and the last of them holds a `/`
+/// (`/Volumes/Client Share/acme/deck.key`).
 static ABSOLUTE_PATH: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r#"(^|[\s"'`(\[{<=,;|>])(/[A-Za-z0-9._~@%+-][^\s"'`()\[\]{}<>,;|]*/[^\s"'`()\[\]{}<>,;|]*)"#).ok()
+    const PART: &str = r#"(?:[^\s"'`()\[\]{}<>,;|\\]|\\.)"#;
+    const FIRST: &str = r#"(?:[^\s/"'`()\[\]{}<>,;|\\]|\\.)"#;
+    const WORD: &str = r#"[\p{Lu}0-9][^\s/"'`()\[\]{}<>,;|\\]*"#;
+    Regex::new(&format!(
+        r#"(^\*{{0,3}}|[\s"'`(\[{{<=,;|>]\*{{0,3}}|:|file://)(/{FIRST}{PART}*/{PART}*(?:(?: {WORD}){{0,2}} {WORD}/{PART}*)*)"#
+    ))
+    .ok()
 });
+
+/// An absolute path in quotes or backticks: it runs to the closing mark,
+/// spaces and all.
+static QUOTED_PATH: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#""(/[^"\n]{1,1024})"|'(/[^'\n]{1,1024})'|`(/[^`\n]{1,1024})`"#).ok());
 
 /// `/etc/nginx/nginx.conf` becomes `…/nginx.conf`: no absolute path leaves
 /// the Mac at any level (rule 13 of #1424), but the file it names still
 /// reads.
 fn shorten_absolute_paths(text: &str) -> String {
-    let Some(pattern) = ABSOLUTE_PATH.as_ref() else { return text.to_owned() };
-    pattern
-        .replace_all(text, |captures: &Captures<'_>| {
-            let last = captures[2].trim_end_matches('/').rsplit('/').next().unwrap_or_default();
-            format!("{}…/{last}", &captures[1])
-        })
-        .into_owned()
+    let quoted = match QUOTED_PATH.as_ref() {
+        Some(pattern) => pattern
+            .replace_all(text, |captures: &Captures<'_>| {
+                let whole = &captures[0];
+                let inner = captures.iter().skip(1).flatten().next().map_or("", |found| found.as_str());
+                let after_root = inner.get(1..).unwrap_or_default();
+                let path_like = !after_root.starts_with(|first: char| first == '/' || first.is_whitespace())
+                    && after_root.trim_end_matches('/').contains('/');
+                if !path_like {
+                    return whole.to_owned();
+                }
+                let mark = &whole[..1];
+                format!("{mark}…/{}{mark}", last_part(inner))
+            })
+            .into_owned(),
+        None => text.to_owned(),
+    };
+    let Some(pattern) = ABSOLUTE_PATH.as_ref() else { return quoted };
+    pattern.replace_all(&quoted, |captures: &Captures<'_>| format!("{}…/{}", &captures[1], last_part(&captures[2]))).into_owned()
+}
+
+fn last_part(path: &str) -> &str {
+    path.trim_end_matches('/').rsplit('/').next().unwrap_or_default()
 }
 
 /// At most [`MAX_TEXT_BYTES`], cut on a character boundary.

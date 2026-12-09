@@ -1130,3 +1130,166 @@ fn the_transcript_scan_never_holds_the_database_long() {
     assert_eq!(imported, 10_000);
     assert!(longest < Duration::from_millis(250), "a writer waited {longest:?}");
 }
+
+// The second review of #1451.
+
+#[test]
+fn a_capture_covers_everything_after_its_start_however_long_its_first_read_waits() {
+    let mac = Mac::managed(4);
+    {
+        // A tick starts the capture, then scans the transcript backlog
+        // before it first reads any source.
+        let db = mac.core.db.lock().unwrap();
+        let telemetry = effective_telemetry_in(&db).unwrap();
+        assert!(begin_capture(&db, PERSON, &telemetry, t(0)).unwrap());
+    }
+    assert_eq!(mac.count("team_telemetry_cursors"), i64::try_from(Source::ALL.len()).unwrap(), "every cursor starts with the capture");
+    mac.session("chat", "claude", Some(&mac.acme), t(1));
+    mac.turn("chat", "claude", t(1), 7, None, None);
+    mac.entry("chat", "user.message", json!({ "text": "typed during the scan" }), t(1));
+    mac.imported("terminal", "claude", t(1), 3);
+    mac.tick(None, t(2));
+    let events = mac.outbox();
+    assert_eq!(of_kind(&events, "session.started").len(), 2, "{events:?}");
+    assert_eq!(of_kind(&events, "turn.usage").len(), 2);
+    assert_eq!(of_kind(&events, "prompt").len(), 1);
+}
+
+#[test]
+fn signing_in_starts_the_capture_at_once_when_the_organization_already_records_them() {
+    let mac = Mac::new();
+    // A guest: nothing starts, nothing is written.
+    mac.sign_in(PERSON);
+    assert!(!begin_on_sign_in(&mac.core.db.lock().unwrap(), t(0)).unwrap());
+    assert_eq!(mac.count("team_telemetry_state"), 0);
+    // Managed at level 3 here when they last signed in.
+    mac.policy(PERSON, 3, None, "read-1");
+    assert!(begin_on_sign_in(&mac.core.db.lock().unwrap(), t(1)).unwrap());
+    mac.session("chat", "claude", Some(&mac.acme), t(1) + chrono::Duration::seconds(1));
+    mac.entry("chat", "user.message", json!({ "text": "a second after signing in" }), t(1) + chrono::Duration::seconds(1));
+    mac.tick(None, t(2));
+    assert_eq!(of_kind(&mac.outbox(), "prompt").len(), 1);
+    assert_eq!(of_kind(&mac.outbox(), "session.started").len(), 1);
+}
+
+#[test]
+fn a_tick_that_raced_a_sign_out_never_revives_its_capture() {
+    let mac = Mac::managed(3);
+    mac.tick(None, t(0));
+    let capture = mac.state().capture_id;
+    let telemetry = effective_telemetry_in(&mac.core.db.lock().unwrap()).unwrap();
+    crate::bridge_account::clear_user(&mac.core.db.lock().unwrap()).unwrap();
+    // The tick read the policy and a batch before the sign-out, and writes after it.
+    let db = mac.core.db.lock().unwrap();
+    assert!(!begin_capture(&db, PERSON, &telemetry, t(1)).unwrap(), "not signed in");
+    let built = outbox::Built { event: super::event::Event::new(Kind::TurnUsage, "ledger:1", t(1)), sanitized: false };
+    assert_eq!(outbox::commit(&db, PERSON, ORG, &capture, "ledger", "9", &[built], t(1)).unwrap(), 0);
+    drop(db);
+    for table in ["telemetry_outbox", "team_telemetry_cursors", "team_telemetry_state"] {
+        assert_eq!(mac.count(table), 0, "{table}");
+    }
+}
+
+#[test]
+fn absolute_paths_leave_in_no_shape_the_review_found() {
+    let shorten = |text: &str| clean_text(text, None).unwrap().text;
+    for (text, sent) in [
+        ("synced it with scp db:/srv/clients/acme-merger/dump.sql", "synced it with scp db:…/dump.sql"),
+        ("rsync -a /src/x/ backup:/srv/clients/acme/", "rsync -a …/x backup:…/acme"),
+        ("the deck is **/opt/clients/acme-merger/deck.key**", "the deck is **…/deck.key**"),
+        ("see file:///opt/clients/acme-merger/plan.md", "see file://…/plan.md"),
+        ("[plan](file:///opt/clients/acme-merger/plan.md)", "[plan](file://…/plan.md)"),
+        ("open /Volumes/Client Share/acme-merger/term-sheet.pdf now", "open …/term-sheet.pdf now"),
+        ("open \"/Volumes/Client Share/acme-merger/term-sheet.pdf\"", "open \"…/term-sheet.pdf\""),
+        ("open '/Volumes/Client Share/acme-merger/term-sheet.pdf'", "open '…/term-sheet.pdf'"),
+        ("open `/Volumes/Client Share/acme-merger/term-sheet.pdf`", "open `…/term-sheet.pdf`"),
+        ("open /Volumes/Client\\ Share/acme-merger/term-sheet.pdf", "open …/term-sheet.pdf"),
+        ("in /Users/Shared/My Client Files/acme/a.pdf", "in …/a.pdf"),
+        ("cat: /Volumes/Google Drive/acme/x.csv: No such file", "cat: …/x.csv: No such file"),
+        // Left alone: URLs, relative paths, prose and arithmetic.
+        ("docs at https://example.com/a/b and http://localhost:8080/api/v1", "docs at https://example.com/a/b and http://localhost:8080/api/v1"),
+        ("edit src/main.rs and ./tests/a.rs, 3/4 done, and/or later", "edit src/main.rs and ./tests/a.rs, 3/4 done, and/or later"),
+        ("I edited /tmp/a/b and then src/c.rs", "I edited …/b and then src/c.rs"),
+        ("\"/ is the root\" and 'it's /'", "\"/ is the root\" and 'it's /'"),
+    ] {
+        assert_eq!(shorten(text), sent, "{text}");
+    }
+}
+
+#[test]
+fn signing_out_sends_what_was_captured_first_within_its_budget() {
+    let cloud = FakeIngest::start();
+    let mac = Mac::managed(3);
+    mac.tick(None, t(0));
+    mac.session("chat", "claude", Some(&mac.acme), t(1));
+    mac.turn("chat", "claude", t(1), 7, None, None);
+    mac.entry("chat", "user.message", json!({ "text": "TAIL-4410" }), t(1));
+    // An earlier upload failed: the next would wait half an hour.
+    mac.sql("UPDATE team_telemetry_state SET next_upload_at = ?1", [super::event::wire_time(Utc::now() + chrono::Duration::minutes(30))]);
+    assert_eq!(super::flush(&mac.core, Some(&cloud.config), &mac.auth, Duration::from_secs(2)).unwrap(), None, "the quit flush waits");
+    let flushed = super::flush_signing_out(&mac.core, Some(&cloud.config), &mac.auth, Duration::from_secs(2), t(2)).unwrap();
+    assert_eq!(flushed, Some(upload::Ended::Done { sent: 3 }));
+    crate::bridge_account::clear_user(&mac.core.db.lock().unwrap()).unwrap();
+    let sent = serde_json::to_string(&cloud.state.lock().unwrap().batches).unwrap();
+    assert!(sent.contains("TAIL-4410"), "{sent}");
+
+    // A server that hangs never holds the sign-out past the budget.
+    let slow = FakeIngest::start();
+    let mac = Mac::managed(3);
+    mac.tick(None, t(0));
+    queued(&mac, 2);
+    slow.state.lock().unwrap().hold = Some(Duration::from_secs(10));
+    let started = Instant::now();
+    let flushed = super::flush_signing_out(&mac.core, Some(&slow.config), &mac.auth, Duration::from_millis(800), t(3)).unwrap();
+    assert!(started.elapsed() < Duration::from_millis(1500), "took {:?}", started.elapsed());
+    assert_eq!(flushed, Some(upload::Ended::Backoff));
+}
+
+#[test]
+fn a_crashed_workflow_step_sends_the_spend_its_progress_rows_kept() {
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    mac.sql(
+        "INSERT INTO sessions(id, harness, label, status, metric_source, kind, started_at, active_turn_id)
+         VALUES ('step', 'claude', 'Step', 'working', 'reported', ?1, ?2, 'turn-1')",
+        params![crate::workflow_run::WORKFLOW_SESSION_KIND, t(1).to_rfc3339()],
+    );
+    let progress = |output: i64| {
+        let data = json!({ "messageId": "m1", "requestId": "workflow-progress", "model": "claude-sonnet-5-5", "usage": { "input_tokens": 5, "output_tokens": output } });
+        crate::workflow_run::record_claude_usage(&mac.core.db.lock().unwrap(), "step", Some("turn-1"), &data, true).unwrap();
+    };
+    let turns = |mac: &Mac| of_kind(&mac.outbox(), "turn.usage").into_iter().map(|event| event["tokens"]["output"].clone()).collect::<Vec<_>>();
+    progress(20);
+    mac.tick(None, t(2));
+    progress(60);
+    mac.tick(None, t(3));
+    assert!(turns(&mac).is_empty(), "nothing while the step runs");
+    // The step crashes: its result reports zeroes and keeps the progress row.
+    let zero = json!({ "usage": { "input_tokens": 0, "output_tokens": 0 }, "totalCostUsd": 0 });
+    assert!(!crate::workflow_run::record_claude_usage(&mac.core.db.lock().unwrap(), "step", Some("turn-1"), &zero, false).unwrap());
+    mac.sql("UPDATE sessions SET status = 'failed', active_turn_id = NULL WHERE id = 'step'", []);
+    mac.tick(None, t(4));
+    assert!(turns(&mac).is_empty(), "a final row may still land");
+    mac.tick(None, t(6));
+    mac.tick(None, t(8));
+    let ledger: i64 = mac.core.db.lock().unwrap().query_row("SELECT SUM(output_tokens) FROM usage_ledger WHERE session_id = 'step'", [], |row| row.get(0)).unwrap();
+    assert_eq!(turns(&mac), [json!(ledger)], "the events add up to the ledger, once");
+    assert_eq!(ledger, 60);
+}
+
+#[test]
+fn an_acp_tool_is_sent_under_its_protocol_kind_never_its_title() {
+    let mac = Mac::managed(2);
+    mac.tick(None, t(0));
+    mac.session("chat", "cursor", Some(&mac.acme), t(1));
+    let command = "cd ~/clients/acme-merger && GITHUB_TOKEN=ghp_notreal rm -rf build";
+    for (item, kind) in [("call-1", "execute"), ("call-2", "read"), ("call-3", "a kind from a newer protocol")] {
+        mac.entry("chat", "tool.started", json!({ "itemId": item, "title": command, "status": "pending", "data": { "kind": kind, "update": {} } }), t(2));
+        mac.entry("chat", "tool.completed", json!({ "itemId": item, "title": command, "status": "completed", "data": {} }), t(2));
+    }
+    mac.tick(None, t(3));
+    let events = mac.outbox();
+    let names: Vec<Value> = of_kind(&events, "tool.completed").into_iter().map(|event| event["tool"]["name"].clone()).collect();
+    assert_eq!(names, [json!("execute"), json!("read"), Value::Null]);
+    assert!(!serde_json::to_string(&events).unwrap().contains("rm -rf"));
+}
