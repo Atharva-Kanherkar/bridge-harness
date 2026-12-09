@@ -1261,6 +1261,7 @@ fn a_daemon_nobody_signed_in_to_does_not_sync_and_refuses_unknown_sync_parameter
         ("sync/list_cloud_owners", json!({"ownerId": "own_x"})),
         ("sync/acknowledge_managed_notice", json!({"organizationId": "org_x"})),
         ("sync/acknowledge_telemetry_notice", json!({"level": 3})),
+        ("account/telemetry_status", json!({"level": 3})),
         ("sync/leave_cloud_owner", json!({"ownerId": "own_team", "extra": true})),
         ("sync/leave_cloud_owner", json!({})),
         ("sync/share_taste_rule", json!({"recordId": "mem_1", "teamOwnerId": "own_team", "extra": true})),

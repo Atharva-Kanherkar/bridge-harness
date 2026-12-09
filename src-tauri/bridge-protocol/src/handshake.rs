@@ -442,10 +442,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `sync/acknowledge_telemetry_notice`. Additive: a 1.91 client still pairs
 /// and ignores the field; a 1.91 daemon refuses a 1.92 client, which needs the
 /// new method.
+///
+/// **1.93 shows what this Mac sends of the person's agent work**:
+/// `account/telemetry_status`. Additive: a 1.92 client still pairs and never
+/// asks; a 1.92 daemon refuses a 1.93 client, which needs the new method.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: TELEMETRY_POLICY_MINOR,
+    minor: TEAM_TELEMETRY_STATUS_MINOR,
 };
+
+/// The first minor where the app reads what this Mac sends of agent work.
+pub const TEAM_TELEMETRY_STATUS_MINOR: u32 = 93;
 
 /// The first minor where a managed person learns their telemetry level.
 pub const TELEMETRY_POLICY_MINOR: u32 = 92;
@@ -1543,9 +1550,20 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: TEAM_SHARED_WORKFLOWS_MINOR };
         let telemetry = ProtocolVersion { major: 1, minor: TELEMETRY_POLICY_MINOR };
         assert_eq!(TELEMETRY_POLICY_MINOR, TEAM_SHARED_WORKFLOWS_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, telemetry);
+        assert!(PROTOCOL_VERSION.accepts(telemetry));
         assert!(telemetry.accepts(before), "a 1.91 client ignores telemetry on SyncStatus");
         assert!(!before.accepts(telemetry), "a 1.92 client needs sync/acknowledge_telemetry_notice");
         assert!(MethodName::parse("sync/acknowledge_telemetry_notice").is_some());
+    }
+
+    #[test]
+    fn team_telemetry_status_is_additive_over_1_92() {
+        let before = ProtocolVersion { major: 1, minor: TELEMETRY_POLICY_MINOR };
+        let status = ProtocolVersion { major: 1, minor: TEAM_TELEMETRY_STATUS_MINOR };
+        assert_eq!(TEAM_TELEMETRY_STATUS_MINOR, TELEMETRY_POLICY_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, status);
+        assert!(status.accepts(before), "a 1.92 client never asks for the telemetry status");
+        assert!(!before.accepts(status), "a 1.93 client needs account/telemetry_status");
+        assert!(MethodName::parse("account/telemetry_status").is_some());
     }
 }

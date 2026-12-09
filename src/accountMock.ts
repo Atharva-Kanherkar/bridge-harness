@@ -1,6 +1,6 @@
 // The Bridge account outside the desktop app (`bun run dev`, component tests):
 // a sign-in that needs no browser and lands on a demo person a moment later.
-import type { AccountStatus, BeginAccountSignIn } from "./protocol/generated/protocol";
+import type { AccountStatus, BeginAccountSignIn, TeamTelemetryStatus } from "./protocol/generated/protocol";
 
 const DEMO_USER = { id: "user_demo", email: "ada@example.com", name: "Ada Lovelace" };
 const SIGN_IN_MS = 1200;
@@ -35,6 +35,11 @@ export function mockSignOutAccount(): AccountStatus {
   clearTimeout(landing);
   move({ state: "signed_out", available: true });
   return mockAccountStatus();
+}
+
+/** No organization manages the demo person: nothing is recorded. */
+export function mockTelemetryStatus(): TeamTelemetryStatus {
+  return { level: 0, scope: {}, pending: 0 };
 }
 
 export function onMockAccountChanged(handler: () => void): () => void {
