@@ -28,7 +28,7 @@ small, enumerated and covered case by case).
 - `telemetry_member_visibility`: `"own" | "team_totals" | "org_totals"`, default `"own"`.
 - `telemetry_content_readers`: `"org_admins" | "org_and_team_admins"`, default `"org_admins"`.
 - `telemetry_retention_days`: integer 30 to 730, default 180.
-- Stored garbage for any key reads as that key's default.
+- Stored garbage for any key reads as that key's default, except `telemetry_scope`: a damaged stored scope reads as `[]` (no repository), so a damaged value never widens what is recorded. An absent scope is the default, `null`.
 
 ### Team ceiling
 
