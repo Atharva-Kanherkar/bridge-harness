@@ -106,6 +106,31 @@ describe("agent telemetry", () => {
     expect(radio("Off").getAttribute("aria-checked")).toBe("true");
   });
 
+  it("marks every level the chosen one includes, and follows the draft", async () => {
+    await render(<PolicyScreen api={apiFor(cloudWith({ ...OPEN, telemetry_level: 3 }))} org={ORG} selfId="p_self" reload={noReload} />);
+    const marks = () =>
+      TELEMETRY_LEVELS.filter((item) => {
+        const radioEl = radio(item.name);
+        const id = radioEl.getAttribute("aria-describedby");
+        return id !== null && document.getElementById(id)?.textContent?.includes("Included with");
+      }).map((item) => [item.name, document.getElementById(radio(item.name).getAttribute("aria-describedby") ?? "")?.textContent]);
+    expect(marks()).toEqual([
+      ["Usage", "Included with Prompts"],
+      ["Activity", "Included with Prompts"],
+    ]);
+    await click(radio("Transcripts"));
+    expect(marks()).toEqual([
+      ["Usage", "Included with Transcripts"],
+      ["Activity", "Included with Transcripts"],
+      ["Prompts", "Included with Transcripts"],
+    ]);
+    await click(radio("Usage"));
+    expect(marks()).toEqual([]);
+    await click(radio("Off"));
+    expect(marks()).toEqual([]);
+    expect(document.body.textContent).not.toContain("Included with");
+  });
+
   it("raises to Usage with no typing, and sends only the level", async () => {
     const fake = cloudWith(OPEN);
     await render(<PolicyScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
