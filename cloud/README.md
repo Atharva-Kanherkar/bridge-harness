@@ -157,8 +157,9 @@ An organization's policy governs the owners inside it: its org owner, its
 teams, and the own owner of each person it manages. A guest's own owner sits
 outside the organization and is never governed. Stored in
 `organizations.policy` beside internal keys (`pending_invites`,
-`team_share_approval`) that are never returned or overwritten through it.
-Missing keys read as their defaults, which allow everything.
+`team_share_approval`, `team_telemetry_level`) that are never returned or
+overwritten through it. Missing keys read as their defaults, which allow every
+sync and record no agent telemetry.
 
 | Key | Values | Default |
 | --- | --- | --- |
@@ -166,11 +167,31 @@ Missing keys read as their defaults, which allow everything.
 | `about_me_memory` | `allowed` or `off`: `off` keeps `memory` out of a managed person's own owner | `allowed` |
 | `personal_sync` | `allowed` or `off`: `off` keeps everything out of a managed person's own owner | `allowed` |
 | `share_needs_team_admin` | Sharing into a team needs its team admin, for teams without their own `share_requires_approval` | `false` |
+| `telemetry_level` | How much of a managed person's agent work is recorded: `0` Off, `1` Usage, `2` Activity, `3` Prompts, `4` Transcripts. Each level records everything below it | `0` |
+| `telemetry_scope` | `{repositories}`: `owner/name` globs (`acme/*`, at most 50, saved lowercased) that levels 2 to 4 apply in, or `null` for every repository. Level 1 is never scoped, so spend is always complete. `*` stays within one side and matching ignores case | `{"repositories": null}` |
+| `telemetry_member_visibility` | `own`, `team_totals` or `org_totals`: what a member sees beyond their own usage | `own` |
+| `telemetry_content_readers` | `org_admins`, or `org_and_team_admins` to let team admins read prompts and transcripts in their own teams | `org_admins` |
+| `telemetry_retention_days` | Days recorded telemetry is kept, 30 to 730 | `180` |
+
+A stored value that is not valid reads as its default, except a damaged
+`telemetry_scope`, which reads as `[]` (no repository) so it never widens what
+is recorded.
+
+**Agent telemetry for one person** is the organization's `telemetry_level`,
+lowered by the ceiling of each team they are in and each team those sit in. A
+team's ceiling is its `telemetry_level` (`0` to `4`, or `null` to follow the
+organization) on `POST` and `PATCH /v1/organizations/{org_id}/teams/...`: org
+owner or org admin only (a team admin `403 role_required`), never above the
+organization's level (`400 team_level_above_org`), allowed on a directory team
+too, and dropped with the team. A person the organization does not manage (a
+guest) is never recorded. `/v1/me` puts the caller's result on each `org`
+owner as `telemetry: {level, repositories}`; teams list their own ceiling as
+`telemetry_level`.
 
 | Route | Does |
 | --- | --- |
 | `GET /v1/organizations/{org_id}/policy` | `{policy}` with `version: 1` and every key, for any member; anyone else 404. `/v1/me` also lists it on each `org` owner |
-| `PATCH /v1/organizations/{org_id}/policy` | Any subset of the keys, org owner or org admin only (another member `403 role_required`). A change writes one `policy.update` row with the policy before and after; an unchanged write writes none |
+| `PATCH /v1/organizations/{org_id}/policy` | Any subset of the keys, org owner or org admin only (another member `403 role_required`). A change to the sync keys writes one `policy.update` row and a change to the telemetry keys one `policy.telemetry_changed` row, each with only its own keys before and after; an unchanged write writes none |
 | `POST /v1/organizations/{org_id}/policy/remove_records` | Org owner or org admin. Tombstones the live records the current policy forbids in every governed owner (new `rev` and `seq` each, so devices drop them), answers `{removed: {collection: count}}`, and writes one `policy.remove_records` row |
 
 A push change the policy keeps out of an owner is answered `refused` with
@@ -226,6 +247,7 @@ fails when code writes one that is not here):
 | `directory.event` | A WorkOS event was applied (one per event id) |
 | `admin_portal.link` | An admin opened a WorkOS Admin Portal link |
 | `policy.update`, `policy.remove_records` | The organization's policy changed, or an admin removed records it forbids |
+| `policy.telemetry_changed` | The organization's agent telemetry keys, or one team's ceiling (`team_owner_id`), changed; before and after |
 | `audit.export` | Someone exported the log |
 
 ## Enterprise sign-in

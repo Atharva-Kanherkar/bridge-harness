@@ -3,10 +3,14 @@
  * values, PATCH validation, repository globs, the effective level), then the
  * routes against local D1.
  */
-import { describe, expect, it } from "vitest";
+import { env } from "cloudflare:workers";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { addMembership, createTeam } from "../src/directory";
 import { HttpError } from "../src/http";
 import { effectiveTelemetry, publicPolicy, repositoryMatches, telemetryPart } from "../src/policy";
 import { parsePolicyPatch, parseUpdateTeamInput } from "../src/validate";
+import { callJson, FakeWorkOS, makeKey, signIn, type SignedIn, type SigningKey } from "./helpers";
+import { WorkosDirectoryFake } from "./workos-fake";
 
 const DEFAULTS = {
   telemetry_level: 0,
@@ -160,5 +164,304 @@ describe("effective telemetry", () => {
   it("carries the organization's scope", () => {
     const scoped = { telemetry_level: 2, telemetry_scope: { repositories: ["acme/*"] } };
     expect(effectiveTelemetry(scoped, [], true)).toEqual({ level: 2, repositories: ["acme/*"] });
+  });
+});
+
+// Routes, against local D1.
+
+let key: SigningKey;
+let unique = 0;
+const next = (prefix: string) => `${prefix}_${(unique += 1).toString().padStart(4, "0")}`;
+const now = () => new Date().toISOString();
+
+interface Person extends SignedIn {
+  sub: string;
+}
+
+async function person(prefix = "user"): Promise<Person> {
+  const sub = next(prefix);
+  return { ...(await signIn(key, sub, `${next("device")}_mac`)), sub };
+}
+
+interface Org {
+  id: string;
+  ownerId: string;
+  owner: Person;
+  admin: Person;
+  teamAdmin: Person;
+  member: Person;
+  teamA: string;
+  teamB: string;
+  parent: string;
+  sub: string;
+}
+
+/**
+ * An organization with an owner, an org admin, a team admin of team A, and a
+ * member. Teams A and B sit in the organization; team Sub sits in Parent.
+ */
+async function organization(): Promise<Org> {
+  const owner = await person("owner");
+  const created = await callJson<{ organization: { id: string }; owner: { id: string } }>("/v1/organizations", {
+    method: "POST",
+    token: owner.token,
+    device: owner.device,
+    body: { name: "Acme" },
+  });
+  expect(created.status).toBe(201);
+  const id = created.body.organization.id;
+  const ownerId = created.body.owner.id;
+  const actor = { personId: owner.sub, deviceId: owner.device };
+  const team = async (name: string, parentOwnerId = ownerId) => {
+    const teamId = await createTeam(env.DB, { orgId: id, parentOwnerId, name }, actor, now());
+    if (!teamId) throw new Error("no team");
+    return teamId;
+  };
+  const teamA = await team("A");
+  const teamB = await team("B");
+  const parent = await team("Parent");
+  const sub = await team("Sub", parent);
+  const admin = await person("admin");
+  const teamAdmin = await person("teamadmin");
+  const member = await person("member");
+  for (const [who, role] of [
+    [admin, "org_admin"],
+    [teamAdmin, "member"],
+    [member, "member"],
+  ] as const) {
+    await addMembership(env.DB, { ownerId, personId: who.sub, role, source: "manual" }, actor, now());
+  }
+  await addMembership(env.DB, { ownerId: teamA, personId: teamAdmin.sub, role: "team_admin", source: "manual" }, actor, now());
+  return { id, ownerId, owner, admin, teamAdmin, member, teamA, teamB, parent, sub };
+}
+
+const patchPolicy = (org: Org, who: Person, body: unknown) =>
+  callJson<{ policy: Record<string, unknown>; error?: string }>(`/v1/organizations/${org.id}/policy`, {
+    method: "PATCH",
+    token: who.token,
+    device: who.device,
+    body,
+  });
+
+const patchTeam = (org: Org, who: Person, teamId: string, body: unknown) =>
+  callJson<{ team: { telemetry_level: number | null }; error?: string; detail?: string }>(
+    `/v1/organizations/${org.id}/teams/${teamId}`,
+    { method: "PATCH", token: who.token, device: who.device, body },
+  );
+
+async function auditRows(orgId: string, action: string) {
+  const { results } = await env.DB.prepare(
+    "SELECT target_id, detail FROM audit_events WHERE org_id = ?1 AND action = ?2 ORDER BY at, id",
+  )
+    .bind(orgId, action)
+    .all<{ target_id: string; detail: string }>();
+  return results.map((row) => ({ target: row.target_id, detail: JSON.parse(row.detail) as Record<string, unknown> }));
+}
+
+async function manage(who: Person, orgId: string) {
+  await env.DB.prepare("UPDATE persons SET managed_org_id = ?2 WHERE id = ?1").bind(who.sub, orgId).run();
+}
+
+async function telemetryOf(who: Person, orgId: string) {
+  const me = await callJson<{ owners: { kind: string; org_id: string | null; telemetry?: unknown }[] }>("/v1/me", {
+    token: who.token,
+    device: who.device,
+  });
+  expect(me.status).toBe(200);
+  return me.body.owners.find((owner) => owner.kind === "org" && owner.org_id === orgId)?.telemetry;
+}
+
+beforeAll(async () => {
+  key = await makeKey("kid-telemetry-policy");
+});
+
+beforeEach(() => {
+  const workos = new FakeWorkOS();
+  workos.publish("client_test_primary", key);
+  workos.install();
+  new WorkosDirectoryFake().install(workos);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("telemetry policy routes", () => {
+  it("reads Off and every default for a fresh organization", async () => {
+    const org = await organization();
+    const read = await callJson<{ policy: Record<string, unknown> }>(`/v1/organizations/${org.id}/policy`, {
+      token: org.member.token,
+      device: org.member.device,
+    });
+    expect(read.status).toBe(200);
+    expect(read.body.policy).toMatchObject(DEFAULTS);
+  });
+
+  it("lets only an org owner or org admin change a telemetry key", async () => {
+    const org = await organization();
+    for (const who of [org.member, org.teamAdmin]) {
+      const answer = await patchPolicy(org, who, { telemetry_level: 1 });
+      expect(answer.status).toBe(403);
+      expect(answer.body.error).toBe("role_required");
+    }
+    expect(await auditRows(org.id, "policy.telemetry_changed")).toEqual([]);
+    const saved = await patchPolicy(org, org.admin, { telemetry_level: 1 });
+    expect(saved.status).toBe(200);
+    expect(saved.body.policy.telemetry_level).toBe(1);
+  });
+
+  it("audits a telemetry change apart from a sync change, each with only its own keys", async () => {
+    const org = await organization();
+    const scope = { repositories: ["acme/*"] };
+    expect((await patchPolicy(org, org.owner, { telemetry_level: 3, telemetry_scope: scope })).status).toBe(200);
+    expect(await auditRows(org.id, "policy.update")).toEqual([]);
+    expect(await auditRows(org.id, "policy.telemetry_changed")).toEqual([
+      {
+        target: org.ownerId,
+        detail: { before: DEFAULTS, after: { ...DEFAULTS, telemetry_level: 3, telemetry_scope: scope } },
+      },
+    ]);
+
+    // Both kinds at once: one row each, in one write.
+    expect((await patchPolicy(org, org.admin, { personal_sync: "off", telemetry_level: 1 })).status).toBe(200);
+    const updates = await auditRows(org.id, "policy.update");
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.detail.before).toMatchObject({ personal_sync: "allowed" });
+    expect(updates[0]?.detail.after).toMatchObject({ personal_sync: "off" });
+    expect(Object.keys(updates[0]?.detail.after ?? {})).not.toContain("telemetry_level");
+    const telemetry = await auditRows(org.id, "policy.telemetry_changed");
+    expect(telemetry).toHaveLength(2);
+    expect(telemetry[1]?.detail).toEqual({
+      before: { ...DEFAULTS, telemetry_level: 3, telemetry_scope: scope },
+      after: { ...DEFAULTS, telemetry_level: 1, telemetry_scope: scope },
+    });
+
+    // Nothing changed: nothing written.
+    expect((await patchPolicy(org, org.admin, { telemetry_level: 1 })).status).toBe(200);
+    expect(await auditRows(org.id, "policy.telemetry_changed")).toHaveLength(2);
+
+    const filtered = await callJson<{ events: { action: string }[] }>(
+      `/v1/organizations/${org.id}/audit?action=policy.telemetry_changed`,
+      { token: org.owner.token, device: org.owner.device },
+    );
+    expect(filtered.status).toBe(200);
+    expect(filtered.body.events.map((event) => event.action)).toEqual(["policy.telemetry_changed", "policy.telemetry_changed"]);
+  });
+
+  it("lets an org admin cap a team below the organization, never above it, and audits it", async () => {
+    const org = await organization();
+    expect((await patchPolicy(org, org.owner, { telemetry_level: 3 })).status).toBe(200);
+
+    const byTeamAdmin = await patchTeam(org, org.teamAdmin, org.teamA, { telemetry_level: 1 });
+    expect(byTeamAdmin.status).toBe(403);
+    expect(byTeamAdmin.body.error).toBe("role_required");
+    // Even bundled with a change a team admin may make.
+    expect((await patchTeam(org, org.teamAdmin, org.teamA, { name: "A2", telemetry_level: 1 })).status).toBe(403);
+
+    const raised = await patchTeam(org, org.admin, org.teamA, { telemetry_level: 4 });
+    expect(raised.status).toBe(400);
+    expect(raised.body.error).toBe("team_level_above_org");
+
+    const capped = await patchTeam(org, org.admin, org.teamA, { telemetry_level: 1 });
+    expect(capped.status).toBe(200);
+    expect(capped.body.team.telemetry_level).toBe(1);
+    const teams = await callJson<{ teams: { id: string; telemetry_level: number | null }[] }>(
+      `/v1/organizations/${org.id}/teams`,
+      { token: org.admin.token, device: org.admin.device },
+    );
+    expect(teams.body.teams.find((team) => team.id === org.teamA)?.telemetry_level).toBe(1);
+    expect(teams.body.teams.find((team) => team.id === org.teamB)?.telemetry_level).toBeNull();
+
+    const cleared = await patchTeam(org, org.owner, org.teamA, { telemetry_level: null });
+    expect(cleared.body.team.telemetry_level).toBeNull();
+    expect((await auditRows(org.id, "policy.telemetry_changed")).slice(1)).toEqual([
+      { target: org.teamA, detail: { team_owner_id: org.teamA, before: null, after: 1 } },
+      { target: org.teamA, detail: { team_owner_id: org.teamA, before: 1, after: null } },
+    ]);
+    // Clearing again changes nothing and writes nothing.
+    expect((await patchTeam(org, org.owner, org.teamA, { telemetry_level: null })).status).toBe(200);
+    expect(await auditRows(org.id, "policy.telemetry_changed")).toHaveLength(3);
+  });
+
+  it("creates a team with a ceiling, and refuses one above the organization", async () => {
+    const org = await organization();
+    expect((await patchPolicy(org, org.owner, { telemetry_level: 2 })).status).toBe(200);
+    const create = (body: unknown) =>
+      callJson<{ team: { id: string; telemetry_level: number | null }; error?: string }>(
+        `/v1/organizations/${org.id}/teams`,
+        { method: "POST", token: org.admin.token, device: org.admin.device, body },
+      );
+    const made = await create({ name: "Quiet", telemetry_level: 0 });
+    expect(made.status).toBe(201);
+    expect(made.body.team.telemetry_level).toBe(0);
+    const stored = await env.DB.prepare("SELECT policy FROM organizations WHERE id = ?1").bind(org.id).first<{ policy: string }>();
+    expect(JSON.parse(stored?.policy ?? "{}").team_telemetry_level).toEqual({ [made.body.team.id]: 0 });
+    expect((await create({ name: "Loud", telemetry_level: 3 })).body.error).toBe("team_level_above_org");
+  });
+
+  it("puts each caller's effective level on the organization in /v1/me", async () => {
+    const org = await organization();
+    expect((await patchPolicy(org, org.owner, { telemetry_level: 3, telemetry_scope: { repositories: ["acme/*"] } })).status).toBe(200);
+    expect((await patchTeam(org, org.admin, org.teamA, { telemetry_level: 1 })).status).toBe(200);
+    expect((await patchTeam(org, org.admin, org.parent, { telemetry_level: 2 })).status).toBe(200);
+    const actor = { personId: org.owner.sub, deviceId: org.owner.device };
+    const join = async (who: Person, ...teams: string[]) => {
+      for (const teamId of teams) {
+        await addMembership(env.DB, { ownerId: teamId, personId: who.sub, role: "member", source: "manual" }, actor, now());
+      }
+    };
+
+    const onlyA = await person("only_a");
+    const both = await person("both");
+    const inSub = await person("in_sub");
+    const guest = await person("guest");
+    for (const who of [onlyA, both, inSub, guest]) {
+      await addMembership(env.DB, { ownerId: org.ownerId, personId: who.sub, role: "member", source: "manual" }, actor, now());
+    }
+    await join(onlyA, org.teamA);
+    await join(both, org.teamA, org.teamB);
+    await join(inSub, org.sub);
+    await join(guest, org.teamB);
+    for (const who of [onlyA, both, inSub]) await manage(who, org.id);
+
+    expect(await telemetryOf(onlyA, org.id)).toEqual({ level: 1, repositories: ["acme/*"] });
+    expect(await telemetryOf(both, org.id)).toEqual({ level: 1, repositories: ["acme/*"] });
+    expect(await telemetryOf(inSub, org.id)).toEqual({ level: 2, repositories: ["acme/*"] });
+    // Not managed by this organization: never recorded.
+    expect(await telemetryOf(guest, org.id)).toEqual({ level: 0, repositories: ["acme/*"] });
+    // A managed person in no capped team gets the organization's level.
+    await manage(org.member, org.id);
+    expect(await telemetryOf(org.member, org.id)).toEqual({ level: 3, repositories: ["acme/*"] });
+  });
+
+  it("caps a team synced from the company's directory, whose name still comes from the directory", async () => {
+    const org = await organization();
+    expect((await patchPolicy(org, org.owner, { telemetry_level: 2 })).status).toBe(200);
+    const actor = { personId: org.owner.sub, deviceId: org.owner.device };
+    const synced = await createTeam(
+      env.DB,
+      { orgId: org.id, parentOwnerId: org.ownerId, name: "Synced", directoryGroupId: "directory_group_1" },
+      actor,
+      now(),
+    );
+    if (!synced) throw new Error("no team");
+    const capped = await patchTeam(org, org.admin, synced, { telemetry_level: 1 });
+    expect(capped.status).toBe(200);
+    expect(capped.body.team.telemetry_level).toBe(1);
+    expect((await patchTeam(org, org.admin, synced, { name: "Renamed", telemetry_level: 0 })).body.error).toBe("directory_managed");
+  });
+
+  it("drops a deleted team's ceiling", async () => {
+    const org = await organization();
+    expect((await patchPolicy(org, org.owner, { telemetry_level: 2 })).status).toBe(200);
+    expect((await patchTeam(org, org.admin, org.teamB, { telemetry_level: 1 })).status).toBe(200);
+    const deleted = await callJson(`/v1/organizations/${org.id}/teams/${org.teamB}`, {
+      method: "DELETE",
+      token: org.admin.token,
+      device: org.admin.device,
+    });
+    expect(deleted.status).toBe(200);
+    const stored = await env.DB.prepare("SELECT policy FROM organizations WHERE id = ?1").bind(org.id).first<{ policy: string }>();
+    expect(JSON.parse(stored?.policy ?? "{}").team_telemetry_level).toEqual({});
   });
 });
