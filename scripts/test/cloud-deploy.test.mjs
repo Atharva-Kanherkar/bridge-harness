@@ -66,7 +66,12 @@ test('wrangler environments are separate', () => {
     assert.deepEqual(env.durable_objects?.bindings, [
       { name: 'OWNER_STORE', class_name: 'OwnerStore' },
       { name: 'COMPANION_HUB', class_name: 'CompanionHub' },
+      { name: 'ORG_TELEMETRY', class_name: 'OrgTelemetry' },
     ]);
+    const [bucket, ...extraBuckets] = env.r2_buckets ?? [];
+    assert.equal(extraBuckets.length, 0, `${envName}: one R2 bucket`);
+    assert.equal(bucket.binding, 'TELEMETRY_CONTENT');
+    assert.equal(bucket.bucket_name, `bridge-telemetry-${envName}`, `${envName}: its own telemetry bucket`);
     seen.name.add(env.name);
     seen.database_name.add(db.database_name);
     seen.database_id.add(db.database_id);
