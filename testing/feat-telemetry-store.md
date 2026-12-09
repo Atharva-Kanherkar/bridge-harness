@@ -31,7 +31,7 @@ validator is covered case by case and the rollups by a randomized property test.
 
 - Device token, `device: "registered"` (403 `device_not_registered` otherwise). `application/json`, body at most 1 MiB (413 `body_too_large`).
 - Body `{ "schema": 1, "events": [...] }`, 1 to 500 events, no other top-level keys. Anything else is 400 `bad_request` with a detail naming the field (`body.events[3].kind: ...`), and nothing is stored. Event ids repeated inside one batch are 400.
-- Order of refusals, after the body parses: the caller's `persons.managed_org_id` is null or names a deleted org → 403 `not_managed`. Effective level (TD1 `effectiveTelemetry` over the person's teams in that org and their parent teams) is 0 → 409 `telemetry_off`. A text over 2048 bytes survives filtering and `TELEMETRY_CONTENT_KEY` is unset → 503 `telemetry_content_unavailable`, nothing stored.
+- Order of refusals, after the body parses: the caller's `persons.managed_org_id` is null, names a deleted org, or names an org they are no longer a member of (the people `/v1/me` tells Off) → 403 `not_managed`. Effective level (TD1 `effectiveTelemetry` over the person's teams in that org and their parent teams) is 0 → 409 `telemetry_off`. A text over 2048 bytes survives filtering and `TELEMETRY_CONTENT_KEY` is unset → 503 `telemetry_content_unavailable`, nothing stored.
 - Each event (event contract v1):
   - Required: `event_id` (UUID, stored lowercased), `kind` (one of the 11), `at` (RFC 3339 with `Z` or offset, not more than 1 day ahead of the server, not older than 730 days).
   - Optional, typed: `device_id`, `session_id`, `turn_id` (1 to 128 of `[A-Za-z0-9._:-]`), `origin` (`bridge|import|otlp`), `harness` (`claude|codex|opencode|cursor|pi|grok|antigravity|gemini|other`), `harness_version` (≤ 64 chars), `model`, `serving_model` (≤ 128), `tokens` (`uncached_input`, `cache_read`, `cache_write`, `output`, `reasoning`: non-negative safe integers), `cost` (`reported_microusd`, `estimated_microusd`: non-negative safe integers; `price_source` ≤ 64), `billing_mode` (`subscription|api_key|local|unknown`), `quota` (`window` `5h|7d|7d_model`, `used_percent` 0 to 1000, `resets_at` RFC 3339, `plan` ≤ 64), `repo` (`owner/name`, each side 1 to 100 of `[A-Za-z0-9._-]`, stored lowercased), `tool` (`name` ≤ 128, `kind` `builtin|mcp|skill|subagent`, `mcp_server` ≤ 128, `success` boolean, `duration_ms` non-negative integer, `error_class` ≤ 64), `approval` (`decision` `allow|deny|auto`, `tool` ≤ 128), `pr` (`repo` as above, `number` positive integer, `state` ≤ 32), `text` (string ≤ 16384 UTF-8 bytes).
@@ -95,7 +95,8 @@ validator is covered case by case and the rollups by a randomized property test.
 
 `cloud/test/telemetry-ingest.test.ts`, real local D1 and Durable Objects through the Worker:
 - No token 401; unregistered device 403 `device_not_registered`.
-- Guest (no `managed_org_id`) → 403 `not_managed`, nothing stored.
+- Guest (no `managed_org_id`) → 403 `not_managed`, nothing stored. A managed person who is not a member → 403 `not_managed`.
+- Body over 1 MiB → 413; a bad batch is 400 before the directory is read.
 - Managed person, org at level 0 → 409 `telemetry_off`; team ceiling 0 under an org at 2 → 409.
 - Level 1 org, a `prompt` with text and a `tool.completed` with `tool` → 202, `dropped_fields: 2`, stored rows have no text and no tool.
 - Same batch again → `accepted: 0`, `duplicates: n`, rollups unchanged.
