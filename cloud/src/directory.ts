@@ -473,6 +473,8 @@ export interface PendingInvite {
 export interface OrgPolicy {
   pending_invites?: PendingInvite[];
   team_share_approval?: Record<string, boolean>;
+  /** Each team's own telemetry ceiling (`0..4`); absent follows the organization. */
+  team_telemetry_level?: Record<string, number>;
   [key: string]: unknown;
 }
 
