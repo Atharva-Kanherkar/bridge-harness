@@ -356,6 +356,17 @@ pub(crate) mod fake {
         pub stamp: Arc<Mutex<String>>,
     }
 
+    /// Retire the core and close every fake stdout, so the prewarm worker,
+    /// its pumps and the chat readers end and the core is freed. Without it
+    /// each test keeps a dozen threads alive and a full run hits the
+    /// thread limit.
+    impl Drop for World {
+        fn drop(&mut self) {
+            self.core.retire();
+            self.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner).feeds.clear();
+        }
+    }
+
     pub(crate) fn world() -> World {
         world_with(true)
     }
