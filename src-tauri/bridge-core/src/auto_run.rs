@@ -1111,9 +1111,9 @@ fn record_plan_planning_event(
         data["feedback"] = json!(note);
     }
     let summary = if revision > 1 {
-        "Revising plan from your feedback (read-only)…".to_owned()
+        "Revising plan from your feedback (read-only)".to_owned()
     } else {
-        "Reading repository files to write a tailored plan (read-only)…".to_owned()
+        "Reading repository files to write a tailored plan (read-only)".to_owned()
     };
     store::session_event_in_transaction(
         tx,

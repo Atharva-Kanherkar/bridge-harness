@@ -495,10 +495,10 @@ describe("Auto plan transcript codec & reducer", () => {
     const item = makeItem({
       status: "planning",
       title: "Drafting plan",
-      text: "Reading repository files to write a tailored plan (read-only)…",
+      text: "Reading repository files to write a tailored plan (read-only)",
       data: {
         planId: "plan-draft",
-        summary: "Reading repository files to write a tailored plan (read-only)…",
+        summary: "Reading repository files to write a tailored plan (read-only)",
         goal: "Add timeline page",
         steps: [],
         verificationChecklist: [],
@@ -509,7 +509,7 @@ describe("Auto plan transcript codec & reducer", () => {
     act(() => root.render(<AutoPlanCard item={item} onApprove={vi.fn()} onCancel={onCancel} />));
     const card = container.querySelector('[data-slot="auto-plan-card"]')!;
     expect(card.getAttribute("data-auto-plan-status")).toBe("planning");
-    expect(card.textContent).toContain("Drafting plan…");
+    expect(card.textContent).toContain("Drafting plan");
     expect(card.textContent).toContain("Read-only pass");
     expect(buttonByText("Approve & Run")).toBeUndefined();
     await act(async () => { buttonByText("Cancel")!.click(); });

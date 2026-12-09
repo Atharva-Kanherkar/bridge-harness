@@ -63,7 +63,7 @@ function decodeAutoPlanEvent(
       planId,
       previousPlanId: stringValue(data.previousPlanId),
       title: title ?? (revision > 1 ? `Revising plan (v${revision})` : "Drafting plan"),
-      text: text || (revision > 1 ? "Revising plan from your feedback (read-only)…" : "Reading repository files to write a tailored plan (read-only)…"),
+      text: text || (revision > 1 ? "Revising plan from your feedback (read-only)" : "Reading repository files to write a tailored plan (read-only)"),
       goal: stringValue(data.goal),
       feedback: stringValue(data.feedback),
       revision,
