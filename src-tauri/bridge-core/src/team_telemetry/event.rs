@@ -124,7 +124,10 @@ pub(crate) struct Quota {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct Tool {
-    pub name: String,
+    /// Absent when the harness named no tool, or named it with anything but
+    /// a tool name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp_server: Option<String>,
@@ -148,7 +151,11 @@ pub(crate) struct PullRequest {
 /// One event as it is uploaded.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Event {
+    /// Set when the event enters the outbox, from the capture and [`Self::key`].
     pub event_id: String,
+    /// What names the source row; never sent.
+    #[serde(skip)]
+    pub key: String,
     pub kind: Kind,
     pub at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -184,10 +191,11 @@ pub(crate) struct Event {
 }
 
 impl Event {
-    /// An event with only the required fields, its id made from `key`.
+    /// An event with only the required fields; `key` names its source row.
     pub(crate) fn new(kind: Kind, key: &str, at: DateTime<Utc>) -> Self {
         Self {
-            event_id: event_id(kind, key),
+            event_id: String::new(),
+            key: key.to_owned(),
             kind,
             at: wire_time(at),
             session_id: None,
@@ -209,11 +217,13 @@ impl Event {
     }
 }
 
-/// A UUID (version 8 layout) from SHA-256 of the kind and a key that names
-/// the source row. The same row always makes the same id, so a resend after a
-/// crash or a lost answer is a duplicate the server ignores.
-pub(crate) fn event_id(kind: Kind, key: &str) -> String {
-    let digest = Sha256::digest(format!("bridge-telemetry:v1:{}:{key}", kind.as_str()).as_bytes());
+/// A UUID (version 8 layout) from SHA-256 of the capture, the kind and a key
+/// that names the source row. The same row in the same capture always makes
+/// the same id, so a resend after a crash or a lost answer is a duplicate the
+/// server ignores; the capture is random per Mac and person, so two Macs whose
+/// local row ids match never mint the same id.
+pub(crate) fn event_id(capture_id: &str, kind: Kind, key: &str) -> String {
+    let digest = Sha256::digest(format!("bridge-telemetry:v1:{capture_id}:{}:{key}", kind.as_str()).as_bytes());
     let mut bytes = [0_u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     bytes[6] = (bytes[6] & 0x0f) | 0x80;
@@ -258,7 +268,7 @@ pub(crate) fn wire_harness(stored: &str) -> Option<&'static str> {
         "pi" => "pi",
         "grok" => "grok",
         "gemini" => "gemini",
-        "antigravity" => "antigravity",
+        "antigravity" | "antigravity-acp" => "antigravity",
         _ => "other",
     })
 }

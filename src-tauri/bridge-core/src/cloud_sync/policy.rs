@@ -175,8 +175,14 @@ impl OrgPolicy {
 /// them, or no pass has read it yet. Reads local state only.
 pub fn effective_telemetry(core: &crate::runtime::BridgeCore) -> Result<EffectiveTelemetry, crate::BridgeError> {
     let db = core.try_db()?;
-    let Some(person) = crate::bridge_account::stored_user(&db)? else { return Ok(EffectiveTelemetry::off()) };
-    Ok(super::store::telemetry_row(&db, &person.id)?.map_or_else(EffectiveTelemetry::off, |row| row.telemetry))
+    effective_telemetry_in(&db)
+}
+
+/// [`effective_telemetry`] on any connection, such as a read connection, so
+/// a reader never waits for the writer.
+pub(crate) fn effective_telemetry_in(db: &rusqlite::Connection) -> Result<EffectiveTelemetry, crate::BridgeError> {
+    let Some(person) = crate::bridge_account::stored_user(db)? else { return Ok(EffectiveTelemetry::off()) };
+    Ok(super::store::telemetry_row(db, &person.id)?.map_or_else(EffectiveTelemetry::off, |row| row.telemetry))
 }
 
 /// Why a switch the managing organization holds off cannot be turned on.

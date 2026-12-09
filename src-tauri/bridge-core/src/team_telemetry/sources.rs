@@ -59,6 +59,11 @@ pub(crate) struct SessionFacts {
     pub repo: Option<String>,
     pub billing_mode: Option<BillingMode>,
     pub workspace: Option<String>,
+    /// A chat the person opened (a top-level direct or orchestrator
+    /// session), not a briefing, suggestion, subagent or workflow Bridge ran.
+    /// Only these make session, presence, entry and pull request events, and
+    /// only their turns carry a `session_id`.
+    pub person_driven: bool,
 }
 
 /// Bridge sessions read once per pass, with each checkout's `origin` read
@@ -74,15 +79,16 @@ impl Sessions {
         if let Some(known) = self.by_id.get(session_id) {
             return Ok(known.clone());
         }
-        let row: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> = reader
+        let row: Option<(Option<String>, Option<String>, Option<String>, bool)> = reader
             .query_row(
-                "SELECT s.harness, s.account, COALESCE(w.path, s.cwd), s.id
+                "SELECT s.harness, s.account, COALESCE(w.path, s.cwd),
+                        s.parent_session_id IS NULL AND COALESCE(s.kind, 'direct') IN ('direct', 'orchestrator')
                  FROM sessions s LEFT JOIN workspaces w ON w.id = s.workspace_id WHERE s.id = ?1",
                 [session_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
-        let facts = row.map(|(harness, account, path, _)| {
+        let facts = row.map(|(harness, account, path, person_driven)| {
             let stored = harness.unwrap_or_default();
             let repo = path.as_deref().and_then(|path| self.repo_of(path));
             SessionFacts {
@@ -90,10 +96,17 @@ impl Sessions {
                 repo,
                 billing_mode: Some(billing_mode(&stored, account.as_deref())),
                 workspace: path,
+                person_driven,
             }
         });
         self.by_id.insert(session_id.to_owned(), facts.clone());
         Ok(facts)
+    }
+
+    /// The facts of a chat the person drove with an agent; `None` for a
+    /// session Bridge ran on its own, a shell, or an unknown id.
+    fn person_facts(&mut self, reader: &Connection, session_id: &str) -> Result<Option<SessionFacts>, BridgeError> {
+        Ok(self.facts(reader, session_id)?.filter(|facts| facts.person_driven && facts.harness.is_some()))
     }
 
     fn repo_of(&mut self, path: &str) -> Option<String> {
@@ -122,7 +135,9 @@ fn billing_mode(harness: &str, account: Option<&str>) -> BillingMode {
 
 fn with_session(event: &mut Event, session_id: &str, facts: &SessionFacts) {
     event.origin = Some(Origin::Bridge);
-    event.session_id = Some(wire_id(session_id));
+    // A turn of a session Bridge ran on its own still counts as spend, but
+    // never as a session of the person's.
+    event.session_id = facts.person_driven.then(|| wire_id(session_id));
     event.harness = facts.harness;
     event.repo.clone_from(&facts.repo);
 }
@@ -160,7 +175,8 @@ pub(crate) fn ledger(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessio
     let mut statement = reader.prepare_cached(
         "SELECT id, session_id, turn_id, harness, model, serving_model, uncached_input_tokens, cache_read_tokens,
                 cache_write_tokens, output_tokens, reasoning_tokens, cost_microusd, cost_source, created_at
-         FROM usage_ledger WHERE id > ?1 AND source LIKE 'provider.%' ORDER BY id LIMIT ?2",
+         FROM usage_ledger WHERE id > ?1 AND source LIKE 'provider.%' AND source NOT LIKE '%.progress'
+         ORDER BY id LIMIT ?2",
     )?;
     type Row = (i64, String, Option<String>, Option<String>, Option<String>, Option<String>, [Option<i64>; 5], Option<i64>, Option<String>, String);
     let rows: Vec<Row> = statement
@@ -280,7 +296,7 @@ pub(crate) fn imports(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>
         if ran_in_bridge {
             continue;
         }
-        let Some(harness) = wire_harness(import_harness(&agent)) else { continue };
+        let Some(harness) = wire_harness(&agent) else { continue };
         let mut built = usage(Kind::TurnUsage, &format!("import:{id}"), at);
         let event = &mut built.event;
         event.origin = Some(Origin::Import);
@@ -301,14 +317,6 @@ pub(crate) fn imports(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>
         batch.events.push(built);
     }
     Ok(batch)
-}
-
-/// The importer's agent ids as harness ids.
-fn import_harness(agent: &str) -> &str {
-    match agent {
-        "antigravity-acp" => "antigravity",
-        other => other,
-    }
 }
 
 /// Which session time a source follows.
@@ -374,7 +382,7 @@ pub(crate) fn bridge_sessions(
     for (rowid, session_id, time) in rows {
         batch.position = pair(&time, rowid);
         let Some(at) = after_since(pass, parse_time(&time)) else { continue };
-        let Some(facts) = sessions.facts(reader, &session_id)? else { continue };
+        let Some(facts) = sessions.person_facts(reader, &session_id)? else { continue };
         if facts.harness.is_none() {
             continue;
         }
@@ -420,7 +428,7 @@ pub(crate) fn import_sessions(reader: &Connection, pass: &Pass<'_>, edge: Edge, 
     for (rowid, native, agent, time, ran_in_bridge) in rows {
         batch.position = pair(&time, rowid);
         let Some(at) = after_since(pass, parse_time(&time)) else { continue };
-        let Some(harness) = wire_harness(import_harness(&agent)) else { continue };
+        let Some(harness) = wire_harness(&agent) else { continue };
         if ran_in_bridge {
             continue;
         }
@@ -527,7 +535,7 @@ pub(crate) fn presence(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sess
     let mut batch = Batch::start(hour_start.to_string());
     for (minute, session_id) in rows {
         let Some(at) = after_since(pass, Utc.timestamp_opt(minute * 60, 0).single()) else { continue };
-        let Some(facts) = sessions.facts(reader, &session_id)? else { continue };
+        let Some(facts) = sessions.person_facts(reader, &session_id)? else { continue };
         let Some(harness) = facts.harness else { continue };
         let mut built = usage(Kind::PresenceMinute, &format!("{minute}:{harness}"), at);
         with_session(&mut built.event, &session_id, &facts);
@@ -557,65 +565,61 @@ fn entry_kinds(level: u8) -> Vec<&'static str> {
 }
 
 /// Tool use, approvals, prompts, replies and tool output, from the entries
-/// every harness writes. Below Activity nothing is read; the cursor still
-/// moves, so raising the level never sends the past.
+/// every harness writes, in the order `team_telemetry_entry_log` saw them
+/// written. Below Activity nothing is read; the cursor still moves, so
+/// raising the level never sends the past.
 pub(crate) fn entries(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessions, cursor: Option<&str>) -> Result<Batch, BridgeError> {
     let end = || -> Result<i64, BridgeError> {
-        Ok(reader.query_row("SELECT COALESCE(MAX(rowid), 0) FROM session_entries", [], |row| row.get(0))?)
+        Ok(reader.query_row("SELECT COALESCE(MAX(seq), 0) FROM team_telemetry_entry_log", [], |row| row.get(0))?)
     };
     let Some(after) = integer_position(cursor) else {
         return Ok(Batch::start(end()?.to_string()));
     };
-    // Read up to the end as it stands now, so an entry written meanwhile is
-    // read next pass rather than skipped.
-    let upto = end()?.max(after);
     let kinds = entry_kinds(pass.telemetry.level);
     if kinds.is_empty() {
-        return Ok(Batch::start(upto.to_string()));
+        return Ok(Batch::start(end()?.max(after).to_string()));
     }
-    let placeholders = (0..kinds.len()).map(|index| format!("?{}", index + 4)).collect::<Vec<_>>().join(", ");
-    let mut statement = reader.prepare(&format!(
-        "SELECT rowid, id, session_id, kind, payload, created_at FROM session_entries
-         WHERE rowid > ?1 AND rowid <= ?3 AND kind IN ({placeholders}) ORDER BY rowid LIMIT ?2"
-    ))?;
-    let mut binds: Vec<rusqlite::types::Value> = vec![after.into(), BATCH_ROWS.into(), upto.into()];
-    binds.extend(kinds.iter().map(|kind| rusqlite::types::Value::from((*kind).to_owned())));
-    let rows: Vec<(i64, String, String, String, String, String)> = statement
-        .query_map(rusqlite::params_from_iter(binds), |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
+    // The limit counts log rows, so the cursor never passes a row it did
+    // not see; a log row whose entry is gone or not read is skipped.
+    let mut statement = reader.prepare_cached(
+        "SELECT l.seq, e.rowid, e.id, e.session_id, e.kind, e.payload, e.created_at
+         FROM team_telemetry_entry_log l LEFT JOIN session_entries e ON e.id = l.entry_id
+         WHERE l.seq > ?1 ORDER BY l.seq LIMIT ?2",
+    )?;
+    type Row = (i64, Option<i64>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
+    let rows: Vec<Row> = statement
+        .query_map(params![after, BATCH_ROWS], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?))
         })?
         .collect::<Result<_, _>>()?;
     let more = i64::try_from(rows.len()).unwrap_or(0) >= BATCH_ROWS;
-    // Every match up to `upto` read: the next pass starts there.
-    let mut batch = Batch { position: upto.to_string(), events: Vec::new(), more };
-    let mut last = after;
-    for (rowid, id, session_id, kind, payload, created_at) in rows {
-        last = rowid;
-        let Some(at) = after_since(pass, parse_time(&created_at)) else { continue };
-        let Some(facts) = sessions.facts(reader, &session_id)? else { continue };
-        if facts.harness.is_none() {
+    let mut batch = Batch { position: after.to_string(), events: Vec::new(), more };
+    for (seq, rowid, id, session_id, kind, payload, created_at) in rows {
+        batch.position = seq.to_string();
+        let (Some(rowid), Some(id), Some(session_id), Some(kind), Some(payload), Some(created_at)) =
+            (rowid, id, session_id, kind, payload, created_at)
+        else {
+            continue;
+        };
+        if !kinds.contains(&kind.as_str()) {
             continue;
         }
-        let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+        let Some(at) = after_since(pass, parse_time(&created_at)) else { continue };
+        let Some(facts) = sessions.person_facts(reader, &session_id)? else { continue };
         let entry = SessionEntry {
-            id: id.clone(),
-            session_id: session_id.clone(),
+            id,
+            session_id,
             parent_entry_id: None,
             sequence: rowid,
             semantic_schema_version: 1,
-            kind: kind.clone(),
-            payload,
+            kind,
+            payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
             provider_event_id: None,
             context_visibility: String::new(),
             token_estimate: None,
             created_at,
         };
-        for built in entry_events(reader, pass, &entry, &facts, at)? {
-            batch.events.push(built);
-        }
-    }
-    if more {
-        batch.position = last.to_string();
+        batch.events.extend(entry_events(reader, pass, &entry, &facts, at)?);
     }
     Ok(batch)
 }
@@ -662,7 +666,8 @@ fn entry_events(
         "user.message" | "assistant.message" => {
             let kind = if entry.kind == "user.message" { Kind::Prompt } else { Kind::Reply };
             if allowed(kind) {
-                if let Some(clean) = crate::restoration::entry_text(entry).and_then(|text| clean_text(text, None)) {
+                let paths = Paths::of_this_mac(facts.workspace.clone());
+                if let Some(clean) = crate::restoration::entry_text(entry).and_then(|text| clean_text(text, Some(&paths))) {
                     let mut event = base(kind);
                     event.text = Some(clean.text);
                     out.push(Built { event, sanitized: clean.sanitized });
@@ -684,14 +689,42 @@ fn tool_of(reader: &Connection, entry: &SessionEntry) -> Result<Option<Tool>, Br
     let (name, success) = match fact {
         ToolFact::Ran { status, .. } => {
             let failed = status.as_deref().is_some_and(|status| status != "exit 0");
-            ("command".to_owned(), status.map(|_| !failed))
+            (Some("command".to_owned()), status.map(|_| !failed))
         }
-        ToolFact::Edited { failed, .. } => ("file_change".to_owned(), Some(!failed)),
-        ToolFact::Called { name, failed, .. } => (name, Some(!failed)),
+        ToolFact::Edited { failed, .. } => (Some("file_change".to_owned()), Some(!failed)),
+        // Never the title a harness shows: for a background shell task it is
+        // the whole command line.
+        ToolFact::Called { failed, .. } => (declared_name(entry, &started), Some(!failed)),
     };
-    let (kind, mcp_server) = tool_kind(&name, &entry.payload);
-    let name: String = name.chars().take(128).collect();
+    let (kind, mcp_server) = tool_kind(name.as_deref().unwrap_or_default(), &entry.payload);
     Ok(Some(Tool { name, kind, mcp_server, success }))
+}
+
+/// The name the harness gave the tool (`data.name` or `data.tool` of the
+/// completed or started entry), only when it looks like a tool name; a
+/// background shell task is `command`.
+fn declared_name(entry: &SessionEntry, started: &[SessionEntry]) -> Option<String> {
+    let declared = std::iter::once(&entry.payload)
+        .chain(started.iter().map(|started| &started.payload))
+        .flat_map(|payload| ["/data/name", "/data/tool"].into_iter().filter_map(|pointer| payload.pointer(pointer)))
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .find(|name| !name.is_empty());
+    match declared {
+        Some(name) => is_tool_name(name).then(|| name.to_owned()),
+        None => entry
+            .payload
+            .get("itemId")
+            .and_then(Value::as_str)
+            .is_some_and(|item| item.starts_with("background-task:"))
+            .then(|| "command".to_owned()),
+    }
+}
+
+/// 1 to 128 of `A-Z a-z 0-9 _ . : -`: a tool or server name, never a path,
+/// a command line or prose.
+pub(super) fn is_tool_name(name: &str) -> bool {
+    (1..=128).contains(&name.len()) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b':' | b'-'))
 }
 
 fn started_entries(reader: &Connection, entry: &SessionEntry) -> Result<Vec<SessionEntry>, BridgeError> {
@@ -730,11 +763,11 @@ fn started_entries(reader: &Connection, entry: &SessionEntry) -> Result<Vec<Sess
 /// for a skill; otherwise `builtin`.
 pub(super) fn tool_kind(name: &str, payload: &Value) -> (&'static str, Option<String>) {
     if let Some(rest) = name.strip_prefix("mcp__") {
-        let server = rest.split("__").next().filter(|server| !server.is_empty()).map(|server| server.chars().take(128).collect());
+        let server = rest.split("__").next().filter(|server| is_tool_name(server)).map(str::to_owned);
         return ("mcp", server);
     }
-    if let Some(server) = payload.pointer("/data/server").and_then(Value::as_str).filter(|server| !server.trim().is_empty()) {
-        return ("mcp", Some(server.chars().take(128).collect()));
+    if let Some(server) = payload.pointer("/data/server").and_then(Value::as_str).map(str::trim).filter(|server| !server.is_empty()) {
+        return ("mcp", is_tool_name(server).then(|| server.to_owned()));
     }
     match name {
         "Task" | "Agent" => ("subagent", None),
@@ -800,7 +833,7 @@ pub(crate) fn pull_requests(reader: &Connection, pass: &Pass<'_>, sessions: &mut
     for (rowid, session_id, owner, name, number, snapshot, seen) in rows {
         batch.position = pair(&seen, rowid);
         let Some(at) = after_since(pass, parse_time(&seen)) else { continue };
-        let Some(facts) = sessions.facts(reader, &session_id)? else { continue };
+        let Some(facts) = sessions.person_facts(reader, &session_id)? else { continue };
         if facts.harness.is_none() || !admits(pass.telemetry, Kind::PrLinked, facts.repo.as_deref()) {
             continue;
         }

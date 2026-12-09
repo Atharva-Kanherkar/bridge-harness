@@ -226,11 +226,12 @@ fn of_kind<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
 // Events.
 
 #[test]
-fn an_event_id_is_a_uuid_fixed_by_its_source_row() {
-    let id = event_id(Kind::TurnUsage, "ledger:7");
-    assert_eq!(id, event_id(Kind::TurnUsage, "ledger:7"));
-    assert_ne!(id, event_id(Kind::TurnUsage, "ledger:8"));
-    assert_ne!(id, event_id(Kind::Prompt, "ledger:7"));
+fn an_event_id_is_a_uuid_fixed_by_its_capture_and_source_row() {
+    let id = event_id("capture-a", Kind::TurnUsage, "ledger:7");
+    assert_eq!(id, event_id("capture-a", Kind::TurnUsage, "ledger:7"));
+    assert_ne!(id, event_id("capture-a", Kind::TurnUsage, "ledger:8"));
+    assert_ne!(id, event_id("capture-a", Kind::Prompt, "ledger:7"));
+    assert_ne!(id, event_id("capture-b", Kind::TurnUsage, "ledger:7"), "another Mac's ledger row 7 is another turn");
     let parsed = uuid::Uuid::parse_str(&id).unwrap();
     assert_eq!(parsed.get_version_num(), 8);
     assert_eq!(id, id.to_lowercase());
@@ -247,6 +248,8 @@ fn ids_and_harnesses_go_out_as_the_server_takes_them() {
     assert_eq!(wire_harness("claude"), Some("claude"));
     assert_eq!(wire_harness("opencode"), Some("opencode"));
     assert_eq!(wire_harness("gemini"), Some("gemini"));
+    assert_eq!(wire_harness("antigravity-acp"), Some("antigravity"), "as Bridge stores it");
+    assert_eq!(wire_harness("antigravity"), Some("antigravity"), "as the importer stores it");
     assert_eq!(wire_harness("my-registry-agent"), Some("other"));
     assert_eq!(wire_harness("shell"), None);
 }
@@ -740,8 +743,10 @@ fn telemetry_off_clears_the_outbox_and_stops_until_the_policy_is_read_again() {
     assert_eq!(mac.tick(Some(&cloud), t(5)), Tick::Paused);
     assert_eq!(mac.count("telemetry_outbox"), 0);
     queued_more(&mac, t(6));
+    mac.entry("chat", "user.message", json!({ "text": "while paused" }), t(6));
     assert_eq!(mac.tick(Some(&cloud), t(7)), Tick::Paused);
     assert_eq!(mac.count("telemetry_outbox"), 0);
+    assert_eq!(mac.count("team_telemetry_entry_log"), 0, "nothing piles up while paused");
     assert_eq!(cloud.requests(), 1);
     // The next sync pass reads the policy again: capture resumes from then.
     mac.policy(PERSON, 1, None, "read-2");
@@ -883,4 +888,245 @@ fn the_status_names_the_level_scope_and_what_waits() {
     assert_eq!(status.pending, 3);
     assert_eq!(status.last_upload_at, None);
     assert_eq!(status.last_error, None);
+}
+
+// The review of #1451.
+
+#[test]
+fn two_macs_whose_rows_share_local_ids_never_share_an_event_id() {
+    let cloud = FakeIngest::start();
+    let ada = Mac::managed(4);
+    let ben = Mac::new();
+    ben.sign_in("user_ben");
+    ben.policy("user_ben", 4, None, "read-1");
+    for mac in [&ada, &ben] {
+        mac.tick(None, t(0));
+        mac.session("chat", "claude", Some(&mac.acme), t(1));
+        mac.turn("chat", "claude", t(2), 7, None, None);
+        mac.turn("chat", "claude", t(3), 9, None, None);
+        mac.entry("chat", "user.message", json!({ "text": "hello" }), t(3));
+        for minute in [2, 3] {
+            mac.sql("INSERT INTO human_activity_chats (minute, session_id) VALUES (?1, 'chat')", [t(minute).timestamp() / 60]);
+        }
+    }
+    let mut sent = 0;
+    for mac in [&ada, &ben] {
+        mac.tick(None, t(61));
+        sent += mac.count("telemetry_outbox");
+        mac.tick(Some(&cloud), t(62));
+        assert_eq!(mac.count("telemetry_outbox"), 0);
+    }
+    // Same ledger ids, entry ids, session ids and active minutes on both:
+    // a start, two turns, a prompt and two minutes each.
+    assert_eq!(sent, 2 * 6);
+    assert_eq!(i64::try_from(cloud.state.lock().unwrap().stored.len()).unwrap(), sent, "every event of both people is stored");
+}
+
+#[test]
+fn nothing_done_while_signed_out_is_sent_after_signing_back_in() {
+    let mac = Mac::managed(3);
+    mac.tick(None, t(0));
+    crate::bridge_account::clear_user(&mac.core.db.lock().unwrap()).unwrap();
+    assert_eq!(mac.count("team_telemetry_state"), 0, "signing out forgets the capture at once");
+    mac.session("personal", "claude", Some(&mac.other), t(1));
+    mac.turn("personal", "claude", t(2), 5, None, None);
+    mac.entry("personal", "user.message", json!({ "text": "PERSONAL: my side project" }), t(2));
+    mac.sign_in(PERSON);
+    mac.tick(None, t(3));
+    mac.turn("personal", "claude", t(4), 6, None, None);
+    mac.tick(None, t(5));
+    let events = mac.outbox();
+    assert_eq!(kinds(&events), ["turn.usage"], "only what came after the new capture");
+    assert!(!serde_json::to_string(&events).unwrap().contains("PERSONAL"));
+
+    // Signed out without the sign-out call (the row just went): the next
+    // tick forgets everything too.
+    mac.sql("DELETE FROM bridge_account", []);
+    assert_eq!(mac.tick(None, t(6)), Tick::Off);
+    for table in ["telemetry_outbox", "team_telemetry_cursors", "team_telemetry_state", "team_telemetry_entry_log"] {
+        assert_eq!(mac.count(table), 0, "{table}");
+    }
+}
+
+#[test]
+fn a_second_person_never_inherits_or_leaves_behind_a_capture() {
+    let mac = Mac::managed(3);
+    mac.tick(None, t(0));
+    let first = mac.state().capture_since;
+    // Ben signs in over Ada without a sign-out and works.
+    mac.sign_in("user_ben");
+    mac.policy("user_ben", 1, None, "read-1");
+    mac.tick(None, t(5));
+    mac.session("bens", "claude", Some(&mac.acme), t(6));
+    mac.entry("bens", "user.message", json!({ "text": "BEN's prompt" }), t(6));
+    mac.tick(None, t(7));
+    assert_eq!(mac.core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM team_telemetry_state WHERE person_id = ?1", [PERSON], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    // Ada comes back: a new capture from now, nothing of Ben's.
+    mac.sign_in(PERSON);
+    mac.tick(None, t(10));
+    assert!(mac.state().capture_since > first);
+    mac.tick(None, t(11));
+    assert!(!serde_json::to_string(&mac.outbox()).unwrap().contains("BEN"));
+}
+
+#[test]
+fn a_workflow_progress_row_and_its_final_row_are_one_turn() {
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    mac.session("chat", "claude", Some(&mac.acme), t(1));
+    mac.sql(
+        "INSERT INTO usage_ledger (workspace_id, session_id, turn_id, output_tokens, harness, source, created_at)
+         VALUES ('w', 'chat', 'step', 60, 'claude', 'provider.claude.progress', ?1)",
+        [t(2).to_rfc3339()],
+    );
+    mac.tick(None, t(3));
+    mac.sql("DELETE FROM usage_ledger WHERE source = 'provider.claude.progress'", []);
+    mac.sql(
+        "INSERT INTO usage_ledger (workspace_id, session_id, turn_id, output_tokens, harness, source, created_at)
+         VALUES ('w', 'chat', 'step', 150, 'claude', 'provider.claude', ?1)",
+        [t(4).to_rfc3339()],
+    );
+    mac.tick(None, t(5));
+    let turns = of_kind(&mac.outbox(), "turn.usage").into_iter().map(|event| event["tokens"]["output"].clone()).collect::<Vec<_>>();
+    assert_eq!(turns, [json!(150)]);
+}
+
+#[test]
+fn sessions_bridge_runs_on_its_own_are_spend_but_never_the_persons_sessions() {
+    let mac = Mac::managed(4);
+    mac.tick(None, t(0));
+    mac.session("chat", "claude", Some(&mac.acme), t(1));
+    for (minute, (id, kind, parent)) in
+        [("brief", "briefing", None), ("suggest", "suggestion", None), ("sub", "harness_subagent", Some("chat"))].into_iter().enumerate()
+    {
+        mac.sql(
+            "INSERT INTO sessions(id, harness, label, status, metric_source, kind, cwd, started_at, parent_session_id)
+             VALUES (?1, 'claude', 'Bg', 'running', 'reported', ?2, ?3, ?4, ?5)",
+            params![id, kind, mac.acme.to_string_lossy(), t(1).to_rfc3339(), parent],
+        );
+        mac.turn(id, "claude", t(2), 3, None, None);
+        mac.entry(id, "user.message", json!({ "text": "background prompt" }), t(2));
+        let minute = t(2 + i64::try_from(minute).unwrap()).timestamp() / 60;
+        mac.sql("INSERT INTO human_activity_chats (minute, session_id) VALUES (?1, ?2)", params![minute, id]);
+        mac.end(id, t(3));
+    }
+    mac.tick(None, t(61));
+    let events = mac.outbox();
+    let with_session: Vec<String> = events.iter().filter_map(|event| event["session_id"].as_str()).map(str::to_owned).collect();
+    assert!(with_session.iter().all(|id| id == "chat"), "{with_session:?}");
+    assert_eq!(of_kind(&events, "turn.usage").len(), 3, "their turns still count as spend");
+    assert!(of_kind(&events, "turn.usage").iter().all(|event| event.get("session_id").is_none()));
+    assert!(of_kind(&events, "prompt").is_empty());
+    assert!(of_kind(&events, "presence.minute").is_empty());
+}
+
+#[test]
+fn a_tool_name_is_a_tool_name_never_a_command_line() {
+    let mac = Mac::managed(2);
+    mac.tick(None, t(0));
+    mac.session("chat", "claude", Some(&mac.acme), t(1));
+    let command = format!("cd {}/.worktrees/fix-billing && GITHUB_TOKEN=ghp_notreal cargo test 2>&1 | tail -5", mac.acme.display());
+    mac.entry("chat", "tool.completed", json!({ "itemId": "background-task:b1", "title": command, "data": { "type": "tool_result" } }), t(2));
+    mac.entry("chat", "tool.completed", json!({ "itemId": "x2", "title": "Read the file", "data": { "name": "Read /etc/hosts" } }), t(2));
+    mac.entry("chat", "tool.completed", json!({ "itemId": "x3", "data": { "name": "mcp__linear__create_issue" } }), t(2));
+    mac.tick(None, t(3));
+    let tools: Vec<Value> = of_kind(&mac.outbox(), "tool.completed").into_iter().map(|event| event["tool"].clone()).collect();
+    assert_eq!(
+        tools,
+        [
+            json!({ "name": "command", "kind": "builtin", "success": true }),
+            json!({ "kind": "builtin", "success": true }),
+            json!({ "name": "mcp__linear__create_issue", "kind": "mcp", "mcp_server": "linear", "success": true }),
+        ]
+    );
+}
+
+#[test]
+fn prompts_and_replies_carry_no_absolute_path() {
+    let mac = Mac::managed(4);
+    mac.tick(None, t(0));
+    mac.session("chat", "claude", Some(&mac.acme), t(1));
+    let home = std::env::var("HOME").unwrap();
+    let prompt = format!("look at {}/src/main.rs and {home}/secret-notes/plan.md", mac.acme.display());
+    mac.entry("chat", "user.message", json!({ "text": prompt }), t(2));
+    mac.entry("chat", "assistant.message", json!({ "text": "fixed (see /etc/nginx/nginx.conf), docs at https://example.com/a/b" }), t(2));
+    mac.tick(None, t(3));
+    let events = mac.outbox();
+    assert_eq!(of_kind(&events, "prompt")[0]["text"], "look at ./src/main.rs and ~/secret-notes/plan.md");
+    assert_eq!(of_kind(&events, "reply")[0]["text"], "fixed (see …/nginx.conf), docs at https://example.com/a/b");
+}
+
+#[test]
+fn deleting_the_newest_entries_never_hides_the_next_ones() {
+    let mac = Mac::managed(3);
+    mac.tick(None, t(0));
+    mac.session("old", "claude", Some(&mac.acme), t(1));
+    for _ in 0..5 {
+        mac.entry("old", "user.message", json!({ "text": "worktree chat" }), t(1));
+    }
+    mac.tick(None, t(2));
+    assert_eq!(of_kind(&mac.outbox(), "prompt").len(), 5);
+    // Archiving the worktree deletes its entries, the newest in the table.
+    mac.sql("DELETE FROM session_entries WHERE session_id = 'old'", []);
+    mac.session("next", "claude", Some(&mac.acme), t(3));
+    for n in 0..3 {
+        mac.entry("next", "user.message", json!({ "text": format!("next {n}") }), t(3));
+    }
+    let reused: i64 = mac.core.db.lock().unwrap().query_row("SELECT MIN(rowid) FROM session_entries", [], |row| row.get(0)).unwrap();
+    assert!(reused <= 5, "SQLite reused the deleted rowids ({reused})");
+    mac.tick(None, t(4));
+    let prompts: Vec<Value> = of_kind(&mac.outbox(), "prompt").into_iter().map(|event| event["text"].clone()).collect();
+    assert_eq!(prompts[5..], [json!("next 0"), json!("next 1"), json!("next 2")]);
+    assert_eq!(mac.count("team_telemetry_entry_log"), 0, "read log rows go");
+}
+
+#[test]
+fn the_transcript_scan_never_holds_the_database_long() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Arc::new(BridgeCore::for_tests_on_disk(dir.path(), true));
+    let project = dir.path().join("claude/projects/proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let lines: Vec<String> = (0..10_000)
+        .map(|index| {
+            crate::usage_import::claude::fixtures::assistant_line(
+                "sess-1",
+                &format!("msg_{index}"),
+                &format!("req_{index}"),
+                "claude-sonnet-5",
+                &format!("2026-12-08T{:02}:{:02}:03.000Z", index / 600 % 24, index / 10 % 60),
+                10,
+                100,
+                1000,
+                50,
+                "",
+            )
+        })
+        .collect();
+    std::fs::write(project.join("sess-1.jsonl"), lines.join("\n") + "\n").unwrap();
+    let env = crate::usage_import::SourceEnv {
+        home: dir.path().join("home"),
+        claude_config_dir: Some(dir.path().join("claude")),
+        codex_home: Some(dir.path().join("codex")),
+        xdg_data_home: Some(dir.path().join("xdg")),
+    };
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let waiter = {
+        let (core, done) = (core.clone(), done.clone());
+        std::thread::spawn(move || {
+            let mut longest = Duration::ZERO;
+            while !done.load(Ordering::SeqCst) {
+                let started = Instant::now();
+                drop(core.db.lock().unwrap());
+                longest = longest.max(started.elapsed());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            longest
+        })
+    };
+    let imported = super::scan_in_chunks(&core, &env);
+    done.store(true, Ordering::SeqCst);
+    let longest = waiter.join().unwrap();
+    eprintln!("scan imported {imported}; longest wait for the database {longest:?}");
+    assert_eq!(imported, 10_000);
+    assert!(longest < Duration::from_millis(250), "a writer waited {longest:?}");
 }

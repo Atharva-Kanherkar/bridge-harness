@@ -40,6 +40,7 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
         CREATE TABLE IF NOT EXISTS team_telemetry_state (
             person_id TEXT PRIMARY KEY,
             org_id TEXT NOT NULL,
+            capture_id TEXT NOT NULL,
             capture_since TEXT NOT NULL,
             last_upload_at TEXT,
             last_error TEXT,
@@ -47,7 +48,21 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
             paused_policy_at TEXT,
             failures INTEGER NOT NULL DEFAULT 0,
             next_upload_at TEXT
-        );",
+        );
+        -- The entries the collector reads, in the order they were written.
+        -- `seq` is never reused, unlike a `session_entries` rowid after the
+        -- newest entries are deleted. Filled only while a capture runs.
+        CREATE TABLE IF NOT EXISTS team_telemetry_entry_log (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            entry_id TEXT NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS team_telemetry_entry_logged AFTER INSERT ON session_entries
+        WHEN NEW.kind IN ('tool.completed', 'command.completed', 'file_change.completed', 'permission.resolved',
+                          'user.message', 'assistant.message')
+          AND EXISTS (SELECT 1 FROM team_telemetry_state)
+        BEGIN
+            INSERT INTO team_telemetry_entry_log (entry_id) VALUES (NEW.id);
+        END;",
     )?;
     Ok(())
 }
@@ -56,6 +71,9 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct State {
     pub org_id: String,
+    /// Random per capture; part of every event id, so ids never collide
+    /// across Macs or people.
+    pub capture_id: String,
     /// Nothing that happened before this is sent.
     pub capture_since: DateTime<Utc>,
     pub last_upload_at: Option<String>,
@@ -71,12 +89,13 @@ pub(crate) struct State {
 pub(crate) fn state(db: &Connection, person_id: &str) -> Result<Option<State>, BridgeError> {
     let row = db
         .query_row(
-            "SELECT org_id, capture_since, last_upload_at, last_error, sanitized, paused_policy_at, failures, next_upload_at
+            "SELECT org_id, capture_since, last_upload_at, last_error, sanitized, paused_policy_at, failures, next_upload_at,
+                    capture_id
              FROM team_telemetry_state WHERE person_id = ?1",
             [person_id],
             |row| {
                 Ok((
-                    row.get::<_, String>(0)?,
+                    (row.get::<_, String>(0)?, row.get::<_, String>(8)?),
                     row.get::<_, String>(1)?,
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, Option<String>>(3)?,
@@ -88,9 +107,10 @@ pub(crate) fn state(db: &Connection, person_id: &str) -> Result<Option<State>, B
             },
         )
         .optional()?;
-    Ok(row.and_then(|(org_id, since, last_upload_at, last_error, sanitized, paused_policy_at, failures, next)| {
+    Ok(row.and_then(|((org_id, capture_id), since, last_upload_at, last_error, sanitized, paused_policy_at, failures, next)| {
         Some(State {
             org_id,
+            capture_id,
             capture_since: super::event::parse_time(&since)?,
             last_upload_at,
             last_error,
@@ -112,8 +132,8 @@ pub(crate) fn start_capture(db: &Connection, person_id: &str, org_id: &str, now:
     let transaction = db.unchecked_transaction()?;
     forget_person(&transaction, person_id)?;
     transaction.execute(
-        "INSERT INTO team_telemetry_state (person_id, org_id, capture_since) VALUES (?1, ?2, ?3)",
-        params![person_id, org_id, wire_time(now)],
+        "INSERT INTO team_telemetry_state (person_id, org_id, capture_id, capture_since) VALUES (?1, ?2, ?3, ?4)",
+        params![person_id, org_id, uuid::Uuid::now_v7().to_string(), wire_time(now)],
     )?;
     transaction.commit()?;
     Ok(true)
@@ -133,7 +153,53 @@ fn forget_person(transaction: &Transaction<'_>, person_id: &str) -> Result<bool,
     for table in ["telemetry_outbox", "team_telemetry_cursors", "team_telemetry_state"] {
         removed += transaction.execute(&format!("DELETE FROM {table} WHERE person_id = ?1"), [person_id])?;
     }
+    // Only one person captures at a time, so the log is theirs.
+    transaction.execute("DELETE FROM team_telemetry_entry_log", [])?;
     Ok(removed > 0)
+}
+
+/// Nobody is signed in: forget every capture on this Mac, so nothing done
+/// until the next sign-in is ever sent. That sign-in starts a new capture.
+pub(crate) fn forget_everyone(db: &Connection) -> Result<bool, BridgeError> {
+    let transaction = db.unchecked_transaction()?;
+    let mut removed = 0;
+    for table in ["telemetry_outbox", "team_telemetry_cursors", "team_telemetry_state", "team_telemetry_entry_log"] {
+        removed += transaction.execute(&format!("DELETE FROM {table}"), [])?;
+    }
+    transaction.commit()?;
+    Ok(removed > 0)
+}
+
+/// Whether a capture other than `person_id`'s (any, for `None`) is kept.
+pub(crate) fn anyone_else(db: &Connection, person_id: Option<&str>) -> Result<bool, BridgeError> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM team_telemetry_state WHERE person_id IS NOT ?1)
+             OR EXISTS(SELECT 1 FROM team_telemetry_cursors WHERE person_id IS NOT ?1)
+             OR EXISTS(SELECT 1 FROM telemetry_outbox WHERE person_id IS NOT ?1)
+             OR (?1 IS NULL AND EXISTS(SELECT 1 FROM team_telemetry_entry_log))",
+        [person_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Forget the capture of anyone but `person_id`: a person who signs in
+/// later never resumes from cursors that ran while someone else was here.
+pub(crate) fn forget_others(db: &Connection, person_id: &str) -> Result<bool, BridgeError> {
+    let transaction = db.unchecked_transaction()?;
+    let mut removed = 0;
+    for table in ["telemetry_outbox", "team_telemetry_cursors", "team_telemetry_state"] {
+        removed += transaction.execute(&format!("DELETE FROM {table} WHERE person_id <> ?1"), [person_id])?;
+    }
+    transaction.commit()?;
+    Ok(removed > 0)
+}
+
+/// Entry log rows the person's `entries` cursor has passed.
+pub(crate) fn trim_entry_log(db: &Connection, person_id: &str, source: &str) -> Result<usize, BridgeError> {
+    let Some(position) = cursor(db, person_id, source)?.and_then(|position| position.parse::<i64>().ok()) else {
+        return Ok(0);
+    };
+    Ok(db.execute("DELETE FROM team_telemetry_entry_log WHERE seq <= ?1", [position])?)
 }
 
 pub(crate) fn cursor(db: &Connection, person_id: &str, source: &str) -> Result<Option<String>, BridgeError> {
@@ -160,6 +226,7 @@ pub(crate) fn commit(
     db: &Connection,
     person_id: &str,
     org_id: &str,
+    capture_id: &str,
     source: &str,
     position: &str,
     events: &[Built],
@@ -175,9 +242,11 @@ pub(crate) fn commit(
         )?;
         let created = wire_time(now);
         for built in events {
-            let payload = serde_json::to_string(&built.event).map_err(|error| BridgeError::Invalid(error.to_string()))?;
+            let mut event = built.event.clone();
+            event.event_id = super::event::event_id(capture_id, event.kind, &event.key);
+            let payload = serde_json::to_string(&event).map_err(|error| BridgeError::Invalid(error.to_string()))?;
             let inserted = insert.execute(params![
-                built.event.event_id,
+                event.event_id,
                 person_id,
                 org_id,
                 built.event.kind.level(),

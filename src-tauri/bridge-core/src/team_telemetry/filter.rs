@@ -2,6 +2,10 @@
 //! and repository scope before an event enters its outbox, and strips
 //! secrets from every text. The server filters again.
 
+use std::sync::LazyLock;
+
+use regex::{Captures, Regex};
+
 use crate::cloud_sync::EffectiveTelemetry;
 
 use super::event::Kind;
@@ -41,13 +45,16 @@ impl Paths {
 
 /// Secrets stripped (`history_tools::scrub`, which runs
 /// `secret_interception::sanitize` and removes the credential proxy's pass,
-/// its URLs, long hex runs and pasted-key references), paths redacted when
-/// `paths` is given, then capped. `None` for a text with nothing left.
+/// its URLs, long hex runs and pasted-key references), this Mac's workspace
+/// and home shown as `.` and `~` when `paths` is given, any other absolute
+/// path cut to its last part, then capped. `None` for a text with nothing
+/// left.
 pub(crate) fn clean_text(raw: &str, paths: Option<&Paths>) -> Option<CleanText> {
-    let redacted = match paths {
+    let rooted = match paths {
         Some(paths) => redact_paths(raw, paths),
         None => raw.to_owned(),
     };
+    let redacted = shorten_absolute_paths(&rooted);
     let scrubbed = crate::history_tools::scrub(&redacted);
     let sanitized = scrubbed != redacted;
     let text = cap(scrubbed);
@@ -70,6 +77,25 @@ fn redact_paths(text: &str, paths: &Paths) -> String {
         text = text.replace(root, shown);
     }
     text
+}
+
+/// An absolute path of two or more parts, after a start, a space or an
+/// opening mark; a URL's `//` and a relative path never match.
+static ABSOLUTE_PATH: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r#"(^|[\s"'`(\[{<=,;|>])(/[A-Za-z0-9._~@%+-][^\s"'`()\[\]{}<>,;|]*/[^\s"'`()\[\]{}<>,;|]*)"#).ok()
+});
+
+/// `/etc/nginx/nginx.conf` becomes `…/nginx.conf`: no absolute path leaves
+/// the Mac at any level (rule 13 of #1424), but the file it names still
+/// reads.
+fn shorten_absolute_paths(text: &str) -> String {
+    let Some(pattern) = ABSOLUTE_PATH.as_ref() else { return text.to_owned() };
+    pattern
+        .replace_all(text, |captures: &Captures<'_>| {
+            let last = captures[2].trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+            format!("{}…/{last}", &captures[1])
+        })
+        .into_owned()
 }
 
 /// At most [`MAX_TEXT_BYTES`], cut on a character boundary.

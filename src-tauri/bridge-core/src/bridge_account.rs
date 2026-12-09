@@ -206,6 +206,8 @@ pub(crate) fn store_user(db: &Connection, user: &AccountUser) -> Result<(), Brid
 
 pub(crate) fn clear_user(db: &Connection) -> Result<(), BridgeError> {
     db.execute("DELETE FROM bridge_account", [])?;
+    // Nothing done until the next sign-in is ever sent as agent telemetry.
+    crate::team_telemetry::outbox::forget_everyone(db)?;
     Ok(())
 }
 
