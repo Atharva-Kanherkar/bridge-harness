@@ -1388,6 +1388,34 @@
       "resultSchema": "terminal-record.json"
     },
     {
+      "command": "list_terminal_history",
+      "domain": "terminal",
+      "method": "terminal/list_terminal_history",
+      "paramsSchema": "list-terminal-history-params.json",
+      "resultSchema": "list-terminal-history-result.json"
+    },
+    {
+      "command": "reopen_terminal",
+      "domain": "terminal",
+      "method": "terminal/reopen_terminal",
+      "paramsSchema": "reopen-terminal-params.json",
+      "resultSchema": "terminal-record.json"
+    },
+    {
+      "command": "delete_terminal_history",
+      "domain": "terminal",
+      "method": "terminal/delete_terminal_history",
+      "paramsSchema": "delete-terminal-history-params.json",
+      "resultSchema": "unit-result.json"
+    },
+    {
+      "command": "search_terminal_history",
+      "domain": "terminal",
+      "method": "terminal/search_terminal_history",
+      "paramsSchema": "search-terminal-history-params.json",
+      "resultSchema": "search-terminal-history-result.json"
+    },
+    {
       "command": "list_slash_commands",
       "domain": "slash",
       "method": "slash/list_slash_commands",
@@ -3252,7 +3280,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 94
+    "minor": 95
   },
   "reserved": {
     "cancel": "$/cancel",

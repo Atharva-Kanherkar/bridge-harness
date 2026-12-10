@@ -114,6 +114,7 @@ import { GithubLinkDestinationDialog } from "./components/GithubLinkDestinationD
 import { TranscriptPane, TRANSCRIPT_PAGE_SIZE } from "./components/TranscriptPane";
 import type { TerminalActivity } from "./components/TerminalPane";
 import { requestTerminalRun } from "./terminal/runQueue";
+import type { FleetFocus } from "./components/AgentFleet";
 import { TasksPane, activeAgentRows, type AgentFocus } from "./components/TasksPane";
 import { usePinnedAgents } from "./pinnedAgents";
 import { useAgentSpawns } from "./agentSpawns";
@@ -291,6 +292,8 @@ function AppContent() {
   const [agentEvents, setAgentEvents] = useState<AgentEvent[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string>();
   const [view, setView] = useState<AppView>("workspace");
+  // The terminal the sidebar or Archived chats asked Agent Fleet to show.
+  const [fleetFocus, setFleetFocus] = useState<FleetFocus | null>(null);
   // The personal app on screen in the `personal-app` view.
   const [personalAppId, setPersonalAppId] = useState<string | null>(null);
   const loginSessionRef = useRef<{ id: string; harness: string; account?: string | null } | undefined>();
@@ -4196,6 +4199,16 @@ function AppContent() {
     setView(target);
   };
   const activeApp: AppKey | null = view === "personal-app" && personalAppId ? personalKey(personalAppId) : appForView(view, paradigm);
+  /** Show one terminal in Agent Fleet, reopening it there when it was closed. */
+  const openTerminal = (workspaceId: string, terminalId: string) => {
+    setParadigm("single");
+    setFleetFocus(current => ({ workspaceId, terminalId, nonce: (current?.nonce ?? 0) + 1 }));
+    setView("agent-fleet");
+  };
+  const terminalChatTitle = (chatId: string) => {
+    const chat = state.sessions.find(candidate => candidate.id === chatId);
+    return chat ? chatName(chat) : undefined;
+  };
   const searchAllChats = (query: string) => {
     setSidebarCollapsed(false);
     setNavOpen(true);
@@ -4339,9 +4352,12 @@ function AppContent() {
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
         onAddProject={() => setNewProjectOpen(true)}
-      /> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "saved-setups" ? "agents" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={voice.retry} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<PanelLoading label="Loading Agent Fleet"/>}><AgentFleet
+      /> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "saved-setups" ? "agents" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={voice.retry} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<PanelLoading label="Loading Agent Fleet"/>}><AgentFleet
         workspaces={state.workspaces}
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
+        focus={fleetFocus}
+        chatTitle={terminalChatTitle}
+        onOpenChat={openSession}
         onOpenProjects={() => setView("projects")}
         onError={setError}
       /></Suspense> : view === "mission-control" || paradigm === "grid" ? <Suspense fallback={<MissionControlSkeleton sessions={visibleSessions} />}><MissionControl
@@ -4827,7 +4843,7 @@ function AppContent() {
               if (pane === "github") return <GitHubPane key={workspace.id} workspaceId={workspace.id} workspaceBranch={workspace.branch ?? null} sessionId={session?.id} intent={githubIntent} onJumpToFile={jumpToReviewComment} />;
               if (pane === "changes") return <ChangesPanel key={`${workspace.id}:${session.id}`} workspace={workspace} sessionId={session.id} chatSignal={chatChanges.signal} visible={dock.open && dock.pane === "changes"} gitActions={chatGitActions} checkout={checkout} turnActive={turnActive} remoteReady={remoteReady} onRemoteChange={recordRemote} onQuote={quoteToComposer} onOpenFile={openFileInDock} onSaved={() => { refreshRemote(); void refreshWorkspaceStats(workspace.id); void chatPrs.reload(true); }} />;
               if (pane === "code") return <Suspense fallback={<PanelLoading label="Loading editor"/>}><CodePanel key={workspace.id} workspaceId={workspace.id} visible={dock.open && dock.pane === "code"} reveal={codeReveal} driftSignal={`${workspace.dirtyFiles}:${workspace.additions}:${workspace.deletions}`} onSaved={() => void refreshWorkspaceStats(workspace.id)}/></Suspense>;
-              return <Suspense fallback={<PanelLoading label="Loading terminal"/>}><TerminalPane key={workspace.id} workspaceId={workspace.id} workspacePath={workspace.path ?? undefined} visible={dock.open && dock.pane === "terminal" && !fullscreen} onActivity={setTerminalActivity}/></Suspense>;
+              return <Suspense fallback={<PanelLoading label="Loading terminal"/>}><TerminalPane key={workspace.id} workspaceId={workspace.id} workspacePath={workspace.path ?? undefined} chatId={session?.id} visible={dock.open && dock.pane === "terminal" && !fullscreen} onActivity={setTerminalActivity}/></Suspense>;
             }}
           </SessionDock>
         </section>

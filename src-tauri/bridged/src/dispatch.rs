@@ -836,6 +836,22 @@ pub fn dispatch(
             let p: wire::RenameTerminalParams = decode(method, params)?;
             reply(api::rename_terminal(core, &p.workspace_id, &p.terminal_id, &p.title))
         }
+        MethodName::ListTerminalHistory => {
+            let p: wire::ListTerminalHistoryParams = decode(method, params)?;
+            reply(api::list_terminal_history(core, p.workspace_ids.as_deref()))
+        }
+        MethodName::ReopenTerminal => {
+            let p: wire::ReopenTerminalParams = decode(method, params)?;
+            reply(api::reopen_terminal(core, &p.workspace_id, &p.terminal_id))
+        }
+        MethodName::DeleteTerminalHistory => {
+            let p: wire::DeleteTerminalHistoryParams = decode(method, params)?;
+            reply(api::delete_terminal_history(core, &p.workspace_id, &p.terminal_id))
+        }
+        MethodName::SearchTerminalHistory => {
+            let p: wire::SearchTerminalHistoryParams = decode(method, params)?;
+            reply(api::search_terminal_history(core, &p.query, p.workspace_ids.as_deref(), p.limit))
+        }
         MethodName::OpenTerminal => {
             let p: wire::OpenTerminalParams = decode(method, params)?;
             reply(api::open_terminal(core, &p.workspace_id, &p.terminal_id))

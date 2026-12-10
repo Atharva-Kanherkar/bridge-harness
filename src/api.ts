@@ -22,8 +22,8 @@ import type { AlwaysAllowToolResult, RunWorkflowResult, ShareWorkflowResult, Wor
 import type { DeliverQueuedInputResult, ListAttentionParams, ListAttentionResult, MarkAttentionSeenResult, MarkAttentionUnreadResult, ReportPresenceResult, UnreadSummary } from "./protocol/generated/protocol";
 import { mockListAttention, mockMarkAttentionSeen, mockMarkAttentionUnread, mockUnreadSummary, onMockAttentionChanged, pushMockAttention } from "./attentionMock";
 import { harnessLabel } from "./utils";
-import { mockTerminalWorkspace, mockCreateTerminal, mockSnapshot, mockSaveLayout, mockRenameTerminal, mockCloseTerminal } from "./terminal/mock";
-import type { TerminalRecord, TerminalSnapshot, TerminalWorkspace, CreateTerminalParams, TerminalFrame } from "./terminal/types";
+import { mockTerminalWorkspace, mockCreateTerminal, mockSnapshot, mockSaveLayout, mockRenameTerminal, mockCloseTerminal, mockTerminalHistory, mockReopenTerminal, mockDeleteTerminalHistory, mockSearchTerminalHistory } from "./terminal/mock";
+import type { TerminalRecord, TerminalSearchHit, TerminalSnapshot, TerminalWorkspace, CreateTerminalParams, TerminalFrame } from "./terminal/types";
 import { recordStreamReceipt } from "./streamTiming";
 import { observeSendLatency, setLatencyReporter } from "./sendLatency";
 import { invoke } from "@tauri-apps/api/core";
@@ -5196,6 +5196,14 @@ export const bridgeApi = {
   terminalWorkspace: async (workspaceId: string): Promise<TerminalWorkspace> => hasBackend() ? call("terminal/get_terminal_workspace", { workspaceId }) : mockTerminalWorkspace(workspaceId),
   saveTerminalLayout: async (workspaceId: string, layout: unknown): Promise<void> => hasBackend() ? unit(call("terminal/save_terminal_workspace", { workspaceId, layout })) : mockSaveLayout(workspaceId, layout),
   renameTerminal: async (workspaceId: string, terminalId: string, title: string): Promise<TerminalRecord> => hasBackend() ? call("terminal/rename_terminal", { workspaceId, terminalId, title }) : mockRenameTerminal(workspaceId, terminalId, title),
+  /** Every terminal, closed ones included, newest activity first. Without
+   *  ids, every workspace that is not archived. */
+  listTerminalHistory: async (workspaceIds?: string[]): Promise<TerminalRecord[]> => hasBackend() ? (await call("terminal/list_terminal_history", workspaceIds ? { workspaceIds } : {})).terminals : mockTerminalHistory(workspaceIds),
+  /** A closed terminal back in its workspace with its output; starts no process. */
+  reopenTerminal: async (workspaceId: string, terminalId: string): Promise<TerminalRecord> => hasBackend() ? call("terminal/reopen_terminal", { workspaceId, terminalId }) : mockReopenTerminal(workspaceId, terminalId),
+  /** Ends the terminal's process when one runs, then forgets its output. */
+  deleteTerminalHistory: (workspaceId: string, terminalId: string): Promise<void> => hasBackend() ? unit(call("terminal/delete_terminal_history", { workspaceId, terminalId })) : Promise.resolve(mockDeleteTerminalHistory(workspaceId, terminalId)),
+  searchTerminalHistory: async (query: string, workspaceIds?: string[]): Promise<TerminalSearchHit[]> => hasBackend() ? (await call("terminal/search_terminal_history", { query, ...(workspaceIds ? { workspaceIds } : {}) })).hits : mockSearchTerminalHistory(query, workspaceIds),
   onTerminalFrame: async (handler: (frame: TerminalFrame) => void): Promise<UnlistenFn> => hasBackend() ? subscribe<TerminalFrame>("terminal-frame", handler) : () => undefined,
   onTerminalLagged: async (handler: () => void): Promise<UnlistenFn> => hasBackend() ? subscribe("stream-lagged", handler) : () => undefined,
   /** The live channel dropped frames. Durable ones come back by cursor replay. */

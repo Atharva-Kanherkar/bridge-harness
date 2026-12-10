@@ -447,17 +447,28 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `account/telemetry_status`. Additive: a 1.92 client still pairs and never
 /// asks; a 1.92 daemon refuses a 1.93 client, which needs the new method.
 ///
-/// **1.94 prewarms a new Claude chat**: `sessions/prewarm_chat` and
+/// **1.94 keeps closed terminals reachable**: optional `closedAt`,
+/// `lastActiveAt`, `command`, `chatId` and `agentSessionId` on
+/// `TerminalRecord`, optional `chatId` on `CreateTerminalParams`, and
+/// `terminal/list_terminal_history`, `terminal/reopen_terminal`,
+/// `terminal/delete_terminal_history` and `terminal/search_terminal_history`.
+/// Additive: a 1.93 client still pairs and never asks; a 1.93 daemon refuses
+/// a 1.94 client, which needs the new methods.
+///
+/// **1.95 prewarms a new Claude chat**: `sessions/prewarm_chat` and
 /// `sessions/cancel_chat_prewarm`, and an optional `reservedId` on
-/// `sessions/create_configured_chat(_session)`. Additive: a 1.93 client pairs
-/// and never calls them; a 1.93 daemon refuses a 1.94 client.
+/// `sessions/create_configured_chat(_session)`. Additive: a 1.94 client pairs
+/// and never calls them; a 1.94 daemon refuses a 1.95 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: PREWARM_CHAT_MINOR,
 };
 
 /// The first minor with the chat prewarm methods.
-pub const PREWARM_CHAT_MINOR: u32 = 94;
+pub const PREWARM_CHAT_MINOR: u32 = 95;
+
+/// The first minor where closed terminals keep a reachable history.
+pub const TERMINAL_HISTORY_MINOR: u32 = 94;
 
 /// The first minor where the app reads what this Mac sends of agent work.
 pub const TEAM_TELEMETRY_STATUS_MINOR: u32 = 93;
@@ -1117,11 +1128,11 @@ mod tests {
     fn chat_prewarm_is_additive() {
         let current = ProtocolVersion { major: 1, minor: PREWARM_CHAT_MINOR };
         assert_eq!(PROTOCOL_VERSION, current);
-        assert_eq!(PREWARM_CHAT_MINOR, TEAM_TELEMETRY_STATUS_MINOR + 1);
-        for minor in [TEAM_SHARED_WORKFLOWS_MINOR, TELEMETRY_POLICY_MINOR, TEAM_TELEMETRY_STATUS_MINOR] {
+        assert_eq!(PREWARM_CHAT_MINOR, TERMINAL_HISTORY_MINOR + 1);
+        for minor in [TELEMETRY_POLICY_MINOR, TEAM_TELEMETRY_STATUS_MINOR, TERMINAL_HISTORY_MINOR] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(current.accepts(before), "a 1.{minor} client pairs");
-            assert!(!before.accepts(current), "a 1.{minor} daemon refuses a 1.94 client");
+            assert!(!before.accepts(current), "a 1.{minor} daemon refuses a 1.95 client");
         }
         for method in ["sessions/prewarm_chat", "sessions/cancel_chat_prewarm"] {
             assert!(crate::MethodName::parse(method).is_some(), "{method} parses");
@@ -1588,5 +1599,18 @@ mod tests {
         assert!(status.accepts(before), "a 1.92 client never asks for the telemetry status");
         assert!(!before.accepts(status), "a 1.93 client needs account/telemetry_status");
         assert!(MethodName::parse("account/telemetry_status").is_some());
+    }
+
+    #[test]
+    fn terminal_history_is_additive_over_1_93() {
+        let before = ProtocolVersion { major: 1, minor: TEAM_TELEMETRY_STATUS_MINOR };
+        let history = ProtocolVersion { major: 1, minor: TERMINAL_HISTORY_MINOR };
+        assert_eq!(TERMINAL_HISTORY_MINOR, TEAM_TELEMETRY_STATUS_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(history));
+        assert!(history.accepts(before), "a 1.93 client never asks for terminal history");
+        assert!(!before.accepts(history), "a 1.94 client needs terminal/list_terminal_history");
+        for method in ["list_terminal_history", "reopen_terminal", "delete_terminal_history", "search_terminal_history"] {
+            assert!(MethodName::parse(&format!("terminal/{method}")).is_some(), "{method}");
+        }
     }
 }
