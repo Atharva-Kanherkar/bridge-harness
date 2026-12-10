@@ -22,10 +22,14 @@ export const SEARCH_BUDGET = 32 * 1024 * 1024;
 export const SEARCH_LIMIT = 20;
 const SNIPPET_CONTEXT = 60;
 /** Written over a kept screen when a terminal starts again: cancel any
- *  half-received escape, leave the alternate screen, drop mouse reporting,
- *  bracketed paste and keyboard flags, soft-reset, then a dim rule. The old
- *  output stays above it in the scrollback. */
-const RESTART_SEPARATOR = '\x18\x1b[0m\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?2004l\x1b[=0u\x1b[!p\x1b[?25h\r\n\x1b[2m── restarted ──\x1b[0m\r\n';
+ *  half-received escape, leave the alternate screen if a full-screen program
+ *  died in it, drop mouse reporting, bracketed paste and keyboard flags,
+ *  soft-reset, then a dim rule. The old output stays above it.
+ *
+ *  `?1049l` also restores the cursor saved on entry, and outside the alternate
+ *  screen nothing was saved: the cursor would jump home and the rule and the
+ *  new shell would overwrite the old lines. So it is sent only when needed. */
+const restartSeparator = alternate => `\x18\x1b[0m${alternate ? '\x1b[?1049l' : ''}\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?2004l\x1b[=0u\x1b[!p\x1b[?25h\r\n\x1b[2m── restarted ──\x1b[0m\r\n`;
 // CSI, OSC (BEL or ST terminated), DCS/PM/APC strings and lone two-byte escapes.
 const ANSI = /\x1b\[[0-?]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][^\x1b]*\x1b\\|\x1b[ -\/]*[0-~]|[\x00-\x08\x0b-\x1f\x7f]/g;
 export const plainText = text => text.replace(ANSI, '');
@@ -127,7 +131,7 @@ export class TerminalStateStore {
     await mkdir(this.directory(key), { recursive: true, mode: 0o700 });
     if (previous) {
       previous.decoder = new StringDecoder('utf8');
-      await this.parse(previous, RESTART_SEPARATOR);
+      await this.parse(previous, restartSeparator(previous.terminal.buffer.active.type === 'alternate'));
       previous.partial = '';
       previous.terminal.resize(record.cols, record.rows);
       previous.record = { ...record, lastActiveAt: new Date().toISOString() };

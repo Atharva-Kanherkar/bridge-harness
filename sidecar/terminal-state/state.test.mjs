@@ -177,6 +177,18 @@ test('S1 a kept restart writes below the old output; a plain create starts blank
   blank.dispose();
 }));
 
+test('S1 a kept restart leaves every old line intact and writes below the cursor', () => fixture(async store => {
+  await write(store, 'line one\r\nline two\r\nline three\r\n$ ');
+  await store.update('w:t', { generation: 'first', status: 'exited', exitCode: 0 });
+  await store.create('w:t', { ...record, generation: 'second' }, { keep: true });
+  await store.increment('w:t', { generation: 'second', bytes: Buffer.from('new prompt').toString('base64') });
+  const terminal = await replay(await store.snapshot('w:t'));
+  const rows = lines(terminal).filter(Boolean);
+  assert.deepEqual(rows.slice(0, 5), ['line one', 'line two', 'line three', '$ ', '── restarted ──'], rows.join('\n'));
+  assert.equal(rows[5], 'new prompt');
+  terminal.dispose();
+}));
+
 test('S2 a terminal that died in the alternate screen restarts on the normal screen', () => fixture(async store => {
   await write(store, 'shell history\r\n\x1b[?1049h\x1b[2J\x1b[Hfull screen tui\x1b[?1000h\x1b[?2004h');
   await store.update('w:t', { generation: 'first', status: 'exited' });
