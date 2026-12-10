@@ -28,6 +28,12 @@ export function rangeOf(days: Range, now: number): { from: string; to: string } 
   return { from: dayOf(now - (days - 1) * DAY_MS), to: dayOf(now) };
 }
 
+/**
+ * The shared track's inactive labels are 4.48:1 on --muted in dark, under the
+ * console's 4.5:1 bar, so the track sits on the page ground in dark.
+ */
+const TRACK = "dark:bg-background";
+
 const METRICS: { value: BoardMetric; label: string }[] = [
   { value: "sessions", label: "Sessions" },
   { value: "tokens", label: "Tokens" },
@@ -580,14 +586,14 @@ export function OverviewScreen({ api, org }: ScreenProps) {
               <Kpis board={board} />
               <Section
                 title="Daily trend"
-                action={<Segmented<BoardMetric> label="Trend metric" value={metric} options={METRICS} onChange={setMetric} />}
+                action={<Segmented<BoardMetric> label="Trend metric" className={TRACK} value={metric} options={METRICS} onChange={setMetric} />}
               >
                 <Trend board={board} metric={metric} />
               </Section>
               <Section
                 title="When people work"
                 action={
-                  <Segmented<HeatMetric> label="Heatmap metric" value={heatMetric} options={HEAT_METRICS} onChange={setHeatMetric} />
+                  <Segmented<HeatMetric> label="Heatmap metric" className={TRACK} value={heatMetric} options={HEAT_METRICS} onChange={setHeatMetric} />
                 }
               >
                 <Heatmap board={board} metric={heatMetric} nameOf={nameOf} />
