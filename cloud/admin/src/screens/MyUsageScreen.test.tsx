@@ -95,6 +95,12 @@ describe("my usage", () => {
     expect(asked(fake)).toEqual(["/v1/organizations/org_1/telemetry/access"]);
   });
 
+  it("shows reported cost in breakdown tables for API-key usage", async () => {
+    const apiKey = usage(totals({ cost: { reported_microusd: 1_750_000, estimated_microusd: null } }));
+    const host = await render(<MyUsageScreen api={apiFor(cloud("own", apiKey))} org={MEMBER} selfId="p_ada" reload={noReload} />);
+    expect(host.querySelector('[aria-label="By harness"]')?.textContent).toContain("$1.75");
+  });
+
   it("never turns a sum nobody sent into zero", () => {
     expect(tokenTotal(totals({ tokens: { uncached_input: null, cache_read: null, cache_write: null, output: null, reasoning: null } }))).toBeNull();
     expect(tokenTotal(totals({ tokens: { uncached_input: 0, cache_read: null, cache_write: null, output: null, reasoning: null } }))).toBe(0);

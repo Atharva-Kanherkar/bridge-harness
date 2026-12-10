@@ -37,6 +37,11 @@ export interface TelemetryAccess {
 
 const ORG_ADMIN = new Set(["org_owner", "org_admin"]);
 
+/** Nothing at all, for guests or callers whose eligibility could not be verified. */
+function noAccess(orgId: string, selfId: string): TelemetryAccess {
+  return { ...onlySelf(orgId, selfId), scope: "none", people: [], summed: [] };
+}
+
 /** Nothing of anyone else, for a caller whose directory reads failed or who is a member. */
 function onlySelf(orgId: string, selfId: string, totals: TotalsVisibility = "own"): TelemetryAccess {
   return { orgId, selfId, scope: "self", content: false, totals, people: [selfId], summed: [selfId], teams: [], teamsOpen: false };
@@ -79,16 +84,20 @@ function ownTeams(db: D1Database, orgId: string, personId: string): Promise<stri
   );
 }
 
-/** Everyone in these teams, by their direct membership. */
-function peopleIn(db: D1Database, teamIds: string[]): Promise<string[]> {
+/** Everyone in these teams who is still a member of the organization. */
+function peopleIn(db: D1Database, orgId: string, teamIds: string[]): Promise<string[]> {
   if (teamIds.length === 0) return Promise.resolve([]);
   return ids(
     db
       .prepare(
-        `SELECT DISTINCT person_id AS id FROM memberships
-         WHERE owner_id IN (SELECT value FROM json_each(?1)) ORDER BY person_id`,
+        `SELECT DISTINCT m.person_id AS id
+         FROM memberships m
+         JOIN owners oo ON oo.org_id = ?1 AND oo.kind = 'org' AND oo.deleted_at IS NULL
+         JOIN memberships om ON om.owner_id = oo.id AND om.person_id = m.person_id
+         WHERE m.owner_id IN (SELECT value FROM json_each(?2))
+         ORDER BY m.person_id`,
       )
-      .bind(JSON.stringify(teamIds)),
+      .bind(orgId, JSON.stringify(teamIds)),
   );
 }
 
@@ -96,8 +105,9 @@ const union = (...lists: string[][]): string[] => [...new Set(lists.flat())].toS
 
 /**
  * What `personId` may read of `orgId`'s telemetry. Null when they are not in
- * the organization or it does not exist. Once their membership is known, a
- * failed directory read leaves them only themselves, never more.
+ * the organization or it does not exist. A failed directory read never grants
+ * wider access than already proven: `self` once managed status or team admin
+ * ownership is verified, otherwise `none`.
  */
 export async function telemetryAccess(db: D1Database, personId: string, orgId: string): Promise<TelemetryAccess | null> {
   const access = await getOrgAccess(db, personId, orgId);
@@ -117,16 +127,19 @@ export async function telemetryAccess(db: D1Database, personId: string, orgId: s
   }
   const policy = publicPolicy(access.org.policy);
   const totals = policy.telemetry_member_visibility;
+  let confirmedSelf = false;
   try {
     const managed = await db
       .prepare("SELECT managed_org_id FROM persons WHERE id = ?1")
       .bind(personId)
       .first<{ managed_org_id: string | null }>();
+    confirmedSelf = managed?.managed_org_id === orgId;
     const subtree = await adminSubtree(db, orgId, personId);
+    if (subtree.length > 0) confirmedSelf = true;
     const mine = totals === "own" ? [] : await ownTeams(db, orgId, personId);
-    const mates = totals === "team_totals" ? await peopleIn(db, mine) : [];
+    const mates = totals === "team_totals" ? await peopleIn(db, orgId, mine) : [];
     if (subtree.length > 0) {
-      const people = union(await peopleIn(db, subtree), [personId]);
+      const people = union(await peopleIn(db, orgId, subtree), [personId]);
       return {
         orgId,
         selfId: personId,
@@ -139,8 +152,8 @@ export async function telemetryAccess(db: D1Database, personId: string, orgId: s
         teamsOpen: true,
       };
     }
-    if (managed?.managed_org_id !== orgId) {
-      return { ...onlySelf(orgId, personId), scope: "none", people: [], summed: [] };
+    if (!confirmedSelf) {
+      return noAccess(orgId, personId);
     }
     return {
       ...onlySelf(orgId, personId, totals),
@@ -149,14 +162,14 @@ export async function telemetryAccess(db: D1Database, personId: string, orgId: s
       teamsOpen: totals !== "own",
     };
   } catch {
-    // Fail narrow: the caller alone. The request log stays the Worker's only line.
-    return onlySelf(orgId, personId);
+    // Fail narrow: self only if already proven eligible, never wider for a guest.
+    return confirmedSelf ? onlySelf(orgId, personId) : noAccess(orgId, personId);
   }
 }
 
 /** Whether the caller may see the content of `personId`'s work. */
 export function mayReadContent(access: TelemetryAccess, personId: string): boolean {
-  return personId === access.selfId || access.content;
+  return inScope(access, personId) && (personId === access.selfId || access.content);
 }
 
 /** Whether `personId` is someone the caller may name. */

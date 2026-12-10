@@ -348,7 +348,7 @@ Someone out of the caller's scope is a 404 on `people/{person_id}` and is left
 out of every list. `has_text` is absent from a session row whose content the
 caller may not read. Team membership is today's directory, so a team admin sees
 the history of whoever is in their teams now. When a directory read fails, the
-caller sees only themselves.
+caller sees only themselves once eligible, otherwise nothing.
 
 | Path | Returns |
 | --- | --- |

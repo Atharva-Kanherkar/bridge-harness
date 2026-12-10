@@ -85,7 +85,7 @@ function UsageTable<Row extends UsageTotals>({
       <table aria-label={label} className="w-full text-left text-ui">
         <thead className="border-b border-border text-meta text-muted-foreground">
           <tr>
-            {[first, "Sessions", "Turns", "Tokens", "Estimated cost"].map((heading) => (
+            {[first, "Sessions", "Turns", "Tokens", "Estimated cost", "Reported cost"].map((heading) => (
               <th key={heading} scope="col" className="px-4 py-2 font-medium">
                 {heading}
               </th>
@@ -100,6 +100,7 @@ function UsageTable<Row extends UsageTotals>({
               <td className="px-4 py-2 tabular-nums">{row.turns.toLocaleString("en-US")}</td>
               <td className="px-4 py-2 tabular-nums">{formatTokens(tokenTotal(row))}</td>
               <td className="px-4 py-2 tabular-nums">{formatCost(row.cost.estimated_microusd)}</td>
+              <td className="px-4 py-2 tabular-nums">{formatCost(row.cost.reported_microusd)}</td>
             </tr>
           ))}
         </tbody>
@@ -139,19 +140,23 @@ function Section({ id, title, children }: { id: string; title: string; children:
  * totals join it as the organization's policy allows.
  */
 export function MyUsageScreen({ api, org, selfId }: ScreenProps) {
-  const [loaded, setLoaded] = useState<Loaded | null>(null);
-  const [error, setError] = useState<unknown>(null);
+  const requestKey = `${org.id}:${selfId}`;
+  const [state, setState] = useState<{ key: string; loaded: Loaded | null; error: unknown } | null>(null);
 
   useEffect(() => {
     let live = true;
     load(api, org.id, selfId).then(
-      (answer) => live && setLoaded(answer),
-      (failure: unknown) => live && setError(failure),
+      (answer) => live && setState({ key: requestKey, loaded: answer, error: null }),
+      (failure: unknown) => live && setState({ key: requestKey, loaded: null, error: failure }),
     );
     return () => {
       live = false;
     };
-  }, [api, org.id, selfId]);
+  }, [api, org.id, selfId, requestKey]);
+
+  const current = state?.key === requestKey ? state : null;
+  const loaded = current?.loaded ?? null;
+  const error = current?.error ?? null;
 
   const heading = <Heading id="my-usage" title="My usage" description="Your agent work in this organization, the last 30 days." />;
   if (error) {

@@ -4,7 +4,7 @@
 
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { telemetryAccess } from "../src/telemetry-access";
+import { mayReadContent, telemetryAccess } from "../src/telemetry-access";
 import { call, callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
 import { join, manage, orgFixture, type Org, type Person } from "./org-fixture";
 import { WorkosDirectoryFake } from "./workos-fake";
@@ -144,6 +144,18 @@ const sorted = (...ids: string[]) => ids.toSorted();
 const withText = (...people: Person[]) => people.map((who) => `${who.sub}+text`);
 const withoutText = (...people: Person[]) => people.map((who) => who.sub);
 
+function failingDb(fragment: string): D1Database {
+  return new Proxy(env.DB, {
+    get(target, name, receiver) {
+      if (name !== "prepare") return Reflect.get(target, name, receiver) as unknown;
+      return (query: string) => {
+        if (query.includes(fragment)) throw new Error("D1 is down");
+        return target.prepare(query);
+      };
+    },
+  });
+}
+
 describe("telemetry access, every role and every route", () => {
   it("gives each role its view, filtered in the store", async () => {
     const w = await world();
@@ -258,6 +270,43 @@ describe("telemetry access, every role and every route", () => {
     });
     const access = await telemetryAccess(failing, w.parentAdmin.sub, w.org.id);
     expect(access).toMatchObject({ scope: "self", content: false, totals: "own", people: [w.parentAdmin.sub], teamsOpen: false });
+  });
+
+  it("does not promote a guest or unconfirmed caller to self when a directory read fails", async () => {
+    const w = await world();
+    expect(await telemetryAccess(failingDb("managed_org_id"), w.parentAdmin.sub, w.org.id)).toMatchObject({
+      scope: "none",
+      people: [],
+      summed: [],
+      teamsOpen: false,
+    });
+    expect(await telemetryAccess(failingDb("WITH RECURSIVE"), w.guest.sub, w.org.id)).toMatchObject({
+      scope: "none",
+      people: [],
+      summed: [],
+      teamsOpen: false,
+    });
+  });
+
+  it("checks scope before granting content access", async () => {
+    const w = await world();
+    await patchPolicy(w.org, { telemetry_content_readers: "org_and_team_admins" });
+    const teamAdmin = await telemetryAccess(env.DB, w.parentAdmin.sub, w.org.id);
+    if (!teamAdmin) throw new Error("expected team admin access");
+    expect(mayReadContent(teamAdmin, w.subMember.sub)).toBe(true);
+    expect(mayReadContent(teamAdmin, w.bMember.sub)).toBe(false);
+    const guest = await telemetryAccess(env.DB, w.guest.sub, w.org.id);
+    if (!guest) throw new Error("expected guest access");
+    expect(mayReadContent(guest, w.guest.sub)).toBe(false);
+  });
+
+  it("ignores dangling team memberships for people removed from the organization", async () => {
+    const w = await world();
+    await env.DB.prepare("DELETE FROM memberships WHERE owner_id = ?1 AND person_id = ?2")
+      .bind(w.org.ownerId, w.subMember.sub)
+      .run();
+    const access = await telemetryAccess(env.DB, w.parentAdmin.sub, w.org.id);
+    expect(access?.people).toEqual([w.parentAdmin.sub]);
   });
 
   it("is null for an unknown organization", async () => {
