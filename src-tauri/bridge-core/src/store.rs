@@ -3440,8 +3440,11 @@ pub fn workspace(db: &Connection, workspace_id: &str) -> Result<Option<Workspace
         .optional()?)
 }
 
-const SESSION_COLUMNS: &str = "s.id,s.workspace_id,s.harness,s.label,s.status,s.started_at,s.ended_at,s.context_percent,s.usage_percent,s.metric_source,s.provider_session_id,s.active_turn_id,s.model,s.requested_tier,s.effort,s.parent_session_id,s.depth,COALESCE(h.restoration_mode,'fresh'),s.continuation_fidelity,s.title,s.kind,s.cwd,s.fork_parent_session_id,s.fork_parent_entry_id,s.account,CASE WHEN s.title_ladder_for IS s.title THEN s.title_ladder END,s.speed,CASE WHEN s.status='stopped' THEN s.stop_reason END,s.auto_mode,s.auto_run_state,s.auto_non_interactive";
-const SESSION_COLUMN_COUNT: usize = 31;
+const SESSION_COLUMNS: &str = concat!(
+    "s.id,s.workspace_id,s.harness,s.label,s.status,s.started_at,s.ended_at,s.context_percent,s.usage_percent,s.metric_source,s.provider_session_id,s.active_turn_id,s.model,s.requested_tier,s.effort,s.parent_session_id,s.depth,COALESCE(h.restoration_mode,'fresh'),s.continuation_fidelity,s.title,s.kind,s.cwd,s.fork_parent_session_id,s.fork_parent_entry_id,s.account,CASE WHEN s.title_ladder_for IS s.title THEN s.title_ladder END,s.speed,CASE WHEN s.status='stopped' THEN s.stop_reason END,s.auto_mode,s.auto_run_state,s.auto_non_interactive,",
+    crate::background_activity::open_background_count_column!()
+);
+const SESSION_COLUMN_COUNT: usize = 32;
 
 fn session_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let auto_mode_flag = r.get::<_, i64>(28)? != 0;
@@ -3492,6 +3495,7 @@ fn session_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         auto_mode: auto_mode_flag.then_some(true),
         auto_run_state,
         auto_non_interactive,
+        background_tasks: Some(r.get::<_, u32>(31)?).filter(|count| *count > 0),
     })
 }
 

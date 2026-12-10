@@ -1146,6 +1146,7 @@ fn populated_session() -> model::Session {
         auto_mode: Some(true),
         auto_run_state: Some(wire::AutoRunState::AwaitingPlanApproval),
         auto_non_interactive: Some(true),
+        background_tasks: Some(2),
     }
 }
 
@@ -1718,6 +1719,7 @@ fn hidden_session_kinds_and_session_lookup_dtos_mirror_wire_contracts() {
         auto_mode: None,
         auto_run_state: None,
         auto_non_interactive: None,
+        background_tasks: None,
     };
     assert_mirrors::<wire::GetSessionResult>(&crate::store::SessionLookup {
         session: Some(sample.clone()),

@@ -4464,6 +4464,12 @@ fn handle_agent_value_timed(
             // forest is what a reconnecting client replays. This includes
             // streamed text/reasoning and late output after cancellation.
             if !suppress_checkpoint_frame {
+                // A background task that starts or ends changes what the
+                // sidebar says about this chat after its turn: re-read state
+                // then, and never on a task's progress heartbeats.
+                let background_before = crate::background_activity::is_task_frame(&normalized_event)
+                    .then(|| crate::background_activity::open_count(&db, session_id).ok())
+                    .flatten();
                 let persistence_started = std::time::Instant::now();
                 if let Ok(mut event) = store::session_event_with_repository_state(
                     &db,
@@ -4506,6 +4512,11 @@ fn handle_agent_value_timed(
                         });
                     }
                     state.events.publish(CoreEvent::Agent(event));
+                    if background_before.is_some_and(|before| {
+                        crate::background_activity::open_count(&db, session_id).ok() != Some(before)
+                    }) {
+                        state.events.publish(CoreEvent::StateChanged);
+                    }
                 }
             }
             // A finished `gh pr create` links this chat to its PR. Detection
@@ -17731,6 +17742,45 @@ mod submit_input_tests {
             "the consumed reply still completes the checkpoint"
         );
         assert!(published.try_recv().is_err(), "the raw reply must not be published live");
+    }
+
+    #[test]
+    fn a_background_task_starting_or_ending_refreshes_state_but_its_heartbeats_do_not() {
+        let (_fixture, core, _managed_root) = core_with_chat("ready");
+        core.db.lock().unwrap().execute("UPDATE sessions SET harness='codex' WHERE id='chat'", []).unwrap();
+        let command = |method: &str, status: &str| serde_json::json!({
+            "method": method,
+            "params": {"item": {
+                "id": "tests", "type": "commandExecution", "processId": "123",
+                "command": "cargo test", "status": status,
+            }},
+        });
+        let turn = Arc::new(Mutex::new(Some("turn-1".into())));
+        let state_changes = |published: &mut crate::events::EventReceiver| {
+            std::iter::from_fn(|| published.try_recv().ok())
+                .filter(|event| matches!(event, CoreEvent::StateChanged))
+                .count()
+        };
+        let reported = |core: &Arc<BridgeCore>| {
+            store::session(&core.db.lock().unwrap(), "chat").unwrap().unwrap().background_tasks
+        };
+        let mut published = core.events.subscribe();
+
+        handle_agent_value(&core, "chat", &turn, &command("item/started", "inProgress"));
+        assert_eq!(state_changes(&mut published), 1, "a task that starts is news to the sidebar");
+        assert_eq!(reported(&core), Some(1));
+
+        // The same task again, and its output: the count holds, so no reload.
+        handle_agent_value(&core, "chat", &turn, &command("item/started", "inProgress"));
+        handle_agent_value(&core, "chat", &turn, &serde_json::json!({
+            "method": "item/commandExecution/outputDelta",
+            "params": {"itemId": "tests", "delta": "test a ... ok\n"},
+        }));
+        assert_eq!(state_changes(&mut published), 0);
+
+        handle_agent_value(&core, "chat", &turn, &command("item/completed", "completed"));
+        assert_eq!(state_changes(&mut published), 1, "a task that ends is news too");
+        assert_eq!(reported(&core), None);
     }
 
     #[test]

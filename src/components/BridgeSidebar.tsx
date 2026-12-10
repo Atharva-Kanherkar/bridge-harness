@@ -29,7 +29,7 @@ import { ChatSearchResults } from "./ChatSearchResults";
 import { CHAT_SEARCH_MIN_CHARS, enterAction, useChatSearch } from "../chatSearch";
 import { SIDEBAR_CHAT_DRAG } from "./missionControl/drag";
 import { SidebarRunning } from "./SidebarRunning";
-import { rememberRunning, runningChats } from "../sidebarRunning";
+import { backgroundLabel, rememberRunning, runningChats } from "../sidebarRunning";
 import {
   GROUP_ROW_CAP,
   NO_PROJECT_GROUP_KEY,
@@ -76,7 +76,9 @@ function toggleKey(keys: Set<string>, key: string): Set<string> {
 // never get a row, so their approvals surface on the chat that started them.
 // A chat Bridge closed mid-turn reads as cut off until its next turn starts,
 // with the same warning dot: it is waiting on a person to look at it.
-function rowStatus(status: SessionStatus, liveAgents = 0, unread?: AttentionKind, interrupted = false): { label: string; dot: string } | null {
+// Background tasks come last: the agent is idle and can be talked to, but a
+// test run or watcher it left behind is still going.
+export function rowStatus(status: SessionStatus, liveAgents = 0, unread?: AttentionKind, interrupted = false, backgroundTasks = 0): { label: string; dot: string } | null {
   const bucket = statusBucket(status);
   if (bucket === "waiting" || unread === "needsYou") return { label: "needs you", dot: "bg-warning" };
   if (bucket === "active") return { label: "working", dot: "bg-success" };
@@ -85,6 +87,7 @@ function rowStatus(status: SessionStatus, liveAgents = 0, unread?: AttentionKind
   // The orchestrator's turn is over but the agents it started are not. A
   // different dot, because the chat is busy without being the one working.
   if (liveAgents > 0) return { label: `${liveAgents} ${liveAgents === 1 ? "agent" : "agents"} working`, dot: "bg-info" };
+  if (backgroundTasks > 0) return { label: backgroundLabel(backgroundTasks), dot: "bg-info" };
   return null;
 }
 
@@ -177,7 +180,7 @@ const ChatRow = memo(function ChatRow({
   const interrupted = isInterrupted(chat);
   // The row only has room for "cut off"; the hover carries the whole account.
   const detail = `${full} — ${harnessLabel(chat.harness)}${chat.model ? ` · ${chat.model}` : ""}${interrupted ? `. ${INTERRUPTED_EXPLANATION}` : ""}`;
-  const status = rowStatus(chat.status, liveAgents, unread, interrupted);
+  const status = rowStatus(chat.status, liveAgents, unread, interrupted, chat.backgroundTasks ?? 0);
   const pr = sidebarPrChip(pullRequests);
   const intent = usePrefetchIntent(active ? undefined : onPrefetch);
   return (
