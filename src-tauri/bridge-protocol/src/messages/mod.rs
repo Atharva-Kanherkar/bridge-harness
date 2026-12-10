@@ -26,6 +26,7 @@ mod agents;
 mod apps;
 mod app_preferences;
 mod approvals;
+mod artifacts;
 mod attention;
 mod auth;
 mod auto;
@@ -79,6 +80,7 @@ pub use agents::*;
 pub use apps::*;
 pub use app_preferences::*;
 pub use approvals::*;
+pub use artifacts::*;
 pub use companion::*;
 pub use attention::*;
 pub use auth::*;
@@ -497,6 +499,21 @@ typed_methods![
     (SaveView, SaveViewParams, NoteDatabaseView),
     (DeleteView, DeleteViewParams, UnitResult),
     (QueryDatabase, QueryDatabaseParams, DatabaseQueryResult),
+    // artifacts: shared pages (stubs until each slice of epic #1455 lands)
+    (PublishArtifact, PublishArtifactParams, PublishArtifactResult),
+    (ShareArtifact, ShareArtifactParams, Artifact),
+    (UnpublishArtifact, UnpublishArtifactParams, Artifact),
+    (DeleteArtifact, DeleteArtifactParams, UnitResult),
+    (GetArtifact, GetArtifactParams, Artifact),
+    (ListArtifacts, ListArtifactsParams, ArtifactList),
+    (ListArtifactVersions, ListArtifactVersionsParams, ArtifactVersionList),
+    (NameArtifactVersion, NameArtifactVersionParams, ArtifactVersion),
+    (DeleteArtifactVersion, DeleteArtifactVersionParams, UnitResult),
+    (RestoreArtifactVersion, RestoreArtifactVersionParams, Artifact),
+    (ResetArtifactLink, ResetArtifactLinkParams, Artifact),
+    (RevokeArtifactInvite, RevokeArtifactInviteParams, Artifact),
+    (OpenArtifactLink, OpenArtifactLinkParams, OpenArtifactLinkResult),
+    (DuplicateArtifact, DuplicateArtifactParams, DuplicateArtifactResult),
     (ArchiveChat, ArchiveChatParams, ArchiveChatResult),
     (GetWorkerSettings, GetWorkerSettingsParams, WorkerSettings),
     (SaveWorkerSettings, SaveWorkerSettingsParams, WorkerSettings),

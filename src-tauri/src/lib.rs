@@ -2055,6 +2055,79 @@ async fn query_database(database_id: String, view_id: Option<String>, filter: Op
     blocking("query database", move || api::query_database(&core, &bridge_protocol::messages::QueryDatabaseParams { database_id, view_id, filter, sorts, group_by, group_limit, query, today, limit, cursor, notes_only: notes_only.unwrap_or(false) })).await
 }
 
+// Artifacts: shared pages. Each answers `artifact_not_available` until its
+// slice of the epic lands, so none of them blocks or touches the network yet.
+#[tauri::command]
+async fn publish_artifact(page_id: String, name: Option<String>, base_room_seq: Option<u64>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PublishArtifactResult, bridge_core::artifacts::ArtifactError> {
+    api::publish_artifact(core.inner(), &bridge_protocol::messages::PublishArtifactParams { page_id, name, base_room_seq })
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn share_artifact(artifact_id: String, grants: Option<Vec<bridge_protocol::messages::ArtifactGrantChange>>, remove_grants: Option<Vec<bridge_protocol::messages::ArtifactPrincipalRef>>, public_link: Option<bridge_protocol::messages::ArtifactPublicLinkSetting>, invites: Option<Vec<bridge_protocol::messages::ArtifactInviteChange>>, share_latest: Option<bool>, allow_viewer_history: Option<bool>, allow_viewer_shared_storage: Option<bool>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+    api::share_artifact(core.inner(), &bridge_protocol::messages::ShareArtifactParams { artifact_id, grants, remove_grants, public_link, invites, share_latest, allow_viewer_history, allow_viewer_shared_storage })
+}
+
+#[tauri::command]
+async fn unpublish_artifact(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+    api::unpublish_artifact(core.inner(), &bridge_protocol::messages::UnpublishArtifactParams { artifact_id })
+}
+
+#[tauri::command]
+async fn delete_artifact(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::UnitResult, bridge_core::artifacts::ArtifactError> {
+    api::delete_artifact(core.inner(), &bridge_protocol::messages::DeleteArtifactParams { artifact_id })
+}
+
+#[tauri::command]
+async fn get_artifact(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+    api::get_artifact(core.inner(), &bridge_protocol::messages::GetArtifactParams { artifact_id })
+}
+
+#[tauri::command]
+async fn list_artifacts(filter: bridge_protocol::messages::ArtifactListFilter, page_id: Option<String>, cursor: Option<String>, limit: Option<u32>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactList, bridge_core::artifacts::ArtifactError> {
+    api::list_artifacts(core.inner(), &bridge_protocol::messages::ListArtifactsParams { filter, page_id, cursor, limit })
+}
+
+#[tauri::command]
+async fn list_artifact_versions(artifact_id: String, cursor: Option<String>, limit: Option<u32>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactVersionList, bridge_core::artifacts::ArtifactError> {
+    api::list_artifact_versions(core.inner(), &bridge_protocol::messages::ListArtifactVersionsParams { artifact_id, cursor, limit })
+}
+
+#[tauri::command]
+async fn name_artifact_version(artifact_id: String, hash: String, name: Option<String>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactVersion, bridge_core::artifacts::ArtifactError> {
+    api::name_artifact_version(core.inner(), &bridge_protocol::messages::NameArtifactVersionParams { artifact_id, hash, name })
+}
+
+#[tauri::command]
+async fn delete_artifact_version(artifact_id: String, hash: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::UnitResult, bridge_core::artifacts::ArtifactError> {
+    api::delete_artifact_version(core.inner(), &bridge_protocol::messages::DeleteArtifactVersionParams { artifact_id, hash })
+}
+
+#[tauri::command]
+async fn restore_artifact_version(artifact_id: String, hash: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+    api::restore_artifact_version(core.inner(), &bridge_protocol::messages::RestoreArtifactVersionParams { artifact_id, hash })
+}
+
+#[tauri::command]
+async fn reset_artifact_link(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+    api::reset_artifact_link(core.inner(), &bridge_protocol::messages::ResetArtifactLinkParams { artifact_id })
+}
+
+#[tauri::command]
+async fn revoke_artifact_invite(artifact_id: String, invite_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+    api::revoke_artifact_invite(core.inner(), &bridge_protocol::messages::RevokeArtifactInviteParams { artifact_id, invite_id })
+}
+
+#[tauri::command]
+async fn open_artifact_link(url: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::OpenArtifactLinkResult, bridge_core::artifacts::ArtifactError> {
+    api::open_artifact_link(core.inner(), &bridge_protocol::messages::OpenArtifactLinkParams { url })
+}
+
+#[tauri::command]
+async fn duplicate_artifact(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DuplicateArtifactResult, bridge_core::artifacts::ArtifactError> {
+    api::duplicate_artifact(core.inner(), &bridge_protocol::messages::DuplicateArtifactParams { artifact_id })
+}
+
 #[tauri::command]
 async fn delete_note(id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::UnitResult, BridgeError> {
     let core = core.inner().clone();
@@ -5110,6 +5183,20 @@ pub fn run() -> i32 {
             edit_page,
             update_note,
             delete_note,
+            publish_artifact,
+            share_artifact,
+            unpublish_artifact,
+            delete_artifact,
+            get_artifact,
+            list_artifacts,
+            list_artifact_versions,
+            name_artifact_version,
+            delete_artifact_version,
+            restore_artifact_version,
+            reset_artifact_link,
+            revoke_artifact_invite,
+            open_artifact_link,
+            duplicate_artifact,
             create_database,
             update_schema,
             save_view,

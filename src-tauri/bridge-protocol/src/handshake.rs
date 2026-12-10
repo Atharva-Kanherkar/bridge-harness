@@ -466,10 +466,19 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// never sends `admin`; a 1.95 daemon refuses a 1.96 client, because its
 /// `GithubAction` denies the unknown field and every admin merge would fail at
 /// decode instead of at the handshake.
+///
+/// **1.97 contracts shared pages (artifacts)**: the fourteen `artifacts/*`
+/// methods, the `artifacts/changed` event, and error codes 3100 to 3104 whose
+/// `data` is an `ArtifactErrorDetail`. Every method answers 3100
+/// `artifact_not_available` until its slice ships. Additive: a 1.96 client
+/// still pairs and never calls them; a 1.96 daemon refuses a 1.97 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: GITHUB_ADMIN_MERGE_MINOR,
+    minor: ARTIFACTS_MINOR,
 };
+
+/// The first minor with the `artifacts/*` methods.
+pub const ARTIFACTS_MINOR: u32 = 97;
 
 /// The first minor where a merge may bypass branch rules with admin rights.
 pub const GITHUB_ADMIN_MERGE_MINOR: u32 = 96;
@@ -1629,8 +1638,26 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: PREWARM_CHAT_MINOR };
         let admin = ProtocolVersion { major: 1, minor: GITHUB_ADMIN_MERGE_MINOR };
         assert_eq!(GITHUB_ADMIN_MERGE_MINOR, PREWARM_CHAT_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, admin);
+        assert!(PROTOCOL_VERSION.accepts(admin));
         assert!(admin.accepts(before), "a 1.95 client never sends admin and ignores viewerCanBypass");
         assert!(!before.accepts(admin), "a 1.96 client may send admin, which a 1.95 daemon refuses at decode");
+    }
+
+    #[test]
+    fn artifacts_are_additive_over_1_96() {
+        let before = ProtocolVersion { major: 1, minor: GITHUB_ADMIN_MERGE_MINOR };
+        let artifacts = ProtocolVersion { major: 1, minor: ARTIFACTS_MINOR };
+        assert_eq!(ARTIFACTS_MINOR, GITHUB_ADMIN_MERGE_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, artifacts);
+        assert!(artifacts.accepts(before), "a 1.96 client never calls artifacts/*");
+        assert!(!before.accepts(artifacts), "a 1.97 client needs the artifacts/* methods");
+        for method in [
+            "artifacts/publish_artifact",
+            "artifacts/share_artifact",
+            "artifacts/open_artifact_link",
+            "artifacts/duplicate_artifact",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 }

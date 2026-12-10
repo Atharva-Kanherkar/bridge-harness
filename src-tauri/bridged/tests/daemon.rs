@@ -1662,3 +1662,59 @@ fn the_daemon_binary_exits_with_the_damaged_code_and_names_the_flag() {
         "the daemon never recovers by itself"
     );
 }
+
+#[test]
+fn artifact_methods_answer_not_available_with_typed_detail_and_refuse_unknown_fields() {
+    let fixture = tempfile::tempdir().unwrap();
+    let running = RunningDaemon::start(fixture.path());
+    let mut client = Client::connect(&running.socket_path);
+    assert!(client.handshake(&running.token).get("result").is_some());
+    let artifact = "art_0123456789abcdefABCDEFgh";
+    let hash = "a".repeat(64);
+    for (offset, (method, params)) in [
+        ("artifacts/publish_artifact", json!({"pageId": "01938a3c-0000-7000-8000-000000000001"})),
+        (
+            "artifacts/share_artifact",
+            json!({
+                "artifactId": artifact,
+                "grants": [{"principalKind": "team", "principalId": "own_eng", "role": "editor"}],
+                "publicLink": "viewer"
+            }),
+        ),
+        ("artifacts/unpublish_artifact", json!({"artifactId": artifact})),
+        ("artifacts/delete_artifact", json!({"artifactId": artifact})),
+        ("artifacts/get_artifact", json!({"artifactId": artifact})),
+        ("artifacts/list_artifacts", json!({"filter": "shared_with_me", "limit": 20})),
+        ("artifacts/list_artifact_versions", json!({"artifactId": artifact})),
+        ("artifacts/name_artifact_version", json!({"artifactId": artifact, "hash": hash, "name": "v1"})),
+        ("artifacts/delete_artifact_version", json!({"artifactId": artifact, "hash": hash})),
+        ("artifacts/restore_artifact_version", json!({"artifactId": artifact, "hash": hash})),
+        ("artifacts/reset_artifact_link", json!({"artifactId": artifact})),
+        ("artifacts/revoke_artifact_invite", json!({"artifactId": artifact, "inviteId": "ainv_0123456789abcdefABCDEFgh"})),
+        ("artifacts/open_artifact_link", json!({"url": format!("bridge://a/{artifact}")})),
+        ("artifacts/duplicate_artifact", json!({"artifactId": artifact})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (answer, _) = client.call(1 + offset as i64, method, Some(params));
+        assert_eq!(answer["error"]["code"], 3100, "{method} is not available yet: {answer}");
+        assert_eq!(answer["error"]["data"], json!({"kind": "not_available"}), "{method}");
+        let message = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(method), "{method} names itself: {message}");
+    }
+    for (offset, (method, params)) in [
+        ("artifacts/share_artifact", json!({"artifactId": artifact, "audience": "public"})),
+        ("artifacts/publish_artifact", json!({})),
+        ("artifacts/list_artifacts", json!({"filter": "everything"})),
+        ("artifacts/get_artifact", json!({"artifactId": artifact, "extra": true})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (answer, _) = client.call(100 + offset as i64, method, Some(params.clone()));
+        assert_eq!(answer["error"]["code"], -32602, "{method} refuses {params}");
+    }
+    drop(client);
+    running.stop();
+}

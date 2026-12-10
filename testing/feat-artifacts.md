@@ -1,0 +1,371 @@
+# Artifacts: test contract (epic #1455)
+
+Locked by A0 before any behavior ships. Every slice of the artifacts epic is
+graded against its section here, and a slice's PR quotes the checks it closes.
+A slice may add checks; it may not weaken or remove one without saying why on
+the epic. Design and decisions: [`docs/artifacts.md`](../docs/artifacts.md).
+
+Rules that apply to every slice:
+
+- **Reachable from a fresh install through the UI alone.** No SQL, no config
+  edits, no dev commands. A slice whose feature only works from a test is not
+  done.
+- **Private by default, fail closed.** A check that widens access always
+  includes the refusal case next to the success case.
+- **Cloud never runs a model or MCP call for an artifact.** Any slice that adds
+  an agent path asserts zero model calls on Cloud.
+- **Proof of caching is on staging.** Local Vitest does not exercise Workers
+  Cache (risk R3); local tests assert headers and tags, staging asserts
+  `cf-cache-status`.
+- UI slices attach dark and light screenshots, plus the refused or disabled
+  state, to the PR.
+
+## A0: contract (#1456)
+
+Wire and core:
+
+- [x] `bridge-protocol` contracts 14 `artifacts/*` methods with params and
+  results in `messages/artifacts.rs`, and the `artifacts/changed` event.
+- [x] Every params type refuses unknown fields; the gate
+  `params_schema_strictness_preserves_minor_version_compatibility` covers them.
+- [x] Error codes 3100 to 3104 (`artifact_not_available`, `artifact_stale`,
+  `artifact_quota_exceeded`, `artifact_policy_refused`,
+  `artifact_takedown_active`) are pinned, and their `data` is a tagged
+  `ArtifactErrorDetail` with camelCase fields.
+- [x] Protocol 1.97 is additive over 1.96: a 1.96 client still pairs; a 1.96
+  daemon refuses a 1.97 client.
+- [x] `bridge_core::artifacts::ArtifactError` maps each condition to its own
+  code, keeps a runtime failure's code, and serializes `code`, `kind`,
+  `message`, `data` for Tauri.
+- [x] Every method answers `artifact_not_available` through `bridged`
+  (`bridged/tests/daemon.rs`), with `data.kind = "not_available"` and the
+  method named in the message; malformed params answer `-32602`.
+- [x] The Tauri shell registers all 14 commands and `bridge-deck`'s registry
+  and signature gates pass.
+- [x] Generated `protocol.ts` and `docs/protocol/schemas/` are regenerated and
+  `checked_in_artifacts_match_the_contract` passes.
+
+Cloud:
+
+- [x] `0002_artifacts.sql` applies after `0001_directory.sql`; every new table
+  has exactly its contracted columns; `organizations.policy_epoch` and
+  `persons.authz_epoch` default to 1.
+- [x] Upgrading a database that only had 0001 keeps its rows and gives them
+  epoch 1.
+- [x] Constraints hold: the public-link triple is set or cleared together; one
+  live artifact per page (a new one after a soft delete); a unique live public
+  token hash; principal kinds and grant roles are closed sets and a grant can
+  never be `owner`; one open invite per address; one pending request per
+  person; usage counters never go below zero; asset sizes are positive;
+  deleting an artifact removes its grants, invites, requests, assets and
+  reports; an artifact cannot name a page no owner registered.
+- [x] `OwnerStore`'s `SCHEMA` SHA-256 is unchanged
+  (`cloud/test/org-readiness.test.ts`), and so are 0001's bytes.
+- [x] `PageRoom` and `OwnerCatalog` export `SCHEMA` constants pinned by SHA-256
+  and applied on Durable Object SQLite in a test.
+- [x] `AUDIT_ACTIONS` carries the 22 `artifact.*` actions, each documented in
+  `cloud/README.md`.
+- [x] `cloud/src/artifact-ids.ts` makes ids in the documented shapes.
+
+Docs:
+
+- [x] `docs/artifacts.md` records D1 to D12, with D4, D6, D7 and D8 marked as
+  proposed defaults awaiting confirmation before A1 merges.
+- [x] `docs/notes-storage.md` specifies `notes.db` v7.
+
+## A1: sync transport (#1457)
+
+- Same person, two Macs: an edit on Mac A appears on Mac B within 5 s while
+  Notes is focused; concurrent offline edits converge with zero lost
+  characters.
+- A team space made on Mac A syncs its pages to a second member's Mac, and both
+  edit through the UI.
+- Idle spaces with 500 synced pages generate **zero** `PageRoom` requests
+  while polling when no page was edited (counter test on the binding).
+- A push to a `page_id` registered to another owner answers `404` and writes
+  nothing to `PageRoom`.
+- A pre-v6 fixture with `workspaceId` and `sessionIds` in raw historical
+  `page_updates` uploads a scrubbed baseline whose bytes contain neither
+  string; a synced `actor` has no local session id.
+- PNG, JPEG, GIF, WebP and sanitized SVG render on the second Mac; wrong bytes
+  for a declared `Content-Type`, or an SVG with `<script>`, are refused at
+  `:commit` and the R2 object is deleted.
+- A room fed 10,000 small updates compacts into one R2 snapshot plus a tail
+  under 500 rows; a corrupt update stops retrying after 5 failures and clears
+  its alarm.
+- An organization that excludes `notes` from `collections_allowed` shows the
+  toggle off, disabled, with the policy reason.
+- After compaction and the last request, `getAlarm() === null`.
+- The wrangler `v4` migration adds `PageRoom` and `OwnerCatalog` with their
+  bindings, and both classes still hash to their A0 pins (or the pins move in
+  the same PR with an additive-only diff).
+
+## A2: publish and versions (#1458)
+
+- A page with text, an Excalidraw drawing holding a pasted image, a `diagram`
+  fence, a Mermaid fence, math, a filtered database view, an unshared
+  `bridge://p/<id>` link and two inline images gives the **same SHA-256** on two
+  publishes at least 2 s apart, and on every platform.
+- Hidden database columns, filtered-out rows, `workspaceId`, `sessionIds` and
+  unshared internal page ids are absent from the uploaded bundle.
+- With share latest on, 10 minutes of typing produce at most 10 versions,
+  matching the page 30 to 35 s after typing stops; a lagging Mac with an older
+  `baseRoomSeq` gets `skipped_stale` and cannot roll `current_version` back.
+- Pinning holds the link while edits continue; pruning never deletes the
+  current, pinned or a named version.
+- Restore updates the live page (attributed Yjs history) and `current_version`.
+- Deleting a historical version removes it from the list, decrements
+  `artifact_assets`, queues `r2_gc_queue`, enqueues the `a:<artifact_id>`
+  purge, and writes `artifact.version_delete`.
+- An agent publishes headlessly through `bridged` with no window open.
+
+## A3: share dialog and permissions (#1459)
+
+- One artifact holds a team `editor` grant, an organization `viewer` grant and
+  a public link at once; turning the link off leaves both grants unchanged.
+- Reopening Share on a second Mac shows the working public URL via
+  `public_token_ciphertext`; D1 holds no plaintext token and no log line
+  contains one.
+- Highest role wins across overlapping grants; a nested child team's member
+  does not inherit a parent-team grant without direct membership.
+- Plain team-space members get `editor`, team admins `owner`.
+- An external email invite (only when `artifact_people_outside_org` is on)
+  writes `artifact_email_invites` and **no** WorkOS invitation or membership;
+  redemption refuses an unverified or different email.
+- Removing a team member bumps `persons.authz_epoch` in the same batch and the
+  next API request is refused.
+- Unknown or cross-organization `art_` ids get identical generic `404`s; a
+  same-organization non-grantee can hold one pending request.
+- Organization defaults keep public links and outside people off; disabled
+  options show their reason; the API refuses widening; turning public links
+  off bumps `policy_epoch` and enqueues `org:<orgId>`.
+- Every mutation writes one `audit_events` row in the same D1 batch with
+  before and after.
+- Widening access through an agent asks in every permission mode (with A6).
+
+## A4: web viewer (#1460)
+
+Spikes first (they decide the design before the rest is built):
+
+- **R1 billing:** on staging, compare the Workers request count and bill for
+  (a) cached `/p/` hits and (b) `/assets/*` viewer files with caching on.
+  Record the per-1,000-view cost. If (b) is billed, the viewer assets move to a
+  Worker with caching off and the PR says so.
+- **R2 query strip:** on staging, request `/p/<token>?utm_source=a` and
+  `/p/<token>?utm_source=b` after a warm `/p/<token>` and record
+  `cf-cache-status`. If the zone rule does not reach the cache key, ship the
+  `301` fallback and record it.
+
+Then:
+
+- A signed-out `/p/<pub_token>` opens; a second request is `cf-cache-status:
+  HIT` with no Worker run, no D1 read and no Durable Object call.
+- `?utm_source=abc&fbclid=xyz` never splits the cache (via the rule or the
+  `301`, whichever R2 settled).
+- A signed-out `GET /a/<art_id>` (even with a public link on) returns a
+  generic shell with zero bytes of the title or summary, and asks for sign-in.
+- A signed-in repeat visit within 10 minutes with matching epochs does zero D1
+  reads (counter test) and stays under 2 ms CPU p95.
+- Two artifacts open in one browser do not overwrite each other's ticket
+  cookies (`Path=/a/<art_id>`).
+- Unpublish, link reset, org public links off, version delete and team removal
+  cut access right after `PurgeQueue` flushes, and within 30 s with purging
+  disabled.
+- `PurgeQueue` turns 250 rapid tags into batches of at most 100, at least
+  12 s apart, then clears its alarm; routine publishes enqueue nothing.
+- A historical bundle as a public reader or a plain viewer (history off) is
+  `404`; an owner asset not in `artifact_assets` is `404`.
+- An SVG asset is served with `Content-Security-Policy: default-src 'none';
+  sandbox` and `X-Content-Type-Options: nosniff`.
+- Static viewer files do not run the Worker; a plain Markdown bundle loads no
+  Excalidraw or Mermaid chunk.
+- Dark and light parity screenshots of the A2 fixture page, with no CSP
+  violations.
+
+## A5: artifacts in Bridge (#1461)
+
+- A page shared with a team or person appears under **Shared with me** within
+  1 minute (immediately on focus or refresh), through the UI alone.
+- 100 unopened shared items cause zero `PageRoom` requests on refresh.
+- A page that belongs to a synced team space opens there, with no second copy
+  in a `shared` space.
+- Pasted `/a/art_...`, `/p/pub_...` and `bridge://a/art_...` render as links
+  that open in Notes at the caller's role (`artifacts/open_artifact_link`).
+- **Duplicate to my space** copies text, drawings, diagrams and every image,
+  verified offline; editing the copy never changes the source.
+- Revoking an org-owned mirror wipes its rows and `.md` file on next sync;
+  revoking a personal-owned one locks it read only and offers to save local
+  edits as a copy.
+- Screenshots: dark, light, read-only, offline or revoked banner.
+
+## A6: agents (#1462)
+
+- In a Full access Claude chat, "share this page with Team Eng" raises an
+  approval card listing the exact grant change; after approval, "republish
+  it" runs without asking.
+- Two agents editing disjoint paragraphs succeed; the same paragraph with an
+  old `if_rev` gets typed `stale` (3101, `currentRev`, changed blocks) and the
+  retry keeps both edits.
+- `notes_edit` or `notes_set` on a shared page without `if_rev` returns
+  `rev_required` with `current_rev`.
+- `artifacts_open` frames returned content as untrusted data, truncates large
+  bundles safely, and refuses cleanly with no leak when the caller cannot read.
+- Agent edits show as "Claude via <name>" and carry no local session id in
+  Cloud.
+- A cloud sandbox `page_tok` works on its one page only, is refused on every
+  share, delete or mint endpoint, and stops at once when revoked or when the
+  minter loses access.
+
+## A7: live co-editing (#1463)
+
+Locked additions: event `notes/presence_changed`
+`{ pageId, peers: [{ personId, displayName, color, anchorUtf16, headUtf16, blockHint }] }`
+and, if Notes lacks one, a `notes/set_active_page { pageId | null }` hint.
+
+- Two editors type in one paragraph for 1 minute and converge byte for byte,
+  with valid `.md` mirrors.
+- A remote caret shows within 300 ms and degrades to a block-edge marker in
+  drawing, math and database views.
+- `"ping"` is answered `"pong"` without waking `webSocketMessage`.
+- Revoking a grant, lowering to viewer, or revoking a session closes the
+  socket with `4403`; without an explicit revoke the 60 s recheck closes it.
+- A forged `personId` or `displayName` is overwritten by the verified one.
+- Closing the page on both Macs leaves `getWebSockets().length === 0` and
+  `getAlarm() === null` within 150 s.
+- 30 s without network while both type reconnects with backoff and merges.
+- Awareness leaves zero rows in `PageRoom` SQLite or R2.
+
+## A8: comments and agent replies (#1464)
+
+Locked additions: `notes/list_page_comments { pageId }`,
+`notes/add_page_comment { pageId, threadId?, parentId?, anchor?, body, sendToAgent? }`,
+`notes/resolve_page_comment { pageId, threadId, resolved }`,
+`notes/dispatch_comment_to_agent { pageId, commentId }`,
+`notes/decide_comment_dispatch { pageId, dispatchId, decision }`, and event
+`notes/comments_changed { pageId, threadId }`. Anchors are W3C
+`TextQuoteSelector` (`exact`, `prefix`, `suffix`) with an optional
+`yrs::StickyIndex` pair.
+
+- A commenter highlights text on the web (no Yjs loaded) and the owner sees it
+  anchored in Bridge within 1 minute; Bridge backfills the sticky index.
+- Deleting the anchored sentence moves the thread to Detached with its quote.
+- Signed-out public readers see no comments and cannot call any comment route.
+- With two of the owner's Macs online, exactly one claims the lease, runs one
+  turn, and posts one reply as "Claude via <owner>"; zero model calls on Cloud.
+- With `owner_approve`, a teammate's "Send to agent" on a page tied to a Full
+  access chat waits for the owner; with `page_only`, the turn cannot use the
+  shell, files, memory, connectors or sharing.
+- The 11th dispatch in an hour from one requester, and the 61st across all
+  non-owner requesters, are refused `429 dispatch_rate_limited` with
+  `retry_after_seconds`; the comment still saves.
+- Phone mention notifications carry no comment text.
+
+## A9: interactive artifacts (#1465)
+
+Locked additions: `artifacts/get_artifact_storage`,
+`artifacts/set_artifact_storage { artifactId, blockId, scope, key, value, ifRev? }`,
+`artifacts/delete_artifact_storage`, `artifacts/list_artifact_storage`,
+`artifacts/approve_artifact_app_connection { artifactId, blockId, blockContentHash }`.
+
+- A team artifact's app block saves `shared` state with `ifRev`; a teammate
+  sees it; a stale `ifRev` is `409 storage_conflict`.
+- Two blocks using the key `"items"` stay isolated by `block_id`.
+- On a signed-out public link, `shared` reads come from the bundle snapshot
+  with zero `PageRoom` requests, and `personal` writes stay in host
+  `localStorage` up to 1 MB.
+- A hostile iframe cannot read cookies, the parent, storage, cannot `fetch`,
+  open a WebSocket, load a tracking image, navigate the top window, spoof a
+  `postMessage` from a nested frame, or download a file.
+- Published app bundles contain none of the author's `harness`, `account`,
+  `cwd`.
+- In Bridge, an approved connector shows live data; changing one character of
+  the block clears the approval and asks again before any tool runs.
+- A raw HTML fence cannot call any connector tool.
+
+## A10: export, embed, link previews (#1466)
+
+Locked addition: `notes/export_page { id, format: markdown | html | pdf }`
+unless Notes already has an equivalent.
+
+- A public link unfurls with escaped title, summary and preview image (or the
+  static fallback when published headlessly); an `/a/` link always unfurls the
+  generic card.
+- `/p/<token>/embed` renders in a third-party iframe and stops within 30 s
+  after link reset, unpublish or org public links off.
+- Every `/a/*` and non-embed `/p/*` response sends `frame-ancestors 'none'`
+  and `X-Frame-Options: DENY`.
+- Markdown, single-file HTML and PDF export of the A2 fixture work in Bridge
+  and on the web with no server call.
+- Preview capture is skipped for private artifacts and never blocks a headless
+  publish.
+
+## A11: admin console and compliance (#1467)
+
+- An org admin lists (filters, keyset pages), unpublishes, takes down with a
+  reason, clears, and deletes a member's artifact; the owner's republish is
+  refused `artifact_takedown_active` (3104) and Share shows the reason.
+- Retention accepts 7 to 3650 days (else `400`); the GC run past the threshold
+  soft-deletes and writes `artifact.expire` in the same batch.
+- Hard delete after 30 days drains the room (`deleteAlarm()`, `deleteAll()`)
+  and its unreferenced R2 objects via `r2_gc_queue`, never an asset another
+  artifact of the owner still uses.
+- Offboarding a managed person transfers their team- or org-shared artifacts,
+  copying only referenced assets, keeping `/a/` and version URLs, writing
+  `artifact.transfer`; unshared ones are unpublished and soft-deleted.
+- Offboarding a guest never transfers, unpublishes or deletes their artifacts;
+  it only removes grants to the departing org or its teams.
+- The hourly cron is configured for staging and production.
+- Actioning a report takes the artifact down and resolves sibling reports.
+- Console screenshots, dark and light.
+
+## A12: quotas, abuse, cost (#1468)
+
+- Parallel uploads or publishes at `max_artifacts`, `max_total_bytes` or the
+  pending-upload cap never exceed the limit; refusals are
+  `artifact_quota_exceeded` (3102) with `resource`, `limit`, `used`, shown in
+  Bridge.
+- Every rate limit binding uses a 10 or 60 s period, is declared per
+  environment, and keys API buckets by owner or person.
+- `POST /p/:token/report` checks Turnstile, dedupes per artifact and IP hash
+  for 24 h without storing raw IPs, answers `202` either way, and routes to
+  the org console or the operator script.
+- A hibernation guard test runs in CI for `PageRoom`, `OwnerCatalog` and
+  `PurgeQueue`.
+- Staging load: 1,000 req/s for 5 minutes, clean and junk-query URLs, over
+  99% HIT, zero steady-state Durable Object requests and zero extra D1 reads;
+  the R1 billing result goes into the cost report.
+- A private view with a valid ticket stays under 2 ms CPU p95 on staging.
+- Billing alerts at 50% and 80%; the Durable Object spending caveat is in
+  `docs/artifacts.md`.
+
+## A13: browser editing (#1469)
+
+- A signed-in editor without Bridge edits in Chrome and Safari alongside a
+  Bridge user; text, props and drawings converge with live cursors.
+- Viewers, commenters and public readers download zero bytes of the editor or
+  `yjs` chunk.
+- A browser image upload computes the full SHA-256, uploads through the
+  presigned `PUT` under `PAGES_ORIGIN` CORS, commits, and renders everywhere.
+- Publishing from the browser with no Mac online updates `current_version`,
+  and the TypeScript bundle builder matches `notes/publish.rs` byte for byte on
+  every golden fixture.
+- Cross-origin WebSocket upgrades are refused `403`.
+- Revocation or takedown closes the socket with `4403` and leaves edit mode
+  without a reconnect loop.
+- Going offline shows the indicator, guards unload while edits are unacked,
+  and merges on reconnect.
+
+## A14: staging proof (#1470)
+
+- Pre-flight: `bridge-cloud-staging`, `bridge-pages-staging`,
+  `bridge-sandbox-staging` verified.
+- The walkthrough runs end to end through the UI with two accounts and fresh
+  installs; any step that needs SQL, a config edit or a CLI is fixed in its
+  slice and run again.
+- A recording, header checks (`HIT` with junk query strings, SVG CSP, zero-leak
+  `/a/`, `frame-ancestors`) and screenshots are linked from this file.
+- Audit exports in JSON Lines and CSV contain every artifact action, and no
+  `pub_` token, session id or raw IP.
+- A12's load and cost numbers are attached.
+- Staging test organizations, accounts and public pages are removed after
+  recording.

@@ -12194,6 +12194,67 @@ pub fn query_database(core: &Arc<BridgeCore>, params: &wire::QueryDatabaseParams
     Ok(crate::notes::wire::query_result(result))
 }
 
+// ---- artifacts: shared pages (epic #1455) ----
+//
+// Contracted end to end; each answers `artifact_not_available` until the
+// slice that owns it lands (see `docs/artifacts.md`, wire contract table).
+
+pub fn publish_artifact(_core: &Arc<BridgeCore>, _params: &wire::PublishArtifactParams) -> crate::artifacts::Result<wire::PublishArtifactResult> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::PublishArtifact)
+}
+
+pub fn share_artifact(_core: &Arc<BridgeCore>, _params: &wire::ShareArtifactParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::ShareArtifact)
+}
+
+pub fn unpublish_artifact(_core: &Arc<BridgeCore>, _params: &wire::UnpublishArtifactParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::UnpublishArtifact)
+}
+
+pub fn delete_artifact(_core: &Arc<BridgeCore>, _params: &wire::DeleteArtifactParams) -> crate::artifacts::Result<wire::UnitResult> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::DeleteArtifact)
+}
+
+pub fn get_artifact(_core: &Arc<BridgeCore>, _params: &wire::GetArtifactParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::GetArtifact)
+}
+
+pub fn list_artifacts(_core: &Arc<BridgeCore>, _params: &wire::ListArtifactsParams) -> crate::artifacts::Result<wire::ArtifactList> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::ListArtifacts)
+}
+
+pub fn list_artifact_versions(_core: &Arc<BridgeCore>, _params: &wire::ListArtifactVersionsParams) -> crate::artifacts::Result<wire::ArtifactVersionList> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::ListArtifactVersions)
+}
+
+pub fn name_artifact_version(_core: &Arc<BridgeCore>, _params: &wire::NameArtifactVersionParams) -> crate::artifacts::Result<wire::ArtifactVersion> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::NameArtifactVersion)
+}
+
+pub fn delete_artifact_version(_core: &Arc<BridgeCore>, _params: &wire::DeleteArtifactVersionParams) -> crate::artifacts::Result<wire::UnitResult> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::DeleteArtifactVersion)
+}
+
+pub fn restore_artifact_version(_core: &Arc<BridgeCore>, _params: &wire::RestoreArtifactVersionParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::RestoreArtifactVersion)
+}
+
+pub fn reset_artifact_link(_core: &Arc<BridgeCore>, _params: &wire::ResetArtifactLinkParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::ResetArtifactLink)
+}
+
+pub fn revoke_artifact_invite(_core: &Arc<BridgeCore>, _params: &wire::RevokeArtifactInviteParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::RevokeArtifactInvite)
+}
+
+pub fn open_artifact_link(_core: &Arc<BridgeCore>, _params: &wire::OpenArtifactLinkParams) -> crate::artifacts::Result<wire::OpenArtifactLinkResult> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::OpenArtifactLink)
+}
+
+pub fn duplicate_artifact(_core: &Arc<BridgeCore>, _params: &wire::DuplicateArtifactParams) -> crate::artifacts::Result<wire::DuplicateArtifactResult> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::DuplicateArtifact)
+}
+
 pub fn delete_note(core: &Arc<BridgeCore>, params: &wire::DeleteNoteParams) -> Result<wire::UnitResult, BridgeError> {
     core.notes.delete(&params.id, crate::notes::service::PERSON)?;
     Ok(wire::UnitResult(()))
