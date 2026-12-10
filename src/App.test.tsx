@@ -865,7 +865,11 @@ describe("the dock in the session view", () => {
     expect(lens!.querySelector('[aria-label="Context pressure"]')).not.toBeNull();
     expect([...container.querySelectorAll('[role="tab"]')].find(tab => tab.getAttribute("aria-label") === "Context")).toBeUndefined();
     await click(lens!.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!);
-    await settle(3);
+    // The dialog unmounts after its exit animation frame, which a loaded
+    // runner can push past a few event-loop turns.
+    for (let round = 0; round < 100 && document.body.querySelector('[role="dialog"][aria-label="Context lens"]'); round++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    }
     expect(document.body.querySelector('[role="dialog"][aria-label="Context lens"]')).toBeNull();
   });
 

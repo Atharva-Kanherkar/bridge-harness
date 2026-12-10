@@ -9,6 +9,12 @@ import type { ManagedAgentStatus } from "./protocol/generated/protocol";
 // flag is read when the api module loads, so every case loads App afresh.
 // `?mockFirstRun=plain` makes the default demo folder a plain folder and any
 // other folder a repository.
+//
+// Loading App afresh transforms its whole tree on a cold cache, which took
+// over five seconds on a loaded macOS runner. A test that times out keeps
+// running in the background and drives the next test's container, so one
+// slow load failed every case in the file: give each case room instead.
+vi.setConfig({ testTimeout: 30_000 });
 
 const ONBOARDING = "bridge.agent-onboarding.v1";
 const FIRST_RUN = "bridge.first-run.v1";
