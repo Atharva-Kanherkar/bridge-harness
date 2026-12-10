@@ -1468,14 +1468,18 @@ fn a_crashed_workflow_step_sends_the_spend_its_progress_rows_kept() {
          VALUES ('step', 'claude', 'Step', 'working', 'reported', ?1, ?2, 'turn-1')",
         params![crate::workflow_run::WORKFLOW_SESSION_KIND, t(1).to_rfc3339()],
     );
-    let progress = |output: i64| {
+    let progress = |output: i64, at: DateTime<Utc>| {
         let data = json!({ "messageId": "m1", "requestId": "workflow-progress", "model": "claude-sonnet-5-5", "usage": { "input_tokens": 5, "output_tokens": output } });
         crate::workflow_run::record_claude_usage(&mac.core.db.lock().unwrap(), "step", Some("turn-1"), &data, true).unwrap();
+        // The ledger stamps the wall clock, but these passes run on `t()`. A
+        // row a day ahead of the pass is dropped as a bad clock, so the test
+        // would start failing 23 hours after `t(0)`.
+        mac.sql("UPDATE usage_ledger SET created_at = ?1 WHERE session_id = 'step'", [at.to_rfc3339()]);
     };
     let turns = |mac: &Mac| of_kind(&mac.outbox(), "turn.usage").into_iter().map(|event| event["tokens"]["output"].clone()).collect::<Vec<_>>();
-    progress(20);
+    progress(20, t(2));
     mac.tick(None, t(2));
-    progress(60);
+    progress(60, t(3));
     mac.tick(None, t(3));
     assert!(turns(&mac).is_empty(), "nothing while the step runs");
     // The step crashes: its result reports zeroes and keeps the progress row.

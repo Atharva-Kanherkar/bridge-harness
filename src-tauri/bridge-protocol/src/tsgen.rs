@@ -69,12 +69,12 @@ fn root_schemas() -> Vec<(&'static str, Value)> {
     // `artifacts/changed` is a refetch hint, and an artifact refusal carries
     // its typed detail in the JSON-RPC error's `data`. Generated so a client
     // branches on the shape core writes, not on message text.
-    roots.push(("ArtifactsChanged", serde_json::to_value(
-        schema_for!(crate::messages::ArtifactsChanged)
-    ).unwrap()));
-    roots.push(("ArtifactErrorDetail", serde_json::to_value(
-        schema_for!(crate::messages::ArtifactErrorDetail)
-    ).unwrap()));
+    if let Ok(schema) = serde_json::to_value(schema_for!(crate::messages::ArtifactsChanged)) {
+        roots.push(("ArtifactsChanged", schema));
+    }
+    if let Ok(schema) = serde_json::to_value(schema_for!(crate::messages::ArtifactErrorDetail)) {
+        roots.push(("ArtifactErrorDetail", schema));
+    }
     // Hidden session kinds belong to no single payload, but clients filter
     // sessions against them — generate both the union type and runtime list.
     roots.push((

@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { Ban, Check, CheckSquare, CircleAlert, Clock, ExternalLink, FileText, GitBranch, GitCommitHorizontal, GitPullRequest, Loader2, MessageSquare, Network, PencilLine, Play, RotateCcw, Terminal, X } from "lucide-react";
+import { Ban, Check, CheckSquare, CircleAlert, Clock, ExternalLink, FileText, GitBranch, GitCommitHorizontal, GitPullRequest, MessageSquare, Network, PencilLine, Play, RotateCcw, Terminal, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { SkeletonDot } from "@/components/ui/skeleton";
 import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { friendlyError } from "../errors";
@@ -147,7 +148,7 @@ export function readAutoPlanCardData(item: ConversationItem): AutoPlanCardData {
 }
 
 const STATUS_LABEL: Record<AutoPlanCardData["status"], string> = {
-  planning: "Drafting plan…",
+  planning: "Drafting plan",
   failed: "Plan failed",
   pending: "Awaiting approval",
   approved: "Approved · unattended",
@@ -296,7 +297,7 @@ export function AutoPlanCard({
                 : "text-muted-foreground",
           )}
         >
-          {planning && <Loader2 className="size-3 animate-spin" strokeWidth={2} aria-hidden="true" />}
+          {planning && <SkeletonDot />}
           {plan.status === "approved" && <Check className="size-3" strokeWidth={2} aria-hidden="true" />}
           {STATUS_LABEL[plan.status]}
         </span>}

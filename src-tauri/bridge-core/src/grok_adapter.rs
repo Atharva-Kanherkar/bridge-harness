@@ -837,7 +837,7 @@ mod tests {
             let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../../testing/fixtures/grok-fake-cli.sh");
             let path = directory.join(name);
-            std::fs::write(
+            crate::test_exec::write_executable(
                 &path,
                 format!(
                     "#!/bin/sh\n\
@@ -853,9 +853,6 @@ mod tests {
                 ),
             )
             .expect("the fake CLI is written");
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-                .expect("the fake CLI is executable");
             path
         }
     }

@@ -900,8 +900,7 @@ fn process_msb_runs_with_an_isolated_environment() {
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("fake-msb");
     let dump = dir.path().join("dump");
-    std::fs::write(&script, format!("#!/bin/sh\nenv > '{d}.env'\nprintf '%s\\n' \"$@\" > '{d}.args'\ncat \"$DOCKER_CONFIG/config.json\" > '{d}.docker'\n", d = dump.display())).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_exec::write_executable(&script, format!("#!/bin/sh\nenv > '{d}.env'\nprintf '%s\\n' \"$@\" > '{d}.args'\ncat \"$DOCKER_CONFIG/config.json\" > '{d}.docker'\n", d = dump.display())).unwrap();
     let bin = script.to_string_lossy().to_string();
     let state = dir.path().join("state");
     let msb = ProcessMsb::detect(|key| (key == MSB_BIN_ENV).then(|| bin.clone()), state.clone()).unwrap();

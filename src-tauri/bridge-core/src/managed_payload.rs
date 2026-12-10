@@ -1858,14 +1858,11 @@ mod tests {
         }
     }
 
+    /// Rewrites `path` as an executable through [`crate::test_exec`], on a
+    /// fresh inode, so starting it cannot fail with `ETXTBSY`.
     fn make_executable(path: &Path) {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut permissions = fs::metadata(path).unwrap().permissions();
-            permissions.set_mode(0o755);
-            fs::set_permissions(path, permissions).unwrap();
-        }
+        let bytes = fs::read(path).unwrap();
+        crate::test_exec::write_executable(path, bytes).unwrap();
     }
 
     #[test]

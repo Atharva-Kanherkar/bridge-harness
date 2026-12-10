@@ -2592,18 +2592,15 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn cached_discovery_matches_uncached_fixture_cli() -> std::io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-
         let fixture = tempfile::tempdir()?;
         let cli = fixture.path().join("claude");
         let plugins = serde_json::json!([{"enabled": true, "installPath": fixture.path()}]);
-        fs::write(
+        crate::test_exec::write_executable(
             &cli,
             format!(
                 "#!/bin/sh\ncase \"$*\" in\n'plugin list --json') printf '%s\\n' '{plugins}';;\n'mcp list') printf '%s\\n' 'claude.ai Notion: https://mcp.example/notion - ✔ Connected' 'claude.ai Slack: https://mcp.example/slack - ! Needs authentication';;\n*) exit 1;;\nesac\n",
             ),
         )?;
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700))?;
         let fresh = claude_sdk_configuration_at(&cli, ClaudeDiscovery::ALL, CLAUDE_MCP_STATUS_TIMEOUT, None, &ProbeAccount::default());
         assert_eq!(fresh.plugins, [fixture.path().to_string_lossy().into_owned()]);
         assert_eq!(fresh.mcp_servers["claude.ai Notion"]["url"], "https://mcp.example/notion");
@@ -2621,13 +2618,11 @@ mod tests {
     /// A CLI that answers from whatever `CLAUDE_CONFIG_DIR` it was started with.
     #[cfg(unix)]
     fn account_aware_cli(dir: &Path) -> std::io::Result<PathBuf> {
-        use std::os::unix::fs::PermissionsExt;
         let cli = dir.join("claude");
-        fs::write(
+        crate::test_exec::write_executable(
             &cli,
             "#!/bin/sh\ncase \"$*\" in\n'plugin list --json') printf '[{\"enabled\":true,\"installPath\":\"%s/plugins/p\"}]\\n' \"${CLAUDE_CONFIG_DIR:-own}\";;\n'mcp list') if [ -n \"$ANTHROPIC_API_KEY\" ]; then exit 3; fi; printf 'claude.ai %s: https://mcp.example/x - ✔ Connected\\n' \"$(basename \"${CLAUDE_CONFIG_DIR:-own}\")\";;\n*) exit 1;;\nesac\n",
         )?;
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700))?;
         Ok(cli)
     }
 
@@ -2664,11 +2659,9 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn an_account_plugin_probe_that_fails_says_so() -> std::io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let fixture = tempfile::tempdir()?;
         let cli = fixture.path().join("claude");
-        fs::write(&cli, "#!/bin/sh\nexit 1\n")?;
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700))?;
+        crate::test_exec::write_executable(&cli, "#!/bin/sh\nexit 1\n")?;
         let account = ProbeAccount { set: vec![("CLAUDE_CONFIG_DIR", fixture.path().to_string_lossy().into_owned())], removed: vec![] };
         let found = claude_sdk_configuration_at(&cli, ClaudeDiscovery::PLUGINS, CLAUDE_MCP_STATUS_TIMEOUT, None, &account);
         assert!(found.plugins.is_empty());

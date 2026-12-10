@@ -393,7 +393,6 @@ mod tests {
     /// The session PR fixture, with a `gh` that also answers closing
     /// references and issue reads.
     fn fixture_with_issues() -> (tempfile::TempDir, Arc<BridgeCore>) {
-        use std::os::unix::fs::PermissionsExt;
         let (scratch, core, _repo) = crate::session_prs::tests::fixture();
         std::fs::write(scratch.path().join("closing.json"), r#"{"closingIssuesReferences":[{"url":"https://github.com/o/r/issues/41"}]}"#).unwrap();
         std::fs::write(
@@ -404,7 +403,7 @@ mod tests {
         )
         .unwrap();
         let gh = scratch.path().join("gh");
-        std::fs::write(
+        crate::test_exec::write_executable(
             &gh,
             r#"#!/bin/sh
 root=$(dirname "$0")
@@ -418,7 +417,6 @@ esac
 "#,
         )
         .unwrap();
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
         (scratch, core)
     }
 

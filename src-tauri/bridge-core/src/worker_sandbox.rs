@@ -1350,8 +1350,7 @@ mod tests {
 
         let bin_dir = tempfile::tempdir().unwrap();
         let sentinel = bin_dir.path().join("bridged-sentinel");
-        fs::write(&sentinel, "#!/bin/sh\necho PWNED\n").unwrap();
-        fs::set_permissions(&sentinel, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_executable(&sentinel, "#!/bin/sh\necho PWNED\n").unwrap();
 
         let boundaries = SandboxBoundaries {
             denied_data_dirs: vec![data_dir.path().canonicalize().unwrap()],
@@ -1417,8 +1416,7 @@ mod tests {
         let managed = data_dir.path().join("managed-runtimes/agent");
         fs::create_dir_all(&managed).unwrap();
         let agent_bin = managed.join("run.sh");
-        fs::write(&agent_bin, "#!/bin/sh\necho MANAGED_OK\n").unwrap();
-        fs::set_permissions(&agent_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_executable(&agent_bin, "#!/bin/sh\necho MANAGED_OK\n").unwrap();
 
         let canonical_data = data_dir.path().canonicalize().unwrap();
         let canonical_checkout = review_checkout.canonicalize().unwrap();
@@ -1529,11 +1527,9 @@ mod tests {
         fs::create_dir_all(&macos_dir).unwrap();
         fs::create_dir_all(&sidecar_dir).unwrap();
         let sentinel = macos_dir.join("bridged");
-        fs::write(&sentinel, "#!/bin/sh\necho PWNED\n").unwrap();
-        fs::set_permissions(&sentinel, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_executable(&sentinel, "#!/bin/sh\necho PWNED\n").unwrap();
         let allowed_sidecar = sidecar_dir.join("allowed.sh");
-        fs::write(&allowed_sidecar, "#!/bin/sh\necho SIDECAR_OK\n").unwrap();
-        fs::set_permissions(&allowed_sidecar, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_executable(&allowed_sidecar, "#!/bin/sh\necho SIDECAR_OK\n").unwrap();
 
         let canonical_bundle = bundle.canonicalize().unwrap();
         let boundaries = SandboxBoundaries {

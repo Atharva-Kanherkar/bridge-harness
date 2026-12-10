@@ -12,7 +12,7 @@ function report({ newChat = 100, forest = 2, fixtureVersion = 1 } = {}) {
   return {
     fixtureVersion,
     metrics: {
-      new_chat: { samples: 60, p50Ms: 80, p95Ms: newChat },
+      new_chat: { samples: 60, p50Ms: Math.min(80, newChat), p95Ms: newChat },
       warm_send: { samples: 60, p50Ms: 3, p95Ms: 5 },
       forest_entry: { samples: 60, p50Ms: 0.5, p95Ms: forest },
       app_state: { samples: 60, p50Ms: 20, p95Ms: 30 },
@@ -44,6 +44,26 @@ test("a single noisy round and exact-margin changes pass", () => {
   ]);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /new_chat.*100\.00.*120\.00.*300/);
+});
+
+test("stalled rounds on one side are not a regression", () => {
+  // Recorded on one commit: new_chat p95 of 12.98, 32.53, 12.72 ms for base
+  // and 12.66, 32.53, 31.84 ms for head. The median compared 12.98 to 31.84.
+  const result = compare(
+    [report({ newChat: 12.98 }), report({ newChat: 32.53 }), report({ newChat: 12.72 })],
+    [report({ newChat: 12.66 }), report({ newChat: 32.53 }), report({ newChat: 31.84 })],
+  );
+  assert.equal(result.status, 0, result.stdout);
+  assert.match(result.stdout, /new_chat \| 12\.72 \| 12\.66 .*pass/);
+});
+
+test("a slowdown in every round fails even if one round was fast before", () => {
+  const result = compare(
+    [report({ newChat: 13 }), report({ newChat: 32 }), report({ newChat: 13 })],
+    [report({ newChat: 24 }), report({ newChat: 40 }), report({ newChat: 25 })],
+  );
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /new_chat.*regression/);
 });
 
 test("a sustained small slowdown above the allowed margin fails", () => {

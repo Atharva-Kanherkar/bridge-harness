@@ -95,10 +95,8 @@ pub(crate) mod tests {
     /// A shell script that prints `stdout` and exits with `code`.
     #[cfg(unix)]
     pub(crate) fn script(directory: &Path, name: &str, stdout: &str, code: i32) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = directory.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\nprintf '%s\\n' '{stdout}'\nexit {code}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_executable(&path, format!("#!/bin/sh\nprintf '%s\\n' '{stdout}'\nexit {code}\n")).unwrap();
         path
     }
 

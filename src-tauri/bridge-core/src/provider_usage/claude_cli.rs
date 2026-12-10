@@ -946,17 +946,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn fake_cli_is_reaped_after_a_successful_capture() {
-        use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
         let binary = directory.path().join("claude-fake");
         let pid_file = directory.path().join("pid");
-        std::fs::write(&binary, format!(
+        crate::test_exec::write_executable(&binary, format!(
             "#!/bin/sh\nprintf '%s' $$ > '{}'\nprintf '>\\n'\nIFS= read -r command\nprintf '\\033[2JCurrent session 27%% used\\rCurrent week (all models) 63%% used\\rCurrent week (Fable) 6.5%% used\\n'\nwhile :; do :; done\n",
             pid_file.display()
         )).unwrap();
-        let mut permissions = std::fs::metadata(&binary).unwrap().permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&binary, permissions).unwrap();
 
         let usage = capture(&binary, directory.path(), Duration::from_secs(4), 16 * 1024).unwrap();
         assert_eq!(usage.windows[0].used_percent.value, Some(27.0));
@@ -974,12 +970,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn startup_prompt_aborts_without_writing_a_command() {
-        use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
         let binary = directory.path().join("claude-prompt");
         let command_file = directory.path().join("command");
         let pid_file = directory.path().join("pid");
-        std::fs::write(
+        crate::test_exec::write_executable(
             &binary,
             format!(
                 "#!/bin/sh\nprintf '%s' $$ > '{}'\nprintf 'Do you trust the files in this folder?\\n'\nIFS= read -r command\nprintf '%s' \"$command\" > '{}'\n",
@@ -987,9 +982,6 @@ mod tests {
             ),
         )
         .unwrap();
-        let mut permissions = std::fs::metadata(&binary).unwrap().permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&binary, permissions).unwrap();
 
         let error =
             capture(&binary, directory.path(), Duration::from_secs(2), 16 * 1024).unwrap_err();
@@ -1002,16 +994,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn timeout_and_output_cap_return_promptly() {
-        use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
         let timeout_binary = directory.path().join("claude-timeout");
-        std::fs::write(
+        crate::test_exec::write_executable(
             &timeout_binary,
             "#!/bin/sh\nprintf '>\\n'\nIFS= read -r command\nwhile :; do :; done\n",
         )
         .unwrap();
         let cap_binary = directory.path().join("claude-cap");
-        std::fs::write(
+        crate::test_exec::write_executable(
             &cap_binary,
             format!(
                 "#!/bin/sh\nprintf '%s' '{}'\nwhile :; do :; done\n",
@@ -1019,11 +1010,6 @@ mod tests {
             ),
         )
         .unwrap();
-        for binary in [&timeout_binary, &cap_binary] {
-            let mut permissions = std::fs::metadata(binary).unwrap().permissions();
-            permissions.set_mode(0o700);
-            std::fs::set_permissions(binary, permissions).unwrap();
-        }
         let started = Instant::now();
         let (pid_send, pid_receive) = mpsc::channel();
         let registry = ProbeRegistry::default();
@@ -1057,25 +1043,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn split_panel_settles_and_loading_redraw_invalidates_old_candidate() {
-        use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
         let split = directory.path().join("claude-split");
-        std::fs::write(
+        crate::test_exec::write_executable(
             &split,
             "#!/bin/sh\nprintf '>\\n'\nIFS= read -r command\nprintf 'Current session 21%% used\\n'\nsleep 0.7\nprintf 'Current week (all models) 54%% used\\n'\nwhile :; do :; done\n",
         )
         .unwrap();
         let loading = directory.path().join("claude-loading");
-        std::fs::write(
+        crate::test_exec::write_executable(
             &loading,
             "#!/bin/sh\nprintf '>\\n'\nIFS= read -r command\nprintf 'Current session 21%% used\\n'\nsleep 0.1\nprintf '\\033[2JLoading usage data…\\n'\nwhile :; do :; done\n",
         )
         .unwrap();
-        for binary in [&split, &loading] {
-            let mut permissions = std::fs::metadata(binary).unwrap().permissions();
-            permissions.set_mode(0o700);
-            std::fs::set_permissions(binary, permissions).unwrap();
-        }
         let usage = capture(&split, directory.path(), Duration::from_secs(4), 16 * 1024).unwrap();
         assert_eq!(usage.windows.len(), 2);
         assert_eq!(usage.windows[1].used_percent.value, Some(54.0));
@@ -1092,17 +1072,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn shutdown_fence_cancels_and_reaps_an_active_capture() {
-        use std::{os::unix::fs::PermissionsExt, sync::Arc};
+        use std::sync::Arc;
         let directory = tempfile::tempdir().unwrap();
         let binary = directory.path().join("claude-shutdown");
-        std::fs::write(
+        crate::test_exec::write_executable(
             &binary,
             "#!/bin/sh\nprintf '>\\n'\nIFS= read -r command\nwhile :; do :; done\n",
         )
         .unwrap();
-        let mut permissions = std::fs::metadata(&binary).unwrap().permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&binary, permissions).unwrap();
         let registry = Arc::new(ProbeRegistry::default());
         let worker_registry = Arc::clone(&registry);
         let worker_binary = binary.clone();

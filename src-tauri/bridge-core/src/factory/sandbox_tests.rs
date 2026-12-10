@@ -390,10 +390,18 @@ fn a_failed_base_bundle_leaves_nothing_behind() {
     let base = ref_at(&repo, &home, "refs/heads/main").unwrap();
     let path = dir.path().join("base.bundle");
     let lock = dir.path().join("base.bundle.lock");
-    // A stale bundle from an earlier try, then a git killed at once.
+    // A stale bundle from an earlier try, then a `git bundle` that outlives
+    // its deadline and is killed. A zero deadline is not enough: on Linux a
+    // small bundle can finish before the first poll.
     std::fs::write(&path, "stale").unwrap();
-    let error = write_base_bundle_within(&repo, &base, &path, Duration::ZERO).unwrap_err();
+    let slow_bundle = dir.path().join("slow-bundle.sh");
+    crate::test_exec::write_executable(&slow_bundle, "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = bundle ]; then sleep 30; fi\ndone\nexec git \"$@\"\n").unwrap();
+    let slow = crate::git::test_overrides::install(&repo, Some(slow_bundle), None);
+    let started = std::time::Instant::now();
+    let error = write_base_bundle_within(&repo, &base, &path, Duration::from_millis(300)).unwrap_err();
     assert!(error.to_string().contains("timed out"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(10), "the slow git was killed at its deadline");
+    drop(slow);
     assert!(!path.exists() && !lock.exists(), "no partial bundle or lock is left");
     assert!(hidden_refs(&repo, &home).is_empty());
     // An unknown base fails before git bundle runs, and also leaves nothing.

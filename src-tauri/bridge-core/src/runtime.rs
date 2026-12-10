@@ -1871,11 +1871,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "attempted to spawn a process (gh) while holding the database lock")]
     fn spawning_gh_under_db_lock_panics() {
-        use std::os::unix::fs::PermissionsExt;
         let fixture = tempfile::tempdir().unwrap();
         let fake_gh = fixture.path().join("gh");
-        std::fs::write(&fake_gh, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&fake_gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_executable(&fake_gh, "#!/bin/sh\nexit 0\n").unwrap();
 
         let core = BridgeCore::for_tests(fixture.path());
         let _guard = core.db.lock().unwrap();
