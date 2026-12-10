@@ -11,7 +11,7 @@
 // - With `PREWARM_E2E_HOLD` set, the process outlives its stdin, as a boot
 //   stuck in a slow SessionStart hook would: the orphan recovery test needs a
 //   warm process that survives its supervisor.
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -46,6 +46,10 @@ export function query({ prompt, options = {} }) {
     // The boot: SessionStart hooks run before any message is sent.
     yield { type: "system", subtype: "hook_started", session_id: sessionId, ...hook };
     yield { type: "system", subtype: "hook_response", session_id: sessionId, output: "", exit_code: 0, outcome: "success", ...hook };
+    // The boot frames are written (the sidecar pulls the next one only after
+    // its write lands), so a held process now outlives its stdin and writes
+    // nothing a dead parent could fail. Say so: the test kills only then.
+    if (process.env.PREWARM_E2E_HOLD && records) writeFileSync(join(records, `${process.pid}.holding`), "");
     let first = true;
     for await (const message of prompt) {
       if (first) {

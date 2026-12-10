@@ -505,6 +505,10 @@ fn a_warm_process_orphaned_by_a_killed_daemon_is_reaped_at_the_next_boot() {
     let answer = rpc.prewarm("sonnet", None);
     assert_eq!(answer["outcome"], "warming", "{answer}");
     let pid = record_of(&data_dir, answer["reservedId"].as_str().unwrap()).pid;
+    // The launch record is written before the sidecar loads the SDK; a kill
+    // before the fake SDK holds would end the boot on stdin's EOF.
+    let holding = data_dir.join("prewarm-e2e").join(format!("{pid}.holding"));
+    eventually("the warm boot holds", Duration::from_secs(30), || holding.exists().then_some(()));
     daemon.kill();
     drop(rpc);
     std::thread::sleep(Duration::from_millis(300));
@@ -515,11 +519,14 @@ fn a_warm_process_orphaned_by_a_killed_daemon_is_reaped_at_the_next_boot() {
 
     let (_next, _rpc) = DaemonProcess::spawn(&data_dir, &[]);
     eventually("the next boot kills the orphan", Duration::from_secs(30), || (!alive(pid)).then_some(()));
-    let db = rusqlite::Connection::open(data_dir.join("bridge.db")).unwrap();
-    let killed: Vec<String> = {
+    // The kill lands before its event is written: wait for the row.
+    let killed = || -> Vec<String> {
+        let db = rusqlite::Connection::open(data_dir.join("bridge.db")).unwrap();
         let mut statement = db.prepare("SELECT entity_id FROM events WHERE kind='process.orphan_killed'").unwrap();
         let rows = statement.query_map([], |row| row.get::<_, String>(0)).unwrap();
         rows.map(Result::unwrap).collect()
     };
-    assert_eq!(killed, ["process:claude.prewarm"]);
+    eventually("the boot records the orphan it killed", Duration::from_secs(30), || (!killed().is_empty()).then_some(()));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(killed(), ["process:claude.prewarm"], "said once");
 }
