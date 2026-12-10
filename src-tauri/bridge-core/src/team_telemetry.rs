@@ -35,7 +35,8 @@ use crate::BridgeError;
 
 use sources::{Edge, Pass, Sessions};
 
-/// Between ticks while capture is on.
+/// Between ticks while capture is on, or paused until the policy is read
+/// again: a new read resumes it within this.
 const ON_TICK: Duration = Duration::from_secs(60);
 /// Between ticks while it is off: only the local policy is read.
 const OFF_TICK: Duration = Duration::from_secs(5 * 60);
@@ -43,6 +44,9 @@ const OFF_TICK: Duration = Duration::from_secs(5 * 60);
 const FIRST_TICK: Duration = Duration::from_secs(10);
 /// Uploads at most this often.
 const UPLOAD_EVERY: Duration = Duration::from_secs(60);
+/// An off answer reads the policy at most this often; in between, capture
+/// waits for sync's own pass to read it. Sync's steady interval.
+const EARLY_READ_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Transcripts of agents run outside Bridge are read at most this often.
 const SCAN_EVERY: Duration = Duration::from_secs(15 * 60);
 /// Records one scan step saves under the database lock, so a turn waiting
@@ -70,10 +74,13 @@ pub struct TeamTelemetryRuntime {
 #[derive(Default)]
 struct Signal {
     woken: bool,
-    capturing: bool,
+    /// The last tick found capture on or paused: the next comes at `ON_TICK`.
+    active: bool,
     ticks: u64,
     last_scan: Option<Instant>,
     last_upload: Option<Instant>,
+    /// When an off answer last read the policy.
+    early_read_at: Option<DateTime<Utc>>,
 }
 
 impl TeamTelemetryRuntime {
@@ -98,9 +105,29 @@ impl TeamTelemetryRuntime {
         self.pass.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whether a wake is waiting, clearing it. Tests use it to see who wakes.
+    #[cfg(test)]
+    pub(crate) fn take_woken(&self) -> bool {
+        std::mem::take(&mut self.signal().woken)
+    }
+
+    /// Whether an off answer may read the policy now. At most once every
+    /// [`EARLY_READ_EVERY`]: a server whose ingest says off while `/v1/me`
+    /// says on is then asked no more often than sync asks anyway.
+    fn may_read_early(&self, now: DateTime<Utc>) -> bool {
+        self.signal().early_read_at.is_none_or(|at| !(now - at).to_std().is_ok_and(|since| since < EARLY_READ_EVERY))
+    }
+
+    /// Note how a tick ended, for the wait before the next one.
+    fn ticked(&self, ended: &Result<Tick, BridgeError>) {
+        let mut signal = self.signal();
+        signal.active = matches!(ended, Ok(Tick::Capturing { .. } | Tick::Paused));
+        signal.ticks += 1;
+    }
+
     fn next_wait(&self) -> Duration {
         let signal = self.signal();
-        match (signal.ticks, signal.capturing) {
+        match (signal.ticks, signal.active) {
             (0, _) => FIRST_TICK,
             (_, true) => ON_TICK,
             (_, false) => OFF_TICK,
@@ -132,10 +159,8 @@ pub(crate) fn start_with(core: Arc<BridgeCore>, config: ConfigSource, auth: Arc<
         if core.is_retired() {
             return;
         }
-        let capturing = matches!(tick(&core, config().as_ref(), auth.as_ref(), Utc::now()), Ok(Tick::Capturing { .. }));
-        let mut signal = core.team_telemetry.signal();
-        signal.capturing = capturing;
-        signal.ticks += 1;
+        let ended = tick(&core, config().as_ref(), auth.as_ref(), Utc::now());
+        core.team_telemetry.ticked(&ended);
     });
     if spawned.is_err() {
         eprintln!("bridge team telemetry: could not start its worker thread");
@@ -229,8 +254,9 @@ pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn A
     }
     let uploaded = match config {
         Some(config) if upload_due(core, &state, now) => {
+            let read_policy_when_off = core.team_telemetry.may_read_early(now);
             core.team_telemetry.signal().last_upload = Some(Instant::now());
-            Some(upload::run(&upload::Upload {
+            let ended = upload::run(&upload::Upload {
                 core,
                 config,
                 auth,
@@ -240,7 +266,12 @@ pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn A
                 policy_at: &policy_at,
                 deadline: None,
                 max_batches: BATCHES_PER_UPLOAD,
-            })?)
+                read_policy_when_off,
+            })?;
+            if ended == upload::Ended::Paused && read_policy_when_off {
+                core.team_telemetry.signal().early_read_at = Some(now);
+            }
+            Some(ended)
         }
         _ => None,
     };
@@ -575,6 +606,7 @@ impl Flushable {
             policy_at: &self.policy_at,
             deadline: Some(deadline),
             max_batches,
+            read_policy_when_off: false,
         })?))
     }
 }

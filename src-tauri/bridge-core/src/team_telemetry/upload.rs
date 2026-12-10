@@ -48,6 +48,10 @@ pub(crate) struct Upload<'a> {
     /// it, and each request may take only what is left.
     pub deadline: Option<Instant>,
     pub max_batches: usize,
+    /// Read the policy again when the server says capture is off. A tick
+    /// may; the quit and sign-out flushes never do, so they start no request
+    /// of their own while the app or the sign-in is going away.
+    pub read_policy_when_off: bool,
 }
 
 enum Answer {
@@ -143,8 +147,11 @@ pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
                 // Everything of this capture goes, cursors too: nothing from
                 // the time it is off is sent when it comes back.
                 let db = core.try_db()?;
-                if outbox::pause(&db, upload.person_id, upload.capture_id)? {
-                    outbox::record(&db, upload.person_id, upload.capture_id, Uploaded::Paused { policy_at: upload.policy_at, at: now })?;
+                if outbox::pause(&db, upload.person_id, upload.capture_id, upload.policy_at, now)? {
+                    drop(db);
+                    if upload.read_policy_when_off {
+                        read_policy(&mut session);
+                    }
                 }
                 return Ok(Ended::Paused);
             }
@@ -179,6 +186,19 @@ pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
         outbox::record(&*core.try_db()?, upload.person_id, upload.capture_id, Uploaded::Dropped { error: &error })?;
     }
     Ok(Ended::Done { sent })
+}
+
+/// The server says capture is off while the stored policy says on: read the
+/// policy now, through this session, instead of at sync's next pass. Level 0
+/// wakes the collector, whose next tick ends the capture; a level above 0
+/// resumes it there. A read that fails leaves it to sync's next pass.
+fn read_policy(session: &mut Session<'_>) {
+    let read = session.who_am_i().and_then(|me| session.sync_owners(&me));
+    if let Err(error) = read {
+        if error != PassError::PersonChanged {
+            eprintln!("bridge team telemetry: could not read the telemetry policy again: {}", error.message());
+        }
+    }
 }
 
 /// The rows that read back as JSON, their events, and the ids of any that

@@ -412,6 +412,10 @@ fn synced(outcome: Result<Outcome, PassError>) {
     assert!(matches!(outcome, Ok(Outcome::Synced { .. })), "{outcome:?}");
 }
 
+fn held(outcome: Result<Outcome, PassError>) {
+    assert!(matches!(outcome, Ok(Outcome::Held { .. })), "{outcome:?}");
+}
+
 #[test]
 fn zero_requests_when_signed_out_or_without_an_address_and_one_a_day_with_everything_off() {
     let cloud = cloud_with(&[("ana", "tok_ana")]);

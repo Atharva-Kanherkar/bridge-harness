@@ -200,6 +200,11 @@ impl Mac {
     fn state(&self) -> outbox::State {
         self.core.with_read(|db| outbox::state(db, PERSON)).unwrap().unwrap()
     }
+
+    /// When the stored policy was last read, as a sync pass stamps it.
+    fn policy_read_at(&self) -> String {
+        self.core.db.lock().unwrap().query_row("SELECT updated_at FROM sync_telemetry WHERE person_id = ?1", [PERSON], |row| row.get(0)).unwrap()
+    }
 }
 
 /// The capture level of an event as sent.
@@ -747,7 +752,7 @@ fn telemetry_off_clears_the_outbox_and_stops_until_the_policy_is_read_again() {
     assert_eq!(mac.tick(Some(&cloud), t(7)), Tick::Paused);
     assert_eq!(mac.count("telemetry_outbox"), 0);
     assert_eq!(mac.count("team_telemetry_entry_log"), 0, "nothing piles up while paused");
-    assert_eq!(cloud.requests(), 1);
+    assert_eq!(cloud.uploads(), 1, "nothing is sent while paused");
     // The next sync pass reads the policy again: capture resumes from then.
     mac.policy(PERSON, 1, None, "read-2");
     mac.tick(Some(&cloud), t(8));
@@ -755,6 +760,178 @@ fn telemetry_off_clears_the_outbox_and_stops_until_the_policy_is_read_again() {
     mac.tick(Some(&cloud), t(10));
     let sent = cloud.events();
     assert_eq!(sent.len(), 1, "only what happened after the policy came back: {sent:?}");
+}
+
+#[test]
+fn an_off_answer_reads_the_policy_at_once() {
+    for (status, code) in [(409, "telemetry_off"), (403, "not_managed")] {
+        let cloud = FakeIngest::start();
+        cloud.me(0);
+        let mac = Mac::managed(1);
+        mac.tick(None, t(0));
+        queued(&mac, 2);
+        mac.core.team_telemetry.take_woken();
+        cloud.reply_next(Reply::Refuse(status, code));
+        assert_eq!(mac.tick(Some(&cloud), t(5)), Tick::Paused, "{status}");
+        assert_eq!(cloud.policy_reads(), 1, "{status}: read through the upload's own session");
+        assert!(!mac.core.sync.take_woken(), "{status}: no sync pass for it");
+        assert_eq!(crate::cloud_sync::effective_telemetry(&mac.core).unwrap().level, 0, "{status}: recorded");
+        assert!(mac.core.team_telemetry.take_woken(), "{status}: the collector ticks again at once");
+        assert_eq!(mac.tick(Some(&cloud), t(6)), Tick::Off, "{status}");
+        for table in ["team_telemetry_state", "team_telemetry_cursors", "telemetry_outbox", "team_telemetry_entry_log"] {
+            assert_eq!(mac.count(table), 0, "{status}: {table}");
+        }
+        assert_eq!(cloud.policy_reads(), 1, "{status}: off, nothing more is read");
+    }
+}
+
+#[test]
+fn only_an_off_answer_reads_the_policy() {
+    let answers = [
+        ("accepted", None),
+        ("400", Some(Reply::Refuse(400, "bad_request"))),
+        ("413", Some(Reply::Refuse(413, "body_too_large"))),
+        ("503", Some(Reply::Refuse(503, "unavailable"))),
+        ("408", Some(Reply::Refuse(408, "timeout"))),
+        ("proxy 403", Some(Reply::Refuse(403, "forbidden"))),
+        ("404", Some(Reply::Refuse(404, "not_found"))),
+        ("401", Some(Reply::Refuse(401, "unauthorized"))),
+        // Registers the Mac through /v1/me, as before, and records nothing.
+        ("device_not_registered", Some(Reply::Refuse(403, "device_not_registered"))),
+    ];
+    for (label, reply) in answers {
+        let cloud = FakeIngest::start();
+        cloud.me(0);
+        let mac = Mac::managed(1);
+        mac.tick(None, t(0));
+        queued(&mac, 2);
+        mac.core.sync.take_woken();
+        if let Some(reply) = reply {
+            cloud.reply_next(reply);
+        }
+        let ended = mac.tick(Some(&cloud), t(5));
+        assert!(matches!(ended, Tick::Capturing { uploaded: Some(_), .. }), "{label}: {ended:?}");
+        assert_eq!(mac.policy_read_at(), "read-1", "{label}: the policy is not read again for an upload");
+        assert!(!mac.core.sync.take_woken(), "{label}: no sync pass for an upload");
+    }
+
+    // Nobody answers at all.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let nowhere = Config::parse(&format!("http://{}", closed.local_addr().unwrap())).unwrap();
+    drop(closed);
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    queued(&mac, 2);
+    mac.core.sync.take_woken();
+    mac.core.team_telemetry.signal().last_upload = None;
+    let ended = tick(&mac.core, Some(&nowhere), &mac.auth, t(5)).unwrap();
+    assert!(matches!(ended, Tick::Capturing { uploaded: Some(upload::Ended::Backoff), .. }), "{ended:?}");
+    assert_eq!(mac.policy_read_at(), "read-1");
+    assert!(!mac.core.sync.take_woken(), "unreachable: no sync pass");
+}
+
+#[test]
+fn an_early_read_happens_at_most_once_every_five_minutes() {
+    // The server's ingest says off while its /v1/me says on.
+    let cloud = FakeIngest::start();
+    cloud.me(1);
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    queued(&mac, 2);
+    cloud.reply_next(Reply::Refuse(409, "telemetry_off"));
+    assert_eq!(mac.tick(Some(&cloud), t(5)), Tick::Paused);
+    assert_eq!(cloud.policy_reads(), 1);
+    assert_ne!(mac.policy_read_at(), "read-1", "read again");
+    // It says on: capture resumes, and is refused again.
+    assert!(matches!(mac.tick(Some(&cloud), t(6)), Tick::Capturing { .. }));
+    queued_more(&mac, t(7));
+    cloud.reply_next(Reply::Refuse(409, "telemetry_off"));
+    assert_eq!(mac.tick(Some(&cloud), t(8)), Tick::Paused);
+    assert_eq!(cloud.policy_reads(), 1, "no second read within five minutes of the first");
+    assert_eq!(mac.tick(Some(&cloud), t(9)), Tick::Paused, "paused until the policy is read again");
+    // Sync's own pass reads it; five minutes after the first early read, a
+    // refusal may read again.
+    mac.policy(PERSON, 1, None, "read-3");
+    assert!(matches!(mac.tick(Some(&cloud), t(10)), Tick::Capturing { .. }));
+    queued_more(&mac, t(11));
+    cloud.reply_next(Reply::Refuse(409, "telemetry_off"));
+    assert_eq!(mac.tick(Some(&cloud), t(12)), Tick::Paused);
+    assert_eq!(cloud.policy_reads(), 2);
+}
+
+#[test]
+fn a_paused_collector_ticks_every_minute() {
+    let runtime = TeamTelemetryRuntime::default();
+    runtime.ticked(&Ok(Tick::Paused));
+    assert_eq!(runtime.next_wait(), ON_TICK, "a new read of the policy resumes capture within a minute");
+    runtime.ticked(&Ok(Tick::Off));
+    assert_eq!(runtime.next_wait(), OFF_TICK);
+    runtime.ticked(&Ok(Tick::Capturing { enqueued: 0, uploaded: None }));
+    assert_eq!(runtime.next_wait(), ON_TICK);
+    runtime.ticked(&Err(BridgeError::Invalid("no database".into())));
+    assert_eq!(runtime.next_wait(), OFF_TICK);
+}
+
+#[test]
+fn an_off_answer_for_an_old_capture_reads_nothing() {
+    let cloud = FakeIngest::start();
+    cloud.me(0);
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    queued(&mac, 1);
+    mac.tick(None, t(2));
+    let current = mac.state().capture_id;
+    let waiting = mac.count("telemetry_outbox");
+    cloud.reply_next(Reply::Refuse(409, "telemetry_off"));
+    // The answer to an upload still out for a capture that has ended.
+    let ended = upload::run(&upload::Upload {
+        core: &mac.core,
+        config: &cloud.config,
+        auth: &mac.auth,
+        person_id: PERSON,
+        org_id: ORG,
+        capture_id: "an-old-capture",
+        policy_at: "read-1",
+        deadline: None,
+        max_batches: 1,
+        read_policy_when_off: true,
+    })
+    .unwrap();
+    assert_eq!(ended, upload::Ended::Paused);
+    assert_eq!(cloud.policy_reads(), 0, "an old capture's answer reads nothing");
+    assert_eq!(mac.state().capture_id, current);
+    assert_eq!(mac.state().paused_policy_at, None, "and pauses nothing");
+    assert_eq!(mac.count("telemetry_outbox"), waiting);
+}
+
+#[test]
+fn a_flush_never_reads_the_policy_or_wakes_sync() {
+    let cloud = FakeIngest::start();
+    cloud.me(0);
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    queued(&mac, 1);
+    mac.tick(None, t(2));
+    mac.core.sync.take_woken();
+    cloud.reply_next(Reply::Refuse(409, "telemetry_off"));
+    assert_eq!(super::flush(&mac.core, Some(&cloud.config), &mac.auth, Duration::from_secs(2)).unwrap(), Some(upload::Ended::Paused));
+    assert_eq!(mac.count("telemetry_outbox"), 0, "paused all the same");
+    assert_eq!(cloud.policy_reads(), 0, "quitting reads nothing more");
+    assert!(!mac.core.sync.take_woken(), "quitting starts no sync pass");
+
+    let cloud = FakeIngest::start();
+    cloud.me(0);
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    queued(&mac, 1);
+    mac.core.sync.take_woken();
+    cloud.reply_next(Reply::Refuse(403, "not_managed"));
+    let flushed = super::flush_signing_out(&mac.core, Some(&cloud.config), &mac.auth, Duration::from_secs(2), t(2)).unwrap();
+    assert_eq!(flushed, Some(upload::Ended::Paused));
+    assert_eq!(mac.count("telemetry_outbox"), 0, "paused all the same");
+    assert_eq!(cloud.policy_reads(), 0, "signing out reads nothing more");
+    assert_eq!(mac.policy_read_at(), "read-1");
+    assert!(!mac.core.sync.take_woken(), "signing out starts no sync pass");
 }
 
 fn queued_more(mac: &Mac, at: DateTime<Utc>) {
@@ -1454,7 +1631,7 @@ fn an_answer_for_an_old_capture_never_touches_the_next_ones_rows() {
     // The old upload's answers land now.
     let db = mac.core.db.lock().unwrap();
     assert_eq!(outbox::delete(&db, &old_ids).unwrap(), 0);
-    assert!(!outbox::pause(&db, PERSON, &old).unwrap());
+    assert!(!outbox::pause(&db, PERSON, &old, "read-1", t(60)).unwrap());
     outbox::record(&db, PERSON, &old, outbox::Uploaded::Failed { error: "late", next: t(60) }).unwrap();
     drop(db);
     assert_eq!(mac.count("telemetry_outbox"), 2);
