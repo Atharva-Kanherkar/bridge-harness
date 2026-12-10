@@ -35,7 +35,8 @@ use crate::BridgeError;
 
 use sources::{Edge, Pass, Sessions};
 
-/// Between ticks while capture is on.
+/// Between ticks while capture is on, or paused until the policy is read
+/// again: a new read resumes it within this.
 const ON_TICK: Duration = Duration::from_secs(60);
 /// Between ticks while it is off: only the local policy is read.
 const OFF_TICK: Duration = Duration::from_secs(5 * 60);
@@ -73,7 +74,8 @@ pub struct TeamTelemetryRuntime {
 #[derive(Default)]
 struct Signal {
     woken: bool,
-    capturing: bool,
+    /// The last tick found capture on or paused: the next comes at `ON_TICK`.
+    active: bool,
     ticks: u64,
     last_scan: Option<Instant>,
     last_upload: Option<Instant>,
@@ -116,9 +118,16 @@ impl TeamTelemetryRuntime {
         self.signal().early_read_at.is_none_or(|at| !(now - at).to_std().is_ok_and(|since| since < EARLY_READ_EVERY))
     }
 
+    /// Note how a tick ended, for the wait before the next one.
+    fn ticked(&self, ended: &Result<Tick, BridgeError>) {
+        let mut signal = self.signal();
+        signal.active = matches!(ended, Ok(Tick::Capturing { .. } | Tick::Paused));
+        signal.ticks += 1;
+    }
+
     fn next_wait(&self) -> Duration {
         let signal = self.signal();
-        match (signal.ticks, signal.capturing) {
+        match (signal.ticks, signal.active) {
             (0, _) => FIRST_TICK,
             (_, true) => ON_TICK,
             (_, false) => OFF_TICK,
@@ -150,10 +159,8 @@ pub(crate) fn start_with(core: Arc<BridgeCore>, config: ConfigSource, auth: Arc<
         if core.is_retired() {
             return;
         }
-        let capturing = matches!(tick(&core, config().as_ref(), auth.as_ref(), Utc::now()), Ok(Tick::Capturing { .. }));
-        let mut signal = core.team_telemetry.signal();
-        signal.capturing = capturing;
-        signal.ticks += 1;
+        let ended = tick(&core, config().as_ref(), auth.as_ref(), Utc::now());
+        core.team_telemetry.ticked(&ended);
     });
     if spawned.is_err() {
         eprintln!("bridge team telemetry: could not start its worker thread");

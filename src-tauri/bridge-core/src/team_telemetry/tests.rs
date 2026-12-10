@@ -860,6 +860,19 @@ fn an_early_read_happens_at_most_once_every_five_minutes() {
 }
 
 #[test]
+fn a_paused_collector_ticks_every_minute() {
+    let runtime = TeamTelemetryRuntime::default();
+    runtime.ticked(&Ok(Tick::Paused));
+    assert_eq!(runtime.next_wait(), ON_TICK, "a new read of the policy resumes capture within a minute");
+    runtime.ticked(&Ok(Tick::Off));
+    assert_eq!(runtime.next_wait(), OFF_TICK);
+    runtime.ticked(&Ok(Tick::Capturing { enqueued: 0, uploaded: None }));
+    assert_eq!(runtime.next_wait(), ON_TICK);
+    runtime.ticked(&Err(BridgeError::Invalid("no database".into())));
+    assert_eq!(runtime.next_wait(), OFF_TICK);
+}
+
+#[test]
 fn an_off_answer_for_an_old_capture_reads_nothing() {
     let cloud = FakeIngest::start();
     cloud.me(0);
