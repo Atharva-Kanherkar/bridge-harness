@@ -43,7 +43,7 @@ import { errorMessage, friendlyError } from "../errors";
 import { rememberSurface, surfaceSnapshot } from "../githubSurfaceCache";
 import { cn } from "@/lib/utils";
 import { ActionSheet, ActionSheetHost } from "./github/ActionSheet";
-import { MergeBox, initialMergeState, mergeReducer, type OverflowItem } from "./github/MergeBox";
+import { MergeBox, initialMergeState, mayBypassRules, mergeReducer, refusedByBranchRules, type OverflowItem } from "./github/MergeBox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -1554,7 +1554,9 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
   // `executed: true`, and a refusal keeps the form with the reason.
   const runMerge = async () => {
     if (merge.phase !== "confirming" && merge.phase !== "failed") return;
-    dispatchMerge({ type: "merging" });
+    // The bypass rides only while the confirm step shows it checked.
+    const admin = detailReady !== undefined && mayBypassRules(detailReady, mergeConfig, merge) && merge.admin;
+    dispatchMerge({ type: "merging", admin });
     setBusy(true); setActionError(undefined);
     try {
       const outcome = await bridgeApi.githubAct(workspaceId, {
@@ -1566,12 +1568,18 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
         subject: merge.strategy === "rebase" ? undefined : merge.subject.trim() || undefined,
         body: undefined,
         deleteBranch: merge.deleteBranch || undefined,
+        admin: admin || undefined,
       });
-      if (!outcome.executed) { dispatchMerge({ type: "fail", message: friendlyError(outcome.message, "GitHub refused the merge.") }); return; }
+      if (!outcome.executed) {
+        dispatchMerge({ type: "fail", message: friendlyError(outcome.message, "GitHub refused the merge."), refusedByRules: !admin && refusedByBranchRules(outcome.message) });
+        return;
+      }
       dispatchMerge({ type: "succeed" });
       onActed();
     } catch (value) {
-      dispatchMerge({ type: "fail", message: friendlyError(value, "Couldn't merge this pull request.") });
+      // Classify the raw `gh` text: the friendly rewrite may drop the words.
+      const refusedByRules = !admin && refusedByBranchRules(errorMessage(value));
+      dispatchMerge({ type: "fail", message: friendlyError(value, "Couldn't merge this pull request."), refusedByRules });
     } finally { setBusy(false); }
   };
 

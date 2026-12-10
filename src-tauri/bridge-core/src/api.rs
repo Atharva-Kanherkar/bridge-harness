@@ -10677,7 +10677,26 @@ mod tests {
     }
 
     fn merge_103() -> wire::GithubAction {
-        wire::GithubAction::Merge { number: 103, strategy: wire::MergeStrategy::Squash, subject: None, body: None, delete_branch: None }
+        wire::GithubAction::Merge { number: 103, strategy: wire::MergeStrategy::Squash, subject: None, body: None, delete_branch: None, admin: None }
+    }
+
+    #[test]
+    fn github_act_runs_an_admin_merge_only_through_its_own_approval() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (core, _repo, gh) = github_fixture_core(scratch.path());
+        let unapproved = super::github_act(&core, "w", "not-an-approval").unwrap();
+        assert!(!unapproved.executed);
+        assert_eq!(merges_logged(&gh), 0, "no approval, no merge");
+
+        let admin = wire::GithubAction::Merge { number: 103, strategy: wire::MergeStrategy::Squash, subject: None, body: None, delete_branch: None, admin: Some(true) };
+        let prepared = super::github_prepare_act(&core, "w", admin).unwrap();
+        assert_eq!(prepared.statement, "merge PR #103 (squash, bypassing rules) on fixture/project");
+        assert_eq!(merges_logged(&gh), 0, "preparing writes nothing");
+
+        let acted = super::github_act(&core, "w", &prepared.approval_id).unwrap();
+        assert!(acted.executed, "{}", acted.message);
+        let log = std::fs::read_to_string(gh.join("invocations.log")).unwrap();
+        assert!(log.contains("pr merge 103 --repo fixture/project --squash --admin"), "{log}");
     }
 
     #[test]
