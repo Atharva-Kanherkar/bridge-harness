@@ -69,6 +69,41 @@ per install), images (`assets` rows), and reading a team space through the
 moment can leave a cycle; the 64-ancestor bound stops traversal, and nothing
 repairs it yet.
 
+## Schema v7: shared pages (specification)
+
+Specified by the artifacts contract ([`artifacts.md`](artifacts.md)); the
+migration runs in the sync slice (A1), not before. Additive except for the
+`spaces` rebuild.
+
+- **`spaces.kind`** widens to `('personal', 'team', 'org', 'shared')`. SQLite
+  cannot alter a `CHECK`, so the table is rebuilt in the migration's
+  transaction with its rows and the `owner_id` unique index kept. `org` is an
+  organization's own space; `shared` holds single pages someone shared with
+  this person that belong to no space they are a member of.
+- **`page_sync`** `(page_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL,
+  artifact_id TEXT, pushed_n INTEGER NOT NULL DEFAULT 0, pulled_seq INTEGER NOT
+  NULL DEFAULT 0, snapshot_sha256 TEXT, scrubbed_v6 INTEGER NOT NULL DEFAULT 0,
+  pinned_offline INTEGER NOT NULL DEFAULT 0, access_revoked_at TEXT,
+  last_synced_at TEXT, last_error TEXT)`: one page's position against its
+  cloud room. `scrubbed_v6 = 1` once a page whose older rows still name
+  `workspaceId` or `sessionIds` (see above) has been rebuilt as a clean
+  snapshot; nothing of such a page is uploaded before that.
+- **`owner_sync`** `(owner_id TEXT PRIMARY KEY, feed_seq INTEGER NOT NULL
+  DEFAULT 0, last_polled_at TEXT, last_error TEXT)`: the last position read
+  from that owner's change feed (`OwnerCatalog`). A page's room is only woken
+  when its head in the feed moved past `pulled_seq`.
+- **`assets.sha256`** `TEXT`: the full 64-hex SHA-256 next to the 16-hex
+  `hash` that names the local file, unique per `(space_id, sha256)`. Cloud
+  addresses images by this value only.
+- **`owner_asset_uploads`** `(owner_id TEXT NOT NULL, sha256 TEXT NOT NULL,
+  uploaded_at TEXT NOT NULL, PRIMARY KEY (owner_id, sha256))`: which images
+  this install already committed to an owner, so a second page using the same
+  image uploads nothing.
+
+What crosses to Cloud is still only shared rows, with two more rules: an
+`actor` loses its local session id (`agent:claude:s1` becomes `agent:claude`),
+and a page is never uploaded with `scrubbed_v6 = 0` if its log predates v6.
+
 ## Reads
 
 `notes/query_database` answers from SQL for the filter, sort, group and page,

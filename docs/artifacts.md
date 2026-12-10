@@ -1,0 +1,416 @@
+# Artifacts: shared Bridge pages
+
+An artifact is a Bridge note page that someone shared: with people, teams, their
+organization, or anyone holding a public link. This document is the contract
+every slice of epic #1455 builds against. Slice A0 (#1456) wrote it, together
+with the wire types, the D1 migration, the Durable Object schemas and the test
+contract in [`testing/feat-artifacts.md`](../testing/feat-artifacts.md).
+
+Status: **contract only.** Every `artifacts/*` method answers the typed error
+`artifact_not_available` (code 3100). Nothing syncs, publishes or renders yet.
+
+## The shape in one picture
+
+```mermaid
+flowchart LR
+    Mac["Author Mac: notes.db, editor, agents"]
+    Api["bridge-cloud Worker: auth, grants, quotas, audit"]
+    Catalog["OwnerCatalog DO: one change feed per owner"]
+    Room["PageRoom DO: one room per shared page"]
+    D1["D1: directory, grants, epochs, audit"]
+    R2["R2: snapshots, versions, images, preview cards"]
+    Cache["Workers Cache"]
+    Pages["bridge-pages Worker"]
+    Browser["Viewer browser: static viewer app"]
+    Sandbox["bridge-sandbox Worker: separate apex domain"]
+
+    Mac -->|"batched edits, publish"| Api
+    Mac -.->|"presigned upload"| R2
+    Api --> Room
+    Api --> D1
+    Api --> R2
+    Room -->|"coalesced head bump"| Catalog
+    Room -->|"compacted Yjs state"| R2
+    Browser -->|"/p/token"| Cache
+    Cache -.->|"miss, at most every 30 s per location"| Pages
+    Browser -->|"/a/id + ticket cookie"| Pages
+    Pages --> D1
+    Pages --> R2
+    Browser -->|"untrusted HTML and app blocks"| Sandbox
+```
+
+## Six rules every slice keeps
+
+1. **Cloud never runs heavy compute for a page.** Rendering happens in the
+   viewer's browser. Agents and connectors run on people's own Macs and
+   accounts. No model call and no MCP call runs on Bridge Cloud for an
+   artifact.
+2. **A public view never wakes a Durable Object.** Public reads stop at
+   Workers Cache (`s-maxage=30`), backed by R2 on a miss. Private reads with a
+   valid ticket run one Worker invocation with zero D1 reads.
+3. **Rooms sleep when nobody is editing.** Hibernating WebSockets with
+   automatic `ping`/`pong`, no keep-alive timers, and `OwnerCatalog` change
+   feeds so idle rooms receive no polling.
+4. **Private by default, fail closed.** Widening access is always an explicit
+   act, audited, gated by organization policy, and confirmed by the person
+   even when an agent runs in Full access.
+5. **One write path.** People, local agents, cloud sandbox agents and browser
+   editors all merge into the same `Y.Text("body")` / `Y.Map("props")` log in
+   `yjs` v1 encoding, with identity verified by the server.
+6. **Fresh install to working feature through the UI alone.** No SQL, no
+   manual config edits, no dev commands.
+
+## Decisions
+
+D4, D6, D7 and D8 are **proposed defaults**. They are recorded here so A0 can
+lock types around them, and they must be confirmed or changed by the epic owner
+before A1 merges. Changing one after A1 means a migration or a protocol minor.
+
+### D1. One noun
+
+An artifact is a shared page paired with a `cloud_pages` row and an `artifacts`
+row in D1. There is no second note format and no second editor. Pages in a
+`team` or `org` space use the same `PageRoom` transport as individually shared
+pages; space membership computes an inherited role at access time.
+
+### D2. Storage split
+
+| Store | Holds | Never holds |
+| --- | --- | --- |
+| `OwnerStore` DO (`cloud/src/owner-store.ts`) | Untouched. Its pinned `SCHEMA` hash stays the same. | Anything artifact related |
+| D1 `DB` | Directory and control-plane rows: `cloud_pages`, `artifacts`, `artifact_grants`, `artifact_email_invites`, `artifact_access_requests`, `owner_assets`, `artifact_assets`, `owner_quotas`, `owner_usage`, `r2_gc_queue`, `artifact_reports`, plus `organizations.policy_epoch` and `persons.authz_epoch` | Yjs updates, comments, version bodies, anything written per keystroke |
+| `OwnerCatalog` DO (`idFromName(ownerId)`) | One monotonic `feed_seq` change log of page heads per owner | Page content |
+| `PageRoom` DO (`idFromName(pageId)`) | The page's write authority: `meta`, `updates` tail, `snapshots`, `versions`, `comments`, `agent_dispatches`, `storage`, `revoked_tokens` | Anything for another page |
+| `PurgeQueue` DO (`idFromName("global")`, in `bridge-pages`) | Revocation cache tags waiting to be purged | Content |
+| R2 `PAGES_BUCKET` (`bridge-pages-<env>`) | Immutable objects, keys below | Mutable state |
+
+R2 keys are scoped so an ownership transfer never breaks a URL and two tenants
+never share an object:
+
+| Object | Key |
+| --- | --- |
+| Compacted Yjs state | `pages/<page_id>/state/<sha256>.yjs` |
+| Published version bundle | `artifacts/<artifact_id>/versions/<sha256>.json` |
+| Optional preview card | `artifacts/<artifact_id>/og/<sha256>.png` |
+| Image asset | `owners/<owner_id>/assets/<sha256>` |
+
+D1 read replication runs with `mode = "auto"`. Reads that decide access
+(cache-miss public pointer reads, private ticket minting, every `bridge-cloud`
+mutation or access check) use `env.DB.withSession("first-primary")`, so a
+lagging replica can never re-fill the edge cache with revoked content or answer
+a stale grant. List reads (`shared_with_me`, the admin catalog) use
+`withSession("first-unconstrained")`, or the caller's bookmark after a write.
+
+### D3. A version is a deterministic JSON bundle
+
+A published version is canonical JSON (RFC 8785 key order, UTF-8, `schema: 1`)
+built in `bridge-core` (`notes/publish.rs`) so a headless agent in `bridged`
+can publish with no window open. A13 mirrors the builder in TypeScript and a
+parity test compares both on golden fixtures.
+
+- Drawings (`excalidraw`), `diagram` and Mermaid fences stay inline in
+  `markdown`. `features[]` lists the block kinds present so the viewer
+  lazy-loads only the renderers it needs.
+- `createdAt` is **not** part of the hashed bytes. It lives on the version row,
+  so publishing unchanged content twice gives the same SHA-256.
+- An embedded database view snapshots only its visible columns and its
+  filtered rows, deterministically sorted, capped at 1,000 rows or 2 MB with
+  `truncated: true`.
+- No HTML is rendered on a server or on the Mac.
+
+### D4. Links and domains (proposed default)
+
+| Link | Form | Rule |
+| --- | --- | --- |
+| Canonical | `https://<pages-host>/a/<art_id>` | Always requires WorkOS sign-in. Never resolves anonymously. |
+| Pinned or historical | `https://<pages-host>/a/<art_id>/v/<sha256>` | Role gated (see the matrix) |
+| Public | `https://<pages-host>/p/<pub_token>` | `current_version` only |
+| Embed | `https://<pages-host>/p/<pub_token>/embed` | Public only |
+| In Bridge | `bridge://a/<art_id>` | Bridge also intercepts pasted `/a/` and `/p/` URLs |
+
+Public content and embeds are never served under `/a/<art_id>`. Rotating the
+public token therefore kills every earlier public URL and embed while
+teammates' `/a/` bookmarks keep working.
+
+Hosts: `bridge-pages-staging.agentclash.dev` and `bridge-pages.agentclash.dev`.
+Untrusted HTML and app iframes (A4, A9) run on a separate Worker
+(`bridge-sandbox-<env>`) bound to a **separate registrable apex domain**
+outside `agentclash.dev`, so cookies, `SameSite`, storage partitioning and cache
+namespaces are fully disjoint. The exact apex is chosen at staging setup.
+
+### D5. Access is a union of grants plus one public switch
+
+Access is the union of:
+
+1. **Inherited space role.** Owner `team`: active member `editor`;
+   `team_admin`, `org_admin`, `org_owner` get `owner`. Owner `org`: active
+   member `viewer`; `org_admin`, `org_owner` get `owner`. Owner `person`: that
+   person is `owner`. This differs on purpose from
+   `cloud/src/directory.ts::ownerAccess().canWrite`, where plain team members
+   are read only for `OwnerStore` collections.
+2. **Direct grants** in `artifact_grants`: `principal_kind` in `person`,
+   `team`, `organization`; `role` in `viewer`, `commenter`, `editor`. Team
+   grants count **direct** membership only, the same as `ownerAccess()`: no
+   cascade through nested `parent_owner_id`.
+3. **Highest role wins**: `owner > editor > commenter > viewer`.
+4. **Public link**, independent and nullable: `public_link_role` is `NULL` or
+   `'viewer'`. D1 keeps `public_token_hash` (SHA-256, indexed, for lookup) and
+   `public_token_ciphertext` (AES-256-GCM under `ARTIFACT_TOKEN_KEY`) so an
+   owner on any device can copy the link again. The plaintext token is never
+   stored or logged.
+5. **`visibility`** (`private`, `shared`, `organization`, `public`) is derived
+   for display only and never stored.
+6. **External email sharing** (only when `artifact_people_outside_org` is on)
+   writes `artifact_email_invites`, one artifact and one role, redeemed only
+   after a verified-email sign-in. It never creates a WorkOS organization
+   invitation or membership (`cloud/src/orgs.ts`).
+
+Organization policy defaults (A3 adds the keys): `artifacts = 'on'`,
+`artifact_audiences = ['people', 'team', 'organization']` (public links off),
+`artifact_people_outside_org = false`, `artifact_agent_publish = 'ask'`,
+`artifact_agent_comments = 'owner_approve'`. A personal owner with no
+organization may use every audience.
+
+### D6. Web viewers read published snapshots (proposed default)
+
+Web viewers always read frozen version bundles. Live editing runs for editors
+in Bridge (A7) and later in the browser (A13). Viewers and public readers get
+`current_version` only, unless the owner sets `allow_viewer_history = 1`
+(default `0`).
+
+### D7. Cloud can read content; boundaries are scrubbed (proposed default)
+
+End-to-end encryption is out of scope. Cloudflare encrypts D1, Durable Object
+storage and R2 at rest, and `public_token_ciphertext` is envelope encrypted.
+Before anything crosses to Cloud, Bridge:
+
+- rebuilds a clean snapshot for pages whose raw `page_updates` bytes predate
+  `notes.db` v6 and still name `workspaceId` or `sessionIds` (see
+  [`notes-storage.md`](notes-storage.md): v6 did not rewrite older bytes);
+- strips the local session id from `actor` (`agent:claude:s1` becomes
+  `agent:claude`);
+- strips `harness`, `account` and `cwd` from a published personal app manifest
+  (`bridge-core/src/apps/personal.rs::Manifest`).
+
+### D8. Agents, concurrency and remote comments (proposed default)
+
+- Republishing to the same effective access set does not ask, unless policy
+  sets `artifact_agent_publish` to `always_ask` or `off`.
+- Any widening (a new principal, a higher role, turning the public link on, an
+  external email invite) asks **in every permission mode, Full access
+  included**. The gate lives in `bridge-core` (`policy.rs`,
+  `policy_coordinator.rs`).
+- Stale-write checks (`if_rev`) live in `NotesService` (`notes/service.rs`).
+  `notes/guards.rs` stays model-output grounding only.
+- A teammate's "Send to agent" comment is untrusted input. It never runs
+  unattended in a Full access chat. It follows `artifact_agent_comments`:
+  `off`, `owner_approve` (default) or `page_only`.
+
+### D9. Caching, purges and cost
+
+`bridge-pages` turns Workers Cache on (`"cache": { "enabled": true,
+"cross_version_cache": true }`) for its `PublicPages` entrypoint and lists its
+dynamic routes in `assets.run_worker_first` so static viewer files are served
+without running the Worker.
+
+| Route | `Cache-Control` | Tags |
+| --- | --- | --- |
+| `/p/:token`, `/p/:token/pointer`, `/p/:token/bundle/:hash.json`, `/p/:token/assets/:sha256`, `/p/:token/og/:hash.png`, `/p/:token/embed` | `public, max-age=0, s-maxage=30, must-revalidate` + `ETag` | `a:<art_id>`, `pt:<token_hash_16>`, `org:<org_id or personal>` |
+| `/a/:id*` | `private, no-store` | none |
+
+- **Routine publishes purge nothing.** A new version reaches every location
+  within 30 s through the cache lifetime.
+- **Revocations purge.** Unpublish, link reset, takedown, unshare and turning
+  org public links off call `PAGES_PURGE.enqueueTags(...)` on `bridge-pages`.
+  `PurgeQueue` batches up to 100 tags per `ctx.cache.purge({ tags })` and
+  flushes at most once every 12 s. Workers Cache purges always run under the
+  Free tier limit (5 requests a minute, bucket of 25, 100 operations per
+  request) whatever the account plan, and a purge only reaches the entrypoint
+  that issued it, so every purge goes through `PublicPages`.
+- **Worst case is 30 s.** If a purge is dropped, the `s-maxage` ceiling still
+  removes revoked content everywhere within 30 s.
+- **Private tickets.** `/a/` authenticates with an `HttpOnly; Secure;
+  SameSite=Lax` `bridge_web_session` cookie plus a per-artifact
+  `Path=/a/<art_id>` HMAC-SHA256 ticket (`VIEWER_TICKET_KEY`, 10 minute TTL)
+  checked against `grant_epoch`, `persons.authz_epoch` and
+  `organizations.policy_epoch` (cached 30 s).
+- **Telemetry split.** A cache hit does not run the Worker, so Workers
+  Analytics Engine never sees it. Zone GraphQL Analytics or Logpush counts
+  cached public views; Analytics Engine counts private and uncached requests.
+- **Edit cadence.** Edits push at most every 2 s per page (A1). Live editing
+  sends 100 to 150 ms debounced deltas (A7). `share_latest` publishes 30 s after
+  the author stops typing (45 s for a peer), at most once a minute per page,
+  guarded by a monotonic `base_room_seq` compare-and-set.
+
+#### Platform risks found in research (December 2026)
+
+Checked against the Workers Cache documentation. Each one has an owning slice
+that must prove or work around it before claiming the related acceptance
+criterion.
+
+| Id | Risk | What the docs say | Owner |
+| --- | --- | --- | --- |
+| R1 | Cache hits are not free | With Workers Cache on, every request is billed at the Workers request rate whether it is served from cache or not; only CPU time is skipped on a hit. The docs also say requests that are normally free, static asset requests included, become billed. Whether `run_worker_first` keeps viewer assets free is not stated. | A4 measures billing on staging; A12 puts the measured per-1,000-view cost in its report. If static assets are billed, the viewer bundle moves to a Worker without caching. |
+| R2 | Query-string stripping may not reach the cache key | The cache key is path plus query string (not host). Zone cache settings do not apply to Workers Cache, and `cf.cacheKey` is ignored for browser requests. Nothing says a zone URL Rewrite Rule runs before the Workers Cache lookup. | A4 spikes it first. Fallback: the Worker answers a `/p/*` request that carries a query string with a `301` to the clean path, so at most one uncached hop per junk URL. |
+| R3 | Caching cannot be tested locally | Local Vitest does not exercise Workers Cache. | A4 and A12 prove caching on staging only (`cf-cache-status` headers, load script); local tests cover headers and tags. |
+
+### D10. Assets and the interactive sandbox
+
+- Cloud assets use the full 64-hex SHA-256. `notes.db` v7 adds it next to the
+  local 16-hex `assets/<hash>.<ext>` name.
+- Uploads go straight to R2 through an `aws4fetch` SigV4 presigned `PUT`
+  signing the exact `Content-Type`, `Content-Length` and `If-None-Match: *`.
+  `:commit` verifies `head()`, size and magic bytes before the asset counts.
+- Every served image carries `X-Content-Type-Options: nosniff` and
+  `Content-Security-Policy: default-src 'none'; sandbox`, so an SVG cannot run
+  script.
+- Interactive iframes run on `bridge-sandbox-<env>` with
+  `sandbox="allow-scripts"` (never `allow-same-origin` or
+  `allow-top-navigation`), a `MessageChannel` bound to `iframe.contentWindow`,
+  and `connect-src 'none'`. Connector approval is pinned to the block's content
+  hash and is asked again when it changes.
+
+### D11. The CRDT wire contract and the browser proxy
+
+`notes/doc.rs` keeps Bridge Markdown in `Y.Text("body")` and metadata in
+`Y.Map("props")`, in `yrs` 0.28 v1 updates (`decode_v1`,
+`encode_state_as_update_v1`). A1, A7 and A13 all speak that schema; none of them
+uses `y-prosemirror` or `Y.XmlFragment`. `update_id` is the first 16 bytes of
+the update's SHA-256 in lowercase hex. Browser calls from `bridge-pages` for
+comments (A8), storage (A9) and live WebSockets (A13) go through same-origin
+`/api/a/:id/*` paths with `HttpOnly` cookies and a strict
+`Origin === PAGES_ORIGIN` check, so `bridge-cloud` keeps its
+`ADMIN_ORIGIN`-only CORS policy (`cloud/src/console.ts`).
+
+### D12. Deletion, transfer, takedown and delayed cleanup
+
+- Owner delete is soft (`deleted_at`), bumps `grant_epoch`, closes WebSockets
+  and purges tags. An hourly cron hard-deletes after 30 days by draining the
+  `PageRoom` (`deleteAlarm()`, `deleteAll()`) and queueing its R2 keys.
+- No request handler deletes an R2 object. Candidate keys wait in
+  `r2_gc_queue` (24 h, 1 h for superseded Yjs snapshots) and are checked again
+  for live references before a batched delete.
+- Admin takedown sets `takedown_at` and blocks the owner from republishing
+  until an org admin clears it.
+- Offboarding a managed person transfers their shared personal artifacts to
+  the team or organization in O(1) rows, copying only referenced assets to the
+  new owner prefix. A guest's personal owner is never touched.
+
+## IDs and times
+
+Every timestamp is UTC ISO-8601 with milliseconds (`toISOString()`), like
+`cloud/migrations/0001_directory.sql`.
+
+| Id | Pattern | Entropy |
+| --- | --- | --- |
+| Artifact | `^art_[A-Za-z0-9]{24}$` | about 142 bits; never equal to the page id |
+| Public token | `^pub_[A-Za-z0-9_-]{43}$` | 32 random bytes |
+| Email invite | `^ainv_[A-Za-z0-9]{24}$` | |
+| Access request | `^areq_[A-Za-z0-9]{24}$` | |
+| Abuse report | `^arep_[A-Za-z0-9]{24}$` | |
+| Comment, thread | `^cmt_[A-Za-z0-9]{24}$`, `^thr_[A-Za-z0-9]{24}$` | |
+| Agent dispatch | `^dsp_[A-Za-z0-9]{24}$` | |
+| Sandbox token `jti` | `^ptok_[A-Za-z0-9]{24}$` | |
+| Page | UUIDv7 (`notes/ids.rs`) | |
+| Content hash | `^[0-9a-f]{64}$` | full SHA-256 |
+| Yjs `update_id` | `^[0-9a-f]{32}$` | `notes/doc.rs::update_id` |
+
+`cloud/src/artifact-ids.ts` and `bridge-protocol` both export these patterns.
+
+## Roles
+
+| Action | Public `/p/` | Viewer | Commenter | Editor | Owner | Org admin override |
+| --- | --- | --- | --- | --- | --- | --- |
+| Read `current_version` | Yes | Yes | Yes | Yes | Yes | Metadata; unpublish or delete without a content grant unless a member |
+| Read a historical version | No | If `allow_viewer_history` | If `allow_viewer_history` | Yes | Yes | Audit metadata only |
+| Duplicate to personal space | Yes, if opened in Bridge | Yes | Yes | Yes | Yes | If a reader |
+| Read comments | No | Yes | Yes | Yes | Yes | If a reader |
+| Add a comment or reply | No | No | Yes | Yes | Yes | If a reader |
+| Resolve own comment | No | No | Yes | Yes | Yes | No |
+| Resolve anyone's comment | No | No | No | Yes | Yes | No |
+| "Send to agent" | No | No | No | Yes | Yes | No |
+| App storage `personal` | Host `localStorage` only | Yes (512 KB) | Yes (512 KB) | Yes (512 KB) | Yes (512 KB) | n/a |
+| App storage `shared` | Read-only snapshot | Read; write only if the artifact opts in | Read and write, confirm first write | Read and write, confirm first write | Read and write | n/a |
+| Live Yjs pull, push, co-edit | No | No | No | Yes | Yes | No |
+| Publish, pin, restore (same access) | No | No | No | Yes | Yes | No |
+| Delete or redact a historical version | No | No | No | No | Yes | Yes |
+| Mint or revoke a scoped `page_tok` | No | No | No | Yes, if policy allows | Yes | Revoke only |
+| Grants, invites, public link, `share_latest`, delete | No | No | No | No | Yes | Unpublish, takedown, delete, disable link |
+
+## The wire contract (protocol 1.94)
+
+All fourteen methods live in the `artifacts` domain. Until their slice lands,
+each one answers `artifact_not_available`.
+
+| Method | Params | Result | Lands in |
+| --- | --- | --- | --- |
+| `artifacts/publish_artifact` | `pageId`, `name?`, `baseRoomSeq?` | `PublishArtifactResult` | A2 |
+| `artifacts/share_artifact` | `artifactId`, `grants?`, `removeGrants?`, `publicLink?`, `invites?`, `shareLatest?`, `allowViewerHistory?`, `allowViewerSharedStorage?` | `Artifact` | A3 |
+| `artifacts/unpublish_artifact` | `artifactId` | `Artifact` | A2 |
+| `artifacts/delete_artifact` | `artifactId` | `UnitResult` | A2 |
+| `artifacts/get_artifact` | `artifactId` | `Artifact` | A2 |
+| `artifacts/list_artifacts` | `filter`, `pageId?`, `cursor?`, `limit?` | `ArtifactList` | A5 |
+| `artifacts/list_artifact_versions` | `artifactId`, `cursor?`, `limit?` | `ArtifactVersionList` | A2 |
+| `artifacts/name_artifact_version` | `artifactId`, `hash`, `name` | `ArtifactVersion` | A2 |
+| `artifacts/delete_artifact_version` | `artifactId`, `hash` | `UnitResult` | A2 |
+| `artifacts/restore_artifact_version` | `artifactId`, `hash` | `Artifact` | A2 |
+| `artifacts/reset_artifact_link` | `artifactId` | `Artifact` | A3 |
+| `artifacts/revoke_artifact_invite` | `artifactId`, `inviteId` | `Artifact` | A3 |
+| `artifacts/open_artifact_link` | `url` | `OpenArtifactLinkResult` | A5 |
+| `artifacts/duplicate_artifact` | `artifactId` | `DuplicateArtifactResult` | A5 |
+
+Event `artifacts/changed` carries `{ artifactId, pageId, reason }`.
+
+Errors use their own range, 3100 to 3199, and carry typed detail in the
+JSON-RPC error's `data` (`ArtifactErrorDetail`, tagged by `kind`):
+
+| Code | Name | `data` | Meaning |
+| --- | --- | --- | --- |
+| 3100 | `artifact_not_available` | `{ kind: "not_available" }` | This build or this Cloud cannot do it yet |
+| 3101 | `artifact_stale` | `{ kind: "stale", currentRev }` | The write was based on an older revision |
+| 3102 | `artifact_quota_exceeded` | `{ kind: "quota_exceeded", resource, limit, used }` | A per-owner quota refused it |
+| 3103 | `artifact_policy_refused` | `{ kind: "policy_refused", reason }` | Organization policy refused it |
+| 3104 | `artifact_takedown_active` | `{ kind: "takedown_active", reason }` | An admin took the artifact down |
+
+## Audit actions
+
+`cloud/src/audit.ts` lists 22 artifact actions, documented in
+[`cloud/README.md`](../cloud/README.md): `artifact.create`, `artifact.publish`,
+`artifact.version_restore`, `artifact.version_delete`, `artifact.share`,
+`artifact.unshare`, `artifact.role_change`, `artifact.invite_create`,
+`artifact.invite_accept`, `artifact.invite_revoke`, `artifact.link_create`,
+`artifact.link_reset`, `artifact.link_disable`, `artifact.unpublish`,
+`artifact.takedown`, `artifact.takedown_clear`, `artifact.transfer`,
+`artifact.delete`, `artifact.expire`, `artifact.token_mint`,
+`artifact.token_revoke`, `artifact.report`.
+
+## Local `notes.db` v7
+
+Specified in [`notes-storage.md`](notes-storage.md#schema-v7-shared-pages-specification);
+the migration runs in A1.
+
+## Secrets, bindings and Cloudflare prerequisites
+
+| Resource | Where | Purpose, and behavior when absent |
+| --- | --- | --- |
+| D1 read replication (`mode = "auto"`) | staging and production | Scales list reads; access reads pin `first-primary` |
+| `PAGES_BUCKET` (`bridge-pages-<env>`) | `bridge-cloud`, `bridge-pages` | Snapshots, versions, preview cards, assets. Add a CORS rule for `PAGES_ORIGIN` before A13 |
+| `PAGE_ROOM`, `OWNER_CATALOG` | `bridge-cloud` (wrangler migration `v4`, A1); bound by `script_name` in `bridge-pages` | Per-page room and per-owner feed |
+| `PURGE_QUEUE` | `bridge-pages` (migration `v1`) | Revocation tag batching |
+| `PAGES_PURGE?: Service<PublicPages>` | `bridge-cloud` to `bridge-pages` | Optional in dev (logged, skipped); asserted by the production smoke check |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | `bridge-cloud` | Presigned PUTs; unset answers `503 assets_unavailable` |
+| `ARTIFACT_TOKEN_KEY` (+ `_PREV`) | `bridge-cloud` | Encrypts `public_token_ciphertext`; unset answers `503 artifacts_unavailable` |
+| `VIEWER_TICKET_KEY` (+ `_PREV`, by `kid`) | `bridge-pages` | Signs `bridge_web_session` and ticket cookies |
+| `PAGE_TOKEN_KEY` (+ `_PREV`, by `kid`) | `bridge-cloud` | Signs A6 scoped `page_tok` tokens |
+| `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | `bridge-pages` (A12) | Bot gate on abuse reports |
+| `ABUSE_REVIEWER_SECRET` | `bridge-cloud` (A12) | Operator triage for personal-account reports |
+| WorkOS redirect URIs | AuthKit dashboard | `https://bridge-pages-staging.agentclash.dev/auth/callback`, `https://bridge-pages.agentclash.dev/auth/callback` |
+| `/p/*` query strip | `bridge-pages` zone, or the Worker fallback in R2 | Keeps `?utm_source` and `?fbclid` from splitting the cache |
+| `bridge-sandbox-<env>` + apex domain | Separate Worker (A9) | Serves sandboxed HTML and app iframes |
+
+## Out of scope for the epic
+
+Custom domains per organization, a public gallery, billing plans (A12 builds
+the quota mechanism only), end-to-end encryption (D7), Durable Object region
+hints, and mobile editing (the iPhone app opens artifact links read only once
+A4 ships).
