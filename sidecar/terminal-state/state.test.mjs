@@ -155,3 +155,103 @@ test('UTF-8 pending at a checkpoint survives a history runtime restart', () => f
     terminal.dispose();
   } finally { reopened.dispose(); }
 }));
+
+// feat/terminal-history: testing/feat-terminal-history.md S1-S8.
+const lines = terminal => Array.from({ length: terminal.buffer.normal.length }, (_, row) => terminal.buffer.normal.getLine(row)?.translateToString(true) ?? '');
+
+test('S1 a kept restart writes below the old output; a plain create starts blank', () => fixture(async store => {
+  await write(store, 'old output');
+  await store.update('w:t', { generation: 'first', status: 'exited', exitCode: 0 });
+  const kept = await store.create('w:t', { ...record, generation: 'second' }, { keep: true });
+  assert.equal(kept.generation, 'second');
+  assert.equal(kept.status, 'running');
+  await store.increment('w:t', { generation: 'second', bytes: Buffer.from('new prompt').toString('base64') });
+  const terminal = await replay(await store.snapshot('w:t'));
+  const text = lines(terminal).join('\n');
+  assert.ok(text.indexOf('old output') < text.indexOf('── restarted ──'), text);
+  assert.ok(text.indexOf('── restarted ──') < text.indexOf('new prompt'), text);
+  terminal.dispose();
+  await store.create('w:t', { ...record, generation: 'third' });
+  const blank = await replay(await store.snapshot('w:t'));
+  assert.ok(!lines(blank).join('\n').includes('old output'));
+  blank.dispose();
+}));
+
+test('S2 a terminal that died in the alternate screen restarts on the normal screen', () => fixture(async store => {
+  await write(store, 'shell history\r\n\x1b[?1049h\x1b[2J\x1b[Hfull screen tui\x1b[?1000h\x1b[?2004h');
+  await store.update('w:t', { generation: 'first', status: 'exited' });
+  await store.create('w:t', { ...record, generation: 'second' }, { keep: true });
+  const terminal = await replay(await store.snapshot('w:t'));
+  assert.equal(terminal.buffer.active.type, 'normal');
+  assert.equal(terminal.modes.mouseTrackingMode, 'none');
+  assert.equal(terminal.modes.bracketedPasteMode, false);
+  assert.ok(lines(terminal).join('\n').includes('shell history'));
+  terminal.dispose();
+}));
+
+test('S3 closing stamps closedAt; the workspace list skips it and history keeps it', () => fixture(async store => {
+  await store.update('w:t', { status: 'closed' });
+  assert.deepEqual(await store.inventory('w'), []);
+  const [closed] = await store.history();
+  assert.equal(closed.status, 'closed');
+  assert.ok(Date.parse(closed.closedAt) > 0);
+}));
+
+test('S4 history filters by workspace and sorts by last activity', () => fixture(async store => {
+  await store.create('w:old', { ...record, terminalId: 'old', createdAt: '2026-01-01T00:00:00Z', lastActiveAt: '2026-01-01T00:00:00Z' });
+  await store.create('x:other', { ...record, workspaceId: 'x', terminalId: 'other', createdAt: '2026-02-01T00:00:00Z', lastActiveAt: '2026-02-01T00:00:00Z' });
+  await write(store, 'fresh');
+  assert.deepEqual((await store.history()).map(r => r.terminalId), ['t', 'other', 'old']);
+  assert.deepEqual((await store.history(['w'])).map(r => r.terminalId), ['t', 'old']);
+  assert.deepEqual(await store.history([]), []);
+}));
+
+test('S5 reopen brings a closed terminal back ended, and leaves others alone', () => fixture(async store => {
+  await write(store, 'kept');
+  await store.update('w:t', { status: 'closed' });
+  const reopened = await store.reopen('w:t');
+  assert.equal(reopened.status, 'exited');
+  assert.equal(reopened.closedAt, undefined);
+  assert.deepEqual((await store.inventory('w')).map(r => r.terminalId), ['t']);
+  assert.ok((await store.snapshot('w:t')).ansi.includes('kept'));
+  assert.equal((await store.reopen('w:t')).status, 'exited');
+}));
+
+test('S6 delete removes a terminal and tolerates an unknown key', () => fixture(async store => {
+  await store.update('w:t', { status: 'closed' });
+  await store.remove('w:t');
+  assert.deepEqual(await store.history(), []);
+  await store.remove('w:missing');
+}));
+
+test('S7 output advances lastActiveAt across a checkpoint and a restart', () => fixture(async (store, root) => {
+  const before = (await store.history())[0].lastActiveAt;
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await write(store, 'activity');
+  const live = (await store.history())[0].lastActiveAt;
+  assert.ok(Date.parse(live) > Date.parse(before));
+  const reopened = new TerminalStateStore(root);
+  try {
+    assert.equal((await reopened.snapshot('w:t')).record.lastActiveAt, live);
+    await reopened.update('w:t', { generation: 'first', status: 'exited' });
+    assert.equal((await reopened.history())[0].lastActiveAt, live);
+  } finally { reopened.dispose(); }
+}));
+
+test('S8 search finds plain text in saved output with a snippet, one hit per terminal', () => fixture(async store => {
+  await write(store, '$ cargo test\r\n\x1b[31mFAILED\x1b[0m tests::Bridge_History_Case\r\n');
+  await store.update('w:t', { generation: 'first', status: 'exited' });
+  await store.checkpoint('w:t', await store.ensure('w:t'));
+  await write(store, ''); // no-op on an ended generation
+  await store.create('x:o', { ...record, workspaceId: 'x', terminalId: 'o' });
+  await store.increment('x:o', { generation: 'first', bytes: Buffer.from('bridge_history_case again').toString('base64') });
+  const hits = await store.search('BRIDGE_history');
+  assert.deepEqual(hits.map(h => h.record.terminalId).sort(), ['o', 't']);
+  const mine = hits.find(h => h.record.terminalId === 't');
+  assert.match(mine.snippet, /FAILED tests::Bridge_History_Case/);
+  assert.ok(!mine.snippet.includes('\x1b'));
+  assert.deepEqual((await store.search('bridge_history', ['x'])).map(h => h.record.terminalId), ['o']);
+  assert.equal((await store.search('bridge_history', undefined, 1)).length, 1);
+  assert.deepEqual(await store.search('b'), []);
+  assert.deepEqual(await store.search('nothing like this'), []);
+}));

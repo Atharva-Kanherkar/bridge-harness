@@ -5698,15 +5698,34 @@ pub(crate) fn login_shell() -> String {
 // Both desktop transports expose this shared API seam; the terminal module
 // owns the implementation and its PTY/checkpoint lifecycle.
 pub use crate::terminal_workspace::{
-    create as create_terminal, rename as rename_terminal,
+    create as create_terminal, delete_history as delete_terminal_history,
+    reopen as reopen_terminal, rename as rename_terminal,
     save_layout as save_terminal_workspace, snapshot as get_terminal_snapshot,
     workspace as get_terminal_workspace,
 };
 
 pub fn open_terminal(core: &Arc<BridgeCore>, workspace_id: &str, terminal_id: &str) -> Result<(), BridgeError> {
     crate::terminal_workspace::create(core, &wire::CreateTerminalParams {
-        workspace_id: workspace_id.into(), terminal_id: terminal_id.into(), agent_id: None, cwd: None, restart: true,
+        workspace_id: workspace_id.into(), terminal_id: terminal_id.into(), agent_id: None, cwd: None, restart: true, chat_id: None,
     }).map(|_| ())
+}
+
+/// Every terminal of the listed workspaces (all live ones when `None`),
+/// closed ones included, newest activity first.
+pub fn list_terminal_history(
+    core: &Arc<BridgeCore>,
+    workspace_ids: Option<&[String]>,
+) -> Result<wire::ListTerminalHistoryResult, BridgeError> {
+    Ok(wire::ListTerminalHistoryResult { terminals: crate::terminal_workspace::history(core, workspace_ids)? })
+}
+
+pub fn search_terminal_history(
+    core: &Arc<BridgeCore>,
+    query: &str,
+    workspace_ids: Option<&[String]>,
+    limit: Option<u32>,
+) -> Result<wire::SearchTerminalHistoryResult, BridgeError> {
+    Ok(wire::SearchTerminalHistoryResult { hits: crate::terminal_workspace::search(core, query, workspace_ids, limit)? })
 }
 
 pub fn close_terminal(
@@ -5788,6 +5807,7 @@ fn send_terminal_input(
         .get(&terminal_runtime_id(workspace_id, terminal_id))
         .map(|runtime| runtime.input.clone())
         .ok_or_else(closed)?;
+    crate::terminal_workspace::observe_input(core, workspace_id, terminal_id, &bytes);
     input.send(bytes).map_err(|_| closed())
 }
 

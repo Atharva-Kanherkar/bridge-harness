@@ -446,10 +446,21 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.93 shows what this Mac sends of the person's agent work**:
 /// `account/telemetry_status`. Additive: a 1.92 client still pairs and never
 /// asks; a 1.92 daemon refuses a 1.93 client, which needs the new method.
+///
+/// **1.94 keeps closed terminals reachable**: optional `closedAt`,
+/// `lastActiveAt`, `command`, `chatId` and `agentSessionId` on
+/// `TerminalRecord`, optional `chatId` on `CreateTerminalParams`, and
+/// `terminal/list_terminal_history`, `terminal/reopen_terminal`,
+/// `terminal/delete_terminal_history` and `terminal/search_terminal_history`.
+/// Additive: a 1.93 client still pairs and never asks; a 1.93 daemon refuses
+/// a 1.94 client, which needs the new methods.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: TEAM_TELEMETRY_STATUS_MINOR,
+    minor: TERMINAL_HISTORY_MINOR,
 };
+
+/// The first minor where closed terminals keep a reachable history.
+pub const TERMINAL_HISTORY_MINOR: u32 = 94;
 
 /// The first minor where the app reads what this Mac sends of agent work.
 pub const TEAM_TELEMETRY_STATUS_MINOR: u32 = 93;
@@ -1561,9 +1572,22 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: TELEMETRY_POLICY_MINOR };
         let status = ProtocolVersion { major: 1, minor: TEAM_TELEMETRY_STATUS_MINOR };
         assert_eq!(TEAM_TELEMETRY_STATUS_MINOR, TELEMETRY_POLICY_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, status);
+        assert!(PROTOCOL_VERSION.accepts(status));
         assert!(status.accepts(before), "a 1.92 client never asks for the telemetry status");
         assert!(!before.accepts(status), "a 1.93 client needs account/telemetry_status");
         assert!(MethodName::parse("account/telemetry_status").is_some());
+    }
+
+    #[test]
+    fn terminal_history_is_additive_over_1_93() {
+        let before = ProtocolVersion { major: 1, minor: TEAM_TELEMETRY_STATUS_MINOR };
+        let history = ProtocolVersion { major: 1, minor: TERMINAL_HISTORY_MINOR };
+        assert_eq!(TERMINAL_HISTORY_MINOR, TEAM_TELEMETRY_STATUS_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, history);
+        assert!(history.accepts(before), "a 1.93 client never asks for terminal history");
+        assert!(!before.accepts(history), "a 1.94 client needs terminal/list_terminal_history");
+        for method in ["list_terminal_history", "reopen_terminal", "delete_terminal_history", "search_terminal_history"] {
+            assert!(MethodName::parse(&format!("terminal/{method}")).is_some(), "{method}");
+        }
     }
 }

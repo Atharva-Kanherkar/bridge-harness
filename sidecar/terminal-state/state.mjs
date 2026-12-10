@@ -5,7 +5,7 @@ import serialize from '@xterm/addon-serialize';
 import unicode from '@xterm/addon-unicode11';
 import { StringDecoder } from 'node:string_decoder';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile, rename, appendFile, readdir, stat } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rename, appendFile, readdir, stat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { hostname } from 'node:os';
 import { advancePartialEscapeTail } from './orca/terminal-partial-escape-tail.mjs';
@@ -15,6 +15,22 @@ import { serializeWithAbsoluteCursor, readSavedCursorRegister } from './orca/ter
 export const LOG_LIMIT = 512 * 1024;
 export const SNAPSHOT_LIMIT = 4 * 1024 * 1024;
 export const HISTORY_BUDGET = 128 * 1024 * 1024;
+/** How much saved output one search reads, newest terminals first. Every
+ *  terminal's output passes through this one process, so a search must not
+ *  hold it for long. */
+export const SEARCH_BUDGET = 32 * 1024 * 1024;
+export const SEARCH_LIMIT = 20;
+const SNIPPET_CONTEXT = 60;
+/** Written over a kept screen when a terminal starts again: cancel any
+ *  half-received escape, leave the alternate screen, drop mouse reporting,
+ *  bracketed paste and keyboard flags, soft-reset, then a dim rule. The old
+ *  output stays above it in the scrollback. */
+const RESTART_SEPARATOR = '\x18\x1b[0m\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?2004l\x1b[=0u\x1b[!p\x1b[?25h\r\n\x1b[2m── restarted ──\x1b[0m\r\n';
+// CSI, OSC (BEL or ST terminated), DCS/PM/APC strings and lone two-byte escapes.
+const ANSI = /\x1b\[[0-?]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][^\x1b]*\x1b\\|\x1b[ -\/]*[0-~]|[\x00-\x08\x0b-\x1f\x7f]/g;
+export const plainText = text => text.replace(ANSI, '');
+const activity = record => Date.parse(record.lastActiveAt ?? record.createdAt ?? '') || 0;
+const newestFirst = (a, b) => activity(b) - activity(a);
 const hash = key => createHash('sha256').update(key).digest('hex');
 const readJson = async path => JSON.parse(await readFile(path, 'utf8'));
 async function atomic(path, value) {
@@ -44,6 +60,7 @@ export class TerminalStateStore {
       let event;
       try { event = JSON.parse(line); } catch { break; } // torn final append
       if (event.sequence <= state.sequence) continue;
+      if (event.at) state.record.lastActiveAt = event.at;
       if (event.kind === 'resize') {
         state.terminal.resize(event.cols, event.rows);
         Object.assign(state.record, { cols: event.cols, rows: event.rows });
@@ -99,15 +116,29 @@ export class TerminalStateStore {
     await atomic(join(dir, 'checkpoint.json'), { record: state.record, sequence: state.sequence, ansi: this.serialize(state), partial: state.partial, pendingUtf8: state.decoder.lastNeed ? state.decoder.lastChar.subarray(0, state.decoder.lastTotal - state.decoder.lastNeed).toString('base64') : '' });
     await writeFile(join(dir, 'output.log'), '', { mode: 0o600 });
     state.logBytes = 0;
+    // The record alone, so listing history never parses whole screens.
+    await atomic(join(dir, 'record.json'), state.record);
   }
-  async create(key, record) {
-    const old = this.states.get(key);
-    old?.terminal.dispose();
-    const state = this.makeState(record);
+  /** Start a terminal under `key`. With `keep`, a saved screen survives: the
+   *  new process writes below the old output instead of over a blank one. */
+  async create(key, record, { keep = false } = {}) {
+    const previous = keep ? await this.ensure(key).catch(() => null) : null;
+    if (!previous) this.states.get(key)?.terminal.dispose();
     await mkdir(this.directory(key), { recursive: true, mode: 0o700 });
+    if (previous) {
+      previous.decoder = new StringDecoder('utf8');
+      await this.parse(previous, RESTART_SEPARATOR);
+      previous.partial = '';
+      previous.terminal.resize(record.cols, record.rows);
+      previous.record = { ...record, lastActiveAt: new Date().toISOString() };
+      previous.sequence++;
+      await this.checkpoint(key, previous);
+      return previous.record;
+    }
+    const state = this.makeState({ ...record, lastActiveAt: record.lastActiveAt ?? record.createdAt });
     this.states.set(key, state);
     await this.checkpoint(key, state);
-    return record;
+    return state.record;
   }
   async increment(key, event) {
     const state = await this.ensure(key);
@@ -121,8 +152,9 @@ export class TerminalStateStore {
       data = state.decoder.write(Buffer.from(event.bytes, 'base64'));
       await this.parse(state, data);
       state.partial = advancePartialEscapeTail(state.partial, data);
+      state.record.lastActiveAt = new Date().toISOString();
     }
-    const record = event.kind === 'resize' ? { kind: 'resize', cols: event.cols, rows: event.rows, sequence } : { kind: 'data', bytes: event.bytes, sequence };
+    const record = event.kind === 'resize' ? { kind: 'resize', cols: event.cols, rows: event.rows, sequence } : { kind: 'data', bytes: event.bytes, sequence, at: state.record.lastActiveAt };
     const line = JSON.stringify(record) + '\n';
     await appendFile(join(this.directory(key), 'output.log'), line, { mode: 0o600 });
     state.logBytes += Buffer.byteLength(line);
@@ -157,6 +189,7 @@ export class TerminalStateStore {
     Object.assign(state.record, changes);
     if (changes.status) state.sequence++;
     if (closed) state.record.status = 'closed';
+    else if (state.record.status === 'closed') state.record.closedAt = new Date().toISOString();
     await this.checkpoint(key, state);
     if (state.record.status !== 'running') {
       this.releaseEnded(key, state);
@@ -164,19 +197,81 @@ export class TerminalStateStore {
     }
     return state.record;
   }
-  async inventory(workspaceId) {
+  /** Every saved record with its directory, the live copy winning. Reads
+   *  `record.json`, falling back to the checkpoint for terminals saved
+   *  before it existed. */
+  async records() {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
-    const records = [];
+    const found = [];
     for (const entry of await readdir(this.root, { withFileTypes: true })) {
       if (!entry.isDirectory() || !/^[0-9a-f]{64}$/.test(entry.name)) continue;
+      const dir = join(this.root, entry.name);
       try {
-        const saved = await readJson(join(this.root, entry.name, 'checkpoint.json'));
-        const live = [...this.states.values()].find(s => s.record.terminalId === saved.record.terminalId && s.record.workspaceId === saved.record.workspaceId);
-        if (live) saved.record = live.record;
-        if (saved.record.workspaceId === workspaceId && saved.record.status !== 'closed') records.push(saved.record);
-      } catch {} // a damaged terminal does not hide the remaining workspace
+        let record = await readJson(join(dir, 'record.json')).catch(() => null);
+        record ??= (await readJson(join(dir, 'checkpoint.json'))).record;
+        const live = [...this.states.values()].find(s => s.record.terminalId === record.terminalId && s.record.workspaceId === record.workspaceId);
+        found.push({ dir, record: live ? live.record : record });
+      } catch {} // a damaged terminal does not hide the rest
     }
-    return records;
+    return found;
+  }
+  async inventory(workspaceId) {
+    return (await this.records()).map(f => f.record).filter(r => r.workspaceId === workspaceId && r.status !== 'closed');
+  }
+  /** Every terminal, closed ones included, newest activity first. */
+  async history(workspaceIds) {
+    const scope = Array.isArray(workspaceIds) ? new Set(workspaceIds) : null;
+    return (await this.records()).map(f => f.record).filter(r => !scope || scope.has(r.workspaceId)).sort(newestFirst);
+  }
+  /** Bring a closed terminal back into its workspace, ended and with its
+   *  output, without starting a process. */
+  async reopen(key) {
+    const state = await this.ensure(key);
+    if (state.record.status === 'closed') {
+      state.record.status = 'exited';
+      delete state.record.closedAt;
+      state.sequence++;
+      await this.checkpoint(key, state);
+    }
+    const record = state.record;
+    this.releaseEnded(key, state);
+    return record;
+  }
+  async remove(key) {
+    this.states.get(key)?.terminal.dispose();
+    this.states.delete(key);
+    await rm(this.directory(key), { recursive: true, force: true });
+    return null;
+  }
+  /** Saved output that contains `query`, one hit per terminal. */
+  async search(query, workspaceIds, limit = SEARCH_LIMIT) {
+    const needle = String(query ?? '').trim().toLowerCase();
+    if (needle.length < 2) return [];
+    const scope = Array.isArray(workspaceIds) ? new Set(workspaceIds) : null;
+    const found = (await this.records()).filter(f => !scope || scope.has(f.record.workspaceId)).sort((a, b) => newestFirst(a.record, b.record));
+    const hits = [];
+    let budget = SEARCH_BUDGET;
+    for (const { dir, record } of found) {
+      if (hits.length >= Math.min(limit, SEARCH_LIMIT) || budget <= 0) break;
+      const label = [record.title, record.command].filter(Boolean).join(' ');
+      let text = '';
+      try {
+        const saved = await readJson(join(dir, 'checkpoint.json'));
+        text = saved.ansi ?? '';
+        const log = await readFile(join(dir, 'output.log'), 'utf8').catch(() => '');
+        for (const line of log.split('\n')) {
+          if (!line) continue;
+          try { const event = JSON.parse(line); if (event.kind !== 'resize') text += event.bytes === undefined ? event.data ?? '' : Buffer.from(event.bytes, 'base64').toString('utf8'); } catch { break; }
+        }
+      } catch {}
+      budget -= text.length;
+      const plain = plainText(text).replace(/\s+/g, ' ');
+      const at = plain.toLowerCase().indexOf(needle);
+      if (at < 0 && !label.toLowerCase().includes(needle)) continue;
+      const snippet = at < 0 ? '' : `${at > SNIPPET_CONTEXT ? '…' : ''}${plain.slice(Math.max(0, at - SNIPPET_CONTEXT), at + needle.length + SNIPPET_CONTEXT).trim()}${at + needle.length + SNIPPET_CONTEXT < plain.length ? '…' : ''}`;
+      hits.push({ record, snippet });
+    }
+    return hits;
   }
   async prune() {
     const files = [];
@@ -194,7 +289,9 @@ export class TerminalStateStore {
     for (const f of files.sort((a, b) => a.age - b.age)) {
       if (total <= HISTORY_BUDGET) break;
       if (f.saved.record.status === 'running') continue;
-      await atomic(join(f.path, 'checkpoint.json'), { ...f.saved, ansi: '', partial: '', record: { ...f.saved.record, historyTruncated: true } });
+      const record = { ...f.saved.record, historyTruncated: true };
+      await atomic(join(f.path, 'checkpoint.json'), { ...f.saved, ansi: '', partial: '', record });
+      await atomic(join(f.path, 'record.json'), record);
       await writeFile(join(f.path, 'output.log'), '');
       total -= f.bytes;
     }

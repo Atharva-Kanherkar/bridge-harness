@@ -3245,10 +3245,34 @@ async fn cancel_provider_login(
 }
 
 #[tauri::command]
-async fn create_terminal(workspace_id: String, terminal_id: String, agent_id: Option<String>, cwd: Option<String>, restart: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::TerminalRecord, BridgeError> {
+async fn create_terminal(workspace_id: String, terminal_id: String, agent_id: Option<String>, cwd: Option<String>, restart: Option<bool>, chat_id: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::TerminalRecord, BridgeError> {
     let restart = restart.unwrap_or_default();
     let core = state.inner().clone();
-    blocking("Create terminal", move || api::create_terminal(&core, &wire::CreateTerminalParams { workspace_id, terminal_id, agent_id, cwd, restart })).await
+    blocking("Create terminal", move || api::create_terminal(&core, &wire::CreateTerminalParams { workspace_id, terminal_id, agent_id, cwd, restart, chat_id })).await
+}
+
+#[tauri::command]
+async fn list_terminal_history(workspace_ids: Option<Vec<String>>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::ListTerminalHistoryResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Terminal history", move || api::list_terminal_history(&core, workspace_ids.as_deref())).await
+}
+
+#[tauri::command]
+async fn reopen_terminal(workspace_id: String, terminal_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::TerminalRecord, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Reopen terminal", move || api::reopen_terminal(&core, &workspace_id, &terminal_id)).await
+}
+
+#[tauri::command]
+async fn delete_terminal_history(workspace_id: String, terminal_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<(), BridgeError> {
+    let core = state.inner().clone();
+    blocking("Delete terminal history", move || api::delete_terminal_history(&core, &workspace_id, &terminal_id)).await
+}
+
+#[tauri::command]
+async fn search_terminal_history(query: String, workspace_ids: Option<Vec<String>>, limit: Option<u32>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::SearchTerminalHistoryResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Search terminal history", move || api::search_terminal_history(&core, &query, workspace_ids.as_deref(), limit)).await
 }
 
 #[tauri::command]
@@ -5194,6 +5218,10 @@ pub fn run() -> i32 {
             get_terminal_workspace,
             save_terminal_workspace,
             rename_terminal,
+            list_terminal_history,
+            reopen_terminal,
+            delete_terminal_history,
+            search_terminal_history,
             write_terminal,
             resize_terminal,
             close_terminal,

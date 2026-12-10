@@ -398,6 +398,10 @@ typed_methods![
     (GetTerminalWorkspace, GetTerminalWorkspaceParams, TerminalWorkspace),
     (SaveTerminalWorkspace, SaveTerminalWorkspaceParams, UnitResult),
     (RenameTerminal, RenameTerminalParams, TerminalRecord),
+    (ListTerminalHistory, ListTerminalHistoryParams, ListTerminalHistoryResult),
+    (ReopenTerminal, ReopenTerminalParams, TerminalRecord),
+    (DeleteTerminalHistory, DeleteTerminalHistoryParams, UnitResult),
+    (SearchTerminalHistory, SearchTerminalHistoryParams, SearchTerminalHistoryResult),
     // slash commands
     (ListSlashCommands, ListSlashCommandsParams, SlashCommandsResult),
     (ResolveSlashCommand, ResolveSlashCommandParams, SlashCommandResolveResult),
