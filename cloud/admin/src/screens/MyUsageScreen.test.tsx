@@ -23,6 +23,7 @@ const access = (totalsVisibility: TelemetryAccess["totals"]): TelemetryAccess =>
   content: false,
   totals: totalsVisibility,
   self_id: "p_ada",
+  level: 1,
 });
 
 function usage(own: UsageTotals = totals(), days = [{ day: "2026-12-09", ...totals() }]) {
