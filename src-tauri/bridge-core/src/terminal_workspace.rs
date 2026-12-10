@@ -512,7 +512,7 @@ pub fn create(
         json!({"op":"create", "key":runtime_id, "record":record, "keep":previous.is_some()}),
     )?;
     if record.agent_id.is_none() && record.command.is_none() {
-        captures().lock().unwrap().insert(runtime_id.clone(), CommandCapture::default());
+        captures().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(runtime_id.clone(), CommandCapture::default());
     }
     let child = match pair.slave.spawn_command(command) {
         Ok(child) => child,
@@ -685,7 +685,7 @@ pub fn resized(
 pub fn closed(core: &Arc<BridgeCore>, workspace: &str, terminal: &str) -> Result<(), BridgeError> {
     core.workspace_path(workspace)?;
     validate_id(terminal)?;
-    captures().lock().unwrap().remove(&key(workspace, terminal));
+    captures().lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key(workspace, terminal));
     match state_call::<TerminalRecord>(
         core,
         json!({"op":"update", "key":key(workspace, terminal), "changes":{"status":"closed"}}),
@@ -700,7 +700,7 @@ pub fn closed(core: &Arc<BridgeCore>, workspace: &str, terminal: &str) -> Result
 /// Workspaces whose terminals may be listed: they exist and are not archived.
 fn listed_workspaces(core: &BridgeCore, requested: Option<&[String]>) -> Result<Vec<String>, BridgeError> {
     let active: HashSet<String> = {
-        let db = core.db.lock().unwrap();
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut statement = db.prepare("SELECT id FROM workspaces WHERE archived_at IS NULL")?;
         let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
         rows.collect::<Result<_, _>>()?
@@ -756,8 +756,8 @@ pub fn delete_history(core: &Arc<BridgeCore>, workspace_id: &str, terminal_id: &
     validate_id(terminal_id)?;
     let runtime_id = key(workspace_id, terminal_id);
     let _lifecycle = core.claim_session_lifecycle(&runtime_id, "terminal delete")?;
-    captures().lock().unwrap().remove(&runtime_id);
-    let runtime = core.runtimes.lock().unwrap().remove(&runtime_id);
+    captures().lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&runtime_id);
+    let runtime = core.runtimes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&runtime_id);
     if let Some(mut runtime) = runtime {
         end_child(runtime.child.as_mut());
     }
@@ -867,7 +867,7 @@ fn captures() -> &'static Mutex<HashMap<String, CommandCapture>> {
 pub(crate) fn observe_input(core: &BridgeCore, workspace_id: &str, terminal_id: &str, bytes: &[u8]) {
     let runtime_id = key(workspace_id, terminal_id);
     let command = {
-        let mut captures = captures().lock().unwrap();
+        let mut captures = captures().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(capture) = captures.get_mut(&runtime_id) else { return };
         let command = capture.feed(bytes);
         if command.is_some() {
