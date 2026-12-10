@@ -1,6 +1,8 @@
+import { errorMessage } from "./errors";
 import { mockDefaultsView, mockSaveDefaults, mockResolveSettings, mockSessionSettings } from "./chatDefaultsMock";
 import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./chatToolsMock";
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
+import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, PrewarmChatParams, PrewarmChatResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
 import type { UnavailableKind } from "./protocol/generated/protocol";
@@ -263,6 +265,16 @@ function call<M extends BridgeMethod>(
     reportDaemonCallSuccess();
     return result;
   }) as Promise<BridgeMethodResults[M]>;
+}
+
+/** A prewarm answer, with `unsupported` set when the host has no such method. */
+export type PrewarmChatAnswer = PrewarmChatResult & { unsupported?: true };
+
+const MISSING_METHOD = /method_not_found|unknown method|unknown command|not found/i;
+
+/** Whether a rejection says the host does not have the method. */
+function isMissingMethod(error: unknown): boolean {
+  return MISSING_METHOD.test(errorMessage(error));
 }
 
 /** How often the desktop asks the daemon a cheap question while it is shown as unreachable. */
@@ -2584,9 +2596,11 @@ export const bridgeApi = {
     mockState.sessions.push({ id, workspaceId: params.workspaceId ?? null, harness: settings.model.harness, label: settings.target.kind === "direct" ? "Chat" : "Orchestrator", status: "idle", startedAt:null, endedAt:null, contextPercent:null,usagePercent:null,metricSource:"estimated",providerSessionId:null,activeTurnId:null,model:settings.model.model ?? null,account:normalizeAccount(settings.model.harness,settings.model.account),effort:settings.effort,requestedTier:"standard",restorationMode:"fresh",continuationFidelity:"native",title:params.title ?? null,kind:settings.target.kind === "direct" ? "direct" : "orchestrator",cwd:settings.createWorktree ? `/tmp/bridge/worktrees/${id}` : mockState.workspaces.find(w=>w.id===params.workspaceId)?.path ?? null, ...(params.autoMode ? { autoMode: true, autoRunState: "planning" as const } : {}) });
     const configuration={revision:1,settings};mockSessionSettings.set(id,configuration);emitState();return {sessionId:id,state:snapshot(),configuration};
   },
-  createConfiguredChatSession: async (params: CreateConfiguredChatParams): Promise<ConfiguredChatSessionResult> => {
+  createConfiguredChatSession: async (params: CreateConfiguredChatSessionParams): Promise<ConfiguredChatSessionResult> => {
     if (hasBackend()) return call("sessions/create_configured_chat_session", params);
-    const legacy = await bridgeApi.createConfiguredChat(params);
+    // Mock mode issues no reservations, so a reserved id never reaches it.
+    const { reservedId: _reservedId, ...legacyParams } = params;
+    const legacy = await bridgeApi.createConfiguredChat(legacyParams);
     const session = legacy.state.sessions.find(item => item.id === legacy.sessionId);
     if (!session) throw new Error("The host did not return the created chat");
     return { session, configuration: legacy.configuration };
@@ -2603,6 +2617,29 @@ export const bridgeApi = {
     const current=await bridgeApi.chatSettings(params.sessionId);if(current.revision!==params.expectedRevision) throw new Error("Chat settings changed. Reload before saving");
     const next={revision:current.revision+1,settings:{...current.settings,access:params.access,activeTurnInput:params.activeTurnInput}};
     mockSessionSettings.set(params.sessionId,next);emitState();return structuredClone(next);
+  },
+  /**
+   * Start the Claude harness for a new chat draft while the person types. A
+   * missed prewarm is a cold launch, never an error: mock mode, a failure, and
+   * a host without the method all resolve `skipped`. `unsupported` marks the
+   * last, so a caller can stop asking for the life of the connection.
+   */
+  prewarmChat: async (params: PrewarmChatParams): Promise<PrewarmChatAnswer> => {
+    if (!hasBackend()) return { outcome: "skipped", reason: "unavailable" };
+    try {
+      return await call("sessions/prewarm_chat", params);
+    } catch (error) {
+      return { outcome: "skipped", reason: "unavailable", ...(isMissingMethod(error) ? { unsupported: true } : {}) };
+    }
+  },
+  /** The draft closed: stop its warm process. Never throws; a cancel that did nothing says so. */
+  cancelChatPrewarm: async (reservedId: string): Promise<CancelChatPrewarmResult> => {
+    if (!hasBackend()) return { cancelled: false };
+    try {
+      return await call("sessions/cancel_chat_prewarm", { reservedId });
+    } catch {
+      return { cancelled: false };
+    }
   },
   /** The tools of a chat, or of a draft with no chat yet. The read starts no process. */
   chatTools: async (params: GetChatToolsParams): Promise<GetChatToolsResult> => hasBackend() ? call("sessions/get_chat_tools", params) : Promise.resolve(mockChatTools(mockState, params)),

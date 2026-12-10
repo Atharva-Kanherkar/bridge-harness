@@ -476,6 +476,7 @@ impl Daemon {
         bridge_core::team_telemetry::flush_on_quit(&self.core, bridge_core::team_telemetry::QUIT_FLUSH_BUDGET);
         // The next owner of the directory may start in this same process;
         // this core's maintenance loops must not act on its rows after that.
+        // Retiring also stops a warm chat process, which no chat owns yet.
         self.core.retire();
         bridge_core::provider_usage::shutdown();
         let deadline = Instant::now() + drain_timeout;

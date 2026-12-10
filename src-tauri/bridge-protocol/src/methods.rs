@@ -165,6 +165,8 @@ methods![
     (GetChatSettings, "sessions", "get_chat_settings"),
     (UpdateChatOptions, "sessions", "update_chat_options"),
     (GetChatTools, "sessions", "get_chat_tools"),
+    (PrewarmChat, "sessions", "prewarm_chat"),
+    (CancelChatPrewarm, "sessions", "cancel_chat_prewarm"),
     (UpdateChatTools, "sessions", "update_chat_tools"),
     (GetReviewerSettings, "config", "get_reviewer_settings"),
     (SaveReviewerSettings, "config", "save_reviewer_settings"),

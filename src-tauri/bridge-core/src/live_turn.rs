@@ -1877,6 +1877,8 @@ pub fn launch_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), Bridg
 struct LaunchTiming {
     print: bool,
     marks: crate::latency::Marks,
+    /// What became of a warm process at this start, when there was one.
+    prewarm: Option<crate::chat_prewarm::PrewarmReport>,
 }
 
 impl LaunchTiming {
@@ -1885,7 +1887,7 @@ impl LaunchTiming {
         let print = *PRINT.get_or_init(|| {
             std::env::var("BRIDGE_LAUNCH_TIMING").as_deref() == Ok("1")
         });
-        Self { print, marks: crate::latency::Marks::start() }
+        Self { print, marks: crate::latency::Marks::start(), prewarm: None }
     }
 
     fn mark(&mut self, name: &'static str) {
@@ -1898,6 +1900,9 @@ impl LaunchTiming {
         }
         let mut body = self.marks.to_json();
         body["harness"] = serde_json::json!(harness);
+        if let Some(prewarm) = &self.prewarm {
+            body["prewarm"] = prewarm.to_json();
+        }
         crate::latency::record(db, "latency.launch", session_id, &body);
     }
 }
@@ -1943,29 +1948,573 @@ fn missing_project_folder(
     Some(crate::WorktreeMissing { path: cwd.to_owned(), branch })
 }
 
+/// The stored inputs of one chat launch: its session row and its head.
+#[derive(Debug, Clone)]
+struct LaunchRow {
+    harness: String,
+    kind: String,
+    model: Option<String>,
+    cwd: Option<String>,
+    workspace_id: Option<String>,
+    /// Never empty: an empty stored id is not a thread to resume, and treating
+    /// it as one would send `""` to `registry.resume` under the native plan.
+    provider_id: Option<String>,
+    effort: Option<String>,
+    head_mode: Option<String>,
+    purpose: Option<String>,
+    /// A draft's launch facts, which a stored chat's launch reads by session
+    /// id: its access, account, speed and first tool choice. `None` for a
+    /// stored chat, whose launch reads them exactly as it always has.
+    draft: Option<DraftFacts>,
+}
+
+/// What a new chat's launch reads from rows that a draft does not have yet.
+/// The created chat's rows will hold these same values: the create writes
+/// the access snapshot, the account and the first tool choice, and the app
+/// applies the speed right after it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DraftFacts {
+    pub(crate) access: bridge_protocol::messages::ChatAccess,
+    pub(crate) account: Option<String>,
+    pub(crate) speed: Option<String>,
+    pub(crate) tool_selection: Option<bridge_protocol::messages::ChatToolSelection>,
+}
+
+impl LaunchRow {
+    fn read(db: &Connection, session_id: &str) -> Result<Self, BridgeError> {
+        let row = db.query_row(
+            "SELECT s.harness,s.kind,s.model,s.cwd,s.workspace_id,s.provider_session_id,s.effort,h.restoration_mode,s.purpose FROM sessions s LEFT JOIN session_heads h ON h.session_id=s.id WHERE s.id=?1",
+            params![session_id],
+            |r| {
+                Ok(Self {
+                    harness: r.get(0)?,
+                    kind: r.get(1)?,
+                    model: r.get(2)?,
+                    cwd: r.get(3)?,
+                    workspace_id: r.get(4)?,
+                    provider_id: r.get(5)?,
+                    effort: r.get(6)?,
+                    head_mode: r.get(7)?,
+                    purpose: r.get(8)?,
+                    draft: None,
+                })
+            },
+        )?;
+        Ok(Self { provider_id: row.provider_id.filter(|value| !value.is_empty()), ..row })
+    }
+}
+
+/// What a chat launch derives from its row before the hot check: where it
+/// dispatches, under which authority, on which model and effort, and the
+/// prompt it would be sent.
+struct ChatLaunch {
+    launch_plan: backend_binding::LaunchPlan,
+    dispatch_id: String,
+    is_orchestrator: bool,
+    is_workflow: bool,
+    workflow_policy: Option<crate::briefing_policy::BriefingRuntimePolicy>,
+    root_write_mode: Option<crate::delegation::WriteMode>,
+    interactive: bool,
+    tier: CapabilityTier,
+    chosen_model: Option<String>,
+    chosen_effort: Option<String>,
+    configured_prompt: String,
+    prompt_stack: prompt_sections::ResolvedPromptStack,
+    has_prior_history: bool,
+    checkpoint_context: Option<String>,
+    /// The Auto mode section, compiled into every prompt this launch sends.
+    auto_section: Option<String>,
+    /// Compiled without restoration context: what a running process was
+    /// launched with, and what a cold launch delivers unless it restores.
+    hot_check_prompt: prompt_compiler::CompiledPrompt,
+}
+
+/// Derive a chat launch from its row, under the workspace lock, after its
+/// folder exists. Refuses a disabled harness. Starts and stops nothing; the
+/// only writes are the model-pin fallback events of the model resolution.
+fn derive_chat_launch(
+    state: &Arc<BridgeCore>,
+    session_id: &str,
+    row: &LaunchRow,
+    timing: &mut LaunchTiming,
+) -> Result<ChatLaunch, BridgeError> {
+    let is_orchestrator = row.kind == "orchestrator";
+    let adapter_id: &str = row.harness.as_str();
+    if !agent_config::is_harness_enabled(&state.db.lock().unwrap(), adapter_id) {
+        return Err(BridgeError::Invalid(format!(
+            "{adapter_id} is disabled in Settings"
+        )));
+    }
+    // Same rule as the orchestrator launch: decide the backend before spawning,
+    // dispatch through it, and record it once the row is updated.
+    let launch_plan = {
+        let db = state.db.lock().unwrap();
+        backend_binding::plan_launch(
+            &db,
+            &state.backend_resolver,
+            session_id,
+            adapter_id,
+            &managed_agents::backend_backing(adapter_id),
+        )?
+    };
+    let dispatch_id = launch_plan.adapter_id.clone();
+    // A workflow run carries its own authority, compiled from the revision it
+    // runs, never the chat defaults: a run with no built-in tools starts under
+    // a briefing-mode policy, a worktree run under the Isolated write mode.
+    let is_workflow = row.kind == crate::workflow_run::WORKFLOW_SESSION_KIND;
+    let workflow_policy = if is_workflow {
+        crate::workflow_run::policy_for_session(&state.db.lock().unwrap(), session_id)?
+    } else {
+        None
+    };
+    // A draft is a top-level chat with its access snapshot in hand; a stored
+    // chat reads both by its id.
+    let (root_write_mode, interactive, scoped_settings) = match &row.draft {
+        Some(draft) => (
+            // Clamped as the stored chat's mode is, so the warm launch and the
+            // chat's own cold launch agree on it.
+            clamp_root_write_mode(
+                &state.adapter_registry,
+                &dispatch_id,
+                Some(crate::chat_defaults::access_write_mode(draft.access)),
+            ),
+            !is_workflow,
+            crate::chat_defaults::validate_scoped_launch(&state.db.lock().unwrap(), &state.adapter_registry, adapter_id, row.model.as_deref(), row.effort.as_deref(), draft.access)?,
+        ),
+        None => {
+            let root_write_mode = if is_workflow {
+                crate::workflow_run::write_mode_for_session(&state.db.lock().unwrap(), session_id)?
+            } else {
+                let mode =
+                    crate::chat_defaults::root_write_mode(&state.db.lock().unwrap(), session_id)?;
+                clamp_root_write_mode(&state.adapter_registry, &dispatch_id, mode)
+            };
+            // Read the current row again for the launch settings after the workspace lock.
+            let interactive = !is_workflow && crate::chat_defaults::is_top_level_chat(&state.db.lock().unwrap(), session_id)?;
+            let scoped_settings = crate::chat_defaults::validate_launch(&state.db.lock().unwrap(), &state.adapter_registry, session_id, adapter_id, row.model.as_deref(), row.effort.as_deref())?;
+            (root_write_mode, interactive, scoped_settings)
+        }
+    };
+    let tier = if is_orchestrator {
+        orchestrator::TIER
+    } else {
+        CapabilityTier::Fast
+    };
+    let configured_harness = agent_config::harness_config(&state.db.lock().unwrap(), adapter_id);
+    let chosen_model = if scoped_settings {
+        row.model.clone()
+    } else {
+        resolve_chat_model(state, session_id, adapter_id, row.model.as_ref(), configured_harness.as_ref(), tier)
+    };
+    timing.mark("resolve");
+    let (configured_prompt, prompt_stack) = chat_prompt_stack(state, adapter_id, is_orchestrator)?;
+    let (has_prior_history, checkpoint_context) = prior_history(state, session_id)?;
+    let auto_section = crate::auto_run::session_prompt_section(&state.db.lock().unwrap(), session_id);
+    // Compiled without restoration context first, on purpose: the hot check and
+    // its early-return audit must describe what the already-running process was
+    // actually launched with, not what a future cold start would deliver.
+    let hot_check_prompt = compile_chat_prompt(
+        is_orchestrator,
+        is_workflow,
+        &prompt_stack,
+        &configured_prompt,
+        None,
+        row.purpose.as_deref(),
+        auto_section.as_deref(),
+    )?;
+    // The effort is settled here, from the same settings as the model; only a
+    // cold launch reads it.
+    let configured_effort = configured_harness
+        .and_then(|config| config.effort)
+        .map(|value| value.as_str().to_owned());
+    let chosen_effort = if scoped_settings { row.effort.clone() } else { row.effort.clone()
+        .filter(|value| !value.is_empty())
+        .or(configured_effort) };
+    Ok(ChatLaunch {
+        launch_plan,
+        dispatch_id,
+        is_orchestrator,
+        is_workflow,
+        workflow_policy,
+        root_write_mode,
+        interactive,
+        tier,
+        chosen_model,
+        chosen_effort,
+        configured_prompt,
+        prompt_stack,
+        has_prior_history,
+        checkpoint_context,
+        auto_section,
+        hot_check_prompt,
+    })
+}
+
+/// The configured prompt and the prompt sections a chat of this kind is
+/// compiled from.
+fn chat_prompt_stack(
+    state: &Arc<BridgeCore>,
+    adapter_id: &str,
+    is_orchestrator: bool,
+) -> Result<(String, prompt_sections::ResolvedPromptStack), BridgeError> {
+    let db = state.db.lock().unwrap();
+    let target = if is_orchestrator {
+        prompts::PromptTarget::Orchestrator
+    } else {
+        prompts::PromptTarget::DirectSession
+    };
+    let configured_prompt = if is_orchestrator {
+        agent_config::orchestrator_prompt(&db, adapter_id)
+    } else {
+        agent_config::session_prompt(&db, adapter_id)
+    };
+    Ok((configured_prompt, prompt_sections::resolve(&db, target, 0)?))
+}
+
+/// The prompt of a chat launch, by its kind: the one compile both the hot
+/// check and a restoring cold launch go through, so Auto mode's section is in
+/// both, and in a warm launch's prefix hash.
+fn compile_chat_prompt(
+    is_orchestrator: bool,
+    is_workflow: bool,
+    stack: &prompt_sections::ResolvedPromptStack,
+    configured_prompt: &str,
+    checkpoint_context: Option<&str>,
+    purpose: Option<&str>,
+    auto_section: Option<&str>,
+) -> Result<prompt_compiler::CompiledPrompt, BridgeError> {
+    if is_orchestrator {
+        compile_orchestrator_prompt_with_auto(stack, configured_prompt, checkpoint_context, auto_section)
+    } else if is_workflow {
+        compile_workflow_session_prompt(stack, configured_prompt, checkpoint_context, purpose.unwrap_or_default())
+    } else {
+        compile_purposed_session_prompt_with_auto(stack, configured_prompt, checkpoint_context, purpose, auto_section)
+    }
+}
+
+/// Whether the chat has stored history, and its checkpoint context when it
+/// does. A chat with stored history but no resumable provider thread (the
+/// state a model or harness switch leaves behind) must not start empty: the
+/// active branch is projected now, exactly like start_session does, so the
+/// cold path can inject it as labelled restoration context instead of
+/// dropping it.
+fn prior_history(state: &Arc<BridgeCore>, session_id: &str) -> Result<(bool, Option<String>), BridgeError> {
+    let has_prior_history = {
+        let db = state.db.lock().unwrap();
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_entries WHERE session_id=?1)",
+            params![session_id],
+            |row| row.get::<_, i64>(0),
+        )? == 1
+    };
+    let checkpoint_context = if has_prior_history {
+        restoration::checkpoint_context(&state.db.lock().unwrap(), session_id)?
+    } else {
+        None
+    };
+    Ok((has_prior_history, checkpoint_context))
+}
+
+/// The model of a chat launch whose settings were not validated as a scoped
+/// pair: the row's pin, else the harness default, else the tier default.
+fn resolve_chat_model(
+    state: &Arc<BridgeCore>,
+    session_id: &str,
+    adapter_id: &str,
+    pinned: Option<&String>,
+    configured_harness: Option<&agent_config::HarnessConfig>,
+    tier: CapabilityTier,
+) -> Option<String> {
+    pinned
+        .filter(|value| !value.is_empty())
+        .cloned()
+        // A pinned model that has dropped out of the live catalogue resolves to
+        // the tier default instead of failing the session start with a raw
+        // provider "unknown model" error.
+        .map(|requested| {
+            match state
+                .adapter_registry
+                .resolve_pinned_model(adapter_id, &requested)
+            {
+                Ok(resolution) => {
+                    if let Some(warning) = resolution.warning {
+                        let db = state.db.lock().unwrap();
+                        let _ = store::event(
+                            &db,
+                            "capability",
+                            "capability.model_pin_fallback",
+                            session_id,
+                            &warning,
+                        );
+                    }
+                    resolution.actual_model
+                }
+                // No registered adapter to resolve against: keep the pin and let
+                // the adapter decide, exactly as before.
+                Err(_) => requested,
+            }
+        })
+        .or_else(|| {
+            let requested = configured_harness
+                .and_then(|config| config.default_model.as_ref())?;
+            // Settings can outlive the discovered catalogue. Only apply their
+            // default when it resolves against the current models; otherwise
+            // leave an unpinned cold start to the provider's own default.
+            let resolution = state
+                .adapter_registry
+                .resolve_pinned_model(adapter_id, requested)
+                .ok()?;
+            if let Some(warning) = resolution.warning {
+                let db = state.db.lock().unwrap();
+                let _ = store::event(
+                    &db,
+                    "capability",
+                    "capability.model_pin_fallback",
+                    session_id,
+                    &warning,
+                );
+            }
+            Some(resolution.actual_model)
+        })
+        .or_else(|| {
+            state
+                .adapter_registry
+                .resolve_model(adapter_id, tier, None)
+                .ok()
+                .map(|resolution| resolution.actual_model)
+        })
+}
+
+/// The components of a chat launch's fingerprint that the core decides,
+/// beside the adapter's own: the backend it dispatches to, the compiled
+/// prompt's stable prefix, and the `bridge` server's tool listing.
+fn add_core_components(
+    fingerprint: &mut adapters::LaunchFingerprint,
+    dispatch_id: &str,
+    prompt: &prompt_compiler::CompiledPrompt,
+    chat_tools: &str,
+) {
+    fingerprint.insert("dispatch", dispatch_id);
+    fingerprint.insert(
+        "promptPrefix",
+        format!("{}\0{}", prompt.metadata.prefix_hash, prompt.metadata.schema_version),
+    );
+    fingerprint.insert(crate::chat_prewarm::CHAT_TOOLS, chat_tools);
+}
+
+/// Build and spawn the warm launch of a draft under its reserved id: the same
+/// derivation a cold start of the chat the draft creates will run, fed by the
+/// draft instead of rows, then the registry's warm verb. Writes no row and no
+/// event. `None` when the launch cannot be warmed: a harness with no warm
+/// verb, or a launch that is not a fresh top-level chat.
+pub(crate) fn prewarm_chat_launch(
+    core: &Arc<BridgeCore>,
+    reserved_id: &str,
+    draft: &crate::chat_prewarm::DraftLaunch,
+) -> Result<Option<crate::chat_prewarm::WarmLaunch>, BridgeError> {
+    let scratch_dir = core.chat_scratch_dir(reserved_id);
+    // Where the create will put the chat: its workspace folder, else its
+    // scratch folder, named by its id.
+    let cwd = draft
+        .workspace_path
+        .clone()
+        .unwrap_or_else(|| scratch_dir.to_string_lossy().into_owned());
+    let created_scratch = Path::new(&cwd) == scratch_dir && !scratch_dir.exists();
+    std::fs::create_dir_all(&cwd)?;
+    let launched = (|| {
+        let row = LaunchRow {
+            harness: draft.harness.clone(),
+            kind: draft.kind.to_owned(),
+            model: draft.model.clone(),
+            cwd: Some(cwd.clone()),
+            workspace_id: draft.workspace_id.clone(),
+            provider_id: None,
+            effort: draft.effort.clone(),
+            head_mode: None,
+            purpose: None,
+            draft: Some(draft.facts.clone()),
+        };
+        let mut timing = LaunchTiming::start();
+        let launch = derive_chat_launch(core, reserved_id, &row, &mut timing)?;
+        if !launch.interactive || launch.is_workflow || launch.workflow_policy.is_some() || launch.has_prior_history {
+            return Ok(None);
+        }
+        let LaunchSettings { account, speed, tools } =
+            launch_settings(core, reserved_id, &row.harness, row.draft.as_ref(), launch.interactive, false)?;
+        let request = adapters::StartRequest {
+            session_id: Some(reserved_id),
+            cwd: &cwd,
+            model: launch.chosen_model.as_deref(),
+            effort: launch.chosen_effort.as_deref(),
+            speed: speed.as_deref(),
+            instructions: Some(launch.hot_check_prompt.instructions()),
+            write_mode: launch.root_write_mode,
+            interactive: launch.interactive,
+            read_only_sandbox: None,
+            briefing: None,
+            account: account.as_ref(),
+            on_progress: None,
+        };
+        let Some(warm) = core.adapter_registry.prewarm_chat(&launch.dispatch_id, request, tools.as_ref())? else {
+            return Ok(None);
+        };
+        let mut fingerprint = warm.fingerprint;
+        add_core_components(
+            &mut fingerprint,
+            &launch.dispatch_id,
+            &launch.hot_check_prompt,
+            &crate::notes::tool::chat_tools_listing(core, reserved_id),
+        );
+        Ok(Some(crate::chat_prewarm::WarmLaunch {
+            adapter_id: launch.dispatch_id,
+            started: warm.started,
+            fingerprint,
+            scratch: created_scratch.then(|| scratch_dir.clone()),
+        }))
+    })();
+    if created_scratch && !matches!(launched, Ok(Some(_))) {
+        let _ = std::fs::remove_dir_all(&scratch_dir);
+    }
+    launched
+}
+
+/// The points of an adoption where a crash could land, for the orphan
+/// recovery test: before the row claims the warm process, between the claim
+/// and the removal of its ledger file, and after.
+#[cfg(test)]
+pub(crate) mod adoption_points {
+    use std::cell::RefCell;
+
+    type Observer = Box<dyn FnMut(&'static str, &rusqlite::Connection, &str)>;
+
+    thread_local! {
+        static OBSERVER: RefCell<Option<Observer>> = const { RefCell::new(None) };
+    }
+
+    /// Call `observer` at each point of the adoptions this thread runs.
+    pub(crate) fn observe(observer: impl FnMut(&'static str, &rusqlite::Connection, &str) + 'static) {
+        OBSERVER.with(|slot| *slot.borrow_mut() = Some(Box::new(observer)));
+    }
+
+    pub(crate) fn clear() {
+        OBSERVER.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    pub(super) fn at(point: &'static str, db: &rusqlite::Connection, session_id: &str) {
+        OBSERVER.with(|slot| {
+            if let Some(observer) = slot.borrow_mut().as_mut() {
+                observer(point, db, session_id);
+            }
+        });
+    }
+}
+
+/// Adopt `candidate` when the launch `request` would make has exactly its
+/// fingerprint; otherwise stop it. Returns the adopted launch and its ledger
+/// entry, or `None` for a cold launch. Records the outcome on `timing`.
+fn adopt_warm_launch(
+    state: &Arc<BridgeCore>,
+    candidate: crate::chat_prewarm::Candidate,
+    timing: &mut LaunchTiming,
+    dispatch_id: &str,
+    request: adapters::StartRequest<'_>,
+    tools: Option<&crate::tool_selection::ToolLaunch>,
+    prompt: &prompt_compiler::CompiledPrompt,
+) -> Option<(adapters::StartedAdapter, crate::process_ledger::LaunchGuard)> {
+    if candidate.exited() {
+        timing.prewarm = Some(candidate.report("dead", Vec::new()));
+        candidate.stop(state);
+        return None;
+    }
+    state.chat_prewarm.count_fingerprint();
+    let session_id = request.session_id.unwrap_or_default();
+    let cold = match state.adapter_registry.chat_fingerprint(dispatch_id, request, tools) {
+        Ok(Some(mut cold)) => {
+            add_core_components(&mut cold, dispatch_id, prompt, &crate::notes::tool::chat_tools_listing(state, session_id));
+            cold
+        }
+        _ => adapters::LaunchFingerprint::default(),
+    };
+    let mismatch = candidate.fingerprint().diff(&cold);
+    if mismatch.is_empty() {
+        timing.prewarm = Some(candidate.report("adopted", Vec::new()));
+        return Some(candidate.adopt());
+    }
+    timing.prewarm = Some(candidate.report("mismatch", mismatch));
+    candidate.stop(state);
+    None
+}
+
+/// What a cold launch settles after the hot return: the account it signs in
+/// with, its speed tier and its tool launch.
+struct LaunchSettings {
+    account: Option<crate::provider_accounts::AccountLaunch>,
+    /// The chat's own speed tier. The registry drops one the launch model
+    /// does not list, so a stale choice never reaches the provider.
+    speed: Option<String>,
+    /// The tool choice of the chat, which travels beside each request.
+    /// Workers, briefings and workflows launch with none.
+    tools: Option<crate::tool_selection::ToolLaunch>,
+}
+
+/// Settle a launch's account, speed and tool launch: read by session id for a
+/// stored chat, taken from the draft for a warm launch. Called past the hot
+/// return only, so a hot send never pays for the account preparation (which
+/// links folders and reads the Keychain).
+fn launch_settings(
+    state: &Arc<BridgeCore>,
+    session_id: &str,
+    adapter_id: &str,
+    draft: Option<&DraftFacts>,
+    interactive: bool,
+    workflow: bool,
+) -> Result<LaunchSettings, BridgeError> {
+    let inherited_opencode_config = std::env::var("OPENCODE_CONFIG_CONTENT").ok();
+    let target = crate::tool_selection::LaunchTarget {
+        harness: adapter_id,
+        interactive,
+        workflow,
+        opencode_config: inherited_opencode_config.as_deref(),
+    };
+    let Some(draft) = draft else {
+        let account = launch_account(state, session_id, adapter_id)?;
+        let speed: Option<String> = state
+            .try_db()?
+            .query_row("SELECT speed FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))
+            .ok()
+            .flatten();
+        let tools = crate::tool_selection::launch_for(&*state.try_db()?, session_id, &target)?;
+        return Ok(LaunchSettings { account, speed, tools });
+    };
+    let account = {
+        let db = state.db.lock().unwrap();
+        draft
+            .account
+            .as_deref()
+            .map(|id| agent_config::account(&db, adapter_id, id))
+            .transpose()?
+    };
+    let account = account
+        .map(|account| {
+            crate::provider_accounts::prepare_launch(
+                adapter_id,
+                &account,
+                &crate::provider_accounts::HostHomes::from_env(),
+            )
+        })
+        .transpose()?;
+    let tools = crate::tool_selection::launch_for_draft(draft.tool_selection.as_ref(), draft.account.as_deref(), &target)?;
+    Ok(LaunchSettings { account, speed: draft.speed.clone(), tools })
+}
+
 /// The caller owns the session lifecycle across a cancellation and continuation.
 fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), BridgeError> {
     let state = core;
     let mut timing = LaunchTiming::start();
     ensure_session_not_archived(core, &session_id)?;
-    let (harness, kind, model, cwd_col, workspace_id, provider_id, effort, head_mode, purpose): (
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    ) = {
-        let db = state.db.lock().unwrap();
-        db.query_row(
-            "SELECT s.harness,s.kind,s.model,s.cwd,s.workspace_id,s.provider_session_id,s.effort,h.restoration_mode,s.purpose FROM sessions s LEFT JOIN session_heads h ON h.session_id=s.id WHERE s.id=?1",
-            params![session_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
-        )?
-    };
+    let row = LaunchRow::read(&state.db.lock().unwrap(), &session_id)?;
+    let kind = row.kind.clone();
+    let workspace_id = row.workspace_id.clone();
     // The one lifecycle entry point every start path reaches, including the
     // composer's implicit resume-for-send — so this is where "imported
     // history cannot resume a foreign provider session" has to live. A copy
@@ -1984,17 +2533,13 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     if !crate::chat_defaults::is_top_level_chat(&state.db.lock().unwrap(), &session_id)? {
         return Err(BridgeError::Invalid(WORKER_START_REFUSAL.into()));
     }
-    // An empty stored id is not a thread to resume; treating it as Some would
-    // send `""` to registry.resume under the native plan.
-    let provider_id = provider_id.filter(|value| !value.is_empty());
     let workspace_operation = workspace_id
         .as_deref()
         .map(|workspace_id| state.workspace_operation(workspace_id));
     let _workspace_operation = workspace_operation
         .as_ref()
         .map(|operation| crate::runtime::lock_operation(operation));
-    let is_orchestrator = kind == "orchestrator";
-    let cwd = match cwd_col.filter(|value| !value.is_empty()) {
+    let cwd = match row.cwd.clone().filter(|value| !value.is_empty()) {
         Some(value) => value,
         None => {
             let workspace_path = workspace_id.as_ref().and_then(|workspace| {
@@ -2037,165 +2582,26 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
         }
     }
     std::fs::create_dir_all(&cwd)?;
+    let ChatLaunch {
+        launch_plan,
+        dispatch_id,
+        is_orchestrator,
+        is_workflow,
+        workflow_policy,
+        root_write_mode,
+        interactive,
+        tier,
+        chosen_model,
+        chosen_effort,
+        configured_prompt,
+        prompt_stack,
+        has_prior_history,
+        checkpoint_context,
+        auto_section,
+        hot_check_prompt,
+    } = derive_chat_launch(state, &session_id, &row, &mut timing)?;
+    let LaunchRow { harness, provider_id, head_mode, purpose, draft, .. } = row;
     let adapter_id: &str = harness.as_str();
-    if !agent_config::is_harness_enabled(&state.db.lock().unwrap(), adapter_id) {
-        return Err(BridgeError::Invalid(format!(
-            "{adapter_id} is disabled in Settings"
-        )));
-    }
-    // Same rule as the orchestrator launch: decide the backend before spawning,
-    // dispatch through it, and record it once the row is updated.
-    let launch_plan = {
-        let db = state.db.lock().unwrap();
-        backend_binding::plan_launch(
-            &db,
-            &state.backend_resolver,
-            &session_id,
-            adapter_id,
-            &managed_agents::backend_backing(adapter_id),
-        )?
-    };
-    let dispatch_id = launch_plan.adapter_id.clone();
-    // A workflow run carries its own authority, compiled from the revision it
-    // runs, never the chat defaults: a run with no built-in tools starts under
-    // a briefing-mode policy, a worktree run under the Isolated write mode.
-    let is_workflow = kind == crate::workflow_run::WORKFLOW_SESSION_KIND;
-    let workflow_policy = if is_workflow {
-        crate::workflow_run::policy_for_session(&state.db.lock().unwrap(), &session_id)?
-    } else {
-        None
-    };
-    let root_write_mode = if is_workflow {
-        crate::workflow_run::write_mode_for_session(&state.db.lock().unwrap(), &session_id)?
-    } else {
-        let mode =
-            crate::chat_defaults::root_write_mode(&state.db.lock().unwrap(), &session_id)?;
-        clamp_root_write_mode(&state.adapter_registry, &dispatch_id, mode)
-    };
-    // Read the current row again for the launch settings after the workspace lock.
-    let interactive = !is_workflow && crate::chat_defaults::is_top_level_chat(&state.db.lock().unwrap(), &session_id)?;
-    let scoped_settings = crate::chat_defaults::validate_launch(&state.db.lock().unwrap(), &state.adapter_registry, &session_id, adapter_id, model.as_deref(), effort.as_deref())?;
-    let tier = if is_orchestrator {
-        orchestrator::TIER
-    } else {
-        CapabilityTier::Fast
-    };
-    let configured_harness = agent_config::harness_config(&state.db.lock().unwrap(), adapter_id);
-    let chosen_model = if scoped_settings { model.clone() } else { model
-        .as_ref()
-        .filter(|value| !value.is_empty())
-        .cloned()
-        // A pinned model that has dropped out of the live catalogue resolves to
-        // the tier default instead of failing the session start with a raw
-        // provider "unknown model" error.
-        .map(|requested| {
-            match state
-                .adapter_registry
-                .resolve_pinned_model(adapter_id, &requested)
-            {
-                Ok(resolution) => {
-                    if let Some(warning) = resolution.warning {
-                        let db = state.db.lock().unwrap();
-                        let _ = store::event(
-                            &db,
-                            "capability",
-                            "capability.model_pin_fallback",
-                            &session_id,
-                            &warning,
-                        );
-                    }
-                    resolution.actual_model
-                }
-                // No registered adapter to resolve against: keep the pin and let
-                // the adapter decide, exactly as before.
-                Err(_) => requested,
-            }
-        })
-        .or_else(|| {
-            let requested = configured_harness
-                .as_ref()
-                .and_then(|config| config.default_model.as_ref())?;
-            // Settings can outlive the discovered catalogue. Only apply their
-            // default when it resolves against the current models; otherwise
-            // leave an unpinned cold start to the provider's own default.
-            let resolution = state
-                .adapter_registry
-                .resolve_pinned_model(adapter_id, requested)
-                .ok()?;
-            if let Some(warning) = resolution.warning {
-                let db = state.db.lock().unwrap();
-                let _ = store::event(
-                    &db,
-                    "capability",
-                    "capability.model_pin_fallback",
-                    &session_id,
-                    &warning,
-                );
-            }
-            Some(resolution.actual_model)
-        })
-        .or_else(|| {
-            state
-                .adapter_registry
-                .resolve_model(adapter_id, tier, None)
-                .ok()
-                .map(|resolution| resolution.actual_model)
-        }) };
-    timing.mark("resolve");
-    let (configured_prompt, prompt_stack) = {
-        let db = state.db.lock().unwrap();
-        let target = if is_orchestrator {
-            prompts::PromptTarget::Orchestrator
-        } else {
-            prompts::PromptTarget::DirectSession
-        };
-        let configured_prompt = if is_orchestrator {
-            agent_config::orchestrator_prompt(&db, adapter_id)
-        } else {
-            agent_config::session_prompt(&db, adapter_id)
-        };
-        (configured_prompt, prompt_sections::resolve(&db, target, 0)?)
-    };
-    // A chat with stored history but no resumable provider thread — the state a
-    // model/harness switch leaves behind — must not start empty. Project the
-    // active branch now, exactly like start_session does, so the cold path can
-    // inject it as labelled restoration context instead of dropping it.
-    let (has_prior_history, auto_section) = {
-        let db = state.db.lock().unwrap();
-        let has_prior_history = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM session_entries WHERE session_id=?1)",
-            params![session_id],
-            |row| row.get::<_, i64>(0),
-        )? == 1;
-        let auto_section = crate::auto_run::session_prompt_section(&db, &session_id);
-        (has_prior_history, auto_section)
-    };
-    let checkpoint_context = if has_prior_history {
-        restoration::checkpoint_context(&state.db.lock().unwrap(), &session_id)?
-    } else {
-        None
-    };
-    // Compiled without restoration context first, on purpose: the hot check and
-    // its early-return audit must describe what the already-running process was
-    // actually launched with, not what a future cold start would deliver.
-    let hot_check_prompt = if is_orchestrator {
-        compile_orchestrator_prompt_with_auto(
-            &prompt_stack,
-            &configured_prompt,
-            None,
-            auto_section.as_deref(),
-        )?
-    } else if is_workflow {
-        compile_workflow_session_prompt(&prompt_stack, &configured_prompt, None, purpose.as_deref().unwrap_or_default())?
-    } else {
-        compile_purposed_session_prompt_with_auto(
-            &prompt_stack,
-            &configured_prompt,
-            None,
-            purpose.as_deref(),
-            auto_section.as_deref(),
-        )?
-    };
     let process_is_hot = state.adapters.lock().unwrap().contains_key(&session_id);
     if process_is_hot {
         let hot_prompt_compatible = store::latest_prompt_compilation(
@@ -2271,24 +2677,13 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     // Past the hot return, like start_session: a hot process is never sent a
     // frame, so it must not have a packet built — and an audit written — for
     // one.
-    let account_launch = launch_account(state, &session_id, adapter_id)?;
+    let LaunchSettings { account: account_launch, speed: chosen_speed, tools: tool_launch } =
+        launch_settings(state, &session_id, adapter_id, draft.as_ref(), interactive, is_workflow || workflow_policy.is_some())?;
     let mut capability_summary = configured_capability_summary(&dispatch_id, &cwd, account_launch.as_ref());
     if is_orchestrator {
         capability_summary = with_routing_inventory(state, capability_summary);
     }
     let launch_parts = launch_context_parts(state, &session_id, capability_summary.as_deref());
-    let configured_effort = configured_harness
-        .and_then(|config| config.effort)
-        .map(|value| value.as_str().to_owned());
-    let chosen_effort = if scoped_settings { effort.clone() } else { effort
-        .filter(|value| !value.is_empty())
-        .or(configured_effort) };
-    // The chat's own speed tier. The registry drops one the launch model does
-    // not list, so a stale choice never reaches the provider.
-    let chosen_speed: Option<String> = state.try_db()?
-        .query_row("SELECT speed FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))
-        .ok()
-        .flatten();
     timing.mark("context");
     let registry = state.adapter_registry.clone();
     let launch_adapter_id = dispatch_id.clone();
@@ -2310,6 +2705,20 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
         checkpoint_context.is_some(),
         head_says_fork,
     );
+    // Only a fresh top-level chat with no history can adopt a warm process.
+    // Workers, briefings, connector runs and workflows never reach the slot.
+    let may_adopt = interactive && !is_workflow && workflow_policy.is_none() && !has_prior_history;
+    if plan != restoration::RestorationPlan::Fresh && interactive && !is_workflow && core.chat_prewarm.holds(&session_id) {
+        // The chat starts with history (a carry landed) or resumes: the warm
+        // process was launched fresh, so it cannot serve it.
+        core.chat_prewarm.discard(state, &session_id);
+        timing.prewarm = Some(crate::chat_prewarm::PrewarmReport {
+            outcome: "mismatch",
+            age_ms: 0,
+            dropped_frames: 0,
+            mismatch: vec!["history".into()],
+        });
+    }
     // Narration for the cold path only: a hot return already left above, so
     // every phase published here is a real launch boundary this call is
     // actually about to cross.
@@ -2319,19 +2728,6 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
             phase,
         });
     };
-    // The tool choice of the chat travels beside each request. Workers,
-    // briefings and workflows launch with none.
-    let inherited_opencode_config = std::env::var("OPENCODE_CONFIG_CONTENT").ok();
-    let tool_launch = crate::tool_selection::launch_for(
-        &*state.try_db()?,
-        &session_id,
-        &crate::tool_selection::LaunchTarget {
-            harness: adapter_id,
-            interactive,
-            workflow: is_workflow || workflow_policy.is_some(),
-            opencode_config: inherited_opencode_config.as_deref(),
-        },
-    )?;
     // A Codex workflow step launches with every connector off: Codex cannot
     // hold a run to granted tools, so it is held to none, and the adapter
     // checks that before the step works. Not a chat choice, so it is never
@@ -2374,29 +2770,24 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     let checkpoint_prompt = checkpoint_context
         .as_deref()
         .map(|context| {
-            if is_orchestrator {
-                compile_orchestrator_prompt_with_auto(
-                    &prompt_stack,
-                    &configured_prompt,
-                    Some(context),
-                    auto_section.as_deref(),
-                )
-            } else if is_workflow {
-                compile_workflow_session_prompt(&prompt_stack, &configured_prompt, Some(context), purpose.as_deref().unwrap_or_default())
-            } else {
-                compile_purposed_session_prompt_with_auto(
-                    &prompt_stack,
-                    &configured_prompt,
-                    Some(context),
-                    purpose.as_deref(),
-                    auto_section.as_deref(),
-                )
-            }
+            compile_chat_prompt(
+                is_orchestrator,
+                is_workflow,
+                &prompt_stack,
+                &configured_prompt,
+                Some(context),
+                purpose.as_deref(),
+                auto_section.as_deref(),
+            )
         })
         .transpose()?;
     let checkpoint_instructions = checkpoint_prompt
         .as_ref()
         .map(|prompt| prompt.instructions().to_owned());
+    // An adopted warm process's ledger entry. Dropped only once the chat row
+    // claims the process, so a crash at any point leaves it covered by one
+    // boot recovery or the other.
+    let mut warm_ledger: Option<crate::process_ledger::LaunchGuard> = None;
     let (mut started, mode, eligibility) = match plan {
         restoration::RestorationPlan::NativeFork => {
             let provider = provider_id
@@ -2579,11 +2970,47 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
                 }
             }
         }
-        restoration::RestorationPlan::Fresh => (
-            start_fresh(&runtime_instructions)?,
-            RestorationMode::Fresh,
-            ResumeEligibility::Fresh,
-        ),
+        restoration::RestorationPlan::Fresh => {
+            let warm = (may_adopt && core.chat_prewarm.holds(&session_id))
+                .then(|| core.chat_prewarm.take(&session_id));
+            let adopted = match warm {
+                None => None,
+                Some(None) => {
+                    timing.prewarm = Some(crate::chat_prewarm::PrewarmReport { outcome: "gone", age_ms: 0, dropped_frames: 0, mismatch: Vec::new() });
+                    None
+                }
+                Some(Some(candidate)) => adopt_warm_launch(
+                    state,
+                    candidate,
+                    &mut timing,
+                    &launch_adapter_id,
+                    adapters::StartRequest {
+                        session_id: Some(session_id.as_str()),
+                        cwd: &launch_cwd,
+                        model: launch_model.as_deref(),
+                        effort: chosen_effort.as_deref(),
+                        speed: chosen_speed.as_deref(),
+                        instructions: Some(&runtime_instructions),
+                        write_mode: root_write_mode,
+                        interactive,
+                        read_only_sandbox: None,
+                        briefing: workflow_policy.as_ref(),
+                        account: account_launch.as_ref(),
+                        on_progress: None,
+                    },
+                    adapter_tools,
+                    &compiled_prompt,
+                ),
+            };
+            let started = match adopted {
+                Some((started, ledger)) => {
+                    warm_ledger = Some(ledger);
+                    started
+                }
+                None => start_fresh(&runtime_instructions)?,
+            };
+            (started, RestorationMode::Fresh, ResumeEligibility::Fresh)
+        }
         restoration::RestorationPlan::Hot => unreachable!("hot sessions returned above"),
     };
     timing.mark("spawn");
@@ -2674,6 +3101,12 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
             started.runtime.stop(adapters::ShutdownReason::Failed);
             return Err(error);
         }
+        #[cfg(test)]
+        let adopted = warm_ledger.is_some();
+        #[cfg(test)]
+        if adopted {
+            adoption_points::at("before_claim", &db, &session_id);
+        }
         if let Err(error) = session_supervisor::SessionSupervisor::track_adapter_process(
             &db,
             &session_id,
@@ -2682,6 +3115,16 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
             drop(db);
             started.runtime.stop(adapters::ShutdownReason::Failed);
             return Err(error);
+        }
+        #[cfg(test)]
+        if adopted {
+            adoption_points::at("claimed", &db, &session_id);
+        }
+        // The row claims the process now: the ledger entry can go.
+        drop(warm_ledger.take());
+        #[cfg(test)]
+        if adopted {
+            adoption_points::at("released", &db, &session_id);
         }
         restoration::set_head_state(&db, &session_id, mode, eligibility, Some(&thread_id))?;
         // The thread this launch actually got is what decides whether the frame

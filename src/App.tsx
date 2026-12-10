@@ -1,5 +1,6 @@
 import { defaultsFromSettings, harnessLaunchOverrides, WORKER_EFFORTS } from "./chatDefaults";
 import { useResolvedChatDraft } from "./useChatDefaults";
+import { useChatPrewarm, type ChatPrewarmRequest } from "./useChatPrewarm";
 import { ChatOptionsControl } from "./components/ChatOptionsControl";
 import { ChatToolsControl } from "./components/ChatToolsControl";
 import type { ActiveTurnInput, ChatDefaults, ChatSessionSettings, ChatToolSelection, SessionPullRequest } from "./protocol/generated/protocol";
@@ -1753,6 +1754,24 @@ function AppContent() {
     ? newChatDraft.workspaceId
     : resolveNewChatWorkspaceId({ activeWorkspaceId: welcomeWorkspaceId, lastWorkspaceId: readLastWorkspaceId(), workspaces: state.workspaces });
   const draftSettings = useResolvedChatDraft(resolvedWelcomeWorkspaceId, newChatDraft?.overrides ?? {}, adaptersReady && !session && view === "workspace");
+  // Boot the Claude harness while the first message is typed. The draft's own
+  // overrides decide eligibility before the host answers, so a switch to
+  // another harness, Auto mode, a worktree or an agent cancels at once.
+  const prewarmOverrides = newChatDraft?.overrides ?? {};
+  const prewarmTarget = prewarmOverrides.target ?? draftSettings.settings?.target;
+  const prewarmRequest: ChatPrewarmRequest | null | undefined = !draftSettings.settings ? undefined
+    : (prewarmOverrides.model?.harness ?? draftSettings.settings.model.harness) !== "claude"
+      || prewarmTarget?.kind === "agent"
+      || (prewarmOverrides.createWorktree ?? draftSettings.settings.createWorktree)
+      || newChatDraft?.autoMode || newChatDraft?.carryFromSessionId || newChatDraft?.trailCarry ? null
+    : {
+      workspaceId: resolvedWelcomeWorkspaceId,
+      overrides: prewarmOverrides,
+      expectedRevision: draftSettings.settings.revision,
+      ...(newChatDraft?.toolSelection ? { toolSelection: newChatDraft.toolSelection } : {}),
+      ...(draftSpeed ? { speed: draftSpeed } : {}),
+    };
+  const chatPrewarm = useChatPrewarm(adaptersReady && !selectedSessionId && view === "workspace" && paradigm === "single", prewarmRequest);
   // Every settled resolution is what the next new chat should start on, and it
   // carries the catalog label the pill can show before discovery lands.
   const resolvedDraftHarness = draftSettings.settings?.model.harness as Harness | undefined;
@@ -2567,6 +2586,7 @@ function AppContent() {
     message?: string,
     alreadyLocked = false,
     initialAttachments: ComposerAttachment[] = [],
+    fromDraftSurface = false,
   ): Promise<string | undefined> {
     if (!alreadyLocked) {
       if (newChatPendingRef.current) return;
@@ -2580,6 +2600,10 @@ function AppContent() {
       if (!text && initialAttachments.length === 0) return undefined;
       setBusy(true); setError(undefined);
       const latency = beginNewChat();
+      // The draft's warm harness, if any. The create uses the id only while
+      // the host still holds it; the host adopts the process only when the
+      // created chat launches exactly as it was warmed.
+      const reservedId = fromDraftSurface ? chatPrewarm.consume() : undefined;
       try {
         const overrides = draft.overrides ?? {};
         const reviewed = draftSettings.settings?.workspaceId === draft.workspaceId ? draftSettings.settings : undefined;
@@ -2592,7 +2616,7 @@ function AppContent() {
         }
         // The tool choice commits in the create, so a choice for another
         // harness or account fails here and nothing starts.
-        const result = await bridgeApi.createConfiguredChatSession({workspaceId:draft.workspaceId,overrides,expectedRevision:settings.revision,title:null,...(draft.toolSelection ? {toolSelection:draft.toolSelection} : {}),...(draft.autoMode ? {autoMode:true} : {})});
+        const result = await bridgeApi.createConfiguredChatSession({workspaceId:draft.workspaceId,overrides,expectedRevision:settings.revision,title:null,...(draft.toolSelection ? {toolSelection:draft.toolSelection} : {}),...(draft.autoMode ? {autoMode:true} : {}),...(reservedId ? {reservedId} : {})});
         markFlight(latency, "create_configured_chat");
         const created = result.session;
         // The state this render closed over is older than the awaits above,
@@ -2640,6 +2664,7 @@ function AppContent() {
         return created?.id;
       } catch (e) {
         abandonFlight(latency);
+        chatPrewarm.restore(reservedId);
         pendingWelcomeMessageRef.current = null;
         if (e instanceof TrailStartError) throw e;
         setError(errorMessage(e));
@@ -2665,6 +2690,7 @@ function AppContent() {
     draftSettings.reload();
     setNewChatDraft(draft);
     setSelectedSessionId(undefined);
+    chatPrewarm.arm();
     return undefined;
   }
 
@@ -3037,7 +3063,7 @@ function AppContent() {
           workspaces: state.workspaces,
         }),
       };
-      await submitNewChatDraft(draft, text, true, initialAttachments);
+      await submitNewChatDraft(draft, text, true, initialAttachments, true);
       return false;
     } finally {
       newChatPendingRef.current = false;
@@ -3086,6 +3112,7 @@ function AppContent() {
     setWelcomeWorkspaceId(workspaceId);
     setNewChatDraft({ workspaceId });
     setSelectedSessionId(undefined);
+    chatPrewarm.arm();
   }
 
   async function retargetWorkspace(workspaceId: string, createWorktree: boolean) {
@@ -4873,7 +4900,7 @@ function AppContent() {
         }}
         onStartChat={(text, initialAttachments) => startChatOrShortcut(text, initialAttachments)}
         harnessShortcutFailure={harnessShortcutFailure}
-        onDraftChange={() => setHarnessShortcutFailure(undefined)}
+        onDraftChange={() => { setHarnessShortcutFailure(undefined); chatPrewarm.touch(); }}
         onNewWorkspace={() => void createWorkspaceFromFolder()}
         onOpenAgents={() => setView("saved-setups")}
         onHealthChange={invalidateHealth}

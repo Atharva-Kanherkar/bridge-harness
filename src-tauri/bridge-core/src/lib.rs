@@ -76,6 +76,7 @@ pub mod capability_projection;
 pub mod chat_changes;
 pub mod chat_search;
 pub mod chat_defaults;
+pub mod chat_prewarm;
 pub mod check_runner;
 pub mod claude_adapter;
 pub mod claude_import;

@@ -537,6 +537,8 @@ typed_methods![
     (GetChatSettings, GetChatSettingsParams, ChatSessionSettings),
     (UpdateChatOptions, UpdateChatOptionsParams, ChatSessionSettings),
     (GetChatTools, GetChatToolsParams, GetChatToolsResult),
+    (PrewarmChat, PrewarmChatParams, PrewarmChatResult),
+    (CancelChatPrewarm, CancelChatPrewarmParams, CancelChatPrewarmResult),
     (UpdateChatTools, UpdateChatToolsParams, UpdateChatToolsResult),
     (GetReviewerSettings, _, ReviewerSettingsResult),
     (SaveReviewerSettings, SaveReviewerSettingsParams, ReviewerSettingsResult),

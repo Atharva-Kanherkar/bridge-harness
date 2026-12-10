@@ -454,10 +454,18 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `terminal/delete_terminal_history` and `terminal/search_terminal_history`.
 /// Additive: a 1.93 client still pairs and never asks; a 1.93 daemon refuses
 /// a 1.94 client, which needs the new methods.
+///
+/// **1.95 prewarms a new Claude chat**: `sessions/prewarm_chat` and
+/// `sessions/cancel_chat_prewarm`, and an optional `reservedId` on
+/// `sessions/create_configured_chat(_session)`. Additive: a 1.94 client pairs
+/// and never calls them; a 1.94 daemon refuses a 1.95 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: TERMINAL_HISTORY_MINOR,
+    minor: PREWARM_CHAT_MINOR,
 };
+
+/// The first minor with the chat prewarm methods.
+pub const PREWARM_CHAT_MINOR: u32 = 95;
 
 /// The first minor where closed terminals keep a reachable history.
 pub const TERMINAL_HISTORY_MINOR: u32 = 94;
@@ -1117,6 +1125,21 @@ mod tests {
     }
 
     #[test]
+    fn chat_prewarm_is_additive() {
+        let current = ProtocolVersion { major: 1, minor: PREWARM_CHAT_MINOR };
+        assert_eq!(PROTOCOL_VERSION, current);
+        assert_eq!(PREWARM_CHAT_MINOR, TERMINAL_HISTORY_MINOR + 1);
+        for minor in [TELEMETRY_POLICY_MINOR, TEAM_TELEMETRY_STATUS_MINOR, TERMINAL_HISTORY_MINOR] {
+            let before = ProtocolVersion { major: 1, minor };
+            assert!(current.accepts(before), "a 1.{minor} client pairs");
+            assert!(!before.accepts(current), "a 1.{minor} daemon refuses a 1.95 client");
+        }
+        for method in ["sessions/prewarm_chat", "sessions/cancel_chat_prewarm"] {
+            assert!(crate::MethodName::parse(method).is_some(), "{method} parses");
+        }
+    }
+
+    #[test]
     fn auto_plan_gate_is_additive() {
         let current = ProtocolVersion { major: 1, minor: AUTO_PLAN_GATE_MINOR };
         assert!(PROTOCOL_VERSION.accepts(current));
@@ -1128,7 +1151,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_sandbox_runner_is_current_minor() {
+    fn auto_sandbox_runner_is_additive() {
         let current = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_RUNNER_MINOR };
         assert!(PROTOCOL_VERSION.accepts(current));
         for minor in [FACTORY_SANDBOX_MINOR, EVERYWHERE_MINOR, AUTO_PLAN_GATE_MINOR] {
@@ -1583,7 +1606,7 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: TEAM_TELEMETRY_STATUS_MINOR };
         let history = ProtocolVersion { major: 1, minor: TERMINAL_HISTORY_MINOR };
         assert_eq!(TERMINAL_HISTORY_MINOR, TEAM_TELEMETRY_STATUS_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, history);
+        assert!(PROTOCOL_VERSION.accepts(history));
         assert!(history.accepts(before), "a 1.93 client never asks for terminal history");
         assert!(!before.accepts(history), "a 1.94 client needs terminal/list_terminal_history");
         for method in ["list_terminal_history", "reopen_terminal", "delete_terminal_history", "search_terminal_history"] {

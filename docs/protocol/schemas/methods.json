@@ -842,6 +842,20 @@
       "resultSchema": "get-chat-tools-result.json"
     },
     {
+      "command": "prewarm_chat",
+      "domain": "sessions",
+      "method": "sessions/prewarm_chat",
+      "paramsSchema": "prewarm-chat-params.json",
+      "resultSchema": "prewarm-chat-result.json"
+    },
+    {
+      "command": "cancel_chat_prewarm",
+      "domain": "sessions",
+      "method": "sessions/cancel_chat_prewarm",
+      "paramsSchema": "cancel-chat-prewarm-params.json",
+      "resultSchema": "cancel-chat-prewarm-result.json"
+    },
+    {
       "command": "update_chat_tools",
       "domain": "sessions",
       "method": "sessions/update_chat_tools",
@@ -3266,7 +3280,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 94
+    "minor": 95
   },
   "reserved": {
     "cancel": "$/cancel",

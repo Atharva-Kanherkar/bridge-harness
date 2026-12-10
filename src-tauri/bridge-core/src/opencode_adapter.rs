@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashSet,
     env,
-    io::{BufRead, Read},
+    io::BufRead,
     net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -2902,53 +2902,7 @@ fn model_strength(model: &OpenCodeModel) -> f64 {
     keyword_score + model.output_cost.unwrap_or_default().max(0.0).ln_1p()
 }
 
-pub struct ChannelReader {
-    receiver: crate::frame_queue::FrameReceiver,
-    buffer: Vec<u8>,
-    position: usize,
-}
-
-impl ChannelReader {
-    fn new(receiver: crate::frame_queue::FrameReceiver) -> Self {
-        Self {
-            receiver,
-            buffer: Vec::new(),
-            position: 0,
-        }
-    }
-}
-
-impl Read for ChannelReader {
-    fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
-        let available = self.fill_buf()?;
-        let count = available.len().min(output.len());
-        output[..count].copy_from_slice(&available[..count]);
-        self.consume(count);
-        Ok(count)
-    }
-}
-
-impl BufRead for ChannelReader {
-    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
-        if self.position >= self.buffer.len() {
-            match self.receiver.recv() {
-                Ok(next) => {
-                    self.buffer = next.into_bytes();
-                    self.position = 0;
-                }
-                Err(_) => {
-                    self.buffer.clear();
-                    self.position = 0;
-                }
-            }
-        }
-        Ok(&self.buffer[self.position..])
-    }
-
-    fn consume(&mut self, amount: usize) {
-        self.position = (self.position + amount).min(self.buffer.len());
-    }
-}
+pub use crate::adapters::ChannelReader;
 
 /// Whether OpenCode's own auth store (`auth.json` in its XDG data directory —
 /// `$XDG_DATA_HOME/opencode`, falling back to `~/.local/share/opencode`) has
