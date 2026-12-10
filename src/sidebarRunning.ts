@@ -31,6 +31,8 @@ export type RunningChat = {
   workers: number;
   /** Of those, the ones waiting on the person. */
   workersWaiting: number;
+  /** Background tasks the chat's agent left running past its turn. */
+  background: number;
   /** The chat itself is waiting on the person. */
   needsYou: boolean;
   /** The step in flight, in the transcript's own words. Null when there is none. */
@@ -53,14 +55,20 @@ export type RunningInput = {
   now: number;
 };
 
-/** Every chat with a turn or a worker in flight, the newest run first. */
+/** "1 task in background", "3 tasks in background". */
+export function backgroundLabel(count: number): string {
+  return `${count} ${count === 1 ? "task" : "tasks"} in background`;
+}
+
+/** Every chat with a turn, a worker or a background task in flight, the newest run first. */
 export function runningChats({ chats, liveAgents, sessions, sending, events = [], seen, now }: RunningInput): RunningChat[] {
   const byId = sessions ? new Map(sessions.map(session => [session.id, session])) : undefined;
   const rows: RunningChat[] = [];
   for (const chat of chats) {
     const turn = turnInFlight(chat, sending?.has(chat.id) ?? false);
     const live = liveAgents?.get(chat.id) ?? [];
-    if (!turn && live.length === 0) continue;
+    const background = chat.backgroundTasks ?? 0;
+    if (!turn && live.length === 0 && background === 0) continue;
     const workers = live.map(id => byId?.get(id)).filter((worker): worker is Session => !!worker);
     const own = turn ? sessionEvents(events, chat.id) : [];
     const known = seen?.get(chat.id);
@@ -72,6 +80,7 @@ export function runningChats({ chats, liveAgents, sessions, sending, events = []
       since,
       turn,
       workers: live.length,
+      background,
       workersWaiting: workers.filter(worker => worker.status === "waiting").length,
       needsYou: chat.status === "waiting",
       action: turn ? liveAction(own) : null,
@@ -87,7 +96,7 @@ export function rememberRunning(rows: readonly RunningChat[]): Map<string, numbe
 
 export type RunningDetail = { text: string; tone: "live" | "needsYou" };
 
-/** The row's second line after the timer: who needs the person, else the step, else the workers. */
+/** The row's second line after the timer: who needs the person, else the step, else the workers, else the background work. */
 export function runningDetail(row: RunningChat): RunningDetail {
   if (row.needsYou) return { text: "Needs you", tone: "needsYou" };
   if (row.workersWaiting > 0) {
@@ -95,6 +104,7 @@ export function runningDetail(row: RunningChat): RunningDetail {
   }
   if (row.action) return { text: row.action, tone: "live" };
   if (row.workers > 0) return { text: `${row.workers} ${row.workers === 1 ? "worker" : "workers"} working`, tone: "live" };
+  if (!row.turn && row.background > 0) return { text: backgroundLabel(row.background), tone: "live" };
   return { text: "Working", tone: "live" };
 }
 
