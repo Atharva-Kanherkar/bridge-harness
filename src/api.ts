@@ -5581,7 +5581,7 @@ const mockGithubCheckout = (_workspaceId: string, number: number): GithubCheckou
 
 const mockGithubPullRequests = (workspaceId: string): GithubPullRequestsResult => (simulateMockCiFinished(workspaceId), {
   pullRequests: [
-    { number: 341, title: "Render the native GitHub read surface", state: "open", isDraft: false, author: { login: "atharva" }, headBranch: "feat/github-read-surface", reviewDecision: "reviewRequired", mergeability: "mergeable", mergeStateStatus: "CLEAN", checks: { total: 3, queued: 0, inProgress: 1, passed: 2, failed: 0, skipped: 0, cancelled: 0 }, url: "https://github.com/Atharva-Kanherkar/bridge-harness/pull/341" },
+    { number: 341, title: "Render the native GitHub read surface", state: "open", isDraft: false, author: { login: "atharva" }, headBranch: "feat/github-read-surface", reviewDecision: "reviewRequired", mergeability: "mergeable", mergeStateStatus: "BLOCKED", checks: { total: 3, queued: 0, inProgress: 1, passed: 2, failed: 0, skipped: 0, cancelled: 0 }, url: "https://github.com/Atharva-Kanherkar/bridge-harness/pull/341" },
     { number: 340, title: "Add the deterministic gh reader", state: "open", isDraft: false, author: { login: "bridge" }, headBranch: "feat/github-surface-core", reviewDecision: "approved", mergeability: "conflicting", mergeStateStatus: "DIRTY", checks: { total: 3, queued: 0, inProgress: 1, passed: 1, failed: 1, skipped: 0, cancelled: 0 }, url: "https://github.com/Atharva-Kanherkar/bridge-harness/pull/340" },
   ],
 });
@@ -5657,7 +5657,7 @@ async function mockGithubAttachPr(sessionId: string, reference: string): Promise
   for (const listener of sessionPrListeners) listener({ sessionId });
   return { attached: true, message: `Attached PR #${number}.`, pullRequest: mockChatPrView(entry) };
 }
-const mockGithubMergeConfig = (): GithubMergeConfigResult => ({ strategies: { merge: true, squash: true, rebase: false }, defaultStrategy: "squash" });
+const mockGithubMergeConfig = (): GithubMergeConfigResult => ({ strategies: { merge: true, squash: true, rebase: false }, defaultStrategy: "squash", viewerCanBypass: true });
 // Browser-mode writes land in these so `bun run dev` shows a reply appearing
 // and a conversation resolving without GitHub.
 const mockPostedComments: string[] = [];
@@ -5887,6 +5887,7 @@ const mockGithubAct = (action: GithubAction): GithubActResult => {
   else if (action.kind === "resolveThread") mockThreadResolved.set(action.threadId, action.resolved);
   else if (action.kind === "reply") mockThreadReplies.set(action.commentId, [...(mockThreadReplies.get(action.commentId) ?? []), action.body]);
   else if (action.kind === "reviewComment") mockLineThreads.push({ path: action.path, line: action.line, body: action.body });
+  if (action.kind === "merge" && action.admin) return { executed: true, message: `Merge requested for PR #${action.number} (${action.strategy}), bypassing branch rules.` };
   return { executed: true, message: `Ran ${action.kind}.` };
 };
 const mockGithubReview = (number: number, harness: string): GithubReviewResult =>

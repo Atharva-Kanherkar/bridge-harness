@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
 import { forgetSurfaces, rememberSurface, surfaceSnapshot } from "../githubSurfaceCache";
 import { GitHubPane } from "./GitHubPane";
-import type { GithubPullRequestResult, GithubStatusResult } from "../protocol/generated/protocol";
+import type { GithubPullRequestResult, GithubStatusResult, PullRequestSummary } from "../protocol/generated/protocol";
 import type { GithubLinkView } from "../githubLinks";
 
 let root: Root | undefined;
@@ -960,6 +960,134 @@ describe("GitHubPane", () => {
     expect((document.querySelector<HTMLInputElement>('input[aria-label="Commit message"]')!).value).toBe("Safe GitHub surface (#1)");
     // The refusal tints the box and shows the reason inline, not a dialog.
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  describe("admin bypass", () => {
+    const BYPASS = 'Merge without waiting for requirements to be met (bypass rules)';
+    const bypassBox = () => document.querySelector<HTMLElement>(`[role="checkbox"][aria-label="${BYPASS}"]`);
+    const blocked: Partial<PullRequestSummary> = { reviewDecision: "reviewRequired", mergeStateStatus: "BLOCKED" };
+    const mockBlocked = (over: Partial<PullRequestSummary> = blocked) => {
+      mockReads();
+      vi.spyOn(bridgeApi, "githubPullRequests").mockResolvedValue({ pullRequests: [{ ...summary, ...over }] });
+      vi.spyOn(bridgeApi, "githubPullRequest").mockResolvedValue({ ...detail, pullRequest: { ...detail.pullRequest, summary: { ...summary, ...over } } });
+    };
+    const config = (viewerCanBypass: boolean) => vi.spyOn(bridgeApi, "githubMergeConfig").mockResolvedValue({
+      defaultStrategy: "squash" as const,
+      strategies: { merge: true, squash: true, rebase: false },
+      viewerCanBypass,
+    });
+    const openConfirm = async () => {
+      await mount();
+      await click(buttonByText("Safe GitHub surface"));
+      await click(buttonByText("Squash and merge"));
+      expect(document.body.querySelector("[data-merge-go]")).toBeTruthy();
+    };
+
+    it("is hidden from a viewer without admin rights, even on a blocked pull request", async () => {
+      mockBlocked();
+      config(false);
+      await openConfirm();
+      expect(bypassBox()).toBeNull();
+      expect(document.body.textContent).not.toContain(BYPASS);
+    });
+
+    it("is hidden from an admin when nothing blocks the merge", async () => {
+      mockReads();
+      config(true);
+      await openConfirm();
+      expect(bypassBox()).toBeNull();
+    });
+
+    it("is hidden on a conflicting branch, which bypass cannot fix", async () => {
+      mockBlocked({ ...blocked, mergeability: "conflicting", mergeStateStatus: "DIRTY" });
+      config(true);
+      await openConfirm();
+      expect(bypassBox()).toBeNull();
+    });
+
+    it("lets an admin bypass a blocked merge and sends admin with the merge", async () => {
+      mockBlocked();
+      config(true);
+      const action = vi.spyOn(bridgeApi, "githubAct").mockResolvedValue({ executed: true, message: "Merge requested for PR #1 (squash), bypassing branch rules." });
+      await openConfirm();
+      const box = bypassBox()!;
+      expect(box).toBeTruthy();
+      expect(box.getAttribute("aria-checked")).toBe("false");
+      const go = () => document.querySelector<HTMLButtonElement>("button[data-merge-go]")!;
+      expect(go().textContent).toContain("Confirm Squash and merge");
+
+      await click(box as HTMLButtonElement);
+      expect(bypassBox()!.getAttribute("aria-checked")).toBe("true");
+      expect(go().textContent).toContain("Bypass rules and squash");
+      expect(document.body.textContent).toContain("bypassing the branch rules");
+      expect(action).not.toHaveBeenCalled();
+
+      await click(go());
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(action).toHaveBeenCalledWith("w", {
+        kind: "merge", number: 1, strategy: "squash", subject: "Safe GitHub surface (#1)", body: undefined, deleteBranch: undefined, admin: true,
+      });
+      expect(document.body.textContent).toContain("rules bypassed");
+    });
+
+    it("starts unchecked again after Cancel", async () => {
+      mockBlocked();
+      config(true);
+      await openConfirm();
+      await click(bypassBox() as HTMLButtonElement);
+      expect(bypassBox()!.getAttribute("aria-checked")).toBe("true");
+      await click(exactButton("Cancel"));
+      await click(buttonByText("Squash and merge"));
+      expect(bypassBox()!.getAttribute("aria-checked")).toBe("false");
+    });
+
+    it("offers admin rights after GitHub refuses a merge for its rules", async () => {
+      mockReads();
+      config(true);
+      const action = vi.spyOn(bridgeApi, "githubAct")
+        .mockRejectedValueOnce(new Error("GraphQL: Branch protections: at least 1 approving review is required (mergePullRequest)"))
+        .mockResolvedValue({ executed: true, message: "Merged." });
+      await openConfirm();
+      // A clean pull request offers no bypass until GitHub refuses it.
+      expect(bypassBox()).toBeNull();
+      await click(document.querySelector("button[data-merge-go]") as HTMLButtonElement);
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(action.mock.calls[0][1]).toMatchObject({ admin: undefined });
+      expect(document.body.textContent).toContain("GitHub refused the merge.");
+
+      const retry = buttonByText("Merge with admin rights");
+      expect(retry).toBeTruthy();
+      await click(retry);
+      // The retry only checks the box: merging still takes the confirm click.
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(bypassBox()!.getAttribute("aria-checked")).toBe("true");
+      expect(buttonByText("Merge with admin rights")).toBeUndefined();
+
+      await click(document.querySelector("button[data-merge-go]") as HTMLButtonElement);
+      expect(action).toHaveBeenCalledTimes(2);
+      expect(action.mock.calls[1][1]).toMatchObject({ kind: "merge", admin: true });
+    });
+
+    it("shows a non-admin the refusal without the admin retry", async () => {
+      mockReads();
+      config(false);
+      vi.spyOn(bridgeApi, "githubAct").mockRejectedValue(new Error("GraphQL: Branch protections: at least 1 approving review is required (mergePullRequest)"));
+      await openConfirm();
+      await click(document.querySelector("button[data-merge-go]") as HTMLButtonElement);
+      expect(document.body.textContent).toContain("GitHub refused the merge.");
+      expect(buttonByText("Merge with admin rights")).toBeUndefined();
+      expect(bypassBox()).toBeNull();
+    });
+
+    it("does not offer admin rights for a refusal that is not about branch rules", async () => {
+      mockReads();
+      config(true);
+      vi.spyOn(bridgeApi, "githubAct").mockRejectedValue(new Error("GraphQL: Pull Request is not mergeable (mergePullRequest)"));
+      await openConfirm();
+      await click(document.querySelector("button[data-merge-go]") as HTMLButtonElement);
+      expect(document.body.textContent).toContain("GitHub refused the merge.");
+      expect(buttonByText("Merge with admin rights")).toBeUndefined();
+    });
   });
 
   it("offers only the strategies the repository allows", async () => {
