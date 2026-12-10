@@ -530,10 +530,10 @@ function TerminalRow({ record, title, indent, now, chatTitle, snippet, onOpen }:
       <RowButton size="bare" tone="selection" onClick={onOpen} data-terminal-row={record.terminalId} data-terminal-state={state} className="w-full">
         <span className={cn("flex min-h-8 w-full min-w-0 items-center gap-2 py-1 pr-2", TERMINAL_INDENT[indent])}>
         {record.agentId
-          ? <HarnessMark harness={record.agentId} size={12} className={cn("shrink-0", closed ? "text-faint" : "text-muted-foreground")} />
-          : <TerminalSquare size={12} strokeWidth={1.6} className={cn("shrink-0", closed ? "text-faint" : "text-muted-foreground")} aria-hidden="true" />}
+          ? <HarnessMark harness={record.agentId} size={12} className={cn("shrink-0", closed ? "text-muted-foreground/60" : "text-muted-foreground")} />
+          : <TerminalSquare size={12} strokeWidth={1.6} className={cn("shrink-0", closed ? "text-muted-foreground/60" : "text-muted-foreground")} aria-hidden="true" />}
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className={cn("truncate text-meta", closed ? "text-faint" : "text-muted-foreground")}>{title}</span>
+          <span className={cn("truncate text-meta", closed ? "text-muted-foreground/60" : "text-muted-foreground")}>{title}</span>
           {snippet && <span className="truncate font-mono text-caption text-faint">{snippet}</span>}
         </span>
         {running && <span className="size-1.5 shrink-0 rounded-full bg-success" aria-label="Running" />}
@@ -564,7 +564,7 @@ function ProjectTerminalRows({ project, terminals, branch, open, now, chatTitle,
         now={now} chatTitle={record.chatId ? chatTitle(record.chatId) : undefined} onOpen={() => onOpen(record)} />)}
       {total > 0 && <>
         <RowButton size="sm" tone="muted" onClick={onToggle} aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} terminals of ${project}`}>
-          <span className="flex min-w-0 flex-1 items-center gap-1 pl-7">
+          <span className="flex min-w-0 flex-1 items-center gap-1 pr-0.5 pl-7">
             <ChevronRight size={11} strokeWidth={1.7} className={cn("shrink-0 transition-transform", open && "rotate-90")} aria-hidden="true" />
             <TerminalSquare size={12} strokeWidth={1.6} className="shrink-0" aria-hidden="true" />
             <span className="truncate">Terminals</span>

@@ -101,7 +101,9 @@ it("F2 lists agent terminals as rows and folds plain shells into one Terminals r
   expect(open.textContent).toContain("bun run dev · fix-plain-browser");
   expect(open.querySelector('[aria-label="Running"]')).not.toBeNull();
   expect(closed.dataset.terminalState).toBe("closed");
-  expect(closed.querySelector(".text-faint")).not.toBeNull();
+  const dimmed = (row: HTMLElement) => row.querySelector(".truncate")!.classList.contains("text-muted-foreground/60");
+  expect(dimmed(closed)).toBe(true);
+  expect(dimmed(open)).toBe(false);
 });
 
 it("F3 gives a project with terminals and no chats its own group", () => {
