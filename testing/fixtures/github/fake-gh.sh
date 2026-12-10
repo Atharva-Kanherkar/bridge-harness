@@ -61,6 +61,8 @@ if [ "$1 $2" = "pr checks" ]; then
 fi
 if [ "$1 $2" = "api graphql" ]; then cat "$fixtures/review-threads.json"; exit 0; fi
 if [ "$1 $2" = "pr merge" ]; then
+    # Branch protection refuses a plain merge; an admin merge bypasses it.
+    case " $* " in *" --admin "*) exit 0 ;; esac
     if [ -f "$root/pr-merge-blocked" ]; then
         echo 'GraphQL: Branch protections: at least 1 approving review is required (mergePullRequest)' >&2
         exit 1
@@ -125,6 +127,12 @@ if [ "$1 $2" = "api user" ]; then
 fi
 if [ "$1" = "api" ]; then
     case "$4" in repos/*/pulls/*/files*) cat "$fixtures/pr-files.json"; exit 0 ;; esac
-    case "$2" in repos/*) cat "$fixtures/repos-settings.json"; exit 0 ;; esac
+    case "$2" in repos/*)
+        if [ -f "$root/no-admin" ]; then
+            printf '%s\n' '{"allow_merge_commit":true,"allow_squash_merge":true,"allow_rebase_merge":false,"permissions":{"admin":false,"push":true,"pull":true}}'
+            exit 0
+        fi
+        cat "$fixtures/repos-settings.json"; exit 0 ;;
+    esac
 fi
 exit 2

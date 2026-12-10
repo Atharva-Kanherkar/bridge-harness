@@ -9,6 +9,13 @@
         {
           "additionalProperties": false,
           "properties": {
+            "admin": {
+              "description": "Merge with administrator rights, bypassing branch rules (`gh pr merge --admin`). Added in protocol 1.96.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "body": {
               "description": "The commit body; `gh`'s default when absent.",
               "type": [

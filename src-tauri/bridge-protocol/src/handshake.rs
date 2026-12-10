@@ -459,10 +459,20 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `sessions/cancel_chat_prewarm`, and an optional `reservedId` on
 /// `sessions/create_configured_chat(_session)`. Additive: a 1.94 client pairs
 /// and never calls them; a 1.94 daemon refuses a 1.95 client.
+///
+/// **1.96 lets a repository admin merge past branch rules**: optional `admin`
+/// on the `merge` GitHub action (`gh pr merge --admin`) and `viewerCanBypass`
+/// on `github/github_merge_config`. Additive: a 1.95 client still pairs and
+/// never sends `admin`; a 1.95 daemon refuses a 1.96 client, because its
+/// `GithubAction` denies the unknown field and every admin merge would fail at
+/// decode instead of at the handshake.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: PREWARM_CHAT_MINOR,
+    minor: GITHUB_ADMIN_MERGE_MINOR,
 };
+
+/// The first minor where a merge may bypass branch rules with admin rights.
+pub const GITHUB_ADMIN_MERGE_MINOR: u32 = 96;
 
 /// The first minor with the chat prewarm methods.
 pub const PREWARM_CHAT_MINOR: u32 = 95;
@@ -1127,7 +1137,7 @@ mod tests {
     #[test]
     fn chat_prewarm_is_additive() {
         let current = ProtocolVersion { major: 1, minor: PREWARM_CHAT_MINOR };
-        assert_eq!(PROTOCOL_VERSION, current);
+        assert!(PROTOCOL_VERSION.accepts(current));
         assert_eq!(PREWARM_CHAT_MINOR, TERMINAL_HISTORY_MINOR + 1);
         for minor in [TELEMETRY_POLICY_MINOR, TEAM_TELEMETRY_STATUS_MINOR, TERMINAL_HISTORY_MINOR] {
             let before = ProtocolVersion { major: 1, minor };
@@ -1612,5 +1622,15 @@ mod tests {
         for method in ["list_terminal_history", "reopen_terminal", "delete_terminal_history", "search_terminal_history"] {
             assert!(MethodName::parse(&format!("terminal/{method}")).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn github_admin_merge_is_additive_over_1_95() {
+        let before = ProtocolVersion { major: 1, minor: PREWARM_CHAT_MINOR };
+        let admin = ProtocolVersion { major: 1, minor: GITHUB_ADMIN_MERGE_MINOR };
+        assert_eq!(GITHUB_ADMIN_MERGE_MINOR, PREWARM_CHAT_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, admin);
+        assert!(admin.accepts(before), "a 1.95 client never sends admin and ignores viewerCanBypass");
+        assert!(!before.accepts(admin), "a 1.96 client may send admin, which a 1.95 daemon refuses at decode");
     }
 }

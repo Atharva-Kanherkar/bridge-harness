@@ -36,6 +36,11 @@
     },
     "strategies": {
       "$ref": "#/definitions/MergeStrategies"
+    },
+    "viewerCanBypass": {
+      "default": false,
+      "description": "The viewer administers the repository, so a merge may bypass its branch rules (`admin` on the merge action). GitHub can still refuse.",
+      "type": "boolean"
     }
   },
   "required": [
