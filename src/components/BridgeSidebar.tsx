@@ -30,7 +30,7 @@ import { CHAT_SEARCH_MIN_CHARS, enterAction, useChatSearch } from "../chatSearch
 import { SIDEBAR_CHAT_DRAG } from "./missionControl/drag";
 import { SidebarRunning } from "./SidebarRunning";
 import type { TerminalRecord, TerminalSearchHit } from "../terminal/types";
-import { groupTerminals, isClosedTerminal, terminalActivity, terminalTitle, useTerminalSearch, type ProjectTerminals } from "../terminal/history";
+import { groupAgentTerminals, isClosedTerminal, terminalActivity, terminalTitle, useTerminalSearch } from "../terminal/history";
 import { rememberRunning, runningChats } from "../sidebarRunning";
 import {
   GROUP_ROW_CAP,
@@ -510,7 +510,7 @@ function ChatNoticeLevel({ chatId }: { chatId: string }) {
 
 /** One terminal in the rail: its icon, title, whether it runs, and when it
  *  last moved. A closed terminal is dimmed; opening it reopens it. */
-const TERMINAL_INDENT = { top: "pl-2", project: "pl-7", folded: "pl-10" } as const;
+const TERMINAL_INDENT = { top: "pl-2", project: "pl-7" } as const;
 
 function TerminalRow({ record, title, indent, now, chatTitle, snippet, onOpen }: {
   record: TerminalRecord;
@@ -544,36 +544,20 @@ function TerminalRow({ record, title, indent, now, chatTitle, snippet, onOpen }:
   );
 }
 
-/** A project's terminals under its chats: agent CLIs as rows of their own,
- *  plain shells (and every closed terminal) folded into one row. */
-function ProjectTerminalRows({ project, terminals, branch, open, now, chatTitle, onToggle, onOpen }: {
+/** A project's coding-agent terminals under its chats, one row each. Plain
+ *  shells stay out of the rail. */
+function ProjectTerminalRows({ project, terminals, branch, now, chatTitle, onOpen }: {
   project: string;
-  terminals: ProjectTerminals;
+  terminals: TerminalRecord[];
   branch?: string | null;
-  open: boolean;
   now: number;
   chatTitle: (chatId: string) => string | undefined;
-  onToggle: () => void;
   onOpen: (record: TerminalRecord) => void;
 }) {
-  const total = terminals.shells.length;
-  const summary = terminals.open > 0 ? `${terminals.open} open` : `${total} closed`;
   return (
     <div className="flex flex-col gap-0.5" data-terminals-of={project}>
-      {terminals.agents.map(record => <TerminalRow key={record.terminalId} record={record} title={terminalTitle(record, branch)} indent="project"
+      {terminals.map(record => <TerminalRow key={record.terminalId} record={record} title={terminalTitle(record, branch)} indent="project"
         now={now} chatTitle={record.chatId ? chatTitle(record.chatId) : undefined} onOpen={() => onOpen(record)} />)}
-      {total > 0 && <>
-        <RowButton size="sm" tone="muted" onClick={onToggle} aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} terminals of ${project}`}>
-          <span className="flex min-w-0 flex-1 items-center gap-1 pr-0.5 pl-7">
-            <ChevronRight size={11} strokeWidth={1.7} className={cn("shrink-0 transition-transform", open && "rotate-90")} aria-hidden="true" />
-            <TerminalSquare size={12} strokeWidth={1.6} className="shrink-0" aria-hidden="true" />
-            <span className="truncate">Terminals</span>
-            <span className="ml-auto shrink-0 tabular-nums text-faint">{summary}</span>
-          </span>
-        </RowButton>
-        {open && terminals.shells.map(record => <TerminalRow key={record.terminalId} record={record} title={terminalTitle(record, branch)} indent="folded"
-          now={now} chatTitle={record.chatId ? chatTitle(record.chatId) : undefined} onOpen={() => onOpen(record)} />)}
-      </>}
     </div>
   );
 }
@@ -884,8 +868,6 @@ export function BridgeSidebar({
   });
   const toggleSubagents = useCallback((chatId: string) => setOpenSubagents(current => toggleKey(current, chatId)), []);
   /** Projects whose Terminals row is unfolded; folded by default. */
-  const [openTerminals, setOpenTerminals] = useState<Set<string>>(new Set());
-  const toggleTerminals = useCallback((key: string) => setOpenTerminals(current => toggleKey(current, key)), []);
   // Day headers are relative, so a rail left open past midnight would keep
   // calling yesterday's chats "Today" until the list next changed.
   const now = useNow(60_000);
@@ -1045,10 +1027,10 @@ export function BridgeSidebar({
     () => filterChats(chats, { query, status: view.status, agent: view.agent, workspaceTitle, liveAgents }),
     [chats, query, view.status, view.agent, workspaceTitle, liveAgents],
   );
-  // Terminals ride along only when the rail is grouped by project: a
-  // terminal has a project, not a date bucket or a chat status.
+  // Coding-agent terminals ride along only when the rail is grouped by
+  // project: a terminal has a project, not a date bucket or a chat status.
   const showTerminals = view.groupBy === "project" && view.terminals && !!onOpenTerminal;
-  const terminalGroups = useMemo(() => groupTerminals(showTerminals ? terminals ?? [] : []), [showTerminals, terminals]);
+  const terminalGroups = useMemo(() => groupAgentTerminals(showTerminals ? terminals ?? [] : []), [showTerminals, terminals]);
   const narrowed = view.status !== "all" || view.agent !== "all";
   const groups = useMemo(() => {
     const grouped = groupChats(visible, { groupBy: view.groupBy, sortBy: view.sortBy, workspaces, now, liveAgents });
@@ -1065,7 +1047,8 @@ export function BridgeSidebar({
   const branchOf = useMemo(() => new Map(workspaces.map(workspace => [workspace.id, workspace.branch])), [workspaces]);
   const openTerminal = useCallback((record: TerminalRecord) => onOpenTerminal?.(record.workspaceId, record.terminalId), [onOpenTerminal]);
   const terminalChatTitle = useCallback((chatId: string) => { const chat = chatsById.get(chatId); return chat ? chatName(chat) : undefined; }, [chatsById]);
-  const terminalHits = useTerminalSearch(query, searchOpen && view.terminals && !!onOpenTerminal);
+  const searchHits = useTerminalSearch(query, searchOpen && view.terminals && !!onOpenTerminal);
+  const terminalHits = useMemo(() => searchHits.filter(hit => hit.record.agentId), [searchHits]);
   // Every chat with a turn or a worker in flight, whatever the filters say.
   // The clocks carry from pass to pass, so a run whose start the live buffer
   // has since dropped keeps the time it had rather than starting over.
@@ -1300,7 +1283,7 @@ export function BridgeSidebar({
                 {group.label && (
                   <GroupLabel
                     label={group.label}
-                    count={group.chats.length + (projectTerminals?.agents.length ?? 0)}
+                    count={group.chats.length + (projectTerminals?.length ?? 0)}
                     folded={folded}
                     active={group.chats.some(chat => chat.id === activeSessionId)}
                     action={isProjectGroup && (onNewChatInProject || onArchiveProject) && (
@@ -1368,10 +1351,8 @@ export function BridgeSidebar({
                   project={group.label}
                   terminals={projectTerminals}
                   branch={branchOf.get(group.key)}
-                  open={openTerminals.has(group.key)}
                   now={now}
                   chatTitle={terminalChatTitle}
-                  onToggle={() => toggleTerminals(group.key)}
                   onOpen={openTerminal}
                 />}
               </div>

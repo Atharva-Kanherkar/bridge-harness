@@ -29,12 +29,14 @@ const records: TerminalRecord[] = [
   terminal("t1", { command: "bun run dev", lastActiveAt: new Date(Date.now() - 1_000).toISOString() }),
   terminal("t2", { command: "npm test", status: "closed", closedAt: new Date().toISOString(), lastActiveAt: new Date().toISOString(), chatId: "chat-a" }),
   terminal("agent", { agentId: "claude", title: "claude", chatId: "chat-a" }),
-  terminal("lonely", { workspaceId: "ws-2", command: "make" }),
+  terminal("agent-old", { agentId: "codex", title: "codex", status: "closed", closedAt: new Date().toISOString(), lastActiveAt: new Date().toISOString() }),
+  terminal("lonely", { workspaceId: "ws-2", agentId: "claude", title: "claude" }),
+  terminal("shell-only", { workspaceId: "ws-3", command: "make" }),
 ];
 
 const props = (overrides: Partial<BridgeSidebarProps> = {}): BridgeSidebarProps => ({
   chats: [session("chat-a", { title: "Fix plain browser" })],
-  workspaces: [workspace("ws-1", "harness", "fix-plain-browser"), workspace("ws-2", "leadbridge")],
+  workspaces: [workspace("ws-1", "harness", "fix-plain-browser"), workspace("ws-2", "leadbridge"), workspace("ws-3", "scratchpad")],
   activeSessionId: undefined,
   settingsActive: false,
   accountName: "me",
@@ -82,46 +84,36 @@ function mount(overrides: Partial<BridgeSidebarProps> = {}) {
 }
 const rows = () => [...container.querySelectorAll<HTMLElement>("[data-terminal-row]")];
 const rowIds = () => rows().map(row => row.dataset.terminalRow);
-const foldOf = (project: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="Show terminals of ${project}"], button[aria-label="Hide terminals of ${project}"]`);
 const click = (element: Element) => act(() => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
 
-it("F2 lists agent terminals as rows and folds plain shells into one Terminals row", () => {
+it("F2 lists only coding-agent terminals, open before closed, and never plain shells", () => {
   mount();
-  // Folded: only the live agent terminal shows.
-  expect(rowIds()).toEqual(["agent"]);
-  const agent = rows()[0];
-  expect(agent.textContent).toContain("Claude Code");
-  const fold = foldOf("harness")!;
-  expect(fold.getAttribute("aria-expanded")).toBe("false");
-  expect(fold.textContent).toContain("1 open");
-  click(fold);
-  // Running shells first, then closed ones, dimmed.
-  expect(rowIds()).toEqual(["agent", "t1", "t2"]);
-  const [, open, closed] = rows();
-  expect(open.textContent).toContain("bun run dev · fix-plain-browser");
+  expect(rowIds()).toEqual(["agent", "agent-old", "lonely"]);
+  const [open, closed] = rows();
+  expect(open.textContent).toContain("Claude Code");
   expect(open.querySelector('[aria-label="Running"]')).not.toBeNull();
   expect(closed.dataset.terminalState).toBe("closed");
   const dimmed = (row: HTMLElement) => row.querySelector(".truncate")!.classList.contains("text-muted-foreground/60");
   expect(dimmed(closed)).toBe(true);
   expect(dimmed(open)).toBe(false);
+  expect(container.textContent).not.toContain("bun run dev");
+  expect(container.textContent).not.toContain("npm test");
+  expect(container.querySelector('[aria-label^="Show terminals of"]')).toBeNull();
 });
 
-it("F3 gives a project with terminals and no chats its own group", () => {
+it("F3 gives a project with agent terminals and no chats its own group, but not one with only shells", () => {
   mount();
   expect(container.textContent).toContain("leadbridge");
-  const fold = foldOf("leadbridge")!;
-  click(fold);
-  expect(rowIds()).toContain("lonely");
+  expect(container.textContent).not.toContain("scratchpad");
 });
 
-it("F4 hides every terminal when Show terminals is off, and remembers it", () => {
+it("F4 hides every terminal when Show agent terminals is off, and remembers it", () => {
   mount();
   click(container.querySelector('button[aria-label="Filter and group chats"]')!);
-  const toggle = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitemcheckbox"]')].find(b => b.textContent?.includes("Show terminals"))!;
+  const toggle = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitemcheckbox"]')].find(b => b.textContent?.includes("Show agent terminals"))!;
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   click(toggle);
   expect(rows()).toHaveLength(0);
-  expect(foldOf("harness")).toBeNull();
   expect(container.textContent).not.toContain("leadbridge");
   expect(JSON.parse(store.get(CHAT_VIEW_KEY)!).terminals).toBe(false);
 });
@@ -129,7 +121,7 @@ it("F4 hides every terminal when Show terminals is off, and remembers it", () =>
 it("F4 reads an old stored view without the field as on", () => {
   store.set(CHAT_VIEW_KEY, JSON.stringify({ status: "all", agent: "all", groupBy: "project", sortBy: "recency" }));
   mount();
-  expect(rowIds()).toEqual(["agent"]);
+  expect(rowIds()).toEqual(["agent", "agent-old", "lonely"]);
 });
 
 it("F4 shows no terminals unless the rail is grouped by project", () => {
@@ -143,9 +135,8 @@ it("F5 opens a terminal row through the host, closed ones included", () => {
   mount({ onOpenTerminal });
   click(rows()[0]);
   expect(onOpenTerminal).toHaveBeenLastCalledWith("ws-1", "agent");
-  click(foldOf("harness")!);
-  click(rows().find(row => row.dataset.terminalRow === "t2")!);
-  expect(onOpenTerminal).toHaveBeenLastCalledWith("ws-1", "t2");
+  click(rows().find(row => row.dataset.terminalRow === "agent-old")!);
+  expect(onOpenTerminal).toHaveBeenLastCalledWith("ws-1", "agent-old");
 });
 
 it("F5 lists no terminals when the host cannot open them", () => {
@@ -153,17 +144,19 @@ it("F5 lists no terminals when the host cannot open them", () => {
   expect(rows()).toHaveLength(0);
 });
 
-it("F11 search shows matching terminals and opens one", async () => {
+it("F11 search shows matching agent terminals, not shells, and opens one", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
-    mockSeedTerminal(terminal("t9", { command: "cargo test bridge_history" }));
+    mockSeedTerminal(terminal("t9", { agentId: "claude", title: "bridge_history review" }));
+    mockSeedTerminal(terminal("s9", { command: "cargo test bridge_history" }));
     const onOpenTerminal = vi.fn();
     mount({ onOpenTerminal, searchRequest: { query: "bridge_history", nonce: 1 } });
     await act(async () => { await vi.advanceTimersByTimeAsync(400); });
     const results = container.querySelector('[aria-label="Matching terminals"]')!;
     expect(results).not.toBeNull();
+    expect(results.querySelector('[data-terminal-row="s9"]')).toBeNull();
     const hit = results.querySelector<HTMLElement>('[data-terminal-row="t9"]')!;
-    expect(hit.textContent).toContain("cargo test bridge_history · harness");
+    expect(hit.textContent).toContain("bridge_history review · harness");
     click(hit);
     expect(onOpenTerminal).toHaveBeenCalledWith("ws-1", "t9");
   } finally { vi.useRealTimers(); }

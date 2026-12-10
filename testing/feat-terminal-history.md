@@ -77,12 +77,14 @@ gains optional `chatId`; new methods `terminal/list_terminal_history`,
 - [ ] F1 `terminalTitle(record, branch)`: a renamed terminal keeps its name; a
   plain shell with a command shows `command · branch`; an agent terminal shows
   its agent label; a shell with neither shows "Shell".
-- [ ] F2 Sidebar, grouped by project: a project with terminals shows agent
-  terminal rows and one "Terminals" row with the shell count; it is folded by
-  default; unfolding lists running shells first, then closed ones dimmed,
-  each with its age.
-- [ ] F3 A workspace with terminals but no chats still gets a project group.
-- [ ] F4 Filter menu "Show terminals" off hides every terminal row and the
+- [ ] F2 Sidebar, grouped by project: a project lists its coding-agent
+  terminals (Claude, Codex, ...) as rows under its chats, running and ended
+  first, then closed ones dimmed, each with its age. Plain shells never show
+  in the sidebar; they stay in Agent Fleet, Recently closed and Archived
+  chats.
+- [ ] F3 A workspace with agent terminals but no chats still gets a project
+  group; one with only plain shells does not.
+- [ ] F4 Filter menu "Show agent terminals" off hides every terminal row and the
   terminal-only groups; the choice persists in the stored chat view; an old
   stored view without the field reads as on.
 - [ ] F5 Clicking a terminal row calls `onOpenTerminal(workspaceId,
@@ -107,7 +109,8 @@ gains optional `chatId`; new methods `terminal/list_terminal_history`,
   closed time; Open goes to Agent Fleet; Delete removes one; "Delete all"
   removes every closed one after confirming. Empty state when there are none.
 - [ ] F11 Sidebar search with 2+ characters shows a "Terminals" results block
-  from `searchTerminalHistory`; clicking a hit opens the terminal.
+  from `searchTerminalHistory` with agent terminals only; clicking a hit opens
+  the terminal.
 - [ ] F12 The sidebar terminal list refreshes after a terminal is created,
   closed, reopened, deleted or exits, without a reload.
 
@@ -115,5 +118,5 @@ gains optional `chatId`; new methods `terminal/list_terminal_history`,
 - [ ] L1 Against a scratch `bridged`: open a shell, type `echo bridge-history`,
   close it, restart the daemon, reopen it from the sidebar: the output is
   there. Restart it: old output above the separator, new prompt below.
-- [ ] L2 Screenshots: sidebar Terminals row (dark + light), reopened closed
-  terminal with its bar, Archived chats › Closed terminals.
+- [ ] L2 Screenshots: sidebar agent terminal rows (dark + light), reopened
+  closed terminal with its bar, Archived chats › Closed terminals.

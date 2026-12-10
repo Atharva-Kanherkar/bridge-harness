@@ -44,28 +44,15 @@ export function terminalActivity(record: TerminalRecord): number {
 
 const byActivity = (a: TerminalRecord, b: TerminalRecord) => terminalActivity(b) - terminalActivity(a);
 
-export type ProjectTerminals = {
-  /** Agent CLIs still in the workspace: they read as conversations. */
-  agents: TerminalRecord[];
-  /** Plain shells, then every closed terminal, for the folded row. */
-  shells: TerminalRecord[];
-  /** Shells that are not closed, for the row's count. */
-  open: number;
-};
-
-/** The sidebar's view of each workspace's terminals. Open shells come first,
- *  closed ones after; each part newest first. */
-export function groupTerminals(records: TerminalRecord[]): Map<string, ProjectTerminals> {
-  const groups = new Map<string, ProjectTerminals>();
-  for (const record of [...records].sort(byActivity)) {
-    let group = groups.get(record.workspaceId);
-    if (!group) { group = { agents: [], shells: [], open: 0 }; groups.set(record.workspaceId, group); }
-    if (record.agentId && !isClosedTerminal(record)) group.agents.push(record);
-    else group.shells.push(record);
-  }
-  for (const group of groups.values()) {
-    group.shells = [...group.shells.filter(r => !isClosedTerminal(r)), ...group.shells.filter(isClosedTerminal)];
-    group.open = group.shells.filter(r => !isClosedTerminal(r)).length;
+/** The sidebar's coding-agent terminals per workspace. Plain shells never
+ *  reach the rail: they stay in Agent Fleet, Recently closed and Archived
+ *  chats. Running and ended agents come first, closed ones after; each part
+ *  newest first. */
+export function groupAgentTerminals(records: TerminalRecord[]): Map<string, TerminalRecord[]> {
+  const agents = records.filter(record => record.agentId).sort(byActivity);
+  const groups = new Map<string, TerminalRecord[]>();
+  for (const record of [...agents.filter(r => !isClosedTerminal(r)), ...agents.filter(isClosedTerminal)]) {
+    groups.set(record.workspaceId, [...groups.get(record.workspaceId) ?? [], record]);
   }
   return groups;
 }

@@ -34,7 +34,7 @@ const SORT_BY_OPTIONS: Option[] = (["recency", "name"] as ChatSortBy[]).map(id =
 const ALL_LABEL = "All";
 
 const MENU_WIDTH = 190;
-/** Enough to keep the tallest panel (the root, with Show terminals) on screen. */
+/** Enough to keep the tallest panel (the root, with Show agent terminals) on screen. */
 const MENU_HEIGHT_ESTIMATE = 240;
 
 export type SidebarFilterMenuProps = {
@@ -109,7 +109,7 @@ export function SidebarFilterMenu({ view, agents, allowProjectGrouping, onChange
               role="menuitemcheckbox"
               aria-checked={view.terminals}
               onClick={() => onChange({ ...view, terminals: !view.terminals })}><span className="flex h-7 w-full items-center gap-2 px-2 text-ui">
-              <span className="min-w-0 flex-1 truncate">Show terminals</span>
+              <span className="min-w-0 flex-1 truncate">Show agent terminals</span>
               <Check size={12} strokeWidth={2.2} aria-hidden="true" className={cn("shrink-0", view.terminals ? "opacity-100" : "opacity-0")} />
             </span></RowButton>
           </>}
