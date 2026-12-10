@@ -44,14 +44,12 @@ export function terminalActivity(record: TerminalRecord): number {
 
 const byActivity = (a: TerminalRecord, b: TerminalRecord) => terminalActivity(b) - terminalActivity(a);
 
-/** The sidebar's coding-agent terminals per workspace. Plain shells never
- *  reach the rail: they stay in Agent Fleet, Recently closed and Archived
- *  chats. Running and ended agents come first, closed ones after; each part
- *  newest first. */
-export function groupAgentTerminals(records: TerminalRecord[]): Map<string, TerminalRecord[]> {
-  const agents = records.filter(record => record.agentId).sort(byActivity);
+/** Agent Fleet's history rail: every terminal of each workspace, open ones
+ *  (running or ended) first, closed ones after, each part newest first. */
+export function terminalsByWorkspace(records: TerminalRecord[]): Map<string, TerminalRecord[]> {
+  const sorted = [...records].sort(byActivity);
   const groups = new Map<string, TerminalRecord[]>();
-  for (const record of [...agents.filter(r => !isClosedTerminal(r)), ...agents.filter(isClosedTerminal)]) {
+  for (const record of [...sorted.filter(r => !isClosedTerminal(r)), ...sorted.filter(isClosedTerminal)]) {
     groups.set(record.workspaceId, [...groups.get(record.workspaceId) ?? [], record]);
   }
   return groups;

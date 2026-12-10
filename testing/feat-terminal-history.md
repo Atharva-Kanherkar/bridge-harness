@@ -7,8 +7,8 @@ Bridge already persists terminal output (sidecar `terminal-state`, adapted
 from Orca), but three paths lose it: a closed terminal is skipped by the
 inventory, Restart checkpoints a blank screen over the old one, and the dock
 reuses `t1` after an app restart. This branch keeps every terminal's output
-until the person deletes it or the 128 MB budget trims the oldest, and shows
-terminals beside chats.
+until the person deletes it or the 128 MB budget trims the oldest, and lists
+them in a history rail in Agent Fleet.
 
 Protocol 1.94 (additive): `TerminalRecord` gains optional `closedAt`,
 `lastActiveAt`, `command`, `chatId`, `agentSessionId`; `CreateTerminalParams`
@@ -77,20 +77,19 @@ gains optional `chatId`; new methods `terminal/list_terminal_history`,
 - [ ] F1 `terminalTitle(record, branch)`: a renamed terminal keeps its name; a
   plain shell with a command shows `command · branch`; an agent terminal shows
   its agent label; a shell with neither shows "Shell".
-- [ ] F2 Sidebar, grouped by project: a project lists its coding-agent
-  terminals (Claude, Codex, ...) as rows under its chats, running and ended
-  first, then closed ones dimmed, each with its age. Plain shells never show
-  in the sidebar; they stay in Agent Fleet, Recently closed and Archived
-  chats.
-- [ ] F3 A workspace with agent terminals but no chats still gets a project
-  group; one with only plain shells does not.
-- [ ] F4 Filter menu "Show agent terminals" off hides every terminal row and the
-  terminal-only groups; the choice persists in the stored chat view; an old
-  stored view without the field reads as on.
-- [ ] F5 Clicking a terminal row calls `onOpenTerminal(workspaceId,
-  terminalId)`; App switches to Agent Fleet on that workspace; a closed
-  terminal is reopened and shown in a new tab; a "from <chat>" link opens the
-  chat.
+- [ ] F2 Agent Fleet has a "Terminal history" rail: every terminal (shells
+  and agent CLIs) grouped by project, the shown project first and unfolded,
+  other projects folded. Running and ended terminals come first, then closed
+  ones dimmed, each newest first with its age. The main sidebar shows no
+  terminals at all.
+- [ ] F3 With no terminals the rail says so, with a hint that closed
+  terminals stay there.
+- [ ] F4 The rail's toggle in the Agent Fleet bar hides it, and the choice
+  persists.
+- [ ] F5 Clicking a history row shows that terminal, switching project (and
+  remembering it) when needed; a closed terminal is reopened and shown in a
+  new tab. Archived chats › Open goes through App to Agent Fleet the same
+  way. A "from <chat>" link opens the chat.
 - [ ] F6 Agent Fleet: the new-tab menu lists "Recently closed" (this
   workspace, newest first, at most 10); choosing one reopens it as a tab with
   its saved output; Cmd+Shift+T reopens the newest; with none closed the
@@ -108,15 +107,16 @@ gains optional `chatId`; new methods `terminal/list_terminal_history`,
 - [ ] F10 Settings › Archived chats shows "Closed terminals": title, project,
   closed time; Open goes to Agent Fleet; Delete removes one; "Delete all"
   removes every closed one after confirming. Empty state when there are none.
-- [ ] F11 Sidebar search with 2+ characters shows a "Terminals" results block
-  from `searchTerminalHistory` with agent terminals only; clicking a hit opens
-  the terminal.
-- [ ] F12 The sidebar terminal list refreshes after a terminal is created,
+- [ ] F11 The rail's search with 2+ characters lists matching terminals from
+  `searchTerminalHistory`, each with its project and a snippet; clicking a hit
+  opens the terminal.
+- [ ] F12 The history rail refreshes after a terminal is created,
   closed, reopened, deleted or exits, without a reload.
 
 ### Live
 - [ ] L1 Against a scratch `bridged`: open a shell, type `echo bridge-history`,
-  close it, restart the daemon, reopen it from the sidebar: the output is
+  close it, restart the daemon, reopen it from history: the output is
   there. Restart it: old output above the separator, new prompt below.
-- [ ] L2 Screenshots: sidebar agent terminal rows (dark + light), reopened
-  closed terminal with its bar, Archived chats › Closed terminals.
+- [ ] L2 Screenshots: Agent Fleet with the history rail (dark + light), a
+  reopened closed terminal with its bar, the rail's search, Archived chats ›
+  Closed terminals.

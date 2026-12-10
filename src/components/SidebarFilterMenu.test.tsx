@@ -50,7 +50,7 @@ describe("SidebarFilterMenu", () => {
   });
 
   it("lists the four rows with their current values", () => {
-    mount({ status: "active", agent: "codex", groupBy: "project", sortBy: "name", terminals: true });
+    mount({ status: "active", agent: "codex", groupBy: "project", sortBy: "name" });
     click(trigger());
     const text = menu()!.textContent ?? "";
     for (const fragment of ["Status", "Active", "Agent", "Codex", "Group by", "Project", "Sort by", "Name"]) {

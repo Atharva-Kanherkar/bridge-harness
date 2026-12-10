@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Archive, AtSign, Blocks, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, Folder, FolderPlus, GitFork, Home, MoreHorizontal, PinOff, Plus, Search, Settings2, SquarePen, TerminalSquare, Workflow as WorkflowIcon, type LucideIcon } from "lucide-react";
+import { Archive, AtSign, Blocks, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, Folder, FolderPlus, GitFork, Home, MoreHorizontal, PinOff, Plus, Search, Settings2, SquarePen, Workflow as WorkflowIcon, type LucideIcon } from "lucide-react";
 import { WindowNavButtons } from "./WindowNavButtons";
 import type { AppKey, BadgeText, LaunchEntry } from "../apps/registry";
 import { HarnessMark } from "./harnessMarks";
@@ -29,8 +29,6 @@ import { ChatSearchResults } from "./ChatSearchResults";
 import { CHAT_SEARCH_MIN_CHARS, enterAction, useChatSearch } from "../chatSearch";
 import { SIDEBAR_CHAT_DRAG } from "./missionControl/drag";
 import { SidebarRunning } from "./SidebarRunning";
-import type { TerminalRecord, TerminalSearchHit } from "../terminal/types";
-import { groupAgentTerminals, isClosedTerminal, terminalActivity, terminalTitle, useTerminalSearch } from "../terminal/history";
 import { rememberRunning, runningChats } from "../sidebarRunning";
 import {
   GROUP_ROW_CAP,
@@ -508,82 +506,6 @@ function ChatNoticeLevel({ chatId }: { chatId: string }) {
   );
 }
 
-/** One terminal in the rail: its icon, title, whether it runs, and when it
- *  last moved. A closed terminal is dimmed; opening it reopens it. */
-const TERMINAL_INDENT = { top: "pl-2", project: "pl-7" } as const;
-
-function TerminalRow({ record, title, indent, now, chatTitle, snippet, onOpen }: {
-  record: TerminalRecord;
-  title: string;
-  indent: keyof typeof TERMINAL_INDENT;
-  now: number;
-  chatTitle?: string;
-  snippet?: string;
-  onOpen: () => void;
-}) {
-  const closed = isClosedTerminal(record);
-  const running = record.status === "running";
-  const time = chatListTime(terminalActivity(record), now);
-  const state = running ? "running" : closed ? "closed" : "ended";
-  return (
-    <Tip label={`${title} · ${state}${chatTitle ? ` · from ${chatTitle}` : ""}`} side="right">
-      <RowButton size="bare" tone="selection" onClick={onOpen} data-terminal-row={record.terminalId} data-terminal-state={state} className="w-full">
-        <span className={cn("flex min-h-8 w-full min-w-0 items-center gap-2 py-1 pr-2", TERMINAL_INDENT[indent])}>
-        {record.agentId
-          ? <HarnessMark harness={record.agentId} size={12} className={cn("shrink-0", closed ? "text-muted-foreground/60" : "text-muted-foreground")} />
-          : <TerminalSquare size={12} strokeWidth={1.6} className={cn("shrink-0", closed ? "text-muted-foreground/60" : "text-muted-foreground")} aria-hidden="true" />}
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className={cn("truncate text-meta", closed ? "text-muted-foreground/60" : "text-muted-foreground")}>{title}</span>
-          {snippet && <span className="truncate font-mono text-caption text-faint">{snippet}</span>}
-        </span>
-        {running && <span className="size-1.5 shrink-0 rounded-full bg-success" aria-label="Running" />}
-        {time && <span className="shrink-0 tabular-nums text-caption text-faint">{time}</span>}
-        </span>
-      </RowButton>
-    </Tip>
-  );
-}
-
-/** A project's coding-agent terminals under its chats, one row each. Plain
- *  shells stay out of the rail. */
-function ProjectTerminalRows({ project, terminals, branch, now, chatTitle, onOpen }: {
-  project: string;
-  terminals: TerminalRecord[];
-  branch?: string | null;
-  now: number;
-  chatTitle: (chatId: string) => string | undefined;
-  onOpen: (record: TerminalRecord) => void;
-}) {
-  return (
-    <div className="flex flex-col gap-0.5" data-terminals-of={project}>
-      {terminals.map(record => <TerminalRow key={record.terminalId} record={record} title={terminalTitle(record, branch)} indent="project"
-        now={now} chatTitle={record.chatId ? chatTitle(record.chatId) : undefined} onOpen={() => onOpen(record)} />)}
-    </div>
-  );
-}
-
-/** Saved terminal output that matched the sidebar search. */
-function TerminalSearchResults({ hits, now, projectTitle, onOpen }: {
-  hits: TerminalSearchHit[];
-  now: number;
-  projectTitle: (workspaceId: string) => string | undefined;
-  onOpen: (record: TerminalRecord) => void;
-}) {
-  if (!hits.length) return null;
-  return (
-    <div className="mb-2 flex flex-col gap-0.5" aria-label="Matching terminals">
-      <div className="flex h-7 items-center gap-1.5 px-2 text-meta font-medium text-muted-foreground">
-        <TerminalSquare size={13} strokeWidth={1.6} aria-hidden="true" />Terminals
-      </div>
-      {hits.map(({ record, snippet }) => {
-        const project = projectTitle(record.workspaceId);
-        return <TerminalRow key={`${record.workspaceId}:${record.terminalId}`} record={record} indent="top" now={now}
-          title={project ? `${terminalTitle(record)} · ${project}` : terminalTitle(record)} snippet={snippet || undefined} onOpen={() => onOpen(record)} />;
-      })}
-    </div>
-  );
-}
-
 function SectionLabel({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
   return (
     <div className="flex h-7 items-center gap-1.5 px-2">
@@ -758,11 +680,6 @@ export type BridgeSidebarProps = {
   onOpenSession: (id: string) => void;
   /** The pointer is resting on (or focus reached) a chat: warm its history. */
   onPrefetchSession?: (id: string) => void;
-  /** Every terminal of every listed project, closed ones included. */
-  terminals?: TerminalRecord[];
-  /** Show a terminal, reopening it when it was closed. Without it the rail
-   *  lists no terminals. */
-  onOpenTerminal?: (workspaceId: string, terminalId: string) => void;
   /** Open the search field on `query` and search deeper, as `/find` does.
    * A new `nonce` repeats the request for the same query. */
   searchRequest?: { query: string; nonce: number };
@@ -837,8 +754,6 @@ export function BridgeSidebar({
   canForward = false,
   onBack,
   onForward,
-  terminals,
-  onOpenTerminal,
 }: BridgeSidebarProps) {
   const [width, setWidth] = useState(readWidth);
   const [internalCollapsed, setInternalCollapsed] = useState(() => localStorage.getItem(COLLAPSED_KEY) === "1");
@@ -867,7 +782,6 @@ export function BridgeSidebar({
     if (activeSubagentOf) setOpenSubagents(current => current.has(activeSubagentOf) ? current : new Set(current).add(activeSubagentOf));
   });
   const toggleSubagents = useCallback((chatId: string) => setOpenSubagents(current => toggleKey(current, chatId)), []);
-  /** Projects whose Terminals row is unfolded; folded by default. */
   // Day headers are relative, so a rail left open past midnight would keep
   // calling yesterday's chats "Today" until the list next changed.
   const now = useNow(60_000);
@@ -1027,28 +941,10 @@ export function BridgeSidebar({
     () => filterChats(chats, { query, status: view.status, agent: view.agent, workspaceTitle, liveAgents }),
     [chats, query, view.status, view.agent, workspaceTitle, liveAgents],
   );
-  // Coding-agent terminals ride along only when the rail is grouped by
-  // project: a terminal has a project, not a date bucket or a chat status.
-  const showTerminals = view.groupBy === "project" && view.terminals && !!onOpenTerminal;
-  const terminalGroups = useMemo(() => groupAgentTerminals(showTerminals ? terminals ?? [] : []), [showTerminals, terminals]);
-  const narrowed = view.status !== "all" || view.agent !== "all";
-  const groups = useMemo(() => {
-    const grouped = groupChats(visible, { groupBy: view.groupBy, sortBy: view.sortBy, workspaces, now, liveAgents });
-    if (!terminalGroups.size || searching || narrowed) return grouped;
-    // A project with terminals and no chat yet still gets its group.
-    const shown = new Set(grouped.map(group => group.key));
-    const extra = workspaces
-      .filter(workspace => terminalGroups.has(workspace.id) && !shown.has(workspace.id))
-      .map(workspace => ({ key: workspace.id, label: workspace.title, chats: [] as Session[] }));
-    if (!extra.length) return grouped;
-    const loose = grouped.findIndex(group => group.key === NO_PROJECT_GROUP_KEY);
-    return loose < 0 ? [...grouped, ...extra] : [...grouped.slice(0, loose), ...extra, ...grouped.slice(loose)];
-  }, [visible, view.groupBy, view.sortBy, workspaces, now, liveAgents, terminalGroups, searching, narrowed]);
-  const branchOf = useMemo(() => new Map(workspaces.map(workspace => [workspace.id, workspace.branch])), [workspaces]);
-  const openTerminal = useCallback((record: TerminalRecord) => onOpenTerminal?.(record.workspaceId, record.terminalId), [onOpenTerminal]);
-  const terminalChatTitle = useCallback((chatId: string) => { const chat = chatsById.get(chatId); return chat ? chatName(chat) : undefined; }, [chatsById]);
-  const searchHits = useTerminalSearch(query, searchOpen && view.terminals && !!onOpenTerminal);
-  const terminalHits = useMemo(() => searchHits.filter(hit => hit.record.agentId), [searchHits]);
+  const groups = useMemo(
+    () => groupChats(visible, { groupBy: view.groupBy, sortBy: view.sortBy, workspaces, now, liveAgents }),
+    [visible, view.groupBy, view.sortBy, workspaces, now, liveAgents],
+  );
   // Every chat with a turn or a worker in flight, whatever the filters say.
   // The clocks carry from pass to pass, so a run whose start the live buffer
   // has since dropped keeps the time it had rather than starting over.
@@ -1251,9 +1147,6 @@ export function BridgeSidebar({
               onOpen={id => { onOpenSession(id); closeSearch(); }}
             />
           )}
-          {searchOpen && query.trim().length >= CHAT_SEARCH_MIN_CHARS && (
-            <TerminalSearchResults hits={terminalHits} now={now} projectTitle={id => workspaceTitle(id)} onOpen={record => { openTerminal(record); closeSearch(); }} />
-          )}
           <SectionLabel action={
             <span className="flex items-center gap-0.5">
               <SidebarFilterMenu view={view} agents={agents} allowProjectGrouping onChange={changeView} />
@@ -1274,7 +1167,6 @@ export function BridgeSidebar({
             const folded = !!group.label && foldedGroups.has(group.key);
             const rows = folded ? [] : capped ? group.chats.slice(0, GROUP_ROW_CAP) : group.chats;
             const isProjectGroup = view.groupBy === "project" && group.key !== NO_PROJECT_GROUP_KEY;
-            const projectTerminals = isProjectGroup && !searching ? terminalGroups.get(group.key) : undefined;
             const projectIcon = view.groupBy === "project"
               ? (group.key === NO_PROJECT_GROUP_KEY ? Home : Folder)
               : undefined;
@@ -1283,7 +1175,7 @@ export function BridgeSidebar({
                 {group.label && (
                   <GroupLabel
                     label={group.label}
-                    count={group.chats.length + (projectTerminals?.length ?? 0)}
+                    count={group.chats.length}
                     folded={folded}
                     active={group.chats.some(chat => chat.id === activeSessionId)}
                     action={isProjectGroup && (onNewChatInProject || onArchiveProject) && (
@@ -1347,18 +1239,10 @@ export function BridgeSidebar({
                     </span>
                   </RowButton>
                 )}
-                {projectTerminals && !folded && <ProjectTerminalRows
-                  project={group.label}
-                  terminals={projectTerminals}
-                  branch={branchOf.get(group.key)}
-                  now={now}
-                  chatTitle={terminalChatTitle}
-                  onOpen={openTerminal}
-                />}
               </div>
             );
           })}
-          {!visible.length && !(searching && chatSearch.result?.hits.length) && !(searching && terminalHits.length) && !groups.length && (
+          {!visible.length && !(searching && chatSearch.result?.hits.length) && (
             <p className="px-2 py-1 text-caption leading-relaxed text-muted-foreground/70">
               {chats.length ? "No chat matches this filter." : "No chats yet. New Chat opens in the repo you were last in."}
             </p>

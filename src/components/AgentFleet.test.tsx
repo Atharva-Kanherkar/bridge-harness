@@ -5,13 +5,16 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Workspace } from "../types";
 import { AgentFleet } from "./AgentFleet";
 import { chooseOption, openSelect } from "../testing/select";
+import { mockResetTerminals, mockSeedTerminal } from "../terminal/mock";
+import { resetTerminalHistoryForTests } from "../terminal/history";
+import type { TerminalRecord } from "../terminal/types";
 
 vi.mock("./TerminalWorkspace", () => ({ TerminalWorkspace: ({ workspaceId, focusRequest }: { workspaceId: string; focusRequest?: { terminalId: string; nonce: number } | null }) => <div data-workspace={workspaceId} data-focus={focusRequest ? `${focusRequest.terminalId}:${focusRequest.nonce}` : ""} /> }));
 const workspaces = [{ id: "one", title: "Bridge", branch: "main" }, { id: "two", title: "Bridge worktree", branch: "feature" }] as Workspace[];
 let host: HTMLDivElement;
 let root: Root;
 beforeEach(() => { const store = new Map<string, string>(); vi.stubGlobal("localStorage", { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => store.set(key, value) }); (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true; host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
-afterEach(() => { act(() => root.unmount()); host.remove(); });
+afterEach(() => { act(() => root.unmount()); host.remove(); mockResetTerminals(); resetTerminalHistoryForTests(); });
 it("opens the selected checkout and restores workspace selection", async () => {
   act(() => root.render(<AgentFleet workspaces={workspaces} initialWorkspaceId="two" onOpenProjects={vi.fn()} onError={vi.fn()} />));
   expect(host.querySelector("[data-workspace]")?.getAttribute("data-workspace")).toBe("two");
@@ -44,4 +47,97 @@ it("F5 switches to the workspace of a terminal another surface asked to show", (
   const shown = host.querySelector("[data-workspace]")!;
   expect(shown.getAttribute("data-workspace")).toBe("two");
   expect(shown.getAttribute("data-focus")).toBe("t3:1");
+});
+
+// feat/terminal-history: the history rail in Agent Fleet (F2, F3, F4, F11).
+const terminal = (terminalId: string, overrides: Partial<TerminalRecord> = {}): TerminalRecord => ({
+  workspaceId: "one", terminalId, generation: terminalId, title: "Shell", cwd: "/repo", agentId: null, status: "running",
+  rows: 24, cols: 80, createdAt: new Date(Date.now() - 60_000).toISOString(), exitCode: null, historyTruncated: false, ...overrides,
+});
+const seedHistory = () => {
+  mockSeedTerminal(terminal("t1", { command: "bun run dev", lastActiveAt: new Date(Date.now() - 5_000).toISOString() }));
+  mockSeedTerminal(terminal("t2", { command: "npm test", status: "closed", closedAt: new Date().toISOString(), lastActiveAt: new Date().toISOString() }));
+  mockSeedTerminal(terminal("agent", { agentId: "claude", title: "claude", chatId: "chat-a", lastActiveAt: new Date(Date.now() - 1_000).toISOString() }));
+  mockSeedTerminal(terminal("w2", { workspaceId: "two", agentId: "codex", title: "codex", status: "closed", closedAt: new Date().toISOString() }));
+};
+const historyRows = () => [...host.querySelectorAll<HTMLElement>("[data-history-row]")].map(row => row.dataset.historyRow);
+async function mountFleet(props: Partial<Parameters<typeof AgentFleet>[0]> = {}) {
+  await act(async () => { root.render(<AgentFleet workspaces={workspaces} initialWorkspaceId="one" onOpenProjects={vi.fn()} onError={vi.fn()} {...props} />); });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+}
+it("F2 lists every terminal by project in a history rail, the shown project first and open, closed ones dimmed", async () => {
+  seedHistory();
+  await mountFleet();
+  const rail = host.querySelector('aside[aria-label="Terminal history"]')!;
+  expect([...rail.querySelectorAll("section")].map(section => section.getAttribute("aria-label"))).toEqual(["Bridge", "Bridge worktree"]);
+  // Open terminals first, then closed; the other project stays folded.
+  expect(historyRows()).toEqual(["agent", "t1", "t2"]);
+  const row = (id: string) => host.querySelector<HTMLElement>(`[data-history-row="${id}"]`)!;
+  expect(row("t1").textContent).toContain("bun run dev");
+  expect(row("t1").querySelector('[aria-label="Running"]')).not.toBeNull();
+  expect(row("t2").dataset.terminalState).toBe("closed");
+  const dimmed = (element: HTMLElement) => element.querySelector(".truncate")!.classList.contains("text-muted-foreground/60");
+  expect(dimmed(row("t2"))).toBe(true);
+  expect(dimmed(row("t1"))).toBe(false);
+  const other = [...rail.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].find(button => button.textContent?.includes("Bridge worktree"))!;
+  expect(other.getAttribute("aria-expanded")).toBe("false");
+  act(() => other.click());
+  expect(historyRows()).toContain("w2");
+});
+it("F5 opening a history row shows that terminal, switching project when needed", async () => {
+  seedHistory();
+  await mountFleet();
+  act(() => host.querySelector<HTMLElement>('[data-history-row="t2"]')!.click());
+  expect(host.querySelector("[data-workspace]")!.getAttribute("data-focus")).toBe("t2:1");
+  const other = [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].find(button => button.textContent?.includes("Bridge worktree"))!;
+  act(() => other.click());
+  act(() => host.querySelector<HTMLElement>('[data-history-row="w2"]')!.click());
+  const shown = host.querySelector("[data-workspace]")!;
+  expect(shown.getAttribute("data-workspace")).toBe("two");
+  expect(shown.getAttribute("data-focus")).toBe("w2:2");
+  expect(localStorage.getItem("bridge.agent-fleet.workspace")).toBe("two");
+});
+it("F4 hides the history rail and remembers it", async () => {
+  seedHistory();
+  await mountFleet();
+  const toggle = host.querySelector<HTMLButtonElement>('button[aria-label="Terminal history"]')!;
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  act(() => toggle.click());
+  expect(host.querySelector('aside[aria-label="Terminal history"]')).toBeNull();
+  expect(localStorage.getItem("bridge.agent-fleet.history")).toBe("hidden");
+  act(() => root.unmount());
+  root = createRoot(host);
+  await mountFleet();
+  expect(host.querySelector('aside[aria-label="Terminal history"]')).toBeNull();
+});
+it("F11 searches saved terminal output from the rail and opens a hit", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    seedHistory();
+    await mountFleet();
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="Search terminal history"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "npm test");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    const results = host.querySelector('[aria-label="Matching terminals"]')!;
+    expect(results).not.toBeNull();
+    const hit = results.querySelector<HTMLElement>('[data-history-row="t2"]')!;
+    expect(hit.textContent).toContain("npm test · Bridge");
+    act(() => hit.click());
+    expect(host.querySelector("[data-workspace]")!.getAttribute("data-focus")).toBe("t2:1");
+  } finally { vi.useRealTimers(); }
+});
+it("F3 shows an empty history with a hint", async () => {
+  await mountFleet();
+  expect(host.querySelector('aside[aria-label="Terminal history"]')!.textContent).toContain("No terminals yet");
+});
+it("App keeps terminals out of the main sidebar and routes Archived chats to Agent Fleet", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const app = readFileSync(resolve(__dirname, "../App.tsx"), "utf8");
+  expect(app).not.toMatch(/terminals=\{/);
+  expect(app).toMatch(/focus=\{fleetFocus\}/);
+  expect(app).toMatch(/onOpenTerminal=\{openTerminal\}/);
 });

@@ -113,7 +113,6 @@ import { GithubLinkDestinationDialog } from "./components/GithubLinkDestinationD
 import { TranscriptPane, TRANSCRIPT_PAGE_SIZE } from "./components/TranscriptPane";
 import type { TerminalActivity } from "./components/TerminalPane";
 import { requestTerminalRun } from "./terminal/runQueue";
-import { useTerminalHistory } from "./terminal/history";
 import type { FleetFocus } from "./components/AgentFleet";
 import { TasksPane, activeAgentRows, type AgentFocus } from "./components/TasksPane";
 import { usePinnedAgents } from "./pinnedAgents";
@@ -1101,8 +1100,6 @@ function AppContent() {
   }, [registryHarnessIds]);
   const adaptersReady = adapters.some(adapter => adapter.available);
   const topSessions = useMemo(() => visibleSessions.filter(s => s.harness !== "shell" && !s.parentSessionId), [visibleSessions]);
-  // Terminals sit beside chats in the sidebar, closed ones included.
-  const terminalHistory = useTerminalHistory();
   // Resolve across every session, not just top-level ones: a worker can be
   // opened directly (from Agent Fleet or a blocked-approval link) so its own
   // conversation — and the approval card that lives on it — is reachable.
@@ -4224,8 +4221,6 @@ function AppContent() {
       onOpenSettings={() => { setSettingsSection("general"); setView("settings"); }}
       onOpenSession={openSession}
       onPrefetchSession={prefetchSession}
-      terminals={terminalHistory}
-      onOpenTerminal={openTerminal}
       searchRequest={sidebarSearch}
       onArchiveChat={archiveChat}
       onMarkChatRead={markChatRead}

@@ -5,7 +5,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { bridgeApi } from "../api";
-import { groupAgentTerminals, nextShellOrdinal, recentlyClosed, resetTerminalHistoryForTests, resumesConversation, terminalHistoryChanged, terminalTitle, useTerminalHistory } from "./history";
+import { terminalsByWorkspace, nextShellOrdinal, recentlyClosed, resetTerminalHistoryForTests, resumesConversation, terminalHistoryChanged, terminalTitle, useTerminalHistory } from "./history";
 import { mockResetTerminals, mockSeedTerminal } from "./mock";
 import type { TerminalRecord } from "./types";
 
@@ -42,17 +42,16 @@ describe("F1 terminalTitle", () => {
 });
 
 describe("grouping and ids", () => {
-  it("keeps only coding-agent terminals, open before closed, newest first", () => {
-    const groups = groupAgentTerminals([
+  it("groups every terminal by workspace, open before closed, newest first", () => {
+    const groups = terminalsByWorkspace([
       record("shell", { command: "bun run dev", lastActiveAt: "2026-12-08T00:00:00Z" }),
       record("closed-shell", { status: "closed", closedAt: "2026-12-09T00:00:00Z", lastActiveAt: "2026-12-09T00:00:00Z" }),
       record("old-agent", { agentId: "claude", status: "exited", lastActiveAt: "2026-12-02T00:00:00Z" }),
-      record("agent", { agentId: "claude", lastActiveAt: "2026-12-04T00:00:00Z" }),
       record("closed-agent", { agentId: "codex", status: "closed", lastActiveAt: "2026-12-07T00:00:00Z" }),
-      record("other-shell", { workspaceId: "x" }),
+      record("other", { workspaceId: "x" }),
     ]);
-    expect(groups.get("w")!.map(r => r.terminalId)).toEqual(["agent", "old-agent", "closed-agent"]);
-    expect(groups.has("x")).toBe(false);
+    expect(groups.get("w")!.map(r => r.terminalId)).toEqual(["shell", "old-agent", "closed-shell", "closed-agent"]);
+    expect(groups.get("x")!.map(r => r.terminalId)).toEqual(["other"]);
   });
   it("lists a workspace's closed terminals by close time", () => {
     const closed = recentlyClosed([
