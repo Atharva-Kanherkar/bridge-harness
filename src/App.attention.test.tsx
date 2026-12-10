@@ -296,7 +296,9 @@ describe("App attention wiring", () => {
       // Mission Control is an app: the Apps row opens the launcher, and its tile opens it.
       await act(async () => { container.querySelector<HTMLButtonElement>('nav[aria-label="Main navigation"] button[aria-label^="Apps"]')!.click(); });
       await act(async () => { document.body.querySelector<HTMLElement>('[role="option"][aria-label^="Mission Control"]')!.click(); });
-      await wait(60);
+      // Mission Control is a lazy chunk: a cold transform on a loaded runner
+      // takes longer than any fixed wait.
+      for (let round = 0; round < 100 && !container.querySelector('[data-stage] [data-session-id="a"]'); round++) await wait(50);
       expect(container.querySelector('[data-stage] [data-session-id="a"]'), "the working chat is on the stage").toBeTruthy();
       const seen = vi.spyOn(bridgeApi, "markAttentionSeen");
       await act(async () => { pushMockAttention({ kind: "finished", sessionId: "a", title: "Turn completed" }); });
