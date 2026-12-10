@@ -12,7 +12,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Hand a PTY writer to a thread of its own and return the queue that feeds
@@ -512,7 +512,7 @@ pub fn create(
         json!({"op":"create", "key":runtime_id, "record":record, "keep":previous.is_some()}),
     )?;
     if record.agent_id.is_none() && record.command.is_none() {
-        captures().lock().unwrap().insert(runtime_id.clone(), CommandCapture::default());
+        captures().insert(runtime_id.clone(), CommandCapture::default());
     }
     let child = match pair.slave.spawn_command(command) {
         Ok(child) => child,
@@ -685,7 +685,7 @@ pub fn resized(
 pub fn closed(core: &Arc<BridgeCore>, workspace: &str, terminal: &str) -> Result<(), BridgeError> {
     core.workspace_path(workspace)?;
     validate_id(terminal)?;
-    captures().lock().unwrap().remove(&key(workspace, terminal));
+    captures().remove(&key(workspace, terminal));
     match state_call::<TerminalRecord>(
         core,
         json!({"op":"update", "key":key(workspace, terminal), "changes":{"status":"closed"}}),
@@ -756,7 +756,7 @@ pub fn delete_history(core: &Arc<BridgeCore>, workspace_id: &str, terminal_id: &
     validate_id(terminal_id)?;
     let runtime_id = key(workspace_id, terminal_id);
     let _lifecycle = core.claim_session_lifecycle(&runtime_id, "terminal delete")?;
-    captures().lock().unwrap().remove(&runtime_id);
+    captures().remove(&runtime_id);
     let runtime = core.runtimes.lock().unwrap().remove(&runtime_id);
     if let Some(mut runtime) = runtime {
         end_child(runtime.child.as_mut());
@@ -856,10 +856,12 @@ impl CommandCapture {
     }
 }
 
-/// Shells still waiting for their first command, by runtime key.
-fn captures() -> &'static Mutex<HashMap<String, CommandCapture>> {
+/// Shells still waiting for their first command, by runtime key. A panic while
+/// the map was held only loses a typed command, so a poisoned lock is
+/// recovered instead of failing the terminal.
+fn captures() -> MutexGuard<'static, HashMap<String, CommandCapture>> {
     static CAPTURES: OnceLock<Mutex<HashMap<String, CommandCapture>>> = OnceLock::new();
-    CAPTURES.get_or_init(Default::default)
+    CAPTURES.get_or_init(Default::default).lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Watch input typed into a plain shell for its first command and keep it on
@@ -867,7 +869,7 @@ fn captures() -> &'static Mutex<HashMap<String, CommandCapture>> {
 pub(crate) fn observe_input(core: &BridgeCore, workspace_id: &str, terminal_id: &str, bytes: &[u8]) {
     let runtime_id = key(workspace_id, terminal_id);
     let command = {
-        let mut captures = captures().lock().unwrap();
+        let mut captures = captures();
         let Some(capture) = captures.get_mut(&runtime_id) else { return };
         let command = capture.feed(bytes);
         if command.is_some() {
