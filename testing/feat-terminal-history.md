@@ -19,9 +19,10 @@ gains optional `chatId`; new methods `terminal/list_terminal_history`,
 ## Cases
 
 ### Sidecar store (`node --test sidecar/terminal-state/state.test.mjs`)
-- [ ] S1 `create` over a saved terminal with `continue: true` keeps the old
-  output in the snapshot, followed by a separator line, and the new record's
-  generation; without `continue` it starts blank (old behaviour).
+- [ ] S1 `create` over a saved terminal with `keep: true` keeps the old
+  output in the snapshot, every old line intact, followed by a separator line,
+  and the new record's generation; without `keep` it starts blank (old
+  behaviour).
 - [ ] S2 A continued terminal that died inside the alternate screen comes back
   on the normal screen (the old scrollback is visible, not the TUI frame).
 - [ ] S3 `update` to `closed` stamps `closedAt`; `list` still skips it;
