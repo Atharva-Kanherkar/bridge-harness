@@ -319,7 +319,7 @@ describe("the overview read (#1429)", () => {
   type Board = {
     level: number;
     kpis: { sessions: number; active_people: number };
-    top: { people: Record<string, { person_id: string }[]> } | null;
+    top: { people: Record<string, { person_id: string }[]>; teams: Record<string, { team_id: string }[]> } | null;
     pressure: unknown;
     coverage: { managed: number; signed_in: number; reporting: number; never_reported: number } | null;
     names: { people: Record<string, unknown>; teams: Record<string, unknown> };
@@ -384,5 +384,20 @@ describe("the overview read (#1429)", () => {
     expect((await board(w, org.owner, "?tz=Mars/Olympus")).status).toBe(400);
     expect((await board(w, org.owner, "?harness=no%20such")).status).toBe(400);
     expect((await board(w, org.owner, "?team=everyone")).status).toBe(400);
+  });
+
+  it("excludes soft-deleted teams from top.teams and removed org members from coverage", async () => {
+    const w = await world();
+    const { org, bMember } = w;
+    await env.DB.prepare("UPDATE owners SET deleted_at = '2026-12-09T00:00:00.000Z' WHERE id = ?1").bind(org.teamA).run();
+    await env.DB.prepare("DELETE FROM memberships WHERE owner_id = ?1 AND person_id = ?2")
+      .bind(org.ownerId, bMember.sub)
+      .run();
+    const owner = (await board(w, org.owner)).body;
+    const teamIds = Object.values(owner.top?.teams ?? {})
+      .flat()
+      .map((row) => row.team_id);
+    expect(teamIds).not.toContain(org.teamA);
+    expect(owner.coverage?.managed).toBe(6);
   });
 });

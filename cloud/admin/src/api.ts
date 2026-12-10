@@ -538,8 +538,13 @@ export class Api {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/overview?${params.toString()}`);
   }
 
-  telemetryTeams(orgId: string): Promise<{ teams: TeamUsage[]; next_cursor: string | null }> {
-    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/teams?limit=200`);
+  telemetryTeams(orgId: string, range?: { from: string; to: string }): Promise<{ teams: TeamUsage[]; next_cursor: string | null }> {
+    const params = new URLSearchParams({ limit: "200" });
+    if (range) {
+      params.set("from", range.from);
+      params.set("to", range.to);
+    }
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/teams?${params.toString()}`);
   }
 
   audit(orgId: string, filters: AuditFilters, after?: string): Promise<{ events: AuditEvent[]; next_after: string | null }> {

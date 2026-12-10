@@ -41,7 +41,7 @@ async function load(api: ScreenProps["api"], orgId: string, selfId: string): Pro
   const [usage, teams, org] = await Promise.all([
     api.telemetryPerson(orgId, selfId),
     access.totals === "own" && access.scope === "self" ? Promise.resolve({ teams: [] }) : api.telemetryTeams(orgId),
-    access.totals === "org_totals" ? api.telemetryOverview(orgId) : Promise.resolve(null),
+    access.totals === "org_totals" && typeof access.scope !== "object" ? api.telemetryOverview(orgId) : Promise.resolve(null),
   ]);
   return { access, usage, teams: teams.teams, org: org?.totals ?? null };
 }

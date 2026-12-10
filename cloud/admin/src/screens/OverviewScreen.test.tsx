@@ -157,4 +157,44 @@ describe("overview", () => {
     expect(host.textContent).not.toContain("Ada");
     expect(cloud.count("GET /v1/organizations/org_1/telemetry/teams")).toBe(0);
   });
+
+  it("filters team options to live administered teams and refreshes them with the range", async () => {
+    const cloud = cloudWith(fullBoard())
+      .on("GET /v1/organizations/org_1/telemetry/access", {
+        scope: { teams: ["own_platform"] },
+        content: false,
+        totals: "org_totals",
+        self_id: "p_ada",
+        level: 3,
+      })
+      .on("GET /v1/organizations/org_1/telemetry/teams", {
+        teams: [
+          { team_id: "own_platform", name: "Platform", ...emptyBoard().totals },
+          { team_id: "own_other", name: "Other", ...emptyBoard().totals },
+          { team_id: "own_deleted", name: null, ...emptyBoard().totals },
+        ],
+        next_cursor: null,
+      });
+    await show(cloud, { ...ORG, role: "member" });
+    const trigger = document.querySelector<HTMLElement>('[aria-label="Team"]');
+    if (!trigger) throw new Error("expected Team select");
+    await click(trigger);
+    const options = [...document.querySelectorAll('[role="option"]')].map((option) => option.textContent);
+    expect(options).toEqual(["All teams", "Platform"]);
+    await click(trigger);
+
+    const teamQueries = () =>
+      cloud.sent
+        .filter((sent) => sent.path === "/v1/organizations/org_1/telemetry/teams")
+        .map((sent) => new URL(sent.url).searchParams);
+    expect(teamQueries()).toHaveLength(1);
+    expect([teamQueries()[0]?.get("from"), teamQueries()[0]?.get("to")]).toEqual(Object.values(rangeOf(30, Date.now())));
+
+    await choose("Team", "Platform");
+    expect(teamQueries()).toHaveLength(1);
+
+    await choose("Range", "Last 7 days");
+    expect(teamQueries()).toHaveLength(2);
+    expect(teamQueries()[1]?.get("from")).toBe(rangeOf(7, Date.now()).from);
+  });
 });

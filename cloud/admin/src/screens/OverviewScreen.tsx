@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Segmented } from "@/components/ui/segmented";
 import { SelectField } from "@/components/ui/select";
 import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
@@ -480,12 +480,12 @@ export function OverviewScreen({ api, org }: ScreenProps) {
   const [error, setError] = useState<unknown>(null);
   const [harnesses, setHarnesses] = useState<string[]>([]);
   const [teams, setTeams] = useState<{ id: string; name: string }[]>([]);
+  const range = useMemo(() => rangeOf(days, Date.now()), [days]);
   const tz = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", []);
   const admin = org.role === "org_owner" || org.role === "org_admin";
 
   useEffect(() => {
     let live = true;
-    const range = rangeOf(days, Date.now());
     api
       .telemetryBoard(org.id, { ...range, tz, team: team || undefined, harness: harness || undefined })
       .then(
@@ -507,26 +507,39 @@ export function OverviewScreen({ api, org }: ScreenProps) {
     return () => {
       live = false;
     };
-  }, [api, org.id, days, team, harness, tz]);
+  }, [api, org.id, range, team, harness, tz]);
+
+  const selectedTeam = useRef(team);
+  useEffect(() => {
+    selectedTeam.current = team;
+  }, [team]);
 
   const named = board?.top !== null && board !== null;
   useEffect(() => {
     if (!named) return;
     let live = true;
-    api.telemetryTeams(org.id).then(
-      (answer) =>
-        live &&
-        setTeams(
-          answer.teams
-            .map((row) => ({ id: row.team_id, name: row.name ?? row.team_id }))
-            .sort((a, b) => a.name.localeCompare(b.name)),
-        ),
+    Promise.all([api.telemetryTeams(org.id, range), admin ? Promise.resolve(null) : api.telemetryAccess(org.id)]).then(
+      ([answer, access]) => {
+        if (!live) return;
+        const allowed = access === null ? null : new Set(typeof access.scope === "object" ? access.scope.teams : []);
+        const next = answer.teams
+          .filter((row): row is typeof row & { name: string } => row.name !== null && (allowed === null || allowed.has(row.team_id)))
+          .map((row) => ({ id: row.team_id, name: row.name }));
+        const current = selectedTeam.current;
+        setTeams((prev) => {
+          const withSelected =
+            current && !next.some((item) => item.id === current)
+              ? [...next, prev.find((item) => item.id === current) ?? { id: current, name: current }]
+              : next;
+          return withSelected.sort((a, b) => a.name.localeCompare(b.name));
+        });
+      },
       () => undefined,
     );
     return () => {
       live = false;
     };
-  }, [api, org.id, named]);
+  }, [api, org.id, named, range, admin]);
 
   const nameOf = (id: string) => {
     const person = board?.names.people[id];

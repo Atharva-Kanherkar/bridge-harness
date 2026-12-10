@@ -204,16 +204,31 @@ function parseZone(raw: string | undefined): string {
 
 const within = (list: string[] | null, allowed: string[]) => (list === null ? allowed : list.filter((id) => allowed.includes(id)));
 
-/** The organization's managed people among `people`, and whether each has a device that still syncs. */
+/** The organization's live teams (not soft-deleted). */
+async function liveTeamIds(db: D1Database, orgId: string): Promise<string[]> {
+  const { results } = await db
+    .prepare("SELECT id FROM owners WHERE org_id = ?1 AND kind = 'team' AND deleted_at IS NULL ORDER BY id")
+    .bind(orgId)
+    .all<{ id: string }>();
+  return results.map((row) => row.id);
+}
+
+/** The organization's active managed members among `people`, and whether each has a device that still syncs. */
 async function managedPeople(db: D1Database, orgId: string, people: string[] | null) {
+  const allowed = people === null ? null : JSON.stringify(people);
   const { results } = await db
     .prepare(
       `SELECT p.id, EXISTS (SELECT 1 FROM devices d WHERE d.person_id = p.id AND d.revoked_at IS NULL) AS signed_in
-       FROM persons p WHERE p.managed_org_id = ?1 ORDER BY p.id`,
+       FROM persons p
+       JOIN organizations org ON org.id = p.managed_org_id AND org.deleted_at IS NULL
+       JOIN owners oo ON oo.org_id = org.id AND oo.kind = 'org' AND oo.deleted_at IS NULL
+       JOIN memberships m ON m.owner_id = oo.id AND m.person_id = p.id
+       WHERE p.managed_org_id = ?1 AND (?2 IS NULL OR p.id IN (SELECT value FROM json_each(?2)))
+       ORDER BY p.id`,
     )
-    .bind(orgId)
+    .bind(orgId, allowed)
     .all<{ id: string; signed_in: number }>();
-  return results.filter((row) => people === null || people.includes(row.id));
+  return results;
 }
 
 /**
@@ -234,12 +249,14 @@ export async function telemetryOverviewHandler(ctx: Context): Promise<Response> 
 
   const names = access.scope === "org" || typeof access.scope === "object";
   let people = names ? access.people : access.summed;
-  let teams = access.scope === "org" ? null : typeof access.scope === "object" ? access.scope.teams : [];
+  let teams: string[] | null = access.scope === "org" ? null : typeof access.scope === "object" ? access.scope.teams : [];
   if (teamId !== null) {
     const subtree = names ? await teamSubtree(db, orgId, teamId) : null;
     if (!subtree || (teams !== null && !teams.includes(teamId))) throw notFound();
     people = within(people, subtree.people);
     teams = within(teams, subtree.teams);
+  } else if (teams === null) {
+    teams = await liveTeamIds(db, orgId);
   }
 
   const managed = names ? await managedPeople(db, orgId, people) : null;

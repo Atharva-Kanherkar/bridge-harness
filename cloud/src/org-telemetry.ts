@@ -1074,7 +1074,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       .exec<{ harness: string }>(
         `SELECT DISTINCT harness FROM rollup_daily
          WHERE day BETWEEN ? AND ? AND ${PERSON_IN} AND ${HARNESS_IS} AND (turns > 0 OR sessions > 0)
-           AND harness NOT IN (SELECT harness FROM quota_latest WHERE ${PERSON_IN})
+           AND harness NOT IN (SELECT harness FROM quota_latest WHERE ${PERSON_IN} AND used_percent IS NOT NULL)
          ORDER BY harness`,
         range.from,
         range.to,

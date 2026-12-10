@@ -719,4 +719,15 @@ describe("the overview board", () => {
     expect(new Set(Object.values(board.top?.teams ?? {}).flat().map((row) => row.team_id))).toEqual(new Set(["own_t2"]));
     expect(board.reporting).toEqual({ recent: ["user_a", "user_d"], ever: ["user_a", "user_d"] });
   });
+
+  it("keeps a harness in not_measured when its quota reading omits used_percent", async () => {
+    const orgId = newOrg();
+    await storeOf(orgId).ingest(source(orgId, "user_a"), [
+      { event_id: eventId(950_001), kind: "session.started", at: "2026-12-02T10:00:00.000Z", session_id: "s1", harness: "codex" },
+      { event_id: eventId(950_002), kind: "quota.reading", at: "2026-12-02T10:01:00.000Z", harness: "codex", quota: { window: "7d", plan: "pro" } },
+    ]);
+    const board = await storeOf(orgId).board(orgId, { from: "2026-12-01", to: "2026-12-04" }, filter());
+    if ("refused" in board) throw new Error("refused");
+    expect(board.pressure?.not_measured).toEqual(["codex"]);
+  });
 });
