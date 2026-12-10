@@ -145,6 +145,10 @@ pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
                 let db = core.try_db()?;
                 if outbox::pause(&db, upload.person_id, upload.capture_id)? {
                     outbox::record(&db, upload.person_id, upload.capture_id, Uploaded::Paused { policy_at: upload.policy_at, at: now })?;
+                    // The stored policy is out of date: have sync read it
+                    // now, so the next tick ends or restarts the capture
+                    // instead of holding it until sync's own next pass.
+                    crate::cloud_sync::wake(core);
                 }
                 return Ok(Ended::Paused);
             }

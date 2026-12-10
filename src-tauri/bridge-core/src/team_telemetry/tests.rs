@@ -757,6 +757,67 @@ fn telemetry_off_clears_the_outbox_and_stops_until_the_policy_is_read_again() {
     assert_eq!(sent.len(), 1, "only what happened after the policy came back: {sent:?}");
 }
 
+#[test]
+fn an_off_answer_asks_sync_to_read_the_policy_now() {
+    for (status, code) in [(409, "telemetry_off"), (403, "not_managed")] {
+        let cloud = FakeIngest::start();
+        let mac = Mac::managed(1);
+        mac.tick(None, t(0));
+        queued(&mac, 2);
+        mac.core.sync.take_woken();
+        cloud.reply_next(Reply::Refuse(status, code));
+        assert_eq!(mac.tick(Some(&cloud), t(5)), Tick::Paused, "{status}");
+        assert!(mac.core.sync.take_woken(), "{status}: the policy is read on the next pass, not on sync's schedule");
+        assert_eq!(mac.tick(Some(&cloud), t(6)), Tick::Paused);
+        assert!(!mac.core.sync.take_woken(), "{status}: a paused tick asks nothing more");
+        // The woken pass reads level 0: the next tick leaves nothing behind.
+        mac.policy(PERSON, 0, None, "read-2");
+        assert_eq!(mac.tick(Some(&cloud), t(7)), Tick::Off);
+        for table in ["team_telemetry_state", "team_telemetry_cursors", "telemetry_outbox", "team_telemetry_entry_log"] {
+            assert_eq!(mac.count(table), 0, "{status}: {table}");
+        }
+    }
+}
+
+#[test]
+fn only_an_off_answer_wakes_sync() {
+    let answers = [
+        ("accepted", None),
+        ("400", Some(Reply::Refuse(400, "bad_request"))),
+        ("413", Some(Reply::Refuse(413, "body_too_large"))),
+        ("503", Some(Reply::Refuse(503, "unavailable"))),
+        ("408", Some(Reply::Refuse(408, "timeout"))),
+        ("proxy 403", Some(Reply::Refuse(403, "forbidden"))),
+        ("404", Some(Reply::Refuse(404, "not_found"))),
+    ];
+    for (label, reply) in answers {
+        let cloud = FakeIngest::start();
+        let mac = Mac::managed(1);
+        mac.tick(None, t(0));
+        queued(&mac, 2);
+        mac.core.sync.take_woken();
+        if let Some(reply) = reply {
+            cloud.reply_next(reply);
+        }
+        let ended = mac.tick(Some(&cloud), t(5));
+        assert!(matches!(ended, Tick::Capturing { uploaded: Some(_), .. }), "{label}: {ended:?}");
+        assert!(!mac.core.sync.take_woken(), "{label}: no extra sync pass for an upload");
+    }
+
+    // Nobody answers at all.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let nowhere = Config::parse(&format!("http://{}", closed.local_addr().unwrap())).unwrap();
+    drop(closed);
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    queued(&mac, 2);
+    mac.core.sync.take_woken();
+    mac.core.team_telemetry.signal().last_upload = None;
+    let ended = tick(&mac.core, Some(&nowhere), &mac.auth, t(5)).unwrap();
+    assert!(matches!(ended, Tick::Capturing { uploaded: Some(upload::Ended::Backoff), .. }), "{ended:?}");
+    assert!(!mac.core.sync.take_woken(), "unreachable: no extra sync pass");
+}
+
 fn queued_more(mac: &Mac, at: DateTime<Utc>) {
     mac.turn("chat", "claude", at, 2, None, None);
 }
