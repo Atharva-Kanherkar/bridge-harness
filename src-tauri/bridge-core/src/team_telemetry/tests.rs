@@ -1631,7 +1631,7 @@ fn an_answer_for_an_old_capture_never_touches_the_next_ones_rows() {
     // The old upload's answers land now.
     let db = mac.core.db.lock().unwrap();
     assert_eq!(outbox::delete(&db, &old_ids).unwrap(), 0);
-    assert!(!outbox::pause(&db, PERSON, &old).unwrap());
+    assert!(!outbox::pause(&db, PERSON, &old, "read-1", t(60)).unwrap());
     outbox::record(&db, PERSON, &old, outbox::Uploaded::Failed { error: "late", next: t(60) }).unwrap();
     drop(db);
     assert_eq!(mac.count("telemetry_outbox"), 2);

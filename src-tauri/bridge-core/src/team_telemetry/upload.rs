@@ -147,8 +147,7 @@ pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
                 // Everything of this capture goes, cursors too: nothing from
                 // the time it is off is sent when it comes back.
                 let db = core.try_db()?;
-                if outbox::pause(&db, upload.person_id, upload.capture_id)? {
-                    outbox::record(&db, upload.person_id, upload.capture_id, Uploaded::Paused { policy_at: upload.policy_at, at: now })?;
+                if outbox::pause(&db, upload.person_id, upload.capture_id, upload.policy_at, now)? {
                     drop(db);
                     if upload.read_policy_when_off {
                         read_policy(&mut session);
