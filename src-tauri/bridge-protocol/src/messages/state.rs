@@ -611,6 +611,7 @@ mod tests {
                 auto_mode: None,
                 auto_run_state: None,
                 auto_non_interactive: None,
+                background_tasks: None,
             }],
             events: vec![BridgeEvent {
                 id: JsSafeI64::new(9).unwrap(),
