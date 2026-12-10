@@ -11883,6 +11883,16 @@ pub fn run_sync_now(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeEr
 pub fn acknowledge_managed_notice(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
     crate::cloud_sync::acknowledge_managed_notice(core)
 }
+/// The person read what their company now records of their agent work.
+/// What this Mac sends of the signed-in person's agent work to the
+/// organization that manages them, and how the uploads are going.
+pub fn telemetry_status(core: &Arc<BridgeCore>) -> Result<wire::TeamTelemetryStatus, BridgeError> {
+    crate::team_telemetry::telemetry_status(core)
+}
+
+pub fn acknowledge_telemetry_notice(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
+    crate::cloud_sync::acknowledge_telemetry_notice(core)
+}
 /// The device and delete methods talk to Bridge Cloud directly and block until
 /// it answers. None takes or returns a token or an owner id.
 pub fn list_sync_devices(core: &Arc<BridgeCore>) -> Result<wire::SyncDevices, BridgeError> {

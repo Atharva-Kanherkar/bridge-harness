@@ -6,7 +6,7 @@
 use super::client::{CallError, Client, Me, Owner, PushResult, WireChange, PUSH_BATCH};
 use super::collection::{valid_record_id, valid_scope_key, Applied, Collection, LocalChange, PulledRecord};
 use super::config::Config;
-use super::policy::OrgPolicy;
+use super::policy::{EffectiveTelemetry, OrgPolicy};
 use super::store::{self, Device, OutboxRow};
 use crate::runtime::BridgeCore;
 use crate::BridgeError;
@@ -134,9 +134,11 @@ fn signed_in(core: &BridgeCore) -> Result<Option<AccountUser>, PassError> {
     Ok(crate::bridge_account::stored_user(&db)?)
 }
 
-fn has_team_data(core: &BridgeCore, person_id: &str) -> Result<bool, PassError> {
+/// Whether a pass with every collection off still asks `/me`: the person
+/// has team or organization data here, or an organization may manage them.
+fn asks_with_nothing_on(core: &BridgeCore, person_id: &str) -> Result<bool, PassError> {
     let db = core.try_db()?;
-    Ok(store::has_team_data(&db, person_id)?)
+    Ok(store::has_team_data(&db, person_id)? || store::may_be_managed(&db, person_id)?)
 }
 
 /// The collections a pass works on: the ones the person turned on, and the
@@ -165,23 +167,36 @@ pub(crate) fn run(
     collections: &[Arc<dyn Collection>],
     now: DateTime<Utc>,
 ) -> Result<Outcome, PassError> {
+    // "Sync now" asks whether an organization manages the person, whatever
+    // the daily check says.
+    let requested = core.sync.take_management_check_request();
     let Some(config) = config else { return Ok(Outcome::Idle(Idle::NoAddress)) };
     let Some(person) = signed_in(core)? else { return Ok(Outcome::Idle(Idle::SignedOut)) };
     let on = in_pass(core, &person.id, collections)?;
     if on.is_empty() {
         // Removing a member takes effect at once (T9 of the team workflows
         // contract), with every switch off too, for a person who has team or
-        // organization data here. Anyone else still makes no request.
-        if !has_team_data(core, &person.id)? {
+        // organization data here; and an organization's telemetry policy
+        // still arrives for a person it may manage. Anyone else asks once a
+        // day whether an organization manages them through its directory
+        // (#1427): they may have signed in before their company used Bridge.
+        let checking = !asks_with_nothing_on(core, &person.id)?;
+        if checking && !requested && !store::management_check_due(&*core.try_db()?, &person.id, now)? {
             return Ok(Outcome::Idle(Idle::NothingOn));
         }
         let mut pass = Pass::open(core, config, auth, person, Vec::new(), Vec::new(), now)?;
         let me = pass.who_am_i()?;
+        pass.management_checked()?;
         pass.drop_departed(&me)?;
+        if checking && !pass.changed {
+            // Asked, and nothing manages them: still nothing on.
+            return Ok(Outcome::Idle(Idle::NothingOn));
+        }
         return Ok(Outcome::Synced { changed: pass.changed });
     }
     let mut pass = Pass::open(core, config, auth, person, on, collections.iter().map(|collection| collection.name()).collect(), now)?;
     let me = pass.who_am_i()?;
+    pass.management_checked()?;
     pass.register(&me)?;
     pass.drop_departed(&me)?;
     if !pass.managed_gate(&me)? {
@@ -373,6 +388,13 @@ impl Pass<'_> {
         }
     }
 
+    /// `/v1/me` answered for this person: the daily check is done.
+    fn management_checked(&self) -> Result<(), PassError> {
+        self.same_person()?;
+        store::management_checked(&*self.core.try_db()?, &self.person.id, self.now)?;
+        Ok(())
+    }
+
     fn check(&self, me: Me) -> Result<Me, PassError> {
         if me.person.id == self.person.id {
             Ok(me)
@@ -453,7 +475,15 @@ impl Pass<'_> {
             })
             .collect();
         self.policies = policies.iter().map(|row| (row.org_id.clone(), row.policy.clone())).collect();
+        // What the organization that manages this person records of their
+        // agent work; nothing for a person no organization manages.
+        let telemetry = me.person.managed_org_id.as_deref().and_then(|org_id| {
+            let row = policies.iter().find(|row| row.org_id == org_id)?;
+            let owner = me.owners.iter().find(|owner| owner.kind == "org" && owner.org_id.as_deref() == Some(org_id));
+            Some(EffectiveTelemetry::from_cloud(org_id, &row.org_name, &row.policy, owner.and_then(|owner| owner.telemetry.as_ref())))
+        });
         let mut dropped_any = false;
+        let telemetry_changed: bool;
         let workflows = {
             let mut db = self.core.try_db()?;
             let tx = db.transaction()?;
@@ -466,12 +496,21 @@ impl Pass<'_> {
             }
             store::replace_owners(&tx, &self.person.id, &owner_rows, self.now)?;
             self.changed |= store::replace_org_policies(&tx, &self.person.id, &policies, self.now)?;
+            telemetry_changed = match &telemetry {
+                Some(telemetry) => store::record_telemetry(&tx, &self.person.id, telemetry, self.now)?,
+                None => store::clear_telemetry(&tx, &self.person.id)?,
+            };
+            self.changed |= telemetry_changed;
             // A forgotten owner's workflows go with its records.
             let workflows = if dropped_any { super::workflows::reconcile_shared(&tx)? } else { Default::default() };
             tx.commit()?;
             workflows
         };
         workflows.finish(self.core);
+        if telemetry_changed {
+            // Capture follows the new policy now, not at its next tick.
+            crate::team_telemetry::wake(self.core);
+        }
         if dropped_any {
             self.core.events.publish(crate::events::CoreEvent::MemoryChanged {
                 scope_key: bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE.to_string(),
@@ -494,12 +533,14 @@ impl Pass<'_> {
             }
             store::clear_managed(&tx, &self.person.id)?;
             store::replace_org_policies(&tx, &self.person.id, &[], self.now)?;
+            store::clear_telemetry(&tx, &self.person.id)?;
             // Their workflows go with their records, and their runs stop.
             let workflows = if owners.is_empty() { Default::default() } else { super::workflows::reconcile_shared(&tx)? };
             tx.commit()?;
             (!owners.is_empty(), workflows)
         };
         workflows.finish(self.core);
+        crate::team_telemetry::wake(self.core);
         if dropped {
             self.core.events.publish(crate::events::CoreEvent::MemoryChanged {
                 scope_key: bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE.to_string(),

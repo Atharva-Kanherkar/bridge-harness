@@ -503,11 +503,13 @@ typed_methods![
     (BeginAccountSignIn, _, BeginAccountSignIn),
     (CancelAccountSignIn, _, AccountStatus),
     (SignOutAccount, _, AccountStatus),
+    (TelemetryStatus, _, TeamTelemetryStatus),
     // sync: Bridge Cloud sync, off until the person turns a collection on
     (SyncStatus, _, SyncStatus),
     (SetSyncCollection, SetSyncCollectionParams, SyncStatus),
     (RunSyncNow, _, SyncStatus),
     (AcknowledgeManagedNotice, _, SyncStatus),
+    (AcknowledgeTelemetryNotice, _, SyncStatus),
     (ListSyncDevices, _, SyncDevices),
     (RevokeSyncDevice, RevokeSyncDeviceParams, SyncDevices),
     (DeleteCloudData, _, SyncStatus),

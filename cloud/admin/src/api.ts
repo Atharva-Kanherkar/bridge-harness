@@ -10,12 +10,19 @@ import { messageFor } from "./errors";
 
 export type Role = "org_owner" | "org_admin" | "team_admin" | "member";
 
+export type TelemetryLevel = 0 | 1 | 2 | 3 | 4;
+
 export interface Policy {
   version: 1;
   collections_allowed: string[] | null;
   about_me_memory: "allowed" | "off";
   personal_sync: "allowed" | "off";
   share_needs_team_admin: boolean;
+  telemetry_level: TelemetryLevel;
+  telemetry_scope: { repositories: string[] | null };
+  telemetry_member_visibility: "own" | "team_totals" | "org_totals";
+  telemetry_content_readers: "org_admins" | "org_and_team_admins";
+  telemetry_retention_days: number;
 }
 
 export type PolicyPatch = Partial<Omit<Policy, "version">>;
@@ -41,6 +48,8 @@ export interface Team {
   org_id: string;
   parent_owner_id: string;
   share_requires_approval: boolean;
+  /** The most this team records; `null` follows the organization. */
+  telemetry_level: TelemetryLevel | null;
   directory_managed: boolean;
   created_at: string;
 }
@@ -296,6 +305,15 @@ export class Api {
     return (
       await this.request<{ team: Team }>("PATCH", `/v1/organizations/${enc(orgId)}/teams/${enc(teamId)}`, {
         share_requires_approval: required,
+      })
+    ).team;
+  }
+
+  /** Cap what a team records, or `null` to follow the organization again. */
+  async setTeamTelemetryLevel(orgId: string, teamId: string, level: TelemetryLevel | null): Promise<Team> {
+    return (
+      await this.request<{ team: Team }>("PATCH", `/v1/organizations/${enc(orgId)}/teams/${enc(teamId)}`, {
+        telemetry_level: level,
       })
     ).team;
   }

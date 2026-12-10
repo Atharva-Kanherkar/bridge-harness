@@ -1730,6 +1730,10 @@ async fn run_sync_now(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protoc
 #[tauri::command]
 async fn acknowledge_managed_notice(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SyncStatus, BridgeError> { api::acknowledge_managed_notice(state.inner()) }
 #[tauri::command]
+async fn telemetry_status(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::TeamTelemetryStatus, BridgeError> { api::telemetry_status(state.inner()) }
+#[tauri::command]
+async fn acknowledge_telemetry_notice(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SyncStatus, BridgeError> { api::acknowledge_telemetry_notice(state.inner()) }
+#[tauri::command]
 async fn list_sync_devices(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SyncDevices, BridgeError> {
     let core = state.inner().clone();
     blocking("List sync devices", move || api::list_sync_devices(&core)).await
@@ -4784,6 +4788,7 @@ fn start_embedded(
     bridge_core::limit_recovery::start_limit_recovery_maintenance(core.clone());
     bridge_core::bridge_account::start_account_refresh(core.clone());
     bridge_core::cloud_sync::start_cloud_sync(core.clone());
+    bridge_core::team_telemetry::start_team_telemetry(core.clone());
     bridge_core::companion::start_companion_relay(core.clone());
     bridge_core::notes::live::start_note_maintenance(core.clone());
     live_turn::start_queued_input_maintenance(core.clone());
@@ -5024,6 +5029,8 @@ pub fn run() -> i32 {
             set_sync_collection,
             run_sync_now,
             acknowledge_managed_notice,
+            acknowledge_telemetry_notice,
+            telemetry_status,
             list_sync_devices,
             revoke_sync_device,
             delete_cloud_data,
@@ -5473,8 +5480,16 @@ pub fn run() -> i32 {
             menu_bar::shutdown();
             everywhere_native::shutdown();
             bridge_core::provider_usage::shutdown();
-            if let Some(HostMode::Daemon(runtime)) = exit_host.get() {
-                runtime.shutdown();
+            match exit_host.get() {
+                Some(HostMode::Daemon(runtime)) => runtime.shutdown(),
+                Some(HostMode::Embedded) => {
+                    // Agent telemetry still waiting goes now, within a
+                    // bounded wait; the rest goes at the next launch.
+                    if let Some(core) = app.try_state::<Arc<BridgeCore>>() {
+                        bridge_core::team_telemetry::flush_on_quit(&core, bridge_core::team_telemetry::QUIT_FLUSH_BUDGET);
+                    }
+                }
+                _ => {}
             }
             // The embedded host's core is retired with the process: a warm
             // chat process belongs to no chat yet, so nothing else stops it.

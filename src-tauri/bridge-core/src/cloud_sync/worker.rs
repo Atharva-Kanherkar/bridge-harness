@@ -35,6 +35,9 @@ pub struct SyncRuntime {
     /// runs between the start of a delete and the end of its local cleanup, and
     /// concurrent calls cannot register two devices for this Mac after a revoke.
     exclusive: Mutex<()>,
+    /// "Sync now" asked: the next pass asks `/v1/me` even with nothing on
+    /// and its daily check done.
+    check_requested: AtomicBool,
     /// The cloud a shared workflow's run confirms membership with, in place
     /// of the configured address and the Bridge account. Tests only.
     #[cfg(test)]
@@ -73,6 +76,15 @@ pub(crate) struct WorkerState {
 }
 
 impl SyncRuntime {
+    /// The next pass asks `/v1/me` whatever its daily check says.
+    pub(crate) fn request_management_check(&self) {
+        self.check_requested.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn take_management_check_request(&self) -> bool {
+        self.check_requested.swap(false, Ordering::SeqCst)
+    }
+
     fn signal(&self) -> std::sync::MutexGuard<'_, Signal> {
         self.signal.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }

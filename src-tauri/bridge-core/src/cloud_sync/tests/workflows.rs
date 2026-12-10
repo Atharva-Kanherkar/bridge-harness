@@ -2033,6 +2033,8 @@ fn another_persons_team_data_makes_no_request() {
     assert!(store::has_team_data(&ben.db(), "ben").unwrap());
     ben.db().execute("UPDATE bridge_account SET user_id='cy', email='cy@example.com'", []).unwrap();
     assert!(!store::has_team_data(&ben.db(), "cy").unwrap());
+    // Cy's daily check for an organization that manages them already ran.
+    store::management_checked(&ben.db(), "cy", Utc::now()).unwrap();
     let before = cloud.request_count();
     let outcome = engine::run(&ben.core, Some(&cloud.config), &ben.auth, &ben.collections(), Utc::now());
     assert_eq!(outcome, Ok(Outcome::Idle(Idle::NothingOn)));

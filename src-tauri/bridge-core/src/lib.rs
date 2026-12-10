@@ -266,6 +266,7 @@ pub mod bridge_account;
 pub mod cloud_sync;
 pub mod companion;
 pub mod taste;
+pub mod team_telemetry;
 pub mod limit_recovery;
 pub mod dependency_seed;
 pub mod worker_sandbox;

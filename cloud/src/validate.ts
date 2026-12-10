@@ -1,5 +1,14 @@
 import { badRequest, HttpError } from "./http";
-import { POLICY_KEYS, type PolicyPatch, type PolicyRefusal } from "./policy";
+import {
+  isRepositoryGlob,
+  MAX_SCOPE_REPOSITORIES,
+  POLICY_KEYS,
+  TELEMETRY_LEVELS,
+  TELEMETRY_RETENTION,
+  type PolicyPatch,
+  type PolicyRefusal,
+  type TelemetryLevel,
+} from "./policy";
 
 /**
  * Input rules. A request whose JSON has the wrong shape (a missing or unknown
@@ -137,12 +146,12 @@ export async function readBody(request: Request, maxBytes: number = LIMITS.maxBo
   return body;
 }
 
-export async function readJson(request: Request): Promise<unknown> {
+export async function readJson(request: Request, maxBytes: number = LIMITS.maxBodyBytes): Promise<unknown> {
   const type = request.headers.get("content-type") ?? "";
   if (!/^application\/json(\s*;|$)/i.test(type)) {
     throw new HttpError(415, "unsupported_media_type");
   }
-  const bytes = await readBody(request);
+  const bytes = await readBody(request, maxBytes);
   try {
     return JSON.parse(new TextDecoder().decode(bytes));
   } catch {
@@ -402,10 +411,19 @@ export interface CreateTeamInput {
   name: string;
   parent_owner_id: string | null;
   share_requires_approval: boolean | undefined;
+  /** The team's telemetry ceiling; `null` or absent follows the organization. */
+  telemetry_level: TelemetryLevel | null | undefined;
+}
+
+/** A team's ceiling: `0..4`, or `null` to follow the organization. */
+function teamTelemetryLevel(obj: Record<string, unknown>): TelemetryLevel | null | undefined {
+  if (!("telemetry_level" in obj) || obj.telemetry_level === undefined) return undefined;
+  if (obj.telemetry_level === null) return null;
+  return telemetryLevel(obj.telemetry_level, "body.telemetry_level");
 }
 
 export function parseCreateTeamInput(body: unknown): CreateTeamInput {
-  const obj = strictObject(body, ["name", "parent_owner_id", "share_requires_approval"], "body");
+  const obj = strictObject(body, ["name", "parent_owner_id", "share_requires_approval", "telemetry_level"], "body");
   requireKeys(obj, ["name"], "body");
   const name = trimmedName(obj.name, "body.name");
   let parentOwnerId: string | null = null;
@@ -419,16 +437,23 @@ export function parseCreateTeamInput(body: unknown): CreateTeamInput {
     "share_requires_approval" in obj && obj.share_requires_approval !== undefined
       ? boolean(obj.share_requires_approval, "body.share_requires_approval")
       : undefined;
-  return { name, parent_owner_id: parentOwnerId, share_requires_approval: shareRequiresApproval };
+  return {
+    name,
+    parent_owner_id: parentOwnerId,
+    share_requires_approval: shareRequiresApproval,
+    telemetry_level: teamTelemetryLevel(obj),
+  };
 }
 
 export interface UpdateTeamInput {
   name?: string;
   share_requires_approval?: boolean;
+  /** `null` clears the team's ceiling, so it follows the organization again. */
+  telemetry_level?: TelemetryLevel | null;
 }
 
 export function parseUpdateTeamInput(body: unknown): UpdateTeamInput {
-  const obj = strictObject(body, ["name", "share_requires_approval"], "body");
+  const obj = strictObject(body, ["name", "share_requires_approval", "telemetry_level"], "body");
   const out: UpdateTeamInput = {};
   if ("name" in obj && obj.name !== undefined) {
     out.name = trimmedName(obj.name, "body.name");
@@ -436,8 +461,10 @@ export function parseUpdateTeamInput(body: unknown): UpdateTeamInput {
   if ("share_requires_approval" in obj && obj.share_requires_approval !== undefined) {
     out.share_requires_approval = boolean(obj.share_requires_approval, "body.share_requires_approval");
   }
-  if (out.name === undefined && out.share_requires_approval === undefined) {
-    throw badRequest("body: provide name or share_requires_approval");
+  const level = teamTelemetryLevel(obj);
+  if (level !== undefined) out.telemetry_level = level;
+  if (out.name === undefined && out.share_requires_approval === undefined && out.telemetry_level === undefined) {
+    throw badRequest("body: provide name, share_requires_approval or telemetry_level");
   }
   return out;
 }
@@ -589,5 +616,67 @@ export function parsePolicyPatch(body: unknown): PolicyPatch {
   if ("share_needs_team_admin" in obj) {
     out.share_needs_team_admin = boolean(obj.share_needs_team_admin, "body.share_needs_team_admin");
   }
+  if ("telemetry_level" in obj) out.telemetry_level = telemetryLevel(obj.telemetry_level, "body.telemetry_level");
+  if ("telemetry_scope" in obj) out.telemetry_scope = telemetryScope(obj.telemetry_scope);
+  if ("telemetry_member_visibility" in obj) {
+    const value = obj.telemetry_member_visibility;
+    if (value !== "own" && value !== "team_totals" && value !== "org_totals") {
+      throw badRequest("body.telemetry_member_visibility: own, team_totals or org_totals");
+    }
+    out.telemetry_member_visibility = value;
+  }
+  if ("telemetry_content_readers" in obj) {
+    const value = obj.telemetry_content_readers;
+    if (value !== "org_admins" && value !== "org_and_team_admins") {
+      throw badRequest("body.telemetry_content_readers: org_admins or org_and_team_admins");
+    }
+    out.telemetry_content_readers = value;
+  }
+  if ("telemetry_retention_days" in obj) {
+    const value = obj.telemetry_retention_days;
+    if (
+      typeof value !== "number" ||
+      !Number.isInteger(value) ||
+      value < TELEMETRY_RETENTION.min ||
+      value > TELEMETRY_RETENTION.max
+    ) {
+      throw badRequest(
+        `body.telemetry_retention_days: a whole number of days from ${TELEMETRY_RETENTION.min} to ${TELEMETRY_RETENTION.max}`,
+      );
+    }
+    out.telemetry_retention_days = value;
+  }
   return out;
+}
+
+/** A capture level, `0` (Off) to `4` (Transcripts). */
+export function telemetryLevel(value: unknown, where: string): TelemetryLevel {
+  const level = TELEMETRY_LEVELS.find((candidate) => candidate === value);
+  if (level === undefined) throw badRequest(`${where}: 0, 1, 2, 3 or 4`);
+  return level;
+}
+
+/**
+ * `{ repositories: null | string[] }`. Each entry is an `owner/name` glob,
+ * saved lowercased (GitHub names ignore case), duplicates dropped, order kept.
+ */
+function telemetryScope(value: unknown): { repositories: string[] | null } {
+  const obj = strictObject(value, ["repositories"], "body.telemetry_scope");
+  requireKeys(obj, ["repositories"], "body.telemetry_scope");
+  const list = obj.repositories;
+  if (list === null) return { repositories: null };
+  if (!Array.isArray(list)) throw badRequest("body.telemetry_scope.repositories: expected a list or null");
+  if (list.length > MAX_SCOPE_REPOSITORIES) {
+    throw badRequest(`body.telemetry_scope.repositories: at most ${MAX_SCOPE_REPOSITORIES} repositories`);
+  }
+  const globs: string[] = [];
+  list.forEach((entry, index) => {
+    const where = `body.telemetry_scope.repositories[${index}]`;
+    const glob = string(entry, where).trim().toLowerCase();
+    if (!isRepositoryGlob(glob)) {
+      throw badRequest(`${where}: an owner/name pattern such as acme/* or acme/api`);
+    }
+    if (!globs.includes(glob)) globs.push(glob);
+  });
+  return { repositories: globs };
 }

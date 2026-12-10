@@ -6,15 +6,15 @@ import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, Prewar
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
 import type { UnavailableKind } from "./protocol/generated/protocol";
-import type { AccountStatus, BeginAccountSignIn, CloudOwners, ShareTasteRuleResult, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
+import type { AccountStatus, BeginAccountSignIn, TeamTelemetryStatus, CloudOwners, ShareTasteRuleResult, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
 import type { SharedCapabilities, SharedCapabilityKind } from "./protocol/generated/protocol";
 import type { CompanionList, CompanionPairing, CompanionSettings, CompanionTestResult } from "./protocol/generated/protocol";
 import { mockBeginCompanionPairing, mockListCompanions, mockRemoveCompanion, mockSaveCompanionSettings, mockSendCompanionTest } from "./companionMock";
 import type { DeleteEverywhereHistoryResult, EverywhereHistoryScope, EverywhereOverview, EverywhereSettings, EverywhereSettingsSnapshot, ListEverywhereConnectorsResult, ListEverywhereSessionsResult } from "./protocol/generated/protocol";
 import { mockDeleteEverywhereHistory, mockEverywhereConnectors, mockEverywhereNativeStatus, mockEverywhereOverview, mockEverywhereSessions, mockEverywhereSettings, mockSaveEverywhereSettings } from "./everywhereMock";
 import { NATIVE_UNSUPPORTED, type EverywhereNativeStatus } from "./everywhere";
-import { mockAcknowledgeManagedNotice, mockDeleteCloudData, mockLeaveCloudOwner, mockListCloudOwners, mockListSyncDevices, mockRevokeSyncDevice, mockSetSyncCollection, mockShareTasteRule, mockSyncStatus, onMockSyncChanged } from "./syncMock";
-import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, mockSignOutAccount, onMockAccountChanged } from "./accountMock";
+import { mockAcknowledgeManagedNotice, mockAcknowledgeTelemetryNotice, mockDeleteCloudData, mockLeaveCloudOwner, mockListCloudOwners, mockListSyncDevices, mockRevokeSyncDevice, mockSetSyncCollection, mockShareTasteRule, mockSyncStatus, onMockSyncChanged } from "./syncMock";
+import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, mockSignOutAccount, mockTelemetryStatus, onMockAccountChanged } from "./accountMock";
 import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
 import type { AddTasteRuleParams, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
 import type { LimitRecoverySettings, LimitRecoveryStatus } from "./protocol/generated/protocol";
@@ -2527,6 +2527,9 @@ export const bridgeApi = {
   beginAccountSignIn: async (): Promise<BeginAccountSignIn> => hasBackend() ? call("account/begin_account_sign_in") : mockBeginAccountSignIn(),
   cancelAccountSignIn: async (): Promise<AccountStatus> => hasBackend() ? call("account/cancel_account_sign_in") : mockCancelAccountSignIn(),
   signOutAccount: async (): Promise<AccountStatus> => hasBackend() ? call("account/sign_out_account") : mockSignOutAccount(),
+  /** What this Mac sends of the person's agent work to the organization that
+   *  manages them, and how the uploads are going. */
+  telemetryStatus: async (): Promise<TeamTelemetryStatus> => hasBackend() ? call("account/telemetry_status") : mockTelemetryStatus(),
   /** Refetch hint: read `accountStatus` again. Carries nothing. */
   onAccountChanged: async (handler: () => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe("account/changed", () => handler());
@@ -2537,6 +2540,8 @@ export const bridgeApi = {
   setSyncCollection: async (collection: string, enabled: boolean): Promise<SyncStatus> => hasBackend() ? call("sync/set_sync_collection", { collection, enabled }) : mockSetSyncCollection(collection, enabled),
   /** The person read that their company manages their cloud copy; sync resumes. */
   acknowledgeManagedNotice: async (): Promise<SyncStatus> => hasBackend() ? call("sync/acknowledge_managed_notice") : mockAcknowledgeManagedNotice(),
+  /** The person read what their company now records of their agent work. */
+  acknowledgeTelemetryNotice: async (): Promise<SyncStatus> => hasBackend() ? call("sync/acknowledge_telemetry_notice") : mockAcknowledgeTelemetryNotice(),
   listSyncDevices: async (): Promise<SyncDevices> => hasBackend() ? call("sync/list_sync_devices") : mockListSyncDevices(),
   revokeSyncDevice: async (deviceId: string): Promise<SyncDevices> => hasBackend() ? call("sync/revoke_sync_device", { deviceId }) : mockRevokeSyncDevice(deviceId),
   /** Deletes what Bridge Cloud holds. Nothing on this Mac changes. */

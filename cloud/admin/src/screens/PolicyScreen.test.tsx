@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+import { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Policy } from "../api";
-import { apiFor, byText, cleanup, click, FakeCloud, inDialog, noReload, ORG, render } from "../test/harness";
+import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, render, type } from "../test/harness";
+import { TELEMETRY_LEVELS } from "../telemetry";
 import { changeSentences, PolicyScreen, policyChanges } from "./PolicyScreen";
 
 const OPEN: Policy = {
@@ -10,7 +12,28 @@ const OPEN: Policy = {
   about_me_memory: "allowed",
   personal_sync: "allowed",
   share_needs_team_admin: false,
+  telemetry_level: 0,
+  telemetry_scope: { repositories: null },
+  telemetry_member_visibility: "own",
+  telemetry_content_readers: "org_admins",
+  telemetry_retention_days: 180,
 };
+
+function cloudWith(policy: Policy) {
+  return new FakeCloud()
+    .on("GET /v1/organizations/org_1/policy", { policy })
+    .on("PATCH /v1/organizations/org_1/policy", (sent) => ({ policy: { ...policy, ...(sent.body as object) } }));
+}
+
+const radio = (name: string) => document.querySelector<HTMLElement>(`[role="radio"][aria-label="${name}"]`)!;
+const saveButton = () => inDialog("Save policy");
+
+async function typeArea(area: HTMLTextAreaElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(area, value);
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
 
 afterEach(cleanup);
 
@@ -62,5 +85,148 @@ describe("policy", () => {
     await click(inDialog("Remove records"));
     expect(fake.count("POST /v1/organizations/org_1/policy/remove_records")).toBe(1);
     expect(document.querySelector('[role="status"]')?.textContent).toBe("Removed 2 taste rules.");
+  });
+});
+
+describe("agent telemetry", () => {
+  it("lists every level with exactly what it adds, starting at Off", async () => {
+    await render(<PolicyScreen api={apiFor(cloudWith(OPEN))} org={ORG} selfId="p_self" reload={noReload} />);
+    const group = document.querySelector('[aria-labelledby="telemetry-level-title"]')!;
+    for (const item of TELEMETRY_LEVELS) {
+      expect(group.textContent).toContain(item.name);
+      expect(group.textContent).toContain(item.adds);
+    }
+    expect(TELEMETRY_LEVELS.map((item) => item.adds)).toEqual([
+      "Nothing leaves members' Macs.",
+      "Sessions, turns, tokens, cost, models, harness, plan limit readings, active minutes, repository name.",
+      "Tool, MCP server, skill and subagent names with outcome and duration, approvals, linked PRs.",
+      "The text of the person's own prompts, secrets stripped on the Mac.",
+      "Agent replies and tool input and output, secrets stripped, size capped.",
+    ]);
+    expect(radio("Off").getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("marks every level the chosen one includes, and follows the draft", async () => {
+    await render(<PolicyScreen api={apiFor(cloudWith({ ...OPEN, telemetry_level: 3 }))} org={ORG} selfId="p_self" reload={noReload} />);
+    const marks = () =>
+      TELEMETRY_LEVELS.filter((item) => {
+        const radioEl = radio(item.name);
+        const id = radioEl.getAttribute("aria-describedby");
+        return id !== null && document.getElementById(id)?.textContent?.includes("Included with");
+      }).map((item) => [item.name, document.getElementById(radio(item.name).getAttribute("aria-describedby") ?? "")?.textContent]);
+    expect(marks()).toEqual([
+      ["Usage", "Included with Prompts"],
+      ["Activity", "Included with Prompts"],
+    ]);
+    await click(radio("Transcripts"));
+    expect(marks()).toEqual([
+      ["Usage", "Included with Transcripts"],
+      ["Activity", "Included with Transcripts"],
+      ["Prompts", "Included with Transcripts"],
+    ]);
+    await click(radio("Usage"));
+    expect(marks()).toEqual([]);
+    await click(radio("Off"));
+    expect(marks()).toEqual([]);
+    expect(document.body.textContent).not.toContain("Included with");
+  });
+
+  it("raises to Usage with no typing, and sends only the level", async () => {
+    const fake = cloudWith(OPEN);
+    await render(<PolicyScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
+    await click(radio("Usage"));
+    await click(byText("Review changes"));
+    expect(document.querySelector("#telemetry-confirm")).toBeNull();
+    expect(saveButton().disabled).toBe(false);
+    await click(saveButton());
+    expect(fake.writes().map((sent) => sent.body)).toEqual([{ telemetry_level: 1 }]);
+  });
+
+  it("asks for the level's name before raising to Prompts or Transcripts", async () => {
+    for (const [name, word] of [
+      ["Prompts", "prompts"],
+      ["Transcripts", "transcripts"],
+    ] as const) {
+      const fake = cloudWith({ ...OPEN, telemetry_level: 1 });
+      await render(<PolicyScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
+      await click(radio(name));
+      await click(byText("Review changes"));
+      const input = document.querySelector<HTMLInputElement>("#telemetry-confirm")!;
+      expect(document.querySelector('label[for="telemetry-confirm"]')?.textContent).toContain(`Type ${word} to confirm.`);
+      expect(saveButton().disabled).toBe(true);
+      await type(input, word.slice(0, -1));
+      expect(saveButton().disabled).toBe(true);
+      await type(input, word.toUpperCase());
+      expect(saveButton().disabled).toBe(false);
+      await click(saveButton());
+      expect(fake.writes().map((sent) => sent.body)).toEqual([{ telemetry_level: name === "Prompts" ? 3 : 4 }]);
+      await cleanup();
+    }
+  });
+
+  it("lowers from Prompts with no typing", async () => {
+    const fake = cloudWith({ ...OPEN, telemetry_level: 3 });
+    await render(<PolicyScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
+    await click(radio("Usage"));
+    await click(byText("Review changes"));
+    expect(document.querySelector("#telemetry-confirm")).toBeNull();
+    await click(saveButton());
+    expect(fake.writes().map((sent) => sent.body)).toEqual([{ telemetry_level: 1 }]);
+  });
+
+  it("sends the repository list lowercased, and null for every repository", async () => {
+    const fake = cloudWith(OPEN);
+    await render(<PolicyScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
+    await choose("Repositories", "Only these repositories");
+    await typeArea(document.querySelector<HTMLTextAreaElement>("#telemetry-repositories")!, "Acme/*\n\n  acme-labs/API \n");
+    await click(byText("Review changes"));
+    const items = [...document.querySelectorAll('[aria-label="What changes"] li')].map((li) => li.textContent);
+    expect(items).toEqual([
+      "Activity, Prompts and Transcripts are recorded only in acme/*, acme-labs/api. Usage is still recorded everywhere.",
+    ]);
+    await click(saveButton());
+    await choose("Repositories", "Every repository");
+    await click(byText("Review changes"));
+    await click(saveButton());
+    expect(fake.writes().map((sent) => sent.body)).toEqual([
+      { telemetry_scope: { repositories: ["acme/*", "acme-labs/api"] } },
+      { telemetry_scope: { repositories: null } },
+    ]);
+  });
+
+  it("holds Review changes while the retention is out of range", async () => {
+    await render(<PolicyScreen api={apiFor(cloudWith(OPEN))} org={ORG} selfId="p_self" reload={noReload} />);
+    const days = document.querySelector<HTMLInputElement>('[aria-label="Days to keep recorded data"]')!;
+    await type(days, "20");
+    expect(byText<HTMLButtonElement>("Review changes").disabled).toBe(true);
+    expect(document.querySelector("#telemetry-retention-hint")?.textContent).toBe("Keep recorded data between 30 and 730 days.");
+    await type(days, "365");
+    expect(byText<HTMLButtonElement>("Review changes").disabled).toBe(false);
+  });
+
+  it("says what each telemetry change means", () => {
+    expect(changeSentences({ telemetry_level: 0 })).toEqual([
+      "Bridge stops recording the agent work of the people the organization manages.",
+    ]);
+    expect(changeSentences({ telemetry_level: 3 })).toEqual([
+      "Bridge records Usage, Activity and Prompts of the agent work of the people the organization manages. Each of them sees this in Bridge and is told when it rises.",
+    ]);
+    expect(
+      changeSentences({
+        telemetry_scope: { repositories: [] },
+        telemetry_member_visibility: "team_totals",
+        telemetry_content_readers: "org_and_team_admins",
+        telemetry_retention_days: 90,
+      }),
+    ).toEqual([
+      "Activity, Prompts and Transcripts are recorded in no repository. Usage is still recorded everywhere.",
+      "Members can see: their own usage and their team's totals.",
+      "Team admins can also read prompts and transcripts in their own teams.",
+      "Recorded agent telemetry is kept for 90 days.",
+    ]);
+    expect(changeSentences({ telemetry_scope: { repositories: null }, telemetry_content_readers: "org_admins" })).toEqual([
+      "Activity, Prompts and Transcripts are recorded in every repository.",
+      "Only org owners and admins can read prompts and transcripts.",
+    ]);
   });
 });

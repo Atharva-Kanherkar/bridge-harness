@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 129;
+const LATEST_SCHEMA_VERSION: i64 = 132;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1027,6 +1027,15 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // owner: its writes and grants stay out of the personal change
             // log. See `cloud_sync::store::install_shared_workflow_sync`.
             129 => crate::cloud_sync::store::install_shared_workflow_sync(&transaction)?,
+            // What the managing organization records of the person's agent
+            // work, and the level they last read about.
+            130 => crate::cloud_sync::store::install_telemetry(&transaction)?,
+            // Agent telemetry waiting to upload to the managing organization,
+            // each source's cursor, and the last upload. See `team_telemetry`.
+            131 => crate::team_telemetry::outbox::install(&transaction)?,
+            // When a pass with nothing on last asked whether an organization
+            // manages the person.
+            132 => crate::cloud_sync::store::install_management_checks(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -3431,8 +3440,11 @@ pub fn workspace(db: &Connection, workspace_id: &str) -> Result<Option<Workspace
         .optional()?)
 }
 
-const SESSION_COLUMNS: &str = "s.id,s.workspace_id,s.harness,s.label,s.status,s.started_at,s.ended_at,s.context_percent,s.usage_percent,s.metric_source,s.provider_session_id,s.active_turn_id,s.model,s.requested_tier,s.effort,s.parent_session_id,s.depth,COALESCE(h.restoration_mode,'fresh'),s.continuation_fidelity,s.title,s.kind,s.cwd,s.fork_parent_session_id,s.fork_parent_entry_id,s.account,CASE WHEN s.title_ladder_for IS s.title THEN s.title_ladder END,s.speed,CASE WHEN s.status='stopped' THEN s.stop_reason END,s.auto_mode,s.auto_run_state,s.auto_non_interactive";
-const SESSION_COLUMN_COUNT: usize = 31;
+const SESSION_COLUMNS: &str = concat!(
+    "s.id,s.workspace_id,s.harness,s.label,s.status,s.started_at,s.ended_at,s.context_percent,s.usage_percent,s.metric_source,s.provider_session_id,s.active_turn_id,s.model,s.requested_tier,s.effort,s.parent_session_id,s.depth,COALESCE(h.restoration_mode,'fresh'),s.continuation_fidelity,s.title,s.kind,s.cwd,s.fork_parent_session_id,s.fork_parent_entry_id,s.account,CASE WHEN s.title_ladder_for IS s.title THEN s.title_ladder END,s.speed,CASE WHEN s.status='stopped' THEN s.stop_reason END,s.auto_mode,s.auto_run_state,s.auto_non_interactive,",
+    crate::background_activity::open_background_count_column!()
+);
+const SESSION_COLUMN_COUNT: usize = 32;
 
 fn session_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let auto_mode_flag = r.get::<_, i64>(28)? != 0;
@@ -3483,6 +3495,7 @@ fn session_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         auto_mode: auto_mode_flag.then_some(true),
         auto_run_state,
         auto_non_interactive,
+        background_tasks: Some(r.get::<_, u32>(31)?).filter(|count| *count > 0),
     })
 }
 

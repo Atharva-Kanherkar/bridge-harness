@@ -437,17 +437,33 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// plus optional `owner` and `readOnly` on `Workflow` and `WorkflowSummary`. Additive: a 1.90 client still pairs
 /// and ignores the optional fields; a 1.90 daemon refuses a 1.91 client.
 ///
-/// **1.92 prewarms a new Claude chat**: `sessions/prewarm_chat` and
+/// **1.92 tells a managed person what their company records of their agent
+/// work**: optional `telemetry` on `SyncStatus` and
+/// `sync/acknowledge_telemetry_notice`. Additive: a 1.91 client still pairs
+/// and ignores the field; a 1.91 daemon refuses a 1.92 client, which needs the
+/// new method.
+///
+/// **1.93 shows what this Mac sends of the person's agent work**:
+/// `account/telemetry_status`. Additive: a 1.92 client still pairs and never
+/// asks; a 1.92 daemon refuses a 1.93 client, which needs the new method.
+///
+/// **1.94 prewarms a new Claude chat**: `sessions/prewarm_chat` and
 /// `sessions/cancel_chat_prewarm`, and an optional `reservedId` on
-/// `sessions/create_configured_chat(_session)`. Additive: a 1.91 client pairs
-/// and never calls them; a 1.91 daemon refuses a 1.92 client.
+/// `sessions/create_configured_chat(_session)`. Additive: a 1.93 client pairs
+/// and never calls them; a 1.93 daemon refuses a 1.94 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: PREWARM_CHAT_MINOR,
 };
 
 /// The first minor with the chat prewarm methods.
-pub const PREWARM_CHAT_MINOR: u32 = 92;
+pub const PREWARM_CHAT_MINOR: u32 = 94;
+
+/// The first minor where the app reads what this Mac sends of agent work.
+pub const TEAM_TELEMETRY_STATUS_MINOR: u32 = 93;
+
+/// The first minor where a managed person learns their telemetry level.
+pub const TELEMETRY_POLICY_MINOR: u32 = 92;
 
 /// The first minor where a team shares workflows.
 pub const TEAM_SHARED_WORKFLOWS_MINOR: u32 = 91;
@@ -1101,11 +1117,11 @@ mod tests {
     fn chat_prewarm_is_additive() {
         let current = ProtocolVersion { major: 1, minor: PREWARM_CHAT_MINOR };
         assert_eq!(PROTOCOL_VERSION, current);
-        assert_eq!(PREWARM_CHAT_MINOR, TEAM_SHARED_WORKFLOWS_MINOR + 1);
-        for minor in [AUTO_SANDBOX_RUNNER_MINOR, WORKFLOW_PEOPLE_MINOR, TEAM_SHARED_WORKFLOWS_MINOR] {
+        assert_eq!(PREWARM_CHAT_MINOR, TEAM_TELEMETRY_STATUS_MINOR + 1);
+        for minor in [TEAM_SHARED_WORKFLOWS_MINOR, TELEMETRY_POLICY_MINOR, TEAM_TELEMETRY_STATUS_MINOR] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(current.accepts(before), "a 1.{minor} client pairs");
-            assert!(!before.accepts(current), "a 1.{minor} daemon refuses a 1.92 client");
+            assert!(!before.accepts(current), "a 1.{minor} daemon refuses a 1.94 client");
         }
         for method in ["sessions/prewarm_chat", "sessions/cancel_chat_prewarm"] {
             assert!(crate::MethodName::parse(method).is_some(), "{method} parses");
@@ -1550,5 +1566,27 @@ mod tests {
         for method in ["workflows/share_workflow", "workflows/copy_workflow_to_personal", "workflows/revoke_always_allow"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn telemetry_policy_is_additive_over_1_91() {
+        let before = ProtocolVersion { major: 1, minor: TEAM_SHARED_WORKFLOWS_MINOR };
+        let telemetry = ProtocolVersion { major: 1, minor: TELEMETRY_POLICY_MINOR };
+        assert_eq!(TELEMETRY_POLICY_MINOR, TEAM_SHARED_WORKFLOWS_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(telemetry));
+        assert!(telemetry.accepts(before), "a 1.91 client ignores telemetry on SyncStatus");
+        assert!(!before.accepts(telemetry), "a 1.92 client needs sync/acknowledge_telemetry_notice");
+        assert!(MethodName::parse("sync/acknowledge_telemetry_notice").is_some());
+    }
+
+    #[test]
+    fn team_telemetry_status_is_additive_over_1_92() {
+        let before = ProtocolVersion { major: 1, minor: TELEMETRY_POLICY_MINOR };
+        let status = ProtocolVersion { major: 1, minor: TEAM_TELEMETRY_STATUS_MINOR };
+        assert_eq!(TEAM_TELEMETRY_STATUS_MINOR, TELEMETRY_POLICY_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(status));
+        assert!(status.accepts(before), "a 1.92 client never asks for the telemetry status");
+        assert!(!before.accepts(status), "a 1.93 client needs account/telemetry_status");
+        assert!(MethodName::parse("account/telemetry_status").is_some());
     }
 }

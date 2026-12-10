@@ -583,6 +583,10 @@ pub struct Session {
     /// normal chats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_non_interactive: Option<bool>,
+    /// Background tasks the chat's agent left running past its turn. Absent
+    /// when there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_tasks: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

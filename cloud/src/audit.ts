@@ -40,6 +40,7 @@ export const AUDIT_ACTIONS = [
   "directory.event",
   "admin_portal.link",
   "policy.update",
+  "policy.telemetry_changed",
   "policy.remove_records",
   "audit.export",
 ] as const;

@@ -61,6 +61,9 @@ pub struct State {
     pub refuse_reason: Option<String>,
     /// The policy `/v1/me` lists on every organization owner.
     pub org_policy: Option<Value>,
+    /// The `telemetry` `/v1/me` lists on every organization owner: what it
+    /// records of the calling person.
+    pub org_telemetry: Option<Value>,
     /// Team owners every person belongs to, listed before their own owner.
     pub team_owners: Vec<String>,
     pub team_admin_owners: HashSet<String>,
@@ -339,7 +342,8 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
                     "person": { "id": person, "managed_org_id": state.managed_org },
                     "owners": state.org_owners.iter()
                         .map(|org| json!({ "id": org, "kind": "org", "name": "Org", "org_id": "org_1", "role": "member",
-                            "workos_organization_id": "org_workos_1", "policy": state.org_policy }))
+                            "workos_organization_id": "org_workos_1", "policy": state.org_policy,
+                            "telemetry": state.org_telemetry }))
                         .chain(state.team_owners.iter()
                             .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1",
                                 "role": if state.team_admin_owners.contains(team) || state.team_admins.contains(&(person.clone(), team.clone())) { "team_admin" } else { "member" } })))

@@ -34,12 +34,22 @@ import {
   updateTeam,
   type Actor,
   type OrgAccess,
+  type OrgPolicy,
   type OwnerAccess,
   type PendingInvite,
   type Role,
 } from "./directory";
 import type { Env } from "./env";
-import { policyRefusal, policyRestricts, publicPolicy, samePolicy, teamShareNeedsAdmin } from "./policy";
+import {
+  nonTelemetryPart,
+  policyRefusal,
+  policyRestricts,
+  publicPolicy,
+  samePolicy,
+  teamShareNeedsAdmin,
+  telemetryPart,
+  type TelemetryLevel,
+} from "./policy";
 import { badRequest, HttpError, json, notFound } from "./http";
 import type { Context } from "./routes";
 import {
@@ -110,7 +120,7 @@ async function requireOwnerAccess(ctx: Context): Promise<OwnerAccess> {
  * or a member included, gets 404, as for the audit log: these lists are the
  * admin console's, not theirs to know about.
  */
-async function requireOrgAdminView(ctx: Context): Promise<OrgAccess> {
+export async function requireOrgAdminView(ctx: Context): Promise<OrgAccess> {
   const access = await requireOrgAccess(ctx);
   if (!ORG_ADMIN_ROLES.includes(access.role)) throw notFound();
   return access;
@@ -119,6 +129,17 @@ async function requireOrgAdminView(ctx: Context): Promise<OrgAccess> {
 function requireOrgAdmin(role: Role | null): void {
   if (!role || !ORG_ADMIN_ROLES.includes(role)) {
     throw new HttpError(403, "role_required");
+  }
+}
+
+/** A team may record less than its organization, never more. */
+function refuseRaisedTeamLevel(policy: OrgPolicy, level: TelemetryLevel | null): void {
+  if (level !== null && level > publicPolicy(policy).telemetry_level) {
+    throw new HttpError(
+      400,
+      "team_level_above_org",
+      "body.telemetry_level: a team cannot record more than its organization",
+    );
   }
 }
 
@@ -239,9 +260,11 @@ export async function getPolicyHandler(ctx: Context): Promise<Response> {
 
 /**
  * PATCH /v1/organizations/:org_id/policy: org owner or org admin. Writes only
- * the public keys, and only when one changes, with one `policy.update` row.
- * The write is conditional on the stored policy being the one read, so the
- * row's `before` is always what was replaced; a concurrent write retries.
+ * the public keys, and only when one changes. A change to the sync keys
+ * writes one `policy.update` row and a change to the telemetry keys one
+ * `policy.telemetry_changed` row, each holding only its own keys' before and
+ * after. The write is conditional on the stored policy being the one read, so
+ * each row's `before` is always what was replaced; a concurrent write retries.
  */
 export async function updatePolicyHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
@@ -258,6 +281,15 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
     const before = publicPolicy(parsePolicy(stored.policy));
     const after = { ...before, ...patch };
     if (samePolicy(before, after)) return json(200, { policy: before });
+    const audits: { action: "policy.update" | "policy.telemetry_changed"; before: object; after: object }[] = [];
+    const [syncBefore, syncAfter] = [nonTelemetryPart(before), nonTelemetryPart(after)];
+    if (JSON.stringify(syncBefore) !== JSON.stringify(syncAfter)) {
+      audits.push({ action: "policy.update", before: syncBefore, after: syncAfter });
+    }
+    const [telemetryBefore, telemetryAfter] = [telemetryPart(before), telemetryPart(after)];
+    if (JSON.stringify(telemetryBefore) !== JSON.stringify(telemetryAfter)) {
+      audits.push({ action: "policy.telemetry_changed", before: telemetryBefore, after: telemetryAfter });
+    }
     const [updated] = await db.batch([
       db
         .prepare(
@@ -266,7 +298,12 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
              '$.collections_allowed', json(?3),
              '$.about_me_memory', ?4,
              '$.personal_sync', ?5,
-             '$.share_needs_team_admin', json(?6))
+             '$.share_needs_team_admin', json(?6),
+             '$.telemetry_level', ?7,
+             '$.telemetry_scope', json(?8),
+             '$.telemetry_member_visibility', ?9,
+             '$.telemetry_content_readers', ?10,
+             '$.telemetry_retention_days', ?11)
            WHERE id = ?1 AND deleted_at IS NULL AND policy = ?2`,
         )
         .bind(
@@ -276,13 +313,22 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
           after.about_me_memory,
           after.personal_sync,
           JSON.stringify(after.share_needs_team_admin),
+          after.telemetry_level,
+          JSON.stringify(after.telemetry_scope),
+          after.telemetry_member_visibility,
+          after.telemetry_content_readers,
+          after.telemetry_retention_days,
         ),
-      auditStatement(
-        db,
-        { action: "policy.update", targetId: access.orgOwnerId, detail: { before, after } },
-        actorOf(ctx),
-        iso(ctx.now),
-        "changes() = 1",
+      // Each row is written only if the statement before it wrote: the
+      // update, then the first row.
+      ...audits.map(({ action, before: was, after: now }) =>
+        auditStatement(
+          db,
+          { action, targetId: access.orgOwnerId, detail: { before: was, after: now } },
+          actorOf(ctx),
+          iso(ctx.now),
+          "changes() = 1",
+        ),
       ),
     ]);
     if (updated?.meta.changes === 1) return json(200, { policy: after });
@@ -375,6 +421,7 @@ export async function createTeamHandler(ctx: Context): Promise<Response> {
   const access = await requireOrgAccess(ctx);
   requireOrgAdmin(access.role);
   const input = parseCreateTeamInput(await readJson(ctx.request));
+  if (input.telemetry_level !== undefined) refuseRaisedTeamLevel(access.org.policy, input.telemetry_level);
   const parentOwnerId = input.parent_owner_id ?? access.orgOwnerId;
   if (await isDirectoryTeam(ctx.env.DB, parentOwnerId)) throw directoryTeam();
   const result = await createTeamChecked(
@@ -384,6 +431,7 @@ export async function createTeamHandler(ctx: Context): Promise<Response> {
       parentOwnerId,
       name: input.name,
       shareRequiresApproval: input.share_requires_approval,
+      telemetryLevel: input.telemetry_level ?? null,
       currentPolicy: access.org.policy,
     },
     actorOf(ctx),
@@ -415,9 +463,17 @@ export async function updateTeamHandler(ctx: Context): Promise<Response> {
     throw notFound();
   }
   if (!teamAccess.canWrite) throw new HttpError(403, "role_required");
-  if (await isDirectoryTeam(ctx.env.DB, teamOwnerId)) throw directoryTeam();
-
   const input = parseUpdateTeamInput(await readJson(ctx.request));
+  // The ceiling is the organization's to set, never a team admin's.
+  if (input.telemetry_level !== undefined) {
+    requireOrgAdmin(orgAccess.role);
+    refuseRaisedTeamLevel(orgAccess.org.policy, input.telemetry_level);
+  }
+  // A directory team's name and sharing come from the identity provider; how
+  // much it records is still the organization's call.
+  const directoryOwned = input.name !== undefined || input.share_requires_approval !== undefined;
+  if (directoryOwned && (await isDirectoryTeam(ctx.env.DB, teamOwnerId))) throw directoryTeam();
+
   const updated = await updateTeam(
     ctx.env.DB,
     {
@@ -427,6 +483,7 @@ export async function updateTeamHandler(ctx: Context): Promise<Response> {
       ...(input.share_requires_approval !== undefined
         ? { shareRequiresApproval: input.share_requires_approval }
         : {}),
+      ...(input.telemetry_level !== undefined ? { telemetryLevel: input.telemetry_level } : {}),
       currentPolicy: orgAccess.org.policy,
     },
     actorOf(ctx),

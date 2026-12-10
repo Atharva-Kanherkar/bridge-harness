@@ -206,7 +206,7 @@ fn lean_create_and_start_leave_send_path_latency_rows() -> TestResult {
     running.stop()
 }
 
-/// A 1.91 client, which knows nothing of prewarm, still creates and starts
+/// A 1.93 client, which knows nothing of prewarm, still creates and starts
 /// a chat: the create needs no `reservedId`.
 #[test]
 fn a_client_before_prewarm_creates_and_starts_a_chat() -> TestResult {

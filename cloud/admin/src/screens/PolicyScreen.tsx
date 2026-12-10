@@ -1,11 +1,25 @@
+import { Check } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Radio, RadioGroup } from "@/components/ui/radio-group";
 import { SelectField } from "@/components/ui/select";
 import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import type { Policy, PolicyPatch } from "../api";
+import { Textarea } from "@/components/ui/textarea";
+import type { Policy, PolicyPatch, TelemetryLevel } from "../api";
 import type { ScreenProps } from "../Console";
+import {
+  levelName,
+  parseRepositories,
+  READER_OPTIONS,
+  recordedNames,
+  TELEMETRY_LEVELS,
+  typedConfirmation,
+  VISIBILITY_OPTIONS,
+} from "../telemetry";
 import { ConfirmDialog, Heading, Notice } from "../ui";
 
 /** The collections a policy can name, in the order they appear. */
@@ -35,7 +49,55 @@ export function policyChanges(before: Policy, after: Policy): PolicyPatch {
   if (before.share_needs_team_admin !== after.share_needs_team_admin) {
     patch.share_needs_team_admin = after.share_needs_team_admin;
   }
+  if (before.telemetry_level !== after.telemetry_level) patch.telemetry_level = after.telemetry_level;
+  if (JSON.stringify(before.telemetry_scope) !== JSON.stringify(after.telemetry_scope)) {
+    patch.telemetry_scope = after.telemetry_scope;
+  }
+  if (before.telemetry_member_visibility !== after.telemetry_member_visibility) {
+    patch.telemetry_member_visibility = after.telemetry_member_visibility;
+  }
+  if (before.telemetry_content_readers !== after.telemetry_content_readers) {
+    patch.telemetry_content_readers = after.telemetry_content_readers;
+  }
+  if (before.telemetry_retention_days !== after.telemetry_retention_days) {
+    patch.telemetry_retention_days = after.telemetry_retention_days;
+  }
   return patch;
+}
+
+/** What a change to agent telemetry means, one sentence per key. */
+function telemetrySentences(patch: PolicyPatch): string[] {
+  const out: string[] = [];
+  if (patch.telemetry_level === 0) {
+    out.push("Bridge stops recording the agent work of the people the organization manages.");
+  } else if (patch.telemetry_level !== undefined) {
+    out.push(
+      `Bridge records ${recordedNames(patch.telemetry_level)} of the agent work of the people the organization manages. Each of them sees this in Bridge and is told when it rises.`,
+    );
+  }
+  if (patch.telemetry_scope) {
+    const list = patch.telemetry_scope.repositories;
+    out.push(
+      list === null
+        ? "Activity, Prompts and Transcripts are recorded in every repository."
+        : list.length === 0
+          ? "Activity, Prompts and Transcripts are recorded in no repository. Usage is still recorded everywhere."
+          : `Activity, Prompts and Transcripts are recorded only in ${list.join(", ")}. Usage is still recorded everywhere.`,
+    );
+  }
+  if (patch.telemetry_member_visibility) {
+    const label = VISIBILITY_OPTIONS.find((option) => option.value === patch.telemetry_member_visibility)?.label;
+    out.push(`Members can see: ${label?.toLowerCase()}.`);
+  }
+  if (patch.telemetry_content_readers === "org_admins") {
+    out.push("Only org owners and admins can read prompts and transcripts.");
+  } else if (patch.telemetry_content_readers === "org_and_team_admins") {
+    out.push("Team admins can also read prompts and transcripts in their own teams.");
+  }
+  if (patch.telemetry_retention_days !== undefined) {
+    out.push(`Recorded agent telemetry is kept for ${patch.telemetry_retention_days} days.`);
+  }
+  return out;
 }
 
 /** What a change means for members, one sentence per key. */
@@ -63,8 +125,11 @@ export function changeSentences(patch: PolicyPatch): string[] {
   } else if (patch.share_needs_team_admin === false) {
     out.push("Members may share into their teams without a team admin, for teams without their own setting.");
   }
-  return out;
+  return [...out, ...telemetrySentences(patch)];
 }
+
+const RETENTION = { min: 30, max: 730 };
+const retentionValid = (days: number) => Number.isInteger(days) && days >= RETENTION.min && days <= RETENTION.max;
 
 function Row({ title, sentence, children }: { title: string; sentence: string; children: React.ReactNode }) {
   return (
@@ -87,12 +152,19 @@ export function PolicyScreen({ api, org }: ScreenProps) {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // The scope as typed, one pattern per line; the draft holds its parsed list.
+  const [scopeText, setScopeText] = useState("");
+  const [typed, setTyped] = useState("");
+
+  const showPolicy = (policy: Policy) => {
+    setSaved(policy);
+    setDraft(policy);
+    setScopeText((policy.telemetry_scope.repositories ?? []).join("\n"));
+  };
 
   const load = useCallback(async () => {
     try {
-      const policy = await api.policy(org.id);
-      setSaved(policy);
-      setDraft(policy);
+      showPolicy(await api.policy(org.id));
       setError(null);
     } catch (failure) {
       setError(failure);
@@ -106,6 +178,9 @@ export function PolicyScreen({ api, org }: ScreenProps) {
   const patch = saved && draft ? policyChanges(saved, draft) : {};
   const changed = Object.keys(patch).length > 0;
   const limited = draft?.collections_allowed ?? null;
+  const scoped = draft?.telemetry_scope.repositories ?? null;
+  const retentionOk = draft ? retentionValid(draft.telemetry_retention_days) : true;
+  const mustType = saved && draft ? typedConfirmation(saved.telemetry_level, draft.telemetry_level) : null;
 
   const save = async () => {
     if (!changed || busy) return;
@@ -113,9 +188,9 @@ export function PolicyScreen({ api, org }: ScreenProps) {
     setActionError(null);
     try {
       const next = await api.updatePolicy(org.id, patch);
-      setSaved(next);
-      setDraft(next);
+      showPolicy(next);
       setConfirming(false);
+      setTyped("");
       setNotice("Policy saved. Members' devices follow it at their next sync.");
     } catch (failure) {
       setActionError(failure);
@@ -235,11 +310,141 @@ export function PolicyScreen({ api, org }: ScreenProps) {
               />
             </Row>
           </div>
+          <h2 id="telemetry-title" className="mt-6 mb-1 text-ui font-semibold">
+            Agent telemetry
+          </h2>
+          <p className="mb-3 text-meta text-muted-foreground">
+            How much of their agent work Bridge records for the people the organization manages, and who may look.
+            Guests are never recorded. Each person sees the level in Bridge and is told when it rises.
+          </p>
+          <div className="divide-y divide-border rounded-card border border-border" aria-labelledby="telemetry-title" role="group">
+            <div className="px-4 py-4">
+              <h3 id="telemetry-level-title" className="text-ui font-medium">
+                What is recorded
+              </h3>
+              <p className="mt-1 text-meta text-muted-foreground">Each level records everything above it, plus what it lists.</p>
+              <RadioGroup
+                aria-labelledby="telemetry-level-title"
+                value={String(draft.telemetry_level)}
+                onValueChange={(value) => setDraft({ ...draft, telemetry_level: Number(value) as TelemetryLevel })}
+              >
+                <div className="mt-3 flex flex-col gap-3">
+                  {TELEMETRY_LEVELS.map((item) => {
+                    // One level is chosen; every level from Usage up to it is recorded too.
+                    const included = item.level >= 1 && item.level < draft.telemetry_level;
+                    const markId = `telemetry-included-${item.level}`;
+                    return (
+                      <label key={item.level} className="flex items-start gap-3">
+                        <Radio
+                          value={String(item.level)}
+                          aria-label={item.name}
+                          aria-describedby={included ? markId : undefined}
+                          className="mt-0.5"
+                        />
+                        <span className="min-w-0">
+                          <span className="flex flex-wrap items-center gap-x-2">
+                            <span className="text-ui font-medium">{item.name}</span>
+                            {included ? (
+                              <span id={markId} className="inline-flex items-center gap-1 text-meta text-muted-foreground">
+                                <Check aria-hidden="true" size={12} strokeWidth={2.25} className="text-foreground" />
+                                Included with {levelName(draft.telemetry_level)}
+                              </span>
+                            ) : null}
+                          </span>
+                          <span className={`block text-meta ${included ? "text-foreground" : "text-muted-foreground"}`}>
+                            {item.adds}
+                          </span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </RadioGroup>
+            </div>
+            <Row
+              title="Repositories"
+              sentence="Activity, Prompts and Transcripts are recorded only in these. Usage is recorded everywhere, so spend is always complete."
+            >
+              <div className="flex w-72 flex-col gap-2">
+                <SelectField
+                  label="Repositories"
+                  value={scoped === null ? "all" : "some"}
+                  onChange={(value) => {
+                    const repositories = value === "all" ? null : parseRepositories(scopeText);
+                    setDraft({ ...draft, telemetry_scope: { repositories } });
+                  }}
+                  options={[
+                    { value: "all", label: "Every repository" },
+                    { value: "some", label: "Only these repositories" },
+                  ]}
+                />
+                {scoped !== null ? (
+                  <>
+                    <Label htmlFor="telemetry-repositories">One owner/name per line, * for any</Label>
+                    <Textarea
+                      id="telemetry-repositories"
+                      rows={4}
+                      placeholder={"acme/*\nacme-labs/api"}
+                      value={scopeText}
+                      onChange={(event) => {
+                        setScopeText(event.target.value);
+                        setDraft({ ...draft, telemetry_scope: { repositories: parseRepositories(event.target.value) } });
+                      }}
+                    />
+                  </>
+                ) : null}
+              </div>
+            </Row>
+            <Row title="Members can see" sentence="Beyond their own usage, which everyone can always see.">
+              <SelectField
+                label="Members can see"
+                className="w-72"
+                value={draft.telemetry_member_visibility}
+                onChange={(value) =>
+                  setDraft({ ...draft, telemetry_member_visibility: value as Policy["telemetry_member_visibility"] })
+                }
+                options={VISIBILITY_OPTIONS}
+              />
+            </Row>
+            <Row title="Who can read prompts and transcripts" sentence="Every time someone reads one, it is written to the audit log.">
+              <SelectField
+                label="Who can read prompts and transcripts"
+                className="w-72"
+                value={draft.telemetry_content_readers}
+                onChange={(value) =>
+                  setDraft({ ...draft, telemetry_content_readers: value as Policy["telemetry_content_readers"] })
+                }
+                options={READER_OPTIONS}
+              />
+            </Row>
+            <Row title="Keep recorded data for" sentence={`Between ${RETENTION.min} and ${RETENTION.max} days. Older data is deleted.`}>
+              <div className="flex items-center gap-2">
+                <Input
+                  aria-label="Days to keep recorded data"
+                  aria-invalid={retentionOk ? undefined : true}
+                  aria-describedby={retentionOk ? undefined : "telemetry-retention-hint"}
+                  className="w-24"
+                  inputMode="numeric"
+                  value={Number.isNaN(draft.telemetry_retention_days) ? "" : String(draft.telemetry_retention_days)}
+                  onChange={(event) => {
+                    const text = event.target.value.trim();
+                    setDraft({ ...draft, telemetry_retention_days: /^\d+$/.test(text) ? Number(text) : Number.NaN });
+                  }}
+                />
+                <span className="text-ui text-muted-foreground">days</span>
+              </div>
+            </Row>
+          </div>
+          {retentionOk ? null : (
+            <p id="telemetry-retention-hint" className="mt-2 text-meta text-destructive">
+              Keep recorded data between {RETENTION.min} and {RETENTION.max} days.
+            </p>
+          )}
           <div className="mt-4 flex flex-wrap gap-2">
-            <Button disabled={!changed} onClick={() => setConfirming(true)}>
+            <Button disabled={!changed || !retentionOk} onClick={() => setConfirming(true)}>
               Review changes
             </Button>
-            <Button variant="ghost" disabled={!changed} onClick={() => setDraft(saved)}>
+            <Button variant="ghost" disabled={!changed} onClick={() => saved && showPolicy(saved)}>
               Discard
             </Button>
             {/* It acts on the saved policy, so unsaved edits would make it misleading. */}
@@ -266,10 +471,12 @@ export function PolicyScreen({ api, org }: ScreenProps) {
         description="This is what changes for members. Nothing already in Bridge Cloud is deleted by saving."
         confirmLabel="Save policy"
         busy={busy}
+        confirmDisabled={mustType !== null && typed.trim().toLowerCase() !== mustType}
         error={actionError}
         onClose={() => {
           setConfirming(false);
           setActionError(null);
+          setTyped("");
         }}
         onConfirm={() => void save()}
       >
@@ -278,6 +485,20 @@ export function PolicyScreen({ api, org }: ScreenProps) {
             <li key={sentence}>{sentence}</li>
           ))}
         </ul>
+        {mustType ? (
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="telemetry-confirm">
+              People's {mustType === "prompts" ? "prompts" : "prompts, agent replies and tool output"} will be readable
+              here. Type {mustType} to confirm.
+            </Label>
+            <Input
+              id="telemetry-confirm"
+              autoComplete="off"
+              value={typed}
+              onChange={(event) => setTyped(event.target.value)}
+            />
+          </div>
+        ) : null}
       </ConfirmDialog>
       <ConfirmDialog
         open={removingRecords}

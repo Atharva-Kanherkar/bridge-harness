@@ -35,12 +35,20 @@
   "durable_objects": {
     "bindings": [
           { "name": "OWNER_STORE", "class_name": "OwnerStore" },
-          { "name": "COMPANION_HUB", "class_name": "CompanionHub" }
+          { "name": "COMPANION_HUB", "class_name": "CompanionHub" },
+          { "name": "ORG_TELEMETRY", "class_name": "OrgTelemetry" }
         ]
   },
+  // One telemetry store per organization (src/org-telemetry.ts). Prompt and
+  // transcript bodies over 2 KB live in R2, encrypted per organization with a
+  // data key wrapped by the TELEMETRY_CONTENT_KEY secret. Each environment
+  // needs its bucket created and that secret set before its first deploy
+  // (README "Agent telemetry store").
+  "r2_buckets": [{ "binding": "TELEMETRY_CONTENT", "bucket_name": "bridge-telemetry-dev" }],
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["OwnerStore"] },
-    { "tag": "v2", "new_sqlite_classes": ["CompanionHub"] }
+    { "tag": "v2", "new_sqlite_classes": ["CompanionHub"] },
+    { "tag": "v3", "new_sqlite_classes": ["OrgTelemetry"] }
   ],
   "env": {
     "staging": {
@@ -75,9 +83,11 @@
       "durable_objects": {
         "bindings": [
           { "name": "OWNER_STORE", "class_name": "OwnerStore" },
-          { "name": "COMPANION_HUB", "class_name": "CompanionHub" }
+          { "name": "COMPANION_HUB", "class_name": "CompanionHub" },
+          { "name": "ORG_TELEMETRY", "class_name": "OrgTelemetry" }
         ]
-      }
+      },
+      "r2_buckets": [{ "binding": "TELEMETRY_CONTENT", "bucket_name": "bridge-telemetry-staging" }]
     },
     "production": {
       "name": "bridge-cloud-production",
@@ -109,9 +119,11 @@
       "durable_objects": {
         "bindings": [
           { "name": "OWNER_STORE", "class_name": "OwnerStore" },
-          { "name": "COMPANION_HUB", "class_name": "CompanionHub" }
+          { "name": "COMPANION_HUB", "class_name": "CompanionHub" },
+          { "name": "ORG_TELEMETRY", "class_name": "OrgTelemetry" }
         ]
-      }
+      },
+      "r2_buckets": [{ "binding": "TELEMETRY_CONTENT", "bucket_name": "bridge-telemetry-production" }]
     }
   }
 }

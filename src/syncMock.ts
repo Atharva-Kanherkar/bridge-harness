@@ -2,7 +2,7 @@
 // four collections, three devices, and switches that stick. Sync is available
 // only while the mock account is signed in.
 import { mockAccountStatus } from "./accountMock";
-import type { CloudOwner, CloudOwners, ShareTasteRuleResult, SyncDevice, SyncDevices, SyncManagedNotice, SyncStatus } from "./protocol/generated/protocol";
+import type { CloudOwner, CloudOwners, ShareTasteRuleResult, SyncDevice, SyncDevices, SyncManagedNotice, SyncStatus, SyncTelemetry } from "./protocol/generated/protocol";
 
 const signedOut = () => mockAccountStatus().state !== "signed_in";
 const UNAVAILABLE = "Sign in to Bridge to sync.";
@@ -31,6 +31,8 @@ let devices = freshDevices();
 let owners = freshOwners();
 // No company manages the mock account unless a test or demo says so.
 let managed: SyncManagedNotice | undefined;
+// What the managing company records of the mock account's agent work.
+let telemetry: SyncTelemetry | undefined;
 const listeners = new Set<() => void>();
 
 function changed() {
@@ -45,6 +47,7 @@ export function mockSyncStatus(): SyncStatus {
     available: true,
     syncing: false,
     ...(managed ? { managed: { ...managed } } : {}),
+    ...(telemetry ? { telemetry: { ...telemetry } } : {}),
     collections: COLLECTIONS.map(collection => ({
       collection,
       enabled: enabled.has(collection),
@@ -65,6 +68,21 @@ export function mockSetSyncCollection(collection: string, on: boolean): SyncStat
 export function mockSetManaged(organizationName: string | null): void {
   managed = organizationName ? { organizationName, acknowledged: false } : undefined;
   changed();
+}
+
+/** Say what the managing company records, or nothing. A rise asks to be read. */
+export function mockSetTelemetry(next: Omit<SyncTelemetry, "noticePending"> | null): void {
+  telemetry = next ? { ...next, noticePending: next.level > (telemetry && !telemetry.noticePending ? telemetry.level : 0) } : undefined;
+  changed();
+}
+
+export function mockAcknowledgeTelemetryNotice(): SyncStatus {
+  if (signedOut()) throw UNAVAILABLE;
+  if (telemetry?.noticePending) {
+    telemetry = { ...telemetry, noticePending: false };
+    changed();
+  }
+  return mockSyncStatus();
 }
 
 export function mockAcknowledgeManagedNotice(): SyncStatus {

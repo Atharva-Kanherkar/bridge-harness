@@ -966,6 +966,16 @@ pub(crate) fn load_provider(db: &Connection, provider: &str) -> Result<CachedPro
         .unwrap_or_default())
 }
 
+/// The plan the provider's account is on, as its collector last read it.
+pub(crate) fn cached_plan(db: &Connection, provider: bridge_protocol::messages::MenuBarProvider) -> Option<String> {
+    let plan = if provider == bridge_protocol::messages::MenuBarProvider::Codex {
+        load_cache(db).ok()?.quota?.plan
+    } else {
+        load_provider(db, provider.id()).ok()?.usage?.plan
+    };
+    plan.map(|plan| plan.trim().chars().take(64).collect::<String>()).filter(|plan| !plan.is_empty() && !plan.chars().any(char::is_control))
+}
+
 /// Each menu-bar provider's quota windows as its collector last read them,
 /// with the staleness rules [`provider_snapshots`] applies, and without the
 /// usage history that makes a snapshot expensive. Never refreshes a provider.
@@ -981,17 +991,26 @@ pub fn cached_quota_windows(
         if !settings.provider_enabled(provider) {
             continue;
         }
-        if provider == MenuBarProvider::Codex {
-            let cache = load_cache(db)?;
-            out.push((provider, windows(cache.quota.as_ref(), cache.error.is_some(), now)));
-        } else {
-            let cache = load_provider(db, provider.id())?;
-            let mut quota = cache.usage.unwrap_or_default();
-            expire_provider(&mut quota, cache.error.is_some(), now);
-            out.push((provider, quota.windows));
-        }
+        out.push((provider, cached_windows_of(db, provider, now)?));
     }
     Ok(out)
+}
+
+/// The plan windows last read for `provider`, whether or not the menu bar
+/// shows it; a stale or failed reading is marked stale.
+pub(crate) fn cached_windows_of(
+    db: &Connection,
+    provider: bridge_protocol::messages::MenuBarProvider,
+    now: i64,
+) -> Result<Vec<UsageQuotaWindow>, BridgeError> {
+    if provider == bridge_protocol::messages::MenuBarProvider::Codex {
+        let cache = load_cache(db)?;
+        return Ok(windows(cache.quota.as_ref(), cache.error.is_some(), now));
+    }
+    let cache = load_provider(db, provider.id())?;
+    let mut quota = cache.usage.unwrap_or_default();
+    expire_provider(&mut quota, cache.error.is_some(), now);
+    Ok(quota.windows)
 }
 
 pub fn provider_snapshots(
