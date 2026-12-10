@@ -51,8 +51,9 @@ pub(crate) enum Outcome {
     Idle(Idle),
     Synced { changed: bool },
     /// Stopped before any owner synced: the person's company manages them
-    /// and they have not read the notice about it yet.
-    Held,
+    /// and they have not read the notice about it yet. `changed` when the
+    /// pass still changed what the Account page shows (a policy, a level).
+    Held { changed: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,7 +201,7 @@ pub(crate) fn run(
     pass.register(&me)?;
     pass.drop_departed(&me)?;
     if !pass.managed_gate(&me)? {
-        return Ok(Outcome::Held);
+        return Ok(Outcome::Held { changed: pass.changed });
     }
     pass.hold(collections)?;
     pass.on = in_pass(core, &pass.person.id, collections)?;

@@ -633,12 +633,12 @@ fn a_managed_person_hears_once_before_anything_syncs() {
     cloud.with(|state| state.managed_org = Some("org_1".into()));
     let ben = bens_install();
 
-    assert_eq!(ben.sync(&cloud), Ok(Outcome::Held));
+    held(ben.sync(&cloud));
     assert_eq!(cloud.requests_matching("/records"), 0, "nothing pulled or pushed before the notice is read");
     assert!(ben.shared().is_empty());
     assert_eq!(*ben.auth.selected_orgs.lock().unwrap(), vec!["org_workos_1".to_owned()], "the session is the company's");
     assert_eq!(managed_status(&ben, &cloud), Some(SyncManagedNotice { organization_name: "Org".into(), acknowledged: false }));
-    assert_eq!(ben.sync(&cloud), Ok(Outcome::Held), "held until read");
+    held(ben.sync(&cloud));
     assert_eq!(cloud.requests_matching("/records"), 0);
 
     let read = super::status::acknowledge_managed_notice_with(&ben.core, Some(&cloud.config), true).unwrap();
@@ -651,7 +651,7 @@ fn a_managed_person_hears_once_before_anything_syncs() {
     // Another company now manages them: read again before anything syncs.
     cloud.with(|state| state.managed_org = Some("org_2".into()));
     let pulls = cloud.requests_matching("/records");
-    assert_eq!(ben.sync(&cloud), Ok(Outcome::Held));
+    held(ben.sync(&cloud));
     assert_eq!(cloud.requests_matching("/records"), pulls);
     assert_eq!(managed_status(&ben, &cloud).map(|notice| (notice.organization_name, notice.acknowledged)), Some(("your company".into(), false)));
 
@@ -679,7 +679,7 @@ fn a_managed_session_is_scoped_to_the_company_and_a_refusal_ends_the_pass() {
     *ben.auth.org_answer.lock().unwrap() = None;
     ben.auth.selected_orgs.lock().unwrap().clear();
     ben.core.db.lock().unwrap().execute("UPDATE bridge_account SET organization_id = 'org_workos_1'", []).unwrap();
-    assert_eq!(ben.sync(&cloud), Ok(Outcome::Held));
+    held(ben.sync(&cloud));
     assert!(ben.auth.selected_orgs.lock().unwrap().is_empty());
 }
 
@@ -727,7 +727,7 @@ fn managed_ben(policy: Value) -> (FakeCloud, Install) {
     });
     let ben = bens_install();
     register_collection(&ben.core, ben.items.clone()).unwrap();
-    assert_eq!(ben.sync(&cloud), Ok(Outcome::Held));
+    held(ben.sync(&cloud));
     super::status::acknowledge_managed_notice_with(&ben.core, Some(&cloud.config), true).unwrap();
     (cloud, ben)
 }
@@ -945,7 +945,7 @@ fn managed_admin_can_edit_unlocked_shared_rule_with_personal_sync_off_and_cannot
     let install = Install::new(Some("ana"), "tok_ana");
     store::set_enabled(&install.core.db.lock().unwrap(), "ana", "taste_rule", true).unwrap();
     let taste: Arc<dyn Collection> = Arc::new(super::super::taste_rules::TasteRules::default());
-    assert_eq!(engine::run(&install.core, Some(&cloud.config), &install.auth, std::slice::from_ref(&taste), chrono::Utc::now()), Ok(Outcome::Held));
+    held(engine::run(&install.core, Some(&cloud.config), &install.auth, std::slice::from_ref(&taste), chrono::Utc::now()));
     super::status::acknowledge_managed_notice_with(&install.core, Some(&cloud.config), true).unwrap();
     synced(engine::run(&install.core, Some(&cloud.config), &install.auth, std::slice::from_ref(&taste), chrono::Utc::now()));
 
@@ -1066,7 +1066,7 @@ fn a_held_person_still_learns_a_new_telemetry_level() {
     });
     let ben = bens_install();
     register_collection(&ben.core, ben.items.clone()).unwrap();
-    assert_eq!(ben.sync(&cloud), Ok(Outcome::Held));
+    held(ben.sync(&cloud));
     assert_eq!(telemetry_status(&ben, &cloud), recorded(1, None, true));
     ben.core.team_telemetry.take_woken();
 
@@ -1074,11 +1074,34 @@ fn a_held_person_still_learns_a_new_telemetry_level() {
     // it off. Every pass is held, and every pass brings the new level.
     for level in [2, 0] {
         cloud.with(|state| state.org_telemetry = Some(json!({ "level": level, "repositories": null })));
-        assert_eq!(ben.sync(&cloud), Ok(Outcome::Held), "level {level}");
+        held(ben.sync(&cloud));
         assert_eq!(super::effective_telemetry(&ben.core).unwrap().level, level, "level {level}");
         assert!(ben.core.team_telemetry.take_woken(), "level {level}: capture follows it now");
     }
     assert_eq!(cloud.requests_matching("/records"), 0, "nothing synced before the notice is read");
+}
+
+#[test]
+fn a_held_pass_announces_only_what_changed() {
+    let cloud = bens_cloud();
+    cloud.with(|state| {
+        state.managed_org = Some("org_1".into());
+        state.org_policy = Some(json!({ "telemetry_level": 3, "telemetry_scope": { "repositories": null } }));
+        state.org_telemetry = Some(json!({ "level": 1, "repositories": null }));
+    });
+    let ben = bens_install();
+    register_collection(&ben.core, ben.items.clone()).unwrap();
+    let mut events = ben.core.events.subscribe();
+    let mut pass = || {
+        let outcome = super::worker::run_once(&ben.core, Some(&cloud.config), &ben.auth);
+        assert!(matches!(outcome, Ok(Outcome::Held { .. })), "{outcome:?}");
+        std::iter::from_fn(|| events.try_recv().ok()).filter(|event| matches!(event, crate::events::CoreEvent::SyncChanged)).count()
+    };
+    assert_eq!(pass(), 1, "the notice is new");
+    assert_eq!(pass(), 0, "nothing new: the Account page reads nothing again");
+    cloud.with(|state| state.org_telemetry = Some(json!({ "level": 2, "repositories": null })));
+    assert_eq!(pass(), 1, "a new level is news");
+    assert_eq!(pass(), 0);
 }
 
 #[test]
