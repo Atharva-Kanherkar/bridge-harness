@@ -1,7 +1,8 @@
-export type TerminalCommand = "new-tab" | "split-right" | "split-down" | "close-pane" | "maximize" | "next-pane" | "previous-pane" | "next-tab" | "previous-tab" | "search";
+export type TerminalCommand = "new-tab" | "reopen-closed" | "split-right" | "split-down" | "close-pane" | "maximize" | "next-pane" | "previous-pane" | "next-tab" | "previous-tab" | "search";
 import { MAC_GLYPHS } from "../lib/platform";
 export const TERMINAL_SHORTCUTS: { id: TerminalCommand; key: string; shift?: boolean; alt?: boolean; label: string }[] = [
   { id: "new-tab", key: "t", label: "New terminal tab" },
+  { id: "reopen-closed", key: "t", shift: true, label: "Reopen closed terminal" },
   { id: "split-right", key: "d", label: "Split right" },
   { id: "split-down", key: "d", shift: true, label: "Split down" },
   { id: "close-pane", key: "w", shift: true, label: "Close focused pane" },

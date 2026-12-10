@@ -9,6 +9,14 @@
         "null"
       ]
     },
+    "chatId": {
+      "default": null,
+      "description": "The chat that asked for this terminal, kept on its record.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "cwd": {
       "type": [
         "string",
