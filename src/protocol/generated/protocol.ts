@@ -4563,6 +4563,7 @@ export interface Session {
   autoMode?: boolean | null;
   autoNonInteractive?: boolean | null;
   autoRunState?: AutoRunState | null;
+  backgroundTasks?: number | null;
   contextPercent?: JsSafeI64 | null;
   continuationFidelity: ContinuationFidelity;
   cwd?: string | null;

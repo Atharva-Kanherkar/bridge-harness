@@ -84,6 +84,36 @@ fn open_task_snapshots_sql(columns: &str) -> String {
     )
 }
 
+/// How many background tasks the chat `s.id` has open: the rows
+/// [`current`] returns that still claim to run in the background, so the
+/// sidebar counts what the chat's own Work pane shows. A SQL column over the
+/// `sessions s` alias, for [`crate::store`]'s session column list.
+macro_rules! open_background_count_column {
+    () => {
+        "(SELECT COUNT(*) FROM session_background_tasks bt
+           CROSS JOIN session_entries be ON be.session_id=bt.session_id AND be.sequence=bt.sequence
+           WHERE bt.in_progress=1 AND bt.session_id=s.id
+             AND json_extract(CASE WHEN json_valid(be.payload) THEN be.payload ELSE '{}' END,'$.status')='inProgress'
+             AND json_extract(CASE WHEN json_valid(be.payload) THEN be.payload ELSE '{}' END,'$.data.background')=1)"
+    };
+}
+pub(crate) use open_background_count_column;
+
+/// The chat's open background task count, as its session row reports it.
+pub(crate) fn open_count(db: &Connection, session_id: &str) -> Result<u32, BridgeError> {
+    Ok(db.query_row(
+        concat!("SELECT ", open_background_count_column!(), " FROM sessions s WHERE s.id=?1"),
+        [session_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Whether a frame reports a background task, the only frames that can move
+/// [`open_count`].
+pub(crate) fn is_task_frame(event: &NormalizedEvent) -> bool {
+    event.data.get("backgroundTask").and_then(Value::as_bool) == Some(true)
+}
+
 /// Close the latest task snapshots without inferring an outcome. `None` is
 /// startup recovery; a session id is a generation-checked reader exit.
 pub(crate) fn interrupt(
@@ -270,6 +300,45 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()
+    }
+
+    #[test]
+    fn a_chat_reports_the_background_tasks_still_running_after_its_turn() {
+        let db = store::open(std::path::Path::new(":memory:")).unwrap();
+        db.execute_batch(
+            "INSERT INTO sessions(id,harness,label,status,metric_source) VALUES('s','claude','Chat','ready','reported');
+             INSERT INTO sessions(id,harness,label,status,metric_source) VALUES('t','claude','Other','ready','reported');",
+        )
+        .unwrap();
+        let count = |id: &str| store::session(&db, id).unwrap().unwrap().background_tasks;
+        assert_eq!(count("s"), None);
+        assert!(!is_task_frame(&NormalizedEvent::new("tool.started")));
+        assert!(is_task_frame(&task_event("a", "inProgress")));
+
+        store::session_event(&db, "s", &task_event("a", "inProgress"), &json!({})).unwrap();
+        store::session_event(&db, "s", &task_event("b", "inProgress"), &json!({})).unwrap();
+        // Housekeeping the runtime runs on its own is not the agent's work.
+        let mut ambient = task_event("ambient", "inProgress");
+        ambient.data["background"] = json!(false);
+        store::session_event(&db, "s", &ambient, &json!({})).unwrap();
+        assert_eq!(count("s"), Some(2));
+        assert_eq!(open_count(&db, "s").unwrap(), 2);
+        // One chat's tasks never show on another.
+        assert_eq!(count("t"), None);
+        assert_eq!(open_count(&db, "t").unwrap(), 0);
+
+        // A heartbeat keeps the count; an ending lowers it.
+        let mut heartbeat = task_event("a", "inProgress");
+        heartbeat.data["progress"] = json!("12 passed");
+        store::session_event(&db, "s", &heartbeat, &json!({})).unwrap();
+        assert_eq!(count("s"), Some(2));
+        store::session_event(&db, "s", &task_event("a", "completed"), &json!({})).unwrap();
+        assert_eq!(count("s"), Some(1));
+
+        // The runtime going away closes the rest, and the chat reads idle again.
+        interrupt(&db, Some("s")).unwrap();
+        assert_eq!(count("s"), None);
+        assert_eq!(open_count(&db, "s").unwrap(), 0);
     }
 
     #[test]

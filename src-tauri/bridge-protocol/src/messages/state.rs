@@ -225,6 +225,12 @@ pub struct Session {
     /// on normal chats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_non_interactive: Option<bool>,
+    /// How many background tasks the chat's agent left running: a shell it
+    /// backgrounded, a watcher it armed, a process it yielded. They outlive
+    /// the turn, so a chat can be busy while `status` is `ready`. Absent when
+    /// there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_tasks: Option<u32>,
 }
 
 /// Lifecycle phase of an Auto mode chat.
