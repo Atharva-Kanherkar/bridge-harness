@@ -40,7 +40,7 @@ export function AgentFleet({ workspaces, initialWorkspaceId, focus, chatTitle, o
       onOpen={record => { localStorage.setItem(SELECTION_KEY, record.workspaceId); show(record.workspaceId, record.terminalId); }} />}
     <div className="flex min-w-0 flex-1 flex-col">
     <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border px-4 py-3">
-      <Button variant="quiet" size="icon-xs" aria-label="Terminal history" aria-pressed={historyShown} tooltip={historyShown ? "Hide terminal history" : "Show terminal history"} onClick={toggleHistory}><History /></Button>
+      <Button variant="quiet" size="icon-xs" aria-label="Agent history" aria-pressed={historyShown} tooltip={historyShown ? "Hide agent history" : "Show agent history"} onClick={toggleHistory}><History /></Button>
       <FolderGit2 size={15} className="text-muted-foreground" aria-hidden="true" />
       <SelectField
         label="Agent Fleet workspace"

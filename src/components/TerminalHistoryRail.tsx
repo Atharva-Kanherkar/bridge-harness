@@ -11,10 +11,11 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/in
 import { RowButton } from "@/components/ui/row";
 import { Tip } from "@/components/ui/tooltip";
 
-/** Agent Fleet's history: every terminal, grouped by project, the shown
- *  project first and open. Closed terminals stay listed, dimmed, until their
- *  history is deleted; opening one reopens it with its saved output. Search
- *  looks through saved output. */
+/** Agent Fleet's history of coding-agent sessions (Claude, Codex, ...),
+ *  grouped by project, the shown project first and open. Plain shells are not
+ *  listed. Closed sessions stay, dimmed, until their history is deleted;
+ *  opening one reopens it with its saved output. Search looks through saved
+ *  output. */
 export function TerminalHistoryRail({ workspaces, currentWorkspaceId, chatTitle, onOpen }: {
   workspaces: Workspace[];
   currentWorkspaceId?: string;
@@ -25,12 +26,13 @@ export function TerminalHistoryRail({ workspaces, currentWorkspaceId, chatTitle,
   const now = useNow(60_000);
   const [query, setQuery] = useState("");
   const searching = query.trim().length >= 2;
-  const hits = useTerminalSearch(query, searching);
+  const searchHits = useTerminalSearch(query, searching);
+  const hits = useMemo(() => searchHits.filter(hit => hit.record.agentId), [searchHits]);
   // A project is open when it is the shown one, unless the person folded it,
   // or when the person unfolded it.
   const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
   const groups = useMemo(() => {
-    const byWorkspace = terminalsByWorkspace(history);
+    const byWorkspace = terminalsByWorkspace(history.filter(record => record.agentId));
     const listed = workspaces.filter(workspace => byWorkspace.has(workspace.id));
     return [...listed.filter(w => w.id === currentWorkspaceId), ...listed.filter(w => w.id !== currentWorkspaceId)]
       .map(workspace => ({ workspace, terminals: byWorkspace.get(workspace.id)! }));
@@ -41,13 +43,13 @@ export function TerminalHistoryRail({ workspaces, currentWorkspaceId, chatTitle,
     if (!next.delete(id)) next.add(id);
     return next;
   });
-  return <aside aria-label="Terminal history" className="flex w-64 shrink-0 flex-col border-r border-border bg-sidebar">
+  return <aside aria-label="Agent history" className="flex w-64 shrink-0 flex-col border-r border-border bg-sidebar">
     <div className="flex shrink-0 items-center gap-2 px-3 pt-3 pb-2">
       <InputGroup className="flex-1">
         <InputGroupAddon><Search strokeWidth={1.6} aria-hidden="true" /></InputGroupAddon>
         <InputGroupInput type="text" value={query} onChange={event => setQuery(event.target.value)}
           onKeyDown={event => { if (event.key === "Escape") setQuery(""); }}
-          placeholder="Search terminal output" aria-label="Search terminal history" />
+          placeholder="Search agent sessions" aria-label="Search agent history" />
       </InputGroup>
     </div>
     <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-3">
@@ -66,7 +68,7 @@ export function TerminalHistoryRail({ workspaces, currentWorkspaceId, chatTitle,
                 title={terminalTitle(record)} chatTitle={record.chatId ? chatTitle?.(record.chatId) : undefined} onOpen={() => onOpen(record)} />)}
             </section>;
           })
-          : <p className="px-2 py-1 text-caption leading-relaxed text-muted-foreground">No terminals yet. Closed terminals stay here with their output.</p>}
+          : <p className="px-2 py-1 text-caption leading-relaxed text-muted-foreground">No coding agent sessions yet. Closed ones stay here with their output.</p>}
     </div>
   </aside>;
 }
@@ -77,8 +79,8 @@ function SearchResults({ hits, now, projectTitle, onOpen }: {
   projectTitle: (workspaceId: string) => string | undefined;
   onOpen: (record: TerminalRecord) => void;
 }) {
-  if (!hits.length) return <p className="px-2 py-1 text-caption text-muted-foreground">No terminal output matches.</p>;
-  return <div aria-label="Matching terminals" className="flex flex-col gap-0.5">
+  if (!hits.length) return <p className="px-2 py-1 text-caption text-muted-foreground">No agent session matches.</p>;
+  return <div aria-label="Matching agent sessions" className="flex flex-col gap-0.5">
     {hits.map(({ record, snippet }) => {
       const project = projectTitle(record.workspaceId);
       return <HistoryRow key={`${record.workspaceId}:${record.terminalId}`} record={record} now={now} snippet={snippet || undefined} indent="flat"

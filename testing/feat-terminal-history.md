@@ -77,13 +77,13 @@ gains optional `chatId`; new methods `terminal/list_terminal_history`,
 - [ ] F1 `terminalTitle(record, branch)`: a renamed terminal keeps its name; a
   plain shell with a command shows `command · branch`; an agent terminal shows
   its agent label; a shell with neither shows "Shell".
-- [ ] F2 Agent Fleet has a "Terminal history" rail: every terminal (shells
-  and agent CLIs) grouped by project, the shown project first and unfolded,
-  other projects folded. Running and ended terminals come first, then closed
-  ones dimmed, each newest first with its age. The main sidebar shows no
-  terminals at all.
-- [ ] F3 With no terminals the rail says so, with a hint that closed
-  terminals stay there.
+- [ ] F2 Agent Fleet has an "Agent history" rail: coding-agent sessions
+  only (Claude, Codex, ...), never plain shells, grouped by project. The shown
+  project comes first and unfolded, other projects folded. Running and ended
+  sessions come first, then closed ones dimmed, each newest first with its
+  age. The main sidebar shows no terminals at all.
+- [ ] F3 With no agent sessions the rail says so, with a hint that closed
+  ones stay there.
 - [ ] F4 The rail's toggle in the Agent Fleet bar hides it, and the choice
   persists.
 - [ ] F5 Clicking a history row shows that terminal, switching project (and
@@ -107,9 +107,9 @@ gains optional `chatId`; new methods `terminal/list_terminal_history`,
 - [ ] F10 Settings › Archived chats shows "Closed terminals": title, project,
   closed time; Open goes to Agent Fleet; Delete removes one; "Delete all"
   removes every closed one after confirming. Empty state when there are none.
-- [ ] F11 The rail's search with 2+ characters lists matching terminals from
-  `searchTerminalHistory`, each with its project and a snippet; clicking a hit
-  opens the terminal.
+- [ ] F11 The rail's search with 2+ characters lists matching agent sessions
+  from `searchTerminalHistory` (shell hits dropped), each with its project and
+  a snippet; clicking a hit opens it.
 - [ ] F12 The history rail refreshes after a terminal is created,
   closed, reopened, deleted or exits, without a reload.
 
@@ -117,6 +117,6 @@ gains optional `chatId`; new methods `terminal/list_terminal_history`,
 - [ ] L1 Against a scratch `bridged`: open a shell, type `echo bridge-history`,
   close it, restart the daemon, reopen it from history: the output is
   there. Restart it: old output above the separator, new prompt below.
-- [ ] L2 Screenshots: Agent Fleet with the history rail (dark + light), a
-  reopened closed terminal with its bar, the rail's search, Archived chats ›
+- [ ] L2 Screenshots: Agent Fleet with the agent history rail (dark +
+  light), a reopened closed agent session with its bar, Archived chats ›
   Closed terminals.
