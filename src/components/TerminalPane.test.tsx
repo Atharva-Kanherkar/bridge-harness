@@ -49,6 +49,9 @@ vi.mock("../api", () => ({
     resizeTerminal: vi.fn().mockResolvedValue(undefined),
     closeTerminal: vi.fn().mockResolvedValue(undefined),
     listTerminals: vi.fn().mockResolvedValue([]),
+    listTerminalHistory: vi.fn().mockResolvedValue([]),
+    reopenTerminal: vi.fn(),
+    renameTerminal: vi.fn(),
     onTerminal: vi.fn(),
     onTerminalExited: vi.fn(),
   },
@@ -203,8 +206,9 @@ describe("TerminalPane multi-shell", () => {
     expect(seen.at(-1)).toEqual({ running: 1, attention: true });
   });
 
-  it("renames a tab as a label without any api call", async () => {
+  it("renames a tab and keeps the name on the terminal's record", async () => {
     api.listTerminals.mockResolvedValue(["t1"]);
+    api.renameTerminal.mockImplementation(async (_workspace, terminalId, title) => record(terminalId, { title }));
     await mount();
     const tab = tabButtons()[0];
     await act(async () => {
@@ -217,6 +221,7 @@ describe("TerminalPane multi-shell", () => {
     });
     expect(tabButtons()[0].textContent).toBe("dev server");
     expect(api.createTerminal).toHaveBeenCalledTimes(1);
+    expect(api.renameTerminal).toHaveBeenCalledWith(ws, "t1", "dev server");
     expect(api.writeTerminal).not.toHaveBeenCalled();
   });
 
@@ -359,6 +364,39 @@ describe("TerminalPane runs from the chat", () => {
     await settled(requestTerminalRun(ws, "echo hi"));
     expect(writesTo("t1")).toEqual(["echo hi\r"]);
     expect(Date.now() - started).toBeLessThan(PROMPT_FREE_MS);
+  });
+});
+
+describe("TerminalPane history (feat-terminal-history F8, F9)", () => {
+  it("F8 allocates a new shell past every stored id and tags it with the chat", async () => {
+    api.listTerminalHistory.mockResolvedValue(["t1", "t2", "t5"].map(id => record(id, { status: "closed" })));
+    await mount({ chatId: "chat-9" });
+    expect(api.createTerminal).toHaveBeenCalledWith({ workspaceId: ws, terminalId: "t6", restart: true, chatId: "chat-9" });
+    await click(container.querySelector('button[aria-label="New shell"]')!);
+    expect(api.createTerminal).toHaveBeenLastCalledWith({ workspaceId: ws, terminalId: "t7", restart: true, chatId: "chat-9" });
+  });
+
+  it("F8 reattaching a live shell never retags it", async () => {
+    api.listTerminals.mockResolvedValue(["t3"]);
+    api.listTerminalHistory.mockResolvedValue([record("t3")]);
+    await mount({ chatId: "chat-9" });
+    expect(api.createTerminal).toHaveBeenCalledWith({ workspaceId: ws, terminalId: "t3", restart: true });
+  });
+
+  it("F9 reopens a closed shell from Recently closed with its output and without starting it", async () => {
+    api.listTerminalHistory.mockResolvedValue([record("t2", { status: "closed", closedAt: new Date().toISOString(), command: "npm test" })]);
+    api.reopenTerminal.mockImplementation(async (_workspace, id) => record(id, { status: "exited", exitCode: 1, command: "npm test" }));
+    await mount();
+    const history = container.querySelector<HTMLButtonElement>('button[aria-label="Recently closed shells"]');
+    expect(history).not.toBeNull();
+    await click(history!);
+    const item = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Recently closed shells"] [role="menuitem"]')].find(entry => entry.textContent?.includes("npm test"));
+    await click(item!);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(api.reopenTerminal).toHaveBeenCalledWith(ws, "t2");
+    expect(opened()).not.toContain("t2");
+    expect(tabButtons().map(tab => tab.textContent)).toContain("npm test");
+    expect(hostFor("t2")!.textContent).toContain("history kept");
   });
 });
 

@@ -92,7 +92,7 @@ gains optional `chatId`; new methods `terminal/list_terminal_history`,
   workspace, newest first, at most 10); choosing one reopens it as a tab with
   its saved output; Cmd+Shift+T reopens the newest; with none closed the
   shortcut does nothing.
-- [ ] F7 A reopened closed terminal shows a bar "Closed · history kept" with
+- [ ] F7 A reopened closed terminal shows a bar "Process ended · history kept" with
   "Start shell here" (agent terminals with a session id: "Resume
   conversation") and "Delete history"; Delete removes the pane after
   confirming.

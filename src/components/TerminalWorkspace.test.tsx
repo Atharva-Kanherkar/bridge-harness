@@ -9,7 +9,9 @@ import { addTab, emptyLayout, insertSplit, leafIds, type TerminalLayout } from "
 
 vi.mock("./TerminalSurface", () => ({ TerminalSurface: ({ record, focused }: { record: TerminalRecord; focused: boolean }) => <div data-terminal={record.terminalId} data-focused={focused} /> }));
 vi.mock("./harnessMarks", () => ({ HarnessMark: ({ harness }: { harness: string }) => <span data-mark={harness} /> }));
-vi.mock("../api", () => ({ bridgeApi: { terminalWorkspace: vi.fn(), terminalSnapshot: vi.fn(), createTerminal: vi.fn(), saveTerminalLayout: vi.fn(), closeTerminal: vi.fn(), renameTerminal: vi.fn() } }));
+vi.mock("../api", () => ({ bridgeApi: { terminalWorkspace: vi.fn(), terminalSnapshot: vi.fn(), createTerminal: vi.fn(), saveTerminalLayout: vi.fn(), closeTerminal: vi.fn(), renameTerminal: vi.fn(),
+  listTerminalHistory: vi.fn().mockResolvedValue([]), reopenTerminal: vi.fn(), deleteTerminalHistory: vi.fn().mockResolvedValue(undefined),
+  onTerminal: vi.fn().mockResolvedValue(() => undefined), onTerminalExited: vi.fn().mockResolvedValue(() => undefined) } }));
 const api = vi.mocked(bridgeApi);
 const record = (id: string, overrides: Partial<TerminalRecord> = {}): TerminalRecord => ({ workspaceId: "w", terminalId: id, generation: id, title: id, cwd: "/tmp/checkout", rows: 24, cols: 80, createdAt: "now", status: "running", ...overrides });
 let host: HTMLDivElement, root: Root;
@@ -329,7 +331,7 @@ it("S4 offers the pane menu on a pane header", async () => {
   await mount(); const created = await split();
   const header = host.querySelector(`[data-leaf-id="${created}"] [data-pane-header]`)!;
   await fire(header, mouse("contextmenu", { clientX: 30, clientY: 30 }));
-  expect(itemLabels("Pane actions")).toEqual(["Split right", "Split down", "Maximize pane", "Move to new tab", "Close pane"]);
+  expect(itemLabels("Pane actions")).toEqual(["Split right", "Split down", "Maximize pane", "Move to new tab", "Close pane", "Delete history"]);
   await pick("Pane actions", "Maximize pane");
   expect(terminals()).toEqual([created]);
   await act(async () => { button("Restore panes")!.click(); });
@@ -405,10 +407,11 @@ it("S6 moves the focused pane to a new tab without spawning, blurring its input 
 });
 
 it("S7 starts an ended CLI only on explicit Restart", async () => {
+  // Codex resumes its own conversation on restart (feat-terminal-history F7).
   api.terminalWorkspace.mockResolvedValue({ terminals: [record("a", { status: "exited", agentId: "codex" })], layout: null });
   await mount(); expect(api.createTerminal).not.toHaveBeenCalled();
   expect(host.textContent).toContain("Process ended");
-  await click("Restart"); expect(api.createTerminal).toHaveBeenCalledWith({ workspaceId: "w", terminalId: "a", restart: true });
+  await click("Resume conversation"); expect(api.createTerminal).toHaveBeenCalledWith({ workspaceId: "w", terminalId: "a", restart: true });
 });
 
 it("S8 footers the focused pane's cwd and the branch", async () => {
@@ -657,4 +660,98 @@ it("shows the tab ended dot only when every pane in a split tab has ended", asyn
   });
   await mount();
   expect(tabShell("a").querySelector(".rounded-full")).not.toBeNull();
+});
+
+// ── feat/terminal-history: testing/feat-terminal-history.md F5-F7 ─────────
+
+const closedRecords = () => [
+  record("old", { status: "closed", closedAt: "2026-12-01T00:00:00Z", title: "Shell", command: "npm test" }),
+  record("newer", { status: "closed", closedAt: "2026-12-09T00:00:00Z", title: "Shell", command: "cargo test" }),
+  record("elsewhere", { workspaceId: "other", status: "closed", closedAt: "2026-12-10T00:00:00Z", title: "Shell", command: "make" }),
+];
+const settle = async () => { await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); }); };
+const reopenChord = () => new KeyboardEvent("keydown", { key: "T", ctrlKey: true, altKey: true, shiftKey: true, bubbles: true, cancelable: true });
+
+it("F6 lists this workspace's closed terminals under Recently closed and reopens one as a tab", async () => {
+  api.listTerminalHistory.mockResolvedValue(closedRecords());
+  api.reopenTerminal.mockImplementation(async (_workspace, id) => ({ ...closedRecords().find(r => r.terminalId === id)!, status: "exited", closedAt: null }));
+  await mount(); await settle();
+  await click("New tab");
+  expect(itemLabels("New tab")).toEqual(["Terminal", "Codex", "Claude Code", "OpenCode", "Cursor", "Grok", "cargo test", "npm test"]);
+  await pick("New tab", "npm test");
+  expect(api.reopenTerminal).toHaveBeenCalledWith("w", "old");
+  expect(tabNames()).toEqual(["a", "npm test"]);
+  expect(selected() && name(selected()!)).toBe("npm test");
+  expect(terminals()).toEqual(["old"]);
+  expect(api.createTerminal).not.toHaveBeenCalled();
+});
+
+it("F6 the reopen shortcut brings back the newest closed terminal, and does nothing with none", async () => {
+  api.listTerminalHistory.mockResolvedValue([]);
+  await mount(); await settle();
+  await fire(host.querySelector("[data-terminal-workspace]")!, reopenChord());
+  expect(api.reopenTerminal).not.toHaveBeenCalled();
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  api.listTerminalHistory.mockResolvedValue(closedRecords());
+  api.reopenTerminal.mockImplementation(async (_workspace, id) => ({ ...closedRecords().find(r => r.terminalId === id)!, status: "exited", closedAt: null }));
+  await mount(); await settle();
+  await fire(host.querySelector("[data-terminal-workspace]")!, reopenChord());
+  expect(api.reopenTerminal).toHaveBeenCalledWith("w", "newer");
+  expect(tabNames()).toContain("cargo test");
+});
+
+it("F7 an ended shell offers Start shell here and Delete history", async () => {
+  api.terminalWorkspace.mockResolvedValue({ terminals: [record("a", { status: "exited", exitCode: 1, title: "Shell", command: "npm test" })], layout: layoutOf("a") });
+  await mount();
+  const bar = host.querySelector("[data-ended-bar]")!;
+  expect(bar.textContent).toContain("exit 1");
+  expect(bar.textContent).toContain("history kept");
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  await click("Delete history");
+  expect(api.deleteTerminalHistory).not.toHaveBeenCalled();
+  expect(terminals()).toEqual(["a"]);
+  await click("Delete history");
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(api.deleteTerminalHistory).toHaveBeenCalledWith("w", "a");
+  expect(terminals()).toEqual([]);
+  confirm.mockRestore();
+});
+
+it("F7 Start shell here restarts the shell in place", async () => {
+  api.terminalWorkspace.mockResolvedValue({ terminals: [record("a", { status: "exited", title: "Shell" })], layout: layoutOf("a") });
+  await mount();
+  await click("Start shell here");
+  expect(api.createTerminal).toHaveBeenCalledWith({ workspaceId: "w", terminalId: "a", restart: true });
+});
+
+it("F7 a Claude terminal offers to resume its conversation", async () => {
+  api.terminalWorkspace.mockResolvedValue({ terminals: [record("a", { status: "exited", agentId: "claude", title: "claude" })], layout: layoutOf("a") });
+  await mount();
+  expect(button("Resume conversation")).toBeTruthy();
+  expect(button("Start shell here")).toBeUndefined();
+});
+
+it("F5 a focus request selects a terminal's tab, or reopens it when it was closed", async () => {
+  api.terminalWorkspace.mockResolvedValue({ terminals: [record("a"), record("b")], layout: layoutOf("a", "b") });
+  api.reopenTerminal.mockImplementation(async (_workspace, id) => record(id, { status: "exited", title: "Shell", command: "npm test" }));
+  const render = async (terminalId: string, nonce: number) => {
+    await act(async () => { root.render(<TerminalWorkspace workspaceId="w" branch="main" onError={onError} focusRequest={{ terminalId, nonce }} />); });
+    await settle();
+  };
+  await render("a", 1);
+  expect(selected() && name(selected()!)).toBe("a");
+  await render("gone", 2);
+  expect(api.reopenTerminal).toHaveBeenCalledWith("w", "gone");
+  expect(selected() && name(selected()!)).toBe("npm test");
+  await render("gone", 2);
+  expect(api.reopenTerminal).toHaveBeenCalledTimes(1);
+});
+
+it("F5 the footer links a terminal back to the chat that opened it", async () => {
+  api.terminalWorkspace.mockResolvedValue({ terminals: [record("a", { chatId: "chat-1" })], layout: layoutOf("a") });
+  const onOpenChat = vi.fn();
+  await act(async () => { root.render(<TerminalWorkspace workspaceId="w" branch="main" onError={onError} chatTitle={id => id === "chat-1" ? "Fix plain browser" : undefined} onOpenChat={onOpenChat} />); });
+  await click("from Fix plain browser");
+  expect(onOpenChat).toHaveBeenCalledWith("chat-1");
 });

@@ -6,7 +6,7 @@ import type { Workspace } from "../types";
 import { AgentFleet } from "./AgentFleet";
 import { chooseOption, openSelect } from "../testing/select";
 
-vi.mock("./TerminalWorkspace", () => ({ TerminalWorkspace: ({ workspaceId }: { workspaceId: string }) => <div data-workspace={workspaceId} /> }));
+vi.mock("./TerminalWorkspace", () => ({ TerminalWorkspace: ({ workspaceId, focusRequest }: { workspaceId: string; focusRequest?: { terminalId: string; nonce: number } | null }) => <div data-workspace={workspaceId} data-focus={focusRequest ? `${focusRequest.terminalId}:${focusRequest.nonce}` : ""} /> }));
 const workspaces = [{ id: "one", title: "Bridge", branch: "main" }, { id: "two", title: "Bridge worktree", branch: "feature" }] as Workspace[];
 let host: HTMLDivElement;
 let root: Root;
@@ -36,4 +36,12 @@ it("lists checkouts by title and shows the branch once, on the right", async () 
   const list = await openSelect(host.querySelector<HTMLElement>('[aria-label="Agent Fleet workspace"]')!);
   expect([...list!.querySelectorAll("[role=option]")].map(o => o.textContent)).toEqual(["Bridge", "Bridge worktree"]);
   expect(host.textContent).toContain("feature");
+});
+it("F5 switches to the workspace of a terminal another surface asked to show", () => {
+  act(() => root.render(<AgentFleet workspaces={workspaces} initialWorkspaceId="one" onOpenProjects={vi.fn()} onError={vi.fn()} />));
+  expect(host.querySelector("[data-workspace]")?.getAttribute("data-focus")).toBe("");
+  act(() => root.render(<AgentFleet workspaces={workspaces} initialWorkspaceId="one" focus={{ workspaceId: "two", terminalId: "t3", nonce: 1 }} onOpenProjects={vi.fn()} onError={vi.fn()} />));
+  const shown = host.querySelector("[data-workspace]")!;
+  expect(shown.getAttribute("data-workspace")).toBe("two");
+  expect(shown.getAttribute("data-focus")).toBe("t3:1");
 });

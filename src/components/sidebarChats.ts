@@ -46,13 +46,15 @@ export type ChatView = {
   agent: string;
   groupBy: ChatGroupBy;
   sortBy: ChatSortBy;
+  /** Terminals beside each project's chats. Grouped by project only. */
+  terminals: boolean;
 };
 
 export type ChatGroup = { key: string; label: string; chats: Session[] };
 
 export const CHAT_VIEW_KEY = "bridge.sidebar.chatView";
 
-export const DEFAULT_CHAT_VIEW: ChatView = { status: "all", agent: "all", groupBy: "project", sortBy: "recency" };
+export const DEFAULT_CHAT_VIEW: ChatView = { status: "all", agent: "all", groupBy: "project", sortBy: "recency", terminals: true };
 
 /** Rows shown per group before a "Show more" control takes over. */
 export const GROUP_ROW_CAP = 12;
@@ -393,6 +395,7 @@ export function readChatView(): ChatView {
     agent: typeof raw.agent === "string" && raw.agent ? raw.agent : DEFAULT_CHAT_VIEW.agent,
     groupBy: oneOf(raw.groupBy, GROUP_BY_VALUES, DEFAULT_CHAT_VIEW.groupBy),
     sortBy: oneOf(raw.sortBy, SORT_BY_VALUES, DEFAULT_CHAT_VIEW.sortBy),
+    terminals: typeof raw.terminals === "boolean" ? raw.terminals : DEFAULT_CHAT_VIEW.terminals,
   };
 }
 

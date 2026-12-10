@@ -34,8 +34,8 @@ const SORT_BY_OPTIONS: Option[] = (["recency", "name"] as ChatSortBy[]).map(id =
 const ALL_LABEL = "All";
 
 const MENU_WIDTH = 190;
-/** Enough to keep the tallest panel (Group by, five options) on screen. */
-const MENU_HEIGHT_ESTIMATE = 210;
+/** Enough to keep the tallest panel (the root, with Show terminals) on screen. */
+const MENU_HEIGHT_ESTIMATE = 240;
 
 export type SidebarFilterMenuProps = {
   view: ChatView;
@@ -90,18 +90,30 @@ export function SidebarFilterMenu({ view, agents, allowProjectGrouping, onChange
       </Button>
 
       <MenuPanel controller={menu} label="Chat list options">
-        {panel === "root" ? rows.map((row, index) => (
-          <div key={row.panel}>
-            {index > 0 && rows[index - 1].group !== row.group && <MenuSeparator />}
+        {panel === "root" ? <>
+          {rows.map((row, index) => (
+            <div key={row.panel}>
+              {index > 0 && rows[index - 1].group !== row.group && <MenuSeparator />}
+              <RowButton size="bare" tone="default" shape="card"
+                role="menuitem"
+                onClick={() => setPanel(row.panel)}><span className="flex h-7 w-full items-center gap-2 px-2 text-ui">
+                <span className="min-w-0 flex-1 truncate">{row.label}</span>
+                <span className="shrink-0 truncate text-caption text-muted-foreground">{row.value}</span>
+                <ChevronRight size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+              </span></RowButton>
+            </div>
+          ))}
+          {allowProjectGrouping && <>
+            <MenuSeparator />
             <RowButton size="bare" tone="default" shape="card"
-              role="menuitem"
-              onClick={() => setPanel(row.panel)}><span className="flex h-7 w-full items-center gap-2 px-2 text-ui">
-              <span className="min-w-0 flex-1 truncate">{row.label}</span>
-              <span className="shrink-0 truncate text-caption text-muted-foreground">{row.value}</span>
-              <ChevronRight size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+              role="menuitemcheckbox"
+              aria-checked={view.terminals}
+              onClick={() => onChange({ ...view, terminals: !view.terminals })}><span className="flex h-7 w-full items-center gap-2 px-2 text-ui">
+              <span className="min-w-0 flex-1 truncate">Show terminals</span>
+              <Check size={12} strokeWidth={2.2} aria-hidden="true" className={cn("shrink-0", view.terminals ? "opacity-100" : "opacity-0")} />
             </span></RowButton>
-          </div>
-        )) : (
+          </>}
+        </> : (
           <>
             <RowButton size="bare" tone="muted" shape="card"
               onClick={() => setPanel("root")}><span className="flex h-7 w-full items-center gap-1.5 px-1.5 text-caption font-medium">

@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Archive, AtSign, Blocks, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, Folder, FolderPlus, GitFork, Home, MoreHorizontal, PinOff, Plus, Search, Settings2, SquarePen, Workflow as WorkflowIcon, type LucideIcon } from "lucide-react";
+import { Archive, AtSign, Blocks, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, Folder, FolderPlus, GitFork, Home, MoreHorizontal, PinOff, Plus, Search, Settings2, SquarePen, TerminalSquare, Workflow as WorkflowIcon, type LucideIcon } from "lucide-react";
 import { WindowNavButtons } from "./WindowNavButtons";
 import type { AppKey, BadgeText, LaunchEntry } from "../apps/registry";
 import { HarnessMark } from "./harnessMarks";
@@ -29,6 +29,8 @@ import { ChatSearchResults } from "./ChatSearchResults";
 import { CHAT_SEARCH_MIN_CHARS, enterAction, useChatSearch } from "../chatSearch";
 import { SIDEBAR_CHAT_DRAG } from "./missionControl/drag";
 import { SidebarRunning } from "./SidebarRunning";
+import type { TerminalRecord, TerminalSearchHit } from "../terminal/types";
+import { groupTerminals, isClosedTerminal, terminalActivity, terminalTitle, useTerminalSearch, type ProjectTerminals } from "../terminal/history";
 import { rememberRunning, runningChats } from "../sidebarRunning";
 import {
   GROUP_ROW_CAP,
@@ -506,6 +508,98 @@ function ChatNoticeLevel({ chatId }: { chatId: string }) {
   );
 }
 
+/** One terminal in the rail: its icon, title, whether it runs, and when it
+ *  last moved. A closed terminal is dimmed; opening it reopens it. */
+const TERMINAL_INDENT = { top: "pl-2", project: "pl-7", folded: "pl-10" } as const;
+
+function TerminalRow({ record, title, indent, now, chatTitle, snippet, onOpen }: {
+  record: TerminalRecord;
+  title: string;
+  indent: keyof typeof TERMINAL_INDENT;
+  now: number;
+  chatTitle?: string;
+  snippet?: string;
+  onOpen: () => void;
+}) {
+  const closed = isClosedTerminal(record);
+  const running = record.status === "running";
+  const time = chatListTime(terminalActivity(record), now);
+  const state = running ? "running" : closed ? "closed" : "ended";
+  return (
+    <Tip label={`${title} · ${state}${chatTitle ? ` · from ${chatTitle}` : ""}`} side="right">
+      <RowButton size="bare" tone="selection" onClick={onOpen} data-terminal-row={record.terminalId} data-terminal-state={state} className="w-full">
+        <span className={cn("flex min-h-8 w-full min-w-0 items-center gap-2 py-1 pr-2", TERMINAL_INDENT[indent])}>
+        {record.agentId
+          ? <HarnessMark harness={record.agentId} size={12} className={cn("shrink-0", closed ? "text-faint" : "text-muted-foreground")} />
+          : <TerminalSquare size={12} strokeWidth={1.6} className={cn("shrink-0", closed ? "text-faint" : "text-muted-foreground")} aria-hidden="true" />}
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className={cn("truncate text-meta", closed ? "text-faint" : "text-muted-foreground")}>{title}</span>
+          {snippet && <span className="truncate font-mono text-caption text-faint">{snippet}</span>}
+        </span>
+        {running && <span className="size-1.5 shrink-0 rounded-full bg-success" aria-label="Running" />}
+        {time && <span className="shrink-0 tabular-nums text-caption text-faint">{time}</span>}
+        </span>
+      </RowButton>
+    </Tip>
+  );
+}
+
+/** A project's terminals under its chats: agent CLIs as rows of their own,
+ *  plain shells (and every closed terminal) folded into one row. */
+function ProjectTerminalRows({ project, terminals, branch, open, now, chatTitle, onToggle, onOpen }: {
+  project: string;
+  terminals: ProjectTerminals;
+  branch?: string | null;
+  open: boolean;
+  now: number;
+  chatTitle: (chatId: string) => string | undefined;
+  onToggle: () => void;
+  onOpen: (record: TerminalRecord) => void;
+}) {
+  const total = terminals.shells.length;
+  const summary = terminals.open > 0 ? `${terminals.open} open` : `${total} closed`;
+  return (
+    <div className="flex flex-col gap-0.5" data-terminals-of={project}>
+      {terminals.agents.map(record => <TerminalRow key={record.terminalId} record={record} title={terminalTitle(record, branch)} indent="project"
+        now={now} chatTitle={record.chatId ? chatTitle(record.chatId) : undefined} onOpen={() => onOpen(record)} />)}
+      {total > 0 && <>
+        <RowButton size="sm" tone="muted" onClick={onToggle} aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} terminals of ${project}`}>
+          <span className="flex min-w-0 flex-1 items-center gap-1 pl-7">
+            <ChevronRight size={11} strokeWidth={1.7} className={cn("shrink-0 transition-transform", open && "rotate-90")} aria-hidden="true" />
+            <TerminalSquare size={12} strokeWidth={1.6} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">Terminals</span>
+            <span className="ml-auto shrink-0 tabular-nums text-faint">{summary}</span>
+          </span>
+        </RowButton>
+        {open && terminals.shells.map(record => <TerminalRow key={record.terminalId} record={record} title={terminalTitle(record, branch)} indent="folded"
+          now={now} chatTitle={record.chatId ? chatTitle(record.chatId) : undefined} onOpen={() => onOpen(record)} />)}
+      </>}
+    </div>
+  );
+}
+
+/** Saved terminal output that matched the sidebar search. */
+function TerminalSearchResults({ hits, now, projectTitle, onOpen }: {
+  hits: TerminalSearchHit[];
+  now: number;
+  projectTitle: (workspaceId: string) => string | undefined;
+  onOpen: (record: TerminalRecord) => void;
+}) {
+  if (!hits.length) return null;
+  return (
+    <div className="mb-2 flex flex-col gap-0.5" aria-label="Matching terminals">
+      <div className="flex h-7 items-center gap-1.5 px-2 text-meta font-medium text-muted-foreground">
+        <TerminalSquare size={13} strokeWidth={1.6} aria-hidden="true" />Terminals
+      </div>
+      {hits.map(({ record, snippet }) => {
+        const project = projectTitle(record.workspaceId);
+        return <TerminalRow key={`${record.workspaceId}:${record.terminalId}`} record={record} indent="top" now={now}
+          title={project ? `${terminalTitle(record)} · ${project}` : terminalTitle(record)} snippet={snippet || undefined} onOpen={() => onOpen(record)} />;
+      })}
+    </div>
+  );
+}
+
 function SectionLabel({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
   return (
     <div className="flex h-7 items-center gap-1.5 px-2">
@@ -680,6 +774,11 @@ export type BridgeSidebarProps = {
   onOpenSession: (id: string) => void;
   /** The pointer is resting on (or focus reached) a chat: warm its history. */
   onPrefetchSession?: (id: string) => void;
+  /** Every terminal of every listed project, closed ones included. */
+  terminals?: TerminalRecord[];
+  /** Show a terminal, reopening it when it was closed. Without it the rail
+   *  lists no terminals. */
+  onOpenTerminal?: (workspaceId: string, terminalId: string) => void;
   /** Open the search field on `query` and search deeper, as `/find` does.
    * A new `nonce` repeats the request for the same query. */
   searchRequest?: { query: string; nonce: number };
@@ -754,6 +853,8 @@ export function BridgeSidebar({
   canForward = false,
   onBack,
   onForward,
+  terminals,
+  onOpenTerminal,
 }: BridgeSidebarProps) {
   const [width, setWidth] = useState(readWidth);
   const [internalCollapsed, setInternalCollapsed] = useState(() => localStorage.getItem(COLLAPSED_KEY) === "1");
@@ -782,6 +883,9 @@ export function BridgeSidebar({
     if (activeSubagentOf) setOpenSubagents(current => current.has(activeSubagentOf) ? current : new Set(current).add(activeSubagentOf));
   });
   const toggleSubagents = useCallback((chatId: string) => setOpenSubagents(current => toggleKey(current, chatId)), []);
+  /** Projects whose Terminals row is unfolded; folded by default. */
+  const [openTerminals, setOpenTerminals] = useState<Set<string>>(new Set());
+  const toggleTerminals = useCallback((key: string) => setOpenTerminals(current => toggleKey(current, key)), []);
   // Day headers are relative, so a rail left open past midnight would keep
   // calling yesterday's chats "Today" until the list next changed.
   const now = useNow(60_000);
@@ -941,10 +1045,27 @@ export function BridgeSidebar({
     () => filterChats(chats, { query, status: view.status, agent: view.agent, workspaceTitle, liveAgents }),
     [chats, query, view.status, view.agent, workspaceTitle, liveAgents],
   );
-  const groups = useMemo(
-    () => groupChats(visible, { groupBy: view.groupBy, sortBy: view.sortBy, workspaces, now, liveAgents }),
-    [visible, view.groupBy, view.sortBy, workspaces, now, liveAgents],
-  );
+  // Terminals ride along only when the rail is grouped by project: a
+  // terminal has a project, not a date bucket or a chat status.
+  const showTerminals = view.groupBy === "project" && view.terminals && !!onOpenTerminal;
+  const terminalGroups = useMemo(() => groupTerminals(showTerminals ? terminals ?? [] : []), [showTerminals, terminals]);
+  const narrowed = view.status !== "all" || view.agent !== "all";
+  const groups = useMemo(() => {
+    const grouped = groupChats(visible, { groupBy: view.groupBy, sortBy: view.sortBy, workspaces, now, liveAgents });
+    if (!terminalGroups.size || searching || narrowed) return grouped;
+    // A project with terminals and no chat yet still gets its group.
+    const shown = new Set(grouped.map(group => group.key));
+    const extra = workspaces
+      .filter(workspace => terminalGroups.has(workspace.id) && !shown.has(workspace.id))
+      .map(workspace => ({ key: workspace.id, label: workspace.title, chats: [] as Session[] }));
+    if (!extra.length) return grouped;
+    const loose = grouped.findIndex(group => group.key === NO_PROJECT_GROUP_KEY);
+    return loose < 0 ? [...grouped, ...extra] : [...grouped.slice(0, loose), ...extra, ...grouped.slice(loose)];
+  }, [visible, view.groupBy, view.sortBy, workspaces, now, liveAgents, terminalGroups, searching, narrowed]);
+  const branchOf = useMemo(() => new Map(workspaces.map(workspace => [workspace.id, workspace.branch])), [workspaces]);
+  const openTerminal = useCallback((record: TerminalRecord) => onOpenTerminal?.(record.workspaceId, record.terminalId), [onOpenTerminal]);
+  const terminalChatTitle = useCallback((chatId: string) => { const chat = chatsById.get(chatId); return chat ? chatName(chat) : undefined; }, [chatsById]);
+  const terminalHits = useTerminalSearch(query, searchOpen && view.terminals && !!onOpenTerminal);
   // Every chat with a turn or a worker in flight, whatever the filters say.
   // The clocks carry from pass to pass, so a run whose start the live buffer
   // has since dropped keeps the time it had rather than starting over.
@@ -1147,6 +1268,9 @@ export function BridgeSidebar({
               onOpen={id => { onOpenSession(id); closeSearch(); }}
             />
           )}
+          {searchOpen && query.trim().length >= CHAT_SEARCH_MIN_CHARS && (
+            <TerminalSearchResults hits={terminalHits} now={now} projectTitle={id => workspaceTitle(id)} onOpen={record => { openTerminal(record); closeSearch(); }} />
+          )}
           <SectionLabel action={
             <span className="flex items-center gap-0.5">
               <SidebarFilterMenu view={view} agents={agents} allowProjectGrouping onChange={changeView} />
@@ -1167,6 +1291,7 @@ export function BridgeSidebar({
             const folded = !!group.label && foldedGroups.has(group.key);
             const rows = folded ? [] : capped ? group.chats.slice(0, GROUP_ROW_CAP) : group.chats;
             const isProjectGroup = view.groupBy === "project" && group.key !== NO_PROJECT_GROUP_KEY;
+            const projectTerminals = isProjectGroup && !searching ? terminalGroups.get(group.key) : undefined;
             const projectIcon = view.groupBy === "project"
               ? (group.key === NO_PROJECT_GROUP_KEY ? Home : Folder)
               : undefined;
@@ -1175,7 +1300,7 @@ export function BridgeSidebar({
                 {group.label && (
                   <GroupLabel
                     label={group.label}
-                    count={group.chats.length}
+                    count={group.chats.length + (projectTerminals?.agents.length ?? 0)}
                     folded={folded}
                     active={group.chats.some(chat => chat.id === activeSessionId)}
                     action={isProjectGroup && (onNewChatInProject || onArchiveProject) && (
@@ -1239,10 +1364,20 @@ export function BridgeSidebar({
                     </span>
                   </RowButton>
                 )}
+                {projectTerminals && !folded && <ProjectTerminalRows
+                  project={group.label}
+                  terminals={projectTerminals}
+                  branch={branchOf.get(group.key)}
+                  open={openTerminals.has(group.key)}
+                  now={now}
+                  chatTitle={terminalChatTitle}
+                  onToggle={() => toggleTerminals(group.key)}
+                  onOpen={openTerminal}
+                />}
               </div>
             );
           })}
-          {!visible.length && !(searching && chatSearch.result?.hits.length) && (
+          {!visible.length && !(searching && chatSearch.result?.hits.length) && !(searching && terminalHits.length) && !groups.length && (
             <p className="px-2 py-1 text-caption leading-relaxed text-muted-foreground/70">
               {chats.length ? "No chat matches this filter." : "No chats yet. New Chat opens in the repo you were last in."}
             </p>

@@ -248,13 +248,13 @@ describe("chat view persistence", () => {
 
   it("defaults on empty storage and round-trips a written view", () => {
     expect(readChatView()).toEqual(DEFAULT_CHAT_VIEW);
-    writeChatView({ status: "failed", agent: "claude", groupBy: "project", sortBy: "name" });
-    expect(readChatView()).toEqual({ status: "failed", agent: "claude", groupBy: "project", sortBy: "name" });
+    writeChatView({ status: "failed", agent: "claude", groupBy: "project", sortBy: "name", terminals: false });
+    expect(readChatView()).toEqual({ status: "failed", agent: "claude", groupBy: "project", sortBy: "name", terminals: false });
   });
 
   it("falls back per field on an unknown value", () => {
-    localStorage.setItem(CHAT_VIEW_KEY, JSON.stringify({ status: "bogus", agent: "codex", groupBy: "nope", sortBy: "name" }));
-    expect(readChatView()).toEqual({ status: "all", agent: "codex", groupBy: "project", sortBy: "name" });
+    localStorage.setItem(CHAT_VIEW_KEY, JSON.stringify({ status: "bogus", agent: "codex", groupBy: "nope", sortBy: "name", terminals: "yes" }));
+    expect(readChatView()).toEqual({ status: "all", agent: "codex", groupBy: "project", sortBy: "name", terminals: true });
   });
 
   it("falls back wholesale on unparseable storage", () => {
