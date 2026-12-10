@@ -1,0 +1,184 @@
+//! Artifacts: notes pages shared with people, teams, an organization or the
+//! web (epic #1455, design in `docs/artifacts.md`).
+//!
+//! This is the contract slice. Every `artifacts/*` method is wired end to end
+//! through `api`, `bridged` and the Tauri shell, and every one answers
+//! [`ArtifactError::NotAvailable`] until the slice that owns its behavior
+//! lands. The error keeps its own protocol code (3100 to 3104) and carries a
+//! typed [`wire::ArtifactErrorDetail`] so a client branches on data, never on
+//! message text.
+
+use std::error::Error;
+use std::fmt;
+
+use bridge_protocol::messages as wire;
+
+use crate::BridgeError;
+
+/// Why an artifact operation was refused.
+#[derive(Debug)]
+pub enum ArtifactError {
+    /// This build, or this Bridge Cloud, cannot do it yet.
+    NotAvailable { method: &'static str },
+    /// The write was based on an older revision of the shared page.
+    Stale { current_rev: u64 },
+    /// A per-owner quota refused it.
+    QuotaExceeded { resource: wire::ArtifactQuotaResource, limit: u64, used: u64 },
+    /// The organization's policy refused it. `reason` is a stable code.
+    PolicyRefused { reason: String },
+    /// An organization admin took the artifact down.
+    TakedownActive { reason: String },
+    /// A runtime failure underneath, keeping its own code.
+    Runtime(BridgeError),
+}
+
+impl ArtifactError {
+    /// The typed detail a client reads from the error's `data`. `None` for a
+    /// runtime failure, which is not an artifact condition.
+    pub fn detail(&self) -> Option<wire::ArtifactErrorDetail> {
+        Some(match self {
+            Self::NotAvailable { .. } => wire::ArtifactErrorDetail::NotAvailable,
+            Self::Stale { current_rev } => wire::ArtifactErrorDetail::Stale { current_rev: *current_rev },
+            Self::QuotaExceeded { resource, limit, used } => {
+                wire::ArtifactErrorDetail::QuotaExceeded { resource: *resource, limit: *limit, used: *used }
+            }
+            Self::PolicyRefused { reason } => wire::ArtifactErrorDetail::PolicyRefused { reason: reason.clone() },
+            Self::TakedownActive { reason } => wire::ArtifactErrorDetail::TakedownActive { reason: reason.clone() },
+            Self::Runtime(_) => return None,
+        })
+    }
+}
+
+impl fmt::Display for ArtifactError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAvailable { method } => {
+                write!(formatter, "Shared pages are not available in this version of Bridge yet ({method}).")
+            }
+            Self::Stale { current_rev } => write!(
+                formatter,
+                "This shared page changed since it was read (now at revision {current_rev}). Read it again and retry."
+            ),
+            Self::QuotaExceeded { resource, limit, used } => {
+                let resource = serde_json::to_value(resource).ok().and_then(|value| value.as_str().map(str::to_owned));
+                write!(formatter, "The {} quota is full ({used} of {limit}).", resource.unwrap_or_default().replace('_', " "))
+            }
+            Self::PolicyRefused { reason } => {
+                write!(formatter, "Your organization's policy does not allow this for shared pages ({reason}).")
+            }
+            Self::TakedownActive { reason } => {
+                write!(formatter, "An organization admin took this page down: {reason}")
+            }
+            Self::Runtime(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl Error for ArtifactError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Runtime(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<BridgeError> for ArtifactError {
+    fn from(error: BridgeError) -> Self {
+        Self::Runtime(error)
+    }
+}
+
+impl From<&ArtifactError> for bridge_protocol::ErrorCode {
+    /// Exhaustive on purpose: a new condition fails to compile here until the
+    /// protocol assigns it a stable code.
+    fn from(error: &ArtifactError) -> Self {
+        use bridge_protocol::ErrorCode;
+        match error {
+            ArtifactError::NotAvailable { .. } => ErrorCode::ArtifactNotAvailable,
+            ArtifactError::Stale { .. } => ErrorCode::ArtifactStale,
+            ArtifactError::QuotaExceeded { .. } => ErrorCode::ArtifactQuotaExceeded,
+            ArtifactError::PolicyRefused { .. } => ErrorCode::ArtifactPolicyRefused,
+            ArtifactError::TakedownActive { .. } => ErrorCode::ArtifactTakedownActive,
+            ArtifactError::Runtime(error) => ErrorCode::from(error),
+        }
+    }
+}
+
+/// Tauri serializes a command error by `Serialize`: the code, its name, the
+/// message and the typed detail travel together, the same shape `bridged`
+/// puts in a JSON-RPC error.
+impl serde::Serialize for ArtifactError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let code = bridge_protocol::ErrorCode::from(self);
+        let mut state = serializer.serialize_struct("ArtifactError", 4)?;
+        state.serialize_field("code", &code.code())?;
+        state.serialize_field("kind", code.name())?;
+        state.serialize_field("message", &self.to_string())?;
+        state.serialize_field("data", &self.detail())?;
+        state.end()
+    }
+}
+
+pub type Result<T> = std::result::Result<T, ArtifactError>;
+
+/// The answer of a method whose slice has not landed.
+pub fn not_available<T>(method: bridge_protocol::MethodName) -> Result<T> {
+    Err(ArtifactError::NotAvailable { method: method.as_str() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bridge_protocol::ErrorCode;
+    use serde_json::json;
+
+    #[test]
+    fn every_condition_keeps_its_own_code_and_detail() {
+        let cases = [
+            (ArtifactError::NotAvailable { method: "artifacts/get_artifact" }, 3100, json!({"kind": "not_available"})),
+            (ArtifactError::Stale { current_rev: 9 }, 3101, json!({"kind": "stale", "currentRev": 9})),
+            (
+                ArtifactError::QuotaExceeded { resource: wire::ArtifactQuotaResource::Artifacts, limit: 100, used: 100 },
+                3102,
+                json!({"kind": "quota_exceeded", "resource": "artifacts", "limit": 100, "used": 100}),
+            ),
+            (
+                ArtifactError::PolicyRefused { reason: "public_link_disabled".into() },
+                3103,
+                json!({"kind": "policy_refused", "reason": "public_link_disabled"}),
+            ),
+            (
+                ArtifactError::TakedownActive { reason: "phishing".into() },
+                3104,
+                json!({"kind": "takedown_active", "reason": "phishing"}),
+            ),
+        ];
+        for (error, code, detail) in cases {
+            assert_eq!(ErrorCode::from(&error).code(), code, "{error}");
+            assert_eq!(serde_json::to_value(error.detail()).unwrap(), detail);
+            let serialized = serde_json::to_value(&error).unwrap();
+            assert_eq!(serialized["code"], code);
+            assert_eq!(serialized["data"], detail);
+            assert_eq!(serialized["message"], error.to_string());
+        }
+    }
+
+    #[test]
+    fn a_runtime_failure_keeps_the_runtime_code_and_no_detail() {
+        let error = ArtifactError::from(BridgeError::Invalid("bad id".into()));
+        assert_eq!(ErrorCode::from(&error), ErrorCode::Invalid);
+        assert_eq!(error.detail(), None);
+        assert_eq!(serde_json::to_value(&error).unwrap()["data"], serde_json::Value::Null);
+        assert!(error.source().is_some());
+    }
+
+    #[test]
+    fn messages_name_the_condition_in_plain_words() {
+        let quota = ArtifactError::QuotaExceeded { resource: wire::ArtifactQuotaResource::TotalBytes, limit: 10, used: 12 };
+        assert_eq!(quota.to_string(), "The total bytes quota is full (12 of 10).");
+        let missing = not_available::<()>(bridge_protocol::MethodName::ShareArtifact).unwrap_err();
+        assert!(missing.to_string().contains("artifacts/share_artifact"), "{missing}");
+    }
+}

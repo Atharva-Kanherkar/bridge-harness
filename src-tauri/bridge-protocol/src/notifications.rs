@@ -123,6 +123,10 @@ notifications![
     // A Structure or Turn into tasks reply so far, while it streams. Transient:
     // the settled job and its stored result are the truth.
     (NotesPassProgress, "notes/pass_progress", Transient),
+    // Refetch hint: an artifact was published, shared, unpublished, deleted or
+    // taken down, or a version changed. Transient: a client that missed it
+    // rereads `artifacts/get_artifact`, whose answer is the truth.
+    (ArtifactsChanged, "artifacts/changed", Transient),
     // Refetch hint: the attention ledger may have moved. No rows ride along,
     // for the same reason `memory-changed` carries no records: a client that
     // rebuilt state from the hint would keep what the ledger already closed.

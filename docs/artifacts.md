@@ -337,7 +337,7 @@ Every timestamp is UTC ISO-8601 with milliseconds (`toISOString()`), like
 | Mint or revoke a scoped `page_tok` | No | No | No | Yes, if policy allows | Yes | Revoke only |
 | Grants, invites, public link, `share_latest`, delete | No | No | No | No | Yes | Unpublish, takedown, delete, disable link |
 
-## The wire contract (protocol 1.94)
+## The wire contract (protocol 1.97)
 
 All fourteen methods live in the `artifacts` domain. Until their slice lands,
 each one answers `artifact_not_available`.

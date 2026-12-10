@@ -32,8 +32,8 @@ Wire and core:
   `artifact_quota_exceeded`, `artifact_policy_refused`,
   `artifact_takedown_active`) are pinned, and their `data` is a tagged
   `ArtifactErrorDetail` with camelCase fields.
-- [x] Protocol 1.94 is additive over 1.93: a 1.93 client still pairs; a 1.93
-  daemon refuses a 1.94 client.
+- [x] Protocol 1.97 is additive over 1.96: a 1.96 client still pairs; a 1.96
+  daemon refuses a 1.97 client.
 - [x] `bridge_core::artifacts::ArtifactError` maps each condition to its own
   code, keeps a runtime failure's code, and serializes `code`, `kind`,
   `message`, `data` for Tauri.

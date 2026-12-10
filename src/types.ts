@@ -282,6 +282,35 @@ export type {
   ProviderFailureSource,
 } from "./protocol/generated/protocol";
 
+// Artifacts: notes pages shared with people, teams, an organization or the web
+// (docs/artifacts.md). Every `artifacts/*` method answers code 3100
+// `artifact_not_available` until its slice lands.
+export type {
+  Artifact,
+  ArtifactChangeReason,
+  ArtifactEmailInvite,
+  ArtifactErrorDetail,
+  ArtifactGrant,
+  ArtifactGrantChange,
+  ArtifactGrantRole,
+  ArtifactLink,
+  ArtifactList,
+  ArtifactListFilter,
+  ArtifactOwnerKind,
+  ArtifactPrincipalKind,
+  ArtifactPublicLinkSetting,
+  ArtifactPublishOutcome,
+  ArtifactQuotaResource,
+  ArtifactRole,
+  ArtifactTakedown,
+  ArtifactVersion,
+  ArtifactVersionList,
+  ArtifactVisibility,
+  ArtifactsChanged as ArtifactsChangedPayload,
+  PublishArtifactResult,
+  OpenArtifactLinkResult,
+} from "./protocol/generated/protocol";
+
 export type {
   HarnessId as Harness,
   Effort as ReasoningEffort,

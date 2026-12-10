@@ -2011,6 +2011,104 @@
       "resultSchema": "database-query-result.json"
     },
     {
+      "command": "publish_artifact",
+      "domain": "artifacts",
+      "method": "artifacts/publish_artifact",
+      "paramsSchema": "publish-artifact-params.json",
+      "resultSchema": "publish-artifact-result.json"
+    },
+    {
+      "command": "share_artifact",
+      "domain": "artifacts",
+      "method": "artifacts/share_artifact",
+      "paramsSchema": "share-artifact-params.json",
+      "resultSchema": "artifact.json"
+    },
+    {
+      "command": "unpublish_artifact",
+      "domain": "artifacts",
+      "method": "artifacts/unpublish_artifact",
+      "paramsSchema": "unpublish-artifact-params.json",
+      "resultSchema": "artifact.json"
+    },
+    {
+      "command": "delete_artifact",
+      "domain": "artifacts",
+      "method": "artifacts/delete_artifact",
+      "paramsSchema": "delete-artifact-params.json",
+      "resultSchema": "unit-result.json"
+    },
+    {
+      "command": "get_artifact",
+      "domain": "artifacts",
+      "method": "artifacts/get_artifact",
+      "paramsSchema": "get-artifact-params.json",
+      "resultSchema": "artifact.json"
+    },
+    {
+      "command": "list_artifacts",
+      "domain": "artifacts",
+      "method": "artifacts/list_artifacts",
+      "paramsSchema": "list-artifacts-params.json",
+      "resultSchema": "artifact-list.json"
+    },
+    {
+      "command": "list_artifact_versions",
+      "domain": "artifacts",
+      "method": "artifacts/list_artifact_versions",
+      "paramsSchema": "list-artifact-versions-params.json",
+      "resultSchema": "artifact-version-list.json"
+    },
+    {
+      "command": "name_artifact_version",
+      "domain": "artifacts",
+      "method": "artifacts/name_artifact_version",
+      "paramsSchema": "name-artifact-version-params.json",
+      "resultSchema": "artifact-version.json"
+    },
+    {
+      "command": "delete_artifact_version",
+      "domain": "artifacts",
+      "method": "artifacts/delete_artifact_version",
+      "paramsSchema": "delete-artifact-version-params.json",
+      "resultSchema": "unit-result.json"
+    },
+    {
+      "command": "restore_artifact_version",
+      "domain": "artifacts",
+      "method": "artifacts/restore_artifact_version",
+      "paramsSchema": "restore-artifact-version-params.json",
+      "resultSchema": "artifact.json"
+    },
+    {
+      "command": "reset_artifact_link",
+      "domain": "artifacts",
+      "method": "artifacts/reset_artifact_link",
+      "paramsSchema": "reset-artifact-link-params.json",
+      "resultSchema": "artifact.json"
+    },
+    {
+      "command": "revoke_artifact_invite",
+      "domain": "artifacts",
+      "method": "artifacts/revoke_artifact_invite",
+      "paramsSchema": "revoke-artifact-invite-params.json",
+      "resultSchema": "artifact.json"
+    },
+    {
+      "command": "open_artifact_link",
+      "domain": "artifacts",
+      "method": "artifacts/open_artifact_link",
+      "paramsSchema": "open-artifact-link-params.json",
+      "resultSchema": "open-artifact-link-result.json"
+    },
+    {
+      "command": "duplicate_artifact",
+      "domain": "artifacts",
+      "method": "artifacts/duplicate_artifact",
+      "paramsSchema": "duplicate-artifact-params.json",
+      "resultSchema": "duplicate-artifact-result.json"
+    },
+    {
       "command": "summary",
       "domain": "usage",
       "method": "usage/summary",
@@ -3280,7 +3378,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 96
+    "minor": 97
   },
   "reserved": {
     "cancel": "$/cancel",

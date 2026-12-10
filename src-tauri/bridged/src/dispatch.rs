@@ -1007,6 +1007,62 @@ pub fn dispatch(
             let p: wire::QueryDatabaseParams = decode(method, params)?;
             reply(api::query_database(core, &p))
         }
+        MethodName::PublishArtifact => {
+            let p: wire::PublishArtifactParams = decode(method, params)?;
+            reply_artifact(api::publish_artifact(core, &p))
+        }
+        MethodName::ShareArtifact => {
+            let p: wire::ShareArtifactParams = decode(method, params)?;
+            reply_artifact(api::share_artifact(core, &p))
+        }
+        MethodName::UnpublishArtifact => {
+            let p: wire::UnpublishArtifactParams = decode(method, params)?;
+            reply_artifact(api::unpublish_artifact(core, &p))
+        }
+        MethodName::DeleteArtifact => {
+            let p: wire::DeleteArtifactParams = decode(method, params)?;
+            reply_artifact(api::delete_artifact(core, &p))
+        }
+        MethodName::GetArtifact => {
+            let p: wire::GetArtifactParams = decode(method, params)?;
+            reply_artifact(api::get_artifact(core, &p))
+        }
+        MethodName::ListArtifacts => {
+            let p: wire::ListArtifactsParams = decode(method, params)?;
+            reply_artifact(api::list_artifacts(core, &p))
+        }
+        MethodName::ListArtifactVersions => {
+            let p: wire::ListArtifactVersionsParams = decode(method, params)?;
+            reply_artifact(api::list_artifact_versions(core, &p))
+        }
+        MethodName::NameArtifactVersion => {
+            let p: wire::NameArtifactVersionParams = decode(method, params)?;
+            reply_artifact(api::name_artifact_version(core, &p))
+        }
+        MethodName::DeleteArtifactVersion => {
+            let p: wire::DeleteArtifactVersionParams = decode(method, params)?;
+            reply_artifact(api::delete_artifact_version(core, &p))
+        }
+        MethodName::RestoreArtifactVersion => {
+            let p: wire::RestoreArtifactVersionParams = decode(method, params)?;
+            reply_artifact(api::restore_artifact_version(core, &p))
+        }
+        MethodName::ResetArtifactLink => {
+            let p: wire::ResetArtifactLinkParams = decode(method, params)?;
+            reply_artifact(api::reset_artifact_link(core, &p))
+        }
+        MethodName::RevokeArtifactInvite => {
+            let p: wire::RevokeArtifactInviteParams = decode(method, params)?;
+            reply_artifact(api::revoke_artifact_invite(core, &p))
+        }
+        MethodName::OpenArtifactLink => {
+            let p: wire::OpenArtifactLinkParams = decode(method, params)?;
+            reply_artifact(api::open_artifact_link(core, &p))
+        }
+        MethodName::DuplicateArtifact => {
+            let p: wire::DuplicateArtifactParams = decode(method, params)?;
+            reply_artifact(api::duplicate_artifact(core, &p))
+        }
         MethodName::StructureNote => {
             let p: wire::StructureNoteParams = decode(method, params)?;
             reply(api::structure_note(core, &p))
@@ -1879,6 +1935,22 @@ fn reply_managed<T: Serialize>(
     match result {
         Ok(value) => encode(value),
         Err(error) => Err(RpcError::new(ErrorCode::from(&error), error.to_string())),
+    }
+}
+
+/// Serialize an artifacts result. An artifact condition keeps its own
+/// 3100-range code and carries its typed `ArtifactErrorDetail` in `data`; a
+/// runtime failure underneath keeps the runtime's code and no data.
+fn reply_artifact<T: Serialize>(result: Result<T, bridge_core::artifacts::ArtifactError>) -> Result<Value, RpcError> {
+    match result {
+        Ok(value) => encode(value),
+        Err(error) => {
+            let code = ErrorCode::from(&error);
+            match error.detail() {
+                Some(detail) => Err(RpcError::with_data(code, error.to_string(), serde_json::to_value(detail).unwrap_or(Value::Null))),
+                None => Err(RpcError::new(code, error.to_string())),
+            }
+        }
     }
 }
 

@@ -10,6 +10,8 @@
 //! - `3000..=3099` — managed agent runtime lifecycle. One code per condition a
 //!   caller must be able to act on differently, so distinguishing them never
 //!   requires matching on message text.
+//! - `3100..=3199`: artifacts (shared pages). The error's `data` carries the
+//!   typed `ArtifactErrorDetail` for the same condition.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorCode {
@@ -43,10 +45,16 @@ pub enum ErrorCode {
     VendorPrerequisiteMissing,
     UninstallNotPermitted,
     UnknownAgent,
+    // Artifacts.
+    ArtifactNotAvailable,
+    ArtifactStale,
+    ArtifactQuotaExceeded,
+    ArtifactPolicyRefused,
+    ArtifactTakedownActive,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 26] = [
+    pub const ALL: [ErrorCode; 31] = [
         ErrorCode::ParseError,
         ErrorCode::InvalidRequest,
         ErrorCode::MethodNotFound,
@@ -73,6 +81,11 @@ impl ErrorCode {
         ErrorCode::VendorPrerequisiteMissing,
         ErrorCode::UninstallNotPermitted,
         ErrorCode::UnknownAgent,
+        ErrorCode::ArtifactNotAvailable,
+        ErrorCode::ArtifactStale,
+        ErrorCode::ArtifactQuotaExceeded,
+        ErrorCode::ArtifactPolicyRefused,
+        ErrorCode::ArtifactTakedownActive,
     ];
 
     pub const fn code(self) -> i64 {
@@ -103,6 +116,11 @@ impl ErrorCode {
             ErrorCode::VendorPrerequisiteMissing => 3005,
             ErrorCode::UninstallNotPermitted => 3006,
             ErrorCode::UnknownAgent => 3007,
+            ErrorCode::ArtifactNotAvailable => 3100,
+            ErrorCode::ArtifactStale => 3101,
+            ErrorCode::ArtifactQuotaExceeded => 3102,
+            ErrorCode::ArtifactPolicyRefused => 3103,
+            ErrorCode::ArtifactTakedownActive => 3104,
         }
     }
 
@@ -139,6 +157,11 @@ impl ErrorCode {
             ErrorCode::UnknownAgent => "unknown_agent",
             ErrorCode::CredentialPolicyViolation => "credential_policy_violation",
             ErrorCode::WorktreeMissing => "worktree_missing",
+            ErrorCode::ArtifactNotAvailable => "artifact_not_available",
+            ErrorCode::ArtifactStale => "artifact_stale",
+            ErrorCode::ArtifactQuotaExceeded => "artifact_quota_exceeded",
+            ErrorCode::ArtifactPolicyRefused => "artifact_policy_refused",
+            ErrorCode::ArtifactTakedownActive => "artifact_takedown_active",
         }
     }
 
@@ -173,6 +196,11 @@ impl ErrorCode {
             ErrorCode::UnknownAgent => "No built-in integration has that agent id",
             ErrorCode::CredentialPolicyViolation => "The credential in use is not allowed by this deployment's credential policy",
             ErrorCode::WorktreeMissing => "The chat's worktree is gone and could not be restored from its recorded branch; nothing was created in its place",
+            ErrorCode::ArtifactNotAvailable => "This build or this Bridge Cloud cannot do that with shared pages yet",
+            ErrorCode::ArtifactStale => "The change was based on an older revision of the shared page",
+            ErrorCode::ArtifactQuotaExceeded => "A storage or artifact quota for this owner refused the change",
+            ErrorCode::ArtifactPolicyRefused => "The organization's policy does not allow that for shared pages",
+            ErrorCode::ArtifactTakedownActive => "An organization admin took this shared page down",
         }
     }
 }
@@ -215,6 +243,25 @@ mod tests {
                 ErrorCode::Pty,
                 ErrorCode::CredentialPolicyViolation,
                 ErrorCode::WorktreeMissing
+            ]
+        );
+    }
+
+    #[test]
+    fn artifact_code_values_are_pinned() {
+        let artifacts: Vec<_> = ErrorCode::ALL
+            .into_iter()
+            .filter(|entry| (3100..3200).contains(&entry.code()))
+            .map(|entry| (entry.code(), entry.name()))
+            .collect();
+        assert_eq!(
+            artifacts,
+            [
+                (3100, "artifact_not_available"),
+                (3101, "artifact_stale"),
+                (3102, "artifact_quota_exceeded"),
+                (3103, "artifact_policy_refused"),
+                (3104, "artifact_takedown_active"),
             ]
         );
     }

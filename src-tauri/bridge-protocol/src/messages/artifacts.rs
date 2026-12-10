@@ -1,0 +1,646 @@
+//! Artifacts: a Bridge note page shared with people, teams, an organization,
+//! or anyone holding a public link (epic #1455, contract in
+//! `docs/artifacts.md`).
+//!
+//! Access is a union, never a single dropdown: named grants (person, team,
+//! organization, each with a role), the role a page's space confers on its
+//! members, and an independent public-link switch. The highest matching role
+//! wins. `visibility` is derived for display and is never written back.
+//!
+//! Until a slice ships its behavior, every `artifacts/*` method answers error
+//! 3100 `artifact_not_available` with [`ArtifactErrorDetail::NotAvailable`] in
+//! the error's `data`.
+//!
+//! `rename_all` on a tagged enum renames the tags only, and schemars 0.8 cannot
+//! read `rename_all_fields`, so multi-word fields in struct variants carry an
+//! explicit rename to stay camelCase on the wire.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// `art_` followed by 24 base62 characters (about 142 bits). Never a page id.
+pub const ARTIFACT_ID_PATTERN: &str = "^art_[A-Za-z0-9]{24}$";
+/// `pub_` followed by 43 base64url characters: 32 random bytes.
+pub const PUBLIC_TOKEN_PATTERN: &str = "^pub_[A-Za-z0-9_-]{43}$";
+/// An external email invite.
+pub const ARTIFACT_INVITE_ID_PATTERN: &str = "^ainv_[A-Za-z0-9]{24}$";
+/// A full lowercase SHA-256: version bundles, snapshots, preview cards, assets.
+pub const CONTENT_HASH_PATTERN: &str = "^[0-9a-f]{64}$";
+
+/// The most artifacts or versions one list call returns.
+pub const MAX_ARTIFACT_PAGE: u32 = 200;
+/// The longest name a version may carry, in characters.
+pub const MAX_ARTIFACT_VERSION_NAME_CHARS: usize = 120;
+
+/// What a reader sees as the artifact's reach. Derived from the grants, the
+/// space and the public link; never stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactVisibility {
+    /// Only the owner (and the owner's space, for a personal page).
+    Private,
+    /// Named people or teams, or a team space.
+    Shared,
+    /// The whole organization.
+    Organization,
+    /// Anyone with the public link.
+    Public,
+}
+
+/// A caller's effective role on an artifact, highest first:
+/// `owner > editor > commenter > viewer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactRole {
+    Viewer,
+    Commenter,
+    Editor,
+    Owner,
+}
+
+/// A role a grant can give. `owner` comes only from owning the page or
+/// administering its space, never from a grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactGrantRole {
+    Viewer,
+    Commenter,
+    Editor,
+}
+
+impl From<ArtifactGrantRole> for ArtifactRole {
+    fn from(role: ArtifactGrantRole) -> Self {
+        match role {
+            ArtifactGrantRole::Viewer => ArtifactRole::Viewer,
+            ArtifactGrantRole::Commenter => ArtifactRole::Commenter,
+            ArtifactGrantRole::Editor => ArtifactRole::Editor,
+        }
+    }
+}
+
+/// Who a grant names. Team grants count direct membership only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactPrincipalKind {
+    Person,
+    Team,
+    Organization,
+}
+
+/// The kind of Bridge Cloud owner a page belongs to, as in `owners.kind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactOwnerKind {
+    Person,
+    Team,
+    Org,
+}
+
+/// What a public link lets anyone holding it do. Only reading, for now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactPublicLinkRole {
+    Viewer,
+}
+
+/// One named grant on an artifact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactGrant {
+    pub principal_kind: ArtifactPrincipalKind,
+    pub principal_id: String,
+    /// The person's, team's or organization's name, for display.
+    pub display_name: String,
+    pub role: ArtifactGrantRole,
+    pub granted_at: String,
+}
+
+/// An invite to one artifact for an address outside the organization. It
+/// never makes anyone a member of the organization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactEmailInvite {
+    pub id: String,
+    pub email: String,
+    pub role: ArtifactGrantRole,
+    pub expires_at: String,
+    pub created_at: String,
+}
+
+/// An organization admin took the artifact down. The owner cannot republish
+/// until an admin clears it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactTakedown {
+    pub at: String,
+    /// The admin's person id.
+    pub by: String,
+    pub reason: String,
+}
+
+/// One published version: a frozen, content-addressed JSON bundle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactVersion {
+    /// The SHA-256 of the canonical bundle bytes, 64 lowercase hex.
+    pub hash: String,
+    /// The room sequence the bundle was built from.
+    pub room_seq: u64,
+    pub size_bytes: u64,
+    pub og_image_hash: Option<String>,
+    /// A milestone name. Named versions are never pruned.
+    pub name: Option<String>,
+    pub author_person_id: String,
+    /// Who published it, with no local session id (`agent:claude`, `person`).
+    pub actor: String,
+    pub created_at: String,
+    pub is_current: bool,
+    pub is_pinned: bool,
+}
+
+/// Where an artifact opens. `publicUrl` and `embedUrl` are present only while
+/// the public link is on, and only for a caller who may share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactLink {
+    /// `https://<pages-host>/a/<art_id>`, always signed in.
+    pub web_url: String,
+    /// `bridge://a/<art_id>`.
+    pub app_url: String,
+    /// `https://<pages-host>/p/<pub_token>`.
+    pub public_url: Option<String>,
+    /// `https://<pages-host>/p/<pub_token>/embed`.
+    pub embed_url: Option<String>,
+}
+
+/// A shared page, as one caller sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Artifact {
+    pub id: String,
+    pub page_id: String,
+    pub owner_id: String,
+    pub owner_kind: ArtifactOwnerKind,
+    pub org_id: Option<String>,
+    /// The title and summary of the current published version.
+    pub title: String,
+    pub summary: String,
+    pub visibility: ArtifactVisibility,
+    /// Named grants. Empty for a caller who cannot share.
+    pub grants: Vec<ArtifactGrant>,
+    /// Open external invites. Empty for a caller who cannot share.
+    pub pending_invites: Vec<ArtifactEmailInvite>,
+    /// The role the page's space gives its members, when it gives one.
+    pub inherited_role: Option<ArtifactRole>,
+    pub public_link_role: Option<ArtifactPublicLinkRole>,
+    pub links: ArtifactLink,
+    pub current_version: Option<String>,
+    pub current_version_room_seq: u64,
+    pub pinned_version: Option<String>,
+    /// Publish automatically after typing pauses.
+    pub share_latest: bool,
+    pub allow_viewer_history: bool,
+    pub allow_viewer_shared_storage: bool,
+    /// Bumped on every access change; a viewer ticket minted before it is void.
+    pub grant_epoch: u64,
+    pub takedown: Option<ArtifactTakedown>,
+    pub last_published_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    /// The caller's own effective role.
+    pub viewer_role: ArtifactRole,
+}
+
+/// Why an `artifacts/*` call was refused, carried in the JSON-RPC error's
+/// `data`. Each kind has its own error code (3100 to 3104).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ArtifactErrorDetail {
+    /// This build, or this Bridge Cloud, cannot do it yet.
+    NotAvailable,
+    /// The write was based on an older revision.
+    Stale {
+        #[serde(rename = "currentRev")]
+        current_rev: u64,
+    },
+    /// A per-owner quota refused it.
+    QuotaExceeded { resource: ArtifactQuotaResource, limit: u64, used: u64 },
+    /// The organization's policy refused it.
+    PolicyRefused { reason: String },
+    /// An organization admin took the artifact down.
+    TakedownActive { reason: String },
+}
+
+/// The quota an [`ArtifactErrorDetail::QuotaExceeded`] names, as in
+/// `owner_quotas`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactQuotaResource {
+    Artifacts,
+    TotalBytes,
+    VersionsPerArtifact,
+    AssetBytes,
+    PendingUploads,
+}
+
+/// Why `artifacts/changed` fired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactChangeReason {
+    Published,
+    Shared,
+    Unpublished,
+    Deleted,
+    VersionsChanged,
+    LinkReset,
+    Takedown,
+    AccessRevoked,
+}
+
+/// Delivered as `artifacts/changed`. A refetch hint: the artifact itself comes
+/// from `artifacts/get_artifact`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactsChanged {
+    pub artifact_id: String,
+    pub page_id: String,
+    pub reason: ArtifactChangeReason,
+}
+
+// ---- params and results, in registry order ----
+
+/// Publish a page: freeze its current state into a version bundle and point
+/// the artifact's link at it, creating the artifact on first publish.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PublishArtifactParams {
+    pub page_id: String,
+    /// Name the new version as a milestone.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The room sequence the caller built from. A publish older than the
+    /// current version is skipped rather than rolling it back.
+    #[serde(default)]
+    pub base_room_seq: Option<u64>,
+}
+
+/// What a publish did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactPublishOutcome {
+    /// A new version is current.
+    Published,
+    /// The bundle hashed the same as the current version; nothing changed.
+    Unchanged,
+    /// `baseRoomSeq` was older than the current version; nothing changed.
+    SkippedStale,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishArtifactResult {
+    pub outcome: ArtifactPublishOutcome,
+    pub artifact: Artifact,
+    /// The version now current, absent when nothing was published.
+    pub version: Option<ArtifactVersion>,
+}
+
+/// A grant to add, or a role to change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArtifactGrantChange {
+    pub principal_kind: ArtifactPrincipalKind,
+    pub principal_id: String,
+    pub role: ArtifactGrantRole,
+}
+
+/// A grant to remove.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArtifactPrincipalRef {
+    pub principal_kind: ArtifactPrincipalKind,
+    pub principal_id: String,
+}
+
+/// An external email to invite to this one artifact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArtifactInviteChange {
+    pub email: String,
+    pub role: ArtifactGrantRole,
+}
+
+/// Turn the public link on or off. Turning it off keeps every named grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactPublicLinkSetting {
+    Off,
+    Viewer,
+}
+
+/// Change who can reach an artifact. Every field is optional and a field left
+/// out is left alone. Widening access asks the person first in every
+/// permission mode (D8).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShareArtifactParams {
+    pub artifact_id: String,
+    #[serde(default)]
+    pub grants: Option<Vec<ArtifactGrantChange>>,
+    #[serde(default)]
+    pub remove_grants: Option<Vec<ArtifactPrincipalRef>>,
+    #[serde(default)]
+    pub public_link: Option<ArtifactPublicLinkSetting>,
+    #[serde(default)]
+    pub invites: Option<Vec<ArtifactInviteChange>>,
+    #[serde(default)]
+    pub share_latest: Option<bool>,
+    #[serde(default)]
+    pub allow_viewer_history: Option<bool>,
+    #[serde(default)]
+    pub allow_viewer_shared_storage: Option<bool>,
+}
+
+/// Take the link down. The grants stay, so publishing again restores access.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UnpublishArtifactParams {
+    pub artifact_id: String,
+}
+
+/// Delete the artifact. The page itself stays in Notes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteArtifactParams {
+    pub artifact_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetArtifactParams {
+    pub artifact_id: String,
+}
+
+/// Which artifacts a list returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactListFilter {
+    /// Artifacts the caller owns or administers.
+    Mine,
+    /// Artifacts someone else shared with the caller.
+    SharedWithMe,
+    /// The artifact for one page (`pageId` required).
+    Page,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListArtifactsParams {
+    pub filter: ArtifactListFilter,
+    #[serde(default)]
+    pub page_id: Option<String>,
+    /// `nextCursor` from the previous page.
+    #[serde(default)]
+    pub cursor: Option<String>,
+    /// 1 to [`MAX_ARTIFACT_PAGE`].
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactList {
+    pub artifacts: Vec<Artifact>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListArtifactVersionsParams {
+    pub artifact_id: String,
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactVersionList {
+    pub versions: Vec<ArtifactVersion>,
+    pub next_cursor: Option<String>,
+}
+
+/// Name a version as a milestone, or clear its name with `null`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NameArtifactVersionParams {
+    pub artifact_id: String,
+    pub hash: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// Delete one historical version, for a version that leaked something. The
+/// current and pinned versions cannot be deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteArtifactVersionParams {
+    pub artifact_id: String,
+    pub hash: String,
+}
+
+/// Make an older version current again, in the link and in the live page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RestoreArtifactVersionParams {
+    pub artifact_id: String,
+    pub hash: String,
+}
+
+/// Replace the public token. Every earlier public URL and embed stops working;
+/// `/a/` links are untouched.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResetArtifactLinkParams {
+    pub artifact_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RevokeArtifactInviteParams {
+    pub artifact_id: String,
+    pub invite_id: String,
+}
+
+/// Resolve a pasted `/a/<art_id>`, `/p/<pub_token>` or `bridge://a/<art_id>`
+/// link to the artifact it names, at the caller's role.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenArtifactLinkParams {
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenArtifactLinkResult {
+    pub artifact: Artifact,
+    /// The local page that mirrors it, once one exists on this install.
+    pub local_page_id: Option<String>,
+}
+
+/// Copy an artifact into the caller's personal space as an independent page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DuplicateArtifactParams {
+    pub artifact_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateArtifactResult {
+    /// The new personal page.
+    pub page_id: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::messages::common::round_trip;
+    use serde_json::json;
+
+    fn artifact() -> Artifact {
+        Artifact {
+            id: "art_0123456789abcdefABCDEFgh".into(),
+            page_id: "01938a3c-0000-7000-8000-000000000001".into(),
+            owner_id: "own_team".into(),
+            owner_kind: ArtifactOwnerKind::Team,
+            org_id: Some("org_acme".into()),
+            title: "Launch plan".into(),
+            summary: "What ships when".into(),
+            visibility: ArtifactVisibility::Public,
+            grants: vec![ArtifactGrant {
+                principal_kind: ArtifactPrincipalKind::Organization,
+                principal_id: "org_acme".into(),
+                display_name: "Acme".into(),
+                role: ArtifactGrantRole::Viewer,
+                granted_at: "2026-12-10T00:00:00.000Z".into(),
+            }],
+            pending_invites: vec![ArtifactEmailInvite {
+                id: "ainv_0123456789abcdefABCDEFgh".into(),
+                email: "client@example.com".into(),
+                role: ArtifactGrantRole::Commenter,
+                expires_at: "2026-12-24T00:00:00.000Z".into(),
+                created_at: "2026-12-10T00:00:00.000Z".into(),
+            }],
+            inherited_role: Some(ArtifactRole::Editor),
+            public_link_role: Some(ArtifactPublicLinkRole::Viewer),
+            links: ArtifactLink {
+                web_url: "https://bridge-pages.agentclash.dev/a/art_0123456789abcdefABCDEFgh".into(),
+                app_url: "bridge://a/art_0123456789abcdefABCDEFgh".into(),
+                public_url: Some("https://bridge-pages.agentclash.dev/p/pub_x".into()),
+                embed_url: Some("https://bridge-pages.agentclash.dev/p/pub_x/embed".into()),
+            },
+            current_version: Some("a".repeat(64)),
+            current_version_room_seq: 42,
+            pinned_version: None,
+            share_latest: true,
+            allow_viewer_history: false,
+            allow_viewer_shared_storage: false,
+            grant_epoch: 3,
+            takedown: Some(ArtifactTakedown {
+                at: "2026-12-11T00:00:00.000Z".into(),
+                by: "per_admin".into(),
+                reason: "phishing".into(),
+            }),
+            last_published_at: Some("2026-12-10T00:00:00.000Z".into()),
+            created_at: "2026-12-09T00:00:00.000Z".into(),
+            updated_at: "2026-12-10T00:00:00.000Z".into(),
+            viewer_role: ArtifactRole::Owner,
+        }
+    }
+
+    #[test]
+    fn an_artifact_round_trips_in_camel_case_with_snake_case_values() {
+        let value = artifact();
+        assert_eq!(round_trip(&value), value);
+        let wire = serde_json::to_value(&value).unwrap();
+        assert_eq!(wire["ownerKind"], "team");
+        assert_eq!(wire["publicLinkRole"], "viewer");
+        assert_eq!(wire["grants"][0]["principalKind"], "organization");
+        assert_eq!(wire["links"]["webUrl"], value.links.web_url);
+        assert_eq!(wire["currentVersionRoomSeq"], 42);
+        assert_eq!(wire["viewerRole"], "owner");
+        assert!(wire.get("owner_kind").is_none());
+    }
+
+    #[test]
+    fn the_highest_role_wins() {
+        let mut roles = vec![ArtifactRole::Viewer, ArtifactRole::Owner, ArtifactRole::Commenter, ArtifactRole::Editor];
+        roles.sort();
+        assert_eq!(roles, [ArtifactRole::Viewer, ArtifactRole::Commenter, ArtifactRole::Editor, ArtifactRole::Owner]);
+        assert_eq!(ArtifactRole::from(ArtifactGrantRole::Editor), ArtifactRole::Editor);
+        assert!(serde_json::from_value::<ArtifactGrantRole>(json!("owner")).is_err(), "a grant never makes an owner");
+        assert!(serde_json::from_value::<ArtifactPublicLinkRole>(json!("editor")).is_err(), "a public link only reads");
+    }
+
+    #[test]
+    fn error_details_are_tagged_with_camel_case_fields() {
+        let cases = [
+            (ArtifactErrorDetail::NotAvailable, json!({"kind": "not_available"})),
+            (ArtifactErrorDetail::Stale { current_rev: 7 }, json!({"kind": "stale", "currentRev": 7})),
+            (
+                ArtifactErrorDetail::QuotaExceeded { resource: ArtifactQuotaResource::TotalBytes, limit: 10, used: 11 },
+                json!({"kind": "quota_exceeded", "resource": "total_bytes", "limit": 10, "used": 11}),
+            ),
+            (
+                ArtifactErrorDetail::PolicyRefused { reason: "public_link_disabled".into() },
+                json!({"kind": "policy_refused", "reason": "public_link_disabled"}),
+            ),
+            (
+                ArtifactErrorDetail::TakedownActive { reason: "phishing".into() },
+                json!({"kind": "takedown_active", "reason": "phishing"}),
+            ),
+        ];
+        for (detail, wire) in cases {
+            assert_eq!(serde_json::to_value(&detail).unwrap(), wire);
+            assert_eq!(round_trip(&detail), detail);
+        }
+    }
+
+    #[test]
+    fn params_refuse_unknown_fields_and_leave_omitted_changes_alone() {
+        let share: ShareArtifactParams = serde_json::from_value(json!({
+            "artifactId": "art_x",
+            "grants": [{"principalKind": "team", "principalId": "own_eng", "role": "editor"}],
+            "publicLink": "off"
+        }))
+        .unwrap();
+        assert_eq!(share.public_link, Some(ArtifactPublicLinkSetting::Off));
+        assert!(share.remove_grants.is_none() && share.invites.is_none() && share.share_latest.is_none());
+        assert!(serde_json::from_value::<ShareArtifactParams>(json!({"artifactId": "a", "audience": "public"})).is_err());
+        assert!(serde_json::from_value::<ShareArtifactParams>(json!({
+            "artifactId": "a",
+            "grants": [{"principalKind": "team", "principalId": "t", "role": "editor", "extra": 1}]
+        }))
+        .is_err());
+        assert!(serde_json::from_value::<PublishArtifactParams>(json!({"pageId": "p", "audience": "x"})).is_err());
+        assert!(serde_json::from_value::<ListArtifactsParams>(json!({"filter": "everything"})).is_err());
+        let list: ListArtifactsParams = serde_json::from_value(json!({"filter": "shared_with_me"})).unwrap();
+        assert_eq!(list.filter, ArtifactListFilter::SharedWithMe);
+    }
+
+    #[test]
+    fn publish_outcomes_and_change_reasons_are_snake_case() {
+        assert_eq!(serde_json::to_value(ArtifactPublishOutcome::SkippedStale).unwrap(), json!("skipped_stale"));
+        let changed = ArtifactsChanged {
+            artifact_id: "art_x".into(),
+            page_id: "p".into(),
+            reason: ArtifactChangeReason::AccessRevoked,
+        };
+        assert_eq!(
+            serde_json::to_value(&changed).unwrap(),
+            json!({"artifactId": "art_x", "pageId": "p", "reason": "access_revoked"})
+        );
+    }
+}
