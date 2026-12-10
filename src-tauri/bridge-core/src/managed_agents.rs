@@ -1031,6 +1031,9 @@ mod tests {
 
     #[test]
     fn list_and_inspect_read_each_payload_once() {
+        // The listing reads the keeper's shared `updating` and target state,
+        // which other tests set while this one runs.
+        let _state = crate::agent_updates::isolated_state();
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().join("managed-runtimes");
         let store = ManagedPayloadStore::new(&root);
