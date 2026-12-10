@@ -1088,6 +1088,23 @@ fn the_status_names_the_level_scope_and_what_waits() {
     assert_eq!(status.last_error, None);
 }
 
+#[test]
+fn my_usage_links_to_the_organization_that_records_the_person() {
+    let recorded = |org_id: Option<&str>, level: u8| EffectiveTelemetry { org_id: org_id.map(str::to_owned), org_name: Some("Acme".into()), level, repositories: None };
+    let console = Some("https://admin.example");
+    assert_eq!(
+        super::my_usage_url(console, &recorded(Some("org_0123abcd"), 1)),
+        Some("https://admin.example/org_0123abcd/me".to_owned())
+    );
+    assert_eq!(super::my_usage_url(Some("https://admin.example/"), &recorded(Some("org_1"), 4)), Some("https://admin.example/org_1/me".to_owned()));
+    assert_eq!(super::my_usage_url(console, &recorded(Some("org_1"), 0)), None, "nothing recorded: nothing to open");
+    assert_eq!(super::my_usage_url(console, &recorded(None, 2)), None, "no managing organization");
+    assert_eq!(super::my_usage_url(None, &recorded(Some("org_1"), 2)), None, "a build that does not know its console");
+    for odd in ["org_1/../x", "org_1?y", "", "org 1"] {
+        assert_eq!(super::my_usage_url(console, &recorded(Some(odd), 2)), None, "{odd:?}");
+    }
+}
+
 // The review of #1451.
 
 #[test]
