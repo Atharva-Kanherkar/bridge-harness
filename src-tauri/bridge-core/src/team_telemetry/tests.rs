@@ -831,6 +831,35 @@ fn only_an_off_answer_reads_the_policy() {
 }
 
 #[test]
+fn an_early_read_happens_at_most_once_every_five_minutes() {
+    // The server's ingest says off while its /v1/me says on.
+    let cloud = FakeIngest::start();
+    cloud.me(1);
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    queued(&mac, 2);
+    cloud.reply_next(Reply::Refuse(409, "telemetry_off"));
+    assert_eq!(mac.tick(Some(&cloud), t(5)), Tick::Paused);
+    assert_eq!(cloud.policy_reads(), 1);
+    assert_ne!(mac.policy_read_at(), "read-1", "read again");
+    // It says on: capture resumes, and is refused again.
+    assert!(matches!(mac.tick(Some(&cloud), t(6)), Tick::Capturing { .. }));
+    queued_more(&mac, t(7));
+    cloud.reply_next(Reply::Refuse(409, "telemetry_off"));
+    assert_eq!(mac.tick(Some(&cloud), t(8)), Tick::Paused);
+    assert_eq!(cloud.policy_reads(), 1, "no second read within five minutes of the first");
+    assert_eq!(mac.tick(Some(&cloud), t(9)), Tick::Paused, "paused until the policy is read again");
+    // Sync's own pass reads it; five minutes after the first early read, a
+    // refusal may read again.
+    mac.policy(PERSON, 1, None, "read-3");
+    assert!(matches!(mac.tick(Some(&cloud), t(10)), Tick::Capturing { .. }));
+    queued_more(&mac, t(11));
+    cloud.reply_next(Reply::Refuse(409, "telemetry_off"));
+    assert_eq!(mac.tick(Some(&cloud), t(12)), Tick::Paused);
+    assert_eq!(cloud.policy_reads(), 2);
+}
+
+#[test]
 fn an_off_answer_for_an_old_capture_reads_nothing() {
     let cloud = FakeIngest::start();
     cloud.me(0);

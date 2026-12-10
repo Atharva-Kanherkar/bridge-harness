@@ -43,6 +43,9 @@ const OFF_TICK: Duration = Duration::from_secs(5 * 60);
 const FIRST_TICK: Duration = Duration::from_secs(10);
 /// Uploads at most this often.
 const UPLOAD_EVERY: Duration = Duration::from_secs(60);
+/// An off answer reads the policy at most this often; in between, capture
+/// waits for sync's own pass to read it. Sync's steady interval.
+const EARLY_READ_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Transcripts of agents run outside Bridge are read at most this often.
 const SCAN_EVERY: Duration = Duration::from_secs(15 * 60);
 /// Records one scan step saves under the database lock, so a turn waiting
@@ -74,6 +77,8 @@ struct Signal {
     ticks: u64,
     last_scan: Option<Instant>,
     last_upload: Option<Instant>,
+    /// When an off answer last read the policy.
+    early_read_at: Option<DateTime<Utc>>,
 }
 
 impl TeamTelemetryRuntime {
@@ -102,6 +107,13 @@ impl TeamTelemetryRuntime {
     #[cfg(test)]
     pub(crate) fn take_woken(&self) -> bool {
         std::mem::take(&mut self.signal().woken)
+    }
+
+    /// Whether an off answer may read the policy now. At most once every
+    /// [`EARLY_READ_EVERY`]: a server whose ingest says off while `/v1/me`
+    /// says on is then asked no more often than sync asks anyway.
+    fn may_read_early(&self, now: DateTime<Utc>) -> bool {
+        self.signal().early_read_at.is_none_or(|at| !(now - at).to_std().is_ok_and(|since| since < EARLY_READ_EVERY))
     }
 
     fn next_wait(&self) -> Duration {
@@ -235,8 +247,9 @@ pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn A
     }
     let uploaded = match config {
         Some(config) if upload_due(core, &state, now) => {
+            let read_policy_when_off = core.team_telemetry.may_read_early(now);
             core.team_telemetry.signal().last_upload = Some(Instant::now());
-            Some(upload::run(&upload::Upload {
+            let ended = upload::run(&upload::Upload {
                 core,
                 config,
                 auth,
@@ -246,8 +259,12 @@ pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn A
                 policy_at: &policy_at,
                 deadline: None,
                 max_batches: BATCHES_PER_UPLOAD,
-                read_policy_when_off: true,
-            })?)
+                read_policy_when_off,
+            })?;
+            if ended == upload::Ended::Paused && read_policy_when_off {
+                core.team_telemetry.signal().early_read_at = Some(now);
+            }
+            Some(ended)
         }
         _ => None,
     };
