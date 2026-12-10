@@ -98,6 +98,12 @@ impl TeamTelemetryRuntime {
         self.pass.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whether a wake is waiting, clearing it. Tests use it to see who wakes.
+    #[cfg(test)]
+    pub(crate) fn take_woken(&self) -> bool {
+        std::mem::take(&mut self.signal().woken)
+    }
+
     fn next_wait(&self) -> Duration {
         let signal = self.signal();
         match (signal.ticks, signal.capturing) {

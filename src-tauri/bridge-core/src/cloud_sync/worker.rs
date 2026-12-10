@@ -15,7 +15,9 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-/// Between passes while syncing. Other devices' changes arrive within this.
+/// Between passes while syncing, and while held on the managed notice: other
+/// devices' changes, and the managing organization's policy, arrive within
+/// this.
 const STEADY: Duration = Duration::from_secs(5 * 60);
 /// Nothing to do (signed out, nothing on, or sign-in refused): a wake from
 /// the account or a switch is what starts the next pass.
@@ -152,8 +154,11 @@ impl SyncRuntime {
         let signal = self.signal();
         match &signal.last {
             None => FIRST_PASS,
-            Some(Ok(Outcome::Synced { .. })) => STEADY,
-            Some(Ok(Outcome::Idle(_) | Outcome::Held)) => IDLE,
+            // A held pass syncs no records but still reads the managing
+            // organization's policy, telemetry level included, and the
+            // person may leave the notice unread for days.
+            Some(Ok(Outcome::Synced { .. } | Outcome::Held)) => STEADY,
+            Some(Ok(Outcome::Idle(_))) => IDLE,
             Some(Err(error)) if error.transient() => engine::backoff(signal.failures.saturating_sub(1), FAILURE_BASE, FAILURE_CAP, engine::jitter()),
             Some(Err(_)) => IDLE,
         }
@@ -271,4 +276,52 @@ pub(crate) fn run_once(core: &BridgeCore, config: Option<&Config>, auth: &dyn Au
         super::announce(core);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::engine::Idle;
+    use super::*;
+
+    fn wait_after(last: Option<Result<Outcome, PassError>>) -> Duration {
+        let runtime = SyncRuntime::default();
+        runtime.signal().last = last;
+        runtime.next_wait()
+    }
+
+    #[test]
+    fn a_held_pass_checks_again_in_five_minutes() {
+        assert_eq!(wait_after(None), FIRST_PASS);
+        assert_eq!(wait_after(Some(Ok(Outcome::Synced { changed: false }))), STEADY);
+        // A held pass still reads the organization's policy, and a person
+        // may leave the notice unread for days.
+        assert_eq!(wait_after(Some(Ok(Outcome::Held))), STEADY);
+        for idle in [Idle::NoAddress, Idle::SignedOut, Idle::NothingOn] {
+            assert_eq!(wait_after(Some(Ok(Outcome::Idle(idle)))), IDLE, "{idle:?}");
+        }
+        assert_eq!(wait_after(Some(Err(PassError::SignInAgain))), IDLE);
+    }
+
+    #[test]
+    fn a_wake_gets_through_a_held_wait_and_a_local_change_does_not() {
+        let scratch = tempfile::tempdir().unwrap();
+        let core = Arc::new(BridgeCore::for_tests(scratch.path()));
+        core.sync.signal().last = Some(Ok(Outcome::Held));
+        notify_local_change(&core);
+        let started = Instant::now();
+        core.sync.wait(Duration::from_millis(300));
+        assert!(started.elapsed() >= Duration::from_millis(300), "nothing syncs before the notice is read");
+
+        let waker = {
+            let core = core.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                wake(&core);
+            })
+        };
+        let started = Instant::now();
+        core.sync.wait(Duration::from_secs(30));
+        assert!(started.elapsed() < Duration::from_secs(10), "a wake ends a held wait: {:?}", started.elapsed());
+        waker.join().unwrap();
+    }
 }

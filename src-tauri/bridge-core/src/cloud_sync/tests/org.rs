@@ -1057,6 +1057,31 @@ fn recorded(level: u8, repositories: Option<&[&str]>, notice_pending: bool) -> O
 }
 
 #[test]
+fn a_held_person_still_learns_a_new_telemetry_level() {
+    let cloud = bens_cloud();
+    cloud.with(|state| {
+        state.managed_org = Some("org_1".into());
+        state.org_policy = Some(json!({ "telemetry_level": 3, "telemetry_scope": { "repositories": null } }));
+        state.org_telemetry = Some(json!({ "level": 1, "repositories": null }));
+    });
+    let ben = bens_install();
+    register_collection(&ben.core, ben.items.clone()).unwrap();
+    assert_eq!(ben.sync(&cloud), Ok(Outcome::Held));
+    assert_eq!(telemetry_status(&ben, &cloud), recorded(1, None, true));
+    ben.core.team_telemetry.take_woken();
+
+    // The notice stays unread; the organization raises the level, then turns
+    // it off. Every pass is held, and every pass brings the new level.
+    for level in [2, 0] {
+        cloud.with(|state| state.org_telemetry = Some(json!({ "level": level, "repositories": null })));
+        assert_eq!(ben.sync(&cloud), Ok(Outcome::Held), "level {level}");
+        assert_eq!(super::effective_telemetry(&ben.core).unwrap().level, level, "level {level}");
+        assert!(ben.core.team_telemetry.take_woken(), "level {level}: capture follows it now");
+    }
+    assert_eq!(cloud.requests_matching("/records"), 0, "nothing synced before the notice is read");
+}
+
+#[test]
 fn a_managed_person_learns_what_is_recorded_and_hears_once_each_time_it_rises() {
     let (cloud, ben) = managed_ben(json!({ "telemetry_level": 3, "telemetry_scope": { "repositories": ["acme/*"] } }));
     assert_eq!(telemetry_status(&ben, &cloud), recorded(0, None, false), "an older cloud sends no telemetry: Off");
