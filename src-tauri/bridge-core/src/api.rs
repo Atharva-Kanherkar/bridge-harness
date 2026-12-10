@@ -12846,14 +12846,12 @@ exec git "${verb#git-}" "$root/hosts/$path"
     }
 
     fn pr_fixture_with_timeout(timeout: std::time::Duration) -> PrFixture {
-        use std::os::unix::fs::PermissionsExt;
         let mut gh = PathBuf::new();
         let f = fixture_with(|core, scratch| {
             gh = scratch.join("gh-bin");
             std::fs::create_dir_all(&gh).unwrap();
             for (name, script) in [("gh", FAKE_GH), ("ssh", FAKE_SSH)] {
-                std::fs::write(gh.join(name), script).unwrap();
-                std::fs::set_permissions(gh.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+                crate::test_exec::write_executable(gh.join(name), script).unwrap();
             }
             core.github_surface = crate::github_surface::GithubSurface::discover_on_path(&gh)
                 .with_command_timeout(timeout);

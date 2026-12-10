@@ -3,7 +3,6 @@ use std::io::BufRead;
 
 #[cfg(unix)]
 fn fake(mode: &str) -> (tempfile::TempDir, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("pi");
     let python = crate::binary::resolve("python3").expect("fake Pi needs python3");
@@ -79,7 +78,7 @@ for line in sys.stdin.buffer:
     emit({'type':'response','id':rid,'command':'WRONG' if MODE=='wrong-command' else typ,'success':typ!='reject' and not (MODE=='reject-prompt' and typ=='prompt'),'data':data,'error':'SECRET'})
     if MODE=='duplicates': emit({'type':'response','id':rid,'command':typ,'success':True,'data':{'wrong':'duplicate'}})
 "#;
-    std::fs::write(
+    crate::test_exec::write_executable(
         &path,
         format!(
             "#!{}\n{}",
@@ -88,7 +87,6 @@ for line in sys.stdin.buffer:
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     (directory, path)
 }
 fn request(cwd: &str) -> StartRequest<'_> {
@@ -598,10 +596,8 @@ fn delayed_duplicate_completion_does_not_double_count_between_runs() {
 
 #[cfg(unix)]
 fn version_script(dir: &Path, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let path = dir.join("pi-launcher");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_exec::write_executable(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
     path
 }
 

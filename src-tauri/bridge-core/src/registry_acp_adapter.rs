@@ -792,16 +792,11 @@ mod tests {
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/acp-fake-agent.sh");
         let executable = directory.join("fake-agent");
         let spawns = directory.join("spawns.log");
-        std::fs::write(
+        crate::test_exec::write_executable(
             &executable,
             format!("#!/bin/sh\necho spawn >> '{}'\nexec /bin/sh '{}' \"$@\"\n", spawns.display(), script.display()),
         )
         .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
         AgentReceipt {
             schema: 1,
             agent_id: "fake-registry-agent".into(),

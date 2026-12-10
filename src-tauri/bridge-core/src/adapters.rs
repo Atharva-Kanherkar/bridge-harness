@@ -3053,12 +3053,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn check_again_observes_upgrades_behind_an_unchanged_launcher() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let answer = dir.path().join("answer");
         let executable = dir.path().join("opencode");
-        std::fs::write(&executable, format!("#!/bin/sh\ncat '{}'\n", answer.display())).unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_exec::write_executable(&executable, format!("#!/bin/sh\ncat '{}'\n", answer.display())).unwrap();
         std::fs::write(&answer, "1.0.0\n").unwrap();
         let adapter = availability_opencode(&executable);
         assert!(!adapter.descriptor().available);
@@ -3200,15 +3198,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn check_again_reads_a_failed_opencode_version_again() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let answer = dir.path().join("answer");
         let executable = dir.path().join("opencode");
         // The executable's file never changes; what it prints does.
-        std::fs::write(&executable, format!("#!/bin/sh\ncat '{}' || exit 1\n", answer.display())).unwrap();
-        let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&executable, permissions).unwrap();
+        crate::test_exec::write_executable(&executable, format!("#!/bin/sh\ncat '{}' || exit 1\n", answer.display())).unwrap();
         let adapter = availability_opencode(&executable);
         adapter.refreshing.store(true, Ordering::Release);
         let mut registry = AdapterRegistry::empty();
@@ -3235,13 +3229,9 @@ mod tests {
     #[test]
     fn an_opencode_descriptor_is_not_ready_until_a_model_is_usable() {
         use crate::model::UnavailableKind;
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let executable = dir.path().join("opencode");
-        std::fs::write(&executable, "#!/bin/sh\necho 1.18.3\n").unwrap();
-        let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&executable, permissions).unwrap();
+        crate::test_exec::write_executable(&executable, "#!/bin/sh\necho 1.18.3\n").unwrap();
         crate::binary::forget_version(&executable);
         // Built by hand: `new` starts a real discovery in the background,
         // which would race the states this test sets.

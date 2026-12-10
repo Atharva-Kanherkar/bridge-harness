@@ -68,6 +68,8 @@ mod orchestrator_wait_eval;
 mod perf_bench;
 #[cfg(test)]
 mod settings_tools_eval;
+#[cfg(test)]
+pub(crate) mod test_exec;
 /// Composes the clone process, guard, sign-in, and agent tool into the
 /// actual flow: approve, spawn, sign in, arm, drive, and destroy.
 #[cfg(target_os = "macos")]

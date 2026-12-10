@@ -2203,12 +2203,7 @@ mod tests {
     fn external_runtimes_cannot_be_uninstalled() {
         let harness = new_harness(None);
         let external = harness.fixture_path.join("user-installed-agent");
-        fs::write(&external, b"user's own runtime").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&external, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::test_exec::write_executable(&external, b"user's own runtime").unwrap();
         let candidates = vec![external.clone()];
 
         let status = harness
@@ -2682,12 +2677,7 @@ mod tests {
         // the managed payload is what Bridge launches, and the user's own copy
         // must still be there at the end.
         let external = harness.fixture_path.join("user-installed-agent");
-        fs::write(&external, b"user's own runtime").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&external, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::test_exec::write_executable(&external, b"user's own runtime").unwrap();
         let candidates = vec![external.clone()];
 
         assert_eq!(

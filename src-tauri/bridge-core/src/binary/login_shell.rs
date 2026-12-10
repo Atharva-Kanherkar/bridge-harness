@@ -332,7 +332,7 @@ fn absolute_directories(value: &OsStr) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::fs;
 
     /// The argument that makes a fake shell exit before its body runs.
     const READY_CHECK: &str = "--bridge-test-ready";
@@ -345,10 +345,7 @@ mod tests {
     /// helper runs the shell's ready check until that has passed.
     fn fake_shell(directory: &Path, name: &str, body: &str) -> PathBuf {
         let shell = directory.join(name);
-        fs::write(&shell, format!("#!/bin/sh\n[ \"$1\" = \"{READY_CHECK}\" ] && exit 0\n{body}\n")).unwrap();
-        let mut permissions = fs::metadata(&shell).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&shell, permissions).unwrap();
+        crate::test_exec::write_executable(&shell, format!("#!/bin/sh\n[ \"$1\" = \"{READY_CHECK}\" ] && exit 0\n{body}\n")).unwrap();
         let limit = Instant::now() + Duration::from_secs(10);
         loop {
             match Command::new(&shell).arg(READY_CHECK).status() {
