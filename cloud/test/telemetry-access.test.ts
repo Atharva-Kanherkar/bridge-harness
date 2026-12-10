@@ -164,7 +164,7 @@ describe("telemetry access, every role and every route", () => {
     const everyone = sorted(...managed.map((who) => who.sub));
     const allTeams = sorted(org.teamA, org.teamB, org.parent, org.sub);
     const whole = (who: Person) => ({
-      access: { scope: "org", content: true, totals: "org_totals", self_id: who.sub },
+      access: { scope: "org", content: true, totals: "org_totals", self_id: who.sub, level: 3 },
       overview: 7,
       people: everyone,
       person: 200,
@@ -176,7 +176,7 @@ describe("telemetry access, every role and every route", () => {
     expect(await view(w, org.admin, bMember), "org admin").toEqual(whole(org.admin));
 
     expect(await view(w, parentAdmin, bMember), "team admin of a parent team").toEqual({
-      access: { scope: { teams: sorted(org.parent, org.sub) }, content: false, totals: "own", self_id: parentAdmin.sub },
+      access: { scope: { teams: sorted(org.parent, org.sub) }, content: false, totals: "own", self_id: parentAdmin.sub, level: 3 },
       overview: 2,
       people: sorted(parentAdmin.sub, subMember.sub),
       person: 404,
@@ -185,7 +185,7 @@ describe("telemetry access, every role and every route", () => {
       repositories: 2,
     });
     expect(await view(w, org.teamAdmin, subMember), "team admin of a leaf team").toEqual({
-      access: { scope: { teams: [org.teamA] }, content: false, totals: "own", self_id: org.teamAdmin.sub },
+      access: { scope: { teams: [org.teamA] }, content: false, totals: "own", self_id: org.teamAdmin.sub, level: 3 },
       overview: 2,
       people: sorted(org.teamAdmin.sub, org.member.sub),
       person: 404,
@@ -195,7 +195,7 @@ describe("telemetry access, every role and every route", () => {
     });
 
     const member = (totals: string, overview: number, teams: string[] | number) => ({
-      access: { scope: "self", content: false, totals, self_id: org.member.sub },
+      access: { scope: "self", content: false, totals, self_id: org.member.sub, level: 3 },
       overview,
       people: [org.member.sub],
       person: 404,
@@ -312,5 +312,77 @@ describe("telemetry access, every role and every route", () => {
   it("is null for an unknown organization", async () => {
     const someone = await person();
     expect(await telemetryAccess(env.DB, someone.sub, `org_${"0".repeat(32)}`)).toBeNull();
+  });
+});
+
+describe("the overview read (#1429)", () => {
+  type Board = {
+    level: number;
+    kpis: { sessions: number; active_people: number };
+    top: { people: Record<string, { person_id: string }[]> } | null;
+    pressure: unknown;
+    coverage: { managed: number; signed_in: number; reporting: number; never_reported: number } | null;
+    names: { people: Record<string, unknown>; teams: Record<string, unknown> };
+    heatmap: { tz: string; cells: Record<string, unknown>[] };
+  };
+  const board = async (w: World, who: Person, query = "") => {
+    const answer = await read(w.org, who, `overview${query}`);
+    return { status: answer.status, body: answer.body as unknown as Board };
+  };
+  const topPeople = (body: Board) => (body.top?.people.sessions ?? []).map((row) => row.person_id).toSorted();
+
+  it("names people only for admins, within their scope", async () => {
+    const w = await world();
+    const { org, parentAdmin, subMember } = w;
+    const everyone = [org.owner, org.admin, org.teamAdmin, org.member, parentAdmin, subMember, w.bMember];
+
+    const owner = (await board(w, org.owner)).body;
+    expect(owner.level).toBe(3);
+    expect(owner.kpis).toMatchObject({ sessions: 7, active_people: 7 });
+    expect(topPeople(owner)).toEqual(sorted(...everyone.map((who) => who.sub)));
+    expect(Object.keys(owner.names.people).toSorted()).toEqual(sorted(...everyone.map((who) => who.sub)));
+    expect(owner.coverage).toMatchObject({ managed: 7, signed_in: 7, reporting: 7, never_reported: 0 });
+
+    const teamAdmin = (await board(w, parentAdmin)).body;
+    expect(teamAdmin.kpis).toMatchObject({ sessions: 2, active_people: 2 });
+    expect(topPeople(teamAdmin)).toEqual(sorted(parentAdmin.sub, subMember.sub));
+    expect(Object.keys(teamAdmin.names.people).toSorted()).toEqual(sorted(parentAdmin.sub, subMember.sub));
+    expect(teamAdmin.coverage).toMatchObject({ managed: 2, reporting: 2 });
+
+    await patchPolicy(org, { telemetry_member_visibility: "org_totals" });
+    const member = (await board(w, org.member)).body;
+    expect(member.kpis).toMatchObject({ sessions: 7, active_people: 7 });
+    expect(member.top).toBeNull();
+    expect(member.pressure).toBeNull();
+    expect(member.coverage).toBeNull();
+    expect(member.names).toEqual({ people: {}, teams: {} });
+    expect(member.heatmap.cells.length).toBeGreaterThan(0);
+    expect(member.heatmap.cells.some((cell) => "top" in cell)).toBe(false);
+    expect(JSON.stringify(member)).not.toContain(org.teamAdmin.sub);
+  });
+
+  it("filters by a team and every team inside it, within the caller's scope", async () => {
+    const w = await world();
+    const { org, parentAdmin } = w;
+    expect((await board(w, org.owner, `?team=${org.parent}`)).body.kpis).toMatchObject({ sessions: 2, active_people: 2 });
+    expect((await board(w, org.owner, `?team=${org.sub}`)).body.kpis).toMatchObject({ sessions: 1, active_people: 1 });
+    expect((await board(w, parentAdmin, `?team=${org.sub}`)).body.kpis).toMatchObject({ sessions: 1 });
+    expect((await board(w, parentAdmin, `?team=${org.teamA}`)).status).toBe(404);
+    expect((await board(w, org.owner, `?team=own_${"0".repeat(32)}`)).status).toBe(404);
+    await patchPolicy(org, { telemetry_member_visibility: "org_totals" });
+    expect((await board(w, org.member, `?team=${org.teamA}`)).status).toBe(404);
+  });
+
+  it("filters by harness, places the heatmap in the zone asked for, and refuses bad input", async () => {
+    const w = await world();
+    const { org } = w;
+    expect((await board(w, org.owner, "?harness=codex")).body.kpis).toMatchObject({ sessions: 0, active_people: 0 });
+    expect((await board(w, org.owner, "?harness=claude")).body.kpis).toMatchObject({ sessions: 7 });
+    const tokyo = await board(w, org.owner, "?tz=Asia/Tokyo");
+    expect(tokyo.status).toBe(200);
+    expect(tokyo.body.heatmap.tz).toBe("Asia/Tokyo");
+    expect((await board(w, org.owner, "?tz=Mars/Olympus")).status).toBe(400);
+    expect((await board(w, org.owner, "?harness=no%20such")).status).toBe(400);
+    expect((await board(w, org.owner, "?team=everyone")).status).toBe(400);
   });
 });

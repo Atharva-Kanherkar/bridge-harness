@@ -1,8 +1,8 @@
 import { badRequest, json, notFound } from "./http";
-import type { DayRange, OtherOrganization, SessionKey, SessionView } from "./org-telemetry";
+import type { Board, DayRange, OtherOrganization, SessionKey, SessionView } from "./org-telemetry";
 import type { Context } from "./routes";
-import { accessView, inScope, mayReadContent, telemetryAccess, type TelemetryAccess } from "./telemetry-access";
-import { ORG_ID, queryInt, strictQuery } from "./validate";
+import { accessView, inScope, mayReadContent, teamSubtree, telemetryAccess, type TelemetryAccess } from "./telemetry-access";
+import { ORG_ID, OWNER_ID, queryInt, strictQuery } from "./validate";
 
 /**
  * `GET /v1/organizations/:org_id/telemetry/...`: what an organization's
@@ -184,11 +184,115 @@ async function isOrgMember(db: D1Database, orgId: string, personId: string): Pro
   return row !== null;
 }
 
+const HARNESS = /^[A-Za-z0-9._-]{1,64}$/;
+const ZONE = /^[A-Za-z0-9_+\-/]{1,64}$/;
+
+/** An IANA zone name the runtime knows, else a 400. */
+function parseZone(raw: string | undefined): string {
+  if (raw === undefined) return "UTC";
+  let known = ZONE.test(raw);
+  if (known) {
+    try {
+      known = new Intl.DateTimeFormat("en-US", { timeZone: raw }).resolvedOptions().timeZone !== "";
+    } catch {
+      known = false;
+    }
+  }
+  if (!known) throw badRequest("query.tz: an IANA time zone, such as Europe/Berlin");
+  return raw;
+}
+
+const within = (list: string[] | null, allowed: string[]) => (list === null ? allowed : list.filter((id) => allowed.includes(id)));
+
+/** The organization's managed people among `people`, and whether each has a device that still syncs. */
+async function managedPeople(db: D1Database, orgId: string, people: string[] | null) {
+  const { results } = await db
+    .prepare(
+      `SELECT p.id, EXISTS (SELECT 1 FROM devices d WHERE d.person_id = p.id AND d.revoked_at IS NULL) AS signed_in
+       FROM persons p WHERE p.managed_org_id = ?1 ORDER BY p.id`,
+    )
+    .bind(orgId)
+    .all<{ id: string; signed_in: number }>();
+  return results.filter((row) => people === null || people.includes(row.id));
+}
+
+/**
+ * `GET .../telemetry/overview`: the Overview screen's numbers (#1429). Org
+ * admins and team admins see names, within their scope; a member with team or
+ * org totals sees the figures with nobody named.
+ */
 export async function telemetryOverviewHandler(ctx: Context): Promise<Response> {
-  const query = strictQuery(ctx.url, ["from", "to"]);
+  const query = strictQuery(ctx.url, ["from", "to", "team", "harness", "tz"]);
   const range = parseRange(query, ctx.now);
+  const harness = query.get("harness") ?? null;
+  if (harness !== null && !HARNESS.test(harness)) throw badRequest("query.harness: a harness name");
+  const tz = parseZone(query.get("tz"));
+  const teamId = query.get("team") ?? null;
+  if (teamId !== null && !OWNER_ID.test(teamId)) throw badRequest("query.team: a team id");
   const { access, orgId, store } = await orgStore(ctx);
-  return json(200, { ...range, ...answered(await store.overview(orgId, range, access.summed)) });
+  const db = ctx.env.DB;
+
+  const names = access.scope === "org" || typeof access.scope === "object";
+  let people = names ? access.people : access.summed;
+  let teams = access.scope === "org" ? null : typeof access.scope === "object" ? access.scope.teams : [];
+  if (teamId !== null) {
+    const subtree = names ? await teamSubtree(db, orgId, teamId) : null;
+    if (!subtree || (teams !== null && !teams.includes(teamId))) throw notFound();
+    people = within(people, subtree.people);
+    teams = within(teams, subtree.teams);
+  }
+
+  const managed = names ? await managedPeople(db, orgId, people) : null;
+  const board = answered(
+    await store.board(orgId, range, {
+      people,
+      teams,
+      harness,
+      tz,
+      names,
+      coverage: managed === null ? null : managed.map((row) => row.id),
+    }),
+  );
+  const { reporting, ...shown } = board;
+
+  let coverage = null;
+  let named: { people: Record<string, { name: string | null; email: string | null }>; teams: Record<string, string> } = {
+    people: {},
+    teams: {},
+  };
+  if (managed !== null && reporting !== null) {
+    const recent = new Set(reporting.recent);
+    const ever = new Set(reporting.ever);
+    coverage = {
+      managed: managed.length,
+      signed_in: managed.filter((row) => row.signed_in === 1).length,
+      reporting: managed.filter((row) => recent.has(row.id)).length,
+      never_reported: managed.filter((row) => !ever.has(row.id)).length,
+      people: managed.map((row) => ({
+        person_id: row.id,
+        signed_in: row.signed_in === 1,
+        reporting: recent.has(row.id),
+        ever_reported: ever.has(row.id),
+      })),
+    };
+    named = await namesFor(db, orgId, board, coverage.people.map((row) => row.person_id));
+  }
+  return json(200, { ...range, tz, level: access.level, ...shown, coverage, names: named });
+}
+
+/** Names for everyone and every team a board mentions. */
+async function namesFor(db: D1Database, orgId: string, board: Board, more: string[]) {
+  const personIds = new Set(more);
+  const teamIds = new Set<string>();
+  for (const list of Object.values(board.top?.people ?? {})) for (const row of list) personIds.add(row.person_id);
+  for (const list of Object.values(board.top?.teams ?? {})) for (const row of list) teamIds.add(row.team_id);
+  for (const row of board.pressure?.people ?? []) personIds.add(row.person_id);
+  for (const cell of board.heatmap.cells) {
+    for (const list of Object.values(cell.top ?? {})) for (const row of list) personIds.add(row.person_id);
+  }
+  const people = await peopleNames(db, [...personIds].toSorted());
+  const teams = await teamNames(db, orgId, [...teamIds].toSorted());
+  return { people: Object.fromEntries(people), teams: Object.fromEntries(teams) };
 }
 
 export async function telemetryPeopleHandler(ctx: Context): Promise<Response> {
