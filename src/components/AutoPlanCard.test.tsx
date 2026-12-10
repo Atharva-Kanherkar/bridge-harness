@@ -510,6 +510,8 @@ describe("Auto plan transcript codec & reducer", () => {
     const card = container.querySelector('[data-slot="auto-plan-card"]')!;
     expect(card.getAttribute("data-auto-plan-status")).toBe("planning");
     expect(card.textContent).toContain("Drafting plan");
+    // The wait is drawn by the skeleton dot, not a spinner.
+    expect(card.querySelector("[data-skeleton-dot]")).not.toBeNull();
     expect(card.textContent).toContain("Read-only pass");
     expect(buttonByText("Approve & Run")).toBeUndefined();
     await act(async () => { buttonByText("Cancel")!.click(); });
