@@ -251,6 +251,32 @@ fails when code writes one that is not here):
 | `policy.update`, `policy.remove_records` | The organization's policy changed, or an admin removed records it forbids |
 | `policy.telemetry_changed` | The organization's agent telemetry keys, or one team's ceiling (`team_owner_id`), changed; before and after |
 | `audit.export` | Someone exported the log |
+| `artifact.create`, `artifact.publish` | A page became an artifact, or a new version became current |
+| `artifact.version_restore`, `artifact.version_delete` | An older version was made current again, or a historical version was deleted |
+| `artifact.share`, `artifact.unshare`, `artifact.role_change` | A grant was added, removed, or changed role; before and after |
+| `artifact.invite_create`, `artifact.invite_accept`, `artifact.invite_revoke` | An outside email was invited to one artifact, accepted, or had its invite cancelled |
+| `artifact.link_create`, `artifact.link_reset`, `artifact.link_disable` | The public link was turned on, given a new token, or turned off |
+| `artifact.unpublish`, `artifact.delete`, `artifact.expire` | An artifact's link was taken down, the artifact was deleted, or retention expired it |
+| `artifact.takedown`, `artifact.takedown_clear` | An organization admin took an artifact down with a reason, or cleared it |
+| `artifact.transfer` | Offboarding moved a managed person's shared artifact to a team or the organization |
+| `artifact.token_mint`, `artifact.token_revoke` | A scoped page token for a cloud agent was minted or revoked |
+| `artifact.report` | Someone reported a public artifact |
+
+## Artifacts (shared pages)
+
+Contract only, from slice A0 of the artifacts epic: nothing reads or writes
+these yet. The design, decisions and role matrix are in
+[`docs/artifacts.md`](../docs/artifacts.md).
+
+`migrations/0002_artifacts.sql` adds the directory rows (`cloud_pages`,
+`artifacts`, `artifact_grants`, `artifact_email_invites`,
+`artifact_access_requests`, `owner_assets`, `artifact_assets`,
+`owner_quotas`, `owner_usage`, `r2_gc_queue`, `artifact_reports`) and two
+revocation counters, `organizations.policy_epoch` and `persons.authz_epoch`.
+D1 never holds page content. `src/page-room.ts` (`PageRoom`, one per shared
+page) and `src/owner-catalog.ts` (`OwnerCatalog`, one change feed per owner)
+export their pinned `SCHEMA`; neither is bound or migrated until the sync
+slice adds them. `src/artifact-ids.ts` makes and checks the prefixed ids.
 
 ## Agent telemetry store
 

@@ -705,12 +705,14 @@ describe("the schema C5 proves", () => {
   // produce: post it on the epic before changing these values.
   const DIRECTORY_MIGRATIONS = [
     { name: "0001_directory.sql", sha256: "1974f1f07a9865605ceab2a56024efd3d7098496404181bf63d05f83fbefd5c5" },
+    // The artifacts contract (docs/artifacts.md): additive, 0001 unchanged.
+    { name: "0002_artifacts.sql", sha256: "e863b9c4ea2d1583e65c4b6b7915926017a1891a708f5594b33682286544052c" },
   ];
   const OWNER_STORE_SCHEMA_SHA256 = "00cd7f40455f9c03fc7a188f2cdd2de7dc4be2a2407eed83ae793e7ebe380ab9";
 
   it("is byte-identical to C1 and C3's migrations", async () => {
     expect(JSON.parse(env.MIGRATION_DIGESTS)).toEqual(DIRECTORY_MIGRATIONS);
-    expect(env.TEST_MIGRATIONS.map((migration) => migration.name)).toEqual(["0001_directory.sql"]);
+    expect(env.TEST_MIGRATIONS.map((migration) => migration.name)).toEqual(["0001_directory.sql", "0002_artifacts.sql"]);
     expect(await sha256(SCHEMA.join("\n"))).toBe(OWNER_STORE_SCHEMA_SHA256);
 
     const directory = await env.DB.prepare(
@@ -719,21 +721,49 @@ describe("the schema C5 proves", () => {
        ORDER BY type, name`,
     ).all<{ type: string; name: string }>();
     expect(directory.results.map((row) => `${row.type}:${row.name}`)).toEqual([
+      "index:artifact_access_requests_pending",
+      "index:artifact_assets_owner_sha",
+      "index:artifact_email_invites_email",
+      "index:artifact_email_invites_open",
+      "index:artifact_grants_principal",
+      "index:artifact_reports_dedupe",
+      "index:artifact_reports_org_status",
+      "index:artifacts_deleted",
+      "index:artifacts_one_live_per_page",
+      "index:artifacts_org_public",
+      "index:artifacts_org_updated",
+      "index:artifacts_owner_updated",
+      "index:artifacts_public_token",
+      "index:artifacts_retention",
       "index:audit_events_org_at",
+      "index:cloud_pages_owner",
       "index:devices_person",
       "index:devices_session",
       "index:memberships_person",
       "index:organization_domains_verified",
+      "index:owner_assets_pending_exp",
       "index:owners_directory_group",
       "index:owners_one_org_owner",
       "index:owners_org",
+      "index:r2_gc_queue_due",
+      "table:artifact_access_requests",
+      "table:artifact_assets",
+      "table:artifact_email_invites",
+      "table:artifact_grants",
+      "table:artifact_reports",
+      "table:artifacts",
       "table:audit_events",
+      "table:cloud_pages",
       "table:devices",
       "table:memberships",
       "table:organization_domains",
       "table:organizations",
+      "table:owner_assets",
+      "table:owner_quotas",
+      "table:owner_usage",
       "table:owners",
       "table:persons",
+      "table:r2_gc_queue",
       "trigger:audit_events_no_delete",
       "trigger:audit_events_no_update",
     ]);
