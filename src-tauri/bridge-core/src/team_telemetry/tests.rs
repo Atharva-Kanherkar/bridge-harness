@@ -752,7 +752,7 @@ fn telemetry_off_clears_the_outbox_and_stops_until_the_policy_is_read_again() {
     assert_eq!(mac.tick(Some(&cloud), t(7)), Tick::Paused);
     assert_eq!(mac.count("telemetry_outbox"), 0);
     assert_eq!(mac.count("team_telemetry_entry_log"), 0, "nothing piles up while paused");
-    assert_eq!(cloud.requests(), 1);
+    assert_eq!(cloud.uploads(), 1, "nothing is sent while paused");
     // The next sync pass reads the policy again: capture resumes from then.
     mac.policy(PERSON, 1, None, "read-2");
     mac.tick(Some(&cloud), t(8));

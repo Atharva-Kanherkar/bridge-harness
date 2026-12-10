@@ -104,6 +104,11 @@ impl FakeIngest {
         self.state.lock().unwrap().me_level = Some(level);
     }
 
+    /// How many uploads arrived.
+    pub fn uploads(&self) -> usize {
+        self.state.lock().unwrap().arrived.iter().filter(|line| *line == "POST /v1/telemetry:ingest").count()
+    }
+
     /// How many times the policy was read.
     pub fn policy_reads(&self) -> usize {
         self.state.lock().unwrap().arrived.iter().filter(|line| *line == "GET /v1/me").count()
