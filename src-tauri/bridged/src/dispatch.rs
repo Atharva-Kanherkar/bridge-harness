@@ -2655,16 +2655,19 @@ mod tests {
             .unwrap()
             .execute("INSERT INTO sessions(id,harness,label,status,kind,title) VALUES('chat-1','claude','Chat','ready','direct','Notes')", [])
             .unwrap();
-        let off = json!({"enabled": false, "globalEnabled": false, "sessionOptedOut": false, "sessionEligible": false});
-        assert_eq!(dispatch(&core, MethodName::GetEarlyCompactionSettings, None).unwrap(), off);
+        // Early compaction is on until someone turns it off.
+        let on = json!({"enabled": true, "globalEnabled": true, "sessionOptedOut": false, "sessionEligible": false});
+        assert_eq!(dispatch(&core, MethodName::GetEarlyCompactionSettings, None).unwrap(), on);
         assert_eq!(
             dispatch(&core, MethodName::GetEarlyCompactionSettings, Some(json!({"sessionId": "chat-1"}))).unwrap(),
-            json!({"enabled": false, "globalEnabled": false, "sessionOptedOut": false, "sessionEligible": true})
+            json!({"enabled": true, "globalEnabled": true, "sessionOptedOut": false, "sessionEligible": true})
         );
-        assert!(!core.early_compaction.enabled());
+        assert!(core.early_compaction.enabled());
 
-        let on = dispatch(&core, MethodName::SaveEarlyCompactionSettings, Some(json!({"enabled": true}))).unwrap();
-        assert_eq!(on, json!({"enabled": true, "globalEnabled": true, "sessionOptedOut": false, "sessionEligible": false}));
+        let off = dispatch(&core, MethodName::SaveEarlyCompactionSettings, Some(json!({"enabled": false}))).unwrap();
+        assert_eq!(off, json!({"enabled": false, "globalEnabled": false, "sessionOptedOut": false, "sessionEligible": false}));
+        assert!(!core.early_compaction.enabled());
+        assert_eq!(dispatch(&core, MethodName::SaveEarlyCompactionSettings, Some(json!({"enabled": true}))).unwrap(), on);
         assert!(core.early_compaction.enabled());
         let opted_out = dispatch(&core, MethodName::SaveEarlyCompactionSettings, Some(json!({"sessionId": "chat-1", "enabled": false}))).unwrap();
         assert_eq!(opted_out, json!({"enabled": false, "globalEnabled": true, "sessionOptedOut": true, "sessionEligible": true}));
@@ -2680,13 +2683,14 @@ mod tests {
         let error = dispatch(&core, MethodName::GetEarlyCompactionSettings, Some(json!({"sessionId": "chat-1", "extra": 1}))).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidParams.code());
 
-        // A new boot reads the switch from the store, not from the old core.
+        // A new boot reads the switch from the store, not the default.
+        dispatch(&core, MethodName::SaveEarlyCompactionSettings, Some(json!({"enabled": false}))).unwrap();
         drop(core);
         let rebooted = self::core(fixture.path());
-        assert!(rebooted.early_compaction.enabled(), "startup loads the saved switch");
+        assert!(!rebooted.early_compaction.enabled(), "startup loads the saved switch");
         assert_eq!(
             dispatch(&rebooted, MethodName::GetEarlyCompactionSettings, Some(json!({"sessionId": "chat-1"}))).unwrap(),
-            opted_out
+            json!({"enabled": false, "globalEnabled": false, "sessionOptedOut": true, "sessionEligible": true})
         );
     }
 }
