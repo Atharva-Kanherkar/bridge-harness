@@ -38,8 +38,53 @@ export interface Owner {
 }
 
 export interface Me {
-  person: { id: string; email: string | null; name: string | null };
+  /** `managed_org_id`: the organization that manages this person, if any. */
+  person: { id: string; email: string | null; name: string | null; managed_org_id?: string | null };
   owners: Owner[];
+}
+
+/** What the caller may read of an organization's agent telemetry (#1428). */
+export interface TelemetryAccess {
+  scope: "org" | { teams: string[] } | "self";
+  content: boolean;
+  totals: Policy["telemetry_member_visibility"];
+  self_id: string;
+}
+
+export type TokenField = "uncached_input" | "cache_read" | "cache_write" | "output" | "reasoning";
+
+/** Sums over a range. A count is 0 when nothing happened; a sum nobody reported is null. */
+export interface UsageTotals {
+  sessions: number;
+  turns: number;
+  tokens: Record<TokenField, number | null>;
+  cost: { reported_microusd: number | null; estimated_microusd: number | null };
+  unpriced_turns: number;
+  active_minutes: number;
+}
+
+export interface PlanReading {
+  harness: string | null;
+  window: string;
+  used_percent: number | null;
+  resets_at: string | null;
+  plan: string | null;
+  at: string;
+}
+
+export interface PersonUsage {
+  from: string;
+  to: string;
+  person: { id: string; name: string | null; email: string | null };
+  totals: UsageTotals;
+  by_day: (UsageTotals & { day: string })[];
+  by_harness: (UsageTotals & { harness: string | null })[];
+  quota: PlanReading[];
+}
+
+export interface TeamUsage extends UsageTotals {
+  team_id: string;
+  name: string | null;
 }
 
 export interface Team {
@@ -405,6 +450,22 @@ export class Api {
         `/v1/owners/${enc(ownerId)}/records/${enc(collection)}/${enc(recordId)}/${action}`,
       )
     ).record;
+  }
+
+  telemetryAccess(orgId: string): Promise<TelemetryAccess> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/access`);
+  }
+
+  telemetryPerson(orgId: string, personId: string): Promise<PersonUsage> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/people/${enc(personId)}`);
+  }
+
+  telemetryOverview(orgId: string): Promise<{ totals: UsageTotals; people_reporting: number }> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/overview`);
+  }
+
+  telemetryTeams(orgId: string): Promise<{ teams: TeamUsage[]; next_cursor: string | null }> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/teams?limit=200`);
   }
 
   audit(orgId: string, filters: AuditFilters, after?: string): Promise<{ events: AuditEvent[]; next_after: string | null }> {
