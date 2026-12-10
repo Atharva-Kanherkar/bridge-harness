@@ -1,6 +1,7 @@
 //! A stand-in for `POST /v1/telemetry:ingest` (#1426): stores events by id
 //! as the real one does, answers duplicates, and can be told to refuse, fail
-//! or hold a request. The pattern of `cloud_sync/tests/fake.rs`.
+//! or hold a request. It also answers `GET /v1/me` once told the level the
+//! organization sets. The pattern of `cloud_sync/tests/fake.rs`.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -30,6 +31,8 @@ pub(super) struct State {
     pub arrived: Vec<String>,
     /// Hold every answer this long.
     pub hold: Option<Duration>,
+    /// The level `/v1/me` says the organization sets; `None` answers 404.
+    pub me_level: Option<u8>,
 }
 
 pub(super) struct FakeIngest {
@@ -53,10 +56,10 @@ impl FakeIngest {
                     state.arrived.push(line.clone());
                     let hold = state.hold;
                     let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-                    let (status, answer) = if line == "POST /v1/telemetry:ingest" {
-                        answer(&mut state, parsed)
-                    } else {
-                        (404, json!({ "error": "not_found" }))
+                    let (status, answer) = match (line.as_str(), state.me_level) {
+                        ("POST /v1/telemetry:ingest", _) => answer(&mut state, parsed),
+                        ("GET /v1/me", Some(level)) => (200, me(level)),
+                        _ => (404, json!({ "error": "not_found" })),
                     };
                     (status, answer, hold)
                 };
@@ -95,6 +98,30 @@ impl FakeIngest {
     pub fn requests(&self) -> usize {
         self.state.lock().unwrap().arrived.len()
     }
+
+    /// `/v1/me` answers with `level` from now on.
+    pub fn me(&self, level: u8) {
+        self.state.lock().unwrap().me_level = Some(level);
+    }
+
+    /// How many times the policy was read.
+    pub fn policy_reads(&self) -> usize {
+        self.state.lock().unwrap().arrived.iter().filter(|line| *line == "GET /v1/me").count()
+    }
+}
+
+/// Ada, managed by Acme, which sets `level` for everyone.
+fn me(level: u8) -> Value {
+    json!({
+        "person": { "id": super::PERSON, "managed_org_id": super::ORG },
+        "owners": [
+            { "id": "own_acme", "kind": "org", "name": "Acme", "org_id": super::ORG, "role": "member",
+              "policy": { "telemetry_level": level, "telemetry_scope": { "repositories": null } },
+              "telemetry": { "level": level, "repositories": null } },
+            { "id": "own_ada", "kind": "person", "name": "Personal", "org_id": null, "role": "member" },
+        ],
+        "devices": [],
+    })
 }
 
 fn answer(state: &mut State, body: Value) -> (u16, Value) {

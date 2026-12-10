@@ -246,6 +246,7 @@ pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn A
                 policy_at: &policy_at,
                 deadline: None,
                 max_batches: BATCHES_PER_UPLOAD,
+                read_policy_when_off: true,
             })?)
         }
         _ => None,
@@ -581,6 +582,7 @@ impl Flushable {
             policy_at: &self.policy_at,
             deadline: Some(deadline),
             max_batches,
+            read_policy_when_off: false,
         })?))
     }
 }
