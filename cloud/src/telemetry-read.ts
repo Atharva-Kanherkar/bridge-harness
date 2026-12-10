@@ -1,16 +1,16 @@
 import { badRequest, json, notFound } from "./http";
-import type { DayRange, OtherOrganization, SessionKey } from "./org-telemetry";
-import { requireOrgAdminView } from "./orgs";
+import type { DayRange, OtherOrganization, SessionKey, SessionView } from "./org-telemetry";
 import type { Context } from "./routes";
-import { queryInt, strictQuery } from "./validate";
+import { accessView, inScope, mayReadContent, telemetryAccess, type TelemetryAccess } from "./telemetry-access";
+import { ORG_ID, queryInt, strictQuery } from "./validate";
 
 /**
  * `GET /v1/organizations/:org_id/telemetry/...`: what an organization's
  * telemetry store adds up to (#1426). Aggregates only, every list a page.
  *
- * For now only the organization's owners and admins may read, and anyone
- * else gets the same 404 an unknown organization gets. #1428 adds the team
- * admin and member views through one access function.
+ * Who may read what is `telemetryAccess` (#1428), applied in each store
+ * query. Anyone with no access gets the same 404 an unknown organization gets,
+ * before any store is opened.
  */
 
 export const READ_LIMITS = { defaultDays: 30, maxDays: 366, defaultLimit: 50, maxLimit: 200 } as const;
@@ -121,9 +121,25 @@ function answered<R extends object | null>(result: R): Exclude<R, OtherOrganizat
 }
 
 async function orgStore(ctx: Context) {
-  const access = await requireOrgAdminView(ctx);
-  const orgId = access.org.id;
-  return { orgId, store: ctx.env.ORG_TELEMETRY.get(ctx.env.ORG_TELEMETRY.idFromName(orgId)) };
+  const orgId = ctx.params[0] ?? "";
+  if (!ORG_ID.test(orgId)) throw notFound();
+  const access = await telemetryAccess(ctx.env.DB, ctx.caller.personId, orgId);
+  if (!access || access.scope === "none") throw notFound();
+  return { access, orgId, store: ctx.env.ORG_TELEMETRY.get(ctx.env.ORG_TELEMETRY.idFromName(orgId)) };
+}
+
+/** A session row, without whether it holds text when that is not the caller's to know. */
+function sessionFor(access: TelemetryAccess, session: SessionView) {
+  if (mayReadContent(access, session.person_id)) return session;
+  const { has_text: _hidden, ...rest } = session;
+  return rest;
+}
+
+/** `GET .../telemetry/access`: what the caller may read here, for the console's nav. */
+export async function telemetryAccessHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const { access } = await orgStore(ctx);
+  return json(200, accessView(access));
 }
 
 /** Names and emails for a page of people, read from the directory in chunks D1 accepts. */
@@ -171,8 +187,8 @@ async function isOrgMember(db: D1Database, orgId: string, personId: string): Pro
 export async function telemetryOverviewHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["from", "to"]);
   const range = parseRange(query, ctx.now);
-  const { orgId, store } = await orgStore(ctx);
-  return json(200, { ...range, ...answered(await store.overview(orgId, range)) });
+  const { access, orgId, store } = await orgStore(ctx);
+  return json(200, { ...range, ...answered(await store.overview(orgId, range, access.summed)) });
 }
 
 export async function telemetryPeopleHandler(ctx: Context): Promise<Response> {
@@ -180,8 +196,8 @@ export async function telemetryPeopleHandler(ctx: Context): Promise<Response> {
   const range = parseRange(query, ctx.now);
   const limit = parseLimit(query);
   const after = decodeCursor(query.get("cursor"), "people", isPersonKey);
-  const { orgId, store } = await orgStore(ctx);
-  const page = answered(await store.people(orgId, range, after, limit));
+  const { access, orgId, store } = await orgStore(ctx);
+  const page = answered(await store.people(orgId, range, after, limit, access.people));
   const names = await peopleNames(ctx.env.DB, page.rows.map((row) => row.person_id));
   return json(200, {
     ...range,
@@ -198,8 +214,8 @@ export async function telemetryPersonHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["from", "to"]);
   const range = parseRange(query, ctx.now);
   const personId = pathId(ctx);
-  const { orgId, store } = await orgStore(ctx);
-  if (personId === null || !PERSON_ID.test(personId)) throw notFound();
+  const { access, orgId, store } = await orgStore(ctx);
+  if (personId === null || !PERSON_ID.test(personId) || !inScope(access, personId)) throw notFound();
   const { known, ...view } = answered(await store.person(orgId, range, personId));
   if (!known && !(await isOrgMember(ctx.env.DB, orgId, personId))) throw notFound();
   const names = await peopleNames(ctx.env.DB, [personId]);
@@ -217,11 +233,11 @@ export async function telemetrySessionsHandler(ctx: Context): Promise<Response> 
   const personId = query.get("person_id") ?? null;
   if (personId !== null && !PERSON_ID.test(personId)) throw badRequest("query.person_id: malformed");
   const after = decodeCursor(query.get("cursor"), "sessions", isSessionKey);
-  const { orgId, store } = await orgStore(ctx);
-  const page = answered(await store.sessions(orgId, range, personId, after, limit));
+  const { access, orgId, store } = await orgStore(ctx);
+  const page = answered(await store.sessions(orgId, range, personId, after, limit, access.people));
   return json(200, {
     ...range,
-    sessions: page.rows,
+    sessions: page.rows.map((row) => sessionFor(access, row)),
     next_cursor: page.next === null ? null : encodeCursor("sessions", page.next),
   });
 }
@@ -231,11 +247,11 @@ export async function telemetrySessionHandler(ctx: Context): Promise<Response> {
   const personId = query.get("person_id") ?? null;
   if (personId !== null && !PERSON_ID.test(personId)) throw badRequest("query.person_id: malformed");
   const sessionId = pathId(ctx);
-  const { orgId, store } = await orgStore(ctx);
+  const { access, orgId, store } = await orgStore(ctx);
   if (sessionId === null || !SESSION_ID.test(sessionId)) throw notFound();
-  const session = answered(await store.session(orgId, sessionId, personId));
+  const session = answered(await store.session(orgId, sessionId, personId, access.people));
   if (!session) throw notFound();
-  return json(200, { session });
+  return json(200, { session: sessionFor(access, session) });
 }
 
 export async function telemetryTeamsHandler(ctx: Context): Promise<Response> {
@@ -243,8 +259,9 @@ export async function telemetryTeamsHandler(ctx: Context): Promise<Response> {
   const range = parseRange(query, ctx.now);
   const limit = parseLimit(query);
   const after = decodeCursor(query.get("cursor"), "teams", isText);
-  const { orgId, store } = await orgStore(ctx);
-  const page = answered(await store.teams(orgId, range, after, limit));
+  const { access, orgId, store } = await orgStore(ctx);
+  if (!access.teamsOpen) throw notFound();
+  const page = answered(await store.teams(orgId, range, after, limit, access.teams));
   const names = await teamNames(ctx.env.DB, orgId, page.rows.map((row) => row.team_id));
   return json(200, {
     ...range,
@@ -258,8 +275,8 @@ export async function telemetryRepositoriesHandler(ctx: Context): Promise<Respon
   const range = parseRange(query, ctx.now);
   const limit = parseLimit(query);
   const after = decodeCursor(query.get("cursor"), "repositories", isText);
-  const { orgId, store } = await orgStore(ctx);
-  const page = answered(await store.repositories(orgId, range, after, limit));
+  const { access, orgId, store } = await orgStore(ctx);
+  const page = answered(await store.repositories(orgId, range, after, limit, access.people));
   return json(200, {
     ...range,
     repositories: page.rows,

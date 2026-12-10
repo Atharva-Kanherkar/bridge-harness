@@ -294,6 +294,16 @@ export const SCHEMA = [
   "CREATE INDEX IF NOT EXISTS sessions_started ON sessions (COALESCE(started_at, first_at))",
 ];
 
+/**
+ * A read's filter on whom the caller may see: everyone when its two binds are
+ * null, else only the ids in the JSON list, so a team of any size is one bind.
+ */
+const PERSON_IN = "(? IS NULL OR person_id IN (SELECT value FROM json_each(?)))";
+const personBinds = (ids: string[] | null): [string | null, string | null] => {
+  const list = ids === null ? null : JSON.stringify(ids);
+  return [list, list];
+};
+
 /** The organization this object belongs to, set by its first call. */
 const ORG_KEY = "org_id";
 /** The organization's data key for bodies in R2, wrapped by the Worker secret. */
@@ -656,34 +666,33 @@ export class OrgTelemetry extends DurableObject<Env> {
   }
 
   // Reads. Aggregates only (#1424 rule 9): no method returns events or text,
-  // and every list is a page.
+  // and every list is a page. Each takes whom the caller may see (#1428) and
+  // applies it in its query: `null` is everyone, a list only those ids.
 
   private summed<Row>(query: string, ...binds: unknown[]): (Row & SummedRow)[] {
     return this.ctx.storage.sql.exec<Row & SummedRow>(query, ...binds).toArray();
   }
 
-  async overview(orgId: string, range: DayRange): Promise<Overview | OtherOrganization> {
+  async overview(orgId: string, range: DayRange, people: string[] | null = null): Promise<Overview | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
-    const within = "FROM rollup_daily WHERE day BETWEEN ? AND ?";
-    const total = this.summed(`SELECT ${SUMMED} ${within}`, range.from, range.to)[0];
-    const people = this.ctx.storage.sql
-      .exec<{ n: number }>(`SELECT COUNT(DISTINCT person_id) AS n ${within}`, range.from, range.to)
-      .one();
+    const within = `FROM rollup_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN}`;
+    const binds = [range.from, range.to, ...personBinds(people)];
+    const total = this.summed(`SELECT ${SUMMED} ${within}`, ...binds)[0];
+    const reporting = this.ctx.storage.sql.exec<{ n: number }>(`SELECT COUNT(DISTINCT person_id) AS n ${within}`, ...binds).one();
     return {
       totals: totalsOf(total),
-      by_day: this.summed<{ day: string }>(`SELECT day, ${SUMMED} ${within} GROUP BY day ORDER BY day`, range.from, range.to)
-        .map((row) => ({ day: row.day, ...totalsOf(row) })),
-      by_harness: this.summed<{ harness: string }>(
-        `SELECT harness, ${SUMMED} ${within} GROUP BY harness ORDER BY harness`,
-        range.from,
-        range.to,
-      ).map((row) => ({ harness: keyOrNull(row.harness), ...totalsOf(row) })),
+      by_day: this.summed<{ day: string }>(`SELECT day, ${SUMMED} ${within} GROUP BY day ORDER BY day`, ...binds).map((row) => ({
+        day: row.day,
+        ...totalsOf(row),
+      })),
+      by_harness: this.summed<{ harness: string }>(`SELECT harness, ${SUMMED} ${within} GROUP BY harness ORDER BY harness`, ...binds).map(
+        (row) => ({ harness: keyOrNull(row.harness), ...totalsOf(row) }),
+      ),
       by_billing_mode: this.summed<{ billing_mode: string }>(
         `SELECT billing_mode, ${SUMMED} ${within} GROUP BY billing_mode ORDER BY billing_mode`,
-        range.from,
-        range.to,
+        ...binds,
       ).map((row) => ({ billing_mode: keyOrNull(row.billing_mode), ...totalsOf(row) })),
-      people_reporting: people.n,
+      people_reporting: reporting.n,
     };
   }
 
@@ -693,15 +702,17 @@ export class OrgTelemetry extends DurableObject<Env> {
     range: DayRange,
     after: string | null,
     limit: number,
+    people: string[] | null = null,
   ): Promise<Paged<Totals & { person_id: string }, string> | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     const rows = this.summed<{ person_id: string }>(
       `SELECT person_id, ${SUMMED} FROM rollup_daily
-       WHERE day BETWEEN ? AND ? AND person_id > ?
+       WHERE day BETWEEN ? AND ? AND person_id > ? AND ${PERSON_IN}
        GROUP BY person_id ORDER BY person_id LIMIT ?`,
       range.from,
       range.to,
       after ?? "",
+      ...personBinds(people),
       limit + 1,
     );
     const page = rows.slice(0, limit).map((row) => ({ person_id: row.person_id, ...totalsOf(row) }));
@@ -746,11 +757,12 @@ export class OrgTelemetry extends DurableObject<Env> {
     personId: string | null,
     after: SessionKey | null,
     limit: number,
+    people: string[] | null = null,
   ): Promise<Paged<SessionView, SessionKey> | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     // Every stored time is `toISOString` with milliseconds, so the day's last one is .999.
-    const binds: unknown[] = [`${range.from}T00:00:00.000Z`, `${range.to}T23:59:59.999Z`];
-    let where = `${SESSION_STARTED} BETWEEN ? AND ?`;
+    const binds: unknown[] = [`${range.from}T00:00:00.000Z`, `${range.to}T23:59:59.999Z`, ...personBinds(people)];
+    let where = `${SESSION_STARTED} BETWEEN ? AND ? AND ${PERSON_IN}`;
     if (personId !== null) {
       where += " AND person_id = ?";
       binds.push(personId);
@@ -773,12 +785,20 @@ export class OrgTelemetry extends DurableObject<Env> {
   }
 
   /** One session. Without a person, an id two people hold is no answer at all. */
-  async session(orgId: string, sessionId: string, personId: string | null): Promise<SessionView | null | OtherOrganization> {
+  async session(
+    orgId: string,
+    sessionId: string,
+    personId: string | null,
+    people: string[] | null = null,
+  ): Promise<SessionView | null | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     const rows = this.ctx.storage.sql
       .exec<SessionRow>(
-        `SELECT ${SESSION_COLUMNS} FROM sessions WHERE session_id = ?${personId === null ? "" : " AND person_id = ?"} LIMIT 2`,
-        ...(personId === null ? [sessionId] : [sessionId, personId]),
+        `SELECT ${SESSION_COLUMNS} FROM sessions
+         WHERE session_id = ? AND ${PERSON_IN}${personId === null ? "" : " AND person_id = ?"} LIMIT 2`,
+        sessionId,
+        ...personBinds(people),
+        ...(personId === null ? [] : [personId]),
       )
       .toArray();
     return rows.length === 1 && rows[0] ? sessionView(rows[0]) : null;
@@ -790,15 +810,17 @@ export class OrgTelemetry extends DurableObject<Env> {
     range: DayRange,
     after: string | null,
     limit: number,
+    teams: string[] | null = null,
   ): Promise<Paged<Totals & { team_id: string }, string> | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     const rows = this.summed<{ team_id: string }>(
       `SELECT team_id, ${SUMMED} FROM rollup_team_daily
-       WHERE day BETWEEN ? AND ? AND team_id > ?
+       WHERE day BETWEEN ? AND ? AND team_id > ? AND (? IS NULL OR team_id IN (SELECT value FROM json_each(?)))
        GROUP BY team_id ORDER BY team_id LIMIT ?`,
       range.from,
       range.to,
       after ?? "",
+      ...personBinds(teams),
       limit + 1,
     );
     const page = rows.slice(0, limit).map((row) => ({ team_id: row.team_id, ...totalsOf(row) }));
@@ -811,16 +833,18 @@ export class OrgTelemetry extends DurableObject<Env> {
     range: DayRange,
     after: string | null,
     limit: number,
+    people: string[] | null = null,
   ): Promise<Paged<Totals & { repo: string | null }, string> | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     const rows = this.summed<{ repo: string }>(
       `SELECT repo, ${SUMMED} FROM rollup_daily
-       WHERE day BETWEEN ? AND ? AND (? IS NULL OR repo > ?)
+       WHERE day BETWEEN ? AND ? AND (? IS NULL OR repo > ?) AND ${PERSON_IN}
        GROUP BY repo ORDER BY repo LIMIT ?`,
       range.from,
       range.to,
       after,
       after,
+      ...personBinds(people),
       limit + 1,
     );
     const page = rows.slice(0, limit);

@@ -79,7 +79,7 @@ used for access.
 | `POST /v1/organizations/{org_id}/admin_portal` | `{intent}` (`sso`, `dsync` or `domain_verification`): a WorkOS Admin Portal link for an `org_owner` or `org_admin`, valid five minutes, never stored |
 | `POST /v1/webhooks/workos` | WorkOS events, signed with `WORKOS_WEBHOOK_SECRET`; no bearer token (see below) |
 | `POST /v1/telemetry:ingest` | `{schema: 1, events}`: a managed person's agent telemetry, from a registered device. See "Agent telemetry store" |
-| `GET /v1/organizations/{org_id}/telemetry/{overview,people,people/{person_id},sessions,sessions/{session_id},teams,repositories}` | What the organization's telemetry adds up to. Org owner or org admin; anyone else 404. See "Agent telemetry store" |
+| `GET /v1/organizations/{org_id}/telemetry/{access,overview,people,people/{person_id},sessions,sessions/{session_id},teams,repositories}` | What the organization's telemetry adds up to, as far as the caller's role allows. See "Agent telemetry store" |
 
 Limits: `collection` matches `^[a-z][a-z0-9_]{1,31}$`, `payload` at most 64 KB
 of JSON, at most 100 changes per push and 500 records per pull, `scope_key` is
@@ -332,11 +332,27 @@ days (`YYYY-MM-DD` from 1970-01-01; by default the 30 days ending today; at
 most 366). Person and session ids in the path are percent-decoded. Lists take `limit` (1 to 200,
 default 50) and the opaque `cursor` from the previous page's `next_cursor`.
 People, teams and repositories are listed by id or name, never ranked. A
-session id two people hold needs `?person_id=`. For now only org owners and
-org admins read; #1428 adds the team admin and member views.
+session id two people hold needs `?person_id=`.
+
+**Who reads what** (#1428) is one function, `telemetryAccess`, applied in
+each store query, never after:
+
+| Caller | Sees | Content |
+| --- | --- | --- |
+| Org owner or org admin | The whole organization | Yes |
+| Team admin | People in their teams and every team inside them, and themselves; those teams | When `telemetry_content_readers` is `org_and_team_admins` |
+| Member the organization manages | Themselves. `overview` adds up their own teams' people (`team_totals`) or the organization (`org_totals`); `teams` lists their own teams unless visibility is `own` | Their own |
+| Guest, another organization's person | Nothing: 404, as for an unknown organization | |
+
+Someone out of the caller's scope is a 404 on `people/{person_id}` and is left
+out of every list. `has_text` is absent from a session row whose content the
+caller may not read. Team membership is today's directory, so a team admin sees
+the history of whoever is in their teams now. When a directory read fails, the
+caller sees only themselves.
 
 | Path | Returns |
 | --- | --- |
+| `access` | The caller's `scope` (`"org"`, `{ "teams": [...] }` or `"self"`), `content`, `totals` and `self_id`, for the console's nav |
 | `overview` | `totals`, `by_day`, `by_harness`, `by_billing_mode`, `people_reporting` |
 | `people` | One row per person with data, with `name` and `email` |
 | `people/{person_id}` | That person's `totals`, `by_day`, `by_harness`, and latest plan reading per harness and window (`quota`) |
