@@ -2655,8 +2655,13 @@ mod tests {
             .unwrap()
             .execute("INSERT INTO sessions(id,harness,label,status,kind,title) VALUES('chat-1','claude','Chat','ready','direct','Notes')", [])
             .unwrap();
+        // A fresh install compacts early by default.
+        let default_on = json!({"enabled": true, "globalEnabled": true, "sessionOptedOut": false, "sessionEligible": false});
+        assert_eq!(dispatch(&core, MethodName::GetEarlyCompactionSettings, None).unwrap(), default_on);
+        assert!(core.early_compaction.enabled());
+
         let off = json!({"enabled": false, "globalEnabled": false, "sessionOptedOut": false, "sessionEligible": false});
-        assert_eq!(dispatch(&core, MethodName::GetEarlyCompactionSettings, None).unwrap(), off);
+        assert_eq!(dispatch(&core, MethodName::SaveEarlyCompactionSettings, Some(json!({"enabled": false}))).unwrap(), off);
         assert_eq!(
             dispatch(&core, MethodName::GetEarlyCompactionSettings, Some(json!({"sessionId": "chat-1"}))).unwrap(),
             json!({"enabled": false, "globalEnabled": false, "sessionOptedOut": false, "sessionEligible": true})
