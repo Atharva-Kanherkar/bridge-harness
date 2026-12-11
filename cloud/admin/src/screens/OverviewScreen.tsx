@@ -232,13 +232,13 @@ function Heatmap({ board, metric, nameOf }: { board: Board; metric: HeatMetric; 
       className="w-full max-w-3xl"
     >
       {[0, 3, 6, 9, 12, 15, 18, 21].map((hour) => (
-        <text key={hour} x={left + hour * size + size / 2} y={11} textAnchor="middle" className="fill-muted-foreground text-[9px]">
+        <text key={hour} x={left + hour * size + size / 2} y={11} textAnchor="middle" className="fill-muted-foreground text-micro">
           {String(hour).padStart(2, "0")}
         </text>
       ))}
       {WEEKDAYS.map((day, weekday) => (
         <g key={day}>
-          <text x={0} y={top + weekday * size + size * 0.65} className="fill-muted-foreground text-[10px]">
+          <text x={0} y={top + weekday * size + size * 0.65} className="fill-muted-foreground text-micro">
             {day}
           </text>
           {Array.from({ length: 24 }, (_, hour) => {
