@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseNotificationAction } from "./nativeNotify";
+import { parseBannerPermission, parseNotificationAction } from "./nativeNotify";
 
 describe("parseNotificationAction", () => {
   it("accepts the shell's actions", () => {
@@ -12,5 +12,20 @@ describe("parseNotificationAction", () => {
     expect(parseNotificationAction({ action: "allow-once", sessionId: "s", eventId: null })).toBeNull();
     expect(parseNotificationAction({ action: "accept-all", sessionId: "s", eventId: 9 })).toBeNull();
     expect(parseNotificationAction({ action: "open" })).toBeNull();
+  });
+});
+
+describe("parseBannerPermission", () => {
+  it("accepts the statuses the macOS shell reports", () => {
+    for (const status of ["allowed", "off", "notAsked", "unavailable"] as const) {
+      expect(parseBannerPermission({ status, appName: "Bridge (dev)" })).toEqual({ status, appName: "Bridge (dev)" });
+    }
+  });
+
+  it("names the app Bridge when the shell does not, and refuses unknown statuses", () => {
+    expect(parseBannerPermission({ status: "off" })).toEqual({ status: "off", appName: "Bridge" });
+    expect(parseBannerPermission({ status: "authorized", appName: "Bridge" })).toBeNull();
+    expect(parseBannerPermission(null)).toBeNull();
+    expect(parseBannerPermission("allowed")).toBeNull();
   });
 });
