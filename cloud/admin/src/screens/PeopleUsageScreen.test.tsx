@@ -199,4 +199,51 @@ describe("people list", () => {
     expect(host.textContent).toContain("Agent telemetry is off, so nobody reports.");
     expect(cells(host, "p_eve")[2]).toBe("Never reported");
   });
+
+  it("ignores a slow Load more response that resolves after re-sorting", async () => {
+    let finishMore!: (value: PeopleList) => void;
+    const fake = new FakeCloud()
+      .on("GET /v1/organizations/org_1/telemetry/people", (sent) => {
+        const params = new URL(sent.url).searchParams;
+        if (params.get("cursor") === "c1") {
+          return new Promise<PeopleList>((resolve) => {
+            finishMore = resolve;
+          });
+        }
+        if (params.get("sort") === "sessions") {
+          return peopleList([PEOPLE[1]!], { harnesses: HARNESSES, total: 1, sort: "sessions", next_cursor: null });
+        }
+        return peopleList([PEOPLE[0]!], { harnesses: HARNESSES, total: 2, sort: "active_days", next_cursor: "c1" });
+      })
+      .on("GET /v1/organizations/org_1/telemetry/teams", { teams: [], next_cursor: null });
+    const host = await render(<PeopleUsageScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
+    byText("Load more").click();
+    await Promise.resolve();
+    await click(sortButton("Sessions"));
+    finishMore(peopleList([PEOPLE[2]!], { harnesses: HARNESSES, total: 2, sort: "active_days", next_cursor: null }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect([...host.querySelectorAll("tbody tr")].map((tr) => tr.getAttribute("data-person"))).toEqual(["p_bo"]);
+  });
+
+  it("builds CSV headers from the exported snapshot when harnesses changed since load", async () => {
+    const fake = new FakeCloud()
+      .on("GET /v1/organizations/org_1/telemetry/people", (sent) => {
+        if (sent.url.includes("limit=200")) {
+          return peopleList([PEOPLE[0]!, PEOPLE[1]!], { harnesses: HARNESSES, total: 2, next_cursor: null });
+        }
+        return peopleList([PEOPLE[0]!], { harnesses: [HARNESSES[0]!], total: 1, next_cursor: null });
+      })
+      .on("GET /v1/organizations/org_1/telemetry/teams", { teams: [], next_cursor: null });
+    await render(<PeopleUsageScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
+    const blobs: Blob[] = [];
+    Object.assign(URL, { createObjectURL: (blob: Blob) => (blobs.push(blob), "blob:people"), revokeObjectURL: () => {} });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    await click(byText("Export CSV"));
+    const text = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(new TextDecoder().decode(new Uint8Array(reader.result as ArrayBuffer).slice(3)));
+      reader.readAsArrayBuffer(blobs[0]!);
+    });
+    expect(text.split("\r\n")[0]).toContain("Codex Billed (API keys)");
+  });
 });

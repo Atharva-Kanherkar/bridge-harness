@@ -1,33 +1,24 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { ApiError, type TeamUsage, type TelemetryAccess, type UsageTotals } from "../api";
 import type { ScreenProps } from "../Console";
 import { Heading, Notice } from "../ui";
-import { formatCost, formatTokens, tokenTotal } from "../usage";
+import { formatCost, formatTokens, type Range, rangeOf, tokenTotal } from "../usage";
 import { PersonUsageView } from "./PersonUsageScreen";
 
 export { formatAccount, formatCost, formatTokens, NOT_MEASURED, tokenTotal } from "../usage";
 
-interface Loaded {
-  /** Null when the organization records nothing of this person. */
-  access: TelemetryAccess | null;
+interface TotalsState {
   teams: TeamUsage[];
   org: UsageTotals | null;
 }
 
-async function load(api: ScreenProps["api"], orgId: string): Promise<Loaded> {
-  let access: TelemetryAccess;
-  try {
-    access = await api.telemetryAccess(orgId);
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 404) return { access: null, teams: [], org: null };
-    throw error;
-  }
+async function loadTotals(api: ScreenProps["api"], orgId: string, access: TelemetryAccess, range: { from: string; to: string }): Promise<TotalsState> {
   const [teams, org] = await Promise.all([
-    access.totals === "own" && access.scope === "self" ? Promise.resolve({ teams: [] }) : api.telemetryTeams(orgId),
-    access.totals === "org_totals" && typeof access.scope !== "object" ? api.telemetryOverview(orgId) : Promise.resolve(null),
+    access.totals === "own" && access.scope === "self" ? Promise.resolve({ teams: [] }) : api.telemetryTeams(orgId, range),
+    access.totals === "org_totals" && typeof access.scope !== "object" ? api.telemetryOverview(orgId, range) : Promise.resolve(null),
   ]);
-  return { access, teams: teams.teams, org: org?.totals ?? null };
+  return { teams: teams.teams, org: org?.totals ?? null };
 }
 
 function Figure({ label, value }: { label: string; value: string }) {
@@ -99,33 +90,51 @@ function Section({ id, title, children }: { id: string; title: string; children:
  * as the organization's policy allows.
  */
 export function MyUsageScreen({ api, org, selfId }: ScreenProps) {
-  const [state, setState] = useState<{ key: string; loaded: Loaded | null; error: unknown } | null>(null);
+  const [days, setDays] = useState<Range>(30);
+  const range = useMemo(() => rangeOf(days, Date.now()), [days]);
+  const [accessState, setAccessState] = useState<{ orgId: string; value: TelemetryAccess | null; error: unknown } | null>(null);
+  const [totalsState, setTotalsState] = useState<{ orgId: string; value: TotalsState; error: unknown } | null>(null);
 
   useEffect(() => {
     let live = true;
-    load(api, org.id).then(
-      (answer) => live && setState({ key: org.id, loaded: answer, error: null }),
-      (failure: unknown) => live && setState({ key: org.id, loaded: null, error: failure }),
+    api.telemetryAccess(org.id).then(
+      (value) => live && setAccessState({ orgId: org.id, value, error: null }),
+      (failure: unknown) => {
+        if (!live) return;
+        if (failure instanceof ApiError && failure.status === 404) setAccessState({ orgId: org.id, value: null, error: null });
+        else setAccessState({ orgId: org.id, value: null, error: failure });
+      },
     );
     return () => {
       live = false;
     };
   }, [api, org.id]);
 
-  const current = state?.key === org.id ? state : null;
-  const loaded = current?.loaded ?? null;
-  const error = current?.error ?? null;
+  const currentAccess = accessState?.orgId === org.id ? accessState : null;
+  const access = currentAccess?.value ?? null;
+  useEffect(() => {
+    if (!access) return;
+    let live = true;
+    loadTotals(api, org.id, access, range).then(
+      (value) => live && setTotalsState({ orgId: org.id, value, error: null }),
+      (failure: unknown) => live && setTotalsState({ orgId: org.id, value: { teams: [], org: null }, error: failure }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, org.id, access, range]);
 
+  const totals = totalsState?.orgId === org.id ? totalsState : null;
   const heading = <Heading id="my-usage" title="My usage" description="Your agent work in this organization." />;
-  if (error) {
+  if (currentAccess?.error) {
     return (
       <section aria-labelledby="my-usage">
         {heading}
-        <Notice error={error} />
+        <Notice error={currentAccess.error} />
       </section>
     );
   }
-  if (!loaded) {
+  if (!currentAccess) {
     return (
       <section aria-labelledby="my-usage">
         {heading}
@@ -135,7 +144,7 @@ export function MyUsageScreen({ api, org, selfId }: ScreenProps) {
       </section>
     );
   }
-  if (!loaded.access) {
+  if (!access) {
     return (
       <section aria-labelledby="my-usage">
         {heading}
@@ -143,16 +152,20 @@ export function MyUsageScreen({ api, org, selfId }: ScreenProps) {
       </section>
     );
   }
+  const loaded = totals?.value ?? { teams: [], org: null };
   return (
     <div className="flex flex-col gap-8">
       <PersonUsageView
         api={api}
         org={org}
         personId={selfId}
+        days={days}
+        onDaysChange={setDays}
         title={() => "My usage"}
         description={() => `Your agent work in ${org.name}.`}
         nothingYet={`Nothing reported yet. Bridge sends your agent work here once ${org.name} records it and you use an agent.`}
       />
+      <Notice error={totals?.error ?? null} />
       {loaded.teams.length > 0 ? (
         <Section id="my-usage-teams" title="Team totals">
           <TeamTable rows={loaded.teams} />

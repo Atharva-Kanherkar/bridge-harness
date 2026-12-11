@@ -13,7 +13,7 @@ export function csvCell(value: string): string {
 }
 
 export function toCsv(rows: string[][]): string {
-  return `﻿${rows.map((row) => row.map(csvCell).join(",")).join("\r\n")}\r\n`;
+  return `\uFEFF${rows.map((row) => row.map(csvCell).join(",")).join("\r\n")}\r\n`;
 }
 
 /** How long the file's URL outlives the click: WebKit starts the download later. */

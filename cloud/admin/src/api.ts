@@ -674,8 +674,9 @@ export class Api {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions?${params.toString()}`);
   }
 
-  telemetryOverview(orgId: string): Promise<{ totals: UsageTotals; people_reporting: number }> {
-    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/overview`);
+  telemetryOverview(orgId: string, range?: { from: string; to: string }): Promise<{ totals: UsageTotals; people_reporting: number }> {
+    const query = range ? `?${new URLSearchParams(range).toString()}` : "";
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/overview${query}`);
   }
 
   telemetryBoard(orgId: string, query: BoardQuery): Promise<Board> {

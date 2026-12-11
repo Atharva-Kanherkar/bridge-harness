@@ -747,6 +747,10 @@ const weekOf = (day: string) => {
   return new Date(ms - weekday * 86_400_000).toISOString().slice(0, 10);
 };
 
+/** Sort strings ascending with null placed last regardless of locale collation. */
+export const compareNullable = (left: string | null, right: string | null): number =>
+  left === right ? 0 : left === null ? 1 : right === null ? -1 : left.localeCompare(right);
+
 const metricOf = (figures: Figures, metric: BoardMetric): number =>
   metric === "sessions"
     ? figures.sessions
@@ -866,7 +870,7 @@ export class OrgTelemetry extends DurableObject<Env> {
            COUNT(*),
            SUM(CASE WHEN json_extract(tool, '$.success') = 0 THEN 1 ELSE 0 END),
            SUM(CASE WHEN json_extract(tool, '$.success') IS NOT NULL THEN 1 ELSE 0 END),
-           COALESCE(SUM(json_extract(tool, '$.duration_ms')), 0),
+           TOTAL(json_extract(tool, '$.duration_ms')),
            COUNT(json_extract(tool, '$.duration_ms'))
          FROM events WHERE kind = 'tool.completed' AND tool IS NOT NULL GROUP BY 1, 2, 3, 4, 5, 6`,
       );
@@ -875,7 +879,7 @@ export class OrgTelemetry extends DurableObject<Env> {
          SELECT substr(at, 1, 10), person_id, COALESCE(harness, ''), json_extract(quota, '$.window'),
            COUNT(*), MAX(json_extract(quota, '$.used_percent'))
          FROM events
-         WHERE kind = 'quota.reading' AND json_extract(quota, '$.window') IS NOT NULL
+         WHERE kind = 'quota.reading' AND json_extract(quota, '$.window') IS NOT NULL AND json_extract(quota, '$.window') <> ''
            AND json_extract(quota, '$.used_percent') IS NOT NULL
          GROUP BY 1, 2, 3, 4`,
       );
@@ -1652,16 +1656,25 @@ export class OrgTelemetry extends DurableObject<Env> {
       harnessOf(row.person_id, row.harness).five_hour_hits = row.hits;
     }
 
-    const asked = also.filter((id) => people === null || people.includes(id));
+    const allowed = people === null ? null : new Set(people);
+    const asked = also.filter((id) => allowed === null || allowed.has(id));
     for (const id of asked) rowOf(id);
     for (const row of rows.values()) {
       if (row.by_harness.length > 0) row.ever = true;
-      row.by_harness.sort((a, b) => (a.harness ?? "\uffff").localeCompare(b.harness ?? "\uffff"));
+      row.by_harness.sort((a, b) => compareNullable(a.harness, b.harness));
     }
     for (const row of sql
-      .exec<{ person_id: string }>(
-        `SELECT person_id FROM rollup_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN}
-         UNION SELECT person_id FROM rollup_quota_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN}`,
+      .exec<{ person_id: string; called: number }>(
+        `SELECT person_id, MAX(called) AS called FROM (
+           SELECT person_id, turns > 0 AS called FROM rollup_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN}
+           UNION ALL
+           SELECT person_id, 0 AS called FROM rollup_quota_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN}
+           UNION ALL
+           SELECT person_id, 0 AS called FROM rollup_tool_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN}
+         ) GROUP BY person_id`,
+        recentFrom,
+        range.to,
+        ...who,
         recentFrom,
         range.to,
         ...who,
@@ -1674,18 +1687,8 @@ export class OrgTelemetry extends DurableObject<Env> {
       if (listed) {
         listed.recent = true;
         listed.ever = true;
+        if (row.called === 1) listed.recent_session = true;
       }
-    }
-    for (const row of sql
-      .exec<{ person_id: string }>(
-        `SELECT DISTINCT person_id FROM sessions WHERE ${SESSION_STARTED} BETWEEN ? AND ? AND turns > 0 AND ${PERSON_IN}`,
-        `${recentFrom}T00:00:00.000Z`,
-        `${range.to}T23:59:59.999Z`,
-        ...who,
-      )
-      .toArray()) {
-      const listed = rows.get(row.person_id);
-      if (listed) listed.recent_session = true;
     }
     const unknown = [...rows.values()].filter((row) => !row.ever).map((row) => row.person_id);
     if (unknown.length > 0) {
@@ -1851,7 +1854,13 @@ export class OrgTelemetry extends DurableObject<Env> {
           api_equivalent_microusd: spend.api_equivalent_microusd,
         };
       })
-      .toSorted((a, b) => (b.tokens ?? 0) - (a.tokens ?? 0) || b.turns - a.turns || (a.model ?? "").localeCompare(b.model ?? ""));
+      .toSorted(
+        (a, b) =>
+          (b.tokens ?? 0) - (a.tokens ?? 0) ||
+          b.turns - a.turns ||
+          compareNullable(a.model, b.model) ||
+          compareNullable(a.harness, b.harness),
+      );
 
     const tools = sql
       .exec<{ kind: string; server: string; name: string; calls: number; failures: number; outcomes: number; duration_ms: number; timed: number }>(
@@ -1870,7 +1879,7 @@ export class OrgTelemetry extends DurableObject<Env> {
         outcomes: row.outcomes,
         mean_duration_ms: row.timed > 0 ? row.duration_ms / row.timed : null,
       }))
-      .toSorted((a, b) => b.calls - a.calls || (a.name ?? "").localeCompare(b.name ?? ""));
+      .toSorted((a, b) => b.calls - a.calls || (a.name ?? "").localeCompare(b.name ?? "") || compareNullable(a.kind, b.kind) || compareNullable(a.server, b.server));
 
     const pressure = new Map<string, HarnessPressure>();
     const pressureOf = (harness: string) => {
@@ -1920,8 +1929,11 @@ export class OrgTelemetry extends DurableObject<Env> {
     }
     for (const row of sql
       .exec<{ harness: string; day: string; hits: number }>(
-        `SELECT harness, day, COUNT(*) AS hits FROM quota_cap_hits WHERE person_id = ? AND day BETWEEN ? AND ?
-         GROUP BY harness, day ORDER BY day`,
+        `SELECT harness, day, COUNT(*) AS hits FROM (
+           SELECT harness, slot, MIN(day) AS day FROM quota_cap_hits
+           WHERE person_id = ? AND day BETWEEN ? AND ?
+           GROUP BY harness, slot
+         ) GROUP BY harness, day ORDER BY day`,
         ...binds,
       )
       .toArray()) {
@@ -1939,7 +1951,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       trend: [...trend.values()].toSorted((a, b) => a.day.localeCompare(b.day) || (a.harness ?? "").localeCompare(b.harness ?? "")),
       models,
       tools,
-      pressure: [...pressure.values()].toSorted((a, b) => (a.harness ?? "\uffff").localeCompare(b.harness ?? "\uffff")),
+      pressure: [...pressure.values()].toSorted((a, b) => compareNullable(a.harness, b.harness)),
     };
   }
 

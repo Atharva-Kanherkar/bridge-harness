@@ -180,45 +180,64 @@ export function peopleCsv(columns: PeopleColumn[], rows: PeopleRow[]): string {
 
 const defaultDir = (sort: string) => (sort === "name" ? "asc" : "desc");
 
-async function everyRow(api: Api, orgId: string, query: Parameters<Api["telemetryPeople"]>[1]): Promise<PeopleRow[]> {
+async function everyRow(
+  api: Api,
+  orgId: string,
+  query: Parameters<Api["telemetryPeople"]>[1],
+): Promise<{ harnesses: Harnesses; rows: PeopleRow[] }> {
   const rows: PeopleRow[] = [];
+  const seen = new Set<string>();
+  let harnesses: Harnesses = [];
   let cursor: string | undefined;
+  let first = true;
   do {
     const page = await api.telemetryPeople(orgId, { ...query, limit: EXPORT_PAGE, cursor });
+    if (first) {
+      harnesses = page.harnesses;
+      first = false;
+    }
     rows.push(...page.people);
-    cursor = page.next_cursor ?? undefined;
+    const next = page.next_cursor ?? undefined;
+    if (next !== undefined) {
+      if (seen.has(next)) throw new Error("Export stopped because the server returned a repeated cursor.");
+      seen.add(next);
+    }
+    cursor = next;
   } while (cursor);
-  return rows;
+  return { harnesses, rows };
 }
 
 function PeopleUsageList({ api, org }: ScreenProps) {
   const [days, setDays] = useState<Range>(30);
   const [team, setTeam] = useState("");
   const [sort, setSort] = useState<{ key: string; dir: "asc" | "desc" }>({ key: "active_days", dir: "desc" });
-  const [list, setList] = useState<{ key: string; head: PeopleList; rows: PeopleRow[] } | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [busy, setBusy] = useState<"more" | "export" | null>(null);
+  const [list, setList] = useState<{ orgId: string; key: string; head: PeopleList; rows: PeopleRow[] } | null>(null);
+  const [error, setError] = useState<{ key: string; value: unknown } | null>(null);
+  const [busy, setBusy] = useState<{ key: string; kind: "more" | "export" } | null>(null);
   const [teams, setTeams] = useState<{ id: string; name: string }[]>([]);
+  const requestSeq = useRef(0);
   const range = useMemo(() => rangeOf(days, Date.now()), [days]);
   const admin = org.role === "org_owner" || org.role === "org_admin";
   const query = useMemo(
     () => ({ ...range, team: team || undefined, sort: sort.key, dir: sort.dir }),
     [range, team, sort],
   );
-  const key = JSON.stringify(query);
+  const key = JSON.stringify({ orgId: org.id, ...query });
 
   useEffect(() => {
+    requestSeq.current += 1;
     let live = true;
     api.telemetryPeople(org.id, { ...query, limit: PAGE }).then(
       (head) => {
         if (!live) return;
-        setList({ key, head, rows: head.people });
+        setList({ orgId: org.id, key, head, rows: head.people });
         setError(null);
       },
-      (failure: unknown) => live && setError(failure),
+      (failure: unknown) => live && setError({ key, value: failure }),
     );
     return () => {
       live = false;
+      requestSeq.current += 1;
     };
   }, [api, org.id, query, key]);
 
@@ -250,7 +269,11 @@ function PeopleUsageList({ api, org }: ScreenProps) {
     };
   }, [api, org.id, range, admin]);
 
-  const shown = list;
+  const shown = list?.orgId === org.id ? list : null;
+  const activeError = error?.key === key ? error.value : null;
+  const activeBusy = busy?.key === key ? busy.kind : null;
+  const stale = shown !== null && shown.key !== key;
+  const loading = stale && activeError === null;
   const columns = useMemo(() => (shown ? peopleColumns(shown.head.harnesses, org.id) : []), [shown, org.id]);
   const groups = useMemo(() => {
     const out: { group: string | null; span: number }[] = [];
@@ -266,28 +289,37 @@ function PeopleUsageList({ api, org }: ScreenProps) {
     setSort((current) => (current.key === next ? { key: next, dir: current.dir === "asc" ? "desc" : "asc" } : { key: next, dir: defaultDir(next) }));
 
   const more = async () => {
-    if (!shown?.head.next_cursor) return;
-    setBusy("more");
+    const cursor = shown?.head.next_cursor;
+    if (!shown || shown.key !== key || !cursor || activeBusy !== null) return;
+    const seq = requestSeq.current;
+    const snapshot = shown;
+    setBusy({ key, kind: "more" });
     try {
-      const page = await api.telemetryPeople(org.id, { ...query, limit: PAGE, cursor: shown.head.next_cursor });
-      setList({ key: shown.key, head: page, rows: [...shown.rows, ...page.people] });
+      const page = await api.telemetryPeople(org.id, { ...query, limit: PAGE, cursor });
+      if (requestSeq.current !== seq) return;
+      setList({ orgId: snapshot.orgId, key: snapshot.key, head: page, rows: [...snapshot.rows, ...page.people] });
+      setError(null);
     } catch (failure) {
-      setError(failure);
+      if (requestSeq.current === seq) setError({ key, value: failure });
     } finally {
-      setBusy(null);
+      if (requestSeq.current === seq) setBusy(null);
     }
   };
 
   const exportCsv = async () => {
-    if (!shown) return;
-    setBusy("export");
+    if (!shown || shown.key !== key || activeBusy !== null) return;
+    const seq = requestSeq.current;
+    const { from, to } = range;
+    setBusy({ key, kind: "export" });
     try {
-      const rows = await everyRow(api, org.id, query);
-      downloadCsv(peopleCsv(columns, rows), `bridge-people-${range.from}-to-${range.to}.csv`);
+      const exported = await everyRow(api, org.id, query);
+      if (requestSeq.current !== seq) return;
+      downloadCsv(peopleCsv(peopleColumns(exported.harnesses, org.id), exported.rows), `bridge-people-${from}-to-${to}.csv`);
+      setError(null);
     } catch (failure) {
-      setError(failure);
+      if (requestSeq.current === seq) setError({ key, value: failure });
     } finally {
-      setBusy(null);
+      if (requestSeq.current === seq) setBusy(null);
     }
   };
 
@@ -311,7 +343,13 @@ function PeopleUsageList({ api, org }: ScreenProps) {
           onChange={setTeam}
         />
       ) : null}
-      <Button variant="outline" size="sm" className={pendingClass(busy === "export") || undefined} disabled={!shown || busy !== null} onClick={() => void exportCsv()}>
+      <Button
+        variant="outline"
+        size="sm"
+        className={pendingClass(activeBusy === "export") || undefined}
+        disabled={!shown || stale || activeBusy !== null}
+        onClick={() => void exportCsv()}
+      >
         Export CSV
       </Button>
     </div>
@@ -325,9 +363,9 @@ function PeopleUsageList({ api, org }: ScreenProps) {
         description="Who works with which agents, what it costs, and where plan limits pinch. Sorted by active days to spot who needs help."
         action={filters}
       />
-      <Notice error={error} />
+      <Notice error={activeError} />
       {shown === null ? (
-        error ? null : (
+        activeError ? null : (
           <SkeletonRegion label="People">
             <SkeletonRows rows={6} />
           </SkeletonRegion>
@@ -343,7 +381,7 @@ function PeopleUsageList({ api, org }: ScreenProps) {
           {shown.rows.length === 0 ? (
             <p className="text-ui text-muted-foreground">Nobody to show for this team in this range.</p>
           ) : (
-            <div className={cn("overflow-x-auto rounded-card border border-border", shown.key !== key && "opacity-60")} aria-busy={shown.key !== key}>
+            <div className={cn("overflow-x-auto rounded-card border border-border", loading && "opacity-60")} aria-busy={loading}>
               <table aria-label="People" className="w-full text-left text-ui">
                 <thead className="text-meta text-muted-foreground">
                   <tr className="border-b border-border">
@@ -431,7 +469,13 @@ function PeopleUsageList({ api, org }: ScreenProps) {
               model. Status reads the last 14 days.
             </span>
             {shown.head.next_cursor ? (
-              <Button variant="outline" size="sm" className={pendingClass(busy === "more") || undefined} disabled={busy !== null} onClick={() => void more()}>
+              <Button
+                variant="outline"
+                size="sm"
+                className={pendingClass(activeBusy === "more") || undefined}
+                disabled={stale || activeBusy !== null}
+                onClick={() => void more()}
+              >
                 Load more
               </Button>
             ) : null}

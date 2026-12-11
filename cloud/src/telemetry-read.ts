@@ -1,5 +1,5 @@
 import { badRequest, json, notFound } from "./http";
-import type { Board, DayRange, OtherOrganization, RosterRow, SessionKey, SessionView } from "./org-telemetry";
+import { type Board, compareNullable, type DayRange, type OtherOrganization, type RosterRow, type SessionKey, type SessionView } from "./org-telemetry";
 import type { Context } from "./routes";
 import { accessView, inScope, mayReadContent, teamSubtree, telemetryAccess, type TelemetryAccess } from "./telemetry-access";
 import { ORG_ID, OWNER_ID, queryInt, strictQuery } from "./validate";
@@ -363,6 +363,8 @@ interface ListedPerson extends RosterRow {
 
 const STATUS_RANK: Record<PersonStatus, number> = { active: 3, quiet: 2, not_reporting: 1, never_reported: 0 };
 
+const personSortLabel = (row: ListedPerson) => (row.name || row.email || row.person_id).toLowerCase();
+
 /** A row's value for a sort; null sorts last whichever the direction. */
 function sortValue(row: ListedPerson, sort: string): number | string | null {
   switch (sort) {
@@ -375,7 +377,7 @@ function sortValue(row: ListedPerson, sort: string): number | string | null {
     case "top_model":
       return row.top_model;
     case "name":
-      return (row.name ?? row.email ?? row.person_id).toLowerCase();
+      return personSortLabel(row);
     default: {
       const [figure, harness] = sort.split(":") as [HarnessSort, string];
       const entry = row.by_harness.find((item) => (item.harness ?? "") === harness);
@@ -390,7 +392,6 @@ function sortValue(row: ListedPerson, sort: string): number | string | null {
 }
 
 function sortPeople(rows: ListedPerson[], sort: string, dir: "asc" | "desc"): ListedPerson[] {
-  const label = (row: ListedPerson) => (row.name ?? row.email ?? "").toLowerCase();
   return rows.toSorted((a, b) => {
     const left = sortValue(a, sort);
     const right = sortValue(b, sort);
@@ -400,7 +401,7 @@ function sortPeople(rows: ListedPerson[], sort: string, dir: "asc" | "desc"): Li
       const order = typeof left === "number" && typeof right === "number" ? left - right : String(left).localeCompare(String(right));
       if (order !== 0) return dir === "asc" ? order : -order;
     }
-    return label(a).localeCompare(label(b)) || a.person_id.localeCompare(b.person_id);
+    return personSortLabel(a).localeCompare(personSortLabel(b)) || a.person_id.localeCompare(b.person_id);
   });
 }
 
@@ -463,13 +464,18 @@ export async function telemetryPeopleHandler(ctx: Context): Promise<Response> {
   const managedIds = new Set(managed.map((row) => row.id));
   const roster = answered(await store.roster(orgId, range, people, [...managedIds]));
   const directory = await directoryOf(db, orgId, roster.map((row) => row.person_id));
+  const allowedTeams = typeof access.scope === "object" ? new Set(access.scope.teams) : null;
   const listed: ListedPerson[] = roster.map((row) => {
     const entry = directory.get(row.person_id);
+    const teams =
+      allowedTeams === null || row.person_id === access.selfId
+        ? (entry?.teams ?? [])
+        : (entry?.teams ?? []).filter((team) => allowedTeams.has(team.team_id));
     return {
       ...row,
       name: entry?.name ?? null,
       email: entry?.email ?? null,
-      teams: entry?.teams ?? [],
+      teams,
       signed_in: entry?.signed_in ?? false,
       managed: managedIds.has(row.person_id),
       status: statusOf(row),
@@ -496,7 +502,7 @@ export async function telemetryPeopleHandler(ctx: Context): Promise<Response> {
     sort,
     dir,
     total: sorted.length,
-    harnesses: [...harnesses.values()].toSorted((a, b) => (a.harness ?? "\uffff").localeCompare(b.harness ?? "\uffff")),
+    harnesses: [...harnesses.values()].toSorted((a, b) => compareNullable(a.harness, b.harness)),
     people: page.map(({ recent: _recent, recent_session: _session, ever: _ever, ...row }) => row),
     next_cursor: next,
   });

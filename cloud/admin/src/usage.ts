@@ -96,3 +96,7 @@ export function daysOf(from: string, to: string): string[] {
   for (let ms = Date.parse(`${from}T00:00:00.000Z`); ms <= Date.parse(`${to}T00:00:00.000Z`); ms += DAY_MS) out.push(dayOf(ms));
   return out;
 }
+
+/** Sort labels ascending with null placed last regardless of locale collation. */
+export const compareNullable = (left: string | null, right: string | null): number =>
+  left === right ? 0 : left === null ? 1 : right === null ? -1 : left.localeCompare(right);

@@ -2,13 +2,13 @@ import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
 import { SelectField } from "@/components/ui/select";
-import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
-import { pendingClass } from "@/components/ui/skeleton";
+import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import type { HarnessPressure, PersonFigures, PersonUsage, PlanReading, SessionRow, ToolUsage } from "../api";
 import type { ScreenProps } from "../Console";
 import { levelName } from "../telemetry";
 import { AppLink, Heading, Notice } from "../ui";
 import {
+  compareNullable,
   formatAccount,
   formatCost,
   formatCount,
@@ -78,7 +78,7 @@ function byHarness(trend: PersonUsage["trend"]) {
     held.active_minutes += row.active_minutes;
     out.set(key, held);
   }
-  return [...out.values()].sort((a, b) => (a.harness ?? "￿").localeCompare(b.harness ?? "￿"));
+  return [...out.values()].sort((a, b) => compareNullable(a.harness, b.harness));
 }
 
 function Card({ label, value, note }: { label: string; value: string; note?: string }) {
@@ -200,7 +200,7 @@ export function toolGroups(tools: ToolUsage[]): { label: string; rows: ToolUsage
       if (rows.length > 0) groups.push({ label: group.label, rows });
       continue;
     }
-    const servers = [...new Set(rows.map((tool) => tool.server))].sort((a, b) => (a ?? "￿").localeCompare(b ?? "￿"));
+    const servers = [...new Set(rows.map((tool) => tool.server))].sort(compareNullable);
     for (const server of servers) {
       groups.push({ label: `MCP · ${server ?? "Unknown server"}`, rows: rows.filter((tool) => tool.server === server) });
     }
@@ -285,7 +285,8 @@ function PeakBars({ entry, from, to }: { entry: HarnessPressure; from: string; t
       <line x1={0} x2={width} y1={height * 0.1} y2={height * 0.1} className="stroke-border" strokeDasharray="3 3" />
       {points.map((row) => {
         const index = Math.round((Date.parse(`${row.day}T00:00:00.000Z`) - start) / 86_400_000);
-        const value = Math.min(100, row.peak_7d ?? 0);
+        if (index < 0 || index >= span) return null;
+        const value = Math.max(0, Math.min(100, row.peak_7d ?? 0));
         const h = Math.max(1, (value / 100) * height);
         return (
           <rect
@@ -312,7 +313,13 @@ function readingLine(reading: PlanReading): string {
 
 function Pressure({ usage }: { usage: PersonUsage }) {
   if (usage.pressure.length === 0 && usage.quota.length === 0) return null;
-  const harnesses = usage.pressure.length > 0 ? usage.pressure : [];
+  const byKey = new Map<string | null, HarnessPressure>(usage.pressure.map((entry) => [entry.harness, entry]));
+  for (const reading of usage.quota) {
+    if (!byKey.has(reading.harness)) {
+      byKey.set(reading.harness, { harness: reading.harness, measured: false, daily: [], weekly: [], five_hour_hits: null, hit_days: [] });
+    }
+  }
+  const harnesses = [...byKey.values()].sort((a, b) => compareNullable(a.harness, b.harness));
   return (
     <Section title="Plan pressure">
       <div className="grid gap-4 lg:grid-cols-2">
@@ -392,7 +399,7 @@ function Accounts({ usage }: { usage: PersonUsage }) {
 function Sessions({ api, orgId, personId, range }: { api: ScreenProps["api"]; orgId: string; personId: string; range: { from: string; to: string } }) {
   const key = `${orgId}:${personId}:${range.from}:${range.to}`;
   const [state, setState] = useState<{ key: string; rows: SessionRow[]; next: string | null; error: unknown } | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -406,16 +413,22 @@ function Sessions({ api, orgId, personId, range }: { api: ScreenProps["api"]; or
   }, [api, orgId, personId, range, key]);
 
   const current = state?.key === key ? state : null;
+  const busy = busyKey === key;
   const more = async () => {
-    if (!current?.next) return;
-    setBusy(true);
+    const cursor = current?.next;
+    if (!cursor || busy) return;
+    setBusyKey(key);
     try {
-      const answer = await api.telemetrySessions(orgId, { ...range, person_id: personId, cursor: current.next });
-      setState({ key, rows: [...current.rows, ...answer.sessions], next: answer.next_cursor, error: null });
+      const answer = await api.telemetrySessions(orgId, { ...range, person_id: personId, cursor });
+      setState((prev) =>
+        prev?.key === key && prev.next === cursor
+          ? { key, rows: [...prev.rows, ...answer.sessions], next: answer.next_cursor, error: null }
+          : prev,
+      );
     } catch (failure) {
-      setState({ ...current, error: failure });
+      setState((prev) => (prev?.key === key ? { ...prev, error: failure } : prev));
     } finally {
-      setBusy(false);
+      setBusyKey((prev) => (prev === key ? null : prev));
     }
   };
 
@@ -469,6 +482,8 @@ export function PersonUsageView({
   api,
   org,
   personId,
+  days: controlledDays,
+  onDaysChange,
   title,
   description,
   back,
@@ -477,30 +492,35 @@ export function PersonUsageView({
   api: ScreenProps["api"];
   org: ScreenProps["org"];
   personId: string;
+  days?: Range;
+  onDaysChange?: (days: Range) => void;
   title?: (usage: PersonUsage | null) => string;
   description?: (usage: PersonUsage | null) => string;
   back?: ReactNode;
   nothingYet: string;
 }) {
-  const [days, setDays] = useState<Range>(30);
+  const [ownDays, setOwnDays] = useState<Range>(30);
+  const days = controlledDays ?? ownDays;
+  const setDays = onDaysChange ?? setOwnDays;
   const [metric, setMetric] = useState<PersonMetric>("sessions");
   const range = useMemo(() => rangeOf(days, Date.now()), [days]);
-  const key = `${org.id}:${personId}:${range.from}:${range.to}`;
-  const [state, setState] = useState<{ key: string; usage: PersonUsage | null; error: unknown } | null>(null);
+  const subject = `${org.id}:${personId}`;
+  const key = `${subject}:${range.from}:${range.to}`;
+  const [state, setState] = useState<{ subject: string; key: string; usage: PersonUsage | null; error: unknown } | null>(null);
 
   useEffect(() => {
     let live = true;
     api.telemetryPerson(org.id, personId, range).then(
-      (usage) => live && setState({ key, usage, error: null }),
-      (failure: unknown) => live && setState({ key, usage: null, error: failure }),
+      (usage) => live && setState({ subject, key, usage, error: null }),
+      (failure: unknown) => live && setState({ subject, key, usage: null, error: failure }),
     );
     return () => {
       live = false;
     };
-  }, [api, org.id, personId, range, key]);
+  }, [api, org.id, personId, range, subject, key]);
 
-  // Keep showing the last answer while a new range loads.
-  const usage = state?.usage ?? null;
+  // Keep showing the last answer for this person while a new range loads.
+  const usage = state?.subject === subject ? state.usage : null;
   const error = state?.key === key ? state.error : null;
   const label = METRICS.find((item) => item.value === metric)?.label ?? metric;
   const filters = (
@@ -573,7 +593,7 @@ export function PersonUsageScreen({ api, org, personId }: ScreenProps & { person
       back={back}
       title={(usage) => usage?.person.name || usage?.person.email || "Person"}
       description={(usage) =>
-        `${usage?.person.email && usage.person.email !== usage.person.name ? `${usage.person.email}. ` : ""}Agent work in ${org.name}.`
+        `${usage?.person.name && usage.person.email && usage.person.email !== usage.person.name ? `${usage.person.email}. ` : ""}Agent work in ${org.name}.`
       }
       nothingYet="Nothing recorded for this person in this range."
     />

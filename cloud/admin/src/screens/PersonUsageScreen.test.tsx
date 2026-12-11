@@ -178,4 +178,48 @@ describe("person page", () => {
     );
     expect([...host.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual(["/org_1/people"]);
   });
+
+  it("renders latest quota readings even when their harness is absent from pressure, avoids duplicating email without a name, and puts unknown MCP servers last", async () => {
+    const usage = bo({
+      person: { id: "p_bo", name: null, email: "bo@acme.test" },
+      pressure: [],
+      quota: [{ harness: "claude", window: "7d", used_percent: 64, resets_at: null, plan: "max", at: "2026-11-20T09:00:00.000Z" }],
+    });
+    const host = await render(<PersonUsageScreen api={apiFor(cloud(usage))} org={ORG} selfId="p_self" reload={noReload} personId="p_bo" />);
+    expect(host.querySelector("h1")?.textContent).toBe("bo@acme.test");
+    expect(host.textContent).not.toContain("bo@acme.test. Agent work");
+    expect(section(host, "Claude plan pressure")).toContain("Latest: Claude, 7d: 64% used");
+
+    const labels = toolGroups([
+      { kind: "mcp", server: null, name: "orphan", calls: 1, failures: 0, outcomes: 0, mean_duration_ms: null },
+      { kind: "mcp", server: "alpha", name: "run", calls: 1, failures: 0, outcomes: 0, mean_duration_ms: null },
+    ]).map((group) => group.label);
+    expect(labels).toEqual(["MCP · alpha", "MCP · Unknown server"]);
+  });
+
+  it("ignores a stale Load more sessions response after the range changes", async () => {
+    let finishMore!: (value: { sessions: SessionRow[]; next_cursor: string | null }) => void;
+    let firstLoads = 0;
+    const fake = new FakeCloud()
+      .on("GET /v1/organizations/org_1/telemetry/people/p_bo", bo())
+      .on("GET /v1/organizations/org_1/telemetry/sessions", (sent) => {
+        if (sent.url.includes("cursor=next_1")) {
+          return new Promise((resolve) => {
+            finishMore = resolve;
+          });
+        }
+        firstLoads += 1;
+        return firstLoads === 1
+          ? { sessions: [session("s_1")], next_cursor: "next_1" }
+          : { sessions: [session("s_90")], next_cursor: null };
+      });
+    const host = await render(<PersonUsageScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} personId="p_bo" />);
+    byText("Load more sessions").click();
+    await Promise.resolve();
+    await choose("Range", "Last 90 days");
+    finishMore({ sessions: [session("s_stale")], next_cursor: null });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(host.querySelectorAll('[aria-label="Sessions"] tbody tr')).toHaveLength(1);
+    expect(host.querySelector('[aria-label="Reading sessions"]')).toBeNull();
+  });
 });

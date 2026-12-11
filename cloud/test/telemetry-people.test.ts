@@ -261,6 +261,18 @@ describe("the People list (#1430)", () => {
     expect((await list(w, org.member, `?team=${org.teamA}`)).status).toBe(404);
     expect((await list(w, w.guest)).status).toBe(404);
   });
+
+  it("hides out-of-scope team memberships on other rows for team admins", async () => {
+    const w = await world();
+    await join(w.org, w.claude, w.org.teamA);
+    await join(w.org, w.parentAdmin, w.org.teamB);
+    const ownerView = new Map((await list(w, w.org.owner)).body.people.map((row) => [row.person_id, row]));
+    expect(ownerView.get(w.claude.sub)?.teams.map((team) => team.team_id).toSorted()).toEqual([w.org.parent, w.org.teamA].toSorted());
+
+    const teamAdminView = new Map((await list(w, w.parentAdmin)).body.people.map((row) => [row.person_id, row]));
+    expect(teamAdminView.get(w.claude.sub)?.teams.map((team) => team.team_id)).toEqual([w.org.parent]);
+    expect(teamAdminView.get(w.parentAdmin.sub)?.teams.map((team) => team.team_id).toSorted()).toEqual([w.org.parent, w.org.teamB].toSorted());
+  });
 });
 
 describe("the person read (#1430)", () => {

@@ -1174,6 +1174,44 @@ describe("the people list and person page", () => {
     expect(called.rows.map((row) => row.session_id)).toEqual(["c1"]);
   });
 
+  it("bases recent status on turns and tool calls inside the 14-day window, and deduplicates cross-midnight hit_days", async () => {
+    const orgId = newOrg();
+    const send = async (person: string, events: TelemetryEvent[]) => {
+      const result = await storeOf(orgId).ingest(source(orgId, person), events);
+      if ("refused" in result) throw new Error("refused");
+    };
+    await send("user_long_session", [
+      ev("session.started", "2026-11-20T10:00:00.000Z", { session_id: "long_1", harness: "claude" }),
+      turn(at("12-30"), "long_1", "claude", { tokens: { output: 50 } }),
+    ]);
+    await send("user_future_turn", [
+      ev("session.started", at("12-25"), { session_id: "fut_1", harness: "claude" }),
+      turn("2027-01-05T10:00:00.000Z", "fut_1", "claude", { tokens: { output: 50 } }),
+    ]);
+    await send("user_tool_only", [
+      ev("session.started", "2026-11-20T10:00:00.000Z", { session_id: "tool_1", harness: "claude" }),
+      ev("tool.completed", at("12-29"), { session_id: "tool_1", harness: "claude", tool: { name: "Bash", kind: "builtin" } }),
+    ]);
+    await send("user_midnight", [
+      ev("quota.reading", at("12-20", "23:50:00"), { harness: "claude", quota: { window: "5h", used_percent: 100, resets_at: at("12-21", "02:00:00") } }),
+      ev("quota.reading", at("12-21", "00:10:00"), { harness: "claude", quota: { window: "5h", used_percent: 100, resets_at: at("12-21", "02:00:00") } }),
+    ]);
+    const rows = await rosterOf(orgId, null, ["user_long_session", "user_future_turn", "user_tool_only"]);
+    expect(rows.get("user_long_session")).toMatchObject({ recent: true, recent_session: true });
+    expect(rows.get("user_future_turn")).toMatchObject({ recent: true, recent_session: false });
+    expect(rows.get("user_tool_only")).toMatchObject({ recent: true, recent_session: false });
+
+    const view = await storeOf(orgId).person(orgId, RANGE, "user_midnight");
+    if ("refused" in view) throw new Error("refused");
+    expect(view.pressure).toEqual([
+      expect.objectContaining({
+        harness: "claude",
+        five_hour_hits: 1,
+        hit_days: [{ day: "2026-12-20", hits: 1 }],
+      }),
+    ]);
+  });
+
   it("reads the page of a person with 50,000 turns in under a second", async () => {
     const orgId = newOrg();
     const heavy = "user_heavy";
