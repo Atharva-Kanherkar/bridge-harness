@@ -14,6 +14,7 @@ pub mod drawing;
 mod drawing_check;
 mod drawing_layout;
 pub mod doc;
+pub mod publish;
 #[cfg(test)]
 mod evals;
 pub mod guards;

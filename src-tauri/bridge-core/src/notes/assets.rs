@@ -94,7 +94,7 @@ impl NotesService {
         Ok(NoteAssetData { path: path.to_owned(), mime, data: base64::engine::general_purpose::STANDARD.encode(bytes) })
     }
 
-    fn asset_bytes(&self, path: &str) -> Result<Option<(String, Vec<u8>)>, BridgeError> {
+    pub(crate) fn asset_bytes(&self, path: &str) -> Result<Option<(String, Vec<u8>)>, BridgeError> {
         let (hash, _) = parse_path(path).ok_or_else(|| invalid(format!("{path} is not an asset path")))?;
         self.with_db(|db| {
             Ok(db

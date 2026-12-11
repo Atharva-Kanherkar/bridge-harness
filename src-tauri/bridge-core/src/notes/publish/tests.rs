@@ -1,0 +1,168 @@
+use base64::Engine;
+use serde_json::json;
+
+use super::*;
+use crate::notes::doc::{ViewDef, ViewPropertyDef, ViewType};
+use crate::notes::service::tests::service;
+use crate::notes::service::{CreatePage, NewOption, NewProperty, SchemaOp, UpdateNote, PERSON};
+
+const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
+
+fn none(_: &str) -> Option<String> {
+    None
+}
+
+fn bundle_json(bundle: &Bundle) -> Value {
+    serde_json::from_slice(&bundle.bytes).unwrap()
+}
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    bytes.extend(width.to_be_bytes());
+    bytes.extend(height.to_be_bytes());
+    bytes.extend([8, 6, 0, 0, 0]);
+    bytes
+}
+
+/// A database with a column the view hides, a relation, and rows its filter
+/// keeps out.
+fn database(notes: &NotesService) -> (String, String, String) {
+    let library = notes.create(CreatePage { title: Some("Library".into()), kind: Some("database".into()), ..Default::default() }, PERSON).unwrap().id;
+    let shelf = notes.create(CreatePage { title: Some("Private shelf".into()), parent_id: Some(library.clone()), ..Default::default() }, PERSON).unwrap().id;
+    let db = notes.create(CreatePage { title: Some("Roadmap".into()), kind: Some("database".into()), ..Default::default() }, PERSON).unwrap().id;
+    let add = |name: &str, kind: &str, options: &[&str], relation: Option<String>| {
+        SchemaOp::Add(NewProperty { name: name.into(), kind: kind.into(), options: options.iter().map(|name| NewOption { name: (*name).into(), ..Default::default() }).collect(), relation, date_format: None })
+    };
+    let added = notes.update_schema(&db, &[add("Stage", "select", &["Ship", "Idea"], None), add("Secret", "text", &[], None), add("Shelf", "relation", &[], Some(library.clone()))], PERSON).unwrap();
+    let id = |name: &str| added.added.iter().find(|(_, added)| added == name).unwrap().0.clone();
+    let (stage, secret, relation) = (id("Stage"), id("Secret"), id("Shelf"));
+    let doc = notes.database(&db).unwrap();
+    let option = |name: &str| doc.schema[&stage].options.iter().find(|option| option.name == name).unwrap().id.clone();
+    for (title, stage_name) in [("Launch", "Ship"), ("Moonshot", "Idea"), ("Docs", "Ship")] {
+        let row = notes.create(CreatePage { title: Some(title.into()), parent_id: Some(db.clone()), ..Default::default() }, PERSON).unwrap().id;
+        notes
+            .set_values(&row, &[(stage.clone(), Some(json!(option(stage_name)))), (secret.clone(), Some(json!(format!("secret-{title}")))), (relation.clone(), Some(json!([shelf.clone()])))], PERSON)
+            .unwrap();
+    }
+    let view = notes
+        .put_view(
+            &db,
+            None,
+            ViewDef {
+                name: "Shipping".into(),
+                kind: ViewType::Table,
+                order: 0,
+                filter: Some(json!({"property": stage, "op": "is", "value": option("Ship")})),
+                sorts: vec![],
+                group_by: None,
+                date_property: None,
+                properties: vec![
+                    ViewPropertyDef { id: stage.clone(), visible: true, width: None },
+                    ViewPropertyDef { id: secret.clone(), visible: false, width: None },
+                    ViewPropertyDef { id: relation.clone(), visible: true, width: None },
+                ],
+            },
+            PERSON,
+        )
+        .unwrap();
+    (db, view, shelf)
+}
+
+#[test]
+fn the_same_page_always_builds_the_same_bytes() {
+    let (_dir, notes) = service();
+    let part = notes.put_asset_part(None, &B64.encode(png(800, 600))).unwrap();
+    let image = notes.finish_asset(&part.upload_id, "image/png").unwrap();
+    let (db, view, _) = database(&notes);
+    let other = notes.create(CreatePage { title: Some("Unshared".into()), ..Default::default() }, PERSON).unwrap().id;
+    let body = format!(
+        "Intro with $x^2$ math.\n\n![chart]({path})\n\n<page url=\"bridge://p/{other}\">Unshared</page>\n\n```mermaid\ngraph TD; A-->B\n```\n\n```diagram\n{{}}\n```\n\n```excalidraw\n{{\"type\":\"excalidraw\",\"elements\":[]}}\n```\n\n<database url=\"bridge://p/{db}\" view=\"{view}\">Roadmap</database>\n",
+        path = image.path
+    );
+    let page = notes.create(CreatePage { title: Some("Launch plan".into()), content: Some(body), workspace_id: Some("ws-known".into()), ..Default::default() }, PERSON).unwrap().id;
+    notes.update(UpdateNote { id: page.clone(), add_session_id: Some("chat-secret-42".into()), ..Default::default() }, PERSON).unwrap();
+    let first = build(&notes, &page, &none).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let second = build(&notes, &page, &none).unwrap();
+    assert_eq!(first.sha256, second.sha256);
+    assert_eq!(first.bytes, second.bytes);
+    assert_eq!(first.sha256, format!("{:x}", Sha256::digest(&first.bytes)));
+    let value = bundle_json(&first);
+    assert_eq!(canonical(&value).as_bytes(), first.bytes.as_slice(), "already canonical");
+    assert_eq!(value["features"], json!(["database", "diagram", "drawing", "math", "mermaid"]));
+    assert_eq!(value["images"][0]["width"], json!(800));
+    assert_eq!(value["images"][0]["sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(first.images.len(), 1);
+    assert_eq!((first.title.as_str(), first.summary.as_str()), ("Launch plan", "Intro with $x^2$ math."));
+    let text = String::from_utf8(first.bytes.clone()).unwrap();
+    for leaked in ["ws-known", "chat-secret-42", "bridge://p/", other.as_str(), "secret-Launch", "Moonshot", "Private shelf"] {
+        assert!(!text.contains(leaked), "{leaked} reached the bundle");
+    }
+    assert!(text.contains("Unshared"), "the link keeps its words");
+}
+
+#[test]
+fn an_embedded_database_keeps_its_view_only() {
+    let (_dir, notes) = service();
+    let (db, view, _) = database(&notes);
+    let page = notes.create(CreatePage { title: Some("Plan".into()), content: Some(format!("<database url=\"bridge://p/{db}\" view=\"{view}\">Roadmap</database>")), ..Default::default() }, PERSON).unwrap().id;
+    let bundle = build(&notes, &page, &none).unwrap();
+    let value = bundle_json(&bundle);
+    let database = &value["databases"][0];
+    assert_eq!(database["blockId"], json!("db-1"));
+    assert_eq!(database["viewKind"], json!("table"));
+    assert_eq!(database["totalRows"], json!(2));
+    let columns: Vec<&str> = database["columns"].as_array().unwrap().iter().map(|column| column["name"].as_str().unwrap()).collect();
+    assert_eq!(columns, ["Stage", "Shelf"], "the hidden column is left out");
+    let rows = database["rows"].as_array().unwrap();
+    let mut titles: Vec<&str> = rows.iter().map(|row| row["title"].as_str().unwrap()).collect();
+    titles.sort_unstable();
+    assert_eq!(titles, ["Docs", "Launch"]);
+    for row in rows {
+        let cells = row["cells"].as_object().unwrap();
+        assert_eq!(cells.values().cloned().collect::<Vec<_>>(), vec![json!("Ship")], "select shows its name; the relation is dropped");
+    }
+    assert!(value["markdown"].as_str().unwrap().contains("<database block=\"db-1\">Roadmap</database>"));
+    assert!(bundle.truncated.is_empty());
+}
+
+#[test]
+fn links_to_published_pages_stay_links() {
+    let published = |id: &str| (id == "target-1").then(|| "art_0123456789abcdefABCDEFgh".to_owned());
+    let (text, embeds) = scrub("See <page url=\"bridge://p/target-1\">Plan</page>, <page url=\"bridge://p/other\">Other &amp; co</page>, [[Wiki|alias]], [[Plain]], [x](bridge://p/zz) and <chat session=\"s-9\">the chat</chat><chat id=\"s\"/>", &published);
+    assert_eq!(text, "See <page url=\"bridge://a/art_0123456789abcdefABCDEFgh\">Plan</page>, Other &amp; co, alias, Plain, x and the chat");
+    assert!(embeds.is_empty());
+}
+
+#[test]
+fn summary_and_title_are_plain_and_short() {
+    assert_eq!(summary("# Title\n\n```js\ncode\n```\n\n> **Bold** [link](https://x.dev) and `code`\n"), "Bold link and code");
+    assert_eq!(summary(&"word ".repeat(100)).chars().count(), MAX_SUMMARY_CHARS);
+    assert_eq!(plain_title("  a\u{0007}b\n c "), "a b c");
+    assert_eq!(plain_title(""), "Untitled");
+    assert_eq!(plain_title(&"x".repeat(300)).chars().count(), MAX_TITLE_CHARS);
+}
+
+#[test]
+fn canonical_json_sorts_keys_at_every_level() {
+    assert_eq!(canonical(&json!({"b": 1, "a": {"d": [3, {"z": 1, "y": "é\n"}], "c": null}})), r#"{"a":{"c":null,"d":[3,{"y":"é\n","z":1}]},"b":1}"#);
+}
+
+#[test]
+fn image_dimensions_come_from_headers() {
+    assert_eq!(dimensions(&png(3, 7)), Some((3, 7)));
+    assert_eq!(dimensions(b"GIF89a\x05\x00\x09\x00"), Some((5, 9)));
+    let jpeg = [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x20, 0x00, 0x40, 0x03, 0, 0, 0, 0];
+    assert_eq!(dimensions(&jpeg), Some((64, 32)));
+    let mut webp = b"RIFF\0\0\0\0WEBPVP8X\0\0\0\0\0\0\0\0".to_vec();
+    webp.extend([9, 0, 0, 4, 0, 0]);
+    assert_eq!(dimensions(&webp), Some((10, 5)));
+    assert_eq!(dimensions(b"nothing"), None);
+}
+
+#[test]
+fn a_bundle_too_large_is_refused_in_plain_words() {
+    assert!(fits(MAX_BUNDLE_BYTES).is_ok());
+    let error = fits(MAX_BUNDLE_BYTES + 1).unwrap_err().to_string();
+    assert!(error.contains("too large to publish (11 MB; the limit is 10 MB)"), "{error}");
+}

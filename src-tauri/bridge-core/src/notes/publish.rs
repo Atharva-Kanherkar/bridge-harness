@@ -1,0 +1,394 @@
+//! A page frozen for publishing: the canonical bundle a version is (A2,
+//! `docs/artifacts.md`). Built here from `notes.db` alone, so a headless
+//! `bridged` agent publishes the same bytes the app does.
+//!
+//! The bundle is canonical JSON (keys sorted at every level, no whitespace)
+//! of `{schema: 1, title, markdown, features, databases, apps, images}`, so
+//! the same page always hashes the same. Nothing time- or author-dependent
+//! goes in; those live on the version record.
+//!
+//! What is left out on the way: links to other pages become their plain
+//! text (or a `bridge://a/<id>` link when the target is itself published by
+//! the same owner), a chat embed keeps only its text, an embedded database
+//! keeps only its view's visible columns and matching rows (at most
+//! [`MAX_ROWS`] and [`MAX_DATABASE_BYTES`]), and relation cells, which name
+//! other pages, are dropped. The project and chats a page is linked to
+//! locally never were in its Markdown.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+
+use regex::Regex;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+use super::doc::PropertyType;
+use super::query::QuerySpec;
+use super::service::NotesService;
+use crate::BridgeError;
+
+pub const SCHEMA: u64 = 1;
+/// A bundle larger than this is refused before anything is uploaded.
+pub const MAX_BUNDLE_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_ROWS: usize = 1000;
+pub const MAX_DATABASE_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_TITLE_CHARS: usize = 120;
+pub const MAX_SUMMARY_CHARS: usize = 200;
+
+/// One image the bundle shows, with its bytes for upload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleImage {
+    pub short_hash: String,
+    pub sha256: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+/// A built bundle and what publishing it needs.
+#[derive(Debug, Clone)]
+pub struct Bundle {
+    pub bytes: Vec<u8>,
+    pub sha256: String,
+    pub title: String,
+    pub summary: String,
+    pub images: Vec<BundleImage>,
+    /// Embedded databases cut at the row or size limit, by title.
+    pub truncated: Vec<String>,
+}
+
+/// Build the bundle for `page_id`. `published_link` answers the artifact id
+/// of another page when a link to it may stay a link.
+pub fn build(notes: &NotesService, page_id: &str, published_link: &dyn Fn(&str) -> Option<String>) -> Result<Bundle, BridgeError> {
+    let page = notes.read(page_id)?;
+    let title = plain_title(page.note.title.as_deref().unwrap_or_default());
+    let (markdown, embeds) = scrub(&page.markdown, published_link);
+    let mut databases = Vec::new();
+    let mut truncated = Vec::new();
+    for (index, embed) in embeds.iter().enumerate() {
+        let (database, cut) = database_view(notes, &format!("db-{}", index + 1), embed)?;
+        if cut {
+            truncated.push(embed.title.clone());
+        }
+        databases.push(database);
+    }
+    let mut images = Vec::new();
+    for (short_hash, ext) in crate::cloud_sync::notes::asset_refs(&markdown) {
+        let Some((mime, bytes)) = notes.asset_bytes(&format!("assets/{short_hash}.{ext}"))? else { continue };
+        let sha256 = format!("{:x}", Sha256::digest(&bytes));
+        images.push(BundleImage { short_hash, sha256, mime, bytes });
+    }
+    images.sort_by(|a, b| a.sha256.cmp(&b.sha256));
+    images.dedup_by(|a, b| a.sha256 == b.sha256);
+    let image_values: Vec<Value> = images
+        .iter()
+        .map(|image| {
+            let (width, height) = dimensions(&image.bytes).map_or((Value::Null, Value::Null), |(w, h)| (json!(w), json!(h)));
+            json!({"shortHash": image.short_hash, "sha256": image.sha256, "mime": image.mime, "sizeBytes": image.bytes.len(), "width": width, "height": height})
+        })
+        .collect();
+    let bundle = json!({
+        "schema": SCHEMA,
+        "title": title,
+        "markdown": markdown,
+        "features": features(&markdown, !databases.is_empty()),
+        "databases": databases,
+        "apps": [],
+        "images": image_values,
+    });
+    let bytes = canonical(&bundle).into_bytes();
+    fits(bytes.len())?;
+    let summary = summary(&markdown);
+    Ok(Bundle { sha256: format!("{:x}", Sha256::digest(&bytes)), bytes, title, summary, images, truncated })
+}
+
+/// Refuse a bundle over [`MAX_BUNDLE_BYTES`] before anything is uploaded.
+pub fn fits(size: usize) -> Result<(), BridgeError> {
+    if size <= MAX_BUNDLE_BYTES {
+        return Ok(());
+    }
+    Err(BridgeError::Invalid(format!(
+        "This page is too large to publish ({} MB; the limit is {} MB). Move some drawings or tables to their own pages.",
+        size.div_ceil(1024 * 1024),
+        MAX_BUNDLE_BYTES / (1024 * 1024)
+    )))
+}
+
+// ---------------------------------------------------------------- canonical JSON
+
+/// Keys sorted at every level, no whitespace, strings escaped as JSON does.
+pub fn canonical(value: &Value) -> String {
+    let mut out = String::new();
+    write_canonical(value, &mut out);
+    out
+}
+
+fn write_canonical(value: &Value, out: &mut String) {
+    match value {
+        Value::Object(map) => {
+            out.push('{');
+            let sorted: BTreeMap<&String, &Value> = map.iter().collect();
+            for (index, (key, value)) in sorted.into_iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String(key.clone()).to_string());
+                out.push(':');
+                write_canonical(value, out);
+            }
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_canonical(item, out);
+            }
+            out.push(']');
+        }
+        other => out.push_str(&other.to_string()),
+    }
+}
+
+// ---------------------------------------------------------------- text
+
+fn without_controls(text: &str) -> String {
+    text.chars().map(|ch| if ch.is_control() { ' ' } else { ch }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let cut: String = text.chars().take(max - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
+pub fn plain_title(title: &str) -> String {
+    let title = without_controls(title);
+    truncate(if title.is_empty() { "Untitled" } else { &title }, MAX_TITLE_CHARS)
+}
+
+#[expect(clippy::expect_used, reason = "every pattern is a literal in this file, and a bad one fails its tests")]
+fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
+    cell.get_or_init(|| Regex::new(pattern).expect("publish patterns compile"))
+}
+
+/// The first line of prose, Markdown marks taken out.
+pub fn summary(markdown: &str) -> String {
+    static LINK: OnceLock<Regex> = OnceLock::new();
+    static MARKS: OnceLock<Regex> = OnceLock::new();
+    static TAGS: OnceLock<Regex> = OnceLock::new();
+    let mut fence: Option<&str> = None;
+    for line in markdown.lines() {
+        let trimmed = line.trim();
+        if let Some(marker) = fence {
+            if trimmed.starts_with(marker) {
+                fence = None;
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fence = Some(&trimmed[..3]);
+            continue;
+        }
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("$$") || trimmed.starts_with('|') || trimmed.starts_with("<database") || trimmed.starts_with("---") {
+            continue;
+        }
+        let text = trimmed.trim_start_matches(['>', '-', '*', '+', ' ']).trim_start_matches("[ ] ").trim_start_matches("[x] ");
+        let text = regex(&LINK, r"!?\[([^\]]*)\]\([^)]*\)").replace_all(text, "$1");
+        let text = regex(&TAGS, r"</?[a-zA-Z][^>]*>").replace_all(&text, "");
+        let text = regex(&MARKS, r"[*_`~]|\\").replace_all(&text, "");
+        let text = without_controls(&text);
+        if !text.is_empty() {
+            return truncate(&text, MAX_SUMMARY_CHARS);
+        }
+    }
+    String::new()
+}
+
+// ---------------------------------------------------------------- links and embeds
+
+/// A `<database>` block, in page order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Embed {
+    pub database_id: String,
+    pub view_id: Option<String>,
+    pub title: String,
+}
+
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+}
+
+/// The Markdown as published: page links resolved or made plain text, chat
+/// embeds reduced to their text, database blocks renamed to their bundle
+/// block, and any other `bridge://p/` address dropped.
+pub fn scrub(markdown: &str, published_link: &dyn Fn(&str) -> Option<String>) -> (String, Vec<Embed>) {
+    static DATABASE: OnceLock<Regex> = OnceLock::new();
+    static PAGE: OnceLock<Regex> = OnceLock::new();
+    static WIKI: OnceLock<Regex> = OnceLock::new();
+    static CHAT: OnceLock<Regex> = OnceLock::new();
+    static CHAT_EMPTY: OnceLock<Regex> = OnceLock::new();
+    static MD_LINK: OnceLock<Regex> = OnceLock::new();
+    static BARE: OnceLock<Regex> = OnceLock::new();
+    let mut embeds = Vec::new();
+    let text = regex(&DATABASE, r#"(?m)^( {0,3})<database url="bridge://p/([^"\s]+)"(?: view="([^"\s]+)")?>([^<\n]*)</database>"#).replace_all(markdown, |captures: &regex::Captures<'_>| {
+        embeds.push(Embed { database_id: captures[2].to_owned(), view_id: captures.get(3).map(|view| view.as_str().to_owned()), title: unescape(&captures[4]) });
+        format!("{}<database block=\"db-{}\">{}</database>", &captures[1], embeds.len(), &captures[4])
+    });
+    let text = regex(&PAGE, r#"<page\s+url="bridge://p/([^"<>\s]+)"\s*>([^\r\n]*?)</page>"#).replace_all(&text, |captures: &regex::Captures<'_>| match published_link(&captures[1]) {
+        Some(artifact) => format!("<page url=\"bridge://a/{artifact}\">{}</page>", &captures[2]),
+        None => captures[2].to_owned(),
+    });
+    let text = regex(&WIKI, r"\[\[([^\]\r\n|]+)(?:\|([^\]\r\n]+))?\]\]").replace_all(&text, |captures: &regex::Captures<'_>| captures.get(2).or_else(|| captures.get(1)).map_or("", |found| found.as_str().trim()).to_owned());
+    let text = regex(&CHAT, r"(?s)<chat\b[^>]*>(.*?)</chat>").replace_all(&text, "$1");
+    let text = regex(&CHAT_EMPTY, r"<chat\b[^>]*/>").replace_all(&text, "");
+    let text = regex(&MD_LINK, r"\[([^\]]*)\]\(bridge://p/[^)\s]*\)").replace_all(&text, "$1");
+    let text = regex(&BARE, r"bridge://p/[A-Za-z0-9_-]+").replace_all(&text, "");
+    (text.into_owned(), embeds)
+}
+
+/// The block kinds a page uses, for a viewer to load only what it needs.
+pub fn features(markdown: &str, databases: bool) -> Vec<&'static str> {
+    static FENCE: OnceLock<Regex> = OnceLock::new();
+    static MATH: OnceLock<Regex> = OnceLock::new();
+    let mut found = BTreeSet::new();
+    if databases {
+        found.insert("database");
+    }
+    for captures in regex(&FENCE, r"(?m)^ {0,3}(?:`{3,}|~{3,})\s*([A-Za-z0-9_-]+)").captures_iter(markdown) {
+        match captures[1].to_ascii_lowercase().as_str() {
+            "diagram" => found.insert("diagram"),
+            "excalidraw" => found.insert("drawing"),
+            "html" => found.insert("html"),
+            "mermaid" => found.insert("mermaid"),
+            "app" => found.insert("app"),
+            "math" | "latex" | "katex" => found.insert("math"),
+            _ => false,
+        };
+    }
+    if markdown.contains("$$") || regex(&MATH, r"(?:^|[^\\$\w])\$[^\s$](?:[^$\n]*[^\s$\\])?\$(?:[^\d]|$)").is_match(markdown) {
+        found.insert("math");
+    }
+    found.into_iter().collect()
+}
+
+// ---------------------------------------------------------------- databases
+
+fn display(kind: PropertyType, def: &super::doc::PropertyDef, value: &Value) -> Option<Value> {
+    let option_name = |id: &str| def.option(id).map_or_else(|| id.to_owned(), |option| option.name.clone());
+    Some(match (kind, value) {
+        (PropertyType::Relation, _) => return None,
+        (PropertyType::Select | PropertyType::Status, Value::String(id)) => Value::String(option_name(id)),
+        (PropertyType::MultiSelect, Value::Array(ids)) => Value::Array(ids.iter().filter_map(Value::as_str).map(|id| Value::String(option_name(id))).collect()),
+        (_, other) => other.clone(),
+    })
+}
+
+/// One embedded database as its view shows it: the view's filter and sort,
+/// its visible columns only, and at most [`MAX_ROWS`] rows and
+/// [`MAX_DATABASE_BYTES`]. Answers whether it was cut.
+fn database_view(notes: &NotesService, block_id: &str, embed: &Embed) -> Result<(Value, bool), BridgeError> {
+    let Ok(database) = notes.database(&embed.database_id) else {
+        // Gone or not a database: the block shows its title only.
+        return Ok((json!({"blockId": block_id, "databaseId": embed.database_id, "viewId": null, "viewKind": "table", "title": embed.title, "columns": [], "rows": [], "truncated": false, "totalRows": 0}), false));
+    };
+    let mut views: Vec<(&String, &super::doc::ViewDef)> = database.views.iter().collect();
+    views.sort_by_key(|(id, view)| (view.order, id.as_str()));
+    let chosen = embed.view_id.as_ref().and_then(|wanted| views.iter().find(|(id, _)| *id == wanted)).or_else(|| views.first()).copied();
+    let ordered = database.ordered();
+    let visible: Vec<(&String, &super::doc::PropertyDef)> = match chosen {
+        Some((_, view)) if !view.properties.is_empty() => view
+            .properties
+            .iter()
+            .filter(|property| property.visible)
+            .filter_map(|property| ordered.iter().find(|(id, _)| **id == property.id).copied())
+            .collect(),
+        _ => ordered.clone(),
+    };
+    let result = notes.query_database(&embed.database_id, &QuerySpec { view_id: chosen.map(|(id, _)| id.clone()), limit: Some(MAX_ROWS), ..QuerySpec::default() })?;
+    let mut rows = Vec::new();
+    let mut size = 0usize;
+    let mut cut = result.total > MAX_ROWS;
+    for row in &result.rows {
+        let mut cells = Map::new();
+        for (id, def) in &visible {
+            if let Some(value) = row.values.get(*id).and_then(|value| display(def.kind, def, value)) {
+                cells.insert((*id).clone(), value);
+            }
+        }
+        let value = json!({"id": row.note.id, "title": plain_title(row.note.title.as_deref().unwrap_or_default()), "cells": cells});
+        size += canonical(&value).len();
+        if size > MAX_DATABASE_BYTES || rows.len() >= MAX_ROWS {
+            cut = true;
+            break;
+        }
+        rows.push(value);
+    }
+    let columns: Vec<Value> = visible.iter().map(|(id, def)| json!({"id": id, "name": def.name, "type": def.kind.as_str()})).collect();
+    let title = plain_title(if embed.title.trim().is_empty() { notes.read(&embed.database_id).ok().and_then(|page| page.note.title).unwrap_or_default() } else { embed.title.clone() }.as_str());
+    Ok((
+        json!({
+            "blockId": block_id,
+            "databaseId": embed.database_id,
+            "viewId": chosen.map(|(id, _)| id.clone()),
+            "viewKind": chosen.map_or("table", |(_, view)| view.kind.as_str()),
+            "title": title,
+            "columns": columns,
+            "rows": rows,
+            "truncated": cut,
+            "totalRows": result.total,
+        }),
+        cut,
+    ))
+}
+
+// ---------------------------------------------------------------- images
+
+/// Width and height from a PNG, GIF, JPEG or WebP header.
+pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let be16 = |at: usize| bytes.get(at..at + 2).map(|b| u32::from(u16::from_be_bytes([b[0], b[1]])));
+    let le16 = |at: usize| bytes.get(at..at + 2).map(|b| u32::from(u16::from_le_bytes([b[0], b[1]])));
+    let le24 = |at: usize| bytes.get(at..at + 3).map(|b| u32::from(b[0]) | u32::from(b[1]) << 8 | u32::from(b[2]) << 16);
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let w = bytes.get(16..20)?;
+        let h = bytes.get(20..24)?;
+        return Some((u32::from_be_bytes([w[0], w[1], w[2], w[3]]), u32::from_be_bytes([h[0], h[1], h[2], h[3]])));
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some((le16(6)?, le16(8)?));
+    }
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        return match bytes.get(12..16)? {
+            b"VP8X" => Some((le24(24)? + 1, le24(27)? + 1)),
+            b"VP8 " => Some((le16(26)? & 0x3fff, le16(28)? & 0x3fff)),
+            b"VP8L" => {
+                let b = bytes.get(21..25)?;
+                let bits = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                Some(((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1))
+            }
+            _ => None,
+        };
+    }
+    if bytes.starts_with(&[0xff, 0xd8]) {
+        let mut at = 2;
+        while at + 9 < bytes.len() {
+            if bytes[at] != 0xff {
+                return None;
+            }
+            let marker = bytes[at + 1];
+            let length = be16(at + 2)? as usize;
+            if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
+                return Some((be16(at + 7)?, be16(at + 5)?));
+            }
+            at += 2 + length;
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+#[path = "publish/tests.rs"]
+mod tests;

@@ -1,0 +1,471 @@
+//! Publishing a page and its versions (artifacts A2, `docs/artifacts.md`):
+//! the `artifacts/*` methods a person or a headless agent calls, over Bridge
+//! Cloud's `/v1/pages/:id/artifact` and `/v1/artifacts/*` routes.
+//!
+//! Publishing pushes the page first, so the version's room seq is one the
+//! cloud has, then uploads the bundle's images, the bundle, and moves the
+//! link: compare-and-set for a person's publish, forward-only for an
+//! automatic one (`baseRoomSeq`). Nothing here reads the bundle back except
+//! restore.
+
+use std::sync::Arc;
+
+use bridge_protocol::messages as wire;
+use reqwest::Method;
+use rusqlite::{params, OptionalExtension};
+use serde_json::{json, Value};
+
+use super::client::{CallError, Refusal};
+use super::config::Config;
+use super::engine::{PassError, Session};
+use super::notes::{self as page_sync, SpaceTarget};
+use super::worker::AccountAuth;
+use crate::artifacts::{ArtifactError, Result};
+use crate::notes::publish;
+use crate::notes::service::{EditPage, NotesService, UpdateNote, PERSON};
+use crate::runtime::BridgeCore;
+use crate::BridgeError;
+
+const NOT_SET_UP: &str = "Bridge Cloud is not set up in this version of Bridge, so pages cannot be published.";
+const SIGN_IN: &str = "Sign in to Bridge to publish and share pages.";
+const NO_IMAGES: &str = "This Bridge Cloud cannot store images yet, so a page with images cannot be published.";
+const IN_USE: &str = "The version the link shows, or a pinned one, cannot be deleted. Publish or restore another version first.";
+
+fn invalid(message: impl Into<String>) -> ArtifactError {
+    ArtifactError::Runtime(BridgeError::Invalid(message.into()))
+}
+
+fn call_error(error: CallError) -> ArtifactError {
+    match PassError::from(error) {
+        PassError::PersonChanged => invalid("Someone else signed in to Bridge, so nothing was changed."),
+        other => invalid(other.message()),
+    }
+}
+
+/// A refused request in the protocol's terms. `current_rev` is what a
+/// conflict reports as the artifact's revision.
+pub(crate) fn refused(refusal: &Refusal, current_rev: u64) -> ArtifactError {
+    match (refusal.status, refusal.code.as_str()) {
+        (403, "takedown_active") => ArtifactError::TakedownActive { reason: String::new() },
+        (403, code) if code.starts_with("policy_") => ArtifactError::PolicyRefused { reason: code.to_owned() },
+        (409, "version_conflict") => ArtifactError::Stale { current_rev },
+        (409, "version_in_use") => invalid(IN_USE),
+        (409, "images_not_committed") => invalid("An image of this page did not finish uploading. Publish again."),
+        (404, _) => invalid("Bridge Cloud has no such shared page, or you cannot change it."),
+        (status, code) => invalid(format!("Bridge Cloud refused this (error {status}, {code}).")),
+    }
+}
+
+/// The cloud's snake_case keys in the protocol's camelCase. Values are left
+/// alone: the protocol's enums are snake_case on both sides.
+pub(crate) fn camel_keys(value: Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| {
+                    let mut out = String::with_capacity(key.len());
+                    let mut upper = false;
+                    for ch in key.chars() {
+                        if ch == '_' {
+                            upper = true;
+                        } else if upper {
+                            out.extend(ch.to_uppercase());
+                            upper = false;
+                        } else {
+                            out.push(ch);
+                        }
+                    }
+                    (out, camel_keys(value))
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(camel_keys).collect()),
+        other => other,
+    }
+}
+
+fn parse<T: serde::de::DeserializeOwned>(value: Option<&Value>) -> Result<T> {
+    let value = value.cloned().ok_or_else(|| call_error(CallError::Malformed))?;
+    serde_json::from_value(camel_keys(value)).map_err(|_| call_error(CallError::Malformed))
+}
+
+/// Percent-encode a header value, as the cloud decodes it.
+pub(crate) fn header_value(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~ ".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out.replace(' ', "%20")
+}
+
+struct Cloud<'a> {
+    session: Session<'a>,
+}
+
+impl Cloud<'_> {
+    fn json(&mut self, method: Method, path: &str, body: Option<Value>) -> Result<std::result::Result<Value, Refusal>> {
+        self.session.call(|client, token, device| client.json_call(method.clone(), path, token, device, body.as_ref())).map_err(call_error)
+    }
+
+    /// A JSON call that must succeed; a refusal maps to its protocol error.
+    fn expect(&mut self, method: Method, path: &str, body: Option<Value>, current_rev: u64) -> Result<Value> {
+        self.json(method, path, body)?.map_err(|refusal| refused(&refusal, current_rev))
+    }
+
+    fn artifact(&mut self, artifact_id: &str) -> Result<wire::Artifact> {
+        let answer = self.expect(Method::GET, &format!("/v1/artifacts/{}", segment(artifact_id)?), None, 0)?;
+        parse(answer.get("artifact"))
+    }
+}
+
+fn segment(id: &str) -> Result<&str> {
+    if !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        Ok(id)
+    } else {
+        Err(invalid(format!("{id:?} is not an artifact or page id")))
+    }
+}
+
+fn open(core: &Arc<BridgeCore>) -> Result<(Config, AccountAuth)> {
+    let config = Config::resolve().ok_or_else(|| invalid(NOT_SET_UP))?;
+    Ok((config, AccountAuth(core.clone())))
+}
+
+fn session<'a>(core: &'a BridgeCore, config: &Config, auth: &'a AccountAuth) -> Result<Cloud<'a>> {
+    match Session::open(core, config, auth) {
+        Ok(session) => Ok(Cloud { session }),
+        Err(PassError::PersonChanged) => Err(invalid(SIGN_IN)),
+        Err(error) => Err(invalid(error.message())),
+    }
+}
+
+fn changed(core: &BridgeCore, artifact: &wire::Artifact, reason: wire::ArtifactChangeReason) {
+    core.events.publish(crate::events::CoreEvent::ArtifactsChanged(wire::ArtifactsChanged { artifact_id: artifact.id.clone(), page_id: artifact.page_id.clone(), reason }));
+}
+
+/// The space a page is in and the owner it syncs with, binding the personal
+/// space to the person's own owner if notes sync never ran.
+fn page_target(notes: &NotesService, cloud: &mut Cloud<'_>, page_id: &str) -> Result<SpaceTarget> {
+    let space: Option<(String, Option<String>, String)> = notes.with_db(|db| {
+        Ok(db
+            .query_row(
+                "SELECT s.id, s.owner_id, s.kind FROM pages p JOIN spaces s ON s.id = p.space_id WHERE p.id=?1",
+                params![page_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?)
+    })?;
+    let Some((space, owner_id, kind)) = space else { return Err(invalid("There is no such page in Notes.")) };
+    if let Some(owner_id) = owner_id {
+        return Ok(SpaceTarget { space, owner_id });
+    }
+    if kind != "personal" {
+        return Err(invalid("This space does not sync with Bridge Cloud, so its pages cannot be published."));
+    }
+    let me = cloud.session.me().map_err(|error| invalid(error.message()))?;
+    let person = me.owners.iter().find(|owner| owner.kind == "person").ok_or_else(|| invalid(SIGN_IN))?;
+    notes.bind_space_owner(&space, &person.id, "person").map_err(|_| invalid("Your notes on this Mac belong to another Bridge account."))?;
+    Ok(SpaceTarget { space, owner_id: person.id.clone() })
+}
+
+/// Push the page so the cloud has every change this Mac made to it. Answers
+/// the room seq the version is built from.
+fn push(notes: &NotesService, cloud: &mut Cloud<'_>, target: &SpaceTarget, page_id: &str) -> Result<u64> {
+    let report = page_sync::push_page(notes, &mut cloud.session, target, page_id).map_err(call_error)?;
+    if let Some((_, message)) = report.page_errors.iter().find(|(page, _)| page == page_id) {
+        return Err(invalid(message.clone()));
+    }
+    let seq: Option<i64> = notes.with_db(|db| Ok(db.query_row("SELECT pulled_seq FROM page_sync WHERE page_id=?1", params![page_id], |row| row.get(0)).optional()?))?;
+    match seq {
+        Some(seq) if seq > 0 => Ok(seq as u64),
+        _ => Err(invalid("This page has nothing in Bridge Cloud yet. Type something and publish again.")),
+    }
+}
+
+/// The artifact id of another page published by the same owner, so a link
+/// to it may stay a link.
+fn published_link<'a>(notes: &'a NotesService, owner_id: &str) -> impl Fn(&str) -> Option<String> + 'a {
+    let owner_id = owner_id.to_owned();
+    move |page_id| {
+        notes
+            .with_db(|db| {
+                Ok(db
+                    .query_row("SELECT artifact_id FROM page_sync WHERE page_id=?1 AND owner_id=?2 AND artifact_id IS NOT NULL", params![page_id, owner_id], |row| row.get(0))
+                    .optional()?)
+            })
+            .ok()
+            .flatten()
+    }
+}
+
+fn remember_artifact(notes: &NotesService, page_id: &str, artifact_id: Option<&str>) -> Result<()> {
+    notes.with_db(|db| {
+        db.execute("UPDATE page_sync SET artifact_id=?2 WHERE page_id=?1", params![page_id, artifact_id])?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+pub fn publish(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams) -> Result<wire::PublishArtifactResult> {
+    let (config, auth) = open(core)?;
+    let notes = core.notes.clone();
+    // One writer to the page's room at a time: a pass may be pushing it too.
+    let _exclusive = core.sync.exclusive();
+    let mut cloud = session(core, &config, &auth)?;
+    let page_id = segment(&params.page_id)?.to_owned();
+    let target = page_target(&notes, &mut cloud, &page_id)?;
+    let room_seq = push(&notes, &mut cloud, &target, &page_id)?;
+    let bundle = publish::build(&notes, &page_id, &published_link(&notes, &target.owner_id))?;
+    let answer = cloud.expect(Method::POST, &format!("/v1/pages/{page_id}/artifact"), Some(json!({})), 0)?;
+    let artifact: wire::Artifact = parse(answer.get("artifact"))?;
+    remember_artifact(&notes, &page_id, Some(&artifact.id))?;
+    if let Some(takedown) = &artifact.takedown {
+        return Err(ArtifactError::TakedownActive { reason: takedown.reason.clone() });
+    }
+    for image in &bundle.images {
+        if !page_sync::upload_image(&mut cloud.session, &page_id, &image.sha256, &image.mime, image.bytes.clone()).map_err(call_error)? {
+            return Err(invalid(NO_IMAGES));
+        }
+    }
+    let name = params.name.as_deref().map(str::trim).filter(|name| !name.is_empty());
+    let mut headers = vec![("x-bridge-room-seq", room_seq.to_string()), ("x-bridge-actor", PERSON.to_owned()), ("x-bridge-title", header_value(&bundle.title)), ("x-bridge-summary", header_value(&bundle.summary))];
+    if let Some(name) = name {
+        headers.push(("x-bridge-version-name", header_value(name)));
+    }
+    let path = format!("/v1/artifacts/{}/versions/{}", artifact.id, bundle.sha256);
+    let put = cloud
+        .session
+        .call(|client, token, device| client.bytes_call(Method::PUT, &path, token, device, &headers, bundle.bytes.clone()))
+        .map_err(call_error)?
+        .map_err(|refusal| refused(&refusal, artifact.current_version_room_seq))?;
+    let mut version: wire::ArtifactVersion = parse(put.get("version"))?;
+    if put.get("created") == Some(&Value::Bool(false)) && name.is_some() && version.name.as_deref() != name {
+        let renamed = cloud.expect(Method::PATCH, &path, Some(json!({ "name": name })), 0)?;
+        version = parse(renamed.get("version"))?;
+    }
+    let (outcome, artifact) = if artifact.current_version.as_deref() == Some(bundle.sha256.as_str()) {
+        (wire::ArtifactPublishOutcome::Unchanged, artifact)
+    } else {
+        let body = match params.base_room_seq {
+            Some(base) => json!({"hash": bundle.sha256, "mode": "auto", "base_room_seq": base}),
+            None => json!({"hash": bundle.sha256, "mode": "manual", "expected_current_version": artifact.current_version}),
+        };
+        let moved = cloud.expect(Method::POST, &format!("/v1/artifacts/{}/current", artifact.id), Some(body), artifact.current_version_room_seq)?;
+        let status = moved.get("status").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let artifact: wire::Artifact = parse(moved.get("artifact"))?;
+        let outcome = match status.as_str() {
+            "skipped_stale" => wire::ArtifactPublishOutcome::SkippedStale,
+            "unchanged" => wire::ArtifactPublishOutcome::Unchanged,
+            _ => wire::ArtifactPublishOutcome::Published,
+        };
+        (outcome, artifact)
+    };
+    version.is_current = artifact.current_version.as_deref() == Some(version.hash.as_str());
+    version.is_pinned = artifact.pinned_version.as_deref() == Some(version.hash.as_str());
+    if outcome == wire::ArtifactPublishOutcome::Published {
+        changed(core, &artifact, wire::ArtifactChangeReason::Published);
+    } else if params.name.is_some() {
+        changed(core, &artifact, wire::ArtifactChangeReason::VersionsChanged);
+    }
+    Ok(wire::PublishArtifactResult { outcome, version: (outcome != wire::ArtifactPublishOutcome::SkippedStale).then_some(version), artifact })
+}
+
+pub fn get(core: &Arc<BridgeCore>, params: &wire::GetArtifactParams) -> Result<wire::Artifact> {
+    let (config, auth) = open(core)?;
+    session(core, &config, &auth)?.artifact(&params.artifact_id)
+}
+
+/// Only the one-page filter is this slice's: the lists of what a person
+/// shared and what was shared with them come with sharing (A3).
+pub fn list(core: &Arc<BridgeCore>, params: &wire::ListArtifactsParams) -> Result<wire::ArtifactList> {
+    if params.filter != wire::ArtifactListFilter::Page {
+        return crate::artifacts::not_available(bridge_protocol::MethodName::ListArtifacts);
+    }
+    let page_id = segment(params.page_id.as_deref().ok_or_else(|| invalid("A page list needs a pageId."))?)?;
+    // A page that never reached the cloud has no artifact: no request.
+    let synced: Option<Option<String>> = core.notes.with_db(|db| Ok(db.query_row("SELECT artifact_id FROM page_sync WHERE page_id=?1", params![page_id], |row| row.get(0)).optional()?))?;
+    let Some(known) = synced else { return Ok(wire::ArtifactList::default()) };
+    let Ok((config, auth)) = open(core) else { return Ok(wire::ArtifactList::default()) };
+    let Ok(mut cloud) = session(core, &config, &auth) else { return Ok(wire::ArtifactList::default()) };
+    let path = match &known {
+        Some(artifact_id) => format!("/v1/artifacts/{}", segment(artifact_id)?),
+        // Published from another install: found by the page.
+        None => format!("/v1/pages/{page_id}/artifact"),
+    };
+    match cloud.json(Method::GET, &path, None)? {
+        Ok(answer) => {
+            let artifact: wire::Artifact = parse(answer.get("artifact"))?;
+            if known.as_deref() != Some(artifact.id.as_str()) {
+                remember_artifact(&core.notes, page_id, Some(&artifact.id))?;
+            }
+            Ok(wire::ArtifactList { artifacts: vec![artifact], next_cursor: None })
+        }
+        // Never published, deleted elsewhere, or no longer ours to see.
+        Err(refusal) if refusal.status == 404 => {
+            if known.is_some() {
+                remember_artifact(&core.notes, page_id, None)?;
+            }
+            Ok(wire::ArtifactList::default())
+        }
+        Err(refusal) => Err(refused(&refusal, 0)),
+    }
+}
+
+pub fn list_versions(core: &Arc<BridgeCore>, params: &wire::ListArtifactVersionsParams) -> Result<wire::ArtifactVersionList> {
+    let (config, auth) = open(core)?;
+    let mut cloud = session(core, &config, &auth)?;
+    let mut path = format!("/v1/artifacts/{}/versions?limit={}", segment(&params.artifact_id)?, params.limit.unwrap_or(50).clamp(1, wire::MAX_ARTIFACT_PAGE));
+    if let Some(cursor) = &params.cursor {
+        path.push_str(&format!("&cursor={}", header_value(cursor)));
+    }
+    let answer = cloud.expect(Method::GET, &path, None, 0)?;
+    Ok(wire::ArtifactVersionList { versions: parse(answer.get("versions"))?, next_cursor: answer.get("next_cursor").and_then(Value::as_str).map(str::to_owned) })
+}
+
+pub fn name_version(core: &Arc<BridgeCore>, params: &wire::NameArtifactVersionParams) -> Result<wire::ArtifactVersion> {
+    let (config, auth) = open(core)?;
+    let mut cloud = session(core, &config, &auth)?;
+    let path = format!("/v1/artifacts/{}/versions/{}", segment(&params.artifact_id)?, segment(&params.hash)?);
+    let name = params.name.as_deref().map(str::trim).filter(|name| !name.is_empty());
+    let answer = cloud.expect(Method::PATCH, &path, Some(json!({ "name": name })), 0)?;
+    let version: wire::ArtifactVersion = parse(answer.get("version"))?;
+    if let Ok(artifact) = cloud.artifact(&params.artifact_id) {
+        changed(core, &artifact, wire::ArtifactChangeReason::VersionsChanged);
+    }
+    Ok(version)
+}
+
+pub fn delete_version(core: &Arc<BridgeCore>, params: &wire::DeleteArtifactVersionParams) -> Result<wire::UnitResult> {
+    let (config, auth) = open(core)?;
+    let mut cloud = session(core, &config, &auth)?;
+    let path = format!("/v1/artifacts/{}/versions/{}", segment(&params.artifact_id)?, segment(&params.hash)?);
+    cloud.expect(Method::DELETE, &path, None, 0)?;
+    if let Ok(artifact) = cloud.artifact(&params.artifact_id) {
+        changed(core, &artifact, wire::ArtifactChangeReason::VersionsChanged);
+    }
+    Ok(wire::UnitResult(()))
+}
+
+/// The bundle's Markdown as page Markdown again: each database block back to
+/// the database and view it showed, and links to published pages back to
+/// those pages where this Mac has them. Links the bundle made plain text stay
+/// plain text.
+pub(crate) fn unscrub(notes: &NotesService, bundle: &Value) -> String {
+    let mut markdown = bundle.get("markdown").and_then(Value::as_str).unwrap_or_default().to_owned();
+    for database in bundle.get("databases").and_then(Value::as_array).into_iter().flatten() {
+        let (Some(block), Some(id)) = (database.get("blockId").and_then(Value::as_str), database.get("databaseId").and_then(Value::as_str)) else { continue };
+        let view = database.get("viewId").and_then(Value::as_str).map(|view| format!(" view=\"{view}\"")).unwrap_or_default();
+        markdown = markdown.replace(&format!("<database block=\"{block}\">"), &format!("<database url=\"bridge://p/{id}\"{view}>"));
+    }
+    let pages: Vec<(String, String)> = notes
+        .with_db(|db| {
+            let mut statement = db.prepare("SELECT page_id, artifact_id FROM page_sync WHERE artifact_id IS NOT NULL")?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+            Ok(rows)
+        })
+        .unwrap_or_default();
+    for (page, artifact) in pages {
+        markdown = markdown.replace(&format!("bridge://a/{artifact}\""), &format!("bridge://p/{page}\""));
+    }
+    markdown
+}
+
+pub fn restore_version(core: &Arc<BridgeCore>, params: &wire::RestoreArtifactVersionParams) -> Result<wire::Artifact> {
+    let (config, auth) = open(core)?;
+    let notes = core.notes.clone();
+    let _exclusive = core.sync.exclusive();
+    let mut cloud = session(core, &config, &auth)?;
+    let artifact = cloud.artifact(&params.artifact_id)?;
+    let hash = segment(&params.hash)?.to_owned();
+    let bytes = cloud.session.call(|client, token, device| client.get_bytes(&format!("/v1/artifacts/{}/versions/{hash}", artifact.id), token, device)).map_err(call_error)?;
+    let bundle: Value = serde_json::from_slice(&bytes).map_err(|_| call_error(CallError::Malformed))?;
+    if notes.read(&artifact.page_id).is_err() {
+        return Err(invalid("The page this was published from is not on this Mac."));
+    }
+    // The live page takes the version's words as a new change of the person's.
+    let markdown = unscrub(&notes, &bundle);
+    if notes.read(&artifact.page_id)?.markdown != markdown {
+        notes.edit(EditPage { id: artifact.page_id.clone(), text: Some(markdown), ..EditPage::default() }, PERSON)?;
+    }
+    if let Some(title) = bundle.get("title").and_then(Value::as_str) {
+        if notes.read(&artifact.page_id)?.note.title.as_deref() != Some(title) {
+            notes.update(UpdateNote { id: artifact.page_id.clone(), title: Some(title.to_owned()), ..UpdateNote::default() }, PERSON)?;
+        }
+    }
+    let target = page_target(&notes, &mut cloud, &artifact.page_id)?;
+    push(&notes, &mut cloud, &target, &artifact.page_id)?;
+    let moved = cloud.expect(
+        Method::POST,
+        &format!("/v1/artifacts/{}/current", artifact.id),
+        Some(json!({"hash": hash, "mode": "manual", "expected_current_version": artifact.current_version, "restore": true})),
+        artifact.current_version_room_seq,
+    )?;
+    let artifact: wire::Artifact = parse(moved.get("artifact"))?;
+    changed(core, &artifact, wire::ArtifactChangeReason::Published);
+    Ok(artifact)
+}
+
+pub fn unpublish(core: &Arc<BridgeCore>, params: &wire::UnpublishArtifactParams) -> Result<wire::Artifact> {
+    let (config, auth) = open(core)?;
+    let mut cloud = session(core, &config, &auth)?;
+    let answer = cloud.expect(Method::POST, &format!("/v1/artifacts/{}/unpublish", segment(&params.artifact_id)?), Some(json!({})), 0)?;
+    let artifact: wire::Artifact = parse(answer.get("artifact"))?;
+    changed(core, &artifact, wire::ArtifactChangeReason::Unpublished);
+    Ok(artifact)
+}
+
+pub fn delete(core: &Arc<BridgeCore>, params: &wire::DeleteArtifactParams) -> Result<wire::UnitResult> {
+    let (config, auth) = open(core)?;
+    let mut cloud = session(core, &config, &auth)?;
+    let artifact = cloud.artifact(&params.artifact_id)?;
+    cloud.expect(Method::DELETE, &format!("/v1/artifacts/{}", artifact.id), None, 0)?;
+    remember_artifact(&core.notes, &artifact.page_id, None)?;
+    changed(core, &artifact, wire::ArtifactChangeReason::Deleted);
+    Ok(wire::UnitResult(()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloud_keys_become_protocol_keys() {
+        let cloud = json!({
+            "id": "art_0123456789abcdefABCDEFgh", "page_id": "p1", "owner_id": "o1", "owner_kind": "team", "org_id": null,
+            "title": "T", "summary": "S", "visibility": "shared", "grants": [], "pending_invites": [], "inherited_role": "editor",
+            "public_link_role": null, "links": {"web_url": "https://x/a/1", "app_url": "bridge://a/1", "public_url": null, "embed_url": null},
+            "current_version": null, "current_version_room_seq": 0, "pinned_version": null, "share_latest": false,
+            "allow_viewer_history": false, "allow_viewer_shared_storage": false, "grant_epoch": 0, "takedown": null,
+            "last_published_at": null, "created_at": "2026-12-11T00:00:00.000Z", "updated_at": "2026-12-11T00:00:00.000Z", "viewer_role": "owner"
+        });
+        let artifact: wire::Artifact = parse(Some(&cloud)).unwrap();
+        assert_eq!((artifact.owner_kind, artifact.inherited_role, artifact.viewer_role), (wire::ArtifactOwnerKind::Team, Some(wire::ArtifactRole::Editor), wire::ArtifactRole::Owner));
+        assert_eq!(artifact.links.app_url, "bridge://a/1");
+    }
+
+    #[test]
+    fn refusals_keep_their_protocol_codes() {
+        let refusal = |status, code: &str| Refusal { status, code: code.into() };
+        assert!(matches!(refused(&refusal(403, "takedown_active"), 0), ArtifactError::TakedownActive { .. }));
+        assert!(matches!(refused(&refusal(403, "policy_collections_allowed"), 0), ArtifactError::PolicyRefused { reason } if reason == "policy_collections_allowed"));
+        assert!(matches!(refused(&refusal(409, "version_conflict"), 7), ArtifactError::Stale { current_rev: 7 }));
+        assert_eq!(refused(&refusal(409, "version_in_use"), 0).to_string(), IN_USE);
+    }
+
+    #[test]
+    fn header_values_are_percent_encoded() {
+        assert_eq!(header_value("Plan: Q4 → ship"), "Plan%3A%20Q4%20%E2%86%92%20ship");
+        assert_eq!(header_value("a\r\nb"), "a%0D%0Ab");
+    }
+
+    #[test]
+    fn a_restored_bundle_gets_its_database_blocks_back() {
+        let (_dir, notes) = crate::notes::service::tests::service();
+        let bundle = json!({"markdown": "Hi\n<database block=\"db-1\">Roadmap</database>\n", "databases": [{"blockId": "db-1", "databaseId": "d1", "viewId": "v1"}]});
+        assert_eq!(unscrub(&notes, &bundle), "Hi\n<database url=\"bridge://p/d1\" view=\"v1\">Roadmap</database>\n");
+    }
+}
