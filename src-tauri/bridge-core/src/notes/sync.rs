@@ -84,7 +84,7 @@ pub struct RemoteApplied {
 pub struct SpaceInfo {
     pub id: String,
     pub name: String,
-    /// `personal` or `team`.
+    /// `personal`, `team` or `org`.
     pub kind: String,
     pub owner_id: Option<String>,
     pub owner_kind: Option<String>,
@@ -382,9 +382,10 @@ impl NotesService {
                 return Err(invalid("that owner already has a space on this install"));
             }
             let id = new_id();
+            let kind = if owner_kind == "org" { "org" } else { "team" };
             db.execute(
-                "INSERT INTO spaces(id, name, kind, created_at, owner_id, owner_kind) VALUES(?1, ?2, 'team', ?3, ?4, ?5)",
-                params![id, name, now(), owner_id, owner_kind],
+                "INSERT INTO spaces(id, name, kind, created_at, owner_id, owner_kind) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, name, kind, now(), owner_id, owner_kind],
             )?;
             Ok(id)
         })

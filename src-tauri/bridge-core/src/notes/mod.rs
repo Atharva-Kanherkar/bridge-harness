@@ -28,7 +28,7 @@ pub mod query;
 pub mod service;
 pub mod store;
 pub mod structure;
-mod sync;
+pub(crate) mod sync;
 pub mod tasks;
 pub mod tool;
 pub mod tool_db;
