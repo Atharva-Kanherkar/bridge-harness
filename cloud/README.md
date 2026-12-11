@@ -310,9 +310,12 @@ text fields are printable and not blank.
 | `503 telemetry_content_unavailable` | A body over 2 KB survived the filter and `TELEMETRY_CONTENT_KEY` is not set. Nothing is stored; the device retries later |
 
 **Store.** Tables `events`, `rollup_daily`, `rollup_team_daily`,
-`rollup_hourly`, `rollup_hourly_presence`, `quota_latest` and `sessions`
-(`SCHEMA`, additive only, pinned by a test). `rollup_hourly` (#1429) came
-later: a store from before it adds its events up into it once, in one
+`rollup_hourly`, `rollup_hourly_presence`, `rollup_tool_daily`,
+`rollup_quota_daily`, `quota_cap_hits`, `quota_latest` and `sessions`
+(`SCHEMA`, additive only, pinned by a test). `rollup_hourly` (#1429) and the
+three tables the People screens read (#1430: tool calls per day, the highest
+plan reading per day and window, and each 5-hour window that ran out) came
+later: a store from before them adds its events up into them once, in one
 transaction, when it next starts. Rollups move in the same transaction as the events
 they come from and always equal a recount of `events`. A sum nobody reported
 stays `null` (unknown), never `0`. Reads add up with `TOTAL()`, so a sum past
@@ -356,9 +359,9 @@ caller sees only themselves once eligible, otherwise nothing.
 | --- | --- |
 | `access` | The caller's `scope` (`"org"`, `{ "teams": [...] }` or `"self"`), `content`, `totals`, `self_id` and the organization's `level`, for the console's nav |
 | `overview` | The Overview screen's numbers (#1429), below |
-| `people` | One row per person with data, with `name` and `email` |
-| `people/{person_id}` | That person's `totals`, `by_day`, `by_harness`, and latest plan reading per harness and window (`quota`) |
-| `sessions` | Sessions started in the range, newest first; `?person_id=` narrows |
+| `people` | The People list (#1430), below |
+| `people/{person_id}` | That person's `totals`, `by_day`, `by_harness`, latest plan reading per harness and window (`quota`), and the person page's `level`, `kpis`, `trend` (per day and harness), `models`, `tools` (calls, failures and timed duration per kind, server and name; empty below Activity) and `pressure` (7-day peak per day, 5-hour windows that ran out, `null` when no reading arrived) |
+| `sessions` | Sessions started in the range, newest first; `?person_id=` narrows, `?called_model=1` keeps sessions with a turn |
 | `sessions/{session_id}` | One session's counts |
 | `teams` | One row per team; a team counts everyone in it and in the teams inside it |
 | `repositories` | One row per repository; work with no repository is `repo: null` |
@@ -378,6 +381,21 @@ default UTC) and returns:
 | `coverage` | Managed people, `signed_in` (a device not revoked), `reporting` (data in the 14 days up to `to`), `never_reported`, and each person's flags |
 | `top` | Ten people, teams, repositories and models for each of `sessions`, `tokens`, `billed`, `api_equivalent` |
 | `names` | `people` (name, email) and `teams` (name) for every id above |
+
+**`people`** takes `from`, `to`, `team`, `limit`, `cursor`, `sort` and
+`dir`. It lists every person the organization manages in the caller's scope,
+whether or not they sent anything, with `name`, `email`, direct `teams`,
+`signed_in`, `status`, `active_days`, `sessions` (only those that called a
+model), `turns`, `top_model` and `by_harness` (tokens, billed,
+API-equivalent, turns per billing mode, `peak_7d`, `five_hour_hits`).
+`harnesses` says which harnesses appear anywhere in the list and whether any
+row has API-key or subscription turns on them, so the console draws the same
+columns on every page. `status` reads the 14 days up to `to`: `active` (a
+session that called a model), `quiet` (data, but no such session),
+`not_reporting` (nothing) or `never_reported`. `sort` is `active_days`
+(default), `name`, `status`, `sessions`, `top_model`, or
+`tokens|billed|api_equivalent|peak_7d|five_hour_hits:<harness>`; a figure nobody measured
+sorts last and ties go by name. The cursor is an offset tied to its sort.
 
 **Billed** is API-key turns: per day, person, harness, model and repository,
 the provider's reported cost when a turn reported one, else the list-price

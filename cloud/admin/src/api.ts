@@ -148,15 +148,130 @@ export interface AccountUsageRow extends UsageTotals {
   account_email: string | null;
 }
 
+/** Figures the person page shows (#1430). A cost nobody priced is null; billed and API-equivalent are never added. */
+export interface PersonFigures {
+  /** Sessions that called a model. */
+  sessions: number;
+  turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  active_minutes: number;
+}
+
+export interface ToolUsage {
+  kind: string | null;
+  server: string | null;
+  name: string | null;
+  calls: number;
+  failures: number;
+  outcomes: number;
+  mean_duration_ms: number | null;
+}
+
+export interface HarnessPressure {
+  harness: string | null;
+  measured: boolean;
+  daily: { day: string; peak_7d: number | null; peak_5h: number | null }[];
+  weekly: { week: string; peak_7d: number | null }[];
+  five_hour_hits: number | null;
+  hit_days: { day: string; hits: number }[];
+}
+
 export interface PersonUsage {
   from: string;
   to: string;
+  /** The organization's capture level. */
+  level: TelemetryLevel;
   person: { id: string; name: string | null; email: string | null };
   totals: UsageTotals;
   by_day: (UsageTotals & { day: string })[];
   by_harness: (UsageTotals & { harness: string | null })[];
   by_account?: AccountUsageRow[];
   quota: PlanReading[];
+  kpis: PersonFigures & { unpriced_turns: number; active_days: number };
+  trend: (PersonFigures & { day: string; harness: string | null })[];
+  models: {
+    model: string | null;
+    harness: string | null;
+    turns: number;
+    tokens: number | null;
+    billed_microusd: number | null;
+    api_equivalent_microusd: number | null;
+  }[];
+  tools: ToolUsage[];
+  pressure: HarnessPressure[];
+}
+
+/** How the People list reads a person's last 14 days (#1430). */
+export type PersonStatus = "active" | "quiet" | "not_reporting" | "never_reported";
+
+export interface PeopleHarnessCell {
+  harness: string | null;
+  sessions: number;
+  turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  api_key_turns: number;
+  subscription_turns: number;
+  /** Null when no 7-day reading arrived. */
+  peak_7d: number | null;
+  /** Null when no 5-hour reading arrived. */
+  five_hour_hits: number | null;
+}
+
+export interface PeopleRow {
+  person_id: string;
+  name: string | null;
+  email: string | null;
+  teams: { team_id: string; name: string }[];
+  signed_in: boolean;
+  managed: boolean;
+  status: PersonStatus;
+  active_days: number;
+  sessions: number;
+  turns: number;
+  top_model: string | null;
+  by_harness: PeopleHarnessCell[];
+}
+
+export interface PeopleList {
+  from: string;
+  to: string;
+  level: TelemetryLevel;
+  sort: string;
+  dir: "asc" | "desc";
+  total: number;
+  /** Every harness in the whole list, and whether any row has API-key or subscription turns on it. */
+  harnesses: { harness: string | null; api_key: boolean; subscription: boolean }[];
+  people: PeopleRow[];
+  next_cursor: string | null;
+}
+
+export interface PeopleQuery {
+  from: string;
+  to: string;
+  team?: string;
+  sort?: string;
+  dir?: "asc" | "desc";
+  limit?: number;
+  cursor?: string;
+}
+
+export interface SessionRow {
+  person_id: string;
+  session_id: string;
+  harness: string | null;
+  repo: string | null;
+  started_at: string;
+  ended_at: string | null;
+  turns: number;
+  tokens_total: number | null;
+  estimated_microusd: number | null;
+  tool_calls: number;
+  tool_failures: number;
+  denials: number;
 }
 
 export interface TeamUsage extends UsageTotals {
@@ -533,12 +648,35 @@ export class Api {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/access`);
   }
 
-  telemetryPerson(orgId: string, personId: string): Promise<PersonUsage> {
-    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/people/${enc(personId)}`);
+  telemetryPerson(orgId: string, personId: string, range?: { from: string; to: string }): Promise<PersonUsage> {
+    const query = range ? `?${new URLSearchParams(range).toString()}` : "";
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/people/${enc(personId)}${query}`);
   }
 
-  telemetryOverview(orgId: string): Promise<{ totals: UsageTotals; people_reporting: number }> {
-    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/overview`);
+  telemetryPeople(orgId: string, query: PeopleQuery): Promise<PeopleList> {
+    const params = new URLSearchParams({ from: query.from, to: query.to });
+    if (query.team) params.set("team", query.team);
+    if (query.sort) params.set("sort", query.sort);
+    if (query.dir) params.set("dir", query.dir);
+    if (query.limit) params.set("limit", String(query.limit));
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/people?${params.toString()}`);
+  }
+
+  /** One person's sessions that called a model, newest first. */
+  telemetrySessions(
+    orgId: string,
+    query: { from: string; to: string; person_id: string; cursor?: string; limit?: number },
+  ): Promise<{ sessions: SessionRow[]; next_cursor: string | null }> {
+    const params = new URLSearchParams({ from: query.from, to: query.to, person_id: query.person_id, called_model: "1" });
+    params.set("limit", String(query.limit ?? 20));
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions?${params.toString()}`);
+  }
+
+  telemetryOverview(orgId: string, range?: { from: string; to: string }): Promise<{ totals: UsageTotals; people_reporting: number }> {
+    const query = range ? `?${new URLSearchParams(range).toString()}` : "";
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/overview${query}`);
   }
 
   telemetryBoard(orgId: string, query: BoardQuery): Promise<Board> {

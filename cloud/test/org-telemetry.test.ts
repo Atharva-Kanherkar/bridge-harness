@@ -79,13 +79,23 @@ function randomEvent(rng: Random, n: number): TelemetryEvent {
     if (rng.chance(0.8)) event.cost = cost;
   }
   if (kind === "quota.reading") {
-    event.quota = { used_percent: rng.int(101), plan: "max" };
+    event.quota = { plan: "max" };
+    if (rng.chance(0.9)) event.quota.used_percent = rng.chance(0.3) ? 100 : rng.int(101);
     if (rng.chance(0.85)) event.quota.window = rng.pick(["5h", "7d", "7d_model"] as const);
+    if (rng.chance(0.6)) event.quota.resets_at = rng.pick(["2026-12-01T15:00:00.000Z", "2026-12-02T20:00:00.000Z"]);
     // Readings that share a moment, so ties are decided too.
     if (rng.chance(0.3)) event.at = "2026-12-02T10:00:00.000Z";
   }
   if (kind === "tool.completed" && rng.chance(0.8)) {
-    event.tool = { name: "Bash", kind: "builtin", success: rng.chance(0.7), duration_ms: rng.int(900) };
+    const tool = rng.pick([
+      { name: "Bash", kind: "builtin" },
+      { name: "search", kind: "mcp", mcp_server: "linear" },
+      { name: "review", kind: "skill" },
+      { kind: "subagent" },
+    ] as const);
+    event.tool = { ...tool };
+    if (rng.chance(0.8)) event.tool.success = rng.chance(0.7);
+    if (rng.chance(0.8)) event.tool.duration_ms = rng.int(900);
   }
   if (kind === "approval.decided" && rng.chance(0.8)) {
     event.approval = { decision: rng.pick(["allow", "deny", "auto"] as const), tool: "Bash" };
@@ -182,6 +192,32 @@ const PAIRS: [string, string][] = [
        MAX(COALESCE(text_inline, '') != '' OR text_ref IS NOT NULL) AS has_text
      FROM events AS e WHERE session_id IS NOT NULL GROUP BY person_id, session_id ORDER BY 1, 2`,
   ],
+  [
+    `SELECT day, person_id, harness, kind, server, name, calls, failures, outcomes, duration_ms, timed
+     FROM rollup_tool_daily ORDER BY 1, 2, 3, 4, 5, 6`,
+    `SELECT substr(at, 1, 10) AS day, person_id, COALESCE(harness, '') AS harness,
+       COALESCE(json_extract(tool, '$.kind'), '') AS kind, COALESCE(json_extract(tool, '$.mcp_server'), '') AS server,
+       COALESCE(json_extract(tool, '$.name'), '') AS name, COUNT(*) AS calls,
+       SUM(json_extract(tool, '$.success') IS 0) AS failures, SUM(json_extract(tool, '$.success') IS NOT NULL) AS outcomes,
+       TOTAL(json_extract(tool, '$.duration_ms')) AS duration_ms, COUNT(json_extract(tool, '$.duration_ms')) AS timed
+     FROM events WHERE kind = 'tool.completed' AND tool IS NOT NULL GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 1, 2, 3, 4, 5, 6`,
+  ],
+  [
+    `SELECT day, person_id, harness, "window", readings, peak FROM rollup_quota_daily ORDER BY 1, 2, 3, 4`,
+    `SELECT substr(at, 1, 10) AS day, person_id, COALESCE(harness, '') AS harness, json_extract(quota, '$.window') AS "window",
+       COUNT(*) AS readings, MAX(json_extract(quota, '$.used_percent')) AS peak
+     FROM events WHERE kind = 'quota.reading' AND json_extract(quota, '$.window') IS NOT NULL
+       AND json_extract(quota, '$.used_percent') IS NOT NULL
+     GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4`,
+  ],
+  [
+    "SELECT person_id, harness, slot, day FROM quota_cap_hits ORDER BY 1, 2, 3, 4",
+    `SELECT DISTINCT person_id, COALESCE(harness, '') AS harness,
+       COALESCE(json_extract(quota, '$.resets_at'), substr(at, 1, 13)) AS slot, substr(at, 1, 10) AS day
+     FROM events WHERE kind = 'quota.reading' AND json_extract(quota, '$.window') = '5h'
+       AND json_extract(quota, '$.used_percent') >= 100
+     ORDER BY 1, 2, 3, 4`,
+  ],
 ];
 
 async function expectRollupsMatchEvents(orgId: string) {
@@ -205,7 +241,7 @@ async function sha256(text: string): Promise<string> {
 
 describe("the store's schema", () => {
   // Additive only. A change here is deliberate: add, never alter, then update the pin.
-  const ORG_TELEMETRY_SCHEMA_SHA256 = "46ccfd15ebcc0dd7294c641e036d998edf82ec393900b125ac236b616441a3f5";
+  const ORG_TELEMETRY_SCHEMA_SHA256 = "66de655798d2c441ffdd8a963b173f95347bdfe87dcea48ab89c5156ef4cb7be";
 
   it("is pinned", async () => {
     expect(await sha256(SCHEMA.join("\n"))).toBe(ORG_TELEMETRY_SCHEMA_SHA256);
@@ -246,12 +282,23 @@ describe("rollups", () => {
       }
       expect(await rowCount(orgId, "events"), `seed ${seed}`).toBe(sent.length);
       await expectRollupsMatchEvents(orgId);
-      for (const table of ["rollup_daily", "rollup_team_daily", "rollup_hourly", "rollup_hourly_presence", "quota_latest", "sessions"]) {
+      for (const table of [
+        "rollup_daily",
+        "rollup_team_daily",
+        "rollup_hourly",
+        "rollup_hourly_presence",
+        "quota_latest",
+        "sessions",
+        "rollup_tool_daily",
+        "rollup_quota_daily",
+        "quota_cap_hits",
+      ]) {
         filled.set(table, (filled.get(table) ?? 0) + (await rowCount(orgId, table)));
       }
     }
     // Every derived table was exercised, so the comparison above is not vacuous.
-    for (const [table, rows] of filled) expect(rows, table).toBeGreaterThan(20);
+    // Cap hits are rare by design: a 5-hour window at 100%, once per reset.
+    for (const [table, rows] of filled) expect(rows, table).toBeGreaterThan(table === "quota_cap_hits" ? 5 : 20);
   });
 
   it("change nothing when the same event comes twice", async () => {
@@ -839,4 +886,387 @@ describe("per-account rollups", () => {
     expect(view.quota).toHaveLength(1);
     expect(view.quota[0]?.used_percent).toBe(33);
   });
+});
+
+describe("the tool and plan-reading rollups", () => {
+  it("fill once from the events of a store that predates them", async () => {
+    const orgId = newOrg();
+    const rng = random(91);
+    const events = Array.from({ length: 600 }, (_, index) => randomEvent(rng, 950_000 + index));
+    await storeOf(orgId).ingest(source(orgId), events);
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry, state) => {
+      for (const table of ["rollup_tool_daily", "rollup_quota_daily", "quota_cap_hits"]) state.storage.sql.exec(`DELETE FROM ${table}`);
+      state.storage.kv.delete("people_rollups_v1");
+      (instance as unknown as { fillPeopleRollups(): void }).fillPeopleRollups();
+      (instance as unknown as { fillPeopleRollups(): void }).fillPeopleRollups();
+    });
+    expect(await rowCount(orgId, "rollup_tool_daily")).toBeGreaterThan(0);
+    expect(await rowCount(orgId, "rollup_quota_daily")).toBeGreaterThan(0);
+    await expectRollupsMatchEvents(orgId);
+  });
+});
+
+/** A December 2026 time, as `MM-DD` and `HH:MM:SS`. */
+const at = (day: string, time = "10:00:00") => `2026-${day}T${time}.000Z`;
+
+/** Billed or API-equivalent per person and harness, added up the way rollup rows add: COALESCE per row, then a sum. */
+const rowCost = (mode: string, first: string, second: string) =>
+  `SELECT person_id, harness, CASE WHEN COUNT(c) > 0 THEN TOTAL(c) END AS v FROM (
+     SELECT person_id, COALESCE(harness, '') AS harness,
+       COALESCE(SUM(json_extract(cost, '$.${first}')), SUM(json_extract(cost, '$.${second}'))) AS c
+     FROM events WHERE kind = 'turn.usage' AND substr(at, 1, 10) BETWEEN ?1 AND ?2 AND billing_mode = '${mode}'
+     GROUP BY substr(at, 1, 10), person_id, COALESCE(harness, ''), COALESCE(model, ''), COALESCE(repo, ''))
+   GROUP BY person_id, harness`;
+
+describe("the people list and person page", () => {
+  const RANGE = { from: "2026-12-01", to: "2026-12-31" };
+  let n = 7_000_000;
+  const ev = (kind: EventKind, when: string, extra: Partial<TelemetryEvent> = {}): TelemetryEvent => ({
+    event_id: eventId((n += 1)),
+    kind,
+    at: when,
+    ...extra,
+  });
+  const turn = (when: string, session: string, harness: string, extra: Partial<TelemetryEvent>) =>
+    ev("turn.usage", when, { session_id: session, harness, ...extra });
+
+  /** Six people whose statuses and figures are worked out by hand below. */
+  async function scenario() {
+    const orgId = newOrg();
+    const send = async (person: string, events: TelemetryEvent[]) => {
+      const result = await storeOf(orgId).ingest(source(orgId, person), events);
+      if ("refused" in result) throw new Error("refused");
+    };
+    const codex = { harness: "codex", billing_mode: "api_key", model: "gpt-5.5" } as const;
+    await send("user_codex", [
+      ev("session.started", at("12-30"), { session_id: "c1", ...codex }),
+      turn(at("12-30", "10:01:00"), "c1", "codex", { ...codex, tokens: { output: 100 }, cost: { reported_microusd: 1000 } }),
+      turn(at("12-30", "10:02:00"), "c1", "codex", { ...codex, tokens: { output: 100 }, cost: { reported_microusd: 1000 } }),
+      // A session that never called a model: not counted.
+      ev("session.started", at("12-29"), { session_id: "c2", ...codex }),
+    ]);
+    const claude = { harness: "claude", billing_mode: "subscription" } as const;
+    await send("user_claude", [
+      ev("session.started", at("12-20"), { session_id: "k1", ...claude }),
+      turn(at("12-20", "10:01:00"), "k1", "claude", { ...claude, model: "opus", tokens: { output: 500 }, cost: { estimated_microusd: 3000 } }),
+      ev("session.started", at("12-21"), { session_id: "k2", ...claude }),
+      turn(at("12-21", "10:01:00"), "k2", "claude", { ...claude, model: "sonnet", tokens: { output: 300 }, cost: { estimated_microusd: 1000 } }),
+      ev("quota.reading", at("12-20", "09:00:00"), { harness: "claude", quota: { window: "7d", used_percent: 95 } }),
+      ev("quota.reading", at("12-21", "09:00:00"), { harness: "claude", quota: { window: "7d", used_percent: 80 } }),
+      ev("quota.reading", at("12-20", "10:00:00"), { harness: "claude", quota: { window: "5h", used_percent: 100, resets_at: at("12-20", "14:00:00") } }),
+      ev("quota.reading", at("12-20", "11:00:00"), { harness: "claude", quota: { window: "5h", used_percent: 100, resets_at: at("12-20", "14:00:00") } }),
+      ev("quota.reading", at("12-21", "11:00:00"), { harness: "claude", quota: { window: "5h", used_percent: 100, resets_at: at("12-21", "15:00:00") } }),
+      ev("quota.reading", at("12-21", "16:00:00"), { harness: "claude", quota: { window: "5h", used_percent: 50 } }),
+      // No value: does not count as a reading.
+      ev("quota.reading", at("12-21", "17:00:00"), { harness: "claude", quota: { window: "7d" } }),
+      ev("tool.completed", at("12-20", "10:03:00"), { session_id: "k1", harness: "claude", tool: { name: "Bash", kind: "builtin", success: true, duration_ms: 100 } }),
+      ev("tool.completed", at("12-20", "10:04:00"), { session_id: "k1", harness: "claude", tool: { name: "Bash", kind: "builtin", success: false, duration_ms: 300 } }),
+      ev("tool.completed", at("12-20", "10:05:00"), { session_id: "k1", harness: "claude", tool: { name: "search", kind: "mcp", mcp_server: "linear", success: true } }),
+      ev("tool.completed", at("12-21", "10:05:00"), { session_id: "k2", harness: "claude", tool: { name: "review", kind: "skill" } }),
+      ev("tool.completed", at("12-21", "10:06:00"), { session_id: "k2", harness: "claude", tool: { kind: "subagent", duration_ms: 5000 } }),
+    ]);
+    await send("user_quiet", [
+      ev("session.started", at("12-05"), { session_id: "q1", harness: "codex" }),
+      turn(at("12-05", "10:01:00"), "q1", "codex", { tokens: { output: 10 } }),
+      // In the last 14 days: a minute in a chat and a session with no model call.
+      ev("presence.minute", at("12-25"), { harness: "claude" }),
+      ev("session.started", at("12-25"), { session_id: "q2", harness: "claude" }),
+    ]);
+    await send("user_gone", [
+      ev("session.started", at("12-02"), { session_id: "g1", harness: "codex" }),
+      turn(at("12-02", "10:01:00"), "g1", "codex", { tokens: { output: 10 } }),
+    ]);
+    await send("user_old", [ev("session.started", "2026-11-01T10:00:00.000Z", { session_id: "o1", harness: "codex" })]);
+    return orgId;
+  }
+
+  const rosterOf = async (orgId: string, people: string[] | null, also: string[]) => {
+    const rows = await storeOf(orgId).roster(orgId, RANGE, people, also);
+    if ("refused" in rows) throw new Error("refused");
+    return new Map(rows.map((row) => [row.person_id, row]));
+  };
+
+  it("gives each person the figures and the facts their status is read from", async () => {
+    const orgId = await scenario();
+    const rows = await rosterOf(orgId, null, ["user_never", "user_old", "user_codex"]);
+    expect([...rows.keys()]).toEqual(["user_claude", "user_codex", "user_gone", "user_never", "user_old", "user_quiet"]);
+
+    expect(rows.get("user_codex")).toEqual({
+      person_id: "user_codex",
+      active_days: 1,
+      sessions: 1,
+      turns: 2,
+      top_model: "gpt-5.5",
+      recent: true,
+      recent_session: true,
+      ever: true,
+      by_harness: [
+        {
+          harness: "codex",
+          sessions: 1,
+          turns: 2,
+          tokens: 200,
+          billed_microusd: 2000,
+          api_equivalent_microusd: null,
+          api_key_turns: 2,
+          subscription_turns: 0,
+          peak_7d: null,
+          five_hour_hits: null,
+        },
+      ],
+    });
+    expect(rows.get("user_claude")).toMatchObject({
+      active_days: 2,
+      sessions: 2,
+      top_model: "opus",
+      recent: true,
+      recent_session: true,
+      by_harness: [
+        {
+          harness: "claude",
+          tokens: 800,
+          billed_microusd: null,
+          api_equivalent_microusd: 4000,
+          subscription_turns: 2,
+          peak_7d: 95,
+          five_hour_hits: 2,
+        },
+      ],
+    });
+    expect(rows.get("user_quiet")).toMatchObject({ sessions: 1, active_days: 1, recent: true, recent_session: false, ever: true });
+    // A minute in Claude is a harness entry with no turns and no plan reading.
+    expect(rows.get("user_quiet")?.by_harness.map((row) => [row.harness, row.turns, row.peak_7d])).toEqual([
+      ["claude", 0, null],
+      ["codex", 1, null],
+    ]);
+    expect(rows.get("user_gone")).toMatchObject({ recent: false, ever: true, sessions: 1 });
+    expect(rows.get("user_old")).toMatchObject({ recent: false, ever: true, sessions: 0, by_harness: [] });
+    expect(rows.get("user_never")).toMatchObject({ recent: false, ever: false, sessions: 0, active_days: 0, by_harness: [] });
+  });
+
+  it("lists only the people asked about", async () => {
+    const orgId = await scenario();
+    const rows = await rosterOf(orgId, ["user_codex", "user_never"], ["user_never", "user_claude"]);
+    expect([...rows.keys()]).toEqual(["user_codex", "user_never"]);
+  });
+
+  it("adds up to a direct count over the events for random usage", async () => {
+    const orgId = newOrg();
+    const rng = random(404);
+    let m = 8_000_000;
+    for (const person of ["user_a", "user_b", "user_c"]) {
+      const events = Array.from({ length: 300 }, () => randomEvent(rng, (m += 1)));
+      await storeOf(orgId).ingest(source(orgId, person), events);
+    }
+    const range = { from: "2026-12-01", to: "2026-12-03" };
+    const roster = await storeOf(orgId).roster(orgId, range, null, []);
+    if ("refused" in roster) throw new Error("refused");
+    const expected = await runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => {
+      const sql = state.storage.sql;
+      const by = (query: string) =>
+        new Map(
+          sql
+            .exec<{ person_id: string; harness: string; v: number | null }>(query, range.from, range.to)
+            .toArray()
+            .map((row) => [`${row.person_id}/${row.harness}`, row.v]),
+        );
+      return {
+        turns: by(
+          `SELECT person_id, COALESCE(harness, '') AS harness, SUM(kind = 'turn.usage') AS v FROM events
+           WHERE ${ROLLED_KINDS} AND substr(at, 1, 10) BETWEEN ?1 AND ?2 GROUP BY 1, 2`,
+        ),
+        tokens: by(
+          `SELECT person_id, COALESCE(harness, '') AS harness, SUM(CASE WHEN kind = 'turn.usage' THEN ${TOKEN_TOTAL} END) AS v
+           FROM events WHERE ${ROLLED_KINDS} AND substr(at, 1, 10) BETWEEN ?1 AND ?2 GROUP BY 1, 2`,
+        ),
+        billed: by(rowCost("api_key", "reported_microusd", "estimated_microusd")),
+        equivalent: by(rowCost("subscription", "estimated_microusd", "reported_microusd")),
+        days: new Map(
+          sql
+            .exec<{ person_id: string; v: number }>(
+              `SELECT person_id, COUNT(DISTINCT substr(at, 1, 10)) AS v FROM events
+               WHERE kind = 'turn.usage' AND substr(at, 1, 10) BETWEEN ?1 AND ?2 GROUP BY 1`,
+              range.from,
+              range.to,
+            )
+            .toArray()
+            .map((row) => [row.person_id, row.v]),
+        ),
+      };
+    });
+    let compared = 0;
+    for (const row of roster) {
+      expect(row.active_days, row.person_id).toBe(expected.days.get(row.person_id) ?? 0);
+      for (const entry of row.by_harness) {
+        const key = `${row.person_id}/${entry.harness ?? ""}`;
+        if (!expected.turns.has(key)) continue;
+        expect(entry.turns, key).toBe(expected.turns.get(key));
+        expect(entry.tokens, key).toBe(expected.tokens.get(key) ?? null);
+        expect(entry.billed_microusd, key).toBe(expected.billed.get(key) ?? null);
+        expect(entry.api_equivalent_microusd, key).toBe(expected.equivalent.get(key) ?? null);
+        compared += 1;
+      }
+    }
+    expect(compared).toBeGreaterThan(6);
+  });
+
+  it("gives the person page its sections", async () => {
+    const orgId = await scenario();
+    const view = await storeOf(orgId).person(orgId, RANGE, "user_claude");
+    if ("refused" in view) throw new Error("refused");
+    expect(view.kpis).toEqual({
+      sessions: 2,
+      turns: 2,
+      tokens: 800,
+      billed_microusd: null,
+      api_equivalent_microusd: 4000,
+      unpriced_turns: 0,
+      active_minutes: 0,
+      active_days: 2,
+    });
+    expect(view.trend.map((row) => [row.day, row.harness, row.sessions, row.turns, row.tokens, row.api_equivalent_microusd])).toEqual([
+      ["2026-12-20", "claude", 1, 1, 500, 3000],
+      ["2026-12-21", "claude", 1, 1, 300, 1000],
+    ]);
+    expect(view.models.map((row) => [row.model, row.tokens, row.api_equivalent_microusd, row.billed_microusd])).toEqual([
+      ["opus", 500, 3000, null],
+      ["sonnet", 300, 1000, null],
+    ]);
+    expect(view.tools).toEqual([
+      { kind: "builtin", server: null, name: "Bash", calls: 2, failures: 1, outcomes: 2, mean_duration_ms: 200 },
+      { kind: "subagent", server: null, name: null, calls: 1, failures: 0, outcomes: 0, mean_duration_ms: 5000 },
+      { kind: "skill", server: null, name: "review", calls: 1, failures: 0, outcomes: 0, mean_duration_ms: null },
+      { kind: "mcp", server: "linear", name: "search", calls: 1, failures: 0, outcomes: 1, mean_duration_ms: null },
+    ]);
+    expect(view.pressure).toEqual([
+      {
+        harness: "claude",
+        measured: true,
+        daily: [
+          { day: "2026-12-20", peak_7d: 95, peak_5h: 100 },
+          { day: "2026-12-21", peak_7d: 80, peak_5h: 100 },
+        ],
+        // 2026-12-20 is a Sunday: its week starts on Monday the 14th.
+        weekly: [
+          { week: "2026-12-14", peak_7d: 95 },
+          { week: "2026-12-21", peak_7d: 80 },
+        ],
+        five_hour_hits: 2,
+        hit_days: [
+          { day: "2026-12-20", hits: 1 },
+          { day: "2026-12-21", hits: 1 },
+        ],
+      },
+    ]);
+
+    const codex = await storeOf(orgId).person(orgId, RANGE, "user_codex");
+    if ("refused" in codex) throw new Error("refused");
+    expect(codex.kpis).toMatchObject({ sessions: 1, billed_microusd: 2000, api_equivalent_microusd: null });
+    expect(codex.pressure).toEqual([{ harness: "codex", measured: false, daily: [], weekly: [], five_hour_hits: null, hit_days: [] }]);
+  });
+
+  it("lists only sessions that called a model when asked", async () => {
+    const orgId = await scenario();
+    const all = await storeOf(orgId).sessions(orgId, RANGE, "user_codex", null, 10);
+    const called = await storeOf(orgId).sessions(orgId, RANGE, "user_codex", null, 10, null, true);
+    if ("refused" in all || "refused" in called) throw new Error("refused");
+    expect(all.rows.map((row) => row.session_id)).toEqual(["c1", "c2"]);
+    expect(called.rows.map((row) => row.session_id)).toEqual(["c1"]);
+  });
+
+  it("bases recent status on turns and tool calls inside the 14-day window, and deduplicates cross-midnight hit_days", async () => {
+    const orgId = newOrg();
+    const send = async (person: string, events: TelemetryEvent[]) => {
+      const result = await storeOf(orgId).ingest(source(orgId, person), events);
+      if ("refused" in result) throw new Error("refused");
+    };
+    await send("user_long_session", [
+      ev("session.started", "2026-11-20T10:00:00.000Z", { session_id: "long_1", harness: "claude" }),
+      turn(at("12-30"), "long_1", "claude", { tokens: { output: 50 } }),
+    ]);
+    await send("user_future_turn", [
+      ev("session.started", at("12-25"), { session_id: "fut_1", harness: "claude" }),
+      turn("2027-01-05T10:00:00.000Z", "fut_1", "claude", { tokens: { output: 50 } }),
+    ]);
+    await send("user_tool_only", [
+      ev("session.started", "2026-11-20T10:00:00.000Z", { session_id: "tool_1", harness: "claude" }),
+      ev("tool.completed", at("12-29"), { session_id: "tool_1", harness: "claude", tool: { name: "Bash", kind: "builtin" } }),
+    ]);
+    await send("user_midnight", [
+      ev("quota.reading", at("12-20", "23:50:00"), { harness: "claude", quota: { window: "5h", used_percent: 100, resets_at: at("12-21", "02:00:00") } }),
+      ev("quota.reading", at("12-21", "00:10:00"), { harness: "claude", quota: { window: "5h", used_percent: 100, resets_at: at("12-21", "02:00:00") } }),
+    ]);
+    const rows = await rosterOf(orgId, null, ["user_long_session", "user_future_turn", "user_tool_only"]);
+    expect(rows.get("user_long_session")).toMatchObject({ recent: true, recent_session: true });
+    expect(rows.get("user_future_turn")).toMatchObject({ recent: true, recent_session: false });
+    expect(rows.get("user_tool_only")).toMatchObject({ recent: true, recent_session: false });
+
+    const view = await storeOf(orgId).person(orgId, RANGE, "user_midnight");
+    if ("refused" in view) throw new Error("refused");
+    expect(view.pressure).toEqual([
+      expect.objectContaining({
+        harness: "claude",
+        five_hour_hits: 1,
+        hit_days: [{ day: "2026-12-20", hits: 1 }],
+      }),
+    ]);
+  });
+
+  it("reads the page of a person with 50,000 turns in under a second", async () => {
+    const orgId = newOrg();
+    const heavy = "user_heavy";
+    const models = ["opus", "sonnet", "haiku"];
+    let batch: TelemetryEvent[] = [];
+    let m = 9_000_000;
+    const flush = async () => {
+      if (batch.length === 0) return;
+      const result = await storeOf(orgId).ingest(source(orgId, heavy), batch);
+      if ("refused" in result) throw new Error("refused");
+      batch = [];
+    };
+    for (let index = 0; index < 50_000; index += 1) {
+      const day = 1 + (index % 30);
+      const session = `h${Math.floor(index / 100)}`;
+      const when = new Date(Date.UTC(2026, 11, day, 9, 0, 0) + (index % 1000) * 1000).toISOString();
+      if (index % 100 === 0) batch.push({ event_id: eventId((m += 1)), kind: "session.started", at: when, session_id: session, harness: "claude" });
+      batch.push({
+        event_id: eventId((m += 1)),
+        kind: "turn.usage",
+        at: when,
+        session_id: session,
+        harness: "claude",
+        billing_mode: "subscription",
+        model: models[index % 3],
+        tokens: { uncached_input: 100, output: 20 },
+        cost: { estimated_microusd: 50 },
+      });
+      if (index % 10 === 0) {
+        batch.push({
+          event_id: eventId((m += 1)),
+          kind: "tool.completed",
+          at: when,
+          session_id: session,
+          harness: "claude",
+          tool: { name: "Bash", kind: "builtin", success: true, duration_ms: 40 },
+        });
+      }
+      if (batch.length >= 500) await flush();
+    }
+    await flush();
+    const timings: number[] = [];
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const started = performance.now();
+      const view = await storeOf(orgId).person(orgId, RANGE, heavy);
+      timings.push(performance.now() - started);
+      if ("refused" in view) throw new Error("refused");
+      expect(view.kpis.turns).toBe(50_000);
+      expect(view.kpis.tokens).toBe(50_000 * 120);
+      expect(view.kpis.sessions).toBe(500);
+      expect(view.tools[0]?.calls).toBe(5_000);
+    }
+    const roster = await storeOf(orgId).roster(orgId, RANGE, null, []);
+    if ("refused" in roster) throw new Error("refused");
+    expect(roster[0]?.by_harness[0]?.turns).toBe(50_000);
+    expect(Math.max(...timings), timings.map((ms) => Math.round(ms)).join(", ")).toBeLessThan(1000);
+  }, 120_000);
 });
