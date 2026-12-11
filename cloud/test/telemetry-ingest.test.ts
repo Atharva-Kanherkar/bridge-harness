@@ -743,4 +743,33 @@ describe("GET /v1/organizations/:org_id/telemetry/...", () => {
       expect((await read(org, org.admin, bad)).status, bad).toBe(404);
     }
   });
+
+  it("accepts and validates optional account metadata at level 1", async () => {
+    const org = await organization();
+    await setLevel(org, 1);
+    await manage(org.member, org.id);
+    const bad = await ingest(org.member, [fresh("turn.usage", { account: { id: "../bad" } })]);
+    expect(bad.status).toBe(400);
+    const unknown = await ingest(org.member, [fresh("turn.usage", { account: { extra: "nope" } })]);
+    expect(unknown.status).toBe(400);
+    const ok = await ingest(org.member, [
+      fresh("turn.usage", {
+        harness: "claude",
+        account: { id: "personal", label: "Personal", email: "Me@Example.Test" },
+        tokens: { output: 12 },
+      }),
+      fresh("turn.usage", { harness: "claude", account: {} }),
+    ]);
+    expect(ok).toEqual({ status: 202, body: { accepted: 2, duplicates: 0, dropped_fields: 0 } });
+    const page = await read<{ by_account: { account_id: string | null; account_label: string | null; account_email: string | null }[] }>(
+      org,
+      org.member,
+      `people/${org.member.sub}`,
+    );
+    expect(page.status).toBe(200);
+    expect(page.body.by_account.map((row) => [row.account_id, row.account_label, row.account_email])).toEqual([
+      [null, null, null],
+      ["personal", "Personal", "me@example.test"],
+    ]);
+  });
 });

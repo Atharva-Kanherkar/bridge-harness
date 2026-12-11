@@ -472,10 +472,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `data` is an `ArtifactErrorDetail`. Every method answers 3100
 /// `artifact_not_available` until its slice ships. Additive: a 1.96 client
 /// still pairs and never calls them; a 1.96 daemon refuses a 1.97 client.
+/// **1.98 carries account identity on capabilities and usage ledger rows**:
+/// optional `signedInAs` on `SharedCapabilities` and `AccountCapabilities`, and
+/// optional `account` on `UsageLedgerRow`. Additive: a 1.97 client still pairs
+/// and ignores the fields; a 1.97 daemon refuses a 1.98 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: ARTIFACTS_MINOR,
+    minor: ACCOUNT_SIGN_IN_IDENTITY_MINOR,
 };
+
+/// The first minor carrying account sign-in identity and per-turn ledger account ids.
+pub const ACCOUNT_SIGN_IN_IDENTITY_MINOR: u32 = 98;
 
 /// The first minor with the `artifacts/*` methods.
 pub const ARTIFACTS_MINOR: u32 = 97;
@@ -1648,7 +1655,7 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: GITHUB_ADMIN_MERGE_MINOR };
         let artifacts = ProtocolVersion { major: 1, minor: ARTIFACTS_MINOR };
         assert_eq!(ARTIFACTS_MINOR, GITHUB_ADMIN_MERGE_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, artifacts);
+        assert!(PROTOCOL_VERSION.accepts(artifacts));
         assert!(artifacts.accepts(before), "a 1.96 client never calls artifacts/*");
         assert!(!before.accepts(artifacts), "a 1.97 client needs the artifacts/* methods");
         for method in [
@@ -1659,5 +1666,15 @@ mod tests {
         ] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn account_sign_in_identity_is_additive_over_1_97() {
+        let before = ProtocolVersion { major: 1, minor: ARTIFACTS_MINOR };
+        let identity = ProtocolVersion { major: 1, minor: ACCOUNT_SIGN_IN_IDENTITY_MINOR };
+        assert_eq!(ACCOUNT_SIGN_IN_IDENTITY_MINOR, ARTIFACTS_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, identity);
+        assert!(identity.accepts(before), "a 1.97 client ignores signedInAs and usage account");
+        assert!(!before.accepts(identity), "a 1.98 client reads signedInAs and usage account");
     }
 }

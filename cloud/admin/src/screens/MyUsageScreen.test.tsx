@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import type { TelemetryAccess, UsageTotals } from "../api";
+import type { PersonUsage, TelemetryAccess, UsageTotals } from "../api";
 import { apiFor, cleanup, FakeCloud, noReload, refusal, render } from "../test/harness";
 import { formatCost, MyUsageScreen, NOT_MEASURED, tokenTotal } from "./MyUsageScreen";
 
@@ -26,7 +26,7 @@ const access = (totalsVisibility: TelemetryAccess["totals"]): TelemetryAccess =>
   level: 1,
 });
 
-function usage(own: UsageTotals = totals(), days = [{ day: "2026-12-09", ...totals() }]) {
+function usage(own: UsageTotals = totals(), days = [{ day: "2026-12-09", ...totals() }]): PersonUsage {
   return {
     from: "2026-11-10",
     to: "2026-12-09",
@@ -118,5 +118,57 @@ describe("my usage", () => {
     expect(tokenTotal(totals({ tokens: { uncached_input: 0, cache_read: null, cache_write: null, output: null, reasoning: null } }))).toBe(0);
     expect(formatCost(null)).toBe(NOT_MEASURED);
     expect(formatCost(1_234_567)).toBe("$1.23");
+  });
+
+  it("hides By account when rows are unattributed and renders accounts and plan limits when present", async () => {
+    const unattributed = {
+      ...usage(),
+      by_account: [{ harness: "claude", account_id: null, account_label: null, account_email: null, ...totals() }],
+    };
+    let host = await render(<MyUsageScreen api={apiFor(cloud("own", unattributed))} org={MEMBER} selfId="p_ada" reload={noReload} />);
+    expect(host.querySelector('[aria-label="By account"]')).toBeNull();
+    await cleanup();
+
+    const attributed = {
+      ...usage(),
+      by_account: [
+        { harness: "claude", account_id: "default", account_label: "Your own login", account_email: "work@acme.test", ...totals({ turns: 8 }) },
+        { harness: "claude", account_id: "personal", account_label: "Personal", account_email: "me@home.test", ...totals({ turns: 4 }) },
+        { harness: "claude", account_id: null, account_label: null, account_email: null, ...totals({ turns: 1 }) },
+      ],
+      quota: [
+        {
+          harness: "claude",
+          account_id: "default",
+          account_label: "Your own login",
+          account_email: "work@acme.test",
+          window: "5h",
+          used_percent: 25,
+          resets_at: "2026-12-09T15:00:00.000Z",
+          plan: "Team",
+          at: "2026-12-09T12:00:00.000Z",
+        },
+        {
+          harness: "claude",
+          account_id: "personal",
+          account_label: "Personal",
+          account_email: "me@home.test",
+          window: "5h",
+          used_percent: 60,
+          resets_at: null,
+          plan: "Max",
+          at: "2026-12-09T12:00:00.000Z",
+        },
+      ],
+    };
+    host = await render(<MyUsageScreen api={apiFor(cloud("own", attributed))} org={MEMBER} selfId="p_ada" reload={noReload} />);
+    const table = host.querySelector('[aria-label="By account"]')?.textContent ?? "";
+    expect(table).toContain("claude · Your own login (work@acme.test)");
+    expect(table).toContain("claude · Personal (me@home.test)");
+    expect(table).toContain("claude · Unattributed");
+    const limits = host.querySelectorAll('[aria-label="Plan limits"] li');
+    expect(limits).toHaveLength(2);
+    expect(limits[0]?.textContent).toContain("claude · Your own login (work@acme.test), 5h: 25% used");
+    expect(limits[1]?.textContent).toContain("claude · Personal (me@home.test), 5h: 60% used");
   });
 });

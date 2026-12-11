@@ -362,8 +362,25 @@ impl RegistryAcpAdapter {
         }));
     }
 
+    /// Primary variable and all deduplicated variable names advertised across
+    /// `EnvVar` auth methods, if this agent offers environment-variable auth.
+    pub fn env_var_auth(&self) -> Option<(String, Vec<String>)> {
+        env_var_auth_for(&self.auth_methods())
+    }
+
     fn identity(&self) -> HarnessIdentity {
-        let secrets = environment_secrets(&self.auth_methods());
+        self.identity_with(None)
+    }
+
+    fn identity_with(&self, account: Option<&crate::provider_accounts::AccountLaunch>) -> HarnessIdentity {
+        let mut secrets = environment_secrets(&self.auth_methods());
+        if let Some(account) = account {
+            for (_, value) in account.set() {
+                if !value.is_empty() {
+                    secrets.push(value.to_owned());
+                }
+            }
+        }
         HarnessIdentity::new(
             self.receipt.agent_id.clone(),
             self.receipt.name.clone(),
@@ -450,14 +467,34 @@ impl RegistryAcpAdapter {
     }
 
     fn error(&self, error: &AcpError) -> BridgeError {
+        self.error_with(error, None)
+    }
+
+    fn error_with(&self, error: &AcpError, account: Option<&crate::provider_accounts::AccountLaunch>) -> BridgeError {
         let label = &self.receipt.name;
         match error {
             AcpError::AuthenticationRequired { .. } => {
                 BridgeError::Invalid(RegistryUnavailable::NeedsSignIn { methods: self.auth_methods() }.reason(label))
             }
-            other => BridgeError::Invalid((self.identity().redact)(&format!("{label}: {other}"))),
+            other => BridgeError::Invalid((self.identity_with(account).redact)(&format!("{label}: {other}"))),
         }
     }
+}
+
+fn env_var_auth_for(methods: &[AcpAuthMethod]) -> Option<(String, Vec<String>)> {
+    let mut overrides = Vec::new();
+    for method in methods {
+        if let AcpAuthKind::EnvVar { variables, .. } = &method.kind {
+            for variable in variables {
+                let trimmed = variable.trim();
+                if !trimmed.is_empty() && !overrides.iter().any(|seen| seen == trimmed) {
+                    overrides.push(trimmed.to_owned());
+                }
+            }
+        }
+    }
+    let primary = overrides.first()?.clone();
+    Some((primary, overrides))
 }
 
 /// The `PATH` an agent runs with: the package manager's runtime directory
@@ -719,6 +756,9 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
             on_progress(StartupPhase::Spawning);
         }
         let mut launch = launch_for(&self.receipt, Path::new(request.cwd), crate::acp_session::DEFAULT_HANDSHAKE_TIMEOUT);
+        for (name, value) in crate::provider_accounts::account_env(request.account) {
+            launch = launch.env(name, value);
+        }
         if let Some(server) = crate::mcp_apps::attaches_to(
             request.interactive,
             request.write_mode,
@@ -731,8 +771,8 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
             launch = launch.mcp_server(server.acp_entry());
         }
         let session = AcpSession::connect(launch).map_err(|error| {
-            let mapped = self.error(&error);
-            if matches!(error, AcpError::AuthenticationRequired { .. }) {
+            let mapped = self.error_with(&error, request.account);
+            if request.account.is_none() && matches!(error, AcpError::AuthenticationRequired { .. }) {
                 self.state.record(Err(RegistryUnavailable::NeedsSignIn { methods: self.auth_methods() }));
             }
             mapped
@@ -740,8 +780,16 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
         let known = self.state.outcome().and_then(Result::ok).map(|profile| profile.models).unwrap_or_default();
         let established = after_session(profile_from(session.capabilities()), &session, &known);
         let selection = acp_harness::Selection { model: request.model, effort: request.effort };
-        let started = acp_harness::run_session(self.identity(), session, selection, request.instructions, request.on_progress)?;
-        self.state.record(Ok(established));
+        let started = acp_harness::run_session(
+            self.identity_with(request.account),
+            session,
+            selection,
+            request.instructions,
+            request.on_progress,
+        )?;
+        if request.account.is_none() {
+            self.state.record(Ok(established));
+        }
         Ok(started)
     }
 
@@ -1372,5 +1420,36 @@ mod tests {
         let wire = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(wire.contains("session/cancel"), "{wire}");
         started.runtime.stop(ShutdownReason::Completed);
+    }
+
+    #[test]
+    fn env_var_auth_for_returns_primary_and_deduplicated_variables() {
+        let none = vec![AcpAuthMethod {
+            id: "oauth".into(),
+            name: "OAuth".into(),
+            description: None,
+            kind: AcpAuthKind::Agent { terminal: None },
+        }];
+        assert_eq!(env_var_auth_for(&none), None);
+
+        let mixed = vec![
+            none[0].clone(),
+            AcpAuthMethod {
+                id: "k1".into(),
+                name: "Key 1".into(),
+                description: None,
+                kind: AcpAuthKind::EnvVar { variables: vec![" ".into(), "PRIMARY_KEY".into(), "ALT_KEY".into()], link: None },
+            },
+            AcpAuthMethod {
+                id: "k2".into(),
+                name: "Key 2".into(),
+                description: None,
+                kind: AcpAuthKind::EnvVar { variables: vec!["ALT_KEY".into(), "EXTRA_KEY".into()], link: None },
+            },
+        ];
+        assert_eq!(
+            env_var_auth_for(&mixed),
+            Some(("PRIMARY_KEY".into(), vec!["PRIMARY_KEY".into(), "ALT_KEY".into(), "EXTRA_KEY".into()]))
+        );
     }
 }

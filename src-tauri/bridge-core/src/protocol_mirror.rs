@@ -1285,6 +1285,7 @@ fn the_session_forest_snapshot_mirrors_core() {
             prompt_schema_version: Some(1),
             prefix_token_estimate: Some(700),
             harness: Some("codex".into()),
+            account: None,
             model: Some("gpt-5".into()),
             role: Some("orchestrator".into()),
             task_family: Some("rust".into()),

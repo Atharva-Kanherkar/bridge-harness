@@ -148,6 +148,16 @@ pub(crate) struct PullRequest {
     pub state: Option<&'static str>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct Account {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+}
+
 /// One event as it is uploaded.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Event {
@@ -166,6 +176,8 @@ pub(crate) struct Event {
     pub origin: Option<Origin>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub harness: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<Account>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -202,6 +214,7 @@ impl Event {
             turn_id: None,
             origin: None,
             harness: None,
+            account: None,
             model: None,
             serving_model: None,
             tokens: None,
@@ -309,6 +322,14 @@ impl Event {
         }
         let text = |value: Option<String>, max: usize| value.filter(|value| short_text(value, max));
         let count = |value: Option<i64>| value.filter(|value| (0..=MAX_COUNT).contains(value));
+        self.account = self
+            .account
+            .map(|account| Account {
+                id: account.id.filter(|value| !value.is_empty()).map(|value| wire_id(&value)),
+                label: text(account.label, 64),
+                email: text(account.email.map(|value| value.trim().to_lowercase()), 254),
+            })
+            .filter(|account| account.id.is_some() || account.label.is_some() || account.email.is_some());
         self.model = text(self.model, 128);
         self.serving_model = text(self.serving_model, 128);
         self.repo = self.repo.filter(|repo| is_repo(repo));

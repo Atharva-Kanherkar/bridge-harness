@@ -67,6 +67,12 @@ export interface PullRequest {
   state?: string;
 }
 
+export interface Account {
+  id?: string;
+  label?: string;
+  email?: string;
+}
+
 /**
  * One event of contract v1 (#1424), already validated and filtered to the
  * level. A field the source did not report is absent. `at` is ISO 8601 UTC
@@ -81,6 +87,7 @@ export interface TelemetryEvent {
   origin?: "bridge" | "import" | "otlp";
   harness?: string;
   harness_version?: string;
+  account?: Account;
   model?: string;
   serving_model?: string;
   billing_mode?: "subscription" | "api_key" | "local" | "unknown";
@@ -209,8 +216,17 @@ export interface PersonView {
   totals: Totals;
   by_day: (Totals & { day: string })[];
   by_harness: (Totals & { harness: string | null })[];
+  by_account: (Totals & {
+    harness: string | null;
+    account_id: string | null;
+    account_label: string | null;
+    account_email: string | null;
+  })[];
   quota: {
     harness: string | null;
+    account_id: string | null;
+    account_label: string | null;
+    account_email: string | null;
     window: string;
     used_percent: number | null;
     resets_at: string | null;
@@ -362,6 +378,29 @@ export const SCHEMA = [
     PRIMARY KEY (hour, person_id, harness)
   )`,
   "CREATE INDEX IF NOT EXISTS events_kind_at ON events (kind, at)",
+  `CREATE TABLE IF NOT EXISTS rollup_account_daily (
+    day TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    account_email TEXT NOT NULL,
+    account_label TEXT NOT NULL,${MEASURES},
+    PRIMARY KEY (day, person_id, harness, account_id, account_email)
+  )`,
+  `CREATE TABLE IF NOT EXISTS quota_account_latest (
+    person_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    "window" TEXT NOT NULL,
+    account_label TEXT NOT NULL,
+    account_email TEXT NOT NULL,
+    used_percent REAL,
+    resets_at TEXT,
+    plan TEXT,
+    at TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    PRIMARY KEY (person_id, harness, account_id, "window")
+  )`,
 ];
 
 /**
@@ -420,6 +459,11 @@ function rollupUpsert(table: string, keys: readonly string[]): string {
 
 const DAILY_UPSERT = rollupUpsert("rollup_daily", ["day", "person_id", "harness", "model", "repo", "billing_mode"]);
 const TEAM_UPSERT = rollupUpsert("rollup_team_daily", ["day", "team_id", "harness", "model", "repo", "billing_mode"]);
+const ACCOUNT_DAILY_COLUMNS = ["day", "person_id", "harness", "account_id", "account_email", "account_label", ...COUNTERS, ...SUMS];
+const ACCOUNT_DAILY_UPSERT = `INSERT INTO rollup_account_daily (${ACCOUNT_DAILY_COLUMNS.join(", ")}) VALUES (${ACCOUNT_DAILY_COLUMNS.map(() => "?").join(", ")})
+  ON CONFLICT (day, person_id, harness, account_id, account_email) DO UPDATE SET
+    account_label = CASE WHEN excluded.account_label <> '' THEN excluded.account_label ELSE rollup_account_daily.account_label END,
+    ${[...COUNTERS.map((column) => `${column} = ${column} + excluded.${column}`), ...SUMS.map(addSum)].join(",\n    ")}`;
 
 const SESSION_UPSERT = `INSERT INTO sessions (person_id, session_id, harness, repo, started_at, first_at, ended_at,
     turns, tokens_total, estimated_microusd, tool_calls, tool_failures, denials, has_text)
@@ -449,6 +493,18 @@ const QUOTA_UPSERT = `INSERT INTO quota_latest (person_id, harness, "window", us
     at = excluded.at,
     event_id = excluded.event_id
   WHERE excluded.at > quota_latest.at OR (excluded.at = quota_latest.at AND excluded.event_id > quota_latest.event_id)`;
+
+const QUOTA_ACCOUNT_UPSERT = `INSERT INTO quota_account_latest (person_id, harness, account_id, "window", account_label, account_email, used_percent, resets_at, plan, at, event_id)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT (person_id, harness, account_id, "window") DO UPDATE SET
+    account_label = excluded.account_label,
+    account_email = excluded.account_email,
+    used_percent = excluded.used_percent,
+    resets_at = excluded.resets_at,
+    plan = excluded.plan,
+    at = excluded.at,
+    event_id = excluded.event_id
+  WHERE excluded.at > quota_account_latest.at OR (excluded.at = quota_account_latest.at AND excluded.event_id > quota_account_latest.event_id)`;
 
 const json = (value: object | undefined) => (value === undefined ? null : JSON.stringify(value));
 
@@ -602,6 +658,8 @@ const HOURLY_UPSERT = `INSERT INTO rollup_hourly (hour, person_id, harness, sess
 
 /** Whether `rollup_hourly` holds every event stored before it existed. */
 const HOURLY_FILLED = "rollup_hourly_filled";
+/** Whether `events` has account columns and account rollups hold earlier events. */
+const ACCOUNTS_MIGRATED = "account_rollups_v1";
 
 const EVENT_TOKENS = `CASE WHEN ${TOKEN_FIELDS.map((field) => `json_extract(tokens, '$.${field}') IS NULL`).join(" AND ")}
   THEN NULL ELSE ${TOKEN_FIELDS.map((field) => `COALESCE(json_extract(tokens, '$.${field}'), 0)`).join(" + ")} END`;
@@ -615,6 +673,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     super(ctx, env);
     for (const statement of SCHEMA) this.ctx.storage.sql.exec(statement);
     this.fillHourly();
+    this.migrateAccounts();
   }
 
   /**
@@ -634,6 +693,100 @@ export class OrgTelemetry extends DurableObject<Env> {
          FROM events WHERE kind IN ('session.started', 'turn.usage') GROUP BY 1, 2, 3`,
       );
       kv.put(HOURLY_FILLED, 1);
+    });
+  }
+
+  /** Add optional account columns to `events` and backfill per-account rollups once. */
+  private migrateAccounts(): void {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(ACCOUNTS_MIGRATED) !== undefined) return;
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const existing = new Set(sql.exec<{ name: string }>("PRAGMA table_info(events)").toArray().map((row) => row.name));
+      for (const column of ["account_id", "account_label", "account_email"] as const) {
+        if (!existing.has(column)) sql.exec(`ALTER TABLE events ADD COLUMN ${column} TEXT`);
+      }
+      sql.exec("DELETE FROM rollup_account_daily");
+      const tokenSums = TOKEN_FIELDS.map(
+        (field) =>
+          `CASE WHEN COUNT(CASE WHEN kind = 'turn.usage' THEN json_extract(tokens, '$.${field}') END) = 0
+             THEN NULL ELSE SUM(CASE WHEN kind = 'turn.usage' THEN json_extract(tokens, '$.${field}') END) END AS ${field}`,
+      ).join(", ");
+      const [reportedSum, estimatedSum] = (["reported_microusd", "estimated_microusd"] as const).map(
+        (field) =>
+          `CASE WHEN COUNT(CASE WHEN kind = 'turn.usage' THEN json_extract(cost, '$.${field}') END) = 0
+             THEN NULL ELSE SUM(CASE WHEN kind = 'turn.usage' THEN json_extract(cost, '$.${field}') END) END AS ${field}`,
+      );
+      sql.exec(
+        `INSERT INTO rollup_account_daily (${ACCOUNT_DAILY_COLUMNS.join(", ")})
+         SELECT
+           day, person_id, harness, account_id, account_email,
+           CASE WHEN latest_label IS NULL THEN '' ELSE substr(latest_label, instr(latest_label, char(31)) + 1) END,
+           ${COUNTERS.join(", ")}, ${SUMS.join(", ")}
+         FROM (
+           SELECT
+             substr(at, 1, 10) AS day,
+             person_id,
+             COALESCE(harness, '') AS harness,
+             COALESCE(account_id, '') AS account_id,
+             LOWER(COALESCE(account_email, '')) AS account_email,
+             MAX(CASE WHEN account_label IS NOT NULL AND account_label <> '' THEN at || char(31) || account_label END) AS latest_label,
+             SUM(kind = 'session.started') AS sessions,
+             SUM(kind = 'turn.usage') AS turns,
+             ${tokenSums},
+             ${reportedSum},
+             ${estimatedSum},
+             SUM(kind = 'turn.usage' AND json_extract(cost, '$.reported_microusd') IS NULL AND json_extract(cost, '$.estimated_microusd') IS NULL) AS unpriced_turns,
+             SUM(kind = 'presence.minute') AS active_minutes
+           FROM events
+           WHERE kind IN ('session.started', 'turn.usage', 'presence.minute')
+           GROUP BY 1, 2, 3, 4, 5
+         )`,
+      );
+      sql.exec("DELETE FROM quota_account_latest");
+      const readings = sql
+        .exec<{
+          person_id: string;
+          harness: string;
+          account_id: string;
+          window: string;
+          account_label: string;
+          account_email: string;
+          used_percent: number | null;
+          resets_at: string | null;
+          plan: string | null;
+          at: string;
+          event_id: string;
+        }>(
+          `SELECT person_id, COALESCE(harness, '') AS harness, COALESCE(account_id, '') AS account_id,
+             json_extract(quota, '$.window') AS "window",
+             COALESCE(account_label, '') AS account_label,
+             LOWER(COALESCE(account_email, '')) AS account_email,
+             json_extract(quota, '$.used_percent') AS used_percent,
+             json_extract(quota, '$.resets_at') AS resets_at,
+             json_extract(quota, '$.plan') AS plan,
+             at, event_id
+           FROM events
+           WHERE kind = 'quota.reading' AND json_extract(quota, '$.window') IS NOT NULL`,
+        )
+        .toArray();
+      for (const row of readings) {
+        sql.exec(
+          QUOTA_ACCOUNT_UPSERT,
+          row.person_id,
+          row.harness,
+          row.account_id,
+          row.window,
+          row.account_label,
+          row.account_email,
+          row.used_percent,
+          row.resets_at,
+          row.plan,
+          row.at,
+          row.event_id,
+        );
+      }
+      kv.put(ACCOUNTS_MIGRATED, 1);
     });
   }
 
@@ -735,9 +888,9 @@ export class OrgTelemetry extends DurableObject<Env> {
   private insert(source: IngestSource, event: TelemetryEvent, textRef: string | null): boolean {
     const cursor = this.ctx.storage.sql.exec(
       `INSERT INTO events (event_id, kind, at, person_id, device_id, team_ids, session_id, turn_id, origin,
-         harness, harness_version, model, serving_model, billing_mode, repo, tokens, cost, quota, tool,
+         harness, harness_version, account_id, account_label, account_email, model, serving_model, billing_mode, repo, tokens, cost, quota, tool,
          approval, pr, text_inline, text_ref, level)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (event_id) DO NOTHING`,
       event.event_id,
       event.kind,
@@ -750,6 +903,9 @@ export class OrgTelemetry extends DurableObject<Env> {
       event.origin ?? null,
       event.harness ?? null,
       event.harness_version ?? null,
+      event.account?.id ?? null,
+      event.account?.label ?? null,
+      event.account?.email?.toLowerCase() ?? null,
       event.model ?? null,
       event.serving_model ?? null,
       event.billing_mode ?? null,
@@ -770,12 +926,16 @@ export class OrgTelemetry extends DurableObject<Env> {
   private rollUp(source: IngestSource, event: TelemetryEvent): void {
     const sql = this.ctx.storage.sql;
     const harness = event.harness ?? "";
+    const accountId = event.account?.id ?? "";
+    const accountLabel = event.account?.label ?? "";
+    const accountEmail = event.account?.email?.toLowerCase() ?? "";
     const measures = measuresOf(event);
     if (measures) {
       const values = [...COUNTERS.map((column) => measures[column]), ...SUMS.map((column) => measures[column])];
       const dims = [event.harness ?? "", event.model ?? "", event.repo ?? "", event.billing_mode ?? ""];
       const day = event.at.slice(0, 10);
       sql.exec(DAILY_UPSERT, day, source.personId, ...dims, ...values);
+      sql.exec(ACCOUNT_DAILY_UPSERT, day, source.personId, harness, accountId, accountEmail, accountLabel, ...values);
       for (const teamId of source.teamIds) sql.exec(TEAM_UPSERT, day, teamId, ...dims, ...values);
     }
     if (event.kind === "session.started" || event.kind === "turn.usage") {
@@ -797,6 +957,20 @@ export class OrgTelemetry extends DurableObject<Env> {
         source.personId,
         harness,
         event.quota.window,
+        event.quota.used_percent ?? null,
+        event.quota.resets_at ?? null,
+        event.quota.plan ?? null,
+        event.at,
+        event.event_id,
+      );
+      sql.exec(
+        QUOTA_ACCOUNT_UPSERT,
+        source.personId,
+        harness,
+        accountId,
+        event.quota.window,
+        accountLabel,
+        accountEmail,
         event.quota.used_percent ?? null,
         event.quota.resets_at ?? null,
         event.quota.plan ?? null,
@@ -1130,14 +1304,61 @@ export class OrgTelemetry extends DurableObject<Env> {
         range.from,
         range.to,
       ).map((row) => ({ harness: keyOrNull(row.harness), ...totalsOf(row) })),
+      by_account: this.summed<{ harness: string; account_id: string; account_email: string; latest_label: string | null }>(
+        `SELECT harness, account_id, account_email,
+           MAX(CASE WHEN account_label <> '' THEN day || char(31) || account_label END) AS latest_label,
+           ${SUMMED}
+         FROM rollup_account_daily
+         WHERE person_id = ? AND day BETWEEN ? AND ?
+         GROUP BY harness, account_id, account_email
+         ORDER BY harness, account_id, account_email`,
+        personId,
+        range.from,
+        range.to,
+      ).map((row) => ({
+        harness: keyOrNull(row.harness),
+        account_id: keyOrNull(row.account_id),
+        account_label: row.latest_label ? keyOrNull(row.latest_label.slice(11)) : null,
+        account_email: keyOrNull(row.account_email),
+        ...totalsOf(row),
+      })),
       quota: sql
-        .exec<{ harness: string; window: string; used_percent: number | null; resets_at: string | null; plan: string | null; at: string }>(
-          `SELECT harness, "window", used_percent, resets_at, plan, at FROM quota_latest
-           WHERE person_id = ? ORDER BY harness, "window"`,
+        .exec<{
+          harness: string;
+          account_id: string;
+          account_label: string;
+          account_email: string;
+          window: string;
+          used_percent: number | null;
+          resets_at: string | null;
+          plan: string | null;
+          at: string;
+        }>(
+          `SELECT q.harness, q.account_id, q.account_label, q.account_email, q."window", q.used_percent, q.resets_at, q.plan, q.at
+           FROM quota_account_latest q
+           WHERE q.person_id = ?
+             AND NOT (
+               q.account_id = ''
+               AND EXISTS (
+                 SELECT 1 FROM quota_account_latest d
+                 WHERE d.person_id = q.person_id
+                   AND d.harness = q.harness
+                   AND d."window" = q."window"
+                   AND d.account_id = 'default'
+                   AND (d.at > q.at OR (d.at = q.at AND d.event_id > q.event_id))
+               )
+             )
+           ORDER BY q.harness, q.account_id, q."window"`,
           personId,
         )
         .toArray()
-        .map((row) => ({ ...row, harness: keyOrNull(row.harness) })),
+        .map((row) => ({
+          ...row,
+          harness: keyOrNull(row.harness),
+          account_id: keyOrNull(row.account_id),
+          account_label: keyOrNull(row.account_label),
+          account_email: keyOrNull(row.account_email),
+        })),
     };
   }
 

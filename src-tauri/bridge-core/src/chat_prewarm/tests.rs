@@ -61,7 +61,7 @@ pub(crate) mod fake {
                     (
                         account.harness().to_owned(),
                         account.set().map(|(name, value)| (name.to_owned(), value.to_owned())).collect(),
-                        account.removed().iter().map(|name| (*name).to_owned()).collect(),
+                        account.removed().map(str::to_owned).collect(),
                     )
                 }),
                 on_progress: request.on_progress.is_some(),

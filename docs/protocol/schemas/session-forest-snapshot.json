@@ -482,6 +482,12 @@
     "UsageLedgerRow": {
       "description": "Mirrors `bridge_core::model::UsageLedgerRow`.",
       "properties": {
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "cacheReadTokens": {
           "anyOf": [
             {

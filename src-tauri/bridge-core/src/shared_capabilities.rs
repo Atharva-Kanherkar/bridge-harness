@@ -144,6 +144,25 @@ pub fn shared_home(agent: SharedAgent, host: &HostHomes) -> SharedHome {
     }
 }
 
+/// The email a login was last signed in with, as the agent's CLI recorded it.
+/// Claude Code writes `oauthAccount` into its config file at login. This says
+/// who the login belongs to, not whether it still works. Only the email is
+/// read; a missing or unreadable file answers nothing.
+pub fn signed_in_as(agent: SharedAgent, config: &Path) -> Option<String> {
+    if agent != SharedAgent::Claude {
+        return None;
+    }
+    let doc: Value = serde_json::from_slice(&fs::read(config).ok()?).ok()?;
+    let email = doc.get("oauthAccount")?.get("emailAddress")?.as_str()?.trim();
+    (!email.is_empty()).then(|| email.to_owned())
+}
+
+/// The config file an account's CLI keeps its login identity in: with
+/// `CLAUDE_CONFIG_DIR` set to the account's folder, the file inside it.
+pub fn account_identity_config(account: &Path) -> PathBuf {
+    account.join(".claude.json")
+}
+
 /// The folder an account reads its capabilities from. A Codex shadow account
 /// reads them through the shared home it links, so that home is the one to
 /// fill; when it is the user's own, there is nothing to do.
@@ -1112,6 +1131,29 @@ mod tests {
         assert_eq!(report(&h.shared, &h.account).only_here[0].status, OnlyHereStatus::Adoptable);
         adopt(&h.shared, &h.account, CapabilityKind::Instructions, "CLAUDE.md").unwrap();
         assert_eq!(link_of(&h.account.join("CLAUDE.md")), Some(h.shared.home.join("CLAUDE.md")));
+    }
+
+    #[test]
+    fn signed_in_as_reads_only_the_email_a_claude_login_recorded() {
+        let h = homes(SharedAgent::Claude);
+        shared_claude_config(&h);
+        assert_eq!(signed_in_as(SharedAgent::Claude, &h.shared.config).as_deref(), Some("own@example.com"));
+        let account = account_identity_config(&h.account);
+        assert_eq!(account, h.account.join(".claude.json"));
+        // Missing, malformed, signed out, and wrong-typed all answer nothing.
+        assert_eq!(signed_in_as(SharedAgent::Claude, &account), None);
+        write(&account, "{not json");
+        assert_eq!(signed_in_as(SharedAgent::Claude, &account), None);
+        write_json(&account, &json!({"mcpServers": {}}));
+        assert_eq!(signed_in_as(SharedAgent::Claude, &account), None);
+        for email in [json!(""), json!("   "), json!(7), Value::Null] {
+            write_json(&account, &json!({"oauthAccount": {"emailAddress": email}}));
+            assert_eq!(signed_in_as(SharedAgent::Claude, &account), None);
+        }
+        write_json(&account, &json!({"oauthAccount": {"emailAddress": " work@example.com ", "organizationUuid": "org-1"}}));
+        assert_eq!(signed_in_as(SharedAgent::Claude, &account).as_deref(), Some("work@example.com"));
+        // Codex keeps no such record yet.
+        assert_eq!(signed_in_as(SharedAgent::Codex, &account), None);
     }
 
     fn shared_claude_config(h: &Homes) -> Value {

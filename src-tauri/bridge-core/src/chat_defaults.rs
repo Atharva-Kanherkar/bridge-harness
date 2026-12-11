@@ -170,7 +170,11 @@ pub(crate) fn validate_model(
         ));
     }
     if let Some(account) = &choice.account {
-        agent_config::account(db, &choice.harness, account)?;
+        if agent_config::VALID_HARNESS_IDS.contains(&choice.harness.as_str()) {
+            agent_config::account(db, &choice.harness, account)?;
+        } else {
+            agent_config::account_with_env_var(db, &choice.harness, &descriptor.label, account)?;
+        }
     }
     let model = choice
         .model

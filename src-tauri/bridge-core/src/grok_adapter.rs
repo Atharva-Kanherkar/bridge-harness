@@ -260,7 +260,7 @@ fn launch_for(
     launch
 }
 
-fn redact(text: &str, keys: &[(&'static str, String)]) -> String {
+fn redact<K: AsRef<str>>(text: &str, keys: &[(K, String)]) -> String {
     let mut redacted = text.to_owned();
     for (_, value) in keys {
         if !value.is_empty() {
@@ -452,11 +452,14 @@ pub(crate) fn grok_context_inventory(
     crate::acp_harness::context_inventory(HARNESS_ID, "Grok", lifecycle_phase)
 }
 
-fn identity() -> HarnessIdentity {
+fn identity(extra_secrets: Vec<(String, String)>) -> HarnessIdentity {
     HarnessIdentity::new(
         HARNESS_ID,
         "Grok",
-        Arc::new(|text: &str| redact(text, &configured_keys())),
+        Arc::new(move |text: &str| {
+            let redacted = redact(text, &configured_keys());
+            redact(&redacted, &extra_secrets)
+        }),
     )
 }
 
@@ -465,27 +468,37 @@ fn launch(
     cwd: &str,
     model: Option<&str>,
     instructions: Option<&str>,
+    account: Option<&crate::provider_accounts::AccountLaunch>,
     on_progress: Option<crate::adapters::StartupProgress<'_>>,
     mcp_server: Option<crate::mcp_apps::ServerLaunch>,
 ) -> Result<(StartedAdapter, GrokProfile), BridgeError> {
-    let keys = configured_keys();
+    let default_keys = if account.is_some() { Vec::new() } else { configured_keys() };
+    let account_keys = crate::provider_accounts::account_env(account);
     if let Some(on_progress) = on_progress {
         on_progress(StartupPhase::Spawning);
     }
     let mut spawn = launch_for(
         &profile.executable,
         Path::new(cwd),
-        &keys,
+        &default_keys,
         crate::acp_session::DEFAULT_HANDSHAKE_TIMEOUT,
     );
+    for (name, value) in &account_keys {
+        spawn = spawn.env(name.as_str(), value);
+    }
     if let Some(server) = mcp_server {
         spawn = spawn.mcp_server(server.acp_entry());
     }
+    let redact_keys: Vec<(String, String)> = default_keys
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .chain(account_keys.into_iter().filter(|(_, value)| !value.is_empty()))
+        .collect();
     let session = AcpSession::connect(spawn)
-        .map_err(|error| launch_error(&error, &keys))?;
+        .map_err(|error| launch_error(&error, &redact_keys))?;
     let established_profile = profile_after_session(profile, &session);
     let started = acp_harness::run_session(
-        identity(),
+        identity(redact_keys),
         session,
         acp_harness::Selection { model, effort: None },
         instructions,
@@ -494,7 +507,7 @@ fn launch(
     Ok((started, established_profile))
 }
 
-fn launch_error(error: &AcpError, keys: &[(&'static str, String)]) -> BridgeError {
+fn launch_error<K: AsRef<str>>(error: &AcpError, keys: &[(K, String)]) -> BridgeError {
     match error {
         AcpError::AuthenticationRequired { .. } => {
             BridgeError::Invalid(format!("Grok is not signed in; run {SIGN_IN_COMMAND}"))
@@ -742,6 +755,7 @@ impl crate::adapters::HarnessAdapter for GrokAdapter {
             request.cwd,
             request.model,
             request.instructions,
+            request.account,
             request.on_progress,
             crate::mcp_apps::attaches_to(
                 request.interactive,
@@ -752,13 +766,15 @@ impl crate::adapters::HarnessAdapter for GrokAdapter {
             .then(|| crate::mcp_apps::ServerLaunch::for_session(request.session_id))
             .flatten(),
         )?;
-        *self.probe.write().unwrap() = Some(CachedProbe {
-            executable: established_profile.executable.clone(),
-            version: established_profile.version.clone(),
-            outcome: Ok(established_profile),
-        });
-        if let Some(notify) = &self.notify {
-            notify();
+        if request.account.is_none() {
+            *self.probe.write().unwrap() = Some(CachedProbe {
+                executable: established_profile.executable.clone(),
+                version: established_profile.version.clone(),
+                outcome: Ok(established_profile),
+            });
+            if let Some(notify) = &self.notify {
+                notify();
+            }
         }
         Ok(started)
     }
@@ -1088,7 +1104,7 @@ mod tests {
             "Error with token [redacted] in output"
         );
         assert_eq!(redact("Normal error message", &one), "Normal error message");
-        assert_eq!(redact("Normal error message", &[]), "Normal error message");
+        assert_eq!(redact::<&str>("Normal error message", &[]), "Normal error message");
     }
 
     #[test]

@@ -14,11 +14,12 @@ use serde_json::Value;
 
 use crate::cloud_sync::EffectiveTelemetry;
 use crate::model::SessionEntry;
-use crate::provider_accounts::{driver, AccountLogin};
+use crate::provider_accounts::{self, driver, AccountLogin, HostHomes, ProviderAccount};
+use crate::shared_capabilities::{self, SharedAgent};
 use crate::BridgeError;
 
 use super::event::{
-    parse_time, wire_harness, wire_id, Approval, BillingMode, Cost, Event, Kind, Origin, PullRequest, Quota, Tokens, Tool,
+    parse_time, wire_harness, wire_id, Account, Approval, BillingMode, Cost, Event, Kind, Origin, PullRequest, Quota, Tokens, Tool,
 };
 use super::filter::{admits, clean_text, Paths};
 use super::outbox::Built;
@@ -54,8 +55,10 @@ impl Batch {
 /// What a Bridge session contributes to its events.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SessionFacts {
+    pub stored_harness: String,
     /// `None` for a shell session: it sends nothing.
     pub harness: Option<&'static str>,
+    pub account: Option<Account>,
     pub repo: Option<String>,
     pub billing_mode: Option<BillingMode>,
     pub workspace: Option<String>,
@@ -68,13 +71,31 @@ pub(crate) struct SessionFacts {
 
 /// Bridge sessions read once per pass, with each checkout's `origin` read
 /// once per path.
-#[derive(Default)]
 pub(crate) struct Sessions {
     by_id: HashMap<String, Option<SessionFacts>>,
     repos: HashMap<String, Option<String>>,
+    configured: HashMap<String, Vec<ProviderAccount>>,
+    resolved_accounts: HashMap<(String, Option<String>), Account>,
+    host: HostHomes,
+}
+
+impl Default for Sessions {
+    fn default() -> Self {
+        Self::with_host(HostHomes::from_env())
+    }
 }
 
 impl Sessions {
+    pub(crate) fn with_host(host: HostHomes) -> Self {
+        Self {
+            by_id: HashMap::new(),
+            repos: HashMap::new(),
+            configured: HashMap::new(),
+            resolved_accounts: HashMap::new(),
+            host,
+        }
+    }
+
     pub(crate) fn facts(&mut self, reader: &Connection, session_id: &str) -> Result<Option<SessionFacts>, BridgeError> {
         if let Some(known) = self.by_id.get(session_id) {
             return Ok(known.clone());
@@ -90,17 +111,58 @@ impl Sessions {
             .optional()?;
         let facts = row.map(|(harness, account, path, person_driven)| {
             let stored = harness.unwrap_or_default();
+            let wire = wire_harness(&stored);
             let repo = path.as_deref().and_then(|path| self.repo_of(path));
+            let resolved_account = wire.map(|_| self.resolve_account(reader, &stored, account.as_deref()));
+            let mode = self.billing_mode(reader, &stored, account.as_deref());
             SessionFacts {
-                harness: wire_harness(&stored),
+                stored_harness: stored,
+                harness: wire,
+                account: resolved_account,
                 repo,
-                billing_mode: Some(billing_mode(&stored, account.as_deref())),
+                billing_mode: Some(mode),
                 workspace: path,
                 person_driven,
             }
         });
         self.by_id.insert(session_id.to_owned(), facts.clone());
         Ok(facts)
+    }
+
+    fn configured_accounts(&mut self, reader: &Connection, stored_harness: &str) -> &[ProviderAccount] {
+        if !self.configured.contains_key(stored_harness) {
+            self.configured.insert(stored_harness.to_owned(), load_configured_accounts(reader, stored_harness));
+        }
+        self.configured.get(stored_harness).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    fn resolve_account(&mut self, reader: &Connection, stored_harness: &str, account: Option<&str>) -> Account {
+        let normalized = provider_accounts::normalize_choice(stored_harness, account);
+        let key = (stored_harness.to_owned(), normalized.clone());
+        if let Some(known) = self.resolved_accounts.get(&key) {
+            return known.clone();
+        }
+        let record = normalized.as_deref().and_then(|id| {
+            self.configured_accounts(reader, stored_harness).iter().find(|entry| entry.id == id).cloned()
+        });
+        let resolved = resolve_account_with(reader, stored_harness, normalized.as_deref(), record.as_ref(), &self.host);
+        self.resolved_accounts.insert(key, resolved.clone());
+        resolved
+    }
+
+    fn billing_mode(&mut self, reader: &Connection, stored_harness: &str, account: Option<&str>) -> BillingMode {
+        let Some(id) = provider_accounts::normalize_choice(stored_harness, account) else {
+            return BillingMode::Unknown;
+        };
+        let on_api_key = if let Some(drv) = driver(stored_harness) {
+            matches!(drv.login, AccountLogin::ApiKey { .. })
+        } else {
+            self.configured_accounts(reader, stored_harness)
+                .iter()
+                .find(|entry| entry.id == id)
+                .is_some_and(|entry| entry.home_path.is_empty() && entry.shadow_home_path.is_empty())
+        };
+        if on_api_key { BillingMode::ApiKey } else { BillingMode::Unknown }
     }
 
     /// The facts of a chat the person drove with an agent; `None` for a
@@ -123,16 +185,68 @@ impl Sessions {
     }
 }
 
-/// `api_key` for a session on an extra account whose login is an API key;
-/// otherwise unknown. Bridge does not record which credential a session ran
-/// on, so a subscription is never assumed.
-fn billing_mode(harness: &str, account: Option<&str>) -> BillingMode {
-    let on_api_key = account.is_some_and(|account| !account.is_empty())
-        && driver(harness).is_some_and(|driver| matches!(driver.login, AccountLogin::ApiKey { .. }));
-    if on_api_key {
-        BillingMode::ApiKey
+fn load_configured_accounts(reader: &Connection, stored_harness: &str) -> Vec<ProviderAccount> {
+    let payload: Option<String> = reader
+        .query_row(
+            "SELECT payload FROM configuration_entries WHERE kind = 'harness' AND id = ?1",
+            [stored_harness],
+            |row| row.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let Some(doc) = payload.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else {
+        return Vec::new();
+    };
+    let Some(entries) = doc.get("advanced").and_then(|adv| adv.get("accounts")).and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let mut account: ProviderAccount = serde_json::from_value(entry.clone()).ok()?;
+            account.id = account.id.trim().to_owned();
+            account.label = account.label.trim().to_owned();
+            account.home_path = account.home_path.trim().to_owned();
+            account.shadow_home_path = account.shadow_home_path.trim().to_owned();
+            (!account.id.is_empty()).then_some(account)
+        })
+        .collect()
+}
+
+fn resolve_account_with(
+    reader: &Connection,
+    stored_harness: &str,
+    normalized_id: Option<&str>,
+    record: Option<&ProviderAccount>,
+    host: &HostHomes,
+) -> Account {
+    let cache_provider = if stored_harness == "antigravity-acp" { "antigravity" } else { stored_harness };
+    if let Some(id) = normalized_id {
+        let label = record
+            .map(|entry| entry.label.trim())
+            .filter(|label| !label.is_empty())
+            .unwrap_or(id)
+            .to_owned();
+        let claude_email = if stored_harness == "claude" {
+            record.and_then(|entry| {
+                let home = provider_accounts::claude_home(Some(entry), host);
+                shared_capabilities::signed_in_as(SharedAgent::Claude, &shared_capabilities::account_identity_config(&home))
+            })
+        } else {
+            None
+        };
+        let email = claude_email.or_else(|| crate::usage_overview::cached_account(reader, &crate::account_usage::cache_id(cache_provider, id)));
+        Account { id: Some(wire_id(id)), label: Some(label), email }
     } else {
-        BillingMode::Unknown
+        let claude_email = if stored_harness == "claude" {
+            let shared = shared_capabilities::shared_home(SharedAgent::Claude, host);
+            shared_capabilities::signed_in_as(SharedAgent::Claude, &shared.config)
+        } else {
+            None
+        };
+        let email = claude_email.or_else(|| crate::usage_overview::cached_account(reader, cache_provider));
+        Account { id: Some("default".to_owned()), label: Some("Your own login".to_owned()), email }
     }
 }
 
@@ -142,6 +256,7 @@ fn with_session(event: &mut Event, session_id: &str, facts: &SessionFacts) {
     // never as a session of the person's.
     event.session_id = facts.person_driven.then(|| wire_id(session_id));
     event.harness = facts.harness;
+    event.account.clone_from(&facts.account);
     event.repo.clone_from(&facts.repo);
 }
 
@@ -207,10 +322,23 @@ impl LedgerPosition {
 /// rows are its spend: the final row lands right after the turn ends.
 pub(crate) const PROGRESS_SETTLE: Duration = Duration::minutes(1);
 
-const LEDGER_COLUMNS: &str = "id, session_id, turn_id, harness, model, serving_model, uncached_input_tokens, cache_read_tokens,
+const LEDGER_COLUMNS: &str = "id, session_id, turn_id, harness, account, model, serving_model, uncached_input_tokens, cache_read_tokens,
                 cache_write_tokens, output_tokens, reasoning_tokens, cost_microusd, cost_source, created_at, source";
 
-type LedgerRow = (i64, String, Option<String>, Option<String>, Option<String>, Option<String>, [Option<i64>; 5], Option<i64>, Option<String>, String, String);
+type LedgerRow = (
+    i64,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    [Option<i64>; 5],
+    Option<i64>,
+    Option<String>,
+    String,
+    String,
+);
 
 fn ledger_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LedgerRow> {
     Ok((
@@ -220,11 +348,12 @@ fn ledger_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LedgerRow> {
         row.get(3)?,
         row.get(4)?,
         row.get(5)?,
-        [row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?],
-        row.get(11)?,
+        row.get(6)?,
+        [row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?, row.get(11)?],
         row.get(12)?,
         row.get(13)?,
         row.get(14)?,
+        row.get(15)?,
     ))
 }
 
@@ -246,7 +375,7 @@ pub(crate) fn ledger(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessio
     let mut events = Vec::new();
     for row in rows {
         position.id = row.0;
-        if row.10.ends_with(".progress") {
+        if row.11.ends_with(".progress") {
             let turn = OpenTurn { session: row.1, turn: row.2, over_at: None };
             if !position.open.iter().any(|open| open.session == turn.session && open.turn == turn.turn) {
                 position.open.push(turn);
@@ -324,9 +453,10 @@ fn settle(reader: &Connection, pass: &Pass<'_>, turn: &mut OpenTurn) -> Result<S
 /// One ledger row as `turn.usage`, unless it is from before capture or from
 /// a shell.
 fn turn_usage(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessions, row: LedgerRow) -> Result<Option<Built>, BridgeError> {
-    let (id, session_id, turn_id, harness, model, serving_model, tokens, cost, cost_source, created_at, _) = row;
+    let (id, session_id, turn_id, harness, row_account, model, serving_model, tokens, cost, cost_source, created_at, _) = row;
     let Some(at) = after_since(pass, parse_time(&created_at)) else { return Ok(None) };
     let facts = sessions.facts(reader, &session_id)?.unwrap_or_else(|| SessionFacts {
+        stored_harness: harness.clone().unwrap_or_default(),
         harness: harness.as_deref().and_then(wire_harness),
         billing_mode: Some(BillingMode::Unknown),
         ..SessionFacts::default()
@@ -334,13 +464,24 @@ fn turn_usage(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessions, row
     if facts.harness.is_none() {
         return Ok(None);
     }
+    let stored_harness = if !facts.stored_harness.is_empty() {
+        facts.stored_harness.as_str()
+    } else {
+        harness.as_deref().unwrap_or_default()
+    };
     let mut built = usage(Kind::TurnUsage, &format!("ledger:{id}"), at);
     let event = &mut built.event;
     with_session(event, &session_id, &facts);
     event.turn_id = turn_id.as_deref().map(wire_id);
     event.model = model;
     event.serving_model = serving_model;
-    event.billing_mode = facts.billing_mode;
+    if let Some(account_col) = row_account.as_deref() {
+        let effective = (!account_col.is_empty()).then_some(account_col);
+        event.account = Some(sessions.resolve_account(reader, stored_harness, effective));
+        event.billing_mode = Some(sessions.billing_mode(reader, stored_harness, effective));
+    } else {
+        event.billing_mode = facts.billing_mode;
+    }
     event.tokens = Some(tokens_of(tokens)).filter(|tokens| !tokens.is_empty());
     event.cost = cost_of(cost, None, cost_source);
     Ok(Some(built))
@@ -575,6 +716,10 @@ struct SentReading {
     used: Option<f64>,
     resets_at: Option<i64>,
     sent_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    email: Option<String>,
 }
 
 /// The contract's window for a cached window id; others are not sent.
@@ -593,30 +738,59 @@ fn reset_time(resets_at: i64) -> Option<String> {
     Utc.timestamp_opt(seconds, 0).single().map(super::event::wire_time).filter(|time| time.as_bytes().get(4) == Some(&b'-'))
 }
 
-/// `quota.reading` for each plan window the usage overview last read: sent
-/// when it changed, at most once per window per [`QUOTA_EVERY`].
+/// `quota.reading` for each plan window the usage overview last read (both
+/// default logins and configured extra accounts): sent when it changed, at most
+/// once per window per [`QUOTA_EVERY`].
 pub(crate) fn quota(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>) -> Result<Batch, BridgeError> {
-    use bridge_protocol::messages::UsageMetricStatus;
+    quota_with_host(reader, pass, cursor, &HostHomes::from_env())
+}
+
+pub(crate) fn quota_with_host(
+    reader: &Connection,
+    pass: &Pass<'_>,
+    cursor: Option<&str>,
+    host: &HostHomes,
+) -> Result<Batch, BridgeError> {
+    use bridge_protocol::messages::{MenuBarProvider, UsageMetricStatus};
     let mut sent: BTreeMap<String, SentReading> = cursor.and_then(|raw| serde_json::from_str(raw).ok()).unwrap_or_default();
     let starting = cursor.is_none();
     let now = pass.now.timestamp();
     let mut events = Vec::new();
-    for provider in bridge_protocol::messages::MenuBarProvider::ALL {
+    let mut targets: Vec<(MenuBarProvider, String, Option<ProviderAccount>)> = MenuBarProvider::ALL
+        .into_iter()
+        .map(|provider| (provider, provider.id().to_owned(), None))
+        .collect();
+    for (provider, account) in crate::account_usage::configured_in(reader) {
+        let cache_id = crate::account_usage::cache_id(provider.id(), &account.id);
+        targets.push((provider, cache_id, Some(account)));
+    }
+    for (provider, cache_key, record) in targets {
         let Some(harness) = wire_harness(provider.id()) else { continue };
-        let windows = crate::usage_overview::cached_windows_of(reader, provider, now)?;
-        let plan = crate::usage_overview::cached_plan(reader, provider);
+        let windows = crate::usage_overview::cached_windows_for_key(reader, &cache_key, now)?;
+        let plan = crate::usage_overview::cached_plan_for_key(reader, &cache_key);
+        let account = resolve_account_with(reader, provider.id(), record.as_ref().map(|a| a.id.as_str()), record.as_ref(), host);
+        let reading_email = account.email.as_deref().map(|value| value.trim().to_lowercase());
         for window in windows {
             let Some(contract_window) = quota_window(&window.id) else { continue };
             if window.used_percent.status != UsageMetricStatus::Current {
                 continue;
             }
             let used = window.used_percent.value.filter(|value| value.is_finite() && (0.0..=1000.0).contains(value));
-            let key = format!("{}:{}", provider.id(), window.id);
-            let reading = SentReading { used, resets_at: window.resets_at, sent_at: now };
+            let key = format!("{cache_key}:{}", window.id);
+            let reading = SentReading {
+                used,
+                resets_at: window.resets_at,
+                sent_at: now,
+                account_id: account.id.clone(),
+                email: reading_email.clone(),
+            };
             let due = match sent.get(&key) {
                 None => true,
                 Some(last) => {
-                    (last.used != reading.used || last.resets_at != reading.resets_at)
+                    (last.used != reading.used
+                        || last.resets_at != reading.resets_at
+                        || last.account_id != reading.account_id
+                        || last.email != reading.email)
                         && now - last.sent_at >= QUOTA_EVERY.num_seconds()
                 }
             };
@@ -630,6 +804,7 @@ pub(crate) fn quota(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>) 
             let bucket = now / QUOTA_EVERY.num_seconds();
             let mut built = usage(Kind::QuotaReading, &format!("{key}:{bucket}"), pass.now);
             built.event.harness = Some(harness);
+            built.event.account = Some(account.clone());
             built.event.quota = Some(Quota {
                 window: contract_window,
                 used_percent: used,

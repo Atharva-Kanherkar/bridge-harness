@@ -393,9 +393,10 @@ function mockSharedCapabilities(harness: string): SharedCapabilities {
         { kind: "mcpServer" as const, name: "railway", status: "conflict" as const },
       ],
       kept: ["Sign-in", "Chats and history"],
+      ...(codex ? {} : { signedInAs: `you@${account.id}.example` }),
     };
   });
-  return { harness, sharedHome: home, shared, accounts };
+  return { harness, sharedHome: home, shared, accounts, ...(codex ? {} : { signedInAs: "you@company.example" }) };
 }
 let mockConfigState: ConfigState = {
   harnesses: [
