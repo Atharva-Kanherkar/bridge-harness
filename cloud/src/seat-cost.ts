@@ -67,8 +67,14 @@ export interface SeatCost {
   by_person: { person_id: string; harness: string; microusd: number }[];
 }
 
+/** Keyset cursor for paging the seat ledger: started_on, created_at, seat_id. */
+export type SeatCursor = [string, string, string];
+
 /** Days a seat counts as unused for: none of its harness's events in the last 14 days. */
 export const STALE_DAYS = 14;
+
+/** Least common multiple of month lengths 28, 29, 30 and 31, for exact proration. */
+const MONTH_DAYS_LCM = 377_580n;
 
 const DAY_MS = 86_400_000;
 const msOf = (day: string) => Date.parse(`${day}T00:00:00.000Z`);
@@ -109,15 +115,17 @@ export function seatCostIn(
   if (!span) return 0;
   let [cursor] = span;
   const last = span[1];
-  let cost = 0;
+  const monthly = BigInt(seat.monthly_microusd);
+  let scaled = 0n;
   while (cursor <= last) {
-    const monthEnd = `${cursor.slice(0, 8)}${String(daysInMonth(cursor)).padStart(2, "0")}`;
+    const dim = daysInMonth(cursor);
+    const monthEnd = `${cursor.slice(0, 8)}${String(dim).padStart(2, "0")}`;
     const end = monthEnd < last ? monthEnd : last;
-    const days = Math.round((msOf(end) - msOf(cursor)) / DAY_MS) + 1;
-    cost += (seat.monthly_microusd * days) / daysInMonth(cursor);
+    const days = BigInt(Math.round((msOf(end) - msOf(cursor)) / DAY_MS) + 1);
+    scaled += monthly * days * (MONTH_DAYS_LCM / BigInt(dim));
     cursor = addDays(end, 1);
   }
-  return Math.round(cost);
+  return Number((scaled * 2n + MONTH_DAYS_LCM) / (2n * MONTH_DAYS_LCM));
 }
 
 /** The flag an open seat carries, from the latest day its person used the harness. */

@@ -83,6 +83,13 @@ describe("readSeatCsv", () => {
     expect(read.rows[0]?.fields.payment_ref).toBe("-PO 7");
     expect(read.rows[0]?.fields.note).toBe("Lead, platform");
     expect(read.rows.every((row) => row.reasons.length === 0)).toBe(true);
+
+    const mixed = readSeatCsv(`${HEADER}\nada@acme.test,CLAUDE,Max20x,200,COMPANY_CARD,,,,\nbo@acme.test,cursor,OTHER:Cursor Team,40,Reimbursed,,,,\n`);
+    if (!("rows" in mixed)) throw new Error(mixed.reason);
+    expect(mixed.rows.map((row) => [row.fields.plan, row.fields.plan_label, row.fields.billing_source])).toEqual([
+      ["max20x", null, "company_card"],
+      ["other", "Cursor Team", "reimbursed"],
+    ]);
   });
 
   it("names a row's shape and price problems", () => {

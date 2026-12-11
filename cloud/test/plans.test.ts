@@ -72,6 +72,8 @@ describe("what a seat costs", () => {
     // The end day itself is the first day without the seat.
     expect(openDays(seat, "2026-02-01", "2026-02-28", TODAY)).toEqual(["2026-02-01", "2026-02-14"]);
     expect(seatCostIn(seat, "2026-02-15", "2026-02-28", TODAY)).toBe(0);
+    // Exact half-way sums round half up without floating-point drift.
+    expect(seatCostIn({ started_on: "2026-02-28", ended_on: "2026-03-02", monthly_microusd: 434 }, "2026-02-01", "2026-03-31", TODAY)).toBe(30);
   });
 
   it("counts an open seat up to today, and nothing before it starts or once it ends on its first day", () => {

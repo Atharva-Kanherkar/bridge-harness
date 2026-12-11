@@ -2,9 +2,10 @@ import { auditStatement } from "./directory";
 import { badRequest, HttpError, json, notFound } from "./http";
 import type { OtherOrganization, SeatRefusal } from "./org-telemetry";
 import { requireOrgAdminView } from "./orgs";
+import { isSeatHarness } from "./plans";
 import type { Context } from "./routes";
 import { checkSeatFields, CSV_LIMITS, dayInReach, isDay, readSeatCsv, type SeatFields } from "./seat-csv";
-import type { Seat, SeatInput } from "./seat-cost";
+import type { Seat, SeatCursor, SeatInput } from "./seat-cost";
 import { decodeCursor, encodeCursor, parseRange } from "./telemetry-read";
 import { queryInt, readBody, readJson, strictObject, strictQuery } from "./validate";
 
@@ -15,9 +16,20 @@ import { queryInt, readBody, readJson, strictObject, strictQuery } from "./valid
  */
 
 const SEAT_ID = /^seat_[0-9a-f]{32}$/;
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const STATUSES = ["open", "ended", "all"] as const;
 type Status = (typeof STATUSES)[number];
 const PAGE = 200;
+const MAX_SEAT_JSON_BYTES = 64 * 1024;
+
+const isSeatCursor = (key: unknown): key is SeatCursor =>
+  Array.isArray(key) &&
+  key.length === 3 &&
+  isDay(key[0]) &&
+  typeof key[1] === "string" &&
+  ISO_TIME.test(key[1]) &&
+  typeof key[2] === "string" &&
+  SEAT_ID.test(key[2]);
 
 const today = (ctx: Context) => new Date(ctx.now).toISOString().slice(0, 10);
 const nowIso = (ctx: Context) => new Date(ctx.now).toISOString();
@@ -51,6 +63,15 @@ async function membersOf(db: D1Database, orgOwnerId: string): Promise<Member[]> 
     .bind(orgOwnerId)
     .all<Member>();
   return rows.results;
+}
+
+/** Whether `personId` is currently a member of the organization. */
+async function isMember(db: D1Database, orgOwnerId: string, personId: string): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT 1 AS ok FROM memberships WHERE owner_id = ?1 AND person_id = ?2 LIMIT 1")
+    .bind(orgOwnerId, personId)
+    .first<{ ok: number }>();
+  return row !== null;
 }
 
 /** Names and emails for `ids`, members or not: a seat outlives its person's membership. */
@@ -115,19 +136,20 @@ function dayField(value: unknown, field: string, day: string): string {
 
 /** GET /v1/organizations/:org_id/seats?status&limit&cursor */
 export async function listSeatsHandler(ctx: Context): Promise<Response> {
+  const { access, orgId, store } = await seatStore(ctx);
   const query = strictQuery(ctx.url, ["status", "limit", "cursor"]);
   const status = (query.get("status") ?? "open") as Status;
   if (!STATUSES.includes(status)) throw badRequest(`query.status: one of ${STATUSES.join(", ")}`);
   const limit = queryInt(query.get("limit"), PAGE, "query.limit");
   if (limit < 1 || limit > PAGE) throw badRequest(`query.limit: 1 to ${PAGE}`);
-  const offset = decodeCursor(query.get("cursor"), `seats:${status}`, (key): key is number => Number.isSafeInteger(key) && (key as number) >= 0) ?? 0;
-  const { access, orgId, store } = await seatStore(ctx);
-  const page = answered(await store.seatList(orgId, status, offset, limit, today(ctx)));
+  const cursorList = `seats:${orgId}:${status}`;
+  const cursor = decodeCursor(query.get("cursor"), cursorList, isSeatCursor);
+  const page = answered(await store.seatList(orgId, status, cursor, limit, today(ctx)));
   const names = await namesOf(ctx.env.DB, page.rows.map((row) => row.person_id));
   return json(200, {
     seats: page.rows.map((row) => ({ ...row, name: names.get(row.person_id)?.name ?? null, email: names.get(row.person_id)?.email ?? null })),
     summary: page.summary,
-    next_cursor: page.next === null ? null : encodeCursor(`seats:${status}`, page.next),
+    next_cursor: page.next === null ? null : encodeCursor(cursorList, page.next),
     org_owner_id: access.orgOwnerId,
   });
 }
@@ -147,14 +169,13 @@ const CREATE_KEYS = [
 
 /** POST /v1/organizations/:org_id/seats */
 export async function createSeatHandler(ctx: Context): Promise<Response> {
-  strictQuery(ctx.url, []);
-  const body = strictObject(await readJson(ctx.request), CREATE_KEYS, "body");
   const { access, orgId, store } = await seatStore(ctx);
+  strictQuery(ctx.url, []);
+  const body = strictObject(await readJson(ctx.request, MAX_SEAT_JSON_BYTES), CREATE_KEYS, "body");
   const day = today(ctx);
   const fields = fieldsOrThrow(body, day);
   const personId = body.person_id;
-  const members = await membersOf(ctx.env.DB, access.orgOwnerId);
-  if (typeof personId !== "string" || !members.some((member) => member.id === personId)) {
+  if (typeof personId !== "string" || !(await isMember(ctx.env.DB, access.orgOwnerId, personId))) {
     throw badRequest("body.person_id: a member of this organization");
   }
   const result = answered(await store.openSeats(orgId, [{ person_id: personId, ...fields }], nowIso(ctx)));
@@ -166,10 +187,10 @@ export async function createSeatHandler(ctx: Context): Promise<Response> {
 
 /** POST /v1/organizations/:org_id/seats/:seat_id:end */
 export async function endSeatHandler(ctx: Context): Promise<Response> {
+  const { access, orgId, store } = await seatStore(ctx);
   strictQuery(ctx.url, []);
   const seatId = seatPath(ctx);
-  const body = strictObject(await readJson(ctx.request), ["ended_on"], "body");
-  const { access, orgId, store } = await seatStore(ctx);
+  const body = strictObject(await readJson(ctx.request, MAX_SEAT_JSON_BYTES), ["ended_on"], "body");
   const endedOn = dayField(body.ended_on, "ended_on", today(ctx));
   const result = answered(await store.endSeat(orgId, seatId, endedOn, nowIso(ctx)));
   if (typeof result === "string") refused(result);
@@ -181,10 +202,10 @@ const CHANGE_KEYS = ["on", "plan", "plan_label", "monthly_microusd", "billing_so
 
 /** POST /v1/organizations/:org_id/seats/:seat_id:change */
 export async function changeSeatHandler(ctx: Context): Promise<Response> {
+  const { access, orgId, store } = await seatStore(ctx);
   strictQuery(ctx.url, []);
   const seatId = seatPath(ctx);
-  const body = strictObject(await readJson(ctx.request), CHANGE_KEYS, "body");
-  const { access, orgId, store } = await seatStore(ctx);
+  const body = strictObject(await readJson(ctx.request, MAX_SEAT_JSON_BYTES), CHANGE_KEYS, "body");
   const day = today(ctx);
   const on = dayField(body.on, "on", day);
   // The harness decides which plans fit, so read it from the seat being changed.
@@ -213,6 +234,7 @@ interface ImportRow {
  * every bad row. A clean file opens every seat in one transaction.
  */
 export async function importSeatsHandler(ctx: Context): Promise<Response> {
+  const { access, orgId, store } = await seatStore(ctx);
   const query = strictQuery(ctx.url, ["dry_run"]);
   const dryRun = query.get("dry_run");
   if (dryRun !== undefined && dryRun !== "1") throw badRequest("query.dry_run: 1");
@@ -225,23 +247,32 @@ export async function importSeatsHandler(ctx: Context): Promise<Response> {
   } catch {
     throw badRequest("body: a UTF-8 CSV file");
   }
-  const { access, orgId, store } = await seatStore(ctx);
   const read = readSeatCsv(text);
   if ("reason" in read) return json(400, { error: "invalid_file", detail: read.reason });
 
   const day = today(ctx);
   const byEmail = new Map<string, { id: string; name: string | null }>();
+  const ambiguousEmails = new Set<string>();
   for (const member of await membersOf(ctx.env.DB, access.orgOwnerId)) {
-    const email = member.email?.toLowerCase();
-    if (email && !byEmail.has(email)) byEmail.set(email, { id: member.id, name: member.name });
+    const email = member.email?.trim().toLowerCase();
+    if (!email) continue;
+    if (byEmail.has(email)) {
+      ambiguousEmails.add(email);
+      byEmail.delete(email);
+    } else if (!ambiguousEmails.has(email)) {
+      byEmail.set(email, { id: member.id, name: member.name });
+    }
   }
-  const rows: ImportRow[] = read.rows.map((row) => {
+  const entries = read.rows.map((row) => {
     const errors = [...row.reasons];
-    const person = byEmail.get(row.email) ?? null;
-    if (!person) errors.push("email: not a member of this organization");
+    const ambiguous = ambiguousEmails.has(row.email);
+    const person = ambiguous ? null : (byEmail.get(row.email) ?? null);
+    if (ambiguous) errors.push("email: matches more than one member; add this seat individually");
+    else if (!person) errors.push("email: not a member of this organization");
     const checked = checkSeatFields(row.fields, day);
     if ("reasons" in checked) errors.push(...checked.reasons);
-    return {
+    const harness = isSeatHarness(row.fields.harness) ? row.fields.harness : null;
+    const item: ImportRow = {
       row: row.row,
       email: row.email,
       person_id: person?.id ?? null,
@@ -249,18 +280,28 @@ export async function importSeatsHandler(ctx: Context): Promise<Response> {
       seat: "fields" in checked ? checked.fields : null,
       errors,
     };
+    return { item, harness, duplicate: false };
   });
   const firstRow = new Map<string, number>();
-  for (const row of rows) {
-    if (!row.person_id || !row.seat) continue;
-    const key = `${row.person_id}\u0000${row.seat.harness}`;
+  for (const entry of entries) {
+    if (!entry.item.person_id || !entry.harness) continue;
+    const key = `${entry.item.person_id}\u0000${entry.harness}`;
     const first = firstRow.get(key);
-    if (first === undefined) firstRow.set(key, row.row);
-    else row.errors.push(`another seat for this person and harness on row ${first}`);
+    if (first === undefined) firstRow.set(key, entry.item.row);
+    else {
+      entry.duplicate = true;
+      entry.item.errors.push(`another seat for this person and harness on row ${first}`);
+    }
   }
-  const ready = rows.filter((row) => row.person_id && row.seat && row.errors.length === 0);
-  const clashes = answered(await store.seatClashes(orgId, ready.map((row) => ({ person_id: row.person_id as string, harness: (row.seat as SeatFields).harness }))));
-  for (const index of clashes) ready[index]?.errors.push("this person already has an open seat for this harness");
+  const clashTargets = entries.filter((entry) => entry.item.person_id && entry.harness && !entry.duplicate);
+  const clashes = answered(
+    await store.seatClashes(
+      orgId,
+      clashTargets.map((entry) => ({ person_id: entry.item.person_id as string, harness: entry.harness as string })),
+    ),
+  );
+  for (const index of clashes) clashTargets[index]?.item.errors.push("this person already has an open seat for this harness");
+  const rows = entries.map((entry) => entry.item);
   const bad = rows.filter((row) => row.errors.length > 0);
 
   if (dryRun === "1") return json(200, { rows, valid: bad.length === 0 });
@@ -276,8 +317,8 @@ export async function importSeatsHandler(ctx: Context): Promise<Response> {
 
 /** GET /v1/organizations/:org_id/seats/detected */
 export async function detectedSeatsHandler(ctx: Context): Promise<Response> {
-  strictQuery(ctx.url, []);
   const { access, orgId, store } = await seatStore(ctx);
+  strictQuery(ctx.url, []);
   const members = await membersOf(ctx.env.DB, access.orgOwnerId);
   const detected = answered(await store.detectedSeats(orgId, members.map((member) => member.id)));
   const byId = new Map(members.map((member) => [member.id, member]));
@@ -288,8 +329,8 @@ export async function detectedSeatsHandler(ctx: Context): Promise<Response> {
 
 /** GET /v1/organizations/:org_id/seats/cost?from&to */
 export async function seatCostHandler(ctx: Context): Promise<Response> {
+  const { orgId, store } = await seatStore(ctx);
   const query = strictQuery(ctx.url, ["from", "to"]);
   const range = parseRange(query, ctx.now);
-  const { orgId, store } = await seatStore(ctx);
   return json(200, answered(await store.seatCost(orgId, range, today(ctx))));
 }

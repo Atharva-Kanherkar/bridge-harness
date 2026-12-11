@@ -396,5 +396,92 @@ describe("the seat ledger", () => {
     expect(second.body.next_cursor).toBeNull();
     expect(new Set([...first.body.seats, ...second.body.seats].map((seat) => seat.person_id)).size).toBe(3);
     expect((await call(`/v1/organizations/${org.id}/seats?status=ended&cursor=${cursor}`, as(org.owner))).status).toBe(400);
+    const other = await organization();
+    expect((await call(`/v1/organizations/${other.id}/seats?limit=2&cursor=${cursor}`, as(other.owner))).status).toBe(400);
+  });
+
+  it("returns 404 before query or media-type validation for unauthorized callers", async () => {
+    const { org } = await world();
+    expect((await call(`/v1/organizations/${org.id}/seats?status=bogus`, as(org.member))).status).toBe(404);
+    expect((await call(`/v1/organizations/${org.id}/seats:import`, { method: "POST", ...as(org.member), body: { wrong: true } })).status).toBe(404);
+    expect((await call(`/v1/organizations/${org.id}/seats/cost?from=not-a-day`, as(org.teamAdmin))).status).toBe(404);
+    expect(
+      (
+        await exports.default.fetch(
+          new Request(`https://cloud.test/v1/organizations/${org.id}/seats`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${org.member.token}`, "x-bridge-device": org.member.device, "content-type": "text/plain" },
+            body: "not json",
+          }),
+        )
+      ).status,
+    ).toBe(404);
+  });
+
+  it("ignores harnessless readings in detected, breaks equal-timestamp ties by event_id, and counts plan-only readings as seen", async () => {
+    const { org, ada } = await world();
+    const at = new Date(Date.now() - 60_000).toISOString();
+    await send(ada, [
+      { event_id: "00000000-0000-4000-8000-000000000001", kind: "quota.reading", at, quota: { window: "7d", plan: "Pro" } },
+      { event_id: "00000000-0000-4000-8000-000000000002", kind: "quota.reading", at, harness: "claude", quota: { window: "5h", plan: "Pro" } },
+      { event_id: "00000000-0000-4000-8000-000000000003", kind: "quota.reading", at, harness: "claude", quota: { window: "7d", plan: "Max (20x)" } },
+    ]);
+    const detected = await callJson<{ detected: { harness: string; plan: string }[] }>(`/v1/organizations/${org.id}/seats/detected`, as(org.owner));
+    expect(detected.body.detected).toEqual([expect.objectContaining({ harness: "claude", plan: "max20x" })]);
+    await openSeat(org, seatBody(ada));
+    const listed = await list(org);
+    expect(listed.seats[0]).toMatchObject({ last_seen: at.slice(0, 10), flag: null });
+  });
+
+  it("flags ambiguous member emails and reports duplicates and clashes even alongside other row errors", async () => {
+    const { org, bo } = await world();
+    const twin = await person("ada-twin");
+    await join(org, twin, org.ownerId);
+    await setEmail(twin, "ADA@acme.test", "Ada Two");
+    await openSeat(org, seatBody(bo, { harness: "claude" }));
+    const csv = [
+      HEADER,
+      "ada@acme.test,claude,pro,20,company_card,,,,",
+      "bo@acme.test,claude,pro,20,company_card,,2026-02-30,,",
+      "bo@acme.test,claude,max5x,100,company_card,,,,",
+    ].join("\n");
+    const preview = await importCsv(org, csv, true);
+    expect(preview.status).toBe(200);
+    expect(preview.body.valid).toBe(false);
+    const rows = preview.body.rows as { row: number; errors: string[] }[];
+    expect(rows[0]?.errors).toEqual(["email: matches more than one member; add this seat individually"]);
+    expect(rows[1]?.errors).toContain("this person already has an open seat for this harness");
+    expect(rows[2]?.errors).toEqual(["another seat for this person and harness on row 3"]);
+  });
+
+  it("returns clashes instead of throwing when openSeats receives duplicate person and harness entries", async () => {
+    const { org, ada } = await world();
+    const store = env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName(org.id));
+    const entry = {
+      person_id: ada.sub,
+      harness: "claude",
+      plan: "pro",
+      plan_label: null,
+      monthly_microusd: 20_000_000,
+      billing_source: "company_card",
+      payment_ref: null,
+      started_on: TODAY(),
+      approved_by: null,
+      note: null,
+    };
+    const result = await store.openSeats(org.id, [entry, entry], new Date().toISOString());
+    expect(result).toEqual({ clashes: [1] });
+    expect((await list(org)).seats).toEqual([]);
+  });
+
+  it("keeps keyset pagination free of duplicates when a newer seat is opened between pages", async () => {
+    const { org, ada, bo, cy } = await world();
+    await openSeat(org, seatBody(ada, { started_on: dayAgo(3) }));
+    await openSeat(org, seatBody(bo, { started_on: dayAgo(2) }));
+    const first = await callJson<ListBody>(`/v1/organizations/${org.id}/seats?limit=1`, as(org.owner));
+    expect(first.body.seats.map((seat) => seat.person_id)).toEqual([bo.sub]);
+    await openSeat(org, seatBody(cy, { started_on: dayAgo(1) }));
+    const second = await callJson<ListBody>(`/v1/organizations/${org.id}/seats?limit=2&cursor=${first.body.next_cursor}`, as(org.owner));
+    expect(second.body.seats.map((seat) => seat.person_id)).toEqual([ada.sub]);
   });
 });

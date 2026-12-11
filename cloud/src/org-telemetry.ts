@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import type { TelemetryLevel } from "./policy";
 import { newWrappedKey, openBody, sealBody, unwrapKey, wrappingKeyBytes, type WrappedKey } from "./telemetry-content";
-import { suggestedPlan } from "./plans";
+import { isSeatHarness, suggestedPlan } from "./plans";
 import {
   flagOf,
   seatCostIn,
@@ -10,6 +10,7 @@ import {
   type Seat,
   type SeatChange,
   type SeatCost,
+  type SeatCursor,
   type SeatInput,
   type SeatRow,
   type SeatSummary,
@@ -2131,15 +2132,19 @@ export class OrgTelemetry extends DurableObject<Env> {
     return this.storedSeat(seatId);
   }
 
+  /** Open (person_id, harness) pairs currently stored. */
+  private openSeatKeys(): Set<string> {
+    const rows = this.ctx.storage.sql
+      .exec<{ person_id: string; harness: string }>("SELECT person_id, harness FROM seats WHERE ended_on IS NULL")
+      .toArray();
+    return new Set(rows.map((row) => `${row.person_id}\u0000${row.harness}`));
+  }
+
   /** The inputs a person's open seat for that harness already refuses, by index. */
   private seatClashesOf(inputs: Pick<SeatInput, "person_id" | "harness">[]): number[] {
-    const sql = this.ctx.storage.sql;
-    return inputs.flatMap((input, index) =>
-      sql.exec("SELECT 1 FROM seats WHERE person_id = ? AND harness = ? AND ended_on IS NULL", input.person_id, input.harness).toArray()
-        .length > 0
-        ? [index]
-        : [],
-    );
+    if (inputs.length === 0) return [];
+    const open = this.openSeatKeys();
+    return inputs.flatMap((input, index) => (open.has(`${input.person_id}\u0000${input.harness}`) ? [index] : []));
   }
 
   private insertSeat(input: SeatInput, now: string): Seat {
@@ -2166,22 +2171,54 @@ export class OrgTelemetry extends DurableObject<Env> {
     return seat;
   }
 
-  /** The latest day `person_id` used `harness` or sent a plan reading for it, or null. */
-  private lastSeen(personId: string, harness: string): string | null {
+  /** Latest day each (person_id, harness) had usage or any plan reading, keyed by person_id + NUL + harness. */
+  private lastSeenMap(seats: Pick<Seat, "person_id" | "harness">[]): Map<string, string> {
+    const latest = new Map<string, string>();
+    if (seats.length === 0) return latest;
+    const seenPairs = new Map<string, [string, string]>();
+    const people = new Set<string>();
+    for (const seat of seats) {
+      const key = `${seat.person_id}\u0000${seat.harness}`;
+      if (!seenPairs.has(key)) seenPairs.set(key, [seat.person_id, seat.harness]);
+      people.add(seat.person_id);
+    }
+    const bump = (personId: string, harness: string, day: string | null) => {
+      if (day === null) return;
+      const key = `${personId}\u0000${harness}`;
+      const prev = latest.get(key);
+      if (prev === undefined || day > prev) latest.set(key, day);
+    };
     const sql = this.ctx.storage.sql;
-    const used = sql
-      .exec<{ day: string | null }>("SELECT MAX(day) AS day FROM rollup_daily WHERE person_id = ? AND harness = ?", personId, harness)
-      .one().day;
-    const read = sql
-      .exec<{ day: string | null }>("SELECT MAX(day) AS day FROM rollup_quota_daily WHERE person_id = ? AND harness = ?", personId, harness)
-      .one().day;
-    if (used === null) return read;
-    return read === null || used > read ? used : read;
-  }
-
-  private seatRow(seat: Seat, today: string): SeatRow {
-    const lastSeen = this.lastSeen(seat.person_id, seat.harness);
-    return { ...seat, last_seen: lastSeen, flag: seat.ended_on === null ? flagOf(lastSeen, today) : null };
+    for (const row of sql
+      .exec<{ person_id: string; harness: string; day: string | null }>(
+        `SELECT json_extract(k.value, '$[0]') AS person_id, json_extract(k.value, '$[1]') AS harness,
+           (SELECT MAX(d.day) FROM rollup_daily d WHERE d.person_id = json_extract(k.value, '$[0]') AND d.harness = json_extract(k.value, '$[1]')) AS day
+         FROM json_each(?) k`,
+        JSON.stringify([...seenPairs.values()]),
+      )
+      .toArray()) {
+      bump(row.person_id, row.harness, row.day);
+    }
+    const peopleJson = JSON.stringify([...people]);
+    for (const row of sql
+      .exec<{ person_id: string; harness: string; day: string }>(
+        `SELECT person_id, harness, MAX(day) AS day FROM rollup_quota_daily
+         WHERE person_id IN (SELECT value FROM json_each(?)) GROUP BY person_id, harness`,
+        peopleJson,
+      )
+      .toArray()) {
+      bump(row.person_id, row.harness, row.day);
+    }
+    for (const row of sql
+      .exec<{ person_id: string; harness: string; day: string }>(
+        `SELECT person_id, harness, MAX(substr(at, 1, 10)) AS day FROM quota_latest
+         WHERE person_id IN (SELECT value FROM json_each(?)) GROUP BY person_id, harness`,
+        peopleJson,
+      )
+      .toArray()) {
+      bump(row.person_id, row.harness, row.day);
+    }
+    return latest;
   }
 
   /**
@@ -2191,30 +2228,49 @@ export class OrgTelemetry extends DurableObject<Env> {
   async seatList(
     orgId: string,
     status: "open" | "ended" | "all",
-    offset: number,
+    cursor: SeatCursor | null,
     limit: number,
     today: string,
-  ): Promise<{ rows: SeatRow[]; next: number | null; summary: SeatSummary } | OtherOrganization> {
+  ): Promise<{ rows: SeatRow[]; next: SeatCursor | null; summary: SeatSummary } | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     const sql = this.ctx.storage.sql;
     const where = status === "open" ? "ended_on IS NULL" : status === "ended" ? "ended_on IS NOT NULL" : "1 = 1";
-    const rows = sql
-      .exec<Seat>(
-        `SELECT ${SEAT_COLUMNS} FROM seats WHERE ${where} ORDER BY started_on DESC, created_at DESC, seat_id LIMIT ? OFFSET ?`,
-        limit + 1,
-        offset,
-      )
-      .toArray();
-    const page = rows.slice(0, limit).map((seat) => this.seatRow(seat, today));
+    const rows = cursor
+      ? sql
+          .exec<Seat>(
+            `SELECT ${SEAT_COLUMNS} FROM seats
+             WHERE ${where}
+               AND (started_on < ? OR (started_on = ? AND created_at < ?) OR (started_on = ? AND created_at = ? AND seat_id > ?))
+             ORDER BY started_on DESC, created_at DESC, seat_id ASC LIMIT ?`,
+            cursor[0],
+            cursor[0],
+            cursor[1],
+            cursor[0],
+            cursor[1],
+            cursor[2],
+            limit + 1,
+          )
+          .toArray()
+      : sql
+          .exec<Seat>(`SELECT ${SEAT_COLUMNS} FROM seats WHERE ${where} ORDER BY started_on DESC, created_at DESC, seat_id ASC LIMIT ?`, limit + 1)
+          .toArray();
+    const slice = rows.slice(0, limit);
+    const open = sql.exec<Pick<Seat, "person_id" | "harness" | "monthly_microusd">>("SELECT person_id, harness, monthly_microusd FROM seats WHERE ended_on IS NULL").toArray();
+    const seen = this.lastSeenMap([...slice, ...open]);
+    const page: SeatRow[] = slice.map((seat) => {
+      const lastSeen = seen.get(`${seat.person_id}\u0000${seat.harness}`) ?? null;
+      return { ...seat, last_seen: lastSeen, flag: seat.ended_on === null ? flagOf(lastSeen, today) : null };
+    });
     const summary: SeatSummary = { open: 0, monthly_microusd: 0, stale: 0, unconfirmed: 0 };
-    for (const seat of sql.exec<Seat>(`SELECT ${SEAT_COLUMNS} FROM seats WHERE ended_on IS NULL`).toArray()) {
-      const flag = flagOf(this.lastSeen(seat.person_id, seat.harness), today);
+    for (const seat of open) {
+      const flag = flagOf(seen.get(`${seat.person_id}\u0000${seat.harness}`) ?? null, today);
       summary.open += 1;
       summary.monthly_microusd += seat.monthly_microusd;
       if (flag === "stale") summary.stale += 1;
       if (flag === "unconfirmed") summary.unconfirmed += 1;
     }
-    return { rows: page, next: rows.length > limit ? offset + limit : null, summary };
+    const last = slice.at(-1);
+    return { rows: page, next: rows.length > limit && last ? [last.started_on, last.created_at, last.seat_id] : null, summary };
   }
 
   /** Which of `inputs` an open seat already refuses, by index. Writes nothing. */
@@ -2225,12 +2281,18 @@ export class OrgTelemetry extends DurableObject<Env> {
 
   /**
    * Open every seat in `inputs`, in one transaction, or none: `clashes` lists
-   * the inputs whose person already has an open seat for that harness.
+   * the inputs refused by an open seat or an earlier entry in `inputs`.
    */
   async openSeats(orgId: string, inputs: SeatInput[], now: string): Promise<{ seats: Seat[] } | { clashes: number[] } | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     return this.ctx.storage.transactionSync(() => {
-      const clashes = this.seatClashesOf(inputs);
+      const seen = this.openSeatKeys();
+      const clashes: number[] = [];
+      for (const [index, input] of inputs.entries()) {
+        const key = `${input.person_id}\u0000${input.harness}`;
+        if (seen.has(key)) clashes.push(index);
+        else seen.add(key);
+      }
       if (clashes.length > 0) return { clashes };
       return { seats: inputs.map((input) => this.insertSeat(input, now)) };
     });
@@ -2244,12 +2306,14 @@ export class OrgTelemetry extends DurableObject<Env> {
     now: string,
   ): Promise<{ seat: Seat } | SeatRefusal | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
-    const seat = this.storedSeat(seatId);
-    if (!seat) return "not_found";
-    if (seat.ended_on !== null) return "seat_ended";
-    if (endedOn < seat.started_on) return "before_start";
-    this.ctx.storage.sql.exec("UPDATE seats SET ended_on = ?, updated_at = ? WHERE seat_id = ?", endedOn, now, seatId);
-    return { seat: { ...seat, ended_on: endedOn, updated_at: now } };
+    return this.ctx.storage.transactionSync(() => {
+      const seat = this.storedSeat(seatId);
+      if (!seat) return "not_found";
+      if (seat.ended_on !== null) return "seat_ended";
+      if (endedOn < seat.started_on) return "before_start";
+      this.ctx.storage.sql.exec("UPDATE seats SET ended_on = ?, updated_at = ? WHERE seat_id = ?", endedOn, now, seatId);
+      return { seat: { ...seat, ended_on: endedOn, updated_at: now } };
+    });
   }
 
   /**
@@ -2265,11 +2329,11 @@ export class OrgTelemetry extends DurableObject<Env> {
     now: string,
   ): Promise<{ ended: Seat; seat: Seat } | SeatRefusal | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
-    const seat = this.storedSeat(seatId);
-    if (!seat) return "not_found";
-    if (seat.ended_on !== null) return "seat_ended";
-    if (on < seat.started_on) return "before_start";
     return this.ctx.storage.transactionSync(() => {
+      const seat = this.storedSeat(seatId);
+      if (!seat) return "not_found";
+      if (seat.ended_on !== null) return "seat_ended";
+      if (on < seat.started_on) return "before_start";
       this.ctx.storage.sql.exec("UPDATE seats SET ended_on = ?, updated_at = ? WHERE seat_id = ?", on, now, seatId);
       const next = this.insertSeat({ person_id: seat.person_id, harness: seat.harness, started_on: on, ...change }, now);
       return { ended: { ...seat, ended_on: on, updated_at: now }, seat: next };
@@ -2283,27 +2347,38 @@ export class OrgTelemetry extends DurableObject<Env> {
    */
   async detectedSeats(orgId: string, people: string[]): Promise<DetectedSeat[] | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
+    if (people.length === 0) return [];
     const sql = this.ctx.storage.sql;
     const readings = sql
       .exec<{ person_id: string; harness: string; plan: string; at: string }>(
-        `SELECT q.person_id, q.harness, q.plan, MAX(q.at) AS at FROM quota_latest q
-         WHERE q.plan IS NOT NULL AND TRIM(q.plan) != '' AND q.person_id IN (SELECT value FROM json_each(?))
-           AND NOT EXISTS (SELECT 1 FROM seats s WHERE s.person_id = q.person_id AND s.harness = q.harness AND s.ended_on IS NULL)
-         GROUP BY q.person_id, q.harness ORDER BY q.person_id, q.harness`,
+        `SELECT person_id, harness, plan, at FROM (
+           SELECT q.person_id, q.harness, q.plan, q.at,
+             ROW_NUMBER() OVER (PARTITION BY q.person_id, q.harness ORDER BY q.at DESC, q.event_id DESC) AS rn
+           FROM quota_latest q
+           WHERE q.harness != '' AND q.plan IS NOT NULL AND TRIM(q.plan) != ''
+             AND q.person_id IN (SELECT value FROM json_each(?))
+             AND NOT EXISTS (SELECT 1 FROM seats s WHERE s.person_id = q.person_id AND s.harness = q.harness AND s.ended_on IS NULL)
+         ) WHERE rn = 1 ORDER BY person_id, harness`,
         JSON.stringify(people),
       )
-      .toArray();
+      .toArray()
+      .filter((reading) => isSeatHarness(reading.harness));
+    const prices = new Map<string, number | null>();
     return readings.map((reading) => {
       const suggested = suggestedPlan(reading.harness, reading.plan);
-      const price = sql
-        .exec<{ monthly_microusd: number }>(
-          `SELECT monthly_microusd FROM seats WHERE harness = ? AND plan = ? AND COALESCE(plan_label, '') = ?
-           ORDER BY created_at DESC, seat_id DESC LIMIT 1`,
-          reading.harness,
-          suggested.plan,
-          suggested.plan_label ?? "",
-        )
-        .toArray()[0];
+      const priceKey = `${reading.harness}\u0000${suggested.plan}\u0000${suggested.plan_label ?? ""}`;
+      if (!prices.has(priceKey)) {
+        const price = sql
+          .exec<{ monthly_microusd: number }>(
+            `SELECT monthly_microusd FROM seats WHERE harness = ? AND plan = ? AND COALESCE(plan_label, '') = ?
+             ORDER BY created_at DESC, seat_id DESC LIMIT 1`,
+            reading.harness,
+            suggested.plan,
+            suggested.plan_label ?? "",
+          )
+          .toArray()[0];
+        prices.set(priceKey, price?.monthly_microusd ?? null);
+      }
       return {
         person_id: reading.person_id,
         harness: reading.harness,
@@ -2311,7 +2386,7 @@ export class OrgTelemetry extends DurableObject<Env> {
         read_at: reading.at,
         plan: suggested.plan,
         plan_label: suggested.plan_label,
-        monthly_microusd: price?.monthly_microusd ?? null,
+        monthly_microusd: prices.get(priceKey) ?? null,
       };
     });
   }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DetectedSeat, PersonRow, SeatImportPreview, SeatRow } from "../api";
 import { SEAT_CSV_TEMPLATE } from "../seatPlans";
@@ -312,5 +312,80 @@ describe("seats", () => {
     });
     expect(text).toBe(SEAT_CSV_TEMPLATE);
     expect(SEAT_CSV_TEMPLATE.split("\r\n")[0]).toBe("email,harness,plan,monthly_usd,billing_source,payment_ref,started_on,approved_by,note");
+  });
+
+  it("rejects oversized or non-UTF-8 CSV files before calling the API", async () => {
+    const { fake } = cloud();
+    await screen(fake);
+    await click(byText("Import CSV"));
+    const input = field("seat-csv");
+    const chooseRaw = async (file: File) => {
+      Object.defineProperty(input, "files", { value: [file], configurable: true });
+      await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      await settle();
+    };
+    await chooseRaw(new File([new Uint8Array(1024 * 1024 + 1)], "huge.csv", { type: "text/csv" }));
+    expect(document.body.textContent).toContain("too large");
+    await chooseRaw(new File([new Uint8Array([0xff, 0xfe])], "latin.csv", { type: "text/csv" }));
+    expect(document.body.textContent).toContain("Choose a UTF-8 CSV file.");
+    expect(fake.writes()).toEqual([]);
+  });
+
+  it("defaults change and end dates to a future start date and blocks empty or earlier dates", async () => {
+    const future = seat("seat_future", "Hana", { started_on: "2099-01-15" });
+    const { fake } = cloud({ open: [future], ended: [], detected: [], summary: { open: 1, monthly_microusd: 200_000_000, stale: 0, unconfirmed: 0 } });
+    await screen(fake);
+    await click(byText("Change", `[aria-label="Change Hana's Claude seat"]`));
+    expect(field("seat-day").value).toBe("2099-01-15");
+    await type(field("seat-day"), "2099-01-10");
+    await click(inDialog("Save change"));
+    expect(document.body.textContent).toContain("The date must be on or after 2099-01-15.");
+    await click(inDialog("Cancel"));
+    await click(byText("End", `[aria-label="End Hana's Claude seat"]`));
+    expect(field("seat-end-day").value).toBe("2099-01-15");
+    await type(field("seat-end-day"), "");
+    await click(inDialog("End seat"));
+    expect(document.body.textContent).toContain("Pick a valid date.");
+    expect(fake.writes()).toEqual([]);
+  });
+
+  it("ignores stale load results when switching organizations", async () => {
+    let resolveFirst!: (value: Response) => void;
+    const first = new Promise<Response>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const fake = new FakeCloud()
+      .on("GET /v1/organizations/org_1/seats", () => first)
+      .on("GET /v1/organizations/org_1/seats/detected", () => ({ detected: [] }))
+      .on("GET /v1/organizations/org_1/people", { people: PEOPLE })
+      .on("GET /v1/organizations/org_2/seats", (sent: Sent) => ({
+        seats: new URL(sent.url).searchParams.get("status") === "open" ? [seat("seat_two", "Zoe")] : [],
+        summary: { open: 1, monthly_microusd: 200_000_000, stale: 0, unconfirmed: 0 },
+        next_cursor: null,
+      }))
+      .on("GET /v1/organizations/org_2/seats/detected", () => ({ detected: [] }))
+      .on("GET /v1/organizations/org_2/people", { people: [] });
+    const api = apiFor(fake);
+    let switchOrg!: (id: string) => void;
+    function Host() {
+      const [id, setId] = useState("org_1");
+      switchOrg = setId;
+      return <SeatsScreen api={api} org={{ ...ORG, id, name: id === "org_1" ? ORG.name : "Beta" }} selfId="p_self" reload={noReload} />;
+    }
+    await render(<Host />);
+    await act(async () => {
+      switchOrg("org_2");
+    });
+    await settle();
+    expect(rowOf("Open seats", "Zoe")).toBeTruthy();
+    await act(async () => {
+      resolveFirst(Response.json({ seats: OPEN, summary: SUMMARY, next_cursor: null }));
+    });
+    await settle();
+    expect(rowOf("Open seats", "Zoe")).toBeTruthy();
+    expect(rowOf("Open seats", "Hana")).toBeUndefined();
   });
 });

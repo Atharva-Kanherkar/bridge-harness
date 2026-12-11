@@ -238,7 +238,9 @@ export function readSeatCsv(text: string): { rows: CsvSeatRow[] } | { reason: st
       if (micro === null) reasons.push("monthly_usd: dollars with at most two decimals, such as 200 or 19.99");
       const planCell = cell("plan");
       // `other:Label` names an other plan in one column.
-      const [plan, planLabel] = planCell.startsWith(`${OTHER_PLAN}:`) ? [OTHER_PLAN, planCell.slice(OTHER_PLAN.length + 1)] : [planCell, null];
+      const [plan, planLabel] = planCell.toLowerCase().startsWith(`${OTHER_PLAN}:`)
+        ? [OTHER_PLAN, planCell.slice(OTHER_PLAN.length + 1)]
+        : [planCell.toLowerCase(), null];
       return {
         row: index + 2,
         email: cell("email").toLowerCase(),
@@ -248,7 +250,7 @@ export function readSeatCsv(text: string): { rows: CsvSeatRow[] } | { reason: st
           plan_label: planLabel,
           // A bad price already has its reason; 0 keeps it from a second one.
           monthly_microusd: micro ?? 0,
-          billing_source: cell("billing_source"),
+          billing_source: cell("billing_source").toLowerCase(),
           payment_ref: cell("payment_ref"),
           started_on: cell("started_on"),
           approved_by: cell("approved_by"),

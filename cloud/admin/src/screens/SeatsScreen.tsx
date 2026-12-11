@@ -31,8 +31,14 @@ import { TRACK } from "./OverviewScreen";
  */
 
 const todayUtc = () => new Date().toISOString().slice(0, 10);
+const defaultSeatDay = (startedOn?: string) => {
+  const today = todayUtc();
+  return startedOn && startedOn > today ? startedOn : today;
+};
 const personOf = (row: { name: string | null; email: string | null; person_id: string }) => row.name || row.email || row.person_id;
 const paidBy = (source: string) => BILLING_SOURCE_LABELS[source] ?? source;
+const seatHarnessLabel = (value: string) => (value === "other" ? "Other" : harnessName(value));
+const MAX_CSV_BYTES = 1024 * 1024;
 
 const CELL = "px-3 py-2 align-top";
 const NUMBER = `${CELL} text-right tabular-nums whitespace-nowrap`;
@@ -157,7 +163,7 @@ function SeatDialog({
   const startPrice = seat?.monthly_microusd ?? preset.monthly_microusd ?? null;
   const [price, setPrice] = useState(startPrice === null ? "" : microToDollars(startPrice));
   const [source, setSource] = useState(seat?.billing_source ?? "company_card");
-  const [day, setDay] = useState(todayUtc());
+  const [day, setDay] = useState(() => defaultSeatDay(seat?.started_on));
   const [paymentRef, setPaymentRef] = useState(seat?.payment_ref ?? "");
   const [approvedBy, setApprovedBy] = useState(seat?.approved_by ?? "");
   const [note, setNote] = useState(seat?.note ?? "");
@@ -167,9 +173,10 @@ function SeatDialog({
   const pickHarness = (next: string) => {
     setHarness(next);
     setPlan(planOptions(next)[0]?.value ?? OTHER_PLAN);
+    setPlanLabel("");
   };
   const who = seat ? personOf(seat) : null;
-  const title = seat ? `Change ${who}'s ${harnessName(seat.harness)} seat` : "Add a seat";
+  const title = seat ? `Change ${who}'s ${seatHarnessLabel(seat.harness)} seat` : "Add a seat";
 
   const submit = async () => {
     if (busy) return;
@@ -186,6 +193,14 @@ function SeatDialog({
       setError("Name the plan, such as Cursor Business.");
       return;
     }
+    if (!day) {
+      setError("Pick a valid date.");
+      return;
+    }
+    if (seat && day < seat.started_on) {
+      setError(`The date must be on or after ${seat.started_on}.`);
+      return;
+    }
     const fields: SeatFieldsInput = {
       plan,
       plan_label: plan === OTHER_PLAN ? planLabel.trim() : null,
@@ -200,7 +215,7 @@ function SeatDialog({
     try {
       if (seat) {
         await api.changeSeat(orgId, seat.seat_id, { ...fields, on: day });
-        onDone(`Changed ${who}'s ${harnessName(seat.harness)} seat to ${planName({ harness, plan, plan_label: fields.plan_label })} from ${day}.`);
+        onDone(`Changed ${who}'s ${seatHarnessLabel(seat.harness)} seat to ${planName({ harness, plan, plan_label: fields.plan_label })} from ${day}.`);
       } else {
         await api.openSeat(orgId, { ...fields, person_id: personId, harness, started_on: day });
         const person = people.find((row) => row.person_id === personId);
@@ -216,6 +231,7 @@ function SeatDialog({
     <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogPopup>
         <form
+          noValidate
           className="flex min-h-0 flex-col"
           onSubmit={(event) => {
             event.preventDefault();
@@ -246,7 +262,7 @@ function SeatDialog({
                     label="Harness"
                     value={harness}
                     onChange={pickHarness}
-                    options={SEAT_HARNESSES.map((value) => ({ value, label: value === "other" ? "Other" : harnessName(value) }))}
+                    options={SEAT_HARNESSES.map((value) => ({ value, label: seatHarnessLabel(value) }))}
                   />
                 </Field>
               </>
@@ -271,7 +287,7 @@ function SeatDialog({
               />
             </Field>
             <Field id="seat-day" label={seat ? "Change from" : "Starts on"}>
-              <Input id="seat-day" type="date" value={day} onChange={(event) => setDay(event.target.value)} />
+              <Input id="seat-day" type="date" min={seat?.started_on} value={day} onChange={(event) => setDay(event.target.value)} />
             </Field>
             <Field id="seat-payment-ref" label="Payment reference (optional)">
               <Input id="seat-payment-ref" value={paymentRef} maxLength={128} onChange={(event) => setPaymentRef(event.target.value)} />
@@ -299,17 +315,25 @@ function SeatDialog({
 }
 
 function EndDialog({ api, orgId, seat, onClose, onDone }: { api: Api; orgId: string; seat: SeatRow; onClose: () => void; onDone: (message: string) => void }) {
-  const [day, setDay] = useState(todayUtc());
+  const [day, setDay] = useState(() => defaultSeatDay(seat.started_on));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const who = personOf(seat);
   const submit = async () => {
     if (busy) return;
+    if (!day) {
+      setError("Pick a valid date.");
+      return;
+    }
+    if (day < seat.started_on) {
+      setError(`The date must be on or after ${seat.started_on}.`);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
       await api.endSeat(orgId, seat.seat_id, day);
-      onDone(`Ended ${who}'s ${harnessName(seat.harness)} seat on ${day}. It stays in History.`);
+      onDone(`Ended ${who}'s ${seatHarnessLabel(seat.harness)} seat on ${day}. It stays in History.`);
     } catch (failure) {
       setError(failure);
       setBusy(false);
@@ -319,6 +343,7 @@ function EndDialog({ api, orgId, seat, onClose, onDone }: { api: Api; orgId: str
     <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogPopup>
         <form
+          noValidate
           className="flex min-h-0 flex-col"
           onSubmit={(event) => {
             event.preventDefault();
@@ -326,7 +351,7 @@ function EndDialog({ api, orgId, seat, onClose, onDone }: { api: Api; orgId: str
           }}
         >
           <DialogHeader>
-            <DialogTitle>{`End ${who}'s ${harnessName(seat.harness)} seat?`}</DialogTitle>
+            <DialogTitle>{`End ${who}'s ${seatHarnessLabel(seat.harness)} seat?`}</DialogTitle>
           </DialogHeader>
           <DialogPanel className="flex flex-col gap-4">
             <Field id="seat-end-day" label="Ends on" hint="The seat costs nothing from this day. It stays in History.">
@@ -348,13 +373,20 @@ function EndDialog({ api, orgId, seat, onClose, onDone }: { api: Api; orgId: str
   );
 }
 
-/** A picked file's text. FileReader, which every browser and jsdom have. */
+/** A picked file's strict UTF-8 text, capped before reading into memory. */
 function readText(file: Blob): Promise<string> {
+  if (file.size > MAX_CSV_BYTES) return Promise.reject(new ApiError(413, "body_too_large"));
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.addEventListener("load", () => resolve(String(reader.result ?? "")));
+    reader.addEventListener("load", () => {
+      try {
+        resolve(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(reader.result as ArrayBuffer));
+      } catch {
+        reject("Choose a UTF-8 CSV file.");
+      }
+    });
     reader.addEventListener("error", () => reject(new ApiError(0, "unsupported_media_type")));
-    reader.readAsText(file);
+    reader.readAsArrayBuffer(file);
   });
 }
 
@@ -368,9 +400,17 @@ function ImportDialog({ api, orgId, onClose, onDone }: { api: Api; orgId: string
   const [error, setError] = useState<unknown>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const pickSeq = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      pickSeq.current += 1;
+    };
+  }, []);
 
   const pick = async (file: File | undefined) => {
     if (!file) return;
+    const seq = (pickSeq.current += 1);
     setPreview(null);
     setCsv(null);
     setError(null);
@@ -379,22 +419,27 @@ function ImportDialog({ api, orgId, onClose, onDone }: { api: Api; orgId: string
     try {
       const text = await readText(file);
       const checked = await api.previewSeatImport(orgId, text);
+      if (pickSeq.current !== seq) return;
       setCsv(text);
       setPreview(checked);
     } catch (failure) {
+      if (pickSeq.current !== seq) return;
       setError(failure instanceof ApiError && failure.code === "invalid_file" && failure.detail ? failure.detail : failure);
     } finally {
-      setBusy(null);
+      if (pickSeq.current === seq) setBusy(null);
     }
   };
   const run = async () => {
     if (!csv || !preview?.valid || busy) return;
+    const seq = pickSeq.current;
     setBusy("importing");
     setError(null);
     try {
       const count = await api.importSeats(orgId, csv);
+      if (pickSeq.current !== seq) return;
       onDone(`Imported ${formatCount(count)} ${count === 1 ? "seat" : "seats"}.`);
     } catch (failure) {
+      if (pickSeq.current !== seq) return;
       setError(failure);
       setBusy(null);
     }
@@ -454,7 +499,7 @@ function ImportDialog({ api, orgId, onClose, onDone }: { api: Api; orgId: string
                   <tr key={row.row} data-row={row.row}>
                     <td className={NUMBER}>{row.row}</td>
                     <td className={CELL}>{row.name ? `${row.name} (${row.email})` : row.email || "No email"}</td>
-                    <td className={CELL}>{row.seat ? harnessName(row.seat.harness) : ""}</td>
+                    <td className={CELL}>{row.seat ? seatHarnessLabel(row.seat.harness) : ""}</td>
                     <td className={CELL}>{row.seat ? planName(row.seat) : ""}</td>
                     <td className={NUMBER}>{row.seat && !badPrice(row.errors) ? formatCost(row.seat.monthly_microusd) : ""}</td>
                     <td className={CELL}>
@@ -462,8 +507,8 @@ function ImportDialog({ api, orgId, onClose, onDone }: { api: Api; orgId: string
                         <span className="text-muted-foreground">Ready</span>
                       ) : (
                         <ul className="flex flex-col gap-0.5 text-destructive">
-                          {row.errors.map((reason) => (
-                            <li key={reason}>{reason}</li>
+                          {row.errors.map((reason, index) => (
+                            <li key={`${index}:${reason}`}>{reason}</li>
                           ))}
                         </ul>
                       )}
@@ -488,11 +533,12 @@ function ImportDialog({ api, orgId, onClose, onDone }: { api: Api; orgId: string
   );
 }
 
-async function everySeat(api: Api, orgId: string, status: "open" | "ended") {
+async function everySeat(api: Api, orgId: string, status: "open" | "ended", isCurrent: () => boolean) {
   const rows: SeatRow[] = [];
   let summary: SeatSummary = { open: 0, monthly_microusd: 0, stale: 0, unconfirmed: 0 };
   let cursor: string | undefined;
   do {
+    if (!isCurrent()) return null;
     const page = await api.seats(orgId, status, cursor);
     rows.push(...page.seats);
     summary = page.summary;
@@ -515,21 +561,46 @@ export function SeatsScreen({ api, org }: ScreenProps) {
   const [done, setDone] = useState<string | null>(null);
   const [tab, setTab] = useState<"active" | "history" | "detected">("active");
   const [dialog, setDialog] = useState<DialogState>(null);
+  const loadSeq = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = (loadSeq.current += 1);
+    const isCurrent = () => loadSeq.current === seq;
     try {
-      const [open, ended, detected] = await Promise.all([everySeat(api, org.id, "open"), everySeat(api, org.id, "ended"), api.detectedSeats(org.id)]);
+      const [open, ended, detected] = await Promise.all([
+        everySeat(api, org.id, "open", isCurrent),
+        everySeat(api, org.id, "ended", isCurrent),
+        api.detectedSeats(org.id),
+      ]);
+      if (!isCurrent() || !open || !ended) return;
       setLedger({ open: open.rows, ended: ended.rows, detected, summary: open.summary });
       setError(null);
     } catch (failure) {
+      if (!isCurrent()) return;
       setError(failure);
     }
   }, [api, org.id]);
 
   useEffect(() => {
+    let active = true;
     setLedger(null);
+    setPeople([]);
+    setError(null);
+    setDone(null);
+    setDialog(null);
     void load();
-    api.people(org.id).then(setPeople, () => setPeople([]));
+    api.people(org.id).then(
+      (rows) => {
+        if (active) setPeople(rows);
+      },
+      () => {
+        if (active) setPeople([]);
+      },
+    );
+    return () => {
+      active = false;
+      loadSeq.current += 1;
+    };
   }, [api, org.id, load]);
 
   const finish = (message: string) => {
@@ -594,7 +665,7 @@ export function SeatsScreen({ api, org }: ScreenProps) {
                       <td className={CELL}>
                         <Person row={seat} />
                       </td>
-                      <td className={CELL}>{harnessName(seat.harness)}</td>
+                      <td className={CELL}>{seatHarnessLabel(seat.harness)}</td>
                       <td className={CELL}>{planName(seat)}</td>
                       <td className={NUMBER}>{formatCost(seat.monthly_microusd)}</td>
                       <td className={CELL}>{paidBy(seat.billing_source)}</td>
@@ -606,7 +677,7 @@ export function SeatsScreen({ api, org }: ScreenProps) {
                         <Button
                           variant="quiet"
                           size="sm"
-                          aria-label={`Change ${personOf(seat)}'s ${harnessName(seat.harness)} seat`}
+                          aria-label={`Change ${personOf(seat)}'s ${seatHarnessLabel(seat.harness)} seat`}
                           onClick={() => setDialog({ kind: "change", seat })}
                         >
                           Change
@@ -614,7 +685,7 @@ export function SeatsScreen({ api, org }: ScreenProps) {
                         <Button
                           variant="destructive-quiet"
                           size="sm"
-                          aria-label={`End ${personOf(seat)}'s ${harnessName(seat.harness)} seat`}
+                          aria-label={`End ${personOf(seat)}'s ${seatHarnessLabel(seat.harness)} seat`}
                           onClick={() => setDialog({ kind: "end", seat })}
                         >
                           End
@@ -646,7 +717,7 @@ export function SeatsScreen({ api, org }: ScreenProps) {
                       <td className={CELL}>
                         <Person row={seat} />
                       </td>
-                      <td className={CELL}>{harnessName(seat.harness)}</td>
+                      <td className={CELL}>{seatHarnessLabel(seat.harness)}</td>
                       <td className={CELL}>{planName(seat)}</td>
                       <td className={NUMBER}>{formatCost(seat.monthly_microusd)}</td>
                       <td className={CELL}>{paidBy(seat.billing_source)}</td>
@@ -678,7 +749,7 @@ export function SeatsScreen({ api, org }: ScreenProps) {
                       <td className={CELL}>
                         <Person row={row} />
                       </td>
-                      <td className={CELL}>{harnessName(row.harness)}</td>
+                      <td className={CELL}>{seatHarnessLabel(row.harness)}</td>
                       <td className={CELL}>{row.reading_plan}</td>
                       <td className={CELL}>{planName(row)}</td>
                       <td className={NUMBER}>
@@ -689,7 +760,7 @@ export function SeatsScreen({ api, org }: ScreenProps) {
                         <Button
                           variant="outline"
                           size="sm"
-                          aria-label={`Add ${personOf(row)}'s ${harnessName(row.harness)} seat`}
+                          aria-label={`Add ${personOf(row)}'s ${seatHarnessLabel(row.harness)} seat`}
                           onClick={() =>
                             setDialog({
                               kind: "add",
