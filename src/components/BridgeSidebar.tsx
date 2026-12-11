@@ -663,6 +663,10 @@ export type BridgeSidebarProps = {
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
   onOpenNewChat: () => void;
+  /** Opens a new incognito chat draft: erased when the chat ends. */
+  onOpenIncognitoChat?: () => void;
+  /** The open draft is incognito, so its button shows pressed. */
+  incognitoDraftOpen?: boolean;
   /** Per-project "+" on a project group header, grouped-by-project only —
    * skips the picker step since the group already names the workspace. */
   onNewChatInProject?: (workspaceId: string) => void;
@@ -734,6 +738,8 @@ export function BridgeSidebar({
   mobileOpen = false,
   onCloseMobile,
   onOpenNewChat,
+  onOpenIncognitoChat,
+  incognitoDraftOpen = false,
   onNewChatInProject,
   onArchiveProject,
   onOpenProjects,
@@ -1090,6 +1096,20 @@ export function BridgeSidebar({
               {!searchOpen && <><span className="min-w-0 flex-1 truncate text-left">New Chat</span><span aria-hidden="true" className="text-caption font-normal text-muted-foreground">{chordLabel("new-chat")}</span></>}
             </Button>
           </Tip>
+          {!searchOpen && onOpenIncognitoChat && (
+            <Button
+              variant={incognitoDraftOpen ? "secondary" : "outline"}
+              size="icon-sm"
+              onClick={onOpenIncognitoChat}
+              disabled={newChatBusy}
+              aria-label="New incognito chat"
+              aria-pressed={incognitoDraftOpen}
+              tooltip="New incognito chat"
+              className="size-8 sm:size-8"
+            >
+              <VenetianMask strokeWidth={1.6} aria-hidden="true" />
+            </Button>
+          )}
           {!searchOpen && (
             <Button variant="outline" size="icon-sm" onClick={openSearch} aria-label="Search" tooltip="Search" className="size-8 sm:size-8">
               <Search strokeWidth={1.6} aria-hidden="true" />

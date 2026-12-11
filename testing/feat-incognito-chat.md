@@ -58,9 +58,9 @@ resume); a restart restores it from Bridge's own copy of the conversation.
 
 ## UI
 
-- The new-chat draft has an Incognito toggle. Turning it on drops the project,
-  Auto mode, an agent, a worktree and carried context; choosing any of those
-  turns it off.
+- An icon-only button beside New Chat in the sidebar opens an incognito draft
+  (a direct chat outside any project). Choosing a project, Auto mode or an
+  agent, or a plain New Chat, turns it off.
 - An incognito chat shows that it is incognito, what that means, and an End
   action that erases it. The sidebar marks it and offers End and erase instead
   of Archive, with no Fork or Mention.
@@ -72,5 +72,6 @@ resume); a restart restores it from Bridge's own copy of the conversation.
 - Sidecar: `options.mjs` maps `incognito` to `persistSession: false`.
 - Rust: `history_tools` keeps an incognito chat out of other chats' search and
   read.
-- Vitest: draft toggle sends `incognito: true` with no reservation; Auto turns
-  it off; the chat shows its notice and badge; End warns and erases.
+- Vitest: the sidebar button's draft sends `incognito: true` with no
+  reservation; Auto or New Chat turns it off; the chat shows its notice and
+  badge; End warns and erases.

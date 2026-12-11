@@ -53,7 +53,7 @@ async function settle(ms: number) {
 }
 const byLabel = (label: string) => [...container.querySelectorAll<HTMLButtonElement>("button")]
   .find(button => button.getAttribute("aria-label") === label);
-const toggle = () => container.querySelector<HTMLButtonElement>("[data-incognito-toggle]");
+const incognitoButton = () => byLabel("New incognito chat");
 const composer = () => container.querySelector<HTMLTextAreaElement>("textarea");
 
 async function type(field: HTMLTextAreaElement, text: string) {
@@ -70,13 +70,16 @@ async function openDraft() {
   await act(async () => byLabel("New Chat")!.click());
   await settle(20);
 }
+async function openIncognito() {
+  await act(async () => incognitoButton()!.click());
+  await settle(20);
+}
 
 describe("incognito chat", () => {
   it("starts a direct chat outside any project with incognito set and no warm harness", async () => {
-    await openDraft();
-    expect(toggle()?.getAttribute("aria-pressed")).toBe("false");
-    await act(async () => toggle()!.click());
-    expect(toggle()?.getAttribute("aria-pressed")).toBe("true");
+    expect(incognitoButton()?.getAttribute("aria-pressed")).toBe("false");
+    await openIncognito();
+    expect(incognitoButton()?.getAttribute("aria-pressed")).toBe("true");
     expect(composer()?.placeholder).toMatch(/keeps nothing/);
 
     const create = vi.spyOn(bridgeApi, "createConfiguredChatSession");
@@ -112,19 +115,23 @@ describe("incognito chat", () => {
     expect(container.querySelector("[data-incognito-badge]")).toBeNull();
   });
 
-  it("choosing Auto mode turns incognito off", async () => {
-    await openDraft();
-    await act(async () => toggle()!.click());
-    expect(toggle()?.getAttribute("aria-pressed")).toBe("true");
+  it("choosing Auto mode, or a plain New Chat, turns incognito off", async () => {
+    await openIncognito();
+    expect(incognitoButton()?.getAttribute("aria-pressed")).toBe("true");
     const auto = container.querySelector<HTMLElement>('[data-auto-mode="auto"]');
     expect(auto).toBeTruthy();
     await act(async () => auto!.click());
-    expect(toggle()?.getAttribute("aria-pressed")).toBe("false");
+    expect(incognitoButton()?.getAttribute("aria-pressed")).toBe("false");
+
+    await openIncognito();
+    expect(incognitoButton()?.getAttribute("aria-pressed")).toBe("true");
+    await openDraft();
+    expect(incognitoButton()?.getAttribute("aria-pressed")).toBe("false");
+    expect(composer()?.placeholder).not.toMatch(/keeps nothing/);
   });
 
   it("ending the chat warns it is erased, then says Bridge kept nothing", async () => {
-    await openDraft();
-    await act(async () => toggle()!.click());
+    await openIncognito();
     await type(composer()!, "a private question");
     await act(async () => pressEnter(composer()!));
     await settle(80);

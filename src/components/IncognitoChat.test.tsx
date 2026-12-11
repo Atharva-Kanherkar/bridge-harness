@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { IncognitoNotice, IncognitoToggle, harnessKeepsNothing } from "./IncognitoChat";
+import { IncognitoNotice, harnessKeepsNothing } from "./IncognitoChat";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -36,17 +36,6 @@ describe("IncognitoNotice", () => {
     const end = [...container.querySelectorAll("button")].find(button => button.textContent === "End chat");
     act(() => end!.click());
     expect(onEnd).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("IncognitoToggle", () => {
-  it("reports the flipped state and exposes it as pressed", () => {
-    const onChange = vi.fn();
-    act(() => root.render(<IncognitoToggle pressed={false} onChange={onChange} />));
-    const button = container.querySelector("button")!;
-    expect(button.getAttribute("aria-pressed")).toBe("false");
-    act(() => button.click());
-    expect(onChange).toHaveBeenCalledWith(true);
   });
 });
 
