@@ -102,3 +102,77 @@ describe("readSeatCsv", () => {
     expect("rows" in readSeatCsv(`﻿${HEADER.toUpperCase()}\r\na@acme.test,claude,pro,20,company_card,,,,\r\n`)).toBe(true);
   });
 });
+
+/** A small seeded generator, so a failing case can be replayed from its seed. */
+function random(seed: number) {
+  let state = seed >>> 0;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const int = (max: number) => Math.floor(next() * max);
+  return { next, int, pick: <T>(items: readonly T[]): T => items[int(items.length)] as T };
+}
+
+// The characters that matter to CSV, and a few that do not.
+const ALPHABET = ["a", "Z", "1", " ", ",", '"', "\r", "\n", "﻿", "'", "=", "é", "😀", "\t"];
+
+describe("parseCsv on random input", () => {
+  it("reads back any table it is given, however it is quoted and whatever ends its lines", () => {
+    for (let seed = 1; seed <= 3000; seed += 1) {
+      const r = random(seed);
+      const width = 1 + r.int(5);
+      const table = Array.from({ length: 1 + r.int(6) }, () =>
+        Array.from({ length: width }, () => Array.from({ length: r.int(8) }, () => r.pick(ALPHABET)).join("")),
+      );
+      const needsQuotes = (cell: string, row: string[], index: number) =>
+        /[",\r\n]/.test(cell) || cell.startsWith("﻿") || (row.length === 1 && cell === "") || (index === 0 && cell.startsWith('"'));
+      const end = r.next() < 0.5 ? "\r\n" : "\n";
+      const text =
+        (r.next() < 0.3 ? "﻿" : "") +
+        table
+          .map((row) =>
+            row
+              .map((cell, index) => (needsQuotes(cell, row, index) || r.next() < 0.2 ? `"${cell.replaceAll('"', '""')}"` : cell))
+              .join(","),
+          )
+          .join(end) +
+        (r.next() < 0.5 ? end : "");
+      expect(parseCsv(text), `seed ${seed}: ${JSON.stringify(text)}`).toEqual(table);
+    }
+  });
+
+  it("never throws on random text, and gives rows of fields or null", () => {
+    for (let seed = 1; seed <= 5000; seed += 1) {
+      const r = random(seed);
+      const text = Array.from({ length: r.int(120) }, () => r.pick(ALPHABET)).join("");
+      const rows = parseCsv(text);
+      if (rows !== null) {
+        expect(rows.every((row) => row.length > 0 && row.every((cell) => typeof cell === "string")), `seed ${seed}`).toBe(true);
+      }
+      const read = readSeatCsv(`${HEADER}\n${text}`);
+      expect("rows" in read || typeof read.reason === "string", `seed ${seed}`).toBe(true);
+    }
+  });
+
+  it("never throws on random rows under a valid header, and numbers every row it reads", () => {
+    const cells = [
+      "ada@acme.test", "ADA@ACME.TEST", "", "claude", "codex", "cursor", "pro", "max20x", "other:Cursor Business", "other:",
+      "200", "$19.99", "19.999", "-1", "1e3", "company_card", "personal", "2026-12-01", "2026-02-30", "'=1+1", '"quoted, cell"',
+    ];
+    for (let seed = 1; seed <= 2000; seed += 1) {
+      const r = random(seed);
+      const lines = Array.from({ length: 1 + r.int(8) }, () => Array.from({ length: 7 + r.int(4) }, () => r.pick(cells)).join(","));
+      const read = readSeatCsv(`${HEADER}\r\n${lines.join("\r\n")}`);
+      if ("rows" in read) {
+        expect(read.rows.map((row) => row.row), `seed ${seed}`).toEqual(read.rows.map((_, index) => index + 2));
+        for (const row of read.rows) expect(Array.isArray(row.reasons), `seed ${seed}`).toBe(true);
+      } else {
+        expect(read.reason, `seed ${seed}`).toMatch(/\S/);
+      }
+    }
+  });
+});
