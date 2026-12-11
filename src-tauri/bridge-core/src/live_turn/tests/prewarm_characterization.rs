@@ -46,7 +46,7 @@ impl Request {
                 (
                     account.harness().to_owned(),
                     account.set().map(|(name, value)| (name.to_owned(), value.to_owned())).collect(),
-                    account.removed().iter().map(|name| (*name).to_owned()).collect(),
+                    account.removed().map(str::to_owned).collect(),
                 )
             }),
             on_progress: request.on_progress.is_some(),
@@ -505,7 +505,7 @@ fn a_cold_claude_chat_launch() {
     let expected_account = Some((
         "claude".to_owned(),
         account.set().map(|(name, value)| (name.to_owned(), value.to_owned())).collect::<Vec<_>>(),
-        account.removed().iter().map(|name| (*name).to_owned()).collect::<Vec<_>>(),
+        account.removed().map(str::to_owned).collect::<Vec<_>>(),
     ));
     assert_eq!(account.value("CLAUDE_CONFIG_DIR").map(PathBuf::from), Some(home.clone()));
     check_cold_launch(

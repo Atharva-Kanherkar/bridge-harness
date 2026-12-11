@@ -955,12 +955,16 @@ impl BridgeCore {
             AccountRequest::Keep => None,
             AccountRequest::Choose(id) => crate::provider_accounts::normalize_choice(&adapter_id, Some(id)),
         };
+        let env_label = (!crate::provider_accounts::supports_accounts(&adapter_id))
+            .then(|| self.adapter_registry.env_var_account_driver(&adapter_id).map(|(label, _, _)| label))
+            .flatten();
+        let lookup_account = |db: &rusqlite::Connection, id: &str| match &env_label {
+            Some(label) => agent_config::account_with_env_var(db, &adapter_id, label, id),
+            None => agent_config::account(db, &adapter_id, id),
+        };
         let account_record = {
             let db = self.db.lock().unwrap();
-            account
-                .as_deref()
-                .map(|id| agent_config::account(&db, &adapter_id, id))
-                .transpose()?
+            account.as_deref().map(|id| lookup_account(&db, id)).transpose()?
         };
         if previous_harness == adapter_id
             && previous_model.as_deref() == selected.as_ref().map(|model| model.id.as_str())
@@ -975,7 +979,7 @@ impl BridgeCore {
             let db = self.db.lock().unwrap();
             previous_account
                 .as_deref()
-                .map(|id| agent_config::account(&db, &adapter_id, id))
+                .map(|id| lookup_account(&db, id))
                 .transpose()
                 .ok()
         } else {
@@ -985,9 +989,9 @@ impl BridgeCore {
             let key = |record: Option<&crate::provider_accounts::ProviderAccount>| {
                 crate::provider_accounts::continuation_key(&adapter_id, record, &host)
             };
-            previous_record
-                .as_ref()
-                .is_some_and(|previous| key(previous.as_ref()) == key(account_record.as_ref()))
+            previous_record.as_ref().is_some_and(|previous| {
+                key(previous.as_ref()).is_some_and(|prev| Some(prev) == key(account_record.as_ref()))
+            })
         };
         // Native continuation is an eligibility check, not a harness
         // comparison: `start_chat` gates `RestorationPlan::Native` on the

@@ -383,7 +383,7 @@ pub(crate) fn launch_fingerprint(
             account
                 .set()
                 .map(|(name, _)| name.to_owned())
-                .chain(account.removed().iter().map(|name| (*name).to_owned()))
+                .chain(account.removed().map(str::to_owned))
                 .collect()
         })
         .unwrap_or_default();

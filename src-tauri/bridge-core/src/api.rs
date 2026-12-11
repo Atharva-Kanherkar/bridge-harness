@@ -8264,19 +8264,35 @@ pub fn save_harness_config(
     core: &Arc<BridgeCore>,
     config: agent_config::HarnessConfig,
 ) -> Result<agent_config::ConfigState, BridgeError> {
+    let env_var_driver = core.adapter_registry.env_var_account_driver(&config.id);
     let opencode_settings = (config.id == "opencode")
         .then(|| agent_config::opencode_settings(Some(&config)))
         .transpose()?;
-    let accounts_may_change = crate::provider_accounts::supports_accounts(&config.id);
+    let accounts_may_change =
+        crate::provider_accounts::supports_accounts(&config.id) || env_var_driver.is_some();
     // Keys of accounts this save removes, deleted once the save lands.
     let dropped_keys = keyed_accounts(core, &config.id).map(|before| {
-        let after: Vec<String> = crate::provider_accounts::accounts(&config.id, &config.advanced)
+        let parsed = match &env_var_driver {
+            Some((label, _, _)) if !crate::provider_accounts::supports_accounts(&config.id) => {
+                crate::provider_accounts::accounts_with_env_var(&config.id, label, &config.advanced)
+            }
+            _ => crate::provider_accounts::accounts(&config.id, &config.advanced),
+        };
+        let after: Vec<String> = parsed
             .map(|accounts| accounts.into_iter().map(|account| account.id).collect())
             .unwrap_or_default();
         before.into_iter().filter(|id| !after.contains(id)).collect::<Vec<_>>()
     });
     let harness = config.id.clone();
-    let next = agent_config::save_harness(&core.db.lock().unwrap(), config)?;
+    let next = {
+        let db = core.db.lock().unwrap();
+        match &env_var_driver {
+            Some((label, _, _)) if !agent_config::VALID_HARNESS_IDS.contains(&config.id.as_str()) => {
+                agent_config::save_harness_with_env_var(&db, config, label)?
+            }
+            _ => agent_config::save_harness(&db, config)?,
+        }
+    };
     forget_account_keys(&harness, dropped_keys.unwrap_or_default());
     // A warm Claude process was launched with the settings this replaces
     // (enabled, accounts, defaults): it stops, and the draft warms again.
@@ -8300,13 +8316,14 @@ pub fn reset_harness_config(
     core: &Arc<BridgeCore>,
     id: &str,
 ) -> Result<agent_config::ConfigState, BridgeError> {
+    let has_env_var_driver = core.adapter_registry.env_var_account_driver(id).is_some();
     let dropped_keys = keyed_accounts(core, id).unwrap_or_default();
-    let next = agent_config::reset_harness(&core.db.lock().unwrap(), id)?;
+    let next = agent_config::reset_harness_allowing(&core.db.lock().unwrap(), id, has_env_var_driver)?;
     forget_account_keys(id, dropped_keys);
     if id == "claude" {
         core.chat_prewarm.stop_all(core);
     }
-    if crate::provider_accounts::supports_accounts(id) {
+    if crate::provider_accounts::supports_accounts(id) || has_env_var_driver {
         core.events.publish(crate::events::CoreEvent::StateChanged);
     }
     publish_memory_model_inputs_changed(core);
@@ -8331,13 +8348,21 @@ pub fn refresh_opencode_catalog(
 /// The stored accounts of a harness whose accounts sign in with a saved key,
 /// or `None` for any other harness.
 fn keyed_accounts(core: &Arc<BridgeCore>, harness: &str) -> Option<Vec<String>> {
-    let driver = crate::provider_accounts::driver(harness)?;
-    if !matches!(driver.login, crate::provider_accounts::AccountLogin::ApiKey { .. }) {
-        return None;
-    }
+    let env_label = if let Some(driver) = crate::provider_accounts::driver(harness) {
+        if !matches!(driver.login, crate::provider_accounts::AccountLogin::ApiKey { .. }) {
+            return None;
+        }
+        None
+    } else {
+        Some(core.adapter_registry.env_var_account_driver(harness)?.0)
+    };
     let db = core.db.lock().unwrap();
     let advanced = agent_config::state(&db).ok()?.harnesses.into_iter().find(|item| item.id == harness)?.advanced;
-    Some(crate::provider_accounts::accounts(harness, &advanced).ok()?.into_iter().map(|account| account.id).collect())
+    let parsed = match env_label {
+        Some(label) => crate::provider_accounts::accounts_with_env_var(harness, &label, &advanced),
+        None => crate::provider_accounts::accounts(harness, &advanced),
+    };
+    Some(parsed.ok()?.into_iter().map(|account| account.id).collect())
 }
 
 fn forget_account_keys(harness: &str, ids: Vec<String>) {
@@ -8356,16 +8381,26 @@ pub fn set_account_api_key(
     account: &str,
     api_key: &str,
 ) -> Result<agent_config::ConfigState, BridgeError> {
-    let driver = crate::provider_accounts::driver(harness)
-        .ok_or_else(|| BridgeError::Invalid(format!("{harness} does not support extra accounts")))?;
-    if !matches!(driver.login, crate::provider_accounts::AccountLogin::ApiKey { .. }) {
-        return Err(BridgeError::Invalid(format!(
-            "{} accounts sign in inside their own folder, not with a key saved by Bridge",
-            driver.label
-        )));
-    }
+    let env_label = if let Some(driver) = crate::provider_accounts::driver(harness) {
+        if !matches!(driver.login, crate::provider_accounts::AccountLogin::ApiKey { .. }) {
+            return Err(BridgeError::Invalid(format!(
+                "{} accounts sign in inside their own folder, not with a key saved by Bridge",
+                driver.label
+            )));
+        }
+        None
+    } else {
+        let (label, _, _) = core
+            .adapter_registry
+            .env_var_account_driver(harness)
+            .ok_or_else(|| BridgeError::Invalid(format!("{harness} does not support extra accounts")))?;
+        Some(label)
+    };
     let db = core.db.lock().unwrap();
-    agent_config::account(&db, harness, account)?;
+    match env_label {
+        Some(label) => agent_config::account_with_env_var(&db, harness, &label, account)?,
+        None => agent_config::account(&db, harness, account)?,
+    };
     crate::account_secrets::save(harness, account, api_key)?;
     let state = agent_config::state(&db);
     drop(db);
@@ -8464,10 +8499,12 @@ fn shared_capabilities_with(
                 })
                 .collect(),
             kept: report.kept,
+            signed_in_as: shared::signed_in_as(agent, &shared::account_identity_config(&folder)),
         });
     }
     Ok(wire::SharedCapabilities {
         harness: harness.to_owned(),
+        signed_in_as: shared::signed_in_as(agent, &home.config),
         shared_home: home.home.to_string_lossy().into_owned(),
         shared: shared::shared_items(&home)
             .into_iter()
@@ -10351,6 +10388,50 @@ mod tests {
         // Resetting the harness deletes them all.
         super::reset_harness_config(&core, "cursor").unwrap();
         assert_eq!(crate::account_secrets::read("cursor", "api-team").unwrap(), None);
+    }
+
+    #[test]
+    fn shared_capabilities_name_the_sign_in_each_claude_login_holds() {
+        let scratch = tempfile::tempdir().unwrap();
+        let homes = tempfile::tempdir().unwrap();
+        let home = homes.path().to_path_buf();
+        let mut host = crate::provider_accounts::HostHomes { home: home.clone(), claude_config_dir: None, codex_home: None, xdg_data_home: None };
+        let core = std::sync::Arc::new(crate::runtime::BridgeCore::for_tests(scratch.path()));
+        let mut claude = crate::agent_config::state(&core.db.lock().unwrap()).unwrap().harnesses.into_iter().find(|item| item.id == "claude").unwrap();
+        claude.advanced = serde_json::json!({"accounts": [
+            {"id": "personal", "label": "Personal", "homePath": "~/.claude_personal"},
+            {"id": "work", "label": "Work", "homePath": "~/.claude_work"},
+            {"id": "same", "label": "Same folder", "homePath": "~/.claude"},
+        ]});
+        super::save_harness_config(&core, claude).unwrap();
+        let login = |email: &str| format!(r#"{{"oauthAccount": {{"emailAddress": "{email}", "accountUuid": "secret-id"}}}}"#);
+        std::fs::create_dir_all(home.join(".claude_personal/skills/mine")).unwrap();
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(home.join(".claude.json"), login("own@example.com")).unwrap();
+        std::fs::write(home.join(".claude_personal/.claude.json"), login("own@example.com")).unwrap();
+        // An account on the own login's folder reads the file inside it.
+        std::fs::write(home.join(".claude/.claude.json"), login("inside@example.com")).unwrap();
+
+        let view = super::shared_capabilities_with(&core, "claude", &host).unwrap();
+        assert_eq!(view.signed_in_as.as_deref(), Some("own@example.com"));
+        let by_id = |view: &super::wire::SharedCapabilities, id: &str| view.accounts.iter().find(|account| account.id == id).unwrap().signed_in_as.clone();
+        assert_eq!(by_id(&view, "personal").as_deref(), Some("own@example.com"));
+        assert_eq!(by_id(&view, "work"), None, "never signed in");
+        assert_eq!(by_id(&view, "same").as_deref(), Some("inside@example.com"));
+        let wire = serde_json::to_value(&view).unwrap();
+        assert_eq!(wire["signedInAs"], "own@example.com");
+        assert!(wire["accounts"][1].get("signedInAs").is_none(), "absent, not null");
+        assert!(!wire.to_string().contains("secret-id"), "only the email leaves the file");
+
+        // The adopt result carries the same fields.
+        let view = super::adopt_shared_capability_with(&core, "claude", "personal", super::wire::SharedCapabilityKind::Skill, "mine", &host).unwrap();
+        assert_eq!(view.signed_in_as.as_deref(), Some("own@example.com"));
+        assert_eq!(by_id(&view, "personal").as_deref(), Some("own@example.com"));
+
+        // With CLAUDE_CONFIG_DIR set, the own login's record is inside it.
+        host.claude_config_dir = Some(home.join(".claude"));
+        let view = super::shared_capabilities_with(&core, "claude", &host).unwrap();
+        assert_eq!(view.signed_in_as.as_deref(), Some("inside@example.com"));
     }
 
     #[test]

@@ -5,8 +5,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../../api";
 import type { AdapterDescriptor, HarnessConfig } from "../../types";
 import { HarnessesPage } from "./HarnessesPage";
+import { sameSignInAs } from "./ProviderAccountsSettings";
+import type { SharedCapabilities } from "../../protocol/generated/protocol";
 
-const LABELS = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", cursor: "Cursor", grok: "Grok Build" } as const;
+/** A `config/get_shared_capabilities` answer that only says who is signed in. */
+function signIns(own: string | undefined, accounts: Record<string, string | undefined>): SharedCapabilities {
+  return {
+    harness: "claude", sharedHome: "~/.claude", shared: [], ...(own ? { signedInAs: own } : {}),
+    accounts: Object.entries(accounts).map(([id, email]) => ({
+      id, label: id, home: `~/.claude_${id}`, layout: "linked" as const, onlyHere: [], kept: [], ...(email ? { signedInAs: email } : {}),
+    })),
+  };
+}
+const TWO = { accounts: [{ id: "personal", label: "Personal", homePath: "~/.claude_personal" }, { id: "work", label: "Work", homePath: "~/.claude_work" }] };
+
+const LABELS = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", cursor: "Cursor", grok: "Grok Build", bridge: "Bridge" } as const;
 function harness(id: keyof typeof LABELS, advanced: Record<string, unknown> = {}) {
   return { id, label: LABELS[id], enabled: true, defaultModel: null, effort: null, systemPrompt: "", advanced, isOverride: false } as HarnessConfig;
 }
@@ -112,6 +125,112 @@ describe("ProviderAccountsSettings", () => {
     await view.unmount();
   });
 
+  it("shows which sign-in each row holds and flags two rows on the same one", async () => {
+    const read = vi.spyOn(bridgeApi, "getSharedCapabilities").mockResolvedValue(signIns("Me@Gmail.com", { personal: "me@gmail.com", work: undefined }));
+    const view = await mount(harness("claude", TWO));
+    expect(read).toHaveBeenCalledWith("claude");
+    const row = (label: string) => [...view.container.querySelectorAll("span")].find(item => item.textContent === label)!.parentElement!.textContent!;
+    expect(row("Your own login")).toContain("Signed in as Me@Gmail.com · Same sign-in as Personal");
+    expect(row("Personal")).toContain("~/.claude_personal");
+    expect(row("Personal")).toContain("Signed in as me@gmail.com · Same sign-in as Your own login");
+    // A row with no recorded sign-in looks as it did.
+    expect(row("Work")).toBe("Work~/.claude_work");
+    await view.unmount();
+  });
+
+  it("keeps the rows working when the sign-ins cannot be read, and never asks for agents without folders of logins", async () => {
+    const read = vi.spyOn(bridgeApi, "getSharedCapabilities").mockRejectedValue(new Error("daemon is gone"));
+    const view = await mount(harness("claude", TWO));
+    expect(read).toHaveBeenCalledWith("claude");
+    expect(view.container.textContent).not.toContain("Signed in as");
+    // The shared-set panel below reports its own failed read; Accounts adds none.
+    expect(view.container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    expect(view.container.querySelector('[aria-label="Sign in to Personal"]')).not.toBeNull();
+    await view.unmount();
+    read.mockClear();
+    for (const id of ["opencode", "cursor"] as const) {
+      const other = await mount(harness(id, { accounts: [{ id: "team", label: "Team", homePath: "~/.x" }] }));
+      expect(other.container.querySelector('[aria-label="Sign in to your own login"]')).toBeNull();
+      await other.unmount();
+    }
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("names the sign-in a finished login got, and warns when another row already holds it", async () => {
+    let exit: (event: { sessionId: string; terminalId: string }) => void = () => undefined;
+    vi.spyOn(bridgeApi, "onTerminalExited").mockImplementation(async handler => { exit = handler; return () => undefined; });
+    vi.spyOn(bridgeApi, "onTerminal").mockResolvedValue(() => undefined);
+    vi.spyOn(bridgeApi, "refreshProviderUsageOverviews").mockResolvedValue(null);
+    const start = vi.spyOn(bridgeApi, "startProviderLogin").mockResolvedValue({ workspaceId: "provider-login", terminalId: "claude:account:personal" });
+    // Before: the own login holds the work account and Personal is signed out.
+    const read = vi.spyOn(bridgeApi, "getSharedCapabilities").mockResolvedValue(signIns("me@work.com", { personal: undefined, work: undefined }));
+    const view = await mount(harness("claude", TWO));
+    const signIn = () => view.container.querySelector<HTMLButtonElement>('[aria-label="Sign in to Personal"]')!;
+    const end = () => act(async () => exit({ sessionId: "provider-login", terminalId: "claude:account:personal" }));
+
+    // The browser was on the work account: Personal now holds it too.
+    await act(async () => signIn().click());
+    read.mockResolvedValue(signIns("me@work.com", { personal: "me@work.com", work: undefined }));
+    // The shared-set panel below reads the same method on mount; only the
+    // read a finished sign-in adds is counted.
+    const before = read.mock.calls.length;
+    await end();
+    expect(read).toHaveBeenCalledTimes(before + 1);
+    const warning = view.container.querySelector('[role="alert"]')!;
+    expect(warning.textContent).toContain("Personal signed in as me@work.com, the same sign-in as Your own login.");
+    expect(view.container.textContent).not.toContain("Personal is signed in");
+    expect(view.button("Done")).toBeUndefined();
+
+    // Signing in again with the right account clears it.
+    await act(async () => view.button("Sign in again")!.click());
+    expect(start).toHaveBeenLastCalledWith("claude", "personal");
+    read.mockResolvedValue(signIns("me@work.com", { personal: "me@gmail.com", work: undefined }));
+    await end();
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    expect(view.container.textContent).toContain("Personal is signed in as me@gmail.com. Pick it from the model picker in any chat.");
+    await act(async () => view.button("Done")!.click());
+    expect(view.container.querySelector('[role="status"]')).toBeNull();
+
+    // Keeping a shared sign-in is the person's call.
+    await act(async () => signIn().click());
+    read.mockResolvedValue(signIns("me@work.com", { personal: "ME@work.com", work: undefined }));
+    await end();
+    await act(async () => view.button("Keep it")!.click());
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    expect(view.container.textContent).toContain("Same sign-in as Your own login");
+    await view.unmount();
+  });
+
+  it("signs the own login in from its row, with no account id", async () => {
+    let exit: (event: { sessionId: string; terminalId: string }) => void = () => undefined;
+    vi.spyOn(bridgeApi, "onTerminalExited").mockImplementation(async handler => { exit = handler; return () => undefined; });
+    vi.spyOn(bridgeApi, "onTerminal").mockResolvedValue(() => undefined);
+    vi.spyOn(bridgeApi, "refreshProviderUsageOverviews").mockResolvedValue(null);
+    const start = vi.spyOn(bridgeApi, "startProviderLogin").mockResolvedValue({ workspaceId: "provider-login", terminalId: "claude" });
+    const read = vi.spyOn(bridgeApi, "getSharedCapabilities").mockResolvedValue(signIns(undefined, { personal: "me@gmail.com", work: undefined }));
+    const view = await mount(harness("claude", TWO));
+    await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Sign in to your own login"]')!.click());
+    expect(start).toHaveBeenCalledWith("claude");
+    read.mockResolvedValue(signIns("me@work.com", { personal: "me@gmail.com", work: undefined }));
+    await act(async () => exit({ sessionId: "provider-login", terminalId: "claude" }));
+    const status = view.container.querySelector('[role="status"]')!;
+    expect(status.textContent).toContain("Your own login is signed in as me@work.com.");
+    expect(status.textContent).not.toContain("model picker");
+    await view.unmount();
+  });
+
+  it("matches sign-ins without case and never matches an unknown one", () => {
+    const own = { label: "Your own login" };
+    const personal = { id: "personal", label: "Personal" };
+    const work = { id: "work", label: "Work" };
+    const rows = [own, personal, work];
+    expect(sameSignInAs(personal, rows, { own: "A@b.co", accounts: { personal: "a@B.co" } })).toBe(own);
+    expect(sameSignInAs(own, rows, { own: "a@b.co", accounts: { personal: "x@b.co", work: "a@b.co" } })).toBe(work);
+    expect(sameSignInAs(work, rows, { own: "a@b.co", accounts: { personal: "a@b.co" } })).toBeUndefined();
+    expect(sameSignInAs(own, rows, { accounts: {} })).toBeUndefined();
+    expect(sameSignInAs(personal, rows, { own: "a@b.co", accounts: { personal: "c@b.co" } })).toBeUndefined();
+  });
+
   it("offers no CLI sign-in for API-key or key-only accounts", async () => {
     for (const [id, stored] of [["cursor", { id: "team", label: "Team" }], ["opencode", { id: "go", label: "Go", homePath: "~/.oc_go" }]] as const) {
       const view = await mount(harness(id, { accounts: [stored] }));
@@ -139,7 +258,7 @@ describe("ProviderAccountsSettings", () => {
   });
 
   it("does not offer accounts on other agents", async () => {
-    const view = await mount(harness("grok"));
+    const view = await mount(harness("bridge"));
     expect(view.container.textContent).not.toContain("Your own login");
     await view.unmount();
   });

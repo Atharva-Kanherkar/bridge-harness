@@ -1296,6 +1296,17 @@ impl AdapterRegistry {
             .map(f)
     }
 
+    /// Display label, primary variable, and override variables for an installed
+    /// registry ACP agent that authenticates with an environment variable.
+    pub fn env_var_account_driver(&self, harness: &str) -> Option<(String, String, Vec<String>)> {
+        self.with_registry_agent(harness, |adapter| {
+            adapter
+                .env_var_auth()
+                .map(|(primary, overrides)| (adapter.receipt().name.clone(), primary, overrides))
+        })
+        .flatten()
+    }
+
     fn registry_snapshot(&self) -> Vec<Arc<dyn HarnessAdapter>> {
         self.registry_agents
             .read()

@@ -387,6 +387,10 @@ pub struct AccountCapabilities {
     pub only_here: Vec<AccountOnlyCapability>,
     /// What the account keeps for itself, in plain words.
     pub kept: Vec<String>,
+    /// The email this account's login was last signed in with, when its CLI
+    /// recorded one. Says whose login it is, not whether it still works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_in_as: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -397,6 +401,10 @@ pub struct SharedCapabilities {
     pub shared_home: String,
     pub shared: Vec<SharedCapabilityItem>,
     pub accounts: Vec<AccountCapabilities>,
+    /// The email the own login was last signed in with, when its CLI recorded
+    /// one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_in_as: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

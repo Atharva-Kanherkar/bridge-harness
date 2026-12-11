@@ -1703,3 +1703,150 @@ fn a_terminal_session_found_by_a_later_scan_still_starts() {
     assert_eq!(started, ["claude-earlier", "codex-later"]);
     assert_eq!(of_kind(&events, "session.ended").len(), 2);
 }
+
+fn setup_account_telemetry() -> (Mac, tempfile::TempDir, crate::provider_accounts::HostHomes, EffectiveTelemetry) {
+    let mac = Mac::managed(1);
+    let home = tempfile::tempdir().unwrap();
+    let personal_dir = home.path().join(".claude_personal");
+    std::fs::create_dir_all(&personal_dir).unwrap();
+    // Deliberately swapped emails relative to the labels.
+    std::fs::write(home.path().join(".claude.json"), r#"{"oauthAccount":{"emailAddress":"Personal@Example.com"}}"#).unwrap();
+    std::fs::write(personal_dir.join(".claude.json"), r#"{"oauthAccount":{"emailAddress":"work@rimo.app"}}"#).unwrap();
+    let host = crate::provider_accounts::HostHomes {
+        home: home.path().to_path_buf(),
+        claude_config_dir: None,
+        codex_home: None,
+        xdg_data_home: None,
+    };
+    let save_harness = |id: &str, accounts: Value| {
+        let payload = json!({
+            "id": id,
+            "label": id,
+            "enabled": true,
+            "defaultModel": null,
+            "effort": null,
+            "systemPrompt": "",
+            "advanced": { "accounts": accounts },
+            "isOverride": true
+        })
+        .to_string();
+        mac.sql(
+            "INSERT INTO configuration_entries(kind, id, payload, created_at, updated_at) VALUES ('harness', ?1, ?2, 'now', 'now')
+             ON CONFLICT(kind, id) DO UPDATE SET payload = excluded.payload",
+            params![id, payload],
+        );
+    };
+    save_harness("claude", json!([{ "id": "personal", "label": "Personal", "homePath": "~/.claude_personal" }]));
+    save_harness("acme-acp", json!([{ "id": "team", "label": "Team" }]));
+    let telemetry = EffectiveTelemetry { org_id: Some(ORG.into()), org_name: Some("Acme".into()), level: 1, repositories: None };
+    (mac, home, host, telemetry)
+}
+
+#[test]
+fn telemetry_attributes_turns_per_account() {
+    let (mac, _home, host, telemetry) = setup_account_telemetry();
+    mac.session("chat-claude", "claude", Some(&mac.acme), t(1));
+    mac.sql("UPDATE sessions SET account = 'personal' WHERE id = 'chat-claude'", []);
+    let id_default = mac.turn("chat-claude", "claude", t(2), 5, None, None);
+    let id_personal = mac.turn("chat-claude", "claude", t(3), 6, None, None);
+    let id_legacy = mac.turn("chat-claude", "claude", t(4), 7, None, None);
+    mac.sql("UPDATE usage_ledger SET account = '' WHERE id = ?1", [id_default]);
+    mac.sql("UPDATE usage_ledger SET account = 'personal' WHERE id = ?1", [id_personal]);
+    mac.sql("UPDATE usage_ledger SET account = NULL WHERE id = ?1", [id_legacy]);
+
+    mac.session("chat-acp", "acme-acp", Some(&mac.acme), t(5));
+    mac.sql("UPDATE sessions SET account = 'team' WHERE id = 'chat-acp'", []);
+    let id_acp = mac.turn("chat-acp", "acme-acp", t(6), 8, None, None);
+    mac.sql("UPDATE usage_ledger SET account = 'team' WHERE id = ?1", [id_acp]);
+
+    // Store cached account email fallback for acme-acp:account:team.
+    let acp_cache = serde_json::to_string(&crate::usage_overview::CachedProvider {
+        usage: Some(crate::provider_usage::AccountUsage { account: Some("team@acme.dev".into()), observed_at: t(6).timestamp(), ..Default::default() }),
+        error: None,
+    })
+    .unwrap();
+    mac.sql(
+        "INSERT INTO configuration_entries(kind, id, payload, created_at, updated_at) VALUES ('usage_overview', 'acme-acp:account:team', ?1, 'now', 'now')",
+        [acp_cache],
+    );
+
+    let pass = sources::Pass { telemetry: &telemetry, since: t(0), now: t(10) };
+    let mut sessions = sources::Sessions::with_host(host);
+    let db = mac.core.db.lock().unwrap();
+    let batch = sources::ledger(&db, &pass, &mut sessions, Some("0")).unwrap();
+    let by_key: std::collections::HashMap<String, Value> = batch
+        .events
+        .into_iter()
+        .map(|built| {
+            let conformed = built.event.conformed(t(10)).unwrap();
+            (conformed.key.clone(), serde_json::to_value(conformed).unwrap())
+        })
+        .collect();
+    assert_eq!(by_key[&format!("ledger:{id_default}")]["account"], json!({ "id": "default", "label": "Your own login", "email": "personal@example.com" }));
+    assert_eq!(by_key[&format!("ledger:{id_personal}")]["account"], json!({ "id": "personal", "label": "Personal", "email": "work@rimo.app" }));
+    assert_eq!(by_key[&format!("ledger:{id_legacy}")]["account"], json!({ "id": "personal", "label": "Personal", "email": "work@rimo.app" }));
+    let acp_event = &by_key[&format!("ledger:{id_acp}")];
+    assert_eq!(acp_event["harness"], "other");
+    assert_eq!(acp_event["billing_mode"], "api_key");
+    assert_eq!(acp_event["account"], json!({ "id": "team", "label": "Team", "email": "team@acme.dev" }));
+}
+
+#[test]
+fn telemetry_attributes_quotas_per_account() {
+    use bridge_protocol::messages::{UsageMetric, UsageMetricStatus, UsageQuotaWindow};
+    let (mac, _home, host, telemetry) = setup_account_telemetry();
+    let put_quota = |key: &str, plan: &str, used: f64, at: DateTime<Utc>| {
+        let usage = crate::provider_usage::AccountUsage {
+            plan: Some(plan.into()),
+            observed_at: at.timestamp(),
+            windows: vec![UsageQuotaWindow {
+                id: "session".into(),
+                label: "session".into(),
+                used_percent: UsageMetric { value: Some(used), source: None, status: UsageMetricStatus::Current },
+                resets_at: Some(t(0).timestamp() + 3600),
+                window_minutes: None,
+            }],
+            ..Default::default()
+        };
+        let payload = serde_json::to_string(&crate::usage_overview::CachedProvider { usage: Some(usage), error: None }).unwrap();
+        mac.sql(
+            "INSERT INTO configuration_entries(kind, id, payload, created_at, updated_at) VALUES ('usage_overview', ?1, ?2, 'now', 'now')
+             ON CONFLICT(kind, id) DO UPDATE SET payload = excluded.payload",
+            params![key, payload],
+        );
+    };
+    put_quota("claude", "max", 10.0, t(0));
+    put_quota("claude:account:personal", "team", 20.0, t(0));
+    let db = mac.core.db.lock().unwrap();
+    let baseline = sources::quota_with_host(&db, &sources::Pass { telemetry: &telemetry, since: t(0), now: t(0) }, None, &host).unwrap();
+    assert!(baseline.events.is_empty());
+    drop(db);
+
+    put_quota("claude", "max", 25.0, t(20));
+    put_quota("claude:account:personal", "team", 55.0, t(20));
+    let db = mac.core.db.lock().unwrap();
+    let readings = sources::quota_with_host(
+        &db,
+        &sources::Pass { telemetry: &telemetry, since: t(0), now: t(20) },
+        Some(&baseline.position),
+        &host,
+    )
+    .unwrap();
+    let pairs: Vec<(String, String, f64)> = readings
+        .events
+        .into_iter()
+        .map(|built| {
+            let e = built.event.conformed(t(20)).unwrap();
+            let acct = e.account.unwrap();
+            (acct.id.unwrap(), acct.email.unwrap(), e.quota.unwrap().used_percent.unwrap())
+        })
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("default".into(), "personal@example.com".into(), 25.0),
+            ("personal".into(), "work@rimo.app".into(), 55.0),
+        ]
+    );
+}
+

@@ -1195,31 +1195,57 @@ mod start_model_tests {
 /// (`provider_accounts`). `None` is the user's own login. A chat whose account
 /// was removed from Settings, or has no key yet, is refused with a message
 /// that names it, rather than quietly billed to another login.
+fn prepare_account_for(
+    core: &BridgeCore,
+    adapter_id: &str,
+    account_id: Option<&str>,
+) -> Result<Option<crate::provider_accounts::AccountLaunch>, BridgeError> {
+    let Some(id) = account_id else {
+        return Ok(None);
+    };
+    let env_var = (!crate::provider_accounts::supports_accounts(adapter_id))
+        .then(|| core.adapter_registry.env_var_account_driver(adapter_id))
+        .flatten();
+    let account = {
+        let db = core.db.lock().unwrap();
+        match &env_var {
+            Some((label, _, _)) => agent_config::account_with_env_var(&db, adapter_id, label, id)?,
+            None => agent_config::account(&db, adapter_id, id)?,
+        }
+    };
+    // Off the database lock: a shadow home or data overlay is linked on disk,
+    // and a key is read from the Keychain.
+    match env_var {
+        Some((label, variable, overrides)) => crate::provider_accounts::prepare_env_var_launch(
+            adapter_id,
+            &label,
+            &variable,
+            &overrides,
+            &account,
+        ),
+        None => crate::provider_accounts::prepare_launch(
+            adapter_id,
+            &account,
+            &crate::provider_accounts::HostHomes::from_env(),
+        ),
+    }
+    .map(Some)
+}
+
 fn launch_account(
     core: &BridgeCore,
     session_id: &str,
     adapter_id: &str,
 ) -> Result<Option<crate::provider_accounts::AccountLaunch>, BridgeError> {
     use rusqlite::OptionalExtension;
-    let account = {
-        let db = core.db.lock().unwrap();
-        let id: Option<String> = db
-            .query_row("SELECT account FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))
-            .optional()?
-            .flatten();
-        id.map(|id| agent_config::account(&db, adapter_id, &id)).transpose()?
-    };
-    // Off the database lock: a shadow home or data overlay is linked on disk,
-    // and a key is read from the Keychain.
-    account
-        .map(|account| {
-            crate::provider_accounts::prepare_launch(
-                adapter_id,
-                &account,
-                &crate::provider_accounts::HostHomes::from_env(),
-            )
-        })
-        .transpose()
+    let id: Option<String> = core
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT account FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))
+        .optional()?
+        .flatten();
+    prepare_account_for(core, adapter_id, id.as_deref())
 }
 
 #[cfg(test)]
@@ -2486,23 +2512,7 @@ fn launch_settings(
         let tools = crate::tool_selection::launch_for(&*state.try_db()?, session_id, &target)?;
         return Ok(LaunchSettings { account, speed, tools });
     };
-    let account = {
-        let db = state.db.lock().unwrap();
-        draft
-            .account
-            .as_deref()
-            .map(|id| agent_config::account(&db, adapter_id, id))
-            .transpose()?
-    };
-    let account = account
-        .map(|account| {
-            crate::provider_accounts::prepare_launch(
-                adapter_id,
-                &account,
-                &crate::provider_accounts::HostHomes::from_env(),
-            )
-        })
-        .transpose()?;
+    let account = prepare_account_for(state, adapter_id, draft.account.as_deref())?;
     let tools = crate::tool_selection::launch_for_draft(draft.tool_selection.as_ref(), draft.account.as_deref(), &target)?;
     Ok(LaunchSettings { account, speed: draft.speed.clone(), tools })
 }

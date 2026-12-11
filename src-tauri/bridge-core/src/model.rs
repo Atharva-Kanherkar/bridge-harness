@@ -781,6 +781,8 @@ pub struct UsageLedgerRow {
     #[serde(serialize_with = "serialize_optional_js_safe_i64")]
     pub prefix_token_estimate: Option<i64>,
     pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     pub model: Option<String>,
     pub role: Option<String>,
     pub task_family: Option<String>,

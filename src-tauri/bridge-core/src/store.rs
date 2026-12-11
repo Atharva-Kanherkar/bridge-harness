@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 132;
+const LATEST_SCHEMA_VERSION: i64 = 133;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1036,6 +1036,9 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // When a pass with nothing on last asked whether an organization
             // manages the person.
             132 => crate::cloud_sync::store::install_management_checks(&transaction)?,
+            // Provider account id active when each usage ledger row was recorded
+            // ("" for the explicit own login, NULL for rows written before this column).
+            133 => add_column_if_missing(&transaction, "usage_ledger", "account", "TEXT")?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -5095,8 +5098,8 @@ pub fn cancel_worker_queue_for_approval(
 
 pub fn append_usage_ledger(db: &Connection, usage: &UsageLedgerRow) -> Result<i64, BridgeError> {
     db.execute(
-        "INSERT INTO usage_ledger(workspace_id,session_id,turn_id,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,uncached_input_tokens,context_percent,capability_units,runtime_ms,cost_microusd,cost_source,stable_prefix_id,stable_prefix_hash,prompt_schema_version,prefix_token_estimate,harness,model,role,task_family,restoration_mode,cross_harness_reuse,source,created_at,reasoning_tokens,serving_model,context_window_tokens,context_used_tokens,provider_record_id,cache_savings_microusd)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31)",
+        "INSERT INTO usage_ledger(workspace_id,session_id,turn_id,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,uncached_input_tokens,context_percent,capability_units,runtime_ms,cost_microusd,cost_source,stable_prefix_id,stable_prefix_hash,prompt_schema_version,prefix_token_estimate,harness,account,model,role,task_family,restoration_mode,cross_harness_reuse,source,created_at,reasoning_tokens,serving_model,context_window_tokens,context_used_tokens,provider_record_id,cache_savings_microusd)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32)",
         params![
             usage.workspace_id,
             usage.session_id,
@@ -5116,6 +5119,7 @@ pub fn append_usage_ledger(db: &Connection, usage: &UsageLedgerRow) -> Result<i6
             usage.prompt_schema_version,
             usage.prefix_token_estimate,
             usage.harness,
+            usage.account,
             usage.model,
             usage.role,
             usage.task_family,
@@ -5134,7 +5138,7 @@ pub fn append_usage_ledger(db: &Connection, usage: &UsageLedgerRow) -> Result<i6
     Ok(db.last_insert_rowid())
 }
 
-const USAGE_LEDGER_COLUMNS: &str = "id,workspace_id,session_id,turn_id,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,uncached_input_tokens,context_percent,capability_units,runtime_ms,cost_microusd,cost_source,stable_prefix_id,stable_prefix_hash,prompt_schema_version,prefix_token_estimate,harness,model,role,task_family,restoration_mode,cross_harness_reuse,source,created_at,reasoning_tokens,serving_model,context_window_tokens,context_used_tokens,provider_record_id,cache_savings_microusd";
+const USAGE_LEDGER_COLUMNS: &str = "id,workspace_id,session_id,turn_id,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,uncached_input_tokens,context_percent,capability_units,runtime_ms,cost_microusd,cost_source,stable_prefix_id,stable_prefix_hash,prompt_schema_version,prefix_token_estimate,harness,account,model,role,task_family,restoration_mode,cross_harness_reuse,source,created_at,reasoning_tokens,serving_model,context_window_tokens,context_used_tokens,provider_record_id,cache_savings_microusd";
 
 fn usage_ledger_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UsageLedgerRow> {
     Ok(UsageLedgerRow {
@@ -5157,19 +5161,20 @@ fn usage_ledger_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UsageLedgerRow>
         prompt_schema_version: row.get(16)?,
         prefix_token_estimate: row.get(17)?,
         harness: row.get(18)?,
-        model: row.get(19)?,
-        role: row.get(20)?,
-        task_family: row.get(21)?,
-        restoration_mode: row.get(22)?,
-        cross_harness_reuse: row.get(23)?,
-        source: row.get(24)?,
-        created_at: row.get(25)?,
-        reasoning_tokens: row.get(26)?,
-        serving_model: row.get(27)?,
-        context_window_tokens: row.get(28)?,
-        context_used_tokens: row.get(29)?,
-        provider_record_id: row.get(30)?,
-        cache_savings_microusd: row.get(31)?,
+        account: row.get(19)?,
+        model: row.get(20)?,
+        role: row.get(21)?,
+        task_family: row.get(22)?,
+        restoration_mode: row.get(23)?,
+        cross_harness_reuse: row.get(24)?,
+        source: row.get(25)?,
+        created_at: row.get(26)?,
+        reasoning_tokens: row.get(27)?,
+        serving_model: row.get(28)?,
+        context_window_tokens: row.get(29)?,
+        context_used_tokens: row.get(30)?,
+        provider_record_id: row.get(31)?,
+        cache_savings_microusd: row.get(32)?,
     })
 
 }
@@ -5236,6 +5241,19 @@ pub fn session_harness_and_model(
     Ok(db
         .query_row(
             "SELECT harness,model FROM sessions WHERE id=?1",
+            params![session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
+}
+
+pub fn session_account(
+    db: &Connection,
+    session_id: &str,
+) -> Result<Option<(String, Option<String>)>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT harness,account FROM sessions WHERE id=?1",
             params![session_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -9493,6 +9511,7 @@ mod tests {
             prompt_schema_version: Some(1),
             prefix_token_estimate: Some(100),
             harness: Some("codex".into()),
+            account: None,
             model: Some("gpt".into()),
             role: Some("worker:implementation".into()),
             task_family: Some("implementation".into()),

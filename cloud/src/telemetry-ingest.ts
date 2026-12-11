@@ -4,6 +4,7 @@ import {
   EVENT_KINDS,
   INLINE_TEXT_BYTES,
   TOKEN_FIELDS,
+  type Account,
   type Approval,
   type Cost,
   type PullRequest,
@@ -48,6 +49,7 @@ const EVENT_KEYS = new Set([
   "origin",
   "harness",
   "harness_version",
+  "account",
   "model",
   "serving_model",
   "tokens",
@@ -239,6 +241,15 @@ function parsePullRequest(value: unknown, where: string): PullRequest {
   return pr;
 }
 
+function parseAccount(value: unknown, where: string): Account | undefined {
+  const raw = fields(value, where, ["id", "label", "email"]);
+  const account: Account = {};
+  if (raw.id !== undefined) account.id = bridgeId(raw.id, `${where}.id`);
+  if (raw.label !== undefined) account.label = shortText(raw.label, `${where}.label`, 64);
+  if (raw.email !== undefined) account.email = shortText(raw.email, `${where}.email`, 254).toLowerCase();
+  return Object.keys(account).length > 0 ? account : undefined;
+}
+
 export interface ParsedEvent {
   event: TelemetryEvent;
   /** Keys that are not stored: `person_id`, `org_id` and anything unknown, or a `device_id` the header contradicts. */
@@ -263,6 +274,10 @@ export function parseEvent(raw: unknown, where: string, deviceId: string, now: n
   if (raw.origin !== undefined) event.origin = oneOf(raw.origin, `${where}.origin`, ORIGINS);
   if (raw.harness !== undefined) event.harness = oneOf(raw.harness, `${where}.harness`, HARNESSES);
   if (raw.harness_version !== undefined) event.harness_version = shortText(raw.harness_version, `${where}.harness_version`, 64);
+  if (raw.account !== undefined) {
+    const account = parseAccount(raw.account, `${where}.account`);
+    if (account !== undefined) event.account = account;
+  }
   if (raw.model !== undefined) event.model = shortText(raw.model, `${where}.model`, 128);
   if (raw.serving_model !== undefined) event.serving_model = shortText(raw.serving_model, `${where}.serving_model`, 128);
   if (raw.billing_mode !== undefined) event.billing_mode = oneOf(raw.billing_mode, `${where}.billing_mode`, BILLING_MODES);

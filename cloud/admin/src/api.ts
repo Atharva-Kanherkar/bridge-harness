@@ -131,11 +131,21 @@ export interface UsageTotals {
 
 export interface PlanReading {
   harness: string | null;
+  account_id?: string | null;
+  account_label?: string | null;
+  account_email?: string | null;
   window: string;
   used_percent: number | null;
   resets_at: string | null;
   plan: string | null;
   at: string;
+}
+
+export interface AccountUsageRow extends UsageTotals {
+  harness: string | null;
+  account_id: string | null;
+  account_label: string | null;
+  account_email: string | null;
 }
 
 export interface PersonUsage {
@@ -145,6 +155,7 @@ export interface PersonUsage {
   totals: UsageTotals;
   by_day: (UsageTotals & { day: string })[];
   by_harness: (UsageTotals & { harness: string | null })[];
+  by_account?: AccountUsageRow[];
   quota: PlanReading[];
 }
 

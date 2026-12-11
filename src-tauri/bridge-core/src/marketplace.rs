@@ -202,8 +202,8 @@ fn discovery_cache() -> &'static discovery::DiscoveryCache {
 /// the daemon's own for the user's own login.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProbeAccount {
-    set: Vec<(&'static str, String)>,
-    removed: Vec<&'static str>,
+    set: Vec<(String, String)>,
+    removed: Vec<String>,
 }
 
 impl ProbeAccount {
@@ -211,8 +211,8 @@ impl ProbeAccount {
     pub(crate) fn of(account: Option<&crate::provider_accounts::AccountLaunch>) -> Self {
         match account {
             Some(account) if account.harness() == "claude" => Self {
-                set: account.set().map(|(name, value)| (name, value.to_owned())).collect(),
-                removed: account.removed().to_vec(),
+                set: account.set().map(|(name, value)| (name.to_owned(), value.to_owned())).collect(),
+                removed: account.removed().map(str::to_owned).collect(),
             },
             _ => Self::default(),
         }
@@ -2637,8 +2637,8 @@ mod tests {
             Ok(path.to_string_lossy().into_owned())
         };
         let (personal_dir, work_dir) = (folder("personal")?, folder("work")?);
-        let personal = ProbeAccount { set: vec![("CLAUDE_CONFIG_DIR", personal_dir.clone())], removed: vec!["ANTHROPIC_API_KEY"] };
-        let work = ProbeAccount { set: vec![("CLAUDE_CONFIG_DIR", work_dir.clone())], removed: vec!["ANTHROPIC_API_KEY"] };
+        let personal = ProbeAccount { set: vec![("CLAUDE_CONFIG_DIR".into(), personal_dir.clone())], removed: vec!["ANTHROPIC_API_KEY".into()] };
+        let work = ProbeAccount { set: vec![("CLAUDE_CONFIG_DIR".into(), work_dir.clone())], removed: vec!["ANTHROPIC_API_KEY".into()] };
         let one = claude_sdk_configuration_at(&cli, ClaudeDiscovery::ALL, CLAUDE_MCP_STATUS_TIMEOUT, None, &personal);
         let two = claude_sdk_configuration_at(&cli, ClaudeDiscovery::ALL, CLAUDE_MCP_STATUS_TIMEOUT, None, &work);
         assert_eq!(one.plugins, [format!("{personal_dir}/plugins/p")]);
@@ -2662,7 +2662,7 @@ mod tests {
         let fixture = tempfile::tempdir()?;
         let cli = fixture.path().join("claude");
         crate::test_exec::write_executable(&cli, "#!/bin/sh\nexit 1\n")?;
-        let account = ProbeAccount { set: vec![("CLAUDE_CONFIG_DIR", fixture.path().to_string_lossy().into_owned())], removed: vec![] };
+        let account = ProbeAccount { set: vec![("CLAUDE_CONFIG_DIR".into(), fixture.path().to_string_lossy().into_owned())], removed: vec![] };
         let found = claude_sdk_configuration_at(&cli, ClaudeDiscovery::PLUGINS, CLAUDE_MCP_STATUS_TIMEOUT, None, &account);
         assert!(found.plugins.is_empty());
         assert_eq!(found.diagnostics.len(), 1, "{:?}", found.diagnostics);
@@ -2671,8 +2671,8 @@ mod tests {
 
     #[test]
     fn discovery_cache_keys_by_account() {
-        let a = ProbeAccount { set: vec![("CLAUDE_CONFIG_DIR", "/acct/a".into())], removed: vec![] };
-        let b = ProbeAccount { set: vec![("CLAUDE_CONFIG_DIR", "/acct/b".into())], removed: vec![] };
+        let a = ProbeAccount { set: vec![("CLAUDE_CONFIG_DIR".into(), "/acct/a".into())], removed: vec![] };
+        let b = ProbeAccount { set: vec![("CLAUDE_CONFIG_DIR".into(), "/acct/b".into())], removed: vec![] };
         assert!(ProbeAccount::default().is_own() && !a.is_own());
         assert_eq!((a.key(), b.key()), ("/acct/a".to_owned(), "/acct/b".to_owned()));
         let (first, again, other) = (account_discovery_cache(&a.key()), account_discovery_cache(&a.key()), account_discovery_cache(&b.key()));

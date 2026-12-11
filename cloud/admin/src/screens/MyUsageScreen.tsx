@@ -22,6 +22,19 @@ export function formatCost(microusd: number | null): string {
   return `$${(microusd / 1_000_000).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+export function formatAccount(
+  row: { harness: string | null; account_id?: string | null; account_label?: string | null; account_email?: string | null },
+  labelUnattributed = false,
+): string {
+  const harness = row.harness ?? "Unknown harness";
+  const slot = row.account_label ?? (row.account_id === "default" ? "Your own login" : row.account_id ?? null);
+  const email = row.account_email ?? null;
+  if (slot && email) return `${harness} · ${slot} (${email})`;
+  if (slot) return `${harness} · ${slot}`;
+  if (email) return `${harness} · ${email}`;
+  return labelUnattributed ? `${harness} · Unattributed` : harness;
+}
+
 interface Loaded {
   /** Null when the organization records nothing of this person. */
   access: TelemetryAccess | null;
@@ -113,8 +126,8 @@ function PlanReadings({ readings }: { readings: PlanReading[] }) {
   return (
     <ul aria-label="Plan limits" className="flex flex-col gap-1 text-ui">
       {readings.map((reading) => (
-        <li key={`${reading.harness ?? ""}:${reading.window}`}>
-          {reading.harness ?? "Unknown harness"}, {reading.window}:{" "}
+        <li key={`${reading.harness ?? ""}\0${reading.account_id ?? ""}\0${reading.window}`}>
+          {formatAccount(reading)}, {reading.window}:{" "}
           {reading.used_percent === null ? NOT_MEASURED : `${Math.round(reading.used_percent)}% used`}
           {reading.resets_at ? `, resets ${reading.resets_at.slice(0, 16).replace("T", " ")} UTC` : ""}
         </li>
@@ -205,6 +218,17 @@ export function MyUsageScreen({ api, org, selfId }: ScreenProps) {
                 rows={usage.by_harness}
                 keyOf={(row) => row.harness ?? ""}
                 nameOf={(row) => row.harness ?? "Unknown harness"}
+              />
+            </Section>
+          ) : null}
+          {usage.by_account?.some((row) => row.account_id !== null || row.account_label !== null || row.account_email !== null) ? (
+            <Section id="my-usage-account" title="By account">
+              <UsageTable
+                label="By account"
+                first="Account"
+                rows={usage.by_account}
+                keyOf={(row) => `${row.harness ?? ""}\0${row.account_id ?? ""}\0${row.account_email ?? ""}`}
+                nameOf={(row) => formatAccount(row, true)}
               />
             </Section>
           ) : null}

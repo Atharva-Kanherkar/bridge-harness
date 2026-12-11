@@ -205,7 +205,7 @@ async function sha256(text: string): Promise<string> {
 
 describe("the store's schema", () => {
   // Additive only. A change here is deliberate: add, never alter, then update the pin.
-  const ORG_TELEMETRY_SCHEMA_SHA256 = "beda46164dc53af0a8632081ab45e119b4977f6c96c480950f682f8c0e6c7120";
+  const ORG_TELEMETRY_SCHEMA_SHA256 = "46ccfd15ebcc0dd7294c641e036d998edf82ec393900b125ac236b616441a3f5";
 
   it("is pinned", async () => {
     expect(await sha256(SCHEMA.join("\n"))).toBe(ORG_TELEMETRY_SCHEMA_SHA256);
@@ -729,5 +729,114 @@ describe("the overview board", () => {
     const board = await storeOf(orgId).board(orgId, { from: "2026-12-01", to: "2026-12-04" }, filter());
     if ("refused" in board) throw new Error("refused");
     expect(board.pressure?.not_measured).toEqual(["codex"]);
+  });
+});
+
+describe("per-account rollups", () => {
+  it("separates accounts and swapped emails, keeps latest label, and hides superseded legacy quota", async () => {
+    const orgId = newOrg();
+    await storeOf(orgId).ingest(source(orgId, "user_a"), [
+      {
+        event_id: eventId(960_001),
+        kind: "turn.usage",
+        at: "2026-12-01T10:00:00.000Z",
+        harness: "claude",
+        account: { id: "default", label: "Work old", email: "Work@Acme.Test" },
+        tokens: { uncached_input: 100 },
+      },
+      {
+        event_id: eventId(960_002),
+        kind: "turn.usage",
+        at: "2026-12-02T10:00:00.000Z",
+        harness: "claude",
+        account: { id: "default", label: "Work new", email: "work@acme.test" },
+        tokens: { uncached_input: 200 },
+      },
+      {
+        event_id: eventId(960_003),
+        kind: "turn.usage",
+        at: "2026-12-02T11:00:00.000Z",
+        harness: "claude",
+        account: { id: "default", label: "Work new", email: "swapped@home.test" },
+        tokens: { uncached_input: 50 },
+      },
+      {
+        event_id: eventId(960_004),
+        kind: "quota.reading",
+        at: "2026-12-01T09:00:00.000Z",
+        harness: "claude",
+        quota: { window: "5h", used_percent: 10 },
+      },
+      {
+        event_id: eventId(960_005),
+        kind: "quota.reading",
+        at: "2026-12-02T09:00:00.000Z",
+        harness: "claude",
+        account: { id: "default", label: "Work new", email: "work@acme.test" },
+        quota: { window: "5h", used_percent: 40 },
+      },
+      {
+        event_id: eventId(960_006),
+        kind: "quota.reading",
+        at: "2026-12-02T09:05:00.000Z",
+        harness: "claude",
+        account: { id: "personal", label: "Personal", email: "me@home.test" },
+        quota: { window: "5h", used_percent: 75 },
+      },
+    ]);
+    const view = await storeOf(orgId).person(orgId, { from: "2026-12-01", to: "2026-12-04" }, "user_a");
+    if ("refused" in view) throw new Error("refused");
+    expect(
+      view.by_account.map((row) => ({
+        harness: row.harness,
+        id: row.account_id,
+        label: row.account_label,
+        email: row.account_email,
+        turns: row.turns,
+        input: row.tokens.uncached_input,
+      })),
+    ).toEqual([
+      { harness: "claude", id: "default", label: "Work new", email: "swapped@home.test", turns: 1, input: 50 },
+      { harness: "claude", id: "default", label: "Work new", email: "work@acme.test", turns: 2, input: 300 },
+    ]);
+    expect(view.quota.map((row) => ({ id: row.account_id, email: row.account_email, used: row.used_percent }))).toEqual([
+      { id: "default", email: "work@acme.test", used: 40 },
+      { id: "personal", email: "me@home.test", used: 75 },
+    ]);
+  });
+
+  it("backfills rollup_account_daily and quota_account_latest when migrating earlier events", async () => {
+    const orgId = newOrg();
+    await storeOf(orgId).ingest(source(orgId, "user_a"), [
+      {
+        event_id: eventId(961_001),
+        kind: "turn.usage",
+        at: "2026-12-01T10:00:00.000Z",
+        harness: "codex",
+        account: { id: "personal", label: "Personal", email: "me@example.test" },
+        tokens: { uncached_input: 42 },
+      },
+      {
+        event_id: eventId(961_002),
+        kind: "quota.reading",
+        at: "2026-12-01T10:05:00.000Z",
+        harness: "codex",
+        account: { id: "personal", label: "Personal", email: "me@example.test" },
+        quota: { window: "7d", used_percent: 33 },
+      },
+    ]);
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry, state) => {
+      state.storage.sql.exec("DELETE FROM rollup_account_daily");
+      state.storage.sql.exec("DELETE FROM quota_account_latest");
+      state.storage.kv.delete("account_rollups_v1");
+      (instance as unknown as { migrateAccounts(): void }).migrateAccounts();
+    });
+    const view = await storeOf(orgId).person(orgId, { from: "2026-12-01", to: "2026-12-02" }, "user_a");
+    if ("refused" in view) throw new Error("refused");
+    expect(view.by_account).toHaveLength(1);
+    expect(view.by_account[0]?.tokens.uncached_input).toBe(42);
+    expect(view.by_account[0]?.account_label).toBe("Personal");
+    expect(view.quota).toHaveLength(1);
+    expect(view.quota[0]?.used_percent).toBe(33);
   });
 });
