@@ -90,11 +90,15 @@ Docs:
 - [x] A pre-v6 fixture with `workspaceId` and `sessionIds` in raw historical
   `page_updates` uploads a scrubbed baseline whose bytes contain neither
   string; a synced `actor` has no local session id.
-- [ ] PNG, JPEG, GIF, WebP and sanitized SVG render on the second Mac; wrong bytes
+- [x] PNG, JPEG, GIF, WebP and sanitized SVG render on the second Mac; wrong bytes
   for a declared `Content-Type`, or an SVG with `<script>`, are refused at
-  `:commit` and the R2 object is deleted. *Refusals are covered in the Worker
-  tests and the round trip in `images`; staging has no R2 S3 keys yet, so the
-  live run could not presign.*
+  `:commit` and the R2 object is deleted. *Live against staging R2: all five
+  types arrive byte for byte on the second install; text declared as PNG
+  answers `422 asset_type_mismatch` and an SVG with a script
+  `422 asset_svg_refused`, and neither object is left in the bucket.*
+- [x] An image that misses a pass (its page arrived first, or Cloud refused
+  the upload) follows later with no edit; a refused Cloud is asked once per
+  pass (`images_that_missed_a_pass_follow_without_an_edit`).
 - [x] A room fed 10,000 small updates compacts into one R2 snapshot plus a tail
   under 500 rows; a corrupt update stops retrying after 5 failures and clears
   its alarm. *Also live: 520 pushes into staging R2 left one snapshot whose
