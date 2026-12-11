@@ -173,6 +173,13 @@ fn proposals_by(db: &Connection, session_id: &str) -> Result<i64, ToolError> {
 
 fn propose(db: &Connection, session_id: &str, args: &Value) -> Result<Outcome, ToolError> {
     let internal = |error: BridgeError| refused(500, error.to_string());
+    // An incognito chat leaves nothing behind, so it proposes nothing.
+    if crate::incognito::stored_is_incognito(db, session_id).map_err(internal)? {
+        return Err(refused(
+            403,
+            "This is an incognito chat: nothing from it is kept, so nothing is proposed for memory.",
+        ));
+    }
     let mode = memory_extraction::settings(db, ACCOUNT_MEMORY_SCOPE).map_err(internal)?.mode;
     if mode == memory_extraction::MODE_REMEMBER {
         return Err(refused(

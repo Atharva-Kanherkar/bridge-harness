@@ -53,6 +53,9 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     if path != Path::new(":memory:") {
         prune_migration_backups_and_report(path, None);
     }
+    // Incognito chats a crash or a kill left behind go before a migration
+    // backup can copy them. A store from before incognito chats has none.
+    crate::incognito::sweep(&connection, path);
     let migration_backup = run_migrations(&mut connection, path)?;
     if path != Path::new(":memory:") {
         prune_migration_backups_and_report(path, migration_backup.as_deref());
@@ -108,6 +111,10 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     crate::session_interruption::install_store(&mut connection)?;
     // Auto mode chat flags and plan proposal history. See `auto_run`.
     crate::auto_run::install_store(&mut connection)?;
+    // Incognito chats: the flag, and the search triggers that skip them.
+    // Then erase any a crash left behind. See `incognito`.
+    crate::incognito::install(&mut connection)?;
+    crate::incognito::sweep(&connection, path);
     // Chats created before titles existed still read "Orchestrator"; name them
     // from what they already contain. Local-only, so opening stays cheap.
     let _ = crate::session_titles::backfill_from_messages(&connection);
@@ -290,6 +297,15 @@ pub fn export_history_snapshot(
     let pending_manifest = snapshot_dir.join(format!("{PENDING_PREFIX}{id}.manifest.tmp"));
     let escaped = pending_database.to_string_lossy().replace('\'', "''");
     db.execute_batch(&format!("VACUUM INTO '{escaped}'"))?;
+    // An incognito chat open right now is not history: erase it from the copy
+    // before the copy is hashed and published.
+    if let Err(error) = crate::incognito::scrub_snapshot(&pending_database) {
+        // The copy may still hold the chat: it never stays on disk.
+        if let Err(removal) = std::fs::remove_file(&pending_database) {
+            diagnostics::record(&format!("bridge: could not remove an unscrubbed snapshot copy: {removal}"));
+        }
+        return Err(error);
+    }
     let sha256 = hash_file_streaming(&pending_database)?;
     let manifest = HistorySnapshotManifest {
         schema_version: 1,
@@ -3445,9 +3461,10 @@ pub fn workspace(db: &Connection, workspace_id: &str) -> Result<Option<Workspace
 
 const SESSION_COLUMNS: &str = concat!(
     "s.id,s.workspace_id,s.harness,s.label,s.status,s.started_at,s.ended_at,s.context_percent,s.usage_percent,s.metric_source,s.provider_session_id,s.active_turn_id,s.model,s.requested_tier,s.effort,s.parent_session_id,s.depth,COALESCE(h.restoration_mode,'fresh'),s.continuation_fidelity,s.title,s.kind,s.cwd,s.fork_parent_session_id,s.fork_parent_entry_id,s.account,CASE WHEN s.title_ladder_for IS s.title THEN s.title_ladder END,s.speed,CASE WHEN s.status='stopped' THEN s.stop_reason END,s.auto_mode,s.auto_run_state,s.auto_non_interactive,",
-    crate::background_activity::open_background_count_column!()
+    crate::background_activity::open_background_count_column!(),
+    ",s.incognito"
 );
-const SESSION_COLUMN_COUNT: usize = 32;
+const SESSION_COLUMN_COUNT: usize = 33;
 
 fn session_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let auto_mode_flag = r.get::<_, i64>(28)? != 0;
@@ -3499,6 +3516,7 @@ fn session_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         auto_run_state,
         auto_non_interactive,
         background_tasks: Some(r.get::<_, u32>(31)?).filter(|count| *count > 0),
+        incognito: (r.get::<_, i64>(32)? != 0).then_some(true),
     })
 }
 

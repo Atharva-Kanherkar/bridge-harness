@@ -7642,6 +7642,19 @@ pub(crate) fn archive_chat_quietly(
     session_id: &str,
     project: Option<&str>,
 ) -> Result<worktree_registry::ArchiveChatResult, BridgeError> {
+    // An incognito chat is not put away: it ends, and Bridge erases it.
+    if crate::incognito::end(core, session_id)? {
+        return Ok(worktree_registry::ArchiveChatResult { archived: true, bytes_freed: 0, worktree_detail: None });
+    }
+    put_chat_away(core, session_id, project)
+}
+
+/// Hide a chat that is kept, stop its family and reclaim its worktree.
+fn put_chat_away(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    project: Option<&str>,
+) -> Result<worktree_registry::ArchiveChatResult, BridgeError> {
     // Hold every hidden session's lifecycle claim through shutdown and reclaim.
     // Acquire all claims before changing anything, so a concurrent launch fails
     // the archive without partially stopping the family.
