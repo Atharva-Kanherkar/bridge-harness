@@ -364,6 +364,7 @@ const SCREENS = [
   ['teams', 'Teams'],
   ['people', 'People'],
   ['members', 'Members'],
+  ['seats', 'Seats'],
   ['sign-in', 'Sign-in and directory'],
   ['policy', 'Policy'],
   ['rules', 'Rules'],
@@ -965,6 +966,241 @@ async function main() {
             await settled(page);
           }
         }
+        await context.close();
+      }
+    }
+
+    // Seats (#1431): add, change and end seats, import a CSV, add a detected plan; a team admin sees none of it.
+    {
+      const today = new Date().toISOString().slice(0, 10);
+      const seatFigures = (page) =>
+        page.locator('dl[aria-label="Seat figures"] dt').evaluateAll((dts) =>
+          Object.fromEntries(dts.map((dt) => [dt.textContent, dt.nextElementSibling?.textContent ?? ''])),
+        );
+      const pick = async (page, field, option) => {
+        await page.getByRole('dialog').getByRole('combobox', { name: field }).click();
+        await page.getByRole('option', { name: option, exact: true }).click();
+      };
+      const write = (page, pattern) => page.waitForResponse((r) => r.request().method() === 'POST' && pattern.test(new URL(r.url()).pathname + new URL(r.url()).search));
+      const seatRow = (page, table, text) => page.getByRole('table', { name: table }).locator('tbody tr', { hasText: text });
+      const tab = (page, name) => page.getByRole('tab', { name: new RegExp(`^${name} \\(`) });
+      // The tab indicator slides for 200 ms, and axe holds the main thread; let both finish before a screenshot.
+      const shot = async (page, name, fullPage = true) => {
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(OUT, name), fullPage });
+      };
+      const detectedBefore = (await apiCall('GET', `/v1/organizations/${orgId}/seats/detected`, ada)).detected;
+      const hanaClaude = detectedBefore.find((row) => row.person_id === 'user_e2e_hana' && row.harness === 'claude');
+      check(
+        hanaClaude?.reading_plan === 'max' && hanaClaude.plan === 'max5x' && hanaClaude.monthly_microusd === null,
+        `Detected reads Hana's Claude plan reading as Max 5x with no price yet (${JSON.stringify(hanaClaude)})`,
+      );
+      const BAD_CSV = [
+        'email,harness,plan,monthly_usd,billing_source,payment_ref,started_on,approved_by,note',
+        `bea@acme.test,codex,chatgpt_plus,20,company_card,PO-77,${today},Ada Lovelace,`,
+        `zed@elsewhere.test,claude,pro,20,company_card,,${today},,`,
+        `dee@acme.test,cursor,other:Cursor Business,19.999,company_card,,${today},,`,
+      ].join('\r\n');
+      const GOOD_CSV = [BAD_CSV.split('\r\n')[0], BAD_CSV.split('\r\n')[1], `dee@acme.test,cursor,other:Cursor Business,40,reimbursed,,${today},,"Design, contract"`].join('\r\n');
+      const csvFile = (text) => ({ name: 'seats.csv', mimeType: 'text/csv', buffer: Buffer.from(`﻿${text}\r\n`) });
+
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Ada');
+        await visit(page, 'seats', 'Seats');
+        check((await page.locator('main').textContent()).includes('No open seats.'), 'Seats starts with no open seats');
+        check((await seatFigures(page))['Open seats'] === '0', 'Seats counts no open seat yet');
+        // Before any Select opens: base-ui's Select adds a style tag the console CSP blocks.
+        await csp(page, 'Seats (light)');
+
+        // Add a seat for Cy, who never reported: Unconfirmed, not Unused.
+        await page.getByRole('button', { name: 'Add seat', exact: true }).click();
+        await page.getByRole('dialog').waitFor();
+        await pick(page, 'Person', 'Cy Young');
+        await pick(page, 'Plan', 'Pro');
+        await page.locator('#seat-price').fill('20');
+        await page.locator('#seat-payment-ref').fill('PO-1042');
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'add seat dialog (light)');
+        await shot(page, 'seats-add-dialog-light.png', false);
+        let answer = write(page, /\/seats$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'Add seat' }).click();
+        check((await answer).status() === 201, 'adding a seat answered 201');
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+        check((await seatRow(page, 'Open seats', 'Cy Young').textContent()).includes('Unconfirmed'), 'a seat for someone never seen reads Unconfirmed');
+
+        // Add Hana's detected Claude plan: no price yet, so it is typed in.
+        await tab(page, 'Detected').click();
+        await page.getByRole('button', { name: "Add Hana Okafor's Claude seat" }).click();
+        await page.getByRole('dialog').waitFor();
+        check((await page.locator('#seat-price').inputValue()) === '', 'a detected plan with no known price leaves the price to fill in');
+        await page.locator('#seat-price').fill('100');
+        answer = write(page, /\/seats$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'Add seat' }).click();
+        check(JSON.parse((await answer).request().postData()).plan === 'max5x', 'the detected seat is added with its suggested plan');
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+        check(
+          (await page.getByRole('button', { name: "Add Hana Okafor's Claude seat" }).count()) === 0,
+          'an added detected seat leaves Detected',
+        );
+        const others = (await apiCall('GET', `/v1/organizations/${orgId}/seats/detected`, ada)).detected.filter((row) => row.plan === 'max5x');
+        check(others.length > 0 && others.every((row) => row.monthly_microusd === 100_000_000), `other Max readings now suggest the price just entered (${others.length} rows)`);
+        await axe(page, 'Seats Detected (light)');
+        await shot(page, 'seats-detected-light.png');
+
+        // Lee stopped reporting 40 days ago: his seat reads Stale.
+        await tab(page, 'Active').click();
+        await page.getByRole('button', { name: 'Add seat', exact: true }).click();
+        await page.getByRole('dialog').waitFor();
+        await pick(page, 'Person', 'Lee Park');
+        await pick(page, 'Harness', 'Codex');
+        await pick(page, 'Plan', 'ChatGPT Plus');
+        await page.locator('#seat-price').fill('20');
+        await pick(page, 'Paid by', 'Reimbursed');
+        answer = write(page, /\/seats$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'Add seat' }).click();
+        await answer;
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+        check((await seatRow(page, 'Open seats', 'Lee Park').textContent()).includes('Stale'), 'a seat unused for 14 days reads Stale');
+        check(!(await seatRow(page, 'Open seats', 'Hana Okafor').textContent()).match(/Stale|Unconfirmed/), 'a seat in use has no flag');
+
+        // A second seat for the same person and harness is refused, and the dialog says why.
+        await page.getByRole('button', { name: 'Add seat', exact: true }).click();
+        await page.getByRole('dialog').waitFor();
+        await pick(page, 'Person', 'Lee Park');
+        await pick(page, 'Harness', 'Codex');
+        await page.locator('#seat-price').fill('20');
+        answer = write(page, /\/seats$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'Add seat' }).click();
+        check((await answer).status() === 409, 'a second open seat for one harness answers 409');
+        await page.getByRole('dialog').getByText('already has an open seat').waitFor();
+        await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+
+        // Change Cy's plan from today; the Pro seat moves to History.
+        await page.getByRole('button', { name: "Change Cy Young's Claude seat" }).click();
+        await page.getByRole('dialog').waitFor();
+        await pick(page, 'Plan', 'Max 5x');
+        await page.locator('#seat-price').fill('100');
+        answer = write(page, /:change$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'Save change' }).click();
+        check((await answer).status() === 200, 'a plan change answered 200');
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+        check((await seatRow(page, 'Open seats', 'Cy Young').textContent()).includes('Max 5x'), 'the changed seat shows its new plan');
+
+        // End Lee's seat.
+        await page.getByRole('button', { name: "End Lee Park's Codex seat" }).click();
+        await page.getByRole('dialog').waitFor();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'end seat dialog (light)');
+        answer = write(page, /:end$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'End seat' }).click();
+        check((await answer).status() === 200, 'ending a seat answered 200');
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+        await tab(page, 'History').click();
+        const history = await page.getByRole('table', { name: 'Ended seats' }).textContent();
+        check(history.includes('Cy Young') && history.includes('Pro') && history.includes('Lee Park'), 'History keeps the changed and the ended seat');
+        await axe(page, 'Seats History (light)');
+        await shot(page, 'seats-history-light.png');
+
+        // Import: a bad file is previewed and refused, the fixed one goes in whole.
+        await tab(page, 'Active').click();
+        await page.getByRole('button', { name: 'Import CSV' }).click();
+        await page.getByRole('dialog').waitFor();
+        const templateDownload = page.waitForEvent('download');
+        await page.getByRole('dialog').getByRole('button', { name: 'Download template' }).click();
+        const template = readFileSync(await (await templateDownload).path(), 'utf8');
+        check(template.split('\r\n')[0] === BAD_CSV.split('\r\n')[0] && template.split('\r\n').filter(Boolean).length === 2, 'the template is the header and one example row');
+        let preview = page.waitForResponse((r) => r.url().includes('seats:import?dry_run=1'));
+        await page.locator('#seat-csv').setInputFiles(csvFile(BAD_CSV));
+        check((await preview).status() === 200, 'the import preview answered 200');
+        await settled(page);
+        const dialogText = await page.getByRole('dialog').textContent();
+        check(dialogText.includes('email: not a member of this organization') && dialogText.includes('monthly_usd: dollars with at most two decimals'), 'the preview names each bad row and why');
+        check(await page.getByRole('dialog').getByRole('button', { name: 'Import', exact: true }).isDisabled(), 'Import stays off while a row is bad');
+        await axe(page, 'import preview (light)');
+        await shot(page, 'seats-import-preview-light.png', false);
+        preview = page.waitForResponse((r) => r.url().includes('seats:import?dry_run=1'));
+        await page.locator('#seat-csv').setInputFiles(csvFile(GOOD_CSV));
+        await preview;
+        await settled(page);
+        answer = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('seats:import'));
+        await page.getByRole('dialog').getByRole('button', { name: 'Import 2 seats' }).click();
+        check((await answer).status() === 201, 'importing the fixed file answered 201');
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+        const shown = await seatFigures(page);
+        check(
+          shown['Open seats'] === '4' && shown['Monthly total'] === '$260.00' && shown.Stale === '0' && shown.Unconfirmed === '3',
+          `the figures add up the open seats (${JSON.stringify(shown)})`,
+        );
+        check((await seatRow(page, 'Open seats', 'Dee Member').textContent()).includes('Cursor Business'), 'an other plan shows its own name');
+        await axe(page, 'Seats (light)');
+        await shot(page, 'seats-light.png');
+
+        await visit(page, 'audit', 'Audit log');
+        const auditText = await page.locator('main').textContent();
+        check(
+          ['Added a seat', 'Changed a seat', 'Ended a seat', 'Imported seats from a CSV'].every((label) => auditText.includes(label)),
+          'the audit log labels every seat write',
+        );
+        await context.close();
+      }
+
+      {
+        const { context, page } = await open('dark');
+        await signIn(page, 'Ada');
+        await visit(page, 'seats', 'Seats');
+        await axe(page, 'Seats (dark)');
+        await csp(page, 'Seats (dark)');
+        await shot(page, 'seats-dark.png');
+        await tab(page, 'History').click();
+        await shot(page, 'seats-history-dark.png');
+        await tab(page, 'Detected').click();
+        await axe(page, 'Seats Detected (dark)');
+        await shot(page, 'seats-detected-dark.png');
+        await page.getByRole('button', { name: 'Import CSV' }).click();
+        await page.getByRole('dialog').waitFor();
+        const preview = page.waitForResponse((r) => r.url().includes('seats:import?dry_run=1'));
+        await page.locator('#seat-csv').setInputFiles(csvFile(BAD_CSV));
+        await preview;
+        await settled(page);
+        await axe(page, 'import preview (dark)');
+        await shot(page, 'seats-import-preview-dark.png', false);
+        await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+        await context.close();
+      }
+
+      // A team admin: no Seats in the nav, and its address sends them to Overview without a seat read.
+      // Lee, an organization member (Cy was made an org admin above), runs Store 12.
+      sql(
+        persist,
+        `INSERT INTO memberships (owner_id, person_id, role, source, created_at) VALUES ('${teams.store}', 'user_e2e_lee', 'team_admin', 'manual', '${new Date().toISOString()}')`,
+      );
+      {
+        const { context, page } = await open('light');
+        const seatReads = [];
+        page.on('request', (request) => {
+          if (new URL(request.url()).origin === API && new URL(request.url()).pathname.includes('/seats')) seatReads.push(request.url());
+        });
+        await signIn(page, 'Lee');
+        const nav = await page.getByRole('navigation', { name: 'Console' }).textContent();
+        check(!nav.includes('Seats'), `a team admin has no Seats in the nav (${nav})`);
+        // In-app navigation: a full load would sign in again.
+        await page.evaluate((path) => {
+          window.history.pushState(null, '', path);
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        }, `/${orgId}/seats`);
+        await page.waitForURL(`${CONSOLE}/${orgId}/overview`);
+        check(seatReads.length === 0, `a team admin never reads seats (${seatReads.join(', ')})`);
         await context.close();
       }
     }
