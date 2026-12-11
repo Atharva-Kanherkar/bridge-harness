@@ -185,6 +185,18 @@ impl SpaceReport {
 
 const OWNER_CONFLICT: &str = "Bridge Cloud has this page under another space, so it is not synced.";
 const KEPT_BACK: &str = "This page still holds project or chat links from an older Bridge, so it was not uploaded.";
+/// Not errors: page marks that make later passes try a page's images again.
+/// A reader whose page names an image the writer has not uploaded yet:
+const IMAGES_PENDING: &str = "Waiting for images from another Mac.";
+/// A writer whose upload was refused for now (a Cloud without image storage):
+const IMAGES_UNSENT: &str = "Images not uploaded yet.";
+/// Pages one pass tries again, per mark.
+const IMAGE_RETRY_PAGES: usize = 20;
+/// Sets `last_error` to NULL unless it holds one of the image marks (both are
+/// constants without quotes, so they inline safely).
+fn clear_error() -> String {
+    format!("last_error=CASE WHEN last_error IN ('{IMAGES_PENDING}', '{IMAGES_UNSENT}') THEN last_error ELSE NULL END")
+}
 const TOO_BIG: &str = "One change to this page is larger than Bridge Cloud takes (512 KB), so the page stopped syncing.";
 
 #[derive(Debug, Clone, Default)]
@@ -226,6 +238,7 @@ pub(crate) fn sync_space(notes: &NotesService, cloud: &mut dyn PageCloud, target
     let mut report = SpaceReport::default();
     pull_space(notes, cloud, target, &mut report)?;
     push_space(notes, cloud, target, None, &mut report)?;
+    retry_images(notes, cloud, target, &mut report)?;
     Ok(report)
 }
 
@@ -351,7 +364,7 @@ fn pull_page(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarg
             .with_db(|db| {
                 ensure_page_sync(db, page_id, &target.owner_id)?;
                 db.execute(
-                    "UPDATE page_sync SET pulled_seq=max(pulled_seq, ?2), snapshot_sha256=coalesce(?3, snapshot_sha256), last_synced_at=?4, last_error=NULL WHERE page_id=?1",
+                    &format!("UPDATE page_sync SET pulled_seq=max(pulled_seq, ?2), snapshot_sha256=coalesce(?3, snapshot_sha256), last_synced_at=?4, {} WHERE page_id=?1", clear_error()),
                     params![page_id, after as i64, snapshot_sha, now()],
                 )?;
                 Ok(())
@@ -540,6 +553,12 @@ fn push_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTar
             continue;
         };
         notes.with_db(|db| ensure_page_sync(db, &page_id, &target.owner_id)).map_err(local)?;
+        // Images go before the text that names them once Cloud knows the
+        // page; a new page has to be registered by its first push first.
+        let known = state.pushed_n > 0 || state.pulled_seq > 0;
+        if known {
+            send_images(notes, cloud, target, &page_id, report)?;
+        }
         // Send in requests of at most 50 updates and a few MB, advancing the
         // cursor after each confirmed request.
         let mut sent = 0usize;
@@ -568,7 +587,7 @@ fn push_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTar
                     }
                     notes.with_db(|db| {
                         db.execute(
-                            "UPDATE page_sync SET pushed_n=max(pushed_n, ?2), pulled_seq=max(pulled_seq, ?3), last_error=NULL, last_synced_at=?4 WHERE page_id=?1",
+                            &format!("UPDATE page_sync SET pushed_n=max(pushed_n, ?2), pulled_seq=max(pulled_seq, ?3), {}, last_synced_at=?4 WHERE page_id=?1", clear_error()),
                             params![page_id, n, pulled as i64, now()],
                         )?;
                         Ok(())
@@ -600,7 +619,9 @@ fn push_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTar
             Ok(())
         }).map_err(local)?;
         report.pushed_pages += 1;
-        upload_assets(notes, cloud, target, &page_id, report)?;
+        if !known {
+            send_images(notes, cloud, target, &page_id, report)?;
+        }
     }
     Ok(())
 }
@@ -628,7 +649,53 @@ fn page_body(db: &Connection, page_id: &str) -> Result<String, BridgeError> {
     Ok(db.query_row("SELECT body FROM pages WHERE id=?1", params![page_id], |row| row.get(0)).optional()?.unwrap_or_default())
 }
 
-fn upload_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, page_id: &str, report: &mut SpaceReport) -> Result<(), CallError> {
+/// Upload a page's images and keep the writer's mark in step: set while this
+/// Cloud refuses images, cleared once they are all up.
+fn send_images(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, page_id: &str, report: &mut SpaceReport) -> Result<bool, CallError> {
+    // Once Cloud refused images this pass, mark the rest without asking.
+    let sent = !report.assets_unavailable && upload_assets(notes, cloud, target, page_id, report)?;
+    notes
+        .with_db(|db| {
+            if sent {
+                db.execute("UPDATE page_sync SET last_error=NULL WHERE page_id=?1 AND last_error=?2", params![page_id, IMAGES_UNSENT])?;
+                Ok(())
+            } else {
+                mark_page(db, page_id, Some(IMAGES_UNSENT))
+            }
+        })
+        .map_err(|_| CallError::Malformed)?;
+    Ok(sent)
+}
+
+/// Try again the images a pass could not move: uploads a Cloud refused, and
+/// images that had not arrived when their page was pulled (a new page's text
+/// reaches Cloud before its images).
+fn retry_images(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, report: &mut SpaceReport) -> Result<(), CallError> {
+    let marked = |mark: &str| {
+        notes
+            .with_db(|db| {
+                let mut statement = db.prepare("SELECT page_id FROM page_sync WHERE owner_id=?1 AND last_error=?2 ORDER BY last_synced_at LIMIT ?3")?;
+                let rows = statement.query_map(params![target.owner_id, mark, IMAGE_RETRY_PAGES as i64], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .map_err(|_| CallError::Malformed)
+    };
+    if !report.assets_unavailable {
+        for page_id in marked(IMAGES_UNSENT)? {
+            if !send_images(notes, cloud, target, &page_id, report)? {
+                break;
+            }
+        }
+    }
+    for page_id in marked(IMAGES_PENDING)? {
+        download_assets(notes, cloud, target, &page_id, report)?;
+    }
+    Ok(())
+}
+
+/// Upload the images a page names that its owner lacks. `Ok(false)`: this
+/// Cloud stores no images right now.
+fn upload_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, page_id: &str, report: &mut SpaceReport) -> Result<bool, CallError> {
     let local = |_: BridgeError| CallError::Malformed;
     let body = notes.with_db(|db| page_body(db, page_id)).map_err(local)?;
     for (hash, _) in asset_refs(&body) {
@@ -649,7 +716,7 @@ fn upload_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &Space
         let Some((sha256, mime, bytes)) = asset else { continue };
         if !upload_image(cloud, page_id, &sha256, &mime, bytes)? {
             report.assets_unavailable = true;
-            return Ok(());
+            return Ok(false);
         }
         notes
             .with_db(|db| {
@@ -658,7 +725,7 @@ fn upload_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &Space
             })
             .map_err(local)?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Put one image in the page owner's storage unless it is there already.
@@ -692,6 +759,7 @@ fn ext_for(mime: &str) -> Option<&'static str> {
 fn download_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, page_id: &str, report: &mut SpaceReport) -> Result<(), CallError> {
     let local = |_: BridgeError| CallError::Malformed;
     let body = notes.with_db(|db| page_body(db, page_id)).map_err(local)?;
+    let mut missing = false;
     for (hash, ext) in asset_refs(&body) {
         let have: bool = notes
             .with_db(|db| Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM assets WHERE hash=?1)", params![hash], |row| row.get(0))?))
@@ -701,7 +769,10 @@ fn download_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &Spa
         }
         let download = match cloud.asset(page_id, &hash) {
             Ok(download) => download,
-            Err(CallError::NotFound) => continue,
+            Err(CallError::NotFound) => {
+                missing = true;
+                continue;
+            }
             Err(error) => return Err(error),
         };
         let sha256 = format!("{:x}", Sha256::digest(&download.bytes));
@@ -721,6 +792,17 @@ fn download_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &Spa
             })
             .map_err(local)?;
     }
+    notes
+        .with_db(|db| {
+            // Mark the page while an image is missing; clear only this mark.
+            if missing {
+                mark_page(db, page_id, Some(IMAGES_PENDING))
+            } else {
+                db.execute("UPDATE page_sync SET last_error=NULL WHERE page_id=?1 AND last_error=?2", params![page_id, IMAGES_PENDING])?;
+                Ok(())
+            }
+        })
+        .map_err(local)?;
     crate::notes::assets::mirror_referenced(notes, &body, &notes.root());
     Ok(())
 }

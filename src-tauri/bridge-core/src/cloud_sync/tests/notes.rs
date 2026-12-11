@@ -409,6 +409,43 @@ fn images_go_up_once_per_owner_and_come_down_checked() {
 }
 
 #[test]
+fn images_that_missed_a_pass_follow_without_an_edit() {
+    let ((_a_dir, a), (_b_dir, b)) = (service(), service());
+    let mut cloud = FakeCloud { images_off: true, ..FakeCloud::default() };
+    let png: Vec<u8> = [&b"\x89PNG\r\n\x1a\n"[..], &[9u8; 200][..]].concat();
+    let part = a.put_asset_part(None, &B64.encode(&png)).unwrap();
+    let asset = a.finish_asset(&part.upload_id, "image/png").unwrap();
+    create(&a, "Pictures", &format!("![a]({})", asset.path));
+    create(&a, "More pictures", &format!("![a]({})", asset.path));
+
+    // The text reaches Cloud, the image does not; a refused Cloud is asked
+    // once per pass, not once per page.
+    sync(&a, &mut cloud);
+    assert_eq!(cloud.calls("presign"), 1);
+    sync(&a, &mut cloud);
+    assert_eq!(cloud.calls("presign"), 2);
+
+    // The reader gets the page without its image and keeps asking.
+    sync(&b, &mut cloud);
+    assert!(b.read_asset(&asset.path).is_err());
+    sync(&b, &mut cloud);
+    let asked = cloud.calls("asset");
+    assert!(asked >= 2, "the missing image is asked for again: {asked}");
+
+    // Image storage comes back: the writer uploads with no edit, the reader
+    // fetches it, and then both go quiet.
+    cloud.images_off = false;
+    sync(&a, &mut cloud);
+    assert_eq!(cloud.assets.len(), 1);
+    sync(&b, &mut cloud);
+    assert_eq!(B64.decode(b.read_asset(&asset.path).unwrap().data).unwrap(), png);
+    let (presigns, assets) = (cloud.calls("presign"), cloud.calls("asset"));
+    sync(&a, &mut cloud);
+    sync(&b, &mut cloud);
+    assert_eq!((cloud.calls("presign"), cloud.calls("asset")), (presigns, assets), "nothing left to retry");
+}
+
+#[test]
 fn a_feed_that_started_over_is_read_from_the_start() {
     let ((_a_dir, a), (_b_dir, b)) = (service(), service());
     let mut cloud = FakeCloud::default();
