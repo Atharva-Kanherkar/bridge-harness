@@ -231,6 +231,10 @@ pub struct Session {
     /// there are none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_tasks: Option<u32>,
+    /// True for an incognito chat: Bridge erases it when it ends. Absent on
+    /// ordinary chats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incognito: Option<bool>,
 }
 
 /// Lifecycle phase of an Auto mode chat.
@@ -654,6 +658,7 @@ mod tests {
                 auto_run_state: None,
                 auto_non_interactive: None,
                 background_tasks: None,
+                incognito: None,
             }],
             events: vec![BridgeEvent {
                 id: JsSafeI64::new(9).unwrap(),

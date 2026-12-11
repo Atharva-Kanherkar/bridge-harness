@@ -423,6 +423,13 @@
         "id": {
           "type": "string"
         },
+        "incognito": {
+          "description": "True for an incognito chat: Bridge erases it when it ends. Absent on ordinary chats.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "kind": {
           "type": "string"
         },

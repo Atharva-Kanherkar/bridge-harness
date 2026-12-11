@@ -274,6 +274,13 @@
     "expectedRevision": {
       "$ref": "#/definitions/ChatDefaultsRevision"
     },
+    "incognito": {
+      "description": "A temporary chat: Bridge erases everything it kept of it when it ends (archived, Bridge quits, or the next start after a crash), and asks the harness to keep nothing where the harness can. Direct chats outside a project only. Absent is an ordinary chat.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "overrides": {
       "$ref": "#/definitions/ChatDefaults"
     },

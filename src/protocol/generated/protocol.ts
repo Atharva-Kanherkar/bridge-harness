@@ -4778,6 +4778,7 @@ export interface Session {
   forkParentSessionId?: string | null;
   harness: StoredHarnessId;
   id: string;
+  incognito?: boolean | null;
   kind: string;
   label: string;
   metricSource: string;
@@ -8358,6 +8359,7 @@ export interface ResolveChatSettingsParams {
 export interface CreateConfiguredChatParams {
   autoMode?: boolean | null;
   expectedRevision: ChatDefaultsRevision;
+  incognito?: boolean | null;
   overrides: ChatDefaults;
   title?: string | null;
   toolSelection?: ChatToolSelection | null;
@@ -8373,6 +8375,7 @@ export interface ConfiguredChatResult {
 export interface CreateConfiguredChatSessionParams {
   autoMode?: boolean | null;
   expectedRevision: ChatDefaultsRevision;
+  incognito?: boolean | null;
   overrides: ChatDefaults;
   reservedId?: string | null;
   title?: string | null;
