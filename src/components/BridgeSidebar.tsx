@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Archive, AtSign, Blocks, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, Folder, FolderPlus, GitFork, Home, MoreHorizontal, PinOff, Plus, Search, Settings2, SquarePen, Workflow as WorkflowIcon, type LucideIcon } from "lucide-react";
+import { Archive, AtSign, Blocks, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, Folder, FolderPlus, GitFork, Home, MoreHorizontal, PinOff, Plus, Search, Settings2, SquarePen, VenetianMask, Workflow as WorkflowIcon, type LucideIcon } from "lucide-react";
 import { WindowNavButtons } from "./WindowNavButtons";
 import type { AppKey, BadgeText, LaunchEntry } from "../apps/registry";
 import { HarnessMark } from "./harnessMarks";
@@ -163,11 +163,12 @@ const ChatRow = memo(function ChatRow({
   /** The trail this chat sits on: hovering the row shows its button, hovering that shows the trail. */
   trail?: TrailSummary;
 }) {
-  const forkable = chat.kind !== "worker";
+  // An incognito chat's conversation never reaches another chat.
+  const forkable = chat.kind !== "worker" && !chat.incognito;
   const onClick = () => actions.open(chat.id);
   const onPrefetch = actions.prefetch && (() => actions.prefetch?.(chat.id));
   const onArchive = actions.archive && (() => actions.archive?.(chat));
-  const onMention = actions.mention && (() => actions.mention?.(chat));
+  const onMention = actions.mention && !chat.incognito ? () => actions.mention?.(chat) : undefined;
   const onFork = actions.fork && forkable ? () => actions.fork?.(chat) : undefined;
   const onSaveAsWorkflow = actions.saveAsWorkflow && forkable ? () => actions.saveAsWorkflow?.(chat) : undefined;
   const onJumpToParent = forkedFrom ? () => actions.open(forkedFrom) : undefined;
@@ -208,6 +209,7 @@ const ChatRow = memo(function ChatRow({
         {unread && <span className="sr-only">Unread: </span>}
         <span className="flex min-w-0 items-center gap-1.5">
           {unread && <span className="size-1.5 shrink-0 rounded-full bg-foreground" aria-hidden="true" />}
+          {chat.incognito && <><VenetianMask size={11} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" data-sidebar-incognito="" /><span className="sr-only">Incognito: </span></>}
           <FittedTitle
             title={name}
             ladder={chat.title ? chat.titleLadder : undefined}
@@ -405,7 +407,9 @@ function ChatRowMenu({
         {onArchive && (
           <>
             <MenuSeparator />
-            <MenuItem label="Archive" ariaLabel={`Archive ${name}`} onClick={run(onArchive)} leading={<Archive size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
+            {chat.incognito
+              ? <MenuItem label="End and erase" ariaLabel={`End and erase ${name}`} onClick={run(onArchive)} leading={<VenetianMask size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
+              : <MenuItem label="Archive" ariaLabel={`Archive ${name}`} onClick={run(onArchive)} leading={<Archive size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />}
           </>
         )}
       </MenuPanel>
