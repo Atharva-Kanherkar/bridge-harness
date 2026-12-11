@@ -864,3 +864,64 @@ fn perf_bench_build_profile_smoke() -> BenchResult {
     assert_eq!(fingerprint(&db)?, before, "a refused fixture leaves the file alone");
     Ok(())
 }
+
+/// B7: the one-time purge of imported runs (Bridge's own background runs and
+/// slash-command probes an early import brought in as chats) on a copy of a
+/// real database, and what it does to the app state read. Destructive: point
+/// BRIDGE_PERF_DB at a throwaway copy. BRIDGE_PERF_DATA_DIR names the data
+/// folder the copy came from, so its runs are recognized as Bridge's.
+#[test]
+#[ignore = "benchmark: set BRIDGE_PERF_DB to a throwaway copy of bridge.db"]
+fn perf_bench_purge_imported_runs() {
+    let Some(path) = perf_db() else { return };
+    let data_dir = std::env::var_os("BRIDGE_PERF_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| path.parent().unwrap().to_path_buf());
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let rules = crate::import_placement::Rules::new(&data_dir, &home);
+    let db = crate::runtime::DbLock::new(Connection::open(&path).unwrap());
+    let measure = |label: &str| {
+        let started = Instant::now();
+        let state = store::state(&db.lock().unwrap()).unwrap();
+        let build = started.elapsed();
+        let bytes = serde_json::to_vec(&state).unwrap().len();
+        let imported = state.sessions.iter().filter(|s| s.kind == "imported").count();
+        println!(
+            "B7 {label} sessions={:>6} imported={imported:>6} build={:>8.1} ms bytes={:>6.2} MB",
+            state.sessions.len(),
+            ms(build),
+            bytes as f64 / 1_048_576.0
+        );
+    };
+    measure("before");
+    let started = Instant::now();
+    let purge = crate::import_placement::purge_background(&db, &rules).unwrap();
+    println!(
+        "B7 purge removed={} batches={} longest_hold={:.1} ms total={:.1} s",
+        purge.removed,
+        purge.batches,
+        ms(purge.longest_hold),
+        started.elapsed().as_secs_f64()
+    );
+    measure("after ");
+    // What a state read costs with deltas: the first read whole, then a read
+    // after one chat changed.
+    let revisions = crate::app_state_delta::AppStateRevisions::default();
+    let state = store::state(&db.lock().unwrap()).unwrap();
+    let started = Instant::now();
+    let first = revisions.answer(state.clone(), None).unwrap();
+    let first_ms = ms(started.elapsed());
+    let mut changed = state;
+    if let Some(session) = changed.sessions.last_mut() {
+        session.title = Some("renamed by the bench".into());
+    }
+    let started = Instant::now();
+    let delta = revisions.answer(changed, Some(&first.revision)).unwrap();
+    let delta_ms = ms(started.elapsed());
+    println!(
+        "B7 delta first={:>8.2} MB ({first_ms:.1} ms)  one change={:>8.1} KB ({delta_ms:.1} ms) sessions={}",
+        serde_json::to_vec(&first).unwrap().len() as f64 / 1_048_576.0,
+        serde_json::to_vec(&delta).unwrap().len() as f64 / 1024.0,
+        delta.sessions.len()
+    );
+}

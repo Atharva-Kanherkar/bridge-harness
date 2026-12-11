@@ -117,6 +117,16 @@ pub fn get_app_state(core: &Arc<BridgeCore>) -> Result<BridgeState, BridgeError>
     core.state_snapshot()
 }
 
+/// [`get_app_state`]'s document as a change since `since`, a revision this
+/// client already holds ([`crate::app_state_delta`]).
+pub fn get_app_state_delta(
+    core: &Arc<BridgeCore>,
+    since: Option<&str>,
+) -> Result<crate::app_state_delta::AppStateDelta, BridgeError> {
+    let state = core.state_snapshot()?;
+    core.app_state_revisions.answer(state, since)
+}
+
 /// Fetch one session by id, including background runs omitted from
 /// [`get_app_state`].
 pub fn get_session(
@@ -10374,7 +10384,7 @@ mod tests {
 
         assert!(super::set_account_api_key(&core, "cursor", "api-gone", "key").unwrap_err().to_string().contains("no longer in Settings"));
         assert!(super::set_account_api_key(&core, "claude", "x", "key").unwrap_err().to_string().contains("their own folder"));
-        assert!(super::set_account_api_key(&core, "grok", "x", "key").unwrap_err().to_string().contains("does not support"));
+        assert!(super::set_account_api_key(&core, "no-such-agent", "x", "key").unwrap_err().to_string().contains("does not support"));
         super::set_account_api_key(&core, "cursor", "api-work", "key_work").unwrap();
         super::set_account_api_key(&core, "cursor", "api-team", "key_team").unwrap();
         let stored = serde_json::to_string(&harness("cursor").advanced).unwrap();

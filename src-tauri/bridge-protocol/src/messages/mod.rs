@@ -213,6 +213,8 @@ typed_methods![
     (GetState, _, BridgeState),
     // The same document without Bridge's own background runs: what the app shows.
     (GetAppState, _, BridgeState),
+    // What changed in that document since a revision the client holds.
+    (GetAppStateDelta, GetAppStateDeltaParams, AppStateDelta),
     // projects
     (AddProject, AddProjectParams, BridgeState),
     // external harness import — explicit local discovery, preview, and commit

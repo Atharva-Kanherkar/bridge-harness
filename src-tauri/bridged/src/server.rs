@@ -604,7 +604,7 @@ const SEND_PATH_METHODS: &[&str] = &[
 /// The state-read methods. Every `state-changed` triggers one, so both are
 /// counted on every call and written as one `latency.rpc_window` row per
 /// minute per method rather than a row per call.
-const STATE_METHODS: &[&str] = &["state/get_state", "state/get_app_state"];
+const STATE_METHODS: &[&str] = &["state/get_state", "state/get_app_state", "state/get_app_state_delta"];
 /// Any other request this slow is counted in its method's window.
 const SLOW_REQUEST: Duration = Duration::from_millis(250);
 const WINDOW: Duration = Duration::from_secs(60);

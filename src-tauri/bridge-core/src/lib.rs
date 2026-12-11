@@ -31,6 +31,7 @@ pub mod attention_wait;
 pub mod auto;
 pub mod auto_run;
 pub mod api;
+pub mod app_state_delta;
 pub mod apps;
 pub mod app_preferences;
 pub mod approvals;
