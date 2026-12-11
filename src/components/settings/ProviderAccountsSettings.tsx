@@ -70,7 +70,7 @@ export function ProviderAccountsSettings({ harness, label, accounts, providerOve
   const [signIns, setSignIns] = useState<SignIns>({ accounts: {} });
   const ticket = useRef(0);
   const readSignIns = useCallback(async () => {
-    if (harness !== "claude" && harness !== "codex") return;
+    if (provider.signIn !== "cli") return;
     const mine = ++ticket.current;
     // Best effort: a failed read leaves the rows as they were before this.
     const view = await bridgeApi.getSharedCapabilities(harness).catch(() => undefined);
@@ -79,7 +79,7 @@ export function ProviderAccountsSettings({ harness, label, accounts, providerOve
       own: view.signedInAs ?? undefined,
       accounts: Object.fromEntries(view.accounts.flatMap(account => account.signedInAs ? [[account.id, account.signedInAs]] : [])),
     });
-  }, [harness]);
+  }, [harness, provider.signIn]);
   const accountKey = accounts.map(account => `${account.id}:${account.homePath ?? ""}:${account.shadowHomePath ?? ""}`).join("|");
   useEffect(() => {
     void readSignIns();

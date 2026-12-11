@@ -1704,9 +1704,7 @@ fn a_terminal_session_found_by_a_later_scan_still_starts() {
     assert_eq!(of_kind(&events, "session.ended").len(), 2);
 }
 
-#[test]
-fn telemetry_attributes_turns_and_quotas_per_account() {
-    use bridge_protocol::messages::{UsageMetric, UsageMetricStatus, UsageQuotaWindow};
+fn setup_account_telemetry() -> (Mac, tempfile::TempDir, crate::provider_accounts::HostHomes, EffectiveTelemetry) {
     let mac = Mac::managed(1);
     let home = tempfile::tempdir().unwrap();
     let personal_dir = home.path().join(".claude_personal");
@@ -1740,7 +1738,13 @@ fn telemetry_attributes_turns_and_quotas_per_account() {
     };
     save_harness("claude", json!([{ "id": "personal", "label": "Personal", "homePath": "~/.claude_personal" }]));
     save_harness("acme-acp", json!([{ "id": "team", "label": "Team" }]));
+    let telemetry = EffectiveTelemetry { org_id: Some(ORG.into()), org_name: Some("Acme".into()), level: 1, repositories: None };
+    (mac, home, host, telemetry)
+}
 
+#[test]
+fn telemetry_attributes_turns_per_account() {
+    let (mac, _home, host, telemetry) = setup_account_telemetry();
     mac.session("chat-claude", "claude", Some(&mac.acme), t(1));
     mac.sql("UPDATE sessions SET account = 'personal' WHERE id = 'chat-claude'", []);
     let id_default = mac.turn("chat-claude", "claude", t(2), 5, None, None);
@@ -1766,9 +1770,8 @@ fn telemetry_attributes_turns_and_quotas_per_account() {
         [acp_cache],
     );
 
-    let telemetry = EffectiveTelemetry { org_id: Some(ORG.into()), org_name: Some("Acme".into()), level: 1, repositories: None };
     let pass = sources::Pass { telemetry: &telemetry, since: t(0), now: t(10) };
-    let mut sessions = sources::Sessions::with_host(host.clone());
+    let mut sessions = sources::Sessions::with_host(host);
     let db = mac.core.db.lock().unwrap();
     let batch = sources::ledger(&db, &pass, &mut sessions, Some("0")).unwrap();
     let by_key: std::collections::HashMap<String, Value> = batch
@@ -1786,8 +1789,12 @@ fn telemetry_attributes_turns_and_quotas_per_account() {
     assert_eq!(acp_event["harness"], "other");
     assert_eq!(acp_event["billing_mode"], "api_key");
     assert_eq!(acp_event["account"], json!({ "id": "team", "label": "Team", "email": "team@acme.dev" }));
-    drop(db);
+}
 
+#[test]
+fn telemetry_attributes_quotas_per_account() {
+    use bridge_protocol::messages::{UsageMetric, UsageMetricStatus, UsageQuotaWindow};
+    let (mac, _home, host, telemetry) = setup_account_telemetry();
     let put_quota = |key: &str, plan: &str, used: f64, at: DateTime<Utc>| {
         let usage = crate::provider_usage::AccountUsage {
             plan: Some(plan.into()),

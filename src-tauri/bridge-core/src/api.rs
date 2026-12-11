@@ -8284,11 +8284,14 @@ pub fn save_harness_config(
         before.into_iter().filter(|id| !after.contains(id)).collect::<Vec<_>>()
     });
     let harness = config.id.clone();
-    let next = match &env_var_driver {
-        Some((label, _, _)) if !agent_config::VALID_HARNESS_IDS.contains(&config.id.as_str()) => {
-            agent_config::save_harness_with_env_var(&core.db.lock().unwrap(), config, label)?
+    let next = {
+        let db = core.db.lock().unwrap();
+        match &env_var_driver {
+            Some((label, _, _)) if !agent_config::VALID_HARNESS_IDS.contains(&config.id.as_str()) => {
+                agent_config::save_harness_with_env_var(&db, config, label)?
+            }
+            _ => agent_config::save_harness(&db, config)?,
         }
-        _ => agent_config::save_harness(&core.db.lock().unwrap(), config)?,
     };
     forget_account_keys(&harness, dropped_keys.unwrap_or_default());
     // A warm Claude process was launched with the settings this replaces

@@ -19,7 +19,7 @@ function signIns(own: string | undefined, accounts: Record<string, string | unde
 }
 const TWO = { accounts: [{ id: "personal", label: "Personal", homePath: "~/.claude_personal" }, { id: "work", label: "Work", homePath: "~/.claude_work" }] };
 
-const LABELS = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", cursor: "Cursor", grok: "Grok Build" } as const;
+const LABELS = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", cursor: "Cursor", grok: "Grok Build", bridge: "Bridge" } as const;
 function harness(id: keyof typeof LABELS, advanced: Record<string, unknown> = {}) {
   return { id, label: LABELS[id], enabled: true, defaultModel: null, effort: null, systemPrompt: "", advanced, isOverride: false } as HarnessConfig;
 }
