@@ -310,8 +310,10 @@ text fields are printable and not blank.
 | `503 telemetry_content_unavailable` | A body over 2 KB survived the filter and `TELEMETRY_CONTENT_KEY` is not set. Nothing is stored; the device retries later |
 
 **Store.** Tables `events`, `rollup_daily`, `rollup_team_daily`,
-`rollup_hourly_presence`, `quota_latest` and `sessions` (`SCHEMA`, additive
-only, pinned by a test). Rollups move in the same transaction as the events
+`rollup_hourly`, `rollup_hourly_presence`, `quota_latest` and `sessions`
+(`SCHEMA`, additive only, pinned by a test). `rollup_hourly` (#1429) came
+later: a store from before it adds its events up into it once, in one
+transaction, when it next starts. Rollups move in the same transaction as the events
 they come from and always equal a recount of `events`. A sum nobody reported
 stays `null` (unknown), never `0`. Reads add up with `TOTAL()`, so a sum past
 the 64-bit integer range reads as a large number instead of failing. A tool
@@ -352,8 +354,8 @@ caller sees only themselves once eligible, otherwise nothing.
 
 | Path | Returns |
 | --- | --- |
-| `access` | The caller's `scope` (`"org"`, `{ "teams": [...] }` or `"self"`), `content`, `totals` and `self_id`, for the console's nav |
-| `overview` | `totals`, `by_day`, `by_harness`, `by_billing_mode`, `people_reporting` |
+| `access` | The caller's `scope` (`"org"`, `{ "teams": [...] }` or `"self"`), `content`, `totals`, `self_id` and the organization's `level`, for the console's nav |
+| `overview` | The Overview screen's numbers (#1429), below |
 | `people` | One row per person with data, with `name` and `email` |
 | `people/{person_id}` | That person's `totals`, `by_day`, `by_harness`, and latest plan reading per harness and window (`quota`) |
 | `sessions` | Sessions started in the range, newest first; `?person_id=` narrows |
@@ -361,14 +363,39 @@ caller sees only themselves once eligible, otherwise nothing.
 | `teams` | One row per team; a team counts everyone in it and in the teams inside it |
 | `repositories` | One row per repository; work with no repository is `repo: null` |
 
+**`overview`** takes `from`, `to`, `team` (that team and every team inside
+it, by today's directory), `harness` and `tz` (an IANA zone for the heatmap,
+default UTC) and returns:
+
+| Field | What |
+| --- | --- |
+| `level` | The organization's capture level, so an empty page can say why |
+| `totals`, `by_day`, `by_harness`, `by_billing_mode`, `people_reporting` | As before, under the filters |
+| `kpis` | `active_people` (a session in the range), `sessions`, `tokens`, `billed_microusd`, `api_equivalent_microusd`, `unpriced_turns` |
+| `trend` | Per UTC day and harness: `sessions`, `tokens`, `billed_microusd`, `api_equivalent_microusd` |
+| `heatmap` | Cells by weekday (Monday 0) and hour in `tz` with `sessions`, `active_minutes`, `tokens`, and the top three people of each (`top`) for callers who see names. A UTC hour lands on the local hour its first minute falls in |
+| `pressure` | People whose 7-day plan window peaked at 90% or more, or whose 5-hour window ran out, in the range; `not_measured` lists harnesses with usage and no plan reading ever |
+| `coverage` | Managed people, `signed_in` (a device not revoked), `reporting` (data in the 14 days up to `to`), `never_reported`, and each person's flags |
+| `top` | Ten people, teams, repositories and models for each of `sessions`, `tokens`, `billed`, `api_equivalent` |
+| `names` | `people` (name, email) and `teams` (name) for every id above |
+
+**Billed** is API-key turns: per day, person, harness, model and repository,
+the provider's reported cost when a turn reported one, else the list-price
+estimate. **API-equivalent** is subscription turns the same way, estimate
+first: what that usage would cost on an API key, not money spent. The two
+are never added together. The seat ledger (#1431) adds plan prices to billed
+when it lands. A member with `team_totals` or `org_totals` gets `totals`,
+`kpis`, `trend` and the heatmap's cells; `pressure`, `top` and `coverage` are
+`null` and `names` is empty.
+
 **Size.** A SQLite-backed Durable Object holds at most 10 GB on Workers Paid
 (1 GB on Free); past it, writes fail with `SQLITE_FULL` and reads keep
 working ([limits](https://developers.cloudflare.com/durable-objects/platform/limits/)).
-A busy Usage-level mix of turns and active minutes measures about 408 bytes
+A busy Usage-level mix of turns and active minutes measures about 455 bytes
 per event with every rollup and index (a test keeps it under 1 KiB). A heavy
 person sends about 700 events a day (200 turns, 400 active minutes, tools),
-about 285 KB, so one object holds about 35,000 person-days: about 195 such
-people at the default 180-day retention, or about 48 at 730 days. An
+about 320 KB, so one object holds about 31,000 person-days: about 175 such
+people at the default 180-day retention, or about 43 at 730 days. An
 organization larger than that needs the store sharded by year
 (`idFromName(org_id + ":" + yyyy)`) and read by fanning in, or active minutes
 kept in `rollup_hourly_presence` only. Decide with real numbers from staging.

@@ -49,6 +49,72 @@ export interface TelemetryAccess {
   content: boolean;
   totals: Policy["telemetry_member_visibility"];
   self_id: string;
+  /** The organization's capture level. */
+  level: TelemetryLevel;
+}
+
+/** What the Overview ranks and draws by (#1429). */
+export type BoardMetric = "sessions" | "tokens" | "billed" | "api_equivalent";
+
+export interface BoardFigures {
+  sessions: number;
+  tokens: number | null;
+  /** API-key turns: reported cost, else the list-price estimate. */
+  billed_microusd: number;
+  /** Subscription turns at list price. Not billed. */
+  api_equivalent_microusd: number | null;
+}
+
+export type HeatMetric = "sessions" | "active_minutes" | "tokens";
+
+export interface HeatCell {
+  /** Monday is 0. */
+  weekday: number;
+  hour: number;
+  sessions: number;
+  active_minutes: number;
+  tokens: number | null;
+  top?: Record<HeatMetric, { person_id: string; value: number }[]>;
+}
+
+/** `GET .../telemetry/overview`: the Overview screen's numbers. Who-fields are null for members. */
+export interface Board {
+  from: string;
+  to: string;
+  tz: string;
+  level: TelemetryLevel;
+  totals: UsageTotals;
+  by_harness: (UsageTotals & { harness: string | null })[];
+  people_reporting: number;
+  kpis: BoardFigures & { active_people: number; unpriced_turns: number };
+  trend: (BoardFigures & { day: string; harness: string | null })[];
+  heatmap: { tz: string; cells: HeatCell[] };
+  pressure: {
+    people: { person_id: string; harness: string | null; peak_7d: number | null; five_hour_hits: number }[];
+    not_measured: (string | null)[];
+  } | null;
+  coverage: {
+    managed: number;
+    signed_in: number;
+    reporting: number;
+    never_reported: number;
+    people: { person_id: string; signed_in: boolean; reporting: boolean; ever_reported: boolean }[];
+  } | null;
+  top: {
+    people: Record<BoardMetric, { person_id: string; value: number }[]>;
+    teams: Record<BoardMetric, { team_id: string; value: number }[]>;
+    repositories: Record<BoardMetric, { repo: string | null; value: number }[]>;
+    models: Record<BoardMetric, { model: string | null; value: number }[]>;
+  } | null;
+  names: { people: Record<string, { name: string | null; email: string | null }>; teams: Record<string, string> };
+}
+
+export interface BoardQuery {
+  from: string;
+  to: string;
+  team?: string;
+  harness?: string;
+  tz?: string;
 }
 
 export type TokenField = "uncached_input" | "cache_read" | "cache_write" | "output" | "reasoning";
@@ -464,8 +530,21 @@ export class Api {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/overview`);
   }
 
-  telemetryTeams(orgId: string): Promise<{ teams: TeamUsage[]; next_cursor: string | null }> {
-    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/teams?limit=200`);
+  telemetryBoard(orgId: string, query: BoardQuery): Promise<Board> {
+    const params = new URLSearchParams({ from: query.from, to: query.to });
+    if (query.team) params.set("team", query.team);
+    if (query.harness) params.set("harness", query.harness);
+    if (query.tz) params.set("tz", query.tz);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/overview?${params.toString()}`);
+  }
+
+  telemetryTeams(orgId: string, range?: { from: string; to: string }): Promise<{ teams: TeamUsage[]; next_cursor: string | null }> {
+    const params = new URLSearchParams({ limit: "200" });
+    if (range) {
+      params.set("from", range.from);
+      params.set("to", range.to);
+    }
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/teams?${params.toString()}`);
   }
 
   audit(orgId: string, filters: AuditFilters, after?: string): Promise<{ events: AuditEvent[]; next_after: string | null }> {

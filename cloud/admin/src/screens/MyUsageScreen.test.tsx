@@ -23,6 +23,7 @@ const access = (totalsVisibility: TelemetryAccess["totals"]): TelemetryAccess =>
   content: false,
   totals: totalsVisibility,
   self_id: "p_ada",
+  level: 1,
 });
 
 function usage(own: UsageTotals = totals(), days = [{ day: "2026-12-09", ...totals() }]) {
@@ -79,6 +80,17 @@ describe("my usage", () => {
     host = await render(<MyUsageScreen api={apiFor(cloud("org_totals"))} org={MEMBER} selfId="p_ada" reload={noReload} />);
     expect(host.querySelector('[aria-label="Team totals"]')?.textContent).toContain("Platform");
     expect(host.querySelector('[aria-label="Acme totals"]')?.textContent).toContain("Sessions40");
+  });
+
+  it("does not label a team admin's scoped overview as organization totals under `org_totals`", async () => {
+    const fake = cloud("org_totals").on("GET /v1/organizations/org_1/telemetry/access", {
+      ...access("org_totals"),
+      scope: { teams: ["t_a"] },
+    });
+    const host = await render(<MyUsageScreen api={apiFor(fake)} org={MEMBER} selfId="p_ada" reload={noReload} />);
+    expect(host.querySelector('[aria-label="Team totals"]')?.textContent).toContain("Platform");
+    expect(host.textContent).not.toContain("Acme totals");
+    expect(asked(fake)).not.toContain("/v1/organizations/org_1/telemetry/overview");
   });
 
   it("says nothing was reported yet rather than showing zeros", async () => {

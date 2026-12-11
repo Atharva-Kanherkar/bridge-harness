@@ -1,5 +1,5 @@
 import { getOrgAccess } from "./directory";
-import { publicPolicy, type PublicPolicy } from "./policy";
+import { publicPolicy, type PublicPolicy, type TelemetryLevel } from "./policy";
 
 /**
  * Who may read what of an organization's agent telemetry (#1428). Every
@@ -33,18 +33,20 @@ export interface TelemetryAccess {
   teams: string[] | null;
   /** Whether the teams list is open to the caller at all. */
   teamsOpen: boolean;
+  /** The organization's capture level, so an empty read can say why. */
+  level: TelemetryLevel;
 }
 
 const ORG_ADMIN = new Set(["org_owner", "org_admin"]);
 
 /** Nothing at all, for guests or callers whose eligibility could not be verified. */
-function noAccess(orgId: string, selfId: string): TelemetryAccess {
-  return { ...onlySelf(orgId, selfId), scope: "none", people: [], summed: [] };
+function noAccess(orgId: string, selfId: string, level: TelemetryLevel): TelemetryAccess {
+  return { ...onlySelf(orgId, selfId, level), scope: "none", people: [], summed: [] };
 }
 
 /** Nothing of anyone else, for a caller whose directory reads failed or who is a member. */
-function onlySelf(orgId: string, selfId: string, totals: TotalsVisibility = "own"): TelemetryAccess {
-  return { orgId, selfId, scope: "self", content: false, totals, people: [selfId], summed: [selfId], teams: [], teamsOpen: false };
+function onlySelf(orgId: string, selfId: string, level: TelemetryLevel, totals: TotalsVisibility = "own"): TelemetryAccess {
+  return { orgId, selfId, scope: "self", content: false, totals, people: [selfId], summed: [selfId], teams: [], teamsOpen: false, level };
 }
 
 async function ids(statement: D1PreparedStatement): Promise<string[]> {
@@ -112,6 +114,8 @@ const union = (...lists: string[][]): string[] => [...new Set(lists.flat())].toS
 export async function telemetryAccess(db: D1Database, personId: string, orgId: string): Promise<TelemetryAccess | null> {
   const access = await getOrgAccess(db, personId, orgId);
   if (!access) return null;
+  const policy = publicPolicy(access.org.policy);
+  const level = policy.telemetry_level;
   if (ORG_ADMIN.has(access.role)) {
     return {
       orgId,
@@ -123,9 +127,9 @@ export async function telemetryAccess(db: D1Database, personId: string, orgId: s
       summed: null,
       teams: null,
       teamsOpen: true,
+      level,
     };
   }
-  const policy = publicPolicy(access.org.policy);
   const totals = policy.telemetry_member_visibility;
   let confirmedSelf = false;
   try {
@@ -150,21 +154,48 @@ export async function telemetryAccess(db: D1Database, personId: string, orgId: s
         summed: totals === "org_totals" ? null : union(people, mates),
         teams: union(subtree, mine),
         teamsOpen: true,
+        level,
       };
     }
     if (!confirmedSelf) {
-      return noAccess(orgId, personId);
+      return noAccess(orgId, personId, level);
     }
     return {
-      ...onlySelf(orgId, personId, totals),
+      ...onlySelf(orgId, personId, level, totals),
       summed: totals === "org_totals" ? null : union(mates, [personId]),
       teams: mine,
       teamsOpen: totals !== "own",
     };
   } catch {
     // Fail narrow: self only if already proven eligible, never wider for a guest.
-    return confirmedSelf ? onlySelf(orgId, personId) : noAccess(orgId, personId);
+    return confirmedSelf ? onlySelf(orgId, personId, level) : noAccess(orgId, personId, level);
   }
+}
+
+/**
+ * A team of the organization with every team inside it, and the people in
+ * them by today's directory (#1429's team filter). Null when the id is not a
+ * live team of this organization.
+ */
+export async function teamSubtree(
+  db: D1Database,
+  orgId: string,
+  teamId: string,
+): Promise<{ teams: string[]; people: string[] } | null> {
+  const teams = await ids(
+    db
+      .prepare(
+        `WITH RECURSIVE tree(id) AS (
+           SELECT id FROM owners WHERE id = ?2 AND org_id = ?1 AND kind = 'team' AND deleted_at IS NULL
+           UNION
+           SELECT child.id FROM owners child JOIN tree ON child.parent_owner_id = tree.id
+           WHERE child.org_id = ?1 AND child.kind = 'team' AND child.deleted_at IS NULL
+         )
+         SELECT id FROM tree ORDER BY id`,
+      )
+      .bind(orgId, teamId),
+  );
+  return teams.length === 0 ? null : { teams, people: await peopleIn(db, orgId, teams) };
 }
 
 /** Whether the caller may see the content of `personId`'s work. */
@@ -179,5 +210,5 @@ export function inScope(access: TelemetryAccess, personId: string): boolean {
 
 /** The access as the console reads it. */
 export function accessView(access: TelemetryAccess) {
-  return { scope: access.scope, content: access.content, totals: access.totals, self_id: access.selfId };
+  return { scope: access.scope, content: access.content, totals: access.totals, self_id: access.selfId, level: access.level };
 }

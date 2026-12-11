@@ -95,7 +95,7 @@ async function seed(fake, persist) {
   const store = (
     await apiCall('POST', `/v1/organizations/${orgId}/teams`, who.ada, { name: 'Store 12', parent_owner_id: region.id })
   ).team;
-  await apiCall('POST', `/v1/organizations/${orgId}/teams`, who.ada, { name: 'Marketing' });
+  const marketing = (await apiCall('POST', `/v1/organizations/${orgId}/teams`, who.ada, { name: 'Marketing' })).team;
   const now = new Date().toISOString();
   sql(
     persist,
@@ -118,7 +118,113 @@ async function seed(fake, persist) {
       },
     ],
   });
-  return { orgId, orgOwner, ada: who.ada };
+  return { orgId, orgOwner, ada: who.ada, teams: { region: region.id, store: store.id, marketing: marketing.id } };
+}
+
+async function inPool(items, size, work) {
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: size }, async () => {
+      while (next < items.length) {
+        const index = next;
+        next += 1;
+        await work(items[index], index);
+      }
+    }),
+  );
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const USAGE_PEOPLE = 200;
+const USAGE_DAYS = 90;
+const USAGE_HARNESSES = ['claude', 'codex', 'opencode'];
+
+// 200 managed people, each on one harness, sending 90 days of sessions and turns
+// through the ingest API. Returns the sums the Overview must show for the whole
+// range, and for Region East (Store 12 is its child team).
+async function seedUsage(fake, persist, orgId, orgOwner, teams) {
+  const now = Date.now();
+  const today = now - (now % DAY_MS);
+  const people = Array.from({ length: USAGE_PEOPLE }, (_, i) => ({
+    id: `user_e2e_p${String(i).padStart(3, '0')}`,
+    email: `p${i}@acme.test`,
+    first_name: 'Person',
+    last_name: String(i),
+    team: i % 3 === 0 ? teams.store : i % 3 === 1 ? teams.marketing : null,
+  }));
+  const sessions = {};
+  await inPool(people, 10, async (person) => {
+    fake.addUser(person);
+    sessions[person.id] = {
+      token: fake.token(person.id),
+      device: `dev_e2e_${person.id}`,
+      profile: b64url(JSON.stringify({ email: person.email, name: `${person.first_name} ${person.last_name}` })),
+    };
+    await apiCall('GET', '/v1/me', sessions[person.id]);
+    await apiCall('POST', '/v1/devices', sessions[person.id], { id: sessions[person.id].device, name: 'Mac', platform: 'macos' });
+  });
+  const stamp = new Date(now).toISOString();
+  const rows = people.flatMap((person) => [
+    `('${orgOwner}', '${person.id}', 'member', 'manual', '${stamp}')`,
+    ...(person.team ? [`('${person.team}', '${person.id}', 'member', 'manual', '${stamp}')`] : []),
+  ]);
+  sql(
+    persist,
+    `INSERT INTO memberships (owner_id, person_id, role, source, created_at) VALUES ${rows.join(', ')};
+     UPDATE persons SET managed_org_id = '${orgId}' WHERE id LIKE 'user_e2e_p%';`,
+  );
+
+  const all = { sessions: 0, tokens: 0, billed: 0, apiEquivalent: 0, people: new Set() };
+  const region = { sessions: 0, tokens: 0 };
+  await inPool(people, 10, async (person, i) => {
+    const harness = USAGE_HARNESSES[i % USAGE_HARNESSES.length];
+    const billing = i % 4 === 0 ? 'api_key' : 'subscription';
+    const events = [];
+    for (let d = 0; d < USAGE_DAYS; d += 1) {
+      if ((i + d) % 3 === 0) continue;
+      const start = d === 0 ? now - (i + 1) * 60_000 : today - d * DAY_MS + (8 + (i % 10)) * 60 * 60 * 1000;
+      const session = `s_${person.id}_${d}`;
+      events.push({ event_id: crypto.randomUUID(), kind: 'session.started', at: new Date(start).toISOString(), session_id: session, harness, billing_mode: billing, origin: 'bridge' });
+      all.sessions += 1;
+      all.people.add(person.id);
+      if (person.team === teams.store) region.sessions += 1;
+      for (let t = 0; t < 2; t += 1) {
+        const tokens = { uncached_input: 1000 + i, output: 200 + d * 3 + t };
+        const cost = billing === 'api_key' ? { reported_microusd: 4000 + i * 10 + t } : { estimated_microusd: 2500 + d * 10 + t };
+        events.push({
+          event_id: crypto.randomUUID(),
+          kind: 'turn.usage',
+          at: new Date(start + (t + 1) * 1000).toISOString(),
+          session_id: session,
+          turn_id: `${session}_t${t}`,
+          harness,
+          billing_mode: billing,
+          origin: 'bridge',
+          model: harness === 'claude' ? 'claude-sonnet-5-5' : harness === 'codex' ? 'gpt-5.5' : 'kimi-k2',
+          tokens,
+          cost,
+        });
+        const sum = tokens.uncached_input + tokens.output;
+        all.tokens += sum;
+        if (person.team === teams.store) region.tokens += sum;
+        if (billing === 'api_key') all.billed += cost.reported_microusd;
+        else all.apiEquivalent += cost.estimated_microusd;
+      }
+    }
+    if (harness === 'claude' && billing === 'subscription' && i % 10 === 1) {
+      const at = new Date(today - DAY_MS + 12 * 60 * 60 * 1000).toISOString();
+      const resets = new Date(today - DAY_MS + 14 * 60 * 60 * 1000).toISOString();
+      events.push(
+        { event_id: crypto.randomUUID(), kind: 'quota.reading', at, harness, quota: { window: '7d', used_percent: 93, plan: 'max' } },
+        { event_id: crypto.randomUUID(), kind: 'quota.reading', at, harness, quota: { window: '5h', used_percent: 100, resets_at: resets, plan: 'max' } },
+      );
+    }
+    for (let from = 0; from < events.length; from += 500) {
+      const result = await apiCall('POST', '/v1/telemetry:ingest', sessions[person.id], { schema: 1, events: events.slice(from, from + 500) });
+      if (result.accepted !== Math.min(500, events.length - from)) throw new Error(`ingest for ${person.id} accepted ${result.accepted}`);
+    }
+  });
+  return { all: { ...all, people: all.people.size }, region };
 }
 
 async function settled(page) {
@@ -127,6 +233,7 @@ async function settled(page) {
 }
 
 const SCREENS = [
+  ['overview', 'Overview'],
   ['teams', 'Teams'],
   ['people', 'People'],
   ['sign-in', 'Sign-in and directory'],
@@ -160,7 +267,7 @@ async function main() {
   let browser;
   try {
     await waitFor(`${API}/v1/me`);
-    const { orgId, ada } = await seed(fake, persist);
+    const { orgId, orgOwner, ada, teams } = await seed(fake, persist);
     const axeSource = readFileSync(createRequire(join(ROOT, 'package.json')).resolve('axe-core/axe.min.js'), 'utf8');
     const { chromium } = await import(process.env.BRIDGE_PLAYWRIGHT_MODULE ?? 'playwright');
     browser = await chromium.launch();
@@ -251,7 +358,7 @@ async function main() {
     {
       const { context, page } = await open('light');
       await signIn(page, 'Ada');
-      check(page.url() === `${CONSOLE}/${orgId}/teams`, 'sign-in lands on the organization');
+      check(page.url() === `${CONSOLE}/${orgId}/overview`, 'sign-in lands on the Overview');
       for (const [slug, title] of SCREENS) {
         await visit(page, slug, title);
         await axe(page, `${title} (light)`);
@@ -499,6 +606,111 @@ async function main() {
       await axe(page, 'signed out (dark)');
       await csp(page, 'signed out (dark)');
       await context.close();
+    }
+
+    // Overview (#1429): capture off, capture on with nothing yet, then 200 managed people over 90 days.
+    {
+      const figures = (page) =>
+        page.locator('[aria-label="Key figures"] dt').evaluateAll((dts) =>
+          Object.fromEntries(dts.map((dt) => [dt.textContent, dt.nextElementSibling?.textContent ?? ''])),
+        );
+      const choose = async (page, field, option) => {
+        await page.getByRole('combobox', { name: field }).click();
+        await page.getByRole('option', { name: option, exact: true }).click();
+        await settled(page);
+      };
+      for (const [level, state, text] of [
+        [0, 'off', 'Agent telemetry is off'],
+        [1, 'empty', 'Nothing recorded in this range yet'],
+      ]) {
+        await apiCall('PATCH', `/v1/organizations/${orgId}/policy`, ada, { telemetry_level: level });
+        for (const scheme of ['light', 'dark']) {
+          const { context, page } = await open(scheme);
+          await signIn(page, 'Ada');
+          check(page.url() === `${CONSOLE}/${orgId}/overview`, `an owner lands on Overview (${state}, ${scheme})`);
+          await settled(page);
+          check((await page.locator('main').textContent()).includes(text), `Overview says "${text}" (${scheme})`);
+          await axe(page, `Overview ${state} (${scheme})`);
+          await csp(page, `Overview ${state} (${scheme})`);
+          await page.screenshot({ path: join(OUT, `overview-${state}-${scheme}.png`), fullPage: true });
+          await context.close();
+        }
+      }
+
+      const seedStart = performance.now();
+      const seeded = await seedUsage(fake, persist, orgId, orgOwner, teams);
+      console.log(`seeded ${seeded.all.people} people, ${seeded.all.sessions} sessions in ${Math.round(performance.now() - seedStart)} ms`);
+
+      const days = (n) => {
+        const today = Date.now() - (Date.now() % DAY_MS);
+        return { from: new Date(today - (n - 1) * DAY_MS).toISOString().slice(0, 10), to: new Date(today).toISOString().slice(0, 10) };
+      };
+      const range = days(USAGE_DAYS);
+      const query = `from=${range.from}&to=${range.to}&tz=UTC`;
+      const reads = [];
+      for (let i = 0; i < 5; i += 1) {
+        const started = performance.now();
+        await apiCall('GET', `/v1/organizations/${orgId}/telemetry/overview?${query}`, ada);
+        reads.push(Math.round(performance.now() - started));
+      }
+      const read = await apiCall('GET', `/v1/organizations/${orgId}/telemetry/overview?${query}`, ada);
+      check(Math.max(...reads) < 1000, `the 90-day read for 200 people answers in under 1 s (${reads.join(', ')} ms)`);
+      check(read.kpis.active_people === seeded.all.people, `the read counts ${seeded.all.people} active people (${read.kpis.active_people})`);
+      check(read.kpis.sessions === seeded.all.sessions, `the read counts every seeded session (${read.kpis.sessions} of ${seeded.all.sessions})`);
+      check(read.kpis.tokens === seeded.all.tokens, `the read adds every seeded token (${read.kpis.tokens} of ${seeded.all.tokens})`);
+      check(read.kpis.billed_microusd === seeded.all.billed, `billed spend is the API-key turns only (${read.kpis.billed_microusd} of ${seeded.all.billed})`);
+      check(
+        read.kpis.api_equivalent_microusd === seeded.all.apiEquivalent,
+        `API-equivalent is the subscription turns only (${read.kpis.api_equivalent_microusd} of ${seeded.all.apiEquivalent})`,
+      );
+      check(read.coverage.reporting === USAGE_PEOPLE && read.coverage.never_reported === 0, `coverage: every managed person reports (${read.coverage.reporting})`);
+      const teamRead = await apiCall('GET', `/v1/organizations/${orgId}/telemetry/overview?${query}&team=${teams.region}`, ada);
+      check(
+        teamRead.kpis.sessions === seeded.region.sessions && teamRead.kpis.tokens === seeded.region.tokens,
+        `Region East counts its child team's people (${teamRead.kpis.sessions} sessions of ${seeded.region.sessions})`,
+      );
+
+      const money = (microusd) => `$${(microusd / 1_000_000).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      for (const scheme of ['light', 'dark']) {
+        const { context, page } = await open(scheme);
+        await signIn(page, 'Ada');
+        await settled(page);
+        // Before any Select opens: base-ui's popup adds a <style> the console's CSP refuses, on every screen.
+        await csp(page, `Overview populated (${scheme})`);
+        const started = performance.now();
+        const loaded = page.waitForResponse((r) => r.url().includes('/telemetry/overview?') && r.url().includes(`from=${range.from}`));
+        await choose(page, 'Range', `Last ${USAGE_DAYS} days`);
+        await loaded;
+        await page.locator('[aria-label="Key figures"]').waitFor();
+        await settled(page);
+        const drawn = Math.round(performance.now() - started - 300);
+        const shown = await figures(page);
+        check(
+          shown['Active people'] === String(seeded.all.people) &&
+            shown.Sessions === seeded.all.sessions.toLocaleString('en-US') &&
+            shown.Tokens === seeded.all.tokens.toLocaleString('en-US') &&
+            shown['Billed spend'].startsWith(money(seeded.all.billed)) &&
+            shown['API-equivalent value'].startsWith(money(seeded.all.apiEquivalent)),
+          `the screen shows the seeded sums (${scheme}: ${JSON.stringify(shown)})`,
+        );
+        console.log(`Overview drew 90 days for 200 people in about ${drawn} ms (${scheme})`);
+        for (const section of ['Daily trend', 'Plan pressure', 'Coverage']) {
+          check((await page.locator(`[aria-label="${section}"]`).count()) === 1, `Overview shows ${section} (${scheme})`);
+        }
+        check((await page.locator('[data-cell]').count()) === 7 * 24, `the heatmap has a cell for every weekday hour (${scheme})`);
+        await axe(page, `Overview populated (${scheme})`);
+        await page.screenshot({ path: join(OUT, `overview-${scheme}.png`), fullPage: true });
+        if (scheme === 'light') {
+          const narrowed = page.waitForResponse((r) => r.url().includes('/telemetry/overview?') && r.url().includes(`team=${teams.region}`));
+          await choose(page, 'Team', 'Region East');
+          await narrowed;
+          await settled(page);
+          const teamShown = await figures(page);
+          check(teamShown.Sessions === seeded.region.sessions.toLocaleString('en-US'), `the Team filter narrows the screen (${teamShown.Sessions})`);
+          await page.screenshot({ path: join(OUT, 'overview-team-light.png'), fullPage: true });
+        }
+        await context.close();
+      }
     }
 
     const offOrigin = [...new Set(tokenRequests)].filter((origin) => origin !== API);

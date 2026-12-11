@@ -144,6 +144,65 @@ export interface Overview {
   people_reporting: number;
 }
 
+/** The figures the Overview ranks and draws by (#1429). Billed and API-equivalent are never added together. */
+export const BOARD_METRICS = ["sessions", "tokens", "billed", "api_equivalent"] as const;
+export type BoardMetric = (typeof BOARD_METRICS)[number];
+
+export interface Figures {
+  sessions: number;
+  /** Every token kind added up; null when no turn reported tokens. */
+  tokens: number | null;
+  /** API-key turns: the provider's reported cost, else the list-price estimate. 0 with no API-key turns. */
+  billed_microusd: number;
+  /** Subscription turns at list price: what they would cost on an API key. Not billed. Null when none was priced. */
+  api_equivalent_microusd: number | null;
+}
+
+export interface HeatCell {
+  /** Monday is 0, in the zone asked for. */
+  weekday: number;
+  hour: number;
+  sessions: number;
+  active_minutes: number;
+  tokens: number | null;
+  /** The three people with the most of each, for callers who may see names. */
+  top?: Record<"sessions" | "active_minutes" | "tokens", { person_id: string; value: number }[]>;
+}
+
+export interface Board extends Overview {
+  kpis: Figures & { active_people: number; unpriced_turns: number };
+  trend: (Figures & { day: string; harness: string | null })[];
+  heatmap: { tz: string; cells: HeatCell[] };
+  /** Null for callers who may not see names. */
+  pressure: {
+    people: { person_id: string; harness: string | null; peak_7d: number | null; five_hour_hits: number }[];
+    /** Harnesses with usage in the range that never sent a plan reading. */
+    not_measured: (string | null)[];
+  } | null;
+  top: {
+    people: Record<BoardMetric, { person_id: string; value: number }[]>;
+    teams: Record<BoardMetric, { team_id: string; value: number }[]>;
+    repositories: Record<BoardMetric, { repo: string | null; value: number }[]>;
+    models: Record<BoardMetric, { model: string | null; value: number }[]>;
+  } | null;
+  /** Of the people asked about: who sent anything in the 14 days up to `to`, and who ever did. */
+  reporting: { recent: string[]; ever: string[] } | null;
+}
+
+export interface BoardFilter {
+  /** Whom to add up; null is everyone. */
+  people: string[] | null;
+  /** Teams the top list may name; null is every team. */
+  teams: string[] | null;
+  harness: string | null;
+  /** An IANA zone the Worker checked. */
+  tz: string;
+  /** Whether the caller may see who: top people, pressure, the heatmap's names. */
+  names: boolean;
+  /** People to check for reporting; null asks nothing. */
+  coverage: string[] | null;
+}
+
 export interface PersonView {
   /** Whether this person ever sent anything here, in any range. */
   known: boolean;
@@ -292,6 +351,17 @@ export const SCHEMA = [
     PRIMARY KEY (person_id, session_id)
   )`,
   "CREATE INDEX IF NOT EXISTS sessions_started ON sessions (COALESCE(started_at, first_at))",
+  // Sessions, turns and tokens by UTC hour, for the Overview's weekday by hour map (#1429).
+  `CREATE TABLE IF NOT EXISTS rollup_hourly (
+    hour TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    sessions INTEGER NOT NULL DEFAULT 0,
+    turns INTEGER NOT NULL DEFAULT 0,
+    tokens INTEGER,
+    PRIMARY KEY (hour, person_id, harness)
+  )`,
+  "CREATE INDEX IF NOT EXISTS events_kind_at ON events (kind, at)",
 ];
 
 /**
@@ -447,6 +517,95 @@ function sessionView(row: SessionRow): SessionView {
 const SESSION_COLUMNS = `person_id, session_id, harness, repo, ${SESSION_STARTED} AS started, ended_at, turns,
   tokens_total, estimated_microusd, tool_calls, tool_failures, denials, has_text`;
 
+/** One bind pair: every harness when null, else that one. */
+const HARNESS_IS = "(? IS NULL OR harness = ?)";
+const harnessBinds = (harness: string | null): [string | null, string | null] => [harness, harness];
+
+const TOKENS_ROW = TOKEN_FIELDS.map((field) => `COALESCE(${field}, 0)`).join(" + ");
+const TOKENS_KNOWN = TOKEN_FIELDS.map((field) => `${field} IS NOT NULL`).join(" OR ");
+const SUBSCRIPTION_COST = "CASE WHEN billing_mode = 'subscription' THEN COALESCE(estimated_microusd, reported_microusd) END";
+/** `Figures` over rollup rows. */
+const FIGURES = `TOTAL(sessions) AS f_sessions,
+  CASE WHEN SUM(${TOKENS_KNOWN}) > 0 THEN TOTAL(${TOKENS_ROW}) END AS f_tokens,
+  TOTAL(CASE WHEN billing_mode = 'api_key' THEN COALESCE(reported_microusd, estimated_microusd) END) AS f_billed,
+  CASE WHEN COUNT(${SUBSCRIPTION_COST}) > 0 THEN TOTAL(${SUBSCRIPTION_COST}) END AS f_api_equivalent`;
+
+type FiguresRow = { f_sessions: number; f_tokens: number | null; f_billed: number; f_api_equivalent: number | null };
+
+const figuresOf = (row: Partial<FiguresRow> | undefined): Figures => ({
+  sessions: orNull(row?.f_sessions) ?? 0,
+  tokens: orNull(row?.f_tokens),
+  billed_microusd: orNull(row?.f_billed) ?? 0,
+  api_equivalent_microusd: orNull(row?.f_api_equivalent),
+});
+
+const metricOf = (figures: Figures, metric: BoardMetric): number =>
+  metric === "sessions"
+    ? figures.sessions
+    : metric === "tokens"
+      ? (figures.tokens ?? 0)
+      : metric === "billed"
+        ? figures.billed_microusd
+        : (figures.api_equivalent_microusd ?? 0);
+
+/** The ten largest by each metric, ties by key; nothing that adds up to 0. */
+function ranked<Row extends Figures>(rows: Row[], key: (row: Row) => string | null) {
+  const by = (metric: BoardMetric) =>
+    rows
+      .map((row) => ({ key: key(row), value: metricOf(row, metric) }))
+      .filter((row) => row.value > 0)
+      .toSorted((a, b) => b.value - a.value || (a.key ?? "").localeCompare(b.key ?? ""))
+      .slice(0, 10);
+  return Object.fromEntries(BOARD_METRICS.map((metric) => [metric, by(metric)])) as Record<
+    BoardMetric,
+    { key: string | null; value: number }[]
+  >;
+}
+
+const relabel = <Name extends string, Key>(lists: Record<BoardMetric, { key: Key; value: number }[]>, name: Name) =>
+  Object.fromEntries(
+    BOARD_METRICS.map((metric) => [metric, lists[metric].map((row) => ({ [name]: row.key, value: row.value }))]),
+  ) as Record<BoardMetric, ({ [K in Name]: Key } & { value: number })[]>;
+
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/** A heatmap cell's three largest people for one of sessions, minutes, tokens. */
+const topOf = (by: Map<string, [number, number, number]>, index: 0 | 1 | 2) =>
+  [...by]
+    .map(([person_id, values]) => ({ person_id, value: values[index] }))
+    .filter((row) => row.value > 0)
+    .toSorted((a, b) => b.value - a.value || a.person_id.localeCompare(b.person_id))
+    .slice(0, 3);
+
+/** Where a UTC hour (`YYYY-MM-DDTHH`) falls in a zone: weekday (Monday 0) and hour, by the hour's first minute. */
+export function zoneSlot(tz: string): (hour: string) => { weekday: number; hour: number } {
+  const format = new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short", hour: "numeric", hourCycle: "h23" });
+  const seen = new Map<string, { weekday: number; hour: number }>();
+  return (hour) => {
+    const known = seen.get(hour);
+    if (known) return known;
+    const parts = format.formatToParts(new Date(`${hour}:00:00.000Z`));
+    const slot = {
+      weekday: WEEKDAYS.indexOf(parts.find((part) => part.type === "weekday")?.value ?? ""),
+      hour: Number(parts.find((part) => part.type === "hour")?.value ?? 0) % 24,
+    };
+    seen.set(hour, slot);
+    return slot;
+  };
+}
+
+const HOURLY_UPSERT = `INSERT INTO rollup_hourly (hour, person_id, harness, sessions, turns, tokens) VALUES (?, ?, ?, ?, ?, ?)
+  ON CONFLICT (hour, person_id, harness) DO UPDATE SET
+    sessions = sessions + excluded.sessions,
+    turns = turns + excluded.turns,
+    ${addSum("tokens")}`;
+
+/** Whether `rollup_hourly` holds every event stored before it existed. */
+const HOURLY_FILLED = "rollup_hourly_filled";
+
+const EVENT_TOKENS = `CASE WHEN ${TOKEN_FIELDS.map((field) => `json_extract(tokens, '$.${field}') IS NULL`).join(" AND ")}
+  THEN NULL ELSE ${TOKEN_FIELDS.map((field) => `COALESCE(json_extract(tokens, '$.${field}'), 0)`).join(" + ")} END`;
+
 export class OrgTelemetry extends DurableObject<Env> {
   /** Ingests run one at a time, so the duplicate check, R2 write and insert act as one step. */
   private queue: Promise<unknown> = Promise.resolve();
@@ -455,6 +614,27 @@ export class OrgTelemetry extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     for (const statement of SCHEMA) this.ctx.storage.sql.exec(statement);
+    this.fillHourly();
+  }
+
+  /**
+   * A store from before `rollup_hourly` adds up its events into it once. One
+   * transaction, so a restart halfway through starts again from empty.
+   */
+  private fillHourly(): void {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(HOURLY_FILLED) !== undefined) return;
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      sql.exec("DELETE FROM rollup_hourly");
+      sql.exec(
+        `INSERT INTO rollup_hourly (hour, person_id, harness, sessions, turns, tokens)
+         SELECT substr(at, 1, 13), person_id, COALESCE(harness, ''), SUM(kind = 'session.started'), SUM(kind = 'turn.usage'),
+           SUM(CASE WHEN kind = 'turn.usage' THEN ${EVENT_TOKENS} END)
+         FROM events WHERE kind IN ('session.started', 'turn.usage') GROUP BY 1, 2, 3`,
+      );
+      kv.put(HOURLY_FILLED, 1);
+    });
   }
 
   private serial<T>(work: () => Promise<T>): Promise<T> {
@@ -598,6 +778,10 @@ export class OrgTelemetry extends DurableObject<Env> {
       sql.exec(DAILY_UPSERT, day, source.personId, ...dims, ...values);
       for (const teamId of source.teamIds) sql.exec(TEAM_UPSERT, day, teamId, ...dims, ...values);
     }
+    if (event.kind === "session.started" || event.kind === "turn.usage") {
+      const turn = event.kind === "turn.usage";
+      sql.exec(HOURLY_UPSERT, event.at.slice(0, 13), source.personId, harness, turn ? 0 : 1, turn ? 1 : 0, turn ? tokensTotal(event.tokens) : null);
+    }
     if (event.kind === "presence.minute") {
       sql.exec(
         `INSERT INTO rollup_hourly_presence (hour, person_id, harness, minutes) VALUES (?, ?, ?, 1)
@@ -675,8 +859,12 @@ export class OrgTelemetry extends DurableObject<Env> {
 
   async overview(orgId: string, range: DayRange, people: string[] | null = null): Promise<Overview | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
-    const within = `FROM rollup_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN}`;
-    const binds = [range.from, range.to, ...personBinds(people)];
+    return this.overviewOf(range, people, null);
+  }
+
+  private overviewOf(range: DayRange, people: string[] | null, harness: string | null): Overview {
+    const within = `FROM rollup_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN} AND ${HARNESS_IS}`;
+    const binds = [range.from, range.to, ...personBinds(people), ...harnessBinds(harness)];
     const total = this.summed(`SELECT ${SUMMED} ${within}`, ...binds)[0];
     const reporting = this.ctx.storage.sql.exec<{ n: number }>(`SELECT COUNT(DISTINCT person_id) AS n ${within}`, ...binds).one();
     return {
@@ -694,6 +882,209 @@ export class OrgTelemetry extends DurableObject<Env> {
       ).map((row) => ({ billing_mode: keyOrNull(row.billing_mode), ...totalsOf(row) })),
       people_reporting: reporting.n,
     };
+  }
+
+  /**
+   * Everything the Overview screen draws (#1429), under one filter. The
+   * Worker decides `people`, `teams` and `names` from the caller's access.
+   */
+  async board(orgId: string, range: DayRange, filter: BoardFilter): Promise<Board | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const who = personBinds(filter.people);
+    const which = harnessBinds(filter.harness);
+    const within = `FROM rollup_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN} AND ${HARNESS_IS}`;
+    const binds = [range.from, range.to, ...who, ...which];
+    const overview = this.overviewOf(range, filter.people, filter.harness);
+
+    const head = sql
+      .exec<FiguresRow & { active_people: number }>(
+        `SELECT COUNT(DISTINCT CASE WHEN sessions > 0 THEN person_id END) AS active_people, ${FIGURES} ${within}`,
+        ...binds,
+      )
+      .one();
+    const trend = sql
+      .exec<FiguresRow & { day: string; harness: string }>(
+        `SELECT day, harness, ${FIGURES} ${within} GROUP BY day, harness ORDER BY day, harness`,
+        ...binds,
+      )
+      .toArray()
+      .map((row) => ({ day: row.day, harness: keyOrNull(row.harness), ...figuresOf(row) }));
+
+    const heatmap = this.heatmap(range, filter);
+    const pressure = filter.names ? this.pressure(range, filter) : null;
+
+    let top: Board["top"] = null;
+    if (filter.names) {
+      const grouped = (column: string) =>
+        sql
+          .exec<FiguresRow & { key: string }>(`SELECT ${column} AS key, ${FIGURES} ${within} GROUP BY ${column}`, ...binds)
+          .toArray()
+          .map((row) => ({ key: row.key, ...figuresOf(row) }));
+      const teams = sql
+        .exec<FiguresRow & { key: string }>(
+          `SELECT team_id AS key, ${FIGURES} FROM rollup_team_daily
+           WHERE day BETWEEN ? AND ? AND (? IS NULL OR team_id IN (SELECT value FROM json_each(?))) AND ${HARNESS_IS}
+           GROUP BY team_id`,
+          range.from,
+          range.to,
+          ...personBinds(filter.teams),
+          ...which,
+        )
+        .toArray()
+        .map((row) => ({ key: row.key, ...figuresOf(row) }));
+      top = {
+        people: relabel(ranked(grouped("person_id"), (row) => row.key), "person_id") as Record<
+          BoardMetric,
+          { person_id: string; value: number }[]
+        >,
+        teams: relabel(ranked(teams, (row) => row.key), "team_id") as Record<BoardMetric, { team_id: string; value: number }[]>,
+        repositories: relabel(ranked(grouped("repo"), (row) => keyOrNull(row.key)), "repo"),
+        models: relabel(ranked(grouped("model"), (row) => keyOrNull(row.key)), "model"),
+      };
+    }
+
+    let reporting: Board["reporting"] = null;
+    if (filter.coverage !== null) {
+      const asked = JSON.stringify(filter.coverage);
+      const recentFrom = new Date(Date.parse(`${range.to}T00:00:00.000Z`) - 13 * 86_400_000).toISOString().slice(0, 10);
+      const ids = (query: string, ...extra: unknown[]) =>
+        sql
+          .exec<{ person_id: string }>(query, asked, ...extra)
+          .toArray()
+          .map((row) => row.person_id);
+      reporting = {
+        recent: ids(
+          `SELECT DISTINCT person_id FROM rollup_daily
+           WHERE person_id IN (SELECT value FROM json_each(?)) AND day BETWEEN ? AND ? ORDER BY person_id`,
+          recentFrom,
+          range.to,
+        ),
+        ever: ids(
+          `SELECT DISTINCT person_id FROM rollup_daily WHERE person_id IN (SELECT value FROM json_each(?)) ORDER BY person_id`,
+        ),
+      };
+    }
+
+    return {
+      ...overview,
+      kpis: { active_people: orNull(head.active_people) ?? 0, ...figuresOf(head), unpriced_turns: overview.totals.unpriced_turns },
+      trend,
+      heatmap,
+      pressure,
+      top,
+      reporting,
+    };
+  }
+
+  /** Sessions, active minutes and tokens by weekday and hour in `filter.tz`, for the UTC days of the range. */
+  private heatmap(range: DayRange, filter: BoardFilter): Board["heatmap"] {
+    const sql = this.ctx.storage.sql;
+    const slot = zoneSlot(filter.tz);
+    const binds = [`${range.from}T00`, `${range.to}T23`, ...personBinds(filter.people), ...harnessBinds(filter.harness)];
+    const where = `WHERE hour BETWEEN ? AND ? AND ${PERSON_IN} AND ${HARNESS_IS} GROUP BY hour, person_id`;
+    type Cell = { sessions: number; active_minutes: number; tokens: number | null; by: Map<string, [number, number, number]> };
+    const cells = new Map<number, Cell>();
+    const add = (hour: string, personId: string, sessions: number, minutes: number, tokens: number | null) => {
+      const at = slot(hour);
+      const index = at.weekday * 24 + at.hour;
+      const cell = cells.get(index) ?? { sessions: 0, active_minutes: 0, tokens: null, by: new Map() };
+      cell.sessions += sessions;
+      cell.active_minutes += minutes;
+      if (tokens !== null) cell.tokens = (cell.tokens ?? 0) + tokens;
+      if (filter.names) {
+        const person = cell.by.get(personId) ?? [0, 0, 0];
+        person[0] += sessions;
+        person[1] += minutes;
+        person[2] += tokens ?? 0;
+        cell.by.set(personId, person);
+      }
+      cells.set(index, cell);
+    };
+    for (const row of sql
+      .exec<{ hour: string; person_id: string; sessions: number; tokens: number | null }>(
+        `SELECT hour, person_id, TOTAL(sessions) AS sessions, CASE WHEN COUNT(tokens) > 0 THEN TOTAL(tokens) END AS tokens
+         FROM rollup_hourly ${where}`,
+        ...binds,
+      )
+      .toArray()) {
+      add(row.hour, row.person_id, row.sessions, 0, orNull(row.tokens));
+    }
+    for (const row of sql
+      .exec<{ hour: string; person_id: string; minutes: number }>(
+        `SELECT hour, person_id, TOTAL(minutes) AS minutes FROM rollup_hourly_presence ${where}`,
+        ...binds,
+      )
+      .toArray()) {
+      add(row.hour, row.person_id, 0, row.minutes, null);
+    }
+    return {
+      tz: filter.tz,
+      cells: [...cells]
+        .toSorted(([a], [b]) => a - b)
+        .map(([index, cell]) => ({
+          weekday: Math.floor(index / 24),
+          hour: index % 24,
+          sessions: cell.sessions,
+          active_minutes: cell.active_minutes,
+          tokens: cell.tokens,
+          ...(filter.names
+            ? { top: { sessions: topOf(cell.by, 0), active_minutes: topOf(cell.by, 1), tokens: topOf(cell.by, 2) } }
+            : {}),
+        })),
+    };
+  }
+
+  /** Plan readings in the range: 7-day peaks of 90% or more and 5-hour windows that ran out. */
+  private pressure(range: DayRange, filter: BoardFilter): NonNullable<Board["pressure"]> {
+    const sql = this.ctx.storage.sql;
+    const who = personBinds(filter.people);
+    const which = harnessBinds(filter.harness);
+    const rows = sql
+      .exec<{ person_id: string; harness: string | null; win: string | null; used: number | null; resets: string | null; at: string }>(
+        `SELECT person_id, harness, json_extract(quota, '$.window') AS win, json_extract(quota, '$.used_percent') AS used,
+           json_extract(quota, '$.resets_at') AS resets, at
+         FROM events WHERE kind = 'quota.reading' AND at BETWEEN ? AND ? AND ${PERSON_IN} AND ${HARNESS_IS}`,
+        `${range.from}T00:00:00.000Z`,
+        `${range.to}T23:59:59.999Z`,
+        ...who,
+        ...which,
+      )
+      .toArray();
+    const seen = new Map<string, { person_id: string; harness: string | null; peak_7d: number | null; hits: Set<string> }>();
+    for (const row of rows) {
+      const key = JSON.stringify([row.person_id, row.harness]);
+      const entry = seen.get(key) ?? { person_id: row.person_id, harness: row.harness, peak_7d: null, hits: new Set<string>() };
+      const used = orNull(row.used);
+      if (row.win === "7d" && used !== null) entry.peak_7d = Math.max(entry.peak_7d ?? 0, used);
+      if (row.win === "5h" && used !== null && used >= 100) entry.hits.add(row.resets ?? row.at.slice(0, 13));
+      seen.set(key, entry);
+    }
+    const people = [...seen.values()]
+      .filter((entry) => (entry.peak_7d ?? 0) >= 90 || entry.hits.size > 0)
+      .map((entry) => ({ person_id: entry.person_id, harness: entry.harness, peak_7d: entry.peak_7d, five_hour_hits: entry.hits.size }))
+      .toSorted(
+        (a, b) =>
+          (b.peak_7d ?? 0) - (a.peak_7d ?? 0) ||
+          b.five_hour_hits - a.five_hour_hits ||
+          a.person_id.localeCompare(b.person_id) ||
+          (a.harness ?? "").localeCompare(b.harness ?? ""),
+      );
+    const not_measured = sql
+      .exec<{ harness: string }>(
+        `SELECT DISTINCT harness FROM rollup_daily
+         WHERE day BETWEEN ? AND ? AND ${PERSON_IN} AND ${HARNESS_IS} AND (turns > 0 OR sessions > 0)
+           AND harness NOT IN (SELECT harness FROM quota_latest WHERE ${PERSON_IN} AND used_percent IS NOT NULL)
+         ORDER BY harness`,
+        range.from,
+        range.to,
+        ...who,
+        ...which,
+        ...who,
+      )
+      .toArray()
+      .map((row) => keyOrNull(row.harness));
+    return { people, not_measured };
   }
 
   /** People with data in the range, by id: a list, never a ranking. */

@@ -9,6 +9,8 @@ import {
   EVENT_KINDS,
   INLINE_TEXT_BYTES,
   SCHEMA,
+  zoneSlot,
+  type BoardFilter,
   type EventKind,
   type IngestSource,
   type OrgTelemetry,
@@ -133,6 +135,13 @@ const PAIRS: [string, string][] = [
      GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 1, 2, 3, 4, 5, 6`,
   ],
   [
+    "SELECT hour, person_id, harness, sessions, turns, tokens FROM rollup_hourly ORDER BY 1, 2, 3",
+    `SELECT substr(at, 1, 13) AS hour, person_id, COALESCE(harness, '') AS harness,
+       SUM(kind = 'session.started') AS sessions, SUM(kind = 'turn.usage') AS turns,
+       SUM(CASE WHEN kind = 'turn.usage' THEN ${TOKEN_TOTAL} END) AS tokens
+     FROM events WHERE kind IN ('session.started', 'turn.usage') GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`,
+  ],
+  [
     "SELECT hour, person_id, harness, minutes FROM rollup_hourly_presence ORDER BY 1, 2, 3",
     `SELECT substr(at, 1, 13) AS hour, person_id, COALESCE(harness, '') AS harness, COUNT(*) AS minutes
      FROM events WHERE kind = 'presence.minute' GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`,
@@ -196,7 +205,7 @@ async function sha256(text: string): Promise<string> {
 
 describe("the store's schema", () => {
   // Additive only. A change here is deliberate: add, never alter, then update the pin.
-  const ORG_TELEMETRY_SCHEMA_SHA256 = "f4c3a667c1c139f3761a178c9442378467ec26ea63e4058994b8ac5c1956da58";
+  const ORG_TELEMETRY_SCHEMA_SHA256 = "beda46164dc53af0a8632081ab45e119b4977f6c96c480950f682f8c0e6c7120";
 
   it("is pinned", async () => {
     expect(await sha256(SCHEMA.join("\n"))).toBe(ORG_TELEMETRY_SCHEMA_SHA256);
@@ -237,7 +246,7 @@ describe("rollups", () => {
       }
       expect(await rowCount(orgId, "events"), `seed ${seed}`).toBe(sent.length);
       await expectRollupsMatchEvents(orgId);
-      for (const table of ["rollup_daily", "rollup_team_daily", "rollup_hourly_presence", "quota_latest", "sessions"]) {
+      for (const table of ["rollup_daily", "rollup_team_daily", "rollup_hourly", "rollup_hourly_presence", "quota_latest", "sessions"]) {
         filled.set(table, (filled.get(table) ?? 0) + (await rowCount(orgId, table)));
       }
     }
@@ -503,5 +512,222 @@ describe("reads", () => {
     const full = await runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => state.storage.sql.databaseSize);
     const perEvent = (full - empty) / n;
     expect(perEvent).toBeLessThan(1024);
+  });
+});
+
+describe("the hourly rollup", () => {
+  it("fills once from the events of a store that predates it", async () => {
+    const orgId = newOrg();
+    const rng = random(77);
+    const events = Array.from({ length: 300 }, (_, index) => randomEvent(rng, 900_000 + index));
+    await storeOf(orgId).ingest(source(orgId), events);
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry, state) => {
+      // As a store from before the table: no rows, no mark.
+      state.storage.sql.exec("DELETE FROM rollup_hourly");
+      state.storage.kv.delete("rollup_hourly_filled");
+      (instance as unknown as { fillHourly(): void }).fillHourly();
+      // A second start adds nothing.
+      (instance as unknown as { fillHourly(): void }).fillHourly();
+    });
+    expect(await rowCount(orgId, "rollup_hourly")).toBeGreaterThan(0);
+    await expectRollupsMatchEvents(orgId);
+  });
+});
+
+describe("zone slots", () => {
+  it("place a UTC hour on the zone's weekday and hour, across daylight saving", () => {
+    const berlin = zoneSlot("Europe/Berlin");
+    // Monday 2026-12-07 23:00 UTC is Tuesday 00:00 in Berlin (UTC+1).
+    expect(berlin("2026-12-07T23")).toEqual({ weekday: 1, hour: 0 });
+    // Summer time ends 2026-10-25 at 01:00 UTC: 00:00 and 01:00 UTC both read 02:00 then 02:00 local.
+    expect(berlin("2026-10-25T00")).toEqual({ weekday: 6, hour: 2 });
+    expect(berlin("2026-10-25T01")).toEqual({ weekday: 6, hour: 2 });
+    // Summer time starts 2026-03-29 at 01:00 UTC: local 02:00 never happens.
+    expect(berlin("2026-03-29T00")).toEqual({ weekday: 6, hour: 1 });
+    expect(berlin("2026-03-29T01")).toEqual({ weekday: 6, hour: 3 });
+    expect(zoneSlot("UTC")("2026-12-06T13")).toEqual({ weekday: 6, hour: 13 });
+  });
+});
+
+const filter = (over: Partial<BoardFilter> = {}): BoardFilter => ({
+  people: null,
+  teams: null,
+  harness: null,
+  tz: "UTC",
+  names: true,
+  coverage: null,
+  ...over,
+});
+
+describe("the overview board", () => {
+  const PEOPLE = ["user_a", "user_b", "user_c", "user_d"];
+  const TEAMS: Record<string, string[]> = { user_a: ["own_t1"], user_b: ["own_t1", "own_t2"], user_c: ["own_t2"], user_d: [] };
+
+  async function seeded(seed: number) {
+    const orgId = newOrg();
+    const rng = random(seed);
+    let n = seed * 100_000;
+    for (const person of PEOPLE) {
+      const events = Array.from({ length: 250 }, () => randomEvent(rng, (n += 1)));
+      await storeOf(orgId).ingest(source(orgId, person, TEAMS[person]), events);
+    }
+    return orgId;
+  }
+
+  const WHERE = `substr(at, 1, 10) BETWEEN ?1 AND ?2 AND (?3 IS NULL OR person_id IN (SELECT value FROM json_each(?3)))
+    AND (?4 IS NULL OR harness = ?4)`;
+  const ROW_COST = (pick: "reported" | "estimated") =>
+    `SELECT COALESCE(SUM(json_extract(cost, '$.${pick}_microusd')), SUM(json_extract(cost, '$.${pick === "reported" ? "estimated" : "reported"}_microusd'))) AS c
+     FROM events WHERE kind = 'turn.usage' AND ${WHERE} AND billing_mode = ?5
+     GROUP BY substr(at, 1, 10), person_id, COALESCE(harness, ''), COALESCE(model, ''), COALESCE(repo, '')`;
+
+  /** The board's numbers counted straight from `events`. */
+  async function recount(orgId: string, from: string, to: string, people: string[] | null, harness: string | null, tz: string) {
+    return runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => {
+      const sql = state.storage.sql;
+      const binds = [from, to, people === null ? null : JSON.stringify(people), harness];
+      const head = sql
+        .exec(
+          `SELECT SUM(kind = 'session.started') AS sessions,
+             SUM(CASE WHEN kind = 'turn.usage' THEN ${TOKEN_TOTAL} END) AS tokens,
+             COUNT(DISTINCT CASE WHEN kind = 'session.started' THEN person_id END) AS active_people
+           FROM events WHERE ${WHERE}`,
+          ...binds,
+        )
+        .one();
+      const billed = sql.exec(`SELECT TOTAL(c) AS v FROM (${ROW_COST("reported")})`, ...binds, "api_key").one().v;
+      const equivalent = sql
+        .exec(`SELECT CASE WHEN COUNT(c) > 0 THEN TOTAL(c) END AS v FROM (${ROW_COST("estimated")})`, ...binds, "subscription")
+        .one().v;
+      const hourly = sql
+        .exec<{ hour: string; person_id: string; kind: string; tokens: number | null }>(
+          `SELECT substr(at, 1, 13) AS hour, person_id, kind, CASE WHEN kind = 'turn.usage' THEN ${TOKEN_TOTAL} END AS tokens
+           FROM events WHERE kind IN ('session.started', 'turn.usage', 'presence.minute') AND ${WHERE}`,
+          ...binds,
+        )
+        .toArray();
+      const peaks = sql
+        .exec<{ person_id: string; harness: string | null; peak: number | null; hits: number }>(
+          `SELECT person_id, harness,
+             MAX(CASE WHEN json_extract(quota, '$.window') = '7d' THEN json_extract(quota, '$.used_percent') END) AS peak,
+             COUNT(DISTINCT CASE WHEN json_extract(quota, '$.window') = '5h' AND json_extract(quota, '$.used_percent') >= 100
+               THEN COALESCE(json_extract(quota, '$.resets_at'), substr(at, 1, 13)) END) AS hits
+           FROM events WHERE kind = 'quota.reading' AND ${WHERE} GROUP BY person_id, harness`,
+          ...binds,
+        )
+        .toArray()
+        .filter((row) => (row.peak ?? 0) >= 90 || row.hits > 0);
+      const topTokens = sql
+        .exec<{ person_id: string; v: number }>(
+          `SELECT person_id, SUM(CASE WHEN kind = 'turn.usage' THEN ${TOKEN_TOTAL} END) AS v
+           FROM events WHERE ${WHERE} GROUP BY person_id HAVING v > 0 ORDER BY v DESC, person_id LIMIT 10`,
+          ...binds,
+        )
+        .toArray();
+      const slot = zoneSlot(tz);
+      const cells = new Map<string, { sessions: number; active_minutes: number; tokens: number | null }>();
+      for (const row of hourly) {
+        const at = slot(row.hour);
+        const key = `${at.weekday}:${at.hour}`;
+        const cell = cells.get(key) ?? { sessions: 0, active_minutes: 0, tokens: null };
+        if (row.kind === "session.started") cell.sessions += 1;
+        if (row.kind === "presence.minute") cell.active_minutes += 1;
+        if (row.tokens !== null) cell.tokens = (cell.tokens ?? 0) + row.tokens;
+        cells.set(key, cell);
+      }
+      return {
+        kpis: {
+          sessions: Number(head.sessions ?? 0),
+          tokens: head.tokens === null ? null : Number(head.tokens),
+          active_people: Number(head.active_people),
+          billed_microusd: Number(billed),
+          api_equivalent_microusd: equivalent === null ? null : Number(equivalent),
+        },
+        cells,
+        pressure: peaks.map((row) => ({ person_id: row.person_id, harness: row.harness, peak: row.peak, hits: row.hits })),
+        topTokens: topTokens.map((row) => ({ person_id: row.person_id, value: Number(row.v) })),
+      };
+    });
+  }
+
+  it("equals a direct sum over the events for every filter", async () => {
+    const orgId = await seeded(5);
+    const range = { from: "2026-12-01", to: "2026-12-03" };
+    let compared = 0;
+    for (const people of [null, ["user_a", "user_b"], ["user_d"], []]) {
+      for (const harness of [null, "claude", "nobody"]) {
+        for (const tz of ["UTC", "Asia/Tokyo", "America/Los_Angeles"]) {
+          const board = await storeOf(orgId).board(orgId, range, filter({ people, harness, tz }));
+          if ("refused" in board) throw new Error("refused");
+          const want = await recount(orgId, range.from, range.to, people, harness, tz);
+          const label = JSON.stringify({ people, harness, tz });
+          expect(
+            {
+              sessions: board.kpis.sessions,
+              tokens: board.kpis.tokens,
+              active_people: board.kpis.active_people,
+              billed_microusd: board.kpis.billed_microusd,
+              api_equivalent_microusd: board.kpis.api_equivalent_microusd,
+            },
+            label,
+          ).toEqual(want.kpis);
+          const cells = new Map(
+            board.heatmap.cells.map((cell) => [
+              `${cell.weekday}:${cell.hour}`,
+              { sessions: cell.sessions, active_minutes: cell.active_minutes, tokens: cell.tokens },
+            ]),
+          );
+          expect(cells, label).toEqual(want.cells);
+          expect(
+            (board.pressure?.people ?? []).map((row) => ({
+              person_id: row.person_id,
+              harness: row.harness,
+              peak: row.peak_7d,
+              hits: row.five_hour_hits,
+            })).toSorted((a, b) => `${a.person_id}${a.harness}`.localeCompare(`${b.person_id}${b.harness}`)),
+            label,
+          ).toEqual(want.pressure.toSorted((a, b) => `${a.person_id}${a.harness}`.localeCompare(`${b.person_id}${b.harness}`)));
+          expect(board.top?.people.tokens, label).toEqual(want.topTokens);
+          // The trend adds up to the totals, harness by harness.
+          expect(board.trend.reduce((sum, row) => sum + row.sessions, 0), label).toBe(board.kpis.sessions);
+          compared += want.kpis.sessions;
+        }
+      }
+    }
+    expect(compared).toBeGreaterThan(50);
+  });
+
+  it("names nobody for a caller who may not see names", async () => {
+    const orgId = await seeded(6);
+    const board = await storeOf(orgId).board(orgId, { from: "2026-12-01", to: "2026-12-04" }, filter({ names: false }));
+    if ("refused" in board) throw new Error("refused");
+    expect(board.kpis.sessions).toBeGreaterThan(0);
+    expect(board.top).toBeNull();
+    expect(board.pressure).toBeNull();
+    expect(board.heatmap.cells.length).toBeGreaterThan(0);
+    expect(board.heatmap.cells.some((cell) => "top" in cell)).toBe(false);
+  });
+
+  it("ranks teams within the teams asked about, and says who reported", async () => {
+    const orgId = await seeded(7);
+    const board = await storeOf(orgId).board(
+      orgId,
+      { from: "2026-12-01", to: "2026-12-04" },
+      filter({ teams: ["own_t2"], coverage: ["user_a", "user_d", "user_z"] }),
+    );
+    if ("refused" in board) throw new Error("refused");
+    expect(new Set(Object.values(board.top?.teams ?? {}).flat().map((row) => row.team_id))).toEqual(new Set(["own_t2"]));
+    expect(board.reporting).toEqual({ recent: ["user_a", "user_d"], ever: ["user_a", "user_d"] });
+  });
+
+  it("keeps a harness in not_measured when its quota reading omits used_percent", async () => {
+    const orgId = newOrg();
+    await storeOf(orgId).ingest(source(orgId, "user_a"), [
+      { event_id: eventId(950_001), kind: "session.started", at: "2026-12-02T10:00:00.000Z", session_id: "s1", harness: "codex" },
+      { event_id: eventId(950_002), kind: "quota.reading", at: "2026-12-02T10:01:00.000Z", harness: "codex", quota: { window: "7d", plan: "pro" } },
+    ]);
+    const board = await storeOf(orgId).board(orgId, { from: "2026-12-01", to: "2026-12-04" }, filter());
+    if ("refused" in board) throw new Error("refused");
+    expect(board.pressure?.not_measured).toEqual(["codex"]);
   });
 });
