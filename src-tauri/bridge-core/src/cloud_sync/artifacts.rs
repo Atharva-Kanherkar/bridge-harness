@@ -14,6 +14,7 @@ use bridge_protocol::messages as wire;
 use reqwest::Method;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use super::client::{CallError, Refusal};
 use super::config::Config;
@@ -179,9 +180,10 @@ fn push(notes: &NotesService, cloud: &mut Cloud<'_>, target: &SpaceTarget, page_
     if let Some((_, message)) = report.page_errors.iter().find(|(page, _)| page == page_id) {
         return Err(invalid(message.clone()));
     }
-    let seq: Option<i64> = notes.with_db(|db| Ok(db.query_row("SELECT pulled_seq FROM page_sync WHERE page_id=?1", params![page_id], |row| row.get(0)).optional()?))?;
-    match seq {
-        Some(seq) if seq > 0 => Ok(seq as u64),
+    let state: Option<(i64, i64)> = notes.with_db(|db| Ok(db.query_row("SELECT pulled_seq, pushed_n FROM page_sync WHERE page_id=?1", params![page_id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?))?;
+    match state {
+        Some((seq, _)) if seq > 0 => Ok(seq as u64),
+        Some((_, pushed_n)) if pushed_n > 0 => Err(invalid("Sync this page's latest changes from Bridge Cloud before publishing.")),
         _ => Err(invalid("This page has nothing in Bridge Cloud yet. Type something and publish again.")),
     }
 }
@@ -247,7 +249,7 @@ pub fn publish(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams) -> 
         let renamed = cloud.expect(Method::PATCH, &path, Some(json!({ "name": name })), 0)?;
         version = parse(renamed.get("version"))?;
     }
-    let (outcome, artifact) = if artifact.current_version.as_deref() == Some(bundle.sha256.as_str()) {
+    let (outcome, artifact) = if artifact.current_version.as_deref() == Some(bundle.sha256.as_str()) && artifact.pinned_version.is_none() && params.base_room_seq.is_none() {
         (wire::ArtifactPublishOutcome::Unchanged, artifact)
     } else {
         let body = match params.base_room_seq {
@@ -291,12 +293,16 @@ pub fn list(core: &Arc<BridgeCore>, params: &wire::ListArtifactsParams) -> Resul
     let Some(known) = synced else { return Ok(wire::ArtifactList::default()) };
     let Ok((config, auth)) = open(core) else { return Ok(wire::ArtifactList::default()) };
     let Ok(mut cloud) = session(core, &config, &auth) else { return Ok(wire::ArtifactList::default()) };
-    let path = match &known {
-        Some(artifact_id) => format!("/v1/artifacts/{}", segment(artifact_id)?),
+    let page_path = format!("/v1/pages/{page_id}/artifact");
+    let response = match &known {
+        Some(artifact_id) => match cloud.json(Method::GET, &format!("/v1/artifacts/{}", segment(artifact_id)?), None)? {
+            Err(refusal) if refusal.status == 404 => cloud.json(Method::GET, &page_path, None)?,
+            other => other,
+        },
         // Published from another install: found by the page.
-        None => format!("/v1/pages/{page_id}/artifact"),
+        None => cloud.json(Method::GET, &page_path, None)?,
     };
-    match cloud.json(Method::GET, &path, None)? {
+    match response {
         Ok(answer) => {
             let artifact: wire::Artifact = parse(answer.get("artifact"))?;
             if known.as_deref() != Some(artifact.id.as_str()) {
@@ -380,8 +386,17 @@ pub fn restore_version(core: &Arc<BridgeCore>, params: &wire::RestoreArtifactVer
     let _exclusive = core.sync.exclusive();
     let mut cloud = session(core, &config, &auth)?;
     let artifact = cloud.artifact(&params.artifact_id)?;
+    if let Some(takedown) = &artifact.takedown {
+        return Err(ArtifactError::TakedownActive { reason: takedown.reason.clone() });
+    }
+    if !matches!(artifact.viewer_role, wire::ArtifactRole::Editor | wire::ArtifactRole::Owner) {
+        return Err(invalid("You do not have permission to restore versions of this page."));
+    }
     let hash = segment(&params.hash)?.to_owned();
     let bytes = cloud.session.call(|client, token, device| client.get_bytes(&format!("/v1/artifacts/{}/versions/{hash}", artifact.id), token, device)).map_err(call_error)?;
+    if format!("{:x}", Sha256::digest(&bytes)) != hash {
+        return Err(call_error(CallError::Malformed));
+    }
     let bundle: Value = serde_json::from_slice(&bytes).map_err(|_| call_error(CallError::Malformed))?;
     if notes.read(&artifact.page_id).is_err() {
         return Err(invalid("The page this was published from is not on this Mac."));

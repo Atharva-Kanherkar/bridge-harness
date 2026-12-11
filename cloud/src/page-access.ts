@@ -1,7 +1,7 @@
-import { ownerAccess, type OwnerAccess } from "./directory";
+import { ownerAccess, parsePolicy, type OwnerAccess } from "./directory";
 import type { Env } from "./env";
 import { HttpError, notFound } from "./http";
-import { policyRefusal } from "./policy";
+import { policyRefusal, publicPolicy } from "./policy";
 
 /**
  * Who may do what with a synced page or its artifact. Design in
@@ -122,6 +122,26 @@ export async function pageAccess(env: Env, personId: string, pageId: string, nee
 export function notesPolicyCheck(owner: OwnerAccess | null): void {
   if (!owner) return;
   const refusal = policyRefusal(owner.policy, owner.owner.kind, "notes");
+  if (refusal) throw new HttpError(403, refusal);
+}
+
+/** Like `notesPolicyCheck`, but still loads the owning organization's policy for external direct grantees. */
+export async function enforceNotesPolicy(db: D1Database, access: Pick<PageAccess, "page" | "owner">): Promise<void> {
+  if (access.owner) {
+    notesPolicyCheck(access.owner);
+    return;
+  }
+  if (!access.page.org_id) return;
+  const row = await db
+    .prepare(
+      `SELECT o.kind, org.policy FROM owners o
+       LEFT JOIN organizations org ON org.id = o.org_id
+       WHERE o.id = ?1`,
+    )
+    .bind(access.page.owner_id)
+    .first<{ kind: "person" | "team" | "org"; policy: string | null }>();
+  if (!row) return;
+  const refusal = policyRefusal(publicPolicy(parsePolicy(row.policy)), row.kind, "notes");
   if (refusal) throw new HttpError(403, refusal);
 }
 

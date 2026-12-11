@@ -5,6 +5,7 @@ import { ownerAccess } from "./directory";
 import { badRequest, HttpError, json, notFound } from "./http";
 import { MAX_CHANGES_LIMIT } from "./owner-catalog";
 import {
+  enforceNotesPolicy,
   getCloudPage,
   inheritedRole,
   notesPolicyCheck,
@@ -42,7 +43,12 @@ export const ACTOR = /^(person|system|agent:[a-z0-9_-]{1,32})$/;
 const UPDATE_ID = /^[0-9a-f]{32}$/;
 
 export function parsePageId(raw: string | undefined): string {
-  const pageId = decodeURIComponent(raw ?? "");
+  let pageId: string;
+  try {
+    pageId = decodeURIComponent(raw ?? "");
+  } catch {
+    throw notFound();
+  }
   if (!PAGE_ID.test(pageId)) throw notFound();
   return pageId;
 }
@@ -114,7 +120,7 @@ export async function pushUpdatesHandler(ctx: Context): Promise<Response> {
     // Someone else's page id answers exactly like a page that does not exist.
     if (page.owner_id !== input.owner_id) throw notFound();
     const access = await pageAccess(ctx.env, ctx.caller.personId, pageId, "editor");
-    notesPolicyCheck(access.owner);
+    await enforceNotesPolicy(db, access);
   } else {
     page = (await registerPage(ctx.env, ctx.caller.personId, pageId, input.owner_id, iso(ctx.now))).page;
   }
@@ -138,7 +144,7 @@ export async function pullUpdatesHandler(ctx: Context): Promise<Response> {
   const after = queryInt(query.get("after"), 0, "after");
   const limit = Math.min(queryInt(query.get("limit"), PAGE_LIMITS.maxPullLimit, "limit"), PAGE_LIMITS.maxPullLimit);
   const access = await pageAccess(ctx.env, ctx.caller.personId, pageId, "editor");
-  notesPolicyCheck(access.owner);
+  await enforceNotesPolicy(primary(ctx.env), access);
   const outcome = await room(ctx, pageId).pull(access.page.owner_id, after, Math.max(1, limit), PAGE_LIMITS.maxPullBytes);
   if (!outcome.ok) throw notFound();
   if (outcome.compacted) {
@@ -163,7 +169,7 @@ export async function pageStateHandler(ctx: Context): Promise<Response> {
   const sha256 = ctx.params[1] ?? "";
   if (!/^[0-9a-f]{64}$/.test(sha256)) throw notFound();
   const access = await pageAccess(ctx.env, ctx.caller.personId, pageId, "editor");
-  notesPolicyCheck(access.owner);
+  await enforceNotesPolicy(primary(ctx.env), access);
   const snapshot = await room(ctx, pageId).snapshot(access.page.owner_id, sha256);
   if (!snapshot) throw notFound();
   const object = await ctx.env.PAGES_BUCKET.get(snapshot.r2_key);

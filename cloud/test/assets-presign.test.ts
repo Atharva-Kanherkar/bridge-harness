@@ -167,6 +167,39 @@ describe("commit", () => {
       expect((await call(`/v1/pages/${pageId}/assets/${other}`, { token: alice.token, device: alice.device })).status).toBe(404);
     }
   });
+  it("blocks a viewer from reading owner images outside the granted artifact and counts concurrent commits once", async () => {
+    const alice = await fixture.person("alice");
+    const bob = await fixture.person("bob");
+    const privatePage = await pageFor(alice);
+    const sharedPage = await pageFor(alice);
+    const secret = new Uint8Array([...PNG, 1, 2, 3]);
+    const secretUp = await upload(alice, privatePage, secret, "image/png");
+    expect((await commit(alice, privatePage, secretUp.sha256)).status).toBe(200);
+    const sharedUp = await upload(alice, sharedPage, PNG, "image/png");
+    const [first, second] = await Promise.all([commit(alice, sharedPage, sharedUp.sha256), commit(alice, sharedPage, sharedUp.sha256)]);
+    expect([first.status, second.status]).toEqual([200, 200]);
+    expect(await count("owner_usage", "owner_id = ? AND asset_bytes = ?", alice.ownerId, secret.byteLength + PNG.byteLength)).toBe(1);
+    const created = await callJson<{ artifact: { id: string } }>(`/v1/pages/${sharedPage}/artifact`, {
+      method: "POST",
+      token: alice.token,
+      device: alice.device,
+      body: {},
+    });
+    expect(created.status).toBe(201);
+    await env.DB.prepare(
+      `INSERT INTO artifact_grants (artifact_id, principal_kind, principal_id, role, granted_by, granted_at)
+       VALUES (?, 'person', (SELECT person_id FROM memberships WHERE owner_id = ? LIMIT 1), 'viewer',
+               (SELECT person_id FROM memberships WHERE owner_id = ? LIMIT 1), '2026-12-11T00:00:00.000Z')`,
+    )
+      .bind(created.body.artifact.id, bob.ownerId, alice.ownerId)
+      .run();
+    // Without an artifact_assets row, Bob cannot fetch Alice's private page image.
+    expect((await call(`/v1/pages/${sharedPage}/assets/${secretUp.sha256}`, { token: bob.token, device: bob.device })).status).toBe(404);
+    await env.DB.prepare("INSERT INTO artifact_assets (artifact_id, sha256, owner_id, ref_count) VALUES (?, ?, ?, 1)")
+      .bind(created.body.artifact.id, sharedUp.sha256, alice.ownerId)
+      .run();
+    expect((await call(`/v1/pages/${sharedPage}/assets/${sharedUp.sha256}`, { token: bob.token, device: bob.device })).status).toBe(200);
+  });
 });
 
 describe("content checks", () => {
@@ -177,6 +210,9 @@ describe("content checks", () => {
     expect(magicMatches("image/webp", new TextEncoder().encode("RIFF\0\0\0\0WEBPVP8 "))).toBe(true);
     expect(magicMatches("image/png", new TextEncoder().encode("GIF89a"))).toBe(false);
     expect(hostileSvg('<svg><a href="javascript:alert(1)"/></svg>')).toBe(true);
+    expect(hostileSvg('<svg><a href="&#106;avascript:alert(1)"/></svg>')).toBe(true);
+    expect(hostileSvg('<svg/onload=alert(1)></svg>')).toBe(true);
+    expect(hostileSvg('<?xml-stylesheet type="text/xsl" href="evil.xsl"?><svg/>')).toBe(true);
     expect(hostileSvg("<svg><foreignObject/></svg>")).toBe(true);
     expect(hostileSvg('<svg><rect width="1"/></svg>')).toBe(false);
   });

@@ -97,6 +97,20 @@ it("renames a version and unpublishes, keeping the versions", async () => {
   await click("Unpublish");
   expect(document.body.textContent).toContain("The link no longer shows this page.");
   expect(document.body.querySelector('button[aria-haspopup="dialog"]')?.textContent).toBe("Publish");
+  expect(versionLabels()[0]).not.toContain("Current");
+  expect(button("Delete Launch day")).toBeTruthy();
+});
+
+it("resets stale artifact state when switching to an unpublished page", async () => {
+  const { flush, onChanged } = await mount();
+  await click("Publish");
+  await click("Publish");
+  expect(document.body.querySelector('button[aria-haspopup="dialog"]')?.textContent).toBe("Published");
+  const second = mockCreatePage({ title: "Draft", content: "Not live." });
+  act(() => root.render(<PublishPanel pageId={second.id} flush={flush} onChanged={onChanged} />));
+  await settle();
+  expect(document.body.querySelector('button[aria-haspopup="dialog"]')?.textContent).toBe("Publish");
+  expect(document.body.textContent).not.toContain("https://pages.bridge.test/a/art_mock");
 });
 
 it("shows a refused publish in plain words and keeps the page as it was", async () => {

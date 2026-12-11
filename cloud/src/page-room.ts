@@ -409,18 +409,23 @@ export class PageRoom extends DurableObject<Env> {
     }
   }
 
-  /** Tell the owner's catalog where this page's head is. A failure leaves the flag for the alarm. */
+  /** Tell the owner's catalog where this page's head is. A failure or newer write leaves the flag for the alarm. */
   private async flushCatalog(now: number): Promise<boolean> {
     const owner = this.meta("owner_id");
     const pageId = this.meta("page_id");
     if (!owner || !pageId) return true;
+    const seq = this.headSeq();
     this.lastBumpAt = now;
     this.setMeta("dirty_catalog", "1");
     try {
       const catalog = this.env.OWNER_CATALOG.get(this.env.OWNER_CATALOG.idFromName(owner));
-      await catalog.bump(pageId, this.headSeq(), this.meta("last_editor_hlc") ?? "", iso(now));
-      this.setMeta("dirty_catalog", "0");
-      return true;
+      await catalog.bump(pageId, seq, this.meta("last_editor_hlc") ?? "", iso(now));
+      if (this.headSeq() === seq) {
+        this.setMeta("dirty_catalog", "0");
+        return true;
+      }
+      await this.armAlarm(now + ROOM_LIMITS.bumpWindowMs);
+      return false;
     } catch {
       await this.armAlarm(now + ROOM_LIMITS.bumpWindowMs);
       return false;
@@ -470,6 +475,10 @@ export class PageRoom extends DurableObject<Env> {
         }
       }
     }
+    // Re-check after awaits so a write that arrived mid-alarm keeps its wakeup.
+    if (this.meta("dirty_catalog") === "1") {
+      want(Math.max(Date.now(), this.lastBumpAt + ROOM_LIMITS.bumpWindowMs));
+    }
     // The alarm that is running is already spent; set the next one or none.
     if (next !== null) await this.ctx.storage.setAlarm(next);
     else await this.ctx.storage.deleteAlarm();
@@ -515,10 +524,17 @@ export class PageRoom extends DurableObject<Env> {
     await this.env.PAGES_BUCKET.put(r2Key, merged, { sha256 });
     const at = iso(now);
     this.ctx.storage.transactionSync(() => {
+      // Advance upto_seq even when merging a retried update yields the prior snapshot hash.
       this.ctx.storage.sql.exec(
-        `INSERT OR IGNORE INTO snapshots
+        `INSERT INTO snapshots
            (sha256, upto_seq, r2_key, size_bytes, last_actor, last_person_id, last_hlc, superseded_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
+         ON CONFLICT (sha256) DO UPDATE SET
+           upto_seq = max(snapshots.upto_seq, excluded.upto_seq),
+           last_actor = excluded.last_actor,
+           last_person_id = excluded.last_person_id,
+           last_hlc = excluded.last_hlc,
+           superseded_at = NULL`,
         sha256,
         last.seq,
         r2Key,
@@ -535,6 +551,7 @@ export class PageRoom extends DurableObject<Env> {
     });
     const delta = merged.byteLength - (prior?.size_bytes ?? 0);
     const statements = [
+      this.env.DB.prepare("DELETE FROM r2_gc_queue WHERE r2_key = ?1").bind(r2Key),
       this.env.DB.prepare(
         `INSERT INTO owner_usage (owner_id, snapshot_bytes, updated_at) VALUES (?1, max(0, ?2), ?3)
          ON CONFLICT (owner_id) DO UPDATE SET snapshot_bytes = max(0, snapshot_bytes + ?2), updated_at = ?3`,
@@ -553,12 +570,17 @@ export class PageRoom extends DurableObject<Env> {
 
   // ---------------------------------------------------------------- versions (A2)
 
-  /** Record a published version. Idempotent: the same hash twice answers the first row. */
-  recordVersion(ownerId: string, input: RecordVersionInput): { created: boolean; version: VersionRow } | null {
+  /** Record a published version scoped to `keyPrefix`. Clears leftover rows from a previously deleted artifact on this page. */
+  recordVersion(ownerId: string, keyPrefix: string, input: RecordVersionInput): { created: boolean; version: VersionRow } | null {
     if (this.meta("owner_id") !== ownerId) return null;
     return this.ctx.storage.transactionSync(() => {
       const existing = this.versionRow(input.hash);
-      if (existing) return { created: false, version: existing };
+      if (existing && existing.r2_key.startsWith(keyPrefix)) return { created: false, version: existing };
+      const stale = this.ctx.storage.sql
+        .exec<{ hash: string; r2_key: string }>("SELECT hash, r2_key FROM versions")
+        .toArray()
+        .filter((row) => !row.r2_key.startsWith(keyPrefix));
+      for (const row of stale) this.takeVersion(row.hash);
       this.ctx.storage.sql.exec(
         `INSERT INTO versions (hash, room_seq, r2_key, size_bytes, og_image_hash, name, author_person_id, actor, created_at)
          VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
@@ -584,20 +606,24 @@ export class PageRoom extends DurableObject<Env> {
     return this.ctx.storage.sql.exec<VersionRow>("SELECT * FROM versions WHERE hash = ?", hash).toArray()[0] ?? null;
   }
 
-  getVersion(ownerId: string, hash: string): VersionRow | null {
+  getVersion(ownerId: string, keyPrefix: string, hash: string): VersionRow | null {
     if (this.meta("owner_id") !== ownerId) return null;
-    return this.versionRow(hash);
+    const row = this.versionRow(hash);
+    return row && row.r2_key.startsWith(keyPrefix) ? row : null;
   }
 
   /** Newest first. `before` is the `created_at|hash` of the last row a reader saw. */
-  listVersions(ownerId: string, limit: number, before: string | null): { versions: VersionRow[]; next: string | null } {
+  listVersions(ownerId: string, keyPrefix: string, limit: number, before: string | null): { versions: VersionRow[]; next: string | null } {
     if (this.meta("owner_id") !== ownerId) return { versions: [], next: null };
     const [beforeAt, beforeHash] = before ? before.split("|") : [null, null];
     const rows = this.ctx.storage.sql
       .exec<VersionRow>(
         `SELECT * FROM versions
-         WHERE ?1 IS NULL OR created_at < ?1 OR (created_at = ?1 AND hash < ?2)
-         ORDER BY created_at DESC, hash DESC LIMIT ?3`,
+         WHERE substr(r2_key, 1, ?1) = ?2
+           AND (?3 IS NULL OR created_at < ?3 OR (created_at = ?3 AND hash < ?4))
+         ORDER BY created_at DESC, hash DESC LIMIT ?5`,
+        keyPrefix.length,
+        keyPrefix,
         beforeAt,
         beforeHash,
         limit + 1,
@@ -608,13 +634,15 @@ export class PageRoom extends DurableObject<Env> {
     return { versions: page, next: rows.length > limit && last ? `${last.created_at}|${last.hash}` : null };
   }
 
-  nameVersion(ownerId: string, hash: string, name: string | null): VersionRow | null {
+  nameVersion(ownerId: string, keyPrefix: string, hash: string, name: string | null): VersionRow | null {
     if (this.meta("owner_id") !== ownerId) return null;
+    const existing = this.versionRow(hash);
+    if (!existing || !existing.r2_key.startsWith(keyPrefix)) return null;
     this.ctx.storage.sql.exec("UPDATE versions SET name = ? WHERE hash = ?", name, hash);
     return this.versionRow(hash);
   }
 
-  private takeVersion(hash: string): RemovedVersion | null {
+  private takeVersion(hash: string): (RemovedVersion & { version: VersionRow }) | null {
     const row = this.versionRow(hash);
     if (!row) return null;
     const images = this.ctx.storage.sql
@@ -623,30 +651,78 @@ export class PageRoom extends DurableObject<Env> {
       .map((image) => image.sha256);
     this.ctx.storage.sql.exec("DELETE FROM version_images WHERE hash = ?", hash);
     this.ctx.storage.sql.exec("DELETE FROM versions WHERE hash = ?", hash);
-    return { hash, r2_key: row.r2_key, size_bytes: row.size_bytes, images };
+    return { hash, r2_key: row.r2_key, size_bytes: row.size_bytes, images, version: row };
   }
 
-  deleteVersion(ownerId: string, hash: string): RemovedVersion | null {
+  deleteVersion(ownerId: string, keyPrefix: string, hash: string): (RemovedVersion & { version: VersionRow }) | null {
     if (this.meta("owner_id") !== ownerId) return null;
-    return this.ctx.storage.transactionSync(() => this.takeVersion(hash));
+    return this.ctx.storage.transactionSync(() => {
+      const existing = this.versionRow(hash);
+      if (!existing || !existing.r2_key.startsWith(keyPrefix)) return null;
+      return this.takeVersion(hash);
+    });
+  }
+
+  /** Re-insert a version row if the matching D1 delete guard rejected the removal. */
+  restoreVersion(ownerId: string, version: VersionRow, images: string[]): void {
+    if (this.meta("owner_id") !== ownerId) return;
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        `INSERT OR IGNORE INTO versions (hash, room_seq, r2_key, size_bytes, og_image_hash, name, author_person_id, actor, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        version.hash,
+        version.room_seq,
+        version.r2_key,
+        version.size_bytes,
+        version.og_image_hash,
+        version.name,
+        version.author_person_id,
+        version.actor,
+        version.created_at,
+      );
+      for (const sha of new Set(images)) {
+        this.ctx.storage.sql.exec("INSERT OR IGNORE INTO version_images (hash, sha256) VALUES (?, ?)", version.hash, sha);
+      }
+    });
+  }
+
+  /** Drop every version recorded under `keyPrefix` when its artifact is deleted. */
+  clearVersions(ownerId: string, keyPrefix: string): RemovedVersion[] {
+    if (this.meta("owner_id") !== ownerId) return [];
+    return this.ctx.storage.transactionSync(() => {
+      const hashes = this.ctx.storage.sql
+        .exec<{ hash: string }>("SELECT hash FROM versions WHERE substr(r2_key, 1, ?1) = ?2", keyPrefix.length, keyPrefix)
+        .toArray()
+        .map((row) => row.hash);
+      const removed: RemovedVersion[] = [];
+      for (const hash of hashes) {
+        const taken = this.takeVersion(hash);
+        if (taken) removed.push({ hash: taken.hash, r2_key: taken.r2_key, size_bytes: taken.size_bytes, images: taken.images });
+      }
+      return removed;
+    });
   }
 
   /**
    * Drop unnamed versions past the newest `keepUnnamed`, never touching a hash
    * in `keep` (the current and pinned versions) or a named one.
    */
-  pruneVersions(ownerId: string, keep: string[], keepUnnamed: number): RemovedVersion[] {
+  pruneVersions(ownerId: string, keyPrefix: string, keep: string[], keepUnnamed: number): RemovedVersion[] {
     if (this.meta("owner_id") !== ownerId) return [];
     return this.ctx.storage.transactionSync(() => {
       const unnamed = this.ctx.storage.sql
-        .exec<{ hash: string }>("SELECT hash FROM versions WHERE name IS NULL ORDER BY created_at DESC, hash DESC")
+        .exec<{ hash: string }>(
+          "SELECT hash FROM versions WHERE substr(r2_key, 1, ?1) = ?2 AND name IS NULL ORDER BY created_at DESC, hash DESC",
+          keyPrefix.length,
+          keyPrefix,
+        )
         .toArray()
         .map((row) => row.hash)
         .filter((hash) => !keep.includes(hash));
       const removed: RemovedVersion[] = [];
       for (const hash of unnamed.slice(keepUnnamed)) {
         const taken = this.takeVersion(hash);
-        if (taken) removed.push(taken);
+        if (taken) removed.push({ hash: taken.hash, r2_key: taken.r2_key, size_bytes: taken.size_bytes, images: taken.images });
       }
       return removed;
     });

@@ -502,9 +502,19 @@ Ok(Some(if legacy {
             return Ok(None);
         };
         let (through, hlc): (i64, String) = notes
-            .with_db(|db| Ok(db.query_row("SELECT max(n), max(hlc) FROM page_updates WHERE page_id=?1", params![page_id], |row| Ok((row.get(0)?, row.get(1)?)))?))
+            .with_db(|db| {
+                Ok(db.query_row(
+                    "SELECT max(n), max(hlc) FROM page_updates WHERE page_id=?1 AND scope='shared'",
+                    params![page_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?)
+            })
             .map_err(local)?;
         if bytes.len() > MAX_UPDATE_BYTES {
+            notes.with_db(|db| {
+                ensure_page_sync(db, &page_id, &target.owner_id)?;
+                mark_page(db, &page_id, Some(TOO_BIG))
+            }).map_err(local)?;
             report.page_errors.push((page_id.clone(), TOO_BIG.into()));
             return Ok(None);
         }
@@ -649,11 +659,36 @@ fn page_body(db: &Connection, page_id: &str) -> Result<String, BridgeError> {
     Ok(db.query_row("SELECT body FROM pages WHERE id=?1", params![page_id], |row| row.get(0)).optional()?.unwrap_or_default())
 }
 
+fn unsent_asset(db: &Connection, space: &str, owner_id: &str, hash: &str) -> Result<Option<(String, String, Vec<u8>)>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT a.sha256, a.mime, a.bytes FROM assets a
+             WHERE a.hash=?1 AND a.sha256 IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM owner_asset_uploads u WHERE u.owner_id=?2 AND u.sha256=a.sha256)
+             ORDER BY a.space_id=?3 DESC, a.created_at
+             LIMIT 1",
+            params![hash, owner_id, space],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?)
+}
+
+fn has_unsent_asset(notes: &NotesService, target: &SpaceTarget, page_id: &str) -> Result<bool, CallError> {
+    let local = |_: BridgeError| CallError::Malformed;
+    let body = notes.with_db(|db| page_body(db, page_id)).map_err(local)?;
+    for (hash, _) in asset_refs(&body) {
+        if notes.with_db(|db| unsent_asset(db, &target.space, &target.owner_id, &hash)).map_err(local)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Upload a page's images and keep the writer's mark in step: set while this
 /// Cloud refuses images, cleared once they are all up.
 fn send_images(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, page_id: &str, report: &mut SpaceReport) -> Result<bool, CallError> {
-    // Once Cloud refused images this pass, mark the rest without asking.
-    let sent = !report.assets_unavailable && upload_assets(notes, cloud, target, page_id, report)?;
+    // Once Cloud refused images this pass, mark only pages that still have unsent images.
+    let sent = if report.assets_unavailable { !has_unsent_asset(notes, target, page_id)? } else { upload_assets(notes, cloud, target, page_id, report)? };
     notes
         .with_db(|db| {
             if sent {
@@ -699,24 +734,21 @@ fn upload_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &Space
     let local = |_: BridgeError| CallError::Malformed;
     let body = notes.with_db(|db| page_body(db, page_id)).map_err(local)?;
     for (hash, _) in asset_refs(&body) {
-        let asset: Option<(String, String, Vec<u8>)> = notes
-            .with_db(|db| {
-                Ok(db
-                    .query_row(
-                        "SELECT a.sha256, a.mime, a.bytes FROM assets a
-                         WHERE a.hash=?1 AND a.sha256 IS NOT NULL
-                           AND NOT EXISTS (SELECT 1 FROM owner_asset_uploads u WHERE u.owner_id=?2 AND u.sha256=a.sha256)
-                         LIMIT 1",
-                        params![hash, target.owner_id],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                    )
-                    .optional()?)
-            })
-            .map_err(local)?;
+        let asset = notes.with_db(|db| unsent_asset(db, &target.space, &target.owner_id, &hash)).map_err(local)?;
         let Some((sha256, mime, bytes)) = asset else { continue };
-        if !upload_image(cloud, page_id, &sha256, &mime, bytes)? {
-            report.assets_unavailable = true;
-            return Ok(false);
+        match upload_image(cloud, page_id, &sha256, &mime, bytes) {
+            Ok(true) => {}
+            Ok(false) => {
+                report.assets_unavailable = true;
+                return Ok(false);
+            }
+            Err(CallError::Rejected(status)) => {
+                let message = format!("an image was refused by Bridge Cloud (HTTP {status})");
+                notes.with_db(|db| mark_page(db, page_id, Some(&message))).map_err(local)?;
+                report.page_errors.push((page_id.to_owned(), message));
+                continue;
+            }
+            Err(error) => return Err(error),
         }
         notes
             .with_db(|db| {
@@ -762,7 +794,7 @@ fn download_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &Spa
     let mut missing = false;
     for (hash, ext) in asset_refs(&body) {
         let have: bool = notes
-            .with_db(|db| Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM assets WHERE hash=?1)", params![hash], |row| row.get(0))?))
+            .with_db(|db| Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM assets WHERE space_id=?1 AND hash=?2)", params![target.space, hash], |row| row.get(0))?))
             .map_err(local)?;
         if have {
             continue;
@@ -771,6 +803,10 @@ fn download_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &Spa
             Ok(download) => download,
             Err(CallError::NotFound) => {
                 missing = true;
+                continue;
+            }
+            Err(CallError::Rejected(status)) => {
+                report.page_errors.push((page_id.to_owned(), format!("an image could not be downloaded (HTTP {status})")));
                 continue;
             }
             Err(error) => return Err(error),

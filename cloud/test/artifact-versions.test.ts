@@ -301,4 +301,60 @@ describe("versions", () => {
     expect((await call(`/v1/artifacts/${artifact.id}`, { method: "DELETE", token: alice.token, device: alice.device })).status).toBe(200);
     expect((await call(`/v1/artifacts/${artifact.id}`, { token: alice.token, device: alice.device })).status).toBe(404);
   });
+
+  it("isolates versions across artifact recreation, keeps viewer current version visible, enforces CAS, clears GC queue on re-upload, and returns 404 on malformed ids", async () => {
+    const alice = await fixture.person("alice");
+    const bob = await fixture.person("bob");
+    const { pageId, artifact } = await sharedPage(alice);
+    const b1 = bundle("v1");
+    const v1 = await putRaw(alice, artifact.id, b1, 1);
+    const v2 = await putRaw(alice, artifact.id, bundle("v2"), 2);
+    expect((await setCurrent(alice, artifact.id, { hash: v1.hash, mode: "manual", expected_current_version: null })).body.status).toBe(
+      "published",
+    );
+    // Stale expected_current_version must return 409 even when hash already matches current_version.
+    const stale = await setCurrent(alice, artifact.id, { hash: v1.hash, mode: "manual", expected_current_version: v2.hash });
+    expect(stale.status).toBe(409);
+
+    // Viewer without history still gets current_version with limit=1 when newer drafts exist.
+    await env.DB.prepare(
+      `INSERT INTO artifact_grants (artifact_id, principal_kind, principal_id, role, granted_by, granted_at)
+       VALUES (?, 'person', (SELECT person_id FROM memberships WHERE owner_id = ? LIMIT 1), 'viewer',
+               (SELECT person_id FROM memberships WHERE owner_id = ? LIMIT 1), '2026-12-11T00:00:00.000Z')`,
+    )
+      .bind(artifact.id, bob.ownerId, alice.ownerId)
+      .run();
+    const listed = await callJson<{ versions: { hash: string }[] }>(`/v1/artifacts/${artifact.id}/versions?limit=1`, {
+      token: bob.token,
+      device: bob.device,
+    });
+    expect(listed.status).toBe(200);
+    expect(listed.body.versions.map((v) => v.hash)).toEqual([v1.hash]);
+
+    // Deleting v2 queues its R2 key; re-uploading v2 removes it from r2_gc_queue.
+    const v2Key = `artifacts/${artifact.id}/versions/${v2.hash}.json`;
+    expect((await call(`/v1/artifacts/${artifact.id}/versions/${v2.hash}`, { method: "DELETE", token: alice.token, device: alice.device })).status).toBe(200);
+    expect(await count("r2_gc_queue", "r2_key = ?", v2Key)).toBe(1);
+    expect((await putRaw(alice, artifact.id, bundle("v2"), 2)).response.status).toBe(201);
+    expect(await count("r2_gc_queue", "r2_key = ?", v2Key)).toBe(0);
+
+    // Deleting and recreating an artifact on the same page starts with empty versions.
+    expect((await call(`/v1/artifacts/${artifact.id}`, { method: "DELETE", token: alice.token, device: alice.device })).status).toBe(200);
+    const recreated = await callJson<{ artifact: ArtifactBody }>(`/v1/pages/${pageId}/artifact`, {
+      method: "POST",
+      token: alice.token,
+      device: alice.device,
+    });
+    expect(recreated.status).toBe(201);
+    const afterRecreate = await callJson<{ versions: { hash: string }[] }>(`/v1/artifacts/${recreated.body.artifact.id}/versions`, {
+      token: alice.token,
+      device: alice.device,
+    });
+    expect(afterRecreate.status).toBe(200);
+    expect(afterRecreate.body.versions).toEqual([]);
+
+    // Malformed percent-encoding yields 404 instead of 500.
+    expect((await call("/v1/artifacts/%E0%A4%A", { token: alice.token, device: alice.device })).status).toBe(404);
+    expect((await call("/v1/pages/%E0%A4%A/state", { token: alice.token, device: alice.device })).status).toBe(404);
+  });
 });

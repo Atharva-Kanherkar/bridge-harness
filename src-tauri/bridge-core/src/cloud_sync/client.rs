@@ -467,7 +467,13 @@ impl Client {
     pub fn asset_get(&self, token: &str, device_id: &str, page_id: &str, hash: &str) -> Result<AssetDownload, CallError> {
         let url = format!("{}/v1/pages/{}/assets/{}", self.base, path_segment(page_id)?, path_segment(hash)?);
         let response = self.send(self.http.get(url), token, device_id)?;
-        let mime = response.headers().get("content-type").and_then(|value| value.to_str().ok()).unwrap_or_default().to_owned();
+        let mime = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .map(|value| value.trim().to_ascii_lowercase())
+            .unwrap_or_default();
         let bytes = response.bytes().map_err(|_| CallError::Unreachable)?.to_vec();
         Ok(AssetDownload { mime, bytes })
     }

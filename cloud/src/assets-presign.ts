@@ -1,8 +1,8 @@
 import { AwsClient } from "aws4fetch";
-import { iso } from "./bytes";
+import { iso, sha256Hex } from "./bytes";
 import type { Env } from "./env";
 import { badRequest, HttpError, json, notFound } from "./http";
-import { notesPolicyCheck, pageAccess, primary } from "./page-access";
+import { atLeast, enforceNotesPolicy, pageAccess, primary } from "./page-access";
 import { parsePageId } from "./pages";
 import type { Context } from "./routes";
 import { readJson, strictObject } from "./validate";
@@ -52,12 +52,28 @@ export function magicMatches(mime: AssetMime, head: Uint8Array): boolean {
 
 /** An SVG that could run script or load foreign content when opened directly. */
 export function hostileSvg(text: string): boolean {
-  const lower = text.toLowerCase();
+  const decoded = text
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#(\d+);?/g, (_, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    });
+  const lower = decoded.toLowerCase();
+  const compact = Array.from(lower, (ch) => (ch.charCodeAt(0) <= 0x20 ? "" : ch)).join("");
   return (
     lower.includes("<script") ||
     lower.includes("<foreignobject") ||
-    lower.includes("javascript:") ||
-    /\son[a-z]+\s*=/.test(lower)
+    lower.includes("<iframe") ||
+    lower.includes("<embed") ||
+    lower.includes("<object") ||
+    lower.includes("<?xml-stylesheet") ||
+    compact.includes("javascript:") ||
+    compact.includes("vbscript:") ||
+    compact.includes("data:text/html") ||
+    /[\s/]on[a-z]+\s*=/.test(lower)
   );
 }
 
@@ -89,9 +105,9 @@ export async function presignAssetHandler(ctx: Context): Promise<Response> {
   const pageId = parsePageId(ctx.params[0]);
   const input = parseAssetInput(await readJson(ctx.request));
   const access = await pageAccess(ctx.env, ctx.caller.personId, pageId, "editor");
-  notesPolicyCheck(access.owner);
-  const ownerId = access.page.owner_id;
   const db = primary(ctx.env);
+  await enforceNotesPolicy(db, access);
+  const ownerId = access.page.owner_id;
   const existing = await db
     .prepare("SELECT status, size_bytes, mime FROM owner_assets WHERE owner_id = ? AND sha256 = ?")
     .bind(ownerId, input.sha256)
@@ -131,9 +147,9 @@ export async function commitAssetHandler(ctx: Context): Promise<Response> {
   if (typeof obj.sha256 !== "string" || !SHA256.test(obj.sha256)) throw badRequest("body.sha256: invalid");
   const sha256 = obj.sha256;
   const access = await pageAccess(ctx.env, ctx.caller.personId, pageId, "editor");
-  notesPolicyCheck(access.owner);
-  const ownerId = access.page.owner_id;
   const db = primary(ctx.env);
+  await enforceNotesPolicy(db, access);
+  const ownerId = access.page.owner_id;
   const row = await db
     .prepare("SELECT status, size_bytes, mime FROM owner_assets WHERE owner_id = ? AND sha256 = ?")
     .bind(ownerId, sha256)
@@ -143,33 +159,47 @@ export async function commitAssetHandler(ctx: Context): Promise<Response> {
   const key = assetKey(ownerId, sha256);
   const object = await ctx.env.PAGES_BUCKET.get(key, { range: { offset: 0, length: 32 } });
   const refuse = async (code: string) => {
-    await ctx.env.PAGES_BUCKET.delete(key);
-    await db.prepare("DELETE FROM owner_assets WHERE owner_id = ? AND sha256 = ? AND status = 'pending'").bind(ownerId, sha256).run();
+    const deleted = await db
+      .prepare("DELETE FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?2 AND status = 'pending' AND mime = ?3 AND size_bytes = ?4")
+      .bind(ownerId, sha256, row.mime, row.size_bytes)
+      .run();
+    // Only delete from R2 if this call actually retired the matching pending row.
+    if ((deleted.meta.changes ?? 0) > 0) {
+      await ctx.env.PAGES_BUCKET.delete(key);
+    }
     throw new HttpError(422, code);
   };
   if (!object) throw new HttpError(409, "asset_not_uploaded");
   if (object.size !== row.size_bytes) return refuse("asset_size_mismatch");
   if (!magicMatches(row.mime, new Uint8Array(await object.arrayBuffer()))) return refuse("asset_type_mismatch");
-  // The whole object is hashed only when small enough to hold; R2 checked the
-  // presigned length, and the key is the hash the client declared.
+  // The whole object is hashed before commit so the stored bytes always match the declared key.
   const whole = await ctx.env.PAGES_BUCKET.get(key);
   if (!whole) throw new HttpError(409, "asset_not_uploaded");
   const bytes = new Uint8Array(await whole.arrayBuffer());
-  const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
-  if (digest !== sha256) return refuse("asset_hash_mismatch");
+  if ((await sha256Hex(bytes)) !== sha256) return refuse("asset_hash_mismatch");
   if (row.mime === "image/svg+xml" && hostileSvg(new TextDecoder().decode(bytes))) return refuse("asset_svg_refused");
   const at = iso(ctx.now);
-  await db.batch([
-    db
-      .prepare("UPDATE owner_assets SET status = 'committed', expires_at = NULL WHERE owner_id = ? AND sha256 = ? AND status = 'pending'")
-      .bind(ownerId, sha256),
+  const [updated] = await db.batch([
     db
       .prepare(
-        `INSERT INTO owner_usage (owner_id, asset_bytes, updated_at) VALUES (?1, ?2, ?3)
+        "UPDATE owner_assets SET status = 'committed', expires_at = NULL WHERE owner_id = ?1 AND sha256 = ?2 AND status = 'pending' AND mime = ?3 AND size_bytes = ?4",
+      )
+      .bind(ownerId, sha256, row.mime, row.size_bytes),
+    db
+      .prepare(
+        `INSERT INTO owner_usage (owner_id, asset_bytes, updated_at)
+         SELECT ?1, ?2, ?3 WHERE changes() > 0
          ON CONFLICT (owner_id) DO UPDATE SET asset_bytes = asset_bytes + ?2, updated_at = ?3`,
       )
       .bind(ownerId, row.size_bytes, at),
   ]);
+  if ((updated?.meta.changes ?? 0) === 0) {
+    const current = await db
+      .prepare("SELECT status FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?2")
+      .bind(ownerId, sha256)
+      .first<{ status: string }>();
+    if (current?.status !== "committed") throw new HttpError(409, "asset_upload_changed");
+  }
   return json(200, { status: "committed" });
 }
 
@@ -180,12 +210,28 @@ export async function getAssetHandler(ctx: Context): Promise<Response> {
   const hash = ctx.params[1] ?? "";
   if (!SHA256.test(hash) && !ASSET_PREFIX.test(hash)) throw notFound();
   const access = await pageAccess(ctx.env, ctx.caller.personId, pageId, "viewer");
-  notesPolicyCheck(access.owner);
+  const db = primary(ctx.env);
+  await enforceNotesPolicy(db, access);
   const ownerId = access.page.owner_id;
-  const { results } = await primary(ctx.env)
-    .prepare("SELECT sha256, mime FROM owner_assets WHERE owner_id = ? AND substr(sha256, 1, ?) = ? AND status = 'committed' LIMIT 2")
-    .bind(ownerId, hash.length, hash)
-    .all<{ sha256: string; mime: string }>();
+  // Readers without edit access may only fetch assets referenced by this page's live artifact.
+  let results: { sha256: string; mime: string }[];
+  if (atLeast(access.role, "editor")) {
+    ({ results } = await db
+      .prepare("SELECT sha256, mime FROM owner_assets WHERE owner_id = ? AND substr(sha256, 1, ?) = ? AND status = 'committed' LIMIT 2")
+      .bind(ownerId, hash.length, hash)
+      .all<{ sha256: string; mime: string }>());
+  } else {
+    if (!access.artifactId) throw notFound();
+    ({ results } = await db
+      .prepare(
+        `SELECT oa.sha256, oa.mime FROM owner_assets oa
+         JOIN artifact_assets aa ON aa.owner_id = oa.owner_id AND aa.sha256 = oa.sha256
+         WHERE aa.artifact_id = ?1 AND oa.owner_id = ?2 AND substr(oa.sha256, 1, ?3) = ?4 AND oa.status = 'committed'
+         LIMIT 2`,
+      )
+      .bind(access.artifactId, ownerId, hash.length, hash)
+      .all<{ sha256: string; mime: string }>());
+  }
   const row = results[0];
   if (!row) throw notFound();
   if (results.length > 1) throw new HttpError(409, "asset_ambiguous", "Two images share that short name; ask by the full hash.");

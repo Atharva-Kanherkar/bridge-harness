@@ -374,16 +374,29 @@ pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     }
     if bytes.starts_with(&[0xff, 0xd8]) {
         let mut at = 2;
-        while at + 9 < bytes.len() {
+        while at < bytes.len() {
             if bytes[at] != 0xff {
                 return None;
             }
-            let marker = bytes[at + 1];
-            let length = be16(at + 2)? as usize;
-            if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
-                return Some((be16(at + 7)?, be16(at + 5)?));
+            while at < bytes.len() && bytes[at] == 0xff {
+                at += 1;
             }
-            at += 2 + length;
+            let marker = *bytes.get(at)?;
+            at += 1;
+            if matches!(marker, 0xd8 | 0xd9 | 0xda) {
+                return None;
+            }
+            if matches!(marker, 0x01 | 0xd0..=0xd7) {
+                continue;
+            }
+            let length = be16(at)? as usize;
+            if length < 2 {
+                return None;
+            }
+            if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
+                return Some((be16(at + 5)?, be16(at + 3)?));
+            }
+            at = at.checked_add(length)?;
         }
     }
     None

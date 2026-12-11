@@ -488,10 +488,30 @@ fn targets_bind_the_personal_space_and_make_team_and_admin_org_spaces() {
     assert_eq!(kinds, ["personal", "team", "org"]);
     // Again: the same spaces. Then the team membership ends: its space goes.
     assert_eq!(notes_targets(&notes, &owners, &owners).unwrap(), targets);
+    // Seed sync watermarks for the team space and confirm dropping it clears them.
+    let team_space = targets[1].space.clone();
+    notes
+        .with_db(|db| {
+            db.execute("INSERT INTO owner_sync(owner_id, feed_seq) VALUES('t1', 42)", [])?;
+            db.execute("INSERT INTO page_sync(page_id, owner_id, pushed_n, pulled_seq) VALUES('team-page', 't1', 3, 7)", [])?;
+            db.execute("INSERT INTO owner_asset_uploads(owner_id, sha256, uploaded_at) VALUES('t1', 'deadbeef', 1)", [])?;
+            Ok(())
+        })
+        .unwrap();
     let left = vec![owners[0].clone(), owners[3].clone()];
     notes_targets(&notes, &left, &left).unwrap();
     assert!(notes.space_of_owner("t1").unwrap().is_none());
     assert_eq!(bound_targets(&notes).unwrap().len(), 2);
+    let remaining: (i64, i64, i64) = notes
+        .with_db(|db| {
+            Ok((
+                db.query_row("SELECT count(*) FROM owner_sync WHERE owner_id='t1'", [], |r| r.get(0))?,
+                db.query_row("SELECT count(*) FROM page_sync WHERE owner_id='t1'", [], |r| r.get(0))?,
+                db.query_row("SELECT count(*) FROM owner_asset_uploads WHERE owner_id='t1'", [], |r| r.get(0))?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(remaining, (0, 0, 0), "dropping {team_space} clears sync bookmarks");
 }
 
 #[test]
