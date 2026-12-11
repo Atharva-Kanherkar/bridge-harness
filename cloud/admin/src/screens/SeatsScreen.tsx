@@ -358,6 +358,9 @@ function readText(file: Blob): Promise<string> {
   });
 }
 
+/** Whether a preview row's price was unreadable: the Worker then carries 0, which is not the file's price. */
+const badPrice = (errors: string[]) => errors.some((reason) => reason.startsWith("monthly_usd:"));
+
 function ImportDialog({ api, orgId, onClose, onDone }: { api: Api; orgId: string; onClose: () => void; onDone: (message: string) => void }) {
   const [csv, setCsv] = useState<string | null>(null);
   const [preview, setPreview] = useState<Awaited<ReturnType<Api["previewSeatImport"]>> | null>(null);
@@ -453,7 +456,7 @@ function ImportDialog({ api, orgId, onClose, onDone }: { api: Api; orgId: string
                     <td className={CELL}>{row.name ? `${row.name} (${row.email})` : row.email || "No email"}</td>
                     <td className={CELL}>{row.seat ? harnessName(row.seat.harness) : ""}</td>
                     <td className={CELL}>{row.seat ? planName(row.seat) : ""}</td>
-                    <td className={NUMBER}>{row.seat ? formatCost(row.seat.monthly_microusd) : ""}</td>
+                    <td className={NUMBER}>{row.seat && !badPrice(row.errors) ? formatCost(row.seat.monthly_microusd) : ""}</td>
                     <td className={CELL}>
                       {row.errors.length === 0 ? (
                         <span className="text-muted-foreground">Ready</span>
@@ -549,7 +552,7 @@ export function SeatsScreen({ api, org }: ScreenProps) {
       <Heading
         id="seats-title"
         title="Seats"
-        description="Paid agent plans, one per person per harness. Seats end, they are never deleted, and billed spend adds them up."
+        description="Paid agent plans, one per person per harness. A seat that ends stays in History; nothing is deleted."
         action={actions}
       />
       <Notice error={done} tone="success" />

@@ -121,6 +121,7 @@ describe("seats", () => {
     await screen(cloud().fake);
     expect(tab("History").textContent).toBe("History (1)");
     await click(tab("History"));
+    expect(tab("History").getAttribute("aria-selected")).toBe("true");
     expect(rowOf("Ended seats", "Hana").textContent).toContain("2026-09-01");
     expect(rowOf("Ended seats", "Hana").textContent).toContain("2026-11-01");
     await click(tab("Detected"));
@@ -247,6 +248,14 @@ describe("seats", () => {
       rows: [
         { row: 2, email: "cy@acme.test", person_id: "p_cy", name: "Cy", seat: { plan: "max5x", plan_label: null, monthly_microusd: 100_000_000, billing_source: "company_card", harness: "claude", started_on: "2026-12-01" }, errors: [] },
         { row: 3, email: "zed@else.test", person_id: null, name: null, seat: null, errors: ["email: not a member of this organization"] },
+        {
+          row: 4,
+          email: "lee@acme.test",
+          person_id: "p_lee",
+          name: "Lee",
+          seat: { plan: "pro", plan_label: null, monthly_microusd: 0, billing_source: "company_card", harness: "claude", started_on: "2026-12-01" },
+          errors: ["monthly_usd: dollars with at most two decimals, such as 200 or 19.99"],
+        },
       ],
     };
     const good: SeatImportPreview = { valid: true, rows: [bad.rows[0]!] };
@@ -261,7 +270,10 @@ describe("seats", () => {
     await pickFile("email,harness\nbad");
     expect(document.body.textContent).toContain("seats.csv");
     expect(rowOf("Import preview", "3").textContent).toContain("email: not a member of this organization");
-    expect(document.body.textContent).toContain("1 of 2 rows cannot be imported.");
+    expect(document.body.textContent).toContain("2 of 3 rows cannot be imported.");
+    // An unreadable price is left blank, not shown as the $0.00 the Worker carries.
+    expect(rowOf("Import preview", "4").textContent).toContain("monthly_usd: dollars with at most two decimals");
+    expect(rowOf("Import preview", "4").textContent).not.toContain("$0.00");
     expect(inDialog("Import").disabled).toBe(true);
     file = "good";
     await pickFile("email,harness\ngood");
