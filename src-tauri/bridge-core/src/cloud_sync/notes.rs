@@ -472,6 +472,58 @@ fn merged_batches(rows: Vec<LocalRow>) -> Result<Vec<(i64, WireUpdate)>, &'stati
     Ok(out)
 }
 
+/// Merged updates, each with the last local row it covers.
+type Batches = Vec<(i64, WireUpdate)>;
+
+/// The merged updates one page still has to send, with the last local row
+/// they cover, or `None` when the page is held back (its error recorded).
+fn page_batches(notes: &NotesService, target: &SpaceTarget, page_id: &str, state: &PageSync, legacy: bool, report: &mut SpaceReport, local: &dyn Fn(BridgeError) -> CallError) -> Result<Option<(Batches, i64)>, CallError> {
+    let page_id = page_id.to_owned();
+Ok(Some(if legacy {
+        let Some(bytes) = notes.with_db(|db| scrubbed_baseline(db, &page_id)).map_err(local)? else {
+            notes.with_db(|db| {
+                ensure_page_sync(db, &page_id, &target.owner_id)?;
+                mark_page(db, &page_id, Some(KEPT_BACK))
+            }).map_err(local)?;
+            report.page_errors.push((page_id.clone(), KEPT_BACK.into()));
+            return Ok(None);
+        };
+        let (through, hlc): (i64, String) = notes
+            .with_db(|db| Ok(db.query_row("SELECT max(n), max(hlc) FROM page_updates WHERE page_id=?1", params![page_id], |row| Ok((row.get(0)?, row.get(1)?)))?))
+            .map_err(local)?;
+        if bytes.len() > MAX_UPDATE_BYTES {
+            report.page_errors.push((page_id.clone(), TOO_BIG.into()));
+            return Ok(None);
+        }
+        (vec![(through, wire(&bytes, "system", &hlc))], through)
+    } else {
+        let rows: Vec<LocalRow> = notes
+            .with_db(|db| {
+                let mut statement = db.prepare(
+                    "SELECT n, update_bytes, actor, hlc FROM page_updates
+                     WHERE page_id=?1 AND scope='shared' AND device_id=?2 AND n > ?3 ORDER BY n",
+                )?;
+                let rows = statement
+                    .query_map(params![page_id, notes.device(), state.pushed_n], |row| Ok(LocalRow { n: row.get(0)?, bytes: row.get(1)?, actor: row.get(2)?, hlc: row.get(3)? }))?
+                    .collect::<Result<_, _>>()?;
+                Ok(rows)
+            })
+            .map_err(local)?;
+        let through = rows.last().map_or(state.pushed_n, |row| row.n);
+        match merged_batches(rows) {
+            Ok(batches) => (batches, through),
+            Err(message) => {
+                notes.with_db(|db| {
+                    ensure_page_sync(db, &page_id, &target.owner_id)?;
+                    mark_page(db, &page_id, Some(message))
+                }).map_err(local)?;
+                report.page_errors.push((page_id.clone(), message.into()));
+                return Ok(None);
+            }
+        }
+    }))
+}
+
 fn push_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, only: Option<&str>, report: &mut SpaceReport) -> Result<(), CallError> {
     let local = |error: BridgeError| {
         eprintln!("[notes sync] local error: {error}");
@@ -484,48 +536,8 @@ fn push_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTar
             continue;
         }
         let legacy = !state.scrubbed_v6 && notes.with_db(|db| has_legacy_rows(db, &page_id)).map_err(local)?;
-        let (batches, through) = if legacy {
-            let Some(bytes) = notes.with_db(|db| scrubbed_baseline(db, &page_id)).map_err(local)? else {
-                notes.with_db(|db| {
-                    ensure_page_sync(db, &page_id, &target.owner_id)?;
-                    mark_page(db, &page_id, Some(KEPT_BACK))
-                }).map_err(local)?;
-                report.page_errors.push((page_id.clone(), KEPT_BACK.into()));
-                continue;
-            };
-            let (through, hlc): (i64, String) = notes
-                .with_db(|db| Ok(db.query_row("SELECT max(n), max(hlc) FROM page_updates WHERE page_id=?1", params![page_id], |row| Ok((row.get(0)?, row.get(1)?)))?))
-                .map_err(local)?;
-            if bytes.len() > MAX_UPDATE_BYTES {
-                report.page_errors.push((page_id.clone(), TOO_BIG.into()));
-                continue;
-            }
-            (vec![(through, wire(&bytes, "system", &hlc))], through)
-        } else {
-            let rows: Vec<LocalRow> = notes
-                .with_db(|db| {
-                    let mut statement = db.prepare(
-                        "SELECT n, update_bytes, actor, hlc FROM page_updates
-                         WHERE page_id=?1 AND scope='shared' AND device_id=?2 AND n > ?3 ORDER BY n",
-                    )?;
-                    let rows = statement
-                        .query_map(params![page_id, notes.device(), state.pushed_n], |row| Ok(LocalRow { n: row.get(0)?, bytes: row.get(1)?, actor: row.get(2)?, hlc: row.get(3)? }))?
-                        .collect::<Result<_, _>>()?;
-                    Ok(rows)
-                })
-                .map_err(local)?;
-            let through = rows.last().map_or(state.pushed_n, |row| row.n);
-            match merged_batches(rows) {
-                Ok(batches) => (batches, through),
-                Err(message) => {
-                    notes.with_db(|db| {
-                        ensure_page_sync(db, &page_id, &target.owner_id)?;
-                        mark_page(db, &page_id, Some(message))
-                    }).map_err(local)?;
-                    report.page_errors.push((page_id.clone(), message.into()));
-                    continue;
-                }
-            }
+        let Some((batches, through)) = page_batches(notes, target, &page_id, &state, legacy, report, &local)? else {
+            continue;
         };
         notes.with_db(|db| ensure_page_sync(db, &page_id, &target.owner_id)).map_err(local)?;
         // Send in requests of at most 50 updates and a few MB, advancing the
@@ -635,18 +647,9 @@ fn upload_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &Space
             })
             .map_err(local)?;
         let Some((sha256, mime, bytes)) = asset else { continue };
-        let answer = match cloud.presign(page_id, &sha256, &mime, bytes.len() as u64) {
-            Ok(answer) => answer,
-            Err(CallError::Server(503)) => {
-                report.assets_unavailable = true;
-                return Ok(());
-            }
-            Err(error) => return Err(error),
-        };
-        if answer.status == "upload" {
-            let Some(url) = answer.url.as_deref() else { return Err(CallError::Malformed) };
-            cloud.upload(url, &answer.headers, bytes)?;
-            cloud.commit(page_id, &sha256)?;
+        if !upload_image(cloud, page_id, &sha256, &mime, bytes)? {
+            report.assets_unavailable = true;
+            return Ok(());
         }
         notes
             .with_db(|db| {
@@ -656,6 +659,22 @@ fn upload_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &Space
             .map_err(local)?;
     }
     Ok(())
+}
+
+/// Put one image in the page owner's storage unless it is there already.
+/// `Ok(false)`: this Bridge Cloud stores no images.
+pub(crate) fn upload_image(cloud: &mut dyn PageCloud, page_id: &str, sha256: &str, mime: &str, bytes: Vec<u8>) -> Result<bool, CallError> {
+    let answer = match cloud.presign(page_id, sha256, mime, bytes.len() as u64) {
+        Ok(answer) => answer,
+        Err(CallError::Server(503)) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if answer.status == "upload" {
+        let Some(url) = answer.url.as_deref() else { return Err(CallError::Malformed) };
+        cloud.upload(url, &answer.headers, bytes)?;
+        cloud.commit(page_id, sha256)?;
+    }
+    Ok(true)
 }
 
 fn ext_for(mime: &str) -> Option<&'static str> {

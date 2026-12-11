@@ -84,16 +84,16 @@ impl PageCloud for FakeCloud {
             assert_eq!(update.update_id, doc::update_id(&bytes), "the id is the hash of the bytes");
             assert!(bytes.len() <= MAX_UPDATE_BYTES);
             if let Some(row) = room.rows.iter().find(|row| row.1 == update.update_id) {
-                results.push(PushedUpdate { update_id: update.update_id.clone(), seq: row.0 });
+                results.push(PushedUpdate { seq: row.0 });
                 continue;
             }
             room.head += 1;
             room.rows.push((room.head, update.update_id.clone(), bytes, update.hlc.clone(), update.actor.clone()));
-            results.push(PushedUpdate { update_id: update.update_id.clone(), seq: room.head });
+            results.push(PushedUpdate { seq: room.head });
         }
         let head = room.head;
         self.bump(owner_id, page_id, head);
-        Ok(PagePushAnswer { results, head_seq: head })
+        Ok(PagePushAnswer { results })
     }
 
     fn pull(&mut self, page_id: &str, after: u64) -> Result<PagePullAnswer, CallError> {
@@ -103,7 +103,6 @@ impl PageCloud for FakeCloud {
             if after < *upto {
                 return Ok(PagePullAnswer {
                     compacted: true,
-                    head_seq: room.head,
                     has_more: false,
                     updates: Vec::new(),
                     snapshot: Some(SnapshotAnswer { sha256: format!("{:x}", Sha256::digest(bytes)), upto_seq: *upto, last_actor: "person".into(), last_person_id: None, last_hlc: "0000000000001-000000-cloud".into() }),
@@ -117,7 +116,7 @@ impl PageCloud for FakeCloud {
             .take(3)
             .map(|row| PulledUpdate { seq: row.0, update_id: row.1.clone(), bytes: B64.encode(&row.2), hlc: row.3.clone(), person_id: None, actor: row.4.clone() })
             .collect();
-        Ok(PagePullAnswer { compacted: false, head_seq: room.head, has_more, updates, snapshot: None })
+        Ok(PagePullAnswer { compacted: false, has_more, updates, snapshot: None })
     }
 
     fn state(&mut self, page_id: &str, sha256: &str) -> Result<Vec<u8>, CallError> {

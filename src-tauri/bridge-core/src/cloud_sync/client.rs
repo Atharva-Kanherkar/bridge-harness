@@ -358,13 +358,11 @@ pub(crate) struct WireUpdate {
 pub(crate) struct PagePushAnswer {
     #[serde(default)]
     pub results: Vec<PushedUpdate>,
-    pub head_seq: u64,
 }
 
 /// Where one pushed update landed: a new seq, or the one it already had.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct PushedUpdate {
-    pub update_id: String,
     pub seq: u64,
 }
 
@@ -392,7 +390,6 @@ pub(crate) struct SnapshotAnswer {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct PagePullAnswer {
     pub compacted: bool,
-    pub head_seq: u64,
     #[serde(default)]
     pub has_more: bool,
     #[serde(default)]
