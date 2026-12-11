@@ -117,6 +117,16 @@ describe("artifact", () => {
     expect(await count("audit_events", "action = 'artifact.create' AND target_id = ?", artifact.id)).toBe(1);
     expect((await callJson(`/v1/artifacts/${artifact.id}`, { token: bob.token, device: bob.device })).status).toBe(404);
     expect((await callJson(`/v1/artifacts/art_${"x".repeat(24)}`, { token: bob.token, device: bob.device })).status).toBe(404);
+    // Another install finds a page's artifact by the page; a stranger and an unpublished page get 404.
+    const found = await callJson<{ artifact: ArtifactBody }>(`/v1/pages/${pageId}/artifact`, { token: alice.token, device: alice.device });
+    expect(found.status).toBe(200);
+    expect(found.body.artifact.id).toBe(artifact.id);
+    expect((await callJson(`/v1/pages/${pageId}/artifact`, { token: bob.token, device: bob.device })).status).toBe(404);
+    const { pageId: bare } = await sharedPage(alice).then(async ({ pageId: other, artifact: made }) => {
+      await callJson(`/v1/artifacts/${made.id}`, { method: "DELETE", token: alice.token, device: alice.device });
+      return { pageId: other };
+    });
+    expect((await callJson(`/v1/pages/${bare}/artifact`, { token: alice.token, device: alice.device })).status).toBe(404);
   });
 });
 

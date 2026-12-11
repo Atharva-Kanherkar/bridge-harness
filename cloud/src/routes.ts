@@ -4,6 +4,7 @@ import {
   ensureArtifactHandler,
   getArtifactHandler,
   getVersionHandler,
+  pageArtifactHandler,
   listVersionsHandler,
   nameVersionHandler,
   patchArtifactHandler,
@@ -652,6 +653,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/pages/:page_id/artifact",
     device: "registered",
     handle: ensureArtifactHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/artifact$/,
+    name: "/v1/pages/:page_id/artifact",
+    device: "registered",
+    handle: pageArtifactHandler,
   },
   {
     method: "GET",

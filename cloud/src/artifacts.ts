@@ -280,6 +280,18 @@ export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
   return json(winner === id ? 201 : 200, { artifact: await artifactView(ctx.env, access) });
 }
 
+/** GET /v1/pages/:id/artifact: the page's live artifact, for an install that did not publish it. 404 when none. */
+export async function pageArtifactHandler(ctx: Context): Promise<Response> {
+  const pageId = parsePageId(ctx.params[0]);
+  const existing = await primary(ctx.env)
+    .prepare("SELECT id FROM artifacts WHERE page_id = ? AND deleted_at IS NULL")
+    .bind(pageId)
+    .first<{ id: string }>();
+  if (!existing) throw notFound();
+  const access = await artifactAccess(ctx.env, ctx.caller.personId, existing.id, "viewer");
+  return json(200, { artifact: await artifactView(ctx.env, access) });
+}
+
 /** GET /v1/artifacts/:id */
 export async function getArtifactHandler(ctx: Context): Promise<Response> {
   const access = await artifactAccess(ctx.env, ctx.caller.personId, parseArtifactId(ctx.params[0]), "viewer");
