@@ -152,6 +152,10 @@ pub struct OpenCodeRuntime {
     shutting_down: Arc<AtomicBool>,
     stopped: bool,
     queue_metrics: crate::frame_queue::QueueMetrics,
+    /// An incognito chat (`crate::incognito`). OpenCode has no way to keep
+    /// nothing, so its session is deleted from OpenCode's store when the
+    /// process stops.
+    discard_on_stop: bool,
 }
 
 pub struct StartedOpenCode {
@@ -600,6 +604,7 @@ fn launch(
             shutting_down,
             stopped: false,
             queue_metrics,
+            discard_on_stop: crate::incognito::launch_is_incognito(request.session_id),
         },
         reader: ChannelReader::new(receiver),
         startup_messages,
@@ -2098,7 +2103,25 @@ impl AdapterRuntime for OpenCodeRuntime {
         crate::adapters::process_failure_context(&mut self.child, &self.stderr_tail)
     }
     fn stop(&mut self, _reason: ShutdownReason) {
+        if self.discard_on_stop && !self.stopped {
+            // The private server still runs: ask it to delete the session and
+            // everything under it before the process goes. A failure is
+            // logged; the session then stays in OpenCode's own store.
+            let path = delete_session_path(self.api, &self.session_id);
+            if let Err(error) = self.request(reqwest::Method::DELETE, &path, None, "delete the incognito session") {
+                eprintln!("[opencode] could not delete incognito session {}: {error}", self.session_id);
+            }
+        }
         self.terminate();
+    }
+}
+
+/// Where OpenCode deletes a session: `DELETE /session/{id}` on 1.x,
+/// `session.remove` at `/api/session/{id}` on 2.x.
+fn delete_session_path(api: ServerApi, session_id: &str) -> String {
+    match api {
+        ServerApi::V1 => format!("/session/{session_id}"),
+        ServerApi::V2 => format!("/api/session/{session_id}"),
     }
 }
 
@@ -2953,6 +2976,16 @@ fn auth_state_from_data_dir(dir: Option<PathBuf>) -> AuthState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_incognito_session_is_deleted_where_each_server_deletes_one() {
+        assert_eq!(delete_session_path(ServerApi::V1, "ses_1"), "/session/ses_1");
+        assert_eq!(delete_session_path(ServerApi::V2, "ses_1"), "/api/session/ses_1");
+        assert_eq!(
+            ServerApi::V1.url("http://127.0.0.1:9", &delete_session_path(ServerApi::V1, "ses_1"), "/work"),
+            "http://127.0.0.1:9/session/ses_1?directory=%2Fwork"
+        );
+    }
 
     fn session_tree_fixture() -> Value {
         serde_json::from_str(include_str!(
