@@ -124,19 +124,21 @@ Console (`/{org_id}/seats`, org owners and admins only):
 
 ## Unit Tests
 
-- `cloud/test/plans.test.ts`: S8 to S10.
+- `cloud/test/plans.test.ts`: S8 to S10, and S5 proration across months of
+  28, 30 and 31 days and a leap February.
 - `cloud/test/seat-csv.test.ts`: the CSV parser (quoting, BOM, CRLF, empty
   lines, header check, row and size caps) and price parsing.
-- `cloud/test/org-telemetry.test.ts`: schema pin; S2 to S7 in the store,
-  including proration across months of 28, 30 and 31 days and a leap
-  February, and a change that fails halfway leaving nothing changed.
+- `cloud/test/org-telemetry.test.ts`: the schema pin.
 - `cloud/admin/src/screens/SeatsScreen.test.tsx`: S20 to S24.
+- `cloud/admin/src/seatPlans.test.ts`: the console's plans, harnesses,
+  billing sources and CSV header match the Worker's.
 - `cloud/admin/src/Console.test.tsx`: S25.
 
 ## Integration Tests
 
 - `cloud/test/seats.test.ts` through the Worker with each role's token:
-  - S11 to S19;
+  - S11 to S19, with S2 to S7 read back through the routes, and a change
+    that fails halfway inside the store leaving nothing changed;
   - the five acceptance criteria of #1431;
   - audit rows.
 

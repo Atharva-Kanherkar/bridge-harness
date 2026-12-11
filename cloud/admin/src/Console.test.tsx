@@ -70,6 +70,26 @@ describe("console shell", () => {
     expect(cloud.count("GET /v1/organizations/org_1/policy")).toBe(0);
   });
 
+  it("keeps Seats from team admins and members, and sends them home from its route", async () => {
+    const teamAdmin = usageCloud(
+      cloudWith([org("org_1", "Acme", "member"), { id: "own_t", kind: "team", name: "Platform", org_id: "org_1", role: "team_admin" }]),
+    );
+    const member = usageCloud(
+      new FakeCloud().on("GET /v1/me", { person: { ...person, managed_org_id: "org_1" }, owners: [org("org_1", "Acme", "member")] }),
+    );
+    for (const [cloud, home] of [
+      [teamAdmin, "/org_1/overview"],
+      [member, "/org_1/me"],
+    ] as const) {
+      window.history.replaceState(null, "", "/org_1/seats");
+      const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
+      expect(window.location.pathname).toBe(home);
+      expect(navLabels(host)).not.toContain("Seats");
+      expect(cloud.count("GET /v1/organizations/org_1/seats")).toBe(0);
+      await cleanup();
+    }
+  });
+
   it("opens the People list and a person's page for those who run the organization's telemetry", async () => {
     window.history.replaceState(null, "", "/org_1/people");
     const cloud = cloudWith([org("org_1", "Acme", "org_admin")])
@@ -195,6 +215,7 @@ describe("console shell", () => {
       "My usage",
       "Teams",
       "Members",
+      "Seats",
       "Sign-in and directory",
       "Policy",
       "Rules",
