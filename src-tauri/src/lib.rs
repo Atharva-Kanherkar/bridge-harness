@@ -1470,6 +1470,15 @@ async fn get_app_state(state: State<'_, Arc<BridgeCore>>) -> Result<BridgeState,
 }
 
 #[tauri::command]
+async fn get_app_state_delta(
+    since: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::app_state_delta::AppStateDelta, BridgeError> {
+    let core = state.inner().clone();
+    blocking("State read", move || api::get_app_state_delta(&core, since.as_deref())).await
+}
+
+#[tauri::command]
 async fn get_session(
     session_id: String,
     state: State<'_, Arc<BridgeCore>>,
@@ -5092,6 +5101,7 @@ pub fn run() -> i32 {
             save_review_job_settings,
             get_state,
             get_app_state,
+            get_app_state_delta,
             get_session,
             list_sessions,
             get_session_forest,

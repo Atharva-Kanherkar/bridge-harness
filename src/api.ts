@@ -1,4 +1,5 @@
 import { errorMessage } from "./errors";
+import { createAppStateReader } from "./appStateDelta";
 import { mockDefaultsView, mockSaveDefaults, mockResolveSettings, mockSessionSettings } from "./chatDefaultsMock";
 import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./chatToolsMock";
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
@@ -266,6 +267,14 @@ function call<M extends BridgeMethod>(
     return result;
   }) as Promise<BridgeMethodResults[M]>;
 }
+
+/** The app state, read as changes since the last document this window holds:
+ *  a state read follows every `state-changed`, and most change one chat. */
+const readAppState = createAppStateReader(
+  since => call("state/get_app_state_delta", since ? { since } : {}),
+  () => call("state/get_app_state"),
+  isMissingMethod,
+);
 
 /** A prewarm answer, with `unsupported` set when the host has no such method. */
 export type PrewarmChatAnswer = PrewarmChatResult & { unsupported?: true };
@@ -3339,7 +3348,7 @@ export const bridgeApi = {
   },
   // The app's own read: no background runs (connector polls, suggestions,
   // briefings, workflows). `state/get_state` still answers other clients with them.
-  state: (): Promise<BridgeState> => hasBackend() ? call("state/get_app_state") : Promise.resolve(snapshot()),
+  state: (): Promise<BridgeState> => hasBackend() ? readAppState() : Promise.resolve(snapshot()),
   /** Fetch one session by id on demand, including background runs omitted from `state()`. */
   getSession: (sessionId: string): Promise<WireSession | null> => hasBackend()
     ? call("sessions/get_session", { sessionId }).then(result => result.session ?? null)

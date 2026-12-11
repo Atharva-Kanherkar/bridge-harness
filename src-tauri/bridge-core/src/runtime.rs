@@ -595,6 +595,8 @@ pub struct BridgeCore {
         Mutex<HashMap<String, crate::external_import::DiscoveryResult>>,
     /// A background import is running in this process. One at a time.
     pub import_job_running: std::sync::atomic::AtomicBool,
+    /// The last few app state revisions clients may read a change against.
+    pub app_state_revisions: crate::app_state_delta::AppStateRevisions,
     /// This core gave up its data directory (its host shut down). Background
     /// loops that act on durable rows stop at their next pass, so a stopped
     /// core that outlives its host in one process (a test, a host restart)
@@ -936,6 +938,7 @@ impl BridgeCore {
             workspace_operations: Mutex::new(HashMap::new()),
             external_import_discoveries: Mutex::new(HashMap::new()),
             import_job_running: std::sync::atomic::AtomicBool::new(false),
+            app_state_revisions: crate::app_state_delta::AppStateRevisions::default(),
             retired: std::sync::atomic::AtomicBool::new(false),
             limit_recovery_wake: (Mutex::new(0), std::sync::Condvar::new()),
             external_import_previews: Mutex::new(HashMap::new()),
@@ -1156,6 +1159,7 @@ impl BridgeCore {
             workspace_operations: Mutex::new(HashMap::new()),
             external_import_discoveries: Mutex::new(HashMap::new()),
             import_job_running: std::sync::atomic::AtomicBool::new(false),
+            app_state_revisions: crate::app_state_delta::AppStateRevisions::default(),
             retired: std::sync::atomic::AtomicBool::new(false),
             limit_recovery_wake: (Mutex::new(0), std::sync::Condvar::new()),
             external_import_previews: Mutex::new(HashMap::new()),

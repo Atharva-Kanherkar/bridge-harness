@@ -44,6 +44,13 @@
       "resultSchema": "bridge-state.json"
     },
     {
+      "command": "get_app_state_delta",
+      "domain": "state",
+      "method": "state/get_app_state_delta",
+      "paramsSchema": "get-app-state-delta-params.json",
+      "resultSchema": "app-state-delta.json"
+    },
+    {
       "command": "add_project",
       "domain": "projects",
       "method": "projects/add_project",
@@ -3378,7 +3385,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 98
+    "minor": 99
   },
   "reserved": {
     "cancel": "$/cancel",

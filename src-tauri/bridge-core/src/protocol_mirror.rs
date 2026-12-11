@@ -1358,6 +1358,32 @@ fn the_session_forest_snapshot_mirrors_core() {
 }
 
 #[test]
+fn app_state_delta_mirrors_core() {
+    let state = model::BridgeState {
+        projects: Vec::new(),
+        workspaces: Vec::new(),
+        sessions: vec![populated_session()],
+        events: Vec::new(),
+    };
+    let revisions = crate::app_state_delta::AppStateRevisions::default();
+    let whole = revisions.answer(state.clone(), None).unwrap();
+    assert_mirrors::<wire::AppStateDelta>(&whole);
+    let mut changed = state;
+    changed.sessions[0].title = Some("renamed".into());
+    changed.events.push(model::BridgeEvent {
+        id: 7,
+        source: "core".into(),
+        kind: "session.started".into(),
+        entity_id: "s".into(),
+        body: "{}".into(),
+        created_at: "2026-12-11T00:00:00Z".into(),
+    });
+    let change = revisions.answer(changed, Some(&whole.revision)).unwrap();
+    assert!(change.full.is_none() && change.events.is_some());
+    assert_mirrors::<wire::AppStateDelta>(&change);
+}
+
+#[test]
 fn result_payloads_mirror_core() {
     assert_mirrors::<wire::HealthResult>(&crate::api::Health {
         ok: true,

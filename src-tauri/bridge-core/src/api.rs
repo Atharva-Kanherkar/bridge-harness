@@ -117,6 +117,16 @@ pub fn get_app_state(core: &Arc<BridgeCore>) -> Result<BridgeState, BridgeError>
     core.state_snapshot()
 }
 
+/// [`get_app_state`]'s document as a change since `since`, a revision this
+/// client already holds ([`crate::app_state_delta`]).
+pub fn get_app_state_delta(
+    core: &Arc<BridgeCore>,
+    since: Option<&str>,
+) -> Result<crate::app_state_delta::AppStateDelta, BridgeError> {
+    let state = core.state_snapshot()?;
+    core.app_state_revisions.answer(state, since)
+}
+
 /// Fetch one session by id, including background runs omitted from
 /// [`get_app_state`].
 pub fn get_session(
