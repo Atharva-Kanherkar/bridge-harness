@@ -313,7 +313,7 @@ describe("the seat ledger", () => {
     expect(await count("audit_events", "action = 'seat.import' AND org_id = ?", org.id)).toBe(0);
 
     const fixed = [HEADER, "ada@acme.test,claude,max20x,200,company_card,PO-1,2026-11-01,Grace,", `bo@acme.test,cursor,"other:Cursor Business",40,reimbursed,,,,"Team, design"`].join("\n");
-    const imported = await importCsv(org, `﻿${fixed}\n`, false);
+    const imported = await importCsv(org, `\uFEFF${fixed}\n`, false);
     expect(imported.status).toBe(201);
     expect(imported.body.imported).toBe(2);
     const open = await list(org);

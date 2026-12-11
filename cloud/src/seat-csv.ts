@@ -146,7 +146,7 @@ export function checkSeatFields(raw: SeatFieldsInput, today: string): { fields: 
  * skipped. Null when a quote is left open or a quoted field runs into text.
  */
 export function parseCsv(text: string): string[][] | null {
-  const source = text.startsWith("﻿") ? text.slice(1) : text;
+  const source = text.startsWith("\uFEFF") ? text.slice(1) : text;
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";

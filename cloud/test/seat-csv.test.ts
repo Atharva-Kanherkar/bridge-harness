@@ -7,7 +7,7 @@ const HEADER = "email,harness,plan,monthly_usd,billing_source,payment_ref,starte
 
 describe("parseCsv", () => {
   it("reads RFC 4180 quoting, CRLF and LF, a BOM, and skips blank lines", () => {
-    expect(parseCsv('﻿a,b\r\n"x, y","say ""hi"""\n\n"multi\nline",\r\n')).toEqual([
+    expect(parseCsv('\uFEFFa,b\r\n"x, y","say ""hi"""\n\n"multi\nline",\r\n')).toEqual([
       ["a", "b"],
       ["x, y", 'say "hi"'],
       ["multi\nline", ""],
@@ -99,7 +99,7 @@ describe("readSeatCsv", () => {
     const many = `${HEADER}\n${"a@acme.test,claude,pro,20,company_card,,,,\n".repeat(2001)}`;
     expect(readSeatCsv(many)).toEqual({ reason: "At most 2000 seats a file." });
     expect(readSeatCsv(`${HEADER}\n"open,claude\n`)).toEqual({ reason: "The file is not valid CSV: a quoted field is not closed." });
-    expect("rows" in readSeatCsv(`﻿${HEADER.toUpperCase()}\r\na@acme.test,claude,pro,20,company_card,,,,\r\n`)).toBe(true);
+    expect("rows" in readSeatCsv(`\uFEFF${HEADER.toUpperCase()}\r\na@acme.test,claude,pro,20,company_card,,,,\r\n`)).toBe(true);
   });
 });
 
@@ -118,7 +118,11 @@ function random(seed: number) {
 }
 
 // The characters that matter to CSV, and a few that do not.
-const ALPHABET = ["a", "Z", "1", " ", ",", '"', "\r", "\n", "﻿", "'", "=", "é", "😀", "\t"];
+const ALPHABET = ["a", "Z", "1", " ", ",", '"', "\r", "\n", "\uFEFF", "'", "=", "é", "😀", "\t"];
+
+/** Whether a cell has to be quoted to read back as itself. */
+const needsQuotes = (cell: string, row: string[], index: number) =>
+  /[",\r\n]/.test(cell) || cell.startsWith("\uFEFF") || (row.length === 1 && cell === "") || (index === 0 && cell.startsWith('"'));
 
 describe("parseCsv on random input", () => {
   it("reads back any table it is given, however it is quoted and whatever ends its lines", () => {
@@ -128,11 +132,9 @@ describe("parseCsv on random input", () => {
       const table = Array.from({ length: 1 + r.int(6) }, () =>
         Array.from({ length: width }, () => Array.from({ length: r.int(8) }, () => r.pick(ALPHABET)).join("")),
       );
-      const needsQuotes = (cell: string, row: string[], index: number) =>
-        /[",\r\n]/.test(cell) || cell.startsWith("﻿") || (row.length === 1 && cell === "") || (index === 0 && cell.startsWith('"'));
       const end = r.next() < 0.5 ? "\r\n" : "\n";
       const text =
-        (r.next() < 0.3 ? "﻿" : "") +
+        (r.next() < 0.3 ? "\uFEFF" : "") +
         table
           .map((row) =>
             row

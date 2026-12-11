@@ -1003,7 +1003,7 @@ async function main() {
         `dee@acme.test,cursor,other:Cursor Business,19.999,company_card,,${today},,`,
       ].join('\r\n');
       const GOOD_CSV = [BAD_CSV.split('\r\n')[0], BAD_CSV.split('\r\n')[1], `dee@acme.test,cursor,other:Cursor Business,40,reimbursed,,${today},,"Design, contract"`].join('\r\n');
-      const csvFile = (text) => ({ name: 'seats.csv', mimeType: 'text/csv', buffer: Buffer.from(`﻿${text}\r\n`) });
+      const csvFile = (text) => ({ name: 'seats.csv', mimeType: 'text/csv', buffer: Buffer.from(`\uFEFF${text}\r\n`) });
 
       {
         const { context, page } = await open('light');
