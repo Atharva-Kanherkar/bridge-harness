@@ -38,6 +38,8 @@ import { asWireKind, readWireKind } from "./transcript/wire";
 import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { AutoPlanProposal, AutoRunActionResult } from "./types";
+import type { Artifact, ArtifactList, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, PublishArtifactResult } from "./types";
+import { mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockRestoreArtifactVersion, mockUnpublishArtifact } from "./artifactsMock";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
 import type { ApiKeysSnapshot, ChatApiKey, SaveApiKeyParams, SavedApiKey } from "./types";
@@ -4151,6 +4153,43 @@ export const bridgeApi = {
   saveNotesSettings: async (params: SaveNotesSettingsParams): Promise<NotesSettings> => {
     if (hasBackend()) return call("notes/save_notes_settings", params);
     return mockSaveNotesSettings(params);
+  },
+  // Published pages (docs/artifacts.md A2). Signed out or without Bridge
+  // Cloud, these answer a plain-words error; the page list answers none.
+  publishArtifact: async (params: { pageId: string; name?: string | null }): Promise<PublishArtifactResult> => {
+    if (hasBackend()) return call("artifacts/publish_artifact", { pageId: params.pageId, name: params.name ?? null });
+    const page = mockReadPage(params.pageId);
+    return mockPublishArtifact(params, page.markdown, page.note.title ?? "");
+  },
+  pageArtifact: async (pageId: string): Promise<Artifact | null> => {
+    const list: ArtifactList = hasBackend() ? await call("artifacts/list_artifacts", { filter: "page", pageId }) : mockListPageArtifacts(pageId);
+    return list.artifacts[0] ?? null;
+  },
+  listArtifactVersions: async (artifactId: string): Promise<ArtifactVersionList> => {
+    if (hasBackend()) return call("artifacts/list_artifact_versions", { artifactId });
+    return mockListArtifactVersions(artifactId);
+  },
+  nameArtifactVersion: async (artifactId: string, hash: string, name: string | null): Promise<ArtifactVersion> => {
+    if (hasBackend()) return call("artifacts/name_artifact_version", { artifactId, hash, name });
+    return mockNameArtifactVersion(artifactId, hash, name);
+  },
+  deleteArtifactVersion: async (artifactId: string, hash: string): Promise<void> => {
+    if (hasBackend()) { await call("artifacts/delete_artifact_version", { artifactId, hash }); return; }
+    mockDeleteArtifactVersion(artifactId, hash);
+  },
+  restoreArtifactVersion: async (artifactId: string, hash: string): Promise<Artifact> => {
+    if (hasBackend()) return call("artifacts/restore_artifact_version", { artifactId, hash });
+    const { artifact, words } = mockRestoreArtifactVersion(artifactId, hash);
+    mockEditPage({ id: artifact.pageId, text: words });
+    return artifact;
+  },
+  unpublishArtifact: async (artifactId: string): Promise<Artifact> => {
+    if (hasBackend()) return call("artifacts/unpublish_artifact", { artifactId });
+    return mockUnpublishArtifact(artifactId);
+  },
+  onArtifactsChanged: async (handler: (payload: ArtifactsChangedPayload) => void): Promise<UnlistenFn> => {
+    if (hasBackend()) return subscribe<ArtifactsChangedPayload>("artifacts/changed", handler);
+    return () => {};
   },
   onNotesPageChanged: async (handler: (payload: NotePageChangedPayload) => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe<NotePageChangedPayload>("notes/page_changed", handler);

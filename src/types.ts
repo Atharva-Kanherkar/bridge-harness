@@ -283,8 +283,8 @@ export type {
 } from "./protocol/generated/protocol";
 
 // Artifacts: notes pages shared with people, teams, an organization or the web
-// (docs/artifacts.md). Every `artifacts/*` method answers code 3100
-// `artifact_not_available` until its slice lands.
+// (docs/artifacts.md). Publishing and versions work; sharing, links and
+// duplicating answer code 3100 `artifact_not_available` until their slice lands.
 export type {
   Artifact,
   ArtifactChangeReason,
