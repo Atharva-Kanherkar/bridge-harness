@@ -45,6 +45,7 @@ methods![
     // state — the aggregate application snapshot
     (GetState, "state", "get_state"),
     (GetAppState, "state", "get_app_state"),
+    (GetAppStateDelta, "state", "get_app_state_delta"),
     // projects
     (AddProject, "projects", "add_project"),
     // external harness import

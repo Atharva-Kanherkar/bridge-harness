@@ -393,28 +393,39 @@ pub fn purge_background(db: &crate::runtime::DbLock, rules: &Rules) -> Result<Pu
 }
 
 /// Each doomed run and its imported subagents, however deep, by run.
+///
+/// Walked here rather than in a recursive query: imported subagents are few,
+/// and the recursive query over tens of thousands of runs held Bridge's
+/// database for 79 seconds on a real history.
 fn families_of(db: &Connection, doomed: &[String]) -> Result<HashMap<String, Vec<String>>, BridgeError> {
-    db.execute_batch("CREATE TEMP TABLE IF NOT EXISTS import_doomed(id TEXT PRIMARY KEY); DELETE FROM temp.import_doomed;")?;
-    {
-        let mut insert = db.prepare("INSERT OR IGNORE INTO temp.import_doomed(id) VALUES(?1)")?;
-        for id in doomed {
-            insert.execute(params![id])?;
-        }
-    }
+    let mut children: HashMap<String, Vec<String>> = HashMap::new();
     let mut statement = db.prepare(
-        "WITH RECURSIVE tree(root, id) AS (
-             SELECT id, id FROM temp.import_doomed
-             UNION SELECT tree.root, s.id FROM sessions s JOIN tree ON s.parent_session_id = tree.id WHERE s.kind='imported'
-         )
-         SELECT root, id FROM tree",
+        "SELECT id, parent_session_id FROM sessions WHERE kind='imported' AND parent_session_id IS NOT NULL",
     )?;
-    let mut out: HashMap<String, Vec<String>> = HashMap::new();
     for row in statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
-        let (root, id) = row?;
-        out.entry(root).or_default().push(id);
+        let (id, parent) = row?;
+        children.entry(parent).or_default().push(id);
     }
-    drop(statement);
-    db.execute_batch("DELETE FROM temp.import_doomed;")?;
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    for root in doomed {
+        if out.contains_key(root) {
+            continue;
+        }
+        let mut family = vec![root.clone()];
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::from([root.as_str()]);
+        let mut next = 0;
+        while next < family.len() {
+            if let Some(kids) = children.get(&family[next]) {
+                for kid in kids {
+                    if seen.insert(kid.as_str()) {
+                        family.push(kid.clone());
+                    }
+                }
+            }
+            next += 1;
+        }
+        out.insert(root.clone(), family);
+    }
     Ok(out)
 }
 

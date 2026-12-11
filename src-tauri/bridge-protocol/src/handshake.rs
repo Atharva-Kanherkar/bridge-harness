@@ -476,10 +476,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// optional `signedInAs` on `SharedCapabilities` and `AccountCapabilities`, and
 /// optional `account` on `UsageLedgerRow`. Additive: a 1.97 client still pairs
 /// and ignores the fields; a 1.97 daemon refuses a 1.98 client.
+/// **1.99 reads the app state as a delta**: `state/get_app_state_delta` sends
+/// only the sessions that changed since a revision the client already holds.
+/// Additive: a 1.98 client still pairs and reads `state/get_app_state`; a
+/// 1.98 daemon refuses a 1.99 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: ACCOUNT_SIGN_IN_IDENTITY_MINOR,
+    minor: APP_STATE_DELTA_MINOR,
 };
+
+/// The first minor with `state/get_app_state_delta`.
+pub const APP_STATE_DELTA_MINOR: u32 = 99;
 
 /// The first minor carrying account sign-in identity and per-turn ledger account ids.
 pub const ACCOUNT_SIGN_IN_IDENTITY_MINOR: u32 = 98;
@@ -1673,8 +1680,18 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: ARTIFACTS_MINOR };
         let identity = ProtocolVersion { major: 1, minor: ACCOUNT_SIGN_IN_IDENTITY_MINOR };
         assert_eq!(ACCOUNT_SIGN_IN_IDENTITY_MINOR, ARTIFACTS_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, identity);
+        assert!(PROTOCOL_VERSION.accepts(identity));
         assert!(identity.accepts(before), "a 1.97 client ignores signedInAs and usage account");
         assert!(!before.accepts(identity), "a 1.98 client reads signedInAs and usage account");
+    }
+
+    #[test]
+    fn app_state_delta_is_additive_over_1_98() {
+        let before = ProtocolVersion { major: 1, minor: ACCOUNT_SIGN_IN_IDENTITY_MINOR };
+        let delta = ProtocolVersion { major: 1, minor: APP_STATE_DELTA_MINOR };
+        assert_eq!(APP_STATE_DELTA_MINOR, ACCOUNT_SIGN_IN_IDENTITY_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, delta);
+        assert!(delta.accepts(before), "a 1.98 client still reads state/get_app_state");
+        assert!(!before.accepts(delta), "a 1.99 client reads state/get_app_state_delta");
     }
 }
