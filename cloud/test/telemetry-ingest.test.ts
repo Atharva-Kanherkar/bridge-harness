@@ -665,14 +665,13 @@ describe("GET /v1/organizations/:org_id/telemetry/...", () => {
     ]);
   });
 
-  it("is the organization admins' alone: everyone else gets 404", async () => {
+  it("is closed to anyone outside the organization", async () => {
+    // Team admins and members get their own views: telemetry-access.test.ts.
     const org = await seeded();
     const other = await organization();
     const paths = ["overview", "people", `people/${org.member.sub}`, "sessions", "sessions/s_m1", "teams", "repositories"];
     for (const path of paths) {
-      for (const who of [org.member, org.teamAdmin, other.owner]) {
-        expect((await read(org, who, path)).status, `${path}`).toBe(404);
-      }
+      expect((await read(org, other.owner, path)).status, path).toBe(404);
       expect((await read(org, org.owner, path)).status, path).toBe(200);
     }
   });

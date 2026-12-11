@@ -8,6 +8,7 @@ import type { Api, Me, Role } from "./api";
 import { CreateOrganizationPage, NewOrganizationDialog } from "./CreateOrganization";
 import { navigate, usePath } from "./router";
 import { AuditScreen } from "./screens/AuditScreen";
+import { MyUsageScreen } from "./screens/MyUsageScreen";
 import { PeopleScreen } from "./screens/PeopleScreen";
 import { PolicyScreen } from "./screens/PolicyScreen";
 import { RulesScreen } from "./screens/RulesScreen";
@@ -16,13 +17,14 @@ import { SignInScreen } from "./screens/SignInScreen";
 import { TeamsScreen } from "./screens/TeamsScreen";
 import { Notice } from "./ui";
 
-/** An organization this person administers. */
+/** An organization this person can open here. */
 export interface OrgView {
   /** The organization's id. */
   id: string;
   /** Its own owner, which holds its members and rules. */
   ownerId: string;
   name: string;
+  /** Their role in the organization itself (a team admin is a `member` here). */
   role: Role;
 }
 
@@ -38,28 +40,55 @@ export interface ScreenProps {
   reload: () => Promise<void>;
 }
 
+/**
+ * Every screen, and who it is for. The nav shows only what the person can use
+ * (#1428): the agent screens to anyone the organization records or who admins
+ * a team in it, the rest to org owners and admins.
+ */
 export const SCREENS = [
-  { slug: "teams", label: "Teams", Screen: TeamsScreen },
-  { slug: "people", label: "People", Screen: PeopleScreen },
-  { slug: "sign-in", label: "Sign-in and directory", Screen: SignInScreen },
-  { slug: "policy", label: "Policy", Screen: PolicyScreen },
-  { slug: "rules", label: "Rules", Screen: RulesScreen },
-  { slug: "audit", label: "Audit log", Screen: AuditScreen },
-  { slug: "settings", label: "Settings", Screen: SettingsScreen },
+  { slug: "me", label: "My usage", Screen: MyUsageScreen, admin: false },
+  { slug: "teams", label: "Teams", Screen: TeamsScreen, admin: true },
+  { slug: "people", label: "People", Screen: PeopleScreen, admin: true },
+  { slug: "sign-in", label: "Sign-in and directory", Screen: SignInScreen, admin: true },
+  { slug: "policy", label: "Policy", Screen: PolicyScreen, admin: true },
+  { slug: "rules", label: "Rules", Screen: RulesScreen, admin: true },
+  { slug: "audit", label: "Audit log", Screen: AuditScreen, admin: true },
+  { slug: "settings", label: "Settings", Screen: SettingsScreen, admin: true },
 ] as const;
 
-/** The organizations whose org owner or org admin this person is. */
-export function adminOrgs(me: Me): OrgView[] {
+type ScreenEntry = (typeof SCREENS)[number];
+
+const isAdminRole = (role: Role) => role === "org_owner" || role === "org_admin";
+
+/** The screens `org` offers this person. */
+export function screensFor(org: OrgView): readonly ScreenEntry[] {
+  return SCREENS.filter((screen) => isAdminRole(org.role) || !screen.admin);
+}
+
+/** Where opening `org` lands: Teams for its org owners and admins, My usage for everyone else. */
+export const homeOf = (org: OrgView) => (isAdminRole(org.role) ? "teams" : "me");
+
+/**
+ * The organizations this person can open: the ones they run, the one that
+ * manages them, and any where they admin a team. A guest's organizations are
+ * not among them.
+ */
+export function consoleOrgs(me: Me): OrgView[] {
   return me.owners
-    .filter((owner) => owner.kind === "org" && owner.org_id && (owner.role === "org_owner" || owner.role === "org_admin"))
+    .filter((owner) => owner.kind === "org" && owner.org_id)
+    .filter(
+      (owner) =>
+        isAdminRole(owner.role) ||
+        me.person.managed_org_id === owner.org_id ||
+        me.owners.some((team) => team.kind === "team" && team.org_id === owner.org_id && team.role === "team_admin"),
+    )
     .map((owner) => ({ id: owner.org_id ?? "", ownerId: owner.id, name: owner.name, role: owner.role }));
 }
 
-/** Organizations this person belongs to without being able to run them here. */
+/** Organizations this person belongs to without anything to open here. */
 export function memberOrgNames(me: Me): string[] {
-  return me.owners
-    .filter((owner) => owner.kind === "org" && owner.role !== "org_owner" && owner.role !== "org_admin")
-    .map((owner) => owner.name);
+  const open = new Set(consoleOrgs(me).map((org) => org.id));
+  return me.owners.filter((owner) => owner.kind === "org" && !open.has(owner.org_id ?? "")).map((owner) => owner.name);
 }
 
 function Header({
@@ -83,7 +112,7 @@ function Header({
           label="Organization"
           value={org.id}
           options={orgs.map((item) => ({ value: item.id, label: item.name }))}
-          onChange={(id) => navigate(`/${id}/teams`)}
+          onChange={(id) => navigate(`/${id}`)}
           size="sm"
           className="w-56"
         />
@@ -154,16 +183,19 @@ export function Console({
     [reload],
   );
 
-  const orgs = useMemo(() => (me ? adminOrgs(me) : []), [me]);
+  const orgs = useMemo(() => (me ? consoleOrgs(me) : []), [me]);
   const [, orgId = "", slug = ""] = path.split("/");
   const org = orgs.find((item) => item.id === orgId);
-  const screen = SCREENS.find((item) => item.slug === slug);
+  const screen = org ? screensFor(org).find((item) => item.slug === slug) : undefined;
 
   useEffect(() => {
     const first = orgs[0];
     if (!first || (org && screen)) return;
-    navigate(`/${(org ?? first).id}/${screen?.slug ?? "teams"}`, true);
-  }, [orgs, org, screen]);
+    const target = org ?? first;
+    // A screen this person may not use, or none: their organization's home.
+    const known = screensFor(target).some((item) => item.slug === slug);
+    navigate(`/${target.id}/${org && known ? slug : homeOf(target)}`, true);
+  }, [orgs, org, screen, slug]);
 
   if (error) {
     return (
@@ -206,7 +238,7 @@ export function Console({
       ) : null}
       <nav aria-label="Console" className="border-b border-border px-6">
         <ul className="flex flex-wrap gap-1 py-2">
-          {SCREENS.map((item) => {
+          {screensFor(org).map((item) => {
             const href = `/${org.id}/${item.slug}`;
             const current = item.slug === screen.slug;
             return (

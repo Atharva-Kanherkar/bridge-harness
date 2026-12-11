@@ -8245,6 +8245,7 @@ export interface TeamTelemetryStatus {
   lastError?: string | null;
   lastUploadAt?: string | null;
   level: number;
+  myUsageUrl?: string | null;
   pending: number;
   scope: TeamTelemetryScope;
 }

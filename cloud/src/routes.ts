@@ -58,6 +58,7 @@ import type { ChangeResult, Page } from "./owner-store";
 import { policyRefusal } from "./policy";
 import { ingestTelemetryHandler } from "./telemetry-ingest";
 import {
+  telemetryAccessHandler,
   telemetryOverviewHandler,
   telemetryPeopleHandler,
   telemetryPersonHandler,
@@ -417,6 +418,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/admin_portal",
     device: "registered",
     handle: adminPortalHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/access$/,
+    name: "/v1/organizations/:org_id/telemetry/access",
+    device: "registered",
+    handle: telemetryAccessHandler,
   },
   {
     method: "GET",

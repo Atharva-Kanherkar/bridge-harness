@@ -40,6 +40,18 @@ fn config_prefers_the_run_time_value_and_defaults_to_staging_only_in_debug() {
 }
 
 #[test]
+fn the_console_is_the_override_or_the_known_api_s_own() {
+    let console = |api: &str, env: Option<&str>| Config::parse(api).unwrap().console_from(env);
+    assert_eq!(console("https://bridge-cloud.agentclash.dev", None), Some("https://bridge-admin.agentclash.dev".into()));
+    assert_eq!(console("https://bridge-cloud-staging.agentclash.dev", None), Some("https://bridge-admin-staging.agentclash.dev".into()));
+    assert_eq!(console("https://cloud.example", None), None, "an unknown API has no known console");
+    assert_eq!(console("https://cloud.example", Some("https://admin.example/")), Some("https://admin.example".into()));
+    assert_eq!(console("https://bridge-cloud.agentclash.dev", Some("  ")), Some("https://bridge-admin.agentclash.dev".into()));
+    assert_eq!(console("https://bridge-cloud.agentclash.dev", Some("http://admin.example")), None, "a bad override is no console");
+    assert_eq!(console("https://bridge-cloud.agentclash.dev", Some("https://admin.example/me?x=1")), None);
+}
+
+#[test]
 fn migration_114_creates_the_sync_tables_with_no_token_columns() {
     let db = db();
     let columns = |table: &str| -> Vec<String> {

@@ -618,11 +618,22 @@ pub fn telemetry_status(core: &BridgeCore) -> Result<wire::TeamTelemetryStatus, 
         let Some(person) = crate::bridge_account::stored_user(db)? else { return Ok((EffectiveTelemetry::off(), 0, None)) };
         Ok((effective_telemetry_in(db)?, outbox::pending(db, &person.id)?, outbox::state(db, &person.id)?))
     })?;
+    let console = Config::resolve().and_then(|config| config.console_origin());
     Ok(wire::TeamTelemetryStatus {
         level: telemetry.level,
+        my_usage_url: my_usage_url(console.as_deref(), &telemetry),
         scope: wire::TeamTelemetryScope { repositories: telemetry.repositories },
         pending,
         last_upload_at: state.as_ref().and_then(|state| state.last_upload_at.clone()),
         last_error: state.and_then(|state| state.last_error),
     })
+}
+
+/// The console's My usage page in the organization that records the person:
+/// none when nothing is recorded or the console is unknown. Organization ids
+/// are `org_` and hex; anything else makes no link rather than a strange one.
+pub(crate) fn my_usage_url(console: Option<&str>, telemetry: &EffectiveTelemetry) -> Option<String> {
+    let console = console?;
+    let org_id = telemetry.org_id.as_deref().filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))?;
+    (telemetry.level > crate::cloud_sync::policy::TELEMETRY_OFF).then(|| format!("{}/{org_id}/me", console.trim_end_matches('/')))
 }

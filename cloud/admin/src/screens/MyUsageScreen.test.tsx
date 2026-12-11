@@ -1,0 +1,110 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from "vitest";
+import type { TelemetryAccess, UsageTotals } from "../api";
+import { apiFor, cleanup, FakeCloud, noReload, refusal, render } from "../test/harness";
+import { formatCost, MyUsageScreen, NOT_MEASURED, tokenTotal } from "./MyUsageScreen";
+
+const MEMBER = { id: "org_1", ownerId: "own_org1", name: "Acme", role: "member" as const };
+
+function totals(overrides: Partial<UsageTotals> = {}): UsageTotals {
+  return {
+    sessions: 3,
+    turns: 12,
+    tokens: { uncached_input: 1000, cache_read: null, cache_write: null, output: 500, reasoning: null },
+    cost: { reported_microusd: null, estimated_microusd: 2_500_000 },
+    unpriced_turns: 0,
+    active_minutes: 40,
+    ...overrides,
+  };
+}
+
+const access = (totalsVisibility: TelemetryAccess["totals"]): TelemetryAccess => ({
+  scope: "self",
+  content: false,
+  totals: totalsVisibility,
+  self_id: "p_ada",
+});
+
+function usage(own: UsageTotals = totals(), days = [{ day: "2026-12-09", ...totals() }]) {
+  return {
+    from: "2026-11-10",
+    to: "2026-12-09",
+    person: { id: "p_ada", name: "Ada", email: "ada@acme.test" },
+    totals: own,
+    by_day: days,
+    by_harness: days.length > 0 ? [{ harness: "claude", ...own }] : [],
+    quota: [],
+  };
+}
+
+function cloud(visibility: TelemetryAccess["totals"], own = usage()) {
+  return new FakeCloud()
+    .on("GET /v1/organizations/org_1/telemetry/access", access(visibility))
+    .on("GET /v1/organizations/org_1/telemetry/people/p_ada", own)
+    .on("GET /v1/organizations/org_1/telemetry/teams", {
+      teams: [{ team_id: "t_a", name: "Platform", ...totals({ sessions: 9 }) }],
+      next_cursor: null,
+    })
+    .on("GET /v1/organizations/org_1/telemetry/overview", { totals: totals({ sessions: 40 }), people_reporting: 6 });
+}
+
+const asked = (fake: FakeCloud) => fake.sent.map((sent) => sent.path.split("?")[0]);
+
+afterEach(cleanup);
+
+describe("my usage", () => {
+  it("shows the person's own totals, tokens and cost side by side, and asks for nothing more with `own`", async () => {
+    const fake = cloud("own");
+    const host = await render(<MyUsageScreen api={apiFor(fake)} org={MEMBER} selfId="p_ada" reload={noReload} />);
+    expect(host.querySelector("h1")?.textContent).toBe("My usage");
+    const figures = host.querySelector('[aria-label="Your totals"]')?.textContent ?? "";
+    expect(figures).toContain("Sessions3");
+    expect(figures).toContain("Tokens1,500");
+    expect(figures).toContain("Estimated cost (API-equivalent)$2.50");
+    expect(figures).toContain(`Reported cost${NOT_MEASURED}`);
+    expect(host.querySelector('[aria-label="By harness"]')?.textContent).toContain("claude");
+    expect(host.textContent).not.toContain("Team totals");
+    expect(host.textContent).not.toContain("Acme totals");
+    expect(asked(fake)).toEqual(["/v1/organizations/org_1/telemetry/access", "/v1/organizations/org_1/telemetry/people/p_ada"]);
+  });
+
+  it("adds their teams' totals with `team_totals`, and the organization's with `org_totals`", async () => {
+    const teamsOnly = cloud("team_totals");
+    let host = await render(<MyUsageScreen api={apiFor(teamsOnly)} org={MEMBER} selfId="p_ada" reload={noReload} />);
+    expect(host.querySelector('[aria-label="Team totals"]')?.textContent).toContain("Platform");
+    expect(host.textContent).not.toContain("Acme totals");
+    expect(asked(teamsOnly)).not.toContain("/v1/organizations/org_1/telemetry/overview");
+    await cleanup();
+
+    host = await render(<MyUsageScreen api={apiFor(cloud("org_totals"))} org={MEMBER} selfId="p_ada" reload={noReload} />);
+    expect(host.querySelector('[aria-label="Team totals"]')?.textContent).toContain("Platform");
+    expect(host.querySelector('[aria-label="Acme totals"]')?.textContent).toContain("Sessions40");
+  });
+
+  it("says nothing was reported yet rather than showing zeros", async () => {
+    const empty = usage(totals({ sessions: 0, turns: 0, tokens: { uncached_input: null, cache_read: null, cache_write: null, output: null, reasoning: null } }), []);
+    const host = await render(<MyUsageScreen api={apiFor(cloud("own", empty))} org={MEMBER} selfId="p_ada" reload={noReload} />);
+    expect(host.textContent).toContain("Nothing reported yet.");
+    expect(host.querySelector('[aria-label="Your totals"]')).toBeNull();
+  });
+
+  it("says the organization records nothing of a person it gives no access", async () => {
+    const fake = new FakeCloud().on("GET /v1/organizations/org_1/telemetry/access", () => refusal(404, "not_found"));
+    const host = await render(<MyUsageScreen api={apiFor(fake)} org={MEMBER} selfId="p_ada" reload={noReload} />);
+    expect(host.textContent).toContain("Acme does not record your agent work.");
+    expect(asked(fake)).toEqual(["/v1/organizations/org_1/telemetry/access"]);
+  });
+
+  it("shows reported cost in breakdown tables for API-key usage", async () => {
+    const apiKey = usage(totals({ cost: { reported_microusd: 1_750_000, estimated_microusd: null } }));
+    const host = await render(<MyUsageScreen api={apiFor(cloud("own", apiKey))} org={MEMBER} selfId="p_ada" reload={noReload} />);
+    expect(host.querySelector('[aria-label="By harness"]')?.textContent).toContain("$1.75");
+  });
+
+  it("never turns a sum nobody sent into zero", () => {
+    expect(tokenTotal(totals({ tokens: { uncached_input: null, cache_read: null, cache_write: null, output: null, reasoning: null } }))).toBeNull();
+    expect(tokenTotal(totals({ tokens: { uncached_input: 0, cache_read: null, cache_write: null, output: null, reasoning: null } }))).toBe(0);
+    expect(formatCost(null)).toBe(NOT_MEASURED);
+    expect(formatCost(1_234_567)).toBe("$1.23");
+  });
+});

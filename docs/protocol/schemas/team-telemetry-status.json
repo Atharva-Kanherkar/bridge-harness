@@ -40,6 +40,13 @@
       "minimum": 0.0,
       "type": "integer"
     },
+    "myUsageUrl": {
+      "description": "The admin console's My usage page in the managing organization, when it records the person and this build knows where the console is.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "pending": {
       "description": "Events on this Mac waiting to upload.",
       "format": "uint64",
