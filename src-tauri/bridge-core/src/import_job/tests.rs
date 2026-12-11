@@ -503,6 +503,122 @@ mod placement {
         assert_eq!(chats, vec![("old-real".into(), None), ("old-slack".into(), None)]);
         assert!(!core.import_job_running.load(Ordering::SeqCst));
     }
+
+    fn insert_imported(core: &BridgeCore, id: &str, cwd: &Path) {
+        core.db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO sessions(id,harness,label,status,metric_source,kind,cwd) VALUES(?1,'claude','x','stopped','imported','imported',?2)",
+                params![id, cwd.to_string_lossy()],
+            )
+            .unwrap();
+    }
+
+    fn imported_ids(core: &BridgeCore) -> Vec<(String, Option<String>)> {
+        core.db
+            .lock()
+            .unwrap()
+            .prepare("SELECT id, workspace_id FROM sessions WHERE kind='imported' ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn one_time_purge_removes_imported_runs_but_files_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let data = home.join("bridge-data");
+        let core = Arc::new(BridgeCore::for_tests(&data));
+        let app = repo(&home.join("code"), "app");
+        insert_imported(&core, "old-slack", &data.join("chats/9"));
+        insert_imported(&core, "old-title", &data.join("chats/title-runs"));
+        insert_imported(&core, "old-real", &app);
+
+        assert_eq!(purge_imported_runs_once(&core).unwrap(), Some(2));
+
+        // The real chat stays where it was: filing it under a project is
+        // part of an import the person starts, not of this cleanup.
+        assert_eq!(imported_ids(&core), vec![("old-real".into(), None)]);
+        let projects: i64 = core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM workspaces", [], |row| row.get(0)).unwrap();
+        assert_eq!(projects, 0);
+    }
+
+    #[test]
+    fn one_time_purge_runs_once_per_database() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let data = home.join("bridge-data");
+        let core = Arc::new(BridgeCore::for_tests(&data));
+        assert_eq!(purge_imported_runs_once(&core).unwrap(), Some(0));
+
+        insert_imported(&core, "later-run", &data.join("chats/9"));
+        assert_eq!(purge_imported_runs_once(&core).unwrap(), None, "already ran on this database");
+        assert_eq!(imported_ids(&core), vec![("later-run".into(), None)]);
+    }
+
+    #[test]
+    fn one_time_purge_waits_for_a_running_import() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let data = home.join("bridge-data");
+        let core = Arc::new(BridgeCore::for_tests(&data));
+        insert_imported(&core, "old-slack", &data.join("chats/9"));
+        core.import_job_running.store(true, Ordering::SeqCst);
+
+        assert_eq!(purge_imported_runs_once(&core).unwrap(), None);
+        assert_eq!(imported_ids(&core).len(), 1);
+
+        core.import_job_running.store(false, Ordering::SeqCst);
+        assert_eq!(purge_imported_runs_once(&core).unwrap(), Some(1), "not marked done while an import ran");
+    }
+
+    #[test]
+    fn a_finished_tidy_counts_as_the_one_time_purge() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let data = home.join("bridge-data");
+        let core = Arc::new(BridgeCore::for_tests(&data));
+        tidy_imported_chats(&core).unwrap();
+        insert_imported(&core, "later-run", &data.join("chats/9"));
+        assert_eq!(purge_imported_runs_once(&core).unwrap(), None);
+    }
+
+    #[test]
+    fn scheduled_purge_runs_after_its_delay_and_never_holds_the_core() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let data = home.join("bridge-data");
+        let core = Arc::new(BridgeCore::for_tests(&data));
+        insert_imported(&core, "old-slack", &data.join("chats/9"));
+        let owners = Arc::strong_count(&core);
+
+        schedule_imported_runs_purge(&core, std::time::Duration::from_millis(200));
+        assert_eq!(Arc::strong_count(&core), owners, "waiting holds only a weak reference");
+        assert_eq!(imported_ids(&core).len(), 1, "nothing happens before the delay");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !imported_ids(&core).is_empty() {
+            assert!(std::time::Instant::now() < deadline, "the scheduled purge did not run");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn scheduled_purge_does_nothing_once_the_core_is_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let data = home.join("bridge-data");
+        let core = Arc::new(BridgeCore::for_tests(&data));
+        let weak = Arc::downgrade(&core);
+        schedule_imported_runs_purge(&core, std::time::Duration::from_millis(50));
+        drop(core);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(weak.upgrade().is_none(), "the scheduled purge kept the core alive");
+    }
 }
 
 mod codex {

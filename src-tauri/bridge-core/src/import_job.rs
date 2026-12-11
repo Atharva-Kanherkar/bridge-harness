@@ -303,6 +303,7 @@ pub(crate) fn start_with_roots(
 pub(crate) fn tidy_imported_chats(core: &Arc<BridgeCore>) -> Result<(usize, crate::import_placement::Placement), BridgeError> {
     let rules = crate::import_placement::Rules::for_core(core);
     let removed = crate::import_placement::purge_background(&core.db, &rules)?.removed;
+    mark_imported_runs_purged(core)?;
     let placement = crate::import_placement::place(&core.db, &rules)?;
     if removed > 0 || placement.placed > 0 {
         core.events.publish(CoreEvent::StateChanged);
@@ -310,16 +311,93 @@ pub(crate) fn tidy_imported_chats(core: &Arc<BridgeCore>) -> Result<(usize, crat
     Ok((removed, placement))
 }
 
+/// Names the one-time purge of imported runs in `import_maintenance`. An
+/// import made before imports learned to skip runs (Bridge's own background
+/// runs, slash-command probes) left them as chats, and only the next import
+/// would have removed them: on one Mac that was 27,000 of 29,000 sessions,
+/// sent to the app on every state read.
+const IMPORTED_RUNS_PURGE: &str = "purge_imported_runs_v1";
+
+/// How long after launch the one-time purge waits, so it never competes with
+/// startup for the database.
+const IMPORTED_RUNS_PURGE_DELAY: std::time::Duration = std::time::Duration::from_secs(90);
+
+fn imported_runs_purged(core: &BridgeCore) -> Result<bool, BridgeError> {
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS import_maintenance(name TEXT PRIMARY KEY, ran_at TEXT NOT NULL);",
+    )?;
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM import_maintenance WHERE name=?1)",
+        params![IMPORTED_RUNS_PURGE],
+        |row| row.get(0),
+    )?)
+}
+
+fn mark_imported_runs_purged(core: &BridgeCore) -> Result<(), BridgeError> {
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS import_maintenance(name TEXT PRIMARY KEY, ran_at TEXT NOT NULL);",
+    )?;
+    db.execute(
+        "INSERT OR IGNORE INTO import_maintenance(name, ran_at) VALUES(?1, ?2)",
+        params![IMPORTED_RUNS_PURGE, Utc::now().to_rfc3339()],
+    )?;
+    Ok(())
+}
+
+/// Remove imported runs once per database, then never again: imports since
+/// skip runs, and every finished import purges them anyway. Only the purge:
+/// filing chats under projects stays part of an import the person started.
+/// `None` when it had already run or an import is running (it purges itself).
+pub(crate) fn purge_imported_runs_once(core: &Arc<BridgeCore>) -> Result<Option<usize>, BridgeError> {
+    if core.import_job_running.load(Ordering::SeqCst) || imported_runs_purged(core)? {
+        return Ok(None);
+    }
+    let rules = crate::import_placement::Rules::for_core(core);
+    let removed = crate::import_placement::purge_background(&core.db, &rules)?.removed;
+    mark_imported_runs_purged(core)?;
+    if removed > 0 {
+        core.events.publish(CoreEvent::StateChanged);
+    }
+    Ok(Some(removed))
+}
+
+/// Run [`purge_imported_runs_once`] after `delay`, holding only a weak
+/// reference while it waits so a host shutting down is never kept alive.
+fn schedule_imported_runs_purge(core: &Arc<BridgeCore>, delay: std::time::Duration) {
+    let weak = Arc::downgrade(core);
+    let spawned = std::thread::Builder::new()
+        .name("bridge-import-purge".into())
+        .spawn(move || {
+            std::thread::sleep(delay);
+            let Some(core) = weak.upgrade() else { return };
+            match purge_imported_runs_once(&core) {
+                Ok(Some(removed)) if removed > 0 => {
+                    eprintln!("bridge: removed {removed} imported runs that were not chats");
+                }
+                Ok(_) => {}
+                Err(error) => eprintln!("bridge: could not remove imported runs: {error}"),
+            }
+        });
+    if let Err(error) = spawned {
+        eprintln!("bridge: could not schedule the imported-run purge: {error}");
+    }
+}
+
 /// On startup, carry on with an import Bridge quit in the middle of.
 ///
 /// Do not tidy earlier imports here. Even a background worker holds the
 /// shared database during each purge batch, blocking host readiness and the
 /// desktop's main thread on large histories. Tidying remains part of import
-/// completion, rather than work every launch must wait for.
+/// completion, rather than work every launch must wait for. The one
+/// exception is the one-time purge of imported runs, which waits until well
+/// after startup and then runs in short batches.
 pub fn start_import_maintenance(core: Arc<BridgeCore>) {
     if let Err(error) = resume_with(&core, |source| source.machine_roots(&core)) {
         eprintln!("bridge: could not resume the import: {error}");
     }
+    schedule_imported_runs_purge(&core, IMPORTED_RUNS_PURGE_DELAY);
 }
 
 #[cfg(test)]
