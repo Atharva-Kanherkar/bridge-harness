@@ -36,7 +36,9 @@
     "bindings": [
           { "name": "OWNER_STORE", "class_name": "OwnerStore" },
           { "name": "COMPANION_HUB", "class_name": "CompanionHub" },
-          { "name": "ORG_TELEMETRY", "class_name": "OrgTelemetry" }
+          { "name": "ORG_TELEMETRY", "class_name": "OrgTelemetry" },
+          { "name": "PAGE_ROOM", "class_name": "PageRoom" },
+          { "name": "OWNER_CATALOG", "class_name": "OwnerCatalog" }
         ]
   },
   // One telemetry store per organization (src/org-telemetry.ts). Prompt and
@@ -44,11 +46,16 @@
   // data key wrapped by the TELEMETRY_CONTENT_KEY secret. Each environment
   // needs its bucket created and that secret set before its first deploy
   // (README "Agent telemetry store").
-  "r2_buckets": [{ "binding": "TELEMETRY_CONTENT", "bucket_name": "bridge-telemetry-dev" }],
+  "r2_buckets": [
+    { "binding": "TELEMETRY_CONTENT", "bucket_name": "bridge-telemetry-dev" },
+    // Notes sync and published artifacts (src/page-room.ts, docs/artifacts.md D2).
+    { "binding": "PAGES_BUCKET", "bucket_name": "bridge-pages-dev" }
+  ],
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["OwnerStore"] },
     { "tag": "v2", "new_sqlite_classes": ["CompanionHub"] },
-    { "tag": "v3", "new_sqlite_classes": ["OrgTelemetry"] }
+    { "tag": "v3", "new_sqlite_classes": ["OrgTelemetry"] },
+    { "tag": "v4", "new_sqlite_classes": ["PageRoom", "OwnerCatalog"] }
   ],
   "env": {
     "staging": {
@@ -70,7 +77,9 @@
       "vars": {
         "WORKOS_CLIENT_IDS": "client_01M8G5755TG899Y2HVX4JZYZG2",
         "API_ORIGIN": "https://bridge-cloud-staging.agentclash.dev",
-        "ADMIN_ORIGIN": "https://bridge-admin-staging.agentclash.dev"
+        "ADMIN_ORIGIN": "https://bridge-admin-staging.agentclash.dev",
+        "PAGES_ORIGIN": "https://bridge-pages-staging.agentclash.dev",
+        "PAGES_BUCKET_NAME": "bridge-pages-staging"
       },
       "d1_databases": [
         {
@@ -84,10 +93,15 @@
         "bindings": [
           { "name": "OWNER_STORE", "class_name": "OwnerStore" },
           { "name": "COMPANION_HUB", "class_name": "CompanionHub" },
-          { "name": "ORG_TELEMETRY", "class_name": "OrgTelemetry" }
+          { "name": "ORG_TELEMETRY", "class_name": "OrgTelemetry" },
+          { "name": "PAGE_ROOM", "class_name": "PageRoom" },
+          { "name": "OWNER_CATALOG", "class_name": "OwnerCatalog" }
         ]
       },
-      "r2_buckets": [{ "binding": "TELEMETRY_CONTENT", "bucket_name": "bridge-telemetry-staging" }]
+      "r2_buckets": [
+        { "binding": "TELEMETRY_CONTENT", "bucket_name": "bridge-telemetry-staging" },
+        { "binding": "PAGES_BUCKET", "bucket_name": "bridge-pages-staging" }
+      ]
     },
     "production": {
       "name": "bridge-cloud-production",
@@ -106,7 +120,9 @@
       "vars": {
         "WORKOS_CLIENT_IDS": "client_01M8G5755TG899Y2HVX4JZYZG2",
         "API_ORIGIN": "https://bridge-cloud.agentclash.dev",
-        "ADMIN_ORIGIN": "https://bridge-admin.agentclash.dev"
+        "ADMIN_ORIGIN": "https://bridge-admin.agentclash.dev",
+        "PAGES_ORIGIN": "https://bridge-pages.agentclash.dev",
+        "PAGES_BUCKET_NAME": "bridge-pages-production"
       },
       "d1_databases": [
         {
@@ -120,10 +136,15 @@
         "bindings": [
           { "name": "OWNER_STORE", "class_name": "OwnerStore" },
           { "name": "COMPANION_HUB", "class_name": "CompanionHub" },
-          { "name": "ORG_TELEMETRY", "class_name": "OrgTelemetry" }
+          { "name": "ORG_TELEMETRY", "class_name": "OrgTelemetry" },
+          { "name": "PAGE_ROOM", "class_name": "PageRoom" },
+          { "name": "OWNER_CATALOG", "class_name": "OwnerCatalog" }
         ]
       },
-      "r2_buckets": [{ "binding": "TELEMETRY_CONTENT", "bucket_name": "bridge-telemetry-production" }]
+      "r2_buckets": [
+        { "binding": "TELEMETRY_CONTENT", "bucket_name": "bridge-telemetry-production" },
+        { "binding": "PAGES_BUCKET", "bucket_name": "bridge-pages-production" }
+      ]
     }
   }
 }

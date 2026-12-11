@@ -38,6 +38,12 @@ export default defineConfig({
           API_ORIGIN: "https://cloud.test",
           // Wraps each organization's telemetry data key; made per run.
           TELEMETRY_CONTENT_KEY: randomBytes(32).toString("base64"),
+          // Presigned image uploads (assets-presign.ts): a stand-in R2 S3 token.
+          R2_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+          R2_ACCESS_KEY_ID: "test-access-key-id",
+          R2_SECRET_ACCESS_KEY: "test-secret-access-key",
+          PAGES_BUCKET_NAME: "bridge-pages-dev",
+          PAGES_ORIGIN: "https://pages.test",
         },
         // A stand-in for the built console, so the tests never need a build.
         assets: {
