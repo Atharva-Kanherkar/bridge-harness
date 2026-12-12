@@ -217,3 +217,30 @@ curl -s -X POST -H "authorization: Bearer $MEMBER" -H 'content-type: application
 - Requests survive a rule run.
 - Every decision is audited.
 - Out of scope: changing the plan at the provider, Slack digests.
+
+## Review Fixes (staging review of PR #1501)
+
+Each has a test.
+
+- **D-R1. No paid successor for someone who left.** Approving a change, like
+  approving a new seat, is `409 person_left` when the person is no longer a
+  member; the seat and the request stay as they were. Ending a seat (a
+  cancel) still works.
+- **D-R2. A different plan gets its own price.** When the approval names a
+  plan other than the proposal's and sends no price, the price is the
+  latest seat price on that plan; with none, `400 body.monthly_microusd`.
+  The dialog clears the price and its hint when the plan changes, and
+  restores the proposal's price when it changes back.
+- **D-R3. The decisions schedule never delays a budget's first check.** A
+  new or changed budget's one-minute deadline is kept in the store until the
+  budget job runs, so opening a seat or changing decision settings never
+  moves the alarm past it.
+- **D-R4. Stores from before get the nightly run.** On start, and in the
+  alarm, a store with an open seat and no next nightly run schedules one,
+  with or without budgets.
+- **D-R5. Open requests always show.** My usage gets every pending and held
+  request; the limit of 50 applies to closed ones only.
+- **D-R6. The nightly run is audited.** Each applied nightly run writes one
+  `decision.run` row with no actor, the run time and its counts. Its id comes
+  from the scheduled time, so a retried alarm writes it once. The audit log
+  names the actor "Bridge".
