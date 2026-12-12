@@ -12,7 +12,7 @@ describe("public links", () => {
     const h = Object.fromEntries(response.headers);
     expect(h["cache-control"]).toBe("public, max-age=0, s-maxage=30, must-revalidate, no-transform");
     expect(h["cache-tag"]).toMatch(new RegExp(`^a:${seeded.artifactId},pt:[0-9a-f]{16},org:personal$`));
-    expect(h["referrer-policy"]).toBe("no-referrer");
+    expect(h["referrer-policy"]).toBe("same-origin");
     expect(h["x-robots-tag"]).toBe("noindex, nofollow, noarchive");
     expect(h["x-frame-options"]).toBe("DENY");
     expect(h["x-content-type-options"]).toBe("nosniff");

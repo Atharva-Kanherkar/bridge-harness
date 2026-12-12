@@ -391,6 +391,11 @@ cURL:
   tag is still pending with an alarm armed.
 - [x] Private images are `private, no-store`, like the private bundle, so a
   revocation or a sign-out reaches them at once. D9 says so.
+- [x] Found while verifying the invite fix on staging: under
+  `Referrer-Policy: no-referrer` Chrome sends `Origin: null` on a same-site
+  `POST`, so the CSRF check refused the invite form, sign-out and Request
+  access. Pages use `same-origin` (still nothing to other sites), and the walk
+  signs out with a `POST` from the viewer.
 
 ## A5: artifacts in Bridge (#1461)
 

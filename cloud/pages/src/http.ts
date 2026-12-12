@@ -1,6 +1,9 @@
 /** Headers every page response carries, whatever its route. */
 export const SECURITY_HEADERS: Record<string, string> = {
-  "referrer-policy": "no-referrer",
+  // Never to another site, where a link token in the URL would leak. Same-site
+  // requests keep it, so a POST from these pages carries its real `Origin`
+  // (under no-referrer the browser sends `Origin: null`, and the CSRF check refuses it).
+  "referrer-policy": "same-origin",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
   "x-robots-tag": "noindex, nofollow, noarchive",
