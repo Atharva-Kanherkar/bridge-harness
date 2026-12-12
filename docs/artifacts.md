@@ -222,14 +222,20 @@ Before anything crosses to Cloud, Bridge:
 ### D9. Caching, purges and cost
 
 `bridge-pages` turns Workers Cache on (`"cache": { "enabled": true,
-"cross_version_cache": true }`) for its `PublicPages` entrypoint and lists its
-dynamic routes in `assets.run_worker_first` so static viewer files are served
-without running the Worker.
+"cross_version_cache": false }`) for its `PublicPages` entrypoint, so a deploy
+never serves a page cached by the previous build (its HTML names the build's
+script files). It lists its dynamic routes in `assets.run_worker_first`. The
+viewer's built files are not served by `bridge-pages`: with Workers Cache on
+they would be billed (R1), so `bridge-viewer-<env>`, an assets-only Worker with
+caching off, serves them through a zone route `<pages-host>/assets/*`, which
+takes precedence over the pages custom domain. Every file there is
+content-hashed or under a versioned path and served `immutable`.
 
 | Route | `Cache-Control` | Tags |
 | --- | --- | --- |
 | `/p/:token`, `/p/:token/pointer`, `/p/:token/bundle/:hash.json`, `/p/:token/assets/:sha256`, `/p/:token/og/:hash.png`, `/p/:token/embed` | `public, max-age=0, s-maxage=30, must-revalidate` + `ETag` | `a:<art_id>`, `pt:<token_hash_16>`, `org:<org_id or personal>` |
-| `/a/:id*` | `private, no-store` | none |
+| `/a/:id*` | `private, no-store` (images `private, max-age=300`) | none |
+| `/m/a/:id`, `/m/u/:person/:sid`, `/m/o/:org` (markers, internal) | `public, max-age=0, s-maxage=30` | `a:<art_id>`, `u:<person>`, `org:<org_id>` |
 
 - **Routine publishes purge nothing.** A new version reaches every location
   within 30 s through the cache lifetime.
@@ -243,10 +249,24 @@ without running the Worker.
 - **Worst case is 30 s.** If a purge is dropped, the `s-maxage` ceiling still
   removes revoked content everywhere within 30 s.
 - **Private tickets.** `/a/` authenticates with an `HttpOnly; Secure;
-  SameSite=Lax` `bridge_web_session` cookie plus a per-artifact
-  `Path=/a/<art_id>` HMAC-SHA256 ticket (`VIEWER_TICKET_KEY`, 10 minute TTL)
-  checked against `grant_epoch`, `persons.authz_epoch` and
-  `organizations.policy_epoch` (cached 30 s).
+  SameSite=Lax` `bridge_web_session` cookie (WorkOS AuthKit with PKCE, seven
+  days) plus a per-artifact HMAC-SHA256 ticket (`VIEWER_TICKET_KEY`, 10 minute
+  TTL) set on `Path=/a/<art_id>` and `Path=/api/a/<art_id>`, so artifacts open
+  in parallel tabs never overwrite each other's ticket. The ticket carries
+  `grant_epoch`, `persons.authz_epoch` and `organizations.policy_epoch`. A
+  request whose ticket matches three markers reads nothing from D1; any
+  mismatch rechecks D1 on the primary and mints a fresh ticket or refuses.
+- **Markers.** Each marker is a small JSON answer of `PublicPages` itself,
+  fetched through its `SELF` service binding. The binding carries
+  `props: { internal: true }`; the cache key includes `props`, so no outside
+  request can read or fill a marker entry, and `/m/*` answers 404 without it.
+  The marker URL uses the pages host: on staging (December 2026) entries
+  fetched under another host were cached but not cleared by a tag purge. Tags
+  match the revocations: `a:` for grants, link and version changes, `org:` for
+  any narrowing of the organization's artifact policy, `u:<person>` when a
+  member is removed, leaves, changes role, loses a team, or revokes a device.
+  Directory sync (SCIM) changes bump `authz_epoch` without a purge, so they
+  take effect within the markers' 30 s.
 - **Telemetry split.** A cache hit does not run the Worker, so Workers
   Analytics Engine never sees it. Zone GraphQL Analytics or Logpush counts
   cached public views; Analytics Engine counts private and uncached requests.
@@ -263,8 +283,8 @@ criterion.
 
 | Id | Risk | What the docs say | Owner |
 | --- | --- | --- | --- |
-| R1 | Cache hits are not free | With Workers Cache on, every request is billed at the Workers request rate whether it is served from cache or not; only CPU time is skipped on a hit. The docs also say requests that are normally free, static asset requests included, become billed. Whether `run_worker_first` keeps viewer assets free is not stated. | A4 measures billing on staging; A12 puts the measured per-1,000-view cost in its report. If static assets are billed, the viewer bundle moves to a Worker without caching. |
-| R2 | Query-string stripping may not reach the cache key | The cache key is path plus query string (not host). Zone cache settings do not apply to Workers Cache, and `cf.cacheKey` is ignored for browser requests. Nothing says a zone URL Rewrite Rule runs before the Workers Cache lookup. | A4 spikes it first. Fallback: the Worker answers a `/p/*` request that carries a query string with a `301` to the clean path, so at most one uncached hop per junk URL. |
+| R1 | Cache hits are not free | With Workers Cache on, every request is billed at the Workers request rate whether it is served from cache or not; only CPU time is skipped on a hit. The docs also say requests that are normally free, static asset requests included, become billed. Whether `run_worker_first` keeps viewer assets free is not stated. | Measured by A4 on staging (2026-12-12): cached `/p/` hits did not run the Worker, but hits and `/assets/*` requests both count in the account's Workers requests, so the viewer's files moved to `bridge-viewer-<env>` with caching off. A12 reports the per-1,000-view cost. |
+| R2 | Query-string stripping may not reach the cache key | The cache key is path plus query string (not host). Zone cache settings do not apply to Workers Cache, and `cf.cacheKey` is ignored for browser requests. Nothing says a zone URL Rewrite Rule runs before the Workers Cache lookup. | Measured by A4 on staging: `?utm_source=a` and `?utm_source=b` each missed. The Worker answers a `/p/*` request with a query string with a `301` to the bare path. |
 | R3 | Caching cannot be tested locally | Local Vitest does not exercise Workers Cache. | A4 and A12 prove caching on staging only (`cf-cache-status` headers, load script); local tests cover headers and tags. |
 
 ### D10. Assets and the interactive sandbox
@@ -477,7 +497,10 @@ only from WorkOS answers) and the two indexes the rate limits read.
 | `PAGES_PURGE?: Service<PublicPages>` | `bridge-cloud` to `bridge-pages` | Optional in dev (logged, skipped); asserted by the production smoke check |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | `bridge-cloud` | Presigned PUTs; unset answers `503 assets_unavailable` |
 | `ARTIFACT_TOKEN_KEY` (+ `_PREV`, by `kid`) | `bridge-cloud` | Encrypts `public_token_ciphertext`; unset, creating or resetting a link answers `503 artifacts_unavailable` |
-| `VIEWER_TICKET_KEY` (+ `_PREV`, by `kid`) | `bridge-pages` | Signs `bridge_web_session` and ticket cookies |
+| `VIEWER_TICKET_KEY` (+ `_PREV`, by `kid`) | `bridge-pages` | Signs the `bridge_web_session`, `bridge_auth` and `bridge_at` cookies; at least 32 characters. The `kid` is a hash of the key, so rotating means setting `_PREV` to the old key for seven days |
+| `WORKOS_API_KEY`, `WORKOS_CLIENT_ID` | `bridge-pages` | Trades the AuthKit code and reads a reader's verified email for invites; unset, sign-in answers 503 |
+| `SELF` (`props: { internal: true }`) | `bridge-pages` to itself | Purges and the private-page markers; without it (local dev) markers are read from D1 |
+| `bridge-viewer-<env>` + zone route `<pages-host>/assets/*` | `cloud/viewer/wrangler.jsonc` | Serves the viewer's built files with caching off |
 | `PAGE_TOKEN_KEY` (+ `_PREV`, by `kid`) | `bridge-cloud` | Signs A6 scoped `page_tok` tokens |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | `bridge-pages` (A12) | Bot gate on abuse reports |
 | `ABUSE_REVIEWER_SECRET` | `bridge-cloud` (A12) | Operator triage for personal-account reports |

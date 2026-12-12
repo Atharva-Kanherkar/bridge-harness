@@ -26,6 +26,9 @@
   ],
   "r2_buckets": [{ "binding": "PAGES_BUCKET", "bucket_name": "bridge-pages-dev" }],
   "durable_objects": { "bindings": [{ "name": "PURGE_QUEUE", "class_name": "PurgeQueue" }] },
+  // SELF: this Worker's own entrypoint, for purges and the private-page
+  // markers (/m/*). Its props mark a call internal; the cache keys on props,
+  // so outside requests can neither read nor fill marker entries.
   "services": [{ "binding": "SELF", "service": "bridge-pages-dev", "props": { "internal": true } }],
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PurgeQueue"] }],
   "env": {
