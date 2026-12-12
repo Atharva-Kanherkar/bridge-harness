@@ -1073,6 +1073,20 @@ fn listing_devices_marks_this_mac_and_leaves_out_revoked_ones() {
 }
 
 #[test]
+fn a_mac_that_never_synced_registers_itself_to_open_a_shared_page() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    let mac = Install::new(Some("ana"), "tok_mac1");
+    let params = bridge_protocol::messages::GetArtifactParams { artifact_id: "art_0123456789abcdefABCDEFgh".into() };
+    let artifact = super::artifacts::get_with(&mac.core, &cloud.config, &mac.auth, &params).unwrap();
+    assert_eq!(artifact.viewer_role, bridge_protocol::messages::ArtifactRole::Viewer);
+    assert_eq!(cloud.requests_matching("POST /v1/devices"), 1);
+    assert_eq!(cloud.requests_matching("GET /v1/artifacts/"), 2, "refused once, then read");
+    super::artifacts::get_with(&mac.core, &cloud.config, &mac.auth, &params).unwrap();
+    assert_eq!(cloud.requests_matching("POST /v1/devices"), 1, "registered once");
+    assert_eq!(cloud.requests_matching("GET /v1/artifacts/"), 3);
+}
+
+#[test]
 fn listing_devices_registers_this_mac_when_it_has_no_device_yet() {
     let cloud = cloud_with(&[("ana", "tok_mac1")]);
     let mac = Install::new(Some("ana"), "tok_mac1");

@@ -113,7 +113,18 @@ struct Cloud<'a> {
 
 impl Cloud<'_> {
     fn json(&mut self, method: Method, path: &str, body: Option<Value>) -> Result<std::result::Result<Value, Refusal>> {
-        self.session.call(|client, token, device| client.json_call(method.clone(), path, token, device, body.as_ref())).map_err(call_error)
+        let answer = self.send(&method, path, body.as_ref())?;
+        // A Mac that never synced opens shared pages too: register it as the
+        // person's device once, then ask again.
+        if matches!(&answer, Err(refusal) if refusal.status == 403 && refusal.code == "device_not_registered") {
+            self.session.me().map_err(|error| invalid(error.message()))?;
+            return self.send(&method, path, body.as_ref());
+        }
+        Ok(answer)
+    }
+
+    fn send(&mut self, method: &Method, path: &str, body: Option<&Value>) -> Result<std::result::Result<Value, Refusal>> {
+        self.session.call(|client, token, device| client.json_call(method.clone(), path, token, device, body)).map_err(call_error)
     }
 
     /// A JSON call that must succeed; a refusal maps to its protocol error.
@@ -140,7 +151,7 @@ fn open(core: &Arc<BridgeCore>) -> Result<(Config, AccountAuth)> {
     Ok((config, AccountAuth(core.clone())))
 }
 
-fn session<'a>(core: &'a BridgeCore, config: &Config, auth: &'a AccountAuth) -> Result<Cloud<'a>> {
+fn session<'a>(core: &'a BridgeCore, config: &Config, auth: &'a dyn super::engine::Auth) -> Result<Cloud<'a>> {
     match Session::open(core, config, auth) {
         Ok(session) => Ok(Cloud { session }),
         Err(PassError::PersonChanged) => Err(invalid(SIGN_IN)),
@@ -282,7 +293,11 @@ pub fn publish(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams) -> 
 
 pub fn get(core: &Arc<BridgeCore>, params: &wire::GetArtifactParams) -> Result<wire::Artifact> {
     let (config, auth) = open(core)?;
-    session(core, &config, &auth)?.artifact(&params.artifact_id)
+    get_with(core, &config, &auth, params)
+}
+
+pub(crate) fn get_with(core: &BridgeCore, config: &Config, auth: &dyn super::engine::Auth, params: &wire::GetArtifactParams) -> Result<wire::Artifact> {
+    session(core, config, auth)?.artifact(&params.artifact_id)
 }
 
 /// Only the one-page filter is this slice's: the lists of what a person
