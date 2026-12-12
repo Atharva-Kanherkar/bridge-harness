@@ -583,6 +583,14 @@ pub struct Session {
     /// normal chats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_non_interactive: Option<bool>,
+    /// Background tasks the chat's agent left running past its turn. Absent
+    /// when there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_tasks: Option<u32>,
+    /// True for an incognito chat (`crate::incognito`). Absent on ordinary
+    /// chats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incognito: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -777,6 +785,8 @@ pub struct UsageLedgerRow {
     #[serde(serialize_with = "serialize_optional_js_safe_i64")]
     pub prefix_token_estimate: Option<i64>,
     pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     pub model: Option<String>,
     pub role: Option<String>,
     pub task_family: Option<String>,

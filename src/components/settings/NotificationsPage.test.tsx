@@ -8,6 +8,13 @@ import { filterSettingsRows, SETTINGS_ROWS } from "./settingsSearch";
 
 const playAttentionSound = vi.hoisted(() => vi.fn());
 vi.mock("../../attentionSound", () => ({ playAttentionSound }));
+const banners = vi.hoisted(() => ({
+  permission: null as null | { status: "allowed" | "off" | "notAsked" | "unavailable"; appName: string },
+  ask: vi.fn(),
+  openSettings: vi.fn(),
+  sendTest: vi.fn(),
+}));
+vi.mock("../../useBannerPermission", () => ({ useBannerPermission: () => banners }));
 
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
@@ -20,6 +27,10 @@ beforeEach(async () => {
     value: { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); }, removeItem: (key: string) => { store.delete(key); } },
   });
   playAttentionSound.mockReset();
+  banners.permission = null;
+  banners.ask.mockReset();
+  banners.openSettings.mockReset();
+  banners.sendTest.mockReset();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -70,5 +81,44 @@ describe("NotificationsPage", () => {
   it("is found by the settings search", () => {
     const hits = filterSettingsRows("quiet hours", SETTINGS_ROWS);
     expect(hits.some(group => group.page === "notifications")).toBe(true);
+  });
+
+  describe("banners from macOS", () => {
+    const row = () => host!.querySelector('[data-settings-row="macos-banners"]');
+    const button = (name: string) => [...row()!.querySelectorAll("button")].find(candidate => candidate.textContent === name);
+    const show = async (status: "allowed" | "off" | "notAsked" | "unavailable", appName = "Bridge") => {
+      banners.permission = { status, appName };
+      await act(async () => { root?.render(<NotificationsPage />); });
+    };
+
+    it("is absent until the macOS shell says whether it shows banners", () => {
+      expect(row()).toBeNull();
+    });
+
+    it("says when macOS turned them off, under the name System Settings uses, and opens it", async () => {
+      await show("off", "Bridge (dev)");
+      expect(row()!.textContent).toContain("Off");
+      expect(row()!.textContent).toContain("Turned off for Bridge (dev) in System Settings");
+      await act(async () => { button("Open System Settings")!.click(); });
+      expect(banners.openSettings).toHaveBeenCalledOnce();
+    });
+
+    it("asks macOS when it never has", async () => {
+      await show("notAsked");
+      await act(async () => { button("Allow banners")!.click(); });
+      expect(banners.ask).toHaveBeenCalledOnce();
+    });
+
+    it("sends a test banner once they are on", async () => {
+      await show("allowed");
+      expect(row()!.textContent).toContain("fullscreen ones included");
+      await act(async () => { button("Send test banner")!.click(); });
+      expect(banners.sendTest).toHaveBeenCalledOnce();
+    });
+
+    it("offers nothing to press when no center answers", async () => {
+      await show("unavailable");
+      expect(row()!.querySelectorAll("button")).toHaveLength(0);
+    });
   });
 });

@@ -24,6 +24,28 @@ pub struct SyncStatus {
     /// Bridge Cloud says one does. Absent for everyone else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed: Option<SyncManagedNotice>,
+    /// What the company that manages the signed-in person records of their
+    /// agent work, as Bridge Cloud last said. Absent for everyone else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<SyncTelemetry>,
+}
+
+/// The capture level the managing organization set, after the ceilings of
+/// the person's teams. Read only: the organization's admins set it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncTelemetry {
+    pub organization_name: String,
+    /// 0 Off, 1 Usage, 2 Activity, 3 Prompts, 4 Transcripts. Each level
+    /// records everything below it.
+    pub level: u8,
+    /// `owner/name` patterns Activity and above are recorded in. Absent is
+    /// every repository; empty is none. Usage is never limited by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repositories: Option<Vec<String>>,
+    /// The level rose since the person last read about it, so the Account
+    /// page says what is now recorded. Lowering it never sets this.
+    pub notice_pending: bool,
 }
 
 /// A company manages this account: people who sign in with a company
@@ -180,6 +202,17 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(serde_json::to_value(&managed).unwrap()["managed"], json!({ "organizationName": "Acme", "acknowledged": false }));
+        let recorded = SyncStatus {
+            available: true,
+            telemetry: Some(SyncTelemetry { organization_name: "Acme".into(), level: 3, repositories: Some(vec!["acme/*".into()]), notice_pending: true }),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&recorded).unwrap()["telemetry"],
+            json!({ "organizationName": "Acme", "level": 3, "repositories": ["acme/*"], "noticePending": true })
+        );
+        let everywhere = SyncTelemetry { organization_name: "Acme".into(), level: 1, repositories: None, notice_pending: false };
+        assert_eq!(serde_json::to_value(&everywhere).unwrap(), json!({ "organizationName": "Acme", "level": 1, "noticePending": false }));
     }
 
     #[test]

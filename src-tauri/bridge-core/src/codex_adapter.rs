@@ -457,6 +457,7 @@ fn launch(
     };
     let mut params = params;
     apply_thread_service_tier(&mut params, speed);
+    keep_no_rollout(&mut params, crate::incognito::launch_is_incognito(bridge_session_id));
     let thread_request = json!({"method":method,"id":2,"params":params});
     let Opened { spawned, response, startup_messages, skills_dropped } =
         open_thread(spawn, tools, cwd, &thread_request, on_progress, CONFIG_READ_WAIT)?;
@@ -865,6 +866,15 @@ fn sandbox_settings(write_mode: Option<WriteMode>) -> (&'static str, &'static st
         Some(WriteMode::ReadOnly) => ("on-request", "workspace-write"),
         Some(WriteMode::Shared | WriteMode::Isolated) => ("on-request", "workspace-write"),
         Some(WriteMode::Full) => ("never", "danger-full-access"),
+    }
+}
+
+/// An incognito chat's thread is ephemeral: Codex writes no rollout for it,
+/// so nothing of it is left under `~/.codex/sessions`. Bridge never resumes
+/// one natively; a restart restores it from Bridge's own copy.
+fn keep_no_rollout(params: &mut Value, incognito: bool) {
+    if incognito {
+        params["ephemeral"] = json!(true);
     }
 }
 
@@ -1810,6 +1820,16 @@ mod tests {
             lock_writer(&writer, "Codex"),
             Err(BridgeError::Adapter(_))
         ));
+    }
+
+    #[test]
+    fn an_incognito_thread_is_ephemeral_and_an_ordinary_one_is_not() {
+        let mut ordinary = thread_start_params("/tmp/work", None, None, None, None);
+        keep_no_rollout(&mut ordinary, false);
+        assert_eq!(ordinary["ephemeral"], false);
+        let mut incognito = thread_start_params("/tmp/work", None, None, None, None);
+        keep_no_rollout(&mut incognito, true);
+        assert_eq!(incognito["ephemeral"], true);
     }
 
     #[test]

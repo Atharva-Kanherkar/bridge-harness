@@ -1146,6 +1146,8 @@ fn populated_session() -> model::Session {
         auto_mode: Some(true),
         auto_run_state: Some(wire::AutoRunState::AwaitingPlanApproval),
         auto_non_interactive: Some(true),
+        background_tasks: Some(2),
+        incognito: Some(true),
     }
 }
 
@@ -1284,6 +1286,7 @@ fn the_session_forest_snapshot_mirrors_core() {
             prompt_schema_version: Some(1),
             prefix_token_estimate: Some(700),
             harness: Some("codex".into()),
+            account: None,
             model: Some("gpt-5".into()),
             role: Some("orchestrator".into()),
             task_family: Some("rust".into()),
@@ -1353,6 +1356,32 @@ fn the_session_forest_snapshot_mirrors_core() {
         has_more: true,
         trimmed_payloads: 0,
     });
+}
+
+#[test]
+fn app_state_delta_mirrors_core() {
+    let state = model::BridgeState {
+        projects: Vec::new(),
+        workspaces: Vec::new(),
+        sessions: vec![populated_session()],
+        events: Vec::new(),
+    };
+    let revisions = crate::app_state_delta::AppStateRevisions::default();
+    let whole = revisions.answer(state.clone(), None).unwrap();
+    assert_mirrors::<wire::AppStateDelta>(&whole);
+    let mut changed = state;
+    changed.sessions[0].title = Some("renamed".into());
+    changed.events.push(model::BridgeEvent {
+        id: 7,
+        source: "core".into(),
+        kind: "session.started".into(),
+        entity_id: "s".into(),
+        body: "{}".into(),
+        created_at: "2026-12-11T00:00:00Z".into(),
+    });
+    let change = revisions.answer(changed, Some(&whole.revision)).unwrap();
+    assert!(change.full.is_none() && change.events.is_some());
+    assert_mirrors::<wire::AppStateDelta>(&change);
 }
 
 #[test]
@@ -1718,6 +1747,8 @@ fn hidden_session_kinds_and_session_lookup_dtos_mirror_wire_contracts() {
         auto_mode: None,
         auto_run_state: None,
         auto_non_interactive: None,
+        background_tasks: None,
+        incognito: None,
     };
     assert_mirrors::<wire::GetSessionResult>(&crate::store::SessionLookup {
         session: Some(sample.clone()),

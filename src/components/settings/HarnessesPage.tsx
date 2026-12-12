@@ -84,7 +84,12 @@ export function HarnessesPage(props: Shared & {
           control={<StatusPill tone={adapter?.available ? "success" : "neutral"}>{adapter?.available ? "Available" : "Unavailable"}</StatusPill>} />
       </SettingsGroup>;
     })}
-    <AcpRegistryPanel onAgentsChanged={onAuthenticationChanged} />
+    <AcpRegistryPanel
+      onAgentsChanged={onAuthenticationChanged}
+      harnesses={harnesses}
+      onSaveHarness={props.onSaveHarness}
+      onError={props.onError}
+    />
     {extra}
     {bridge && <SettingsFold><SettingsGroup label="Bridge defaults" note="Bridge's own routing">
       <SettingsRow

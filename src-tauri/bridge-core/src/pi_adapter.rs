@@ -167,9 +167,13 @@ fn version_within(executable: &Path, cwd: &str, timeout: Duration) -> Result<Str
     }
     Ok(parsed.to_string())
 }
-fn session_directory() -> Result<PathBuf, BridgeError> {
-    let agent = std::env::var_os("PI_CODING_AGENT_DIR")
+fn session_directory(
+    account: Option<&crate::provider_accounts::AccountLaunch>,
+) -> Result<PathBuf, BridgeError> {
+    let agent = account
+        .and_then(|launch| launch.value("PI_CODING_AGENT_DIR"))
         .map(PathBuf::from)
+        .or_else(|| std::env::var_os("PI_CODING_AGENT_DIR").map(PathBuf::from))
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".pi/agent")))
         .ok_or_else(|| invalid("Pi session storage needs HOME or PI_CODING_AGENT_DIR"))?;
     let path = agent.join("sessions/bridge");
@@ -205,6 +209,10 @@ fn launch_args(
     ]);
     if completion {
         args.extend(["--no-session".into(), "--no-tools".into()]);
+    } else if crate::incognito::launch_is_incognito(request.session_id) {
+        // An incognito chat: Pi keeps no session file. Bridge never resumes
+        // it natively, so `resume` is never set alongside.
+        args.push("--no-session".into());
     }
     if let Some(resume) = resume {
         args.extend(["--session".into(), resume.into()]);
@@ -437,7 +445,7 @@ impl PiAdapter {
         {
             return Err(invalid("The selected Pi model is unavailable; refresh Coding agents or configure the provider in pi"));
         }
-        let directory = session_directory()?;
+        let directory = session_directory(request.account)?;
         if let Some(resume) = resume {
             let path = Path::new(resume).canonicalize().map_err(|_| {
                 invalid("Pi's saved session file is missing; restore from a Bridge checkpoint")
@@ -559,7 +567,7 @@ impl HarnessAdapter for PiAdapter {
                 read_only_sandbox: request.read_only_sandbox,
                 briefing: request.briefing,
                 interactive: request.interactive,
-                account: None,
+                account: request.account,
                 on_progress: request.on_progress,
             },
             Some(request.provider_session_id),
@@ -640,7 +648,7 @@ impl PiRuntime {
         let path = extension.path().join("bridge-permissions.mjs");
         std::fs::write(&path, include_str!("pi_adapter/permission.mjs"))?;
         let args = launch_args(&path, session_dir, request, resume, completion);
-        let (process, reader) = rpc::Process::spawn(executable, &args, request.cwd)?;
+        let (process, reader) = rpc::Process::spawn(executable, &args, request.cwd, request.account)?;
         if let Some(progress) = request.on_progress {
             progress(StartupPhase::Handshake);
         }
@@ -838,5 +846,31 @@ impl AdapterRuntime for PiRuntime {
     }
     fn stop(&mut self, _reason: ShutdownReason) {
         self.process.stop();
+    }
+}
+
+#[cfg(test)]
+mod account_tests {
+    use super::*;
+    use crate::provider_accounts::{prepare_launch, HostHomes, ProviderAccount};
+
+    #[test]
+    fn session_directory_uses_account_pi_coding_agent_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let host = HostHomes {
+            home: root.path().to_path_buf(),
+            claude_config_dir: None,
+            codex_home: None,
+            xdg_data_home: None,
+        };
+        let account = ProviderAccount {
+            id: "work".into(),
+            label: "Work".into(),
+            home_path: "~/.pi_work".into(),
+            shadow_home_path: String::new(),
+        };
+        let launch = prepare_launch("pi", &account, &host).unwrap();
+        let dir = session_directory(Some(&launch)).unwrap();
+        assert_eq!(dir, root.path().join(".pi_work/sessions/bridge").canonicalize().unwrap());
     }
 }

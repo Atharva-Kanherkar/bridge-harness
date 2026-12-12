@@ -14,6 +14,10 @@ const MESSAGES: Record<string, string> = {
   team_nesting_limit: "Teams nest one level deep. Pick a top-level team as the parent.",
   invalid_parent: "That parent team is not in this organization any more.",
   last_org_owner: "The organization needs an owner. Make someone else an owner first.",
+  already_member: "They are already in this team.",
+  not_in_organization: "Only people in the organization can join its teams. Invite them first.",
+  invitation_not_found: "That invitation is no longer pending. Reload to see the current list.",
+  invitation_accepted: "They already accepted. They join the next time they open Bridge.",
   membership_changed: "That membership changed in the meantime. Reload and try again.",
   policy_changed: "The policy changed while saving. Reload and try again.",
   lock_org_only: "Only the organization's own rules can be locked.",
@@ -25,6 +29,12 @@ const MESSAGES: Record<string, string> = {
   auth_unavailable: "Bridge Cloud could not check your sign-in. Try again in a minute.",
   internal: "Bridge Cloud had a problem. Try again in a minute.",
   network: "Bridge Cloud could not be reached. Check your connection.",
+  seat_open: "This person already has an open seat for that harness. Change or end that seat instead.",
+  seat_ended: "That seat has already ended. Reload to see the current seats.",
+  invalid_rows: "Some rows cannot be imported, so nothing was. Check the preview.",
+  invalid_file: "That file is not a seat CSV. Download the template and start from it.",
+  unsupported_media_type: "Bridge Cloud could not read that file. Pick a CSV file.",
+  body_too_large: "That file is too large. Import at most 2,000 seats at a time.",
 };
 
 export const GENERIC_MESSAGE = "That did not work. Try again, or reload the page.";

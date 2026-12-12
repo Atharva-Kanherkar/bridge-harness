@@ -123,6 +123,10 @@ notifications![
     // A Structure or Turn into tasks reply so far, while it streams. Transient:
     // the settled job and its stored result are the truth.
     (NotesPassProgress, "notes/pass_progress", Transient),
+    // Refetch hint: an artifact was published, shared, unpublished, deleted or
+    // taken down, or a version changed. Transient: a client that missed it
+    // rereads `artifacts/get_artifact`, whose answer is the truth.
+    (ArtifactsChanged, "artifacts/changed", Transient),
     // Refetch hint: the attention ledger may have moved. No rows ride along,
     // for the same reason `memory-changed` carries no records: a client that
     // rebuilt state from the hint would keep what the ledger already closed.
@@ -144,6 +148,10 @@ notifications![
     // its badges may have moved. Empty payload; clients reread
     // `apps/list_apps`, whose answer is the truth.
     (AppsChanged, "apps/changed", Transient),
+    // Refetch hint: a chat was pinned, unpinned or moved in the chat list.
+    // Empty payload; clients reread `sessions/get_chat_layout`, whose answer
+    // is the truth.
+    (ChatLayoutChanged, "sessions/chat_layout_changed", Transient),
     // Refetch hint: the app preferences record moved (theme, skin, transcript
     // display), whether a person or a chat changed it. Transient: a client that
     // missed it rereads `config/get_app_preferences`, whose revision is the truth.
@@ -231,6 +239,7 @@ mod tests {
             NotificationName::StreamLagged,
             NotificationName::AttentionChanged,
             NotificationName::AppsChanged,
+            NotificationName::ChatLayoutChanged,
             NotificationName::AccountChanged,
             NotificationName::SyncChanged,
             NotificationName::ReviewJobUpdated,

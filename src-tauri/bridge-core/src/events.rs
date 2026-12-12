@@ -116,6 +116,8 @@ pub enum CoreEvent {
     NotesPageChanged(bridge_protocol::messages::NotePageChanged),
     /// A notes pass's reply so far.
     NotesPassProgress(bridge_protocol::messages::NotePassProgress),
+    /// Refetch hint: one artifact (shared page) changed.
+    ArtifactsChanged(bridge_protocol::messages::ArtifactsChanged),
     /// A background import's progress, and its end.
     ImportProgress(bridge_protocol::messages::ImportJob),
     /// Refetch hint for trails, carrying what the automatic sweep added.
@@ -133,6 +135,8 @@ pub enum CoreEvent {
     /// source moved. [`EventBus::publish`] derives it from the badge sources
     /// (memory, workflow runs, trails); the app setters publish it directly.
     AppsChanged,
+    /// Refetch hint: a chat was pinned, unpinned or moved in the chat list.
+    ChatLayoutChanged,
     /// Refetch hint: the app preferences record moved.
     AppPreferencesChanged,
     /// Refetch hint: who is signed in to Bridge changed, or a sign-in started
@@ -180,12 +184,14 @@ impl CoreEvent {
             CoreEvent::ConnectorInboxChanged { .. } => NotificationName::ConnectorInboxChanged,
             CoreEvent::NotesPageChanged(_) => NotificationName::NotesPageChanged,
             CoreEvent::NotesPassProgress(_) => NotificationName::NotesPassProgress,
+            CoreEvent::ArtifactsChanged(_) => NotificationName::ArtifactsChanged,
             CoreEvent::ImportProgress(_) => NotificationName::ImportProgress,
             CoreEvent::TrailsChanged(_) => NotificationName::TrailsChanged,
             CoreEvent::FactoryRunChanged(_) => NotificationName::FactoryRunChanged,
             CoreEvent::FactoryDecisionCreated(_) => NotificationName::FactoryDecisionCreated,
             CoreEvent::AttentionChanged => NotificationName::AttentionChanged,
             CoreEvent::AppsChanged => NotificationName::AppsChanged,
+            CoreEvent::ChatLayoutChanged => NotificationName::ChatLayoutChanged,
             CoreEvent::AppPreferencesChanged => NotificationName::AppPreferencesChanged,
             CoreEvent::AccountChanged => NotificationName::AccountChanged,
             CoreEvent::SyncChanged => NotificationName::SyncChanged,
@@ -199,7 +205,7 @@ impl CoreEvent {
     /// The wire payload, exactly as today's `app.emit` serializes it.
     pub fn payload(&self) -> Value {
         match self {
-            CoreEvent::StateChanged | CoreEvent::AdaptersChanged | CoreEvent::AttentionChanged | CoreEvent::AppsChanged | CoreEvent::AppPreferencesChanged | CoreEvent::AccountChanged | CoreEvent::SyncChanged => Value::Null,
+            CoreEvent::StateChanged | CoreEvent::AdaptersChanged | CoreEvent::AttentionChanged | CoreEvent::AppsChanged | CoreEvent::ChatLayoutChanged | CoreEvent::AppPreferencesChanged | CoreEvent::AccountChanged | CoreEvent::SyncChanged => Value::Null,
             CoreEvent::Agent(event) => serde_json::to_value(event).expect("agent event serializes"),
             CoreEvent::LearningJobChanged(payload) => payload.clone(),
             // The scope only. Rebuilding a record from the hint would leave a
@@ -263,6 +269,7 @@ impl CoreEvent {
             CoreEvent::ConnectorInboxChanged { family } => serde_json::json!({ "family": family }),
             CoreEvent::NotesPageChanged(change) => serde_json::to_value(change).expect("page change serializes"),
             CoreEvent::NotesPassProgress(progress) => serde_json::to_value(progress).expect("pass progress serializes"),
+            CoreEvent::ArtifactsChanged(changed) => serde_json::to_value(changed).unwrap_or(serde_json::Value::Null),
             CoreEvent::ImportProgress(job) => serde_json::to_value(job).unwrap_or(serde_json::Value::Null),
             CoreEvent::TrailsChanged(changed) => serde_json::to_value(changed).expect("trails change serializes"),
             CoreEvent::FactoryRunChanged(changed) => serde_json::to_value(changed).unwrap_or(serde_json::Value::Null),
@@ -299,6 +306,7 @@ struct ReconciliationState {
     memory_scopes_changed: std::collections::BTreeSet<String>,
     attention_changed: bool,
     apps_changed: bool,
+    chat_layout_changed: bool,
     app_preferences_changed: bool,
     account_changed: bool,
     sync_changed: bool,
@@ -374,6 +382,9 @@ impl EventReceiver {
         }
         if state.apps_changed {
             events.push(CoreEvent::AppsChanged);
+        }
+        if state.chat_layout_changed {
+            events.push(CoreEvent::ChatLayoutChanged);
         }
         if state.app_preferences_changed {
             events.push(CoreEvent::AppPreferencesChanged);
@@ -511,6 +522,7 @@ impl EventBus {
                 }
                 CoreEvent::AttentionChanged => state.attention_changed = true,
                 CoreEvent::AppsChanged => state.apps_changed = true,
+                CoreEvent::ChatLayoutChanged => state.chat_layout_changed = true,
                 CoreEvent::AppPreferencesChanged => state.app_preferences_changed = true,
                 CoreEvent::AccountChanged => state.account_changed = true,
                 CoreEvent::SyncChanged => state.sync_changed = true,
@@ -543,6 +555,7 @@ impl EventBus {
                 | CoreEvent::ConnectorInboxChanged { .. }
                 | CoreEvent::NotesPageChanged(_)
                 | CoreEvent::NotesPassProgress(_)
+                | CoreEvent::ArtifactsChanged(_)
                 | CoreEvent::ImportProgress(_)
                 | CoreEvent::TrailsChanged(_)
                 | CoreEvent::FactoryRunChanged(_)
@@ -793,6 +806,7 @@ mod tests {
             CoreEvent::ConnectorInboxChanged { family: "slack".into() },
             CoreEvent::NotesPageChanged(bridge_protocol::messages::NotePageChanged { page_id: "p1".into(), actor: "person".into(), seq: 3 }),
             CoreEvent::NotesPassProgress(bridge_protocol::messages::NotePassProgress { job_id: "j1".into(), page_id: "p1".into(), kind: "structure".into(), text: "{\"title\"".into() }),
+            CoreEvent::ArtifactsChanged(bridge_protocol::messages::ArtifactsChanged { artifact_id: "art_x".into(), page_id: "p1".into(), reason: bridge_protocol::messages::ArtifactChangeReason::Published }),
             CoreEvent::ImportProgress(bridge_protocol::messages::ImportJob::default()),
             CoreEvent::TrailsChanged(bridge_protocol::messages::TrailsChanged { trail_id: Some("t".into()), added: Vec::new() }),
             CoreEvent::FactoryRunChanged(bridge_protocol::messages::FactoryRunChanged {
@@ -804,6 +818,7 @@ mod tests {
             CoreEvent::FactoryDecisionCreated(bridge_protocol::messages::FactoryDecisionCreated { decision_id: "d1".into(), run_id: "r1".into() }),
             CoreEvent::AttentionChanged,
             CoreEvent::AppsChanged,
+            CoreEvent::ChatLayoutChanged,
             CoreEvent::AppPreferencesChanged,
             CoreEvent::AccountChanged,
             CoreEvent::SyncChanged,

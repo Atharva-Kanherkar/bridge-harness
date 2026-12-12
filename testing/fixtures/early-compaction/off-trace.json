@@ -5421,7 +5421,8 @@
         "stop_reason": null,
         "auto_mode": 0,
         "auto_run_state": null,
-        "auto_non_interactive": 0
+        "auto_non_interactive": 0,
+        "incognito": 0
       },
       {
         "id": "codex-chat",
@@ -5466,7 +5467,8 @@
         "stop_reason": null,
         "auto_mode": 0,
         "auto_run_state": null,
-        "auto_non_interactive": 0
+        "auto_non_interactive": 0,
+        "incognito": 0
       }
     ],
     "usage_ledger": [
@@ -5503,7 +5505,8 @@
         "context_window_tokens": 1000000,
         "context_used_tokens": 32604,
         "provider_record_id": null,
-        "cache_savings_microusd": 3944
+        "cache_savings_microusd": 3944,
+        "account": ""
       },
       {
         "id": 2,
@@ -5538,7 +5541,8 @@
         "context_window_tokens": 1000000,
         "context_used_tokens": null,
         "provider_record_id": null,
-        "cache_savings_microusd": 2919
+        "cache_savings_microusd": 2919,
+        "account": ""
       },
       {
         "id": 3,
@@ -5573,7 +5577,8 @@
         "context_window_tokens": 1000000,
         "context_used_tokens": 33929,
         "provider_record_id": null,
-        "cache_savings_microusd": 1025
+        "cache_savings_microusd": 1025,
+        "account": ""
       },
       {
         "id": 4,
@@ -5608,7 +5613,8 @@
         "context_window_tokens": 1000000,
         "context_used_tokens": null,
         "provider_record_id": null,
-        "cache_savings_microusd": 6862
+        "cache_savings_microusd": 6862,
+        "account": ""
       },
       {
         "id": 5,
@@ -5643,7 +5649,8 @@
         "context_window_tokens": 475000,
         "context_used_tokens": 36721,
         "provider_record_id": null,
-        "cache_savings_microusd": 0
+        "cache_savings_microusd": 0,
+        "account": ""
       },
       {
         "id": 6,
@@ -5678,7 +5685,8 @@
         "context_window_tokens": 475000,
         "context_used_tokens": 36721,
         "provider_record_id": null,
-        "cache_savings_microusd": 0
+        "cache_savings_microusd": 0,
+        "account": ""
       },
       {
         "id": 7,
@@ -5713,7 +5721,8 @@
         "context_window_tokens": 475000,
         "context_used_tokens": 32942,
         "provider_record_id": null,
-        "cache_savings_microusd": 0
+        "cache_savings_microusd": 0,
+        "account": ""
       }
     ]
   },

@@ -61,6 +61,9 @@ pub struct State {
     pub refuse_reason: Option<String>,
     /// The policy `/v1/me` lists on every organization owner.
     pub org_policy: Option<Value>,
+    /// The `telemetry` `/v1/me` lists on every organization owner: what it
+    /// records of the calling person.
+    pub org_telemetry: Option<Value>,
     /// Team owners every person belongs to, listed before their own owner.
     pub team_owners: Vec<String>,
     pub team_admin_owners: HashSet<String>,
@@ -339,7 +342,8 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
                     "person": { "id": person, "managed_org_id": state.managed_org },
                     "owners": state.org_owners.iter()
                         .map(|org| json!({ "id": org, "kind": "org", "name": "Org", "org_id": "org_1", "role": "member",
-                            "workos_organization_id": "org_workos_1", "policy": state.org_policy }))
+                            "workos_organization_id": "org_workos_1", "policy": state.org_policy,
+                            "telemetry": state.org_telemetry }))
                         .chain(state.team_owners.iter()
                             .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1",
                                 "role": if state.team_admin_owners.contains(team) || state.team_admins.contains(&(person.clone(), team.clone())) { "team_admin" } else { "member" } })))
@@ -384,8 +388,30 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
             state.blocked_sessions.insert(session);
             (200, json!({ "device": device_json(&id, &state.devices[&id]) }))
         }
+        // One shared page anyone signed in may read, as Bridge Cloud answers
+        // it, and only from a registered device.
+        ("GET", _) if path.starts_with("/v1/artifacts/") => {
+            if device.is_none() {
+                return (403, json!({ "error": "device_not_registered" }));
+            }
+            let id = path.trim_start_matches("/v1/artifacts/");
+            (200, json!({ "artifact": shared_artifact(id) }))
+        }
         _ => owner_route(state, call, &person, &device, path, query),
     }
+}
+
+fn shared_artifact(id: &str) -> Value {
+    json!({
+        "id": id, "page_id": "01938a3c-0000-7000-8000-000000000001", "owner_id": "own_someone", "owner_kind": "person",
+        "org_id": null, "title": "Shared plan", "summary": "", "visibility": "shared", "grants": [], "pending_invites": [],
+        "access_requests": [], "sharing_policy": null, "inherited_role": null, "public_link_role": null,
+        "links": { "web_url": format!("https://pages.test/a/{id}"), "app_url": format!("bridge://a/{id}"), "public_url": null, "embed_url": null },
+        "current_version": null, "current_version_room_seq": 0, "pinned_version": null, "share_latest": false,
+        "allow_viewer_history": false, "allow_viewer_shared_storage": false, "grant_epoch": 1, "takedown": null,
+        "last_published_at": null, "created_at": "2026-12-12T00:00:00.000Z", "updated_at": "2026-12-12T00:00:00.000Z",
+        "viewer_role": "viewer",
+    })
 }
 
 fn device_json(id: &str, device: &FakeDevice) -> Value {

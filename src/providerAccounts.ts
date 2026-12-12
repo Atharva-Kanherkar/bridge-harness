@@ -25,7 +25,7 @@ export type AccountChoice = { harness: Harness; id: string; label: string };
  *  an API key Bridge keeps in the macOS Keychain. */
 export type AccountSignIn = "cli" | "folderKey" | "apiKey";
 
-type AccountProvider = {
+export type AccountProvider = {
   signIn: AccountSignIn;
   /** The variable the account's folder (or key) reaches the agent through. */
   variable: string;
@@ -84,7 +84,42 @@ export const ACCOUNT_PROVIDERS = {
       required: true,
     },
   },
+  pi: {
+    signIn: "folderKey",
+    variable: "PI_CODING_AGENT_DIR",
+    ownLogin: "~/.pi/agent, or PI_CODING_AGENT_DIR when set",
+    sharedHome: false,
+    loginNote: "Run pi with PI_CODING_AGENT_DIR set to this folder to configure providers and sign in.",
+    key: null,
+  },
+  grok: {
+    signIn: "apiKey",
+    variable: "XAI_API_KEY",
+    ownLogin: "grok login, or XAI_API_KEY / GROK_API_KEY when set",
+    sharedHome: false,
+    loginNote: "Each extra Grok account signs in with its own xAI API key.",
+    key: {
+      label: "xAI API key",
+      help: "Kept in the macOS Keychain, never in Bridge's settings.",
+      required: true,
+    },
+  },
 } as const satisfies Record<string, AccountProvider>;
+
+export function envVarAccountProvider(label: string, variable: string): AccountProvider {
+  return {
+    signIn: "apiKey",
+    variable,
+    ownLogin: `Inherited ${variable} from your environment`,
+    sharedHome: false,
+    loginNote: `Each extra ${label} account launches with its own ${variable}.`,
+    key: {
+      label: `${label} API key`,
+      help: "Kept in the macOS Keychain, never in Bridge's settings.",
+      required: true,
+    },
+  };
+}
 
 export type AccountHarness = keyof typeof ACCOUNT_PROVIDERS;
 
@@ -121,7 +156,7 @@ export function accountsOf(config: Pick<HarnessConfig, "advanced"> | undefined):
 /** Every enabled account-capable harness's accounts, in picker order. */
 export function accountChoices(harnesses: readonly HarnessConfig[]): AccountChoice[] {
   return harnesses
-    .filter(config => config.enabled && supportsAccounts(config.id))
+    .filter(config => config.enabled && config.id !== "bridge" && (supportsAccounts(config.id) || config.isOverride))
     .flatMap(config => accountsOf(config).map(account => ({ harness: config.id as Harness, id: account.id, label: account.label })));
 }
 
@@ -151,7 +186,7 @@ export function accountIdFromLabel(label: string, harness: string, taken: readon
 }
 
 /** A folder suggestion for a new account, e.g. `~/.claude_work`. */
-export function suggestedFolder(harness: AccountHarness, id: string): string {
+export function suggestedFolder(harness: string, id: string): string {
   return `~/.${harness}_${id.replace(/-/g, "_")}`;
 }
 

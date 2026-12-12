@@ -280,6 +280,63 @@ pub struct RegistryAcpAdapter {
 }
 
 impl RegistryAcpAdapter {
+    /// Spawn the agent and open a session on it, inside `sandbox` when one
+    /// is given (a reviewer). The refusals belong to the callers.
+    fn launch(
+        &self,
+        request: StartRequest<'_>,
+        sandbox: Option<&crate::worker_sandbox::ReadOnlySandbox>,
+    ) -> Result<StartedAdapter, BridgeError> {
+        let label = &self.receipt.name;
+        if !self.receipt.executable.is_file() {
+            return Err(BridgeError::Invalid(
+                RegistryUnavailable::Missing { path: self.receipt.executable.clone() }.reason(label),
+            ));
+        }
+        if let Some(on_progress) = request.on_progress {
+            on_progress(StartupPhase::Spawning);
+        }
+        let mut launch = launch_for(&self.receipt, Path::new(request.cwd), crate::acp_session::DEFAULT_HANDSHAKE_TIMEOUT);
+        for (name, value) in crate::provider_accounts::account_env(request.account) {
+            launch = launch.env(name, value);
+        }
+        if let Some(sandbox) = sandbox {
+            launch = launch.read_only(sandbox)?;
+        }
+        if let Some(server) = crate::mcp_apps::attaches_to(
+            request.interactive,
+            request.write_mode,
+            request.read_only_sandbox,
+            request.briefing,
+        )
+        .then(|| crate::mcp_apps::ServerLaunch::for_session(request.session_id))
+        .flatten()
+        {
+            launch = launch.mcp_server(server.acp_entry());
+        }
+        let session = AcpSession::connect(launch).map_err(|error| {
+            let mapped = self.error_with(&error, request.account);
+            if request.account.is_none() && matches!(error, AcpError::AuthenticationRequired { .. }) {
+                self.state.record(Err(RegistryUnavailable::NeedsSignIn { methods: self.auth_methods() }));
+            }
+            mapped
+        })?;
+        let known = self.state.outcome().and_then(Result::ok).map(|profile| profile.models).unwrap_or_default();
+        let established = after_session(profile_from(session.capabilities()), &session, &known);
+        let selection = acp_harness::Selection { model: request.model, effort: request.effort };
+        let started = acp_harness::run_session(
+            self.identity_with(request.account),
+            session,
+            selection,
+            request.instructions,
+            request.on_progress,
+        )?;
+        if request.account.is_none() {
+            self.state.record(Ok(established));
+        }
+        Ok(started)
+    }
+
     /// An adapter for one install. Discovery starts off-thread and announces
     /// itself through `notify` when it lands.
     pub fn new(receipt: AgentReceipt, notify: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
@@ -362,8 +419,25 @@ impl RegistryAcpAdapter {
         }));
     }
 
+    /// Primary variable and all deduplicated variable names advertised across
+    /// `EnvVar` auth methods, if this agent offers environment-variable auth.
+    pub fn env_var_auth(&self) -> Option<(String, Vec<String>)> {
+        env_var_auth_for(&self.auth_methods())
+    }
+
     fn identity(&self) -> HarnessIdentity {
-        let secrets = environment_secrets(&self.auth_methods());
+        self.identity_with(None)
+    }
+
+    fn identity_with(&self, account: Option<&crate::provider_accounts::AccountLaunch>) -> HarnessIdentity {
+        let mut secrets = environment_secrets(&self.auth_methods());
+        if let Some(account) = account {
+            for (_, value) in account.set() {
+                if !value.is_empty() {
+                    secrets.push(value.to_owned());
+                }
+            }
+        }
         HarnessIdentity::new(
             self.receipt.agent_id.clone(),
             self.receipt.name.clone(),
@@ -450,14 +524,34 @@ impl RegistryAcpAdapter {
     }
 
     fn error(&self, error: &AcpError) -> BridgeError {
+        self.error_with(error, None)
+    }
+
+    fn error_with(&self, error: &AcpError, account: Option<&crate::provider_accounts::AccountLaunch>) -> BridgeError {
         let label = &self.receipt.name;
         match error {
             AcpError::AuthenticationRequired { .. } => {
                 BridgeError::Invalid(RegistryUnavailable::NeedsSignIn { methods: self.auth_methods() }.reason(label))
             }
-            other => BridgeError::Invalid((self.identity().redact)(&format!("{label}: {other}"))),
+            other => BridgeError::Invalid((self.identity_with(account).redact)(&format!("{label}: {other}"))),
         }
     }
+}
+
+fn env_var_auth_for(methods: &[AcpAuthMethod]) -> Option<(String, Vec<String>)> {
+    let mut overrides = Vec::new();
+    for method in methods {
+        if let AcpAuthKind::EnvVar { variables, .. } = &method.kind {
+            for variable in variables {
+                let trimmed = variable.trim();
+                if !trimmed.is_empty() && !overrides.iter().any(|seen| seen == trimmed) {
+                    overrides.push(trimmed.to_owned());
+                }
+            }
+        }
+    }
+    let primary = overrides.first()?.clone();
+    Some((primary, overrides))
 }
 
 /// The `PATH` an agent runs with: the package manager's runtime directory
@@ -673,11 +767,7 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
                 (None, None) => AuthState::Unknown,
             },
             version: Some(self.receipt.version.clone()),
-            capabilities: crate::builtin_compatibility::CURSOR_CAPABILITIES
-                .iter()
-                .copied()
-                .map(str::to_owned)
-                .collect(),
+            capabilities: crate::builtin_compatibility::acp_descriptor_capabilities(),
             sandbox_modes: crate::builtin_compatibility::CURSOR_SANDBOXES.to_vec(),
             unavailable_kind: unavailable.as_ref().map(RegistryUnavailable::kind),
             unavailable_reason: unavailable.as_ref().map(|reason| reason.reason(&self.receipt.name)),
@@ -710,44 +800,22 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
                  so an empty tool scope cannot be enforced on it"
             )));
         }
-        if !self.receipt.executable.is_file() {
-            return Err(BridgeError::Invalid(
-                RegistryUnavailable::Missing { path: self.receipt.executable.clone() }.reason(label),
-            ));
-        }
-        if let Some(on_progress) = request.on_progress {
-            on_progress(StartupPhase::Spawning);
-        }
-        let mut launch = launch_for(&self.receipt, Path::new(request.cwd), crate::acp_session::DEFAULT_HANDSHAKE_TIMEOUT);
-        if let Some(server) = crate::mcp_apps::attaches_to(
-            request.interactive,
-            request.write_mode,
-            request.read_only_sandbox,
-            request.briefing,
-        )
-        .then(|| crate::mcp_apps::ServerLaunch::for_session(request.session_id))
-        .flatten()
-        {
-            launch = launch.mcp_server(server.acp_entry());
-        }
-        let session = AcpSession::connect(launch).map_err(|error| {
-            let mapped = self.error(&error);
-            if matches!(error, AcpError::AuthenticationRequired { .. }) {
-                self.state.record(Err(RegistryUnavailable::NeedsSignIn { methods: self.auth_methods() }));
-            }
-            mapped
-        })?;
-        let known = self.state.outcome().and_then(Result::ok).map(|profile| profile.models).unwrap_or_default();
-        let established = after_session(profile_from(session.capabilities()), &session, &known);
-        let selection = acp_harness::Selection { model: request.model, effort: request.effort };
-        let started = acp_harness::run_session(self.identity(), session, selection, request.instructions, request.on_progress)?;
-        self.state.record(Ok(established));
-        Ok(started)
+        self.launch(request, None)
+    }
+
+    /// A hidden PR reviewer: the one read-only start a registry agent
+    /// accepts, because the agent runs inside the offline sandbox the reviewer
+    /// hands it ([`crate::acp_harness::reviewer_sandbox`]) and gets no Bridge
+    /// tools.
+    fn start_reviewer(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+        let sandbox = crate::acp_harness::reviewer_sandbox(&self.receipt.name, &request)?;
+        self.launch(request, Some(sandbox))
     }
 
     fn resume(&self, _request: ResumeRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         Err(BridgeError::Invalid(RESUME_UNAVAILABLE.into()))
     }
+
 
     /// Like Grok and Cursor, a registry agent is handed over at a checkpoint:
     /// the shared ACP client has no reconnect-and-rebind path, and
@@ -792,16 +860,11 @@ mod tests {
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/acp-fake-agent.sh");
         let executable = directory.join("fake-agent");
         let spawns = directory.join("spawns.log");
-        std::fs::write(
+        crate::test_exec::write_executable(
             &executable,
             format!("#!/bin/sh\necho spawn >> '{}'\nexec /bin/sh '{}' \"$@\"\n", spawns.display(), script.display()),
         )
         .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
         AgentReceipt {
             schema: 1,
             agent_id: "fake-registry-agent".into(),
@@ -1106,6 +1169,66 @@ mod tests {
     }
 
     #[test]
+    fn reviewer_start_needs_the_offline_sandbox() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = workspace.path().to_string_lossy().into_owned();
+        let sandbox = crate::worker_sandbox::ReadOnlySandbox::offline(workspace.path()).unwrap();
+        let in_checkout = workspace.path().join("agent-wrote-here.log");
+        let in_output = sandbox.output_dir().join("prompts.log");
+        let adapter = RegistryAcpAdapter::idle(
+            fake_receipt(
+                directory.path(),
+                &[("BRIDGE_ACP_FAKE_LOG", in_checkout.to_str().unwrap()), ("BRIDGE_ACP_FAKE_PROMPT_LOG", in_output.to_str().unwrap())],
+            ),
+            None,
+        );
+        let error = adapter.start_reviewer(request(&cwd, Some(WriteMode::ReadOnly))).err().unwrap().to_string();
+        assert!(error.contains("offline read-only sandbox"), "{error}");
+        let limits = bridge_protocol::messages::WorkBriefLimits {
+            max_wall_seconds: 60,
+            max_turns: 1,
+            max_tool_calls: 1,
+            max_output_tokens: None,
+            cost_ceiling_microusd: None,
+        };
+        let policy = crate::briefing_policy::BriefingRuntimePolicy::compile_scoped(Vec::new(), limits).unwrap();
+        let mut briefing = request(&cwd, Some(WriteMode::ReadOnly));
+        briefing.read_only_sandbox = Some(&sandbox);
+        briefing.briefing = Some(&policy);
+        assert!(adapter.start_reviewer(briefing).err().unwrap().to_string().contains("cannot run a briefing"));
+        let mut writable = request(&cwd, Some(WriteMode::Isolated));
+        writable.read_only_sandbox = Some(&sandbox);
+        assert!(adapter.start_reviewer(writable).err().unwrap().to_string().contains("reviews read-only"));
+        assert!(!directory.path().join("spawns.log").exists(), "a refused start never spawns the agent");
+
+        let mut reviewer = request(&cwd, Some(WriteMode::ReadOnly));
+        reviewer.read_only_sandbox = Some(&sandbox);
+        if !crate::worker_sandbox::ACP_READ_ONLY_SUPPORTED {
+            let error = adapter.start_reviewer(reviewer).err().unwrap().to_string();
+            assert!(error.contains("cannot review on this platform"), "{error}");
+            assert!(!directory.path().join("spawns.log").exists());
+            sandbox.cleanup();
+            return;
+        }
+        let mut started = adapter.start_reviewer(reviewer).expect("a sandboxed reviewer starts");
+        started.runtime.send_turn("review it").unwrap();
+        let mut line = String::new();
+        let mut done = false;
+        while !done && started.reader.read_line(&mut line).unwrap() > 0 {
+            let value: Value = serde_json::from_str(line.trim()).unwrap();
+            done = adapter.normalize(&value).iter().any(|event| event.kind == "turn.completed");
+            line.clear();
+        }
+        assert!(done, "the turn ran to the end inside the sandbox");
+        started.runtime.stop(ShutdownReason::Completed);
+        assert!(std::fs::read_to_string(&in_output).unwrap().contains("review it"), "the agent writes its own output dir");
+        assert!(!in_checkout.exists(), "the agent cannot write in the checkout");
+        assert!(!directory.path().join("spawns.log").exists(), "nor anywhere else outside its output dir");
+        sandbox.cleanup();
+    }
+
+    #[test]
     fn discovery_does_not_clear_a_signed_out_agent() {
         let directory = tempfile::tempdir().unwrap();
         let methods = r#"[{"id":"oauth","name":"Sign in"}]"#;
@@ -1377,5 +1500,36 @@ mod tests {
         let wire = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(wire.contains("session/cancel"), "{wire}");
         started.runtime.stop(ShutdownReason::Completed);
+    }
+
+    #[test]
+    fn env_var_auth_for_returns_primary_and_deduplicated_variables() {
+        let none = vec![AcpAuthMethod {
+            id: "oauth".into(),
+            name: "OAuth".into(),
+            description: None,
+            kind: AcpAuthKind::Agent { terminal: None },
+        }];
+        assert_eq!(env_var_auth_for(&none), None);
+
+        let mixed = vec![
+            none[0].clone(),
+            AcpAuthMethod {
+                id: "k1".into(),
+                name: "Key 1".into(),
+                description: None,
+                kind: AcpAuthKind::EnvVar { variables: vec![" ".into(), "PRIMARY_KEY".into(), "ALT_KEY".into()], link: None },
+            },
+            AcpAuthMethod {
+                id: "k2".into(),
+                name: "Key 2".into(),
+                description: None,
+                kind: AcpAuthKind::EnvVar { variables: vec!["ALT_KEY".into(), "EXTRA_KEY".into()], link: None },
+            },
+        ];
+        assert_eq!(
+            env_var_auth_for(&mixed),
+            Some(("PRIMARY_KEY".into(), vec!["PRIMARY_KEY".into(), "ALT_KEY".into(), "EXTRA_KEY".into()]))
+        );
     }
 }

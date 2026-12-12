@@ -66,7 +66,14 @@ test('wrangler environments are separate', () => {
     assert.deepEqual(env.durable_objects?.bindings, [
       { name: 'OWNER_STORE', class_name: 'OwnerStore' },
       { name: 'COMPANION_HUB', class_name: 'CompanionHub' },
+      { name: 'ORG_TELEMETRY', class_name: 'OrgTelemetry' },
+      { name: 'PAGE_ROOM', class_name: 'PageRoom' },
+      { name: 'OWNER_CATALOG', class_name: 'OwnerCatalog' },
     ]);
+    assert.deepEqual(env.r2_buckets, [
+      { binding: 'TELEMETRY_CONTENT', bucket_name: `bridge-telemetry-${envName}` },
+      { binding: 'PAGES_BUCKET', bucket_name: `bridge-pages-${envName}` },
+    ], `${envName}: separate telemetry and pages buckets`);
     seen.name.add(env.name);
     seen.database_name.add(db.database_name);
     seen.database_id.add(db.database_id);

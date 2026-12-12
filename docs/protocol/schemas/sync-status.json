@@ -60,6 +60,40 @@
         "organizationName"
       ],
       "type": "object"
+    },
+    "SyncTelemetry": {
+      "description": "The capture level the managing organization set, after the ceilings of the person's teams. Read only: the organization's admins set it.",
+      "properties": {
+        "level": {
+          "description": "0 Off, 1 Usage, 2 Activity, 3 Prompts, 4 Transcripts. Each level records everything below it.",
+          "format": "uint8",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "noticePending": {
+          "description": "The level rose since the person last read about it, so the Account page says what is now recorded. Lowering it never sets this.",
+          "type": "boolean"
+        },
+        "organizationName": {
+          "type": "string"
+        },
+        "repositories": {
+          "description": "`owner/name` patterns Activity and above are recorded in. Absent is every repository; empty is none. Usage is never limited by it.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "level",
+        "noticePending",
+        "organizationName"
+      ],
+      "type": "object"
     }
   },
   "properties": {
@@ -102,6 +136,17 @@
     "syncing": {
       "description": "A pass is running now.",
       "type": "boolean"
+    },
+    "telemetry": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/SyncTelemetry"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What the company that manages the signed-in person records of their agent work, as Bridge Cloud last said. Absent for everyone else."
     }
   },
   "required": [

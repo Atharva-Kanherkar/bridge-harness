@@ -15,6 +15,7 @@ import {
   type Actor,
 } from "../src/directory";
 import type { Env } from "../src/env";
+import worker from "../src/index";
 import { SCHEMA, type OwnerStore } from "../src/owner-store";
 import {
   carriesWorkflowGrants,
@@ -36,6 +37,8 @@ import {
   type SignedIn,
   type SigningKey,
 } from "./helpers";
+import { manage, orgFixture } from "./org-fixture";
+import { WorkosDirectoryFake } from "./workos-fake";
 
 let key: SigningKey;
 let unique = 0;
@@ -616,17 +619,102 @@ async function sha256(text: string): Promise<string> {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+describe("agent telemetry between organizations (#1426)", () => {
+  const { organization } = orgFixture(() => key);
+
+  // Creating an organization through the API talks to WorkOS's directory.
+  beforeEach(() => {
+    const workos = new FakeWorkOS();
+    workos.publish(CLIENT_ID, key);
+    workos.install();
+    new WorkosDirectoryFake().install(workos);
+  });
+
+  it("answers 404 for every read of another organization, guessed ids included, and never opens its store", async () => {
+    const a = await organization();
+    const b = await organization();
+    // Org B has telemetry: a managed member sent a session.
+    const raised = await callJson(`/v1/organizations/${b.id}/policy`, {
+      method: "PATCH",
+      token: b.owner.token,
+      device: b.owner.device,
+      body: { telemetry_level: 2 },
+    });
+    expect(raised.status).toBe(200);
+    await manage(b.member, b.id);
+    const sent = await callJson("/v1/telemetry:ingest", {
+      method: "POST",
+      token: b.member.token,
+      device: b.member.device,
+      body: {
+        schema: 1,
+        events: [{ event_id: crypto.randomUUID(), kind: "session.started", at: new Date().toISOString(), session_id: "s_b" }],
+      },
+    });
+    expect(sent.status).toBe(202);
+
+    // Every store the Worker addresses while org A's owner and admin try org B's paths.
+    const opened: string[] = [];
+    const namespace = env.ORG_TELEMETRY;
+    const watched = {
+      ...env,
+      ORG_TELEMETRY: {
+        idFromName: (name: string) => {
+          opened.push(name);
+          return namespace.idFromName(name);
+        },
+        get: (id: DurableObjectId) => namespace.get(id),
+      },
+    } as unknown as Env;
+    const paths = [
+      "overview",
+      "people",
+      `people/${b.member.sub}`,
+      "sessions",
+      "sessions/s_b",
+      `sessions/s_b?person_id=${b.member.sub}`,
+      "teams",
+      "repositories",
+    ];
+    for (const who of [a.owner, a.admin]) {
+      for (const path of paths) {
+        const response = await worker.fetch(
+          new Request(`https://cloud.test/v1/organizations/${b.id}/telemetry/${path}`, {
+            headers: { authorization: `Bearer ${who.token}`, "x-bridge-device": who.device },
+          }),
+          watched,
+        );
+        expect({ status: response.status, body: await response.json() }, path).toEqual(NOT_FOUND);
+      }
+    }
+    expect(opened).toEqual([]);
+    // Org A's own paths read org A's store only.
+    const own = await worker.fetch(
+      new Request(`https://cloud.test/v1/organizations/${a.id}/telemetry/overview`, {
+        headers: { authorization: `Bearer ${a.owner.token}`, "x-bridge-device": a.owner.device },
+      }),
+      watched,
+    );
+    expect(own.status).toBe(200);
+    expect(opened).toEqual([a.id]);
+  });
+});
+
 describe("the schema C5 proves", () => {
   // Pinned to main before C5. A change here is the finding C5 exists to
   // produce: post it on the epic before changing these values.
   const DIRECTORY_MIGRATIONS = [
     { name: "0001_directory.sql", sha256: "1974f1f07a9865605ceab2a56024efd3d7098496404181bf63d05f83fbefd5c5" },
+    // The artifacts contract (docs/artifacts.md): additive, 0001 unchanged.
+    { name: "0002_artifacts.sql", sha256: "e863b9c4ea2d1583e65c4b6b7915926017a1891a708f5594b33682286544052c" },
+    // Sharing (A3): invite links an owner can copy again. Additive.
+    { name: "0003_artifact_sharing.sql", sha256: "d866a5c8785430ddb74251adc0e9ead3974207c3acfe1bbd626d72cfd9a7f600" },
   ];
   const OWNER_STORE_SCHEMA_SHA256 = "00cd7f40455f9c03fc7a188f2cdd2de7dc4be2a2407eed83ae793e7ebe380ab9";
 
   it("is byte-identical to C1 and C3's migrations", async () => {
     expect(JSON.parse(env.MIGRATION_DIGESTS)).toEqual(DIRECTORY_MIGRATIONS);
-    expect(env.TEST_MIGRATIONS.map((migration) => migration.name)).toEqual(["0001_directory.sql"]);
+    expect(env.TEST_MIGRATIONS.map((migration) => migration.name)).toEqual(["0001_directory.sql", "0002_artifacts.sql", "0003_artifact_sharing.sql"]);
     expect(await sha256(SCHEMA.join("\n"))).toBe(OWNER_STORE_SCHEMA_SHA256);
 
     const directory = await env.DB.prepare(
@@ -635,21 +723,51 @@ describe("the schema C5 proves", () => {
        ORDER BY type, name`,
     ).all<{ type: string; name: string }>();
     expect(directory.results.map((row) => `${row.type}:${row.name}`)).toEqual([
+      "index:artifact_access_requests_pending",
+      "index:artifact_access_requests_requester",
+      "index:artifact_assets_owner_sha",
+      "index:artifact_email_invites_email",
+      "index:artifact_email_invites_inviter",
+      "index:artifact_email_invites_open",
+      "index:artifact_grants_principal",
+      "index:artifact_reports_dedupe",
+      "index:artifact_reports_org_status",
+      "index:artifacts_deleted",
+      "index:artifacts_one_live_per_page",
+      "index:artifacts_org_public",
+      "index:artifacts_org_updated",
+      "index:artifacts_owner_updated",
+      "index:artifacts_public_token",
+      "index:artifacts_retention",
       "index:audit_events_org_at",
+      "index:cloud_pages_owner",
       "index:devices_person",
       "index:devices_session",
       "index:memberships_person",
       "index:organization_domains_verified",
+      "index:owner_assets_pending_exp",
       "index:owners_directory_group",
       "index:owners_one_org_owner",
       "index:owners_org",
+      "index:r2_gc_queue_due",
+      "table:artifact_access_requests",
+      "table:artifact_assets",
+      "table:artifact_email_invites",
+      "table:artifact_grants",
+      "table:artifact_reports",
+      "table:artifacts",
       "table:audit_events",
+      "table:cloud_pages",
       "table:devices",
       "table:memberships",
       "table:organization_domains",
       "table:organizations",
+      "table:owner_assets",
+      "table:owner_quotas",
+      "table:owner_usage",
       "table:owners",
       "table:persons",
+      "table:r2_gc_queue",
       "trigger:audit_events_no_delete",
       "trigger:audit_events_no_update",
     ]);

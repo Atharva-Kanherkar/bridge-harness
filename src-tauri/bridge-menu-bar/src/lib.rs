@@ -12,11 +12,21 @@ pub const QUIT: i32 = 5;
 
 /// A clicked banner, as JSON: `{"action", "sessionId"?, "approvalEventId"?}`.
 pub type NotificationClickHandler = extern "C" fn(*const std::ffi::c_char);
+/// Whether macOS shows Bridge's banners: `allowed`, `off` or `notAsked`.
+pub type NotificationStatusHandler = extern "C" fn(*const std::ffi::c_char);
+
+/// `Bridge (dev).app`, built beside non-release builds (see build.rs). A bare
+/// binary, as `tauri dev` runs, posts banners through it.
+#[cfg(target_os = "macos")]
+pub const DEV_NOTIFIER_APP: Option<&str> = option_env!("BRIDGE_DEV_NOTIFIER_APP");
+/// The helper's bundle id, which System Settings lists as "Bridge (dev)".
+pub const DEV_NOTIFIER_BUNDLE_ID: &str = "dev.bridge.deck.dev-notifications";
 
 #[cfg(target_os = "macos")]
 extern "C" {
     fn bridge_notifications_install(handler: NotificationClickHandler) -> bool;
     fn bridge_notifications_post(bytes: *const u8, count: usize) -> bool;
+    fn bridge_notifications_status(ask: bool, handler: NotificationStatusHandler) -> bool;
     fn bridge_menu_bar_create(callback: ActionHandler) -> bool;
     fn bridge_menu_bar_update(bytes: *const u8, count: usize) -> bool;
     fn bridge_menu_bar_show();
@@ -91,4 +101,15 @@ pub unsafe fn notifications_install(handler: NotificationClickHandler) -> bool {
 #[cfg(target_os = "macos")]
 pub unsafe fn notifications_post(request: &[u8]) -> bool {
     unsafe { bridge_notifications_post(request.as_ptr(), request.len()) }
+}
+
+/// Report whether banners show, asking first when `ask` and macOS never has.
+/// The handler gets the status once known, on any thread; with a prompt up,
+/// once the person answers. False when the center is not installed.
+///
+/// # Safety
+/// Any thread. The handler must not unwind.
+#[cfg(target_os = "macos")]
+pub unsafe fn notifications_status(ask: bool, handler: NotificationStatusHandler) -> bool {
+    unsafe { bridge_notifications_status(ask, handler) }
 }

@@ -32,6 +32,7 @@ export function startFakeWorkos({ port, clientId, consoleOrigin, apiKey }) {
   const refreshTokens = new Map();
   const orgs = new Map();
   const memberships = [];
+  const invitations = new Map();
   const log = [];
   let seq = 0;
   const next = (prefix) => `${prefix}_${String((seq += 1)).padStart(6, '0')}`;
@@ -166,7 +167,28 @@ export function startFakeWorkos({ port, clientId, consoleOrigin, apiKey }) {
       }
       if (req.method === 'POST' && path === '/user_management/invitations') {
         const input = await body(req);
-        return send(res, 201, { id: next('invitation'), email: input.email, state: 'pending', accept_invitation_url: null });
+        const invitation = { id: next('invitation'), email: input.email, organization_id: input.organization_id, state: 'pending', accept_invitation_url: null };
+        invitations.set(invitation.id, invitation);
+        return send(res, 201, invitation);
+      }
+      const invitationPath = /^\/user_management\/invitations\/([^/]+)(?:\/(revoke|resend))?$/.exec(path);
+      if (invitationPath) {
+        const invitation = invitations.get(decodeURIComponent(invitationPath[1]));
+        if (!invitation) return send(res, 404, { message: 'no such invitation' });
+        if (req.method === 'GET' && !invitationPath[2]) return send(res, 200, invitation);
+        if (req.method === 'POST' && invitationPath[2]) {
+          // Revoke and resend act on a pending invitation only, as WorkOS does.
+          if (invitation.state !== 'pending') return send(res, 400, { code: 'invite_not_pending' });
+          if (invitationPath[2] === 'revoke') invitation.state = 'revoked';
+          return send(res, 200, invitation);
+        }
+      }
+      const orgPath = /^\/organizations\/([^/]+)$/.exec(path);
+      if (req.method === 'PUT' && orgPath) {
+        const org = orgs.get(decodeURIComponent(orgPath[1]));
+        if (!org) return send(res, 404, { message: 'no such organization' });
+        org.name = (await body(req)).name;
+        return send(res, 200, org);
       }
       if (req.method === 'GET' && (path === '/connections' || path === '/directories')) {
         const data =

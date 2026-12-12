@@ -332,18 +332,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_fake_cli_is_run_with_usage_json_and_its_report_parsed() {
-        use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
         let fixture = directory.path().join("report.json");
         std::fs::write(&fixture, include_str!("fixtures/antigravity-usage.json")).unwrap();
         let args = directory.path().join("args");
         let script = directory.path().join("agy");
-        std::fs::write(
+        crate::test_exec::write_executable(
             &script,
             format!("#!/bin/sh\necho \"$@\" > '{}'\ncat '{}'\n", args.display(), fixture.display()),
         )
         .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let Run::Report(text) = run(&script, &USAGE_COMMAND).unwrap() else { panic!("expected a report") };
         assert_eq!(std::fs::read_to_string(&args).unwrap().trim(), "usage --json");
         assert_eq!(parse(&text, NOW).unwrap().windows.len(), 4);
@@ -393,7 +391,6 @@ mod tests {
     /// A fake `agy` that logs every invocation and has no `usage` subcommand.
     #[cfg(unix)]
     fn outdated_cli(directory: &Path, name: &str, version: Option<&str>) -> (PathBuf, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let fixture = directory.join("print.json");
         std::fs::write(&fixture, include_str!("fixtures/antigravity-print-usage.json")).unwrap();
         let log = directory.join(format!("{name}.log"));
@@ -402,7 +399,7 @@ mod tests {
             Some(version) => format!("echo '{version}'"),
             None => "exit 1".into(),
         };
-        std::fs::write(
+        crate::test_exec::write_executable(
             &script,
             format!(
                 "#!/bin/sh\necho \"$@\" >> '{log}'\ncase \"$1\" in\n  --version) {version} ;;\n  usage) echo 'Error: unexpected argument \"usage\".' >&2; exit 2 ;;\n  -p) cat '{fixture}' ;;\nesac\n",
@@ -411,7 +408,6 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         (script, log)
     }
 

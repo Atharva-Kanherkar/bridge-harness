@@ -34,6 +34,8 @@ interface FakeWorkosState {
   memberships: Map<string, { id: string; user_id: string; organization_id: string; status: string }>;
   invitations: Map<string, { id: string; email: string; organization_id: string; state: string; accepted_user_id?: string }>;
   deletedMemberships: string[];
+  /** `METHOD /path` of each call with the server key. */
+  calls: string[];
   failNext: boolean;
 }
 
@@ -45,6 +47,7 @@ function installWorkosMock(workos: FakeWorkOS): FakeWorkosState {
     memberships: new Map(),
     invitations: new Map(),
     deletedMemberships: [],
+    calls: [],
     failNext: false,
   };
   workos.other = async (request: Request) => {
@@ -58,9 +61,28 @@ function installWorkosMock(workos: FakeWorkOS): FakeWorkosState {
     if (auth !== "Bearer sk_test_bridge_cloud_secret") {
       return Response.json({ message: "unauthorized" }, { status: 401 });
     }
+    state.calls.push(`${request.method} ${url.pathname}`);
     if (state.failNext) {
       state.failNext = false;
       return new Response("secret upstream error body", { status: 500 });
+    }
+
+    const orgMatch = /^\/organizations\/([^/]+)$/.exec(url.pathname);
+    if (request.method === "PUT" && orgMatch?.[1]) {
+      const org = state.orgs.get(decodeURIComponent(orgMatch[1]));
+      if (!org) return Response.json({ message: "not found" }, { status: 404 });
+      org.name = ((await request.json()) as { name: string }).name;
+      return Response.json(org);
+    }
+
+    // Revoke and resend act on a pending invitation only, as WorkOS does.
+    const actMatch = /^\/user_management\/invitations\/([^/]+)\/(revoke|resend)$/.exec(url.pathname);
+    if (request.method === "POST" && actMatch?.[1]) {
+      const invitation = state.invitations.get(decodeURIComponent(actMatch[1]));
+      if (!invitation) return Response.json({ message: "not found" }, { status: 404 });
+      if (invitation.state !== "pending") return Response.json({ code: "invite_not_pending" }, { status: 400 });
+      if (actMatch[2] === "revoke") invitation.state = "revoked";
+      return Response.json(invitation);
     }
 
     if (request.method === "POST" && url.pathname === "/organizations") {
@@ -902,5 +924,278 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
     // The personal record keeps its person's grants.
     const personal = (await pull(founder)).body.records.find((r) => r.id === "wf_local_1");
     expect(personal?.payload).toMatchObject({ always_allow: ["mcp__slack__post"], alwaysAllow: ["mcp__slack__post"] });
+  });
+});
+
+/** Invite `who` and have them accept, so they are in the organization (and the team, when given). */
+async function join(
+  founder: Person,
+  org: { id: string; workos_organization_id: string },
+  who: Person,
+  body: { role: "org_admin" | "member"; team_owner_id?: string; team_role?: "team_admin" | "member" },
+) {
+  const email = `${who.sub}@acme.test`.toLowerCase();
+  await env.DB.prepare("UPDATE persons SET email = ?2 WHERE id = ?1").bind(who.sub, email).run();
+  const invited = await callJson<{ invitation: { id: string } }>(`/v1/organizations/${org.id}/invitations`, {
+    method: "POST",
+    token: founder.token,
+    device: founder.device,
+    body: { email, ...body },
+  });
+  expect(invited.status).toBe(201);
+  acceptInvitation(invited.body.invitation.id, who.sub);
+  workosState.memberships.set(`om_${who.sub}`, {
+    id: `om_${who.sub}`,
+    user_id: who.sub,
+    organization_id: org.workos_organization_id,
+    status: "active",
+  });
+  expect((await callJson("/v1/me", { token: who.token, device: who.device })).status).toBe(200);
+}
+
+async function makeTeam(founder: Person, orgId: string, name: string) {
+  const made = await callJson<{ team: { id: string } }>(`/v1/organizations/${orgId}/teams`, {
+    method: "POST",
+    token: founder.token,
+    device: founder.device,
+    body: { name },
+  });
+  expect(made.status).toBe(201);
+  return made.body.team;
+}
+
+const addTo = (who: Person, orgId: string, teamId: string, body: unknown) =>
+  callJson<{ member?: { owner_id: string; person_id: string; role: string }; error?: string }>(
+    `/v1/organizations/${orgId}/teams/${teamId}/members`,
+    { method: "POST", token: who.token, device: who.device, body },
+  );
+
+describe("team members, invitations, and organization settings", () => {
+  it("adds an organization member to a team, with the role matrix", async () => {
+    const founder = await person("founder");
+    const admin = await person("admin");
+    const lead = await person("lead");
+    const plain = await person("plain");
+    const newcomer = await person("newcomer");
+    const outsider = await person("outsider");
+    const { organization } = await createOrg(founder, "Team Members Org");
+    const core = await makeTeam(founder, organization.id, "Core");
+    const ops = await makeTeam(founder, organization.id, "Ops");
+    await join(founder, organization, admin, { role: "org_admin" });
+    await join(founder, organization, lead, { role: "member", team_owner_id: core.id, team_role: "team_admin" });
+    await join(founder, organization, plain, { role: "member", team_owner_id: core.id, team_role: "member" });
+    await join(founder, organization, newcomer, { role: "member" });
+
+    await push(founder, [change({ collection: "taste_rule", id: "r_core", payload: { kind: "prefer", body: "Core rule" } })], core.id);
+    expect((await pull(newcomer, "", core.id)).status).toBe(404);
+
+    // An org admin adds; the person pulls the team at once.
+    const added = await addTo(admin, organization.id, core.id, { person_id: newcomer.sub, role: "team_admin" });
+    expect(added.status).toBe(201);
+    expect(added.body.member).toEqual({ owner_id: core.id, person_id: newcomer.sub, role: "team_admin" });
+    const pulled = await pull(newcomer, "", core.id);
+    expect(pulled.status).toBe(200);
+    expect(pulled.body.records.map((r) => r.id)).toEqual(["r_core"]);
+    const audit = await env.DB.prepare(
+      "SELECT actor_person_id, detail FROM audit_events WHERE org_id = ?1 AND action = 'membership.add' AND target_id = ?2 ORDER BY rowid DESC LIMIT 1",
+    )
+      .bind(organization.id, core.id)
+      .first<{ actor_person_id: string; detail: string }>();
+    expect(audit?.actor_person_id).toBe(admin.sub);
+    expect(JSON.parse(audit?.detail ?? "{}")).toEqual({ person_id: newcomer.sub, role: "team_admin", source: "manual" });
+
+    // Twice is a conflict; the role defaults to member.
+    expect((await addTo(admin, organization.id, core.id, { person_id: newcomer.sub })).body.error).toBe("already_member");
+    expect((await addTo(admin, organization.id, ops.id, { person_id: newcomer.sub })).body.member?.role).toBe("member");
+
+    // The team's admin adds to it; a plain member of it cannot; an outsider cannot see it.
+    expect((await addTo(lead, organization.id, core.id, { person_id: admin.sub })).status).toBe(201);
+    const refused = await addTo(plain, organization.id, core.id, { person_id: founder.sub });
+    expect([refused.status, refused.body.error]).toEqual([403, "role_required"]);
+    expect((await addTo(lead, organization.id, ops.id, { person_id: plain.sub })).status).toBe(404);
+    expect((await addTo(outsider, organization.id, core.id, { person_id: outsider.sub })).status).toBe(404);
+
+    // Someone outside the organization, known or not, does not join its team.
+    for (const personId of [outsider.sub, "user_nobody_at_all"]) {
+      const answer = await addTo(founder, organization.id, ops.id, { person_id: personId });
+      expect([answer.status, answer.body.error]).toEqual([400, "not_in_organization"]);
+    }
+
+    // Shape errors.
+    for (const body of [{ person_id: plain.sub, role: "org_admin" }, { person_id: "has space" }, { role: "member" }, { person_id: plain.sub, extra: 1 }]) {
+      expect((await addTo(founder, organization.id, ops.id, body)).status).toBe(400);
+    }
+
+    // A team in another organization is not found through this one.
+    const { organization: other } = await createOrg(founder, "Other Org");
+    const elsewhere = await makeTeam(founder, other.id, "Elsewhere");
+    expect((await addTo(founder, organization.id, elsewhere.id, { person_id: plain.sub })).status).toBe(404);
+
+    // A directory team is changed in the identity provider.
+    await env.DB.prepare("UPDATE owners SET directory_group_id = 'directory_group_ops' WHERE id = ?1").bind(ops.id).run();
+    const directory = await addTo(founder, organization.id, ops.id, { person_id: plain.sub });
+    expect([directory.status, directory.body.error]).toEqual([409, "directory_managed"]);
+  });
+
+  it("lists, resends and cancels pending invitations", async () => {
+    const founder = await person("founder");
+    const plain = await person("plain");
+    const { organization } = await createOrg(founder, "Invites Org");
+    const core = await makeTeam(founder, organization.id, "Core");
+    await join(founder, organization, plain, { role: "member" });
+
+    const invite = async (body: Record<string, unknown>) => {
+      const sent = await callJson<{ invitation: { id: string } }>(`/v1/organizations/${organization.id}/invitations`, {
+        method: "POST",
+        token: founder.token,
+        device: founder.device,
+        body,
+      });
+      expect(sent.status).toBe(201);
+      return sent.body.invitation.id;
+    };
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-01T10:00:00Z"));
+    const first = await invite({ email: "first@acme.test" });
+    vi.setSystemTime(new Date("2026-12-02T10:00:00Z"));
+    const second = await invite({ email: "second@acme.test", role: "org_admin", team_owner_id: core.id, team_role: "team_admin" });
+    vi.useRealTimers();
+
+    type Listed = { invitations: Record<string, unknown>[] };
+    const list = () => callJson<Listed>(`/v1/organizations/${organization.id}/invitations`, { token: founder.token, device: founder.device });
+    const listed = await list();
+    expect(listed.status).toBe(200);
+    expect(listed.body.invitations).toEqual([
+      {
+        id: second,
+        email: "second@acme.test",
+        role: "org_admin",
+        team_owner_id: core.id,
+        team_name: "Core",
+        team_role: "team_admin",
+        invited_by: founder.sub,
+        created_at: "2026-12-02T10:00:00.000Z",
+      },
+      {
+        id: first,
+        email: "first@acme.test",
+        role: "member",
+        team_owner_id: null,
+        team_name: null,
+        team_role: null,
+        invited_by: founder.sub,
+        created_at: "2026-12-01T10:00:00.000Z",
+      },
+    ]);
+    // A member does not learn of them; nor may they act on one.
+    expect((await callJson(`/v1/organizations/${organization.id}/invitations`, { token: plain.token, device: plain.device })).status).toBe(404);
+    expect(
+      (await callJson(`/v1/organizations/${organization.id}/invitations/${first}/resend`, { method: "POST", token: plain.token, device: plain.device })).status,
+    ).toBe(403);
+    expect(
+      (await callJson(`/v1/organizations/${organization.id}/invitations/${first}`, { method: "DELETE", token: plain.token, device: plain.device })).status,
+    ).toBe(403);
+
+    const act = (id: string, how: "resend" | "cancel") =>
+      callJson<{ invitation?: { id: string; email: string }; revoked?: boolean; error?: string }>(
+        how === "resend" ? `/v1/organizations/${organization.id}/invitations/${id}/resend` : `/v1/organizations/${organization.id}/invitations/${id}`,
+        { method: how === "resend" ? "POST" : "DELETE", token: founder.token, device: founder.device },
+      );
+
+    // Resend asks WorkOS and is audited.
+    workosState.calls.length = 0;
+    const resent = await act(first, "resend");
+    expect(resent.status).toBe(200);
+    expect(resent.body.invitation).toEqual({ id: first, email: "first@acme.test" });
+    expect(workosState.calls).toEqual([`POST /user_management/invitations/${first}/resend`]);
+
+    // An unknown id is 404 without asking WorkOS.
+    workosState.calls.length = 0;
+    for (const id of ["inv_unknown", "not-an-id!"]) {
+      expect((await act(id, "resend")).body.error).toBe("invitation_not_found");
+      expect((await act(id, "cancel")).body.error).toBe("invitation_not_found");
+    }
+    expect(workosState.calls).toEqual([]);
+
+    // An expired one is replaced by a new invitation with the same role and team.
+    const expiring = workosState.invitations.get(second);
+    if (!expiring) throw new Error("WorkOS did not record the invitation");
+    expiring.state = "expired";
+    const renewed = await act(second, "resend");
+    expect(renewed.status).toBe(200);
+    const renewedId = renewed.body.invitation?.id ?? "";
+    expect(renewedId).not.toBe(second);
+    expect(workosState.invitations.get(renewedId)?.email).toBe("second@acme.test");
+    const afterRenew = (await list()).body.invitations;
+    expect(afterRenew.map((item) => item.id).toSorted()).toEqual([first, renewedId].toSorted());
+    expect(afterRenew.find((item) => item.id === renewedId)).toMatchObject({ role: "org_admin", team_owner_id: core.id, team_role: "team_admin" });
+
+    // An accepted one cannot be cancelled and stays, so the person still joins.
+    acceptInvitation(renewedId, "user_someone");
+    const accepted = await act(renewedId, "cancel");
+    expect([accepted.status, accepted.body.error]).toEqual([409, "invitation_accepted"]);
+    expect((await act(renewedId, "resend")).body.error).toBe("invitation_accepted");
+    expect((await list()).body.invitations.map((item) => item.id)).toContain(renewedId);
+
+    // Cancel revokes it in WorkOS and drops it.
+    const cancelled = await act(first, "cancel");
+    expect(cancelled.status).toBe(200);
+    expect(cancelled.body).toEqual({ revoked: true, invitation_id: first });
+    expect(workosState.invitations.get(first)?.state).toBe("revoked");
+    expect((await list()).body.invitations.map((item) => item.id)).toEqual([renewedId]);
+    expect((await act(first, "cancel")).body.error).toBe("invitation_not_found");
+
+    // WorkOS down: nothing changes.
+    const third = await invite({ email: "third@acme.test" });
+    workosState.failNext = true;
+    const down = await act(third, "cancel");
+    expect([down.status, down.body.error]).toEqual([502, "workos_error"]);
+    expect((await list()).body.invitations.map((item) => item.id)).toContain(third);
+
+    const actions = await auditActionsForOrg(organization.id);
+    expect(actions.filter((a) => a === "invitation.resend")).toHaveLength(1);
+    expect(actions.filter((a) => a === "invitation.revoke")).toHaveLength(1);
+    // Plain's, first, second, its renewal, third.
+    expect(actions.filter((a) => a === "invitation.create")).toHaveLength(5);
+  });
+
+  it("renames an organization in WorkOS and Bridge", async () => {
+    const founder = await person("founder");
+    const admin = await person("admin");
+    const plain = await person("plain");
+    const { organization, owner } = await createOrg(founder, "Old Name");
+    await join(founder, organization, admin, { role: "org_admin" });
+    await join(founder, organization, plain, { role: "member" });
+
+    const rename = (who: Person, body: unknown) =>
+      callJson<{ organization?: { id: string; name: string }; error?: string }>(`/v1/organizations/${organization.id}`, {
+        method: "PATCH",
+        token: who.token,
+        device: who.device,
+        body,
+      });
+
+    const renamed = await rename(admin, { name: "  New Name  " });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.organization).toEqual({ id: organization.id, name: "New Name" });
+    expect(workosState.orgs.get(organization.workos_organization_id)?.name).toBe("New Name");
+    const me = await callJson<MeBody>("/v1/me", { token: plain.token, device: plain.device });
+    expect(me.body.owners.find((o) => o.id === owner.id)?.name).toBe("New Name");
+    expect(await auditActionsForOrg(organization.id)).toContain("organization.rename");
+
+    const refused = await rename(plain, { name: "Mine Now" });
+    expect([refused.status, refused.body.error]).toEqual([403, "role_required"]);
+    const outsider = await person("outsider");
+    expect((await rename(outsider, { name: "Mine Now" })).status).toBe(404);
+
+    for (const body of [{ name: "   " }, { name: "x".repeat(101) }, {}, { name: "Ok", extra: true }]) {
+      expect((await rename(founder, body)).status).toBe(400);
+    }
+
+    workosState.failNext = true;
+    const down = await rename(founder, { name: "Never Saved" });
+    expect([down.status, down.body.error]).toEqual([502, "workos_error"]);
+    const after = await callJson<MeBody>("/v1/me", { token: founder.token, device: founder.device });
+    expect(after.body.owners.find((o) => o.id === owner.id)?.name).toBe("New Name");
   });
 });

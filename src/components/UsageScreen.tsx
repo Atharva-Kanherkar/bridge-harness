@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronDown, Gauge, RefreshCw, RotateCcw } from "lucide-react";
+import { Building2, ChevronDown, Gauge, RefreshCw, RotateCcw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,6 +8,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { SelectField } from "@/components/ui/select";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
+import { openInSystemBrowser } from "../externalLinks";
 import { harnessLabel } from "../utils";
 import type { UsageHistorySource, UsagePriceOverride, UsageSummaryResult } from "../types";
 import { HarnessMark } from "./harnessMarks";
@@ -179,6 +180,17 @@ export function UsageScreen({ onError, onOpenMeter }: { onError: (message: strin
     bridgeApi.listUsagePriceOverrides().then(setOverrides).catch(() => undefined);
   }, []);
 
+  // A managed person's organization also records their agent work; its
+  // console shows them that record. No address, or no status, means no link.
+  const [myUsageUrl, setMyUsageUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    bridgeApi.telemetryStatus()
+      .then(status => { if (!cancelled) setMyUsageUrl(status.myUsageUrl ?? null); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     const scanNow = preferences.includeImported && (refreshTick > 0 || autoScanDue());
@@ -305,6 +317,7 @@ export function UsageScreen({ onError, onOpenMeter }: { onError: (message: strin
         title="Usage"
         action={<span className="inline-flex shrink-0 items-center gap-2">
           <Segmented<UsageTab> label="View" value={tab} options={[{ value: "usage", label: "Usage" }, { value: "insights", label: "Insights" }, { value: "time", label: "Time" }]} onChange={setTab} />
+          {myUsageUrl && <Button variant="quiet" size="icon-sm" onClick={() => { void openInSystemBrowser(myUsageUrl); }} aria-label="Org usage" tooltip="Org usage"><Building2 aria-hidden="true" /></Button>}
           {onOpenMeter && <Button variant="quiet" size="icon-sm" onClick={onOpenMeter} aria-label="Open usage meter" tooltip="Usage meter"><Gauge aria-hidden="true" /></Button>}
           <Button variant="quiet" size="icon-sm" onClick={() => { setRefreshTick(tick => tick + 1); providerUsage.refresh(); }} disabled={loading || scanning} loading={loading || scanning} aria-label="Refresh usage" tooltip="Refresh usage"><RefreshCw aria-hidden="true" /></Button>
         </span>}

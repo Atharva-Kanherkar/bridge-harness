@@ -366,8 +366,6 @@ fn valid_cookie(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(target_os = "macos")]
-    use std::os::unix::fs::PermissionsExt;
 
     /// The keychain gate's own check sees a Seatbelt: the same test, run
     /// again under `sandbox-exec`, must find itself sandboxed.
@@ -405,8 +403,7 @@ mod tests {
     fn helper(script: &str) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("helper");
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_exec::write_executable(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
         (dir, path)
     }
     #[test]

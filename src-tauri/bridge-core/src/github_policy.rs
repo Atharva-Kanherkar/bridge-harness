@@ -154,6 +154,11 @@ fn consume_at(
 pub fn summary(action: &GithubAction) -> String {
     let number = action.number();
     match action {
+        // The bypass is part of what the person approves, so the statement
+        // names it rather than reading like an ordinary merge.
+        GithubAction::Merge { strategy, admin: Some(true), .. } => {
+            format!("merge PR #{number} ({}, bypassing rules)", strategy_label(*strategy))
+        }
         GithubAction::Merge { strategy, .. } => {
             format!("merge PR #{number} ({})", strategy_label(*strategy))
         }
@@ -322,8 +327,27 @@ mod tests {
             subject: None,
             body: None,
             delete_branch: None,
+            admin: None,
         };
         assert_eq!(describe(&merge, "owner/repo"), "merge PR #328 (squash) on owner/repo");
+        let not_admin = GithubAction::Merge {
+            number: 328,
+            strategy: MergeStrategy::Squash,
+            subject: None,
+            body: None,
+            delete_branch: None,
+            admin: Some(false),
+        };
+        assert_eq!(describe(&not_admin, "owner/repo"), "merge PR #328 (squash) on owner/repo");
+        let admin = GithubAction::Merge {
+            number: 328,
+            strategy: MergeStrategy::Rebase,
+            subject: None,
+            body: None,
+            delete_branch: None,
+            admin: Some(true),
+        };
+        assert_eq!(describe(&admin, "owner/repo"), "merge PR #328 (rebase, bypassing rules) on owner/repo");
 
         let approve = GithubAction::Review {
             number: 341,

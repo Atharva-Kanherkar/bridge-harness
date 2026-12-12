@@ -1,5 +1,13 @@
 import type { AuditAction } from "./audit";
-import { publicPolicy, teamShareNeedsAdmin, type PublicPolicy } from "./policy";
+import {
+  effectiveTelemetry,
+  publicPolicy,
+  teamShareNeedsAdmin,
+  teamTelemetryCeiling,
+  type EffectiveTelemetry,
+  type PublicPolicy,
+  type TelemetryLevel,
+} from "./policy";
 import type { DisplayHints } from "./validate";
 
 /**
@@ -27,6 +35,11 @@ export interface OwnerView {
   workos_organization_id?: string;
   /** On `org` owners: the organization's policy, so devices learn it each pass. */
   policy?: PublicPolicy;
+  /**
+   * On `org` owners: what the organization records of the calling person's
+   * agent work, after their teams' ceilings. Level 0 for a guest.
+   */
+  telemetry?: EffectiveTelemetry;
 }
 
 export interface Device {
@@ -143,7 +156,9 @@ export async function listOwners(db: D1Database, personId: string): Promise<Owne
   const { results } = await db
     .prepare(
       `SELECT o.id, o.kind, o.name, o.org_id, m.role, o.parent_owner_id, org.workos_organization_id,
-              org.policy
+              org.policy,
+              (SELECT p.managed_org_id FROM persons p WHERE p.id = ?1) AS managed_org_id,
+              (SELECT parent.kind FROM owners parent WHERE parent.id = o.parent_owner_id) AS parent_kind
        FROM memberships m
        JOIN owners o ON o.id = m.owner_id
        LEFT JOIN organizations org ON org.id = o.org_id
@@ -152,12 +167,24 @@ export async function listOwners(db: D1Database, personId: string): Promise<Owne
     )
     .bind(personId)
     .all<
-      Omit<OwnerView, "parent_owner_id" | "workos_organization_id" | "policy"> & {
+      Omit<OwnerView, "parent_owner_id" | "workos_organization_id" | "policy" | "telemetry"> & {
         parent_owner_id: string | null;
         workos_organization_id: string | null;
         policy: string | null;
+        managed_org_id: string | null;
+        parent_kind: string | null;
       }
     >();
+  // Each organization's teams this person is in, with the teams those sit in:
+  // a parent team's ceiling covers its sub-teams.
+  const teamsByOrg = new Map<string, Set<string>>();
+  for (const row of results) {
+    if (row.kind !== "team" || !row.org_id) continue;
+    const teams = teamsByOrg.get(row.org_id) ?? new Set<string>();
+    teams.add(row.id);
+    if (row.parent_owner_id && row.parent_kind === "team") teams.add(row.parent_owner_id);
+    teamsByOrg.set(row.org_id, teams);
+  }
   return results.map((row) => {
     const view: OwnerView = {
       id: row.id,
@@ -170,9 +197,64 @@ export async function listOwners(db: D1Database, personId: string): Promise<Owne
     if (row.kind === "org" && row.workos_organization_id) {
       view.workos_organization_id = row.workos_organization_id;
     }
-    if (row.kind === "org") view.policy = publicPolicy(parsePolicy(row.policy));
+    if (row.kind === "org") {
+      const stored = parsePolicy(row.policy);
+      view.policy = publicPolicy(stored);
+      if (row.org_id) {
+        view.telemetry = effectiveTelemetry(
+          stored,
+          teamsByOrg.get(row.org_id) ?? [],
+          row.managed_org_id === row.org_id,
+        );
+      }
+    }
     return view;
   });
+}
+
+/**
+ * Whose telemetry a batch is, from the directory alone (#1424 rule 4): the
+ * organization that manages the person, its stored policy, and the person's
+ * teams in it with the teams those sit in. Null when no live organization
+ * manages the person or they are no longer one of its members, the same
+ * people `/v1/me` tells Off.
+ */
+export interface TelemetrySource {
+  orgId: string;
+  policy: OrgPolicy;
+  teamIds: string[];
+}
+
+export async function telemetrySource(db: D1Database, personId: string): Promise<TelemetrySource | null> {
+  const org = await db
+    .prepare(
+      `SELECT p.managed_org_id AS org_id, org.policy
+       FROM persons p
+       JOIN organizations org ON org.id = p.managed_org_id AND org.deleted_at IS NULL
+       JOIN owners o ON o.org_id = org.id AND o.kind = 'org'
+       JOIN memberships m ON m.owner_id = o.id AND m.person_id = p.id
+       WHERE p.id = ?1 AND ${VISIBLE_OWNER}`,
+    )
+    .bind(personId)
+    .first<{ org_id: string; policy: string | null }>();
+  if (!org) return null;
+  const { results } = await db
+    .prepare(
+      `SELECT o.id, o.parent_owner_id,
+              (SELECT parent.kind FROM owners parent
+               WHERE parent.id = o.parent_owner_id AND parent.deleted_at IS NULL) AS parent_kind
+       FROM memberships m
+       JOIN owners o ON o.id = m.owner_id
+       WHERE m.person_id = ?1 AND o.org_id = ?2 AND o.kind = 'team' AND ${VISIBLE_OWNER}`,
+    )
+    .bind(personId, org.org_id)
+    .all<{ id: string; parent_owner_id: string | null; parent_kind: string | null }>();
+  const teamIds = new Set<string>();
+  for (const row of results) {
+    teamIds.add(row.id);
+    if (row.parent_owner_id && row.parent_kind === "team") teamIds.add(row.parent_owner_id);
+  }
+  return { orgId: org.org_id, policy: parsePolicy(org.policy), teamIds: [...teamIds].toSorted() };
 }
 
 export type Role = OwnerView["role"];
@@ -306,7 +388,15 @@ export function auditStatement(
  */
 export async function createTeam(
   db: D1Database,
-  input: { orgId: string; parentOwnerId: string; name: string; directoryGroupId?: string | null; shareRequiresApproval?: boolean },
+  input: {
+    orgId: string;
+    parentOwnerId: string;
+    name: string;
+    directoryGroupId?: string | null;
+    shareRequiresApproval?: boolean;
+    /** The team's own telemetry ceiling; absent or null follows the organization. */
+    telemetryLevel?: TelemetryLevel | null;
+  },
   actor: Actor,
   now: string,
 ): Promise<string | null> {
@@ -331,8 +421,44 @@ export async function createTeam(
     ...(input.shareRequiresApproval !== undefined
       ? [patchTeamApproval(db, input.orgId, id, input.shareRequiresApproval)]
       : []),
+    ...(input.telemetryLevel !== undefined && input.telemetryLevel !== null
+      ? teamTelemetryStatements(db, input.orgId, id, null, input.telemetryLevel, actor, now)
+      : []),
   ]);
   return inserted?.meta.changes === 1 ? id : null;
+}
+
+/**
+ * Set or clear a team's telemetry ceiling, with its `policy.telemetry_changed`
+ * row. `null` removes it (JSON merge patch), so the team follows the
+ * organization again.
+ */
+function teamTelemetryStatements(
+  db: D1Database,
+  orgId: string,
+  teamOwnerId: string,
+  before: TelemetryLevel | null,
+  after: TelemetryLevel | null,
+  actor: Actor,
+  now: string,
+): D1PreparedStatement[] {
+  return [
+    db
+      .prepare(
+        `UPDATE organizations SET policy = json_set(policy, '$.team_telemetry_level',
+           json_patch(COALESCE(json_extract(policy, '$.team_telemetry_level'), '{}'), ?3))
+         WHERE id = ?1 AND deleted_at IS NULL
+           AND EXISTS (SELECT 1 FROM owners WHERE id = ?2 AND org_id = ?1 AND deleted_at IS NULL)`,
+      )
+      .bind(orgId, teamOwnerId, JSON.stringify({ [teamOwnerId]: after })),
+    auditStatement(
+      db,
+      { action: "policy.telemetry_changed", targetId: teamOwnerId, detail: { team_owner_id: teamOwnerId, before, after } },
+      actor,
+      now,
+      "changes() = 1",
+    ),
+  ];
 }
 
 /** The roles each kind of owner takes. A personal owner has one member, made on first sign-in. */
@@ -405,6 +531,22 @@ export function addMembershipStatements(
  * (rule 3). Their next request for any of those owners is a 404. False when
  * there was no such membership.
  */
+/**
+ * Bump `persons.authz_epoch` so viewer tickets and page sockets minted before
+ * a narrowing change are refused. Runs only when the statement before it in
+ * the batch changed a row.
+ */
+export function bumpAuthzEpoch(db: D1Database, personId: string): D1PreparedStatement {
+  return db.prepare("UPDATE persons SET authz_epoch = authz_epoch + 1 WHERE id = ?1 AND changes() > 0").bind(personId);
+}
+
+/** Bump every member of an owner that is about to lose them all. */
+export function bumpMembersAuthzEpoch(db: D1Database, ownerId: string): D1PreparedStatement {
+  return db
+    .prepare("UPDATE persons SET authz_epoch = authz_epoch + 1 WHERE id IN (SELECT person_id FROM memberships WHERE owner_id = ?1)")
+    .bind(ownerId);
+}
+
 export async function removeMembership(
   db: D1Database,
   input: { ownerId: string; personId: string; expectedRole?: Role; leave?: boolean },
@@ -422,6 +564,7 @@ export async function removeMembership(
            ))`,
       )
       .bind(input.ownerId, input.personId, input.expectedRole ?? null),
+    bumpAuthzEpoch(db, input.personId),
     auditStatement(
       db,
       { action: input.leave ? "membership.leave" : "membership.remove", targetId: input.ownerId, detail: { person_id: input.personId } },
@@ -456,6 +599,7 @@ export async function countMembers(db: D1Database, ownerId: string): Promise<num
 export async function markOwnerDeleted(db: D1Database, ownerId: string, now: string): Promise<void> {
   await db.batch([
     db.prepare("UPDATE owners SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL").bind(ownerId, now),
+    bumpMembersAuthzEpoch(db, ownerId),
     db.prepare("DELETE FROM memberships WHERE owner_id = ?1").bind(ownerId),
   ]);
 }
@@ -473,6 +617,8 @@ export interface PendingInvite {
 export interface OrgPolicy {
   pending_invites?: PendingInvite[];
   team_share_approval?: Record<string, boolean>;
+  /** Each team's own telemetry ceiling (`0..4`); absent follows the organization. */
+  team_telemetry_level?: Record<string, number>;
   [key: string]: unknown;
 }
 
@@ -606,6 +752,8 @@ export interface TeamView {
   org_id: string;
   parent_owner_id: string;
   share_requires_approval: boolean;
+  /** The team's own telemetry ceiling; `null` follows the organization. */
+  telemetry_level: TelemetryLevel | null;
   /** A directory group owns it: renames, deletions and invites go through the identity provider. */
   directory_managed: boolean;
   created_at: string;
@@ -631,6 +779,7 @@ export async function listOrgTeams(db: D1Database, orgId: string, policy: OrgPol
   return results.map(({ directory_group_id, ...row }) => ({
     ...row,
     share_requires_approval: teamShareNeedsAdmin(policy, row.id),
+    telemetry_level: teamTelemetryCeiling(policy, row.id),
     directory_managed: directory_group_id !== null,
   }));
 }
@@ -651,6 +800,7 @@ export async function createTeamChecked(
     name: string;
     /** Absent: the team follows the organization's default. */
     shareRequiresApproval: boolean | undefined;
+    telemetryLevel?: TelemetryLevel | null;
     currentPolicy: OrgPolicy;
   },
   actor: Actor,
@@ -682,6 +832,7 @@ export async function createTeamChecked(
     {
       orgId: input.orgId, parentOwnerId: input.parentOwnerId, name: input.name,
       shareRequiresApproval: input.shareRequiresApproval,
+      telemetryLevel: input.telemetryLevel ?? null,
     },
     actor,
     now,
@@ -696,6 +847,7 @@ export async function createTeamChecked(
       parent_owner_id: input.parentOwnerId,
       share_requires_approval:
         input.shareRequiresApproval ?? publicPolicy(input.currentPolicy).share_needs_team_admin,
+      telemetry_level: input.telemetryLevel ?? null,
       directory_managed: false,
       created_at: now,
     },
@@ -722,6 +874,8 @@ export async function updateTeam(
     teamOwnerId: string;
     name?: string;
     shareRequiresApproval?: boolean;
+    /** `null` clears the ceiling. */
+    telemetryLevel?: TelemetryLevel | null;
     currentPolicy: OrgPolicy;
   },
   actor: Actor,
@@ -747,6 +901,8 @@ export async function updateTeam(
   const nextName = input.name ?? existing.name;
   const currentApproval = teamShareNeedsAdmin(input.currentPolicy, existing.id);
   const nextApproval = input.shareRequiresApproval ?? currentApproval;
+  const currentCeiling = teamTelemetryCeiling(input.currentPolicy, existing.id);
+  const nextCeiling = input.telemetryLevel === undefined ? currentCeiling : input.telemetryLevel;
 
   const statements: D1PreparedStatement[] = [];
   if (input.name !== undefined) {
@@ -759,31 +915,37 @@ export async function updateTeam(
   if (input.shareRequiresApproval !== undefined) {
     statements.push(patchTeamApproval(db, input.orgId, existing.id, nextApproval));
   }
-  statements.push(
-    auditStatement(
-      db,
-      {
-        action: input.name !== undefined && input.shareRequiresApproval === undefined ? "team.rename" : "team.update",
-        targetId: existing.id,
-        detail: {
-          ...(input.name !== undefined ? { renamed: true } : {}),
-          ...(input.shareRequiresApproval !== undefined
-            ? { share_requires_approval: nextApproval }
-            : {}),
+  if (input.name !== undefined || input.shareRequiresApproval !== undefined) {
+    statements.push(
+      auditStatement(
+        db,
+        {
+          action: input.name !== undefined && input.shareRequiresApproval === undefined ? "team.rename" : "team.update",
+          targetId: existing.id,
+          detail: {
+            ...(input.name !== undefined ? { renamed: true } : {}),
+            ...(input.shareRequiresApproval !== undefined
+              ? { share_requires_approval: nextApproval }
+              : {}),
+          },
         },
-      },
-      actor,
-      now,
-      "1 = 1",
-    ),
-  );
-  await db.batch(statements);
+        actor,
+        now,
+        "1 = 1",
+      ),
+    );
+  }
+  if (nextCeiling !== currentCeiling) {
+    statements.push(...teamTelemetryStatements(db, input.orgId, existing.id, currentCeiling, nextCeiling, actor, now));
+  }
+  if (statements.length > 0) await db.batch(statements);
   return {
     id: existing.id,
     name: nextName,
     org_id: existing.org_id,
     parent_owner_id: existing.parent_owner_id,
     share_requires_approval: nextApproval,
+    telemetry_level: nextCeiling,
     directory_managed: existing.directory_group_id !== null,
     created_at: existing.created_at,
   };
@@ -822,6 +984,7 @@ export async function markTeamsDeleted(
       db
         .prepare("UPDATE owners SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL")
         .bind(ownerId, now),
+      bumpMembersAuthzEpoch(db, ownerId),
       db.prepare("DELETE FROM memberships WHERE owner_id = ?1").bind(ownerId),
     );
   }
@@ -831,6 +994,7 @@ export async function markTeamsDeleted(
         `UPDATE organizations SET policy = json_set(
            policy,
            '$.team_share_approval', json_patch(COALESCE(json_extract(policy, '$.team_share_approval'), '{}'), ?2),
+           '$.team_telemetry_level', json_patch(COALESCE(json_extract(policy, '$.team_telemetry_level'), '{}'), ?2),
            '$.pending_invites', (
              SELECT json_group_array(json(invites.value)) FROM json_each(policy, '$.pending_invites') invites
              WHERE NOT EXISTS (SELECT 1 FROM json_each(?2) teams WHERE teams.key = json_extract(invites.value, '$.team_owner_id'))
@@ -995,6 +1159,7 @@ export async function changeMembershipRole(
            AND owner_id IN (SELECT id FROM owners WHERE kind IN ('org', 'team') AND deleted_at IS NULL)`,
       )
       .bind(input.ownerId, input.personId, input.toRole, input.fromRole),
+    bumpAuthzEpoch(db, input.personId),
     auditStatement(
       db,
       {
@@ -1048,6 +1213,81 @@ export async function recordPendingInvite(
         now,
       ),
   ]);
+}
+
+/**
+ * An audit row about the organization itself. `onlyIf` decides, inside the
+ * same batch, whether the change it records happened.
+ */
+function orgAuditStatement(
+  db: D1Database,
+  event: { orgId: string; action: AuditAction; detail: Record<string, unknown> },
+  actor: Actor,
+  now: string,
+  onlyIf = "1 = 1",
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO audit_events
+         (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+       SELECT ?1, ?2, ?3, ?4, ?5, 'organization', ?2, ?6, ?7 WHERE ${onlyIf}`,
+    )
+    .bind(newAuditId(), event.orgId, actor.personId, actor.deviceId, event.action, JSON.stringify(event.detail), now);
+}
+
+/**
+ * Take one invitation off the organization's pending list, with an audit row
+ * when `action` is given. False when it was not pending there.
+ */
+export async function dropPendingInvite(
+  db: D1Database,
+  input: { orgId: string; invitationId: string; action: "invitation.revoke" | null },
+  actor: Actor,
+  now: string,
+): Promise<boolean> {
+  const statements = [
+    db
+      .prepare(
+        `UPDATE organizations
+         SET policy = json_set(policy, '$.pending_invites', (
+           SELECT json_group_array(json(value)) FROM json_each(policy, '$.pending_invites')
+           WHERE json_extract(value, '$.invitation_id') <> ?2
+         ))
+         WHERE id = ?1 AND deleted_at IS NULL AND EXISTS (
+           SELECT 1 FROM json_each(policy, '$.pending_invites')
+           WHERE json_extract(value, '$.invitation_id') = ?2)`,
+      )
+      .bind(input.orgId, input.invitationId),
+  ];
+  if (input.action) {
+    statements.push(
+      orgAuditStatement(db, { orgId: input.orgId, action: input.action, detail: { invitation_id: input.invitationId } }, actor, now, "changes() = 1"),
+    );
+  }
+  const [dropped] = await db.batch(statements);
+  return dropped?.meta.changes === 1;
+}
+
+/** An invitation's email went out again. */
+export async function auditInviteResent(db: D1Database, orgId: string, invitationId: string, actor: Actor, now: string): Promise<void> {
+  await orgAuditStatement(db, { orgId, action: "invitation.resend", detail: { invitation_id: invitationId } }, actor, now).run();
+}
+
+/** The organization and its own owner take `name`. False when the organization is gone. */
+export async function renameOrganization(
+  db: D1Database,
+  input: { orgId: string; name: string },
+  actor: Actor,
+  now: string,
+): Promise<boolean> {
+  const [renamed] = await db.batch([
+    db.prepare("UPDATE organizations SET name = ?2 WHERE id = ?1 AND deleted_at IS NULL").bind(input.orgId, input.name),
+    orgAuditStatement(db, { orgId: input.orgId, action: "organization.rename", detail: { renamed: true } }, actor, now, "changes() = 1"),
+    db
+      .prepare("UPDATE owners SET name = ?2 WHERE org_id = ?1 AND kind = 'org' AND deleted_at IS NULL")
+      .bind(input.orgId, input.name),
+  ]);
+  return renamed?.meta.changes === 1;
 }
 
 export interface OrgWithPendingInvites {
@@ -1224,14 +1464,17 @@ export async function revokeDevice(
   deviceId: string,
   now: string,
 ): Promise<Device | null> {
-  return db
-    .prepare(
-      `UPDATE devices SET revoked_at = coalesce(revoked_at, ?3)
-       WHERE id = ?1 AND person_id = ?2
-       RETURNING ${DEVICE_COLUMNS}`,
-    )
-    .bind(deviceId, personId, now)
-    .first<Device>();
+  const [revoked] = await db.batch<Device>([
+    db
+      .prepare(
+        `UPDATE devices SET revoked_at = coalesce(revoked_at, ?3)
+         WHERE id = ?1 AND person_id = ?2
+         RETURNING ${DEVICE_COLUMNS}`,
+      )
+      .bind(deviceId, personId, now),
+    bumpAuthzEpoch(db, personId),
+  ]);
+  return revoked?.results[0] ?? null;
 }
 
 /**

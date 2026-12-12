@@ -329,6 +329,18 @@ pub fn state(db: &Connection) -> Result<ConfigState, BridgeError> {
             *config = value;
         }
     }
+    let mut harness_statement = db.prepare(
+        "SELECT payload FROM configuration_entries WHERE kind='harness' ORDER BY created_at,id",
+    )?;
+    let harness_rows = harness_statement.query_map([], |row| row.get::<_, String>(0))?;
+    for row in harness_rows {
+        let mut value: HarnessConfig = serde_json::from_str(&row?)
+            .map_err(|error| BridgeError::Invalid(format!("invalid stored harness: {error}")))?;
+        if !harnesses.iter().any(|harness| harness.id == value.id) {
+            value.is_override = true;
+            harnesses.push(value);
+        }
+    }
     let mut agents = built_in_agents();
     for agent in &mut agents {
         if let Some(mut value) = stored::<AgentDefinition>(db, "agent", &agent.id)? {
@@ -410,8 +422,34 @@ pub fn save_harness(
     state(db)
 }
 
+pub fn save_harness_with_env_var(
+    db: &Connection,
+    mut config: HarnessConfig,
+    label: &str,
+) -> Result<ConfigState, BridgeError> {
+    if !config.advanced.is_object() {
+        return Err(BridgeError::Invalid(
+            "advanced harness configuration must be a JSON object".into(),
+        ));
+    }
+    crate::provider_accounts::accounts_with_env_var(&config.id, label, &config.advanced)?;
+    validate_prompt(&config.system_prompt)?;
+    config.is_override = true;
+    let id = config.id.clone();
+    upsert(db, "harness", &id, &config)?;
+    state(db)
+}
+
 pub fn reset_harness(db: &Connection, id: &str) -> Result<ConfigState, BridgeError> {
-    if !VALID_HARNESSES.contains(&id) {
+    reset_harness_allowing(db, id, false)
+}
+
+pub fn reset_harness_allowing(
+    db: &Connection,
+    id: &str,
+    allow_custom: bool,
+) -> Result<ConfigState, BridgeError> {
+    if !allow_custom && !VALID_HARNESSES.contains(&id) {
         return Err(BridgeError::Invalid(format!("unknown harness {id}")));
     }
     db.execute(
@@ -510,6 +548,22 @@ pub fn account(
         .map(|item| item.advanced)
         .unwrap_or_else(empty_object);
     crate::provider_accounts::find(harness, &advanced, id)
+}
+
+/// [`account`] for an installed registry ACP agent using environment-variable auth.
+pub fn account_with_env_var(
+    db: &Connection,
+    harness: &str,
+    label: &str,
+    id: &str,
+) -> Result<crate::provider_accounts::ProviderAccount, BridgeError> {
+    let advanced = state(db)?
+        .harnesses
+        .into_iter()
+        .find(|item| item.id == harness)
+        .map(|item| item.advanced)
+        .unwrap_or_else(empty_object);
+    crate::provider_accounts::find_with_env_var(harness, label, &advanced, id)
 }
 
 pub fn is_harness_enabled(db: &Connection, harness: &str) -> bool {
@@ -718,7 +772,15 @@ mod tests {
 
         let mut grok = state(&db).unwrap().harnesses.into_iter().find(|item| item.id == "grok").unwrap();
         grok.advanced = json!({"accounts": [{"id": "a", "label": "A", "homePath": "~/.o"}]});
-        assert!(save_harness(&db, grok).unwrap_err().to_string().contains("does not support extra accounts"));
+        assert!(save_harness(&db, grok).unwrap_err().to_string().contains("API key"));
+
+        let mut pi = state(&db).unwrap().harnesses.into_iter().find(|item| item.id == "pi").unwrap();
+        pi.advanced = json!({"accounts": [{"id": "work", "label": "Work", "homePath": "~/.pi_work"}]});
+        save_harness(&db, pi).unwrap();
+
+        let mut bridge = state(&db).unwrap().harnesses.into_iter().find(|item| item.id == "bridge").unwrap();
+        bridge.advanced = json!({"accounts": [{"id": "a", "label": "A", "homePath": "~/.o"}]});
+        assert!(save_harness(&db, bridge).unwrap_err().to_string().contains("does not support extra accounts"));
 
         // OpenCode takes a folder; Cursor takes a key, never a folder.
         let mut opencode = state(&db).unwrap().harnesses.into_iter().find(|item| item.id == "opencode").unwrap();

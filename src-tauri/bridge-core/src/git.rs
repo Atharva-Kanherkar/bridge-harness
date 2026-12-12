@@ -3490,7 +3490,6 @@ pub(crate) mod test_overrides {
         name: &str,
         match_arg: &str,
     ) -> (PathBuf, PathBuf, GateRelease) {
-        use std::os::unix::fs::PermissionsExt;
         let script = script_dir.join(format!("slow-git-{name}.sh"));
         let entered = script_dir.join(format!("slow-git-{name}.entered"));
         let release = script_dir.join(format!("slow-git-{name}.release"));
@@ -3500,10 +3499,7 @@ pub(crate) mod test_overrides {
             entered = entered.display(),
             release = release.display(),
         );
-        std::fs::write(&script, body).unwrap();
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).unwrap();
+        crate::test_exec::write_executable(&script, body).unwrap();
         (script, entered, GateRelease { path: release })
     }
 
@@ -4650,7 +4646,6 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn is_ancestor_and_integrate_worker_changes_enforce_explicit_deadlines() {
-        use std::os::unix::fs::PermissionsExt;
         let (fixture, repo) = repository();
         let worker = create_child_worktree(
             &repo,
@@ -4667,14 +4662,11 @@ mod tests {
 
         let wrapper_dir = tempfile::tempdir().unwrap();
         let slow_merge_base = wrapper_dir.path().join("slow-merge-base.sh");
-        std::fs::write(
+        crate::test_exec::write_executable(
             &slow_merge_base,
             "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"merge-base\" ]; then\n    sleep 10\n  fi\ndone\nexec git \"$@\"\n",
         )
         .unwrap();
-        let mut perms = std::fs::metadata(&slow_merge_base).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&slow_merge_base, perms).unwrap();
 
         let _guard = test_overrides::install(
             fixture.path(),
@@ -4688,14 +4680,11 @@ mod tests {
         drop(_guard);
 
         let slow_merge = wrapper_dir.path().join("slow-merge.sh");
-        std::fs::write(
+        crate::test_exec::write_executable(
             &slow_merge,
             "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"--no-ff\" ]; then\n    sleep 10\n  fi\ndone\nexec git \"$@\"\n",
         )
         .unwrap();
-        let mut perms = std::fs::metadata(&slow_merge).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&slow_merge, perms).unwrap();
 
         let _guard = test_overrides::install(
             fixture.path(),
@@ -4711,19 +4700,15 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn derive_repository_evidence_enforces_deadline_and_output_bound() {
-        use std::os::unix::fs::PermissionsExt;
         let (fixture, repo) = repository();
         let wrapper_dir = tempfile::tempdir().unwrap();
 
         let slow_status = wrapper_dir.path().join("slow-status.sh");
-        std::fs::write(
+        crate::test_exec::write_executable(
             &slow_status,
             "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"status\" ]; then\n    sleep 10\n  fi\ndone\nexec git \"$@\"\n",
         )
         .unwrap();
-        let mut perms = std::fs::metadata(&slow_status).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&slow_status, perms).unwrap();
 
         let _guard = test_overrides::install(
             fixture.path(),
@@ -4737,14 +4722,11 @@ mod tests {
         drop(_guard);
 
         let huge_status = wrapper_dir.path().join("huge-status.sh");
-        std::fs::write(
+        crate::test_exec::write_executable(
             &huge_status,
             "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"status\" ]; then\n    dd if=/dev/zero bs=1048576 count=17 2>/dev/null\n    exit 0\n  fi\ndone\nexec git \"$@\"\n",
         )
         .unwrap();
-        let mut perms = std::fs::metadata(&huge_status).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&huge_status, perms).unwrap();
 
         let _guard = test_overrides::install(fixture.path(), Some(huge_status), None);
         let err = derive_repository_evidence(&repo, None).unwrap_err();
@@ -4835,12 +4817,10 @@ mod chat_commit_and_push_tests {
     /// anywhere outside the fixture.
     #[cfg(unix)]
     fn write_hook(repo: &Path, name: &str, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let hooks = PathBuf::from(git(repo, &["config", "--get", "core.hooksPath"]));
         assert!(hooks.starts_with(repo), "hooks stay inside the fixture: {}", hooks.display());
         let hook = hooks.join(name);
-        std::fs::write(&hook, body).unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_executable(&hook, body).unwrap();
     }
 
     fn committed(result: Result<Result<CommitOutcome, CommitRefusal>, BridgeError>) -> CommitOutcome {
@@ -4999,11 +4979,7 @@ mod chat_commit_and_push_tests {
         let (fixture, repo, _) = checkout();
         write_hook(&repo, "pre-commit", "#!/bin/sh\nexit 0\n");
         let signer = fixture.path().join("failing-signer.sh");
-        std::fs::write(&signer, "#!/bin/sh\nexit 1\n").unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&signer, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::test_exec::write_executable(&signer, "#!/bin/sh\nexit 1\n").unwrap();
         git(&repo, &["config", "gpg.format", "openpgp"]);
         git(&repo, &["config", "gpg.program", signer.to_str().unwrap()]);
         git(&repo, &["config", "commit.gpgsign", "true"]);
