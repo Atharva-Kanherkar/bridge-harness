@@ -226,7 +226,7 @@ describe('host connection', () => {
 
     // A refused handshake names the Mac's version: the side behind is the one to update.
     for (const [refuseRpcAt, reason] of [
-      [{ major: 1, minor: 91 }, 'update_mac'],
+      [{ major: 1, minor: 101 }, 'update_mac'],
       [{ major: 1, minor: 140 }, 'update_phone'],
       [{ major: 2, minor: 0 }, 'update_phone']
     ] as const) {

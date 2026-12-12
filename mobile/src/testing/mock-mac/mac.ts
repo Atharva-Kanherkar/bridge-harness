@@ -260,7 +260,7 @@ export class MockMac {
     if (method === 'protocol/handshake') {
       return {
         result: {
-          protocolVersion: this.options.rpcVersion ?? { major: 1, minor: 92 },
+          protocolVersion: this.options.rpcVersion ?? { major: 1, minor: 102 },
           server: { name: 'bridged', version: this.options.serverVersion ?? '0.0.0-mock' },
           capabilities: ['health', 'protocol']
         }
