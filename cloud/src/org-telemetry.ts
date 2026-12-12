@@ -4213,8 +4213,10 @@ export class OrgTelemetry extends DurableObject<Env> {
         opened = this.insertSeat(approval.seat, at);
       }
       sql.exec(
+        // A new seat's decision names the seat it opened, so History shows it.
         `UPDATE decisions SET status = 'approved', decided_by = ?, decided_at = ?, comment = ?, updated_at = ?,
-           plan = COALESCE(?, plan), plan_label = COALESCE(?, plan_label), monthly_microusd = COALESCE(?, monthly_microusd)
+           plan = COALESCE(?, plan), plan_label = COALESCE(?, plan_label), monthly_microusd = COALESCE(?, monthly_microusd),
+           seat_id = COALESCE(seat_id, ?)
          WHERE decision_id = ?`,
         decidedBy,
         at,
@@ -4223,6 +4225,7 @@ export class OrgTelemetry extends DurableObject<Env> {
         opened?.plan ?? null,
         opened?.plan_label ?? null,
         opened?.monthly_microusd ?? null,
+        opened?.seat_id ?? null,
         decisionId,
       );
       return { ended, seat: opened };

@@ -631,7 +631,11 @@ transaction, on the plan and price given, else the one proposed at the
 organization's latest price on it, with the old seat's payer.
 
 Org owners and admins reach the queue; anyone else gets 404. Every member may
-request and withdraw their own. Every write is an audit row.
+request and withdraw their own. Every write is an audit row. In the console,
+Plan decisions (after Seats) holds the queue, the last run with its skips,
+"Check now" (a dry run, then "Run rules") and the settings; My usage has
+"Seat requests" for everyone, whether or not the organization records their
+agent work.
 
 | Route | Does |
 | --- | --- |

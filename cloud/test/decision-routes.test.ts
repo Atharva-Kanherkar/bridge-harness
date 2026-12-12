@@ -281,6 +281,9 @@ describe("deciding", () => {
       approved_by: "Olu",
     });
     expect((await openSeats(org)).map((seat) => seat.seat_id)).toEqual([approved.body.seat?.seat_id]);
+    // The decision now names the seat it opened, as History shows it.
+    expect(approved.body.decision.seat_id).toBe(approved.body.seat?.seat_id);
+    expect((await queue(org, "history")).decisions[0]).toMatchObject({ seat_id: approved.body.seat?.seat_id, seat: { plan: "max20x", ended_on: null } });
     const twice = await act(org, org.owner, id, "approve", { monthly_microusd: 1, billing_source: "personal" });
     expect(twice.status).toBe(409);
     expect(twice.body.error).toBe("decision_closed");

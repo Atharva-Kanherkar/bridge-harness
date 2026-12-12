@@ -365,6 +365,7 @@ const SCREENS = [
   ['people', 'People'],
   ['members', 'Members'],
   ['seats', 'Seats'],
+  ['decisions', 'Plan decisions'],
   ['sessions', 'Sessions'],
   ['teams-usage', 'Team usage'],
   ['repositories', 'Repositories'],
@@ -1303,6 +1304,142 @@ async function main() {
           row.includes('Only here and in Bridge') && row.includes('50% reached') && row.includes('100% reached') && !row.includes(' sent'),
           `a budget with no channel shows its thresholds reached, not sent (${row})`,
         );
+        await context.close();
+      }
+    }
+
+    // Plan decisions (#1435): Bea, a member, asks for a Claude seat from My usage. Ada previews a
+    // run of the rules, runs them, approves Bea's request with a price, and the seat is in Seats.
+    {
+      const shot = async (page, name, fullPage = true) => {
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(OUT, name), fullPage });
+      };
+      const pick = async (page, field, option) => {
+        await page.getByRole('dialog').getByRole('combobox', { name: field }).click();
+        await page.getByRole('option', { name: option, exact: true }).click();
+      };
+      const write = (page, pattern) => page.waitForResponse((r) => r.request().method() !== 'GET' && pattern.test(new URL(r.url()).pathname));
+      const requests = (page) => page.locator('section[aria-labelledby="seat-requests"]');
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Bea');
+        await visit(page, 'me', 'My usage');
+        await page.locator('#seat-requests').waitFor();
+        await settled(page);
+        await csp(page, 'My usage with seat requests (light)');
+        const before = await requests(page).textContent();
+        check(before.includes('Codex ChatGPT Plus') && !before.includes('Claude'), `Bea's own seats show, a Codex seat and no Claude seat (${before})`);
+        await page.getByRole('button', { name: 'Request a change', exact: true }).click();
+        await page.getByRole('dialog').waitFor();
+        await pick(page, 'Harness', 'Claude');
+        await pick(page, 'Plan', 'Pro');
+        await page.locator('#request-reason').fill('Starting on the billing agent work next week');
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'seat request dialog (light)');
+        await shot(page, 'seat-request-dialog-light.png', false);
+        let answer = write(page, /\/decisions\/requests$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'Send request' }).click();
+        check((await answer).status() === 201, 'a member request answered 201');
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+        const mine = await requests(page).textContent();
+        check(mine.includes('A Claude seat on Pro') && mine.includes('Waiting'), `the request shows as waiting (${mine})`);
+        await axe(page, 'My usage with a seat request (light)');
+        await requests(page).screenshot({ path: join(OUT, 'seat-requests-light.png') });
+        // A second request for the same harness is refused, and the dialog says why.
+        await page.getByRole('button', { name: 'Request a change', exact: true }).click();
+        await page.getByRole('dialog').waitFor();
+        await pick(page, 'Harness', 'Claude');
+        await page.locator('#request-reason').fill('Again');
+        answer = write(page, /\/decisions\/requests$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'Send request' }).click();
+        check((await answer).status() === 409, 'a second open request for one harness answered 409');
+        check((await page.getByRole('dialog').textContent()).includes('Withdraw it first'), 'the dialog says to withdraw the open request first');
+        await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+        await context.close();
+      }
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Ada');
+        await visit(page, 'decisions', 'Plan decisions');
+        await csp(page, 'Plan decisions (light)');
+        const row = page.getByRole('table', { name: 'Open decisions' }).locator('tbody tr', { hasText: 'Bea Quinn' });
+        check((await row.textContent()).includes('Starting on the billing agent work'), "Ada sees Bea's request and its reason");
+
+        await page.getByRole('button', { name: 'Check now', exact: true }).click();
+        await page.locator('[data-run="preview"]').waitFor();
+        const preview = await page.getByRole('dialog').textContent();
+        check(/Would judge \d+ seats?:/.test(preview), `the preview says how many seats it judged (${preview.slice(0, 200)})`);
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'rules preview dialog (light)');
+        await shot(page, 'decisions-preview-light.png', false);
+        let answer = write(page, /\/decisions:run$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'Run rules' }).click();
+        check((await answer).status() === 200, 'running the rules answered 200');
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+        check((await page.locator('[data-run="last"]').textContent()).startsWith('Last run'), 'the last run shows after running the rules');
+        await axe(page, 'Plan decisions (light)');
+        await shot(page, 'decisions-light.png');
+
+        await row.getByRole('button', { name: /^Approve: Bea Quinn/ }).click();
+        await page.getByRole('dialog').waitFor();
+        await page.locator('#decision-price').fill('20');
+        await pick(page, 'Paid by', 'Company card');
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'approve dialog (light)');
+        await shot(page, 'decisions-approve-light.png', false);
+        answer = write(page, /:approve$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'Approve', exact: true }).click();
+        check((await answer).status() === 200, 'approving the request answered 200');
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+        check((await page.locator('main').textContent()).includes('Approved: Bea Quinn has a Pro seat'), 'the screen says the seat was approved');
+
+        await visit(page, 'seats', 'Seats');
+        const seat = await page.getByRole('table', { name: 'Open seats' }).locator('tbody tr', { hasText: 'Bea Quinn' }).filter({ hasText: 'Claude' }).textContent();
+        check(seat.includes('Pro') && seat.includes('$20.00') && seat.includes('Company card'), `the approved seat is in Seats (${seat})`);
+        await visit(page, 'audit', 'Audit log');
+        const audit = await page.locator('main').textContent();
+        check(audit.includes('Asked for a seat change') && audit.includes('Ran the plan rules') && audit.includes('Approved a plan decision'), 'the audit log labels the request, the run and the approval');
+        await context.close();
+      }
+      {
+        const { context, page } = await open('dark');
+        await signIn(page, 'Ada');
+        await visit(page, 'decisions', 'Plan decisions');
+        await axe(page, 'Plan decisions (dark)');
+        await csp(page, 'Plan decisions (dark)');
+        await page.getByRole('tab', { name: /^History/ }).click();
+        await page.waitForTimeout(400);
+        check((await page.getByRole('table', { name: 'Decided' }).textContent()).includes('Approved'), 'History shows the approved request');
+        await axe(page, 'Plan decisions history (dark)');
+        await shot(page, 'decisions-dark.png');
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        await page.locator('#setting-time_zone').waitFor();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'rules settings dialog (dark)');
+        await shot(page, 'decisions-settings-dark.png', false);
+        await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+        await context.close();
+      }
+      {
+        const { context, page } = await open('dark');
+        await signIn(page, 'Bea');
+        await visit(page, 'me', 'My usage');
+        await page.locator('#seat-requests').waitFor();
+        await settled(page);
+        const mine = await requests(page).textContent();
+        check(mine.includes('Claude Pro, $20.00 a month') && mine.includes('Approved'), `Bea sees the seat and the approved request (${mine})`);
+        await axe(page, 'My usage seat requests (dark)');
+        await csp(page, 'My usage seat requests (dark)');
+        await requests(page).screenshot({ path: join(OUT, 'seat-requests-dark.png') });
         await context.close();
       }
     }
