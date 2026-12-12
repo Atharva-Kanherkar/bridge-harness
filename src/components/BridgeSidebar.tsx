@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Archive, AtSign, Blocks, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, Folder, FolderPlus, GitFork, Home, MoreHorizontal, PinOff, Plus, Search, Settings2, SquarePen, VenetianMask, Workflow as WorkflowIcon, type LucideIcon } from "lucide-react";
 import { WindowNavButtons } from "./WindowNavButtons";
-import type { AppKey, BadgeText, LaunchEntry } from "../apps/registry";
+import { APPS_GLYPH, glyphFor, type AppKey, type BadgeText, type LaunchEntry } from "../apps/registry";
 import { HarnessMark } from "./harnessMarks";
 import { FittedTitle } from "./FittedTitle";
 import type { AgentEvent, AttentionKind, Session, SessionStatus, Workspace } from "../types";
@@ -588,7 +588,11 @@ function ActionRow({
   chord,
   badge,
   unpinnable = false,
+  look = "chat",
 }: {
+  /** `app`: the line marks and 4px rows an app screen's sidebar wears. A chat
+   *  keeps the original icons and rows. */
+  look?: "chat" | "app";
   icon: LucideIcon;
   label: string;
   onClick: () => void;
@@ -608,14 +612,16 @@ function ActionRow({
     <Tip label={label} shortcut={chord ? chordLabel(chord) : undefined}>
     <RowButton
       tone="selection"
-      shape="card"
+      shape={look === "app" ? "app" : "card"}
       active={active}
       onClick={onClick}
       disabled={disabled}
       aria-label={badge ? `${label}, ${badge.label}` : label}
       aria-current={active ? "page" : undefined}
     >
-      <Icon size={15} strokeWidth={1.5} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+      {look === "app"
+        ? <Icon size={16} strokeWidth={1.6} className="shrink-0 text-foreground/75" aria-hidden="true" />
+        : <Icon size={15} strokeWidth={1.5} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
       <span className={cn(active && "font-medium")}>{label}</span>
       {badge && <span aria-hidden="true" className={cn("ml-auto rounded-full bg-foreground/10 px-1.5 text-caption tabular-nums text-muted-foreground", unpinnable && "group-hover/pin:opacity-0")}>{badge.count}</span>}
     </RowButton>
@@ -680,6 +686,9 @@ export type BridgeSidebarProps = {
   appsBadge?: BadgeText;
   /** Apps the person pinned, in pin order, drawn as rows under Apps. */
   pinnedApps?: readonly { app: Pick<LaunchEntry, "key" | "name" | "icon">; badge?: BadgeText }[];
+  /** An app screen, not a chat, is beside the sidebar: the Apps row and the
+   *  pins wear the app glyphs and 4px rows. In a chat they keep their icons. */
+  appChrome?: boolean;
   /** The app on screen, so its pin reads as current. */
   activeApp?: AppKey | null;
   onOpenApp: (key: AppKey) => void;
@@ -746,6 +755,7 @@ export function BridgeSidebar({
   onOpenApps,
   appsBadge,
   pinnedApps = [],
+  appChrome = false,
   activeApp,
   onOpenApp,
   onUnpinApp,
@@ -1120,17 +1130,17 @@ export function BridgeSidebar({
         {/* One row for every app, then the few the person pinned. Everything
             else lives in the launcher, so a new app costs the sidebar nothing. */}
         <nav aria-label="Main navigation" className="mb-4 shrink-0 space-y-0.5">
-          <ActionRow icon={Blocks} label="Apps" chord="open-launcher" onClick={onOpenApps} badge={appsBadge} />
+          <ActionRow icon={appChrome ? APPS_GLYPH : Blocks} look={appChrome ? "app" : "chat"} label="Apps" chord="open-launcher" onClick={onOpenApps} badge={appsBadge} />
           {/* While something runs, the Active group below carries the way into
               Mission Control, so its pin would only repeat it. */}
           {pinnedApps.filter(pin => !(pin.app.key === "mission-control" && showRunning)).map(pin => {
             const { app } = pin;
-            const row = <ActionRow icon={app.icon} label={app.name} onClick={() => onOpenApp(app.key)} active={activeApp === app.key} badge={pin.badge} unpinnable={Boolean(onUnpinApp)} />;
+            const row = <ActionRow icon={appChrome ? glyphFor(app) : app.icon} look={appChrome ? "app" : "chat"} label={app.name} onClick={() => onOpenApp(app.key)} active={activeApp === app.key} badge={pin.badge} unpinnable={Boolean(onUnpinApp)} />;
             if (!onUnpinApp) return <div key={app.key}>{row}</div>;
             // Unpin sits beside the row, never inside it: a <button> inside a
             // <button> is invalid HTML. It shows on hover and keyboard focus.
             return (
-              <div key={app.key} className="group/pin relative rounded-lg transition-colors hover:bg-accent">
+              <div key={app.key} className={cn("group/pin relative transition-colors hover:bg-accent", appChrome ? "rounded-app" : "rounded-lg")}>
                 {row}
                 <span className="absolute right-1 top-1 flex opacity-0 transition-opacity has-focus-visible:opacity-100 group-hover/pin:opacity-100">
                   <Button

@@ -243,6 +243,30 @@ describe("BridgeSidebar apps", () => {
     click(container.querySelector('button[aria-label="Notes"]')!);
     expect(onOpenApp).toHaveBeenCalledWith("notes");
   });
+
+  // Issue #1490: beside an app screen the rows wear the line glyphs and 4px
+  // corners; beside a chat they keep the original icons and rows.
+  it("draws the app glyphs and 4px rows beside an app screen", () => {
+    mount({ appChrome: true, pinnedApps: [{ app: builtinEntry(appById("workflows")) }, { app: builtinEntry(appById("usage")) }], activeApp: "workflows" });
+    const apps = container.querySelector('button[aria-label="Apps"]')!;
+    const workflows = container.querySelector('button[aria-label="Workflows"]')!;
+    expect(apps.querySelector("svg")?.getAttribute("class")).toContain("lucide-grid2x2");
+    expect(workflows.querySelector("svg")?.getAttribute("class")).toContain("lucide-waypoints");
+    expect(container.querySelector('button[aria-label="Usage"] svg')?.getAttribute("class")).toContain("lucide-chart-line");
+    expect(workflows.className).toContain("rounded-app");
+    expect(workflows.querySelector("svg")?.getAttribute("stroke-width")).toBe("1.6");
+    expect(workflows.querySelector("svg")?.getAttribute("width")).toBe("16");
+  });
+
+  it("keeps the original icons and rows beside a chat", () => {
+    mount({ pinnedApps: [{ app: builtinEntry(appById("workflows")) }], activeApp: null });
+    const workflows = container.querySelector('button[aria-label="Workflows"]')!;
+    expect(container.querySelector('button[aria-label="Apps"] svg')?.getAttribute("class")).toContain("lucide-blocks");
+    expect(workflows.querySelector("svg")?.getAttribute("class")).toContain("lucide-workflow");
+    expect(workflows.className).toContain("rounded-lg");
+    expect(workflows.className).not.toContain("rounded-app");
+    expect(workflows.querySelector("svg")?.getAttribute("width")).toBe("15");
+  });
 });
 
 describe("BridgeSidebar action rows", () => {
