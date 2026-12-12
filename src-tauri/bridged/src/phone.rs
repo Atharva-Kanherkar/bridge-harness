@@ -126,6 +126,7 @@ struct Bound {
 /// exactly while the setting says so, follow the addresses as the network
 /// changes, and serve phones from it.
 pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: EventHub, addresses: Addresses) {
+    core.phone_link.mark_supervised();
     let mut bound: Option<Bound> = None;
     let signing_in = Arc::new(AtomicUsize::new(0));
     let mut recheck_at = Instant::now();

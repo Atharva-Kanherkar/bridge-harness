@@ -91,6 +91,19 @@ fn the_host_key_survives_a_restart_and_a_bad_file_is_refused_not_replaced() {
 }
 
 #[test]
+fn a_host_with_no_listener_says_so_rather_than_not_yet() {
+    let (_dir, core) = install();
+    save_settings(&core, &PhoneLinkSettings { enabled: true, port: DEFAULT_PORT }).unwrap();
+    let embedded = status(&core).unwrap();
+    assert!(!embedded.listening);
+    assert_eq!(embedded.last_error.as_deref(), Some(NO_LISTENER_HERE));
+    core.phone_link.mark_supervised();
+    assert_eq!(status(&core).unwrap().last_error, None, "bridged has not bound yet: that is \"not yet\"");
+    save_settings(&core, &PhoneLinkSettings { enabled: false, port: DEFAULT_PORT }).unwrap();
+    assert_eq!(status(&core).unwrap().last_error, None);
+}
+
+#[test]
 fn an_offer_needs_the_link_on_and_listening() {
     let (_dir, core) = install();
     assert!(create_offer(&core).err().unwrap().to_string().contains("Turn on"));

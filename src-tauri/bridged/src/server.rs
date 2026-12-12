@@ -49,6 +49,9 @@ pub fn serve_with_remote(
     std::thread::scope(|scope| {
         // Phones on the local network, while the person has that turned on.
         // Its failures are reported in `phone/phone_link_status`, never fatal.
+        // Marked before the first client can ask, so the status never reads
+        // as an embedded host's.
+        daemon.core.phone_link.mark_supervised();
         scope.spawn(|| {
             crate::phone::supervise(
                 daemon.core.clone(),

@@ -29,7 +29,7 @@ use chrono::{TimeZone, Utc};
 use rand_core::{OsRng, RngCore};
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -38,6 +38,8 @@ use std::time::{Duration, Instant};
 pub struct PhoneLinkRuntime {
     host: Mutex<Option<Arc<HostKey>>>,
     listener: Mutex<Listener>,
+    /// A listener supervisor runs in this process: only `bridged` has one.
+    supervised: AtomicBool,
     connected: Mutex<HashMap<String, u32>>,
     epoch: AtomicU64,
     changed: Mutex<bool>,
@@ -55,7 +57,17 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// What an embedded host, which runs no listener, says while the link is on.
+pub const NO_LISTENER_HERE: &str =
+    "Bridge is running without its background service, which is what lets phones in. Quit and reopen Bridge to use this.";
+
 impl PhoneLinkRuntime {
+    /// Called by `bridged` before it supervises the listener. Without it the
+    /// status says the listener cannot run here, instead of "not yet".
+    pub fn mark_supervised(&self) {
+        self.supervised.store(true, Ordering::SeqCst);
+    }
+
     /// The listener's report: the port bound, or why there is none.
     pub fn report(&self, port: Option<u16>, last_error: Option<String>) {
         *locked(&self.listener) = Listener { port, last_error };
@@ -199,6 +211,10 @@ pub fn status(core: &BridgeCore) -> Result<PhoneLinkStatus, BridgeError> {
         (listener.port, listener.last_error.clone())
     };
     let port = port.filter(|_| settings.enabled);
+    let last_error = match last_error {
+        None if port.is_none() && !core.phone_link.supervised.load(Ordering::SeqCst) => Some(NO_LISTENER_HERE.to_owned()),
+        other => other,
+    };
     Ok(PhoneLinkStatus {
         listening: port.is_some(),
         port,

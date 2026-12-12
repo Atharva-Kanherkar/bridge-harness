@@ -199,6 +199,8 @@ update.
 
 `bridged` serves phones on the local network while the person has
 Settings > iPhone > Control from your iPhone turned on. It is off by default.
+Only `bridged` runs the listener: a desktop app on its embedded host says so
+in Settings rather than "Not listening yet." forever.
 
 - **Where.** Port 4319 on each address a pairing offer names (private IPv4
   and Tailscale), never `0.0.0.0`, so a public network the Mac joins cannot
