@@ -109,8 +109,14 @@ export async function publicRoute(request: Request, env: PagesEnv, url: URL, par
     return new Response(request.method === "HEAD" ? null : JSON.stringify(pointer), { headers });
   }
   if (kind === "bundle" && file !== undefined) {
-    // Public links serve the current version only.
-    if (file !== `${version}.json`) return publicNotFound();
+    // Public links serve the current version only. A cached shell can name the
+    // version before a publish (a crawler may have cached it alone), so any
+    // other version points to the current one rather than failing the page.
+    if (file !== `${version}.json`) {
+      if (!/^[0-9a-f]{64}\.json$/.test(file)) return publicNotFound();
+      const location = `/p/${token}/bundle/${version}.json`;
+      return new Response(null, { status: 302, headers: { ...SECURITY_HEADERS, "cache-control": PUBLIC_CACHE, "cache-tag": cacheHeaders(artifact, version)["cache-tag"] ?? "", location } });
+    }
     const headers = { ...cacheHeaders(artifact, version), "content-type": "application/json", "content-security-policy": DATA_CSP };
     const same = notModified(request, headers);
     if (same) return same;

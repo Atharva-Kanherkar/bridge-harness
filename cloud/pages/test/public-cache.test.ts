@@ -71,7 +71,30 @@ describe("public links", () => {
     expect(await current.text()).toBe(seeded.bundle);
     const old = hex(999_999);
     await env.PAGES_BUCKET.put(`artifacts/${seeded.artifactId}/versions/${old}.json`, "{}");
-    expect((await get(`/p/${seeded.token}/bundle/${old}.json`)).status).toBe(404);
+    // Another version's bytes are never served: it points to the current one.
+    const moved = await get(`/p/${seeded.token}/bundle/${old}.json`, { redirect: "manual" });
+    expect(moved.status).toBe(302);
+    expect(moved.headers.get("location")).toBe(`/p/${seeded.token}/bundle/${seeded.version}.json`);
+    expect(await moved.text()).toBe("");
+    expect((await get(`/p/${seeded.token}/bundle/not-a-hash.json`)).status).toBe(404);
+  });
+
+  it("opens the current page from a shell cached before a republish", async () => {
+    const seeded = await seedArtifact();
+    // Only the shell is cached, on V1; nobody fetched its bundle.
+    const shell = await (await get(`/p/${seeded.token}`)).text();
+    const boot = JSON.parse(shell.match(/id="bridge-boot">(.*?)<\/script>/)?.[1] ?? "null") as { currentVersion: string };
+    expect(boot.currentVersion).toBe(seeded.version);
+    const v2 = await seedVersion(seeded, { current: true, markdown: "# V2" });
+    // The stale shell asks for V1's bundle and is sent to V2's.
+    const stale = await get(`/p/${seeded.token}/bundle/${boot.currentVersion}.json`, { redirect: "manual" });
+    expect(stale.status).toBe(302);
+    expect(stale.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=30, must-revalidate, no-transform");
+    expect(stale.headers.get("cache-tag")).toContain(`a:${seeded.artifactId}`);
+    const followed = await get(stale.headers.get("location") ?? "");
+    expect(followed.status).toBe(200);
+    expect(await followed.text()).toContain("# V2");
+    expect(stale.headers.get("location")).toBe(`/p/${seeded.token}/bundle/${v2}.json`);
   });
 
   it("serves only listed, committed images, sandboxed", async () => {

@@ -373,7 +373,7 @@ cURL:
   the bundle and images. Test: warm the artifact marker on V1, publish V2, open
   the page as a viewer without a ticket (boot names V2), then fetch V2's bundle
   with the new ticket: `200`.
-- [ ] A public bundle request for any well-formed hash other than the current
+- [x] A public bundle request for any well-formed hash other than the current
   version answers a cacheable `302` to the current version's bundle, tagged like
   the page, so a stale cached shell still opens the current page. Only the
   current version's bytes are ever served. Test: fetch the shell on V1, publish
