@@ -64,3 +64,34 @@ export async function seedAsset(seeded: Seeded, options: { mime?: string; listed
   await env.PAGES_BUCKET.put(`owners/${seeded.ownerId}/assets/${sha}`, "<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>");
   return sha;
 }
+
+/** A person with no space of their own yet, as a first web sign-in finds them. */
+export async function seedPerson(email?: string): Promise<string> {
+  const personId = id("user_", 26);
+  await env.DB.prepare("INSERT INTO persons (id, email, name, created_at) VALUES (?1, ?2, 'Cy', ?3)").bind(personId, email ?? `${personId}@example.org`, now).run();
+  return personId;
+}
+
+export async function grant(artifactId: string, personId: string, role: "viewer" | "commenter" | "editor", grantedBy: string): Promise<void> {
+  await env.DB.prepare(
+    "INSERT INTO artifact_grants (artifact_id, principal_kind, principal_id, role, granted_by, granted_at) VALUES (?1, 'person', ?2, ?3, ?4, ?5)",
+  )
+    .bind(artifactId, personId, role, grantedBy, now)
+    .run();
+}
+
+/** Make the person a member of the organization's own owner, creating it on first use. */
+export async function joinOrg(orgId: string, personId: string): Promise<void> {
+  const ownerId = `own_${orgId.slice(-20).padStart(24, "0")}`;
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO owners (id, kind, name, org_id, created_at) VALUES (?1, 'org', 'Acme', ?2, ?3) ON CONFLICT (id) DO NOTHING").bind(ownerId, orgId, now),
+    env.DB.prepare("INSERT INTO memberships (owner_id, person_id, role, source, created_at) VALUES (?1, ?2, 'member', 'manual', ?3)").bind(ownerId, personId, now),
+  ]);
+}
+
+/** A second published version, kept as history. */
+export async function seedOldVersion(seeded: Seeded): Promise<string> {
+  const version = hex(++next);
+  await env.PAGES_BUCKET.put(`artifacts/${seeded.artifactId}/versions/${version}.json`, JSON.stringify({ schema: 1, title: "Old", markdown: "old" }));
+  return version;
+}

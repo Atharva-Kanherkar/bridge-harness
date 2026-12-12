@@ -148,11 +148,18 @@ export function room(env: Env, pageId: string) {
   return env.PAGE_ROOM.get(env.PAGE_ROOM.idFromName(pageId));
 }
 
+/** Who acts, as an audit row records it. A web viewer has no device. */
+export interface Acting {
+  caller: { personId: string };
+  deviceId: string | null;
+  now: number;
+}
+
 export function auditArtifact(
   db: D1Database,
   artifact: Pick<ArtifactRow, "id" | "org_id">,
   action: AuditAction,
-  ctx: Context,
+  ctx: Acting,
   detail: Record<string, unknown>,
   /** In a batch: write the row only if the statement before it changed a row. */
   onlyIfChanged = false,

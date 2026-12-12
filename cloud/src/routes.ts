@@ -25,6 +25,7 @@ import {
   shareHandler,
 } from "./artifact-share";
 import { commitAssetHandler, getAssetHandler, presignAssetHandler } from "./assets-presign";
+import { purgePeople } from "./artifact-tokens";
 import { auditExportHandler, auditListHandler } from "./audit";
 import type { Caller } from "./auth";
 import {
@@ -233,6 +234,8 @@ async function deleteDevice(ctx: Context): Promise<Response> {
   if (!DEVICE_ID.test(deviceId)) throw notFound();
   const device = await revokeDevice(ctx.env.DB, ctx.caller.personId, deviceId, iso(ctx.now));
   if (!device) throw notFound();
+  // Web tickets on the revoked sign-in end with their next request, not in 30 s.
+  await purgePeople(ctx.env, [ctx.caller.personId]);
   return json(200, { device: deviceView(device) });
 }
 
@@ -330,6 +333,7 @@ async function deleteOwner(ctx: Context): Promise<Response> {
   // The person's paired phones and their last status go with their data.
   await hubForPerson(ctx.env, ctx.caller.personId).wipe();
   await markOwnerDeleted(ctx.env.DB, owner.id, iso(ctx.now));
+  await purgePeople(ctx.env, [ctx.caller.personId]);
   return json(200, { deleted: true, owner_id: owner.id });
 }
 

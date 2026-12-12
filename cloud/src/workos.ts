@@ -30,11 +30,14 @@ export interface WorkosOrgMembership {
   status: string;
 }
 
-export function workosConfigured(env: Env): boolean {
+/** The bindings WorkOS calls need; `bridge-pages` passes its own. */
+export type WorkosEnv = Pick<Env, "WORKOS_API_KEY" | "WORKOS_API_BASE">;
+
+export function workosConfigured(env: WorkosEnv): boolean {
   return typeof env.WORKOS_API_KEY === "string" && env.WORKOS_API_KEY.trim().length > 0;
 }
 
-function apiKey(env: Env): string {
+function apiKey(env: WorkosEnv): string {
   const key = env.WORKOS_API_KEY?.trim();
   if (!key) throw new HttpError(503, "workos_unavailable");
   return key;
@@ -215,7 +218,7 @@ export async function deleteWorkosOrgMembership(env: Env, membershipId: string):
  * not ask".
  */
 export async function getWorkosUser(
-  env: Env,
+  env: WorkosEnv,
   userId: string,
 ): Promise<{ email: string; email_verified: boolean } | null> {
   let response: Response;

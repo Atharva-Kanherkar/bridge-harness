@@ -87,6 +87,7 @@ const grant = (who: SignedIn, artifactId: string, kind: string, principal: strin
 const ungrant = (who: SignedIn, artifactId: string, kind: string, principal: string) =>
   send(who, `/v1/artifacts/${artifactId}/grants/${kind}/${encodeURIComponent(principal)}`, "DELETE");
 const view = (who: SignedIn, artifactId: string) => send(who, `/v1/artifacts/${artifactId}`, "GET");
+const members = (owner: string, who: Person) => `/v1/owners/${owner}/members/${encodeURIComponent(who.sub)}`;
 
 async function setPolicy(org: Org, patch: Record<string, unknown>) {
   const answer = await send<{ policy: Record<string, unknown> }>(org.owner, `/v1/organizations/${org.id}/policy`, "PATCH", patch);
@@ -825,6 +826,38 @@ describe("edge purges (A4)", () => {
       await setPolicy(org, { artifact_audiences: ["people", "team", "organization"] });
       expect(purges.tags.pop()).toEqual([`org:${org.id}`]);
       expect(purges.tags).toEqual([]);
+    } finally {
+      purges.stop();
+    }
+  });
+  it("rechecks people's viewer tickets when what they belong to narrows, and the org's on any audience narrowing", async () => {
+    const org = await fixture.organization();
+    const extra = await fixture.person("extra");
+    await join(org, extra, org.ownerId);
+    await join(org, extra, org.teamB);
+    await join(org, org.member, org.teamA);
+    const purges = recordPurges();
+    try {
+      expect((await send(org.owner, members(org.teamA, org.member), "PATCH", { role: "team_admin" })).status).toBe(200);
+      expect(purges.tags.pop()).toEqual([`u:${org.member.sub}`]);
+      expect((await send(org.owner, members(org.teamA, org.member), "DELETE")).status).toBe(200);
+      expect(purges.tags.pop()).toEqual([`u:${org.member.sub}`]);
+      expect((await send(extra, `/v1/owners/${org.teamB}/leave`, "POST", {})).status).toBe(200);
+      expect(purges.tags.pop()).toEqual([`u:${extra.sub}`]);
+      await join(org, extra, org.teamB);
+      const deleted = await send(org.owner, `/v1/organizations/${org.id}/teams/${org.teamB}?cascade=true`, "DELETE");
+      expect(deleted.status, JSON.stringify(deleted.body)).toBe(200);
+      expect(purges.tags.pop()).toEqual(expect.arrayContaining([`u:${extra.sub}`]));
+      expect(purges.tags).toEqual([]);
+
+      // Any narrowing of who may hold access purges the org's markers; widening does not.
+      await setPolicy(org, { artifact_audiences: ["people", "organization"] });
+      expect(purges.tags.pop()).toEqual([`org:${org.id}`]);
+      await setPolicy(org, { artifact_audiences: ["people", "team", "organization"] });
+      expect(purges.tags).toEqual([]);
+
+      expect((await send(extra, `/v1/devices/${extra.device}`, "DELETE")).status).toBe(200);
+      expect(purges.tags.pop()).toEqual([`u:${extra.sub}`]);
     } finally {
       purges.stop();
     }

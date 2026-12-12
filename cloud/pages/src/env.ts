@@ -18,4 +18,13 @@ export interface PagesEnv {
   SELF?: Service<import("./index").PublicPages>;
   /** This host's origin, such as `https://bridge-pages.agentclash.dev`. */
   PAGES_ORIGIN?: string;
+  /** The AuthKit client the browser signs in with. */
+  WORKOS_CLIENT_ID?: string;
+  /** Server-only: trades the sign-in code, reads a user's verified email. */
+  WORKOS_API_KEY?: string;
+  WORKOS_API_BASE?: string;
+  /** Signs the session, sign-in and ticket cookies (at least 32 characters). */
+  VIEWER_TICKET_KEY?: string;
+  /** The key before the last rotation, still accepted until its cookies expire. */
+  VIEWER_TICKET_KEY_PREV?: string;
 }

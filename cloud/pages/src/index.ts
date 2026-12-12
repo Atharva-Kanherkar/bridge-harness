@@ -1,16 +1,31 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { PagesEnv } from "./env";
 import { DATA_CSP, SECURITY_HEADERS, logRequest } from "./http";
+import { authRoute } from "./auth";
+import { apiRoute, inviteRoute, markerResponse, privateRoute } from "./private";
 import { publicRoute } from "./public";
 import { validTag, type PurgeResult } from "./purge-queue";
 
 export { PurgeQueue } from "./purge-queue";
 
+function notFound(): Response {
+  return new Response("Not found", { status: 404, headers: { ...SECURITY_HEADERS, "cache-control": "no-store", "content-security-policy": DATA_CSP } });
+}
+
+/** A path word safe to log: lowercase letters only. */
+function word(value: string | undefined): string {
+  return value && /^[a-z]{1,16}$/.test(value) ? value : "x";
+}
+
 /** The route name for logs: never a raw token or id. */
 function routeName(parts: string[]): string {
-  const [head, , kind] = parts;
-  if (head === "p") return kind ? `/p/:token/${kind}` : "/p/:token";
-  return `/${head ?? ""}`;
+  const [head, second, kind] = parts;
+  if (head === "p") return kind ? `/p/:token/${word(kind)}` : "/p/:token";
+  if (head === "a") return kind ? `/a/:id/${word(kind)}` : "/a/:id";
+  if (head === "invite") return "/invite/:token";
+  if (head === "api") return parts[3] ? `/api/:id/${word(parts[3].replace(/-/g, ""))}` : "/api/:id";
+  if (head === "auth" || head === "m") return second ? `/${head}/${word(second)}` : `/${head}`;
+  return `/${word(head)}`;
 }
 
 /**
@@ -35,12 +50,22 @@ export class PublicPages extends WorkerEntrypoint<PagesEnv> {
   }
 
   private async route(request: Request, url: URL, parts: string[]): Promise<Response> {
+    const [head] = parts;
+    // Markers answer only this Worker's own binding, whose props mark it internal.
+    if (head === "m") {
+      const internal = (this.ctx as unknown as { props?: { internal?: boolean } }).props?.internal === true;
+      return internal && request.method === "GET" ? markerResponse(this.env, parts.slice(1)) : notFound();
+    }
+    if (head === "auth") return authRoute(request, this.env, url, parts[1]);
+    if (head === "api") return apiRoute(request, this.env, url, parts.slice(1));
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response("Method not allowed", { status: 405, headers: { ...SECURITY_HEADERS, allow: "GET, HEAD", "cache-control": "no-store" } });
     }
     if (url.pathname === "/health") return new Response("ok", { headers: { "cache-control": "no-store", ...SECURITY_HEADERS } });
-    if (parts[0] === "p") return publicRoute(request, this.env, url, parts.slice(1));
-    return new Response("Not found", { status: 404, headers: { ...SECURITY_HEADERS, "cache-control": "no-store", "content-security-policy": DATA_CSP } });
+    if (head === "p") return publicRoute(request, this.env, url, parts.slice(1));
+    if (head === "a") return privateRoute(request, this.env, url, parts.slice(1));
+    if (head === "invite" && parts.length === 2) return inviteRoute(request, this.env, url, parts[1]);
+    return notFound();
   }
 
   /** `bridge-cloud` calls this (`PAGES_PURGE`) when access is cut. */
