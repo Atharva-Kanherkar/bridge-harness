@@ -361,6 +361,36 @@ cURL:
 - `curl -sI $PAGES/p/$TOKEN/assets/$SVG`: `content-security-policy:
   default-src 'none'; sandbox`.
 
+### A4 review fixes (PR #1500 review)
+
+- [ ] A public reader, and a private viewer without history, gets an image only
+  when the current version's bundle lists it. An image only an unpublished or
+  older version lists is `404`; readers with history keep any listed version's
+  images. Test: V1 and V2 list disjoint images, V2 is recorded but V1 stays
+  current, and V2's image is `404` publicly and to a viewer without history.
+- [ ] A private request that a cached marker refuses because the marker names
+  an older version rechecks the primary once before refusing, for the page,
+  the bundle and images. Test: warm the artifact marker on V1, publish V2, open
+  the page as a viewer without a ticket (boot names V2), then fetch V2's bundle
+  with the new ticket: `200`.
+- [ ] A public bundle request for any well-formed hash other than the current
+  version answers a cacheable `302` to the current version's bundle, tagged like
+  the page, so a stale cached shell still opens the current page. Only the
+  current version's bytes are ever served. Test: fetch the shell on V1, publish
+  V2, request V1's bundle: `302` to V2's, which serves V2.
+- [ ] `/i/:token` is side-effect free on `GET` and refuses `HEAD` (`405`):
+  `GET` signed in shows a confirmation page, and only a same-origin `POST`
+  accepts. Test: `HEAD` and `GET` leave the invite unused and write no grant; a
+  cross-site `POST` is `403`; a same-origin `POST` accepts and answers `303` to
+  `/a/<id>`.
+- [ ] A tag enqueued again while its purge is in flight survives that purge's
+  success and is purged again: each tag carries a generation, and a flush
+  deletes only the generation it sent. The 60 s give-up counts from the latest
+  enqueue. Test: hold the purger, enqueue the same tag, resolve success, and the
+  tag is still pending with an alarm armed.
+- [ ] Private images are `private, no-store`, like the private bundle, so a
+  revocation or a sign-out reaches them at once. D9 says so.
+
 ## A5: artifacts in Bridge (#1461)
 
 - A page shared with a team or person appears under **Shared with me** within
