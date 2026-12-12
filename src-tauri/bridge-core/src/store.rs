@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 133;
+const LATEST_SCHEMA_VERSION: i64 = 134;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1055,6 +1055,9 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // Provider account id active when each usage ledger row was recorded
             // ("" for the explicit own login, NULL for rows written before this column).
             133 => add_column_if_missing(&transaction, "usage_ledger", "account", "TEXT")?,
+            // The chat list's layout: pinned chats and the manual order. See
+            // `chat_layout`.
+            134 => crate::chat_layout::install_store(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
