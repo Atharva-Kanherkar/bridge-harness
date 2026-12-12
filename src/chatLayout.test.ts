@@ -83,4 +83,28 @@ describe("chat layout store", () => {
     expect(api.getChatLayout).toHaveBeenCalledTimes(2);
     expect(drawn()).toEqual({ pinned: ["a"], order: ["b"] });
   });
+
+  it("undoes a refused arrange even when the reread fails too", async () => {
+    api.arrangeChats.mockRejectedValue(new Error("Method not found"));
+    api.getChatLayout.mockRejectedValue(new Error("Method not found"));
+    let result!: Awaited<ReturnType<typeof arrangeChats>>;
+    await act(async () => { result = await arrangeChats({ pinned: ["a", "z"] }); });
+    await settle();
+    expect(result.ok).toBe(false);
+    expect(drawn()).toEqual({ pinned: ["a"], order: ["b"] });
+  });
+
+  it("keeps a newer arrange when an older one is refused", async () => {
+    let refuse!: (error: Error) => void;
+    api.arrangeChats
+      .mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }))
+      .mockResolvedValueOnce({ pinned: ["a", "y"], order: ["b"] });
+    api.getChatLayout.mockRejectedValue(new Error("offline"));
+    let first!: ReturnType<typeof arrangeChats>;
+    act(() => { first = arrangeChats({ pinned: ["a", "z"] }); });
+    await act(async () => { await arrangeChats({ pinned: ["a", "y"] }); });
+    await act(async () => { refuse(new Error("refused")); await first; });
+    await settle();
+    expect(drawn()).toEqual({ pinned: ["a", "y"], order: ["b"] });
+  });
 });

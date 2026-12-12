@@ -81,11 +81,15 @@ export type ArrangeResult = { ok: true } | { ok: false; message: string };
 /** Pin, unpin or move chats. Shows the change at once; core's answer wins. */
 export async function arrangeChats(params: ArrangeChatsParams): Promise<ArrangeResult> {
   const sequence = ++requested;
+  const before = layout;
   apply(arrangeLayout(layout, params), sequence);
   try {
     apply(await bridgeApi.arrangeChats(params), sequence);
     return { ok: true };
   } catch (error) {
+    // Undo the guess unless something newer has landed, then ask core. If
+    // that read fails too (an older daemon), the list is back where it was.
+    apply(before, sequence);
     void loadChatLayout();
     return { ok: false, message: friendlyError(error, "Couldn't move the chat.") };
   }
