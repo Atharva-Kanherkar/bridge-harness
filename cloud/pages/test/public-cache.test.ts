@@ -10,7 +10,7 @@ describe("public links", () => {
     const response = await get(`/p/${seeded.token}`, { headers: { cookie: "bridge_web_session=abc", authorization: "Bearer x" } });
     expect(response.status).toBe(200);
     const h = Object.fromEntries(response.headers);
-    expect(h["cache-control"]).toBe("public, max-age=0, s-maxage=30, must-revalidate");
+    expect(h["cache-control"]).toBe("public, max-age=0, s-maxage=30, must-revalidate, no-transform");
     expect(h["cache-tag"]).toMatch(new RegExp(`^a:${seeded.artifactId},pt:[0-9a-f]{16},org:personal$`));
     expect(h["referrer-policy"]).toBe("no-referrer");
     expect(h["x-robots-tag"]).toBe("noindex, nofollow, noarchive");
@@ -47,7 +47,7 @@ describe("public links", () => {
     const again = await get(`/p/${seeded.token}/pointer`, { headers: { "if-none-match": etag } });
     expect(again.status).toBe(304);
     expect(again.headers.get("cache-tag")).toBe(first.headers.get("cache-tag"));
-    expect(again.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=30, must-revalidate");
+    expect(again.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=30, must-revalidate, no-transform");
   });
 
   it("sends a query string to the bare path once, so it never splits the cache", async () => {

@@ -25,7 +25,7 @@ export async function checkOnce(base, fetchImpl = globalThis.fetch) {
 
     const shell = await get(fetchImpl, `${base}/a/${UNKNOWN_ARTIFACT}`);
     if (shell.status !== 200) return `/a/:id answered ${shell.status}, expected the signed-out shell`;
-    if (shell.headers.get('cache-control') !== 'private, no-store') return '/a/:id is not private, no-store';
+    if (shell.headers.get('cache-control') !== 'private, no-store, no-transform') return '/a/:id is not private, no-store';
     const html = await shell.text();
     if (!html.includes('<title>Bridge Page</title>') || !html.includes('"mode":"signed_out"')) return '/a/:id is not the generic signed-out shell';
 

@@ -81,7 +81,7 @@ describe("signed out", () => {
     for (const path of [`/a/${seeded.artifactId}`, "/a/art_000000000000000000000000", `/a/${seeded.artifactId}/v/${seeded.version}`]) {
       const response = await get(path);
       expect(response.status).toBe(200);
-      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(response.headers.get("cache-control")).toBe("private, no-store, no-transform");
       const html = await response.text();
       expect(html).toContain("<title>Bridge Page</title>");
       expect(html).not.toContain("Secret launch");
@@ -96,7 +96,7 @@ describe("signed out", () => {
     for (const kind of ["pointer", `bundle/${seeded.version}.json`]) {
       const response = await get(`/a/${seeded.artifactId}/${kind}`);
       expect(response.status).toBe(404);
-      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(response.headers.get("cache-control")).toBe("private, no-store, no-transform");
     }
   });
 });
@@ -188,7 +188,7 @@ describe("private pages", () => {
     const seeded = await seedArtifact({ title: "Launch plan" });
     const response = await get(`/a/${seeded.artifactId}`, { headers: { cookie: await sessionFor(seeded.personId) } });
     expect(response.status).toBe(200);
-    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("cache-control")).toBe("private, no-store, no-transform");
     const html = await response.text();
     expect(html).toContain("<title>Launch plan</title>");
     expect(bootOf(html)).toMatchObject({ mode: "private", artifactId: seeded.artifactId, role: "owner", version: seeded.version, history: true });

@@ -17,9 +17,11 @@ export const DATA_CSP = "default-src 'none'; frame-ancestors 'none'";
 /** An uploaded file: never runs anything, even an SVG opened directly. */
 export const ASSET_CSP = "default-src 'none'; sandbox";
 
-export const PUBLIC_CACHE = "public, max-age=0, s-maxage=30, must-revalidate";
+// `no-transform` keeps Cloudflare from rewriting pages, such as injecting its
+// Web Analytics beacon, which the CSP refuses and private pages must not carry.
+export const PUBLIC_CACHE = "public, max-age=0, s-maxage=30, must-revalidate, no-transform";
 export const PUBLIC_MISS_CACHE = "public, max-age=0, s-maxage=5";
-export const PRIVATE_CACHE = "private, no-store";
+export const PRIVATE_CACHE = "private, no-store, no-transform";
 
 export function withHeaders(response: Response, headers: Record<string, string>): Response {
   const out = new Response(response.body, response);
