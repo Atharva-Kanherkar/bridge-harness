@@ -20,7 +20,7 @@ import { pairWithOffer } from '../src/pairing/pair'
 import { offerHostKey, type PairingOffer } from '../src/pairing/pairing-offer'
 import { pendingOffer } from '../src/pairing/pending-offer'
 import { connectionLog, deviceName, hostRegistry } from '../src/services'
-import { useNow } from '../src/services/hooks'
+import { useHost, useNow } from '../src/services/hooks'
 import { radius, space, useTheme } from '../src/theme'
 import { dialWebSocket } from '../src/transport/connection/wire'
 
@@ -44,6 +44,7 @@ export default function PairConfirm() {
   useEffect(() => () => pendingOffer.drop(), [])
 
   const hostKey = offer ? offerHostKey(offer) : null
+  const alreadyPaired = useHost(hostKey ? hostIdFor(hostKey) : '')
   if (!offer || !hostKey) {
     return (
       <Screen>
@@ -80,7 +81,10 @@ export default function PairConfirm() {
     }
     pendingOffer.drop()
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {})
-    router.replace({ pathname: '/h/[hostId]', params: { hostId } })
+    // The Mac lands one Back from the list, whatever was open when the link
+    // came in: never a second Mac screen on top of the first.
+    router.dismissTo('/')
+    router.push({ pathname: '/h/[hostId]', params: { hostId } })
   }
 
   return (
@@ -88,6 +92,7 @@ export default function PairConfirm() {
       offer={offer}
       fingerprint={hostKeyFingerprint(hostKey)}
       countdown={expired ? null : remaining(offer.expiresAt, now)}
+      alreadyPaired={alreadyPaired !== undefined}
       busy={busy}
       error={error}
       onPair={() => void pair()}
@@ -100,6 +105,7 @@ function ConfirmBody(props: {
   offer: PairingOffer
   fingerprint: string
   countdown: string | null
+  alreadyPaired: boolean
   busy: boolean
   error: string | null
   onPair: () => void
@@ -138,6 +144,9 @@ function ConfirmBody(props: {
           subtitle={props.offer.endpoints.map(hostOf).join('\n')}
         />
       </Group>
+      {props.alreadyPaired ? (
+        <Notice text={t('confirm.alreadyPaired', 'This iPhone is already paired with this Mac. Pairing again replaces it.')} />
+      ) : null}
       {props.error ? <Notice tone="destructive" text={props.error} /> : null}
       <View style={styles.actions}>
         <Button

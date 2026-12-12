@@ -37,7 +37,7 @@ export default function HostScreen() {
     return (
       <Screen>
         <Notice text={t('host.missing', 'This Mac is not paired with this iPhone.')} />
-        <Button label={t('host.home', 'Back to Macs')} onPress={() => router.replace('/')} />
+        <Button label={t('host.home', 'Back to Macs')} onPress={() => router.dismissTo('/')} />
       </Screen>
     )
   }
@@ -45,8 +45,9 @@ export default function HostScreen() {
   const status = describeConnection(state, now)
   const forget = (): void =>
     confirmForget(host.macName, () => {
+      // Back to the home screen already under this one, never a second home on top.
       forgetHost(hostRegistry, queryClient, host.hostId).then(
-        () => router.replace('/'),
+        () => router.dismissTo('/'),
         () => forgetFailed(host.macName)
       )
     })
