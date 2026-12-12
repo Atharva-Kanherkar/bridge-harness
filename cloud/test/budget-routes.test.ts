@@ -277,13 +277,13 @@ describe("channels and secrets", () => {
   });
 });
 
-describe("a person's Mac", () => {
-  const mine = (who: Person) =>
-    callJson<{ month: string; budgets: { target_kind: string; name: string; percent: number; state: string; month_microusd: number; spent_microusd: number }[] }>(
-      "/v1/me/telemetry/budget",
-      as(who),
-    );
+const mine = (who: Person) =>
+  callJson<{ month: string; budgets: { target_kind: string; name: string; percent: number; state: string; month_microusd: number; spent_microusd: number }[] }>(
+    "/v1/me/telemetry/budget",
+    as(who),
+  );
 
+describe("a person's Mac", () => {
   it("reads the budgets that cover them, by the org's member visibility", async () => {
     const { org, ada } = await world();
     await send(ada, [turn(41 * USD), turn(400 * USD, "subscription")]);
