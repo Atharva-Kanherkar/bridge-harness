@@ -178,6 +178,8 @@ function BudgetDialog({
       ? list.choices.teams.map((team) => ({ value: team.id, label: team.name }))
       : list.choices.people.map((row) => ({ value: row.person_id, label: row.name || row.email || row.person_id }));
   const channelCount = kept.length + drafts.length + (emailPeople.length > 0 ? 1 : 0);
+  const emailChoices = list.choices.people.filter((row) => !emailPeople.includes(row.person_id));
+  const emailTarget = emailChoices.some((row) => row.person_id === emailPick) ? emailPick : (emailChoices[0]?.person_id ?? "");
 
   const addDraft = (kindOf: "slack" | "webhook", url: string, clear: () => void) => {
     const trimmed = url.trim();
@@ -305,21 +307,25 @@ function BudgetDialog({
               </ul>
               <div className="flex items-end gap-2">
                 <div className="min-w-0 flex-1">
-                  <SelectField
-                    label="Email someone"
-                    value={emailPick}
-                    placeholder="Email someone"
-                    onChange={setEmailPick}
-                    options={list.choices.people.filter((row) => !emailPeople.includes(row.person_id)).map((row) => ({ value: row.person_id, label: row.name || row.email || row.person_id }))}
-                  />
+                  {/* The first person left is picked, so no placeholder shows: muted text fails contrast on a dark dialog. */}
+                  <Field label="Email someone">
+                    <SelectField
+                      label="Email someone"
+                      value={emailTarget}
+                      placeholder="Everyone is added"
+                      disabled={emailChoices.length === 0}
+                      onChange={setEmailPick}
+                      options={emailChoices.map((row) => ({ value: row.person_id, label: row.name || row.email || row.person_id }))}
+                    />
+                  </Field>
                 </div>
                 <Button
                   type="button"
                   variant="outline"
-                  disabled={!emailPick || emailPeople.length >= 10}
+                  disabled={!emailTarget || emailPeople.length >= 10}
                   onClick={() => {
                     if (emailPeople.length === 0 && channelCount >= 5) return setError("A budget has at most 5 alert channels.");
-                    setEmailPeople((current) => [...current, emailPick]);
+                    setEmailPeople((current) => [...current, emailTarget]);
                     setEmailPick("");
                   }}
                 >

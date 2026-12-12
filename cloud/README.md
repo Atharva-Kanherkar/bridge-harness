@@ -543,6 +543,49 @@ write is an audit row.
 | `GET /v1/organizations/{org_id}/seats/detected` | Members whose latest plan reading names a plan and who have no open seat for that harness, with the plan it suggests and the price of the organization's latest seat on that plan |
 | `GET /v1/organizations/{org_id}/seats/cost?from=&to=` | What seats cost over the range: each open day costs the monthly price over the days in its month, so a whole month costs the monthly price. In total, per harness, and per person and harness. An open seat counts up to today |
 
+### Budgets and spend alerts
+
+A monthly dollar budget on the organization, a team or a person (#1434), with
+alerts when spend crosses its thresholds (default 50%, 80% and 100%; at most
+five, 1 to 200). Months are UTC. Spend is billed spend only: `api_key` turn
+cost from `rollup_daily` plus the seat ledger's seats for the days they were
+open. Subscription usage never counts, and unpriced turns are counted apart.
+The forecast is spend so far, plus the last seven days' `api_key` spend per day
+for each day left, plus the rest of the month for seats open today.
+
+Budgets live in the organization's telemetry store (`budgets`,
+`budget_alerts`, `budget_deliveries`). The store's alarm checks every active
+budget each hour (a new or changed budget within a minute). Every newly
+crossed threshold is recorded once per budget and month; only the highest of
+them is sent. Raising the amount re-arms the thresholds it moves above. Each
+channel gets one delivery, retried after 1 minute, then 4, 16 and so on (at
+most 6 hours apart, 6 attempts). The last failure shows on the budget until
+a later delivery succeeds.
+
+Channels: a Slack incoming webhook (`https://hooks.slack.com/...`), a webhook
+(`https://` only), or email to up to ten members chosen by id. Webhook bodies
+are signed: `Bridge-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of
+"<t>.<body>">` with the channel's `whsec_` secret, and `Bridge-Event:
+budget.threshold_crossed`. The secret is shown once, when the channel is
+created. URLs and secrets are sealed with the organization's secrets key,
+which `TELEMETRY_CONTENT_KEY` wraps; without it a budget with a Slack or
+webhook channel is `503 budget_secrets_unavailable`. Email needs the `EMAIL`
+binding (Cloudflare Email Service, `"send_email": [{ "name": "EMAIL" }]`) and
+`BUDGET_EMAIL_FROM` on an onboarded domain; without them an email alert fails
+with "Email is not set up".
+
+Org owners and admins manage every budget; a team admin manages budgets on
+people in their teams and reads their teams' budgets. Anyone else gets 404.
+Every write is an audit row, never with a URL or secret.
+
+| Route | Does |
+| --- | --- |
+| `GET /v1/organizations/{org_id}/budgets` | This month's active budgets the caller may read, each with spend, percent, forecast, fired thresholds, daily spend, channels (a URL hint only) and `can_edit`, plus the people and teams the caller may target |
+| `POST /v1/organizations/{org_id}/budgets` | `target_kind` (`org`, `team`, `person`), `target_id`, `month_microusd`, optional `thresholds` and `channels`. A second active budget on a target is `409 budget_exists`; a team admin targeting the org or a team is `403 budget_target_forbidden`. Returns the budget and each new webhook's `signing_secrets` once |
+| `PATCH /v1/organizations/{org_id}/budgets/{budget_id}` | Changes the amount, thresholds or channels. A channel sent back as `{ "channel_id" }` keeps its URL and secret |
+| `POST /v1/organizations/{org_id}/budgets/{budget_id}:archive` | Stops the budget; its pending deliveries are dropped |
+| `GET /v1/me/telemetry/budget` | The caller's Mac: the active budgets covering them this month, most used first, with `state` `ok`, `warning` (80%) or `over` (100%). Their own budget always; their teams' and the organization's only as the member visibility setting shows those totals. Nothing while capture is off |
+
 ## Enterprise sign-in
 
 A company connects its identity provider and directory through the WorkOS

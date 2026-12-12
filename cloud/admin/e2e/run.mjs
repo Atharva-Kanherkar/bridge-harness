@@ -368,6 +368,7 @@ const SCREENS = [
   ['sessions', 'Sessions'],
   ['teams-usage', 'Team usage'],
   ['repositories', 'Repositories'],
+  ['budgets', 'Budgets'],
   ['sign-in', 'Sign-in and directory'],
   ['policy', 'Policy'],
   ['rules', 'Rules'],
@@ -1204,6 +1205,89 @@ async function main() {
         }, `/${orgId}/seats`);
         await page.waitForURL(`${CONSOLE}/${orgId}/overview`);
         check(seatReads.length === 0, `a team admin never reads seats (${seatReads.join(', ')})`);
+        await context.close();
+      }
+    }
+
+    // Budgets (#1434): Ada sets a $1 budget on Hana, whose seat already costs more today, with an
+    // email alert. The store's alarm runs in wrangler dev a minute later: every threshold fires, the
+    // highest is sent, and with no EMAIL binding the row says email is not set up.
+    {
+      const shot = async (page, name, fullPage = true) => {
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(OUT, name), fullPage });
+      };
+      const pick = async (page, field, option) => {
+        await page.getByRole('dialog').getByRole('combobox', { name: field }).click();
+        await page.getByRole('option', { name: option, exact: true }).click();
+      };
+      const budgetRow = (page, text) => page.getByRole('table', { name: 'Budgets' }).locator('tbody tr', { hasText: text });
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Ada');
+        await visit(page, 'budgets', 'Budgets');
+        check((await page.locator('main').textContent()).includes('No budgets yet.'), 'Budgets starts empty');
+        // Before any Select opens: base-ui's Select adds a style tag the console CSP blocks.
+        await csp(page, 'Budgets (light)');
+        await page.getByRole('button', { name: 'New budget', exact: true }).click();
+        await page.getByRole('dialog').waitFor();
+        await pick(page, 'For', 'A person');
+        await pick(page, 'Person', 'Hana Okafor');
+        await page.locator('#budget-amount').fill('1');
+        await pick(page, 'Email someone', 'Ada Lovelace');
+        await page.getByRole('dialog').getByRole('button', { name: 'Add email' }).click();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'new budget dialog (light)');
+        await shot(page, 'budgets-dialog-light.png', false);
+        const answer = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/budgets'));
+        await page.getByRole('dialog').getByRole('button', { name: 'Set budget' }).click();
+        const created = await answer;
+        check(created.status() === 201, 'setting a budget answered 201');
+        const body = await created.json();
+        check(JSON.stringify(body).includes('"kind":"email"') && !JSON.stringify(body).includes('acme.test'), 'the saved budget names its email channel by person, not address');
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+
+        // The first check runs within a minute of the save.
+        let budget = null;
+        const deadline = Date.now() + 150_000;
+        while (Date.now() < deadline) {
+          budget = (await apiCall('GET', `/v1/organizations/${orgId}/budgets`, ada)).budgets.find((row) => row.target_id === 'user_e2e_hana');
+          if (budget?.fired.length && budget.last_failure) break;
+          await new Promise((done) => setTimeout(done, 5_000));
+        }
+        check(
+          JSON.stringify(budget?.fired) === '[50,80,100]' && budget.last_failure?.error === 'Email is not set up.',
+          `the alarm fired every crossed threshold and recorded the email failure (${JSON.stringify({ fired: budget?.fired, failure: budget?.last_failure })})`,
+        );
+        // In-app navigation: a full load would sign in again.
+        await visit(page, 'overview', 'Overview');
+        await visit(page, 'budgets', 'Budgets');
+        const row = await budgetRow(page, 'Hana Okafor').textContent();
+        check(row.includes('100% sent') && row.includes('Email is not set up'), `the row shows the sent threshold and the failure (${row})`);
+        await axe(page, 'Budgets (light)');
+        await shot(page, 'budgets-light.png');
+
+        await visit(page, 'audit', 'Audit log');
+        check((await page.locator('main').textContent()).includes('Set a budget'), 'the audit log labels the budget write');
+        await context.close();
+      }
+      {
+        const { context, page } = await open('dark');
+        await signIn(page, 'Ada');
+        await visit(page, 'budgets', 'Budgets');
+        await axe(page, 'Budgets (dark)');
+        await csp(page, 'Budgets (dark)');
+        await shot(page, 'budgets-dark.png');
+        await page.getByRole('button', { name: 'Edit the budget for Hana Okafor' }).click();
+        await page.getByRole('dialog').waitFor();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'edit budget dialog (dark)');
+        await shot(page, 'budgets-dialog-dark.png', false);
+        await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
         await context.close();
       }
     }

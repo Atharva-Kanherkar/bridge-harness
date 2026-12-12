@@ -132,6 +132,10 @@ describe("budgets", () => {
     expect(host.textContent).toContain("No budgets yet.");
     await click(byText("New budget"));
     await choose("For", "A person");
+    // The email picker starts on the first person, never on placeholder text (muted text fails contrast in dark).
+    const emailPicker = document.querySelector<HTMLElement>('[role="dialog"] [role="combobox"][aria-label="Email someone"]');
+    expect(emailPicker?.textContent).not.toBe("");
+    expect(emailPicker?.textContent).not.toContain("Everyone is added");
     // Two pickers list the same people; pick the email first, so the person picker is the only one offering Ada.
     await choose("Email someone", "Ada Lovelace");
     await click(inDialog("Add email"));
