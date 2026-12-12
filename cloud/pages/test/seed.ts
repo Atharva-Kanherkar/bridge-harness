@@ -50,8 +50,12 @@ export async function seedArtifact(options: { org?: boolean; policy?: Record<str
   return { artifactId, ownerId, personId, orgId, token, version, bundle };
 }
 
-/** Add an image to the owner's store and, unless `listed` is false, to the artifact. */
-export async function seedAsset(seeded: Seeded, options: { mime?: string; listed?: boolean; status?: "committed" | "pending" } = {}): Promise<string> {
+/**
+ * Add an image to the owner's store and, unless `listed` is false, to the
+ * artifact and its current version's bundle (`inBundle: false` leaves the
+ * bundle alone, as for an image only another version lists).
+ */
+export async function seedAsset(seeded: Seeded, options: { mime?: string; listed?: boolean; inBundle?: boolean; status?: "committed" | "pending" } = {}): Promise<string> {
   const sha = hex(++next);
   await env.DB.prepare(
     "INSERT INTO owner_assets (owner_id, sha256, mime, size_bytes, status, uploaded_by, created_at) VALUES (?1, ?2, ?3, 5, ?4, ?5, ?6)",
@@ -62,7 +66,37 @@ export async function seedAsset(seeded: Seeded, options: { mime?: string; listed
     await env.DB.prepare("INSERT INTO artifact_assets (artifact_id, sha256, owner_id) VALUES (?1, ?2, ?3)").bind(seeded.artifactId, sha, seeded.ownerId).run();
   }
   await env.PAGES_BUCKET.put(`owners/${seeded.ownerId}/assets/${sha}`, "<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>");
+  if ((options.listed ?? true) && (options.inBundle ?? true)) {
+    const key = `artifacts/${seeded.artifactId}/versions/${seeded.version}.json`;
+    const bundle = JSON.parse((await (await env.PAGES_BUCKET.get(key))?.text()) ?? seeded.bundle) as { images?: { sha256: string }[] };
+    bundle.images = [...(bundle.images ?? []), { sha256: sha }];
+    seeded.bundle = JSON.stringify(bundle);
+    await env.PAGES_BUCKET.put(key, seeded.bundle);
+  }
   return sha;
+}
+
+/**
+ * Record another version listing these images (already in the owner's store),
+ * as a publish does. It becomes current only with `current: true`; otherwise
+ * it stays recorded but unpublished.
+ */
+export async function seedVersion(seeded: Seeded, options: { images?: string[]; current?: boolean; markdown?: string } = {}): Promise<string> {
+  const version = hex(++next);
+  const images = options.images ?? [];
+  await env.PAGES_BUCKET.put(
+    `artifacts/${seeded.artifactId}/versions/${version}.json`,
+    JSON.stringify({ schema: 1, title: "Plan", markdown: options.markdown ?? `# ${version.slice(-4)}`, features: [], databases: [], apps: [], images: images.map((sha256) => ({ sha256 })) }),
+  );
+  const statements = images.map((sha) =>
+    env.DB.prepare(
+      `INSERT INTO artifact_assets (artifact_id, sha256, owner_id, ref_count) VALUES (?1, ?2, ?3, 1)
+       ON CONFLICT (artifact_id, sha256) DO UPDATE SET ref_count = ref_count + 1`,
+    ).bind(seeded.artifactId, sha, seeded.ownerId),
+  );
+  if (options.current) statements.push(env.DB.prepare("UPDATE artifacts SET current_version = ?1 WHERE id = ?2").bind(version, seeded.artifactId));
+  if (statements.length > 0) await env.DB.batch(statements);
+  return version;
 }
 
 /** A person with no space of their own yet, as a first web sign-in finds them. */

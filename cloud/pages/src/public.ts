@@ -119,6 +119,9 @@ export async function publicRoute(request: Request, env: PagesEnv, url: URL, par
     return new Response(request.method === "HEAD" ? null : object.body, { headers });
   }
   if (kind === "assets" && file !== undefined && CONTENT_HASH.test(file)) {
+    // Only the current version's images: one another version lists (an
+    // unpublished draft, or an image the page has since dropped) stays private.
+    if (!(await versionImages(env, artifact.id, version)).has(file)) return publicNotFound();
     const asset = await assetOf(env, artifact.id, file);
     if (!asset) return publicNotFound();
     const headers = {
@@ -149,4 +152,35 @@ export async function assetOf(env: PagesEnv, artifactId: string, sha256: string)
     )
     .bind(artifactId, sha256)
     .first<{ owner_id: string; mime: string }>();
+}
+
+const IMAGE_LISTS_KEPT = 256;
+const imageLists = new Map<string, Set<string>>();
+
+/**
+ * The images one version's bundle lists. A version's bytes never change, so
+ * the list is kept per isolate (the newest few hundred). A missing or
+ * unreadable bundle lists nothing.
+ */
+export async function versionImages(env: PagesEnv, artifactId: string, version: string): Promise<Set<string>> {
+  const key = `${artifactId}/${version}`;
+  const kept = imageLists.get(key);
+  if (kept) return kept;
+  const object = await env.PAGES_BUCKET.get(`artifacts/${artifactId}/versions/${version}.json`);
+  if (!object) return new Set();
+  const images = new Set<string>();
+  try {
+    const listed = (JSON.parse(await object.text()) as { images?: unknown }).images;
+    if (Array.isArray(listed)) {
+      for (const image of listed) {
+        const sha = (image as { sha256?: unknown } | null)?.sha256;
+        if (typeof sha === "string" && CONTENT_HASH.test(sha)) images.add(sha);
+      }
+    }
+  } catch {
+    return images;
+  }
+  if (imageLists.size >= IMAGE_LISTS_KEPT) imageLists.delete(imageLists.keys().next().value ?? "");
+  imageLists.set(key, images);
+  return images;
 }

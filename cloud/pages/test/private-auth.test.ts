@@ -4,7 +4,7 @@ import { tokenHash } from "../../src/artifact-tokens";
 import { safeNext } from "../src/auth";
 import { markerResponse } from "../src/private";
 import { SESSION_COOKIE, sign, verify, type ArtifactTicket, type WebSession } from "../src/tickets";
-import { grant, joinOrg, seedArtifact, seedAsset, seedOldVersion, seedPerson, type Seeded } from "./seed";
+import { grant, joinOrg, seedArtifact, seedAsset, seedOldVersion, seedPerson, seedVersion, type Seeded } from "./seed";
 
 const ORIGIN = "https://pages.test";
 const get = (path: string, init: RequestInit = {}) => exports.default.fetch(new Request(`${ORIGIN}${path}`, { redirect: "manual", ...init }));
@@ -370,6 +370,26 @@ describe("private pages", () => {
     expect(response.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     expect((await get(`/a/${seeded.artifactId}/assets/${unlisted}`, as)).status).toBe(404);
+  });
+
+  it("shows a viewer without history only the current version's images", async () => {
+    const seeded = await seedArtifact();
+    const current = await seedAsset(seeded);
+    const draftOnly = await seedAsset(seeded, { inBundle: false });
+    await seedVersion(seeded, { images: [draftOnly] });
+    const viewer = await seedPerson();
+    const editor = await seedPerson();
+    await grant(seeded.artifactId, viewer, "viewer", seeded.personId);
+    await grant(seeded.artifactId, editor, "editor", seeded.personId);
+    const asViewer = { headers: { cookie: await sessionFor(viewer) } };
+    const asEditor = { headers: { cookie: await sessionFor(editor) } };
+    expect((await get(`/a/${seeded.artifactId}/assets/${current}`, asViewer)).status).toBe(200);
+    expect((await get(`/a/${seeded.artifactId}/assets/${draftOnly}`, asViewer)).status).toBe(404);
+    // History readers may open every recorded version, so its images too.
+    expect((await get(`/a/${seeded.artifactId}/assets/${draftOnly}`, asEditor)).status).toBe(200);
+    await env.DB.prepare("UPDATE artifacts SET allow_viewer_history = 1 WHERE id = ?1").bind(seeded.artifactId).run();
+    cache.purge(`a:${seeded.artifactId}`);
+    expect((await get(`/a/${seeded.artifactId}/assets/${draftOnly}`, asViewer)).status).toBe(200);
   });
 
   it("offers Request access only to a member of the artifact's organization", async () => {

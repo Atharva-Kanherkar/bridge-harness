@@ -363,7 +363,7 @@ cURL:
 
 ### A4 review fixes (PR #1500 review)
 
-- [ ] A public reader, and a private viewer without history, gets an image only
+- [x] A public reader, and a private viewer without history, gets an image only
   when the current version's bundle lists it. An image only an unpublished or
   older version lists is `404`; readers with history keep any listed version's
   images. Test: V1 and V2 list disjoint images, V2 is recorded but V1 stays

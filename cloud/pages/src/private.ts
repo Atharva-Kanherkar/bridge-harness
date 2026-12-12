@@ -9,7 +9,7 @@ import { readSession, sameOrigin, signInPath } from "./auth";
 import type { PagesEnv } from "./env";
 import { renderShell, viewerTemplate } from "./html";
 import { ASSET_CSP, DATA_CSP, PRIVATE_CACHE, SECURITY_HEADERS, VIEWER_CSP } from "./http";
-import { assetOf } from "./public";
+import { assetOf, versionImages } from "./public";
 import { TICKET_COOKIE, TICKET_TTL_S, clearCookie, readCookie, setCookie, sign, verify, type ArtifactTicket, type WebSession } from "./tickets";
 
 /**
@@ -346,6 +346,10 @@ export async function privateRoute(request: Request, env: PagesEnv, url: URL, pa
     return new Response(request.method === "HEAD" ? null : object.body, { headers });
   }
   if (kind === "assets" && file !== undefined && CONTENT_HASH.test(file)) {
+    // History readers may see any recorded version's images; everyone else only the current one's.
+    if (!historyAllowed(verdict) && (marker.currentVersion === null || !(await versionImages(env, artifactId, marker.currentVersion)).has(file))) {
+      return dataNotFound(cookies);
+    }
     const asset = await assetOf(env, artifactId, file);
     if (!asset) return dataNotFound(cookies);
     const object = await env.PAGES_BUCKET.get(`owners/${asset.owner_id}/assets/${file}`);

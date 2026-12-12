@@ -1,6 +1,6 @@
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { hex, seedArtifact, seedAsset } from "./seed";
+import { hex, seedArtifact, seedAsset, seedVersion } from "./seed";
 
 const get = (path: string, init: RequestInit = {}) => exports.default.fetch(new Request(`https://pages.test${path}`, init));
 
@@ -87,6 +87,20 @@ describe("public links", () => {
     expect(svg.headers.get("cross-origin-resource-policy")).toBe("same-origin");
     expect((await get(`/p/${seeded.token}/assets/${unlisted}`)).status).toBe(404);
     expect((await get(`/p/${seeded.token}/assets/${pending}`)).status).toBe(404);
+  });
+
+  it("serves only the current version's images, never an unpublished draft's or a dropped one", async () => {
+    const seeded = await seedArtifact();
+    const v1Image = await seedAsset(seeded);
+    const v2Image = await seedAsset(seeded, { inBundle: false });
+    // V2 lists a disjoint image and is recorded, but V1 stays current.
+    const v2 = await seedVersion(seeded, { images: [v2Image] });
+    expect((await get(`/p/${seeded.token}/assets/${v1Image}`)).status).toBe(200);
+    expect((await get(`/p/${seeded.token}/assets/${v2Image}`)).status).toBe(404);
+    // Publishing V2 drops V1's image from the public page, though V1 still lists it.
+    await env.DB.prepare("UPDATE artifacts SET current_version = ?1 WHERE id = ?2").bind(v2, seeded.artifactId).run();
+    expect((await get(`/p/${seeded.token}/assets/${v2Image}`)).status).toBe(200);
+    expect((await get(`/p/${seeded.token}/assets/${v1Image}`)).status).toBe(404);
   });
 
   it("answers one uniform 404 for every link that does not open", async () => {
