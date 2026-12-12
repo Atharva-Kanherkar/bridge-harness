@@ -23,7 +23,15 @@ export interface Policy {
   telemetry_member_visibility: "own" | "team_totals" | "org_totals";
   telemetry_content_readers: "org_admins" | "org_and_team_admins";
   telemetry_retention_days: number;
+  /** Published artifacts (docs/artifacts.md): off stops new publishing and sharing. */
+  artifacts: "on" | "off";
+  artifact_audiences: ArtifactAudience[];
+  artifact_people_outside_org: boolean;
+  artifact_agent_publish: "ask" | "always_ask" | "allowed" | "off";
+  artifact_agent_comments: "off" | "owner_approve" | "page_only";
 }
+
+export type ArtifactAudience = "people" | "team" | "organization" | "public_link";
 
 export type PolicyPatch = Partial<Omit<Policy, "version">>;
 
