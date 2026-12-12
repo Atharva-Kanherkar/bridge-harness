@@ -1,0 +1,59 @@
+{
+  // bridge-pages: the artifact web viewer's dynamic routes (docs/artifacts.md, A4).
+  // Workers Cache is on, so cached public pages never run this script.
+  // The viewer's static files are NOT served from here: bridge-viewer
+  // (cloud/viewer/wrangler.jsonc) owns <host>/assets/* with caching off,
+  // because static assets become billed requests once a Worker caches (spike R1).
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "bridge-pages-dev",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  // cross_version_cache stays off: a cached page names the viewer build's
+  // script files, which a new deploy replaces, so pages from an older build
+  // must not outlive it.
+  "cache": { "enabled": true, "cross_version_cache": false },
+  "assets": {
+    "directory": "../viewer/dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/a", "/a/*", "/p", "/p/*", "/auth", "/auth/*", "/invite/*", "/api", "/api/*", "/health"]
+  },
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } },
+  "vars": { "PAGES_ORIGIN": "http://localhost:8788", "WORKOS_CLIENT_ID": "" },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "bridge-cloud-dev", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "../migrations" }
+  ],
+  "r2_buckets": [{ "binding": "PAGES_BUCKET", "bucket_name": "bridge-pages-dev" }],
+  "durable_objects": { "bindings": [{ "name": "PURGE_QUEUE", "class_name": "PurgeQueue" }] },
+  "services": [{ "binding": "SELF", "service": "bridge-pages-dev" }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PurgeQueue"] }],
+  "env": {
+    "staging": {
+      "name": "bridge-pages-staging",
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [{ "pattern": "bridge-pages-staging.agentclash.dev", "custom_domain": true }],
+      "vars": { "PAGES_ORIGIN": "https://bridge-pages-staging.agentclash.dev", "WORKOS_CLIENT_ID": "client_01M8G5755TG899Y2HVX4JZYZG2" },
+      "d1_databases": [
+        { "binding": "DB", "database_name": "bridge-cloud-staging", "database_id": "845a2dab-a164-44bb-9816-4a3c6f158779", "migrations_dir": "../migrations" }
+      ],
+      "r2_buckets": [{ "binding": "PAGES_BUCKET", "bucket_name": "bridge-pages-staging" }],
+      "durable_objects": { "bindings": [{ "name": "PURGE_QUEUE", "class_name": "PurgeQueue" }] },
+      "services": [{ "binding": "SELF", "service": "bridge-pages-staging" }]
+    },
+    "production": {
+      "name": "bridge-pages-production",
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [{ "pattern": "bridge-pages.agentclash.dev", "custom_domain": true }],
+      "vars": { "PAGES_ORIGIN": "https://bridge-pages.agentclash.dev", "WORKOS_CLIENT_ID": "client_01M8G5755TG899Y2HVX4JZYZG2" },
+      "d1_databases": [
+        { "binding": "DB", "database_name": "bridge-cloud-production", "database_id": "2637acc5-c8ab-4daf-961a-9f8b1d2e5d2a", "migrations_dir": "../migrations" }
+      ],
+      "r2_buckets": [{ "binding": "PAGES_BUCKET", "bucket_name": "bridge-pages-production" }],
+      "durable_objects": { "bindings": [{ "name": "PURGE_QUEUE", "class_name": "PurgeQueue" }] },
+      "services": [{ "binding": "SELF", "service": "bridge-pages-production" }]
+    }
+  }
+}

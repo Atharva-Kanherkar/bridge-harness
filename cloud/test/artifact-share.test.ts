@@ -9,7 +9,7 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { openPublicToken, sealPublicToken, tokenHash } from "../src/artifact-tokens";
 import type { Env } from "../src/env";
-import { call, callJson, count, FakeWorkOS, makeKey, type SignedIn, type SigningKey } from "./helpers";
+import { call, callJson, count, FakeWorkOS, makeKey, type SignedIn, type SigningKey, recordPurges } from "./helpers";
 import { join, orgFixture, type Org, type Person } from "./org-fixture";
 import { newPageId, Page, pushPage, wireUpdate } from "./pages-fixture";
 import { WorkosDirectoryFake } from "./workos-fake";
@@ -789,5 +789,44 @@ describe("review fixes", () => {
     for (let index = 0; index < 3; index += 1) expect((await view(owner, artifact.id)).body.artifact.links.public_url).toBeTruthy();
     // Sign-in verification imports its own keys; count only the token key (AES-GCM).
     expect(imports.mock.calls.filter((args) => JSON.stringify(args[2]).includes("AES-GCM")).length).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("edge purges (A4)", () => {
+  it("sends the artifact's tags to bridge-pages on every revocation, and nothing when access widens", async () => {
+    const { org, artifact } = await teamArtifact();
+    await setPolicy(org, { artifact_audiences: ["people", "team", "organization", "public_link"] });
+    const owner = org.teamAdmin;
+    const purges = recordPurges();
+    try {
+      // Widening purges nothing: new access reaches readers on its own.
+      expect((await send(owner, `/v1/artifacts/${artifact.id}`, "PATCH", { public_link_role: "viewer" })).status).toBe(200);
+      expect((await grant(owner, artifact.id, "person", org.member.sub, "editor")).status).toBe(200);
+      expect(purges.tags).toEqual([]);
+
+      const hashTag = async () => {
+        const row = await env.DB.prepare("SELECT public_token_hash AS h FROM artifacts WHERE id = ?").bind(artifact.id).first<{ h: string | null }>();
+        return `pt:${row?.h?.slice(0, 16)}`;
+      };
+      const oldLink = await hashTag();
+      expect((await send(owner, `/v1/artifacts/${artifact.id}/link:reset`, "POST", {})).status).toBe(200);
+      expect(purges.tags.pop()).toEqual(expect.arrayContaining([`a:${artifact.id}`, oldLink]));
+      expect((await grant(owner, artifact.id, "person", org.member.sub, "viewer")).status).toBe(200);
+      expect(purges.tags.pop()).toEqual([`a:${artifact.id}`]);
+      expect((await ungrant(owner, artifact.id, "person", org.member.sub)).status).toBe(200);
+      expect(purges.tags.pop()).toEqual([`a:${artifact.id}`]);
+      const linkTag = await hashTag();
+      expect((await send(owner, `/v1/artifacts/${artifact.id}`, "PATCH", { public_link_role: null })).status).toBe(200);
+      expect(purges.tags.pop()).toEqual(expect.arrayContaining([`a:${artifact.id}`, linkTag]));
+      expect((await send(owner, `/v1/artifacts/${artifact.id}/unpublish`, "POST", {})).status).toBe(200);
+      expect(purges.tags.pop()).toEqual(expect.arrayContaining([`a:${artifact.id}`]));
+      expect((await send(owner, `/v1/artifacts/${artifact.id}`, "DELETE")).status).toBe(200);
+      expect(purges.tags.pop()).toEqual(expect.arrayContaining([`a:${artifact.id}`]));
+      await setPolicy(org, { artifact_audiences: ["people", "team", "organization"] });
+      expect(purges.tags.pop()).toEqual([`org:${org.id}`]);
+      expect(purges.tags).toEqual([]);
+    } finally {
+      purges.stop();
+    }
   });
 });

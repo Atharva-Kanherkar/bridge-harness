@@ -81,6 +81,8 @@
         "PAGES_ORIGIN": "https://bridge-pages-staging.agentclash.dev",
         "PAGES_BUCKET_NAME": "bridge-pages-staging"
       },
+      // bridge-pages' revocation queue (A4). Deploy bridge-pages first.
+      "services": [{ "binding": "PAGES_PURGE", "service": "bridge-pages-staging" }],
       "d1_databases": [
         {
           "binding": "DB",
@@ -124,6 +126,8 @@
         "PAGES_ORIGIN": "https://bridge-pages.agentclash.dev",
         "PAGES_BUCKET_NAME": "bridge-pages-production"
       },
+      // bridge-pages' revocation queue (A4). Deploy bridge-pages first.
+      "services": [{ "binding": "PAGES_PURGE", "service": "bridge-pages-production" }],
       "d1_databases": [
         {
           "binding": "DB",

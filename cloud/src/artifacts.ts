@@ -737,9 +737,9 @@ export async function deleteVersionHandler(ctx: Context): Promise<Response> {
     ...releaseStatements(db, artifact, [removed], ctx.now),
     auditArtifact(db, artifact, "artifact.version_delete", ctx, { hash }),
   ]);
-  // The `a:<artifact_id>` revocation purge goes through bridge-pages'
-  // PurgeQueue, which arrives with the web viewer (A4). Until then nothing
-  // caches a bundle, so there is nothing to purge.
+  // Viewers' cached access markers carry `a:<artifact_id>`; purging it makes
+  // the epoch bump above reach open tickets at once rather than within 30 s.
+  await enqueuePurge(ctx.env, [`a:${artifactId}`]);
   return json(200, { ok: true });
 }
 

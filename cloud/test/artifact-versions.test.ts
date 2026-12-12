@@ -9,7 +9,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { sha256Hex } from "../src/bytes";
 import { assetKey } from "../src/assets-presign";
 import { ROOM_LIMITS } from "../src/page-room";
-import { call, callJson, count, FakeWorkOS, makeKey, type SignedIn, type SigningKey } from "./helpers";
+import { call, callJson, count, FakeWorkOS, makeKey, type SignedIn, type SigningKey, recordPurges } from "./helpers";
 import { join, orgFixture } from "./org-fixture";
 import { newPageId, Page, pushPage, wireUpdate } from "./pages-fixture";
 import { WorkosDirectoryFake } from "./workos-fake";
@@ -239,12 +239,20 @@ describe("versions", () => {
     expect(leaked.response.status).toBe(201);
     expect(await count("artifact_assets", "artifact_id = ? AND sha256 = ?", artifact.id, sha)).toBe(1);
     const clean = await putRaw(alice, artifact.id, bundle("clean"), 2);
+    const publishing = recordPurges();
     await setCurrent(alice, artifact.id, { hash: clean.hash, mode: "manual", expected_current_version: null });
+    publishing.stop();
+    // A routine publish reaches readers through the 30 s cache lifetime; it purges nothing.
+    expect(publishing.tags).toEqual([]);
     const inUse = await callJson(`/v1/artifacts/${artifact.id}/versions/${clean.hash}`, { method: "DELETE", token: alice.token, device: alice.device });
     expect(inUse.status).toBe(409);
     const before = await callJson<{ artifact: ArtifactBody }>(`/v1/artifacts/${artifact.id}`, { token: alice.token, device: alice.device });
+    const purges = recordPurges();
     const deleted = await callJson(`/v1/artifacts/${artifact.id}/versions/${leaked.hash}`, { method: "DELETE", token: alice.token, device: alice.device });
+    purges.stop();
     expect(deleted.status).toBe(200);
+    // Open viewer tickets are rechecked at once, not after their markers expire.
+    expect(purges.tags).toEqual([[`a:${artifact.id}`]]);
     expect((await versions(alice, artifact.id)).body.versions.map((v) => v.hash)).toEqual([clean.hash]);
     expect(await count("artifact_assets", "artifact_id = ? AND sha256 = ?", artifact.id, sha)).toBe(0);
     expect(await count("r2_gc_queue", "r2_key = ?", `artifacts/${artifact.id}/versions/${leaked.hash}.json`)).toBe(1);
