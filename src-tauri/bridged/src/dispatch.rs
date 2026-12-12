@@ -42,6 +42,10 @@ pub fn dispatch(
         MethodName::InstallCodexUpdate => reply(api::install_codex_update()),
         MethodName::GetState => reply(api::get_state(core)),
         MethodName::GetAppState => reply(api::get_app_state(core)),
+        MethodName::GetAppStateDelta => {
+            let p: wire::GetAppStateDeltaParams = decode(method, params)?;
+            reply(api::get_app_state_delta(core, p.since.as_deref()))
+        }
 
         MethodName::GithubStatus => {
             let p: wire::GithubStatusParams = decode(method, params)?;
@@ -836,6 +840,22 @@ pub fn dispatch(
             let p: wire::RenameTerminalParams = decode(method, params)?;
             reply(api::rename_terminal(core, &p.workspace_id, &p.terminal_id, &p.title))
         }
+        MethodName::ListTerminalHistory => {
+            let p: wire::ListTerminalHistoryParams = decode(method, params)?;
+            reply(api::list_terminal_history(core, p.workspace_ids.as_deref()))
+        }
+        MethodName::ReopenTerminal => {
+            let p: wire::ReopenTerminalParams = decode(method, params)?;
+            reply(api::reopen_terminal(core, &p.workspace_id, &p.terminal_id))
+        }
+        MethodName::DeleteTerminalHistory => {
+            let p: wire::DeleteTerminalHistoryParams = decode(method, params)?;
+            reply(api::delete_terminal_history(core, &p.workspace_id, &p.terminal_id))
+        }
+        MethodName::SearchTerminalHistory => {
+            let p: wire::SearchTerminalHistoryParams = decode(method, params)?;
+            reply(api::search_terminal_history(core, &p.query, p.workspace_ids.as_deref(), p.limit))
+        }
         MethodName::OpenTerminal => {
             let p: wire::OpenTerminalParams = decode(method, params)?;
             reply(api::open_terminal(core, &p.workspace_id, &p.terminal_id))
@@ -991,6 +1011,66 @@ pub fn dispatch(
             let p: wire::QueryDatabaseParams = decode(method, params)?;
             reply(api::query_database(core, &p))
         }
+        MethodName::PublishArtifact => {
+            let p: wire::PublishArtifactParams = decode(method, params)?;
+            reply_artifact(api::publish_artifact(core, &p))
+        }
+        MethodName::ShareArtifact => {
+            let p: wire::ShareArtifactParams = decode(method, params)?;
+            reply_artifact(api::share_artifact(core, &p))
+        }
+        MethodName::UnpublishArtifact => {
+            let p: wire::UnpublishArtifactParams = decode(method, params)?;
+            reply_artifact(api::unpublish_artifact(core, &p))
+        }
+        MethodName::DeleteArtifact => {
+            let p: wire::DeleteArtifactParams = decode(method, params)?;
+            reply_artifact(api::delete_artifact(core, &p))
+        }
+        MethodName::GetArtifact => {
+            let p: wire::GetArtifactParams = decode(method, params)?;
+            reply_artifact(api::get_artifact(core, &p))
+        }
+        MethodName::ListArtifacts => {
+            let p: wire::ListArtifactsParams = decode(method, params)?;
+            reply_artifact(api::list_artifacts(core, &p))
+        }
+        MethodName::ListArtifactVersions => {
+            let p: wire::ListArtifactVersionsParams = decode(method, params)?;
+            reply_artifact(api::list_artifact_versions(core, &p))
+        }
+        MethodName::NameArtifactVersion => {
+            let p: wire::NameArtifactVersionParams = decode(method, params)?;
+            reply_artifact(api::name_artifact_version(core, &p))
+        }
+        MethodName::DeleteArtifactVersion => {
+            let p: wire::DeleteArtifactVersionParams = decode(method, params)?;
+            reply_artifact(api::delete_artifact_version(core, &p))
+        }
+        MethodName::RestoreArtifactVersion => {
+            let p: wire::RestoreArtifactVersionParams = decode(method, params)?;
+            reply_artifact(api::restore_artifact_version(core, &p))
+        }
+        MethodName::ResetArtifactLink => {
+            let p: wire::ResetArtifactLinkParams = decode(method, params)?;
+            reply_artifact(api::reset_artifact_link(core, &p))
+        }
+        MethodName::RevokeArtifactInvite => {
+            let p: wire::RevokeArtifactInviteParams = decode(method, params)?;
+            reply_artifact(api::revoke_artifact_invite(core, &p))
+        }
+        MethodName::DecideArtifactAccessRequest => {
+            let p: wire::DecideArtifactAccessRequestParams = decode(method, params)?;
+            reply_artifact(api::decide_artifact_access_request(core, &p))
+        }
+        MethodName::OpenArtifactLink => {
+            let p: wire::OpenArtifactLinkParams = decode(method, params)?;
+            reply_artifact(api::open_artifact_link(core, &p))
+        }
+        MethodName::DuplicateArtifact => {
+            let p: wire::DuplicateArtifactParams = decode(method, params)?;
+            reply_artifact(api::duplicate_artifact(core, &p))
+        }
         MethodName::StructureNote => {
             let p: wire::StructureNoteParams = decode(method, params)?;
             reply(api::structure_note(core, &p))
@@ -1040,6 +1120,11 @@ pub fn dispatch(
             let p: wire::ListArchivedChatsParams = decode(method, params)?;
             reply(api::list_archived_chats(core, &p))
         }
+        MethodName::GetChatLayout => reply(api::get_chat_layout(core)),
+        MethodName::ArrangeChats => {
+            let p: wire::ArrangeChatsParams = decode(method, params)?;
+            reply(api::arrange_chats(core, &p))
+        }
         MethodName::GetWorkerSettings => {
             let p: wire::GetWorkerSettingsParams = decode(method, params)?;
             reply(api::get_worker_settings(core, &p.workspace_id))
@@ -1058,6 +1143,8 @@ pub fn dispatch(
         MethodName::SetSyncCollection => { let p:wire::SetSyncCollectionParams=decode(method,params)?; reply(api::set_sync_collection(core,&p)) },
         MethodName::RunSyncNow => reply(api::run_sync_now(core)),
         MethodName::AcknowledgeManagedNotice => reply(api::acknowledge_managed_notice(core)),
+        MethodName::AcknowledgeTelemetryNotice => reply(api::acknowledge_telemetry_notice(core)),
+        MethodName::TelemetryStatus => reply(api::telemetry_status(core)),
         MethodName::ListSyncDevices => reply(api::list_sync_devices(core)),
         MethodName::RevokeSyncDevice => { let p:wire::RevokeSyncDeviceParams=decode(method,params)?; reply(api::revoke_sync_device(core,&p)) },
         MethodName::DeleteCloudData => reply(api::delete_cloud_data(core)),
@@ -1082,11 +1169,20 @@ pub fn dispatch(
         MethodName::CreateConfiguredChat => { let p:wire::CreateConfiguredChatParams=decode(method,params)?; reply(api::create_configured_chat(core,&p)) },
         MethodName::CreateConfiguredChatSession => {
             let p: wire::CreateConfiguredChatSessionParams = decode(method, params)?;
-            reply(api::create_configured_chat_session(core, &p.into()))
+            reply(api::create_configured_chat_session_reserved(core, p))
         }
         MethodName::GetChatSettings => { let p:wire::GetChatSettingsParams=decode(method,params)?; reply(api::get_chat_settings(core,&p.session_id)) },
         MethodName::UpdateChatOptions => { let p:wire::UpdateChatOptionsParams=decode(method,params)?; reply(api::update_chat_options(core,&p)) },
         MethodName::GetChatTools => { let p:wire::GetChatToolsParams=decode(method,params)?; reply(api::get_chat_tools(core,&p)) },
+        // The connection that asks owns the warm process: its close stops it.
+        MethodName::PrewarmChat => {
+            let p: wire::PrewarmChatParams = decode(method, params)?;
+            reply(api::prewarm_chat(core, &p, bridge_core::chat_prewarm::thread_owner()))
+        }
+        MethodName::CancelChatPrewarm => {
+            let p: wire::CancelChatPrewarmParams = decode(method, params)?;
+            reply(api::cancel_chat_prewarm(core, &p))
+        }
         MethodName::UpdateChatTools => { let p:wire::UpdateChatToolsParams=decode(method,params)?; reply(api::update_chat_tools(core,&p)) },
         MethodName::GetLimitRecoverySettings => reply(api::get_limit_recovery_settings(core)),
         MethodName::SaveLimitRecoverySettings => {
@@ -1862,6 +1958,22 @@ fn reply_managed<T: Serialize>(
     }
 }
 
+/// Serialize an artifacts result. An artifact condition keeps its own
+/// 3100-range code and carries its typed `ArtifactErrorDetail` in `data`; a
+/// runtime failure underneath keeps the runtime's code and no data.
+fn reply_artifact<T: Serialize>(result: Result<T, bridge_core::artifacts::ArtifactError>) -> Result<Value, RpcError> {
+    match result {
+        Ok(value) => encode(value),
+        Err(error) => {
+            let code = ErrorCode::from(&error);
+            match error.detail() {
+                Some(detail) => Err(RpcError::with_data(code, error.to_string(), serde_json::to_value(detail).unwrap_or(Value::Null))),
+                None => Err(RpcError::new(code, error.to_string())),
+            }
+        }
+    }
+}
+
 /// Serialize an infallible api result into the response value.
 fn encode<T: Serialize>(value: T) -> Result<Value, RpcError> {
     serde_json::to_value(value).map_err(|error| {
@@ -2231,6 +2343,31 @@ mod tests {
     }
 
     #[test]
+    fn chat_layout_answers_through_dispatch_and_hints_only_on_change() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        core.db.lock().unwrap()
+            .execute_batch("INSERT INTO sessions(id,harness,label,status,kind) VALUES('a','claude','Chat','ready','direct'),('b','codex','Chat','ready','direct')")
+            .unwrap();
+        let mut events = core.events.subscribe();
+        let layout_hints = |events: &mut bridge_core::events::EventReceiver| {
+            std::iter::from_fn(|| events.try_next().ok()).filter(|event| matches!(event, bridge_core::events::CoreEvent::ChatLayoutChanged)).count()
+        };
+
+        assert_eq!(dispatch(&core, MethodName::GetChatLayout, None).unwrap(), json!({"pinned": [], "order": []}));
+        assert!(dispatch(&core, MethodName::GetChatLayout, Some(json!({}))).is_err(), "get_chat_layout takes no parameters");
+
+        let arranged = dispatch(&core, MethodName::ArrangeChats, Some(json!({"pinned": ["b", "ghost"], "order": ["a", "b"]}))).unwrap();
+        assert_eq!(arranged, json!({"pinned": ["b"], "order": ["a", "b"]}));
+        assert_eq!(layout_hints(&mut events), 1, "a change publishes sessions/chat_layout_changed");
+        assert_eq!(dispatch(&core, MethodName::GetChatLayout, None).unwrap(), arranged);
+
+        assert_eq!(dispatch(&core, MethodName::ArrangeChats, Some(json!({"pinned": ["b"]}))).unwrap(), arranged);
+        assert_eq!(layout_hints(&mut events), 0, "a no-op publishes nothing");
+        assert!(dispatch(&core, MethodName::ArrangeChats, Some(json!({"pins": ["a"]}))).is_err(), "unknown fields are refused");
+    }
+
+    #[test]
     fn apps_answer_through_dispatch() {
         let fixture = tempfile::tempdir().unwrap();
         let core = core(fixture.path());
@@ -2563,16 +2700,19 @@ mod tests {
             .unwrap()
             .execute("INSERT INTO sessions(id,harness,label,status,kind,title) VALUES('chat-1','claude','Chat','ready','direct','Notes')", [])
             .unwrap();
-        let off = json!({"enabled": false, "globalEnabled": false, "sessionOptedOut": false, "sessionEligible": false});
-        assert_eq!(dispatch(&core, MethodName::GetEarlyCompactionSettings, None).unwrap(), off);
+        // Early compaction is on until someone turns it off.
+        let on = json!({"enabled": true, "globalEnabled": true, "sessionOptedOut": false, "sessionEligible": false});
+        assert_eq!(dispatch(&core, MethodName::GetEarlyCompactionSettings, None).unwrap(), on);
         assert_eq!(
             dispatch(&core, MethodName::GetEarlyCompactionSettings, Some(json!({"sessionId": "chat-1"}))).unwrap(),
-            json!({"enabled": false, "globalEnabled": false, "sessionOptedOut": false, "sessionEligible": true})
+            json!({"enabled": true, "globalEnabled": true, "sessionOptedOut": false, "sessionEligible": true})
         );
-        assert!(!core.early_compaction.enabled());
+        assert!(core.early_compaction.enabled());
 
-        let on = dispatch(&core, MethodName::SaveEarlyCompactionSettings, Some(json!({"enabled": true}))).unwrap();
-        assert_eq!(on, json!({"enabled": true, "globalEnabled": true, "sessionOptedOut": false, "sessionEligible": false}));
+        let off = dispatch(&core, MethodName::SaveEarlyCompactionSettings, Some(json!({"enabled": false}))).unwrap();
+        assert_eq!(off, json!({"enabled": false, "globalEnabled": false, "sessionOptedOut": false, "sessionEligible": false}));
+        assert!(!core.early_compaction.enabled());
+        assert_eq!(dispatch(&core, MethodName::SaveEarlyCompactionSettings, Some(json!({"enabled": true}))).unwrap(), on);
         assert!(core.early_compaction.enabled());
         let opted_out = dispatch(&core, MethodName::SaveEarlyCompactionSettings, Some(json!({"sessionId": "chat-1", "enabled": false}))).unwrap();
         assert_eq!(opted_out, json!({"enabled": false, "globalEnabled": true, "sessionOptedOut": true, "sessionEligible": true}));
@@ -2588,13 +2728,14 @@ mod tests {
         let error = dispatch(&core, MethodName::GetEarlyCompactionSettings, Some(json!({"sessionId": "chat-1", "extra": 1}))).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidParams.code());
 
-        // A new boot reads the switch from the store, not from the old core.
+        // A new boot reads the switch from the store, not the default.
+        dispatch(&core, MethodName::SaveEarlyCompactionSettings, Some(json!({"enabled": false}))).unwrap();
         drop(core);
         let rebooted = self::core(fixture.path());
-        assert!(rebooted.early_compaction.enabled(), "startup loads the saved switch");
+        assert!(!rebooted.early_compaction.enabled(), "startup loads the saved switch");
         assert_eq!(
             dispatch(&rebooted, MethodName::GetEarlyCompactionSettings, Some(json!({"sessionId": "chat-1"}))).unwrap(),
-            opted_out
+            json!({"enabled": false, "globalEnabled": false, "sessionOptedOut": true, "sessionEligible": true})
         );
     }
 }

@@ -181,6 +181,7 @@ impl Process {
         executable: &Path,
         args: &[String],
         cwd: &str,
+        account: Option<&crate::provider_accounts::AccountLaunch>,
     ) -> Result<(Self, Reader), BridgeError> {
         let mut command = adapters::supervised_command(executable, args);
         command
@@ -191,6 +192,7 @@ impl Process {
         crate::credential_broker::apply_proxy_pass(&mut command);
         adapters::configure_process_group(&mut command);
         binary::hydrate_command_path(&mut command);
+        crate::provider_accounts::apply_account(&mut command, account);
         let mut child = command.spawn()?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let (writer, requests) = mpsc::sync_channel::<WriteRequest>(1);

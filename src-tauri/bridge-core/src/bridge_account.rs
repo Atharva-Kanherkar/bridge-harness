@@ -206,6 +206,8 @@ pub(crate) fn store_user(db: &Connection, user: &AccountUser) -> Result<(), Brid
 
 pub(crate) fn clear_user(db: &Connection) -> Result<(), BridgeError> {
     db.execute("DELETE FROM bridge_account", [])?;
+    // Nothing done until the next sign-in is ever sent as agent telemetry.
+    crate::team_telemetry::outbox::forget_everyone(db)?;
     Ok(())
 }
 
@@ -662,9 +664,17 @@ fn finish_sign_in(core: &BridgeCore, epoch: u64, outcome: Result<Session, &'stat
 fn adopt(core: &BridgeCore, inner: &mut Inner, session: Session) -> Result<(), BridgeError> {
     keychain::save(&session.refresh_token)
         .map_err(|_| BridgeError::Invalid("Bridge could not save your sign-in in the macOS Keychain.".into()))?;
-    if let Err(error) = store_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner()), &session.user) {
-        keychain::delete().ok();
-        return Err(error);
+    {
+        let db = core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Err(error) = store_user(&db, &session.user) {
+            keychain::delete().ok();
+            return Err(error);
+        }
+        // An organization that already records this person's agent work
+        // here does so from this moment, not from the collector's next tick.
+        if let Err(error) = crate::team_telemetry::begin_on_sign_in(core, &db, chrono::Utc::now()) {
+            eprintln!("bridge team telemetry: could not start at sign-in: {error}");
+        }
     }
     // Notes records which account made each change from here on.
     core.notes.set_person(Some(session.user.id.clone()));
@@ -689,8 +699,11 @@ pub fn cancel_sign_in(core: &BridgeCore) -> Result<AccountStatus, BridgeError> {
     status(core)
 }
 
-/// Forget the session here, then ask WorkOS to end it without waiting.
-pub fn sign_out(core: &BridgeCore) -> Result<AccountStatus, BridgeError> {
+/// Send the agent telemetry captured so far, forget the session here, then
+/// ask WorkOS to end it without waiting.
+pub fn sign_out(core: &Arc<BridgeCore>) -> Result<AccountStatus, BridgeError> {
+    // While the token still works; bounded, and never fails the sign-out.
+    crate::team_telemetry::flush_before_sign_out(core);
     sign_out_with(core, Config::resolve())
 }
 

@@ -9,9 +9,10 @@ use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Hand a PTY writer to a thread of its own and return the queue that feeds
@@ -452,10 +453,12 @@ pub fn create(
         None => PathBuf::from(super::api::login_shell()),
         Some(id) => crate::managed_agents::interactive_executable(id)?,
     };
+    let launch = agent_launch(agent_id.as_deref(), previous.as_ref(), &SessionStores::machine());
     let mut command = CommandBuilder::new(executable);
     if agent_id.is_none() {
         command.arg("-l");
     }
+    command.args(&launch.args);
     command.cwd(&cwd);
     pty_environment(&mut command);
     command.env("BRIDGE_WORKSPACE_ID", workspace_id);
@@ -475,6 +478,15 @@ pub fn create(
         created_at: chrono::Utc::now().to_rfc3339(),
         exit_code: None,
         history_truncated: false,
+        closed_at: None,
+        last_active_at: None,
+        command: previous.as_ref().and_then(|r| r.command.clone()),
+        chat_id: params
+            .chat_id
+            .clone()
+            .filter(|id| !id.trim().is_empty())
+            .or_else(|| previous.as_ref().and_then(|r| r.chat_id.clone())),
+        agent_session_id: launch.session_id,
     };
     let pair = native_pty_system()
         .openpty(PtySize {
@@ -494,10 +506,14 @@ pub fn create(
         .master
         .take_writer()
         .map_err(|e| BridgeError::Pty(e.to_string()))?;
-    let _: TerminalRecord = state_call(
+    // A restart writes below the old output; only a brand-new id starts blank.
+    let record: TerminalRecord = state_call(
         core,
-        json!({"op":"create", "key":runtime_id, "record":record}),
+        json!({"op":"create", "key":runtime_id, "record":record, "keep":previous.is_some()}),
     )?;
+    if record.agent_id.is_none() && record.command.is_none() {
+        captures().insert(runtime_id.clone(), CommandCapture::default());
+    }
     let child = match pair.slave.spawn_command(command) {
         Ok(child) => child,
         Err(error) => {
@@ -669,6 +685,7 @@ pub fn resized(
 pub fn closed(core: &Arc<BridgeCore>, workspace: &str, terminal: &str) -> Result<(), BridgeError> {
     core.workspace_path(workspace)?;
     validate_id(terminal)?;
+    captures().remove(&key(workspace, terminal));
     match state_call::<TerminalRecord>(
         core,
         json!({"op":"update", "key":key(workspace, terminal), "changes":{"status":"closed"}}),
@@ -678,6 +695,331 @@ pub fn closed(core: &Arc<BridgeCore>, workspace: &str, terminal: &str) -> Result
         Err(error) => return Err(error),
     }
     Ok(())
+}
+
+/// Workspaces whose terminals may be listed: they exist and are not archived.
+fn listed_workspaces(core: &BridgeCore, requested: Option<&[String]>) -> Result<Vec<String>, BridgeError> {
+    let active: HashSet<String> = {
+        let db = core.db.lock().unwrap();
+        let mut statement = db.prepare("SELECT id FROM workspaces WHERE archived_at IS NULL")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    Ok(match requested {
+        Some(ids) => ids.iter().filter(|id| active.contains(*id)).cloned().collect(),
+        None => {
+            let mut ids: Vec<String> = active.into_iter().collect();
+            ids.sort();
+            ids
+        }
+    })
+}
+
+/// A running record with no live PTY is what a crashed host leaves: show it
+/// as ended without writing, the way the workspace inventory settles it.
+fn settle_view(core: &BridgeCore, record: &mut TerminalRecord) {
+    if record.status == "running" && !is_live(core, &record.workspace_id, &record.terminal_id) {
+        record.status = "exited".into();
+    }
+}
+
+/// Every terminal of the listed workspaces, closed ones included, newest
+/// activity first.
+pub fn history(core: &Arc<BridgeCore>, workspace_ids: Option<&[String]>) -> Result<Vec<TerminalRecord>, BridgeError> {
+    let scope = listed_workspaces(core, workspace_ids)?;
+    let mut records: Vec<TerminalRecord> =
+        state_call(core, json!({"op":"history", "workspaceIds":scope}))?;
+    for record in &mut records {
+        settle_view(core, record);
+    }
+    Ok(records)
+}
+
+/// Bring a closed terminal back into its workspace with its saved output. No
+/// process starts; the person restarts or resumes from the pane.
+pub fn reopen(core: &Arc<BridgeCore>, workspace_id: &str, terminal_id: &str) -> Result<TerminalRecord, BridgeError> {
+    core.workspace_path(workspace_id)?;
+    validate_id(terminal_id)?;
+    let operation = core.workspace_operation(workspace_id);
+    let _operation = crate::runtime::lock_operation(&operation);
+    match state_call(core, json!({"op":"reopen", "key":key(workspace_id, terminal_id)})) {
+        Err(BridgeError::Invalid(message)) if message.contains("ENOENT") => {
+            Err(BridgeError::Invalid("That terminal has no saved history".into()))
+        }
+        other => other,
+    }
+}
+
+/// Forget a terminal: end its process when one runs, then delete its output.
+pub fn delete_history(core: &Arc<BridgeCore>, workspace_id: &str, terminal_id: &str) -> Result<(), BridgeError> {
+    core.workspace_path(workspace_id)?;
+    validate_id(terminal_id)?;
+    let runtime_id = key(workspace_id, terminal_id);
+    let _lifecycle = core.claim_session_lifecycle(&runtime_id, "terminal delete")?;
+    captures().remove(&runtime_id);
+    let runtime = core.runtimes.lock().unwrap().remove(&runtime_id);
+    if let Some(mut runtime) = runtime {
+        end_child(runtime.child.as_mut());
+    }
+    let _: Value = state_call(core, json!({"op":"delete", "key":runtime_id}))?;
+    Ok(())
+}
+
+/// The most hits one search returns, whatever the caller asks for.
+const SEARCH_LIMIT: u32 = 20;
+
+/// Saved output containing `query`, one hit per terminal, newest first.
+pub fn search(
+    core: &Arc<BridgeCore>,
+    query: &str,
+    workspace_ids: Option<&[String]>,
+    limit: Option<u32>,
+) -> Result<Vec<bridge_protocol::messages::TerminalSearchHit>, BridgeError> {
+    if query.trim().chars().count() < 2 {
+        return Ok(Vec::new());
+    }
+    let scope = listed_workspaces(core, workspace_ids)?;
+    let limit = limit.unwrap_or(SEARCH_LIMIT).clamp(1, SEARCH_LIMIT);
+    let mut hits: Vec<bridge_protocol::messages::TerminalSearchHit> = state_call(
+        core,
+        json!({"op":"search", "query":query.trim(), "workspaceIds":scope, "limit":limit}),
+    )?;
+    for hit in &mut hits {
+        settle_view(core, &mut hit.record);
+    }
+    Ok(hits)
+}
+
+// --- the first command of a shell ---------------------------------------------
+
+/// Reads keystrokes into the line a shell would run on Enter, as far as that
+/// can be known from input alone. Cursor keys, Tab completion, history and
+/// other editing escapes make the line unknowable, so such a line is dropped
+/// rather than guessed; bracketed paste is plain text.
+#[derive(Default, Debug)]
+pub(crate) struct CommandCapture {
+    line: String,
+    unknown: bool,
+    pasting: bool,
+    escape: Option<String>,
+}
+
+/// The longest command kept for a title.
+const COMMAND_LIMIT: usize = 200;
+
+impl CommandCapture {
+    /// Feed typed bytes; returns the first complete, known command.
+    pub(crate) fn feed(&mut self, bytes: &[u8]) -> Option<String> {
+        for ch in String::from_utf8_lossy(bytes).chars() {
+            if let Some(sequence) = self.escape.as_mut() {
+                sequence.push(ch);
+                let done = match sequence.as_str() {
+                    "[" | "O" => false,
+                    s if s.starts_with('[') => matches!(ch, '@'..='~') && s.len() > 1,
+                    _ => true,
+                };
+                if done {
+                    let sequence = self.escape.take().unwrap_or_default();
+                    match sequence.as_str() {
+                        "[200~" => self.pasting = true,
+                        "[201~" => self.pasting = false,
+                        _ => self.unknown = true,
+                    }
+                }
+                continue;
+            }
+            match ch {
+                '\u{1b}' => self.escape = Some(String::new()),
+                '\r' | '\n' if self.pasting => self.line.push(' '),
+                '\r' | '\n' => {
+                    let line = std::mem::take(&mut self.line);
+                    let known = !std::mem::take(&mut self.unknown);
+                    let command = line.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if known && !command.is_empty() {
+                        return Some(command.chars().take(COMMAND_LIMIT).collect());
+                    }
+                }
+                '\u{7f}' | '\u{8}' => {
+                    self.line.pop();
+                }
+                // Ctrl-C abandons the line, Ctrl-U clears it.
+                '\u{3}' | '\u{15}' => {
+                    self.line.clear();
+                    self.unknown = false;
+                }
+                '\t' if self.pasting => self.line.push(' '),
+                c if c.is_control() => self.unknown = true,
+                c => self.line.push(c),
+            }
+        }
+        None
+    }
+}
+
+/// Shells still waiting for their first command, by runtime key. A panic while
+/// the map was held only loses a typed command, so a poisoned lock is
+/// recovered instead of failing the terminal.
+fn captures() -> MutexGuard<'static, HashMap<String, CommandCapture>> {
+    static CAPTURES: OnceLock<Mutex<HashMap<String, CommandCapture>>> = OnceLock::new();
+    CAPTURES.get_or_init(Default::default).lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Watch input typed into a plain shell for its first command and keep it on
+/// the record. Never fails the write it observes.
+pub(crate) fn observe_input(core: &BridgeCore, workspace_id: &str, terminal_id: &str, bytes: &[u8]) {
+    let runtime_id = key(workspace_id, terminal_id);
+    let command = {
+        let mut captures = captures();
+        let Some(capture) = captures.get_mut(&runtime_id) else { return };
+        let command = capture.feed(bytes);
+        if command.is_some() {
+            captures.remove(&runtime_id);
+        }
+        command
+    };
+    if let Some(command) = command {
+        if let Err(error) = state_call::<TerminalRecord>(
+            core,
+            json!({"op":"update", "key":runtime_id, "changes":{"command":command}}),
+        ) {
+            diagnostics::record(&format!("terminal command title failed: {error}"));
+        }
+    }
+}
+
+// --- resuming agent CLIs ------------------------------------------------------
+
+/// Where agent CLIs keep their sessions. Injected so tests own the folders.
+pub(crate) struct SessionStores {
+    pub claude_projects: Option<PathBuf>,
+    pub codex_homes: Vec<PathBuf>,
+}
+
+impl SessionStores {
+    fn machine() -> Self {
+        Self {
+            claude_projects: crate::session_titles::claude_projects_dir(),
+            codex_homes: crate::codex_import::machine_codex_homes(),
+        }
+    }
+}
+
+/// Extra arguments for an agent CLI and the session id it will run.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct AgentLaunch {
+    pub args: Vec<String>,
+    pub session_id: Option<String>,
+}
+
+/// Claude takes a session id up front and resumes it once it has a
+/// transcript. Codex picks its own id, so a restart looks it up from the
+/// rollout the terminal's first run wrote. Other CLIs start fresh.
+pub(crate) fn agent_launch(agent: Option<&str>, previous: Option<&TerminalRecord>, stores: &SessionStores) -> AgentLaunch {
+    let known = previous
+        .and_then(|r| r.agent_session_id.clone())
+        .filter(|id| uuid::Uuid::parse_str(id).is_ok());
+    match agent {
+        Some("claude") => {
+            let resumable = known.as_deref().is_some_and(|id| {
+                stores.claude_projects.as_deref().is_some_and(|dir| claude_transcript_exists(dir, previous.map(|r| r.cwd.as_str()), id))
+            });
+            let id = known.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let flag = if resumable { "--resume" } else { "--session-id" };
+            AgentLaunch { args: vec![flag.into(), id.clone()], session_id: Some(id) }
+        }
+        Some("codex") => {
+            let id = known.or_else(|| previous.and_then(|r| find_codex_session(&stores.codex_homes, &r.cwd, &r.created_at)));
+            match id {
+                Some(id) => AgentLaunch { args: vec!["resume".into(), id.clone()], session_id: Some(id) },
+                None => AgentLaunch::default(),
+            }
+        }
+        _ => AgentLaunch::default(),
+    }
+}
+
+/// Claude names a project folder after its cwd with every character that is
+/// not a letter or digit turned into `-`. Look there first, then anywhere.
+fn claude_transcript_exists(projects: &Path, cwd: Option<&str>, id: &str) -> bool {
+    let file = format!("{id}.jsonl");
+    if let Some(cwd) = cwd {
+        let folder: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        if projects.join(folder).join(&file).is_file() {
+            return true;
+        }
+    }
+    std::fs::read_dir(projects)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| entry.path().join(&file).is_file())
+}
+
+/// The earliest Codex session started in `cwd` at or after `started` (less a
+/// little clock slack), read from rollout headers in the day folders around
+/// it. Files untouched since before the terminal started are skipped unread.
+fn find_codex_session(homes: &[PathBuf], cwd: &str, started: &str) -> Option<String> {
+    use chrono::{Datelike, Duration as Span, Utc};
+    let floor = chrono::DateTime::parse_from_rfc3339(started).ok()?.with_timezone(&Utc) - Span::seconds(5);
+    let want = Path::new(cwd).canonicalize().unwrap_or_else(|_| PathBuf::from(cwd));
+    let modified_floor = std::time::SystemTime::from(floor);
+    let mut best: Option<(chrono::DateTime<Utc>, String)> = None;
+    for home in homes {
+        let mut day = floor.date_naive() - Span::days(1);
+        let last = Utc::now().date_naive() + Span::days(1);
+        let mut days = 0;
+        while day <= last && days < 40 {
+            let dir = home
+                .join("sessions")
+                .join(format!("{:04}", day.year()))
+                .join(format!("{:02}", day.month()))
+                .join(format!("{:02}", day.day()));
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.starts_with("rollout-") || !name.ends_with(".jsonl") {
+                    continue;
+                }
+                if entry.metadata().and_then(|m| m.modified()).is_ok_and(|at| at < modified_floor) {
+                    continue;
+                }
+                let Some((id, at, session_cwd)) = rollout_header(&path) else { continue };
+                let session_cwd = Path::new(&session_cwd).canonicalize().unwrap_or_else(|_| PathBuf::from(&session_cwd));
+                if session_cwd != want || at < floor {
+                    continue;
+                }
+                if best.as_ref().is_none_or(|(seen, _)| at < *seen) {
+                    best = Some((at, id));
+                }
+            }
+            day += Span::days(1);
+            days += 1;
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+/// The id, start and cwd in a rollout's `session_meta` first line.
+fn rollout_header(path: &Path) -> Option<(String, chrono::DateTime<chrono::Utc>, String)> {
+    const HEADER_LIMIT: u64 = 4 * 1024 * 1024;
+    let file = std::fs::File::open(path).ok()?;
+    let mut line = String::new();
+    BufReader::new(file.take(HEADER_LIMIT)).read_line(&mut line).ok()?;
+    let value: Value = serde_json::from_str(line.trim_end()).ok()?;
+    if value.get("type").and_then(Value::as_str) != Some("session_meta") {
+        return None;
+    }
+    let payload = value.get("payload")?;
+    let id = payload.get("id").and_then(Value::as_str)?.to_owned();
+    uuid::Uuid::parse_str(&id).ok()?;
+    let at = payload
+        .get("timestamp")
+        .or_else(|| value.get("timestamp"))
+        .and_then(Value::as_str)
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())?
+        .with_timezone(&chrono::Utc);
+    let cwd = payload.get("cwd").and_then(Value::as_str)?.to_owned();
+    Some((id, at, cwd))
 }
 
 #[cfg(test)]
@@ -703,6 +1045,7 @@ mod tests {
             agent_id: None,
             cwd: None,
             restart: false,
+            chat_id: None,
         }
     }
     fn wait_for(
@@ -976,5 +1319,179 @@ mod tests {
         )
         .is_err());
         assert!(core.runtimes.lock().unwrap().is_empty());
+    }
+
+    // feat/terminal-history: testing/feat-terminal-history.md C1-C9.
+
+    fn captured(input: &[&str]) -> Vec<String> {
+        let mut capture = CommandCapture::default();
+        input.iter().filter_map(|chunk| capture.feed(chunk.as_bytes())).collect()
+    }
+
+    #[test]
+    fn c1_command_capture_keeps_only_lines_it_can_know() {
+        assert_eq!(captured(&["e", "cho hi", "\r"]), ["echo hi"]);
+        assert_eq!(captured(&["ls -lx\u{7f}a\r"]), ["ls -la"]);
+        assert_eq!(captured(&["\u{1b}[200~cargo test\nfoo\u{1b}[201~\r"]), ["cargo test foo"]);
+        assert!(captured(&["git sta\t\r"]).is_empty(), "tab completion makes the line unknown");
+        assert!(captured(&["\u{1b}[A\r"]).is_empty(), "history recall makes the line unknown");
+        assert!(captured(&["ls\u{1b}[D\u{1b}[Cx\r"]).is_empty(), "cursor movement makes the line unknown");
+        assert_eq!(captured(&["\u{1b}[Arm -rf\u{3}", "pwd\r"]), ["pwd"], "Ctrl-C starts over");
+        assert_eq!(captured(&["junk\u{15}make\r"]), ["make"], "Ctrl-U clears the line");
+        assert!(captured(&["   \r", "\r"]).is_empty());
+        let long = "x".repeat(500);
+        assert_eq!(captured(&[&long, "\r"])[0].chars().count(), COMMAND_LIMIT);
+    }
+
+    fn record_with(agent: &str, cwd: &Path, created_at: &str, session: Option<&str>) -> TerminalRecord {
+        TerminalRecord {
+            workspace_id: "w".into(), terminal_id: "pane".into(), generation: "g".into(), title: agent.into(),
+            cwd: cwd.to_string_lossy().into_owned(), agent_id: Some(agent.into()), status: "exited".into(),
+            rows: 24, cols: 80, created_at: created_at.into(), exit_code: None, history_truncated: false,
+            closed_at: None, last_active_at: None, command: None, chat_id: None,
+            agent_session_id: session.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn c3_claude_starts_with_its_own_session_id_and_resumes_it_once_it_has_a_transcript() {
+        let root = tempfile::tempdir().unwrap();
+        let stores = SessionStores { claude_projects: Some(root.path().join("projects")), codex_homes: vec![] };
+        let fresh = agent_launch(Some("claude"), None, &stores);
+        let id = fresh.session_id.clone().unwrap();
+        assert!(uuid::Uuid::parse_str(&id).is_ok());
+        assert_eq!(fresh.args, ["--session-id", id.as_str()]);
+        let cwd = root.path().join("my.repo");
+        let previous = record_with("claude", &cwd, "2026-12-10T00:00:00Z", Some(&id));
+        // No transcript yet: the conversation never started, so reuse the id.
+        assert_eq!(agent_launch(Some("claude"), Some(&previous), &stores).args, ["--session-id", id.as_str()]);
+        let folder: String = cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        std::fs::create_dir_all(root.path().join("projects").join(&folder)).unwrap();
+        std::fs::write(root.path().join("projects").join(&folder).join(format!("{id}.jsonl")), "{}\n").unwrap();
+        let resumed = agent_launch(Some("claude"), Some(&previous), &stores);
+        assert_eq!(resumed.args, ["--resume", id.as_str()]);
+        assert_eq!(resumed.session_id.as_deref(), Some(id.as_str()));
+        // A transcript filed under another folder still counts.
+        let other = uuid::Uuid::new_v4().to_string();
+        std::fs::create_dir_all(root.path().join("projects/elsewhere")).unwrap();
+        std::fs::write(root.path().join(format!("projects/elsewhere/{other}.jsonl")), "{}\n").unwrap();
+        let moved = record_with("claude", &cwd, "2026-12-10T00:00:00Z", Some(&other));
+        assert_eq!(agent_launch(Some("claude"), Some(&moved), &stores).args[0], "--resume");
+        // A stored id that is not a uuid is never passed to the CLI.
+        let bogus = record_with("claude", &cwd, "2026-12-10T00:00:00Z", Some("--dangerous"));
+        assert_ne!(agent_launch(Some("claude"), Some(&bogus), &stores).session_id.as_deref(), Some("--dangerous"));
+        assert_eq!(agent_launch(Some("opencode"), Some(&previous), &stores), AgentLaunch::default());
+        assert_eq!(agent_launch(None, None, &stores), AgentLaunch::default());
+    }
+
+    fn rollout(home: &Path, day: &str, id: &str, at: &str, cwd: &Path) {
+        let dir = home.join("sessions").join(day);
+        std::fs::create_dir_all(&dir).unwrap();
+        let header = json!({"timestamp": at, "type": "session_meta", "payload": {"id": id, "timestamp": at, "cwd": cwd}});
+        std::fs::write(dir.join(format!("rollout-{}-{id}.jsonl", at.replace(':', "-"))), format!("{header}\n{{}}\n")).unwrap();
+    }
+
+    #[test]
+    fn c4_codex_resumes_the_first_session_its_terminal_started() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("codex");
+        let cwd = root.path().join("repo");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let today = chrono::Utc::now();
+        let day = today.format("%Y/%m/%d").to_string();
+        let started = today - chrono::Duration::minutes(10);
+        let at = |minutes: i64| (started + chrono::Duration::minutes(minutes)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let first = uuid::Uuid::new_v4().to_string();
+        let later = uuid::Uuid::new_v4().to_string();
+        rollout(&home, &day, &uuid::Uuid::new_v4().to_string(), &at(-30), &cwd);
+        rollout(&home, &day, &uuid::Uuid::new_v4().to_string(), &at(1), &root.path().join("other"));
+        rollout(&home, &day, &later, &at(5), &cwd);
+        rollout(&home, &day, &first, &at(2), &cwd);
+        let stores = SessionStores { claude_projects: None, codex_homes: vec![home.clone()] };
+        let previous = record_with("codex", &cwd, &started.to_rfc3339(), None);
+        let launch = agent_launch(Some("codex"), Some(&previous), &stores);
+        assert_eq!(launch.args, ["resume", first.as_str()]);
+        assert_eq!(launch.session_id.as_deref(), Some(first.as_str()));
+        // A known id wins over the lookup; no previous run means a fresh start.
+        let known = record_with("codex", &cwd, &started.to_rfc3339(), Some(&later));
+        assert_eq!(agent_launch(Some("codex"), Some(&known), &stores).args, ["resume", later.as_str()]);
+        assert_eq!(agent_launch(Some("codex"), None, &stores), AgentLaunch::default());
+        let elsewhere = record_with("codex", &root.path().join("nowhere"), &started.to_rfc3339(), None);
+        assert_eq!(agent_launch(Some("codex"), Some(&elsewhere), &stores), AgentLaunch::default());
+    }
+
+    fn type_line(core: &Arc<BridgeCore>, text: &str) {
+        crate::api::write_terminal(core, "w", "pane", text).unwrap();
+    }
+
+    #[test]
+    fn c2_c5_c9_restart_keeps_output_chat_and_first_command() {
+        let root = tempfile::tempdir().unwrap();
+        let core = fixture(root.path());
+        let first = create(&core, &CreateTerminalParams { chat_id: Some("chat-1".into()), ..params() }).unwrap();
+        assert_eq!(first.chat_id.as_deref(), Some("chat-1"));
+        type_line(&core, "printf 'BRIDGE_%s\\n' KEPT\r");
+        type_line(&core, "echo second\r");
+        wait_for(&core, |s| s.ansi.contains("BRIDGE_KEPT"));
+        let named = snapshot(&core, "w", "pane").unwrap().record;
+        assert_eq!(named.command.as_deref(), Some("printf 'BRIDGE_%s\\n' KEPT"), "the first command names the shell");
+        type_line(&core, "exit\r");
+        wait_for(&core, |s| s.record.status == "exited");
+        let restarted = create(&core, &CreateTerminalParams { restart: true, ..params() }).unwrap();
+        assert_ne!(restarted.generation, first.generation);
+        assert_eq!(restarted.chat_id.as_deref(), Some("chat-1"));
+        assert_eq!(restarted.command.as_deref(), Some("printf 'BRIDGE_%s\\n' KEPT"));
+        let after = snapshot(&core, "w", "pane").unwrap();
+        assert!(after.ansi.contains("BRIDGE_KEPT"), "restart kept the old output");
+        assert!(after.ansi.contains("restarted"));
+        crate::api::close_terminal(&core, "w", "pane").unwrap();
+    }
+
+    #[test]
+    fn c6_c7_closed_terminals_stay_listed_reopen_and_delete() {
+        let root = tempfile::tempdir().unwrap();
+        let core = fixture(root.path());
+        create(&core, &params()).unwrap();
+        type_line(&core, "echo BRIDGE_CLOSED_OUTPUT\r");
+        wait_for(&core, |s| s.ansi.contains("BRIDGE_CLOSED_OUTPUT"));
+        crate::api::close_terminal(&core, "w", "pane").unwrap();
+        assert!(workspace(&core, "w").unwrap().terminals.is_empty());
+        let listed = history(&core, None).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].status, "closed");
+        assert!(listed[0].closed_at.is_some());
+        let hits = search(&core, "bridge_closed", None, None).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].snippet.contains("BRIDGE_CLOSED_OUTPUT"));
+        let reopened = reopen(&core, "w", "pane").unwrap();
+        assert_eq!(reopened.status, "exited");
+        assert!(core.runtimes.lock().unwrap().is_empty(), "reopen starts no process");
+        assert_eq!(workspace(&core, "w").unwrap().terminals.len(), 1);
+        assert!(snapshot(&core, "w", "pane").unwrap().ansi.contains("BRIDGE_CLOSED_OUTPUT"));
+        // Deleting a live terminal ends its process and forgets its output.
+        let pid = fake_runtime_running(&core, "pane", Box::new(Capture::default()), "trap '' HUP; sleep 30");
+        std::thread::sleep(Duration::from_millis(100));
+        delete_history(&core, "w", "pane").unwrap();
+        let alive = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
+        assert!(!alive, "deleted terminal {pid} was left running");
+        assert!(core.runtimes.lock().unwrap().is_empty());
+        assert!(history(&core, None).unwrap().is_empty());
+        assert!(reopen(&core, "w", "pane").is_err());
+    }
+
+    #[test]
+    fn c8_archived_and_unknown_workspaces_are_never_listed() {
+        let root = tempfile::tempdir().unwrap();
+        let core = fixture(root.path());
+        create(&core, &params()).unwrap();
+        type_line(&core, "echo BRIDGE_ARCHIVED\r");
+        wait_for(&core, |s| s.ansi.contains("BRIDGE_ARCHIVED"));
+        crate::api::close_terminal(&core, "w", "pane").unwrap();
+        assert_eq!(history(&core, Some(&["w".into()])).unwrap().len(), 1);
+        assert!(history(&core, Some(&["nope".into()])).unwrap().is_empty());
+        core.db.lock().unwrap().execute("UPDATE workspaces SET archived_at='now' WHERE id='w'", []).unwrap();
+        assert!(history(&core, None).unwrap().is_empty());
+        assert!(history(&core, Some(&["w".into()])).unwrap().is_empty());
+        assert!(search(&core, "bridge_archived", None, None).unwrap().is_empty());
     }
 }

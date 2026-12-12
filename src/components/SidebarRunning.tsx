@@ -78,8 +78,8 @@ function RunningRow({ row, now, active, onOpen, trail, onOpenTrail }: {
 const COLLAPSED_KEY = "bridge.sidebar.active.collapsed";
 
 /**
- * The sidebar's Active group: every chat with a turn or a worker in flight,
- * across projects, above the project tree. A view, not a move: each chat keeps
+ * The sidebar's Active group: every chat with a turn, a worker or a
+ * background task in flight, across projects, above the project tree. A view, not a move: each chat keeps
  * its row in its project folder too. The host renders it only when something
  * runs, so an idle rail shows no empty heading.
  *

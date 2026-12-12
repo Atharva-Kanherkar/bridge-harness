@@ -274,8 +274,22 @@
     "expectedRevision": {
       "$ref": "#/definitions/ChatDefaultsRevision"
     },
+    "incognito": {
+      "description": "A temporary chat: Bridge erases everything it kept of it when it ends (archived, Bridge quits, or the next start after a crash), and asks the harness to keep nothing where the harness can. Direct chats outside a project only. Absent is an ordinary chat.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "overrides": {
       "$ref": "#/definitions/ChatDefaults"
+    },
+    "reservedId": {
+      "description": "The `reservedId` a `sessions/prewarm_chat` returned for this draft. Used as the chat's id only when it is an outstanding reservation of this daemon; anything else is ignored and a fresh id is used.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "title": {
       "type": [

@@ -20,7 +20,7 @@ describe("native invoke scheduling", () => {
       if (active > 24) return Promise.reject("The Bridge daemon is busy; try again");
       return new Promise(resolve => queueMicrotask(() => {
         active -= 1;
-        resolve({ sessions: [] });
+        resolve({ revision: "r1", full: { projects: [], workspaces: [], sessions: [], events: [] }, sessions: [], removedSessionIds: [] });
       }));
     });
 
@@ -64,9 +64,9 @@ describe("native invoke scheduling", () => {
     }
   });
 
-  it("routes state(), getSession() and listSessions() to the lean app-state and on-demand session commands", async () => {
+  it("routes state(), getSession() and listSessions() to the app-state delta and on-demand session commands", async () => {
     invoke
-      .mockResolvedValueOnce({ projects: [], workspaces: [], sessions: [], events: [] })
+      .mockResolvedValueOnce({ revision: "r1", full: { projects: [], workspaces: [], sessions: [], events: [] }, sessions: [], removedSessionIds: [] })
       .mockResolvedValueOnce({ session: { id: "wf-1", kind: "workflow" } })
       .mockResolvedValueOnce({ sessions: [{ id: "wf-1", kind: "workflow" }], total: 1 });
 
@@ -78,7 +78,8 @@ describe("native invoke scheduling", () => {
     });
 
     expect(invoke.mock.calls).toEqual([
-      ["get_app_state", undefined],
+      // The reader is shared by the module: an earlier test's read left it a revision.
+      ["get_app_state_delta", { since: "r1" }],
       ["get_session", { sessionId: "wf-1" }],
       ["list_sessions", { kind: "workflow", limit: 20 }],
     ]);

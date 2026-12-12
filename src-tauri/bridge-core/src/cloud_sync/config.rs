@@ -6,6 +6,13 @@ pub const CLOUD_URL_ENV: &str = "BRIDGE_CLOUD_URL";
 const BAKED_CLOUD_URL: Option<&str> = option_env!("BRIDGE_CLOUD_URL");
 /// A debug build with no address set talks to staging, never to production.
 const DEBUG_DEFAULT: &str = "https://bridge-cloud-staging.agentclash.dev";
+/// Overrides where the admin console is, for a build pointed at a test server.
+pub const CONSOLE_URL_ENV: &str = "BRIDGE_CONSOLE_URL";
+/// Each known API's admin console, its `ADMIN_ORIGIN` in `cloud/wrangler.jsonc`.
+const KNOWN_CONSOLES: [(&str, &str); 2] = [
+    ("https://bridge-cloud.agentclash.dev", "https://bridge-admin.agentclash.dev"),
+    ("https://bridge-cloud-staging.agentclash.dev", "https://bridge-admin-staging.agentclash.dev"),
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -47,5 +54,19 @@ impl Config {
             _ => false,
         };
         (bare && allowed).then(|| Self { base_url: url.origin().ascii_serialization() })
+    }
+
+    /// Where this API's admin console is: `BRIDGE_CONSOLE_URL`, else the
+    /// console of a known API. `None` for any other API, so no link is shown.
+    pub fn console_origin(&self) -> Option<String> {
+        self.console_from(std::env::var(CONSOLE_URL_ENV).ok().as_deref())
+    }
+
+    pub(crate) fn console_from(&self, env: Option<&str>) -> Option<String> {
+        if let Some(raw) = env.map(str::trim).filter(|value| !value.is_empty()) {
+            // The same rules as the API's address: an origin and nothing else.
+            return Self::parse(raw).map(|console| console.base_url);
+        }
+        KNOWN_CONSOLES.iter().find(|(api, _)| *api == self.base_url).map(|(_, console)| (*console).to_owned())
     }
 }

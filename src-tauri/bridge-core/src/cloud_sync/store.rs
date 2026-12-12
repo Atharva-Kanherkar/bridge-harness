@@ -2,7 +2,7 @@
 //! engine's own bookkeeping, next to data that collections keep elsewhere.
 //! No column holds a token.
 
-use super::policy::OrgPolicy;
+use super::policy::{EffectiveTelemetry, OrgPolicy};
 use crate::BridgeError;
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -525,6 +525,93 @@ pub(crate) fn install_org_policy(transaction: &Transaction<'_>) -> Result<(), Br
     Ok(())
 }
 
+/// Migration 130: what the organization that manages the person records of
+/// their agent work, as the last `GET /v1/me` said, and the highest level
+/// they have read about since it last went down.
+pub(crate) fn install_telemetry(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sync_telemetry (
+            person_id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL,
+            org_name TEXT NOT NULL,
+            level INTEGER NOT NULL CHECK (level BETWEEN 0 AND 4),
+            repositories TEXT,
+            acknowledged_level INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
+/// The telemetry row for a person, with whether its level rose since they
+/// last read about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TelemetryRow {
+    pub telemetry: EffectiveTelemetry,
+    pub notice_pending: bool,
+}
+
+/// Record what the managing organization records. A lower level than the one
+/// read about lowers that mark too, so the next rise is told again; another
+/// organization starts from nothing read. Returns true when anything changed.
+pub(crate) fn record_telemetry(db: &Connection, person_id: &str, telemetry: &EffectiveTelemetry, now: DateTime<Utc>) -> Result<bool, BridgeError> {
+    let (Some(org_id), Some(org_name)) = (telemetry.org_id.as_deref(), telemetry.org_name.as_deref()) else {
+        return clear_telemetry(db, person_id);
+    };
+    let before = telemetry_row(db, person_id)?;
+    let repositories = match &telemetry.repositories {
+        Some(list) => Some(serde_json::to_string(list).map_err(|error| BridgeError::Invalid(error.to_string()))?),
+        None => None,
+    };
+    db.execute(
+        "INSERT INTO sync_telemetry (person_id, org_id, org_name, level, repositories, acknowledged_level, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)
+         ON CONFLICT (person_id) DO UPDATE SET
+           acknowledged_level = CASE WHEN sync_telemetry.org_id = excluded.org_id
+             THEN min(sync_telemetry.acknowledged_level, excluded.level) ELSE 0 END,
+           org_id = excluded.org_id,
+           org_name = excluded.org_name,
+           level = excluded.level,
+           repositories = excluded.repositories,
+           updated_at = excluded.updated_at",
+        params![person_id, org_id, org_name, telemetry.level, repositories, stamp(now)],
+    )?;
+    Ok(before != telemetry_row(db, person_id)?)
+}
+
+pub(crate) fn clear_telemetry(db: &Connection, person_id: &str) -> Result<bool, BridgeError> {
+    Ok(db.execute("DELETE FROM sync_telemetry WHERE person_id = ?1", [person_id])? > 0)
+}
+
+/// What is recorded for `person_id`, if an organization manages them.
+pub(crate) fn telemetry_row(db: &Connection, person_id: &str) -> Result<Option<TelemetryRow>, BridgeError> {
+    let row: Option<(String, String, u8, Option<String>, u8)> = db
+        .query_row(
+            "SELECT org_id, org_name, level, repositories, acknowledged_level FROM sync_telemetry WHERE person_id = ?1",
+            [person_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(org_id, org_name, level, repositories, acknowledged)| TelemetryRow {
+        telemetry: EffectiveTelemetry {
+            org_id: Some(org_id),
+            org_name: Some(org_name),
+            level,
+            // A list this build cannot read covers no repository.
+            repositories: repositories.map(|text| serde_json::from_str(&text).unwrap_or_default()),
+        },
+        notice_pending: level > acknowledged,
+    }))
+}
+
+/// The person read what is now recorded. False when there is nothing to read.
+pub(crate) fn acknowledge_telemetry(db: &Connection, person_id: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
+    Ok(db.execute(
+        "UPDATE sync_telemetry SET acknowledged_level = level, updated_at = ?2 WHERE person_id = ?1 AND acknowledged_level < level",
+        params![person_id, stamp(now)],
+    )? > 0)
+}
+
 /// One organization's policy, as `/v1/me` listed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OrgPolicyRow {
@@ -960,6 +1047,62 @@ pub(crate) fn has_team_data(db: &Connection, person_id: &str) -> Result<bool, Br
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sync_state WHERE person_id = ?1 AND owner_kind IN ('team', 'org'))
              OR EXISTS(SELECT 1 FROM sync_owners WHERE person_id = ?1 AND kind IN ('team', 'org'))",
+        [person_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Migration 132: when a pass with nothing on last asked `/v1/me` whether
+/// an organization manages the person, as wall-clock time (a monotonic
+/// clock stops while the Mac sleeps).
+pub(crate) fn install_management_checks(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sync_management_checks (
+            person_id TEXT PRIMARY KEY,
+            checked_at TEXT NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
+/// How often a pass with nothing on asks whether an organization now
+/// manages a person nothing here says it does.
+pub(crate) const MANAGEMENT_CHECK_EVERY: chrono::Duration = chrono::Duration::hours(24);
+
+/// Whether a pass with nothing on should ask `/v1/me` for `person_id`: never
+/// asked, a day since, signed in again since, or the clock went back.
+pub(crate) fn management_check_due(db: &Connection, person_id: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
+    let checked: Option<String> =
+        db.query_row("SELECT checked_at FROM sync_management_checks WHERE person_id = ?1", [person_id], |row| row.get(0)).optional()?;
+    let Some(checked) = checked.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&Utc)) else {
+        return Ok(true);
+    };
+    let signed_in: Option<String> =
+        db.query_row("SELECT signed_in_at FROM bridge_account WHERE id = 1 AND user_id = ?1", [person_id], |row| row.get(0)).optional()?;
+    let signed_in_since = signed_in
+        .as_deref()
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .is_some_and(|at| at.with_timezone(&Utc) > checked);
+    Ok(signed_in_since || checked > now || now - checked >= MANAGEMENT_CHECK_EVERY)
+}
+
+pub(crate) fn management_checked(db: &Connection, person_id: &str, now: DateTime<Utc>) -> Result<(), BridgeError> {
+    db.execute(
+        "INSERT INTO sync_management_checks (person_id, checked_at) VALUES (?1, ?2)
+         ON CONFLICT (person_id) DO UPDATE SET checked_at = excluded.checked_at",
+        params![person_id, stamp(now)],
+    )?;
+    Ok(())
+}
+
+/// Whether an organization may manage `person_id`: they signed in through
+/// one, or a pass already read its telemetry policy. Such a person's pass
+/// asks `/me` with every collection off, so a change to what the
+/// organization records reaches this Mac.
+pub(crate) fn may_be_managed(db: &Connection, person_id: &str) -> Result<bool, BridgeError> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM bridge_account WHERE id = 1 AND user_id = ?1 AND TRIM(COALESCE(organization_id, '')) != '')
+             OR EXISTS(SELECT 1 FROM sync_telemetry WHERE person_id = ?1)",
         [person_id],
         |row| row.get(0),
     )?)

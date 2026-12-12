@@ -87,6 +87,13 @@ describe("runningChats membership", () => {
     expect(rows[0]).toMatchObject({ workers: 1, workersWaiting: 0 });
   });
 
+  it("keeps a chat whose turn ended while its agent's background tasks still run", () => {
+    const rows = runningChats({ chats: [session("bg", { backgroundTasks: 2 }), session("idle")], seen: new Map([["bg", NOW - 5_000]]), now: NOW });
+    expect(ids(rows)).toEqual(["bg"]);
+    expect(rows[0]).toMatchObject({ turn: false, workers: 0, background: 2, action: null, since: NOW - 5_000 });
+    expect(runningDetail(rows[0])).toEqual({ text: "2 tasks in background", tone: "live" });
+  });
+
   it("is empty when nothing runs", () => {
     expect(runningChats({ chats: [], now: NOW })).toEqual([]);
     expect(runningChats({ chats: [session("a"), session("b", { status: "working" })], liveAgents: new Map([["a", []]]), now: NOW })).toEqual([]);
@@ -184,7 +191,7 @@ describe("runningChats current action", () => {
 });
 
 describe("runningDetail", () => {
-  const row = (overrides: Partial<RunningChat>): RunningChat => ({ chat: session("a"), since: NOW, turn: true, workers: 0, workersWaiting: 0, needsYou: false, action: null, ...overrides });
+  const row = (overrides: Partial<RunningChat>): RunningChat => ({ chat: session("a"), since: NOW, turn: true, workers: 0, background: 0, workersWaiting: 0, needsYou: false, action: null, ...overrides });
 
   it("puts the person first, then the step, then the workers", () => {
     expect(runningDetail(row({ needsYou: true, action: "Running x" }))).toEqual({ text: "Needs you", tone: "needsYou" });
@@ -193,6 +200,10 @@ describe("runningDetail", () => {
     expect(runningDetail(row({ workers: 2, action: "Editing a.ts" })).text).toBe("Editing a.ts");
     expect(runningDetail(row({ workers: 1 })).text).toBe("1 worker working");
     expect(runningDetail(row({ workers: 3, turn: false })).text).toBe("3 workers working");
+    expect(runningDetail(row({ turn: false, background: 1 }))).toEqual({ text: "1 task in background", tone: "live" });
+    // The turn's own step, or plain Working, outranks what it left running.
+    expect(runningDetail(row({ background: 1 })).text).toBe("Working");
+    expect(runningDetail(row({ turn: false, workers: 1, background: 1 })).text).toBe("1 worker working");
     expect(runningDetail(row({}))).toEqual({ text: "Working", tone: "live" });
   });
 });

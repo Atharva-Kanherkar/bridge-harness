@@ -77,6 +77,7 @@ const CODEX_CAPABILITIES: &[&str] = &[
     "history",
     "interrupt",
     "briefings",
+    "reviews",
 ];
 
 const CLAUDE_CAPABILITIES: &[&str] = &[
@@ -96,11 +97,13 @@ const CLAUDE_CAPABILITIES: &[&str] = &[
     // The sidecar drives one streaming-input query. Codex uses turn/steer;
     // OpenCode needs interrupt-and-continue rather than a competing turn.
     "steering",
+    // A hidden PR reviewer runs inside the offline read-only sandbox.
+    "reviews",
 ];
 
 const OPENCODE_CAPABILITIES: &[&str] = &[
     "messages", "streaming", "reasoning", "plans", "tools", "commands",
-    "file_changes", "approvals", "usage", "history", "interrupt", "briefings",
+    "file_changes", "approvals", "usage", "history", "interrupt", "briefings", "reviews",
 ];
 
 /// Cursor is reached through the shared ACP client, so its surface is whatever
@@ -121,6 +124,21 @@ pub(crate) const CURSOR_CAPABILITIES: &[&str] = &[
     "history",
     "interrupt",
 ];
+
+/// What an ACP adapter's descriptor (Cursor, Grok, a registry agent)
+/// advertises: [`CURSOR_CAPABILITIES`], plus `reviews` where Bridge can run
+/// an ACP agent inside the offline sandbox a PR reviewer needs
+/// (`worker_sandbox::ACP_READ_ONLY_SUPPORTED`, macOS). The platform part stays
+/// out of the contract, so the compatibility report reads the same on every
+/// platform.
+pub(crate) fn acp_descriptor_capabilities() -> Vec<String> {
+    CURSOR_CAPABILITIES
+        .iter()
+        .copied()
+        .chain(crate::worker_sandbox::ACP_READ_ONLY_SUPPORTED.then_some("reviews"))
+        .map(str::to_owned)
+        .collect()
+}
 
 const BUILT_IN_AGENTS: &[BuiltInAgentContract] = &[
     BuiltInAgentContract {
@@ -392,10 +410,12 @@ mod builtin_compatibility_tests {
                 .get(contract.id)
                 .unwrap_or_else(|| panic!("{} adapter is not registered", contract.id));
             assert_eq!(descriptor.label, contract.label);
-            assert_eq!(
-                descriptor.capabilities,
-                contract.capabilities.iter().copied().collect::<Vec<_>>()
-            );
+            let expected = if contract.capabilities == CURSOR_CAPABILITIES {
+                acp_descriptor_capabilities()
+            } else {
+                contract.capabilities.iter().copied().map(str::to_owned).collect()
+            };
+            assert_eq!(descriptor.capabilities, expected, "{} capabilities", contract.id);
             assert_eq!(descriptor.sandbox_modes, contract.sandbox_modes);
 
             let model_ids = descriptor

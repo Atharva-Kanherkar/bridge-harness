@@ -71,8 +71,16 @@ used for access.
 | `DELETE /v1/owners/{owner_id}` | Delete my cloud data: personal owner outside any organization, sole member only |
 | `GET /v1/organizations/{org_id}/people` | `{people}`: each member of the organization with `role`, `managed`, `directory_managed`, and their live teams (`owner_id`, `name`, `role`, `directory_managed`). `directory_managed` means the directory owns the membership, so role changes and removal are refused; `managed` alone refuses removal only. Org owner or org admin; anyone else 404 |
 | `GET /v1/organizations/{org_id}/sign_in` | `{domains, connections, directories}`: domains with `verified`, and each WorkOS SSO connection and directory with `type`, `state` and `name`. A list is `null` when WorkOS is not set up or that call failed; each is asked for on its own. Org owner or org admin; anyone else 404 |
+| `PATCH /v1/organizations/{org_id}` | `{name}`: rename the organization, in WorkOS first (its invitation emails carry the name), then in Bridge. Org owner or org admin (another member `403 role_required`); a WorkOS failure is `502 workos_error` and nothing changes. Writes `organization.rename` |
+| `POST /v1/organizations/{org_id}/teams/{team_owner_id}/members` | `{person_id, role?}` (`team_admin` or `member`, default `member`): add someone already in the organization to a team. Anyone who can write the team; `400 not_in_organization`, `409 already_member`, `409 directory_managed` for a directory team. Writes `membership.add` |
+| `GET /v1/organizations/{org_id}/invitations` | `{invitations}`: pending invitations, newest first, with `email`, `role`, `team_owner_id`, `team_name`, `team_role`, `invited_by`, `created_at`. Org owner or org admin; anyone else 404 |
+| `POST /v1/organizations/{org_id}/invitations/{invitation_id}/resend` | Send a pending invitation's email again (`invitation.resend`). An expired one is replaced by a new invitation with the same role and team (`invitation.create`); an accepted one is `409 invitation_accepted` |
+| `DELETE /v1/organizations/{org_id}/invitations/{invitation_id}` | Cancel: revoke it in WorkOS and drop it (`invitation.revoke`). An accepted one is `409 invitation_accepted` and stays, so the person still joins |
 | `POST /v1/organizations/{org_id}/admin_portal` | `{intent}` (`sso`, `dsync` or `domain_verification`): a WorkOS Admin Portal link for an `org_owner` or `org_admin`, valid five minutes, never stored |
 | `POST /v1/webhooks/workos` | WorkOS events, signed with `WORKOS_WEBHOOK_SECRET`; no bearer token (see below) |
+| `POST /v1/telemetry:ingest` | `{schema: 1, events}`: a managed person's agent telemetry, from a registered device. See "Agent telemetry store" |
+| `GET /v1/organizations/{org_id}/telemetry/{access,overview,people,people/{person_id},sessions,sessions/{session_id},sessions/{session_id}/events,teams,repositories,team-usage,team-usage/{team_id},repository-usage,repository-usage/{owner}/{name}}` | What the organization's telemetry adds up to, and one session's timeline, as far as the caller's role allows. See "Agent telemetry store" |
+| `GET /v1/organizations/{org_id}/telemetry/{sessions/{session_id}/text,search}` | One event's prompt or transcript text, and prompt search. Each answer is an audit row. See "Agent telemetry store" |
 
 Limits: `collection` matches `^[a-z][a-z0-9_]{1,31}$`, `payload` at most 64 KB
 of JSON, at most 100 changes per push and 500 records per pull, `scope_key` is
@@ -152,8 +160,9 @@ An organization's policy governs the owners inside it: its org owner, its
 teams, and the own owner of each person it manages. A guest's own owner sits
 outside the organization and is never governed. Stored in
 `organizations.policy` beside internal keys (`pending_invites`,
-`team_share_approval`) that are never returned or overwritten through it.
-Missing keys read as their defaults, which allow everything.
+`team_share_approval`, `team_telemetry_level`) that are never returned or
+overwritten through it. Missing keys read as their defaults, which allow every
+sync and record no agent telemetry.
 
 | Key | Values | Default |
 | --- | --- | --- |
@@ -161,11 +170,37 @@ Missing keys read as their defaults, which allow everything.
 | `about_me_memory` | `allowed` or `off`: `off` keeps `memory` out of a managed person's own owner | `allowed` |
 | `personal_sync` | `allowed` or `off`: `off` keeps everything out of a managed person's own owner | `allowed` |
 | `share_needs_team_admin` | Sharing into a team needs its team admin, for teams without their own `share_requires_approval` | `false` |
+| `telemetry_level` | How much of a managed person's agent work is recorded: `0` Off, `1` Usage, `2` Activity, `3` Prompts, `4` Transcripts. Each level records everything below it | `0` |
+| `telemetry_scope` | `{repositories}`: `owner/name` globs (`acme/*`, at most 50, saved lowercased) that levels 2 to 4 apply in, or `null` for every repository. Level 1 is never scoped, so spend is always complete. `*` stays within one side and matching ignores case | `{"repositories": null}` |
+| `telemetry_member_visibility` | `own`, `team_totals` or `org_totals`: what a member sees beyond their own usage | `own` |
+| `telemetry_content_readers` | `org_admins`, or `org_and_team_admins` to let team admins read prompts and transcripts in their own teams | `org_admins` |
+| `telemetry_retention_days` | Days recorded telemetry is kept, 30 to 730 | `180` |
+| `artifacts` | `on` or `off`: `off` stops members publishing and widening sharing; narrowing still works | `on` |
+| `artifact_audiences` | Which of `people`, `team`, `organization`, `public` members may share published pages with | `["people","team","organization"]` |
+| `artifact_people_outside_org` | Members may invite email addresses outside the organization | `false` |
+| `artifact_agent_publish` | `off`, `ask`, `always_ask` or `allowed`: whether agents may publish pages (enforced from A6) | `ask` |
+| `artifact_agent_comments` | `off`, `owner_approve` or `page_only`: agent comments on shared pages (enforced from A8) | `owner_approve` |
+
+A stored value that is not valid reads as its default, except a damaged
+`telemetry_scope`, which reads as `[]` (no repository) so it never widens what
+is recorded, and damaged artifact keys, which read as their narrowest (`off`,
+`[]`, `false`). Changing any artifact key bumps `organizations.policy_epoch`.
+
+**Agent telemetry for one person** is the organization's `telemetry_level`,
+lowered by the ceiling of each team they are in and each team those sit in. A
+team's ceiling is its `telemetry_level` (`0` to `4`, or `null` to follow the
+organization) on `POST` and `PATCH /v1/organizations/{org_id}/teams/...`: org
+owner or org admin only (a team admin `403 role_required`), never above the
+organization's level (`400 team_level_above_org`), allowed on a directory team
+too, and dropped with the team. A person the organization does not manage (a
+guest) is never recorded. `/v1/me` puts the caller's result on each `org`
+owner as `telemetry: {level, repositories}`; teams list their own ceiling as
+`telemetry_level`.
 
 | Route | Does |
 | --- | --- |
 | `GET /v1/organizations/{org_id}/policy` | `{policy}` with `version: 1` and every key, for any member; anyone else 404. `/v1/me` also lists it on each `org` owner |
-| `PATCH /v1/organizations/{org_id}/policy` | Any subset of the keys, org owner or org admin only (another member `403 role_required`). A change writes one `policy.update` row with the policy before and after; an unchanged write writes none |
+| `PATCH /v1/organizations/{org_id}/policy` | Any subset of the keys, org owner or org admin only (another member `403 role_required`). A change to the sync keys writes one `policy.update` row and a change to the telemetry keys one `policy.telemetry_changed` row, each with only its own keys before and after; an unchanged write writes none |
 | `POST /v1/organizations/{org_id}/policy/remove_records` | Org owner or org admin. Tombstones the live records the current policy forbids in every governed owner (new `rev` and `seq` each, so devices drop them), answers `{removed: {collection: count}}`, and writes one `policy.remove_records` row |
 
 A push change the policy keeps out of an owner is answered `refused` with
@@ -210,10 +245,10 @@ fails when code writes one that is not here):
 
 | Action | Written when |
 | --- | --- |
-| `organization.create` | An organization is created |
+| `organization.create`, `organization.rename` | An organization is created or renamed |
 | `team.create`, `team.rename`, `team.update`, `team.delete`, `team.archive` | A team is made, renamed, has its sharing rule changed, is deleted, or its directory group is deleted |
 | `membership.add`, `membership.remove`, `membership.role_change`, `membership.leave` | Someone joins, is removed, changes role, or leaves |
-| `invitation.create` | Someone is invited |
+| `invitation.create`, `invitation.resend`, `invitation.revoke` | Someone is invited, an invitation is sent again, or one is cancelled |
 | `records.push`, `record.share` | Records change in an owner inside an organization, or a personal record is shared with a team |
 | `record.lock`, `record.unlock` | An organization rule is locked or unlocked |
 | `device.revoke`, `owner.delete` | A managed person is offboarded: their devices and own cloud copy |
@@ -221,7 +256,291 @@ fails when code writes one that is not here):
 | `directory.event` | A WorkOS event was applied (one per event id) |
 | `admin_portal.link` | An admin opened a WorkOS Admin Portal link |
 | `policy.update`, `policy.remove_records` | The organization's policy changed, or an admin removed records it forbids |
+| `policy.telemetry_changed` | The organization's agent telemetry keys, or one team's ceiling (`team_owner_id`), changed; before and after |
 | `audit.export` | Someone exported the log |
+| `artifact.create`, `artifact.publish` | A page became an artifact, or a new version became current |
+| `artifact.version_restore`, `artifact.version_delete` | An older version was made current again, or a historical version was deleted |
+| `artifact.share`, `artifact.unshare`, `artifact.role_change` | A grant was added, removed, or changed role; before and after |
+| `artifact.invite_create`, `artifact.invite_accept`, `artifact.invite_revoke` | An outside email was invited to one artifact, accepted, or had its invite cancelled |
+| `artifact.link_create`, `artifact.link_reset`, `artifact.link_disable` | The public link was turned on, given a new token, or turned off |
+| `artifact.unpublish`, `artifact.delete`, `artifact.expire` | An artifact's link was taken down, the artifact was deleted, or retention expired it |
+| `artifact.takedown`, `artifact.takedown_clear` | An organization admin took an artifact down with a reason, or cleared it |
+| `artifact.access_request`, `artifact.access_deny` | A colleague asked the owner for access, or the owner denied it (approving writes `artifact.share`) |
+| `artifact.transfer` | Offboarding moved a managed person's shared artifact to a team or the organization |
+| `artifact.token_mint`, `artifact.token_revoke` | A scoped page token for a cloud agent was minted or revoked |
+| `artifact.report` | Someone reported a public artifact |
+| `seat.create`, `seat.end`, `seat.change` | An admin opened, ended or changed a seat in the seat ledger; the seat's person, harness, plan, price and dates (a change holds the ended seat and its successor) |
+| `seat.import` | An admin imported a seat CSV; the count and the new seat ids |
+| `telemetry.content_viewed` | Someone opened the text of one agent event (a prompt, reply or tool output); the target is the person whose work it is, the detail the session, event and kind |
+| `telemetry.content_searched` | Someone searched prompt text; the words, how many prompts matched, and the days searched |
+
+## Artifacts (shared pages)
+
+Slices A1 (sync), A2 (publish and versions) and A3 (sharing) are live; the
+web viewer is not, so invite and public links resolve only once A4 ships. The
+design, decisions, role matrix and every route are in
+[`docs/artifacts.md`](../docs/artifacts.md#cloud-routes-added-by-a3).
+
+Page rooms sync Yjs updates per page and compact into R2 snapshots under
+`pages/<page_id>/`. Images are presigned R2 PUTs checked at `:commit`.
+Versions are canonical JSON bundles at
+`artifacts/<artifact_id>/versions/<sha256>.json`.
+
+Prerequisites per environment:
+
+- The R2 bucket `bridge-pages-<env>` (`PAGES_BUCKET`, named again in
+  `PAGES_BUCKET_NAME` for presigning). **Create `bridge-pages-production`
+  before the first production deploy**; staging's bucket exists.
+- `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` as secrets for
+  image upload. Unset, presign answers `503 assets_unavailable`: text still
+  syncs and publishes, images stay on the Mac that made them.
+- `PAGES_ORIGIN` names the public pages host that artifact URLs point at.
+- `ARTIFACT_TOKEN_KEY` (and `ARTIFACT_TOKEN_KEY_PREV` while rotating), a
+  base64 32-byte AES key, as a secret. It seals public link tokens so the
+  owner can copy them again; invite tokens are stored only hashed. Unset,
+  creating or resetting a link answers `503 artifacts_unavailable`.
+
+`migrations/0002_artifacts.sql` adds the directory rows (`cloud_pages`,
+`artifacts`, `artifact_grants`, `artifact_email_invites`,
+`artifact_access_requests`, `owner_assets`, `artifact_assets`,
+`owner_quotas`, `owner_usage`, `r2_gc_queue`, `artifact_reports`) and two
+revocation counters, `organizations.policy_epoch` and `persons.authz_epoch`.
+D1 never holds page content. `src/page-room.ts` (`PageRoom`, one per shared
+page) and `src/owner-catalog.ts` (`OwnerCatalog`, one change feed per owner)
+export their pinned `SCHEMA` and are bound by the wrangler `v4` migration. `src/artifact-ids.ts` makes and checks the prefixed ids.
+`migrations/0003_artifact_sharing.sql` adds `persons.verified_email` and the
+indexes the share rate limits read. `src/artifact-share.ts` holds the sharing
+routes (the all-or-nothing `POST /v1/artifacts/:id/share`, grants, invites,
+links, access requests).
+
+## Agent telemetry store
+
+Each organization's agent telemetry (#1424) lives in its own SQLite-backed
+Durable Object, `OrgTelemetry` (binding `ORG_TELEMETRY`, `idFromName(org_id)`,
+`src/org-telemetry.ts`). No query, job or agent reaches two organizations
+through one object, and deleting an organization's telemetry is deleting one
+object and one R2 prefix. It is one-way: nothing in it is ever synced back to
+a device, and it is never an owner's records.
+
+**Ingest.** `POST /v1/telemetry:ingest` takes `{schema: 1, events}`: 1 to 500
+events of event contract v1, at most 1 MiB, from a registered device. The
+person comes from the token, the organization (`persons.managed_org_id`, which
+they must still be a member of), their teams and the teams those sit in from
+the directory, and the device from `x-bridge-device`; `person_id`, `org_id`
+and unknown keys in an event are not stored. Every field above the person's
+effective level, or outside the repository scope at Activity and above, is
+dropped before the store sees it: tool, approval and pull request details
+need Activity, a prompt's text needs Prompts, a reply's or tool output's text
+needs Transcripts. The event itself always stays. Times must be real
+calendar moments (no `2026-02-31`, no hour `24`), ids and repository sides
+are never `.` or `..`, every count is a whole number up to 10^12, and short
+text fields are printable and not blank.
+
+| Answer | When |
+| --- | --- |
+| `202 {accepted, duplicates, dropped_fields}` | Stored. An `event_id` already stored is a duplicate whatever its body, and changes nothing |
+| `400 bad_request` | The batch is out of shape; `detail` names the first field. Or more than 64 texts over 2 KB survived the filter: split the batch. Nothing is stored |
+| `403 not_managed` | No live organization manages the caller, or they left it |
+| `409 telemetry_off` | The caller's effective level is Off: the device stops sending |
+| `503 telemetry_content_unavailable` | A body over 2 KB survived the filter and `TELEMETRY_CONTENT_KEY` is not set. Nothing is stored; the device retries later |
+
+**Store.** Tables `events`, `rollup_daily`, `rollup_team_daily`,
+`rollup_hourly`, `rollup_hourly_presence`, `rollup_tool_daily`,
+`rollup_quota_daily`, `quota_cap_hits`, `quota_latest` and `sessions`
+(`SCHEMA`, additive only, pinned by a test), and `seats`, the seat ledger (below). `rollup_hourly` (#1429) and the
+three tables the People screens read (#1430: tool calls per day, the highest
+plan reading per day and window, and each 5-hour window that ran out) came
+later: a store from before them adds its events up into them once, in one
+transaction, when it next starts. Rollups move in the same transaction as the events
+they come from and always equal a recount of `events`. A sum nobody reported
+stays `null` (unknown), never `0`. Reads add up with `TOTAL()`, so a sum past
+the 64-bit integer range reads as a large number instead of failing. A tool
+call counts in a session only when its details survived the filter.
+
+**Long bodies.** Text over 2 KB goes to R2 (`TELEMETRY_CONTENT`) at
+`org/<org_id>/<yyyy-mm>/<event_id>`, encrypted with AES-256-GCM under the
+organization's own data key, with the object key as additional data. The data
+key is stored in the organization's object, wrapped by the Worker secret
+`TELEMETRY_CONTENT_KEY`, so deleting it leaves every body of that organization
+unreadable before the objects are gone; reading never makes a new key, and a
+missing or wrong secret reads as no text. A batch writes at most 8 bodies at
+a time. Only `sessions/{session_id}/text` and `search` return text, and each
+answer writes its audit row before the text leaves.
+
+Prompt text is also indexed for search in the organization's object
+(`events_fts`, FTS5), in the same transaction that stores the prompt. Long
+prompts are indexed as well, so their words live in the object as well as in
+R2; deleting an organization's telemetry (#1436) deletes the index with the
+object. Prompts stored before the index existed are indexed at the first
+search.
+
+**Reads.** `GET /v1/organizations/{org_id}/telemetry/...` returns aggregates
+to a registered device, never a range of events; the one exception is one
+session's timeline, a page at a time. `from` and `to` are inclusive UTC
+days (`YYYY-MM-DD` from 1970-01-01; by default the 30 days ending today; at
+most 366). Person and session ids in the path are percent-decoded. Lists take `limit` (1 to 200,
+default 50) and the opaque `cursor` from the previous page's `next_cursor`.
+People, teams and repositories are listed by id or name, never ranked. A
+session id two people hold needs `?person_id=`.
+
+**Who reads what** (#1428) is one function, `telemetryAccess`, applied in
+each store query, never after:
+
+| Caller | Sees | Content |
+| --- | --- | --- |
+| Org owner or org admin | The whole organization | Yes |
+| Team admin | People in their teams and every team inside them, and themselves; those teams | When `telemetry_content_readers` is `org_and_team_admins` |
+| Member the organization manages | Themselves. `overview` adds up their own teams' people (`team_totals`) or the organization (`org_totals`); `teams` lists their own teams unless visibility is `own` | Their own |
+| Guest, another organization's person | Nothing: 404, as for an unknown organization | |
+
+Someone out of the caller's scope is a 404 on `people/{person_id}` and is left
+out of every list. `has_text` is absent from a session row whose content the
+caller may not read, and from every row below Prompts. Lowering the level
+hides stored text from every read without deleting it. Team membership is today's directory, so a team admin sees
+the history of whoever is in their teams now. When a directory read fails, the
+caller sees only themselves once eligible, otherwise nothing.
+
+| Path | Returns |
+| --- | --- |
+| `access` | The caller's `scope` (`"org"`, `{ "teams": [...] }` or `"self"`), `content`, `totals`, `self_id` and the organization's `level`, for the console's nav |
+| `overview` | The Overview screen's numbers (#1429), below |
+| `people` | The People list (#1430), below |
+| `people/{person_id}` | That person's `totals`, `by_day`, `by_harness`, latest plan reading per harness and window (`quota`), and the person page's `level`, `kpis`, `trend` (per day and harness), `models`, `tools` (calls, failures and timed duration per kind, server and name; empty below Activity) and `pressure` (7-day peak per day, 5-hour windows that ran out, `null` when no reading arrived) |
+| `sessions` | Sessions started in the range (#1432). Narrow with `person_id`, `team` (that team and every team inside it, within the caller's scope), `harness`, `repo` (`owner/name`, any case), `called_model=1` (sessions with a turn) and `text=1` (sessions with text the caller may read). `sort` is `started` (default), `cost` or `duration`, always largest first; an unknown cost or a session that never ended sorts last. Each row has the person's `name`, `email`, `teams` and `duration_ms` (null until it ends) |
+| `sessions/{session_id}` | One session's counts, its person and the organization's `level` |
+| `sessions/{session_id}/events` | The session's timeline (#1432), in time order: `limit` 1 to 1000 (default 500) and `cursor`. What it holds follows the organization's level now: session and turn events at Usage; tool, approval and pull request events from Activity; `prompt` from Prompts and `reply` and `tool.io` at Transcripts, only to a caller who may read that person's content (`content`). A text event says `has_text`; the text itself is never here |
+| `sessions/{session_id}/text?event_id=` | One event's text, `Cache-Control: no-store`. A 404 unless the caller may read the person's content and the level allows the kind now (prompt 3, reply and tool output 4). Writes one `telemetry.content_viewed` row first |
+| `search?q=` | Prompts whose text has every word of `q` (1 to 200 characters; each word is quoted, so FTS syntax is only text), newest first, `from`/`to`/`limit`/`cursor` as for lists, `Cache-Control: no-store`. A 404 below Prompts. Searches only people whose content the caller may read; each query, every page included, writes one `telemetry.content_searched` row. Each result has the event, session, person and a `snippet` as `[{text, match}]` |
+| `teams` | One row per team; a team counts everyone in it and in the teams inside it |
+| `repositories` | One row per repository; work with no repository is `repo: null` |
+| `team-usage`, `team-usage/{team_id}` | Team usage (#1433), below. Org owners, org admins and team admins only; a 404 for anyone else |
+| `repository-usage`, `repository-usage/{owner}/{name}` | Repositories (#1433), below. Same callers |
+
+**`overview`** takes `from`, `to`, `team` (that team and every team inside
+it, by today's directory), `harness` and `tz` (an IANA zone for the heatmap,
+default UTC) and returns:
+
+| Field | What |
+| --- | --- |
+| `level` | The organization's capture level, so an empty page can say why |
+| `totals`, `by_day`, `by_harness`, `by_billing_mode`, `people_reporting` | As before, under the filters |
+| `kpis` | `active_people` (a session in the range), `sessions`, `tokens`, `billed_microusd`, `api_equivalent_microusd`, `unpriced_turns` |
+| `trend` | Per UTC day and harness: `sessions`, `tokens`, `billed_microusd`, `api_equivalent_microusd` |
+| `heatmap` | Cells by weekday (Monday 0) and hour in `tz` with `sessions`, `active_minutes`, `tokens`, and the top three people of each (`top`) for callers who see names. A UTC hour lands on the local hour its first minute falls in |
+| `pressure` | People whose 7-day plan window peaked at 90% or more, or whose 5-hour window ran out, in the range; `not_measured` lists harnesses with usage and no plan reading ever |
+| `coverage` | Managed people, `signed_in` (a device not revoked), `reporting` (data in the 14 days up to `to`), `never_reported`, and each person's flags |
+| `top` | Ten people, teams, repositories and models for each of `sessions`, `tokens`, `billed`, `api_equivalent` |
+| `names` | `people` (name, email) and `teams` (name) for every id above |
+
+**`people`** takes `from`, `to`, `team`, `limit`, `cursor`, `sort` and
+`dir`. It lists every person the organization manages in the caller's scope,
+whether or not they sent anything, with `name`, `email`, direct `teams`,
+`signed_in`, `status`, `active_days`, `sessions` (only those that called a
+model), `turns`, `top_model` and `by_harness` (tokens, billed,
+API-equivalent, turns per billing mode, `peak_7d`, `five_hour_hits`).
+`harnesses` says which harnesses appear anywhere in the list and whether any
+row has API-key or subscription turns on them, so the console draws the same
+columns on every page. `status` reads the 14 days up to `to`: `active` (a
+session that called a model), `quiet` (data, but no such session),
+`not_reporting` (nothing) or `never_reported`. `sort` is `active_days`
+(default), `name`, `status`, `sessions`, `top_model`, or
+`tokens|billed|api_equivalent|peak_7d|five_hour_hits:<harness>`; a figure nobody measured
+sorts last and ties go by name. The cursor is an offset tied to its sort.
+
+**`team-usage`** takes `from`, `to`, `attribution`, `limit` and `cursor`.
+`attribution` is `recorded` (default: work counts for the teams the person
+was in when it arrived, kept in `rollup_team_person_daily`) or `current`
+(work counts for today's teams, for planning a reorg). Each team in the
+caller's scope, parents before their children, has `name`, `parent_id`,
+`members_now`, `people` (with usage), `active_people`, `sessions`, `turns`,
+`tokens`, `billed_microusd`, `api_equivalent_microusd`, `harnesses`,
+`pressure` (people whose 7-day peak reached 90% or who hit a 5-hour limit)
+and `not_reporting` (managed members today with nothing in the 14 days up
+to `to`). A parent counts its own and its child teams' people once each; a
+person in two teams counts fully in each. For org owners and admins each
+row adds `seats_microusd` (today's members' seats over the range, never
+added to billed) and `organization` holds the whole organization once.
+
+**`team-usage/{team_id}`** takes the same keys and returns the team (`id`,
+`name`, `parent` when in scope), `figures`, `children`, `trend` (per day and
+harness), top `repositories`, and a page of `members`: people the caller may
+name who are counted or in the team today, with `member_now`, figures,
+`active_days`, `peak_7d` and `five_hour_hits`. `unlisted` counts people in
+the figures whom a team admin may no longer name. A team out of scope is a
+404.
+
+**`repository-usage`** takes `from`, `to`, `sort` (`tokens` default,
+`sessions`, `people`, `billed`, `api_equivalent`, `name`), `limit` and
+`cursor`. Each repository the caller's people worked in has `people`,
+`sessions`, `turns`, `unpriced_turns`, `tokens`, `billed_microusd`,
+`api_equivalent_microusd`, `top_harness` and `top_model`; from Activity it
+adds `tool_calls`, `tool_failures` and `prs` (distinct linked pull
+requests). Work with no repository is left out. **`repository-usage/{owner}/{name}`**
+(any case) returns `figures` (zeros when nobody in scope worked there),
+`harnesses`, `trend` and a page of `people`. A path that is not
+`owner/name` is a 404.
+
+**Billed** is API-key turns: per day, person, harness, model and repository,
+the provider's reported cost when a turn reported one, else the list-price
+estimate. **API-equivalent** is subscription turns the same way, estimate
+first: what that usage would cost on an API key, not money spent. The two
+are never added together. The seat ledger (#1431) adds plan prices to billed
+when it lands. A member with `team_totals` or `org_totals` gets `totals`,
+`kpis`, `trend` and the heatmap's cells; `pressure`, `top` and `coverage` are
+`null` and `names` is empty.
+
+**Size.** A SQLite-backed Durable Object holds at most 10 GB on Workers Paid
+(1 GB on Free); past it, writes fail with `SQLITE_FULL` and reads keep
+working ([limits](https://developers.cloudflare.com/durable-objects/platform/limits/)).
+A busy Usage-level mix of turns and active minutes measures about 455 bytes
+per event with every rollup and index (a test keeps it under 1 KiB). A heavy
+person sends about 700 events a day (200 turns, 400 active minutes, tools),
+about 320 KB, so one object holds about 31,000 person-days: about 175 such
+people at the default 180-day retention, or about 43 at 730 days. An
+organization larger than that needs the store sharded by year
+(`idFromName(org_id + ":" + yyyy)`) and read by fanning in, or active minutes
+kept in `rollup_hourly_presence` only. Decide with real numbers from staging.
+
+**Before an environment's first deploy with this store** (once, by someone
+with the Cloudflare account):
+
+```bash
+npx wrangler r2 bucket create bridge-telemetry-staging      # and bridge-telemetry-production
+openssl rand -base64 32 | npx wrangler secret put TELEMETRY_CONTENT_KEY --env staging
+```
+
+The secret is 32 random bytes in base64. Changing it makes every existing data
+key, and so every stored body, unreadable.
+
+### Seat ledger
+
+Every paid agent seat in the organization (#1431): one row per person per
+harness with plan, monthly price and who pays. It lives in the organization's
+telemetry store (`seats`). A seat is never deleted: ending one sets
+`ended_on`, the first day without it, so a seat is open on the days
+`started_on <= day < ended_on`. At most one seat per person and harness is open
+(a partial unique index), so a second one is `409 seat_open`. A change ends the
+open seat on a day and opens its successor from that day, in one transaction.
+
+Plans per harness are in `src/plans.ts`. Claude: `pro`, `max5x`, `max20x`,
+`team_standard`, `team_premium`, `enterprise`. Codex: `chatgpt_plus`,
+`chatgpt_pro`, `chatgpt_business`, `chatgpt_enterprise`. Every harness also
+takes `other` with a `plan_label`. Billing sources: `org_admin_plan`,
+`company_card`, `reimbursed`, `personal`, `other`. Prices are entered, not
+built in: list prices change.
+
+Only the org owner and org admins reach these; anyone else gets 404. Every
+write is an audit row.
+
+| Route | Does |
+| --- | --- |
+| `GET /v1/organizations/{org_id}/seats?status=open\|ended\|all&limit=&cursor=` | One page, newest start first, with each seat's person, `last_seen` and `flag` (open seats: `unconfirmed` when that person never used the harness, `stale` when not in the last 14 days). `summary` covers every open seat: `open`, `monthly_microusd`, `stale`, `unconfirmed` |
+| `POST /v1/organizations/{org_id}/seats` | Opens a seat for a member: `person_id`, `harness`, `plan`, `plan_label`, `monthly_microusd` (0 to $10,000), `billing_source`, and optional `payment_ref`, `started_on` (default today), `approved_by`, `note` |
+| `POST /v1/organizations/{org_id}/seats/{seat_id}:end` | `{ "ended_on"?: day }`, default today. An ended seat is `409 seat_ended` |
+| `POST /v1/organizations/{org_id}/seats/{seat_id}:change` | `{ "on"?: day, plan, plan_label, monthly_microusd, billing_source, ... }`: ends the seat on `on` and opens its successor |
+| `POST /v1/organizations/{org_id}/seats:import[?dry_run=1]` | A `text/csv` body with the header `email,harness,plan,monthly_usd,billing_source,payment_ref,started_on,approved_by,note` (an other plan is `other:Label`). Every row is checked. `dry_run=1` returns every row with its `errors`. Without it, one bad row is `400 invalid_rows` naming every bad row, and nothing is stored; a clean file opens every seat at once. At most 2,000 rows and 1 MB |
+| `GET /v1/organizations/{org_id}/seats/detected` | Members whose latest plan reading names a plan and who have no open seat for that harness, with the plan it suggests and the price of the organization's latest seat on that plan |
+| `GET /v1/organizations/{org_id}/seats/cost?from=&to=` | What seats cost over the range: each open day costs the monthly price over the days in its month, so a whole month costs the monthly price. In total, per harness, and per person and harness. An open seat counts up to today |
 
 ## Enterprise sign-in
 

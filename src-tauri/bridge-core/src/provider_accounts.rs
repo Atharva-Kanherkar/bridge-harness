@@ -24,6 +24,7 @@
 use crate::BridgeError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
@@ -120,7 +121,7 @@ pub struct AccountDriver {
 
 /// Every agent that takes accounts. Adding one is an entry here plus an
 /// [`apply_account`] call in its adapter.
-pub const DRIVERS: [AccountDriver; 4] = [
+pub const DRIVERS: [AccountDriver; 6] = [
     AccountDriver {
         harness: "claude",
         label: "Claude Code",
@@ -153,6 +154,18 @@ pub const DRIVERS: [AccountDriver; 4] = [
         login: AccountLogin::ApiKey { variable: "CURSOR_API_KEY" },
         overrides: &["CURSOR_API_KEY", "CURSOR_AUTH_TOKEN"],
     },
+    AccountDriver {
+        harness: "pi",
+        label: "Pi",
+        login: AccountLogin::Folder { variable: "PI_CODING_AGENT_DIR", default: ".pi/agent", layout: FolderLayout::Direct },
+        overrides: &[],
+    },
+    AccountDriver {
+        harness: "grok",
+        label: "Grok",
+        login: AccountLogin::ApiKey { variable: "XAI_API_KEY" },
+        overrides: &["XAI_API_KEY", "GROK_API_KEY"],
+    },
 ];
 
 pub fn driver(harness: &str) -> Option<&'static AccountDriver> {
@@ -183,15 +196,28 @@ pub fn normalize_choice(harness: &str, account: Option<&str>) -> Option<String> 
 
 /// The validated accounts in a harness's advanced configuration.
 pub fn accounts(harness: &str, advanced: &Value) -> Result<Vec<ProviderAccount>, BridgeError> {
-    let Some(raw) = advanced.get("accounts") else {
+    let Some(raw) = advanced.get("accounts").filter(|raw| !raw.is_null()) else {
         return Ok(Vec::new());
     };
-    if raw.is_null() {
+    let driver = driver(harness).ok_or_else(|| invalid(format!("{harness} does not support extra accounts")))?;
+    parse_accounts(harness, driver.label, driver.login, raw)
+}
+
+/// The validated API-key accounts for an installed registry ACP agent that
+/// authenticates through an environment variable.
+pub fn accounts_with_env_var(harness: &str, label: &str, advanced: &Value) -> Result<Vec<ProviderAccount>, BridgeError> {
+    let Some(raw) = advanced.get("accounts").filter(|raw| !raw.is_null()) else {
         return Ok(Vec::new());
-    }
-    if !supports_accounts(harness) {
-        return Err(invalid(format!("{harness} does not support extra accounts")));
-    }
+    };
+    parse_accounts(harness, label, AccountLogin::ApiKey { variable: "" }, raw)
+}
+
+fn parse_accounts(
+    harness: &str,
+    label: &str,
+    login: AccountLogin,
+    raw: &Value,
+) -> Result<Vec<ProviderAccount>, BridgeError> {
     let mut parsed: Vec<ProviderAccount> = serde_json::from_value(raw.clone())
         .map_err(|error| invalid(format!("invalid accounts: {error}")))?;
     let mut seen = BTreeSet::new();
@@ -200,7 +226,7 @@ pub fn accounts(harness: &str, advanced: &Value) -> Result<Vec<ProviderAccount>,
         account.label = account.label.trim().to_owned();
         account.home_path = account.home_path.trim().to_owned();
         account.shadow_home_path = account.shadow_home_path.trim().to_owned();
-        validate(harness, account)?;
+        validate_with_login(harness, label, login, account)?;
         if !seen.insert(account.id.clone()) {
             return Err(invalid(format!("account id {} is used twice", account.id)));
         }
@@ -210,18 +236,36 @@ pub fn accounts(harness: &str, advanced: &Value) -> Result<Vec<ProviderAccount>,
 
 /// The account a chat is bound to, or a message the user can act on.
 pub fn find(harness: &str, advanced: &Value, id: &str) -> Result<ProviderAccount, BridgeError> {
-    accounts(harness, advanced)?
+    find_in(accounts(harness, advanced)?, harness_label(harness), id)
+}
+
+/// [`find`] for an installed registry ACP agent using environment-variable auth.
+pub fn find_with_env_var(
+    harness: &str,
+    label: &str,
+    advanced: &Value,
+    id: &str,
+) -> Result<ProviderAccount, BridgeError> {
+    find_in(accounts_with_env_var(harness, label, advanced)?, label, id)
+}
+
+fn find_in(accounts: Vec<ProviderAccount>, label: &str, id: &str) -> Result<ProviderAccount, BridgeError> {
+    accounts
         .into_iter()
         .find(|account| account.id == id)
         .ok_or_else(|| {
             invalid(format!(
-                "The {} account \"{id}\" is no longer in Settings. Choose another account for this chat.",
-                harness_label(harness)
+                "The {label} account \"{id}\" is no longer in Settings. Choose another account for this chat."
             ))
         })
 }
 
-fn validate(harness: &str, account: &ProviderAccount) -> Result<(), BridgeError> {
+fn validate_with_login(
+    harness: &str,
+    label: &str,
+    login: AccountLogin,
+    account: &ProviderAccount,
+) -> Result<(), BridgeError> {
     let id = account.id.as_str();
     let mut chars = id.chars();
     let well_formed = chars.next().is_some_and(|first| first.is_ascii_alphabetic())
@@ -244,8 +288,7 @@ fn validate(harness: &str, account: &ProviderAccount) -> Result<(), BridgeError>
             )));
         }
     }
-    let driver = driver(harness).ok_or_else(|| invalid(format!("{harness} does not support extra accounts")))?;
-    match driver.login {
+    match login {
         AccountLogin::Folder { layout: FolderLayout::CodexShadow, variable, .. } => {
             if account.home_path.is_empty() && account.shadow_home_path.is_empty() {
                 return Err(invalid(format!("account {id} needs a {variable} folder")));
@@ -257,16 +300,14 @@ fn validate(harness: &str, account: &ProviderAccount) -> Result<(), BridgeError>
             }
             if !account.shadow_home_path.is_empty() {
                 return Err(invalid(format!(
-                    "account {id}: {} has no shared-home arrangement; remove shadowHomePath",
-                    driver.label
+                    "account {id}: {label} has no shared-home arrangement; remove shadowHomePath"
                 )));
             }
         }
         AccountLogin::ApiKey { .. } => {
             if !account.home_path.is_empty() || !account.shadow_home_path.is_empty() {
                 return Err(invalid(format!(
-                    "account {id}: {} accounts sign in with an API key, not a folder",
-                    driver.label
+                    "account {id}: {label} accounts sign in with an API key, not a folder"
                 )));
             }
         }
@@ -416,28 +457,28 @@ pub fn continuation_key(
 /// variables it sets and the inherited ones it removes. A value may be an API
 /// key, so `Debug` names the variables and never shows a value.
 pub struct AccountLaunch {
-    harness: &'static str,
-    set: Vec<(&'static str, Zeroizing<String>)>,
-    removed: &'static [&'static str],
+    harness: Cow<'static, str>,
+    set: Vec<(Cow<'static, str>, Zeroizing<String>)>,
+    removed: Vec<Cow<'static, str>>,
 }
 
 impl AccountLaunch {
     pub fn harness(&self) -> &str {
-        self.harness
+        self.harness.as_ref()
     }
 
     /// Variables the launch sets, with their values.
-    pub fn set(&self) -> impl Iterator<Item = (&'static str, &str)> + '_ {
-        self.set.iter().map(|(name, value)| (*name, value.as_str()))
+    pub fn set(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
+        self.set.iter().map(|(name, value)| (name.as_ref(), value.as_str()))
     }
 
     /// Inherited variables the launch removes.
-    pub fn removed(&self) -> &'static [&'static str] {
-        self.removed
+    pub fn removed(&self) -> impl Iterator<Item = &str> + '_ {
+        self.removed.iter().map(Cow::as_ref)
     }
 
     pub fn value(&self, variable: &str) -> Option<&str> {
-        self.set.iter().find(|(name, _)| *name == variable).map(|(_, value)| value.as_str())
+        self.set.iter().find(|(name, _)| name.as_ref() == variable).map(|(_, value)| value.as_str())
     }
 }
 
@@ -445,7 +486,7 @@ impl std::fmt::Debug for AccountLaunch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AccountLaunch")
             .field("harness", &self.harness)
-            .field("set", &self.set.iter().map(|(name, _)| *name).collect::<Vec<_>>())
+            .field("set", &self.set.iter().map(|(name, _)| name.as_ref()).collect::<Vec<_>>())
             .field("removed", &self.removed)
             .finish()
     }
@@ -460,7 +501,7 @@ pub fn prepare_launch(
     host: &HostHomes,
 ) -> Result<AccountLaunch, BridgeError> {
     let driver = driver(harness).ok_or_else(|| invalid(format!("{harness} does not support extra accounts")))?;
-    let value = match driver.login {
+    let (variable, value) = match driver.login {
         AccountLogin::Folder { layout: FolderLayout::CodexShadow, variable, .. } => {
             let layout = codex_home_layout(Some(account), host);
             materialize_codex_shadow_home(&layout)?;
@@ -483,17 +524,39 @@ pub fn prepare_launch(
         AccountLogin::Folder { variable, default, .. } => {
             (variable, Zeroizing::new(folder_home(variable, default, Some(account), host).to_string_lossy().into_owned()))
         }
-        AccountLogin::ApiKey { variable } => {
-            let key = crate::account_secrets::read(harness, &account.id)?.ok_or_else(|| {
-                invalid(format!(
-                    "The {} account \"{}\" has no API key yet. Add one in Settings, Coding agents, {}.",
-                    driver.label, account.label, driver.label
-                ))
-            })?;
-            (variable, key)
-        }
+        AccountLogin::ApiKey { variable } => (variable, read_api_key(harness, driver.label, account)?),
     };
-    Ok(AccountLaunch { harness: driver.harness, set: vec![value], removed: driver.overrides })
+    Ok(AccountLaunch {
+        harness: Cow::Borrowed(driver.harness),
+        set: vec![(Cow::Borrowed(variable), value)],
+        removed: driver.overrides.iter().copied().map(Cow::Borrowed).collect(),
+    })
+}
+
+/// Prepare an API-key launch for an installed registry ACP agent using
+/// environment-variable authentication.
+pub fn prepare_env_var_launch(
+    harness: &str,
+    label: &str,
+    variable: &str,
+    overrides: &[String],
+    account: &ProviderAccount,
+) -> Result<AccountLaunch, BridgeError> {
+    let key = read_api_key(harness, label, account)?;
+    Ok(AccountLaunch {
+        harness: Cow::Owned(harness.to_owned()),
+        set: vec![(Cow::Owned(variable.to_owned()), key)],
+        removed: overrides.iter().cloned().map(Cow::Owned).collect(),
+    })
+}
+
+fn read_api_key(harness: &str, label: &str, account: &ProviderAccount) -> Result<Zeroizing<String>, BridgeError> {
+    crate::account_secrets::read(harness, &account.id)?.ok_or_else(|| {
+        invalid(format!(
+            "The {label} account \"{}\" has no API key yet. Add one in Settings, Coding agents, {label}.",
+            account.label
+        ))
+    })
 }
 
 /// Share the own login's capability set into an account's folder. A step
@@ -565,15 +628,14 @@ pub fn apply_account(command: &mut std::process::Command, account: Option<&Accou
 /// [`apply_account`] for a launch held as a plain variable map (Cursor's
 /// agent-protocol client), which can only set: a removed variable is set
 /// empty, which every CLI here reads as unset.
-pub fn account_env(account: Option<&AccountLaunch>) -> Vec<(&'static str, String)> {
+pub fn account_env(account: Option<&AccountLaunch>) -> Vec<(String, String)> {
     let Some(account) = account else { return Vec::new() };
-    let mut env: Vec<(&'static str, String)> = account
+    let mut env: Vec<(String, String)> = account
         .removed()
-        .iter()
         .filter(|name| account.value(name).is_none())
-        .map(|name| (*name, String::new()))
+        .map(|name| (name.to_owned(), String::new()))
         .collect();
-    env.extend(account.set().map(|(name, value)| (name, value.to_owned())));
+    env.extend(account.set().map(|(name, value)| (name.to_owned(), value.to_owned())));
     env
 }
 
@@ -945,10 +1007,10 @@ mod tests {
 
     #[test]
     fn rejects_accounts_on_unsupported_harness() {
-        let error = accounts("grok", &json!({"accounts": [{"id": "a", "label": "A", "homePath": "~/.o"}]}));
+        let error = accounts("bridge", &json!({"accounts": [{"id": "a", "label": "A", "homePath": "~/.o"}]}));
         assert!(error.unwrap_err().to_string().contains("does not support extra accounts"));
         // An absent key is not an account list, for any harness.
-        assert!(accounts("grok", &json!({"visibleModels": []})).unwrap().is_empty());
+        assert!(accounts("bridge", &json!({"visibleModels": []})).unwrap().is_empty());
         assert_eq!(normalize_choice("claude", Some("claude")), None);
         assert_eq!(normalize_choice("claude", Some("  ")), None);
         assert_eq!(normalize_choice("claude", None), None);
@@ -974,7 +1036,7 @@ mod tests {
             Some("claude:home:/home/ada/.claude_personal")
         );
         assert_ne!(continuation_key("claude", None, &host), continuation_key("claude", Some(&personal), &host));
-        assert_eq!(continuation_key("grok", None, &host), None);
+        assert_eq!(continuation_key("bridge", None, &host), None);
         assert_eq!(prepare_launch("claude", &personal, &host).unwrap().value("CLAUDE_CONFIG_DIR"), Some("/home/ada/.claude_personal"));
     }
 
@@ -1136,7 +1198,7 @@ mod tests {
         assert_eq!(removed, expected, "HOME and everything else is left alone");
         assert_eq!(envs("codex", Some(home)), vec![("CODEX_HOME".into(), Some("/home/ada/.claude_personal".into()))]);
         assert!(envs("claude", None).is_empty(), "no account inherits the user's own login");
-        assert!(envs("grok", Some(home)).is_empty());
+        assert!(envs("bridge", Some(home)).is_empty());
     }
 
     #[test]
@@ -1359,14 +1421,15 @@ mod tests {
     #[test]
     fn the_driver_table_names_every_supported_agent() {
         let harnesses: Vec<_> = DRIVERS.iter().map(|driver| driver.harness).collect();
-        assert_eq!(harnesses, ["claude", "codex", "opencode", "cursor"]);
+        assert_eq!(harnesses, ["claude", "codex", "opencode", "cursor", "pi", "grok"]);
         for driver in DRIVERS {
             assert!(crate::agent_config::VALID_HARNESS_IDS.contains(&driver.harness), "{} is not a harness", driver.harness);
             assert!(supports_accounts(driver.harness));
         }
-        assert!(!supports_accounts("grok") && !supports_accounts("pi") && !supports_accounts("bridge"));
+        assert!(!supports_accounts("bridge"));
         assert!(overridden_by_account("cursor", "CURSOR_AUTH_TOKEN"));
         assert!(overridden_by_account("opencode", "OPENCODE_API_KEY"));
+        assert!(overridden_by_account("grok", "GROK_API_KEY"));
         assert!(!overridden_by_account("codex", "OPENAI_API_KEY"));
     }
 
@@ -1376,9 +1439,54 @@ mod tests {
         assert_eq!(check("opencode", json!({"id": "go", "label": "Go", "homePath": "~/.opencode_go"})).unwrap().len(), 1);
         assert!(check("opencode", json!({"id": "go", "label": "Go"})).unwrap_err().to_string().contains("XDG_DATA_HOME"));
         assert!(check("opencode", json!({"id": "go", "label": "Go", "homePath": "~/.o", "shadowHomePath": "~/.s"})).unwrap_err().to_string().contains("no shared-home"));
+        assert_eq!(check("pi", json!({"id": "work", "label": "Work", "homePath": "~/.pi_work"})).unwrap().len(), 1);
+        assert!(check("pi", json!({"id": "work", "label": "Work"})).unwrap_err().to_string().contains("PI_CODING_AGENT_DIR"));
         assert_eq!(check("cursor", json!({"id": "work", "label": "Work"})).unwrap().len(), 1);
         assert!(check("cursor", json!({"id": "work", "label": "Work", "homePath": "~/.cursor_work"})).unwrap_err().to_string().contains("API key"));
         assert!(check("cursor", json!({"id": "cursor", "label": "Mine"})).unwrap_err().to_string().contains("reserved"));
+        assert_eq!(check("grok", json!({"id": "work", "label": "Work"})).unwrap().len(), 1);
+        assert!(check("grok", json!({"id": "work", "label": "Work", "homePath": "~/.grok_work"})).unwrap_err().to_string().contains("API key"));
+    }
+
+    #[test]
+    fn pi_grok_and_env_var_accounts_prepare_isolated_launches() {
+        let h = host(Path::new("/home/ada"));
+        let pi_launch = prepare_launch("pi", &account("work", "~/.pi_work", ""), &h).unwrap();
+        assert_eq!(pi_launch.value("PI_CODING_AGENT_DIR"), Some("/home/ada/.pi_work"));
+        assert!(pi_launch.removed().collect::<Vec<_>>().is_empty());
+
+        crate::account_secrets::save("grok", "work-grok-test", "xai_secret").unwrap();
+        let grok_acct = ProviderAccount { id: "work-grok-test".into(), label: "Work".into(), home_path: String::new(), shadow_home_path: String::new() };
+        let grok_launch = prepare_launch("grok", &grok_acct, &h).unwrap();
+        assert_eq!(
+            account_env(Some(&grok_launch)),
+            vec![("GROK_API_KEY".to_owned(), String::new()), ("XAI_API_KEY".to_owned(), "xai_secret".to_owned())]
+        );
+        crate::account_secrets::delete("grok", "work-grok-test").unwrap();
+
+        let parsed = accounts_with_env_var("custom-acp", "Custom ACP", &json!({"accounts": [{"id": "team", "label": "Team"}]})).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert!(
+            accounts_with_env_var("custom-acp", "Custom ACP", &json!({"accounts": [{"id": "team", "label": "Team", "homePath": "~/.x"}]}))
+                .unwrap_err()
+                .to_string()
+                .contains("API key")
+        );
+        crate::account_secrets::save("custom-acp", "team", "acp_secret").unwrap();
+        let acp_launch = prepare_env_var_launch(
+            "custom-acp",
+            "Custom ACP",
+            "CUSTOM_KEY",
+            &["CUSTOM_KEY".into(), "ALT_KEY".into()],
+            &parsed[0],
+        )
+        .unwrap();
+        assert_eq!(acp_launch.harness(), "custom-acp");
+        assert_eq!(
+            account_env(Some(&acp_launch)),
+            vec![("ALT_KEY".to_owned(), String::new()), ("CUSTOM_KEY".to_owned(), "acp_secret".to_owned())]
+        );
+        crate::account_secrets::delete("custom-acp", "team").unwrap();
     }
 
     #[test]
@@ -1394,7 +1502,7 @@ mod tests {
         let launch = prepare_launch("opencode", &go, &host).unwrap();
         let overlay = home.path().join(".opencode_go");
         assert_eq!(launch.value("XDG_DATA_HOME"), Some(overlay.to_str().unwrap()));
-        assert_eq!(launch.removed(), ["OPENCODE_API_KEY", "OPENCODE_AUTH_CONTENT"]);
+        assert_eq!(launch.removed().collect::<Vec<_>>(), ["OPENCODE_API_KEY", "OPENCODE_AUTH_CONTENT"]);
         // The account's own OpenCode data is real and empty; never the user's.
         assert!(fs::symlink_metadata(overlay.join("opencode")).unwrap().is_dir());
         assert!(!overlay.join("opencode/opencode.db").exists());
@@ -1443,7 +1551,7 @@ mod tests {
         assert!(debug.contains("CURSOR_API_KEY") && !debug.contains("key_cursor_work"), "{debug}");
         // The plain-map form blanks an inherited auth token and sets the key once.
         let env = account_env(Some(&launch));
-        assert_eq!(env, vec![("CURSOR_AUTH_TOKEN", String::new()), ("CURSOR_API_KEY", "key_cursor_work".to_owned())]);
+        assert_eq!(env, vec![("CURSOR_AUTH_TOKEN".to_owned(), String::new()), ("CURSOR_API_KEY".to_owned(), "key_cursor_work".to_owned())]);
         // A process sees the account's key, never an inherited one.
         let mut command = std::process::Command::new("/usr/bin/env");
         command.env("CURSOR_API_KEY", "inherited").env("CURSOR_AUTH_TOKEN", "inherited-token");

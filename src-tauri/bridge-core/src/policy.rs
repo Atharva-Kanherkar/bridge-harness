@@ -689,6 +689,7 @@ impl UsageReport {
             prompt_schema_version: None,
             prefix_token_estimate: None,
             harness: None,
+            account: None,
             model: None,
             role: None,
             task_family: None,
@@ -792,6 +793,10 @@ pub fn record_provider_usage(
     } else {
         None
     };
+    let session_account = store::session_account(db, session_id)?;
+    let recorded_account = session_account.as_ref().map(|(harness, account)| {
+        crate::provider_accounts::normalize_choice(harness, account.as_deref()).unwrap_or_default()
+    });
     let pricing = usage_pricing::Pricing::load(db)?;
     let created_at = Utc::now().to_rfc3339();
     for record in records {
@@ -824,6 +829,7 @@ pub fn record_provider_usage(
             prompt_schema_version: None,
             prefix_token_estimate: None,
             harness: None,
+            account: recorded_account.clone(),
             model: None,
             role: None,
             task_family: None,
@@ -1068,6 +1074,7 @@ pub fn record_spawn_usage(
             prompt_schema_version: None,
             prefix_token_estimate: None,
             harness: None,
+            account: None,
             model: None,
             role: None,
             task_family: None,

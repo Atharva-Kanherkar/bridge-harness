@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Plus, RotateCcw, X } from "lucide-react";
+import { History, Plus, RotateCcw, X } from "lucide-react";
 import type { Terminal } from "@xterm/xterm";
 import { backendMode, bridgeApi } from "../api";
 import { friendlyError } from "../errors";
+import { useNow } from "../useNow";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MenuItem, MenuPanel, useMenuPanel } from "@/components/ui/menu-panel";
 import { RowButton } from "@/components/ui/row";
 import { Tip } from "@/components/ui/tooltip";
 import { terminalRunInput } from "../terminal/runCommand";
 import { onTerminalRun, type TerminalRun } from "../terminal/runQueue";
 import { TERMINAL_SCROLLBACK, type TerminalRecord } from "../terminal/types";
+import { nextShellOrdinal, recentlyClosed, terminalHistoryChanged, terminalTitle, useTerminalHistory } from "../terminal/history";
+import { chatListTime } from "./sidebarChats";
 import { TerminalSurface } from "./TerminalSurface";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { useLatest } from "../useLatest";
@@ -65,9 +69,11 @@ function without<K, V>(map: Map<K, V>, key: K): Map<K, V> {
   return next;
 }
 
-export function TerminalPane({ workspaceId, workspacePath, visible = true, onActivity }: {
+export function TerminalPane({ workspaceId, workspacePath, chatId, visible = true, onActivity }: {
   workspaceId?: string;
   workspacePath?: string;
+  /** The chat this dock belongs to; shells it starts remember it. */
+  chatId?: string;
   visible?: boolean;
   onActivity?: (activity: TerminalActivity) => void;
 }) {
@@ -94,6 +100,16 @@ export function TerminalPane({ workspaceId, workspacePath, visible = true, onAct
   const spokeAt = useRef(new Map<string, number>());
   const marksRef = useLatest(marks);
   const runs = useRef(Promise.resolve());
+  /** Shells this pane allocated: only they take the chat's id. */
+  const allocated = useRef(new Set<string>());
+  const chatIdRef = useLatest(chatId);
+  /** False until every stored id is known, so "+" cannot reuse one. */
+  const [ready, setReady] = useState(false);
+  const closedMenu = useMenuPanel<HTMLButtonElement>({ width: 240, height: 280 });
+  const history = useTerminalHistory(!!workspaceId);
+  const closedShells = workspaceId ? recentlyClosed(history, workspaceId) : [];
+  const now = useNow(60_000);
+  const freshRecords = new Map(history.filter(r => r.workspaceId === workspaceId).map(r => [r.terminalId, r]));
 
   const registerTerm = useCallback((terminalId: string, term: Terminal | null) => {
     if (term) {
@@ -112,10 +128,12 @@ export function TerminalPane({ workspaceId, workspacePath, visible = true, onAct
   /** Attach to the shell's PTY, starting it when it is not running. Reopening
    *  a live id returns its record; an ended one starts a fresh process. */
   const startShell = useCallback((workspace: string, terminalId: string) => {
-    const opening = bridgeApi.createTerminal({ workspaceId: workspace, terminalId, restart: true });
+    const chat = allocated.current.has(terminalId) ? chatIdRef.current : undefined;
+    const opening = bridgeApi.createTerminal({ workspaceId: workspace, terminalId, restart: true, ...(chat ? { chatId: chat } : {}) });
     opened.current.set(terminalId, opening);
     opening.then(
       record => {
+        terminalHistoryChanged();
         if (!alive.current) return;
         onRecord(record);
         setFailures(previous => without(previous, terminalId));
@@ -123,7 +141,7 @@ export function TerminalPane({ workspaceId, workspacePath, visible = true, onAct
       error => { if (alive.current) setFailures(previous => new Map(previous).set(terminalId, friendlyError(error, "The shell couldn't start."))); },
     );
     return opening;
-  }, [onRecord]);
+  }, [onRecord, chatIdRef]);
 
   const openShell = useCallback((workspace: string, terminalId: string, activate = true) => {
     const roster = rosterFor(workspace);
@@ -188,6 +206,7 @@ export function TerminalPane({ workspaceId, workspacePath, visible = true, onAct
     if (!target || marksRef.current.get(target) === "exited") {
       roster.counter += 1;
       target = `t${roster.counter}`;
+      allocated.current.add(target);
       openShell(workspace, target);
     } else if (activeRef.current !== target) {
       openShell(workspace, target);
@@ -227,8 +246,15 @@ export function TerminalPane({ workspaceId, workspacePath, visible = true, onAct
     // shell it missed is reattached by its id, not respawned. Before, the
     // pane stayed empty and took no runs, so every Run in the chat spun
     // until it timed out.
-    void bridgeApi.listTerminals(workspaceId).catch((): string[] => []).then(alive => {
+    // Live shells reattach; every stored id, closed ones included, only moves
+    // the counter, so a new shell never lands on another one's history.
+    void Promise.all([
+      bridgeApi.listTerminals(workspaceId).catch((): string[] => []),
+      bridgeApi.listTerminalHistory([workspaceId]).catch((): TerminalRecord[] => []),
+    ]).then(([alive, stored]) => {
       if (!live) return;
+      roster.counter = nextShellOrdinal(stored.map(record => record.terminalId), roster.counter) - 1;
+      setReady(true);
       for (const terminalId of alive) {
         if (!roster.ids.includes(terminalId)) roster.ids.push(terminalId);
         // Keep the counter ahead of every live id, or the next "+" would
@@ -238,6 +264,7 @@ export function TerminalPane({ workspaceId, workspacePath, visible = true, onAct
       }
       if (roster.ids.length === 0) {
         roster.counter += 1;
+        allocated.current.add(`t${roster.counter}`);
         openShell(workspaceId, `t${roster.counter}`);
         takeRuns();
         return;
@@ -287,8 +314,28 @@ export function TerminalPane({ workspaceId, workspacePath, visible = true, onAct
 
   const roster = rosterFor(workspaceId);
   // Shells opened here are numbered; one Agent Fleet started reads as its title.
-  const labelOf = (terminalId: string) => labels.get(terminalId)
-    ?? (/^t\d+$/.test(terminalId) ? terminalId.replace(/^t/, "shell ") : records.get(terminalId)?.title ?? "shell");
+  const labelOf = (terminalId: string) => {
+    const label = labels.get(terminalId);
+    if (label) return label;
+    const record = freshRecords.get(terminalId) ?? records.get(terminalId);
+    const named = record ? terminalTitle(record) : "Shell";
+    if (named !== "Shell") return named;
+    return /^t\d+$/.test(terminalId) ? terminalId.replace(/^t/, "shell ") : "shell";
+  };
+  /** A closed shell back on the strip with its saved output; it starts again
+   *  only when the person restarts it. */
+  const reopenClosed = (terminalId: string) => {
+    closedMenu.close();
+    void bridgeApi.reopenTerminal(workspaceId, terminalId).then(record => {
+      if (!alive.current) return;
+      opened.current.set(terminalId, Promise.resolve(record));
+      onRecord(record);
+      setMarks(previous => new Map(previous).set(terminalId, "exited"));
+      openShell(workspaceId, terminalId);
+      setFocusShell(terminalId);
+      terminalHistoryChanged();
+    }, error => { if (alive.current) setFailures(previous => new Map(previous).set(terminalId, friendlyError(error, "The shell couldn't reopen."))); });
+  };
   const activate = (terminalId: string) => {
     roster.active = terminalId;
     setActive(terminalId);
@@ -315,7 +362,11 @@ export function TerminalPane({ workspaceId, workspacePath, visible = true, onAct
                 aria-label={`Rename ${terminalId}`}
                 onBlur={event => {
                   const value = event.target.value.trim();
-                  if (value) { roster.labels.set(terminalId, value); setLabels(new Map(roster.labels)); }
+                  if (value && value !== labelOf(terminalId)) {
+                    roster.labels.set(terminalId, value);
+                    setLabels(new Map(roster.labels));
+                    void bridgeApi.renameTerminal(workspaceId, terminalId, value).then(record => { onRecord(record); terminalHistoryChanged(); }, () => undefined);
+                  }
                   setRenaming(undefined);
                 }}
                 onKeyDown={event => { if (event.key === "Enter") (event.target as HTMLInputElement).blur(); if (event.key === "Escape") setRenaming(undefined); }}
@@ -331,7 +382,7 @@ export function TerminalPane({ workspaceId, workspacePath, visible = true, onAct
             variant="quiet"
             size="icon-2xs"
             onClick={() => {
-              void bridgeApi.closeTerminal(workspaceId, terminalId).catch(() => undefined);
+              void bridgeApi.closeTerminal(workspaceId, terminalId).then(terminalHistoryChanged, () => undefined);
               roster.ids = roster.ids.filter(id => id !== terminalId);
               roster.labels.delete(terminalId);
               opened.current.delete(terminalId);
@@ -351,11 +402,28 @@ export function TerminalPane({ workspaceId, workspacePath, visible = true, onAct
         variant="quiet"
         size="icon-xs"
         className="ml-1"
-        onClick={() => { const terminalId = nextShellId(workspaceId); openShell(workspaceId, terminalId); setFocusShell(terminalId); }}
+        disabled={!ready}
+        onClick={() => { const terminalId = nextShellId(workspaceId); allocated.current.add(terminalId); openShell(workspaceId, terminalId); setFocusShell(terminalId); }}
         aria-label="New shell"
         tooltip="New shell"
       ><Plus size={13} strokeWidth={1.8} aria-hidden="true" /></Button>
+      {closedShells.length > 0 && <Button
+        ref={closedMenu.triggerRef}
+        variant="quiet"
+        size="icon-xs"
+        className="ml-auto"
+        onClick={() => closedMenu.toggle()}
+        aria-label="Recently closed shells"
+        aria-haspopup="menu"
+        aria-expanded={closedMenu.open}
+        tooltip="Recently closed"
+      ><History size={13} strokeWidth={1.8} aria-hidden="true" /></Button>}
     </div>
+    <MenuPanel controller={closedMenu} label="Recently closed shells">
+      {closedShells.map(record => <MenuItem key={record.terminalId} label={terminalTitle(record)}
+        trailing={<span className="text-micro text-muted-foreground">{chatListTime(Date.parse(record.closedAt ?? record.createdAt), now)}</span>}
+        onClick={() => reopenClosed(record.terminalId)} />)}
+    </MenuPanel>
     <div className="relative min-h-0 flex-1">
       {shells.map(terminalId => {
         const record = records.get(terminalId);
@@ -381,7 +449,7 @@ export function TerminalPane({ workspaceId, workspacePath, visible = true, onAct
                 </div>
               : <SkeletonRegion label="Starting shell" className="flex flex-1 flex-col gap-2 p-3"><Skeleton className="h-3 w-2/5" /><Skeleton className="h-3 w-1/4" /></SkeletonRegion>}
           {ended && <div className="flex shrink-0 items-center gap-2 border-t border-border bg-background px-2.5 py-1.5 text-caption text-muted-foreground">
-            <span className="min-w-0 flex-1 truncate">Shell ended{record?.exitCode != null ? ` · exit ${record.exitCode}` : ""}.</span>
+            <span className="min-w-0 flex-1 truncate">Shell ended{record?.exitCode != null ? ` · exit ${record.exitCode}` : ""} · history kept</span>
             <Button variant="ghost" size="2xs" onClick={() => restartShell(terminalId)}><RotateCcw aria-hidden="true" />Restart</Button>
           </div>}
         </div>;

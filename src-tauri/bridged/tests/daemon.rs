@@ -1225,7 +1225,7 @@ fn a_daemon_nobody_signed_in_to_does_not_sync_and_refuses_unknown_sync_parameter
             .iter()
             .map(|collection| (collection["collection"].as_str().unwrap(), collection["enabled"].as_bool().unwrap()))
             .collect();
-        assert_eq!(collections, [("memory", false), ("settings", false), ("taste_rule", false), ("workflow", false)], "{method}");
+        assert_eq!(collections, [("memory", false), ("notes", false), ("settings", false), ("taste_rule", false), ("workflow", false)], "{method}");
     }
     let (turned_on, _) = client.call(5, "sync/set_sync_collection", Some(json!({"collection": "settings", "enabled": true})));
     assert!(turned_on.get("error").is_some(), "nothing syncs while nobody is signed in: {turned_on}");
@@ -1242,6 +1242,7 @@ fn a_daemon_nobody_signed_in_to_does_not_sync_and_refuses_unknown_sync_parameter
         ("sync/revoke_sync_device", Some(json!({"deviceId": "dev_other"}))),
         ("sync/delete_cloud_data", None),
         ("sync/acknowledge_managed_notice", None),
+        ("sync/acknowledge_telemetry_notice", None),
         ("sync/list_cloud_owners", None),
         ("sync/leave_cloud_owner", Some(json!({"ownerId": "own_team"}))),
         ("sync/share_taste_rule", Some(json!({"recordId": "mem_1", "teamOwnerId": "own_team"}))),
@@ -1259,6 +1260,8 @@ fn a_daemon_nobody_signed_in_to_does_not_sync_and_refuses_unknown_sync_parameter
         ("sync/revoke_sync_device", json!({})),
         ("sync/list_cloud_owners", json!({"ownerId": "own_x"})),
         ("sync/acknowledge_managed_notice", json!({"organizationId": "org_x"})),
+        ("sync/acknowledge_telemetry_notice", json!({"level": 3})),
+        ("account/telemetry_status", json!({"level": 3})),
         ("sync/leave_cloud_owner", json!({"ownerId": "own_team", "extra": true})),
         ("sync/leave_cloud_owner", json!({})),
         ("sync/share_taste_rule", json!({"recordId": "mem_1", "teamOwnerId": "own_team", "extra": true})),
@@ -1658,4 +1661,80 @@ fn the_daemon_binary_exits_with_the_damaged_code_and_names_the_flag() {
         damaged,
         "the daemon never recovers by itself"
     );
+}
+
+#[test]
+fn artifact_methods_answer_not_available_with_typed_detail_and_refuse_unknown_fields() {
+    let fixture = tempfile::tempdir().unwrap();
+    let running = RunningDaemon::start(fixture.path());
+    let mut client = Client::connect(&running.socket_path);
+    assert!(client.handshake(&running.token).get("result").is_some());
+    let artifact = "art_0123456789abcdefABCDEFgh";
+    let hash = "a".repeat(64);
+    // Publishing, versions (A2) and sharing (A3) are live: signed out, they say so in plain
+    // words, never as a missing feature.
+    for (offset, (method, params)) in [
+        ("artifacts/publish_artifact", json!({"pageId": "01938a3c-0000-7000-8000-000000000001"})),
+        ("artifacts/unpublish_artifact", json!({"artifactId": artifact})),
+        ("artifacts/delete_artifact", json!({"artifactId": artifact})),
+        ("artifacts/get_artifact", json!({"artifactId": artifact})),
+        ("artifacts/list_artifact_versions", json!({"artifactId": artifact})),
+        ("artifacts/name_artifact_version", json!({"artifactId": artifact, "hash": hash, "name": "v1"})),
+        ("artifacts/delete_artifact_version", json!({"artifactId": artifact, "hash": hash})),
+        ("artifacts/restore_artifact_version", json!({"artifactId": artifact, "hash": hash})),
+        // Sharing (A3).
+        (
+            "artifacts/share_artifact",
+            json!({
+                "artifactId": artifact,
+                "grants": [{"principalKind": "team", "principalId": "own_eng", "role": "editor"}],
+                "publicLink": "viewer"
+            }),
+        ),
+        ("artifacts/reset_artifact_link", json!({"artifactId": artifact})),
+        ("artifacts/revoke_artifact_invite", json!({"artifactId": artifact, "inviteId": "ainv_0123456789abcdefABCDEFgh"})),
+        (
+            "artifacts/decide_artifact_access_request",
+            json!({"artifactId": artifact, "requestId": "areq_0123456789abcdefABCDEFgh", "decision": "approve"}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (answer, _) = client.call(1 + offset as i64, method, Some(params));
+        assert_ne!(answer["error"]["code"], 3100, "{method} is available: {answer}");
+        let message = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("Sign in") || message.contains("not set up"), "{method}: {message}");
+    }
+    // A page nobody published lists nothing, with no request.
+    let (answer, _) = client.call(50, "artifacts/list_artifacts", Some(json!({"filter": "page", "pageId": "01938a3c-0000-7000-8000-000000000001"})));
+    assert_eq!(answer["result"], json!({"artifacts": [], "nextCursor": null}), "{answer}");
+    for (offset, (method, params)) in [
+        ("artifacts/list_artifacts", json!({"filter": "shared_with_me", "limit": 20})),
+        ("artifacts/open_artifact_link", json!({"url": format!("bridge://a/{artifact}")})),
+        ("artifacts/duplicate_artifact", json!({"artifactId": artifact})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (answer, _) = client.call(60 + offset as i64, method, Some(params));
+        assert_eq!(answer["error"]["code"], 3100, "{method} is not available yet: {answer}");
+        assert_eq!(answer["error"]["data"], json!({"kind": "not_available"}), "{method}");
+        let message = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(method), "{method} names itself: {message}");
+    }
+    for (offset, (method, params)) in [
+        ("artifacts/share_artifact", json!({"artifactId": artifact, "audience": "public"})),
+        ("artifacts/publish_artifact", json!({})),
+        ("artifacts/list_artifacts", json!({"filter": "everything"})),
+        ("artifacts/get_artifact", json!({"artifactId": artifact, "extra": true})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (answer, _) = client.call(100 + offset as i64, method, Some(params.clone()));
+        assert_eq!(answer["error"]["code"], -32602, "{method} refuses {params}");
+    }
+    drop(client);
+    running.stop();
 }

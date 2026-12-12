@@ -532,21 +532,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn version_probe_uses_the_hydrated_gui_path() {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let bin = home.path().join(".local/bin");
         fs::create_dir_all(&bin).unwrap();
         // Mirrors npm's Codex launcher: the executable resolves, but its
         // env-based interpreter does not exist on a desktop app's sparse PATH.
         let node = bin.join("node");
-        fs::write(&node, "#!/bin/sh\nprintf 'codex-cli 1.2.3\\n'\n").unwrap();
+        crate::test_exec::write_executable(&node, "#!/bin/sh\nprintf 'codex-cli 1.2.3\\n'\n").unwrap();
         let launcher = home.path().join("codex");
-        fs::write(&launcher, "#!/usr/bin/env node\n").unwrap();
-        for executable in [&node, &launcher] {
-            let mut permissions = fs::metadata(executable).unwrap().permissions();
-            permissions.set_mode(0o700);
-            fs::set_permissions(executable, permissions).unwrap();
-        }
+        crate::test_exec::write_executable(&launcher, "#!/usr/bin/env node\n").unwrap();
 
         let sparse_path = home.path().join("desktop-bin");
         fs::create_dir(&sparse_path).unwrap();
@@ -564,7 +558,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn version_probe_runs_once_per_binary_file() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let counter = dir.path().join("probes");
         let binary = dir.path().join("codex-fixture");
@@ -572,10 +565,7 @@ mod tests {
             "#!/bin/sh\nprintf x >> '{}'\nprintf '{version}\\n'\n",
             counter.display(),
         );
-        fs::write(&binary, script("codex-cli 1.0.0")).unwrap();
-        let mut permissions = fs::metadata(&binary).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&binary, permissions).unwrap();
+        crate::test_exec::write_executable(&binary, script("codex-cli 1.0.0")).unwrap();
 
         // Descriptors are built several times per new chat; the probe must be
         // paid once, not once per read.
@@ -587,14 +577,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn version_probe_rereads_a_replaced_binary() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("codex-fixture");
         let script = |version: &str| format!("#!/bin/sh\nprintf '{version}\\n'\n");
-        fs::write(&binary, script("codex-cli 1.0.0")).unwrap();
-        let mut permissions = fs::metadata(&binary).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&binary, permissions).unwrap();
+        crate::test_exec::write_executable(&binary, script("codex-cli 1.0.0")).unwrap();
         assert_eq!(version_at(&binary).as_deref(), Some("codex-cli 1.0.0"));
 
         // An in-place upgrade replaces the payload; the new fingerprint has to
@@ -606,15 +592,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_explicit_refresh_rechecks_failed_and_successful_versions() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let answer = dir.path().join("answer");
         let binary = dir.path().join("codex-fixture");
         // The executable's own file never changes; what it prints does.
-        fs::write(&binary, format!("#!/bin/sh\ncat '{}' || exit 1\n", answer.display())).unwrap();
-        let mut permissions = fs::metadata(&binary).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&binary, permissions).unwrap();
+        crate::test_exec::write_executable(&binary, format!("#!/bin/sh\ncat '{}' || exit 1\n", answer.display())).unwrap();
 
         assert_eq!(version_at(&binary), None);
         fs::write(&answer, "codex-cli 1.0.0\n").unwrap();
@@ -669,13 +651,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_version_probe_that_hangs_is_unreadable_at_its_deadline() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("codex-fixture");
-        fs::write(&binary, "#!/bin/sh\nsleep 30\nprintf 'codex-cli 1.0.0\\n'\n").unwrap();
-        let mut permissions = fs::metadata(&binary).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&binary, permissions).unwrap();
+        crate::test_exec::write_executable(&binary, "#!/bin/sh\nsleep 30\nprintf 'codex-cli 1.0.0\\n'\n").unwrap();
 
         let started = std::time::Instant::now();
         assert_eq!(version_at_with_path(&binary, None, std::time::Duration::from_millis(300)), None);
@@ -685,15 +663,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_bare_child_command_resolves_from_the_hydrated_gui_path() {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let bin = home.path().join(".local/bin");
         fs::create_dir_all(&bin).unwrap();
         let fixture = bin.join("bridge-path-probe");
-        fs::write(&fixture, "#!/bin/sh\nprintf hydrated").unwrap();
-        let mut permissions = fs::metadata(&fixture).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&fixture, permissions).unwrap();
+        crate::test_exec::write_executable(&fixture, "#!/bin/sh\nprintf hydrated").unwrap();
 
         let path = hydrated_path_from(Some(OsStr::new("/usr/bin:/bin")), None, &[], &UserEnvironment::with_home(Some(home.path()))).unwrap();
         let output = Command::new("bridge-path-probe")
@@ -723,12 +697,8 @@ mod tests {
 
     #[cfg(unix)]
     fn executable(path: &Path) {
-        use std::os::unix::fs::PermissionsExt;
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, "#!/bin/sh\n").unwrap();
-        let mut permissions = fs::metadata(path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(path, permissions).unwrap();
+        crate::test_exec::write_executable(path, "#!/bin/sh\n").unwrap();
     }
 
     /// A login directory list for `resolve_in` that fails the test if read.

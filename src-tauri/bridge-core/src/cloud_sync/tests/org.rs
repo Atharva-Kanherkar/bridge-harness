@@ -633,12 +633,12 @@ fn a_managed_person_hears_once_before_anything_syncs() {
     cloud.with(|state| state.managed_org = Some("org_1".into()));
     let ben = bens_install();
 
-    assert_eq!(ben.sync(&cloud), Ok(Outcome::Held));
+    held(ben.sync(&cloud));
     assert_eq!(cloud.requests_matching("/records"), 0, "nothing pulled or pushed before the notice is read");
     assert!(ben.shared().is_empty());
     assert_eq!(*ben.auth.selected_orgs.lock().unwrap(), vec!["org_workos_1".to_owned()], "the session is the company's");
     assert_eq!(managed_status(&ben, &cloud), Some(SyncManagedNotice { organization_name: "Org".into(), acknowledged: false }));
-    assert_eq!(ben.sync(&cloud), Ok(Outcome::Held), "held until read");
+    held(ben.sync(&cloud));
     assert_eq!(cloud.requests_matching("/records"), 0);
 
     let read = super::status::acknowledge_managed_notice_with(&ben.core, Some(&cloud.config), true).unwrap();
@@ -651,7 +651,7 @@ fn a_managed_person_hears_once_before_anything_syncs() {
     // Another company now manages them: read again before anything syncs.
     cloud.with(|state| state.managed_org = Some("org_2".into()));
     let pulls = cloud.requests_matching("/records");
-    assert_eq!(ben.sync(&cloud), Ok(Outcome::Held));
+    held(ben.sync(&cloud));
     assert_eq!(cloud.requests_matching("/records"), pulls);
     assert_eq!(managed_status(&ben, &cloud).map(|notice| (notice.organization_name, notice.acknowledged)), Some(("your company".into(), false)));
 
@@ -679,7 +679,7 @@ fn a_managed_session_is_scoped_to_the_company_and_a_refusal_ends_the_pass() {
     *ben.auth.org_answer.lock().unwrap() = None;
     ben.auth.selected_orgs.lock().unwrap().clear();
     ben.core.db.lock().unwrap().execute("UPDATE bridge_account SET organization_id = 'org_workos_1'", []).unwrap();
-    assert_eq!(ben.sync(&cloud), Ok(Outcome::Held));
+    held(ben.sync(&cloud));
     assert!(ben.auth.selected_orgs.lock().unwrap().is_empty());
 }
 
@@ -727,7 +727,7 @@ fn managed_ben(policy: Value) -> (FakeCloud, Install) {
     });
     let ben = bens_install();
     register_collection(&ben.core, ben.items.clone()).unwrap();
-    assert_eq!(ben.sync(&cloud), Ok(Outcome::Held));
+    held(ben.sync(&cloud));
     super::status::acknowledge_managed_notice_with(&ben.core, Some(&cloud.config), true).unwrap();
     (cloud, ben)
 }
@@ -945,7 +945,7 @@ fn managed_admin_can_edit_unlocked_shared_rule_with_personal_sync_off_and_cannot
     let install = Install::new(Some("ana"), "tok_ana");
     store::set_enabled(&install.core.db.lock().unwrap(), "ana", "taste_rule", true).unwrap();
     let taste: Arc<dyn Collection> = Arc::new(super::super::taste_rules::TasteRules::default());
-    assert_eq!(engine::run(&install.core, Some(&cloud.config), &install.auth, std::slice::from_ref(&taste), chrono::Utc::now()), Ok(Outcome::Held));
+    held(engine::run(&install.core, Some(&cloud.config), &install.auth, std::slice::from_ref(&taste), chrono::Utc::now()));
     super::status::acknowledge_managed_notice_with(&install.core, Some(&cloud.config), true).unwrap();
     synced(engine::run(&install.core, Some(&cloud.config), &install.auth, std::slice::from_ref(&taste), chrono::Utc::now()));
 
@@ -1039,4 +1039,194 @@ fn policy_lift_notifies_held_clears_pending_outbox_and_disallowed_shared_drops_w
     guest_cloud.with(|state| state.org_policy = Some(json!({ "collections_allowed": ["taste_rule"] })));
     assert_eq!(engine::run(&guest.core, Some(&guest_cloud.config), &guest.auth, &both, chrono::Utc::now()), Ok(Outcome::Synced { changed: true }));
     assert!(guest.shared().is_empty(), "disallowed org records must drop even when the personal switch is off");
+}
+
+// ------------------------------------------------- agent telemetry (TD1)
+
+fn telemetry_status(install: &Install, cloud: &FakeCloud) -> Option<bridge_protocol::messages::SyncTelemetry> {
+    super::status::status_with(&install.core, Some(&cloud.config), true).unwrap().telemetry
+}
+
+fn recorded(level: u8, repositories: Option<&[&str]>, notice_pending: bool) -> Option<bridge_protocol::messages::SyncTelemetry> {
+    Some(bridge_protocol::messages::SyncTelemetry {
+        organization_name: "Org".into(),
+        level,
+        repositories: repositories.map(|list| list.iter().map(|glob| (*glob).to_owned()).collect()),
+        notice_pending,
+    })
+}
+
+#[test]
+fn a_held_person_still_learns_a_new_telemetry_level() {
+    let cloud = bens_cloud();
+    cloud.with(|state| {
+        state.managed_org = Some("org_1".into());
+        state.org_policy = Some(json!({ "telemetry_level": 3, "telemetry_scope": { "repositories": null } }));
+        state.org_telemetry = Some(json!({ "level": 1, "repositories": null }));
+    });
+    let ben = bens_install();
+    register_collection(&ben.core, ben.items.clone()).unwrap();
+    held(ben.sync(&cloud));
+    assert_eq!(telemetry_status(&ben, &cloud), recorded(1, None, true));
+    ben.core.team_telemetry.take_woken();
+
+    // The notice stays unread; the organization raises the level, then turns
+    // it off. Every pass is held, and every pass brings the new level.
+    for level in [2, 0] {
+        cloud.with(|state| state.org_telemetry = Some(json!({ "level": level, "repositories": null })));
+        held(ben.sync(&cloud));
+        assert_eq!(super::effective_telemetry(&ben.core).unwrap().level, level, "level {level}");
+        assert!(ben.core.team_telemetry.take_woken(), "level {level}: capture follows it now");
+    }
+    assert_eq!(cloud.requests_matching("/records"), 0, "nothing synced before the notice is read");
+}
+
+#[test]
+fn a_held_pass_announces_only_what_changed() {
+    let cloud = bens_cloud();
+    cloud.with(|state| {
+        state.managed_org = Some("org_1".into());
+        state.org_policy = Some(json!({ "telemetry_level": 3, "telemetry_scope": { "repositories": null } }));
+        state.org_telemetry = Some(json!({ "level": 1, "repositories": null }));
+    });
+    let ben = bens_install();
+    register_collection(&ben.core, ben.items.clone()).unwrap();
+    let mut events = ben.core.events.subscribe();
+    let mut pass = || {
+        let outcome = super::worker::run_once(&ben.core, Some(&cloud.config), &ben.auth);
+        assert!(matches!(outcome, Ok(Outcome::Held { .. })), "{outcome:?}");
+        std::iter::from_fn(|| events.try_recv().ok()).filter(|event| matches!(event, crate::events::CoreEvent::SyncChanged)).count()
+    };
+    assert_eq!(pass(), 1, "the notice is new");
+    assert_eq!(pass(), 0, "nothing new: the Account page reads nothing again");
+    cloud.with(|state| state.org_telemetry = Some(json!({ "level": 2, "repositories": null })));
+    assert_eq!(pass(), 1, "a new level is news");
+    assert_eq!(pass(), 0);
+}
+
+#[test]
+fn a_managed_person_learns_what_is_recorded_and_hears_once_each_time_it_rises() {
+    let (cloud, ben) = managed_ben(json!({ "telemetry_level": 3, "telemetry_scope": { "repositories": ["acme/*"] } }));
+    assert_eq!(telemetry_status(&ben, &cloud), recorded(0, None, false), "an older cloud sends no telemetry: Off");
+    assert_eq!(super::effective_telemetry(&ben.core).unwrap().level, 0);
+
+    cloud.with(|state| state.org_telemetry = Some(json!({ "level": 1, "repositories": ["acme/*"] })));
+    synced(ben.sync(&cloud));
+    assert_eq!(telemetry_status(&ben, &cloud), recorded(1, Some(&["acme/*"]), true));
+    let effective = super::effective_telemetry(&ben.core).unwrap();
+    assert_eq!((effective.org_id.as_deref(), effective.level), (Some("org_1"), 1));
+    assert!(effective.records(1, Some("other/repo")) && !effective.records(2, Some("acme/api")));
+
+    let read = super::status::acknowledge_telemetry_notice_with(&ben.core, Some(&cloud.config), true).unwrap();
+    assert_eq!(read.telemetry, recorded(1, Some(&["acme/*"]), false));
+    synced(ben.sync(&cloud));
+    assert_eq!(telemetry_status(&ben, &cloud), recorded(1, Some(&["acme/*"]), false), "read once, it stays read");
+
+    // Lowered: nothing to read.
+    cloud.with(|state| state.org_telemetry = Some(json!({ "level": 0, "repositories": ["acme/*"] })));
+    synced(ben.sync(&cloud));
+    assert_eq!(telemetry_status(&ben, &cloud), recorded(0, Some(&["acme/*"]), false));
+
+    // Raised again, past where it was: told again.
+    cloud.with(|state| state.org_telemetry = Some(json!({ "level": 3, "repositories": null })));
+    synced(ben.sync(&cloud));
+    assert_eq!(telemetry_status(&ben, &cloud), recorded(3, None, true));
+    super::status::acknowledge_telemetry_notice_with(&ben.core, Some(&cloud.config), true).unwrap();
+
+    // Never above the organization's own policy, whatever /me says.
+    cloud.with(|state| state.org_telemetry = Some(json!({ "level": 4 })));
+    synced(ben.sync(&cloud));
+    assert_eq!(telemetry_status(&ben, &cloud), recorded(3, None, false));
+
+    // No longer managed: nothing is recorded and nothing shows.
+    cloud.with(|state| state.managed_org = None);
+    synced(ben.sync(&cloud));
+    assert_eq!(telemetry_status(&ben, &cloud), None);
+    assert_eq!(super::effective_telemetry(&ben.core).unwrap(), super::EffectiveTelemetry::off());
+}
+
+#[test]
+fn a_person_signed_in_through_an_organization_learns_its_telemetry_with_every_collection_off() {
+    let cloud = bens_cloud();
+    cloud.with(|state| {
+        state.managed_org = Some("org_1".into());
+        state.org_policy = Some(json!({ "telemetry_level": 2 }));
+        state.org_telemetry = Some(json!({ "level": 2 }));
+    });
+    let ben = Install::new(None, "tok_ben");
+    ben.sign_in("ben");
+    ben.core.db.lock().unwrap().execute("UPDATE bridge_account SET organization_id = 'org_1'", []).unwrap();
+    assert_eq!(ben.sync(&cloud), Ok(Outcome::Synced { changed: true }), "no collection is on, and /me is still asked");
+    assert_eq!(super::effective_telemetry(&ben.core).unwrap().level, 2);
+    assert_eq!(cloud.requests_matching("/v1/owners/"), 0, "nothing synced");
+
+    cloud.with(|state| state.org_telemetry = Some(json!({ "level": 0 })));
+    synced(ben.sync(&cloud));
+    assert_eq!(super::effective_telemetry(&ben.core).unwrap().level, 0, "lowering it reaches this Mac too");
+}
+
+#[test]
+fn a_person_their_directory_manages_learns_the_telemetry_policy_though_nothing_here_names_the_organization() {
+    let cloud = bens_cloud();
+    cloud.with(|state| {
+        state.managed_org = Some("org_1".into());
+        state.org_policy = Some(json!({ "telemetry_level": 2 }));
+        state.org_telemetry = Some(json!({ "level": 2 }));
+    });
+    // Signed in before the company used Bridge: no organization on the
+    // account, no team data, every collection off.
+    let ben = Install::new(None, "tok_ben");
+    ben.sign_in("ben");
+    synced(ben.sync(&cloud));
+    assert_eq!(super::effective_telemetry(&ben.core).unwrap().level, 2);
+    assert_eq!(cloud.requests_matching("/v1/owners/"), 0, "nothing synced");
+}
+
+#[test]
+fn a_guest_is_never_recorded_whatever_the_organization_records() {
+    let cloud = bens_cloud();
+    cloud.with(|state| {
+        state.org_policy = Some(json!({ "telemetry_level": 4 }));
+        state.org_telemetry = Some(json!({ "level": 4 }));
+    });
+    let ben = bens_install();
+    register_collection(&ben.core, ben.items.clone()).unwrap();
+    synced(ben.sync(&cloud));
+    assert_eq!(telemetry_status(&ben, &cloud), None);
+    assert_eq!(super::effective_telemetry(&ben.core).unwrap().level, 0);
+}
+
+#[test]
+fn migration_130_keeps_the_level_and_what_was_read_per_organization() {
+    use super::super::policy::EffectiveTelemetry;
+    let install = Install::new(Some("ana"), "tok_ana");
+    let db = install.core.db.lock().unwrap();
+    let columns: Vec<String> = db
+        .prepare("SELECT name FROM pragma_table_info('sync_telemetry') ORDER BY cid")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(columns, ["person_id", "org_id", "org_name", "level", "repositories", "acknowledged_level", "updated_at"]);
+    let now = chrono::Utc::now();
+    let at = |org: &str, level: u8| EffectiveTelemetry {
+        org_id: Some(org.into()),
+        org_name: Some("Acme".into()),
+        level,
+        repositories: Some(vec![]),
+    };
+    let pending = |db: &rusqlite::Connection| store::telemetry_row(db, "ana").unwrap().map(|row| (row.telemetry.level, row.notice_pending));
+    assert!(store::record_telemetry(&db, "ana", &at("org_a", 2), now).unwrap());
+    assert_eq!(pending(&db), Some((2, true)));
+    assert!(!store::record_telemetry(&db, "ana", &at("org_a", 2), now).unwrap(), "the same answer changes nothing");
+    assert!(store::acknowledge_telemetry(&db, "ana", now).unwrap());
+    assert!(!store::acknowledge_telemetry(&db, "ana", now).unwrap(), "nothing left to read");
+    assert_eq!(pending(&db), Some((2, false)));
+    // Another organization: nothing of it has been read.
+    store::record_telemetry(&db, "ana", &at("org_b", 2), now).unwrap();
+    assert_eq!(pending(&db), Some((2, true)));
+    assert_eq!(store::telemetry_row(&db, "ana").unwrap().unwrap().telemetry.repositories, Some(vec![]), "an empty list stays empty");
+    assert!(store::record_telemetry(&db, "ana", &EffectiveTelemetry::off(), now).unwrap(), "no organization clears it");
+    assert_eq!(pending(&db), None);
 }

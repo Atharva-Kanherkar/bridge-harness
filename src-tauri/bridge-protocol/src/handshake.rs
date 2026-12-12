@@ -437,19 +437,100 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// plus optional `owner` and `readOnly` on `Workflow` and `WorkflowSummary`. Additive: a 1.90 client still pairs
 /// and ignores the optional fields; a 1.90 daemon refuses a 1.91 client.
 ///
-/// **1.92 lets the Bridge phone app in on the local network**:
+/// **1.92 tells a managed person what their company records of their agent
+/// work**: optional `telemetry` on `SyncStatus` and
+/// `sync/acknowledge_telemetry_notice`. Additive: a 1.91 client still pairs
+/// and ignores the field; a 1.91 daemon refuses a 1.92 client, which needs the
+/// new method.
+///
+/// **1.93 shows what this Mac sends of the person's agent work**:
+/// `account/telemetry_status`. Additive: a 1.92 client still pairs and never
+/// asks; a 1.92 daemon refuses a 1.93 client, which needs the new method.
+///
+/// **1.94 keeps closed terminals reachable**: optional `closedAt`,
+/// `lastActiveAt`, `command`, `chatId` and `agentSessionId` on
+/// `TerminalRecord`, optional `chatId` on `CreateTerminalParams`, and
+/// `terminal/list_terminal_history`, `terminal/reopen_terminal`,
+/// `terminal/delete_terminal_history` and `terminal/search_terminal_history`.
+/// Additive: a 1.93 client still pairs and never asks; a 1.93 daemon refuses
+/// a 1.94 client, which needs the new methods.
+///
+/// **1.95 prewarms a new Claude chat**: `sessions/prewarm_chat` and
+/// `sessions/cancel_chat_prewarm`, and an optional `reservedId` on
+/// `sessions/create_configured_chat(_session)`. Additive: a 1.94 client pairs
+/// and never calls them; a 1.94 daemon refuses a 1.95 client.
+///
+/// **1.96 lets a repository admin merge past branch rules**: optional `admin`
+/// on the `merge` GitHub action (`gh pr merge --admin`) and `viewerCanBypass`
+/// on `github/github_merge_config`. Additive: a 1.95 client still pairs and
+/// never sends `admin`; a 1.95 daemon refuses a 1.96 client, because its
+/// `GithubAction` denies the unknown field and every admin merge would fail at
+/// decode instead of at the handshake.
+///
+/// **1.97 contracts shared pages (artifacts)**: the fourteen `artifacts/*`
+/// methods, the `artifacts/changed` event, and error codes 3100 to 3104 whose
+/// `data` is an `ArtifactErrorDetail`. Every method answers 3100
+/// `artifact_not_available` until its slice ships. Additive: a 1.96 client
+/// still pairs and never calls them; a 1.96 daemon refuses a 1.97 client.
+/// **1.98 carries account identity on capabilities and usage ledger rows**:
+/// optional `signedInAs` on `SharedCapabilities` and `AccountCapabilities`, and
+/// optional `account` on `UsageLedgerRow`. Additive: a 1.97 client still pairs
+/// and ignores the fields; a 1.97 daemon refuses a 1.98 client.
+/// **1.99 reads the app state as a delta**: `state/get_app_state_delta` sends
+/// only the sessions that changed since a revision the client already holds.
+/// Additive: a 1.98 client still pairs and reads `state/get_app_state`; a
+/// 1.98 daemon refuses a 1.99 client.
+/// **1.100 shares artifacts**: `artifacts/decide_artifact_access_request`,
+/// pending `accessRequests` and the owner's `sharingPolicy` on `Artifact`, and
+/// an owner-only `inviteUrl` on `ArtifactEmailInvite`. Additive: a 1.99 client still pairs and ignores the
+/// fields; a 1.99 daemon refuses a 1.100 client.
+/// **1.101 keeps the chat list's layout in core**: `sessions/get_chat_layout`,
+/// `sessions/arrange_chats` (pinned chats and the manual order) and the
+/// `sessions/chat_layout_changed` hint. Additive: a 1.100 client still pairs
+/// and never calls them; a 1.100 daemon refuses a 1.101 client.
+/// **1.102 lets the Bridge phone app in on the local network**:
 /// `phone/phone_link_status`, `save_phone_link_settings`,
 /// `create_phone_offer`, `cancel_phone_offer`, `rename_phone_device`,
 /// `revoke_phone_device` and `reset_phone_link`. A phone itself handshakes with no token: its signed-in
-/// device stands in for it, on the phone listener only. Additive: a 1.91
-/// client pairs and never calls them; a 1.91 daemon refuses a 1.92 client.
+/// device stands in for it, on the phone listener only. Additive: a 1.101
+/// client pairs and never calls them; a 1.101 daemon refuses a 1.102 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: PHONE_LINK_MINOR,
 };
 
 /// The first minor with the phone listener.
-pub const PHONE_LINK_MINOR: u32 = 92;
+pub const PHONE_LINK_MINOR: u32 = 102;
+
+/// The first minor with the chat layout methods.
+pub const CHAT_LAYOUT_MINOR: u32 = 101;
+
+/// The first minor where an owner answers artifact access requests.
+pub const ARTIFACT_SHARING_MINOR: u32 = 100;
+
+/// The first minor with `state/get_app_state_delta`.
+pub const APP_STATE_DELTA_MINOR: u32 = 99;
+
+/// The first minor carrying account sign-in identity and per-turn ledger account ids.
+pub const ACCOUNT_SIGN_IN_IDENTITY_MINOR: u32 = 98;
+
+/// The first minor with the `artifacts/*` methods.
+pub const ARTIFACTS_MINOR: u32 = 97;
+
+/// The first minor where a merge may bypass branch rules with admin rights.
+pub const GITHUB_ADMIN_MERGE_MINOR: u32 = 96;
+
+/// The first minor with the chat prewarm methods.
+pub const PREWARM_CHAT_MINOR: u32 = 95;
+
+/// The first minor where closed terminals keep a reachable history.
+pub const TERMINAL_HISTORY_MINOR: u32 = 94;
+
+/// The first minor where the app reads what this Mac sends of agent work.
+pub const TEAM_TELEMETRY_STATUS_MINOR: u32 = 93;
+
+/// The first minor where a managed person learns their telemetry level.
+pub const TELEMETRY_POLICY_MINOR: u32 = 92;
 
 /// The first minor where a team shares workflows.
 pub const TEAM_SHARED_WORKFLOWS_MINOR: u32 = 91;
@@ -1100,6 +1181,21 @@ mod tests {
     }
 
     #[test]
+    fn chat_prewarm_is_additive() {
+        let current = ProtocolVersion { major: 1, minor: PREWARM_CHAT_MINOR };
+        assert!(PROTOCOL_VERSION.accepts(current));
+        assert_eq!(PREWARM_CHAT_MINOR, TERMINAL_HISTORY_MINOR + 1);
+        for minor in [TELEMETRY_POLICY_MINOR, TEAM_TELEMETRY_STATUS_MINOR, TERMINAL_HISTORY_MINOR] {
+            let before = ProtocolVersion { major: 1, minor };
+            assert!(current.accepts(before), "a 1.{minor} client pairs");
+            assert!(!before.accepts(current), "a 1.{minor} daemon refuses a 1.95 client");
+        }
+        for method in ["sessions/prewarm_chat", "sessions/cancel_chat_prewarm"] {
+            assert!(crate::MethodName::parse(method).is_some(), "{method} parses");
+        }
+    }
+
+    #[test]
     fn auto_plan_gate_is_additive() {
         let current = ProtocolVersion { major: 1, minor: AUTO_PLAN_GATE_MINOR };
         assert!(PROTOCOL_VERSION.accepts(current));
@@ -1111,7 +1207,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_sandbox_runner_is_current_minor() {
+    fn auto_sandbox_runner_is_additive() {
         let current = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_RUNNER_MINOR };
         assert!(PROTOCOL_VERSION.accepts(current));
         for minor in [FACTORY_SANDBOX_MINOR, EVERYWHERE_MINOR, AUTO_PLAN_GATE_MINOR] {
@@ -1540,13 +1636,117 @@ mod tests {
     }
 
     #[test]
-    fn the_phone_link_is_additive_over_1_91() {
+    fn telemetry_policy_is_additive_over_1_91() {
         let before = ProtocolVersion { major: 1, minor: TEAM_SHARED_WORKFLOWS_MINOR };
+        let telemetry = ProtocolVersion { major: 1, minor: TELEMETRY_POLICY_MINOR };
+        assert_eq!(TELEMETRY_POLICY_MINOR, TEAM_SHARED_WORKFLOWS_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(telemetry));
+        assert!(telemetry.accepts(before), "a 1.91 client ignores telemetry on SyncStatus");
+        assert!(!before.accepts(telemetry), "a 1.92 client needs sync/acknowledge_telemetry_notice");
+        assert!(MethodName::parse("sync/acknowledge_telemetry_notice").is_some());
+    }
+
+    #[test]
+    fn team_telemetry_status_is_additive_over_1_92() {
+        let before = ProtocolVersion { major: 1, minor: TELEMETRY_POLICY_MINOR };
+        let status = ProtocolVersion { major: 1, minor: TEAM_TELEMETRY_STATUS_MINOR };
+        assert_eq!(TEAM_TELEMETRY_STATUS_MINOR, TELEMETRY_POLICY_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(status));
+        assert!(status.accepts(before), "a 1.92 client never asks for the telemetry status");
+        assert!(!before.accepts(status), "a 1.93 client needs account/telemetry_status");
+        assert!(MethodName::parse("account/telemetry_status").is_some());
+    }
+
+    #[test]
+    fn terminal_history_is_additive_over_1_93() {
+        let before = ProtocolVersion { major: 1, minor: TEAM_TELEMETRY_STATUS_MINOR };
+        let history = ProtocolVersion { major: 1, minor: TERMINAL_HISTORY_MINOR };
+        assert_eq!(TERMINAL_HISTORY_MINOR, TEAM_TELEMETRY_STATUS_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(history));
+        assert!(history.accepts(before), "a 1.93 client never asks for terminal history");
+        assert!(!before.accepts(history), "a 1.94 client needs terminal/list_terminal_history");
+        for method in ["list_terminal_history", "reopen_terminal", "delete_terminal_history", "search_terminal_history"] {
+            assert!(MethodName::parse(&format!("terminal/{method}")).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn github_admin_merge_is_additive_over_1_95() {
+        let before = ProtocolVersion { major: 1, minor: PREWARM_CHAT_MINOR };
+        let admin = ProtocolVersion { major: 1, minor: GITHUB_ADMIN_MERGE_MINOR };
+        assert_eq!(GITHUB_ADMIN_MERGE_MINOR, PREWARM_CHAT_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(admin));
+        assert!(admin.accepts(before), "a 1.95 client never sends admin and ignores viewerCanBypass");
+        assert!(!before.accepts(admin), "a 1.96 client may send admin, which a 1.95 daemon refuses at decode");
+    }
+
+    #[test]
+    fn artifacts_are_additive_over_1_96() {
+        let before = ProtocolVersion { major: 1, minor: GITHUB_ADMIN_MERGE_MINOR };
+        let artifacts = ProtocolVersion { major: 1, minor: ARTIFACTS_MINOR };
+        assert_eq!(ARTIFACTS_MINOR, GITHUB_ADMIN_MERGE_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(artifacts));
+        assert!(artifacts.accepts(before), "a 1.96 client never calls artifacts/*");
+        assert!(!before.accepts(artifacts), "a 1.97 client needs the artifacts/* methods");
+        for method in [
+            "artifacts/publish_artifact",
+            "artifacts/share_artifact",
+            "artifacts/open_artifact_link",
+            "artifacts/duplicate_artifact",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn account_sign_in_identity_is_additive_over_1_97() {
+        let before = ProtocolVersion { major: 1, minor: ARTIFACTS_MINOR };
+        let identity = ProtocolVersion { major: 1, minor: ACCOUNT_SIGN_IN_IDENTITY_MINOR };
+        assert_eq!(ACCOUNT_SIGN_IN_IDENTITY_MINOR, ARTIFACTS_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(identity));
+        assert!(identity.accepts(before), "a 1.97 client ignores signedInAs and usage account");
+        assert!(!before.accepts(identity), "a 1.98 client reads signedInAs and usage account");
+    }
+
+    #[test]
+    fn app_state_delta_is_additive_over_1_98() {
+        let before = ProtocolVersion { major: 1, minor: ACCOUNT_SIGN_IN_IDENTITY_MINOR };
+        let delta = ProtocolVersion { major: 1, minor: APP_STATE_DELTA_MINOR };
+        assert_eq!(APP_STATE_DELTA_MINOR, ACCOUNT_SIGN_IN_IDENTITY_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(delta));
+        assert!(delta.accepts(before), "a 1.98 client still reads state/get_app_state");
+        assert!(!before.accepts(delta), "a 1.99 client reads state/get_app_state_delta");
+    }
+
+    #[test]
+    fn artifact_sharing_is_additive_over_1_99() {
+        let before = ProtocolVersion { major: 1, minor: APP_STATE_DELTA_MINOR };
+        let sharing = ProtocolVersion { major: 1, minor: ARTIFACT_SHARING_MINOR };
+        assert_eq!(ARTIFACT_SHARING_MINOR, APP_STATE_DELTA_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(sharing));
+        assert!(sharing.accepts(before), "a 1.99 client ignores accessRequests and inviteUrl");
+        assert!(!before.accepts(sharing), "a 1.100 client calls artifacts/decide_artifact_access_request");
+        assert!(MethodName::parse("artifacts/decide_artifact_access_request").is_some());
+    }
+
+    #[test]
+    fn chat_layout_is_additive_over_1_100() {
+        let before = ProtocolVersion { major: 1, minor: ARTIFACT_SHARING_MINOR };
+        let layout = ProtocolVersion { major: 1, minor: CHAT_LAYOUT_MINOR };
+        assert_eq!(CHAT_LAYOUT_MINOR, ARTIFACT_SHARING_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(layout));
+        assert!(layout.accepts(before), "a 1.100 client never calls the chat layout methods");
+        assert!(!before.accepts(layout), "a 1.101 client reads sessions/get_chat_layout");
+    }
+
+    #[test]
+    fn the_phone_link_is_additive_over_1_101() {
+        let before = ProtocolVersion { major: 1, minor: CHAT_LAYOUT_MINOR };
         let phone = ProtocolVersion { major: 1, minor: PHONE_LINK_MINOR };
-        assert_eq!(PHONE_LINK_MINOR, TEAM_SHARED_WORKFLOWS_MINOR + 1);
+        assert_eq!(PHONE_LINK_MINOR, CHAT_LAYOUT_MINOR + 1);
         assert_eq!(PROTOCOL_VERSION, phone);
-        assert!(phone.accepts(before), "a 1.91 client never calls phone/*");
-        assert!(!before.accepts(phone), "a 1.92 client needs phone/phone_link_status");
+        assert!(phone.accepts(before), "a 1.101 client never calls phone/*");
+        assert!(!before.accepts(phone), "a 1.102 client needs phone/phone_link_status");
         for method in [
             "phone/phone_link_status",
             "phone/save_phone_link_settings",
