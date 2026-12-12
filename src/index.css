@@ -37,6 +37,10 @@
     --animate-chart-rise: chart-rise 600ms ease-out both;
     --animate-insight-rise: insight-rise 420ms ease-out both;
     --animate-thinking-pulse: thinking-pulse 1.6s ease-in-out infinite;
+    /* App chrome: a toolbar menu drops in from its trigger; list rows rise once
+       on first load, staggered by an inline delay. */
+    --animate-menu-in: menu-in 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    --animate-row-rise: row-rise 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
     /* Shared desktop hierarchy: reading, controls, metadata, and page titles. */
     --container-conversation: 50rem;
     --container-conversation-frame: 54rem;
@@ -124,6 +128,7 @@
     --color-primary: var(--primary);
     --color-popover-foreground: var(--popover-foreground);
     --color-popover: var(--popover);
+    --color-menu: var(--menu);
     --color-muted-foreground: var(--muted-foreground);
     --color-muted: var(--muted);
     --color-input: var(--input);
@@ -208,6 +213,12 @@
        rounded-2xl before, and the classic scope restores each. */
     --radius-float: 18px;
     --radius-float-card: 18px;
+    /* App screens and the launcher (the app chrome pass): small controls,
+       rows and key caps take 4px, the draft field 5px, the launcher panel
+       8px. Menus there use the sm step. Chat keeps the roles above. */
+    --radius-app: 4px;
+    --radius-app-field: 5px;
+    --radius-launcher: 8px;
 }
 
 /* ── Light · paper ────────────────────────────────────────────────────────── */
@@ -219,6 +230,8 @@
     --background: #fbfbfa;
     --card: #ffffff;
     --popover: #ffffff;
+    /* Menus opened from an app toolbar. Paper keeps the popover white. */
+    --menu: #ffffff;
 
     /* Text */
     --foreground: #18181a;
@@ -402,6 +415,8 @@
     --background: #0b0b0c;
     --card: #141417;
     --popover: #19191c;
+    /* Menus opened from an app toolbar lift a step above the popover. */
+    --menu: #252528;
 
     --foreground: #ededef;
     --card-foreground: #ededef;
@@ -550,6 +565,9 @@ html[data-skin="omarchy"],
     --radius-tile: calc(var(--radius) * 1.4);
     --radius-float: calc(var(--radius) * 1.4);
     --radius-float-card: calc(var(--radius) * 1.8);
+    --radius-app: calc(var(--radius) * 0.5);
+    --radius-app-field: calc(var(--radius) * 0.625);
+    --radius-launcher: var(--radius);
 }
 
 /* Omarchy paints the palette inline on <html>; only the tokens it does not
@@ -1007,6 +1025,16 @@ html[data-native-fullscreen] .u-traffic-inset {
 
 .animate-page-mount {
   animation: page-mount 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes menu-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes row-rise {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
 }
 
 @keyframes page-enter {

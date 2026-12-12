@@ -55,6 +55,8 @@ export const rowVariants = cva(
         card: "rounded-lg",
         panel: "rounded-card",
         flush: "rounded-none",
+        // App screens' rows and the sidebar's rows beside them.
+        app: "rounded-app",
       },
     },
   },
