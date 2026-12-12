@@ -40,7 +40,7 @@
           "type": "boolean"
         },
         "port": {
-          "description": "The port asked for first; busy, any free one is used. 0: any.",
+          "description": "The port asked for first. Busy while no phone is paired, a free one is used and saved here; busy with phones paired, the listener waits for it. 0: any.",
           "format": "uint16",
           "minimum": 0.0,
           "type": "integer"

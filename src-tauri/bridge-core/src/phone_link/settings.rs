@@ -9,7 +9,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 const KIND: &str = "phone_link";
 const ID: &str = "settings";
 
-/// The port the listener asks for first. Busy, it takes any free one.
+/// The port the listener asks for first. Busy while no phone is paired, it
+/// takes any free one and saves it; busy with phones paired, it waits.
 pub const DEFAULT_PORT: u16 = 4319;
 
 pub(crate) fn load(db: &Connection) -> Result<PhoneLinkSettings, BridgeError> {

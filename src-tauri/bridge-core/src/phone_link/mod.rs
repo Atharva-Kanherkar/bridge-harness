@@ -211,6 +211,22 @@ pub fn status(core: &BridgeCore) -> Result<PhoneLinkStatus, BridgeError> {
     })
 }
 
+/// Any phone paired and not revoked.
+pub fn has_paired_phones(core: &BridgeCore) -> Result<bool, BridgeError> {
+    Ok(!registry::list(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?.is_empty())
+}
+
+/// The listener found `from` busy with no phone paired and moved to `to`:
+/// keep it there. Left alone if the setting changed in the meantime.
+pub fn keep_port(core: &BridgeCore, from: u16, to: u16) -> Result<(), BridgeError> {
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let current = settings::load(&db)?;
+    if current.enabled && current.port == from {
+        settings::save(&db, &PhoneLinkSettings { port: to, ..current })?;
+    }
+    Ok(())
+}
+
 pub fn save_settings(core: &BridgeCore, settings: &PhoneLinkSettings) -> Result<PhoneLinkStatus, BridgeError> {
     if settings.enabled {
         // Made now, so a key file that is wrong is reported here, on the

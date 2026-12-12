@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PhoneLinkSettings {
     pub enabled: bool,
-    /// The port asked for first; busy, any free one is used. 0: any.
+    /// The port asked for first. Busy while no phone is paired, a free one is
+    /// used and saved here; busy with phones paired, the listener waits for
+    /// it. 0: any.
     pub port: u16,
 }
 

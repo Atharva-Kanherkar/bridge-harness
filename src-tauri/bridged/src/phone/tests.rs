@@ -61,8 +61,12 @@ impl Mac {
     }
 }
 
-fn wait_until(mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+fn wait_until(done: impl FnMut() -> bool) {
+    wait_until_within(Duration::from_secs(5), done);
+}
+
+fn wait_until_within(limit: Duration, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + limit;
     while !done() {
         assert!(Instant::now() < deadline, "timed out");
         std::thread::sleep(Duration::from_millis(20));
@@ -228,6 +232,33 @@ fn turning_the_link_off_closes_phones_and_the_port() {
     phone_link::save_settings(&mac.core, &PhoneLinkSettings { enabled: false, port: DEFAULT_PORT }).unwrap();
     assert!(phone.closed_within(Duration::from_secs(3)));
     wait_until(|| TcpStream::connect(("127.0.0.1", port)).is_err());
+}
+
+#[test]
+fn a_busy_port_moves_only_while_no_phone_is_paired() {
+    let mac = mac(Duration::from_secs(5));
+    let blocker = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let busy = blocker.local_addr().unwrap().port();
+
+    // Nobody paired: it moves, and saves where it went so it stays there.
+    phone_link::save_settings(&mac.core, &PhoneLinkSettings { enabled: true, port: busy }).unwrap();
+    wait_until(|| phone_link::settings(&mac.core).unwrap().port != busy);
+    let moved = phone_link::settings(&mac.core).unwrap().port;
+    wait_until(|| mac.port() == Some(moved));
+    assert!(phone_link::status(&mac.core).unwrap().last_error.is_none());
+
+    // A paired phone knows the Mac by its port: it waits for it, and says why.
+    drop(pair(&mac, &mac.offer(), &DeviceKey::generate(&mut OsRng)).unwrap());
+    phone_link::save_settings(&mac.core, &PhoneLinkSettings { enabled: true, port: busy }).unwrap();
+    wait_until(|| phone_link::status(&mac.core).unwrap().last_error.is_some());
+    let status = phone_link::status(&mac.core).unwrap();
+    assert!(!status.listening);
+    assert!(status.last_error.unwrap().starts_with(&format!("Port {busy} is in use")));
+    assert_eq!(status.settings.port, busy, "the port paired phones know is kept");
+
+    // Freed, it is taken on the next recheck.
+    drop(blocker);
+    wait_until_within(RECHECK * 2, || mac.port() == Some(busy));
 }
 
 #[test]

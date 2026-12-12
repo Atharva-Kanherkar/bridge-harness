@@ -130,9 +130,9 @@ pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: 
                 Some(port) if bound.as_ref().is_none_or(|(asked, _)| *asked != port) => {
                     bound = None;
                     match bind(&core, ip, port) {
-                        Ok(listener) => {
+                        Ok((asked, listener)) => {
                             core.phone_link.report(listener.local_addr().ok().map(|addr| addr.port()), None);
-                            bound = Some((port, listener));
+                            bound = Some((asked, listener));
                         }
                         Err(error) => core.phone_link.report(None, Some(error)),
                     }
@@ -151,19 +151,35 @@ pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: 
     core.phone_link.report(None, None);
 }
 
-fn bind(core: &BridgeCore, ip: IpAddr, port: u16) -> Result<TcpListener, String> {
+/// Bind `port`, and answer the port the setting now asks for with the
+/// listener. A busy port moves only while no phone is paired: a paired phone
+/// knows the Mac by its port, so moving would lose it without a word.
+fn bind(core: &BridgeCore, ip: IpAddr, port: u16) -> Result<(u16, TcpListener), String> {
     // A key file that is wrong keeps the listener off rather than letting
     // phones in under a key nobody paired with.
     phone_link::host_key(core).map_err(|error| error.to_string())?;
-    let listener = match TcpListener::bind((ip, port)) {
-        Ok(listener) => listener,
+    let (asked, listener) = match TcpListener::bind((ip, port)) {
+        Ok(listener) => (port, listener),
         Err(error) if error.kind() == ErrorKind::AddrInUse && port != 0 => {
-            TcpListener::bind((ip, 0)).map_err(|error| format!("Bridge could not listen for phones: {error}"))?
+            if phone_link::has_paired_phones(core).unwrap_or(true) {
+                return Err(format!(
+                    "Port {port} is in use by another app, so your paired phones can't reach this Mac. \
+                     Quit that app, or reset pairing to move to a free port."
+                ));
+            }
+            let listener =
+                TcpListener::bind((ip, 0)).map_err(|error| format!("Bridge could not listen for phones: {error}"))?;
+            let moved = listener.local_addr().map_err(|error| format!("Bridge could not listen for phones: {error}"))?.port();
+            // Saved, so the next start binds the same port and phones paired
+            // from now on keep finding it. Not saved: stay on this one
+            // anyway, rather than moving again every recheck.
+            let asked = if phone_link::keep_port(core, port, moved).is_ok() { moved } else { port };
+            (asked, listener)
         }
         Err(error) => return Err(format!("Bridge could not listen for phones on port {port}: {error}")),
     };
     listener.set_nonblocking(true).map_err(|error| format!("Bridge could not listen for phones: {error}"))?;
-    Ok(listener)
+    Ok((asked, listener))
 }
 
 fn accept_ready(
