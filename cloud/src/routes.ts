@@ -93,6 +93,7 @@ import {
   listSeatsHandler,
   seatCostHandler,
 } from "./seats";
+import { archiveBudgetHandler, createBudgetHandler, listBudgetsHandler, myBudgetHandler, updateBudgetHandler } from "./budget-routes";
 import { ingestTelemetryHandler } from "./telemetry-ingest";
 import {
   telemetryAccessHandler,
@@ -616,6 +617,41 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/seats/:seat_id:change",
     device: "registered",
     handle: changeSeatHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/budgets$/,
+    name: "/v1/organizations/:org_id/budgets",
+    device: "registered",
+    handle: listBudgetsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/budgets$/,
+    name: "/v1/organizations/:org_id/budgets",
+    device: "registered",
+    handle: createBudgetHandler,
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/v1\/organizations\/([^/]+)\/budgets\/([^/:]+)$/,
+    name: "/v1/organizations/:org_id/budgets/:budget_id",
+    device: "registered",
+    handle: updateBudgetHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/budgets\/([^/:]+):archive$/,
+    name: "/v1/organizations/:org_id/budgets/:budget_id:archive",
+    device: "registered",
+    handle: archiveBudgetHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/me\/telemetry\/budget$/,
+    name: "/v1/me/telemetry/budget",
+    device: "registered",
+    handle: myBudgetHandler,
   },
   {
     method: "POST",

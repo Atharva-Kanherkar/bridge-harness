@@ -354,6 +354,19 @@ describe("alarm and secrets", () => {
     for (const hidden of [HOOK, SLACK, "slacksecret", secret, "url_sealed", "secret_sealed"]) expect(listed).not.toContain(hidden);
   });
 
+  it("refuses Slack and webhook channels when the wrapping secret is unset, and still takes email", async () => {
+    const orgId = newOrg();
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry) => {
+      const own = (instance as unknown as { env: typeof env }).env;
+      Object.assign(instance, { env: { ...own, TELEMETRY_CONTENT_KEY: undefined } });
+    });
+    const store = storeOf(orgId);
+    const input = { target_kind: "person" as const, target_id: "user_ada", month_microusd: USD, thresholds: [80] };
+    expect(await store.createBudget(orgId, { ...input, channels: [{ kind: "slack", url: SLACK }] }, "user_admin", NOW)).toBe("secrets_unavailable");
+    expect(await store.createBudget(orgId, { ...input, channels: [{ kind: "webhook", url: HOOK }] }, "user_admin", NOW)).toBe("secrets_unavailable");
+    expect(await store.createBudget(orgId, { ...input, channels: [{ kind: "email", people: ["user_ada"] }] }, "user_admin", NOW)).toHaveProperty("budget");
+  });
+
   it("refuses a second active budget for the same target", async () => {
     const orgId = newOrg();
     await budget(orgId, {});

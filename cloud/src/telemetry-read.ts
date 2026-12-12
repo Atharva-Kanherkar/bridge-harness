@@ -218,7 +218,7 @@ export async function telemetryAccessHandler(ctx: Context): Promise<Response> {
 }
 
 /** Names and emails for a page of people, read from the directory in chunks D1 accepts. */
-async function peopleNames(db: D1Database, ids: string[]) {
+export async function peopleNames(db: D1Database, ids: string[]) {
   const names = new Map<string, { name: string | null; email: string | null }>();
   for (let start = 0; start < ids.length; start += 50) {
     const chunk = ids.slice(start, start + 50);
@@ -231,7 +231,7 @@ async function peopleNames(db: D1Database, ids: string[]) {
   return names;
 }
 
-async function teamNames(db: D1Database, orgId: string, ids: string[]) {
+export async function teamNames(db: D1Database, orgId: string, ids: string[]) {
   const names = new Map<string, string>();
   for (let start = 0; start < ids.length; start += 50) {
     const chunk = ids.slice(start, start + 50);
@@ -248,7 +248,7 @@ async function teamNames(db: D1Database, orgId: string, ids: string[]) {
   return names;
 }
 
-async function isOrgMember(db: D1Database, orgId: string, personId: string): Promise<boolean> {
+export async function isOrgMember(db: D1Database, orgId: string, personId: string): Promise<boolean> {
   const row = await db
     .prepare(
       `SELECT 1 AS hit FROM memberships m JOIN owners o ON o.id = m.owner_id
@@ -892,7 +892,7 @@ const isMembersCursor = (key: unknown): key is [string, Attribution, number] =>
  * The organization's telemetry for a caller who runs it: org owners and
  * admins, and team admins. Anyone else gets the same 404 as no access.
  */
-async function runnerStore(ctx: Context) {
+export async function runnerStore(ctx: Context) {
   const opened = await orgStore(ctx);
   if (opened.access.scope !== "org" && typeof opened.access.scope !== "object") throw notFound();
   return opened;

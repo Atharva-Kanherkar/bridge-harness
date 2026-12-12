@@ -71,6 +71,9 @@ export const AUDIT_ACTIONS = [
   "seat.end",
   "seat.change",
   "seat.import",
+  "budget.create",
+  "budget.update",
+  "budget.archive",
   "telemetry.content_viewed",
   "telemetry.content_searched",
 ] as const;

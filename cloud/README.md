@@ -271,6 +271,7 @@ fails when code writes one that is not here):
 | `artifact.report` | Someone reported a public artifact |
 | `seat.create`, `seat.end`, `seat.change` | An admin opened, ended or changed a seat in the seat ledger; the seat's person, harness, plan, price and dates (a change holds the ended seat and its successor) |
 | `seat.import` | An admin imported a seat CSV; the count and the new seat ids |
+| `budget.create`, `budget.update`, `budget.archive` | A runner set, changed or archived a budget; the budget id, target, monthly amount, thresholds and channel kinds, never a channel URL or signing secret |
 | `telemetry.content_viewed` | Someone opened the text of one agent event (a prompt, reply or tool output); the target is the person whose work it is, the detail the session, event and kind |
 | `telemetry.content_searched` | Someone searched prompt text; the words, how many prompts matched, and the days searched |
 
