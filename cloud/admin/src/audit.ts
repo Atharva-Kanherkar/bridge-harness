@@ -54,6 +54,10 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "artifact.token_mint": "Issued an artifact page token",
   "artifact.token_revoke": "Revoked an artifact page token",
   "artifact.report": "Reported an artifact",
+  "seat.create": "Added a seat",
+  "seat.end": "Ended a seat",
+  "seat.change": "Changed a seat's plan or price",
+  "seat.import": "Imported seats from a CSV",
 };
 
 export const AUDIT_ACTIONS = Object.keys(AUDIT_ACTION_LABELS);

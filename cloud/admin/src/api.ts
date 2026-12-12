@@ -299,6 +299,89 @@ export interface TeamMembership {
   directory_managed: boolean;
 }
 
+/** Seats (#1431): one paid agent seat per person per harness. */
+export type SeatFlag = "stale" | "unconfirmed";
+
+export interface Seat {
+  seat_id: string;
+  person_id: string;
+  harness: string;
+  plan: string;
+  plan_label: string | null;
+  monthly_microusd: number;
+  billing_source: string;
+  payment_ref: string | null;
+  started_on: string;
+  /** The first day without the seat; null while open. */
+  ended_on: string | null;
+  approved_by: string | null;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SeatRow extends Seat {
+  last_seen: string | null;
+  flag: SeatFlag | null;
+  name: string | null;
+  email: string | null;
+}
+
+export interface SeatSummary {
+  open: number;
+  monthly_microusd: number;
+  stale: number;
+  unconfirmed: number;
+}
+
+export interface SeatList {
+  seats: SeatRow[];
+  summary: SeatSummary;
+  next_cursor: string | null;
+}
+
+export interface SeatFieldsInput {
+  plan: string;
+  plan_label: string | null;
+  monthly_microusd: number;
+  billing_source: string;
+  payment_ref?: string | null;
+  approved_by?: string | null;
+  note?: string | null;
+}
+
+export interface SeatInput extends SeatFieldsInput {
+  person_id: string;
+  harness: string;
+  started_on?: string;
+}
+
+export interface DetectedSeat {
+  person_id: string;
+  harness: string;
+  reading_plan: string;
+  read_at: string;
+  plan: string;
+  plan_label: string | null;
+  monthly_microusd: number | null;
+  name: string | null;
+  email: string | null;
+}
+
+export interface SeatImportRow {
+  row: number;
+  email: string;
+  person_id: string | null;
+  name: string | null;
+  seat: (SeatFieldsInput & { harness: string; started_on: string }) | null;
+  errors: string[];
+}
+
+export interface SeatImportPreview {
+  rows: SeatImportRow[];
+  valid: boolean;
+}
+
 export interface PersonRow {
   person_id: string;
   email: string | null;
@@ -376,9 +459,19 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
+    /** The API's own line about what it refused, such as which header a CSV needs. */
+    readonly detail: string | null = null,
   ) {
     super(messageFor(code));
   }
+}
+
+/** A request body sent as is, with its own content type, such as a CSV file. */
+export class RawBody {
+  constructor(
+    readonly text: string,
+    readonly type: string,
+  ) {}
 }
 
 export interface TokenSource {
@@ -438,13 +531,20 @@ export class Api {
       accept: "application/json",
       ...extra,
     };
-    if (body !== undefined) headers["content-type"] = "application/json";
+    let payload: string | undefined;
+    if (body instanceof RawBody) {
+      headers["content-type"] = body.type;
+      payload = body.text;
+    } else if (body !== undefined) {
+      headers["content-type"] = "application/json";
+      payload = JSON.stringify(body);
+    }
     let response: Response;
     try {
       response = await this.fetchImpl(url, {
         method,
         headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: payload,
         credentials: "omit",
         referrerPolicy: "no-referrer",
       });
@@ -453,9 +553,11 @@ export class Api {
     }
     if (response.ok) return response;
     let code = "unknown";
+    let detail: string | null = null;
     try {
-      const parsed = (await response.json()) as { error?: unknown };
+      const parsed = (await response.json()) as { error?: unknown; detail?: unknown };
       if (typeof parsed.error === "string") code = parsed.error;
+      if (typeof parsed.detail === "string") detail = parsed.detail;
     } catch {
       code = "unknown";
     }
@@ -469,7 +571,7 @@ export class Api {
       return this.#send(method, path, body, true, extra);
     }
     if (response.status === 401) this.onSignedOut?.(code);
-    throw new ApiError(response.status, code);
+    throw new ApiError(response.status, code, detail);
   }
 
   /**
@@ -567,6 +669,42 @@ export class Api {
       `/v1/organizations/${enc(orgId)}/teams/${enc(teamId)}${query}`,
     );
     return answer.deleted_owner_ids;
+  }
+
+  /** One page of the seat ledger: open, ended or all seats, newest start first. */
+  seats(orgId: string, status: "open" | "ended" | "all", cursor?: string): Promise<SeatList> {
+    const params = new URLSearchParams({ status });
+    if (cursor) params.set("cursor", cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/seats?${params.toString()}`);
+  }
+
+  async openSeat(orgId: string, input: SeatInput): Promise<Seat> {
+    return (await this.request<{ seat: Seat }>("POST", `/v1/organizations/${enc(orgId)}/seats`, input)).seat;
+  }
+
+  /** End a seat; `endedOn` is its first day without it, today when left out. */
+  async endSeat(orgId: string, seatId: string, endedOn?: string): Promise<Seat> {
+    const body = endedOn ? { ended_on: endedOn } : {};
+    return (await this.request<{ seat: Seat }>("POST", `/v1/organizations/${enc(orgId)}/seats/${enc(seatId)}:end`, body)).seat;
+  }
+
+  /** A new plan, price or payer from `on` (today when left out): ends the seat and opens its successor. */
+  changeSeat(orgId: string, seatId: string, input: SeatFieldsInput & { on?: string }): Promise<{ ended: Seat; seat: Seat }> {
+    return this.request("POST", `/v1/organizations/${enc(orgId)}/seats/${enc(seatId)}:change`, input);
+  }
+
+  /** Check a seat CSV row by row; stores nothing. */
+  previewSeatImport(orgId: string, csv: string): Promise<SeatImportPreview> {
+    return this.request("POST", `/v1/organizations/${enc(orgId)}/seats:import?dry_run=1`, new RawBody(csv, "text/csv"));
+  }
+
+  /** Import a seat CSV: every seat, or none when a row is bad. */
+  async importSeats(orgId: string, csv: string): Promise<number> {
+    return (await this.request<{ imported: number }>("POST", `/v1/organizations/${enc(orgId)}/seats:import`, new RawBody(csv, "text/csv"))).imported;
+  }
+
+  async detectedSeats(orgId: string): Promise<DetectedSeat[]> {
+    return (await this.request<{ detected: DetectedSeat[] }>("GET", `/v1/organizations/${enc(orgId)}/seats/detected`)).detected;
   }
 
   async people(orgId: string): Promise<PersonRow[]> {

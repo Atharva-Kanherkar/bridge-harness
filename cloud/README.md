@@ -261,6 +261,8 @@ fails when code writes one that is not here):
 | `artifact.transfer` | Offboarding moved a managed person's shared artifact to a team or the organization |
 | `artifact.token_mint`, `artifact.token_revoke` | A scoped page token for a cloud agent was minted or revoked |
 | `artifact.report` | Someone reported a public artifact |
+| `seat.create`, `seat.end`, `seat.change` | An admin opened, ended or changed a seat in the seat ledger; the seat's person, harness, plan, price and dates (a change holds the ended seat and its successor) |
+| `seat.import` | An admin imported a seat CSV; the count and the new seat ids |
 
 ## Artifacts (shared pages)
 
@@ -312,7 +314,7 @@ text fields are printable and not blank.
 **Store.** Tables `events`, `rollup_daily`, `rollup_team_daily`,
 `rollup_hourly`, `rollup_hourly_presence`, `rollup_tool_daily`,
 `rollup_quota_daily`, `quota_cap_hits`, `quota_latest` and `sessions`
-(`SCHEMA`, additive only, pinned by a test). `rollup_hourly` (#1429) and the
+(`SCHEMA`, additive only, pinned by a test), and `seats`, the seat ledger (below). `rollup_hourly` (#1429) and the
 three tables the People screens read (#1430: tool calls per day, the highest
 plan reading per day and window, and each 5-hour window that ran out) came
 later: a store from before them adds its events up into them once, in one
@@ -428,6 +430,36 @@ openssl rand -base64 32 | npx wrangler secret put TELEMETRY_CONTENT_KEY --env st
 
 The secret is 32 random bytes in base64. Changing it makes every existing data
 key, and so every stored body, unreadable.
+
+### Seat ledger
+
+Every paid agent seat in the organization (#1431): one row per person per
+harness with plan, monthly price and who pays. It lives in the organization's
+telemetry store (`seats`). A seat is never deleted: ending one sets
+`ended_on`, the first day without it, so a seat is open on the days
+`started_on <= day < ended_on`. At most one seat per person and harness is open
+(a partial unique index), so a second one is `409 seat_open`. A change ends the
+open seat on a day and opens its successor from that day, in one transaction.
+
+Plans per harness are in `src/plans.ts`. Claude: `pro`, `max5x`, `max20x`,
+`team_standard`, `team_premium`, `enterprise`. Codex: `chatgpt_plus`,
+`chatgpt_pro`, `chatgpt_business`, `chatgpt_enterprise`. Every harness also
+takes `other` with a `plan_label`. Billing sources: `org_admin_plan`,
+`company_card`, `reimbursed`, `personal`, `other`. Prices are entered, not
+built in: list prices change.
+
+Only the org owner and org admins reach these; anyone else gets 404. Every
+write is an audit row.
+
+| Route | Does |
+| --- | --- |
+| `GET /v1/organizations/{org_id}/seats?status=open\|ended\|all&limit=&cursor=` | One page, newest start first, with each seat's person, `last_seen` and `flag` (open seats: `unconfirmed` when that person never used the harness, `stale` when not in the last 14 days). `summary` covers every open seat: `open`, `monthly_microusd`, `stale`, `unconfirmed` |
+| `POST /v1/organizations/{org_id}/seats` | Opens a seat for a member: `person_id`, `harness`, `plan`, `plan_label`, `monthly_microusd` (0 to $10,000), `billing_source`, and optional `payment_ref`, `started_on` (default today), `approved_by`, `note` |
+| `POST /v1/organizations/{org_id}/seats/{seat_id}:end` | `{ "ended_on"?: day }`, default today. An ended seat is `409 seat_ended` |
+| `POST /v1/organizations/{org_id}/seats/{seat_id}:change` | `{ "on"?: day, plan, plan_label, monthly_microusd, billing_source, ... }`: ends the seat on `on` and opens its successor |
+| `POST /v1/organizations/{org_id}/seats:import[?dry_run=1]` | A `text/csv` body with the header `email,harness,plan,monthly_usd,billing_source,payment_ref,started_on,approved_by,note` (an other plan is `other:Label`). Every row is checked. `dry_run=1` returns every row with its `errors`. Without it, one bad row is `400 invalid_rows` naming every bad row, and nothing is stored; a clean file opens every seat at once. At most 2,000 rows and 1 MB |
+| `GET /v1/organizations/{org_id}/seats/detected` | Members whose latest plan reading names a plan and who have no open seat for that harness, with the plan it suggests and the price of the organization's latest seat on that plan |
+| `GET /v1/organizations/{org_id}/seats/cost?from=&to=` | What seats cost over the range: each open day costs the monthly price over the days in its month, so a whole month costs the monthly price. In total, per harness, and per person and harness. An open seat counts up to today |
 
 ## Enterprise sign-in
 
