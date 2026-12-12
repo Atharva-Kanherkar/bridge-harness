@@ -61,9 +61,9 @@ describe("sessions explorer", () => {
     const host = await render(<SessionsScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     const table = host.querySelector('table[aria-label="Sessions"]');
     const headers = [...(table?.querySelectorAll("th") ?? [])].map((cell) => cell.textContent);
-    expect(headers).toEqual(["Started", "Person", "Teams", "Harness", "Repository", "Turns", "Tokens", "Estimated cost", "Tool calls", "Denied", "Duration", "Text"]);
+    expect(headers).toEqual(["Session", "Person", "Turns", "Tokens", "Estimated cost", "Tool calls", "Denied", "Duration", "Text"]);
     const cells = (id: string) => [...(host.querySelector(`tr[data-session="${id}"]`)?.querySelectorAll("td") ?? [])].map((cell) => cell.textContent);
-    expect(cells("s_1")).toEqual(["2026-12-10 09:30 UTC", "Ada", "Platform", "Claude", "acme/api", "4", "12,000", "$2.50", "6 (1 failed)", "2", "12.0 min", "Captured"]);
+    expect(cells("s_1")).toEqual(["2026-12-10 09:30 UTCClaude, acme/api", "AdaPlatform", "4", "12,000", "$2.50", "6 (1 failed)", "2", "12.0 min", "Captured"]);
     expect(cells("s_2").slice(-2)).toEqual(["Not ended", "None"]);
     expect(host.querySelector('tr[data-session="s_2"] a')?.getAttribute("href")).toBe("/org_1/sessions/s_2?person=p_bo");
   });

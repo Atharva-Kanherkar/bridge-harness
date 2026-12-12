@@ -208,12 +208,13 @@ function Timeline({ events, read }: { events: TimelineEvent[]; read: (eventId: s
         return (
           <li key={group.turn} className="rounded-card border border-border">
             <section aria-label={`Turn ${turnNumber}`} className="flex flex-col">
-              <header className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-b border-border px-3 py-2 text-meta text-muted-foreground">
+              <header className={cn("flex flex-wrap items-baseline gap-x-4 gap-y-1 px-3 py-2 text-meta text-muted-foreground", rest.length > 0 && "border-b border-border")}>
                 <h2 className="text-ui font-medium text-foreground">Turn {turnNumber}</h2>
                 <span>{model ?? (usage.length > 0 ? "Model not reported" : "No usage reported")}</span>
                 <span className="tabular-nums">{formatTokens(turnTokens(usage))} tokens</span>
                 <span className="tabular-nums">{costLabel(usage)}</span>
-                <span className="tabular-nums">{formatDuration(Date.parse(last) - Date.parse(first))}</span>
+                {/* The span of what this viewer may see; one visible event has no span to show. */}
+                {group.events.length > 1 ? <span className="tabular-nums">{formatDuration(Date.parse(last) - Date.parse(first))}</span> : null}
               </header>
               {rest.length > 0 ? (
                 <ol className="flex flex-col divide-y divide-border">

@@ -134,7 +134,10 @@ describe("session timeline", () => {
     const host = await render(<SessionsScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     expect(host.textContent).toContain("This organization records Usage: turns and usage only. Tools, approvals and prompts are not recorded at this level.");
     expect(host.querySelector('a[href="/org_1/policy"]')?.textContent).toBe("Change it in Policy");
-    expect(turnHeaders(host)).toHaveLength(2);
+    // A turn with only its usage visible has no span: no "0 ms", and no empty body under the header.
+    expect(turnHeaders(host)).toEqual(["Turn 1opus150 tokensAPI-equivalent $0.01", "Turn 2sonnet150 tokensBilled $0.02"]);
+    expect(host.querySelector("li > section > ol")).toBeNull();
+    expect([...host.querySelectorAll("li > section > header")].map((header) => header.className.includes("border-b"))).toEqual([false, false]);
   });
 
   it("loads more events, and a turn split across pages stays one group", async () => {

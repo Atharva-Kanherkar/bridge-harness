@@ -291,10 +291,8 @@ function LevelLine({ level, orgId, admin }: { level: TelemetryLevel; orgId: stri
 
 function SessionsTable({ rows, orgId, names, level }: { rows: SessionListRow[]; orgId: string; names: boolean; level: TelemetryLevel }) {
   const head = [
-    "Started",
-    ...(names ? ["Person", "Teams"] : []),
-    "Harness",
-    "Repository",
+    "Session",
+    ...(names ? ["Person"] : []),
     "Turns",
     "Tokens",
     "Estimated cost",
@@ -318,19 +316,23 @@ function SessionsTable({ rows, orgId, names, level }: { rows: SessionListRow[]; 
       <tbody className="divide-y divide-border">
         {rows.map((row) => (
           <tr key={`${row.person_id}:${row.session_id}`} data-session={row.session_id}>
+            {/* Second lines keep twelve figures inside the page: where the session ran, and the person's teams. */}
             <td className={TEXT_CELL}>
               <AppLink href={sessionHref(orgId, row.session_id, row.person_id)} className="font-medium tabular-nums">
                 {startedLabel(row.started_at)}
               </AppLink>
+              <span className="block text-meta text-muted-foreground">
+                {harnessName(row.harness)}, {row.repo ?? "no repository"}
+              </span>
             </td>
             {names ? (
-              <>
-                <td className={TEXT_CELL}>{personLabel(row)}</td>
-                <td className="px-3 py-2 text-muted-foreground">{row.teams.length > 0 ? row.teams.map((team) => team.name).join(", ") : "No team"}</td>
-              </>
+              <td className={TEXT_CELL}>
+                {personLabel(row)}
+                <span className="block text-meta text-muted-foreground">
+                  {row.teams.length > 0 ? row.teams.map((team) => team.name).join(", ") : "No team"}
+                </span>
+              </td>
             ) : null}
-            <td className={TEXT_CELL}>{harnessName(row.harness)}</td>
-            <td className={cn(TEXT_CELL, !row.repo && "text-muted-foreground")}>{row.repo ?? "No repository"}</td>
             <td className={CELL}>{formatCount(row.turns)}</td>
             <td className={CELL}>{formatTokens(row.tokens_total)}</td>
             <td className={CELL}>{formatCost(row.estimated_microusd)}</td>
