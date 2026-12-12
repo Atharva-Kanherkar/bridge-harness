@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../../api";
 import type { CloudOwner, SyncStatus, Workflow, WorkflowRun } from "../../protocol/generated/protocol";
 import { WorkflowsScreen } from "../WorkflowsScreen";
-import { WorkflowDetail } from "./WorkflowDetail";
+import { WorkflowDetail, WorkflowDetailActions, type WorkflowDetailProps } from "./WorkflowDetail";
 import { WorkflowRunView } from "./WorkflowRunView";
 import { membershipFailureText, ownerLabel, shareErrorText, writableTeams } from "./parts";
 
@@ -31,7 +31,11 @@ afterEach(async () => {
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 const buttons = () => [...document.querySelectorAll<HTMLButtonElement>("button")];
 const button = (label: string) => buttons().find(candidate => candidate.textContent?.trim() === label);
-const openRow = (name: string) => buttons().find(candidate => candidate.querySelector("h3")?.textContent === name);
+// A library row's button opens the workflow; it starts with the workflow's name.
+const libraryRow = (name: string) => [...container.querySelectorAll<HTMLElement>('[role="table"] [role="row"]')].find(row => row.querySelector('[role="cell"]')?.textContent?.startsWith(name));
+const openRow = (name: string) => libraryRow(name)?.querySelector<HTMLButtonElement>("button");
+// Edit, Pause, Share, Copy and Delete live in the details toolbar's More menu.
+const openMore = () => act(async () => document.querySelector<HTMLButtonElement>('[aria-label="More"]')!.click());
 const noop = () => {};
 
 const ENGINEERING = { id: "own_team_eng", kind: "team", name: "Engineering" };
@@ -54,10 +58,12 @@ function makeWorkflow(overrides?: Partial<Workflow>): Workflow {
   };
 }
 
+/** The details page as the Workflows screen draws it: the toolbar's actions over the page. */
 function renderDetail(workflow: Workflow, handlers: { onCopy?: () => void; onShare?: () => void; onApprove?: () => void; onRevoke?: (identity: string) => void } = {}) {
-  return act(async () => root.render(<WorkflowDetail workflow={workflow} runs={[]} projects={[]} nextRunAt={null} busy={false}
-    onBack={noop} onRun={noop} onToggle={noop} onApprove={handlers.onApprove ?? noop} onEdit={noop} onDelete={noop} onOpenRun={noop}
-    onCopy={handlers.onCopy} onShare={handlers.onShare} onRevoke={handlers.onRevoke}/>));
+  const props: WorkflowDetailProps = { workflow, runs: [], projects: [], nextRunAt: null, busy: false,
+    onBack: noop, onRun: noop, onToggle: noop, onApprove: handlers.onApprove ?? noop, onEdit: noop, onDelete: noop, onOpenRun: noop,
+    onCopy: handlers.onCopy, onShare: handlers.onShare, onRevoke: handlers.onRevoke };
+  return act(async () => root.render(<><WorkflowDetailActions {...props}/><WorkflowDetail {...props}/></>));
 }
 
 /** Workflows sync on, and a person in two teams of one organization. */
@@ -84,10 +90,9 @@ describe("owner badge", () => {
   it("marks the shared workflow in the list and no personal one", async () => {
     await act(async () => root.render(<WorkflowsScreen projects={[]} onContinueInChat={noop}/>));
     await settle();
-    const article = (name: string) => [...container.querySelectorAll("article")].find(candidate => candidate.querySelector("h3")?.textContent === name)!;
-    expect(article("Team standup notes").textContent).toContain("Team · Engineering");
-    expect(article("Morning brief").textContent).not.toContain("Team ·");
-    expect(article("Morning brief").textContent).not.toContain("Org ·");
+    expect(libraryRow("Team standup notes")!.textContent).toContain("Team · Engineering");
+    expect(libraryRow("Morning brief")!.textContent).not.toContain("Team ·");
+    expect(libraryRow("Morning brief")!.textContent).not.toContain("Org ·");
   });
 
   it("shows on the detail of a shared workflow", async () => {
@@ -101,8 +106,10 @@ describe("read-only shared workflow", () => {
   it("hides edit and delete and offers Copy to personal", async () => {
     const onCopy = vi.fn();
     await renderDetail(makeWorkflow({ owner: ENGINEERING, readOnly: true }), { onCopy, onShare: vi.fn() });
-    expect(button("Edit")).toBeUndefined();
-    expect(container.querySelector('[aria-label="Delete workflow"]')).toBeNull();
+    await openMore();
+    expect(button("Edit workflow")).toBeUndefined();
+    expect(document.querySelector('[aria-label="Delete workflow"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Delete workflow for the team"]')).toBeNull();
     // A team's copy is never shared again.
     expect(button("Share with team")).toBeUndefined();
     expect(container.textContent).toContain("Read-only: copy it to personal to change it.");
@@ -112,9 +119,10 @@ describe("read-only shared workflow", () => {
 
   it("lets a writer edit a shared workflow and delete it for the team", async () => {
     await renderDetail(makeWorkflow({ owner: ENGINEERING, readOnly: false }), { onCopy: noop });
-    expect(button("Edit")).toBeDefined();
-    expect(container.querySelector('[aria-label="Delete workflow"]')).toBeNull();
-    expect(container.querySelector('[aria-label="Delete workflow for the team"]')).not.toBeNull();
+    await openMore();
+    expect(button("Edit workflow")).toBeDefined();
+    expect(document.querySelector('[aria-label="Delete workflow"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Delete workflow for the team"]')).not.toBeNull();
     expect(container.textContent).not.toContain("Read-only");
   });
 
@@ -126,7 +134,8 @@ describe("read-only shared workflow", () => {
     await settle();
     await act(async () => openRow("Team standup notes")!.click());
     await settle();
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Delete workflow for the team"]')!.click());
+    await openMore();
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Delete workflow for the team"]')!.click());
     await settle();
     expect(document.body.textContent).toContain("Delete this workflow for the team?");
     expect(document.body.textContent).toContain("It is removed from Team · Engineering for every member");
@@ -137,8 +146,9 @@ describe("read-only shared workflow", () => {
 
   it("keeps edit and delete on a personal workflow, with no copy", async () => {
     await renderDetail(makeWorkflow(), { onCopy: noop });
-    expect(button("Edit")).toBeDefined();
-    expect(container.querySelector('[aria-label="Delete workflow"]')).not.toBeNull();
+    await openMore();
+    expect(button("Edit workflow")).toBeDefined();
+    expect(document.querySelector('[aria-label="Delete workflow"]')).not.toBeNull();
     expect(button("Copy to personal")).toBeUndefined();
     expect(container.textContent).not.toContain("Shared by");
   });
@@ -150,6 +160,7 @@ describe("read-only shared workflow", () => {
     await act(async () => openRow("Team standup notes")!.click());
     await settle();
     expect(container.textContent).toContain("Team · Engineering");
+    await openMore();
     await act(async () => button("Copy to personal")!.click());
     await settle();
     expect(copy).toHaveBeenCalledWith("wf-team-standup");
@@ -158,9 +169,10 @@ describe("read-only shared workflow", () => {
     // The copy is the person's own: no badge, editable, deletable, unapproved.
     expect(container.querySelector("h1, h2")?.textContent).toContain("Team standup notes");
     expect(container.textContent).not.toContain("Team · Engineering");
-    expect(button("Edit")).toBeDefined();
-    expect(container.querySelector('[aria-label="Delete workflow"]')).not.toBeNull();
     expect(button("Approve")).toBeDefined();
+    await openMore();
+    expect(button("Edit workflow")).toBeDefined();
+    expect(document.querySelector('[aria-label="Delete workflow"]')).not.toBeNull();
   });
 });
 
@@ -251,6 +263,7 @@ describe("Share with team", () => {
     await settle();
     await act(async () => openRow("Morning brief")!.click());
     await settle();
+    await openMore();
   };
 
   it("asks Bridge Cloud nothing and offers no share while Workflows sync is off", async () => {

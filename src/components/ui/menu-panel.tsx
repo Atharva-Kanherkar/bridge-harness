@@ -28,7 +28,9 @@ export type MenuPanelController<T extends HTMLElement> = {
   isOrigin: (element: Element | null) => boolean;
 };
 
-export function useMenuPanel<T extends HTMLElement>({ width, height }: { width: number; height: number }): MenuPanelController<T> {
+/** `gap` is the space between the trigger and the panel: 6px for a chat
+ *  menu, 11px for an app toolbar's, which drops past the toolbar's hairline. */
+export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6 }: { width: number; height: number; gap?: number }): MenuPanelController<T> {
   const [open, setOpen] = useState(false);
   const [openSeq, setOpenSeq] = useState(0);
   const [anchor, setAnchor] = useState({ left: 0, top: 0 });
@@ -74,12 +76,12 @@ export function useMenuPanel<T extends HTMLElement>({ width, height }: { width: 
         const clampedWidth = Math.min(width, Math.max(0, window.innerWidth - 16));
         setAnchor({
           left: Math.max(8, Math.min(rect.right - clampedWidth, window.innerWidth - clampedWidth - 8)),
-          top: Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - height - 8)),
+          top: Math.max(8, Math.min(rect.bottom + gap, window.innerHeight - height - 8)),
         });
       }
       return true;
     });
-  }, [width, height]);
+  }, [width, height, gap]);
 
   useEffect(() => {
     if (!open) return;
@@ -114,15 +116,21 @@ export function useMenuPanel<T extends HTMLElement>({ width, height }: { width: 
   return { open, openSeq, anchor, triggerRef, panelRef, width, height, toggle, openAt, close, restoreFocus, isOrigin };
 }
 
+/** `app` is the look of a menu opened from an app toolbar: 6px corners, a
+ *  hairline, the raised menu surface, and a short drop-in. */
+export type MenuLook = "default" | "app";
+
 export function MenuPanel<T extends HTMLElement>({
   controller,
   label,
   className,
+  look = "default",
   children,
 }: {
   controller: MenuPanelController<T>;
   label: string;
   className?: string;
+  look?: MenuLook;
   children: ReactNode;
 }) {
   const { open, openSeq, panelRef, isOrigin } = controller;
@@ -190,7 +198,11 @@ export function MenuPanel<T extends HTMLElement>({
         width: controller.width,
         maxHeight: `min(${controller.height}px, calc(100dvh - ${controller.anchor.top + 8}px))`,
       }}
-      className={cn("u-glass-popover fixed z-50 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-float p-1.5 text-popover-foreground", className)}
+      className={cn(
+        "fixed z-50 max-w-[calc(100vw-1rem)] overflow-y-auto p-1.5 text-popover-foreground",
+        look === "app" ? "animate-menu-in rounded-sm border border-foreground/12 bg-menu text-ui font-normal shadow-xl" : "u-glass-popover rounded-float",
+        className,
+      )}
     >
       {children}
     </div>,
@@ -210,7 +222,9 @@ export function MenuItem({
   disabled,
   ariaLabel,
   hint,
+  look = "default",
 }: {
+  look?: MenuLook;
   label: string;
   onClick: () => void;
   /** Names the item when the visible label needs its subject, e.g. "Archive <chat>". */
@@ -235,8 +249,14 @@ export function MenuItem({
       tabIndex={-1}
       onClick={onClick}
       className={cn(
-        "flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-ui transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-40",
-        destructive ? "text-destructive hover:bg-destructive/10" : "hover:bg-accent",
+        look === "app"
+          ? "flex h-9 w-full items-center gap-2.5 rounded-app px-2.5 text-left text-ui outline-none transition-colors disabled:opacity-40 [&_svg]:shrink-0"
+          : "flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-ui transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-40",
+        // The app look follows focus as well as the pointer: the first item is
+        // focused when the menu opens, and arrows move the fill.
+        look === "app"
+          ? destructive ? "text-destructive hover:bg-destructive/10 focus:bg-destructive/10" : "hover:bg-foreground/6 focus:bg-foreground/6"
+          : destructive ? "text-destructive hover:bg-destructive/10" : "hover:bg-accent",
       )}
     >
       {leading}
@@ -247,6 +267,6 @@ export function MenuItem({
   );
 }
 
-export function MenuSeparator() {
-  return <div className="my-1 h-px bg-border" />;
+export function MenuSeparator({ look = "default" }: { look?: MenuLook }) {
+  return look === "app" ? <div role="separator" className="my-1 border-t border-foreground/10" /> : <div className="my-1 h-px bg-border" />;
 }

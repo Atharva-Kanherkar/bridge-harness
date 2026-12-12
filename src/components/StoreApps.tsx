@@ -8,7 +8,7 @@
 
 import { useState } from "react";
 import { AppWindow, FileWarning, Pin, PinOff, Power, PowerOff, RotateCcw, Trash2 } from "lucide-react";
-import { BUILTIN_APPS, CARD_APPS, SLOT_LABELS, personalKey, type AppId, type AppKey } from "../apps/registry";
+import { BUILTIN_APPS, CARD_APPS, SLOT_LABELS, glyphFor, personalKey, type AppId, type AppKey } from "../apps/registry";
 import { setPinned } from "../apps/pins";
 import { applyAnswer, loadApps, retryApps, useApps, useAppsStatus, usePersonalApps, useUnreadablePersonalApps, type AppsStatus } from "../apps/store";
 import { connectionExtras, connectionLabel } from "./personalAppShared";
@@ -38,7 +38,8 @@ function rows(apps: readonly AppSummary[] | null): Row[] {
     id: app.id,
     name: byId.get(app.id)?.manifest.name ?? app.name,
     description: byId.get(app.id)?.manifest.description ?? app.description,
-    icon: app.icon,
+    // The Store is an app screen: it draws the line glyphs, not chat's icons.
+    icon: glyphFor({ key: app.id, icon: app.icon }),
     opens: app.id,
     slots: app.slots.map(slot => SLOT_LABELS[slot]),
     summary: byId.get(app.id),
@@ -95,7 +96,7 @@ export function StoreApps({ onOpenApp }: { onOpenApp?: (key: AppKey) => void }) 
           return (
             <li key={row.id} data-app={row.id} data-enabled={enabled ? "true" : "false"} className="flex flex-col gap-3 rounded-panel border border-border bg-card p-3.5">
               <div className="flex items-start gap-3">
-                <span className={cn("flex size-10 shrink-0 items-center justify-center rounded-tile border border-border-card bg-background shadow-control", !enabled && "opacity-50")}><Icon size={18} strokeWidth={1.5} aria-hidden="true" /></span>
+                <span className={cn("flex size-10 shrink-0 items-center justify-center rounded-tile border border-border-card bg-background shadow-control", !enabled && "opacity-50")}><Icon size={18} strokeWidth={1.6} aria-hidden="true" /></span>
                 <div className="min-w-0 flex-1">
                   <h3 className="flex items-center gap-1.5 text-ui font-medium text-foreground">
                     {row.name}

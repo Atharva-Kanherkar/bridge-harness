@@ -7,12 +7,13 @@
 // drawn in, so ArrowDown always means "the next thing on screen". The apps are
 // a grid for the eye and still a single step for the keys.
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronRight, CircleStop, FolderPlus, Fullscreen, Keyboard, Maximize2, MessageSquare, NotebookPen, PanelLeft, PanelRight, PanelsRightBottom, Pin, PinOff, Search, Settings, SquarePen, TextSearch, type LucideIcon } from "lucide-react";
+import { createElement, useEffect, useId, useMemo, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, ChevronRight, CircleStop, FolderPlus, Fullscreen, Keyboard, Maximize2, MessageSquare, MessageSquareText, NotebookPen, PanelLeft, PanelRight, PanelsRightBottom, Pin, PinOff, Search, Settings, SquarePen, TextSearch, type LucideIcon } from "lucide-react";
 import { Dialog, DialogPopup } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { cn } from "@/lib/utils";
-import { appMatches, badgeText, builtinEntry, isAppId, type AppBadges, type AppKey, type BadgeText, type BuiltinApp, type LaunchEntry } from "../apps/registry";
+import { appMatches, badgeText, builtinEntry, glyphFor, isAppId, type AppBadges, type AppKey, type BadgeText, type BuiltinApp, type LaunchEntry } from "../apps/registry";
+import { ToolbarSeparator } from "@/components/ui/app-toolbar";
 import type { PinResult } from "../apps/pins";
 import { CHAT_SEARCH_MIN_CHARS } from "../chatSearch";
 import { DOCK_PANES, dockPaneChord, type DockPaneId } from "../dockLayout";
@@ -52,6 +53,8 @@ export type AppLauncherProps = {
   numberedChats?: readonly LauncherChat[];
 };
 
+/** Recent chats at rest, so the panel fits without scrolling; a query lists more. */
+const RESTING_CHATS = 3;
 const MAX_CHATS = 5;
 const PIN_CHORD = formatShortcut({ meta: true }, "P");
 const NONE: readonly never[] = [];
@@ -222,7 +225,7 @@ export function launcherSections({ query, apps: available, personal = [], badges
     const badge = isAppId(app.key) ? badgeText(badges[app.key]) : undefined;
     return badge ? [{ key: `needs:${app.key}`, kind: "needs" as const, app, badge }] : [];
   });
-  const recent = chats.filter(chat => !needle || chat.title.toLowerCase().includes(needle)).slice(0, MAX_CHATS);
+  const recent = chats.filter(chat => !needle || chat.title.toLowerCase().includes(needle)).slice(0, needle ? MAX_CHATS : RESTING_CHATS);
   const actions: Item[] = [];
   if (chatOpen && (!needle || "search this chat".includes(needle))) actions.push({ key: "search-chat", kind: "search-chat" });
   if (needle.length >= CHAT_SEARCH_MIN_CHARS) actions.push({ key: "search-all", kind: "search-all", query: query.trim() });
@@ -376,10 +379,13 @@ function LauncherPanel({ onClose, apps, personal, badges, pins, chats, chatOpen,
     onClick: () => run(item),
   });
 
+  // The footer names what the keys do to the highlighted item, and only that.
+  const hints = footerHints(current, pins, Boolean(submenu));
+
   return (
-    <DialogPopup showCloseButton={false} initialFocus={inputRef} aria-label="Apps" className="max-h-[min(640px,80dvh)] max-w-[680px] overflow-hidden">
-      <div className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-4 text-message">
-        <Search size={17} strokeWidth={1.6} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+    <DialogPopup surface="launcher" showCloseButton={false} initialFocus={inputRef} aria-label="Apps" className="max-h-[min(640px,80dvh)] max-w-[680px] overflow-hidden">
+      <div className="flex h-14 shrink-0 items-center gap-3 border-b border-foreground/8 px-5 text-message">
+        <Search size={17} strokeWidth={1.6} className="shrink-0 text-foreground/68" aria-hidden="true" />
         {/* Where the submenu came from, and the pointer's way back to it. The
             box keeps focus: ⌫ is the keyboard's way. */}
         {submenu && <Button variant="quiet" size="xs" className="-mx-1 shrink-0" tooltip="Back"
@@ -394,6 +400,7 @@ function LauncherPanel({ onClose, apps, personal, badges, pins, chats, chatOpen,
         <Input
           unstyled
           size="bare"
+          look="launcher"
           ref={inputRef}
           value={query}
           onChange={event => search(event.target.value)}
@@ -403,60 +410,89 @@ function LauncherPanel({ onClose, apps, personal, badges, pins, chats, chatOpen,
           aria-controls={`${baseId}-list`}
           aria-activedescendant={current ? optionId(current) : undefined}
           aria-label={submenu ? `Search ${submenuLabel}` : "Search apps and chats"}
-          placeholder={submenu ? SUBMENUS[submenu.id].placeholder : context ? "Search apps, chats and actions…" : "Search apps and chats…"}
+          placeholder={submenu ? SUBMENUS[submenu.id].placeholder : context ? "Search apps, chats and actions" : "Search apps and chats"}
           spellCheck={false}
           className="min-w-0 flex-1"
         />
-        <Kbd>esc</Kbd>
+        <Kbd look="app">esc</Kbd>
       </div>
 
-      <div id={`${baseId}-list`} role="listbox" aria-label={submenu ? submenuLabel : "Apps and chats"} className="min-h-0 flex-1 overflow-y-auto">
+      <div id={`${baseId}-list`} role="listbox" aria-label={submenu ? submenuLabel : "Apps and chats"} className="min-h-0 flex-1 overflow-y-auto p-4 text-ui">
         {submenu
-          ? !items.length && <p className="px-5 pb-2 pt-5 text-center text-ui text-muted-foreground">{SUBMENUS[submenu.id].empty} “{query.trim()}”.</p>
-          : !sections.some(section => section.id !== "actions") && <p className="px-5 pb-2 pt-5 text-center text-ui text-muted-foreground">No app or chat matches “{query.trim()}”.</p>}
-        {sections.map(section => (
-          <div key={section.id} role="group" aria-labelledby={`${baseId}-${section.id}`} data-launcher-section={section.id} className="border-b border-border px-2 py-2.5 last:border-b-0">
-            <p id={`${baseId}-${section.id}`} className="px-2 pb-1.5 text-caption font-medium text-faint">{section.label}</p>
-            {section.id === "apps" || section.id === "mine"
-              ? <div className="grid grid-cols-4 gap-1 sm:grid-cols-5">{section.items.map(item => item.kind === "app" && <AppTile key={item.key} app={item.app} pinned={pins.includes(item.app.key)} badge={isAppId(item.app.key) ? badgeText(badges[item.app.key]) : undefined} active={item === current} onPin={() => pinApp(item.app)} {...optionProps(item)} />)}</div>
-              : section.items.map(item => <Row key={item.key} item={item} active={item === current} {...optionProps(item)} />)}
-          </div>
-        ))}
+          ? !items.length && <p className="px-3 py-2 text-center text-ui text-foreground/65">{SUBMENUS[submenu.id].empty} “{query.trim()}”.</p>
+          : !sections.some(section => section.id !== "actions") && <p className="px-3 py-2 text-center text-ui text-foreground/65">No app or chat matches “{query.trim()}”.</p>}
+        {sections.map((section, index) => {
+          const grid = section.id === "apps" || section.id === "mine";
+          // Needs you has no heading: its rows say what waits. The grid's
+          // heading carries the pin legend; every later list sits under a rule.
+          return (
+            <div key={section.id} role="group" aria-labelledby={section.id === "needs" ? undefined : `${baseId}-${section.id}`} aria-label={section.id === "needs" ? section.label : undefined} data-launcher-section={section.id}
+              className={cn(index > 0 && (grid ? "mt-6" : "mt-5"), section.id === "needs" && "flex flex-col gap-1.5")}>
+              {section.id !== "needs" && (grid
+                ? <div className="mb-2 flex items-center px-3 text-meta font-medium text-foreground/65">
+                    <p id={`${baseId}-${section.id}`}>{section.label}</p>
+                    {section.items.some(item => item.kind === "app" && pins.includes(item.app.key)) && <span aria-hidden="true" className="ml-auto flex items-center"><Pin size={12} strokeWidth={1.6} className="mr-1.5 shrink-0" />Pinned</span>}
+                  </div>
+                : <p id={`${baseId}-${section.id}`} className={cn("mx-3 mb-2 text-meta font-medium text-foreground/65", index > 0 && "border-t border-foreground/10 pt-4")}>{section.label}</p>)}
+              {grid
+                ? <div className="grid grid-cols-1 gap-1.5 min-[400px]:grid-cols-2 sm:grid-cols-3">{section.items.map(item => item.kind === "app" && <AppTile key={item.key} app={item.app} pinned={pins.includes(item.app.key)} badge={isAppId(item.app.key) ? badgeText(badges[item.app.key]) : undefined} active={item === current} onPin={() => pinApp(item.app)} {...optionProps(item)} />)}</div>
+                : section.items.map(item => <Row key={item.key} item={item} active={item === current} {...optionProps(item)} />)}
+            </div>
+          );
+        })}
       </div>
 
-      <div className="flex h-10 shrink-0 items-center gap-4 border-t border-border bg-muted/30 px-4 text-caption text-muted-foreground">
+      <div className="flex h-12 shrink-0 items-center gap-2 border-t border-foreground/10 px-6 text-meta text-foreground/65">
         {/* One live region for the life of the panel, so a pin result is
             announced; the key hints step aside while it speaks. */}
         <p role="status" className={status ? "min-w-0 flex-1 truncate text-foreground" : "sr-only"}>{status}</p>
         {!status && <>
-          <span className="flex items-center gap-1.5"><Kbd>↑↓</Kbd>Move</span>
-          <span className="flex items-center gap-1.5"><Kbd>↵</Kbd>Run</span>
-          <span className="hidden items-center gap-1.5 sm:flex"><Kbd>→</Kbd>Open submenu</span>
-          <span className="hidden items-center gap-1.5 sm:flex"><Kbd>⌫</Kbd>Back</span>
-          {items.some(item => item.kind === "app" || item.kind === "needs") && <span className="flex items-center gap-1.5"><Kbd>{PIN_CHORD}</Kbd>Pin to sidebar</span>}
+          <Kbd look="app">↑</Kbd><Kbd look="app">↓</Kbd><span>Move</span>
+          {submenu && <><ToolbarSeparator /><Kbd look="app">⌫</Kbd><span>Back</span></>}
+          <span className="ml-auto" />
+          {hints.secondary && <><Kbd look="app">{hints.secondary.key}</Kbd><span className="shrink-0">{hints.secondary.label}</span><ToolbarSeparator /></>}
+          {hints.primary && <><Kbd look="app">↵</Kbd><span className="min-w-0 truncate font-medium text-foreground">{hints.primary}</span></>}
         </>}
-        <span className="ml-auto flex items-center gap-1.5"><Kbd>{chordLabel("open-launcher")}</Kbd>Close</span>
       </div>
     </DialogPopup>
   );
 }
 
+/** The keys the footer offers for the highlighted item: Return's action, and
+ *  the one other key that does something to it. */
+export function footerHints(item: Item | undefined, pins: readonly AppKey[], inSubmenu: boolean): { primary?: string; secondary?: { key: string; label: string } } {
+  if (!item) return {};
+  switch (item.kind) {
+    case "needs":
+    case "app":
+      return { primary: `Open ${item.app.name}`, secondary: { key: PIN_CHORD, label: pins.includes(item.app.key) ? "Unpin" : "Pin" } };
+    case "chat": return { primary: "Open chat" };
+    case "search-chat": return { primary: "Search this chat" };
+    case "search-all": return { primary: "Search chats" };
+    case "command":
+      if (item.action.submenu) return { primary: `Show ${SUBMENUS[item.action.submenu].section.toLowerCase()}`, secondary: { key: "→", label: "Open" } };
+      return { primary: inSubmenu ? `Open ${item.action.label}` : "Run" };
+  }
+}
+
+/** An app's line glyph; createElement keeps the looked-up icon a static component. */
+function AppGlyph({ app, size, className }: { app: LaunchEntry; size: number; className?: string }) {
+  return createElement(glyphFor(app), { size, strokeWidth: 1.6, className, "aria-hidden": true });
+}
+
 type OptionProps = { id: string; role: "option"; "aria-selected": boolean; "data-active"?: string; onMouseMove: () => void; onClick: () => void };
 
 function AppTile({ app, pinned, badge, active, onPin, ...option }: { app: LaunchEntry; pinned: boolean; badge?: BadgeText; active: boolean; onPin: () => void } & OptionProps) {
-  const Icon = app.icon;
+  // The count lives once, on the app's Needs you row; the name still says it.
   return (
-    <div {...option} aria-label={`${app.name}${pinned ? ", pinned" : ""}${badge ? `, ${badge.label}` : ""}`} className={cn("group/tile relative flex cursor-default flex-col items-center gap-2 rounded-panel px-1 pb-2.5 pt-3 text-center", active ? "bg-selection text-selection-foreground" : "text-foreground/90")}>
-      <span className="relative flex size-11 items-center justify-center rounded-tile border border-border-card bg-card shadow-control">
-        <Icon size={19} strokeWidth={1.5} aria-hidden="true" />
-        {badge && <span aria-hidden="true" className="absolute -right-1.5 -top-1.5 min-w-4 rounded-full bg-foreground px-1 text-micro font-semibold leading-4 text-background tabular-nums">{badge.count}</span>}
-      </span>
-      <span className="text-meta leading-tight">{app.name}</span>
-      {/* The pin for a pointer. The tile stays the listbox option and ⌘P the
-          keyboard path, so the button is no tab stop, keeps focus in the
-          search box, and never opens the app it sits on. */}
-      <span className={cn("absolute right-1.5 top-1.5 transition-opacity", pinned || active ? "opacity-100" : "opacity-0 group-hover/tile:opacity-100")}><Button
-        variant="quiet"
+    <div {...option} aria-label={`${app.name}${pinned ? ", pinned" : ""}${badge ? `, ${badge.label}` : ""}`} className={cn("group/tile relative flex h-[42px] min-w-0 cursor-default items-center gap-3 rounded-app px-3.5 transition-colors", active ? "bg-selection font-medium text-foreground ring-1 ring-inset ring-foreground/15" : "text-foreground/90 hover:bg-foreground/4")}>
+      <AppGlyph app={app} size={17} className={cn("shrink-0", !active && "text-foreground/75")} />
+      <span className="min-w-0 truncate">{app.name}</span>
+      {/* The pin for a pointer, where the pinned mark sits. The tile stays the
+          listbox option and ⌘P the keyboard path, so the button is no tab
+          stop, keeps focus in the search box, and never opens the app. */}
+      <span className={cn("ml-auto -mr-[5.5px] flex shrink-0 transition-opacity", pinned || active ? "opacity-100" : "opacity-0 group-hover/tile:opacity-100")}><Button
+        variant="inherit"
         size="icon-2xs"
         tabIndex={-1}
         aria-label={pinned ? `Unpin ${app.name}` : `Pin ${app.name} to the sidebar`}
@@ -467,43 +503,42 @@ function AppTile({ app, pinned, badge, active, onPin, ...option }: { app: Launch
       >
         {pinned
           ? <>
-              <Pin size={11} aria-hidden="true" className="fill-current group-hover/pin:hidden" />
-              <PinOff size={11} aria-hidden="true" className="hidden group-hover/pin:block" />
+              <Pin size={13} strokeWidth={1.6} aria-hidden="true" className="size-[13px] opacity-80 group-hover/pin:hidden" />
+              <PinOff size={13} strokeWidth={1.6} aria-hidden="true" className="hidden size-[13px] opacity-80 group-hover/pin:block" />
             </>
-          : <Pin size={11} aria-hidden="true" />}
+          : <Pin size={13} strokeWidth={1.6} aria-hidden="true" className="size-[13px] opacity-50" />}
       </Button></span>
     </div>
   );
 }
 
 function Row({ item, active, ...option }: { item: Item; active: boolean } & OptionProps) {
-  const base = cn("flex h-10 cursor-default items-center gap-3 rounded-lg px-2 text-ui", active ? "bg-selection text-selection-foreground" : "text-foreground");
+  const base = cn("flex h-9 cursor-default items-center gap-3 rounded-app px-3 text-ui transition-colors", active ? "bg-selection text-foreground ring-1 ring-inset ring-foreground/15" : "text-foreground hover:bg-foreground/4");
   if (item.kind === "needs") {
-    const Icon = item.app.icon;
-    return <div {...option} className={base}>
-      <Icon size={15} strokeWidth={1.6} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-      <span className="font-medium">{item.app.name}</span>
-      <span className="min-w-0 truncate text-muted-foreground">{item.badge.label}</span>
-      <span aria-hidden="true" className="ml-auto rounded-full bg-foreground/10 px-1.5 text-caption tabular-nums text-muted-foreground">{item.badge.count}</span>
+    return <div {...option} className={cn("flex h-12 cursor-default items-center gap-3 rounded-app px-3.5 text-ui transition-colors", active ? "bg-selection ring-1 ring-inset ring-foreground/15" : "bg-foreground/5 hover:bg-foreground/7")}>
+      <AppGlyph app={item.app} size={18} className="shrink-0" />
+      <span className="shrink-0 font-medium">{item.app.name}</span>
+      <span className="min-w-0 truncate text-foreground/70">{item.badge.label}</span>
+      <ChevronRight size={15} strokeWidth={1.6} className="ml-auto shrink-0 text-foreground/50" aria-hidden="true" />
     </div>;
   }
   if (item.kind === "chat") {
     return <div {...option} className={base}>
-      <MessageSquare size={14} strokeWidth={1.6} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+      <MessageSquareText size={15} strokeWidth={1.6} className="shrink-0 text-foreground/60" aria-hidden="true" />
       <span className="min-w-0 truncate">{item.chat.title}</span>
-      {item.chat.detail && <span className="min-w-0 truncate text-muted-foreground">{item.chat.detail}</span>}
+      {item.chat.detail && <span className="ml-auto min-w-0 shrink-0 truncate pl-3 text-meta text-foreground/65">{item.chat.detail}</span>}
     </div>;
   }
   if (item.kind === "search-chat") {
     return <div {...option} className={base}>
-      <TextSearch size={14} strokeWidth={1.6} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+      <TextSearch size={15} strokeWidth={1.6} className="shrink-0 text-foreground/60" aria-hidden="true" />
       <span>Search this chat</span>
-      <Kbd className="ml-auto">{chordLabel("open-recall")}</Kbd>
+      <Kbd look="app" className="ml-auto">{chordLabel("open-recall")}</Kbd>
     </div>;
   }
   if (item.kind === "search-all") {
     return <div {...option} className={base}>
-      <Search size={14} strokeWidth={1.6} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+      <Search size={15} strokeWidth={1.6} className="shrink-0 text-foreground/60" aria-hidden="true" />
       <span className="min-w-0 truncate">Search all chats for “{item.query}”</span>
     </div>;
   }
@@ -511,13 +546,13 @@ function Row({ item, active, ...option }: { item: Item; active: boolean } & Opti
     const { action } = item;
     const Icon = action.icon;
     return <div {...option} data-command={action.id} className={base}>
-      <Icon size={14} strokeWidth={1.6} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+      <Icon size={15} strokeWidth={1.6} className="shrink-0 text-foreground/60" aria-hidden="true" />
       <span className="min-w-0 truncate">{action.label}</span>
       {/* Zero basis: the detail takes what the label leaves and truncates first. */}
-      {action.detail && <span className="min-w-0 flex-1 truncate text-meta text-faint">{action.detail}</span>}
+      {action.detail && <span className="min-w-0 flex-1 truncate text-meta text-foreground/65">{action.detail}</span>}
       {(action.chord || action.submenu) && <span className="ml-auto flex shrink-0 items-center gap-1.5">
-        {action.chord && <Kbd>{action.chord}</Kbd>}
-        {action.submenu && <ChevronRight size={14} strokeWidth={1.6} className="text-muted-foreground" aria-hidden="true" />}
+        {action.chord && <Kbd look="app">{action.chord}</Kbd>}
+        {action.submenu && <ChevronRight size={15} strokeWidth={1.6} className="text-foreground/50" aria-hidden="true" />}
       </span>}
     </div>;
   }
