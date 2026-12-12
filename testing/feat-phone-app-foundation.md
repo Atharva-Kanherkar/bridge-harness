@@ -26,7 +26,11 @@ it. The SwiftUI app in `ios/` stays until P8.
   says to make a new one, `incompatible` says which side to update, an
   unreachable Mac says to check the network and that the Mac's listener is on.
 - After `authenticated`, the credential is saved before anything else, then
-  the app opens that Mac.
+  the app opens that Mac. Opened from a deep link while a Mac's screen is
+  showing, it lands on that Mac with the list one Back away, never a second
+  Mac screen on top of the first.
+- The confirm screen says when this Mac is already paired, and that pairing
+  again replaces it.
 
 ### Credentials
 
@@ -37,8 +41,14 @@ it. The SwiftUI app in `ios/` stays until P8.
   same Mac again replaces its credential.
 - An index key lists the host ids; writes are serialized so two saves never
   lose one. An unreadable entry is skipped, not fatal.
-- Forgetting a Mac stops its connection, deletes its credential and removes
-  every query under `['host', hostId]`.
+- Forgetting a Mac deletes its credential first; only once the Keychain has
+  done so does its connection stop, the Mac leave the list and every query
+  under `['host', hostId]` go. A delete that fails leaves the Mac listed and
+  connected and says so; it never leaves a seed in the Keychain that no index
+  lists.
+- A Keychain read that fails at launch (before first unlock, say) leaves the
+  list unloaded rather than empty for good: it is read again on the next
+  foreground.
 
 ### Connection, per Mac
 
@@ -54,11 +64,16 @@ it. The SwiftUI app in `ios/` stays until P8.
 - Reconnect after a drop: capped exponential backoff with jitter (0.5 s
   doubling to 30 s, each delay between half and the full step). Reset to an
   immediate try on foreground and on a network change.
-- Background: the socket closes and no dial runs until foreground.
+- Background: the socket closes and no dial runs until foreground. A dial in
+  flight is abandoned at once, so a quick return dials again right away
+  instead of showing "paused" until the old dial's deadline.
 - Liveness: when nothing arrived for 20 s, ping `health/health`; no answer
   within 8 s closes the socket and reconnects.
 - `revoked` and `unknown_device` stop retrying and say the Mac removed this
-  phone; pairing again fixes it. `throttled` waits like any other failure.
+  phone; pairing again fixes it. `throttled` (sealed, from a Mac that shut
+  this address out after failed sign-ins) waits 60 s and says "Too many
+  tries", never "can't reach"; while pairing it says to wait a minute, never
+  the firewall hint.
 
 ### Requests and streams
 
@@ -75,9 +90,14 @@ it. The SwiftUI app in `ios/` stays until P8.
 
 - After sign-in: the Mac's `protocolVersion` below `MIN_MAC_API_VERSION`
   blocks with "Update Bridge on your Mac"; `minPhoneVersion` above
-  `PHONE_API_VERSION` blocks with "Update Bridge on your iPhone". A JSON-RPC
-  handshake refused as `incompatible_protocol`, or a different major, says
-  to update the Mac.
+  `PHONE_API_VERSION` blocks with "Update Bridge on your iPhone".
+- A JSON-RPC handshake refused as `incompatible_protocol` reads the Mac's
+  `serverProtocolVersion` from the error's `data`. A lower major, or the same
+  major with a lower minor than the app asks for, says to update the Mac. A
+  higher major, or a Mac at or past the app's minor that still refuses it (it
+  raised its minimum), says to update the iPhone. No readable version: update
+  the Mac. A different major in a successful answer picks the side the same
+  way.
 
 ### Diagnostics
 
@@ -92,10 +112,18 @@ it. The SwiftUI app in `ios/` stays until P8.
 - Pair screens: scan (camera permission asked once, with a way to Settings
   when denied), paste, confirm.
 - Mac screen: status, address, Reconnect, Forget (asks first), and a
-  placeholder for chats. A blocked Mac says what to do.
+  placeholder for chats. A blocked Mac says what to do. Forget, and "Back to
+  Macs" on a Mac that is gone, return to the one home screen
+  (`router.dismissTo('/')`), never a second empty home with a Back button.
 - Settings: app version, paired Macs, connection log.
 - Light and dark follow the system, with the desktop's tokens. Every string
   goes through `t(key, fallback)`.
+- On iOS the header is the system's Liquid Glass bar: no header background
+  colour (on iOS 26 and later it hides the large title), and the system's
+  colours for titles and bar buttons, so the large "Bridge" title shows, the
+  round header buttons read in dark mode, and content scrolled under the bar
+  goes under the system's scroll edge effect. The web build keeps the token
+  colours.
 
 ## App config
 
@@ -111,6 +139,8 @@ it. The SwiftUI app in `ios/` stays until P8.
   prints a pairing link and QR, keeps paired phones in a local state file so a
   restart signs the phone back in, and answers `protocol/handshake` and
   `health/health`.
+- It throttles as the Mac does: five failed sign-ins within a minute, then a
+  sealed `rejected` `throttled` for every sign-in, unchecked, for 30 s.
 
 ## Tests
 
@@ -122,4 +152,12 @@ it. The SwiftUI app in `ios/` stays until P8.
   connection log redaction and bound, host supervisor with a fake dialer
   (single dial, backoff, pause/resume, blocked, watchdog), and a socket test
   against the mock Mac (pair, sign in again, health, restart).
-- `tsc --noEmit`, oxlint, `expo export --platform ios` bundles.
+- vitest additions: the handshake gate picks the side from
+  `serverProtocolVersion`; a throttled Mac makes the supervisor wait 60 s
+  with reason `throttled` and pairing say to wait; forget keeps the Mac when
+  the Keychain delete fails; a failed first load is retried; a dial pending
+  when the app goes to the background is abandoned.
+- `tsc --noEmit`, oxlint, `expo export --platform ios` bundles with no
+  warning about `@noble/hashes` package exports.
+- Not covered here: the iOS header fixes need a device or simulator build;
+  they are checked there.
