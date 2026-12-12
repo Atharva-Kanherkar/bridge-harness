@@ -68,6 +68,16 @@ export type DecisionRecord = Omit<DecisionRow, "evidence"> & { evidence: Record<
 export const DECISION_COLUMNS =
   "decision_id, seat_id, person_id, harness, kind, evidence, reason_text, status, source, plan, plan_label, monthly_microusd, created_at, updated_at, decided_by, decided_at, comment";
 
+/** The organization's latest price on a plan: the default when a decision opens a seat on it. */
+export const latestPrice = (sql: SqlStorage, harness: string, plan: string): number | null =>
+  sql
+    .exec<{ monthly_microusd: number }>(
+      "SELECT monthly_microusd FROM seats WHERE harness = ? AND plan = ? ORDER BY created_at DESC, seat_id DESC LIMIT 1",
+      harness,
+      plan,
+    )
+    .toArray()[0]?.monthly_microusd ?? null;
+
 export const recordOfDecision = (row: DecisionRow): DecisionRecord => ({ ...row, evidence: JSON.parse(row.evidence) as Record<string, unknown> });
 
 export function decisionRow(sql: SqlStorage, decisionId: string): DecisionRow | null {

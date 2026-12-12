@@ -63,6 +63,13 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "budget.create": "Set a budget",
   "budget.update": "Changed a budget",
   "budget.archive": "Archived a budget",
+  "decision.request": "Asked for a seat change",
+  "decision.withdraw": "Withdrew a seat request",
+  "decision.approve": "Approved a plan decision",
+  "decision.hold": "Held a plan decision",
+  "decision.dismiss": "Dismissed a plan decision",
+  "decision.run": "Ran the plan rules",
+  "decision.settings": "Changed the plan rules",
   "telemetry.content_viewed": "Opened agent text",
   "telemetry.content_searched": "Searched prompts",
 };

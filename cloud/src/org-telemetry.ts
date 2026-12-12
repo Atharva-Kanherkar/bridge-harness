@@ -37,7 +37,7 @@ import {
 } from "./budgets";
 import { fromBase64, iso, toBase64, toHex } from "./bytes";
 import { teamSubtree } from "./telemetry-access";
-import { isSeatHarness, suggestedPlan } from "./plans";
+import { isSeatHarness, OTHER_PLAN, suggestedPlan } from "./plans";
 import {
   budgetWarningOf,
   DEFAULT_DECISION_SETTINGS,
@@ -53,6 +53,7 @@ import {
   decisionRow,
   factsFor,
   harnessLastDays,
+  latestPrice,
   newDecisionId,
   recordOfDecision,
   SKIPPED_LISTED,
@@ -4062,14 +4063,6 @@ export class OrgTelemetry extends DurableObject<Env> {
     const skippedCounts: Record<SkipReason, number> = { not_seen: 0, stalled: 0, cooldown: 0 };
     const proposals: Omit<ProposedItem, "action">[] = [];
     const evidence = new Map<string, Record<string, unknown>>();
-    const latestPrice = (harness: string, plan: string) =>
-      sql
-        .exec<{ monthly_microusd: number }>(
-          "SELECT monthly_microusd FROM seats WHERE harness = ? AND plan = ? ORDER BY created_at DESC, seat_id DESC LIMIT 1",
-          harness,
-          plan,
-        )
-        .toArray()[0]?.monthly_microusd ?? null;
     for (const seat of seats) {
       const key = `${seat.person_id}\u0000${seat.harness}`;
       const facts = factsFor(sql, seat, today, seen.has(key), harnessLast.get(seat.harness) ?? null);
@@ -4086,7 +4079,7 @@ export class OrgTelemetry extends DurableObject<Env> {
         person_id: seat.person_id,
         harness: seat.harness,
         plan: verdict.plan,
-        monthly_microusd: verdict.plan ? latestPrice(seat.harness, verdict.plan) : null,
+        monthly_microusd: verdict.plan ? latestPrice(sql, seat.harness, verdict.plan) : null,
         reason_text: verdict.reason_text,
       });
       evidence.set(`${verdict.kind}\u0000${seat.seat_id}`, verdict.evidence);
@@ -4305,7 +4298,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       if (pending.length > 0) return "decision_pending";
       const decisionId = newDecisionId();
       sql.exec(
-        `INSERT INTO decisions (${DECISION_COLUMNS}) VALUES (?, ?, ?, ?, ?, '{}', ?, 'pending', 'request', ?, ?, NULL, ?, ?, NULL, NULL, NULL)`,
+        `INSERT INTO decisions (${DECISION_COLUMNS}) VALUES (?, ?, ?, ?, ?, '{}', ?, 'pending', 'request', ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
         decisionId,
         seatId,
         input.person_id,
@@ -4314,6 +4307,7 @@ export class OrgTelemetry extends DurableObject<Env> {
         input.reason,
         input.kind === "cancel" ? null : input.plan,
         input.kind === "cancel" ? null : input.plan_label,
+        input.kind === "cancel" || input.plan === null || input.plan === OTHER_PLAN ? null : latestPrice(sql, harness, input.plan),
         at,
         at,
       );
