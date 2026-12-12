@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BONJOUR, LAN } from '../testing/fixtures'
-import { MockMac } from '../testing/mock-mac/mac'
+import { MockMac, THROTTLE_FAILURES } from '../testing/mock-mac/mac'
+import { pairErrorText } from '../components/status'
 import { memoryNetwork } from '../testing/mock-mac/memory-dial'
 import { parseCredential, hostIdFor } from '../host-credentials/credential'
 import { sha256Bytes } from '../transport/encryption/primitives'
@@ -94,6 +95,19 @@ describe('pairing', () => {
       ok: false,
       error: { code: 'unreachable' }
     })
+  })
+
+  it('a Mac that throttled this address says to wait, not to check the network', async () => {
+    const mac = new MockMac()
+    const { offer } = mac.createOffer([LAN, BONJOUR])
+    for (let index = 0; index < THROTTLE_FAILURES; index++) {
+      mac.signIn('not a sign-in', new Uint8Array(32))
+    }
+    const network = memoryNetwork(mac)
+    const result = await pairWithOffer({ offer, deviceName: 'Phone', dial: network.dial })
+    expect(result).toEqual({ ok: false, error: { code: 'refused', reason: 'throttled' } })
+    expect(network.dialed).toEqual([LAN])
+    expect(pairErrorText({ code: 'refused', reason: 'throttled' })).toBe('Too many tries. Wait a minute, then try again.')
   })
 
   it('a code whose every address reaches another Mac says the key changed', async () => {

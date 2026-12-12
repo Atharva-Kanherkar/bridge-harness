@@ -6,7 +6,8 @@ import { memoryNetwork } from '../../testing/mock-mac/memory-dial'
 import { sha256Bytes } from '../encryption/primitives'
 import { utf8 } from '../encryption/bytes'
 import { isRequestError } from '../rpc/errors'
-import { LIVENESS_IDLE_MS, LIVENESS_TIMEOUT_MS } from './host-connection'
+import { LIVENESS_IDLE_MS, LIVENESS_TIMEOUT_MS, THROTTLED_RETRY_MS } from './host-connection'
+import { THROTTLE_FAILURES } from '../../testing/mock-mac/mac'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -145,6 +146,24 @@ describe('host connection', () => {
     connection.setForeground(true)
     expect(network.dialed.length).toBe(dials)
     expect(connection.getState().status).toBe('blocked')
+  })
+
+  it('a Mac that throttled this address is waited out, not taken for unreachable', async () => {
+    const { mac, network, credential } = await pairedPhone()
+    // Someone else on the Wi-Fi guessing: the Mac shuts the address out.
+    for (let index = 0; index < THROTTLE_FAILURES; index++) {
+      mac.signIn('not a sign-in', new Uint8Array(32))
+    }
+    const { connection, log } = supervise(credential, network)
+    connection.start()
+    await reach(connection, 'waiting')
+    expect(connection.getState()).toMatchObject({ status: 'waiting', reason: 'throttled' })
+    expect(events(log)).toContain(`retry throttled in ${THROTTLED_RETRY_MS}ms`)
+    // One knock, then quiet until the wait is over: no backoff through the block.
+    const dials = network.dialed.length
+    await vi.advanceTimersByTimeAsync(THROTTLED_RETRY_MS - 1)
+    expect(network.dialed.length).toBe(dials)
+    await reach(connection, 'online')
   })
 
   it('a Mac with another host key at the same address is never trusted', async () => {

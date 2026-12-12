@@ -23,6 +23,11 @@ export const DEV_HOST_SECRET = sha256Bytes(utf8('bridge mock mac host key'))
 
 export const MIN_PHONE_API_VERSION = 1
 
+/** The Mac's sign-in throttle (bridge-core phone_link/throttle.rs), for one address. */
+export const THROTTLE_FAILURES = 5
+export const THROTTLE_WINDOW_MS = 60_000
+export const THROTTLE_FIRST_BLOCK_MS = 30_000
+
 export type PairedDevice = { deviceKey: string; name: string; pairedAt: number; revoked?: boolean }
 
 export type MockMacOptions = {
@@ -72,6 +77,10 @@ export class MockMac {
   private readonly devices: Map<string, PairedDevice>
   private readonly offers = new Map<string, Offer>()
   private readonly open = new Set<MacConnection>()
+  // Every phone shares one address here, as on a single Wi-Fi.
+  private failures: number[] = []
+  private blockedUntil = 0
+  private strikes = 0
 
   constructor(readonly options: MockMacOptions = {}) {
     this.hostSecret = options.hostSecret ?? DEV_HOST_SECRET
@@ -151,8 +160,33 @@ export class MockMac {
     this.open.delete(connection)
   }
 
-  /** @internal The sign-in rules, in the Mac's order. */
+  /**
+   * @internal The Mac's throttle around its sign-in rules: five refusals in a
+   * minute shut the address out for 30 s (doubling each time), and while it
+   * is out every sign-in is answered `throttled`, sealed, without a check.
+   */
   signIn(text: string, transcriptHash: Uint8Array): { reply: AuthReply; deviceId?: string } {
+    const now = this.now()
+    if (now < this.blockedUntil) {
+      return reject('throttled')
+    }
+    const outcome = this.checkSignIn(text, transcriptHash)
+    if (outcome.reply.type === 'authenticated') {
+      this.failures = []
+      this.strikes = 0
+      return outcome
+    }
+    this.failures = [...this.failures.filter((at) => now - at < THROTTLE_WINDOW_MS), now]
+    if (this.failures.length >= THROTTLE_FAILURES) {
+      this.blockedUntil = now + THROTTLE_FIRST_BLOCK_MS * 2 ** Math.min(this.strikes, 5)
+      this.strikes += 1
+      this.failures = []
+    }
+    return outcome
+  }
+
+  /** The sign-in rules, in the Mac's order. */
+  private checkSignIn(text: string, transcriptHash: Uint8Array): { reply: AuthReply; deviceId?: string } {
     const request = parseAuthRequest(text)
     if (!request) {
       return reject('bad_proof')
