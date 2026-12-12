@@ -1,0 +1,29 @@
+[package]
+name = "bridge-phone-link"
+version = { workspace = true }
+description = "The phone link contract: pairing offer, end-to-end encrypted handshake, sealed frames and device-key sign-in shared by the Mac and the Bridge phone app"
+authors = ["Bridge"]
+edition = "2021"
+# Pure library: no IO, no clock, no global RNG. The listener lives in bridged.
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = "2"
+base64 = "0.22"
+sha2 = "0.10"
+hkdf = "0.12"
+# X25519 key agreement. `static_secrets` because each side runs two
+# Diffie-Hellman operations with the same ephemeral secret.
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+# Device keys: the phone signs the handshake transcript.
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+# NaCl secretbox (XSalsa20-Poly1305), the frame cipher the phone has on Hermes.
+crypto_secretbox = "0.1"
+rand_core = { version = "0.6", features = ["getrandom"] }
+subtle = "2"
+zeroize = "1"

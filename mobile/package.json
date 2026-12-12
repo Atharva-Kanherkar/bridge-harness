@@ -1,0 +1,22 @@
+{
+  "name": "bridge-mobile",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Bridge for iPhone. This package holds the phone half of the phone link contract (docs/phone-link.md); the Expo app grows around it.",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint -c .oxlintrc.json src"
+  },
+  "dependencies": {
+    "@noble/hashes": "1.8.0",
+    "tweetnacl": "1.0.3",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "oxlint": "1.97.0",
+    "typescript": "~6.0.3",
+    "vitest": "5.1.2"
+  }
+}
