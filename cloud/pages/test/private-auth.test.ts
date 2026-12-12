@@ -473,6 +473,9 @@ describe("invites and the viewer API", () => {
     const asked = await get(`/i/${token}`, { headers: { cookie } });
     expect(asked.status).toBe(200);
     expect(bootOf(await asked.text())).toEqual({ mode: "invite" });
+    // Its one form may post back here; every other page keeps forms off.
+    expect(asked.headers.get("content-security-policy")).toContain("form-action 'self'");
+    expect((await get(`/a/${seeded.artifactId}`, { headers: { cookie: await sessionFor(seeded.personId) } })).headers.get("content-security-policy")).toContain("form-action 'none'");
     expect(await invite()).toEqual({ accepted_at: null });
     expect(await grantRow()).toBeNull();
     // Another site cannot accept for the reader.

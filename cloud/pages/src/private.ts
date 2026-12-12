@@ -8,7 +8,7 @@ import { atLeast, grantRole, highest, inheritedRole, primary, type PageRole } fr
 import { readSession, sameOrigin, signInPath } from "./auth";
 import type { PagesEnv } from "./env";
 import { renderShell, viewerTemplate } from "./html";
-import { ASSET_CSP, DATA_CSP, PRIVATE_CACHE, SECURITY_HEADERS, VIEWER_CSP } from "./http";
+import { ASSET_CSP, DATA_CSP, INVITE_CSP, PRIVATE_CACHE, SECURITY_HEADERS, VIEWER_CSP } from "./http";
 import { assetOf, versionImages } from "./public";
 import { TICKET_COOKIE, TICKET_TTL_S, clearCookie, readCookie, setCookie, sign, verify, type ArtifactTicket, type WebSession } from "./tickets";
 
@@ -260,9 +260,9 @@ function ticketCookies(headers: Headers, artifactId: string, ticket: string | nu
 const GENERIC_TITLE = "Bridge Page";
 
 /** The viewer page with boot data. A refused or signed-out reader sees the generic title only. */
-async function page(env: PagesEnv, request: Request, url: URL, status: number, title: string, boot: Record<string, unknown>, cookies: (headers: Headers) => void): Promise<Response> {
+async function page(env: PagesEnv, request: Request, url: URL, status: number, title: string, boot: Record<string, unknown>, cookies: (headers: Headers) => void, csp = VIEWER_CSP): Promise<Response> {
   const template = await viewerTemplate(env, url.origin);
-  const headers = privateHeaders({ "content-type": "text/html; charset=utf-8", "content-security-policy": VIEWER_CSP });
+  const headers = privateHeaders({ "content-type": "text/html; charset=utf-8", "content-security-policy": csp });
   cookies(headers);
   return new Response(request.method === "HEAD" ? null : renderShell(template.html, { title, boot }), { status, headers });
 }
@@ -410,7 +410,7 @@ export async function inviteRoute(request: Request, env: PagesEnv, url: URL, tok
   }
   const session = await readSession(env, request);
   if (!session) return new Response(null, { status: request.method === "POST" ? 303 : 302, headers: privateHeaders({ location: signInPath(url.pathname) }) });
-  if (request.method === "GET") return page(env, request, url, 200, GENERIC_TITLE, { mode: "invite" }, () => {});
+  if (request.method === "GET") return page(env, request, url, 200, GENERIC_TITLE, { mode: "invite" }, () => {}, INVITE_CSP);
   try {
     const accepted = await acceptInvite(acting(env, session), token);
     return new Response(null, { status: 303, headers: privateHeaders({ location: `/a/${accepted.artifact_id}` }) });
