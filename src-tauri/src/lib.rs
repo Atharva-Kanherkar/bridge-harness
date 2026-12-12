@@ -2085,9 +2085,9 @@ async fn publish_artifact(page_id: String, name: Option<String>, base_room_seq: 
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-async fn share_artifact(artifact_id: String, grants: Option<Vec<bridge_protocol::messages::ArtifactGrantChange>>, remove_grants: Option<Vec<bridge_protocol::messages::ArtifactPrincipalRef>>, public_link: Option<bridge_protocol::messages::ArtifactPublicLinkSetting>, invites: Option<Vec<bridge_protocol::messages::ArtifactInviteChange>>, share_latest: Option<bool>, allow_viewer_history: Option<bool>, allow_viewer_shared_storage: Option<bool>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+async fn share_artifact(artifact_id: String, grants: Option<Vec<bridge_protocol::messages::ArtifactGrantChange>>, remove_grants: Option<Vec<bridge_protocol::messages::ArtifactPrincipalRef>>, public_link: Option<bridge_protocol::messages::ArtifactPublicLinkSetting>, invites: Option<Vec<bridge_protocol::messages::ArtifactInviteChange>>, revoke_invites: Option<Vec<String>>, share_latest: Option<bool>, allow_viewer_history: Option<bool>, allow_viewer_shared_storage: Option<bool>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
     let core = core.inner().clone();
-    artifact_blocking(move || api::share_artifact(&core, &bridge_protocol::messages::ShareArtifactParams { artifact_id, grants, remove_grants, public_link, invites, share_latest, allow_viewer_history, allow_viewer_shared_storage })).await
+    artifact_blocking(move || api::share_artifact(&core, &bridge_protocol::messages::ShareArtifactParams { artifact_id, grants, remove_grants, public_link, invites, revoke_invites, share_latest, allow_viewer_history, allow_viewer_shared_storage })).await
 }
 
 #[tauri::command]

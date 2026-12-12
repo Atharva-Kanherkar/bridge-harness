@@ -113,6 +113,14 @@ pub struct ArtifactGrant {
     pub display_name: String,
     pub role: ArtifactGrantRole,
     pub granted_at: String,
+    /// For a person, the address WorkOS verified for them, so the owner sees
+    /// who a grant really belongs to. Absent when Bridge Cloud has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// The governing organization's policy no longer allows this grant, so it
+    /// gives no access until the policy allows it again.
+    #[serde(default)]
+    pub suspended: bool,
 }
 
 /// An invite to one artifact for an address outside the organization. It
@@ -125,8 +133,9 @@ pub struct ArtifactEmailInvite {
     pub role: ArtifactGrantRole,
     pub expires_at: String,
     pub created_at: String,
-    /// The link to send, for the owner to copy again. Absent for an invite
-    /// made before Bridge Cloud kept it.
+    /// The link to send. Present only in the answer of the share that made
+    /// the invite: Bridge Cloud keeps invite tokens hashed, so copying a link
+    /// again means inviting the address again, which replaces the old link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite_url: Option<String>,
 }
@@ -137,8 +146,12 @@ pub struct ArtifactEmailInvite {
 pub struct ArtifactAccessRequest {
     pub id: String,
     pub person_id: String,
-    /// Their name, else their email, for display.
+    /// Their name, else their verified address, for display.
     pub display_name: String,
+    /// The address WorkOS verified for them, when Bridge Cloud has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// The role they asked for. Approving grants the role the owner picks.
     pub role: ArtifactGrantRole,
     /// What they wrote, at most 500 characters.
     pub note: String,
@@ -254,6 +267,10 @@ pub struct Artifact {
     /// The role the page's space gives its members, when it gives one.
     pub inherited_role: Option<ArtifactRole>,
     pub public_link_role: Option<ArtifactPublicLinkRole>,
+    /// The governing organization's policy no longer allows public links, so
+    /// the link opens nothing until the policy allows it again.
+    #[serde(default)]
+    pub public_link_suspended: bool,
     pub links: ArtifactLink,
     pub current_version: Option<String>,
     pub current_version_room_seq: u64,
@@ -414,6 +431,9 @@ pub struct ShareArtifactParams {
     pub public_link: Option<ArtifactPublicLinkSetting>,
     #[serde(default)]
     pub invites: Option<Vec<ArtifactInviteChange>>,
+    /// Open invites to revoke, by id, in the same all-or-nothing change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoke_invites: Option<Vec<String>>,
     #[serde(default)]
     pub share_latest: Option<bool>,
     #[serde(default)]
@@ -598,6 +618,8 @@ mod tests {
                 display_name: "Acme".into(),
                 role: ArtifactGrantRole::Viewer,
                 granted_at: "2026-12-10T00:00:00.000Z".into(),
+                email: None,
+                suspended: true,
             }],
             pending_invites: vec![ArtifactEmailInvite {
                 id: "ainv_0123456789abcdefABCDEFgh".into(),
@@ -611,6 +633,7 @@ mod tests {
                 id: "areq_0123456789abcdefABCDEFgh".into(),
                 person_id: "per_ada".into(),
                 display_name: "Ada".into(),
+                email: Some("ada@example.org".into()),
                 role: ArtifactGrantRole::Viewer,
                 note: "for the review".into(),
                 created_at: "2026-12-11T00:00:00.000Z".into(),
@@ -622,6 +645,7 @@ mod tests {
             }),
             inherited_role: Some(ArtifactRole::Editor),
             public_link_role: Some(ArtifactPublicLinkRole::Viewer),
+            public_link_suspended: false,
             links: ArtifactLink {
                 web_url: "https://bridge-pages.agentclash.dev/a/art_0123456789abcdefABCDEFgh".into(),
                 app_url: "bridge://a/art_0123456789abcdefABCDEFgh".into(),

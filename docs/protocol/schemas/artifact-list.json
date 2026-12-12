@@ -107,6 +107,11 @@
             }
           ]
         },
+        "publicLinkSuspended": {
+          "default": false,
+          "description": "The governing organization's policy no longer allows public links, so the link opens nothing until the policy allows it again.",
+          "type": "boolean"
+        },
         "shareLatest": {
           "description": "Publish automatically after typing pauses.",
           "type": "boolean"
@@ -184,8 +189,15 @@
           "type": "string"
         },
         "displayName": {
-          "description": "Their name, else their email, for display.",
+          "description": "Their name, else their verified address, for display.",
           "type": "string"
+        },
+        "email": {
+          "description": "The address WorkOS verified for them, when Bridge Cloud has it.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "id": {
           "type": "string"
@@ -198,7 +210,12 @@
           "type": "string"
         },
         "role": {
-          "$ref": "#/definitions/ArtifactGrantRole"
+          "allOf": [
+            {
+              "$ref": "#/definitions/ArtifactGrantRole"
+            }
+          ],
+          "description": "The role they asked for. Approving grants the role the owner picks."
         }
       },
       "required": [
@@ -237,7 +254,7 @@
           "type": "string"
         },
         "inviteUrl": {
-          "description": "The link to send, for the owner to copy again. Absent for an invite made before Bridge Cloud kept it.",
+          "description": "The link to send. Present only in the answer of the share that made the invite: Bridge Cloud keeps invite tokens hashed, so copying a link again means inviting the address again, which replaces the old link.",
           "type": [
             "string",
             "null"
@@ -263,6 +280,13 @@
           "description": "The person's, team's or organization's name, for display.",
           "type": "string"
         },
+        "email": {
+          "description": "For a person, the address WorkOS verified for them, so the owner sees who a grant really belongs to. Absent when Bridge Cloud has none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "grantedAt": {
           "type": "string"
         },
@@ -274,6 +298,11 @@
         },
         "role": {
           "$ref": "#/definitions/ArtifactGrantRole"
+        },
+        "suspended": {
+          "default": false,
+          "description": "The governing organization's policy no longer allows this grant, so it gives no access until the policy allows it again.",
+          "type": "boolean"
         }
       },
       "required": [

@@ -2274,6 +2274,7 @@ export interface Artifact {
   pendingInvites: ArtifactEmailInvite[];
   pinnedVersion?: string | null;
   publicLinkRole?: ArtifactPublicLinkRole | null;
+  publicLinkSuspended?: boolean;
   shareLatest: boolean;
   sharingPolicy?: ArtifactSharingPolicy | null;
   summary: string;
@@ -2289,6 +2290,7 @@ export type ArtifactAccessDecision = "approve" | "deny";
 export interface ArtifactAccessRequest {
   createdAt: string;
   displayName: string;
+  email?: string | null;
   id: string;
   note: string;
   personId: string;
@@ -2310,10 +2312,12 @@ export interface ArtifactEmailInvite {
 
 export interface ArtifactGrant {
   displayName: string;
+  email?: string | null;
   grantedAt: string;
   principalId: string;
   principalKind: ArtifactPrincipalKind;
   role: ArtifactGrantRole;
+  suspended?: boolean;
 }
 
 export interface ArtifactGrantChange {
@@ -8166,6 +8170,7 @@ export interface ShareArtifactParams {
   invites?: ArtifactInviteChange[] | null;
   publicLink?: ArtifactPublicLinkSetting | null;
   removeGrants?: ArtifactPrincipalRef[] | null;
+  revokeInvites?: string[] | null;
   shareLatest?: boolean | null;
 }
 
