@@ -1116,6 +1116,11 @@ pub fn dispatch(
             let p: wire::ListArchivedChatsParams = decode(method, params)?;
             reply(api::list_archived_chats(core, &p))
         }
+        MethodName::GetChatLayout => reply(api::get_chat_layout(core)),
+        MethodName::ArrangeChats => {
+            let p: wire::ArrangeChatsParams = decode(method, params)?;
+            reply(api::arrange_chats(core, &p))
+        }
         MethodName::GetWorkerSettings => {
             let p: wire::GetWorkerSettingsParams = decode(method, params)?;
             reply(api::get_worker_settings(core, &p.workspace_id))
@@ -2324,6 +2329,31 @@ mod tests {
         assert_eq!(after, json!({"apps": []}));
         assert!(events.drain_pending(), "deleting publishes apps/changed");
         assert!(dispatch(&core, MethodName::GetPersonalApp, Some(json!({"id": "slack-dm"}))).is_err());
+    }
+
+    #[test]
+    fn chat_layout_answers_through_dispatch_and_hints_only_on_change() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        core.db.lock().unwrap()
+            .execute_batch("INSERT INTO sessions(id,harness,label,status,kind) VALUES('a','claude','Chat','ready','direct'),('b','codex','Chat','ready','direct')")
+            .unwrap();
+        let mut events = core.events.subscribe();
+        let layout_hints = |events: &mut bridge_core::events::EventReceiver| {
+            std::iter::from_fn(|| events.try_next().ok()).filter(|event| matches!(event, bridge_core::events::CoreEvent::ChatLayoutChanged)).count()
+        };
+
+        assert_eq!(dispatch(&core, MethodName::GetChatLayout, None).unwrap(), json!({"pinned": [], "order": []}));
+        assert!(dispatch(&core, MethodName::GetChatLayout, Some(json!({}))).is_err(), "get_chat_layout takes no parameters");
+
+        let arranged = dispatch(&core, MethodName::ArrangeChats, Some(json!({"pinned": ["b", "ghost"], "order": ["a", "b"]}))).unwrap();
+        assert_eq!(arranged, json!({"pinned": ["b"], "order": ["a", "b"]}));
+        assert_eq!(layout_hints(&mut events), 1, "a change publishes sessions/chat_layout_changed");
+        assert_eq!(dispatch(&core, MethodName::GetChatLayout, None).unwrap(), arranged);
+
+        assert_eq!(dispatch(&core, MethodName::ArrangeChats, Some(json!({"pinned": ["b"]}))).unwrap(), arranged);
+        assert_eq!(layout_hints(&mut events), 0, "a no-op publishes nothing");
+        assert!(dispatch(&core, MethodName::ArrangeChats, Some(json!({"pins": ["a"]}))).is_err(), "unknown fields are refused");
     }
 
     #[test]

@@ -1692,6 +1692,22 @@ async fn archive_chat(
 }
 
 #[tauri::command]
+async fn get_chat_layout(state: State<'_, Arc<BridgeCore>>) -> Result<wire::ChatLayout, BridgeError> {
+    let core = state.inner().clone();
+    blocking("read the chat layout", move || api::get_chat_layout(&core)).await
+}
+
+#[tauri::command]
+async fn arrange_chats(
+    pinned: Option<Vec<String>>,
+    order: Option<Vec<String>>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::ChatLayout, BridgeError> {
+    let core = state.inner().clone();
+    blocking("arrange chats", move || api::arrange_chats(&core, &wire::ArrangeChatsParams { pinned, order })).await
+}
+
+#[tauri::command]
 async fn list_archived_chats(
     query: Option<String>,
     offset: Option<u32>,
@@ -5142,6 +5158,8 @@ pub fn run() -> i32 {
             list_worktrees,
             worktree_usage,
             archive_chat,
+            get_chat_layout,
+            arrange_chats,
             list_archived_chats,
             unarchive_chat,
             get_worker_settings,

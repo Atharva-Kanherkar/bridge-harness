@@ -135,6 +135,8 @@ pub enum CoreEvent {
     /// source moved. [`EventBus::publish`] derives it from the badge sources
     /// (memory, workflow runs, trails); the app setters publish it directly.
     AppsChanged,
+    /// Refetch hint: a chat was pinned, unpinned or moved in the chat list.
+    ChatLayoutChanged,
     /// Refetch hint: the app preferences record moved.
     AppPreferencesChanged,
     /// Refetch hint: who is signed in to Bridge changed, or a sign-in started
@@ -189,6 +191,7 @@ impl CoreEvent {
             CoreEvent::FactoryDecisionCreated(_) => NotificationName::FactoryDecisionCreated,
             CoreEvent::AttentionChanged => NotificationName::AttentionChanged,
             CoreEvent::AppsChanged => NotificationName::AppsChanged,
+            CoreEvent::ChatLayoutChanged => NotificationName::ChatLayoutChanged,
             CoreEvent::AppPreferencesChanged => NotificationName::AppPreferencesChanged,
             CoreEvent::AccountChanged => NotificationName::AccountChanged,
             CoreEvent::SyncChanged => NotificationName::SyncChanged,
@@ -202,7 +205,7 @@ impl CoreEvent {
     /// The wire payload, exactly as today's `app.emit` serializes it.
     pub fn payload(&self) -> Value {
         match self {
-            CoreEvent::StateChanged | CoreEvent::AdaptersChanged | CoreEvent::AttentionChanged | CoreEvent::AppsChanged | CoreEvent::AppPreferencesChanged | CoreEvent::AccountChanged | CoreEvent::SyncChanged => Value::Null,
+            CoreEvent::StateChanged | CoreEvent::AdaptersChanged | CoreEvent::AttentionChanged | CoreEvent::AppsChanged | CoreEvent::ChatLayoutChanged | CoreEvent::AppPreferencesChanged | CoreEvent::AccountChanged | CoreEvent::SyncChanged => Value::Null,
             CoreEvent::Agent(event) => serde_json::to_value(event).expect("agent event serializes"),
             CoreEvent::LearningJobChanged(payload) => payload.clone(),
             // The scope only. Rebuilding a record from the hint would leave a
@@ -303,6 +306,7 @@ struct ReconciliationState {
     memory_scopes_changed: std::collections::BTreeSet<String>,
     attention_changed: bool,
     apps_changed: bool,
+    chat_layout_changed: bool,
     app_preferences_changed: bool,
     account_changed: bool,
     sync_changed: bool,
@@ -378,6 +382,9 @@ impl EventReceiver {
         }
         if state.apps_changed {
             events.push(CoreEvent::AppsChanged);
+        }
+        if state.chat_layout_changed {
+            events.push(CoreEvent::ChatLayoutChanged);
         }
         if state.app_preferences_changed {
             events.push(CoreEvent::AppPreferencesChanged);
@@ -515,6 +522,7 @@ impl EventBus {
                 }
                 CoreEvent::AttentionChanged => state.attention_changed = true,
                 CoreEvent::AppsChanged => state.apps_changed = true,
+                CoreEvent::ChatLayoutChanged => state.chat_layout_changed = true,
                 CoreEvent::AppPreferencesChanged => state.app_preferences_changed = true,
                 CoreEvent::AccountChanged => state.account_changed = true,
                 CoreEvent::SyncChanged => state.sync_changed = true,
@@ -810,6 +818,7 @@ mod tests {
             CoreEvent::FactoryDecisionCreated(bridge_protocol::messages::FactoryDecisionCreated { decision_id: "d1".into(), run_id: "r1".into() }),
             CoreEvent::AttentionChanged,
             CoreEvent::AppsChanged,
+            CoreEvent::ChatLayoutChanged,
             CoreEvent::AppPreferencesChanged,
             CoreEvent::AccountChanged,
             CoreEvent::SyncChanged,
