@@ -7,7 +7,7 @@
  */
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { openToken, sealToken, tokenHash } from "../src/artifact-tokens";
+import { openPublicToken, sealPublicToken, tokenHash } from "../src/artifact-tokens";
 import type { Env } from "../src/env";
 import { call, callJson, count, FakeWorkOS, makeKey, type SignedIn, type SigningKey } from "./helpers";
 import { join, orgFixture, type Org, type Person } from "./org-fixture";
@@ -176,9 +176,8 @@ describe("grants", () => {
     const { org, artifact } = await teamArtifact();
     const other = await fixture.organization();
     const outsider = await fixture.person("outsider");
-    expect((await grant(org.teamAdmin, artifact.id, "person", outsider.sub, "viewer")).body.error).toBe(
-      "policy_people_outside_org",
-    );
+    // An id alone never says whether a person exists: outsiders come in by email invite.
+    expect((await grant(org.teamAdmin, artifact.id, "person", outsider.sub, "viewer")).status).toBe(404);
     expect((await grant(org.teamAdmin, artifact.id, "team", other.teamA, "viewer")).status).toBe(404);
     expect((await grant(org.teamAdmin, artifact.id, "organization", other.id, "viewer")).status).toBe(404);
     expect((await grant(org.teamAdmin, artifact.id, "person", "per_does_not_exist", "viewer")).status).toBe(404);
@@ -254,12 +253,15 @@ describe("public link", () => {
       .bind(artifact.id)
       .first<{ public_token_hash: string; public_token_ciphertext: string; public_token_created_at: string }>();
     expect(row?.public_token_hash).toBe(await tokenHash(token));
-    expect(row?.public_token_ciphertext).toMatch(/^v1:k1:/);
+    expect(row?.public_token_ciphertext).toMatch(/^v1:[0-9a-f]{8}:/);
     expect(row?.public_token_ciphertext).not.toContain(token);
     expect(row?.public_token_created_at).toBeTruthy();
     // A viewer never sees the link.
     const friend = await fixture.person("friend");
-    await grant(owner, artifact.id, "person", friend.sub, "viewer");
+    await setEmail(friend, "friend@example.com");
+    const invited = await send(owner, `/v1/artifacts/${artifact.id}/invites`, "POST", { email: "friend@example.com", role: "viewer" });
+    const friendToken = invited.body.artifact.pending_invites[0]?.invite_url?.split("/i/")[1] ?? "";
+    expect((await send(friend, "/v1/artifact-invites/accept", "POST", { token: friendToken })).status).toBe(200);
     expect((await view(friend, artifact.id)).body.artifact.links.public_url).toBeNull();
 
     const reset = await send(owner, `/v1/artifacts/${artifact.id}/link:reset`, "POST");
@@ -330,7 +332,8 @@ describe("email invites", () => {
     const accepted = await send<{ artifact_id: string; role: string }>(client, "/v1/artifact-invites/accept", "POST", { token });
     expect(accepted.status).toBe(200);
     expect(accepted.body).toMatchObject({ artifact_id: artifact.id, role: "viewer" });
-    expect(await epoch(artifact.id)).toBe(before + 1);
+    // A widening: viewer tickets and an in-flight publish stay valid.
+    expect(await epoch(artifact.id)).toBe(before);
     expect((await view(client, artifact.id)).body.artifact.viewer_role).toBe("viewer");
     expect(await count("memberships m JOIN owners o ON o.id = m.owner_id", "m.person_id = ? AND o.org_id = ?", client.sub, org.id)).toBe(0);
     // Single use.
@@ -374,8 +377,10 @@ describe("email invites", () => {
     expect((await accept(wrong, "ainv_" + "A".repeat(43))).status).toBe(404);
     expect((await accept(wrong, "not-a-token")).status).toBe(404);
     expect(await count("artifact_grants", "artifact_id = ?", artifact.id)).toBe(0);
-    // Nothing stored in the clear.
-    expect(await count("artifact_email_invites", "artifact_id = ? AND token_ciphertext LIKE '%ainv_%'", artifact.id)).toBe(0);
+    // Only the hash is stored: no copy of an invite token can be opened later.
+    expect(await count("artifact_email_invites", "artifact_id = ? AND token_hash NOT GLOB '[0-9a-f]*'", artifact.id)).toBe(0);
+    const columns = await env.DB.prepare("SELECT name FROM pragma_table_info('artifact_email_invites')").all<{ name: string }>();
+    expect(columns.results.map((column) => column.name)).not.toContain("token_ciphertext");
   });
 
   it("replaces an open invite to the same address", async () => {
@@ -407,6 +412,7 @@ describe("access requests", () => {
     expect((await send(org.member, `/v1/artifacts/${artifact.id}/access-requests/${asked.body.request.id}:decide`, "POST", { decision: "approve" })).status).toBe(404);
     const approved = await send(org.teamAdmin, `/v1/artifacts/${artifact.id}/access-requests/${asked.body.request.id}:decide`, "POST", {
       decision: "approve",
+      role: "commenter",
     });
     expect(approved.status).toBe(200);
     expect(approved.body.artifact.access_requests).toEqual([]);
@@ -455,7 +461,7 @@ describe("managed people", () => {
     await join(org, managed, org.ownerId);
     expect((await link()).body.error).toBe("policy_audience_public_link");
     const outsider = await fixture.person("stranger2");
-    expect((await grant(managed, artifact.id, "person", outsider.sub, "viewer")).body.error).toBe("policy_people_outside_org");
+    expect((await grant(managed, artifact.id, "person", outsider.sub, "viewer")).status).toBe(404);
     const seen = (await view(managed, artifact.id)).body.artifact as ArtifactBody & { sharing_policy: unknown };
     expect(seen.sharing_policy).toEqual({ artifacts: "on", audiences: ["people", "team", "organization"], people_outside_org: false });
     // An ungoverned person may use every audience and sees no policy.
@@ -508,17 +514,270 @@ describe("policy and epochs", () => {
 describe("token sealing", () => {
   const keyA = btoa(String.fromCharCode(...new Uint8Array(32).fill(1)));
   const keyB = btoa(String.fromCharCode(...new Uint8Array(32).fill(2)));
+  const keyC = btoa(String.fromCharCode(...new Uint8Array(32).fill(3)));
 
-  it("opens under the previous key after rotation and never for another artifact", async () => {
-    const sealed = await sealToken({ ARTIFACT_TOKEN_KEY: keyA } as Env, "art_one", "pub_secret");
-    expect(await openToken({ ARTIFACT_TOKEN_KEY: keyA } as Env, "art_one", sealed)).toBe("pub_secret");
-    expect(await openToken({ ARTIFACT_TOKEN_KEY: keyB, ARTIFACT_TOKEN_KEY_PREV: keyA } as Env, "art_one", sealed)).toBe("pub_secret");
-    expect(await openToken({ ARTIFACT_TOKEN_KEY: keyB } as Env, "art_one", sealed)).toBeNull();
-    expect(await openToken({ ARTIFACT_TOKEN_KEY: keyA } as Env, "art_two", sealed)).toBeNull();
-    expect(await openToken({ ARTIFACT_TOKEN_KEY: keyA } as Env, "art_one", "v1:k1:junk:junk")).toBeNull();
+  it("opens with the key its label names, re-seals under the current key, and never for another artifact", async () => {
+    const sealed = await sealPublicToken({ ARTIFACT_TOKEN_KEY: keyA } as Env, "art_one", "pub_secret");
+    const [, kidA] = sealed.split(":");
+    expect(kidA).toMatch(/^[0-9a-f]{8}$/);
+    expect(await openPublicToken({ ARTIFACT_TOKEN_KEY: keyA } as Env, "art_one", sealed)).toEqual({ token: "pub_secret", resealed: null });
+    // Rotated once: opens under _PREV and comes back sealed under the new key.
+    const rotated = { ARTIFACT_TOKEN_KEY: keyB, ARTIFACT_TOKEN_KEY_PREV: keyA } as Env;
+    const opened = await openPublicToken(rotated, "art_one", sealed);
+    expect(opened?.token).toBe("pub_secret");
+    expect(opened?.resealed?.split(":")[1]).not.toBe(kidA);
+    // The re-sealed envelope survives the next rotation; the old one does not.
+    const twice = { ARTIFACT_TOKEN_KEY: keyC, ARTIFACT_TOKEN_KEY_PREV: keyB } as Env;
+    expect((await openPublicToken(twice, "art_one", opened?.resealed ?? ""))?.token).toBe("pub_secret");
+    expect(await openPublicToken(twice, "art_one", sealed)).toBeNull();
+    expect(await openPublicToken({ ARTIFACT_TOKEN_KEY: keyA } as Env, "art_two", sealed)).toBeNull();
+    expect(await openPublicToken({ ARTIFACT_TOKEN_KEY: keyA } as Env, "art_one", "v1:k1:junk:junk")).toBeNull();
   });
 
   it("refuses to seal without a key", async () => {
-    await expect(sealToken({} as Env, "art_one", "pub_secret")).rejects.toMatchObject({ status: 503, code: "artifacts_unavailable" });
+    await expect(sealPublicToken({} as Env, "art_one", "pub_secret")).rejects.toMatchObject({ status: 503, code: "artifacts_unavailable" });
+  });
+});
+
+const invites = (who: SignedIn, artifactId: string, email: string, role = "viewer") =>
+  send(who, `/v1/artifacts/${artifactId}/invites`, "POST", { email, role });
+const acceptInvite = (who: SignedIn, token: string) => send<{ role: string }>(who, "/v1/artifact-invites/accept", "POST", { token });
+const tokenOf = (reply: { body: Reply }, email: string) =>
+  reply.body.artifact.pending_invites.find((invite) => invite.email === email)?.invite_url?.split("/i/")[1] ?? "";
+
+/** An outsider holding `role` on a team artifact, through an accepted invite. */
+async function outsiderWith(role: string) {
+  const { org, artifact } = await teamArtifact();
+  await setPolicy(org, { artifact_people_outside_org: true });
+  const outsider = await fixture.person("contractor");
+  await setEmail(outsider, `${outsider.sub}@client.test`);
+  const made = await invites(org.teamAdmin, artifact.id, `${outsider.sub}@client.test`, role);
+  expect((await acceptInvite(outsider, tokenOf(made, `${outsider.sub}@client.test`))).status).toBe(200);
+  return { org, artifact, outsider };
+}
+
+describe("review fixes", () => {
+
+
+
+  it("never grants on a self-declared address: only an address WorkOS verified for a member", async () => {
+    const { org, artifact } = await teamArtifact();
+    // A plain member declares the CEO's address and name as their profile.
+    await env.DB.prepare("UPDATE persons SET email = 'ceo@acme.test', name = 'Jane Ceo' WHERE id = ?").bind(org.member.sub).run();
+    const refused = await invites(org.teamAdmin, artifact.id, "ceo@acme.test", "editor");
+    expect(refused.body.error).toBe("policy_people_outside_org");
+    expect(await count("artifact_grants", "artifact_id = ?", artifact.id)).toBe(0);
+    expect((await view(org.member, artifact.id)).status).toBe(404);
+    // The real owner of the address, verified by WorkOS and in the organization, is granted, shown by that address.
+    directory.addUser(org.admin.sub, "ceo@acme.test");
+    const granted = await invites(org.teamAdmin, artifact.id, "CEO@acme.test", "editor");
+    expect(granted.status).toBe(200);
+    const grants = granted.body.artifact.grants as (Grant & { email: string | null })[];
+    expect(grants).toEqual([expect.objectContaining({ principal_id: org.admin.sub, role: "editor", email: "ceo@acme.test" })]);
+    expect((await view(org.member, artifact.id)).status).toBe(404);
+  });
+
+  it("approves only a current member, and at view unless the owner picks a role", async () => {
+    const { org, artifact } = await teamArtifact();
+    const ask = (who: SignedIn) =>
+      send<{ request: { id: string } }>(who, `/v1/artifacts/${artifact.id}/access-requests`, "POST", { role: "editor" });
+    const decide = (id: string, body: Record<string, unknown>) =>
+      send(org.teamAdmin, `/v1/artifacts/${artifact.id}/access-requests/${id}:decide`, "POST", body);
+    // No role from the owner: view, not the editor the requester asked for.
+    const asked = await ask(org.member);
+    expect((await decide(asked.body.request.id, { decision: "approve" })).status).toBe(200);
+    expect((await view(org.member, artifact.id)).body.artifact.viewer_role).toBe("viewer");
+    // Someone who leaves after asking is no longer listed, and approving them grants nothing.
+    const leaver = await fixture.person("leaver");
+    await join(org, leaver, org.ownerId);
+    const left = await ask(leaver);
+    await env.DB.prepare("DELETE FROM memberships WHERE person_id = ?").bind(leaver.sub).run();
+    const listed = await send<{ requests: AccessRequest[] }>(org.teamAdmin, `/v1/artifacts/${artifact.id}/access-requests`, "GET");
+    expect(listed.body.requests.map((request) => request.person_id)).not.toContain(leaver.sub);
+    expect((await decide(left.body.request.id, { decision: "approve", role: "editor" })).status).toBe(404);
+    expect(await count("artifact_grants", "artifact_id = ? AND principal_id = ?", artifact.id, leaver.sub)).toBe(0);
+    expect(await auditActions(artifact.id)).toContain("artifact.access_deny");
+  });
+
+  it("rechecks the people audience and takedown when an invite is accepted", async () => {
+    const { org, artifact } = await teamArtifact();
+    await setPolicy(org, { artifact_people_outside_org: true });
+    const late = await fixture.person("late-accept");
+    await setEmail(late, "late-accept@client.test");
+    const made = await invites(org.teamAdmin, artifact.id, "late-accept@client.test", "editor");
+    await setPolicy(org, { artifact_audiences: ["team", "organization"] });
+    expect((await acceptInvite(late, tokenOf(made, "late-accept@client.test"))).status).toBe(404);
+    await setPolicy(org, { artifact_audiences: ["people", "team", "organization"] });
+    await env.DB.prepare("UPDATE artifacts SET takedown_at = ?2, takedown_by = ?3, takedown_reason = 'x' WHERE id = ?1")
+      .bind(artifact.id, new Date().toISOString(), org.owner.sub)
+      .run();
+    expect((await acceptInvite(late, tokenOf(made, "late-accept@client.test"))).status).toBe(404);
+    expect(await count("artifact_grants", "artifact_id = ?", artifact.id)).toBe(0);
+    // A caller WorkOS does not know gets the same 404 as a wrong token, not a 502.
+    const unknown = await fixture.person("unknown-to-workos");
+    expect((await acceptInvite(unknown, tokenOf(made, "late-accept@client.test"))).status).toBe(404);
+    expect((await acceptInvite(unknown, "ainv_" + "B".repeat(43))).status).toBe(404);
+  });
+
+  it("stops counting grants a narrowed policy no longer allows, on the next read, and restores them when allowed again", async () => {
+    const { org, artifact, outsider } = await outsiderWith("editor");
+    expect((await view(outsider, artifact.id)).body.artifact.viewer_role).toBe("editor");
+    await setPolicy(org, { artifact_people_outside_org: false });
+    expect((await view(outsider, artifact.id)).status).toBe(404);
+    expect((await send(outsider, `/v1/artifacts/${artifact.id}/versions`, "GET")).status).toBe(404);
+    expect((await send(outsider, `/v1/pages/${artifact.page_id}/updates?after=0`, "GET")).status).toBe(404);
+    const owners = (await view(org.teamAdmin, artifact.id)).body.artifact.grants as (Grant & { suspended: boolean })[];
+    expect(owners).toEqual([expect.objectContaining({ principal_id: outsider.sub, suspended: true })]);
+    // Reversible, as #1459 asks.
+    await setPolicy(org, { artifact_people_outside_org: true });
+    expect((await view(outsider, artifact.id)).body.artifact.viewer_role).toBe("editor");
+    // Artifacts off: no grant counts; the space's own people still read it.
+    await setPolicy(org, { artifacts: "off" });
+    expect((await view(outsider, artifact.id)).status).toBe(404);
+    expect((await view(org.teamAdmin, artifact.id)).status).toBe(200);
+    // A removed audience pauses its grants the same way.
+    await setPolicy(org, { artifacts: "on", artifact_audiences: ["team", "organization"] });
+    expect((await view(outsider, artifact.id)).status).toBe(404);
+  });
+
+  it("pauses a public link outside the allowed audiences", async () => {
+    const owner = await fixture.person("link-owner");
+    const artifact = await artifactFor(owner);
+    expect((await send(owner, `/v1/artifacts/${artifact.id}`, "PATCH", { public_link_role: "viewer" })).status).toBe(200);
+    const org = await fixture.organization();
+    await env.DB.prepare("UPDATE owners SET org_id = ?2 WHERE id = ?1").bind(owner.ownerId, org.id).run();
+    await join(org, owner, org.ownerId);
+    const seen = (await view(owner, artifact.id)).body.artifact as ArtifactBody & { public_link_suspended: boolean };
+    expect(seen.public_link_suspended).toBe(true);
+    expect(seen.visibility).not.toBe("public");
+  });
+
+  it("does not turn a stranger's person id into a grant or a name", async () => {
+    const owner = await fixture.person("unmanaged");
+    const artifact = await artifactFor(owner);
+    const stranger = await fixture.person("private");
+    await env.DB.prepare("UPDATE persons SET email = 'private.person@elsewhere.test', name = '' WHERE id = ?").bind(stranger.sub).run();
+    const refused = await grant(owner, artifact.id, "person", stranger.sub, "viewer");
+    const missing = await grant(owner, artifact.id, "person", "user_does_not_exist", "viewer");
+    expect([refused.status, refused.body.error]).toEqual([missing.status, missing.body.error]);
+    expect(JSON.stringify(refused.body)).not.toContain("private.person");
+    expect(await count("artifact_grants", "artifact_id = ?", artifact.id)).toBe(0);
+  });
+
+  it("caps open invites and rate-limits invite creation", async () => {
+    const owner = await fixture.person("bulk");
+    const artifact = await artifactFor(owner);
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    const later = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const rows = Array.from({ length: 50 }, (_, index) =>
+      env.DB.prepare(
+        `INSERT INTO artifact_email_invites (id, artifact_id, email_lower, role, token_hash, invited_by, expires_at, created_at)
+         VALUES (?1, ?2, ?3, 'viewer', ?4, ?5, ?6, ?7)`,
+      ).bind(`ainv_bulk${index.toString().padStart(19, "0")}`, artifact.id, `bulk${index}@example.com`, `hash_${index}`, owner.sub, later, old),
+    );
+    await env.DB.batch(rows);
+    const capped = await invites(owner, artifact.id, "one-more@example.com");
+    expect([capped.status, capped.body.error]).toEqual([409, "share_limit"]);
+    // Re-inviting an address already open replaces it, which the cap allows.
+    expect((await invites(owner, artifact.id, "bulk0@example.com")).status).toBe(201);
+    const other = await artifactFor(owner);
+    await env.DB.prepare("UPDATE artifact_email_invites SET created_at = ?2 WHERE invited_by = ?1").bind(owner.sub, new Date().toISOString()).run();
+    const limited = await invites(owner, other.id, "fresh@example.com");
+    expect([limited.status, limited.body.error]).toEqual([429, "rate_limited"]);
+  });
+
+  it("writes nothing when a takedown or a policy change lands after the checks", async () => {
+    const { org, artifact } = await teamArtifact();
+    directory.addUser(org.member.sub, "member-race@acme.test");
+    directory.onListUsers = async () => {
+      directory.onListUsers = null;
+      await env.DB.prepare("UPDATE artifacts SET takedown_at = ?2, takedown_by = ?3, takedown_reason = 'race' WHERE id = ?1")
+        .bind(artifact.id, new Date().toISOString(), org.owner.sub)
+        .run();
+    };
+    const raced = await invites(org.teamAdmin, artifact.id, "member-race@acme.test", "editor");
+    expect([raced.status, raced.body.error]).toEqual([409, "artifact_changed"]);
+    expect(await count("artifact_grants", "artifact_id = ?", artifact.id)).toBe(0);
+    expect(await auditActions(artifact.id)).not.toContain("artifact.share");
+    await env.DB.prepare("UPDATE artifacts SET takedown_at = NULL WHERE id = ?").bind(artifact.id).run();
+    directory.onListUsers = async () => {
+      directory.onListUsers = null;
+      await env.DB.prepare("UPDATE organizations SET policy_epoch = policy_epoch + 1 WHERE id = ?").bind(org.id).run();
+    };
+    expect((await invites(org.teamAdmin, artifact.id, "member-race@acme.test", "editor")).body.error).toBe("artifact_changed");
+    expect(await count("artifact_grants", "artifact_id = ?", artifact.id)).toBe(0);
+  });
+
+  it("applies a whole share in one batch, or none of it", async () => {
+    const { org, artifact } = await teamArtifact();
+    const share = (body: Record<string, unknown>) => send(org.teamAdmin, `/v1/artifacts/${artifact.id}/share`, "POST", body);
+    const both = await share({
+      grants: [
+        { principal_kind: "team", principal_id: org.teamB, role: "commenter" },
+        { principal_kind: "organization", principal_id: org.id, role: "viewer" },
+      ],
+      allow_viewer_history: true,
+    });
+    expect(both.status).toBe(200);
+    expect(both.body.artifact.grants).toHaveLength(2);
+    expect(both.body.artifact.allow_viewer_history).toBe(true);
+    // An outside invite policy refuses fails the whole call: the removal before it is not applied.
+    const refused = await share({
+      remove_grants: [{ principal_kind: "team", principal_id: org.teamB }],
+      invites: [{ email: "someone@outside.test", role: "viewer" }],
+    });
+    expect(refused.body.error).toBe("policy_people_outside_org");
+    expect(await count("artifact_grants", "artifact_id = ?", artifact.id)).toBe(2);
+    // Stop sharing in one call: every grant and invite goes, the epoch moves once per removal.
+    await setPolicy(org, { artifact_people_outside_org: true });
+    const invited = await share({ invites: [{ email: "someone@outside.test", role: "viewer" }] });
+    const inviteId = invited.body.artifact.pending_invites[0]?.id ?? "";
+    expect(invited.body.artifact.pending_invites[0]?.invite_url).toMatch(/\/i\/ainv_/);
+    // The link is shown once: a later read has no invite link.
+    expect((await view(org.teamAdmin, artifact.id)).body.artifact.pending_invites[0]?.invite_url).toBeNull();
+    const before = await epoch(artifact.id);
+    const stopped = await share({
+      remove_grants: [
+        { principal_kind: "team", principal_id: org.teamB },
+        { principal_kind: "organization", principal_id: org.id },
+      ],
+      revoke_invites: [inviteId],
+    });
+    expect(stopped.status).toBe(200);
+    expect(stopped.body.artifact.grants).toEqual([]);
+    expect(stopped.body.artifact.pending_invites).toEqual([]);
+    expect(await epoch(artifact.id)).toBe(before + 2);
+  });
+
+  it("audits and throttles access requests, and cleans their notes", async () => {
+    const { org, artifact } = await teamArtifact();
+    const ask = (note = "") =>
+      send<{ request: { id: string } }>(org.member, `/v1/artifacts/${artifact.id}/access-requests`, "POST", { note });
+    const asked = await ask("see‮evil​ text\u0007");
+    expect(asked.status).toBe(202);
+    const listed = await send<{ requests: AccessRequest[] }>(org.teamAdmin, `/v1/artifacts/${artifact.id}/access-requests`, "GET");
+    expect(listed.body.requests[0]?.note).toBe("seeevil text");
+    await send(org.teamAdmin, `/v1/artifacts/${artifact.id}/access-requests/${asked.body.request.id}:decide`, "POST", { decision: "deny" });
+    expect(await auditActions(artifact.id)).toEqual(expect.arrayContaining(["artifact.access_request", "artifact.access_deny"]));
+    // Denied: no asking again for a week.
+    expect((await ask()).body.error).toBe("rate_limited");
+    const weekAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+    await env.DB.prepare("UPDATE artifact_access_requests SET decided_at = ?2, created_at = ?2 WHERE artifact_id = ?1").bind(artifact.id, weekAgo).run();
+    expect((await ask()).status).toBe(202);
+    // Decided requests older than 30 days are deleted.
+    const monthAgo = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+    await env.DB.prepare("UPDATE artifact_access_requests SET decided_at = ?2 WHERE artifact_id = ?1 AND status = 'denied'").bind(artifact.id, monthAgo).run();
+    await send(org.member, `/v1/artifacts/${artifact.id}/access-requests`, "POST", {});
+    expect(await count("artifact_access_requests", "artifact_id = ? AND status = 'denied'", artifact.id)).toBe(0);
+  });
+
+  it("imports the token key at most once for repeated reads", async () => {
+    const owner = await fixture.person("key-reads");
+    const artifact = await artifactFor(owner);
+    await send(owner, `/v1/artifacts/${artifact.id}`, "PATCH", { public_link_role: "viewer" });
+    const imports = vi.spyOn(crypto.subtle, "importKey");
+    for (let index = 0; index < 3; index += 1) expect((await view(owner, artifact.id)).body.artifact.links.public_url).toBeTruthy();
+    // Sign-in verification imports its own keys; count only the token key (AES-GCM).
+    expect(imports.mock.calls.filter((args) => JSON.stringify(args[2]).includes("AES-GCM")).length).toBeLessThanOrEqual(1);
   });
 });

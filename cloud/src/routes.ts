@@ -22,6 +22,7 @@ import {
   requestAccessHandler,
   resetLinkHandler,
   revokeInviteHandler,
+  shareHandler,
 } from "./artifact-share";
 import { commitAssetHandler, getAssetHandler, presignAssetHandler } from "./assets-presign";
 import { auditExportHandler, auditListHandler } from "./audit";
@@ -757,6 +758,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/artifacts/:artifact_id/unpublish",
     device: "registered",
     handle: unpublishArtifactHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/artifacts\/([^/]+)\/share$/,
+    name: "/v1/artifacts/:artifact_id/share",
+    device: "registered",
+    handle: shareHandler,
   },
   {
     method: "POST",

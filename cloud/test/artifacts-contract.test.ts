@@ -180,7 +180,7 @@ describe("artifact ids", () => {
 });
 
 describe("artifact audit actions", () => {
-  it("lists the 22 actions the contract names", () => {
+  it("lists the 24 actions the contract names, A3 adding the access request pair", () => {
     expect(AUDIT_ACTIONS.filter((action) => action.startsWith("artifact."))).toEqual([
       "artifact.create",
       "artifact.publish",
@@ -204,6 +204,8 @@ describe("artifact audit actions", () => {
       "artifact.token_mint",
       "artifact.token_revoke",
       "artifact.report",
+      "artifact.access_request",
+      "artifact.access_deny",
     ]);
   });
 });

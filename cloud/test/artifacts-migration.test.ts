@@ -54,8 +54,6 @@ const CONTRACT: Record<string, string[]> = {
     "accepted_at",
     "revoked_at",
     "created_at",
-    // 0003: the sealed invite token, so its owner can copy the link again.
-    "token_ciphertext",
   ],
   artifact_access_requests: [
     "id",
@@ -333,9 +331,9 @@ describe("artifacts migration", () => {
     expect(after.artifacts).toEqual({ n: 0 });
   });
 
-  it("adds invite link storage to a database at 0002 without touching its invites", async () => {
+  it("adds the verified address and rate-limit indexes to a database at 0002 without touching its rows", async () => {
     const [directory, artifactsMigration, inviteLinks] = env.TEST_MIGRATIONS;
-    expect(inviteLinks?.name).toBe("0003_artifact_invite_links.sql");
+    expect(inviteLinks?.name).toBe("0003_artifact_sharing.sql");
     const scratch = env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName("migration-0003-scratch"));
     const after = await runInDurableObject(scratch, (_instance, state) => {
       const sql = state.storage.sql;
@@ -357,8 +355,17 @@ describe("artifacts migration", () => {
         NOW,
       );
       for (const query of inviteLinks?.queries ?? []) sql.exec(query);
-      return sql.exec("SELECT id, token_hash, token_ciphertext FROM artifact_email_invites").toArray();
+      return {
+        invites: sql.exec("SELECT id, token_hash FROM artifact_email_invites").toArray(),
+        person: sql.exec("SELECT id, email, verified_email FROM persons").toArray(),
+        indexes: sql
+          .exec("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('artifact_email_invites_inviter', 'artifact_access_requests_requester') ORDER BY name")
+          .toArray(),
+      };
     });
-    expect(after).toEqual([{ id: "ainv_old", token_hash: "hash_old", token_ciphertext: null }]);
+    expect(after.invites).toEqual([{ id: "ainv_old", token_hash: "hash_old" }]);
+    // A self-declared address never becomes a verified one.
+    expect(after.person).toEqual([{ id: "per_old", email: "old@example.com", verified_email: null }]);
+    expect(after.indexes).toEqual([{ name: "artifact_access_requests_requester" }, { name: "artifact_email_invites_inviter" }]);
   });
 });

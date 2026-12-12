@@ -264,6 +264,7 @@ fails when code writes one that is not here):
 | `artifact.link_create`, `artifact.link_reset`, `artifact.link_disable` | The public link was turned on, given a new token, or turned off |
 | `artifact.unpublish`, `artifact.delete`, `artifact.expire` | An artifact's link was taken down, the artifact was deleted, or retention expired it |
 | `artifact.takedown`, `artifact.takedown_clear` | An organization admin took an artifact down with a reason, or cleared it |
+| `artifact.access_request`, `artifact.access_deny` | A colleague asked the owner for access, or the owner denied it (approving writes `artifact.share`) |
 | `artifact.transfer` | Offboarding moved a managed person's shared artifact to a team or the organization |
 | `artifact.token_mint`, `artifact.token_revoke` | A scoped page token for a cloud agent was minted or revoked |
 | `artifact.report` | Someone reported a public artifact |
@@ -292,9 +293,9 @@ Prerequisites per environment:
   syncs and publishes, images stay on the Mac that made them.
 - `PAGES_ORIGIN` names the public pages host that artifact URLs point at.
 - `ARTIFACT_TOKEN_KEY` (and `ARTIFACT_TOKEN_KEY_PREV` while rotating), a
-  base64 32-byte AES key, as a secret. It seals public link and invite tokens
-  so the owner can copy them again. Unset, creating a link or an invite
-  answers `503 artifacts_unavailable`.
+  base64 32-byte AES key, as a secret. It seals public link tokens so the
+  owner can copy them again; invite tokens are stored only hashed. Unset,
+  creating or resetting a link answers `503 artifacts_unavailable`.
 
 `migrations/0002_artifacts.sql` adds the directory rows (`cloud_pages`,
 `artifacts`, `artifact_grants`, `artifact_email_invites`,
@@ -304,9 +305,10 @@ revocation counters, `organizations.policy_epoch` and `persons.authz_epoch`.
 D1 never holds page content. `src/page-room.ts` (`PageRoom`, one per shared
 page) and `src/owner-catalog.ts` (`OwnerCatalog`, one change feed per owner)
 export their pinned `SCHEMA` and are bound by the wrangler `v4` migration. `src/artifact-ids.ts` makes and checks the prefixed ids.
-`migrations/0003_artifact_invite_links.sql` adds
-`artifact_email_invites.token_ciphertext`. `src/artifact-share.ts` holds the
-sharing routes (grants, invites, links, access requests).
+`migrations/0003_artifact_sharing.sql` adds `persons.verified_email` and the
+indexes the share rate limits read. `src/artifact-share.ts` holds the sharing
+routes (the all-or-nothing `POST /v1/artifacts/:id/share`, grants, invites,
+links, access requests).
 
 ## Agent telemetry store
 

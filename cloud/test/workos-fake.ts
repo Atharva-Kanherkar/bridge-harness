@@ -22,6 +22,8 @@ export class WorkosDirectoryFake {
   failNext = false;
   /** Paths that answer 500 until cleared. */
   readonly failPaths = new Set<string>();
+  /** Runs when a user list by email is asked for: lets a test land a change mid-request. */
+  onListUsers: (() => Promise<void>) | null = null;
 
   /** Ids stay unique across a file's tests, which share one D1. */
   private next(prefix: string): string {
@@ -99,8 +101,9 @@ export class WorkosDirectoryFake {
         return Response.json({ object: "user", ...user });
       }
       if (request.method === "GET" && url.pathname === "/user_management/users") {
+        await this.onListUsers?.();
         const email = url.searchParams.get("email");
-        const data = [...this.users.values()].filter((user) => user.email === email);
+        const data = [...this.users.values()].filter((user) => user.email.toLowerCase() === email?.toLowerCase());
         return Response.json({ object: "list", data, list_metadata: {} });
       }
       if (request.method === "GET" && (url.pathname === "/connections" || url.pathname === "/directories")) {

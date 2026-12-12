@@ -7,7 +7,9 @@ import { badRequest, HttpError, json, notFound } from "./http";
 import {
   atLeast,
   getCloudPage,
+  grantCounts,
   grantRole,
+  linkCounts,
   highest,
   inheritedRole,
   primary,
@@ -16,7 +18,7 @@ import {
 import { ACTOR, parsePageId } from "./pages";
 import { ROOM_LIMITS, type RemovedVersion, type VersionRow } from "./page-room";
 import type { Context } from "./routes";
-import { enqueuePurge, openToken } from "./artifact-tokens";
+import { enqueuePurge, openPublicToken } from "./artifact-tokens";
 import { publicPolicy, type PublicPolicy } from "./policy";
 import { queryInt, readBody, readJson, strictObject, strictQuery } from "./validate";
 
@@ -72,6 +74,40 @@ export interface ArtifactAccess {
   role: PageRole;
   inherited: PageRole | null;
   ownerKind: "person" | "team" | "org";
+  /** The organization that governs it now (see `governingOrg`), its policy and policy epoch; null when none does. */
+  governingOrg: string | null;
+  policy: PublicPolicy | null;
+  policyEpoch: number | null;
+}
+
+/** An artifact with what governs it, in one read. */
+interface GovernedArtifact {
+  artifact: ArtifactRow;
+  ownerKind: "person" | "team" | "org";
+  governingOrg: string | null;
+  policy: PublicPolicy | null;
+  policyEpoch: number | null;
+}
+
+export async function loadGoverned(db: D1Database, artifactId: string): Promise<GovernedArtifact | null> {
+  const row = await db
+    .prepare(
+      `SELECT a.*, ow.kind AS g_owner_kind, coalesce(ow.org_id, a.org_id) AS g_org, org.policy AS g_policy, org.policy_epoch AS g_policy_epoch
+       FROM artifacts a LEFT JOIN owners ow ON ow.id = a.owner_id
+       LEFT JOIN organizations org ON org.id = coalesce(ow.org_id, a.org_id)
+       WHERE a.id = ?1 AND a.deleted_at IS NULL`,
+    )
+    .bind(artifactId)
+    .first<ArtifactRow & { g_owner_kind: "person" | "team" | "org" | null; g_org: string | null; g_policy: string | null; g_policy_epoch: number | null }>();
+  if (!row) return null;
+  const { g_owner_kind, g_org, g_policy, g_policy_epoch, ...artifact } = row;
+  return {
+    artifact,
+    ownerKind: g_owner_kind ?? "person",
+    governingOrg: g_org,
+    policy: g_org === null ? null : publicPolicy(parsePolicy(g_policy)),
+    policyEpoch: g_org === null ? null : (g_policy_epoch ?? 0),
+  };
 }
 
 const artifactPrefix = (artifactId: string) => `artifacts/${artifactId}/`;
@@ -98,18 +134,14 @@ export function parseArtifactId(raw: string | undefined): string {
  */
 export async function artifactAccess(env: Env, personId: string, artifactId: string, needed: PageRole): Promise<ArtifactAccess> {
   const db = primary(env);
-  const artifact = await getArtifact(db, artifactId);
-  if (!artifact) throw notFound();
-  const owner = await ownerAccess(db, personId, artifact.owner_id);
+  const loaded = await loadGoverned(db, artifactId);
+  if (!loaded) throw notFound();
+  const owner = await ownerAccess(db, personId, loaded.artifact.owner_id);
   const inherited = inheritedRole(owner);
+  // Grants count only as far as the governing policy allows them now.
   const role = highest(inherited, await grantRole(db, artifactId, personId));
   if (role === null || !atLeast(role, needed)) throw notFound();
-  const kind =
-    owner?.owner.kind ??
-    (await db.prepare("SELECT kind FROM owners WHERE id = ?").bind(artifact.owner_id).first<{ kind: "person" | "team" | "org" }>())
-      ?.kind ??
-    "person";
-  return { artifact, role, inherited, ownerKind: kind };
+  return { ...loaded, role, inherited };
 }
 
 export function room(env: Env, pageId: string) {
@@ -171,95 +203,136 @@ export function pagesOrigin(env: Env): string {
   return env.PAGES_ORIGIN ?? "https://bridge-pages.agentclash.dev";
 }
 
-export async function artifactView(env: Env, access: ArtifactAccess): Promise<Record<string, unknown>> {
-  const { artifact, role, inherited, ownerKind } = access;
+/** At most this many pending access requests are listed, newest first. */
+export const LISTED_REQUESTS = 50;
+
+/**
+ * The artifact as the caller may see it. `freshInviteLinks` are invite links
+ * minted by the call answering now; no other read returns an invite link,
+ * since invite tokens are stored only hashed.
+ */
+export async function artifactView(
+  env: Env,
+  access: ArtifactAccess,
+  options: { now?: number; freshInviteLinks?: ReadonlyMap<string, string> } = {},
+): Promise<Record<string, unknown>> {
+  const { artifact, role, inherited, ownerKind, policy } = access;
+  const orgNow = access.governingOrg;
+  const now = options.now ?? Date.now();
   const db = primary(env);
   const canShare = role === "owner";
-  // A grant's name comes from the directory: a person's name or email, a
-  // team's or organization's name. A principal gone from it keeps its id.
+  // A grant's name comes from the directory: a person's name or the address
+  // WorkOS verified (never the address a device declared), a team's or an
+  // organization's name. A principal gone from it keeps its id. A grant the
+  // governing policy no longer allows is listed as suspended.
   const grants = await db
     .prepare(
       `SELECT g.principal_kind, g.principal_id, g.role, g.granted_at,
          CASE g.principal_kind
-           WHEN 'person' THEN (SELECT coalesce(nullif(p.name, ''), p.email) FROM persons p WHERE p.id = g.principal_id)
+           WHEN 'person' THEN (SELECT coalesce(nullif(p.name, ''), p.verified_email) FROM persons p WHERE p.id = g.principal_id)
            WHEN 'team' THEN (SELECT o.name FROM owners o WHERE o.id = g.principal_id)
            ELSE (SELECT org.name FROM organizations org WHERE org.id = g.principal_id)
-         END AS display_name
-       FROM artifact_grants g WHERE g.artifact_id = ? ORDER BY g.granted_at, g.principal_kind, g.principal_id`,
+         END AS display_name,
+         CASE g.principal_kind WHEN 'person' THEN (SELECT p.verified_email FROM persons p WHERE p.id = g.principal_id) END AS email,
+         (g.principal_kind = 'person' AND ?2 IS NOT NULL AND EXISTS (
+           SELECT 1 FROM memberships m JOIN owners o ON o.id = m.owner_id
+           WHERE m.person_id = g.principal_id AND o.kind = 'org' AND o.org_id = ?2 AND o.deleted_at IS NULL)) AS member
+       FROM artifact_grants g WHERE g.artifact_id = ?1 ORDER BY g.granted_at, g.principal_kind, g.principal_id`,
     )
-    .bind(artifact.id)
-    .all<{ principal_kind: string; principal_id: string; role: string; granted_at: string; display_name: string | null }>();
+    .bind(artifact.id, orgNow)
+    .all<{
+      principal_kind: string;
+      principal_id: string;
+      role: string;
+      granted_at: string;
+      display_name: string | null;
+      email: string | null;
+      member: number;
+    }>();
+  const counted = grants.results.map(({ member, ...grant }) => ({
+    ...grant,
+    display_name: grant.display_name ?? grant.principal_id,
+    suspended: !grantCounts(policy, grant.principal_kind, member === 1),
+  }));
   const invites = canShare
     ? await db
         .prepare(
-          `SELECT id, email_lower AS email, role, expires_at, created_at, token_ciphertext FROM artifact_email_invites
+          `SELECT id, email_lower AS email, role, expires_at, created_at FROM artifact_email_invites
            WHERE artifact_id = ?1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?2 ORDER BY created_at`,
         )
-        .bind(artifact.id, new Date().toISOString())
-        .all<{ id: string; email: string; role: string; expires_at: string; created_at: string; token_ciphertext: string | null }>()
+        .bind(artifact.id, iso(now))
+        .all<{ id: string; email: string; role: string; expires_at: string; created_at: string }>()
     : { results: [] };
-  // The owner can copy an invite link again; it is decrypted per read, like
-  // the public link. Invites made before 0003 have no stored link.
-  const pendingInvites = await Promise.all(
-    invites.results.map(async ({ token_ciphertext, ...invite }) => {
-      const token = token_ciphertext ? await openToken(env, invite.id, token_ciphertext).catch(() => null) : null;
-      return { ...invite, invite_url: token ? `${pagesOrigin(env)}/i/${token}` : null };
-    }),
-  );
+  const pendingInvites = invites.results.map((invite) => ({ ...invite, invite_url: options.freshInviteLinks?.get(invite.id) ?? null }));
   // What the governing organization allows, so the owner's dialog can say why
   // an option is off. Null for a person no organization manages.
-  const orgId = await governingOrg(db, artifact.owner_id, artifact.org_id);
-  const policy = canShare ? await artifactPolicy(db, orgId) : null;
-  const sharingPolicy = policy
-    ? { artifacts: policy.artifacts, audiences: policy.artifact_audiences, people_outside_org: policy.artifact_people_outside_org }
-    : null;
-  // Same-organization people asking the owner for access.
-  const accessRequests = canShare
-    ? (
-        await db
-          .prepare(
-            `SELECT r.id, r.requester_person_id AS person_id,
-               coalesce(nullif(p.name, ''), p.email, r.requester_person_id) AS display_name,
-               r.requested_role AS role, r.note, r.created_at
-             FROM artifact_access_requests r LEFT JOIN persons p ON p.id = r.requester_person_id
-             WHERE r.artifact_id = ?1 AND r.status = 'pending' ORDER BY r.created_at`,
-          )
-          .bind(artifact.id)
-          .all<{ id: string; person_id: string; display_name: string; role: string; note: string; created_at: string }>()
-      ).results
-    : [];
-  // The public URL goes only to those who may share it, decrypted per read
-  // so D1 never holds the token in the clear.
+  const sharingPolicy =
+    canShare && policy
+      ? { artifacts: policy.artifacts, audiences: policy.artifact_audiences, people_outside_org: policy.artifact_people_outside_org }
+      : null;
+  // Colleagues asking the owner for access: only people still in the
+  // governing organization, newest first, at most LISTED_REQUESTS.
+  const accessRequests =
+    canShare && orgNow !== null
+      ? (
+          await db
+            .prepare(
+              `SELECT r.id, r.requester_person_id AS person_id,
+                 coalesce(nullif(p.name, ''), p.verified_email, r.requester_person_id) AS display_name,
+                 p.verified_email AS email, r.requested_role AS role, r.note, r.created_at
+               FROM artifact_access_requests r LEFT JOIN persons p ON p.id = r.requester_person_id
+               WHERE r.artifact_id = ?1 AND r.status = 'pending' AND EXISTS (
+                 SELECT 1 FROM memberships m JOIN owners o ON o.id = m.owner_id
+                 WHERE m.person_id = r.requester_person_id AND o.kind = 'org' AND o.org_id = ?2 AND o.deleted_at IS NULL)
+               ORDER BY r.created_at DESC LIMIT ?3`,
+            )
+            .bind(artifact.id, orgNow, LISTED_REQUESTS)
+            .all<{ id: string; person_id: string; display_name: string; email: string | null; role: string; note: string; created_at: string }>()
+        ).results
+      : [];
+  // The public URL goes only to those who may share it, opened per read so
+  // D1 never holds the token in the clear. An envelope under the previous key
+  // is stored again under the current one.
   let publicUrl: string | null = null;
   if (canShare && artifact.public_link_role && artifact.public_token_ciphertext) {
-    const token = await openToken(env, artifact.id, artifact.public_token_ciphertext).catch(() => null);
-    if (token) publicUrl = `${pagesOrigin(env)}/p/${token}`;
+    const opened = await openPublicToken(env, artifact.id, artifact.public_token_ciphertext).catch(() => null);
+    if (opened) {
+      publicUrl = `${pagesOrigin(env)}/p/${opened.token}`;
+      if (opened.resealed) {
+        await db
+          .prepare("UPDATE artifacts SET public_token_ciphertext = ?3 WHERE id = ?1 AND public_token_ciphertext = ?2")
+          .bind(artifact.id, artifact.public_token_ciphertext, opened.resealed)
+          .run();
+      }
+    }
   }
-  const visibility = artifact.public_link_role
-    ? "public"
-    : ownerKind === "org" || grants.results.some((grant) => grant.principal_kind === "organization")
-      ? "organization"
-      : ownerKind === "team" || grants.results.length > 0 || invites.results.length > 0
-        ? "shared"
-        : "private";
+  const linkSuspended = artifact.public_link_role !== null && !linkCounts(policy);
+  const live = counted.filter((grant) => !grant.suspended);
+  const visibility =
+    artifact.public_link_role && !linkSuspended
+      ? "public"
+      : ownerKind === "org" || live.some((grant) => grant.principal_kind === "organization")
+        ? "organization"
+        : ownerKind === "team" || live.length > 0 || invites.results.length > 0
+          ? "shared"
+          : "private";
   return {
     id: artifact.id,
     page_id: artifact.page_id,
     owner_id: artifact.owner_id,
     owner_kind: ownerKind,
     // The organization that governs it now, which moves with a managed owner.
-    org_id: orgId,
+    org_id: orgNow,
     title: artifact.published_title,
     summary: artifact.published_summary,
     visibility,
-    grants: canShare
-      ? grants.results.map((grant) => ({ ...grant, display_name: grant.display_name ?? grant.principal_id }))
-      : [],
+    grants: canShare ? counted : [],
     pending_invites: pendingInvites,
     access_requests: accessRequests,
     sharing_policy: sharingPolicy,
     inherited_role: inherited,
     public_link_role: artifact.public_link_role,
+    public_link_suspended: linkSuspended,
     links: {
       web_url: `${pagesOrigin(env)}/a/${artifact.id}`,
       app_url: `bridge://a/${artifact.id}`,
@@ -513,7 +586,7 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
   const access = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "editor");
   const { artifact } = access;
   if (artifact.takedown_at) throw new HttpError(403, "takedown_active");
-  requireArtifactsOn(await artifactPolicy(primary(ctx.env), await governingOrg(primary(ctx.env), artifact.owner_id, artifact.org_id)));
+  requireArtifactsOn(access.policy);
   const rawRoomSeq = ctx.request.headers.get("x-bridge-room-seq") ?? "0";
   const roomSeq = /^\d+$/.test(rawRoomSeq) ? Number(rawRoomSeq) : Number.NaN;
   if (!Number.isSafeInteger(roomSeq) || roomSeq < 0) throw badRequest("x-bridge-room-seq: invalid");
@@ -708,7 +781,7 @@ export async function setCurrentHandler(ctx: Context): Promise<Response> {
   const { artifact } = access;
   if (artifact.takedown_at) throw new HttpError(403, "takedown_active");
   const db = primary(ctx.env);
-  if (mode !== "unpin") requireArtifactsOn(await artifactPolicy(db, await governingOrg(db, artifact.owner_id, artifact.org_id)));
+  if (mode !== "unpin") requireArtifactsOn(access.policy);
   const at = iso(ctx.now);
   const prefix = artifactPrefix(artifactId);
 

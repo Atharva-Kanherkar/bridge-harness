@@ -15,7 +15,7 @@ const CONTRACT: Record<string, string[]> = {
     "policy_epoch",
   ],
   organization_domains: ["org_id", "domain", "verified_at"],
-  persons: ["id", "email", "name", "avatar_url", "managed_org_id", "created_at", "authz_epoch"],
+  persons: ["id", "email", "name", "avatar_url", "managed_org_id", "created_at", "authz_epoch", "verified_email"],
   owners: [
     "id",
     "kind",
