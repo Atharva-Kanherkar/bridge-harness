@@ -106,6 +106,31 @@ async function namesFor(db: D1Database, orgId: string, orgName: string, budgets:
 
 const KIND_ORDER: Record<BudgetTarget, number> = { org: 0, team: 1, person: 2 };
 
+/** Who and what the caller may budget or email: members they can see, and every live team for org admins. */
+async function choicesFor(db: D1Database, orgId: string, access: TelemetryAccess) {
+  const { results: members } = await db
+    .prepare(
+      `SELECT DISTINCT p.id, p.name, p.email FROM memberships m
+       JOIN owners o ON o.id = m.owner_id AND o.org_id = ?1 AND o.kind = 'org' AND o.deleted_at IS NULL
+       JOIN persons p ON p.id = m.person_id
+       ORDER BY lower(COALESCE(p.name, p.email, p.id)), p.id`,
+    )
+    .bind(orgId)
+    .all<{ id: string; name: string | null; email: string | null }>();
+  const teams = isOrgAdmin(access)
+    ? (
+        await db
+          .prepare("SELECT id, name FROM owners WHERE org_id = ?1 AND kind = 'team' AND deleted_at IS NULL ORDER BY lower(name), id")
+          .bind(orgId)
+          .all<{ id: string; name: string }>()
+      ).results
+    : [];
+  return {
+    people: members.filter((member) => inScope(access, member.id)).map((member) => ({ person_id: member.id, name: member.name, email: member.email })),
+    teams,
+  };
+}
+
 /** GET /v1/organizations/:org_id/budgets */
 export async function listBudgetsHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
@@ -125,7 +150,13 @@ export async function listBudgetsHandler(ctx: Context): Promise<Response> {
         a.budget_id.localeCompare(b.budget_id),
     );
   const today = new Date(ctx.now).toISOString().slice(0, 10);
-  return json(200, { month: monthOf(today), today, level: access.level, may_create: { org: isOrgAdmin(access), team: isOrgAdmin(access), person: true }, budgets, people }, undefined, NO_STORE);
+  const choices = await choicesFor(ctx.env.DB, orgId, access);
+  return json(
+    200,
+    { month: monthOf(today), today, level: access.level, may_create: { org: isOrgAdmin(access), team: isOrgAdmin(access), person: true }, budgets, people, choices },
+    undefined,
+    NO_STORE,
+  );
 }
 
 /** The org's members among `ids`, by one directory read. */

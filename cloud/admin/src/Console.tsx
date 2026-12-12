@@ -19,6 +19,7 @@ import { SessionsScreen } from "./screens/SessionsScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { SignInScreen } from "./screens/SignInScreen";
 import { TeamsScreen } from "./screens/TeamsScreen";
+import { BudgetsScreen } from "./screens/BudgetsScreen";
 import { RepositoriesScreen } from "./screens/RepositoriesScreen";
 import { TeamsUsageScreen } from "./screens/TeamsUsageScreen";
 import { Notice } from "./ui";
@@ -64,6 +65,7 @@ export const SCREENS = [
   { slug: "sessions", label: "Sessions", Screen: SessionsScreen, admin: false },
   { slug: "teams-usage", label: "Team usage", Screen: TeamsUsageScreen, admin: false },
   { slug: "repositories", label: "Repositories", Screen: RepositoriesScreen, admin: false },
+  { slug: "budgets", label: "Budgets", Screen: BudgetsScreen, admin: false },
   { slug: "me", label: "My usage", Screen: MyUsageScreen, admin: false },
   { slug: "teams", label: "Teams", Screen: TeamsScreen, admin: true },
   { slug: "members", label: "Members", Screen: PeopleScreen, admin: true },
@@ -83,7 +85,7 @@ const isAdminRole = (role: Role) => role === "org_owner" || role === "org_admin"
 const runsOverview = (org: OrgView) => isAdminRole(org.role) || org.teamAdmin === true;
 
 /** Screens that name people in teams: org owners, org admins and team admins only. */
-const RUNNER_SCREENS = new Set<string>(["people", "teams-usage", "repositories"]);
+const RUNNER_SCREENS = new Set<string>(["people", "teams-usage", "repositories", "budgets"]);
 
 /**
  * The screens `org` offers this person. Overview (#1429) is for org owners,

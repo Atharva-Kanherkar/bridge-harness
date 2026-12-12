@@ -81,7 +81,13 @@ async function create(org: Org, who: Person, body: Record<string, unknown>) {
 }
 
 const list = (org: Org, who: Person) =>
-  callJson<{ month: string; budgets: BudgetBody[]; people: Record<string, { name: string | null }>; may_create: Record<string, boolean> }>(
+  callJson<{
+    month: string;
+    budgets: BudgetBody[];
+    people: Record<string, { name: string | null }>;
+    may_create: Record<string, boolean>;
+    choices: { people: { person_id: string }[]; teams: { id: string; name: string }[] };
+  }>(
     `/v1/organizations/${org.id}/budgets`,
     as(who),
   );
@@ -135,6 +141,10 @@ describe("who sets and reads budgets", () => {
       ["person", true],
     ]);
     expect(teamAdmin.body.may_create).toEqual({ org: false, team: false, person: true });
+    expect(teamAdmin.body.choices.teams).toEqual([]);
+    expect(teamAdmin.body.choices.people.map((row) => row.person_id).toSorted()).toEqual([ada.sub, org.teamAdmin.sub].toSorted());
+    expect(admin.body.choices.teams.map((team) => team.name)).toEqual(["A", "B", "Parent", "Sub"]);
+    expect(admin.body.choices.people.map((row) => row.person_id)).toContain(org.member.sub);
 
     const teamBudget = teamAdmin.body.budgets[0] as BudgetBody;
     const forbidden = await call(`/v1/organizations/${org.id}/budgets/${teamBudget.budget_id}`, { method: "PATCH", ...as(org.teamAdmin), body: { month_microusd: USD } });
