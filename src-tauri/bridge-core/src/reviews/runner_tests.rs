@@ -651,6 +651,21 @@ fn starting_a_review_creates_no_session() {
 }
 
 #[test]
+fn a_second_opinion_pairs_a_builtin_with_an_acp_agent() {
+    let (_scratch, core, script) = fixture();
+    second_opinion_on(&core);
+    let id = queue(&core, 1, &["claude", "antigravity-acp"]);
+    assert_eq!(job(&core, &id).harnesses, ["claude", "antigravity-acp"], "a registry agent's id is kept as given");
+    drain(&Runner::with(core.clone(), fast(), Arc::new(Utc::now)));
+    assert_eq!(job(&core, &id).status, Status::Drafted);
+    let detail = crate::reviews::get(&core, &id).unwrap();
+    let mut done: Vec<_> = detail.passes.iter().filter(|pass| pass.status == ReviewPassStatus::Done).map(|pass| pass.harness.as_str()).collect();
+    done.sort_unstable();
+    assert_eq!(done, ["antigravity-acp", "claude"], "both reviewers ran a pass on the one job");
+    assert_eq!(script.calls("review:").len(), 2);
+}
+
+#[test]
 fn start_resolves_harnesses_from_the_request_then_the_settings() {
     let (_scratch, core, _script) = fixture();
     let head = || PrHead { repo_host: "github.com".into(), repo_owner: "octo".into(), repo_name: "repo".into(), head_sha: "abc".into(), base_sha: None };
