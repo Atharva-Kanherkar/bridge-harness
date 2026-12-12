@@ -1,12 +1,12 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Archive, AtSign, Blocks, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, Folder, FolderPlus, GitFork, Home, MoreHorizontal, PinOff, Plus, Search, Settings2, SquarePen, VenetianMask, Workflow as WorkflowIcon, type LucideIcon } from "lucide-react";
+import { Archive, ArrowUpToLine, AtSign, Blocks, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, Folder, FolderPlus, GitFork, Home, MoreHorizontal, Pin, PinOff, Plus, Search, Settings2, SquarePen, VenetianMask, Workflow as WorkflowIcon, type LucideIcon } from "lucide-react";
 import { WindowNavButtons } from "./WindowNavButtons";
 import type { AppKey, BadgeText, LaunchEntry } from "../apps/registry";
 import { HarnessMark } from "./harnessMarks";
 import { FittedTitle } from "./FittedTitle";
 import type { AgentEvent, AttentionKind, Session, SessionStatus, Workspace } from "../types";
-import type { SessionPullRequest, TrailSummary } from "../protocol/generated/protocol";
+import type { ArrangeChatsParams, SessionPullRequest, TrailSummary } from "../protocol/generated/protocol";
 import { SidebarTrailButton } from "./trails/SidebarTrailButton";
 import { trailsBySession } from "../trails";
 import { PullRequestGlyph, type SidebarPullRequests } from "./ChatPullRequests";
@@ -34,12 +34,16 @@ import {
   GROUP_ROW_CAP,
   NO_PROJECT_GROUP_KEY,
   agentOptions,
+  chatGroupKey,
   chatListTime,
   chatName,
+  chatRanks,
   chatTimestamp,
   filterChats,
   groupChats,
+  moveWithin,
   readChatView,
+  splitPinned,
   statusBucket,
   type ImportedSubagent,
   type LiveAgents,
@@ -128,7 +132,20 @@ type ChatRowActions = {
   fork?: (chat: Session) => void;
   saveAsWorkflow?: (chat: Session) => void;
   openTrail?: (trailId: string) => void;
+  /** Pin the chat, or unpin it. */
+  togglePin?: (chatId: string) => void;
+  /** Put the chat first in its section. */
+  moveToTop?: (chatId: string) => void;
+  /** Option+Up or Option+Down: one place up or down in its section. */
+  moveBy?: (chatId: string, delta: -1 | 1) => void;
+  /** The row started being dragged, or the drag ended. */
+  dragStart?: (chatId: string) => void;
+  dragEnd?: () => void;
 };
+
+/** What the row's accessible description says about dragging it. */
+const DRAG_TO_MISSION_CONTROL = "Drag into Mission Control to keep this chat in the grid";
+const DRAG_TO_ARRANGE = "Drag to reorder or pin, or into Mission Control to keep this chat in the grid. Option+Up and Option+Down move it";
 
 // Memoized: the sidebar re-renders for every live frame of every running
 // chat, and a list of a hundred rows redrawn each time kept the main thread
@@ -145,6 +162,9 @@ const ChatRow = memo(function ChatRow({
   unread,
   pullRequests,
   trail,
+  pinned = false,
+  movable = false,
+  first = false,
 }: {
   chat: Session;
   active: boolean;
@@ -162,6 +182,12 @@ const ChatRow = memo(function ChatRow({
   pullRequests?: SessionPullRequest[];
   /** The trail this chat sits on: hovering the row shows its button, hovering that shows the trail. */
   trail?: TrailSummary;
+  /** The chat is pinned: its menu offers Unpin. */
+  pinned?: boolean;
+  /** The list can be rearranged right now (no search or filter is on). */
+  movable?: boolean;
+  /** First in its section, so Move to top has nowhere to go. */
+  first?: boolean;
 }) {
   // An incognito chat's conversation never reaches another chat.
   const forkable = chat.kind !== "worker" && !chat.incognito;
@@ -175,6 +201,8 @@ const ChatRow = memo(function ChatRow({
   const onMarkRead = actions.markRead && (() => actions.markRead?.(chat.id));
   const onMarkUnread = actions.markUnread && (() => actions.markUnread?.(chat.id));
   const onOpenTrail = actions.openTrail;
+  const onTogglePin = actions.togglePin && (() => actions.togglePin?.(chat.id));
+  const onMoveToTop = actions.moveToTop && movable && !first ? () => actions.moveToTop?.(chat.id) : undefined;
   const name = chatName(chat);
   // The hover names the chat in full: the ladder's longest rung, whatever width shows.
   const full = chat.titleLadder?.at(-1) ?? name;
@@ -195,13 +223,22 @@ const ChatRow = memo(function ChatRow({
       draggable
       onDragStart={event => {
         event.dataTransfer.setData(SIDEBAR_CHAT_DRAG, chat.id);
-        event.dataTransfer.effectAllowed = "copy";
+        // Copy into Mission Control's grid; move within this list, when it can be arranged.
+        event.dataTransfer.effectAllowed = actions.dragStart ? "copyMove" : "copy";
+        actions.dragStart?.(chat.id);
       }}
+      onDragEnd={actions.dragEnd}
+      onKeyDown={movable && actions.moveBy ? event => {
+        if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+        event.preventDefault();
+        actions.moveBy?.(chat.id, event.key === "ArrowUp" ? -1 : 1);
+      } : undefined}
       onClick={onClick}
       onPointerEnter={intent.start}
       onPointerLeave={intent.cancel}
       onFocus={intent.now}
-      aria-description="Drag into Mission Control to keep this chat in the grid"
+      aria-description={movable ? DRAG_TO_ARRANGE : DRAG_TO_MISSION_CONTROL}
+      aria-keyshortcuts={movable && actions.moveBy ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
       aria-current={active ? "page" : undefined}
       className="h-11 flex-1"
     >
@@ -257,6 +294,9 @@ const ChatRow = memo(function ChatRow({
     <ChatRowMenu
       chat={chat}
       name={name}
+      pinned={pinned}
+      onTogglePin={onTogglePin}
+      onMoveToTop={onMoveToTop}
       onMention={onMention}
       onFork={onFork}
       onSaveAsWorkflow={onSaveAsWorkflow}
@@ -330,6 +370,9 @@ const ROW_MENU_HEIGHT_ESTIMATE = 400;
 function ChatRowMenu({
   chat,
   name,
+  pinned = false,
+  onTogglePin,
+  onMoveToTop,
   onMention,
   onFork,
   onSaveAsWorkflow,
@@ -341,6 +384,10 @@ function ChatRowMenu({
 }: {
   chat: Session;
   name: string;
+  pinned?: boolean;
+  /** Pin the chat, or unpin it when `pinned`. */
+  onTogglePin?: () => void;
+  onMoveToTop?: () => void;
   onMention?: () => void;
   onFork?: () => void;
   onSaveAsWorkflow?: () => void;
@@ -377,6 +424,15 @@ function ChatRowMenu({
         </Button>
       </span>
       <MenuPanel controller={menu} label={`Chat actions for ${name}`}>
+        {onTogglePin && (
+          pinned
+            ? <MenuItem label="Unpin chat" ariaLabel={`Unpin ${name}`} onClick={run(onTogglePin)} leading={<PinOff size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
+            : <MenuItem label="Pin chat" ariaLabel={`Pin ${name}`} onClick={run(onTogglePin)} leading={<Pin size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
+        )}
+        {onMoveToTop && (
+          <MenuItem label="Move to top" ariaLabel={`Move ${name} to the top`} onClick={run(onMoveToTop)} leading={<ArrowUpToLine size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
+        )}
+        {(onTogglePin || onMoveToTop) && <MenuSeparator />}
         {onMarkRead && (
           <MenuItem label="Mark as read" onClick={run(onMarkRead)} leading={<CheckCheck size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
         )}
@@ -513,10 +569,10 @@ function ChatNoticeLevel({ chatId }: { chatId: string }) {
   );
 }
 
-function SectionLabel({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
+function SectionLabel({ children, action, icon: Icon = Folder }: { children: React.ReactNode; action?: React.ReactNode; icon?: LucideIcon }) {
   return (
     <div className="flex h-7 items-center gap-1.5 px-2">
-      <Folder size={13} strokeWidth={1.6} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+      <Icon size={13} strokeWidth={1.6} className="shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="text-meta font-medium text-muted-foreground">{children}</span>
       {action && <span className="ml-auto flex items-center gap-0.5">{action}</span>}
     </div>
@@ -624,6 +680,14 @@ function ActionRow({
 }
 
 
+const NO_IDS: readonly string[] = [];
+/** The section key of the Pinned list; group keys are never this. */
+const PINNED_SECTION = "__pinned__";
+
+/** Where a dragged row would land: before the row at `slot` in `section`,
+ *  or after the last row when `slot` is the section's length. */
+type DropAt = { section: string; slot: number };
+
 export type BridgeSidebarProps = {
   /** Every top-level session. The rail derives both the project tree and the
    * history from this one list, so a chat cannot be visible in one and missing
@@ -706,6 +770,13 @@ export type BridgeSidebarProps = {
   onForkChat?: (chat: Session) => void;
   /** Draft a workflow from this chat and open it in the Workflows page. */
   onSaveChatAsWorkflow?: (chat: Session) => void;
+  /** Chats the person pinned, in pin order (`sessions/get_chat_layout`). */
+  pinnedChatIds?: readonly string[];
+  /** The order the person arranged chats in, first to last. */
+  chatOrder?: readonly string[];
+  /** Pin, unpin or move chats. Absent when the host cannot: rows then offer
+   *  no pin and cannot be dragged into place. */
+  onArrangeChats?: (params: ArrangeChatsParams) => void;
   /** Hidden, not shrunk: from `sm` up a collapsed rail gives back every pixel
    * and leaves nothing on screen. When set, the rail uses this state instead of
    * its own. */
@@ -760,6 +831,9 @@ export function BridgeSidebar({
   onMentionChat,
   onForkChat,
   onSaveChatAsWorkflow,
+  pinnedChatIds = NO_IDS,
+  chatOrder = NO_IDS,
+  onArrangeChats,
   collapsed: collapsedProp,
   onCollapsedChange,
   showWindowNav = true,
@@ -933,8 +1007,137 @@ export function BridgeSidebar({
   const trailBySession = useMemo(() => trailsBySession(trails ?? []), [trails]);
   // One actions object for every chat row; see `ChatRowActions`.
   const rowHandlers = useLatest({ onOpenSession, onPrefetchSession, onArchiveChat, onMarkChatRead, onMarkChatUnread, onMentionChat, onForkChat, onSaveChatAsWorkflow, onOpenTrail });
+  const canArrange = !!onArrangeChats;
   const canPrefetch = !!onPrefetchSession, canArchive = !!onArchiveChat, canMarkRead = !!onMarkChatRead, canMarkUnread = !!onMarkChatUnread;
   const canMention = !!onMentionChat, canFork = !!onForkChat, canSaveAsWorkflow = !!onSaveChatAsWorkflow, canOpenTrail = !!onOpenTrail;
+  const workspaceTitle = useMemo(() => {
+    const titles = new Map(workspaces.map(workspace => [workspace.id, workspace.title]));
+    return (id: string | null | undefined) => (id ? titles.get(id) : undefined);
+  }, [workspaces]);
+  const visible = useMemo(
+    () => filterChats(chats, { query, status: view.status, agent: view.agent, workspaceTitle, liveAgents }),
+    [chats, query, view.status, view.agent, workspaceTitle, liveAgents],
+  );
+  // Pinned chats leave their group for the Pinned section; filters apply to
+  // both, so a search still finds a pinned chat.
+  const split = useMemo(() => splitPinned(visible, pinnedChatIds), [visible, pinnedChatIds]);
+  const ranks = useMemo(() => chatRanks(chatOrder), [chatOrder]);
+  const groups = useMemo(
+    () => groupChats(split.rest, { groupBy: view.groupBy, sortBy: view.sortBy, workspaces, now, liveAgents, ranks }),
+    [split.rest, view.groupBy, view.sortBy, workspaces, now, liveAgents, ranks],
+  );
+  const pinnedRows = split.pinned;
+  // A filtered list cannot say where the chats it hides should go, so the
+  // order only moves while everything is listed. Pinning still works.
+  const movable = canArrange && !searching && view.status === "all" && view.agent === "all";
+
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [dropAt, setDropAt] = useState<DropAt | null>(null);
+  const dragTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(dragTimer.current), []);
+  const endDrag = useCallback(() => {
+    clearTimeout(dragTimer.current);
+    setDragging(null);
+    setDropAt(null);
+  }, []);
+
+  /** The ids a section lists, in order. */
+  const sectionIds = (section: string): string[] =>
+    section === PINNED_SECTION
+      ? pinnedRows.map(chat => chat.id)
+      : groups.find(group => group.key === section)?.chats.map(chat => chat.id) ?? [];
+  /** The group a chat belongs to when it is not pinned. */
+  const homeOf = (chatId: string): string | undefined => {
+    const chat = chatsById.get(chatId);
+    return chat ? chatGroupKey(chat, view.groupBy, liveAgents) : undefined;
+  };
+  const sectionOf = (chatId: string): string | undefined => pinnedChatIds.includes(chatId) ? PINNED_SECTION : homeOf(chatId);
+
+  /** Put `chatId` at `to` in `section`: its final place when it is already
+   *  there, else the place it is inserted at. Sends nothing when it is
+   *  already there. Moving within a group turns the Manual sort on, starting
+   *  from the order on screen; a pinned chat placed in its group is unpinned
+   *  there in the same call. */
+  const place = (chatId: string, section: string, to: number) => {
+    if (!onArrangeChats) return;
+    const ids = sectionIds(section);
+    const from = ids.indexOf(chatId);
+    if (from === to) return;
+    const next = from >= 0 ? moveWithin(ids, chatId, to) : [...ids.slice(0, to), chatId, ...ids.slice(to)];
+    if (section === PINNED_SECTION) {
+      // Pins of chats this list cannot show (archived ones) keep their pin, after.
+      const shown = new Set(next);
+      onArrangeChats({ pinned: [...next, ...pinnedChatIds.filter(id => !shown.has(id))] });
+      return;
+    }
+    if (view.sortBy !== "manual") {
+      // Not `changeView`: the grouping is the same, so folds and caps stay.
+      const manual: ChatView = { ...view, sortBy: "manual" };
+      setView(manual);
+      writeChatView(manual);
+    }
+    onArrangeChats(pinnedChatIds.includes(chatId)
+      ? { pinned: pinnedChatIds.filter(id => id !== chatId), order: next }
+      : { order: next });
+  };
+
+  /** Where a drag over row `index` of `section` would land, or null when the
+   *  chat cannot go there. A chat moves within its own group, or into Pinned. */
+  const dropSlot = (section: string, index: number, after: boolean): DropAt | null | undefined => {
+    if (!dragging) return undefined;
+    if (section !== PINNED_SECTION && homeOf(dragging) !== section) return undefined;
+    const slot = index + (after ? 1 : 0);
+    const from = sectionIds(section).indexOf(dragging);
+    // Either side of the row itself leaves it where it is.
+    return from >= 0 && (slot === from || slot === from + 1) ? null : { section, slot };
+  };
+  const overRow = (section: string, index: number) => (event: React.DragEvent<HTMLElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const next = dropSlot(section, index, event.clientY > rect.top + rect.height / 2);
+    if (next === undefined) {
+      setDropAt(null);
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    setDropAt(current => current?.section === next?.section && current?.slot === next?.slot ? current : next);
+  };
+  const dropHere = (event: React.DragEvent<HTMLElement>) => {
+    event.preventDefault();
+    const chatId = dragging;
+    const at = dropAt;
+    endDrag();
+    if (!chatId || !at) return;
+    const from = sectionIds(at.section).indexOf(chatId);
+    place(chatId, at.section, from >= 0 && at.slot > from ? at.slot - 1 : at.slot);
+  };
+
+  const arrangement = useLatest({
+    togglePin: (chatId: string) => {
+      onArrangeChats?.({ pinned: pinnedChatIds.includes(chatId) ? pinnedChatIds.filter(id => id !== chatId) : [...pinnedChatIds, chatId] });
+    },
+    moveToTop: (chatId: string) => {
+      const section = sectionOf(chatId);
+      if (movable && section) place(chatId, section, 0);
+    },
+    moveBy: (chatId: string, delta: -1 | 1) => {
+      const section = sectionOf(chatId);
+      if (!movable || !section) return;
+      const ids = sectionIds(section);
+      const from = ids.indexOf(chatId);
+      const to = from + delta;
+      if (from < 0 || to < 0 || to >= ids.length) return;
+      place(chatId, section, to);
+    },
+    dragStart: (chatId: string) => {
+      if (!movable) return;
+      // After the browser has its drag image: changing the list inside
+      // dragstart can cancel the drag before it begins.
+      clearTimeout(dragTimer.current);
+      dragTimer.current = setTimeout(() => setDragging(chatId), 0);
+    },
+    dragEnd: endDrag,
+  });
   const rowActions = useMemo<ChatRowActions>(() => ({
     open: id => rowHandlers.current.onOpenSession(id),
     prefetch: canPrefetch ? id => rowHandlers.current.onPrefetchSession?.(id) : undefined,
@@ -945,19 +1148,12 @@ export function BridgeSidebar({
     fork: canFork ? chat => rowHandlers.current.onForkChat?.(chat) : undefined,
     saveAsWorkflow: canSaveAsWorkflow ? chat => rowHandlers.current.onSaveChatAsWorkflow?.(chat) : undefined,
     openTrail: canOpenTrail ? id => rowHandlers.current.onOpenTrail?.(id) : undefined,
-  }), [rowHandlers, canPrefetch, canArchive, canMarkRead, canMarkUnread, canMention, canFork, canSaveAsWorkflow, canOpenTrail]);
-  const workspaceTitle = useMemo(() => {
-    const titles = new Map(workspaces.map(workspace => [workspace.id, workspace.title]));
-    return (id: string | null | undefined) => (id ? titles.get(id) : undefined);
-  }, [workspaces]);
-  const visible = useMemo(
-    () => filterChats(chats, { query, status: view.status, agent: view.agent, workspaceTitle, liveAgents }),
-    [chats, query, view.status, view.agent, workspaceTitle, liveAgents],
-  );
-  const groups = useMemo(
-    () => groupChats(visible, { groupBy: view.groupBy, sortBy: view.sortBy, workspaces, now, liveAgents }),
-    [visible, view.groupBy, view.sortBy, workspaces, now, liveAgents],
-  );
+    togglePin: canArrange ? id => arrangement.current.togglePin(id) : undefined,
+    moveToTop: canArrange ? id => arrangement.current.moveToTop(id) : undefined,
+    moveBy: canArrange ? (id, delta) => arrangement.current.moveBy(id, delta) : undefined,
+    dragStart: canArrange ? id => arrangement.current.dragStart(id) : undefined,
+    dragEnd: canArrange ? () => arrangement.current.dragEnd() : undefined,
+  }), [rowHandlers, arrangement, canPrefetch, canArchive, canMarkRead, canMarkUnread, canMention, canFork, canSaveAsWorkflow, canOpenTrail, canArrange]);
   // Every chat with a turn or a worker in flight, whatever the filters say.
   // The clocks carry from pass to pass, so a run whose start the live buffer
   // has since dropped keeps the time it had rather than starting over.
@@ -973,6 +1169,60 @@ export function BridgeSidebar({
   }, [chats, liveAgents, sessions, sendingChatIds, liveEvents]);
   /* oxlint-enable react/refs, react/purity */
   const showRunning = running.length > 0 && !searching;
+
+  /** One chat in a section: its row, its imported subagents, and the drop
+   *  line a drag over it would land on. */
+  const renderChat = (chat: Session, section: string, index: number, count: number, indented: boolean) => {
+    // `forkParentSessionId`, not `parentSessionId`: the latter
+    // names a delegated worker, and workers never reach this list.
+    const forkedFrom = chat.forkParentSessionId;
+    const source = forkedFrom ? chatsById.get(forkedFrom) : undefined;
+    const kids = subagents?.get(chat.id);
+    const lineBefore = dropAt?.section === section && dropAt.slot === index;
+    const lineAfter = dropAt?.section === section && index === count - 1 && dropAt.slot === count;
+    return (
+      <div
+        key={chat.id}
+        className="relative flex flex-col gap-0.5"
+        data-chat-row={chat.id}
+        onDragOver={dragging ? overRow(section, index) : undefined}
+        onDrop={dragging ? dropHere : undefined}
+      >
+        {(lineBefore || lineAfter) && (
+          <span aria-hidden="true" data-drop-line={lineBefore ? "before" : "after"} className={cn("pointer-events-none absolute inset-x-1 z-10 h-0.5 rounded-full bg-foreground/70", lineBefore ? "-top-px" : "-bottom-px")} />
+        )}
+        <ChatRow
+          chat={chat}
+          active={chat.id === activeSessionId}
+          indented={indented}
+          time={chatListTime(chatTimestamp(chat), now)}
+          actions={rowActions}
+          forkedFrom={forkedFrom ?? undefined}
+          forkLabel={forkedFrom ? source?.label ?? "session" : undefined}
+          liveAgents={liveAgents?.get(chat.id)?.length}
+          unread={unread?.[chat.id]}
+          pullRequests={pullRequests?.[chat.id]}
+          trail={trailBySession.get(chat.id)}
+          pinned={section === PINNED_SECTION}
+          movable={movable}
+          first={index === 0}
+        />
+        {kids && kids.length > 0 && <SubagentList
+          chatName={chatName(chat)}
+          rows={kids}
+          open={openSubagents.has(chat.id)}
+          indented={indented}
+          activeSessionId={activeSessionId}
+          now={now}
+          onToggle={() => toggleSubagents(chat.id)}
+          onOpenSession={onOpenSession}
+        />}
+      </div>
+    );
+  };
+  // While a chat is dragged and nothing is pinned, Pinned shows as a place
+  // to drop it.
+  const showPinZone = !!dragging && pinnedRows.length === 0;
 
   // Collapsing takes the rail off the screen entirely; the panel controls move
   // to the canvas' chrome row, which is the only way back in besides ⌘B. The
@@ -1162,7 +1412,13 @@ export function BridgeSidebar({
           />
         )}
 
-        <div className="-mr-2 min-h-0 flex-1 overflow-y-auto pr-2">
+        <div
+          className="-mr-2 min-h-0 flex-1 overflow-y-auto pr-2"
+          onDragLeave={dragging ? event => {
+            // Off the list entirely (into Mission Control, say): no line.
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropAt(null);
+          } : undefined}
+        >
           {searchOpen && query.trim().length >= CHAT_SEARCH_MIN_CHARS && (
             <ChatSearchResults
               result={chatSearch.result}
@@ -1173,6 +1429,29 @@ export function BridgeSidebar({
               now={now}
               onOpen={id => { onOpenSession(id); closeSearch(); }}
             />
+          )}
+          {/* Nothing pinned yet: while a chat is dragged, a place to pin it
+              floats over the top of the list. It takes no room, so the rows
+              under the pointer never jump when the drag starts. */}
+          {showPinZone && (
+            <div
+              data-pin-zone=""
+              onDragOver={overRow(PINNED_SECTION, 0)}
+              onDrop={dropHere}
+              className={cn(
+                "sticky top-0 z-20 -mb-7 flex h-7 items-center justify-center gap-1.5 rounded-md border border-dashed bg-popover text-caption text-muted-foreground shadow-float transition-colors",
+                dropAt?.section === PINNED_SECTION ? "border-foreground/50 text-foreground" : "border-border",
+              )}
+            >
+              <Pin size={11} strokeWidth={1.7} aria-hidden="true" />
+              Drop here to pin
+            </div>
+          )}
+          {pinnedRows.length > 0 && (
+            <section aria-label="Pinned chats" className="mb-2 flex flex-col gap-0.5" data-sidebar-pinned="">
+              <SectionLabel icon={Pin}>Pinned</SectionLabel>
+              {pinnedRows.map((chat, index) => renderChat(chat, PINNED_SECTION, index, pinnedRows.length, false))}
+            </section>
           )}
           <SectionLabel action={
             <span className="flex items-center gap-0.5">
@@ -1225,40 +1504,7 @@ export function BridgeSidebar({
                     onToggle={() => toggleFold(group.key)}
                   />
                 )}
-                {rows.map(chat => {
-                // `forkParentSessionId`, not `parentSessionId`: the latter
-                // names a delegated worker, and workers never reach this list.
-                const forkedFrom = chat.forkParentSessionId;
-                const source = forkedFrom ? chatsById.get(forkedFrom) : undefined;
-                const kids = subagents?.get(chat.id);
-                return (
-                  <div key={chat.id} className="flex flex-col gap-0.5">
-                  <ChatRow
-                    chat={chat}
-                    active={chat.id === activeSessionId}
-                    indented={!!group.label}
-                    time={chatListTime(chatTimestamp(chat), now)}
-                    actions={rowActions}
-                    forkedFrom={forkedFrom ?? undefined}
-                    forkLabel={forkedFrom ? source?.label ?? "session" : undefined}
-                    liveAgents={liveAgents?.get(chat.id)?.length}
-                    unread={unread?.[chat.id]}
-                    pullRequests={pullRequests?.[chat.id]}
-                    trail={trailBySession.get(chat.id)}
-                  />
-                  {kids && kids.length > 0 && <SubagentList
-                    chatName={chatName(chat)}
-                    rows={kids}
-                    open={openSubagents.has(chat.id)}
-                    indented={!!group.label}
-                    activeSessionId={activeSessionId}
-                    now={now}
-                    onToggle={() => toggleSubagents(chat.id)}
-                    onOpenSession={onOpenSession}
-                  />}
-                  </div>
-                );
-              })}
+                {rows.map((chat, index) => renderChat(chat, group.key, index, rows.length, !!group.label))}
                 {overCap && !folded && (
                   <RowButton size="sm" tone="muted" aria-expanded={!capped} onClick={() => toggleShownInFull(group.key)}>
                     <span className={group.label ? "pl-5.5" : "pl-0.5"}>

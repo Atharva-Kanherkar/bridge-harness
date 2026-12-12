@@ -480,10 +480,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// only the sessions that changed since a revision the client already holds.
 /// Additive: a 1.98 client still pairs and reads `state/get_app_state`; a
 /// 1.98 daemon refuses a 1.99 client.
+/// **1.100 keeps the chat list's layout in core**: `sessions/get_chat_layout`,
+/// `sessions/arrange_chats` (pinned chats and the manual order) and the
+/// `sessions/chat_layout_changed` hint. Additive: a 1.99 client still pairs
+/// and never calls them; a 1.99 daemon refuses a 1.100 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: APP_STATE_DELTA_MINOR,
+    minor: CHAT_LAYOUT_MINOR,
 };
+
+/// The first minor with the chat layout methods.
+pub const CHAT_LAYOUT_MINOR: u32 = 100;
 
 /// The first minor with `state/get_app_state_delta`.
 pub const APP_STATE_DELTA_MINOR: u32 = 99;
@@ -1690,8 +1697,18 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: ACCOUNT_SIGN_IN_IDENTITY_MINOR };
         let delta = ProtocolVersion { major: 1, minor: APP_STATE_DELTA_MINOR };
         assert_eq!(APP_STATE_DELTA_MINOR, ACCOUNT_SIGN_IN_IDENTITY_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, delta);
+        assert!(PROTOCOL_VERSION.accepts(delta));
         assert!(delta.accepts(before), "a 1.98 client still reads state/get_app_state");
         assert!(!before.accepts(delta), "a 1.99 client reads state/get_app_state_delta");
+    }
+
+    #[test]
+    fn chat_layout_is_additive_over_1_99() {
+        let before = ProtocolVersion { major: 1, minor: APP_STATE_DELTA_MINOR };
+        let layout = ProtocolVersion { major: 1, minor: CHAT_LAYOUT_MINOR };
+        assert_eq!(CHAT_LAYOUT_MINOR, APP_STATE_DELTA_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, layout);
+        assert!(layout.accepts(before), "a 1.99 client never calls the chat layout methods");
+        assert!(!before.accepts(layout), "a 1.100 client reads sessions/get_chat_layout");
     }
 }

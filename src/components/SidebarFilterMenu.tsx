@@ -29,7 +29,7 @@ function groupByOptions(allowProject: boolean): Option[] {
     : ["date", "agent", "status", "none"];
   return ids.map(id => ({ id, label: CHAT_GROUP_BY_LABELS[id] }));
 }
-const SORT_BY_OPTIONS: Option[] = (["recency", "name"] as ChatSortBy[]).map(id => ({ id, label: CHAT_SORT_BY_LABELS[id] }));
+const SORT_BY_OPTIONS: Option[] = (["recency", "name", "manual"] as ChatSortBy[]).map(id => ({ id, label: CHAT_SORT_BY_LABELS[id] }));
 
 const ALL_LABEL = "All";
 

@@ -3,7 +3,7 @@ import { useResolvedChatDraft } from "./useChatDefaults";
 import { useChatPrewarm, type ChatPrewarmRequest } from "./useChatPrewarm";
 import { ChatOptionsControl } from "./components/ChatOptionsControl";
 import { ChatToolsControl } from "./components/ChatToolsControl";
-import type { ActiveTurnInput, ChatDefaults, ChatSessionSettings, ChatToolSelection, SessionPullRequest } from "./protocol/generated/protocol";
+import type { ActiveTurnInput, ArrangeChatsParams, ChatDefaults, ChatSessionSettings, ChatToolSelection, SessionPullRequest } from "./protocol/generated/protocol";
 import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, userPromptPayload, type SignInRetry, type SignInTarget } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { FIRST_PAGE_ENTRIES, ForestCache, isPartialForest, markPartialForest, pageIsComplete } from "./forestCache";
@@ -55,6 +55,7 @@ import { AppLauncher } from "./components/AppLauncher";
 import { appById, appForView, appsBadge, badgeText, builtinEntry, isAppId, personalEntry, personalIdOf, personalKey, type AppKey, type LaunchEntry } from "./apps/registry";
 import { setPinned, togglePin } from "./apps/pins";
 import { badgesOf, enabledApps, enabledPersonal, pinsOf, useApps, usePersonalApps } from "./apps/store";
+import { arrangeChats, useChatLayout } from "./chatLayout";
 import { PersonalAppSurface } from "./components/PersonalAppSurface";
 import { splitDockPanes, useAddedPanes } from "./dockVisibility";
 import { SessionToolbar } from "./components/SessionToolbar";
@@ -1005,6 +1006,10 @@ function AppContent() {
     const tree = Object.keys(unread.bySession).filter(id => rootOf(id) === chatId);
     for (const id of new Set([chatId, ...tree])) void bridgeApi.markAttentionSeen(id).catch(() => undefined);
   }, [state.sessions, unread.bySession]);
+  // A refused arrange already puts core's layout back on screen.
+  const arrangeSidebarChats = useCallback((params: ArrangeChatsParams) => {
+    void arrangeChats(params).then(result => { if (!result.ok) setError(result.message); });
+  }, []);
   const markChatUnread = useCallback((chatId: string) => {
     if (onScreenIds.includes(chatId)) heldUnreadRef.current = new Set([...heldUnreadRef.current, chatId]);
     void bridgeApi.markAttentionUnread(chatId).catch(() => undefined);
@@ -3756,6 +3761,8 @@ function AppContent() {
   const [launcherOpen, setLauncherOpen] = useState(false);
   // Core owns the apps: which are on, the pins and the badges.
   const coreApps = useApps();
+  // Pinned chats and the order the person arranged chats in, as core keeps them.
+  const chatLayout = useChatLayout();
   const launcherApps = useMemo(() => enabledApps(coreApps), [coreApps]);
   const personalApps = usePersonalApps();
   const launcherPersonal = useMemo(() => enabledPersonal(personalApps), [personalApps]);
@@ -4278,6 +4285,9 @@ function AppContent() {
       onMentionChat={session ? mentionChat : undefined}
       onForkChat={chat => void forkChatFromSidebar(chat)}
       onSaveChatAsWorkflow={chat => void saveChatAsWorkflow(chat)}
+      pinnedChatIds={chatLayout.pinned}
+      chatOrder={chatLayout.order}
+      onArrangeChats={arrangeSidebarChats}
       collapsed={sidebarCollapsed}
       onCollapsedChange={setSidebarCollapsed}
       showWindowNav

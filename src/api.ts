@@ -3,6 +3,8 @@ import { createAppStateReader } from "./appStateDelta";
 import { mockDefaultsView, mockSaveDefaults, mockResolveSettings, mockSessionSettings } from "./chatDefaultsMock";
 import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./chatToolsMock";
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
+import type { ArrangeChatsParams, ChatLayout } from "./protocol/generated/protocol";
+import { mockArrangeChats, mockChatLayout, onMockChatLayoutChanged } from "./chatLayoutMock";
 import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, PrewarmChatParams, PrewarmChatResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
@@ -4023,6 +4025,21 @@ export const bridgeApi = {
     const model = settings.model?.trim() || null;
     mockChatSearchSettings = { deepSearch: settings.deepSearch !== false, model };
     return structuredClone(mockChatSearchSettings);
+  },
+  /** The chat list's pinned chats and manual order. */
+  getChatLayout: async (): Promise<ChatLayout> =>
+    hasBackend() ? call("sessions/get_chat_layout") : mockChatLayout(),
+  /** Pin, unpin or move chats; answers with the layout core kept. */
+  arrangeChats: async (params: ArrangeChatsParams): Promise<ChatLayout> => {
+    if (hasBackend()) return call("sessions/arrange_chats", params);
+    // Core's rule: only top-level chats a person can see hold a place.
+    const chats = new Map(mockState.sessions.map(session => [session.id, session]));
+    return mockArrangeChats(params, id => { const chat = chats.get(id); return !!chat && !chat.parentSessionId; });
+  },
+  /** Refetch hint: a chat was pinned, unpinned or moved, in any window. */
+  onChatLayoutChanged: async (handler: () => void): Promise<UnlistenFn> => {
+    if (hasBackend()) return subscribe("sessions/chat_layout_changed", () => handler());
+    return onMockChatLayoutChanged(handler);
   },
   unarchiveChat: async (sessionId: string): Promise<void> => {
     if (hasBackend()) { await call("sessions/unarchive_chat", { sessionId }); return; }
