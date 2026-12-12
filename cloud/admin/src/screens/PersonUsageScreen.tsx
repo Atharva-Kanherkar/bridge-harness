@@ -5,6 +5,7 @@ import { SelectField } from "@/components/ui/select";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import type { HarnessPressure, PersonFigures, PersonUsage, PlanReading, SessionRow, ToolUsage } from "../api";
 import type { ScreenProps } from "../Console";
+import { sessionHref } from "../sessions";
 import { levelName } from "../telemetry";
 import { AppLink, Heading, Notice } from "../ui";
 import {
@@ -444,7 +445,9 @@ function Sessions({ api, orgId, personId, range }: { api: ScreenProps["api"]; or
         <Table label="Sessions" head={["Started (UTC)", "Harness", "Repository", "Turns", "Tokens", "Estimated cost", "Tool calls", "Denied"]}>
           {current.rows.map((row) => (
             <tr key={row.session_id} className="border-t border-border">
-              <td className={`${FIRST} tabular-nums`}>{row.started_at.slice(0, 16).replace("T", " ")}</td>
+              <td className={`${FIRST} tabular-nums`}>
+                <AppLink href={sessionHref(orgId, row.session_id, personId)}>{row.started_at.slice(0, 16).replace("T", " ")}</AppLink>
+              </td>
               <td className="py-1.5 pl-3 text-right">{harnessName(row.harness)}</td>
               <td className="py-1.5 pl-3 text-right">{row.repo ?? "No repository"}</td>
               <td className={CELL}>{formatCount(row.turns)}</td>

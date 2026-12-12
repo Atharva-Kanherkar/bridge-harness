@@ -201,6 +201,33 @@ describe("ProviderAccountsSettings", () => {
     await view.unmount();
   });
 
+  it("does not name the sign-in a row held before when the new one cannot be read", async () => {
+    let exit: (event: { sessionId: string; terminalId: string }) => void = () => undefined;
+    vi.spyOn(bridgeApi, "onTerminalExited").mockImplementation(async handler => { exit = handler; return () => undefined; });
+    vi.spyOn(bridgeApi, "onTerminal").mockResolvedValue(() => undefined);
+    vi.spyOn(bridgeApi, "refreshProviderUsageOverviews").mockResolvedValue(null);
+    vi.spyOn(bridgeApi, "startProviderLogin").mockResolvedValue({ workspaceId: "provider-login", terminalId: "claude:account:personal" });
+    // Before: Personal holds the work account, the same one as the own login.
+    const read = vi.spyOn(bridgeApi, "getSharedCapabilities").mockResolvedValue(signIns("me@work.com", { personal: "me@work.com", work: "other@work.com" }));
+    const view = await mount(harness("claude", TWO));
+    const row = (label: string) => [...view.container.querySelectorAll("span")].find(item => item.textContent === label)!.parentElement!.textContent!;
+    expect(row("Personal")).toContain("Signed in as me@work.com · Same sign-in as Your own login");
+
+    // Personal signs in again, and the read that follows fails.
+    await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Sign in to Personal"]')!.click());
+    read.mockRejectedValue(new Error("daemon is gone"));
+    await act(async () => exit({ sessionId: "provider-login", terminalId: "claude:account:personal" }));
+    expect(view.container.querySelector('[role="alert"]'), "no warning about a sign-in nobody read").toBeNull();
+    expect(view.container.textContent).toContain("Personal is signed in. Pick it from the model picker in any chat.");
+    expect(view.container.textContent).not.toContain("Personal is signed in as");
+    expect(row("Personal")).toBe("Personal~/.claude_personal");
+    // The rows that did not sign in keep what was read.
+    expect(row("Your own login")).toContain("Signed in as me@work.com");
+    expect(row("Your own login")).not.toContain("Same sign-in as");
+    expect(row("Work")).toContain("Signed in as other@work.com");
+    await view.unmount();
+  });
+
   it("signs the own login in from its row, with no account id", async () => {
     let exit: (event: { sessionId: string; terminalId: string }) => void = () => undefined;
     vi.spyOn(bridgeApi, "onTerminalExited").mockImplementation(async handler => { exit = handler; return () => undefined; });

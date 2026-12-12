@@ -280,11 +280,239 @@ export interface SessionRow {
   tool_calls: number;
   tool_failures: number;
   denials: number;
+  /** Absent when the caller may not know whether the session holds text. */
+  has_text?: boolean;
+  /** From start to end; null until the session ends. */
+  duration_ms?: number | null;
+}
+
+/** A row of the sessions explorer (#1432): a session with its person's name and teams. */
+export interface SessionListRow extends SessionRow {
+  duration_ms: number | null;
+  name: string | null;
+  email: string | null;
+  teams: { team_id: string; name: string }[];
+}
+
+export type SessionSort = "started" | "cost" | "duration";
+
+export interface SessionsQuery {
+  from: string;
+  to: string;
+  person_id?: string;
+  team?: string;
+  harness?: string;
+  repo?: string;
+  /** Only sessions with text the caller may read. */
+  text?: boolean;
+  sort?: SessionSort;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface SessionsPage {
+  level: TelemetryLevel;
+  sort: SessionSort;
+  sessions: SessionListRow[];
+  next_cursor: string | null;
+}
+
+export type TimelineKind =
+  | "session.started"
+  | "session.ended"
+  | "turn.usage"
+  | "tool.completed"
+  | "approval.decided"
+  | "pr.linked"
+  | "prompt"
+  | "reply"
+  | "tool.io";
+
+/** One event of a session's timeline. A field the event did not carry is absent; text is never here. */
+export interface TimelineEvent {
+  event_id: string;
+  kind: TimelineKind;
+  at: string;
+  turn_id?: string;
+  model?: string;
+  serving_model?: string;
+  billing_mode?: "subscription" | "api_key" | "local" | "unknown";
+  tokens?: Partial<Record<"uncached_input" | "cache_read" | "cache_write" | "output" | "reasoning", number>>;
+  cost?: { reported_microusd?: number; estimated_microusd?: number; price_source?: string };
+  tool?: { name?: string; kind?: "builtin" | "mcp" | "skill" | "subagent"; mcp_server?: string; success?: boolean; duration_ms?: number; error_class?: string };
+  approval?: { decision?: "allow" | "deny" | "auto"; tool?: string };
+  pr?: { repo?: string; number?: number; state?: string };
+  /** Only on prompts, replies and tool output. */
+  has_text?: boolean;
+}
+
+export interface TimelinePage {
+  level: TelemetryLevel;
+  /** Whether the caller may read this session's text at the level now. */
+  content: boolean;
+  events: TimelineEvent[];
+  next_cursor: string | null;
+}
+
+export interface EventText {
+  event_id: string;
+  kind: TimelineKind;
+  text: string;
+}
+
+/** A prompt that matched a search; `snippet` holds the matched words apart, never as markup. */
+export interface PromptHit {
+  event_id: string;
+  session_id: string | null;
+  person_id: string;
+  at: string;
+  name: string | null;
+  email: string | null;
+  snippet: { text: string; match: boolean }[];
+}
+
+export interface PromptSearch {
+  q: string;
+  total: number;
+  results: PromptHit[];
+  next_cursor: string | null;
+}
+
+export interface RepositoryUsage extends UsageTotals {
+  repo: string | null;
 }
 
 export interface TeamUsage extends UsageTotals {
   team_id: string;
   name: string | null;
+}
+
+/** Which team work counts for (#1433): the team recorded at the time, or today's teams. */
+export type Attribution = "recorded" | "current";
+
+/** One team's row on the Team usage table. Billed spend and API-equivalent are never added together. */
+export interface TeamUsageFigures {
+  /** People with usage counted for the team. */
+  people: number;
+  active_people: number;
+  sessions: number;
+  turns: number;
+  unpriced_turns: number;
+  tokens: number | null;
+  /** API-key turns. Null when none was priced. */
+  billed_microusd: number | null;
+  /** Subscription turns at list price, not billed. */
+  api_equivalent_microusd: number | null;
+  harnesses: { harness: string | null; sessions: number; turns: number; tokens: number | null }[];
+  /** People at plan pressure in the range. */
+  pressure: number;
+  not_reporting: number;
+  /** Seats of today's members, prorated over the range. Only org admins get it. */
+  seats_microusd?: number;
+}
+
+export interface TeamUsageRow extends TeamUsageFigures {
+  team_id: string;
+  name: string;
+  parent_id: string | null;
+  /** Today's members of the team and the teams inside it. */
+  members_now: number;
+}
+
+export interface TeamUsageList {
+  from: string;
+  to: string;
+  level: TelemetryLevel;
+  attribution: Attribution;
+  total: number;
+  teams: TeamUsageRow[];
+  /** The whole organization once; org admins only. */
+  organization: TeamUsageFigures | null;
+  next_cursor: string | null;
+}
+
+export interface TeamMemberRow {
+  person_id: string;
+  name: string | null;
+  email: string | null;
+  /** Whether they are in the team or a team inside it today. */
+  member_now: boolean;
+  sessions: number;
+  turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  active_days: number;
+  peak_7d: number | null;
+  five_hour_hits: number | null;
+}
+
+export interface RepoFigures {
+  repo: string;
+  sessions: number;
+  turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+}
+
+export interface TeamUsagePage {
+  from: string;
+  to: string;
+  level: TelemetryLevel;
+  attribution: Attribution;
+  team: { id: string; name: string; parent: { id: string; name: string } | null };
+  figures: TeamUsageRow;
+  children: TeamUsageRow[];
+  trend: (BoardFigures & { day: string; harness: string | null })[];
+  repositories: RepoFigures[];
+  members: TeamMemberRow[];
+  members_total: number;
+  /** People the figures count whom the caller may not name. */
+  unlisted: number;
+  next_cursor: string | null;
+}
+
+export type RepositorySort = "tokens" | "sessions" | "people" | "billed" | "api_equivalent" | "name";
+
+/** One repository's row (#1433). Tool and pull request figures only from Activity. */
+export interface RepositoryRow {
+  repo: string;
+  people: number;
+  sessions: number;
+  turns: number;
+  unpriced_turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  top_harness: string | null;
+  top_model: string | null;
+  tool_calls?: number;
+  tool_failures?: number;
+  prs?: number;
+}
+
+export interface RepositoryList {
+  from: string;
+  to: string;
+  level: TelemetryLevel;
+  sort: RepositorySort;
+  total: number;
+  repositories: RepositoryRow[];
+  next_cursor: string | null;
+}
+
+export interface RepositoryPage {
+  from: string;
+  to: string;
+  level: TelemetryLevel;
+  repo: string;
+  figures: RepositoryRow;
+  harnesses: (Omit<RepoFigures, "repo"> & { harness: string | null })[];
+  trend: (BoardFigures & { day: string; harness: string | null })[];
+  people: (Omit<RepoFigures, "repo"> & { person_id: string; name: string | null; email: string | null })[];
+  people_total: number;
+  next_cursor: string | null;
 }
 
 export interface Team {
@@ -820,6 +1048,50 @@ export class Api {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions?${params.toString()}`);
   }
 
+  /** The sessions explorer (#1432): any session in the caller's scope, filtered and sorted on the server. */
+  telemetrySessionList(orgId: string, query: SessionsQuery): Promise<SessionsPage> {
+    const params = new URLSearchParams({ from: query.from, to: query.to, limit: String(query.limit ?? 50) });
+    for (const key of ["person_id", "team", "harness", "repo", "sort", "cursor"] as const) {
+      const value = query[key];
+      if (value) params.set(key, value);
+    }
+    if (query.text) params.set("text", "1");
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions?${params.toString()}`);
+  }
+
+  /** One session's counts and person; `personId` picks it when two people share its id. */
+  telemetrySession(orgId: string, sessionId: string, personId?: string | null): Promise<{ level: TelemetryLevel; session: SessionListRow }> {
+    const query = personId ? `?${new URLSearchParams({ person_id: personId }).toString()}` : "";
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions/${enc(sessionId)}${query}`);
+  }
+
+  telemetrySessionEvents(orgId: string, sessionId: string, query: { person_id?: string | null; cursor?: string }): Promise<TimelinePage> {
+    const params = new URLSearchParams();
+    if (query.person_id) params.set("person_id", query.person_id);
+    if (query.cursor) params.set("cursor", query.cursor);
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions/${enc(sessionId)}/events${suffix}`);
+  }
+
+  /** One event's text. The server writes an audit row for every answer, so call it only when someone asks to read. */
+  telemetryText(orgId: string, sessionId: string, eventId: string, personId?: string | null): Promise<EventText> {
+    const params = new URLSearchParams({ event_id: eventId });
+    if (personId) params.set("person_id", personId);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions/${enc(sessionId)}/text?${params.toString()}`);
+  }
+
+  /** Search prompt text. Every call is an audit row. */
+  telemetrySearch(orgId: string, query: { q: string; from: string; to: string; cursor?: string }): Promise<PromptSearch> {
+    const params = new URLSearchParams({ q: query.q, from: query.from, to: query.to, limit: "20" });
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/search?${params.toString()}`);
+  }
+
+  telemetryRepositories(orgId: string, range: { from: string; to: string }): Promise<{ repositories: RepositoryUsage[]; next_cursor: string | null }> {
+    const params = new URLSearchParams({ ...range, limit: "200" });
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/repositories?${params.toString()}`);
+  }
+
   telemetryOverview(orgId: string, range?: { from: string; to: string }): Promise<{ totals: UsageTotals; people_reporting: number }> {
     const query = range ? `?${new URLSearchParams(range).toString()}` : "";
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/overview${query}`);
@@ -840,6 +1112,45 @@ export class Api {
       params.set("to", range.to);
     }
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/teams?${params.toString()}`);
+  }
+
+  /** The Team usage table (#1433): every team in the caller's scope, in tree order. */
+  telemetryTeamUsage(
+    orgId: string,
+    query: { from: string; to: string; attribution: Attribution; cursor?: string; limit?: number },
+  ): Promise<TeamUsageList> {
+    const params = new URLSearchParams({ from: query.from, to: query.to, attribution: query.attribution, limit: String(query.limit ?? 50) });
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/team-usage?${params.toString()}`);
+  }
+
+  /** One team's page; `cursor` pages its members. */
+  telemetryTeamUsagePage(
+    orgId: string,
+    teamId: string,
+    query: { from: string; to: string; attribution: Attribution; cursor?: string; limit?: number },
+  ): Promise<TeamUsagePage> {
+    const params = new URLSearchParams({ from: query.from, to: query.to, attribution: query.attribution, limit: String(query.limit ?? 50) });
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/team-usage/${enc(teamId)}?${params.toString()}`);
+  }
+
+  /** The Repositories table (#1433), sorted on the server. */
+  telemetryRepositoryUsage(
+    orgId: string,
+    query: { from: string; to: string; sort: RepositorySort; cursor?: string; limit?: number },
+  ): Promise<RepositoryList> {
+    const params = new URLSearchParams({ from: query.from, to: query.to, sort: query.sort, limit: String(query.limit ?? 50) });
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/repository-usage?${params.toString()}`);
+  }
+
+  /** One repository's page; `repo` is `owner/name`, and `cursor` pages its people. */
+  telemetryRepositoryPage(orgId: string, repo: string, query: { from: string; to: string; cursor?: string; limit?: number }): Promise<RepositoryPage> {
+    const [owner = "", name = ""] = repo.split("/");
+    const params = new URLSearchParams({ from: query.from, to: query.to, limit: String(query.limit ?? 50) });
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/repository-usage/${enc(owner)}/${enc(name)}?${params.toString()}`);
   }
 
   audit(orgId: string, filters: AuditFilters, after?: string): Promise<{ events: AuditEvent[]; next_after: string | null }> {

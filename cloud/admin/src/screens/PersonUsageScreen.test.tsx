@@ -169,14 +169,15 @@ describe("person page", () => {
     expect(days(reads[1]!)).toBe(90);
   });
 
-  it("links back to the list, and to membership only for org owners and admins", async () => {
+  it("links back to the list, to each session's timeline, and to membership only for org owners and admins", async () => {
     let host = await render(<PersonUsageScreen api={apiFor(cloud())} org={ORG} selfId="p_self" reload={noReload} personId="p_bo" />);
-    expect([...host.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual(["/org_1/people", "/org_1/members"]);
+    const sessions = ["/org_1/sessions/s_1?person=p_bo", "/org_1/sessions/s_2?person=p_bo"];
+    expect([...host.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual(["/org_1/people", "/org_1/members", ...sessions]);
     await cleanup();
     host = await render(
       <PersonUsageScreen api={apiFor(cloud())} org={{ ...ORG, role: "member", teamAdmin: true }} selfId="p_self" reload={noReload} personId="p_bo" />,
     );
-    expect([...host.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual(["/org_1/people"]);
+    expect([...host.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual(["/org_1/people", ...sessions]);
   });
 
   it("renders latest quota readings even when their harness is absent from pressure, avoids duplicating email without a name, and puts unknown MCP servers last", async () => {

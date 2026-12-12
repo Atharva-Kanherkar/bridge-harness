@@ -57,6 +57,8 @@ import { GithubMarkdown } from "./github/GithubMarkdown";
 import { GithubMediaScope } from "./github/Media";
 import { activeJobFor, ReviewJobsView, ReviewStatusLine, runningCount, usePullRequestReviews } from "./github/ReviewJobs";
 import { ReviewThreads } from "./github/ReviewThreads";
+import { reviewerLabel, reviewHarnesses, type ReviewHarness } from "./reviews/reviewHarnesses";
+import type { AdapterDescriptor } from "../types";
 import { commentAnchor, parsePatch } from "./github/patch";
 import { ProviderLoginPane } from "./ProviderLoginPane";
 import { relativeTime } from "./workDashboard";
@@ -1193,25 +1195,20 @@ type PendingAction = {
   destructive?: boolean;
 };
 
-/** The harnesses a review job can run on. Model, effort and instructions come
- * from Settings → Pull request reviewer, so the user only picks the agent
- * here, or two of them with Second opinion. Cursor Bugbot is not a local
- * job: it posts `cursor review` on the PR. */
-const REVIEW_HARNESSES: ReadonlyArray<{ id: string; label: string }> = [
-  { id: "claude", label: "Claude" },
-  { id: "codex", label: "Codex" },
-  { id: "opencode", label: "OpenCode" },
-];
+/** Cursor Bugbot is not a local job: it posts `cursor review` on the PR. The
+ * local harnesses come from `reviewHarnesses`: every connected one that can
+ * review now, ACP agents too. Model, effort and instructions come from the
+ * Reviews app's Settings, so the user only picks the agent here, or two of
+ * them with Second opinion. */
 const BUGBOT = { id: "bugbot", label: "Cursor Bugbot", note: "reviews on GitHub" };
-const harnessLabel = (id: string) => REVIEW_HARNESSES.find(choice => choice.id === id)?.label ?? id;
 
-/** The pair Second opinion starts with: the stored default reviewers, topped
- *  up in Claude, Codex, OpenCode order to two different harnesses. */
-function secondOpinionPair(defaults: readonly string[] = []): string[] {
+/** The pair Second opinion starts with: the stored default reviewers that can
+ *  review now, topped up in list order to two different harnesses. */
+function secondOpinionPair(choices: readonly ReviewHarness[], defaults: readonly string[] = []): string[] {
   const pair: string[] = [];
-  for (const id of [...defaults, ...REVIEW_HARNESSES.map(choice => choice.id)]) {
+  for (const id of [...defaults, ...choices.map(choice => choice.id)]) {
     if (pair.length === 2) break;
-    if (REVIEW_HARNESSES.some(choice => choice.id === id) && !pair.includes(id)) pair.push(id);
+    if (choices.some(choice => choice.id === id) && !pair.includes(id)) pair.push(id);
   }
   return pair;
 }
@@ -1409,6 +1406,8 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
   useResetOnChange([number], () => { setPairOpen(false); setPicked([]); });
   // What each harness reviews with, set in the Reviews app's Settings.
   const [reviewerModels, setReviewerModels] = useState<Record<string, { model?: string | null; effort?: string | null }>>({});
+  // The harnesses on this Mac, read when the menu opens: which can review now.
+  const [reviewAdapters, setReviewAdapters] = useState<AdapterDescriptor[]>();
   useEffect(() => {
     if (!reviewOpen) return;
     let active = true;
@@ -1418,8 +1417,13 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
     void bridgeApi.reviewerSettings()
       .then(result => { if (active) setReviewerModels(result.settings.harnesses ?? {}); })
       .catch(() => { if (active) setReviewerModels({}); });
+    void bridgeApi.health()
+      .then(health => { if (active) setReviewAdapters(health.adapters); })
+      .catch(() => { if (active) setReviewAdapters([]); });
     return () => { active = false; };
   }, [reviewOpen]);
+  const reviewChoices = reviewHarnesses(reviewAdapters ?? []);
+  const harnessLabel = (id: string) => reviewerLabel(id, reviewAdapters);
   const modelLine = (harness: string) => {
     const entry = reviewerModels[harness];
     return [entry?.model ?? "default model", entry?.effort ?? "default effort"].join(" · ");
@@ -1783,7 +1787,9 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
           />
           {summary.state === "open" && reviewOpen && <div className="animate-page-mount mt-2 grid gap-1 rounded-lg border border-border bg-card p-1.5" role="group" aria-label="Review harness">
             <p className="px-2 pb-0.5 pt-1 text-caption font-semibold text-muted-foreground">RUN REVIEW WITH</p>
-            {REVIEW_HARNESSES.map(choice => {
+            {!reviewAdapters && <SkeletonRows label="Loading reviewers" rows={2} meta={false} framed={false} />}
+            {reviewAdapters && reviewChoices.length === 0 && <p className="px-2 py-1 text-meta text-muted-foreground">No harness can review right now. Sign in to one, or add an agent in Settings.</p>}
+            {reviewChoices.map(choice => {
               const inUse = activeJobFor(reviews.jobs, [choice.id]);
               return <RowButton key={choice.id} disabled={reviewBusy || !!inUse} onClick={() => void startReview([choice.id])}>
                 {inUse && inUse.status !== "drafted"
@@ -1795,17 +1801,17 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
             })}
             <RowButton aria-expanded={pairOpen} disabled={reviewBusy} onClick={() => {
               if (pairOpen) { setPairOpen(false); return; }
-              setPicked(secondOpinionPair(defaultReviewers));
+              setPicked(secondOpinionPair(reviewChoices, defaultReviewers));
               setPairOpen(true);
             }}>
               <Users size={11} className="text-muted-foreground" aria-hidden="true" />
               <span className="min-w-0 flex-1 truncate">Second opinion</span>
-              <span className="shrink-0 text-micro text-muted-foreground">{secondOpinionPair(defaultReviewers).map(harnessLabel).join(" + ")}</span>
+              <span className="shrink-0 text-micro text-muted-foreground">{secondOpinionPair(reviewChoices, defaultReviewers).map(harnessLabel).join(" + ")}</span>
               <ChevronRight size={11} aria-hidden="true" className={cn("shrink-0 text-muted-foreground transition-transform duration-200", pairOpen && "rotate-90")} />
             </RowButton>
             {pairOpen && <div className="animate-page-mount ml-3 grid gap-1 border-l border-border pl-1.5" role="group" aria-label="Second opinion harnesses">
               <p className="px-2 pb-0.5 text-caption text-muted-foreground">Two harnesses review together. Findings both report are marked Both reviewers.</p>
-              {REVIEW_HARNESSES.map(choice => {
+              {reviewChoices.map(choice => {
                 const checked = picked.includes(choice.id);
                 return <RowButton key={choice.id} role="checkbox" aria-checked={checked} disabled={reviewBusy || (!checked && picked.length >= 2)} onClick={() => setPicked(current => checked ? current.filter(id => id !== choice.id) : [...current, choice.id])}>
                   <span aria-hidden="true" className={cn("grid size-3 place-items-center rounded-sm border border-border", checked && "border-primary bg-primary text-primary-foreground")}>{checked && <Check size={9} />}</span>

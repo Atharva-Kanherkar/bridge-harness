@@ -100,9 +100,16 @@ import {
   telemetryPeopleHandler,
   telemetryPersonHandler,
   telemetryRepositoriesHandler,
+  telemetryRepositoryDetailHandler,
+  telemetryRepositoryUsageHandler,
+  telemetrySearchHandler,
+  telemetrySessionEventsHandler,
   telemetrySessionHandler,
   telemetrySessionsHandler,
+  telemetrySessionTextHandler,
   telemetryTeamsHandler,
+  telemetryTeamUsageDetailHandler,
+  telemetryTeamUsageHandler,
 } from "./telemetry-read";
 import { workosWebhook } from "./webhooks";
 import { badRequest, HttpError, json, notFound } from "./http";
@@ -500,6 +507,27 @@ export const ROUTES: (Route | PublicRoute)[] = [
   },
   {
     method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/sessions\/([^/]+)\/events$/,
+    name: "/v1/organizations/:org_id/telemetry/sessions/:session_id/events",
+    device: "registered",
+    handle: telemetrySessionEventsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/sessions\/([^/]+)\/text$/,
+    name: "/v1/organizations/:org_id/telemetry/sessions/:session_id/text",
+    device: "registered",
+    handle: telemetrySessionTextHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/search$/,
+    name: "/v1/organizations/:org_id/telemetry/search",
+    device: "registered",
+    handle: telemetrySearchHandler,
+  },
+  {
+    method: "GET",
     pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/teams$/,
     name: "/v1/organizations/:org_id/telemetry/teams",
     device: "registered",
@@ -507,10 +535,38 @@ export const ROUTES: (Route | PublicRoute)[] = [
   },
   {
     method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/team-usage$/,
+    name: "/v1/organizations/:org_id/telemetry/team-usage",
+    device: "registered",
+    handle: telemetryTeamUsageHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/team-usage\/([^/]+)$/,
+    name: "/v1/organizations/:org_id/telemetry/team-usage/:team_id",
+    device: "registered",
+    handle: telemetryTeamUsageDetailHandler,
+  },
+  {
+    method: "GET",
     pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/repositories$/,
     name: "/v1/organizations/:org_id/telemetry/repositories",
     device: "registered",
     handle: telemetryRepositoriesHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/repository-usage$/,
+    name: "/v1/organizations/:org_id/telemetry/repository-usage",
+    device: "registered",
+    handle: telemetryRepositoryUsageHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/repository-usage\/([^/]+)\/([^/]+)$/,
+    name: "/v1/organizations/:org_id/telemetry/repository-usage/:owner/:name",
+    device: "registered",
+    handle: telemetryRepositoryDetailHandler,
   },
   {
     method: "GET",

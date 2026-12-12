@@ -5,14 +5,7 @@ import { friendlyError } from "../../errors";
 import type { AdapterDescriptor } from "../../types";
 import type { ReviewerHarnessSettings, ReviewerSettings, ReviewJobSettings } from "../../protocol/generated/protocol";
 import { NumberField, SavedFlash, SaveBar, Segmented, Select, SettingsBlockRow, SettingsGroup, SettingsRow, Switch, TextArea, TextButton, useSavedFlash } from "../settings/kit";
-
-/** The harnesses the GitHub pane can hand a review to. Cursor Bugbot is not a
- * local worker and takes no model. */
-const REVIEWER_HARNESSES: ReadonlyArray<{ id: string; label: string }> = [
-  { id: "claude", label: "Claude" },
-  { id: "codex", label: "Codex" },
-  { id: "opencode", label: "OpenCode" },
-];
+import { reviewHarnesses, type ReviewHarness } from "./reviewHarnesses";
 
 const EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 
@@ -52,14 +45,16 @@ const AUTO_REVIEW_TEXT: Record<JobForm["autoReview"], string> = {
   all: "Every open pull request is reviewed when it opens or gets new commits, two quiet minutes after the last push. Bridge watches the repositories you have opened in the GitHub pane or reviewed before.",
 };
 
-const harnessOptions = (exclude: string[], none: string) => [
+/** Every harness that can review now (any connected one, ACP agents too),
+ *  plus a stored pick that cannot, marked so it does not vanish. */
+const harnessOptions = (choices: readonly ReviewHarness[], exclude: string[], none: string) => [
   { value: "", label: none },
-  ...REVIEWER_HARNESSES.filter(harness => !exclude.includes(harness.id)).map(harness => ({ value: harness.id, label: harness.label })),
+  ...choices.filter(harness => !exclude.includes(harness.id)).map(harness => ({ value: harness.id, label: harness.available ? harness.label : `${harness.label} (unavailable)` })),
 ];
 
 /** How review jobs run: when they post, on which harnesses, and how many at
  * once. Every behaviour here is opt-in and says what it does. */
-function ReviewJobSettingsGroup() {
+function ReviewJobSettingsGroup({ adapters }: { adapters: AdapterDescriptor[] }) {
   const [stored, setStored] = useState<JobForm>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -85,6 +80,7 @@ function ReviewJobSettingsGroup() {
   const [first = "", second = ""] = stored.defaultHarnesses;
   const [fallbackFirst = "", fallbackSecond = ""] = stored.fallbackHarnesses;
   const defaults = (next: string[]) => next.filter(Boolean);
+  const choices = reviewHarnesses(adapters, [...stored.defaultHarnesses, ...stored.fallbackHarnesses]);
   return <SettingsGroup anchor="review-jobs" label="Review jobs" note="How a review runs once you start it from the GitHub pane. Nothing here posts on its own unless you turn on Post automatically.">
     {error && <p role="alert" className="px-1 text-ui text-destructive">{error}</p>}
     <SettingsRow label="When a review finishes" saved={isFlashed("postMode")}
@@ -109,19 +105,19 @@ function ReviewJobSettingsGroup() {
       description={`${HANDOFF_TEXT[stored.handoff]}${stored.handoff === "off" ? "" : " At most three reviews of a pull request go to its chat in a day."}`}
       control={<Segmented label="Send reviews to the chat that wrote the pull request" disabled={busy} value={stored.handoff} onChange={handoff => void save({ handoff }, "handoff")} options={[{ value: "off", label: "Off" }, { value: "drafted", label: "When drafted" }, { value: "posted", label: "When posted" }]} />} />
     <SettingsRow label="Second opinion" saved={isFlashed("secondOpinion")}
-      description="Default and automatic reviews run on two harnesses. Findings both of them report are marked Both reviewers. Any single review can still ask for a second opinion from the Review menu."
+      description="Default and automatic reviews run on the two harnesses you pick under Default reviewer, any two that can review. Findings both of them report are marked Both reviewers. Any single review can still ask for a second opinion from the Review menu."
       control={<Switch label="Second opinion" disabled={busy} checked={stored.secondOpinion} onChange={secondOpinion => void save(secondOpinion ? { secondOpinion } : { secondOpinion, defaultHarnesses: defaults([first]) }, "secondOpinion")} />} />
     <SettingsRow label="Default reviewer" saved={isFlashed("default")}
-      description="Used when a review is started without picking a harness. Automatic takes the first available of Claude, Codex and OpenCode."
+      description="Used when a review is started without picking a harness. Lists every connected harness that can review, ACP agents included. Automatic takes the first available of Claude, Codex and OpenCode."
       control={<div className="flex flex-wrap items-center justify-end gap-2">
-        <Select label="Default reviewer" disabled={busy} value={first} onChange={value => void save({ defaultHarnesses: defaults([value, value === second ? "" : second]) }, "default")} options={harnessOptions([], "Automatic")} />
-        {stored.secondOpinion && first && <Select label="Second reviewer" disabled={busy} value={second} onChange={value => void save({ defaultHarnesses: defaults([first, value]) }, "default")} options={harnessOptions([first], "No second reviewer")} />}
+        <Select label="Default reviewer" disabled={busy} value={first} onChange={value => void save({ defaultHarnesses: defaults([value, value === second ? "" : second]) }, "default")} options={harnessOptions(choices, [], "Automatic")} />
+        {stored.secondOpinion && first && <Select label="Second reviewer" disabled={busy} value={second} onChange={value => void save({ defaultHarnesses: defaults([first, value]) }, "default")} options={harnessOptions(choices, [first], "No second reviewer")} />}
       </div>} />
     <SettingsRow label="Fallback reviewers" saved={isFlashed("fallback")}
       description="When a harness cannot review (signed out, out of usage, crashed), the review moves to these, in this order."
       control={<div className="flex flex-wrap items-center justify-end gap-2">
-        <Select label="First fallback" disabled={busy} value={fallbackFirst} onChange={value => void save({ fallbackHarnesses: defaults([value, value === fallbackSecond ? "" : fallbackSecond]) }, "fallback")} options={harnessOptions([], "No fallback")} />
-        {fallbackFirst && <Select label="Then" disabled={busy} value={fallbackSecond} onChange={value => void save({ fallbackHarnesses: defaults([fallbackFirst, value]) }, "fallback")} options={harnessOptions([fallbackFirst], "Nothing after")} />}
+        <Select label="First fallback" disabled={busy} value={fallbackFirst} onChange={value => void save({ fallbackHarnesses: defaults([value, value === fallbackSecond ? "" : fallbackSecond]) }, "fallback")} options={harnessOptions(choices, [], "No fallback")} />
+        {fallbackFirst && <Select label="Then" disabled={busy} value={fallbackSecond} onChange={value => void save({ fallbackHarnesses: defaults([fallbackFirst, value]) }, "fallback")} options={harnessOptions(choices, [fallbackFirst], "Nothing after")} />}
       </div>} />
     <SettingsRow label="Reviews at once" saved={isFlashed("concurrency")}
       description="How many reviews run at the same time, 1 to 4. Others wait in the queue."
@@ -171,10 +167,12 @@ export function ReviewSettings({ adapters }: { adapters: AdapterDescriptor[] }) 
   if (error && !stored) return <p role="alert" className="text-ui text-destructive">{error}</p>;
   if (!stored) return <SkeletonRows label="Loading reviewer settings" rows={3} trailing />;
   const draftPrompt = prompt ?? stored.systemPrompt;
+  const reviewers = reviewHarnesses(adapters, Object.keys(stored.harnesses));
   return <div data-reviewer-settings className="space-y-6">
     {error && <p role="alert" className="text-ui text-destructive">{error}</p>}
-    <SettingsGroup anchor="reviewer" label="Reviewers" note="The model and effort each harness reviews with. Every review on that harness uses them, whether you start it from the GitHub pane or it starts on its own. A blank model or effort falls back to the Reviewer model profile, then the harness default.">
-      {REVIEWER_HARNESSES.map(harness => {
+    <SettingsGroup anchor="reviewer" label="Reviewers" note="Every connected harness that can review, ACP agents included, with the model and effort it reviews with. Every review on that harness uses them, whether you start it from the GitHub pane or it starts on its own. A blank model or effort falls back to the Reviewer model profile, then the harness default.">
+      {reviewers.length === 0 && <p className="px-1 py-2 text-ui text-muted-foreground">No harness can review right now. Sign in to one, or add an agent in Settings.</p>}
+      {reviewers.map(harness => {
         const adapter = adapters.find(item => item.id === harness.id);
         const entry = stored.harnesses[harness.id] ?? { model: null, effort: null };
         const models = adapter?.models ?? [];
@@ -182,13 +180,13 @@ export function ReviewSettings({ adapters }: { adapters: AdapterDescriptor[] }) 
         // than silently vanishing from the control.
         const options = [{ value: "", label: "Harness default" }, ...models.map(model => ({ value: model.id, label: model.label }))];
         if (entry.model && !models.some(model => model.id === entry.model)) options.push({ value: entry.model, label: `${entry.model} (not in catalog)` });
-        return <SettingsRow key={harness.id} label={harness.label} saved={isFlashed(harness.id)} description={adapter && !adapter.available ? "Unavailable right now" : undefined} control={<div className="flex flex-wrap items-center justify-end gap-2">
+        return <SettingsRow key={harness.id} label={harness.label} saved={isFlashed(harness.id)} description={harness.available ? undefined : "Unavailable right now"} control={<div className="flex flex-wrap items-center justify-end gap-2">
           <Select label={`${harness.label} reviewer model`} disabled={busy} value={entry.model ?? ""} onChange={value => changeHarness(harness.id, { model: value || null }, harness.id)} options={options} />
           <Select label={`${harness.label} reviewer effort`} disabled={busy} width="w-36" value={entry.effort ?? ""} onChange={value => changeHarness(harness.id, { effort: (value || null) as ReviewerHarnessSettings["effort"] }, harness.id)} options={[{ value: "", label: "Profile default" }, ...EFFORTS.map(effort => ({ value: effort, label: effort }))]} />
         </div>} />;
       })}
     </SettingsGroup>
-    <ReviewJobSettingsGroup />
+    <ReviewJobSettingsGroup adapters={adapters} />
     <SettingsGroup label="Reviewer instructions" note="Leave empty to use Bridge's default review instructions, shown as the placeholder. {number} expands to the pull request number. The reviewer reads the PR offline and never touches GitHub: Bridge posts one comment review, and never approves, merges or closes.">
       <SettingsBlockRow action={<span className="flex items-center gap-2">{isFlashed("prompt") && <SavedFlash />}<TextButton disabled={busy || draftPrompt === ""} onClick={() => setPrompt("")}>Use default</TextButton></span>}>
         <TextArea label="Reviewer instructions" disabled={busy} value={draftPrompt} placeholder={defaultPrompt} rows={6} onChange={setPrompt} />

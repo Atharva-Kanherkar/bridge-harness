@@ -2010,6 +2010,7 @@ impl HarnessAdapter for OpenCodeAdapter {
                 "history",
                 "interrupt",
                 "briefings",
+                "reviews",
             ]
             .into_iter()
             .map(str::to_owned)
@@ -2323,6 +2324,7 @@ impl HarnessAdapter for CodexAdapter {
                 "history",
                 "interrupt",
                 "briefings",
+                "reviews",
             ]
             .into_iter()
             .map(str::to_owned)
@@ -2508,6 +2510,7 @@ impl HarnessAdapter for ClaudeAdapter {
                 // message written mid-turn is consumed by the turn in flight
                 // rather than starting a second one.
                 "steering",
+                "reviews",
             ]
             .into_iter()
             .map(str::to_owned)

@@ -661,6 +661,43 @@ describe("GitHubPane", () => {
     expect(start).toHaveBeenCalledWith({ workspaceId: "w", number: 1, harnesses: ["codex", "opencode"] });
   });
 
+  it("offers every connected harness that can review, an ACP agent too, and pairs it for a second opinion", async () => {
+    mockReads();
+    const adapter = (id: string, label: string, extra: Record<string, unknown> = {}) =>
+      ({ id, label, available: true, authState: "signed_in", capabilities: ["messages", "reviews"], models: [], ...extra });
+    vi.spyOn(bridgeApi, "health").mockResolvedValue({ adapters: [
+      adapter("claude", "Claude Code"),
+      adapter("antigravity-acp", "Google Antigravity"),
+      adapter("grok", "Grok Build", { authState: "signed_out" }),
+      adapter("pi", "Pi", { capabilities: ["messages"] }),
+    ] } as never);
+    vi.spyOn(bridgeApi, "getReviewJobSettings").mockResolvedValue({ secondOpinion: false, defaultHarnesses: [] });
+    let jobs = 0;
+    const start = vi.spyOn(bridgeApi, "startReview").mockImplementation(async params => ({ job: {
+      id: `job-${++jobs}`, workspaceId: "w", number: 1, headSha: "abc", status: "queued", trigger: "manual", postMode: "draft",
+      harnesses: params.harnesses ?? [], findingCounts: { total: 0, critical: 0, major: 0, minor: 0, nit: 0 }, createdAt: new Date().toISOString(),
+    } }));
+    await mount();
+    await click(buttonByText("Safe GitHub surface"));
+    await click(buttonByText("Review"));
+    const picker = host!.querySelector<HTMLElement>('[role="group"][aria-label="Review harness"]')!;
+    const rows = [...picker.querySelectorAll<HTMLButtonElement>(":scope > button")].map(button => button.textContent ?? "");
+    expect(rows.some(row => row.startsWith("Claude"))).toBe(true);
+    expect(rows.some(row => row.startsWith("Google Antigravity")), "a live ACP agent reviews").toBe(true);
+    for (const missing of ["Grok Build", "Pi", "Codex", "OpenCode"]) expect(rows.some(row => row.startsWith(missing)), missing).toBe(false);
+    expect(buttonByText("Second opinion").textContent).toContain("Claude + Google Antigravity");
+
+    await click(buttonByText("Second opinion"));
+    const options = [...host!.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Second opinion harnesses"] [role="checkbox"]')].map(item => item.textContent);
+    expect(options).toEqual(["Claude", "Google Antigravity"]);
+    await click(buttonByText("Review with Claude and Google Antigravity"));
+    expect(start).toHaveBeenLastCalledWith({ workspaceId: "w", number: 1, harnesses: ["claude", "antigravity-acp"] });
+
+    await click(buttonByText("Review"));
+    await click([...host!.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Review harness"] > button')].find(button => button.textContent?.startsWith("Google Antigravity"))!);
+    expect(start).toHaveBeenLastCalledWith({ workspaceId: "w", number: 1, harnesses: ["antigravity-acp"] });
+  });
+
   it("resets the Second opinion picks when the picker closes", async () => {
     mockReads();
     vi.spyOn(bridgeApi, "getReviewJobSettings").mockResolvedValue({ secondOpinion: false });

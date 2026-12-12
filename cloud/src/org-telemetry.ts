@@ -337,6 +337,8 @@ export interface SessionView {
   tool_failures: number;
   denials: number;
   has_text: boolean;
+  /** From start to end; null until the session ends. */
+  duration_ms: number | null;
 }
 
 /** One page of a list, and the key of its last row when there is more. */
@@ -345,7 +347,155 @@ export interface Paged<Row, Key> {
   next: Key | null;
 }
 
-export type SessionKey = [startedAt: string, personId: string, sessionId: string];
+/** How the sessions list is ordered, always largest first. */
+export const SESSION_SORTS = ["started", "cost", "duration"] as const;
+export type SessionSort = (typeof SESSION_SORTS)[number];
+
+/** A session list's position: its sort, the last row's sort value, person and session. */
+export type SessionKey = [sort: SessionSort, value: string | number, personId: string, sessionId: string];
+
+/** What the sessions list keeps. `null` leaves a filter out. */
+export interface SessionFilter {
+  /** Whom the caller may see; `null` is everyone. */
+  people: string[] | null;
+  personId?: string | null;
+  harness?: string | null;
+  repo?: string | null;
+  /** Sessions that called a model. */
+  calledModel?: boolean;
+  /** Only sessions with text, of these people; `null` is anyone's. */
+  withText?: string[] | null | undefined;
+  sort?: SessionSort;
+}
+
+/** One event of a session's timeline, without its text. A field the event did not carry is absent. */
+export interface TimelineEvent {
+  event_id: string;
+  kind: EventKind;
+  at: string;
+  turn_id?: string;
+  model?: string;
+  serving_model?: string;
+  billing_mode?: TelemetryEvent["billing_mode"];
+  tokens?: Tokens;
+  cost?: Cost;
+  tool?: ToolUse;
+  approval?: Approval;
+  pr?: PullRequest;
+  has_text: boolean;
+}
+
+export type TimelineKey = [at: string, eventId: string];
+
+/** A prompt that matched a search; `snippet` marks matches between U+0002 and U+0003. */
+export type PromptHit = {
+  event_id: string;
+  session_id: string | null;
+  person_id: string;
+  at: string;
+  snippet: string;
+};
+
+/**
+ * Which team work counts for (#1433). `recorded`: the teams in the event's
+ * `team_ids`, as ingest captured them. `current`: the teams the person is in
+ * today, whenever the work happened.
+ */
+export const ATTRIBUTIONS = ["recorded", "current"] as const;
+export type Attribution = (typeof ATTRIBUTIONS)[number];
+
+/** A team to add up, and the people in its subtree today (what `current` counts). */
+export interface TeamAsk {
+  team_id: string;
+  people: string[];
+}
+
+/** One team's usage in a range. Billed and API-equivalent are never added together. */
+export interface TeamFigures {
+  team_id: string;
+  /** Distinct people with usage counted for the team. */
+  people: number;
+  /** Of them, people who started a session. */
+  active_people: number;
+  sessions: number;
+  turns: number;
+  unpriced_turns: number;
+  tokens: number | null;
+  /** API-key turns: reported cost, else estimated. Null when none was priced. */
+  billed_microusd: number | null;
+  /** Subscription turns at list price, not billed. Null when none was priced. */
+  api_equivalent_microusd: number | null;
+  harnesses: { harness: string | null; sessions: number; turns: number; tokens: number | null }[];
+  /** Of the people counted, those at plan pressure in the range. */
+  pressure: number;
+}
+
+/** One person's share of a team's usage, with their plan readings in the range. */
+export interface TeamMemberFigures {
+  person_id: string;
+  sessions: number;
+  turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  active_days: number;
+  /** The highest 7-day reading in the range; null with none. */
+  peak_7d: number | null;
+  /** 5-hour windows that reached 100%; null with no 5-hour reading. */
+  five_hour_hits: number | null;
+}
+
+/** Usage figures for a repository's or team's top list. */
+export interface RepoFigures {
+  repo: string;
+  sessions: number;
+  turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+}
+
+export interface TeamDetail {
+  trend: (Figures & { day: string; harness: string | null })[];
+  /** The ten repositories with the most tokens. Work with no repository is left out. */
+  repositories: RepoFigures[];
+  /** Everyone the team counts, and everyone in `also`, one row each. */
+  members: TeamMemberFigures[];
+}
+
+/** One repository's row (#1433). The Activity figures are there only when asked for. */
+export interface RepositoryRow {
+  repo: string;
+  people: number;
+  sessions: number;
+  turns: number;
+  unpriced_turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  /** The harness and model with the most tokens there, then turns, then name; null when none was named. */
+  top_harness: string | null;
+  top_model: string | null;
+  /** Tool calls and failures in sessions started in the range there. */
+  tool_calls?: number;
+  tool_failures?: number;
+  /** Distinct pull requests linked in the range whose repository it is. */
+  prs?: number;
+}
+
+export interface RepositoryDetail {
+  row: RepositoryRow | null;
+  harnesses: (Omit<RepoFigures, "repo"> & { harness: string | null })[];
+  trend: (Figures & { day: string; harness: string | null })[];
+  people: (Omit<RepoFigures, "repo"> & { person_id: string })[];
+}
+
+/** A 7-day plan reading at or above this, or a 5-hour window at 100%, is plan pressure. */
+export const PRESSURE_PEAK = 90;
+
+/** U+0002 and U+0003 mark a match in a snippet, so they never stay in indexed text. */
+export const MATCH_OPEN = "\u0002";
+export const MATCH_CLOSE = "\u0003";
 
 /** Text longer than this many UTF-8 bytes goes to R2; shorter stays in the row. */
 export const INLINE_TEXT_BYTES = 2048;
@@ -547,6 +697,25 @@ export const SCHEMA = [
   "CREATE INDEX IF NOT EXISTS seats_started ON seats (started_on)",
   // The latest day a person used a harness, for a seat's flags.
   "CREATE INDEX IF NOT EXISTS rollup_daily_person ON rollup_daily (person_id, harness, day)",
+  // One session's events in time order, for its timeline (#1432).
+  "CREATE INDEX IF NOT EXISTS events_session_at ON events (person_id, session_id, at, event_id)",
+  // Prompt text, for search at Prompts (#1432). Joined to `events` by id, never by rowid, which VACUUM may renumber.
+  // It holds long prompts in the clear too, so deleting the R2 data key (#1436) does not make them unreadable:
+  // anything that erases or expires prompt text must delete its `events_fts` rows in the same step.
+  "CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(body, event_id UNINDEXED, tokenize = 'unicode61 remove_diacritics 2')",
+  // Usage by team and person (#1433): the teams in each event's team_ids, as ingest recorded them, so a team can
+  // count people, list members and keep last month when someone moves.
+  `CREATE TABLE IF NOT EXISTS rollup_team_person_daily (
+    day TEXT NOT NULL,
+    team_id TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    model TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    billing_mode TEXT NOT NULL,${MEASURES},
+    PRIMARY KEY (day, team_id, person_id, harness, model, repo, billing_mode)
+  )`,
+  "CREATE INDEX IF NOT EXISTS rollup_team_person_daily_team ON rollup_team_person_daily (team_id, day)",
 ];
 
 /**
@@ -565,6 +734,21 @@ const ORG_KEY = "org_id";
 const DATA_KEY = "content_key";
 
 const textBytes = (text: string) => new TextEncoder().encode(text).byteLength;
+
+/** Prompt text as it is indexed: without the two characters that mark a match in a snippet. */
+const indexable = (text: string) => text.replaceAll(MATCH_OPEN, "").replaceAll(MATCH_CLOSE, "");
+
+/** Whether prompts stored before `events_fts` existed have been indexed. */
+const PROMPTS_INDEXED = "prompt_fts_v1";
+/** The last long prompt the backfill has read from R2, by event id; absent before it starts. */
+const PROMPTS_BACKFILL_AFTER = "prompt_fts_after";
+
+/**
+ * How many long prompts one search reads from R2 to index earlier prompts:
+ * enough to finish a typical organization in a few searches, few enough to
+ * stay inside one request's subrequest and time budget. Mutable for tests.
+ */
+export const PROMPT_BACKFILL = { longPerCall: 200 };
 
 /** Where a long body lives: one prefix per organization, then month, then event. */
 export const contentObjectKey = (orgId: string, event: Pick<TelemetryEvent, "event_id" | "at">) =>
@@ -605,6 +789,7 @@ function rollupUpsert(table: string, keys: readonly string[]): string {
 
 const DAILY_UPSERT = rollupUpsert("rollup_daily", ["day", "person_id", "harness", "model", "repo", "billing_mode"]);
 const TEAM_UPSERT = rollupUpsert("rollup_team_daily", ["day", "team_id", "harness", "model", "repo", "billing_mode"]);
+const TEAM_PERSON_UPSERT = rollupUpsert("rollup_team_person_daily", ["day", "team_id", "person_id", "harness", "model", "repo", "billing_mode"]);
 const ACCOUNT_DAILY_COLUMNS = ["day", "person_id", "harness", "account_id", "account_email", "account_label", ...COUNTERS, ...SUMS];
 const ACCOUNT_DAILY_UPSERT = `INSERT INTO rollup_account_daily (${ACCOUNT_DAILY_COLUMNS.join(", ")}) VALUES (${ACCOUNT_DAILY_COLUMNS.map(() => "?").join(", ")})
   ON CONFLICT (day, person_id, harness, account_id, account_email) DO UPDATE SET
@@ -698,6 +883,17 @@ const SESSION_STARTED = "COALESCE(started_at, first_at)";
 
 type SessionRow = Omit<SessionView, "has_text" | "started_at"> & { started: string; has_text: number };
 
+/** Milliseconds from start to end, never below 0; null until the session ends. */
+const SESSION_DURATION = `CASE WHEN ended_at IS NULL THEN NULL
+  ELSE MAX(0, CAST(ROUND((julianday(ended_at) - julianday(${SESSION_STARTED})) * 86400000) AS INTEGER)) END`;
+
+/** Each sort's value, largest first; an unknown cost or an open session is -1, so it sorts last. */
+const SESSION_SORT_VALUE: Record<SessionSort, string> = {
+  started: SESSION_STARTED,
+  cost: "COALESCE(estimated_microusd, -1)",
+  duration: `COALESCE(${SESSION_DURATION}, -1)`,
+};
+
 function sessionView(row: SessionRow): SessionView {
   return {
     person_id: row.person_id,
@@ -713,11 +909,12 @@ function sessionView(row: SessionRow): SessionView {
     tool_failures: row.tool_failures,
     denials: row.denials,
     has_text: row.has_text === 1,
+    duration_ms: row.duration_ms,
   };
 }
 
 const SESSION_COLUMNS = `person_id, session_id, harness, repo, ${SESSION_STARTED} AS started, ended_at, turns,
-  tokens_total, estimated_microusd, tool_calls, tool_failures, denials, has_text`;
+  tokens_total, estimated_microusd, tool_calls, tool_failures, denials, has_text, ${SESSION_DURATION} AS duration_ms`;
 
 /** One bind pair: every harness when null, else that one. */
 const HARNESS_IS = "(? IS NULL OR harness = ?)";
@@ -769,6 +966,67 @@ const spendOf = (row: Partial<SpendRow> | undefined) => ({
   api_key_turns: orNull(row?.s_api_key_turns) ?? 0,
   subscription_turns: orNull(row?.s_subscription_turns) ?? 0,
   active_minutes: orNull(row?.s_active_minutes) ?? 0,
+});
+
+const ROLLUP_COLUMNS = [...COUNTERS, ...SUMS];
+
+/**
+ * The rows a team read adds up, as a CTE named `src` with a `team_id` column.
+ * `recorded` reads the team rollup; `current` puts today's members onto
+ * `rollup_daily`. Its binds come first in the query.
+ */
+function teamSource(range: DayRange, attribution: Attribution, teams: TeamAsk[]): { cte: string; binds: unknown[] } {
+  if (attribution === "recorded") {
+    return {
+      cte: `src AS (
+        SELECT team_id, day, person_id, harness, model, repo, billing_mode, ${ROLLUP_COLUMNS.join(", ")}
+        FROM rollup_team_person_daily
+        WHERE day BETWEEN ? AND ? AND team_id IN (SELECT value FROM json_each(?)))`,
+      binds: [range.from, range.to, JSON.stringify(teams.map((team) => team.team_id))],
+    };
+  }
+  const pairs = teams.flatMap((team) => [...new Set(team.people)].map((person) => [team.team_id, person]));
+  return {
+    cte: `members AS (
+        SELECT json_extract(value, '$[0]') AS team_id, json_extract(value, '$[1]') AS person_id FROM json_each(?)),
+      src AS (
+        SELECT members.team_id AS team_id, r.day, r.person_id, r.harness, r.model, r.repo, r.billing_mode,
+          ${ROLLUP_COLUMNS.map((column) => `r.${column}`).join(", ")}
+        FROM rollup_daily r JOIN members ON members.person_id = r.person_id
+        WHERE r.day BETWEEN ? AND ?)`,
+    binds: [JSON.stringify(pairs), range.from, range.to],
+  };
+}
+
+/** Everyone in a range as one team with an empty id, for the organization line. */
+const everyoneSource = (range: DayRange) => ({
+  cte: `src AS (
+    SELECT '' AS team_id, day, person_id, harness, model, repo, billing_mode, ${ROLLUP_COLUMNS.join(", ")}
+    FROM rollup_daily WHERE day BETWEEN ? AND ?)`,
+  binds: [range.from, range.to] as unknown[],
+});
+
+/** People at plan pressure on a day in the range, as a CTE named `hot`. Four binds: from, to, from, to. */
+const HOT = `hot AS (
+  SELECT person_id FROM rollup_quota_daily WHERE day BETWEEN ? AND ? AND "window" = '7d' AND peak >= ${PRESSURE_PEAK}
+  UNION
+  SELECT person_id FROM quota_cap_hits WHERE day BETWEEN ? AND ?)`;
+
+const tokensKey = (value: number | null) => value ?? -1;
+
+/** A team with nothing in the range. */
+const emptyTeam = (teamId: string): TeamFigures => ({
+  team_id: teamId,
+  people: 0,
+  active_people: 0,
+  sessions: 0,
+  turns: 0,
+  unpriced_turns: 0,
+  tokens: null,
+  billed_microusd: null,
+  api_equivalent_microusd: null,
+  harnesses: [],
+  pressure: 0,
 });
 
 /** The 14 days up to `to`, inclusive: the window a status is read over. */
@@ -891,6 +1149,10 @@ const PEOPLE_ROLLUPS_FILLED = "people_rollups_v1";
 const HOURLY_FILLED = "rollup_hourly_filled";
 /** Whether `events` has account columns and account rollups hold earlier events. */
 const ACCOUNTS_MIGRATED = "account_rollups_v1";
+/** A sum over the turns of a group of events: null when no turn carried the value. */
+const turnSum = (value: string) => `SUM(CASE WHEN kind = 'turn.usage' THEN ${value} END)`;
+/** Whether `rollup_team_person_daily` holds every event stored before it existed. */
+const TEAM_PEOPLE_FILLED = "team_person_rollups_v1";
 
 const EVENT_TOKENS = `CASE WHEN ${TOKEN_FIELDS.map((field) => `json_extract(tokens, '$.${field}') IS NULL`).join(" AND ")}
   THEN NULL ELSE ${TOKEN_FIELDS.map((field) => `COALESCE(json_extract(tokens, '$.${field}'), 0)`).join(" + ")} END`;
@@ -906,6 +1168,37 @@ export class OrgTelemetry extends DurableObject<Env> {
     this.fillHourly();
     this.migrateAccounts();
     this.fillPeopleRollups();
+    this.fillTeamPeople();
+  }
+
+  /**
+   * A store from before `rollup_team_person_daily` (#1433) adds up its events
+   * into it once, by the teams each event recorded. One transaction, so a
+   * restart halfway through starts again from empty.
+   */
+  private fillTeamPeople(): void {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(TEAM_PEOPLE_FILLED) !== undefined) return;
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      sql.exec("DELETE FROM rollup_team_person_daily");
+      sql.exec(
+        `INSERT INTO rollup_team_person_daily (day, team_id, person_id, harness, model, repo, billing_mode, ${[...COUNTERS, ...SUMS].join(", ")})
+         SELECT substr(at, 1, 10), team.value, person_id, COALESCE(harness, ''), COALESCE(model, ''), COALESCE(repo, ''),
+           COALESCE(billing_mode, ''),
+           SUM(kind = 'session.started'),
+           SUM(kind = 'turn.usage'),
+           SUM(kind = 'turn.usage' AND json_extract(cost, '$.reported_microusd') IS NULL AND json_extract(cost, '$.estimated_microusd') IS NULL),
+           SUM(kind = 'presence.minute'),
+           ${TOKEN_FIELDS.map((field) => turnSum(`json_extract(tokens, '$.${field}')`)).join(", ")},
+           ${turnSum("json_extract(cost, '$.reported_microusd')")},
+           ${turnSum("json_extract(cost, '$.estimated_microusd')")}
+         FROM events, json_each(events.team_ids) AS team
+         WHERE kind IN ('session.started', 'turn.usage', 'presence.minute')
+         GROUP BY 1, 2, 3, 4, 5, 6, 7`,
+      );
+      kv.put(TEAM_PEOPLE_FILLED, 1);
+    });
   }
 
   /**
@@ -1211,7 +1504,10 @@ export class OrgTelemetry extends DurableObject<Env> {
       const day = event.at.slice(0, 10);
       sql.exec(DAILY_UPSERT, day, source.personId, ...dims, ...values);
       sql.exec(ACCOUNT_DAILY_UPSERT, day, source.personId, harness, accountId, accountEmail, accountLabel, ...values);
-      for (const teamId of source.teamIds) sql.exec(TEAM_UPSERT, day, teamId, ...dims, ...values);
+      for (const teamId of source.teamIds) {
+        sql.exec(TEAM_UPSERT, day, teamId, ...dims, ...values);
+        sql.exec(TEAM_PERSON_UPSERT, day, teamId, source.personId, ...dims, ...values);
+      }
     }
     if (event.kind === "session.started" || event.kind === "turn.usage") {
       const turn = event.kind === "turn.usage";
@@ -1298,12 +1594,16 @@ export class OrgTelemetry extends DurableObject<Env> {
         event.text !== undefined && event.text.length > 0 ? 1 : 0,
       );
     }
+    // The level filter removes `text` where prompts are not allowed.
+    if (event.kind === "prompt" && event.text !== undefined && event.text.length > 0) {
+      sql.exec("INSERT INTO events_fts (body, event_id) VALUES (?, ?)", indexable(event.text), event.event_id);
+    }
   }
 
   /**
    * An event's text, decrypted when it lives in R2; null when there is none or
-   * the body is missing or does not open. Not on any route yet: the slice
-   * that shows text audits every read (#1424 rule 7).
+   * the body is missing or does not open. Routes read text through
+   * `eventText`, which ties it to a session, and audit every read (#1424 rule 7).
    */
   async readText(orgId: string, eventId: string): Promise<string | null> {
     if (!this.claim(orgId)) return null;
@@ -1313,7 +1613,11 @@ export class OrgTelemetry extends DurableObject<Env> {
         eventId,
       )
       .toArray()[0];
-    if (!row) return null;
+    return row ? this.textOf(orgId, row) : null;
+  }
+
+  /** A stored text, inline or opened from R2; null when it is missing or does not open. */
+  private async textOf(orgId: string, row: { text_inline: string | null; text_ref: string | null }): Promise<string | null> {
     if (row.text_ref === null) return row.text_inline;
     const object = await this.env.TELEMETRY_CONTENT.get(row.text_ref);
     if (!object) return null;
@@ -1322,8 +1626,34 @@ export class OrgTelemetry extends DurableObject<Env> {
     return openBody(key, row.text_ref, new Uint8Array(await object.arrayBuffer()));
   }
 
-  // Reads. Aggregates only (#1424 rule 9): no method returns events or text,
-  // and every list is a page. Each takes whom the caller may see (#1428) and
+  /**
+   * The text of one event of one person's session, for a read the Worker has
+   * already allowed and will audit (#1432). Null when the event is not that
+   * session's, holds no text, or its body does not open.
+   */
+  async eventText(
+    orgId: string,
+    personId: string,
+    sessionId: string,
+    eventId: string,
+  ): Promise<{ kind: EventKind; text: string } | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const row = this.ctx.storage.sql
+      .exec<{ kind: EventKind; text_inline: string | null; text_ref: string | null }>(
+        "SELECT kind, text_inline, text_ref FROM events WHERE event_id = ? AND person_id = ? AND session_id = ?",
+        eventId,
+        personId,
+        sessionId,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    const text = await this.textOf(orgId, row);
+    return text === null || text === "" ? null : { kind: row.kind, text };
+  }
+
+  // Reads. Aggregates only (#1424 rule 9): no method returns a range of
+  // events, only one session's timeline a page at a time, and text only one
+  // event at a time for a read the Worker audits. Every list is a page. Each takes whom the caller may see (#1428) and
   // applies it in its query: `null` is everyone, a list only those ids.
 
   private summed<Row>(query: string, ...binds: unknown[]): (Row & SummedRow)[] {
@@ -2013,40 +2343,206 @@ export class OrgTelemetry extends DurableObject<Env> {
     };
   }
 
-  /** Sessions started in the range, newest first. */
+  /** Sessions started in the range, largest first by the filter's sort (newest by default). */
   async sessions(
     orgId: string,
     range: DayRange,
-    personId: string | null,
+    filter: SessionFilter,
     after: SessionKey | null,
     limit: number,
-    people: string[] | null = null,
-    calledModel = false,
   ): Promise<Paged<SessionView, SessionKey> | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
+    const sort = filter.sort ?? "started";
+    const value = SESSION_SORT_VALUE[sort];
     // Every stored time is `toISOString` with milliseconds, so the day's last one is .999.
-    const binds: unknown[] = [`${range.from}T00:00:00.000Z`, `${range.to}T23:59:59.999Z`, ...personBinds(people)];
+    const binds: unknown[] = [`${range.from}T00:00:00.000Z`, `${range.to}T23:59:59.999Z`, ...personBinds(filter.people)];
     let where = `${SESSION_STARTED} BETWEEN ? AND ? AND ${PERSON_IN}`;
-    if (calledModel) where += " AND turns > 0";
-    if (personId !== null) {
+    if (filter.calledModel) where += " AND turns > 0";
+    if (filter.personId != null) {
       where += " AND person_id = ?";
-      binds.push(personId);
+      binds.push(filter.personId);
+    }
+    if (filter.harness != null) {
+      where += " AND harness = ?";
+      binds.push(filter.harness);
+    }
+    if (filter.repo != null) {
+      where += " AND repo = ? COLLATE NOCASE";
+      binds.push(filter.repo);
+    }
+    if (filter.withText !== undefined) {
+      where += ` AND has_text = 1 AND ${PERSON_IN}`;
+      binds.push(...personBinds(filter.withText));
     }
     if (after) {
-      where += ` AND (${SESSION_STARTED} < ? OR (${SESSION_STARTED} = ? AND (person_id, session_id) > (?, ?)))`;
-      binds.push(after[0], after[0], after[1], after[2]);
+      where += ` AND (${value} < ? OR (${value} = ? AND (person_id, session_id) > (?, ?)))`;
+      binds.push(after[1], after[1], after[2], after[3]);
     }
     const rows = this.ctx.storage.sql
-      .exec<SessionRow>(
-        `SELECT ${SESSION_COLUMNS} FROM sessions WHERE ${where}
-         ORDER BY ${SESSION_STARTED} DESC, person_id, session_id LIMIT ?`,
+      .exec<SessionRow & { sort_value: string | number }>(
+        `SELECT ${SESSION_COLUMNS}, ${value} AS sort_value FROM sessions WHERE ${where}
+         ORDER BY sort_value DESC, person_id, session_id LIMIT ?`,
         ...binds,
         limit + 1,
       )
       .toArray();
-    const page = rows.slice(0, limit).map(sessionView);
+    const last = rows.length > limit ? rows[limit - 1] : undefined;
+    return {
+      rows: rows.slice(0, limit).map(sessionView),
+      next: last ? [sort, last.sort_value, last.person_id, last.session_id] : null,
+    };
+  }
+
+  /**
+   * One person's session, event by event in time order, a page at a time
+   * (#1432). Only the kinds asked for, and never text: a text row says only
+   * whether it has some.
+   */
+  async timeline(
+    orgId: string,
+    personId: string,
+    sessionId: string,
+    kinds: readonly EventKind[],
+    after: TimelineKey | null,
+    limit: number,
+  ): Promise<Paged<TimelineEvent, TimelineKey> | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const binds: unknown[] = [personId, sessionId, JSON.stringify(kinds)];
+    let where = "person_id = ? AND session_id = ? AND kind IN (SELECT value FROM json_each(?))";
+    if (after) {
+      where += " AND (at > ? OR (at = ? AND event_id > ?))";
+      binds.push(after[0], after[0], after[1]);
+    }
+    const rows = this.ctx.storage.sql
+      .exec<{
+        event_id: string;
+        kind: EventKind;
+        at: string;
+        turn_id: string | null;
+        model: string | null;
+        serving_model: string | null;
+        billing_mode: string | null;
+        tokens: string | null;
+        cost: string | null;
+        tool: string | null;
+        approval: string | null;
+        pr: string | null;
+        has_text: number;
+      }>(
+        `SELECT event_id, kind, at, turn_id, model, serving_model, billing_mode, tokens, cost, tool, approval, pr,
+           (COALESCE(text_inline, '') <> '' OR text_ref IS NOT NULL) AS has_text
+         FROM events WHERE ${where} ORDER BY at, event_id LIMIT ?`,
+        ...binds,
+        limit + 1,
+      )
+      .toArray();
+    const page = rows.slice(0, limit).map((row) => {
+      const event: TimelineEvent = { event_id: row.event_id, kind: row.kind, at: row.at, has_text: row.has_text === 1 };
+      for (const field of ["turn_id", "model", "serving_model", "billing_mode"] as const) {
+        const value = row[field];
+        if (value !== null) Object.assign(event, { [field]: value });
+      }
+      for (const field of ["tokens", "cost", "tool", "approval", "pr"] as const) {
+        const value = row[field];
+        if (value !== null) Object.assign(event, { [field]: JSON.parse(value) as unknown });
+      }
+      return event;
+    });
     const last = page.at(-1);
-    return { rows: page, next: rows.length > limit && last ? [last.started_at, last.person_id, last.session_id] : null };
+    return { rows: page, next: rows.length > limit && last ? [last.at, last.event_id] : null };
+  }
+
+  /**
+   * Prompts whose text matches `match`, an FTS5 query the Worker built from
+   * quoted words, among `people`, newest first (#1432). `total` counts every
+   * match, not only this page.
+   */
+  async searchPrompts(
+    orgId: string,
+    match: string,
+    range: DayRange,
+    people: string[] | null,
+    after: TimelineKey | null,
+    limit: number,
+  ): Promise<{ total: number; page: Paged<PromptHit, TimelineKey> } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    await this.indexEarlierPrompts(orgId);
+    const sql = this.ctx.storage.sql;
+    const from = `FROM events_fts JOIN events e ON e.event_id = events_fts.event_id
+      WHERE events_fts MATCH ? AND e.kind = 'prompt' AND e.at BETWEEN ? AND ?
+        AND (? IS NULL OR e.person_id IN (SELECT value FROM json_each(?)))`;
+    const binds = [match, `${range.from}T00:00:00.000Z`, `${range.to}T23:59:59.999Z`, ...personBinds(people)];
+    const total = sql.exec<{ n: number }>(`SELECT COUNT(*) AS n ${from}`, ...binds).one().n;
+    const keyset = after ? " AND (e.at < ? OR (e.at = ? AND e.event_id > ?))" : "";
+    const rows = sql
+      .exec<PromptHit>(
+        `SELECT e.event_id AS event_id, e.session_id AS session_id, e.person_id AS person_id, e.at AS at,
+           snippet(events_fts, 0, char(2), char(3), '…', 24) AS snippet
+         ${from}${keyset} ORDER BY e.at DESC, e.event_id LIMIT ?`,
+        ...binds,
+        ...(after ? [after[0], after[0], after[1]] : []),
+        limit + 1,
+      )
+      .toArray();
+    const page = rows.slice(0, limit);
+    const last = page.at(-1);
+    return { total, page: { rows: page, next: rows.length > limit && last ? [last.at, last.event_id] : null } };
+  }
+
+  /**
+   * Index prompts stored before `events_fts` existed: inline ones from their
+   * row on the first search, long ones from R2 at most
+   * `PROMPT_BACKFILL.longPerCall` per search, in event id order from a saved
+   * cursor. One request never reads an unbounded number of R2 bodies or holds
+   * the ingest queue for long, and a body that fails to open never blocks the
+   * rest. Runs in the ingest queue, so a batch arriving meanwhile is indexed
+   * by its own ingest and never twice.
+   */
+  private async indexEarlierPrompts(orgId: string): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(PROMPTS_INDEXED) !== undefined) return;
+    await this.serial(async () => {
+      if (kv.get(PROMPTS_INDEXED) !== undefined) return;
+      const sql = this.ctx.storage.sql;
+      const missing = "kind = 'prompt' AND event_id NOT IN (SELECT event_id FROM events_fts)";
+      let after = kv.get<string>(PROMPTS_BACKFILL_AFTER);
+      if (after === undefined) {
+        sql.exec(
+          `INSERT INTO events_fts (body, event_id)
+           SELECT replace(replace(text_inline, char(2), ''), char(3), ''), event_id FROM events
+           WHERE ${missing} AND text_ref IS NULL AND COALESCE(text_inline, '') <> ''`,
+        );
+        after = "";
+        kv.put(PROMPTS_BACKFILL_AFTER, after);
+      }
+      const budget = PROMPT_BACKFILL.longPerCall;
+      const long = sql
+        .exec<{ event_id: string; text_ref: string }>(
+          `SELECT event_id, text_ref FROM events WHERE ${missing} AND text_ref IS NOT NULL AND event_id > ?
+           ORDER BY event_id LIMIT ?`,
+          after,
+          budget,
+        )
+        .toArray();
+      for (let start = 0; start < long.length; start += R2_PUTS_AT_ONCE) {
+        const chunk = long.slice(start, start + R2_PUTS_AT_ONCE);
+        const texts = await Promise.all(
+          chunk.map(async (row) => ({
+            id: row.event_id,
+            text: await this.textOf(orgId, { text_inline: null, text_ref: row.text_ref }),
+          })),
+        );
+        for (const { id, text } of texts) {
+          if (text) sql.exec("INSERT INTO events_fts (body, event_id) VALUES (?, ?)", indexable(text), id);
+        }
+        const last = chunk.at(-1);
+        if (last) kv.put(PROMPTS_BACKFILL_AFTER, last.event_id);
+      }
+      if (long.length < budget) {
+        kv.put(PROMPTS_INDEXED, 1);
+        kv.delete(PROMPTS_BACKFILL_AFTER);
+      }
+    });
   }
 
   /** One session. Without a person, an id two people hold is no answer at all. */
@@ -2117,6 +2613,369 @@ export class OrgTelemetry extends DurableObject<Env> {
     return {
       rows: page.map((row) => ({ repo: keyOrNull(row.repo), ...totalsOf(row) })),
       next: rows.length > limit && last ? last.repo : null,
+    };
+  }
+
+  // ------------------------------------------------- team rollups (#1433)
+
+  /** Figures per team over a `src` CTE, in no particular order. */
+  private teamFiguresOver(source: { cte: string; binds: unknown[] }, range: DayRange): Map<string, TeamFigures> {
+    const sql = this.ctx.storage.sql;
+    const out = new Map<string, TeamFigures>();
+    for (const row of sql
+      .exec<SpendRow & { team_id: string; people: number; active_people: number; sessions: number; unpriced: number }>(
+        `WITH ${source.cte}
+         SELECT team_id, COUNT(DISTINCT person_id) AS people,
+           COUNT(DISTINCT CASE WHEN sessions > 0 THEN person_id END) AS active_people,
+           TOTAL(sessions) AS sessions, TOTAL(unpriced_turns) AS unpriced, ${SPEND}
+         FROM src GROUP BY team_id`,
+        ...source.binds,
+      )
+      .toArray()) {
+      const spend = spendOf(row);
+      out.set(row.team_id, {
+        team_id: row.team_id,
+        people: row.people,
+        active_people: row.active_people,
+        sessions: orNull(row.sessions) ?? 0,
+        turns: spend.turns,
+        unpriced_turns: orNull(row.unpriced) ?? 0,
+        tokens: spend.tokens,
+        billed_microusd: spend.billed_microusd,
+        api_equivalent_microusd: spend.api_equivalent_microusd,
+        harnesses: [],
+        pressure: 0,
+      });
+    }
+    for (const row of sql
+      .exec<{ team_id: string; harness: string; sessions: number; turns: number; tokens: number | null }>(
+        `WITH ${source.cte}
+         SELECT team_id, harness, TOTAL(sessions) AS sessions, TOTAL(turns) AS turns,
+           CASE WHEN SUM(${TOKENS_KNOWN}) > 0 THEN TOTAL(${TOKENS_ROW}) END AS tokens
+         FROM src GROUP BY team_id, harness ORDER BY team_id, harness`,
+        ...source.binds,
+      )
+      .toArray()) {
+      out.get(row.team_id)?.harnesses.push({
+        harness: keyOrNull(row.harness),
+        sessions: row.sessions,
+        turns: row.turns,
+        tokens: orNull(row.tokens),
+      });
+    }
+    for (const row of sql
+      .exec<{ team_id: string; n: number }>(
+        `WITH ${source.cte}, ${HOT}
+         SELECT team_id, COUNT(DISTINCT person_id) AS n FROM src WHERE person_id IN (SELECT person_id FROM hot) GROUP BY team_id`,
+        ...source.binds,
+        range.from,
+        range.to,
+        range.from,
+        range.to,
+      )
+      .toArray()) {
+      const figures = out.get(row.team_id);
+      if (figures) figures.pressure = row.n;
+    }
+    for (const figures of out.values()) figures.harnesses.sort((a, b) => compareNullable(a.harness, b.harness));
+    return out;
+  }
+
+  /** Who among `people` sent usage, a plan reading or a tool call in the 14 days up to `to`. */
+  private reportingOf(to: string, people: string[]): string[] {
+    if (people.length === 0) return [];
+    const asked = JSON.stringify(people);
+    const from = recentFromOf(to);
+    return this.ctx.storage.sql
+      .exec<{ person_id: string }>(
+        `SELECT person_id FROM rollup_daily WHERE day BETWEEN ? AND ? AND person_id IN (SELECT value FROM json_each(?))
+         UNION SELECT person_id FROM rollup_quota_daily WHERE day BETWEEN ? AND ? AND person_id IN (SELECT value FROM json_each(?))
+         UNION SELECT person_id FROM rollup_tool_daily WHERE day BETWEEN ? AND ? AND person_id IN (SELECT value FROM json_each(?))
+         ORDER BY person_id`,
+        from,
+        to,
+        asked,
+        from,
+        to,
+        asked,
+        from,
+        to,
+        asked,
+      )
+      .toArray()
+      .map((row) => row.person_id);
+  }
+
+  /**
+   * The teams table (#1433): one row per team asked for, in that order, zeros
+   * for a team with nothing in the range. With `organization`, the whole
+   * organization once as well. `reporting` says who among `reporting` sent
+   * anything in the 14 days up to `range.to`.
+   */
+  async teamUsage(
+    orgId: string,
+    range: DayRange,
+    input: { attribution: Attribution; teams: TeamAsk[]; organization: boolean; reporting: string[] },
+  ): Promise<{ rows: TeamFigures[]; organization: TeamFigures | null; reporting: string[] } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const found = input.teams.length === 0 ? new Map<string, TeamFigures>() : this.teamFiguresOver(teamSource(range, input.attribution, input.teams), range);
+    const organization = input.organization ? (this.teamFiguresOver(everyoneSource(range), range).get("") ?? emptyTeam("")) : null;
+    return {
+      rows: input.teams.map((team) => found.get(team.team_id) ?? emptyTeam(team.team_id)),
+      organization,
+      reporting: this.reportingOf(range.to, [...new Set(input.reporting)]),
+    };
+  }
+
+  /**
+   * One team's page (#1433): its daily trend, top repositories and a row per
+   * person it counts, plus a row for each person in `also` with nothing
+   * counted, so today's members with no usage are listed too.
+   */
+  async teamDetail(
+    orgId: string,
+    range: DayRange,
+    input: { attribution: Attribution; team: TeamAsk; also: string[] },
+  ): Promise<TeamDetail | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const source = teamSource(range, input.attribution, [input.team]);
+    const trend = sql
+      .exec<FiguresRow & { day: string; harness: string }>(
+        `WITH ${source.cte} SELECT day, harness, ${FIGURES} FROM src GROUP BY day, harness ORDER BY day, harness`,
+        ...source.binds,
+      )
+      .toArray()
+      .map((row) => ({ day: row.day, harness: keyOrNull(row.harness), ...figuresOf(row) }));
+    const repositories = sql
+      .exec<SpendRow & { repo: string; sessions: number }>(
+        `WITH ${source.cte} SELECT repo, TOTAL(sessions) AS sessions, ${SPEND} FROM src WHERE repo <> '' GROUP BY repo`,
+        ...source.binds,
+      )
+      .toArray()
+      .map((row) => {
+        const spend = spendOf(row);
+        return {
+          repo: row.repo,
+          sessions: orNull(row.sessions) ?? 0,
+          turns: spend.turns,
+          tokens: spend.tokens,
+          billed_microusd: spend.billed_microusd,
+          api_equivalent_microusd: spend.api_equivalent_microusd,
+        };
+      })
+      .toSorted((a, b) => tokensKey(b.tokens) - tokensKey(a.tokens) || b.sessions - a.sessions || a.repo.localeCompare(b.repo))
+      .slice(0, 10);
+
+    const members = new Map<string, TeamMemberFigures>();
+    const memberOf = (personId: string) => {
+      let row = members.get(personId);
+      if (!row) {
+        row = {
+          person_id: personId,
+          sessions: 0,
+          turns: 0,
+          tokens: null,
+          billed_microusd: null,
+          api_equivalent_microusd: null,
+          active_days: 0,
+          peak_7d: null,
+          five_hour_hits: null,
+        };
+        members.set(personId, row);
+      }
+      return row;
+    };
+    for (const row of sql
+      .exec<SpendRow & { person_id: string; sessions: number; active_days: number }>(
+        `WITH ${source.cte}
+         SELECT person_id, TOTAL(sessions) AS sessions, COUNT(DISTINCT CASE WHEN turns > 0 THEN day END) AS active_days, ${SPEND}
+         FROM src GROUP BY person_id`,
+        ...source.binds,
+      )
+      .toArray()) {
+      const spend = spendOf(row);
+      Object.assign(memberOf(row.person_id), {
+        sessions: orNull(row.sessions) ?? 0,
+        turns: spend.turns,
+        tokens: spend.tokens,
+        billed_microusd: spend.billed_microusd,
+        api_equivalent_microusd: spend.api_equivalent_microusd,
+        active_days: row.active_days,
+      });
+    }
+    for (const id of input.also) memberOf(id);
+    const listed = JSON.stringify([...members.keys()]);
+    for (const row of sql
+      .exec<{ person_id: string; peak_7d: number | null; five_hour: number }>(
+        `SELECT person_id, MAX(CASE WHEN "window" = '7d' THEN peak END) AS peak_7d, SUM("window" = '5h') AS five_hour
+         FROM rollup_quota_daily WHERE day BETWEEN ? AND ? AND person_id IN (SELECT value FROM json_each(?)) GROUP BY person_id`,
+        range.from,
+        range.to,
+        listed,
+      )
+      .toArray()) {
+      const entry = memberOf(row.person_id);
+      entry.peak_7d = orNull(row.peak_7d);
+      if (row.five_hour > 0) entry.five_hour_hits = 0;
+    }
+    for (const row of sql
+      .exec<{ person_id: string; hits: number }>(
+        `SELECT person_id, COUNT(DISTINCT harness || char(0) || slot) AS hits FROM quota_cap_hits
+         WHERE day BETWEEN ? AND ? AND person_id IN (SELECT value FROM json_each(?)) GROUP BY person_id`,
+        range.from,
+        range.to,
+        listed,
+      )
+      .toArray()) {
+      memberOf(row.person_id).five_hour_hits = row.hits;
+    }
+    return { trend, repositories, members: [...members.values()].toSorted((a, b) => a.person_id.localeCompare(b.person_id)) };
+  }
+
+  /**
+   * Repository rows among `people` (null is everyone) in the range, one per
+   * repository with usage, or only `repo`. Work with no repository is left out.
+   */
+  private repositoryRows(range: DayRange, people: string[] | null, activity: boolean, repo: string | null): RepositoryRow[] {
+    const sql = this.ctx.storage.sql;
+    const who = personBinds(people);
+    const where = `FROM rollup_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN} AND repo <> '' AND (? IS NULL OR repo = ?)`;
+    const binds = [range.from, range.to, ...who, repo, repo];
+    const rows = new Map<string, RepositoryRow>();
+    for (const row of sql
+      .exec<SpendRow & { repo: string; people: number; sessions: number; unpriced: number }>(
+        `SELECT repo, COUNT(DISTINCT person_id) AS people, TOTAL(sessions) AS sessions, TOTAL(unpriced_turns) AS unpriced, ${SPEND}
+         ${where} GROUP BY repo`,
+        ...binds,
+      )
+      .toArray()) {
+      const spend = spendOf(row);
+      rows.set(row.repo, {
+        repo: row.repo,
+        people: row.people,
+        sessions: orNull(row.sessions) ?? 0,
+        turns: spend.turns,
+        unpriced_turns: orNull(row.unpriced) ?? 0,
+        tokens: spend.tokens,
+        billed_microusd: spend.billed_microusd,
+        api_equivalent_microusd: spend.api_equivalent_microusd,
+        top_harness: null,
+        top_model: null,
+      });
+    }
+    for (const column of ["harness", "model"] as const) {
+      const best = new Map<string, { name: string; tokens: number; turns: number }>();
+      for (const row of sql
+        .exec<{ repo: string; name: string; tokens: number; turns: number }>(
+          `SELECT repo, ${column} AS name, TOTAL(${TOKENS_ROW}) AS tokens, TOTAL(turns) AS turns ${where} AND ${column} <> ''
+           GROUP BY repo, ${column}`,
+          ...binds,
+        )
+        .toArray()) {
+        const held = best.get(row.repo);
+        const better =
+          !held ||
+          row.tokens > held.tokens ||
+          (row.tokens === held.tokens && (row.turns > held.turns || (row.turns === held.turns && row.name < held.name)));
+        if (better) best.set(row.repo, { name: row.name, tokens: row.tokens, turns: row.turns });
+      }
+      for (const [name, held] of best) {
+        const row = rows.get(name);
+        if (row) row[column === "harness" ? "top_harness" : "top_model"] = held.name;
+      }
+    }
+    if (activity) {
+      for (const row of rows.values()) Object.assign(row, { tool_calls: 0, tool_failures: 0, prs: 0 });
+      for (const row of sql
+        .exec<{ repo: string; calls: number; failures: number }>(
+          `SELECT repo, TOTAL(tool_calls) AS calls, TOTAL(tool_failures) AS failures FROM sessions
+           WHERE ${SESSION_STARTED} BETWEEN ? AND ? AND ${PERSON_IN} AND repo IS NOT NULL AND (? IS NULL OR repo = ?)
+           GROUP BY repo`,
+          `${range.from}T00:00:00.000Z`,
+          `${range.to}T23:59:59.999Z`,
+          ...who,
+          repo,
+          repo,
+        )
+        .toArray()) {
+        const held = rows.get(row.repo);
+        if (held) Object.assign(held, { tool_calls: row.calls, tool_failures: row.failures });
+      }
+      for (const row of sql
+        .exec<{ repo: string; prs: number }>(
+          `SELECT COALESCE(json_extract(pr, '$.repo'), repo) AS repo, COUNT(DISTINCT json_extract(pr, '$.number')) AS prs
+           FROM events
+           WHERE kind = 'pr.linked' AND at BETWEEN ? AND ? AND ${PERSON_IN} AND json_extract(pr, '$.number') IS NOT NULL
+           GROUP BY 1`,
+          `${range.from}T00:00:00.000Z`,
+          `${range.to}T23:59:59.999Z`,
+          ...who,
+        )
+        .toArray()) {
+        const held = row.repo === null ? undefined : rows.get(row.repo);
+        if (held) held.prs = row.prs;
+      }
+    }
+    return [...rows.values()];
+  }
+
+  /** The repositories table (#1433): every repository with usage in the range among `people`. */
+  async repositoryUsage(
+    orgId: string,
+    range: DayRange,
+    people: string[] | null,
+    activity: boolean,
+  ): Promise<RepositoryRow[] | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return this.repositoryRows(range, people, activity, null);
+  }
+
+  /** One repository's page (#1433): its row, harnesses, trend and a row per person with usage there. */
+  async repositoryDetail(
+    orgId: string,
+    range: DayRange,
+    repo: string,
+    people: string[] | null,
+    activity: boolean,
+  ): Promise<RepositoryDetail | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const where = `FROM rollup_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN} AND repo = ?`;
+    const binds = [range.from, range.to, ...personBinds(people), repo];
+    const figures = (row: SpendRow & { sessions: number }) => {
+      const spend = spendOf(row);
+      return {
+        sessions: orNull(row.sessions) ?? 0,
+        turns: spend.turns,
+        tokens: spend.tokens,
+        billed_microusd: spend.billed_microusd,
+        api_equivalent_microusd: spend.api_equivalent_microusd,
+      };
+    };
+    return {
+      row: this.repositoryRows(range, people, activity, repo)[0] ?? null,
+      harnesses: sql
+        .exec<SpendRow & { harness: string; sessions: number }>(
+          `SELECT harness, TOTAL(sessions) AS sessions, ${SPEND} ${where} GROUP BY harness ORDER BY harness`,
+          ...binds,
+        )
+        .toArray()
+        .map((row) => ({ harness: keyOrNull(row.harness), ...figures(row) })),
+      trend: sql
+        .exec<FiguresRow & { day: string; harness: string }>(
+          `SELECT day, harness, ${FIGURES} ${where} GROUP BY day, harness ORDER BY day, harness`,
+          ...binds,
+        )
+        .toArray()
+        .map((row) => ({ day: row.day, harness: keyOrNull(row.harness), ...figuresOf(row) })),
+      people: sql
+        .exec<SpendRow & { person_id: string; sessions: number }>(
+          `SELECT person_id, TOTAL(sessions) AS sessions, ${SPEND} ${where} GROUP BY person_id ORDER BY person_id`,
+          ...binds,
+        )
+        .toArray()
+        .map((row) => ({ person_id: row.person_id, ...figures(row) })),
     };
   }
 

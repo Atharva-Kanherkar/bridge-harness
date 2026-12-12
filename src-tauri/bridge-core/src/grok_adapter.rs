@@ -59,8 +59,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
 /// Vendor identification markers.
 const VENDOR_MARKERS: [&str; 2] = ["grok", "xai"];
 
-const CAPABILITIES: &[&str] = crate::builtin_compatibility::CURSOR_CAPABILITIES;
-
 const RESUME_UNAVAILABLE: &str =
     "Grok advertises history replay and not resumption, so Bridge restores its sessions from \
      a checkpoint rather than reconnecting";
@@ -471,6 +469,7 @@ fn launch(
     account: Option<&crate::provider_accounts::AccountLaunch>,
     on_progress: Option<crate::adapters::StartupProgress<'_>>,
     mcp_server: Option<crate::mcp_apps::ServerLaunch>,
+    sandbox: Option<&crate::worker_sandbox::ReadOnlySandbox>,
 ) -> Result<(StartedAdapter, GrokProfile), BridgeError> {
     let default_keys = if account.is_some() { Vec::new() } else { configured_keys() };
     let account_keys = crate::provider_accounts::account_env(account);
@@ -488,6 +487,9 @@ fn launch(
     }
     if let Some(server) = mcp_server {
         spawn = spawn.mcp_server(server.acp_entry());
+    }
+    if let Some(sandbox) = sandbox {
+        spawn = spawn.read_only(sandbox)?;
     }
     let redact_keys: Vec<(String, String)> = default_keys
         .into_iter()
@@ -711,7 +713,7 @@ impl crate::adapters::HarnessAdapter for GrokAdapter {
                 .as_ref()
                 .filter(|cached| !cached.version.is_empty())
                 .map(|cached| cached.version.clone()),
-            capabilities: CAPABILITIES.iter().copied().map(str::to_owned).collect(),
+            capabilities: crate::builtin_compatibility::acp_descriptor_capabilities(),
             sandbox_modes: crate::builtin_compatibility::CURSOR_SANDBOXES.to_vec(),
             unavailable_kind: blocked.as_ref().map(|(kind, _)| *kind),
             unavailable_reason: blocked.map(|(_, reason)| reason),
@@ -765,6 +767,7 @@ impl crate::adapters::HarnessAdapter for GrokAdapter {
             )
             .then(|| crate::mcp_apps::ServerLaunch::for_session(request.session_id))
             .flatten(),
+            None,
         )?;
         if request.account.is_none() {
             *self.probe.write().unwrap() = Some(CachedProbe {
@@ -776,6 +779,27 @@ impl crate::adapters::HarnessAdapter for GrokAdapter {
                 notify();
             }
         }
+        Ok(started)
+    }
+
+    /// A hidden PR reviewer: the one read-only start Grok accepts, because
+    /// the agent runs inside the offline sandbox the reviewer hands it
+    /// ([`crate::acp_harness::reviewer_sandbox`]) and gets no Bridge tools.
+    fn start_reviewer(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+        let sandbox = crate::acp_harness::reviewer_sandbox("Grok", &request)?;
+        let profile = self
+            .profile()
+            .map_err(|reason| BridgeError::Invalid(reason.reason()))?;
+        let (started, _) = launch(
+            &profile,
+            request.cwd,
+            request.model,
+            request.instructions,
+            request.account,
+            request.on_progress,
+            None,
+            Some(sandbox),
+        )?;
         Ok(started)
     }
 
@@ -1365,5 +1389,36 @@ mod tests {
         assert_eq!(desc.auth_state, AuthState::Unknown);
         assert!(desc.unavailable_reason.is_some());
         assert_eq!(desc.unavailable_kind, Some(UnavailableKind::CannotStart));
+    }
+
+    #[test]
+    fn a_reviewer_start_needs_the_offline_sandbox_and_a_worker_still_cannot_have_one() {
+        let adapter = GrokAdapter::with_probe(Err(GrokUnavailable::NotInstalled));
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = workspace.path().to_str().unwrap().to_owned();
+        let sandbox = crate::worker_sandbox::ReadOnlySandbox::offline(workspace.path()).unwrap();
+        let request = |read_only_sandbox| StartRequest {
+            session_id: None,
+            cwd: &cwd,
+            model: None,
+            effort: None,
+            speed: None,
+            instructions: None,
+            write_mode: Some(WriteMode::ReadOnly),
+            read_only_sandbox,
+            briefing: None,
+            interactive: false,
+            account: None,
+            on_progress: None,
+        };
+        let error = adapter.start_reviewer(request(None)).err().unwrap().to_string();
+        assert!(error.contains("offline read-only sandbox"), "{error}");
+        let error = adapter.start(request(Some(&sandbox))).err().unwrap().to_string();
+        assert!(error.contains("refusing to start without isolation"), "{error}");
+        // With a sandbox the reviewer gets as far as the missing binary.
+        let error = adapter.start_reviewer(request(Some(&sandbox))).err().unwrap().to_string();
+        let expected = if crate::worker_sandbox::ACP_READ_ONLY_SUPPORTED { GrokUnavailable::NotInstalled.reason() } else { "cannot review on this platform".into() };
+        assert!(error.contains(&expected), "{error}");
+        sandbox.cleanup();
     }
 }

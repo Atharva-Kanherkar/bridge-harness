@@ -1230,6 +1230,7 @@ fn launch(
     account: Option<&crate::provider_accounts::AccountLaunch>,
     on_progress: Option<crate::adapters::StartupProgress<'_>>,
     bridge_server: Option<crate::mcp_apps::ServerLaunch>,
+    sandbox: Option<&crate::worker_sandbox::ReadOnlySandbox>,
 ) -> Result<(StartedAdapter, CursorProfile), BridgeError> {
     // An extra account brings its own key, which wins over any inherited one;
     // the account's other changes (blanking an inherited auth token) ride
@@ -1253,6 +1254,9 @@ fn launch(
     // Bridge's own chat tools, as Claude, Codex and OpenCode chats get them.
     if let Some(server) = bridge_server {
         spawn = spawn.mcp_server(server.acp_entry());
+    }
+    if let Some(sandbox) = sandbox {
+        spawn = spawn.read_only(sandbox)?;
     }
     let session = AcpSession::connect(spawn).map_err(|error| launch_error(&error, key.as_deref()))?;
     let established_profile = profile_after_session(profile, &session);
@@ -1607,7 +1611,15 @@ impl crate::adapters::HarnessAdapter for CursorAdapter {
                 .as_ref()
                 .filter(|cached| !cached.version.is_empty())
                 .map(|cached| cached.version.clone()),
-            capabilities: CAPABILITIES.iter().copied().map(str::to_owned).collect(),
+            // What the harness can do, in Bridge's capability vocabulary.
+            // The published contract owns this list; the descriptor mirrors
+            // it, and a conformance test compares the two. `history` is here
+            // because the agent advertises `session/load`, and `interrupt`
+            // because a cancel is a real protocol notification the runtime
+            // sends. `steering` is not, because a second prompt against a live
+            // turn would be a second turn. Images are sent through the shared
+            // client only when the session advertises image support.
+            capabilities: crate::builtin_compatibility::acp_descriptor_capabilities(),
             sandbox_modes: crate::builtin_compatibility::CURSOR_SANDBOXES.to_vec(),
             // Every unavailable state names a reason. Discovery that has not
             // landed yet is distinguished from an absent binary without
@@ -1668,6 +1680,7 @@ impl crate::adapters::HarnessAdapter for CursorAdapter {
             crate::mcp_apps::attaches_to(request.interactive, request.write_mode, request.read_only_sandbox, request.briefing)
                 .then(|| crate::mcp_apps::ServerLaunch::for_session(request.session_id))
                 .flatten(),
+            None,
         )?;
         *self.probe.write().unwrap() = Some(CachedProbe {
             executable: established_profile.executable.clone(),
@@ -1677,6 +1690,27 @@ impl crate::adapters::HarnessAdapter for CursorAdapter {
         if let Some(notify) = &self.notify {
             notify();
         }
+        Ok(started)
+    }
+
+    /// A hidden PR reviewer: the one read-only start Cursor accepts, because
+    /// the agent runs inside the offline sandbox the reviewer hands it
+    /// ([`crate::acp_harness::reviewer_sandbox`]) and gets no Bridge tools.
+    fn start_reviewer(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+        let sandbox = crate::acp_harness::reviewer_sandbox("Cursor", &request)?;
+        let profile = self
+            .profile()
+            .map_err(|reason| BridgeError::Invalid(reason.reason()))?;
+        let (started, _) = launch(
+            &profile,
+            request.cwd,
+            request.model,
+            request.instructions,
+            request.account,
+            request.on_progress,
+            None,
+            Some(sandbox),
+        )?;
         Ok(started)
     }
 
@@ -1717,15 +1751,6 @@ const RESUME_UNAVAILABLE: &str =
     "Cursor advertises history replay and not resumption, so Bridge restores its sessions from \
      a checkpoint rather than resuming them natively";
 
-/// What the harness can do, in Bridge's capability vocabulary.
-///
-/// The published contract owns this list; the descriptor mirrors it, and a
-/// conformance test compares the two. `history` is here because the agent
-/// advertises `session/load`, and `interrupt` because a cancel is a real
-/// protocol notification the runtime sends. `steering` is not, because a
-/// second prompt against a live turn would be a second turn. Images are sent
-/// through the shared client only when the session advertises image support.
-const CAPABILITIES: &[&str] = crate::builtin_compatibility::CURSOR_CAPABILITIES;
 
 #[cfg(test)]
 mod tests {
@@ -2859,6 +2884,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_a_sandboxed_reviewer_gets_a_read_only_start() {
+        let directory = temp_directory();
+        let profile = probed_in(directory.path());
+        let adapter = CursorAdapter::with_probe(Ok(profile.clone()));
+        let workspace = temp_directory();
+        let cwd = workspace.path().to_str().expect("a utf-8 workspace path").to_owned();
+        let sandbox = crate::worker_sandbox::ReadOnlySandbox::offline(workspace.path()).unwrap();
+        let request = |read_only_sandbox| StartRequest {
+            session_id: None,
+            cwd: &cwd,
+            model: None,
+            effort: None,
+            speed: None,
+            instructions: None,
+            write_mode: Some(WriteMode::ReadOnly),
+            read_only_sandbox,
+            briefing: None,
+            interactive: false,
+            account: None,
+            on_progress: None,
+        };
+        let Err(error) = adapter.start_reviewer(request(None)) else {
+            panic!("a reviewer must not run unsandboxed");
+        };
+        assert!(error.to_string().contains("offline read-only sandbox"), "{error}");
+        let Err(error) = adapter.start(request(Some(&sandbox))) else {
+            panic!("an ordinary read-only worker stays refused");
+        };
+        assert!(error.to_string().contains("refusing to start without isolation"), "{error}");
+        if crate::worker_sandbox::ACP_READ_ONLY_SUPPORTED {
+            // `start_reviewer` re-locates the installed CLI; the launch it
+            // makes is this one, on the fake CLI's profile.
+            let (mut started, _) = launch(&profile, &cwd, None, None, None, None, None, Some(&sandbox))
+                .expect("the fake CLI starts inside the sandbox");
+            started.runtime.stop(ShutdownReason::Completed);
+        } else {
+            let Err(error) = adapter.start_reviewer(request(Some(&sandbox))) else {
+                panic!("no sandbox can hold an ACP agent here");
+            };
+            assert!(error.to_string().contains("cannot review on this platform"), "{error}");
+        }
+        sandbox.cleanup();
+    }
+
     fn limits() -> bridge_protocol::messages::WorkBriefLimits {
         bridge_protocol::messages::WorkBriefLimits {
             max_wall_seconds: 60,
@@ -2878,6 +2948,7 @@ mod tests {
             &profile,
             workspace.path().to_str().expect("a utf-8 workspace path"),
             Some("claude-4.5-sonnet"),
+            None,
             None,
             None,
             None,
@@ -2940,6 +3011,7 @@ mod tests {
             &profile,
             workspace.path().to_str().expect("a utf-8 workspace path"),
             Some("cursor-fast"),
+            None,
             None,
             None,
             None,
