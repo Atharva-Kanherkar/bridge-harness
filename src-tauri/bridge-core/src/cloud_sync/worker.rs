@@ -15,8 +15,13 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-/// Between passes while syncing. Other devices' changes arrive within this.
+/// Between passes while syncing, and while held on the managed notice: other
+/// devices' changes, and the managing organization's policy, arrive within
+/// this.
 const STEADY: Duration = Duration::from_secs(5 * 60);
+/// Notes poll their owners' change feeds between full passes: one small
+/// request per space when nothing moved.
+const NOTES_POLL: Duration = Duration::from_secs(15);
 /// Nothing to do (signed out, nothing on, or sign-in refused): a wake from
 /// the account or a switch is what starts the next pass.
 const IDLE: Duration = Duration::from_secs(60 * 60);
@@ -135,7 +140,7 @@ impl SyncRuntime {
         let deadline = Instant::now() + timeout;
         let mut signal = self.signal();
         // Waiting on the person: a sign-in, or reading the managed notice.
-        let blocked = matches!(signal.last, Some(Err(PassError::SignInAgain | PassError::DeviceRevoked) | Ok(Outcome::Held)));
+        let blocked = matches!(signal.last, Some(Err(PassError::SignInAgain | PassError::DeviceRevoked) | Ok(Outcome::Held { .. })));
         while !(signal.woken || (signal.local_change && !blocked)) {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -152,8 +157,11 @@ impl SyncRuntime {
         let signal = self.signal();
         match &signal.last {
             None => FIRST_PASS,
-            Some(Ok(Outcome::Synced { .. })) => STEADY,
-            Some(Ok(Outcome::Idle(_) | Outcome::Held)) => IDLE,
+            // A held pass syncs no records but still reads the managing
+            // organization's policy, telemetry level included, and the
+            // person may leave the notice unread for days.
+            Some(Ok(Outcome::Synced { .. } | Outcome::Held { .. })) => STEADY,
+            Some(Ok(Outcome::Idle(_))) => IDLE,
             Some(Err(error)) if error.transient() => engine::backoff(signal.failures.saturating_sub(1), FAILURE_BASE, FAILURE_CAP, engine::jitter()),
             Some(Err(_)) => IDLE,
         }
@@ -220,6 +228,7 @@ pub fn start_cloud_sync(core: Arc<BridgeCore>) {
 pub(crate) fn builtin_collections() -> Vec<Arc<dyn Collection>> {
     vec![
         Arc::new(super::memory::Memory::default()),
+        Arc::new(super::notes::NotesCollection),
         Arc::new(super::settings::Settings::default()),
         Arc::new(super::taste_rules::TasteRules::default()),
         Arc::new(super::workflows::Workflows::default()),
@@ -232,6 +241,7 @@ pub(crate) fn start_with(core: Arc<BridgeCore>, config: ConfigSource, auth: Arc<
     if core.sync.started.swap(true, Ordering::SeqCst) {
         return;
     }
+    let (notes_core, notes_config, notes_auth) = (core.clone(), config.clone(), auth.clone());
     let spawned = std::thread::Builder::new().name("bridge-cloud-sync".into()).spawn(move || loop {
         let wait = core.sync.next_wait();
         core.sync.wait(wait);
@@ -244,6 +254,23 @@ pub(crate) fn start_with(core: Arc<BridgeCore>, config: ConfigSource, auth: Arc<
     if spawned.is_err() {
         eprintln!("bridge cloud sync: could not start its worker thread");
     }
+    let notes = std::thread::Builder::new().name("bridge-notes-sync".into()).spawn(move || loop {
+        std::thread::sleep(NOTES_POLL);
+        if notes_core.is_retired() {
+            return;
+        }
+        let _exclusive = notes_core.sync.exclusive();
+        let collections = notes_core.sync.collections();
+        match engine::notes_pass(&notes_core, notes_config().as_ref(), notes_auth.as_ref(), &collections) {
+            Ok(true) => super::announce(&notes_core),
+            Ok(false) => {}
+            // The next full pass records it for the Notes switch.
+            Err(error) => eprintln!("bridge notes sync: {}", error.message()),
+        }
+    });
+    if notes.is_err() {
+        eprintln!("bridge cloud sync: could not start the notes thread");
+    }
 }
 
 /// One pass, recorded for status, with a refetch hint when anything moved.
@@ -253,6 +280,7 @@ pub(crate) fn run_once(core: &BridgeCore, config: Option<&Config>, auth: &dyn Au
     let _exclusive = core.sync.exclusive();
     let collections = core.sync.collections();
     let before = core.sync.state();
+    let was_held = matches!(core.sync.signal().last, Some(Ok(Outcome::Held { .. })));
     core.sync.signal().syncing = true;
     let result = engine::run(core, config, auth, &collections, Utc::now());
     {
@@ -265,10 +293,56 @@ pub(crate) fn run_once(core: &BridgeCore, config: Option<&Config>, auth: &dyn Au
         signal.last = Some(result.clone());
         signal.passes += 1;
     }
-    // A held pass has a notice for the Account page to show.
-    let moved = matches!(result, Ok(Outcome::Synced { changed: true } | Outcome::Held)) || core.sync.state() != before;
+    // The first held pass has a notice for the Account page to show; a later
+    // one only what it changed, so an open page does not read every pass.
+    let moved = match result {
+        Ok(Outcome::Synced { changed }) => changed,
+        Ok(Outcome::Held { changed }) => changed || !was_held,
+        _ => false,
+    } || core.sync.state() != before;
     if moved {
         super::announce(core);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::engine::Idle;
+    use super::*;
+
+    fn wait_after(last: Option<Result<Outcome, PassError>>) -> Duration {
+        let runtime = SyncRuntime::default();
+        runtime.signal().last = last;
+        runtime.next_wait()
+    }
+
+    #[test]
+    fn a_held_pass_checks_again_in_five_minutes() {
+        assert_eq!(wait_after(None), FIRST_PASS);
+        assert_eq!(wait_after(Some(Ok(Outcome::Synced { changed: false }))), STEADY);
+        // A held pass still reads the organization's policy, and a person
+        // may leave the notice unread for days.
+        assert_eq!(wait_after(Some(Ok(Outcome::Held { changed: false }))), STEADY);
+        for idle in [Idle::NoAddress, Idle::SignedOut, Idle::NothingOn] {
+            assert_eq!(wait_after(Some(Ok(Outcome::Idle(idle)))), IDLE, "{idle:?}");
+        }
+        assert_eq!(wait_after(Some(Err(PassError::SignInAgain))), IDLE);
+    }
+
+    #[test]
+    fn a_wake_gets_through_a_held_wait_and_a_local_change_does_not() {
+        let scratch = tempfile::tempdir().unwrap();
+        let core = BridgeCore::for_tests(scratch.path());
+        core.sync.signal().last = Some(Ok(Outcome::Held { changed: false }));
+        notify_local_change(&core);
+        let started = Instant::now();
+        core.sync.wait(Duration::from_millis(50));
+        assert!(started.elapsed() >= Duration::from_millis(50), "nothing syncs before the notice is read");
+
+        wake(&core);
+        let started = Instant::now();
+        core.sync.wait(Duration::from_secs(30));
+        assert!(started.elapsed() < Duration::from_secs(10), "a wake ends a held wait: {:?}", started.elapsed());
+    }
 }

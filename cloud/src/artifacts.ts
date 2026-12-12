@@ -1,0 +1,714 @@
+import { newArtifactId, ARTIFACT_ID } from "./artifact-ids";
+import { iso, sha256Hex } from "./bytes";
+import type { AuditAction } from "./audit";
+import { newAuditId, ownerAccess } from "./directory";
+import type { Env } from "./env";
+import { badRequest, HttpError, json, notFound } from "./http";
+import {
+  atLeast,
+  getCloudPage,
+  grantRole,
+  highest,
+  inheritedRole,
+  primary,
+  type PageRole,
+} from "./page-access";
+import { ACTOR, parsePageId } from "./pages";
+import { ROOM_LIMITS, type RemovedVersion, type VersionRow } from "./page-room";
+import type { Context } from "./routes";
+import { queryInt, readBody, readJson, strictObject, strictQuery } from "./validate";
+
+/**
+ * Published artifacts and their versions (A2). A version is a deterministic
+ * JSON bundle the Mac builds (`notes/publish.rs`), stored immutably in R2 under
+ * the artifact's own prefix and listed in the page's `PageRoom`. D1 holds the
+ * pointer (`current_version`) and the bookkeeping. Design in
+ * `docs/artifacts.md` (D3) and issue #1458.
+ */
+
+export const VERSION_LIMITS = {
+  maxBundleBytes: 10 * 1024 * 1024,
+  maxTitleChars: 120,
+  maxSummaryChars: 200,
+  maxNameChars: 120,
+  maxListLimit: 200,
+  /** `share_latest` publishes at most once a minute per artifact. */
+  autoPublishIntervalMs: 60_000,
+} as const;
+
+const HASH = /^[0-9a-f]{64}$/;
+
+export interface ArtifactRow {
+  id: string;
+  page_id: string;
+  owner_id: string;
+  org_id: string | null;
+  published_title: string;
+  published_summary: string;
+  current_version: string | null;
+  current_version_room_seq: number;
+  pinned_version: string | null;
+  og_image_hash: string | null;
+  share_latest: number;
+  allow_viewer_history: number;
+  allow_viewer_shared_storage: number;
+  public_link_role: string | null;
+  public_token_hash: string | null;
+  public_token_ciphertext: string | null;
+  grant_epoch: number;
+  takedown_at: string | null;
+  takedown_by: string | null;
+  takedown_reason: string | null;
+  last_published_at: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface ArtifactAccess {
+  artifact: ArtifactRow;
+  role: PageRole;
+  inherited: PageRole | null;
+  ownerKind: "person" | "team" | "org";
+}
+
+const artifactPrefix = (artifactId: string) => `artifacts/${artifactId}/`;
+const versionKey = (artifactId: string, hash: string) => `${artifactPrefix(artifactId)}versions/${hash}.json`;
+
+async function getArtifact(db: D1Database, artifactId: string): Promise<ArtifactRow | null> {
+  return db.prepare("SELECT * FROM artifacts WHERE id = ? AND deleted_at IS NULL").bind(artifactId).first<ArtifactRow>();
+}
+
+function parseArtifactId(raw: string | undefined): string {
+  let id: string;
+  try {
+    id = decodeURIComponent(raw ?? "");
+  } catch {
+    throw notFound();
+  }
+  if (!ARTIFACT_ID.test(id)) throw notFound();
+  return id;
+}
+
+/**
+ * The caller's role on an artifact, or a 404 identical for a missing
+ * artifact and one the caller may not see.
+ */
+async function artifactAccess(env: Env, personId: string, artifactId: string, needed: PageRole): Promise<ArtifactAccess> {
+  const db = primary(env);
+  const artifact = await getArtifact(db, artifactId);
+  if (!artifact) throw notFound();
+  const owner = await ownerAccess(db, personId, artifact.owner_id);
+  const inherited = inheritedRole(owner);
+  const role = highest(inherited, await grantRole(db, artifactId, personId));
+  if (role === null || !atLeast(role, needed)) throw notFound();
+  const kind =
+    owner?.owner.kind ??
+    (await db.prepare("SELECT kind FROM owners WHERE id = ?").bind(artifact.owner_id).first<{ kind: "person" | "team" | "org" }>())
+      ?.kind ??
+    "person";
+  return { artifact, role, inherited, ownerKind: kind };
+}
+
+function room(env: Env, pageId: string) {
+  return env.PAGE_ROOM.get(env.PAGE_ROOM.idFromName(pageId));
+}
+
+function auditArtifact(
+  db: D1Database,
+  artifact: Pick<ArtifactRow, "id" | "org_id">,
+  action: AuditAction,
+  ctx: Context,
+  detail: Record<string, unknown>,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+       VALUES (?1, ?2, ?3, ?4, ?5, 'artifact', ?6, ?7, ?8)`,
+    )
+    .bind(newAuditId(), artifact.org_id, ctx.caller.personId, ctx.deviceId, action, artifact.id, JSON.stringify(detail), iso(ctx.now));
+}
+
+// ---------------------------------------------------------------- views
+
+function pagesOrigin(env: Env): string {
+  return env.PAGES_ORIGIN ?? "https://bridge-pages.agentclash.dev";
+}
+
+async function artifactView(env: Env, access: ArtifactAccess): Promise<Record<string, unknown>> {
+  const { artifact, role, inherited, ownerKind } = access;
+  const db = primary(env);
+  const canShare = role === "owner";
+  const grants = await db
+    .prepare("SELECT principal_kind, principal_id, role, granted_at FROM artifact_grants WHERE artifact_id = ? ORDER BY granted_at")
+    .bind(artifact.id)
+    .all<{ principal_kind: string; principal_id: string; role: string; granted_at: string }>();
+  const visibility = artifact.public_link_role
+    ? "public"
+    : ownerKind === "org" || grants.results.some((grant) => grant.principal_kind === "organization")
+      ? "organization"
+      : ownerKind === "team" || grants.results.length > 0
+        ? "shared"
+        : "private";
+  return {
+    id: artifact.id,
+    page_id: artifact.page_id,
+    owner_id: artifact.owner_id,
+    owner_kind: ownerKind,
+    org_id: artifact.org_id,
+    title: artifact.published_title,
+    summary: artifact.published_summary,
+    visibility,
+    grants: canShare
+      ? grants.results.map((grant) => ({ ...grant, display_name: grant.principal_id }))
+      : [],
+    pending_invites: [],
+    inherited_role: inherited,
+    public_link_role: artifact.public_link_role,
+    links: {
+      web_url: `${pagesOrigin(env)}/a/${artifact.id}`,
+      app_url: `bridge://a/${artifact.id}`,
+      public_url: null,
+      embed_url: null,
+    },
+    current_version: artifact.current_version,
+    current_version_room_seq: artifact.current_version_room_seq,
+    pinned_version: artifact.pinned_version,
+    share_latest: artifact.share_latest === 1,
+    allow_viewer_history: artifact.allow_viewer_history === 1,
+    allow_viewer_shared_storage: artifact.allow_viewer_shared_storage === 1,
+    grant_epoch: artifact.grant_epoch,
+    takedown: artifact.takedown_at
+      ? { at: artifact.takedown_at, by: artifact.takedown_by ?? "", reason: artifact.takedown_reason ?? "" }
+      : null,
+    last_published_at: artifact.last_published_at,
+    created_at: artifact.created_at,
+    updated_at: artifact.updated_at,
+    viewer_role: role,
+  };
+}
+
+function versionView(version: VersionRow, artifact: ArtifactRow): Record<string, unknown> {
+  return {
+    hash: version.hash,
+    room_seq: version.room_seq,
+    size_bytes: version.size_bytes,
+    og_image_hash: version.og_image_hash,
+    name: version.name,
+    author_person_id: version.author_person_id,
+    actor: version.actor,
+    created_at: version.created_at,
+    is_current: artifact.current_version === version.hash,
+    is_pinned: artifact.pinned_version === version.hash,
+  };
+}
+
+async function reread(env: Env, ctx: Context, artifactId: string): Promise<ArtifactAccess> {
+  return artifactAccess(env, ctx.caller.personId, artifactId, "viewer");
+}
+
+// ---------------------------------------------------------------- bookkeeping
+
+/** D1 statements that release removed versions: image refs, bundle bytes, and delayed R2 cleanup. */
+function releaseStatements(db: D1Database, artifact: ArtifactRow, removed: RemovedVersion[], now: number): D1PreparedStatement[] {
+  const at = iso(now);
+  const statements: D1PreparedStatement[] = [];
+  for (const version of removed) {
+    for (const sha of version.images) {
+      // Each row takes exactly one of the two: the last reference goes, any other drops by one.
+      statements.push(
+        db.prepare("DELETE FROM artifact_assets WHERE artifact_id = ? AND sha256 = ? AND ref_count = 1").bind(artifact.id, sha),
+        db
+          .prepare("UPDATE artifact_assets SET ref_count = ref_count - 1 WHERE artifact_id = ? AND sha256 = ?")
+          .bind(artifact.id, sha),
+      );
+    }
+    statements.push(
+      db
+        .prepare("UPDATE owner_usage SET bundle_bytes = max(0, bundle_bytes - ?2), updated_at = ?3 WHERE owner_id = ?1")
+        .bind(artifact.owner_id, version.size_bytes, at),
+      db
+        .prepare(
+          `INSERT INTO r2_gc_queue (r2_key, owner_id, kind, size_bytes, not_before_at, created_at)
+           VALUES (?1, ?2, 'version', ?3, ?4, ?5) ON CONFLICT (r2_key) DO NOTHING`,
+        )
+        .bind(version.r2_key, artifact.owner_id, version.size_bytes, iso(now + ROOM_LIMITS.versionGraceMs), at),
+    );
+  }
+  return statements;
+}
+
+// ---------------------------------------------------------------- handlers
+
+/** POST /v1/pages/:page_id/artifact: the page's artifact, made on first call. Editors only. */
+export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
+  const pageId = parsePageId(ctx.params[0]);
+  const db = primary(ctx.env);
+  const page = await getCloudPage(db, pageId);
+  if (!page) throw notFound();
+  const existing = await db.prepare("SELECT id FROM artifacts WHERE page_id = ? AND deleted_at IS NULL").bind(pageId).first<{ id: string }>();
+  if (existing) {
+    const access = await artifactAccess(ctx.env, ctx.caller.personId, existing.id, "editor");
+    return json(200, { artifact: await artifactView(ctx.env, access) });
+  }
+  const owner = await ownerAccess(db, ctx.caller.personId, page.owner_id);
+  if (!atLeast(inheritedRole(owner), "editor")) throw notFound();
+  const id = newArtifactId();
+  const at = iso(ctx.now);
+  const created = { id, org_id: page.org_id };
+  // The unique live-per-page index settles a race: the loser's insert is skipped.
+  const results = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO artifacts (id, page_id, owner_id, org_id, created_by, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6) ON CONFLICT DO NOTHING`,
+      )
+      .bind(id, pageId, page.owner_id, page.org_id, ctx.caller.personId, at),
+    db
+      .prepare(
+        `INSERT INTO owner_usage (owner_id, artifact_count, updated_at)
+         SELECT ?1, 1, ?2 WHERE EXISTS (SELECT 1 FROM artifacts WHERE id = ?3)
+         ON CONFLICT (owner_id) DO UPDATE SET artifact_count = artifact_count + 1, updated_at = ?2`,
+      )
+      .bind(page.owner_id, at, id),
+    db
+      .prepare(
+        `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+         SELECT ?1, ?2, ?3, ?4, 'artifact.create', 'artifact', ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM artifacts WHERE id = ?5)`,
+      )
+      .bind(newAuditId(), created.org_id, ctx.caller.personId, ctx.deviceId, id, JSON.stringify({ page_id: pageId }), at),
+  ]);
+  const winner = (results[0]?.meta.changes ?? 0) > 0
+    ? id
+    : (await db.prepare("SELECT id FROM artifacts WHERE page_id = ? AND deleted_at IS NULL").bind(pageId).first<{ id: string }>())?.id;
+  if (!winner) throw notFound();
+  const access = await artifactAccess(ctx.env, ctx.caller.personId, winner, "editor");
+  return json(winner === id ? 201 : 200, { artifact: await artifactView(ctx.env, access) });
+}
+
+/** GET /v1/pages/:id/artifact: the page's live artifact, for an install that did not publish it. 404 when none. */
+export async function pageArtifactHandler(ctx: Context): Promise<Response> {
+  const pageId = parsePageId(ctx.params[0]);
+  const existing = await primary(ctx.env)
+    .prepare("SELECT id FROM artifacts WHERE page_id = ? AND deleted_at IS NULL")
+    .bind(pageId)
+    .first<{ id: string }>();
+  if (!existing) throw notFound();
+  const access = await artifactAccess(ctx.env, ctx.caller.personId, existing.id, "viewer");
+  return json(200, { artifact: await artifactView(ctx.env, access) });
+}
+
+/** GET /v1/artifacts/:id */
+export async function getArtifactHandler(ctx: Context): Promise<Response> {
+  const access = await artifactAccess(ctx.env, ctx.caller.personId, parseArtifactId(ctx.params[0]), "viewer");
+  return json(200, { artifact: await artifactView(ctx.env, access) });
+}
+
+/** PATCH /v1/artifacts/:id: the owner's publishing settings. Sharing itself is A3. */
+export async function patchArtifactHandler(ctx: Context): Promise<Response> {
+  const artifactId = parseArtifactId(ctx.params[0]);
+  const body = strictObject(await readJson(ctx.request), ["share_latest"], "body");
+  if (typeof body.share_latest !== "boolean") throw badRequest("body.share_latest: expected a boolean");
+  await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  const updated = await primary(ctx.env)
+    .prepare("UPDATE artifacts SET share_latest = ?2, updated_at = ?3 WHERE id = ?1 AND deleted_at IS NULL")
+    .bind(artifactId, body.share_latest ? 1 : 0, iso(ctx.now))
+    .run();
+  if ((updated.meta.changes ?? 0) === 0) throw notFound();
+  return json(200, { artifact: await artifactView(ctx.env, await reread(ctx.env, ctx, artifactId)) });
+}
+
+/** POST /v1/artifacts/:id/unpublish: take the link down; versions stay for the owner. */
+export async function unpublishArtifactHandler(ctx: Context): Promise<Response> {
+  const artifactId = parseArtifactId(ctx.params[0]);
+  const { artifact } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  const db = primary(ctx.env);
+  const at = iso(ctx.now);
+  const [updated] = await db.batch([
+    db
+      .prepare(
+        `UPDATE artifacts SET current_version = NULL, pinned_version = NULL, share_latest = 0,
+           grant_epoch = grant_epoch + 1, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL`,
+      )
+      .bind(artifactId, at),
+    db
+      .prepare(
+        `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+         SELECT ?1, ?2, ?3, ?4, 'artifact.unpublish', 'artifact', ?5, ?6, ?7 WHERE changes() > 0`,
+      )
+      .bind(newAuditId(), artifact.org_id, ctx.caller.personId, ctx.deviceId, artifact.id, JSON.stringify({ before: artifact.current_version }), at),
+  ]);
+  if ((updated?.meta.changes ?? 0) === 0) throw notFound();
+  return json(200, { artifact: await artifactView(ctx.env, await reread(ctx.env, ctx, artifactId)) });
+}
+
+/** DELETE /v1/artifacts/:id: soft delete and release this artifact's recorded versions from its room. */
+export async function deleteArtifactHandler(ctx: Context): Promise<Response> {
+  const artifactId = parseArtifactId(ctx.params[0]);
+  const { artifact } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  const db = primary(ctx.env);
+  const at = iso(ctx.now);
+  const auditId = newAuditId();
+  const [deleted] = await db.batch([
+    db
+      .prepare("UPDATE artifacts SET deleted_at = ?2, grant_epoch = grant_epoch + 1, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL")
+      .bind(artifactId, at),
+    db
+      .prepare(
+        `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+         SELECT ?1, ?2, ?3, ?4, 'artifact.delete', 'artifact', ?5, ?6, ?7 WHERE changes() > 0`,
+      )
+      .bind(auditId, artifact.org_id, ctx.caller.personId, ctx.deviceId, artifact.id, JSON.stringify({ page_id: artifact.page_id }), at),
+    db
+      .prepare(
+        `UPDATE owner_usage SET artifact_count = max(0, artifact_count - 1), updated_at = ?2
+         WHERE owner_id = ?1 AND EXISTS (SELECT 1 FROM audit_events WHERE id = ?3)`,
+      )
+      .bind(artifact.owner_id, at, auditId),
+  ]);
+  if ((deleted?.meta.changes ?? 0) === 0) throw notFound();
+  const removed = await room(ctx.env, artifact.page_id).clearVersions(artifact.owner_id, artifactPrefix(artifactId));
+  if (removed.length > 0) await db.batch(releaseStatements(db, artifact, removed, ctx.now));
+  return json(200, { ok: true });
+}
+
+/** Control characters become spaces, so they never reach a title, summary or name. */
+export function withoutControls(text: string): string {
+  let out = "";
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    out += code < 0x20 || code === 0x7f ? " " : char;
+  }
+  return out.trim();
+}
+
+function headerText(request: Request, name: string, max: number): string | null {
+  const raw = request.headers.get(name);
+  if (raw === null) return null;
+  let text: string;
+  try {
+    text = decodeURIComponent(raw);
+  } catch {
+    throw badRequest(`${name}: not percent-encoded UTF-8`);
+  }
+  text = withoutControls(text);
+  if ([...text].length > max) throw badRequest(`${name}: too long`);
+  return text;
+}
+
+/** The image hashes a bundle lists, checked for shape. */
+function bundleImages(bytes: Uint8Array): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes));
+  } catch {
+    throw badRequest("body: not a JSON bundle");
+  }
+  if (typeof parsed !== "object" || parsed === null || (parsed as { schema?: unknown }).schema !== 1) {
+    throw badRequest("body.schema: expected 1");
+  }
+  const images = (parsed as { images?: unknown }).images;
+  if (images === undefined) return [];
+  if (!Array.isArray(images)) throw badRequest("body.images: expected a list");
+  return images.map((image, index) => {
+    const sha = (image as { sha256?: unknown } | null)?.sha256;
+    if (typeof sha !== "string" || !HASH.test(sha)) throw badRequest(`body.images[${index}].sha256: invalid`);
+    return sha;
+  });
+}
+
+/** PUT /v1/artifacts/:id/versions/:hash: upload a bundle. Idempotent per hash. */
+export async function putVersionHandler(ctx: Context): Promise<Response> {
+  const artifactId = parseArtifactId(ctx.params[0]);
+  const hash = ctx.params[1] ?? "";
+  if (!HASH.test(hash)) throw notFound();
+  const access = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "editor");
+  const { artifact } = access;
+  if (artifact.takedown_at) throw new HttpError(403, "takedown_active");
+  const rawRoomSeq = ctx.request.headers.get("x-bridge-room-seq") ?? "0";
+  const roomSeq = /^\d+$/.test(rawRoomSeq) ? Number(rawRoomSeq) : Number.NaN;
+  if (!Number.isSafeInteger(roomSeq) || roomSeq < 0) throw badRequest("x-bridge-room-seq: invalid");
+  const actor = ctx.request.headers.get("x-bridge-actor") ?? "person";
+  if (!ACTOR.test(actor)) throw badRequest("x-bridge-actor: invalid");
+  const title = headerText(ctx.request, "x-bridge-title", VERSION_LIMITS.maxTitleChars) ?? "";
+  const summary = headerText(ctx.request, "x-bridge-summary", VERSION_LIMITS.maxSummaryChars) ?? "";
+  const name = headerText(ctx.request, "x-bridge-version-name", VERSION_LIMITS.maxNameChars) || null;
+  const bytes = await readBody(ctx.request, VERSION_LIMITS.maxBundleBytes);
+  if ((await sha256Hex(bytes)) !== hash) throw badRequest("body: does not hash to the version");
+  const images = [...new Set(bundleImages(bytes))];
+  const db = primary(ctx.env);
+  for (let offset = 0; offset < images.length; offset += 90) {
+    const slice = images.slice(offset, offset + 90);
+    const placeholders = slice.map((_, i) => `?${i + 2}`).join(", ");
+    const committed = await db
+      .prepare(`SELECT count(*) AS n FROM owner_assets WHERE owner_id = ?1 AND status = 'committed' AND sha256 IN (${placeholders})`)
+      .bind(artifact.owner_id, ...slice)
+      .first<{ n: number }>();
+    if ((committed?.n ?? 0) !== slice.length) throw new HttpError(409, "images_not_committed");
+  }
+  const prefix = artifactPrefix(artifactId);
+  const key = versionKey(artifactId, hash);
+  await ctx.env.PAGES_BUCKET.put(key, bytes, {
+    sha256: hash,
+    httpMetadata: { contentType: "application/json" },
+    customMetadata: { title, summary },
+  });
+  const recorded = await room(ctx.env, artifact.page_id).recordVersion(artifact.owner_id, prefix, {
+    hash,
+    roomSeq,
+    r2Key: key,
+    sizeBytes: bytes.byteLength,
+    name,
+    authorPersonId: ctx.caller.personId,
+    actor,
+    createdAt: iso(ctx.now),
+    images,
+  });
+  if (!recorded) throw notFound();
+  if (recorded.created) {
+    const at = iso(ctx.now);
+    await db.batch([
+      db.prepare("DELETE FROM r2_gc_queue WHERE r2_key = ?1").bind(key),
+      ...images.map((sha) =>
+        db
+          .prepare(
+            `INSERT INTO artifact_assets (artifact_id, sha256, owner_id, ref_count) VALUES (?1, ?2, ?3, 1)
+             ON CONFLICT (artifact_id, sha256) DO UPDATE SET ref_count = ref_count + 1`,
+          )
+          .bind(artifactId, sha, artifact.owner_id),
+      ),
+      db
+        .prepare(
+          `INSERT INTO owner_usage (owner_id, bundle_bytes, updated_at) VALUES (?1, ?2, ?3)
+           ON CONFLICT (owner_id) DO UPDATE SET bundle_bytes = bundle_bytes + ?2, updated_at = ?3`,
+        )
+        .bind(artifact.owner_id, bytes.byteLength, at),
+    ]);
+  }
+  return json(recorded.created ? 201 : 200, { created: recorded.created, version: versionView(recorded.version, artifact) });
+}
+
+/** GET /v1/artifacts/:id/versions */
+export async function listVersionsHandler(ctx: Context): Promise<Response> {
+  const artifactId = parseArtifactId(ctx.params[0]);
+  const query = strictQuery(ctx.url, ["cursor", "limit"]);
+  const limit = Math.max(1, Math.min(queryInt(query.get("limit"), 50, "limit"), VERSION_LIMITS.maxListLimit));
+  const cursor = query.get("cursor") ?? null;
+  if (cursor !== null && !/^[0-9TZ:.-]{24}\|[0-9a-f]{64}$/.test(cursor)) throw badRequest("cursor: invalid");
+  const { artifact, role } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "viewer");
+  const prefix = artifactPrefix(artifactId);
+  const history = atLeast(role, "editor") || artifact.allow_viewer_history === 1;
+  if (!history) {
+    if (cursor !== null || !artifact.current_version) return json(200, { versions: [], next_cursor: null });
+    const current = await room(ctx.env, artifact.page_id).getVersion(artifact.owner_id, prefix, artifact.current_version);
+    return json(200, { versions: current ? [versionView(current, artifact)] : [], next_cursor: null });
+  }
+  const listed = await room(ctx.env, artifact.page_id).listVersions(artifact.owner_id, prefix, limit, cursor);
+  return json(200, { versions: listed.versions.map((version) => versionView(version, artifact)), next_cursor: listed.next });
+}
+
+/** GET /v1/artifacts/:id/versions/:hash: a bundle's bytes, for restore and duplicate. */
+export async function getVersionHandler(ctx: Context): Promise<Response> {
+  const artifactId = parseArtifactId(ctx.params[0]);
+  const hash = ctx.params[1] ?? "";
+  if (!HASH.test(hash)) throw notFound();
+  const { artifact, role } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "viewer");
+  const history = atLeast(role, "editor") || artifact.allow_viewer_history === 1;
+  if (!history && hash !== artifact.current_version) throw notFound();
+  const version = await room(ctx.env, artifact.page_id).getVersion(artifact.owner_id, artifactPrefix(artifactId), hash);
+  if (!version) throw notFound();
+  const object = await ctx.env.PAGES_BUCKET.get(version.r2_key);
+  if (!object) throw notFound();
+  return new Response(object.body, {
+    status: 200,
+    headers: { "content-type": "application/json", "cache-control": "private, no-store", etag: `"${hash}"` },
+  });
+}
+
+/** PATCH /v1/artifacts/:id/versions/:hash: name or unname a version. */
+export async function nameVersionHandler(ctx: Context): Promise<Response> {
+  const artifactId = parseArtifactId(ctx.params[0]);
+  const hash = ctx.params[1] ?? "";
+  if (!HASH.test(hash)) throw notFound();
+  const body = strictObject(await readJson(ctx.request), ["name"], "body");
+  let name: string | null = null;
+  if (body.name !== null) {
+    if (typeof body.name !== "string") throw badRequest("body.name: expected a string or null");
+    name = withoutControls(body.name) || null;
+    if (name !== null && [...name].length > VERSION_LIMITS.maxNameChars) throw badRequest("body.name: too long");
+  }
+  const { artifact } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "editor");
+  const version = await room(ctx.env, artifact.page_id).nameVersion(artifact.owner_id, artifactPrefix(artifactId), hash, name);
+  if (!version) throw notFound();
+  return json(200, { version: versionView(version, artifact) });
+}
+
+/** DELETE /v1/artifacts/:id/versions/:hash: remove a historical version, for one that leaked something. */
+export async function deleteVersionHandler(ctx: Context): Promise<Response> {
+  const artifactId = parseArtifactId(ctx.params[0]);
+  const hash = ctx.params[1] ?? "";
+  if (!HASH.test(hash)) throw notFound();
+  const { artifact } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  if (hash === artifact.current_version || hash === artifact.pinned_version) throw new HttpError(409, "version_in_use");
+  const pageRoom = room(ctx.env, artifact.page_id);
+  const removed = await pageRoom.deleteVersion(artifact.owner_id, artifactPrefix(artifactId), hash);
+  if (!removed) throw notFound();
+  const db = primary(ctx.env);
+  // Viewer tickets minted before the delete stop working (A4); the epoch bump also invalidates racing publishes.
+  const bumped = await db
+    .prepare(
+      `UPDATE artifacts SET grant_epoch = grant_epoch + 1, updated_at = ?2
+       WHERE id = ?1 AND deleted_at IS NULL AND current_version IS NOT ?3 AND pinned_version IS NOT ?3`,
+    )
+    .bind(artifactId, iso(ctx.now), hash)
+    .run();
+  if ((bumped.meta.changes ?? 0) === 0) {
+    const live = await getArtifact(db, artifactId);
+    if (live) {
+      await pageRoom.restoreVersion(artifact.owner_id, removed.version, removed.images);
+      throw new HttpError(409, "version_in_use");
+    }
+    await db.batch(releaseStatements(db, artifact, [removed], ctx.now));
+    throw notFound();
+  }
+  await db.batch([
+    ...releaseStatements(db, artifact, [removed], ctx.now),
+    auditArtifact(db, artifact, "artifact.version_delete", ctx, { hash }),
+  ]);
+  // The `a:<artifact_id>` revocation purge goes through bridge-pages'
+  // PurgeQueue, which arrives with the web viewer (A4). Until then nothing
+  // caches a bundle, so there is nothing to purge.
+  return json(200, { ok: true });
+}
+
+type CurrentMode = "auto" | "manual" | "pin" | "unpin";
+
+/**
+ * POST /v1/artifacts/:id/current: point the link at a version.
+ *
+ * - `auto` (share latest) moves forward only: `base_room_seq` must be newer
+ *   than the current version's, at most once a minute, and never while pinned.
+ *   An older one answers `skipped_stale` and changes nothing.
+ * - `manual`, `pin` and `unpin` are compare-and-set on
+ *   `expected_current_version`; a concurrent publish answers 409.
+ */
+export async function setCurrentHandler(ctx: Context): Promise<Response> {
+  const artifactId = parseArtifactId(ctx.params[0]);
+  const body = strictObject(
+    await readJson(ctx.request),
+    ["hash", "mode", "base_room_seq", "expected_current_version", "restore"],
+    "body",
+  );
+  const mode = body.mode as CurrentMode;
+  if (!["auto", "manual", "pin", "unpin"].includes(String(mode))) throw badRequest("body.mode: invalid");
+  const hash = body.hash;
+  if (mode === "unpin") {
+    if (hash !== undefined && hash !== null) throw badRequest("body.hash: unexpected for unpin");
+  } else if (typeof hash !== "string" || !HASH.test(hash)) {
+    throw badRequest("body.hash: invalid");
+  }
+  const expected = body.expected_current_version ?? null;
+  if (expected !== null && (typeof expected !== "string" || !HASH.test(expected))) {
+    throw badRequest("body.expected_current_version: invalid");
+  }
+  if (body.restore !== undefined && typeof body.restore !== "boolean") {
+    throw badRequest("body.restore: expected a boolean");
+  }
+  const restore = body.restore === true;
+  const access = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "editor");
+  const { artifact } = access;
+  if (artifact.takedown_at) throw new HttpError(403, "takedown_active");
+  const db = primary(ctx.env);
+  const at = iso(ctx.now);
+  const prefix = artifactPrefix(artifactId);
+
+  if (mode === "unpin") {
+    const result = await db
+      .prepare(
+        `UPDATE artifacts SET pinned_version = NULL, updated_at = ?2
+         WHERE id = ?1 AND deleted_at IS NULL AND takedown_at IS NULL AND grant_epoch = ?4 AND current_version IS ?3`,
+      )
+      .bind(artifactId, at, expected, artifact.grant_epoch)
+      .run();
+    if (result.meta.changes === 0) throw new HttpError(409, "version_conflict");
+    return json(200, { status: "unpinned", artifact: await artifactView(ctx.env, await reread(ctx.env, ctx, artifactId)) });
+  }
+
+  const target = hash as string;
+  const version = await room(ctx.env, artifact.page_id).getVersion(artifact.owner_id, prefix, target);
+  if (!version) throw notFound();
+  if (mode === "auto") {
+    const base = body.base_room_seq;
+    if (typeof base !== "number" || !Number.isSafeInteger(base) || base < 0) throw badRequest("body.base_room_seq: invalid");
+    if (artifact.share_latest !== 1 || artifact.pinned_version !== null || base <= artifact.current_version_room_seq) {
+      return json(200, { status: "skipped_stale", artifact: await artifactView(ctx.env, access) });
+    }
+    if (target === artifact.current_version) {
+      return json(200, { status: "unchanged", artifact: await artifactView(ctx.env, access) });
+    }
+  } else if (mode === "manual" && target === artifact.current_version && expected === artifact.current_version && artifact.pinned_version === null) {
+    return json(200, { status: "unchanged", artifact: await artifactView(ctx.env, access) });
+  }
+  const object = await ctx.env.PAGES_BUCKET.head(version.r2_key);
+  if (!object) throw notFound();
+  const title = object.customMetadata?.title ?? artifact.published_title;
+  const summary = object.customMetadata?.summary ?? artifact.published_summary;
+
+  let statement: D1PreparedStatement;
+  if (mode === "auto") {
+    const base = body.base_room_seq as number;
+    const since = iso(ctx.now - VERSION_LIMITS.autoPublishIntervalMs);
+    statement = db
+      .prepare(
+        `UPDATE artifacts SET current_version = ?2, current_version_room_seq = ?3, published_title = ?4,
+           published_summary = ?5, last_published_at = ?6, updated_at = ?6
+         WHERE id = ?1 AND deleted_at IS NULL AND takedown_at IS NULL AND grant_epoch = ?8
+           AND share_latest = 1 AND pinned_version IS NULL AND current_version_room_seq < ?3
+           AND (last_published_at IS NULL OR last_published_at <= ?7)`,
+      )
+      .bind(artifactId, target, base, title, summary, at, since, artifact.grant_epoch);
+  } else {
+    statement = db
+      .prepare(
+        `UPDATE artifacts SET current_version = ?2, current_version_room_seq = ?3, published_title = ?4,
+           published_summary = ?5, last_published_at = ?6, updated_at = ?6, pinned_version = ?8
+         WHERE id = ?1 AND deleted_at IS NULL AND takedown_at IS NULL AND grant_epoch = ?9 AND current_version IS ?7`,
+      )
+      .bind(artifactId, target, version.room_seq, title, summary, at, expected, mode === "pin" ? target : null, artifact.grant_epoch);
+  }
+  const action: AuditAction = restore ? "artifact.version_restore" : "artifact.publish";
+  const [result] = await db.batch([
+    statement,
+    db
+      .prepare(
+        `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+         SELECT ?1, ?2, ?3, ?4, ?5, 'artifact', ?6, ?7, ?8 WHERE changes() > 0`,
+      )
+      .bind(
+        newAuditId(),
+        artifact.org_id,
+        ctx.caller.personId,
+        ctx.deviceId,
+        action,
+        artifactId,
+        JSON.stringify({ before: artifact.current_version, after: target, mode }),
+        at,
+      ),
+  ]);
+  if ((result?.meta.changes ?? 0) === 0) {
+    if (mode === "auto") {
+      return json(200, { status: "skipped_stale", artifact: await artifactView(ctx.env, await reread(ctx.env, ctx, artifactId)) });
+    }
+    throw new HttpError(409, "version_conflict");
+  }
+  const fresh = await reread(ctx.env, ctx, artifactId);
+  // Retention: keep the newest unnamed versions plus current, pinned and named ones.
+  const keep = [fresh.artifact.current_version, fresh.artifact.pinned_version].filter((h): h is string => h !== null);
+  const removed = await room(ctx.env, artifact.page_id).pruneVersions(artifact.owner_id, prefix, keep, ROOM_LIMITS.keepUnnamedVersions);
+  if (removed.length > 0) await db.batch(releaseStatements(db, fresh.artifact, removed, ctx.now));
+  return json(200, {
+    status: "published",
+    artifact: await artifactView(ctx.env, fresh),
+    version: versionView(version, fresh.artifact),
+  });
+}

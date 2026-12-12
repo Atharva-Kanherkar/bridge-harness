@@ -188,7 +188,13 @@ mod tests {
         impl Drop for Session {
             fn drop(&mut self) {
                 if let Some(pool) = self.0.upgrade() {
-                    assert!(pool.slot.try_lock().is_ok(), "provider shutdown must not hold the slot lock");
+                    // Another thread (the test's `take`) may hold the lock for a
+                    // moment; only a lock held by this thread never frees.
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while pool.slot.try_lock().is_err() {
+                        assert!(Instant::now() < deadline, "provider shutdown must not hold the slot lock");
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
                 }
             }
         }

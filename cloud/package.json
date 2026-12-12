@@ -10,7 +10,9 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "jose": "^6.2.18"
+    "aws4fetch": "^1.0.20",
+    "jose": "^6.2.18",
+    "yjs": "^13.6.33"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.0",

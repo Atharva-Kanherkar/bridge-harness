@@ -3,7 +3,6 @@ use std::io::BufRead;
 
 #[cfg(unix)]
 fn fake(mode: &str) -> (tempfile::TempDir, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("pi");
     let python = crate::binary::resolve("python3").expect("fake Pi needs python3");
@@ -79,7 +78,7 @@ for line in sys.stdin.buffer:
     emit({'type':'response','id':rid,'command':'WRONG' if MODE=='wrong-command' else typ,'success':typ!='reject' and not (MODE=='reject-prompt' and typ=='prompt'),'data':data,'error':'SECRET'})
     if MODE=='duplicates': emit({'type':'response','id':rid,'command':typ,'success':True,'data':{'wrong':'duplicate'}})
 "#;
-    std::fs::write(
+    crate::test_exec::write_executable(
         &path,
         format!(
             "#!{}\n{}",
@@ -88,7 +87,6 @@ for line in sys.stdin.buffer:
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     (directory, path)
 }
 fn request(cwd: &str) -> StartRequest<'_> {
@@ -456,6 +454,21 @@ fn catalog_and_execution_policy_fail_closed() {
 }
 
 #[test]
+fn an_incognito_chat_keeps_no_pi_session_and_an_ordinary_chat_does() {
+    let mut request = request("/tmp");
+    request.write_mode = Some(WriteMode::Full);
+    let ordinary_id = uuid::Uuid::new_v4().to_string();
+    request.session_id = Some(&ordinary_id);
+    let ordinary = launch_args(Path::new("/gate"), Path::new("/sessions"), request, None, false);
+    assert!(!ordinary.contains(&"--no-session".to_owned()));
+    let incognito_id = uuid::Uuid::new_v4().to_string();
+    crate::incognito::mark(&incognito_id);
+    request.session_id = Some(&incognito_id);
+    let incognito = launch_args(Path::new("/gate"), Path::new("/sessions"), request, None, false);
+    assert!(incognito.contains(&"--no-session".to_owned()));
+}
+
+#[test]
 #[ignore = "requires BRIDGE_PI_LIVE_BINARY pointing to an installed Pi 1.x; no provider call is made"]
 fn live_pi_rpc_proves_the_permission_gate_and_catalog_without_a_model_call() {
     let executable = std::env::var_os("BRIDGE_PI_LIVE_BINARY")
@@ -598,10 +611,8 @@ fn delayed_duplicate_completion_does_not_double_count_between_runs() {
 
 #[cfg(unix)]
 fn version_script(dir: &Path, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let path = dir.join("pi-launcher");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_exec::write_executable(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
     path
 }
 

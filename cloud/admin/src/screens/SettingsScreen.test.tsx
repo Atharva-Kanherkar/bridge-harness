@@ -54,7 +54,7 @@ describe("settings", () => {
     const fake = new FakeCloud().on("POST /v1/owners/own_org1/leave", refusal(409, "last_org_owner"));
     const reload = vi.fn(async () => {});
     await render(<SettingsScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={reload} />);
-    expect(document.body.textContent).toContain("make someone an Owner in People, then leave");
+    expect(document.body.textContent).toContain("make someone an Owner in Members, then leave");
     await click(byText("Leave Acme"));
     await click(inDialog("Leave organization"));
     expect(document.querySelector('[data-slot="dialog-popup"]')?.textContent).toContain("Make someone else an owner first.");

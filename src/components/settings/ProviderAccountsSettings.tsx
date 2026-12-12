@@ -13,7 +13,7 @@ import { ProviderLoginPane } from "../ProviderLoginPane";
 import { loginOutputFailed } from "../ProviderSignInDialog";
 import {
   ACCOUNT_PROVIDERS, accountIdFromLabel, folderError, suggestedFolder,
-  type AccountHarness, type ProviderAccount,
+  type AccountHarness, type AccountProvider, type ProviderAccount,
 } from "../../providerAccounts";
 import {
   Field, GhostButton, PrimaryButton, SettingsBlockRow, SettingsGroup, SettingsRow, StatusPill, Switch, TextButton,
@@ -36,23 +36,23 @@ export function sameSignInAs(row: LoginRow, rows: LoginRow[], signIns: SignIns):
 }
 
 /** Hand an account's key to wherever its agent keeps it. */
-async function saveAccountKey(harness: AccountHarness, account: string, key: string): Promise<void> {
-  const provider = ACCOUNT_PROVIDERS[harness];
+async function saveAccountKey(harness: string, provider: AccountProvider, account: string, key: string): Promise<void> {
   if (provider.signIn === "apiKey") {
     await bridgeApi.setAccountApiKey(harness, account, key);
-  } else if (provider.key && "opencodeProvider" in provider.key) {
+  } else if (provider.key?.opencodeProvider) {
     await bridgeApi.setOpenCodeProviderApiKey(provider.key.opencodeProvider, key, undefined, account);
   }
 }
 
-export function ProviderAccountsSettings({ harness, label, accounts, disabled, onChange }: {
-  harness: AccountHarness;
+export function ProviderAccountsSettings({ harness, label, accounts, providerOverride, disabled, onChange }: {
+  harness: string;
   label: string;
   accounts: ProviderAccount[];
+  providerOverride?: AccountProvider;
   disabled?: boolean;
   onChange: (next: ProviderAccount[]) => Promise<void>;
 }) {
-  const provider = ACCOUNT_PROVIDERS[harness];
+  const provider: AccountProvider = providerOverride ?? ACCOUNT_PROVIDERS[harness as AccountHarness];
   const [adding, setAdding] = useState(false);
   const [saving, setSaving] = useState(false);
   const [keyFor, setKeyFor] = useState<string | null>(null);
@@ -67,11 +67,10 @@ export function ProviderAccountsSettings({ harness, label, accounts, disabled, o
   // Which sign-in each row holds. A sign-in ends the same way whichever
   // account the browser picked, so without this two rows can hold one
   // subscription, or each other's, and nothing says so.
-  const readsSignIns = harness === "claude" || harness === "codex";
   const [signIns, setSignIns] = useState<SignIns>({ accounts: {} });
   const ticket = useRef(0);
   const readSignIns = useCallback(async () => {
-    if (!readsSignIns) return;
+    if (provider.signIn !== "cli") return;
     const mine = ++ticket.current;
     // Best effort: a failed read leaves the rows as they were before this.
     const view = await bridgeApi.getSharedCapabilities(harness).catch(() => undefined);
@@ -80,7 +79,7 @@ export function ProviderAccountsSettings({ harness, label, accounts, disabled, o
       own: view.signedInAs ?? undefined,
       accounts: Object.fromEntries(view.accounts.flatMap(account => account.signedInAs ? [[account.id, account.signedInAs]] : [])),
     });
-  }, [harness, readsSignIns]);
+  }, [harness, provider.signIn]);
   const accountKey = accounts.map(account => `${account.id}:${account.homePath ?? ""}:${account.shadowHomePath ?? ""}`).join("|");
   useEffect(() => {
     void readSignIns();
@@ -113,7 +112,7 @@ export function ProviderAccountsSettings({ harness, label, accounts, disabled, o
     setSaving(true);
     setError(null);
     try {
-      await saveAccountKey(harness, account.id, key);
+      await saveAccountKey(harness, provider, account.id, key);
       setSavedKey(account.id);
       return true;
     } catch (caught) {
@@ -138,7 +137,7 @@ export function ProviderAccountsSettings({ harness, label, accounts, disabled, o
       : <SettingsRow
           key={account.id}
           label={account.label}
-          description={describe(account, accountDescription(harness, account))}
+          description={describe(account, accountDescription(provider, account))}
           mono={!signIns.accounts[account.id]}
           saved={savedKey === account.id}
           control={<span className="flex items-center gap-1">
@@ -152,7 +151,7 @@ export function ProviderAccountsSettings({ harness, label, accounts, disabled, o
         />)}
     {error && <SettingsBlockRow><p role="alert" className="text-meta text-destructive">{error}</p></SettingsBlockRow>}
     {adding
-      ? <AddAccountForm harness={harness} label={label} accounts={accounts} disabled={busy}
+      ? <AddAccountForm harness={harness} provider={provider} label={label} accounts={accounts} disabled={busy}
           onCancel={() => setAdding(false)}
           onAdd={async (account, key) => {
             if (!(await save([...accounts, account]))) return;
@@ -233,8 +232,7 @@ function LoginVerdict({ row, ok, email, twin, disabled, onAgain, onDone }: {
   </div>;
 }
 
-function accountDescription(harness: AccountHarness, account: ProviderAccount): string {
-  const provider = ACCOUNT_PROVIDERS[harness];
+function accountDescription(provider: AccountProvider, account: ProviderAccount): string {
   if (provider.signIn === "apiKey") return "Signs in with its own API key";
   if (provider.sharedHome && account.shadowHomePath) {
     return `${account.shadowHomePath} · shares chats with ${account.homePath || "your main login"}`;
@@ -259,15 +257,15 @@ function KeyEntry({ label, help, disabled, onSave, onCancel }: {
   </SettingsBlockRow>;
 }
 
-function AddAccountForm({ harness, label, accounts, disabled, onAdd, onCancel }: {
-  harness: AccountHarness;
+function AddAccountForm({ harness, provider, label, accounts, disabled, onAdd, onCancel }: {
+  harness: string;
+  provider: AccountProvider;
   label: string;
   accounts: ProviderAccount[];
   disabled?: boolean;
   onAdd: (account: ProviderAccount, key: string) => Promise<void>;
   onCancel: () => void;
 }) {
-  const provider = ACCOUNT_PROVIDERS[harness];
   const usesFolder = provider.signIn !== "apiKey";
   const [name, setName] = useState("Personal");
   const id = accountIdFromLabel(name, harness, accounts.map(account => account.id));

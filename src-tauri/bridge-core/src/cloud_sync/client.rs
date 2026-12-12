@@ -7,6 +7,7 @@ use crate::cloud_sync::store::Device;
 use base64::Engine;
 use bridge_protocol::messages::AccountUser;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -338,6 +339,211 @@ impl Client {
             }
             Err(refusal) => Ok(Err(refusal)),
         }
+    }
+}
+
+// ---------------------------------------------------------------- notes pages (A1) and artifacts (A2)
+
+/// One Yjs update as `/v1/pages/:id/updates:push` takes it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct WireUpdate {
+    pub update_id: String,
+    /// Standard base64 of the Yjs v1 update.
+    pub bytes: String,
+    pub hlc: String,
+    pub actor: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct PagePushAnswer {
+    #[serde(default)]
+    pub results: Vec<PushedUpdate>,
+}
+
+/// Where one pushed update landed: a new seq, or the one it already had.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct PushedUpdate {
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct PulledUpdate {
+    pub seq: u64,
+    pub update_id: String,
+    pub bytes: String,
+    pub hlc: String,
+    #[serde(default)]
+    pub person_id: Option<String>,
+    pub actor: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct SnapshotAnswer {
+    pub sha256: String,
+    pub upto_seq: u64,
+    pub last_actor: String,
+    #[serde(default)]
+    pub last_person_id: Option<String>,
+    pub last_hlc: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct PagePullAnswer {
+    pub compacted: bool,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default)]
+    pub updates: Vec<PulledUpdate>,
+    #[serde(default)]
+    pub snapshot: Option<SnapshotAnswer>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct PageHead {
+    pub page_id: String,
+    pub head_seq: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct ChangesAnswer {
+    pub changes: Vec<PageHead>,
+    pub feed_seq: u64,
+    pub has_more: bool,
+    pub latest_feed_seq: u64,
+}
+
+/// What `:presign` answered: already there, or where to put the bytes.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct PresignAnswer {
+    pub status: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+}
+
+/// A downloaded image.
+#[derive(Debug, Clone)]
+pub(crate) struct AssetDownload {
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+impl Client {
+    pub fn page_push(&self, token: &str, device_id: &str, page_id: &str, owner_id: &str, updates: &[WireUpdate]) -> Result<PagePushAnswer, CallError> {
+        let url = format!("{}/v1/pages/{}/updates:push", self.base, path_segment(page_id)?);
+        let body = serde_json::json!({ "owner_id": owner_id, "updates": updates });
+        Self::parse(self.send(self.http.post(url).json(&body), token, device_id)?)
+    }
+
+    pub fn page_pull(&self, token: &str, device_id: &str, page_id: &str, after: u64) -> Result<PagePullAnswer, CallError> {
+        let url = format!("{}/v1/pages/{}/updates?after={after}&limit=200", self.base, path_segment(page_id)?);
+        Self::parse(self.send(self.http.get(url), token, device_id)?)
+    }
+
+    pub fn page_state(&self, token: &str, device_id: &str, page_id: &str, sha256: &str) -> Result<Vec<u8>, CallError> {
+        let url = format!("{}/v1/pages/{}/state/{}", self.base, path_segment(page_id)?, path_segment(sha256)?);
+        let response = self.send(self.http.get(url), token, device_id)?;
+        response.bytes().map(|bytes| bytes.to_vec()).map_err(|_| CallError::Unreachable)
+    }
+
+    pub fn page_changes(&self, token: &str, device_id: &str, owner_id: &str, after: u64) -> Result<ChangesAnswer, CallError> {
+        let url = format!("{}/v1/owners/{}/pages/changes?after={after}&limit=200", self.base, path_segment(owner_id)?);
+        Self::parse(self.send(self.http.get(url), token, device_id)?)
+    }
+
+    pub fn asset_presign(&self, token: &str, device_id: &str, page_id: &str, sha256: &str, mime: &str, size: u64) -> Result<PresignAnswer, CallError> {
+        let url = format!("{}/v1/pages/{}/assets:presign", self.base, path_segment(page_id)?);
+        let body = serde_json::json!({ "sha256": sha256, "mime": mime, "size_bytes": size });
+        Self::parse(self.send(self.http.post(url).json(&body), token, device_id)?)
+    }
+
+    pub fn asset_commit(&self, token: &str, device_id: &str, page_id: &str, sha256: &str) -> Result<(), CallError> {
+        let url = format!("{}/v1/pages/{}/assets:commit", self.base, path_segment(page_id)?);
+        self.send(self.http.post(url).json(&serde_json::json!({ "sha256": sha256 })), token, device_id).map(drop)
+    }
+
+    /// An image by its full SHA-256 or the 16-hex prefix a page names it by.
+    pub fn asset_get(&self, token: &str, device_id: &str, page_id: &str, hash: &str) -> Result<AssetDownload, CallError> {
+        let url = format!("{}/v1/pages/{}/assets/{}", self.base, path_segment(page_id)?, path_segment(hash)?);
+        let response = self.send(self.http.get(url), token, device_id)?;
+        let mime = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .map(|value| value.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let bytes = response.bytes().map_err(|_| CallError::Unreachable)?.to_vec();
+        Ok(AssetDownload { mime, bytes })
+    }
+
+    /// PUT to a presigned R2 URL. No token: the signature is the credential.
+    /// Only `https://*.r2.cloudflarestorage.com` is accepted, so a bad answer
+    /// cannot send this Mac's bytes elsewhere.
+    pub fn upload_presigned(&self, url: &str, headers: &BTreeMap<String, String>, bytes: Vec<u8>) -> Result<(), CallError> {
+        let parsed = reqwest::Url::parse(url).map_err(|_| CallError::Malformed)?;
+        let host = parsed.host_str().unwrap_or_default();
+        if parsed.scheme() != "https" || !host.ends_with(".r2.cloudflarestorage.com") {
+            return Err(CallError::Malformed);
+        }
+        let mut request = self.http.put(parsed).body(bytes);
+        for (name, value) in headers {
+            if name.eq_ignore_ascii_case("content-length") {
+                continue;
+            }
+            request = request.header(name.as_str(), value.as_str());
+        }
+        let response = request.send().map_err(|_| CallError::Unreachable)?;
+        match response.status().as_u16() {
+            // 412: an earlier try already put these exact bytes.
+            200..=299 | 412 => Ok(()),
+            status @ (429 | 500..=599) => Err(CallError::Server(status)),
+            status => Err(CallError::Rejected(status)),
+        }
+    }
+
+    /// A raw body to `path`, with extra headers; refusals carry their code.
+    pub fn bytes_call(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        token: &str,
+        device_id: &str,
+        headers: &[(&str, String)],
+        body: Vec<u8>,
+    ) -> Result<Result<serde_json::Value, Refusal>, CallError> {
+        let mut request = self
+            .http
+            .request(method, format!("{}{path}", self.base))
+            .bearer_auth(token)
+            .header("x-bridge-device", device_id)
+            .header("content-type", "application/json")
+            .body(body);
+        for (name, value) in headers {
+            request = request.header(*name, value.as_str());
+        }
+        let response = request.send().map_err(|_| CallError::Unreachable)?;
+        let status = response.status().as_u16();
+        match status {
+            200..=299 => response.json().map(Ok).map_err(|_| CallError::Malformed),
+            401 => Err(unauthorized(response)),
+            _ => {
+                let code = response
+                    .json::<serde_json::Value>()
+                    .ok()
+                    .and_then(|body| body.get("error")?.as_str().map(str::to_owned))
+                    .filter(|code| code.len() <= 64 && code.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_'))
+                    .unwrap_or_default();
+                Ok(Err(Refusal { status, code }))
+            }
+        }
+    }
+
+    /// A raw GET whose body is returned as bytes (a version bundle).
+    pub fn get_bytes(&self, path: &str, token: &str, device_id: &str) -> Result<Vec<u8>, CallError> {
+        let response = self.send(self.http.get(format!("{}{path}", self.base)), token, device_id)?;
+        response.bytes().map(|bytes| bytes.to_vec()).map_err(|_| CallError::Unreachable)
     }
 }
 

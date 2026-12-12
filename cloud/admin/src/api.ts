@@ -38,8 +38,345 @@ export interface Owner {
 }
 
 export interface Me {
-  person: { id: string; email: string | null; name: string | null };
+  /** `managed_org_id`: the organization that manages this person, if any. */
+  person: { id: string; email: string | null; name: string | null; managed_org_id?: string | null };
   owners: Owner[];
+}
+
+/** What the caller may read of an organization's agent telemetry (#1428). */
+export interface TelemetryAccess {
+  scope: "org" | { teams: string[] } | "self";
+  content: boolean;
+  totals: Policy["telemetry_member_visibility"];
+  self_id: string;
+  /** The organization's capture level. */
+  level: TelemetryLevel;
+}
+
+/** What the Overview ranks and draws by (#1429). */
+export type BoardMetric = "sessions" | "tokens" | "billed" | "api_equivalent";
+
+export interface BoardFigures {
+  sessions: number;
+  tokens: number | null;
+  /** API-key turns: reported cost, else the list-price estimate. */
+  billed_microusd: number;
+  /** Subscription turns at list price. Not billed. */
+  api_equivalent_microusd: number | null;
+}
+
+export type HeatMetric = "sessions" | "active_minutes" | "tokens";
+
+export interface HeatCell {
+  /** Monday is 0. */
+  weekday: number;
+  hour: number;
+  sessions: number;
+  active_minutes: number;
+  tokens: number | null;
+  top?: Record<HeatMetric, { person_id: string; value: number }[]>;
+}
+
+/** `GET .../telemetry/overview`: the Overview screen's numbers. Who-fields are null for members. */
+export interface Board {
+  from: string;
+  to: string;
+  tz: string;
+  level: TelemetryLevel;
+  totals: UsageTotals;
+  by_harness: (UsageTotals & { harness: string | null })[];
+  people_reporting: number;
+  kpis: BoardFigures & { active_people: number; unpriced_turns: number };
+  trend: (BoardFigures & { day: string; harness: string | null })[];
+  heatmap: { tz: string; cells: HeatCell[] };
+  pressure: {
+    people: { person_id: string; harness: string | null; peak_7d: number | null; five_hour_hits: number }[];
+    not_measured: (string | null)[];
+  } | null;
+  coverage: {
+    managed: number;
+    signed_in: number;
+    reporting: number;
+    never_reported: number;
+    people: { person_id: string; signed_in: boolean; reporting: boolean; ever_reported: boolean }[];
+  } | null;
+  top: {
+    people: Record<BoardMetric, { person_id: string; value: number }[]>;
+    teams: Record<BoardMetric, { team_id: string; value: number }[]>;
+    repositories: Record<BoardMetric, { repo: string | null; value: number }[]>;
+    models: Record<BoardMetric, { model: string | null; value: number }[]>;
+  } | null;
+  names: { people: Record<string, { name: string | null; email: string | null }>; teams: Record<string, string> };
+}
+
+export interface BoardQuery {
+  from: string;
+  to: string;
+  team?: string;
+  harness?: string;
+  tz?: string;
+}
+
+export type TokenField = "uncached_input" | "cache_read" | "cache_write" | "output" | "reasoning";
+
+/** Sums over a range. A count is 0 when nothing happened; a sum nobody reported is null. */
+export interface UsageTotals {
+  sessions: number;
+  turns: number;
+  tokens: Record<TokenField, number | null>;
+  cost: { reported_microusd: number | null; estimated_microusd: number | null };
+  unpriced_turns: number;
+  active_minutes: number;
+}
+
+export interface PlanReading {
+  harness: string | null;
+  account_id?: string | null;
+  account_label?: string | null;
+  account_email?: string | null;
+  window: string;
+  used_percent: number | null;
+  resets_at: string | null;
+  plan: string | null;
+  at: string;
+}
+
+export interface AccountUsageRow extends UsageTotals {
+  harness: string | null;
+  account_id: string | null;
+  account_label: string | null;
+  account_email: string | null;
+}
+
+/** Figures the person page shows (#1430). A cost nobody priced is null; billed and API-equivalent are never added. */
+export interface PersonFigures {
+  /** Sessions that called a model. */
+  sessions: number;
+  turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  active_minutes: number;
+}
+
+export interface ToolUsage {
+  kind: string | null;
+  server: string | null;
+  name: string | null;
+  calls: number;
+  failures: number;
+  outcomes: number;
+  mean_duration_ms: number | null;
+}
+
+export interface HarnessPressure {
+  harness: string | null;
+  measured: boolean;
+  daily: { day: string; peak_7d: number | null; peak_5h: number | null }[];
+  weekly: { week: string; peak_7d: number | null }[];
+  five_hour_hits: number | null;
+  hit_days: { day: string; hits: number }[];
+}
+
+export interface PersonUsage {
+  from: string;
+  to: string;
+  /** The organization's capture level. */
+  level: TelemetryLevel;
+  person: { id: string; name: string | null; email: string | null };
+  totals: UsageTotals;
+  by_day: (UsageTotals & { day: string })[];
+  by_harness: (UsageTotals & { harness: string | null })[];
+  by_account?: AccountUsageRow[];
+  quota: PlanReading[];
+  kpis: PersonFigures & { unpriced_turns: number; active_days: number };
+  trend: (PersonFigures & { day: string; harness: string | null })[];
+  models: {
+    model: string | null;
+    harness: string | null;
+    turns: number;
+    tokens: number | null;
+    billed_microusd: number | null;
+    api_equivalent_microusd: number | null;
+  }[];
+  tools: ToolUsage[];
+  pressure: HarnessPressure[];
+}
+
+/** How the People list reads a person's last 14 days (#1430). */
+export type PersonStatus = "active" | "quiet" | "not_reporting" | "never_reported";
+
+export interface PeopleHarnessCell {
+  harness: string | null;
+  sessions: number;
+  turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  api_key_turns: number;
+  subscription_turns: number;
+  /** Null when no 7-day reading arrived. */
+  peak_7d: number | null;
+  /** Null when no 5-hour reading arrived. */
+  five_hour_hits: number | null;
+}
+
+export interface PeopleRow {
+  person_id: string;
+  name: string | null;
+  email: string | null;
+  teams: { team_id: string; name: string }[];
+  signed_in: boolean;
+  managed: boolean;
+  status: PersonStatus;
+  active_days: number;
+  sessions: number;
+  turns: number;
+  top_model: string | null;
+  by_harness: PeopleHarnessCell[];
+}
+
+export interface PeopleList {
+  from: string;
+  to: string;
+  level: TelemetryLevel;
+  sort: string;
+  dir: "asc" | "desc";
+  total: number;
+  /** Every harness in the whole list, and whether any row has API-key or subscription turns on it. */
+  harnesses: { harness: string | null; api_key: boolean; subscription: boolean }[];
+  people: PeopleRow[];
+  next_cursor: string | null;
+}
+
+export interface PeopleQuery {
+  from: string;
+  to: string;
+  team?: string;
+  sort?: string;
+  dir?: "asc" | "desc";
+  limit?: number;
+  cursor?: string;
+}
+
+export interface SessionRow {
+  person_id: string;
+  session_id: string;
+  harness: string | null;
+  repo: string | null;
+  started_at: string;
+  ended_at: string | null;
+  turns: number;
+  tokens_total: number | null;
+  estimated_microusd: number | null;
+  tool_calls: number;
+  tool_failures: number;
+  denials: number;
+  /** Absent when the caller may not know whether the session holds text. */
+  has_text?: boolean;
+  /** From start to end; null until the session ends. */
+  duration_ms?: number | null;
+}
+
+/** A row of the sessions explorer (#1432): a session with its person's name and teams. */
+export interface SessionListRow extends SessionRow {
+  duration_ms: number | null;
+  name: string | null;
+  email: string | null;
+  teams: { team_id: string; name: string }[];
+}
+
+export type SessionSort = "started" | "cost" | "duration";
+
+export interface SessionsQuery {
+  from: string;
+  to: string;
+  person_id?: string;
+  team?: string;
+  harness?: string;
+  repo?: string;
+  /** Only sessions with text the caller may read. */
+  text?: boolean;
+  sort?: SessionSort;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface SessionsPage {
+  level: TelemetryLevel;
+  sort: SessionSort;
+  sessions: SessionListRow[];
+  next_cursor: string | null;
+}
+
+export type TimelineKind =
+  | "session.started"
+  | "session.ended"
+  | "turn.usage"
+  | "tool.completed"
+  | "approval.decided"
+  | "pr.linked"
+  | "prompt"
+  | "reply"
+  | "tool.io";
+
+/** One event of a session's timeline. A field the event did not carry is absent; text is never here. */
+export interface TimelineEvent {
+  event_id: string;
+  kind: TimelineKind;
+  at: string;
+  turn_id?: string;
+  model?: string;
+  serving_model?: string;
+  billing_mode?: "subscription" | "api_key" | "local" | "unknown";
+  tokens?: Partial<Record<"uncached_input" | "cache_read" | "cache_write" | "output" | "reasoning", number>>;
+  cost?: { reported_microusd?: number; estimated_microusd?: number; price_source?: string };
+  tool?: { name?: string; kind?: "builtin" | "mcp" | "skill" | "subagent"; mcp_server?: string; success?: boolean; duration_ms?: number; error_class?: string };
+  approval?: { decision?: "allow" | "deny" | "auto"; tool?: string };
+  pr?: { repo?: string; number?: number; state?: string };
+  /** Only on prompts, replies and tool output. */
+  has_text?: boolean;
+}
+
+export interface TimelinePage {
+  level: TelemetryLevel;
+  /** Whether the caller may read this session's text at the level now. */
+  content: boolean;
+  events: TimelineEvent[];
+  next_cursor: string | null;
+}
+
+export interface EventText {
+  event_id: string;
+  kind: TimelineKind;
+  text: string;
+}
+
+/** A prompt that matched a search; `snippet` holds the matched words apart, never as markup. */
+export interface PromptHit {
+  event_id: string;
+  session_id: string | null;
+  person_id: string;
+  at: string;
+  name: string | null;
+  email: string | null;
+  snippet: { text: string; match: boolean }[];
+}
+
+export interface PromptSearch {
+  q: string;
+  total: number;
+  results: PromptHit[];
+  next_cursor: string | null;
+}
+
+export interface RepositoryUsage extends UsageTotals {
+  repo: string | null;
+}
+
+export interface TeamUsage extends UsageTotals {
+  team_id: string;
+  name: string | null;
 }
 
 export interface Team {
@@ -60,6 +397,89 @@ export interface TeamMembership {
   role: Role;
   source: string;
   directory_managed: boolean;
+}
+
+/** Seats (#1431): one paid agent seat per person per harness. */
+export type SeatFlag = "stale" | "unconfirmed";
+
+export interface Seat {
+  seat_id: string;
+  person_id: string;
+  harness: string;
+  plan: string;
+  plan_label: string | null;
+  monthly_microusd: number;
+  billing_source: string;
+  payment_ref: string | null;
+  started_on: string;
+  /** The first day without the seat; null while open. */
+  ended_on: string | null;
+  approved_by: string | null;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SeatRow extends Seat {
+  last_seen: string | null;
+  flag: SeatFlag | null;
+  name: string | null;
+  email: string | null;
+}
+
+export interface SeatSummary {
+  open: number;
+  monthly_microusd: number;
+  stale: number;
+  unconfirmed: number;
+}
+
+export interface SeatList {
+  seats: SeatRow[];
+  summary: SeatSummary;
+  next_cursor: string | null;
+}
+
+export interface SeatFieldsInput {
+  plan: string;
+  plan_label: string | null;
+  monthly_microusd: number;
+  billing_source: string;
+  payment_ref?: string | null;
+  approved_by?: string | null;
+  note?: string | null;
+}
+
+export interface SeatInput extends SeatFieldsInput {
+  person_id: string;
+  harness: string;
+  started_on?: string;
+}
+
+export interface DetectedSeat {
+  person_id: string;
+  harness: string;
+  reading_plan: string;
+  read_at: string;
+  plan: string;
+  plan_label: string | null;
+  monthly_microusd: number | null;
+  name: string | null;
+  email: string | null;
+}
+
+export interface SeatImportRow {
+  row: number;
+  email: string;
+  person_id: string | null;
+  name: string | null;
+  seat: (SeatFieldsInput & { harness: string; started_on: string }) | null;
+  errors: string[];
+}
+
+export interface SeatImportPreview {
+  rows: SeatImportRow[];
+  valid: boolean;
 }
 
 export interface PersonRow {
@@ -139,9 +559,19 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
+    /** The API's own line about what it refused, such as which header a CSV needs. */
+    readonly detail: string | null = null,
   ) {
     super(messageFor(code));
   }
+}
+
+/** A request body sent as is, with its own content type, such as a CSV file. */
+export class RawBody {
+  constructor(
+    readonly text: string,
+    readonly type: string,
+  ) {}
 }
 
 export interface TokenSource {
@@ -201,13 +631,20 @@ export class Api {
       accept: "application/json",
       ...extra,
     };
-    if (body !== undefined) headers["content-type"] = "application/json";
+    let payload: string | undefined;
+    if (body instanceof RawBody) {
+      headers["content-type"] = body.type;
+      payload = body.text;
+    } else if (body !== undefined) {
+      headers["content-type"] = "application/json";
+      payload = JSON.stringify(body);
+    }
     let response: Response;
     try {
       response = await this.fetchImpl(url, {
         method,
         headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: payload,
         credentials: "omit",
         referrerPolicy: "no-referrer",
       });
@@ -216,9 +653,11 @@ export class Api {
     }
     if (response.ok) return response;
     let code = "unknown";
+    let detail: string | null = null;
     try {
-      const parsed = (await response.json()) as { error?: unknown };
+      const parsed = (await response.json()) as { error?: unknown; detail?: unknown };
       if (typeof parsed.error === "string") code = parsed.error;
+      if (typeof parsed.detail === "string") detail = parsed.detail;
     } catch {
       code = "unknown";
     }
@@ -232,7 +671,7 @@ export class Api {
       return this.#send(method, path, body, true, extra);
     }
     if (response.status === 401) this.onSignedOut?.(code);
-    throw new ApiError(response.status, code);
+    throw new ApiError(response.status, code, detail);
   }
 
   /**
@@ -332,6 +771,42 @@ export class Api {
     return answer.deleted_owner_ids;
   }
 
+  /** One page of the seat ledger: open, ended or all seats, newest start first. */
+  seats(orgId: string, status: "open" | "ended" | "all", cursor?: string): Promise<SeatList> {
+    const params = new URLSearchParams({ status });
+    if (cursor) params.set("cursor", cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/seats?${params.toString()}`);
+  }
+
+  async openSeat(orgId: string, input: SeatInput): Promise<Seat> {
+    return (await this.request<{ seat: Seat }>("POST", `/v1/organizations/${enc(orgId)}/seats`, input)).seat;
+  }
+
+  /** End a seat; `endedOn` is its first day without it, today when left out. */
+  async endSeat(orgId: string, seatId: string, endedOn?: string): Promise<Seat> {
+    const body = endedOn ? { ended_on: endedOn } : {};
+    return (await this.request<{ seat: Seat }>("POST", `/v1/organizations/${enc(orgId)}/seats/${enc(seatId)}:end`, body)).seat;
+  }
+
+  /** A new plan, price or payer from `on` (today when left out): ends the seat and opens its successor. */
+  changeSeat(orgId: string, seatId: string, input: SeatFieldsInput & { on?: string }): Promise<{ ended: Seat; seat: Seat }> {
+    return this.request("POST", `/v1/organizations/${enc(orgId)}/seats/${enc(seatId)}:change`, input);
+  }
+
+  /** Check a seat CSV row by row; stores nothing. */
+  previewSeatImport(orgId: string, csv: string): Promise<SeatImportPreview> {
+    return this.request("POST", `/v1/organizations/${enc(orgId)}/seats:import?dry_run=1`, new RawBody(csv, "text/csv"));
+  }
+
+  /** Import a seat CSV: every seat, or none when a row is bad. */
+  async importSeats(orgId: string, csv: string): Promise<number> {
+    return (await this.request<{ imported: number }>("POST", `/v1/organizations/${enc(orgId)}/seats:import`, new RawBody(csv, "text/csv"))).imported;
+  }
+
+  async detectedSeats(orgId: string): Promise<DetectedSeat[]> {
+    return (await this.request<{ detected: DetectedSeat[] }>("GET", `/v1/organizations/${enc(orgId)}/seats/detected`)).detected;
+  }
+
   async people(orgId: string): Promise<PersonRow[]> {
     return (await this.request<{ people: PersonRow[] }>("GET", `/v1/organizations/${enc(orgId)}/people`)).people;
   }
@@ -405,6 +880,102 @@ export class Api {
         `/v1/owners/${enc(ownerId)}/records/${enc(collection)}/${enc(recordId)}/${action}`,
       )
     ).record;
+  }
+
+  telemetryAccess(orgId: string): Promise<TelemetryAccess> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/access`);
+  }
+
+  telemetryPerson(orgId: string, personId: string, range?: { from: string; to: string }): Promise<PersonUsage> {
+    const query = range ? `?${new URLSearchParams(range).toString()}` : "";
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/people/${enc(personId)}${query}`);
+  }
+
+  telemetryPeople(orgId: string, query: PeopleQuery): Promise<PeopleList> {
+    const params = new URLSearchParams({ from: query.from, to: query.to });
+    if (query.team) params.set("team", query.team);
+    if (query.sort) params.set("sort", query.sort);
+    if (query.dir) params.set("dir", query.dir);
+    if (query.limit) params.set("limit", String(query.limit));
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/people?${params.toString()}`);
+  }
+
+  /** One person's sessions that called a model, newest first. */
+  telemetrySessions(
+    orgId: string,
+    query: { from: string; to: string; person_id: string; cursor?: string; limit?: number },
+  ): Promise<{ sessions: SessionRow[]; next_cursor: string | null }> {
+    const params = new URLSearchParams({ from: query.from, to: query.to, person_id: query.person_id, called_model: "1" });
+    params.set("limit", String(query.limit ?? 20));
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions?${params.toString()}`);
+  }
+
+  /** The sessions explorer (#1432): any session in the caller's scope, filtered and sorted on the server. */
+  telemetrySessionList(orgId: string, query: SessionsQuery): Promise<SessionsPage> {
+    const params = new URLSearchParams({ from: query.from, to: query.to, limit: String(query.limit ?? 50) });
+    for (const key of ["person_id", "team", "harness", "repo", "sort", "cursor"] as const) {
+      const value = query[key];
+      if (value) params.set(key, value);
+    }
+    if (query.text) params.set("text", "1");
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions?${params.toString()}`);
+  }
+
+  /** One session's counts and person; `personId` picks it when two people share its id. */
+  telemetrySession(orgId: string, sessionId: string, personId?: string | null): Promise<{ level: TelemetryLevel; session: SessionListRow }> {
+    const query = personId ? `?${new URLSearchParams({ person_id: personId }).toString()}` : "";
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions/${enc(sessionId)}${query}`);
+  }
+
+  telemetrySessionEvents(orgId: string, sessionId: string, query: { person_id?: string | null; cursor?: string }): Promise<TimelinePage> {
+    const params = new URLSearchParams();
+    if (query.person_id) params.set("person_id", query.person_id);
+    if (query.cursor) params.set("cursor", query.cursor);
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions/${enc(sessionId)}/events${suffix}`);
+  }
+
+  /** One event's text. The server writes an audit row for every answer, so call it only when someone asks to read. */
+  telemetryText(orgId: string, sessionId: string, eventId: string, personId?: string | null): Promise<EventText> {
+    const params = new URLSearchParams({ event_id: eventId });
+    if (personId) params.set("person_id", personId);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions/${enc(sessionId)}/text?${params.toString()}`);
+  }
+
+  /** Search prompt text. Every call is an audit row. */
+  telemetrySearch(orgId: string, query: { q: string; from: string; to: string; cursor?: string }): Promise<PromptSearch> {
+    const params = new URLSearchParams({ q: query.q, from: query.from, to: query.to, limit: "20" });
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/search?${params.toString()}`);
+  }
+
+  telemetryRepositories(orgId: string, range: { from: string; to: string }): Promise<{ repositories: RepositoryUsage[]; next_cursor: string | null }> {
+    const params = new URLSearchParams({ ...range, limit: "200" });
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/repositories?${params.toString()}`);
+  }
+
+  telemetryOverview(orgId: string, range?: { from: string; to: string }): Promise<{ totals: UsageTotals; people_reporting: number }> {
+    const query = range ? `?${new URLSearchParams(range).toString()}` : "";
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/overview${query}`);
+  }
+
+  telemetryBoard(orgId: string, query: BoardQuery): Promise<Board> {
+    const params = new URLSearchParams({ from: query.from, to: query.to });
+    if (query.team) params.set("team", query.team);
+    if (query.harness) params.set("harness", query.harness);
+    if (query.tz) params.set("tz", query.tz);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/overview?${params.toString()}`);
+  }
+
+  telemetryTeams(orgId: string, range?: { from: string; to: string }): Promise<{ teams: TeamUsage[]; next_cursor: string | null }> {
+    const params = new URLSearchParams({ limit: "200" });
+    if (range) {
+      params.set("from", range.from);
+      params.set("to", range.to);
+    }
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/teams?${params.toString()}`);
   }
 
   audit(orgId: string, filters: AuditFilters, after?: string): Promise<{ events: AuditEvent[]; next_after: string | null }> {

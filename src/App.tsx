@@ -1,5 +1,6 @@
 import { defaultsFromSettings, harnessLaunchOverrides, WORKER_EFFORTS } from "./chatDefaults";
 import { useResolvedChatDraft } from "./useChatDefaults";
+import { useChatPrewarm, type ChatPrewarmRequest } from "./useChatPrewarm";
 import { ChatOptionsControl } from "./components/ChatOptionsControl";
 import { ChatToolsControl } from "./components/ChatToolsControl";
 import type { ActiveTurnInput, ChatDefaults, ChatSessionSettings, ChatToolSelection, SessionPullRequest } from "./protocol/generated/protocol";
@@ -113,6 +114,7 @@ import { GithubLinkDestinationDialog } from "./components/GithubLinkDestinationD
 import { TranscriptPane, TRANSCRIPT_PAGE_SIZE } from "./components/TranscriptPane";
 import type { TerminalActivity } from "./components/TerminalPane";
 import { requestTerminalRun } from "./terminal/runQueue";
+import type { FleetFocus } from "./components/AgentFleet";
 import { TasksPane, activeAgentRows, type AgentFocus } from "./components/TasksPane";
 import { usePinnedAgents } from "./pinnedAgents";
 import { useAgentSpawns } from "./agentSpawns";
@@ -134,6 +136,7 @@ import { overviewUsage } from "./usageOverview";
 import { SteerComposer } from "./components/SteerComposer";
 import { ComposerPill } from "./components/ComposerPill";
 import { AutoModeToggle, AutoRunStatePill, SessionModeToggle, chatRunModeDescription, sessionModeDescription } from "./components/SessionModeToggle";
+import { IncognitoBadge, IncognitoNotice } from "./components/IncognitoChat";
 import { useActiveTurnInput } from "./activeTurnSettings";
 import { activeTurnAction, queuedFollowUps } from "./sessionInput";
 import { OrchestratorCreateDialog } from "./components/OrchestratorCreateDialog";
@@ -256,6 +259,8 @@ type NewChatDraft = {
   toolSelection?: ChatToolSelection | null;
   /** Whether the new chat starts in Auto mode (plan-approval gate before unattended execution). */
   autoMode?: boolean;
+  /** A temporary direct chat outside any project: Bridge erases it when it ends. */
+  incognito?: boolean;
 };
 
 type AsidePhase = "creating" | "handing_off" | "ready" | "switching" | "failed" | "cancelled" | "closed";
@@ -290,6 +295,8 @@ function AppContent() {
   const [agentEvents, setAgentEvents] = useState<AgentEvent[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string>();
   const [view, setView] = useState<AppView>("workspace");
+  // The terminal the sidebar or Archived chats asked Agent Fleet to show.
+  const [fleetFocus, setFleetFocus] = useState<FleetFocus | null>(null);
   // The personal app on screen in the `personal-app` view.
   const [personalAppId, setPersonalAppId] = useState<string | null>(null);
   const loginSessionRef = useRef<{ id: string; harness: string; account?: string | null } | undefined>();
@@ -1750,6 +1757,24 @@ function AppContent() {
     ? newChatDraft.workspaceId
     : resolveNewChatWorkspaceId({ activeWorkspaceId: welcomeWorkspaceId, lastWorkspaceId: readLastWorkspaceId(), workspaces: state.workspaces });
   const draftSettings = useResolvedChatDraft(resolvedWelcomeWorkspaceId, newChatDraft?.overrides ?? {}, adaptersReady && !session && view === "workspace");
+  // Boot the Claude harness while the first message is typed. The draft's own
+  // overrides decide eligibility before the host answers, so a switch to
+  // another harness, Auto mode, a worktree or an agent cancels at once.
+  const prewarmOverrides = newChatDraft?.overrides ?? {};
+  const prewarmTarget = prewarmOverrides.target ?? draftSettings.settings?.target;
+  const prewarmRequest: ChatPrewarmRequest | null | undefined = !draftSettings.settings ? undefined
+    : (prewarmOverrides.model?.harness ?? draftSettings.settings.model.harness) !== "claude"
+      || prewarmTarget?.kind === "agent"
+      || (prewarmOverrides.createWorktree ?? draftSettings.settings.createWorktree)
+      || newChatDraft?.autoMode || newChatDraft?.incognito || newChatDraft?.carryFromSessionId || newChatDraft?.trailCarry ? null
+    : {
+      workspaceId: resolvedWelcomeWorkspaceId,
+      overrides: prewarmOverrides,
+      expectedRevision: draftSettings.settings.revision,
+      ...(newChatDraft?.toolSelection ? { toolSelection: newChatDraft.toolSelection } : {}),
+      ...(draftSpeed ? { speed: draftSpeed } : {}),
+    };
+  const chatPrewarm = useChatPrewarm(adaptersReady && !selectedSessionId && view === "workspace" && paradigm === "single", prewarmRequest);
   // Every settled resolution is what the next new chat should start on, and it
   // carries the catalog label the pill can show before discovery lands.
   const resolvedDraftHarness = draftSettings.settings?.model.harness as Harness | undefined;
@@ -1792,7 +1817,17 @@ function AppContent() {
     setNewChatDraft(current => ({ ...(current ?? { workspaceId: resolvedWelcomeWorkspaceId }), toolSelection }));
   }
   function setDraftAutoMode(autoMode: boolean) {
-    setNewChatDraft(current => ({ ...(current ?? { workspaceId: resolvedWelcomeWorkspaceId }), autoMode }));
+    setNewChatDraft(current => ({ ...(current ?? { workspaceId: resolvedWelcomeWorkspaceId }), autoMode, ...(autoMode ? { incognito: false } : {}) }));
+  }
+  // A fresh incognito draft: a direct chat outside any project, with nothing
+  // carried in and no harness warmed for it.
+  function openIncognitoChat() {
+    if (newChatPendingRef.current) return;
+    if (!adaptersReady) { setError("No model adapter is available. Install or sign in to Codex, Claude, or OpenCode, then retry model setup."); return; }
+    setView("workspace"); setParadigm("single");
+    draftSettings.reload();
+    setNewChatDraft({ workspaceId: null, incognito: true, overrides: { target: { kind: "direct" } } });
+    setSelectedSessionId(undefined);
   }
   const [autoRevisionTarget, setAutoRevisionTarget] = useState<{ sessionId: string; planId: string; revision: number } | null>(null);
   const currentSessionId = session?.id ?? null;
@@ -1827,10 +1862,10 @@ function AppContent() {
     const repository = !!workspaces.find(item => item.id === workspaceId)?.projectId;
     setNewChatDraft(current => {
       if (!current) return current;
-      if (repository || current.overrides?.createWorktree !== true) return { ...current, workspaceId };
+      if (repository || current.overrides?.createWorktree !== true) return { ...current, workspaceId, incognito: false };
       const overrides = { ...current.overrides };
       delete overrides.createWorktree;
-      return { ...current, workspaceId, overrides };
+      return { ...current, workspaceId, overrides, incognito: false };
     });
   }
 
@@ -2334,7 +2369,11 @@ function AppContent() {
   const archiveChat = useCallback(async (chat: Session) => {
     if (archivingChatIds.current.has(chat.id)) return;
     const name = chat.title?.trim() || chat.label || "this chat";
-    if (!window.confirm(`Archive ${name}? Any running session will stop automatically. Its history is kept, and its worktree is reclaimed if nothing is unsaved there.`)) return;
+    // Ending an incognito chat erases it: there is nothing to archive or restore.
+    const prompt = chat.incognito
+      ? `End ${name}? Bridge erases this incognito chat and keeps nothing of it. This cannot be undone.`
+      : `Archive ${name}? Any running session will stop automatically. Its history is kept, and its worktree is reclaimed if nothing is unsaved there.`;
+    if (!window.confirm(prompt)) return;
     archivingChatIds.current.add(chat.id);
     setArchiveNotice(undefined);
     try {
@@ -2358,7 +2397,9 @@ function AppContent() {
       // Why the checkout stayed is the reclaim's own refusal; shown only when it reads as a sentence.
       const keptBecause = friendlyError(result.worktreeDetail, "");
       setArchiveNotice({
-        message: result.worktreeDetail
+        message: chat.incognito
+          ? `${name} was erased. Bridge kept nothing of it.`
+          : result.worktreeDetail
           ? `${name} was archived. Its worktree was kept${keptBecause ? `: ${keptBecause}` : "."}`
           : `${name} was archived. Its history is kept in Settings > Archived chats.`,
         retained: !!result.worktreeDetail,
@@ -2564,6 +2605,7 @@ function AppContent() {
     message?: string,
     alreadyLocked = false,
     initialAttachments: ComposerAttachment[] = [],
+    fromDraftSurface = false,
   ): Promise<string | undefined> {
     if (!alreadyLocked) {
       if (newChatPendingRef.current) return;
@@ -2577,6 +2619,10 @@ function AppContent() {
       if (!text && initialAttachments.length === 0) return undefined;
       setBusy(true); setError(undefined);
       const latency = beginNewChat();
+      // The draft's warm harness, if any. The create uses the id only while
+      // the host still holds it; the host adopts the process only when the
+      // created chat launches exactly as it was warmed.
+      const reservedId = fromDraftSurface && !draft.incognito ? chatPrewarm.consume() : undefined;
       try {
         const overrides = draft.overrides ?? {};
         const reviewed = draftSettings.settings?.workspaceId === draft.workspaceId ? draftSettings.settings : undefined;
@@ -2589,7 +2635,7 @@ function AppContent() {
         }
         // The tool choice commits in the create, so a choice for another
         // harness or account fails here and nothing starts.
-        const result = await bridgeApi.createConfiguredChatSession({workspaceId:draft.workspaceId,overrides,expectedRevision:settings.revision,title:null,...(draft.toolSelection ? {toolSelection:draft.toolSelection} : {}),...(draft.autoMode ? {autoMode:true} : {})});
+        const result = await bridgeApi.createConfiguredChatSession({workspaceId:draft.workspaceId,overrides,expectedRevision:settings.revision,title:null,...(draft.toolSelection ? {toolSelection:draft.toolSelection} : {}),...(draft.autoMode ? {autoMode:true} : {}),...(draft.incognito ? {incognito:true} : {}),...(reservedId ? {reservedId} : {})});
         markFlight(latency, "create_configured_chat");
         const created = result.session;
         // The state this render closed over is older than the awaits above,
@@ -2637,6 +2683,7 @@ function AppContent() {
         return created?.id;
       } catch (e) {
         abandonFlight(latency);
+        chatPrewarm.restore(reservedId);
         pendingWelcomeMessageRef.current = null;
         if (e instanceof TrailStartError) throw e;
         setError(errorMessage(e));
@@ -2662,6 +2709,7 @@ function AppContent() {
     draftSettings.reload();
     setNewChatDraft(draft);
     setSelectedSessionId(undefined);
+    chatPrewarm.arm();
     return undefined;
   }
 
@@ -3034,7 +3082,7 @@ function AppContent() {
           workspaces: state.workspaces,
         }),
       };
-      await submitNewChatDraft(draft, text, true, initialAttachments);
+      await submitNewChatDraft(draft, text, true, initialAttachments, true);
       return false;
     } finally {
       newChatPendingRef.current = false;
@@ -3083,6 +3131,7 @@ function AppContent() {
     setWelcomeWorkspaceId(workspaceId);
     setNewChatDraft({ workspaceId });
     setSelectedSessionId(undefined);
+    chatPrewarm.arm();
   }
 
   async function retargetWorkspace(workspaceId: string, createWorktree: boolean) {
@@ -4169,6 +4218,16 @@ function AppContent() {
     setView(target);
   };
   const activeApp: AppKey | null = view === "personal-app" && personalAppId ? personalKey(personalAppId) : appForView(view, paradigm);
+  /** Show one terminal in Agent Fleet, reopening it there when it was closed. */
+  const openTerminal = (workspaceId: string, terminalId: string) => {
+    setParadigm("single");
+    setFleetFocus(current => ({ workspaceId, terminalId, nonce: (current?.nonce ?? 0) + 1 }));
+    setView("agent-fleet");
+  };
+  const terminalChatTitle = (chatId: string) => {
+    const chat = state.sessions.find(candidate => candidate.id === chatId);
+    return chat ? chatName(chat) : undefined;
+  };
   const searchAllChats = (query: string) => {
     setSidebarCollapsed(false);
     setNavOpen(true);
@@ -4195,6 +4254,8 @@ function AppContent() {
       accountName={localAccountName(health.database, workspace?.path)}
       newChatBusy={busy}
       onOpenNewChat={() => void startChatInCurrentRepo()}
+      onOpenIncognitoChat={openIncognitoChat}
+      incognitoDraftOpen={!session && !!newChatDraft?.incognito}
       onNewChatInProject={workspaceId => void startChatInWorkspace(workspaceId)}
       onArchiveProject={workspaceId => void archiveProject(workspaceId)}
       onOpenProjects={() => setView("projects")}
@@ -4312,9 +4373,12 @@ function AppContent() {
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
         onAddProject={() => setNewProjectOpen(true)}
-      /> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "saved-setups" ? "agents" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={voice.retry} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<PanelLoading label="Loading Agent Fleet"/>}><AgentFleet
+      /> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "saved-setups" ? "agents" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={voice.retry} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<PanelLoading label="Loading Agent Fleet"/>}><AgentFleet
         workspaces={state.workspaces}
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
+        focus={fleetFocus}
+        chatTitle={terminalChatTitle}
+        onOpenChat={openSession}
         onOpenProjects={() => setView("projects")}
         onError={setError}
       /></Suspense> : view === "mission-control" || paradigm === "grid" ? <Suspense fallback={<MissionControlSkeleton sessions={visibleSessions} />}><MissionControl
@@ -4338,7 +4402,7 @@ function AppContent() {
           onOpenTrail={openTrail}
           onAddToTrail={!session.parentSessionId ? () => setAddToTrail({ member: { kind: "session", ref: session.id }, title: chatName(session), workspaceId: session.workspaceId ?? null }) : undefined}
           projectName={workspace?.title}
-          center={session.autoMode ? <><AutoModeToggle value="auto" disabled /><AutoRunStatePill state={session.autoRunState} /></> : undefined}
+          center={session.autoMode ? <><AutoModeToggle value="auto" disabled /><AutoRunStatePill state={session.autoRunState} /></> : session.incognito ? <IncognitoBadge /> : undefined}
           sourceBadge={session.kind === "imported" ? importedChatBadge(importedSource?.tool, importedSource?.fingerprint) : undefined}
           leading={sidebarNav}
           sidebarHidden={sidebarCollapsed}
@@ -4457,6 +4521,7 @@ function AppContent() {
           />}
           <div className={cn("flex-1 min-w-0 flex flex-col relative", dockExpandedVisible && "hidden")}>
             <>
+              {session.incognito && <div className="shrink-0 px-4 pt-3"><IncognitoNotice harness={session.harness} onEnd={() => void archiveChat(session)} busy={busy} /></div>}
               {recallOpen && (
                 <SessionRecallSearch
                   sessionId={session.id}
@@ -4800,7 +4865,7 @@ function AppContent() {
               if (pane === "github") return <GitHubPane key={workspace.id} workspaceId={workspace.id} workspaceBranch={workspace.branch ?? null} sessionId={session?.id} intent={githubIntent} onJumpToFile={jumpToReviewComment} />;
               if (pane === "changes") return <ChangesPanel key={`${workspace.id}:${session.id}`} workspace={workspace} sessionId={session.id} chatSignal={chatChanges.signal} visible={dock.open && dock.pane === "changes"} gitActions={chatGitActions} checkout={checkout} turnActive={turnActive} remoteReady={remoteReady} onRemoteChange={recordRemote} onQuote={quoteToComposer} onOpenFile={openFileInDock} onSaved={() => { refreshRemote(); void refreshWorkspaceStats(workspace.id); void chatPrs.reload(true); }} />;
               if (pane === "code") return <Suspense fallback={<PanelLoading label="Loading editor"/>}><CodePanel key={workspace.id} workspaceId={workspace.id} visible={dock.open && dock.pane === "code"} reveal={codeReveal} driftSignal={`${workspace.dirtyFiles}:${workspace.additions}:${workspace.deletions}`} onSaved={() => void refreshWorkspaceStats(workspace.id)}/></Suspense>;
-              return <Suspense fallback={<PanelLoading label="Loading terminal"/>}><TerminalPane key={workspace.id} workspaceId={workspace.id} workspacePath={workspace.path ?? undefined} visible={dock.open && dock.pane === "terminal" && !fullscreen} onActivity={setTerminalActivity}/></Suspense>;
+              return <Suspense fallback={<PanelLoading label="Loading terminal"/>}><TerminalPane key={workspace.id} workspaceId={workspace.id} workspacePath={workspace.path ?? undefined} chatId={session?.id} visible={dock.open && dock.pane === "terminal" && !fullscreen} onActivity={setTerminalActivity}/></Suspense>;
             }}
           </SessionDock>
         </section>
@@ -4832,6 +4897,7 @@ function AppContent() {
         onSelectSessionKind={kind => patchDraft({target:{kind}})}
         autoMode={newChatDraft?.autoMode ?? false}
         onSelectAutoMode={setDraftAutoMode}
+        incognito={newChatDraft?.incognito ?? false}
         branches={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranches : []}
         currentBranch={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranchCurrent : welcomeWorkspace?.branch ?? null}
         branchBusy={branchWorkspaceId === welcomeWorkspace?.id && branchBusy}
@@ -4845,6 +4911,7 @@ function AppContent() {
           // A specialist runs as a worker on the user's own login, so an
           // account picked earlier in this draft goes with the switch.
           const model = newChatDraft?.overrides?.model;
+          if (agent?.id) setNewChatDraft(current => current && { ...current, incognito: false });
           patchDraft({target:agent?.id ? {kind:"agent",agentId:agent.id} : {kind:"orchestrator"}, ...(agent?.id && model?.account ? {model:{harness:model.harness,model:model.model}} : {})});
         }}
         defaultsNotice={draftSettings.error ?? undefined}
@@ -4857,7 +4924,7 @@ function AppContent() {
         }}
         onStartChat={(text, initialAttachments) => startChatOrShortcut(text, initialAttachments)}
         harnessShortcutFailure={harnessShortcutFailure}
-        onDraftChange={() => setHarnessShortcutFailure(undefined)}
+        onDraftChange={() => { setHarnessShortcutFailure(undefined); chatPrewarm.touch(); }}
         onNewWorkspace={() => void createWorkspaceFromFolder()}
         onOpenAgents={() => setView("saved-setups")}
         onHealthChange={invalidateHealth}
@@ -5064,7 +5131,7 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 
 const NEW_CHAT_VOICE_OWNER = "new-chat";
 
-function Welcome({ defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+function Welcome({ defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
   /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
   onOpenAgents: () => void;
@@ -5110,6 +5177,8 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
   /** Whether the new chat starts in Auto mode (`Normal | Auto` top toggle). */
   autoMode: boolean;
   onSelectAutoMode: (autoMode: boolean) => void;
+  /** Whether the new chat starts incognito: erased when it ends. */
+  incognito: boolean;
   branches: string[];
   currentBranch: string | null;
   branchBusy: boolean;
@@ -5304,7 +5373,7 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       onVoiceCancel={voice.cancel}
       onVoiceRetry={voice.retry}
       onVoiceSetup={onVoiceSetup}
-      placeholder={canStartChat ? (autoMode ? "Describe a task — Auto inspects the repo, drafts a plan for approval, then runs unattended" : "Ask Bridge anything, or type / for commands") : "Paste a repo, or install an agent…"}
+      placeholder={canStartChat ? (incognito ? "Ask anything. Bridge keeps nothing of this chat once it ends" : autoMode ? "Describe a task — Auto inspects the repo, drafts a plan for approval, then runs unattended" : "Ask Bridge anything, or type / for commands") : "Paste a repo, or install an agent…"}
       // Opening a project (typing a bare repo URL, or the folder `+` below)
       // needs no adapter — only starting an actual chat turn does, and
       // submitNewChatDraft already guards that with its own adaptersReady

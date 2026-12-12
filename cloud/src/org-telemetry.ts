@@ -2,6 +2,19 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import type { TelemetryLevel } from "./policy";
 import { newWrappedKey, openBody, sealBody, unwrapKey, wrappingKeyBytes, type WrappedKey } from "./telemetry-content";
+import { isSeatHarness, suggestedPlan } from "./plans";
+import {
+  flagOf,
+  seatCostIn,
+  type DetectedSeat,
+  type Seat,
+  type SeatChange,
+  type SeatCost,
+  type SeatCursor,
+  type SeatInput,
+  type SeatRow,
+  type SeatSummary,
+} from "./seat-cost";
 
 /**
  * One organization's agent telemetry: one SQLite-backed Durable Object per
@@ -67,6 +80,12 @@ export interface PullRequest {
   state?: string;
 }
 
+export interface Account {
+  id?: string;
+  label?: string;
+  email?: string;
+}
+
 /**
  * One event of contract v1 (#1424), already validated and filtered to the
  * level. A field the source did not report is absent. `at` is ISO 8601 UTC
@@ -81,6 +100,7 @@ export interface TelemetryEvent {
   origin?: "bridge" | "import" | "otlp";
   harness?: string;
   harness_version?: string;
+  account?: Account;
   model?: string;
   serving_model?: string;
   billing_mode?: "subscription" | "api_key" | "local" | "unknown";
@@ -144,20 +164,163 @@ export interface Overview {
   people_reporting: number;
 }
 
+/** The figures the Overview ranks and draws by (#1429). Billed and API-equivalent are never added together. */
+export const BOARD_METRICS = ["sessions", "tokens", "billed", "api_equivalent"] as const;
+export type BoardMetric = (typeof BOARD_METRICS)[number];
+
+export interface Figures {
+  sessions: number;
+  /** Every token kind added up; null when no turn reported tokens. */
+  tokens: number | null;
+  /** API-key turns: the provider's reported cost, else the list-price estimate. 0 with no API-key turns. */
+  billed_microusd: number;
+  /** Subscription turns at list price: what they would cost on an API key. Not billed. Null when none was priced. */
+  api_equivalent_microusd: number | null;
+}
+
+export interface HeatCell {
+  /** Monday is 0, in the zone asked for. */
+  weekday: number;
+  hour: number;
+  sessions: number;
+  active_minutes: number;
+  tokens: number | null;
+  /** The three people with the most of each, for callers who may see names. */
+  top?: Record<"sessions" | "active_minutes" | "tokens", { person_id: string; value: number }[]>;
+}
+
+export interface Board extends Overview {
+  kpis: Figures & { active_people: number; unpriced_turns: number };
+  trend: (Figures & { day: string; harness: string | null })[];
+  heatmap: { tz: string; cells: HeatCell[] };
+  /** Null for callers who may not see names. */
+  pressure: {
+    people: { person_id: string; harness: string | null; peak_7d: number | null; five_hour_hits: number }[];
+    /** Harnesses with usage in the range that never sent a plan reading. */
+    not_measured: (string | null)[];
+  } | null;
+  top: {
+    people: Record<BoardMetric, { person_id: string; value: number }[]>;
+    teams: Record<BoardMetric, { team_id: string; value: number }[]>;
+    repositories: Record<BoardMetric, { repo: string | null; value: number }[]>;
+    models: Record<BoardMetric, { model: string | null; value: number }[]>;
+  } | null;
+  /** Of the people asked about: who sent anything in the 14 days up to `to`, and who ever did. */
+  reporting: { recent: string[]; ever: string[] } | null;
+}
+
+export interface BoardFilter {
+  /** Whom to add up; null is everyone. */
+  people: string[] | null;
+  /** Teams the top list may name; null is every team. */
+  teams: string[] | null;
+  harness: string | null;
+  /** An IANA zone the Worker checked. */
+  tz: string;
+  /** Whether the caller may see who: top people, pressure, the heatmap's names. */
+  names: boolean;
+  /** People to check for reporting; null asks nothing. */
+  coverage: string[] | null;
+}
+
 export interface PersonView {
   /** Whether this person ever sent anything here, in any range. */
   known: boolean;
   totals: Totals;
   by_day: (Totals & { day: string })[];
   by_harness: (Totals & { harness: string | null })[];
+  by_account: (Totals & {
+    harness: string | null;
+    account_id: string | null;
+    account_label: string | null;
+    account_email: string | null;
+  })[];
   quota: {
     harness: string | null;
+    account_id: string | null;
+    account_label: string | null;
+    account_email: string | null;
     window: string;
     used_percent: number | null;
     resets_at: string | null;
     plan: string | null;
     at: string;
   }[];
+  kpis: PersonFigures & { unpriced_turns: number; active_days: number };
+  trend: (PersonFigures & { day: string; harness: string | null })[];
+  models: { model: string | null; harness: string | null; turns: number; tokens: number | null; billed_microusd: number | null; api_equivalent_microusd: number | null }[];
+  tools: ToolRow[];
+  pressure: HarnessPressure[];
+}
+
+/** One harness on a person's row of the People list (#1430). Billed and API-equivalent are never added. */
+export interface RosterHarness {
+  harness: string | null;
+  /** Sessions that called a model. */
+  sessions: number;
+  turns: number;
+  tokens: number | null;
+  /** API-key turns: reported cost, else estimated. Null when none was priced. */
+  billed_microusd: number | null;
+  /** Subscription turns at list price, not billed. Null when none was priced. */
+  api_equivalent_microusd: number | null;
+  api_key_turns: number;
+  subscription_turns: number;
+  /** The highest 7-day reading in the range; null with no 7-day reading. */
+  peak_7d: number | null;
+  /** 5-hour windows that reached 100%; null with no 5-hour reading. */
+  five_hour_hits: number | null;
+}
+
+export interface RosterRow {
+  person_id: string;
+  /** Days with at least one turn. */
+  active_days: number;
+  /** Sessions that called a model. */
+  sessions: number;
+  turns: number;
+  top_model: string | null;
+  /** Anything stored in the 14 days up to `to`. */
+  recent: boolean;
+  /** A session that called a model in those 14 days. */
+  recent_session: boolean;
+  /** Anything ever stored. */
+  ever: boolean;
+  by_harness: RosterHarness[];
+}
+
+/** What the person page adds to `PersonView` (#1430). */
+export interface PersonFigures {
+  /** Sessions that called a model. */
+  sessions: number;
+  turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  active_minutes: number;
+}
+
+export interface ToolRow {
+  kind: string | null;
+  server: string | null;
+  name: string | null;
+  calls: number;
+  failures: number;
+  /** Calls that said whether they succeeded. */
+  outcomes: number;
+  /** Mean over the calls that sent a duration; null with none. */
+  mean_duration_ms: number | null;
+}
+
+export interface HarnessPressure {
+  harness: string | null;
+  /** Whether any reading with a value arrived in the range. */
+  measured: boolean;
+  daily: { day: string; peak_7d: number | null; peak_5h: number | null }[];
+  /** Weeks start on Monday. */
+  weekly: { week: string; peak_7d: number | null }[];
+  five_hour_hits: number | null;
+  hit_days: { day: string; hits: number }[];
 }
 
 export interface SessionView {
@@ -174,6 +337,8 @@ export interface SessionView {
   tool_failures: number;
   denials: number;
   has_text: boolean;
+  /** From start to end; null until the session ends. */
+  duration_ms: number | null;
 }
 
 /** One page of a list, and the key of its last row when there is more. */
@@ -182,7 +347,58 @@ export interface Paged<Row, Key> {
   next: Key | null;
 }
 
-export type SessionKey = [startedAt: string, personId: string, sessionId: string];
+/** How the sessions list is ordered, always largest first. */
+export const SESSION_SORTS = ["started", "cost", "duration"] as const;
+export type SessionSort = (typeof SESSION_SORTS)[number];
+
+/** A session list's position: its sort, the last row's sort value, person and session. */
+export type SessionKey = [sort: SessionSort, value: string | number, personId: string, sessionId: string];
+
+/** What the sessions list keeps. `null` leaves a filter out. */
+export interface SessionFilter {
+  /** Whom the caller may see; `null` is everyone. */
+  people: string[] | null;
+  personId?: string | null;
+  harness?: string | null;
+  repo?: string | null;
+  /** Sessions that called a model. */
+  calledModel?: boolean;
+  /** Only sessions with text, of these people; `null` is anyone's. */
+  withText?: string[] | null | undefined;
+  sort?: SessionSort;
+}
+
+/** One event of a session's timeline, without its text. A field the event did not carry is absent. */
+export interface TimelineEvent {
+  event_id: string;
+  kind: EventKind;
+  at: string;
+  turn_id?: string;
+  model?: string;
+  serving_model?: string;
+  billing_mode?: TelemetryEvent["billing_mode"];
+  tokens?: Tokens;
+  cost?: Cost;
+  tool?: ToolUse;
+  approval?: Approval;
+  pr?: PullRequest;
+  has_text: boolean;
+}
+
+export type TimelineKey = [at: string, eventId: string];
+
+/** A prompt that matched a search; `snippet` marks matches between U+0002 and U+0003. */
+export type PromptHit = {
+  event_id: string;
+  session_id: string | null;
+  person_id: string;
+  at: string;
+  snippet: string;
+};
+
+/** U+0002 and U+0003 mark a match in a snippet, so they never stay in indexed text. */
+export const MATCH_OPEN = "\u0002";
+export const MATCH_CLOSE = "\u0003";
 
 /** Text longer than this many UTF-8 bytes goes to R2; shorter stays in the row. */
 export const INLINE_TEXT_BYTES = 2048;
@@ -292,7 +508,115 @@ export const SCHEMA = [
     PRIMARY KEY (person_id, session_id)
   )`,
   "CREATE INDEX IF NOT EXISTS sessions_started ON sessions (COALESCE(started_at, first_at))",
+  // Sessions, turns and tokens by UTC hour, for the Overview's weekday by hour map (#1429).
+  `CREATE TABLE IF NOT EXISTS rollup_hourly (
+    hour TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    sessions INTEGER NOT NULL DEFAULT 0,
+    turns INTEGER NOT NULL DEFAULT 0,
+    tokens INTEGER,
+    PRIMARY KEY (hour, person_id, harness)
+  )`,
+  "CREATE INDEX IF NOT EXISTS events_kind_at ON events (kind, at)",
+  `CREATE TABLE IF NOT EXISTS rollup_account_daily (
+    day TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    account_email TEXT NOT NULL,
+    account_label TEXT NOT NULL,${MEASURES},
+    PRIMARY KEY (day, person_id, harness, account_id, account_email)
+  )`,
+  `CREATE TABLE IF NOT EXISTS quota_account_latest (
+    person_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    "window" TEXT NOT NULL,
+    account_label TEXT NOT NULL,
+    account_email TEXT NOT NULL,
+    used_percent REAL,
+    resets_at TEXT,
+    plan TEXT,
+    at TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    PRIMARY KEY (person_id, harness, account_id, "window")
+  )`,
+  // Tool calls by day, for the person page (#1430). `kind`, `server` and `name` are '' when not sent.
+  `CREATE TABLE IF NOT EXISTS rollup_tool_daily (
+    day TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    server TEXT NOT NULL,
+    name TEXT NOT NULL,
+    calls INTEGER NOT NULL DEFAULT 0,
+    failures INTEGER NOT NULL DEFAULT 0,
+    outcomes INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    timed INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, person_id, harness, kind, server, name)
+  )`,
+  "CREATE INDEX IF NOT EXISTS rollup_tool_daily_person ON rollup_tool_daily (person_id, day)",
+  // Plan readings by day: the highest used_percent per window, readings with a value only.
+  `CREATE TABLE IF NOT EXISTS rollup_quota_daily (
+    day TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    "window" TEXT NOT NULL,
+    readings INTEGER NOT NULL DEFAULT 0,
+    peak REAL NOT NULL,
+    PRIMARY KEY (day, person_id, harness, "window")
+  )`,
+  "CREATE INDEX IF NOT EXISTS rollup_quota_daily_person ON rollup_quota_daily (person_id, day)",
+  // 5-hour windows that reached 100%, by their reset time (else the reading's hour), per day seen.
+  `CREATE TABLE IF NOT EXISTS quota_cap_hits (
+    person_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    slot TEXT NOT NULL,
+    day TEXT NOT NULL,
+    PRIMARY KEY (person_id, harness, slot, day)
+  )`,
+  // The seat ledger (#1431): paid agent seats, ended and never deleted. A seat
+  // is open on the days started_on <= day < ended_on.
+  `CREATE TABLE IF NOT EXISTS seats (
+    seat_id TEXT PRIMARY KEY,
+    person_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    plan TEXT NOT NULL,
+    plan_label TEXT,
+    monthly_microusd INTEGER NOT NULL CHECK (monthly_microusd >= 0),
+    billing_source TEXT NOT NULL,
+    payment_ref TEXT,
+    started_on TEXT NOT NULL,
+    ended_on TEXT CHECK (ended_on IS NULL OR ended_on >= started_on),
+    approved_by TEXT,
+    note TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  // At most one open seat per person and harness.
+  "CREATE UNIQUE INDEX IF NOT EXISTS seats_open ON seats (person_id, harness) WHERE ended_on IS NULL",
+  "CREATE INDEX IF NOT EXISTS seats_started ON seats (started_on)",
+  // The latest day a person used a harness, for a seat's flags.
+  "CREATE INDEX IF NOT EXISTS rollup_daily_person ON rollup_daily (person_id, harness, day)",
+  // One session's events in time order, for its timeline (#1432).
+  "CREATE INDEX IF NOT EXISTS events_session_at ON events (person_id, session_id, at, event_id)",
+  // Prompt text, for search at Prompts (#1432). Joined to `events` by id, never by rowid, which VACUUM may renumber.
+  // It holds long prompts in the clear too, so deleting the R2 data key (#1436) does not make them unreadable:
+  // anything that erases or expires prompt text must delete its `events_fts` rows in the same step.
+  "CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(body, event_id UNINDEXED, tokenize = 'unicode61 remove_diacritics 2')",
 ];
+
+/**
+ * A read's filter on whom the caller may see: everyone when its two binds are
+ * null, else only the ids in the JSON list, so a team of any size is one bind.
+ */
+const PERSON_IN = "(? IS NULL OR person_id IN (SELECT value FROM json_each(?)))";
+const personBinds = (ids: string[] | null): [string | null, string | null] => {
+  const list = ids === null ? null : JSON.stringify(ids);
+  return [list, list];
+};
 
 /** The organization this object belongs to, set by its first call. */
 const ORG_KEY = "org_id";
@@ -300,6 +624,21 @@ const ORG_KEY = "org_id";
 const DATA_KEY = "content_key";
 
 const textBytes = (text: string) => new TextEncoder().encode(text).byteLength;
+
+/** Prompt text as it is indexed: without the two characters that mark a match in a snippet. */
+const indexable = (text: string) => text.replaceAll(MATCH_OPEN, "").replaceAll(MATCH_CLOSE, "");
+
+/** Whether prompts stored before `events_fts` existed have been indexed. */
+const PROMPTS_INDEXED = "prompt_fts_v1";
+/** The last long prompt the backfill has read from R2, by event id; absent before it starts. */
+const PROMPTS_BACKFILL_AFTER = "prompt_fts_after";
+
+/**
+ * How many long prompts one search reads from R2 to index earlier prompts:
+ * enough to finish a typical organization in a few searches, few enough to
+ * stay inside one request's subrequest and time budget. Mutable for tests.
+ */
+export const PROMPT_BACKFILL = { longPerCall: 200 };
 
 /** Where a long body lives: one prefix per organization, then month, then event. */
 export const contentObjectKey = (orgId: string, event: Pick<TelemetryEvent, "event_id" | "at">) =>
@@ -340,6 +679,11 @@ function rollupUpsert(table: string, keys: readonly string[]): string {
 
 const DAILY_UPSERT = rollupUpsert("rollup_daily", ["day", "person_id", "harness", "model", "repo", "billing_mode"]);
 const TEAM_UPSERT = rollupUpsert("rollup_team_daily", ["day", "team_id", "harness", "model", "repo", "billing_mode"]);
+const ACCOUNT_DAILY_COLUMNS = ["day", "person_id", "harness", "account_id", "account_email", "account_label", ...COUNTERS, ...SUMS];
+const ACCOUNT_DAILY_UPSERT = `INSERT INTO rollup_account_daily (${ACCOUNT_DAILY_COLUMNS.join(", ")}) VALUES (${ACCOUNT_DAILY_COLUMNS.map(() => "?").join(", ")})
+  ON CONFLICT (day, person_id, harness, account_id, account_email) DO UPDATE SET
+    account_label = CASE WHEN excluded.account_label <> '' THEN excluded.account_label ELSE rollup_account_daily.account_label END,
+    ${[...COUNTERS.map((column) => `${column} = ${column} + excluded.${column}`), ...SUMS.map(addSum)].join(",\n    ")}`;
 
 const SESSION_UPSERT = `INSERT INTO sessions (person_id, session_id, harness, repo, started_at, first_at, ended_at,
     turns, tokens_total, estimated_microusd, tool_calls, tool_failures, denials, has_text)
@@ -369,6 +713,18 @@ const QUOTA_UPSERT = `INSERT INTO quota_latest (person_id, harness, "window", us
     at = excluded.at,
     event_id = excluded.event_id
   WHERE excluded.at > quota_latest.at OR (excluded.at = quota_latest.at AND excluded.event_id > quota_latest.event_id)`;
+
+const QUOTA_ACCOUNT_UPSERT = `INSERT INTO quota_account_latest (person_id, harness, account_id, "window", account_label, account_email, used_percent, resets_at, plan, at, event_id)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT (person_id, harness, account_id, "window") DO UPDATE SET
+    account_label = excluded.account_label,
+    account_email = excluded.account_email,
+    used_percent = excluded.used_percent,
+    resets_at = excluded.resets_at,
+    plan = excluded.plan,
+    at = excluded.at,
+    event_id = excluded.event_id
+  WHERE excluded.at > quota_account_latest.at OR (excluded.at = quota_account_latest.at AND excluded.event_id > quota_account_latest.event_id)`;
 
 const json = (value: object | undefined) => (value === undefined ? null : JSON.stringify(value));
 
@@ -416,6 +772,17 @@ const SESSION_STARTED = "COALESCE(started_at, first_at)";
 
 type SessionRow = Omit<SessionView, "has_text" | "started_at"> & { started: string; has_text: number };
 
+/** Milliseconds from start to end, never below 0; null until the session ends. */
+const SESSION_DURATION = `CASE WHEN ended_at IS NULL THEN NULL
+  ELSE MAX(0, CAST(ROUND((julianday(ended_at) - julianday(${SESSION_STARTED})) * 86400000) AS INTEGER)) END`;
+
+/** Each sort's value, largest first; an unknown cost or an open session is -1, so it sorts last. */
+const SESSION_SORT_VALUE: Record<SessionSort, string> = {
+  started: SESSION_STARTED,
+  cost: "COALESCE(estimated_microusd, -1)",
+  duration: `COALESCE(${SESSION_DURATION}, -1)`,
+};
+
 function sessionView(row: SessionRow): SessionView {
   return {
     person_id: row.person_id,
@@ -431,11 +798,188 @@ function sessionView(row: SessionRow): SessionView {
     tool_failures: row.tool_failures,
     denials: row.denials,
     has_text: row.has_text === 1,
+    duration_ms: row.duration_ms,
   };
 }
 
 const SESSION_COLUMNS = `person_id, session_id, harness, repo, ${SESSION_STARTED} AS started, ended_at, turns,
-  tokens_total, estimated_microusd, tool_calls, tool_failures, denials, has_text`;
+  tokens_total, estimated_microusd, tool_calls, tool_failures, denials, has_text, ${SESSION_DURATION} AS duration_ms`;
+
+/** One bind pair: every harness when null, else that one. */
+const HARNESS_IS = "(? IS NULL OR harness = ?)";
+const harnessBinds = (harness: string | null): [string | null, string | null] => [harness, harness];
+
+const TOKENS_ROW = TOKEN_FIELDS.map((field) => `COALESCE(${field}, 0)`).join(" + ");
+const TOKENS_KNOWN = TOKEN_FIELDS.map((field) => `${field} IS NOT NULL`).join(" OR ");
+const SUBSCRIPTION_COST = "CASE WHEN billing_mode = 'subscription' THEN COALESCE(estimated_microusd, reported_microusd) END";
+/** `Figures` over rollup rows. */
+const FIGURES = `TOTAL(sessions) AS f_sessions,
+  CASE WHEN SUM(${TOKENS_KNOWN}) > 0 THEN TOTAL(${TOKENS_ROW}) END AS f_tokens,
+  TOTAL(CASE WHEN billing_mode = 'api_key' THEN COALESCE(reported_microusd, estimated_microusd) END) AS f_billed,
+  CASE WHEN COUNT(${SUBSCRIPTION_COST}) > 0 THEN TOTAL(${SUBSCRIPTION_COST}) END AS f_api_equivalent`;
+
+type FiguresRow = { f_sessions: number; f_tokens: number | null; f_billed: number; f_api_equivalent: number | null };
+
+const figuresOf = (row: Partial<FiguresRow> | undefined): Figures => ({
+  sessions: orNull(row?.f_sessions) ?? 0,
+  tokens: orNull(row?.f_tokens),
+  billed_microusd: orNull(row?.f_billed) ?? 0,
+  api_equivalent_microusd: orNull(row?.f_api_equivalent),
+});
+
+const API_KEY_COST = "CASE WHEN billing_mode = 'api_key' THEN COALESCE(reported_microusd, estimated_microusd) END";
+/** Spend and usage over rollup rows for the People list and person page: a cost nobody priced stays null. */
+const SPEND = `TOTAL(turns) AS s_turns,
+  CASE WHEN SUM(${TOKENS_KNOWN}) > 0 THEN TOTAL(${TOKENS_ROW}) END AS s_tokens,
+  CASE WHEN COUNT(${API_KEY_COST}) > 0 THEN TOTAL(${API_KEY_COST}) END AS s_billed,
+  CASE WHEN COUNT(${SUBSCRIPTION_COST}) > 0 THEN TOTAL(${SUBSCRIPTION_COST}) END AS s_api_equivalent,
+  TOTAL(CASE WHEN billing_mode = 'api_key' THEN turns END) AS s_api_key_turns,
+  TOTAL(CASE WHEN billing_mode = 'subscription' THEN turns END) AS s_subscription_turns,
+  TOTAL(active_minutes) AS s_active_minutes`;
+
+type SpendRow = {
+  s_turns: number;
+  s_tokens: number | null;
+  s_billed: number | null;
+  s_api_equivalent: number | null;
+  s_api_key_turns: number;
+  s_subscription_turns: number;
+  s_active_minutes: number;
+};
+
+const spendOf = (row: Partial<SpendRow> | undefined) => ({
+  turns: orNull(row?.s_turns) ?? 0,
+  tokens: orNull(row?.s_tokens),
+  billed_microusd: orNull(row?.s_billed),
+  api_equivalent_microusd: orNull(row?.s_api_equivalent),
+  api_key_turns: orNull(row?.s_api_key_turns) ?? 0,
+  subscription_turns: orNull(row?.s_subscription_turns) ?? 0,
+  active_minutes: orNull(row?.s_active_minutes) ?? 0,
+});
+
+/** The 14 days up to `to`, inclusive: the window a status is read over. */
+export const RECENT_DAYS = 14;
+const recentFromOf = (to: string) =>
+  new Date(Date.parse(`${to}T00:00:00.000Z`) - (RECENT_DAYS - 1) * 86_400_000).toISOString().slice(0, 10);
+
+/** The Monday that starts the week of a `YYYY-MM-DD` day. */
+const weekOf = (day: string) => {
+  const ms = Date.parse(`${day}T00:00:00.000Z`);
+  const weekday = (new Date(ms).getUTCDay() + 6) % 7;
+  return new Date(ms - weekday * 86_400_000).toISOString().slice(0, 10);
+};
+
+/** Sort strings ascending with null placed last regardless of locale collation. */
+export const compareNullable = (left: string | null, right: string | null): number =>
+  left === right ? 0 : left === null ? 1 : right === null ? -1 : left.localeCompare(right);
+
+const metricOf = (figures: Figures, metric: BoardMetric): number =>
+  metric === "sessions"
+    ? figures.sessions
+    : metric === "tokens"
+      ? (figures.tokens ?? 0)
+      : metric === "billed"
+        ? figures.billed_microusd
+        : (figures.api_equivalent_microusd ?? 0);
+
+/** The ten largest by each metric, ties by key; nothing that adds up to 0. */
+function ranked<Row extends Figures>(rows: Row[], key: (row: Row) => string | null) {
+  const by = (metric: BoardMetric) =>
+    rows
+      .map((row) => ({ key: key(row), value: metricOf(row, metric) }))
+      .filter((row) => row.value > 0)
+      .toSorted((a, b) => b.value - a.value || (a.key ?? "").localeCompare(b.key ?? ""))
+      .slice(0, 10);
+  return Object.fromEntries(BOARD_METRICS.map((metric) => [metric, by(metric)])) as Record<
+    BoardMetric,
+    { key: string | null; value: number }[]
+  >;
+}
+
+const relabel = <Name extends string, Key>(lists: Record<BoardMetric, { key: Key; value: number }[]>, name: Name) =>
+  Object.fromEntries(
+    BOARD_METRICS.map((metric) => [metric, lists[metric].map((row) => ({ [name]: row.key, value: row.value }))]),
+  ) as Record<BoardMetric, ({ [K in Name]: Key } & { value: number })[]>;
+
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/** A heatmap cell's three largest people for one of sessions, minutes, tokens. */
+const topOf = (by: Map<string, [number, number, number]>, index: 0 | 1 | 2) =>
+  [...by]
+    .map(([person_id, values]) => ({ person_id, value: values[index] }))
+    .filter((row) => row.value > 0)
+    .toSorted((a, b) => b.value - a.value || a.person_id.localeCompare(b.person_id))
+    .slice(0, 3);
+
+/** Where a UTC hour (`YYYY-MM-DDTHH`) falls in a zone: weekday (Monday 0) and hour, by the hour's first minute. */
+export function zoneSlot(tz: string): (hour: string) => { weekday: number; hour: number } {
+  const format = new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short", hour: "numeric", hourCycle: "h23" });
+  const seen = new Map<string, { weekday: number; hour: number }>();
+  return (hour) => {
+    const known = seen.get(hour);
+    if (known) return known;
+    const parts = format.formatToParts(new Date(`${hour}:00:00.000Z`));
+    const slot = {
+      weekday: WEEKDAYS.indexOf(parts.find((part) => part.type === "weekday")?.value ?? ""),
+      hour: Number(parts.find((part) => part.type === "hour")?.value ?? 0) % 24,
+    };
+    seen.set(hour, slot);
+    return slot;
+  };
+}
+
+const HOURLY_UPSERT = `INSERT INTO rollup_hourly (hour, person_id, harness, sessions, turns, tokens) VALUES (?, ?, ?, ?, ?, ?)
+  ON CONFLICT (hour, person_id, harness) DO UPDATE SET
+    sessions = sessions + excluded.sessions,
+    turns = turns + excluded.turns,
+    ${addSum("tokens")}`;
+
+const TOOL_UPSERT = `INSERT INTO rollup_tool_daily (day, person_id, harness, kind, server, name, calls, failures, outcomes, duration_ms, timed)
+  VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+  ON CONFLICT (day, person_id, harness, kind, server, name) DO UPDATE SET
+    calls = calls + 1,
+    failures = failures + excluded.failures,
+    outcomes = outcomes + excluded.outcomes,
+    duration_ms = duration_ms + excluded.duration_ms,
+    timed = timed + excluded.timed`;
+
+const QUOTA_DAILY_UPSERT = `INSERT INTO rollup_quota_daily (day, person_id, harness, "window", readings, peak) VALUES (?, ?, ?, ?, 1, ?)
+  ON CONFLICT (day, person_id, harness, "window") DO UPDATE SET readings = readings + 1, peak = MAX(peak, excluded.peak)`;
+
+const CAP_HIT_INSERT = "INSERT OR IGNORE INTO quota_cap_hits (person_id, harness, slot, day) VALUES (?, ?, ?, ?)";
+
+/** Whether the tool and plan-reading rollups hold every event stored before they existed. */
+/** A seat's stored columns, in order. */
+const SEAT_FIELDS = [
+  "seat_id",
+  "person_id",
+  "harness",
+  "plan",
+  "plan_label",
+  "monthly_microusd",
+  "billing_source",
+  "payment_ref",
+  "started_on",
+  "ended_on",
+  "approved_by",
+  "note",
+  "created_at",
+  "updated_at",
+] as const satisfies readonly (keyof Seat)[];
+const SEAT_COLUMNS = SEAT_FIELDS.join(", ");
+
+/** Why the store refused to end or change a seat. */
+export type SeatRefusal = "not_found" | "seat_ended" | "before_start";
+
+const PEOPLE_ROLLUPS_FILLED = "people_rollups_v1";
+
+/** Whether `rollup_hourly` holds every event stored before it existed. */
+const HOURLY_FILLED = "rollup_hourly_filled";
+/** Whether `events` has account columns and account rollups hold earlier events. */
+const ACCOUNTS_MIGRATED = "account_rollups_v1";
+
+const EVENT_TOKENS = `CASE WHEN ${TOKEN_FIELDS.map((field) => `json_extract(tokens, '$.${field}') IS NULL`).join(" AND ")}
+  THEN NULL ELSE ${TOKEN_FIELDS.map((field) => `COALESCE(json_extract(tokens, '$.${field}'), 0)`).join(" + ")} END`;
 
 export class OrgTelemetry extends DurableObject<Env> {
   /** Ingests run one at a time, so the duplicate check, R2 write and insert act as one step. */
@@ -445,6 +989,166 @@ export class OrgTelemetry extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     for (const statement of SCHEMA) this.ctx.storage.sql.exec(statement);
+    this.fillHourly();
+    this.migrateAccounts();
+    this.fillPeopleRollups();
+  }
+
+  /**
+   * A store from before the tool and plan-reading rollups (#1430) adds up its
+   * events into them once, in one transaction.
+   */
+  private fillPeopleRollups(): void {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(PEOPLE_ROLLUPS_FILLED) !== undefined) return;
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      sql.exec("DELETE FROM rollup_tool_daily");
+      sql.exec("DELETE FROM rollup_quota_daily");
+      sql.exec("DELETE FROM quota_cap_hits");
+      sql.exec(
+        `INSERT INTO rollup_tool_daily (day, person_id, harness, kind, server, name, calls, failures, outcomes, duration_ms, timed)
+         SELECT substr(at, 1, 10), person_id, COALESCE(harness, ''),
+           COALESCE(json_extract(tool, '$.kind'), ''), COALESCE(json_extract(tool, '$.mcp_server'), ''),
+           COALESCE(json_extract(tool, '$.name'), ''),
+           COUNT(*),
+           SUM(CASE WHEN json_extract(tool, '$.success') = 0 THEN 1 ELSE 0 END),
+           SUM(CASE WHEN json_extract(tool, '$.success') IS NOT NULL THEN 1 ELSE 0 END),
+           TOTAL(json_extract(tool, '$.duration_ms')),
+           COUNT(json_extract(tool, '$.duration_ms'))
+         FROM events WHERE kind = 'tool.completed' AND tool IS NOT NULL GROUP BY 1, 2, 3, 4, 5, 6`,
+      );
+      sql.exec(
+        `INSERT INTO rollup_quota_daily (day, person_id, harness, "window", readings, peak)
+         SELECT substr(at, 1, 10), person_id, COALESCE(harness, ''), json_extract(quota, '$.window'),
+           COUNT(*), MAX(json_extract(quota, '$.used_percent'))
+         FROM events
+         WHERE kind = 'quota.reading' AND json_extract(quota, '$.window') IS NOT NULL AND json_extract(quota, '$.window') <> ''
+           AND json_extract(quota, '$.used_percent') IS NOT NULL
+         GROUP BY 1, 2, 3, 4`,
+      );
+      sql.exec(
+        `INSERT OR IGNORE INTO quota_cap_hits (person_id, harness, slot, day)
+         SELECT person_id, COALESCE(harness, ''), COALESCE(json_extract(quota, '$.resets_at'), substr(at, 1, 13)), substr(at, 1, 10)
+         FROM events
+         WHERE kind = 'quota.reading' AND json_extract(quota, '$.window') = '5h' AND json_extract(quota, '$.used_percent') >= 100`,
+      );
+      kv.put(PEOPLE_ROLLUPS_FILLED, 1);
+    });
+  }
+
+  /**
+   * A store from before `rollup_hourly` adds up its events into it once. One
+   * transaction, so a restart halfway through starts again from empty.
+   */
+  private fillHourly(): void {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(HOURLY_FILLED) !== undefined) return;
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      sql.exec("DELETE FROM rollup_hourly");
+      sql.exec(
+        `INSERT INTO rollup_hourly (hour, person_id, harness, sessions, turns, tokens)
+         SELECT substr(at, 1, 13), person_id, COALESCE(harness, ''), SUM(kind = 'session.started'), SUM(kind = 'turn.usage'),
+           SUM(CASE WHEN kind = 'turn.usage' THEN ${EVENT_TOKENS} END)
+         FROM events WHERE kind IN ('session.started', 'turn.usage') GROUP BY 1, 2, 3`,
+      );
+      kv.put(HOURLY_FILLED, 1);
+    });
+  }
+
+  /** Add optional account columns to `events` and backfill per-account rollups once. */
+  private migrateAccounts(): void {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(ACCOUNTS_MIGRATED) !== undefined) return;
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const existing = new Set(sql.exec<{ name: string }>("PRAGMA table_info(events)").toArray().map((row) => row.name));
+      for (const column of ["account_id", "account_label", "account_email"] as const) {
+        if (!existing.has(column)) sql.exec(`ALTER TABLE events ADD COLUMN ${column} TEXT`);
+      }
+      sql.exec("DELETE FROM rollup_account_daily");
+      const tokenSums = TOKEN_FIELDS.map(
+        (field) =>
+          `CASE WHEN COUNT(CASE WHEN kind = 'turn.usage' THEN json_extract(tokens, '$.${field}') END) = 0
+             THEN NULL ELSE SUM(CASE WHEN kind = 'turn.usage' THEN json_extract(tokens, '$.${field}') END) END AS ${field}`,
+      ).join(", ");
+      const [reportedSum, estimatedSum] = (["reported_microusd", "estimated_microusd"] as const).map(
+        (field) =>
+          `CASE WHEN COUNT(CASE WHEN kind = 'turn.usage' THEN json_extract(cost, '$.${field}') END) = 0
+             THEN NULL ELSE SUM(CASE WHEN kind = 'turn.usage' THEN json_extract(cost, '$.${field}') END) END AS ${field}`,
+      );
+      sql.exec(
+        `INSERT INTO rollup_account_daily (${ACCOUNT_DAILY_COLUMNS.join(", ")})
+         SELECT
+           day, person_id, harness, account_id, account_email,
+           CASE WHEN latest_label IS NULL THEN '' ELSE substr(latest_label, instr(latest_label, char(31)) + 1) END,
+           ${COUNTERS.join(", ")}, ${SUMS.join(", ")}
+         FROM (
+           SELECT
+             substr(at, 1, 10) AS day,
+             person_id,
+             COALESCE(harness, '') AS harness,
+             COALESCE(account_id, '') AS account_id,
+             LOWER(COALESCE(account_email, '')) AS account_email,
+             MAX(CASE WHEN account_label IS NOT NULL AND account_label <> '' THEN at || char(31) || account_label END) AS latest_label,
+             SUM(kind = 'session.started') AS sessions,
+             SUM(kind = 'turn.usage') AS turns,
+             ${tokenSums},
+             ${reportedSum},
+             ${estimatedSum},
+             SUM(kind = 'turn.usage' AND json_extract(cost, '$.reported_microusd') IS NULL AND json_extract(cost, '$.estimated_microusd') IS NULL) AS unpriced_turns,
+             SUM(kind = 'presence.minute') AS active_minutes
+           FROM events
+           WHERE kind IN ('session.started', 'turn.usage', 'presence.minute')
+           GROUP BY 1, 2, 3, 4, 5
+         )`,
+      );
+      sql.exec("DELETE FROM quota_account_latest");
+      const readings = sql
+        .exec<{
+          person_id: string;
+          harness: string;
+          account_id: string;
+          window: string;
+          account_label: string;
+          account_email: string;
+          used_percent: number | null;
+          resets_at: string | null;
+          plan: string | null;
+          at: string;
+          event_id: string;
+        }>(
+          `SELECT person_id, COALESCE(harness, '') AS harness, COALESCE(account_id, '') AS account_id,
+             json_extract(quota, '$.window') AS "window",
+             COALESCE(account_label, '') AS account_label,
+             LOWER(COALESCE(account_email, '')) AS account_email,
+             json_extract(quota, '$.used_percent') AS used_percent,
+             json_extract(quota, '$.resets_at') AS resets_at,
+             json_extract(quota, '$.plan') AS plan,
+             at, event_id
+           FROM events
+           WHERE kind = 'quota.reading' AND json_extract(quota, '$.window') IS NOT NULL`,
+        )
+        .toArray();
+      for (const row of readings) {
+        sql.exec(
+          QUOTA_ACCOUNT_UPSERT,
+          row.person_id,
+          row.harness,
+          row.account_id,
+          row.window,
+          row.account_label,
+          row.account_email,
+          row.used_percent,
+          row.resets_at,
+          row.plan,
+          row.at,
+          row.event_id,
+        );
+      }
+      kv.put(ACCOUNTS_MIGRATED, 1);
+    });
   }
 
   private serial<T>(work: () => Promise<T>): Promise<T> {
@@ -545,9 +1249,9 @@ export class OrgTelemetry extends DurableObject<Env> {
   private insert(source: IngestSource, event: TelemetryEvent, textRef: string | null): boolean {
     const cursor = this.ctx.storage.sql.exec(
       `INSERT INTO events (event_id, kind, at, person_id, device_id, team_ids, session_id, turn_id, origin,
-         harness, harness_version, model, serving_model, billing_mode, repo, tokens, cost, quota, tool,
+         harness, harness_version, account_id, account_label, account_email, model, serving_model, billing_mode, repo, tokens, cost, quota, tool,
          approval, pr, text_inline, text_ref, level)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (event_id) DO NOTHING`,
       event.event_id,
       event.kind,
@@ -560,6 +1264,9 @@ export class OrgTelemetry extends DurableObject<Env> {
       event.origin ?? null,
       event.harness ?? null,
       event.harness_version ?? null,
+      event.account?.id ?? null,
+      event.account?.label ?? null,
+      event.account?.email?.toLowerCase() ?? null,
       event.model ?? null,
       event.serving_model ?? null,
       event.billing_mode ?? null,
@@ -580,13 +1287,21 @@ export class OrgTelemetry extends DurableObject<Env> {
   private rollUp(source: IngestSource, event: TelemetryEvent): void {
     const sql = this.ctx.storage.sql;
     const harness = event.harness ?? "";
+    const accountId = event.account?.id ?? "";
+    const accountLabel = event.account?.label ?? "";
+    const accountEmail = event.account?.email?.toLowerCase() ?? "";
     const measures = measuresOf(event);
     if (measures) {
       const values = [...COUNTERS.map((column) => measures[column]), ...SUMS.map((column) => measures[column])];
       const dims = [event.harness ?? "", event.model ?? "", event.repo ?? "", event.billing_mode ?? ""];
       const day = event.at.slice(0, 10);
       sql.exec(DAILY_UPSERT, day, source.personId, ...dims, ...values);
+      sql.exec(ACCOUNT_DAILY_UPSERT, day, source.personId, harness, accountId, accountEmail, accountLabel, ...values);
       for (const teamId of source.teamIds) sql.exec(TEAM_UPSERT, day, teamId, ...dims, ...values);
+    }
+    if (event.kind === "session.started" || event.kind === "turn.usage") {
+      const turn = event.kind === "turn.usage";
+      sql.exec(HOURLY_UPSERT, event.at.slice(0, 13), source.personId, harness, turn ? 0 : 1, turn ? 1 : 0, turn ? tokensTotal(event.tokens) : null);
     }
     if (event.kind === "presence.minute") {
       sql.exec(
@@ -608,6 +1323,44 @@ export class OrgTelemetry extends DurableObject<Env> {
         event.quota.plan ?? null,
         event.at,
         event.event_id,
+      );
+      sql.exec(
+        QUOTA_ACCOUNT_UPSERT,
+        source.personId,
+        harness,
+        accountId,
+        event.quota.window,
+        accountLabel,
+        accountEmail,
+        event.quota.used_percent ?? null,
+        event.quota.resets_at ?? null,
+        event.quota.plan ?? null,
+        event.at,
+        event.event_id,
+      );
+    }
+    if (event.kind === "quota.reading" && event.quota?.window && event.quota.used_percent !== undefined) {
+      const day = event.at.slice(0, 10);
+      sql.exec(QUOTA_DAILY_UPSERT, day, source.personId, harness, event.quota.window, event.quota.used_percent);
+      if (event.quota.window === "5h" && event.quota.used_percent >= 100) {
+        sql.exec(CAP_HIT_INSERT, source.personId, harness, event.quota.resets_at ?? event.at.slice(0, 13), day);
+      }
+    }
+    // The level filter removes `tool` where tool activity is not allowed.
+    if (event.kind === "tool.completed" && event.tool !== undefined) {
+      const tool = event.tool;
+      sql.exec(
+        TOOL_UPSERT,
+        event.at.slice(0, 10),
+        source.personId,
+        harness,
+        tool.kind ?? "",
+        tool.mcp_server ?? "",
+        tool.name ?? "",
+        tool.success === false ? 1 : 0,
+        tool.success === undefined ? 0 : 1,
+        tool.duration_ms ?? 0,
+        tool.duration_ms === undefined ? 0 : 1,
       );
     }
     if (event.session_id !== undefined) {
@@ -631,12 +1384,16 @@ export class OrgTelemetry extends DurableObject<Env> {
         event.text !== undefined && event.text.length > 0 ? 1 : 0,
       );
     }
+    // The level filter removes `text` where prompts are not allowed.
+    if (event.kind === "prompt" && event.text !== undefined && event.text.length > 0) {
+      sql.exec("INSERT INTO events_fts (body, event_id) VALUES (?, ?)", indexable(event.text), event.event_id);
+    }
   }
 
   /**
    * An event's text, decrypted when it lives in R2; null when there is none or
-   * the body is missing or does not open. Not on any route yet: the slice
-   * that shows text audits every read (#1424 rule 7).
+   * the body is missing or does not open. Routes read text through
+   * `eventText`, which ties it to a session, and audit every read (#1424 rule 7).
    */
   async readText(orgId: string, eventId: string): Promise<string | null> {
     if (!this.claim(orgId)) return null;
@@ -646,7 +1403,11 @@ export class OrgTelemetry extends DurableObject<Env> {
         eventId,
       )
       .toArray()[0];
-    if (!row) return null;
+    return row ? this.textOf(orgId, row) : null;
+  }
+
+  /** A stored text, inline or opened from R2; null when it is missing or does not open. */
+  private async textOf(orgId: string, row: { text_inline: string | null; text_ref: string | null }): Promise<string | null> {
     if (row.text_ref === null) return row.text_inline;
     const object = await this.env.TELEMETRY_CONTENT.get(row.text_ref);
     if (!object) return null;
@@ -655,36 +1416,268 @@ export class OrgTelemetry extends DurableObject<Env> {
     return openBody(key, row.text_ref, new Uint8Array(await object.arrayBuffer()));
   }
 
-  // Reads. Aggregates only (#1424 rule 9): no method returns events or text,
-  // and every list is a page.
+  /**
+   * The text of one event of one person's session, for a read the Worker has
+   * already allowed and will audit (#1432). Null when the event is not that
+   * session's, holds no text, or its body does not open.
+   */
+  async eventText(
+    orgId: string,
+    personId: string,
+    sessionId: string,
+    eventId: string,
+  ): Promise<{ kind: EventKind; text: string } | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const row = this.ctx.storage.sql
+      .exec<{ kind: EventKind; text_inline: string | null; text_ref: string | null }>(
+        "SELECT kind, text_inline, text_ref FROM events WHERE event_id = ? AND person_id = ? AND session_id = ?",
+        eventId,
+        personId,
+        sessionId,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    const text = await this.textOf(orgId, row);
+    return text === null || text === "" ? null : { kind: row.kind, text };
+  }
+
+  // Reads. Aggregates only (#1424 rule 9): no method returns a range of
+  // events, only one session's timeline a page at a time, and text only one
+  // event at a time for a read the Worker audits. Every list is a page. Each takes whom the caller may see (#1428) and
+  // applies it in its query: `null` is everyone, a list only those ids.
 
   private summed<Row>(query: string, ...binds: unknown[]): (Row & SummedRow)[] {
     return this.ctx.storage.sql.exec<Row & SummedRow>(query, ...binds).toArray();
   }
 
-  async overview(orgId: string, range: DayRange): Promise<Overview | OtherOrganization> {
+  async overview(orgId: string, range: DayRange, people: string[] | null = null): Promise<Overview | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
-    const within = "FROM rollup_daily WHERE day BETWEEN ? AND ?";
-    const total = this.summed(`SELECT ${SUMMED} ${within}`, range.from, range.to)[0];
-    const people = this.ctx.storage.sql
-      .exec<{ n: number }>(`SELECT COUNT(DISTINCT person_id) AS n ${within}`, range.from, range.to)
-      .one();
+    return this.overviewOf(range, people, null);
+  }
+
+  private overviewOf(range: DayRange, people: string[] | null, harness: string | null): Overview {
+    const within = `FROM rollup_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN} AND ${HARNESS_IS}`;
+    const binds = [range.from, range.to, ...personBinds(people), ...harnessBinds(harness)];
+    const total = this.summed(`SELECT ${SUMMED} ${within}`, ...binds)[0];
+    const reporting = this.ctx.storage.sql.exec<{ n: number }>(`SELECT COUNT(DISTINCT person_id) AS n ${within}`, ...binds).one();
     return {
       totals: totalsOf(total),
-      by_day: this.summed<{ day: string }>(`SELECT day, ${SUMMED} ${within} GROUP BY day ORDER BY day`, range.from, range.to)
-        .map((row) => ({ day: row.day, ...totalsOf(row) })),
-      by_harness: this.summed<{ harness: string }>(
-        `SELECT harness, ${SUMMED} ${within} GROUP BY harness ORDER BY harness`,
-        range.from,
-        range.to,
-      ).map((row) => ({ harness: keyOrNull(row.harness), ...totalsOf(row) })),
+      by_day: this.summed<{ day: string }>(`SELECT day, ${SUMMED} ${within} GROUP BY day ORDER BY day`, ...binds).map((row) => ({
+        day: row.day,
+        ...totalsOf(row),
+      })),
+      by_harness: this.summed<{ harness: string }>(`SELECT harness, ${SUMMED} ${within} GROUP BY harness ORDER BY harness`, ...binds).map(
+        (row) => ({ harness: keyOrNull(row.harness), ...totalsOf(row) }),
+      ),
       by_billing_mode: this.summed<{ billing_mode: string }>(
         `SELECT billing_mode, ${SUMMED} ${within} GROUP BY billing_mode ORDER BY billing_mode`,
+        ...binds,
+      ).map((row) => ({ billing_mode: keyOrNull(row.billing_mode), ...totalsOf(row) })),
+      people_reporting: reporting.n,
+    };
+  }
+
+  /**
+   * Everything the Overview screen draws (#1429), under one filter. The
+   * Worker decides `people`, `teams` and `names` from the caller's access.
+   */
+  async board(orgId: string, range: DayRange, filter: BoardFilter): Promise<Board | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const who = personBinds(filter.people);
+    const which = harnessBinds(filter.harness);
+    const within = `FROM rollup_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN} AND ${HARNESS_IS}`;
+    const binds = [range.from, range.to, ...who, ...which];
+    const overview = this.overviewOf(range, filter.people, filter.harness);
+
+    const head = sql
+      .exec<FiguresRow & { active_people: number }>(
+        `SELECT COUNT(DISTINCT CASE WHEN sessions > 0 THEN person_id END) AS active_people, ${FIGURES} ${within}`,
+        ...binds,
+      )
+      .one();
+    const trend = sql
+      .exec<FiguresRow & { day: string; harness: string }>(
+        `SELECT day, harness, ${FIGURES} ${within} GROUP BY day, harness ORDER BY day, harness`,
+        ...binds,
+      )
+      .toArray()
+      .map((row) => ({ day: row.day, harness: keyOrNull(row.harness), ...figuresOf(row) }));
+
+    const heatmap = this.heatmap(range, filter);
+    const pressure = filter.names ? this.pressure(range, filter) : null;
+
+    let top: Board["top"] = null;
+    if (filter.names) {
+      const grouped = (column: string) =>
+        sql
+          .exec<FiguresRow & { key: string }>(`SELECT ${column} AS key, ${FIGURES} ${within} GROUP BY ${column}`, ...binds)
+          .toArray()
+          .map((row) => ({ key: row.key, ...figuresOf(row) }));
+      const teams = sql
+        .exec<FiguresRow & { key: string }>(
+          `SELECT team_id AS key, ${FIGURES} FROM rollup_team_daily
+           WHERE day BETWEEN ? AND ? AND (? IS NULL OR team_id IN (SELECT value FROM json_each(?))) AND ${HARNESS_IS}
+           GROUP BY team_id`,
+          range.from,
+          range.to,
+          ...personBinds(filter.teams),
+          ...which,
+        )
+        .toArray()
+        .map((row) => ({ key: row.key, ...figuresOf(row) }));
+      top = {
+        people: relabel(ranked(grouped("person_id"), (row) => row.key), "person_id") as Record<
+          BoardMetric,
+          { person_id: string; value: number }[]
+        >,
+        teams: relabel(ranked(teams, (row) => row.key), "team_id") as Record<BoardMetric, { team_id: string; value: number }[]>,
+        repositories: relabel(ranked(grouped("repo"), (row) => keyOrNull(row.key)), "repo"),
+        models: relabel(ranked(grouped("model"), (row) => keyOrNull(row.key)), "model"),
+      };
+    }
+
+    let reporting: Board["reporting"] = null;
+    if (filter.coverage !== null) {
+      const asked = JSON.stringify(filter.coverage);
+      const recentFrom = new Date(Date.parse(`${range.to}T00:00:00.000Z`) - 13 * 86_400_000).toISOString().slice(0, 10);
+      const ids = (query: string, ...extra: unknown[]) =>
+        sql
+          .exec<{ person_id: string }>(query, asked, ...extra)
+          .toArray()
+          .map((row) => row.person_id);
+      reporting = {
+        recent: ids(
+          `SELECT DISTINCT person_id FROM rollup_daily
+           WHERE person_id IN (SELECT value FROM json_each(?)) AND day BETWEEN ? AND ? ORDER BY person_id`,
+          recentFrom,
+          range.to,
+        ),
+        ever: ids(
+          `SELECT DISTINCT person_id FROM rollup_daily WHERE person_id IN (SELECT value FROM json_each(?)) ORDER BY person_id`,
+        ),
+      };
+    }
+
+    return {
+      ...overview,
+      kpis: { active_people: orNull(head.active_people) ?? 0, ...figuresOf(head), unpriced_turns: overview.totals.unpriced_turns },
+      trend,
+      heatmap,
+      pressure,
+      top,
+      reporting,
+    };
+  }
+
+  /** Sessions, active minutes and tokens by weekday and hour in `filter.tz`, for the UTC days of the range. */
+  private heatmap(range: DayRange, filter: BoardFilter): Board["heatmap"] {
+    const sql = this.ctx.storage.sql;
+    const slot = zoneSlot(filter.tz);
+    const binds = [`${range.from}T00`, `${range.to}T23`, ...personBinds(filter.people), ...harnessBinds(filter.harness)];
+    const where = `WHERE hour BETWEEN ? AND ? AND ${PERSON_IN} AND ${HARNESS_IS} GROUP BY hour, person_id`;
+    type Cell = { sessions: number; active_minutes: number; tokens: number | null; by: Map<string, [number, number, number]> };
+    const cells = new Map<number, Cell>();
+    const add = (hour: string, personId: string, sessions: number, minutes: number, tokens: number | null) => {
+      const at = slot(hour);
+      const index = at.weekday * 24 + at.hour;
+      const cell = cells.get(index) ?? { sessions: 0, active_minutes: 0, tokens: null, by: new Map() };
+      cell.sessions += sessions;
+      cell.active_minutes += minutes;
+      if (tokens !== null) cell.tokens = (cell.tokens ?? 0) + tokens;
+      if (filter.names) {
+        const person = cell.by.get(personId) ?? [0, 0, 0];
+        person[0] += sessions;
+        person[1] += minutes;
+        person[2] += tokens ?? 0;
+        cell.by.set(personId, person);
+      }
+      cells.set(index, cell);
+    };
+    for (const row of sql
+      .exec<{ hour: string; person_id: string; sessions: number; tokens: number | null }>(
+        `SELECT hour, person_id, TOTAL(sessions) AS sessions, CASE WHEN COUNT(tokens) > 0 THEN TOTAL(tokens) END AS tokens
+         FROM rollup_hourly ${where}`,
+        ...binds,
+      )
+      .toArray()) {
+      add(row.hour, row.person_id, row.sessions, 0, orNull(row.tokens));
+    }
+    for (const row of sql
+      .exec<{ hour: string; person_id: string; minutes: number }>(
+        `SELECT hour, person_id, TOTAL(minutes) AS minutes FROM rollup_hourly_presence ${where}`,
+        ...binds,
+      )
+      .toArray()) {
+      add(row.hour, row.person_id, 0, row.minutes, null);
+    }
+    return {
+      tz: filter.tz,
+      cells: [...cells]
+        .toSorted(([a], [b]) => a - b)
+        .map(([index, cell]) => ({
+          weekday: Math.floor(index / 24),
+          hour: index % 24,
+          sessions: cell.sessions,
+          active_minutes: cell.active_minutes,
+          tokens: cell.tokens,
+          ...(filter.names
+            ? { top: { sessions: topOf(cell.by, 0), active_minutes: topOf(cell.by, 1), tokens: topOf(cell.by, 2) } }
+            : {}),
+        })),
+    };
+  }
+
+  /** Plan readings in the range: 7-day peaks of 90% or more and 5-hour windows that ran out. */
+  private pressure(range: DayRange, filter: BoardFilter): NonNullable<Board["pressure"]> {
+    const sql = this.ctx.storage.sql;
+    const who = personBinds(filter.people);
+    const which = harnessBinds(filter.harness);
+    const rows = sql
+      .exec<{ person_id: string; harness: string | null; win: string | null; used: number | null; resets: string | null; at: string }>(
+        `SELECT person_id, harness, json_extract(quota, '$.window') AS win, json_extract(quota, '$.used_percent') AS used,
+           json_extract(quota, '$.resets_at') AS resets, at
+         FROM events WHERE kind = 'quota.reading' AND at BETWEEN ? AND ? AND ${PERSON_IN} AND ${HARNESS_IS}`,
+        `${range.from}T00:00:00.000Z`,
+        `${range.to}T23:59:59.999Z`,
+        ...who,
+        ...which,
+      )
+      .toArray();
+    const seen = new Map<string, { person_id: string; harness: string | null; peak_7d: number | null; hits: Set<string> }>();
+    for (const row of rows) {
+      const key = JSON.stringify([row.person_id, row.harness]);
+      const entry = seen.get(key) ?? { person_id: row.person_id, harness: row.harness, peak_7d: null, hits: new Set<string>() };
+      const used = orNull(row.used);
+      if (row.win === "7d" && used !== null) entry.peak_7d = Math.max(entry.peak_7d ?? 0, used);
+      if (row.win === "5h" && used !== null && used >= 100) entry.hits.add(row.resets ?? row.at.slice(0, 13));
+      seen.set(key, entry);
+    }
+    const people = [...seen.values()]
+      .filter((entry) => (entry.peak_7d ?? 0) >= 90 || entry.hits.size > 0)
+      .map((entry) => ({ person_id: entry.person_id, harness: entry.harness, peak_7d: entry.peak_7d, five_hour_hits: entry.hits.size }))
+      .toSorted(
+        (a, b) =>
+          (b.peak_7d ?? 0) - (a.peak_7d ?? 0) ||
+          b.five_hour_hits - a.five_hour_hits ||
+          a.person_id.localeCompare(b.person_id) ||
+          (a.harness ?? "").localeCompare(b.harness ?? ""),
+      );
+    const not_measured = sql
+      .exec<{ harness: string }>(
+        `SELECT DISTINCT harness FROM rollup_daily
+         WHERE day BETWEEN ? AND ? AND ${PERSON_IN} AND ${HARNESS_IS} AND (turns > 0 OR sessions > 0)
+           AND harness NOT IN (SELECT harness FROM quota_latest WHERE ${PERSON_IN} AND used_percent IS NOT NULL)
+         ORDER BY harness`,
         range.from,
         range.to,
-      ).map((row) => ({ billing_mode: keyOrNull(row.billing_mode), ...totalsOf(row) })),
-      people_reporting: people.n,
-    };
+        ...who,
+        ...which,
+        ...who,
+      )
+      .toArray()
+      .map((row) => keyOrNull(row.harness));
+    return { people, not_measured };
   }
 
   /** People with data in the range, by id: a list, never a ranking. */
@@ -693,19 +1686,202 @@ export class OrgTelemetry extends DurableObject<Env> {
     range: DayRange,
     after: string | null,
     limit: number,
+    people: string[] | null = null,
   ): Promise<Paged<Totals & { person_id: string }, string> | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     const rows = this.summed<{ person_id: string }>(
       `SELECT person_id, ${SUMMED} FROM rollup_daily
-       WHERE day BETWEEN ? AND ? AND person_id > ?
+       WHERE day BETWEEN ? AND ? AND person_id > ? AND ${PERSON_IN}
        GROUP BY person_id ORDER BY person_id LIMIT ?`,
       range.from,
       range.to,
       after ?? "",
+      ...personBinds(people),
       limit + 1,
     );
     const page = rows.slice(0, limit).map((row) => ({ person_id: row.person_id, ...totalsOf(row) }));
     return { rows: page, next: rows.length > limit ? (page.at(-1)?.person_id ?? null) : null };
+  }
+
+  /**
+   * The People list (#1430): every person with usage or plan readings in the
+   * range among `people` (null is everyone), and everyone in `also` whether
+   * or not they sent anything, each with what decides their status. Sessions
+   * that never called a model are not counted.
+   */
+  async roster(orgId: string, range: DayRange, people: string[] | null, also: string[]): Promise<RosterRow[] | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const who = personBinds(people);
+    const days = [range.from, range.to, ...who];
+    const recentFrom = recentFromOf(range.to);
+    const rows = new Map<string, RosterRow>();
+    const rowOf = (personId: string) => {
+      let row = rows.get(personId);
+      if (!row) {
+        row = {
+          person_id: personId,
+          active_days: 0,
+          sessions: 0,
+          turns: 0,
+          top_model: null,
+          recent: false,
+          recent_session: false,
+          ever: false,
+          by_harness: [],
+        };
+        rows.set(personId, row);
+      }
+      return row;
+    };
+    const harnessOf = (personId: string, harness: string) => {
+      const row = rowOf(personId);
+      const name = keyOrNull(harness);
+      let entry = row.by_harness.find((item) => item.harness === name);
+      if (!entry) {
+        entry = {
+          harness: name,
+          sessions: 0,
+          turns: 0,
+          tokens: null,
+          billed_microusd: null,
+          api_equivalent_microusd: null,
+          api_key_turns: 0,
+          subscription_turns: 0,
+          peak_7d: null,
+          five_hour_hits: null,
+        };
+        row.by_harness.push(entry);
+      }
+      return entry;
+    };
+
+    for (const row of sql
+      .exec<SpendRow & { person_id: string; harness: string }>(
+        `SELECT person_id, harness, ${SPEND} FROM rollup_daily
+         WHERE day BETWEEN ? AND ? AND ${PERSON_IN} GROUP BY person_id, harness`,
+        ...days,
+      )
+      .toArray()) {
+      const spend = spendOf(row);
+      const entry = harnessOf(row.person_id, row.harness);
+      Object.assign(entry, {
+        turns: spend.turns,
+        tokens: spend.tokens,
+        billed_microusd: spend.billed_microusd,
+        api_equivalent_microusd: spend.api_equivalent_microusd,
+        api_key_turns: spend.api_key_turns,
+        subscription_turns: spend.subscription_turns,
+      });
+      rowOf(row.person_id).turns += spend.turns;
+    }
+    for (const row of sql
+      .exec<{ person_id: string; harness: string; n: number }>(
+        `SELECT person_id, COALESCE(harness, '') AS harness, COUNT(*) AS n FROM sessions
+         WHERE ${SESSION_STARTED} BETWEEN ? AND ? AND turns > 0 AND ${PERSON_IN} GROUP BY 1, 2`,
+        `${range.from}T00:00:00.000Z`,
+        `${range.to}T23:59:59.999Z`,
+        ...who,
+      )
+      .toArray()) {
+      harnessOf(row.person_id, row.harness).sessions = row.n;
+      rowOf(row.person_id).sessions += row.n;
+    }
+    for (const row of sql
+      .exec<{ person_id: string; n: number }>(
+        `SELECT person_id, COUNT(DISTINCT day) AS n FROM rollup_daily
+         WHERE day BETWEEN ? AND ? AND ${PERSON_IN} AND turns > 0 GROUP BY person_id`,
+        ...days,
+      )
+      .toArray()) {
+      rowOf(row.person_id).active_days = row.n;
+    }
+    const best = new Map<string, { model: string; tokens: number; turns: number }>();
+    for (const row of sql
+      .exec<{ person_id: string; model: string; tokens: number; turns: number }>(
+        `SELECT person_id, model, TOTAL(${TOKENS_ROW}) AS tokens, TOTAL(turns) AS turns FROM rollup_daily
+         WHERE day BETWEEN ? AND ? AND ${PERSON_IN} AND turns > 0 AND model <> '' GROUP BY person_id, model`,
+        ...days,
+      )
+      .toArray()) {
+      const held = best.get(row.person_id);
+      const better =
+        !held ||
+        row.tokens > held.tokens ||
+        (row.tokens === held.tokens && (row.turns > held.turns || (row.turns === held.turns && row.model < held.model)));
+      if (better) best.set(row.person_id, { model: row.model, tokens: row.tokens, turns: row.turns });
+    }
+    for (const [personId, model] of best) rowOf(personId).top_model = model.model;
+
+    for (const row of sql
+      .exec<{ person_id: string; harness: string; peak_7d: number | null; five_hour: number }>(
+        `SELECT person_id, harness, MAX(CASE WHEN "window" = '7d' THEN peak END) AS peak_7d, SUM("window" = '5h') AS five_hour
+         FROM rollup_quota_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN} GROUP BY person_id, harness`,
+        ...days,
+      )
+      .toArray()) {
+      const entry = harnessOf(row.person_id, row.harness);
+      entry.peak_7d = orNull(row.peak_7d);
+      if (row.five_hour > 0) entry.five_hour_hits = 0;
+    }
+    for (const row of sql
+      .exec<{ person_id: string; harness: string; hits: number }>(
+        `SELECT person_id, harness, COUNT(DISTINCT slot) AS hits FROM quota_cap_hits
+         WHERE day BETWEEN ? AND ? AND ${PERSON_IN} GROUP BY person_id, harness`,
+        ...days,
+      )
+      .toArray()) {
+      harnessOf(row.person_id, row.harness).five_hour_hits = row.hits;
+    }
+
+    const allowed = people === null ? null : new Set(people);
+    const asked = also.filter((id) => allowed === null || allowed.has(id));
+    for (const id of asked) rowOf(id);
+    for (const row of rows.values()) {
+      if (row.by_harness.length > 0) row.ever = true;
+      row.by_harness.sort((a, b) => compareNullable(a.harness, b.harness));
+    }
+    for (const row of sql
+      .exec<{ person_id: string; called: number }>(
+        `SELECT person_id, MAX(called) AS called FROM (
+           SELECT person_id, turns > 0 AS called FROM rollup_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN}
+           UNION ALL
+           SELECT person_id, 0 AS called FROM rollup_quota_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN}
+           UNION ALL
+           SELECT person_id, 0 AS called FROM rollup_tool_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN}
+         ) GROUP BY person_id`,
+        recentFrom,
+        range.to,
+        ...who,
+        recentFrom,
+        range.to,
+        ...who,
+        recentFrom,
+        range.to,
+        ...who,
+      )
+      .toArray()) {
+      const listed = rows.get(row.person_id);
+      if (listed) {
+        listed.recent = true;
+        listed.ever = true;
+        if (row.called === 1) listed.recent_session = true;
+      }
+    }
+    const unknown = [...rows.values()].filter((row) => !row.ever).map((row) => row.person_id);
+    if (unknown.length > 0) {
+      for (const row of sql
+        .exec<{ person_id: string }>(
+          `SELECT value AS person_id FROM json_each(?)
+           WHERE EXISTS (SELECT 1 FROM events WHERE events.person_id = json_each.value)`,
+          JSON.stringify(unknown),
+        )
+        .toArray()) {
+        const listed = rows.get(row.person_id);
+        if (listed) listed.ever = true;
+      }
+    }
+    return [...rows.values()].toSorted((a, b) => a.person_id.localeCompare(b.person_id));
   }
 
   async person(orgId: string, range: DayRange, personId: string): Promise<PersonView | OtherOrganization> {
@@ -713,7 +1889,9 @@ export class OrgTelemetry extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const within = "FROM rollup_daily WHERE person_id = ? AND day BETWEEN ? AND ?";
     const known = sql.exec("SELECT 1 FROM events WHERE person_id = ? LIMIT 1", personId).toArray().length > 0;
+    const page = this.personPage(range, personId);
     return {
+      ...page,
       known,
       totals: totalsOf(this.summed(`SELECT ${SUMMED} ${within}`, personId, range.from, range.to)[0]),
       by_day: this.summed<{ day: string }>(
@@ -728,57 +1906,450 @@ export class OrgTelemetry extends DurableObject<Env> {
         range.from,
         range.to,
       ).map((row) => ({ harness: keyOrNull(row.harness), ...totalsOf(row) })),
+      by_account: this.summed<{ harness: string; account_id: string; account_email: string; latest_label: string | null }>(
+        `SELECT harness, account_id, account_email,
+           MAX(CASE WHEN account_label <> '' THEN day || char(31) || account_label END) AS latest_label,
+           ${SUMMED}
+         FROM rollup_account_daily
+         WHERE person_id = ? AND day BETWEEN ? AND ?
+         GROUP BY harness, account_id, account_email
+         ORDER BY harness, account_id, account_email`,
+        personId,
+        range.from,
+        range.to,
+      ).map((row) => ({
+        harness: keyOrNull(row.harness),
+        account_id: keyOrNull(row.account_id),
+        account_label: row.latest_label ? keyOrNull(row.latest_label.slice(11)) : null,
+        account_email: keyOrNull(row.account_email),
+        ...totalsOf(row),
+      })),
       quota: sql
-        .exec<{ harness: string; window: string; used_percent: number | null; resets_at: string | null; plan: string | null; at: string }>(
-          `SELECT harness, "window", used_percent, resets_at, plan, at FROM quota_latest
-           WHERE person_id = ? ORDER BY harness, "window"`,
+        .exec<{
+          harness: string;
+          account_id: string;
+          account_label: string;
+          account_email: string;
+          window: string;
+          used_percent: number | null;
+          resets_at: string | null;
+          plan: string | null;
+          at: string;
+        }>(
+          `SELECT q.harness, q.account_id, q.account_label, q.account_email, q."window", q.used_percent, q.resets_at, q.plan, q.at
+           FROM quota_account_latest q
+           WHERE q.person_id = ?
+             AND NOT (
+               q.account_id = ''
+               AND EXISTS (
+                 SELECT 1 FROM quota_account_latest d
+                 WHERE d.person_id = q.person_id
+                   AND d.harness = q.harness
+                   AND d."window" = q."window"
+                   AND d.account_id = 'default'
+                   AND (d.at > q.at OR (d.at = q.at AND d.event_id > q.event_id))
+               )
+             )
+           ORDER BY q.harness, q.account_id, q."window"`,
           personId,
         )
         .toArray()
-        .map((row) => ({ ...row, harness: keyOrNull(row.harness) })),
+        .map((row) => ({
+          ...row,
+          harness: keyOrNull(row.harness),
+          account_id: keyOrNull(row.account_id),
+          account_label: keyOrNull(row.account_label),
+          account_email: keyOrNull(row.account_email),
+        })),
     };
   }
 
-  /** Sessions started in the range, newest first. */
+  /** The person page's sections (#1430), from rollups only: a person's turn count does not change the cost. */
+  private personPage(range: DayRange, personId: string): Pick<PersonView, "kpis" | "trend" | "models" | "tools" | "pressure"> {
+    const sql = this.ctx.storage.sql;
+    const binds = [personId, range.from, range.to];
+    const within = "FROM rollup_daily WHERE person_id = ? AND day BETWEEN ? AND ?";
+    const started = [personId, `${range.from}T00:00:00.000Z`, `${range.to}T23:59:59.999Z`];
+    const sessionsWhere = `FROM sessions WHERE person_id = ? AND ${SESSION_STARTED} BETWEEN ? AND ? AND turns > 0`;
+
+    const head = sql
+      .exec<SpendRow & { unpriced: number; active_days: number }>(
+        `SELECT ${SPEND}, TOTAL(unpriced_turns) AS unpriced, COUNT(DISTINCT CASE WHEN turns > 0 THEN day END) AS active_days ${within}`,
+        ...binds,
+      )
+      .one();
+    const sessions = sql.exec<{ n: number }>(`SELECT COUNT(*) AS n ${sessionsWhere}`, ...started).one().n;
+    const { api_key_turns: _a, subscription_turns: _s, ...headSpend } = spendOf(head);
+
+    const trend = new Map<string, PersonFigures & { day: string; harness: string | null }>();
+    const point = (day: string, harness: string) => {
+      const key = `${day}\u0000${harness}`;
+      let row = trend.get(key);
+      if (!row) {
+        row = {
+          day,
+          harness: keyOrNull(harness),
+          sessions: 0,
+          turns: 0,
+          tokens: null,
+          billed_microusd: null,
+          api_equivalent_microusd: null,
+          active_minutes: 0,
+        };
+        trend.set(key, row);
+      }
+      return row;
+    };
+    for (const row of sql
+      .exec<SpendRow & { day: string; harness: string }>(`SELECT day, harness, ${SPEND} ${within} GROUP BY day, harness`, ...binds)
+      .toArray()) {
+      const { api_key_turns: _k, subscription_turns: _t, ...spend } = spendOf(row);
+      Object.assign(point(row.day, row.harness), spend);
+    }
+    for (const row of sql
+      .exec<{ day: string; harness: string; n: number }>(
+        `SELECT substr(${SESSION_STARTED}, 1, 10) AS day, COALESCE(harness, '') AS harness, COUNT(*) AS n ${sessionsWhere} GROUP BY 1, 2`,
+        ...started,
+      )
+      .toArray()) {
+      point(row.day, row.harness).sessions = row.n;
+    }
+
+    const models = sql
+      .exec<SpendRow & { model: string; harness: string }>(
+        `SELECT model, harness, ${SPEND} ${within} AND turns > 0 GROUP BY model, harness`,
+        ...binds,
+      )
+      .toArray()
+      .map((row) => {
+        const spend = spendOf(row);
+        return {
+          model: keyOrNull(row.model),
+          harness: keyOrNull(row.harness),
+          turns: spend.turns,
+          tokens: spend.tokens,
+          billed_microusd: spend.billed_microusd,
+          api_equivalent_microusd: spend.api_equivalent_microusd,
+        };
+      })
+      .toSorted(
+        (a, b) =>
+          (b.tokens ?? 0) - (a.tokens ?? 0) ||
+          b.turns - a.turns ||
+          compareNullable(a.model, b.model) ||
+          compareNullable(a.harness, b.harness),
+      );
+
+    const tools = sql
+      .exec<{ kind: string; server: string; name: string; calls: number; failures: number; outcomes: number; duration_ms: number; timed: number }>(
+        `SELECT kind, server, name, TOTAL(calls) AS calls, TOTAL(failures) AS failures, TOTAL(outcomes) AS outcomes,
+           TOTAL(duration_ms) AS duration_ms, TOTAL(timed) AS timed
+         FROM rollup_tool_daily WHERE person_id = ? AND day BETWEEN ? AND ? GROUP BY kind, server, name`,
+        ...binds,
+      )
+      .toArray()
+      .map((row) => ({
+        kind: keyOrNull(row.kind),
+        server: keyOrNull(row.server),
+        name: keyOrNull(row.name),
+        calls: row.calls,
+        failures: row.failures,
+        outcomes: row.outcomes,
+        mean_duration_ms: row.timed > 0 ? row.duration_ms / row.timed : null,
+      }))
+      .toSorted((a, b) => b.calls - a.calls || (a.name ?? "").localeCompare(b.name ?? "") || compareNullable(a.kind, b.kind) || compareNullable(a.server, b.server));
+
+    const pressure = new Map<string, HarnessPressure>();
+    const pressureOf = (harness: string) => {
+      let entry = pressure.get(harness);
+      if (!entry) {
+        entry = { harness: keyOrNull(harness), measured: false, daily: [], weekly: [], five_hour_hits: null, hit_days: [] };
+        pressure.set(harness, entry);
+      }
+      return entry;
+    };
+    const days = new Map<string, Map<string, { peak_7d: number | null; peak_5h: number | null }>>();
+    for (const row of sql
+      .exec<{ day: string; harness: string; window: string; peak: number }>(
+        `SELECT day, harness, "window", peak FROM rollup_quota_daily WHERE person_id = ? AND day BETWEEN ? AND ? ORDER BY day`,
+        ...binds,
+      )
+      .toArray()) {
+      const entry = pressureOf(row.harness);
+      entry.measured = true;
+      if (row.window === "5h") entry.five_hour_hits = 0;
+      if (row.window !== "7d" && row.window !== "5h") continue;
+      const byDay = days.get(row.harness) ?? new Map();
+      const day = byDay.get(row.day) ?? { peak_7d: null, peak_5h: null };
+      if (row.window === "7d") day.peak_7d = row.peak;
+      else day.peak_5h = row.peak;
+      byDay.set(row.day, day);
+      days.set(row.harness, byDay);
+    }
+    for (const [harness, byDay] of days) {
+      const entry = pressureOf(harness);
+      entry.daily = [...byDay].map(([day, peaks]) => ({ day, ...peaks }));
+      const weeks = new Map<string, number | null>();
+      for (const row of entry.daily) {
+        const week = weekOf(row.day);
+        const held = weeks.get(week) ?? null;
+        weeks.set(week, row.peak_7d === null ? held : Math.max(held ?? 0, row.peak_7d));
+      }
+      entry.weekly = [...weeks].map(([week, peak_7d]) => ({ week, peak_7d }));
+    }
+    for (const row of sql
+      .exec<{ harness: string; total: number }>(
+        `SELECT harness, COUNT(DISTINCT slot) AS total FROM quota_cap_hits WHERE person_id = ? AND day BETWEEN ? AND ? GROUP BY harness`,
+        ...binds,
+      )
+      .toArray()) {
+      pressureOf(row.harness).five_hour_hits = row.total;
+    }
+    for (const row of sql
+      .exec<{ harness: string; day: string; hits: number }>(
+        `SELECT harness, day, COUNT(*) AS hits FROM (
+           SELECT harness, slot, MIN(day) AS day FROM quota_cap_hits
+           WHERE person_id = ? AND day BETWEEN ? AND ?
+           GROUP BY harness, slot
+         ) GROUP BY harness, day ORDER BY day`,
+        ...binds,
+      )
+      .toArray()) {
+      pressureOf(row.harness).hit_days.push({ day: row.day, hits: row.hits });
+    }
+    // A harness used in the range with no reading is listed, not measured.
+    for (const row of sql
+      .exec<{ harness: string }>(`SELECT DISTINCT harness ${within} AND (turns > 0 OR sessions > 0)`, ...binds)
+      .toArray()) {
+      pressureOf(row.harness);
+    }
+
+    return {
+      kpis: { ...headSpend, sessions, unpriced_turns: orNull(head.unpriced) ?? 0, active_days: orNull(head.active_days) ?? 0 },
+      trend: [...trend.values()].toSorted((a, b) => a.day.localeCompare(b.day) || (a.harness ?? "").localeCompare(b.harness ?? "")),
+      models,
+      tools,
+      pressure: [...pressure.values()].toSorted((a, b) => compareNullable(a.harness, b.harness)),
+    };
+  }
+
+  /** Sessions started in the range, largest first by the filter's sort (newest by default). */
   async sessions(
     orgId: string,
     range: DayRange,
-    personId: string | null,
+    filter: SessionFilter,
     after: SessionKey | null,
     limit: number,
   ): Promise<Paged<SessionView, SessionKey> | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
+    const sort = filter.sort ?? "started";
+    const value = SESSION_SORT_VALUE[sort];
     // Every stored time is `toISOString` with milliseconds, so the day's last one is .999.
-    const binds: unknown[] = [`${range.from}T00:00:00.000Z`, `${range.to}T23:59:59.999Z`];
-    let where = `${SESSION_STARTED} BETWEEN ? AND ?`;
-    if (personId !== null) {
+    const binds: unknown[] = [`${range.from}T00:00:00.000Z`, `${range.to}T23:59:59.999Z`, ...personBinds(filter.people)];
+    let where = `${SESSION_STARTED} BETWEEN ? AND ? AND ${PERSON_IN}`;
+    if (filter.calledModel) where += " AND turns > 0";
+    if (filter.personId != null) {
       where += " AND person_id = ?";
-      binds.push(personId);
+      binds.push(filter.personId);
+    }
+    if (filter.harness != null) {
+      where += " AND harness = ?";
+      binds.push(filter.harness);
+    }
+    if (filter.repo != null) {
+      where += " AND repo = ? COLLATE NOCASE";
+      binds.push(filter.repo);
+    }
+    if (filter.withText !== undefined) {
+      where += ` AND has_text = 1 AND ${PERSON_IN}`;
+      binds.push(...personBinds(filter.withText));
     }
     if (after) {
-      where += ` AND (${SESSION_STARTED} < ? OR (${SESSION_STARTED} = ? AND (person_id, session_id) > (?, ?)))`;
-      binds.push(after[0], after[0], after[1], after[2]);
+      where += ` AND (${value} < ? OR (${value} = ? AND (person_id, session_id) > (?, ?)))`;
+      binds.push(after[1], after[1], after[2], after[3]);
     }
     const rows = this.ctx.storage.sql
-      .exec<SessionRow>(
-        `SELECT ${SESSION_COLUMNS} FROM sessions WHERE ${where}
-         ORDER BY ${SESSION_STARTED} DESC, person_id, session_id LIMIT ?`,
+      .exec<SessionRow & { sort_value: string | number }>(
+        `SELECT ${SESSION_COLUMNS}, ${value} AS sort_value FROM sessions WHERE ${where}
+         ORDER BY sort_value DESC, person_id, session_id LIMIT ?`,
         ...binds,
         limit + 1,
       )
       .toArray();
-    const page = rows.slice(0, limit).map(sessionView);
+    const last = rows.length > limit ? rows[limit - 1] : undefined;
+    return {
+      rows: rows.slice(0, limit).map(sessionView),
+      next: last ? [sort, last.sort_value, last.person_id, last.session_id] : null,
+    };
+  }
+
+  /**
+   * One person's session, event by event in time order, a page at a time
+   * (#1432). Only the kinds asked for, and never text: a text row says only
+   * whether it has some.
+   */
+  async timeline(
+    orgId: string,
+    personId: string,
+    sessionId: string,
+    kinds: readonly EventKind[],
+    after: TimelineKey | null,
+    limit: number,
+  ): Promise<Paged<TimelineEvent, TimelineKey> | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const binds: unknown[] = [personId, sessionId, JSON.stringify(kinds)];
+    let where = "person_id = ? AND session_id = ? AND kind IN (SELECT value FROM json_each(?))";
+    if (after) {
+      where += " AND (at > ? OR (at = ? AND event_id > ?))";
+      binds.push(after[0], after[0], after[1]);
+    }
+    const rows = this.ctx.storage.sql
+      .exec<{
+        event_id: string;
+        kind: EventKind;
+        at: string;
+        turn_id: string | null;
+        model: string | null;
+        serving_model: string | null;
+        billing_mode: string | null;
+        tokens: string | null;
+        cost: string | null;
+        tool: string | null;
+        approval: string | null;
+        pr: string | null;
+        has_text: number;
+      }>(
+        `SELECT event_id, kind, at, turn_id, model, serving_model, billing_mode, tokens, cost, tool, approval, pr,
+           (COALESCE(text_inline, '') <> '' OR text_ref IS NOT NULL) AS has_text
+         FROM events WHERE ${where} ORDER BY at, event_id LIMIT ?`,
+        ...binds,
+        limit + 1,
+      )
+      .toArray();
+    const page = rows.slice(0, limit).map((row) => {
+      const event: TimelineEvent = { event_id: row.event_id, kind: row.kind, at: row.at, has_text: row.has_text === 1 };
+      for (const field of ["turn_id", "model", "serving_model", "billing_mode"] as const) {
+        const value = row[field];
+        if (value !== null) Object.assign(event, { [field]: value });
+      }
+      for (const field of ["tokens", "cost", "tool", "approval", "pr"] as const) {
+        const value = row[field];
+        if (value !== null) Object.assign(event, { [field]: JSON.parse(value) as unknown });
+      }
+      return event;
+    });
     const last = page.at(-1);
-    return { rows: page, next: rows.length > limit && last ? [last.started_at, last.person_id, last.session_id] : null };
+    return { rows: page, next: rows.length > limit && last ? [last.at, last.event_id] : null };
+  }
+
+  /**
+   * Prompts whose text matches `match`, an FTS5 query the Worker built from
+   * quoted words, among `people`, newest first (#1432). `total` counts every
+   * match, not only this page.
+   */
+  async searchPrompts(
+    orgId: string,
+    match: string,
+    range: DayRange,
+    people: string[] | null,
+    after: TimelineKey | null,
+    limit: number,
+  ): Promise<{ total: number; page: Paged<PromptHit, TimelineKey> } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    await this.indexEarlierPrompts(orgId);
+    const sql = this.ctx.storage.sql;
+    const from = `FROM events_fts JOIN events e ON e.event_id = events_fts.event_id
+      WHERE events_fts MATCH ? AND e.kind = 'prompt' AND e.at BETWEEN ? AND ?
+        AND (? IS NULL OR e.person_id IN (SELECT value FROM json_each(?)))`;
+    const binds = [match, `${range.from}T00:00:00.000Z`, `${range.to}T23:59:59.999Z`, ...personBinds(people)];
+    const total = sql.exec<{ n: number }>(`SELECT COUNT(*) AS n ${from}`, ...binds).one().n;
+    const keyset = after ? " AND (e.at < ? OR (e.at = ? AND e.event_id > ?))" : "";
+    const rows = sql
+      .exec<PromptHit>(
+        `SELECT e.event_id AS event_id, e.session_id AS session_id, e.person_id AS person_id, e.at AS at,
+           snippet(events_fts, 0, char(2), char(3), '…', 24) AS snippet
+         ${from}${keyset} ORDER BY e.at DESC, e.event_id LIMIT ?`,
+        ...binds,
+        ...(after ? [after[0], after[0], after[1]] : []),
+        limit + 1,
+      )
+      .toArray();
+    const page = rows.slice(0, limit);
+    const last = page.at(-1);
+    return { total, page: { rows: page, next: rows.length > limit && last ? [last.at, last.event_id] : null } };
+  }
+
+  /**
+   * Index prompts stored before `events_fts` existed: inline ones from their
+   * row on the first search, long ones from R2 at most
+   * `PROMPT_BACKFILL.longPerCall` per search, in event id order from a saved
+   * cursor. One request never reads an unbounded number of R2 bodies or holds
+   * the ingest queue for long, and a body that fails to open never blocks the
+   * rest. Runs in the ingest queue, so a batch arriving meanwhile is indexed
+   * by its own ingest and never twice.
+   */
+  private async indexEarlierPrompts(orgId: string): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(PROMPTS_INDEXED) !== undefined) return;
+    await this.serial(async () => {
+      if (kv.get(PROMPTS_INDEXED) !== undefined) return;
+      const sql = this.ctx.storage.sql;
+      const missing = "kind = 'prompt' AND event_id NOT IN (SELECT event_id FROM events_fts)";
+      let after = kv.get<string>(PROMPTS_BACKFILL_AFTER);
+      if (after === undefined) {
+        sql.exec(
+          `INSERT INTO events_fts (body, event_id)
+           SELECT replace(replace(text_inline, char(2), ''), char(3), ''), event_id FROM events
+           WHERE ${missing} AND text_ref IS NULL AND COALESCE(text_inline, '') <> ''`,
+        );
+        after = "";
+        kv.put(PROMPTS_BACKFILL_AFTER, after);
+      }
+      const budget = PROMPT_BACKFILL.longPerCall;
+      const long = sql
+        .exec<{ event_id: string; text_ref: string }>(
+          `SELECT event_id, text_ref FROM events WHERE ${missing} AND text_ref IS NOT NULL AND event_id > ?
+           ORDER BY event_id LIMIT ?`,
+          after,
+          budget,
+        )
+        .toArray();
+      for (let start = 0; start < long.length; start += R2_PUTS_AT_ONCE) {
+        const chunk = long.slice(start, start + R2_PUTS_AT_ONCE);
+        const texts = await Promise.all(
+          chunk.map(async (row) => ({
+            id: row.event_id,
+            text: await this.textOf(orgId, { text_inline: null, text_ref: row.text_ref }),
+          })),
+        );
+        for (const { id, text } of texts) {
+          if (text) sql.exec("INSERT INTO events_fts (body, event_id) VALUES (?, ?)", indexable(text), id);
+        }
+        const last = chunk.at(-1);
+        if (last) kv.put(PROMPTS_BACKFILL_AFTER, last.event_id);
+      }
+      if (long.length < budget) {
+        kv.put(PROMPTS_INDEXED, 1);
+        kv.delete(PROMPTS_BACKFILL_AFTER);
+      }
+    });
   }
 
   /** One session. Without a person, an id two people hold is no answer at all. */
-  async session(orgId: string, sessionId: string, personId: string | null): Promise<SessionView | null | OtherOrganization> {
+  async session(
+    orgId: string,
+    sessionId: string,
+    personId: string | null,
+    people: string[] | null = null,
+  ): Promise<SessionView | null | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     const rows = this.ctx.storage.sql
       .exec<SessionRow>(
-        `SELECT ${SESSION_COLUMNS} FROM sessions WHERE session_id = ?${personId === null ? "" : " AND person_id = ?"} LIMIT 2`,
-        ...(personId === null ? [sessionId] : [sessionId, personId]),
+        `SELECT ${SESSION_COLUMNS} FROM sessions
+         WHERE session_id = ? AND ${PERSON_IN}${personId === null ? "" : " AND person_id = ?"} LIMIT 2`,
+        sessionId,
+        ...personBinds(people),
+        ...(personId === null ? [] : [personId]),
       )
       .toArray();
     return rows.length === 1 && rows[0] ? sessionView(rows[0]) : null;
@@ -790,15 +2361,17 @@ export class OrgTelemetry extends DurableObject<Env> {
     range: DayRange,
     after: string | null,
     limit: number,
+    teams: string[] | null = null,
   ): Promise<Paged<Totals & { team_id: string }, string> | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     const rows = this.summed<{ team_id: string }>(
       `SELECT team_id, ${SUMMED} FROM rollup_team_daily
-       WHERE day BETWEEN ? AND ? AND team_id > ?
+       WHERE day BETWEEN ? AND ? AND team_id > ? AND (? IS NULL OR team_id IN (SELECT value FROM json_each(?)))
        GROUP BY team_id ORDER BY team_id LIMIT ?`,
       range.from,
       range.to,
       after ?? "",
+      ...personBinds(teams),
       limit + 1,
     );
     const page = rows.slice(0, limit).map((row) => ({ team_id: row.team_id, ...totalsOf(row) }));
@@ -811,16 +2384,18 @@ export class OrgTelemetry extends DurableObject<Env> {
     range: DayRange,
     after: string | null,
     limit: number,
+    people: string[] | null = null,
   ): Promise<Paged<Totals & { repo: string | null }, string> | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     const rows = this.summed<{ repo: string }>(
       `SELECT repo, ${SUMMED} FROM rollup_daily
-       WHERE day BETWEEN ? AND ? AND (? IS NULL OR repo > ?)
+       WHERE day BETWEEN ? AND ? AND (? IS NULL OR repo > ?) AND ${PERSON_IN}
        GROUP BY repo ORDER BY repo LIMIT ?`,
       range.from,
       range.to,
       after,
       after,
+      ...personBinds(people),
       limit + 1,
     );
     const page = rows.slice(0, limit);
@@ -828,6 +2403,305 @@ export class OrgTelemetry extends DurableObject<Env> {
     return {
       rows: page.map((row) => ({ repo: keyOrNull(row.repo), ...totalsOf(row) })),
       next: rows.length > limit && last ? last.repo : null,
+    };
+  }
+
+  // ------------------------------------------------------------- seats (#1431)
+
+  private storedSeat(seatId: string): Seat | null {
+    return this.ctx.storage.sql.exec<Seat>(`SELECT ${SEAT_COLUMNS} FROM seats WHERE seat_id = ?`, seatId).toArray()[0] ?? null;
+  }
+
+  /** One seat, ended or not, or null. */
+  async seat(orgId: string, seatId: string): Promise<Seat | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return this.storedSeat(seatId);
+  }
+
+  /** Open (person_id, harness) pairs currently stored. */
+  private openSeatKeys(): Set<string> {
+    const rows = this.ctx.storage.sql
+      .exec<{ person_id: string; harness: string }>("SELECT person_id, harness FROM seats WHERE ended_on IS NULL")
+      .toArray();
+    return new Set(rows.map((row) => `${row.person_id}\u0000${row.harness}`));
+  }
+
+  /** The inputs a person's open seat for that harness already refuses, by index. */
+  private seatClashesOf(inputs: Pick<SeatInput, "person_id" | "harness">[]): number[] {
+    if (inputs.length === 0) return [];
+    const open = this.openSeatKeys();
+    return inputs.flatMap((input, index) => (open.has(`${input.person_id}\u0000${input.harness}`) ? [index] : []));
+  }
+
+  private insertSeat(input: SeatInput, now: string): Seat {
+    const seat: Seat = {
+      seat_id: `seat_${crypto.randomUUID().replaceAll("-", "")}`,
+      person_id: input.person_id,
+      harness: input.harness,
+      plan: input.plan,
+      plan_label: input.plan_label,
+      monthly_microusd: input.monthly_microusd,
+      billing_source: input.billing_source,
+      payment_ref: input.payment_ref,
+      started_on: input.started_on,
+      ended_on: null,
+      approved_by: input.approved_by,
+      note: input.note,
+      created_at: now,
+      updated_at: now,
+    };
+    this.ctx.storage.sql.exec(
+      `INSERT INTO seats (${SEAT_COLUMNS}) VALUES (${SEAT_FIELDS.map(() => "?").join(", ")})`,
+      ...SEAT_FIELDS.map((field) => seat[field]),
+    );
+    return seat;
+  }
+
+  /** Latest day each (person_id, harness) had usage or any plan reading, keyed by person_id + NUL + harness. */
+  private lastSeenMap(seats: Pick<Seat, "person_id" | "harness">[]): Map<string, string> {
+    const latest = new Map<string, string>();
+    if (seats.length === 0) return latest;
+    const seenPairs = new Map<string, [string, string]>();
+    const people = new Set<string>();
+    for (const seat of seats) {
+      const key = `${seat.person_id}\u0000${seat.harness}`;
+      if (!seenPairs.has(key)) seenPairs.set(key, [seat.person_id, seat.harness]);
+      people.add(seat.person_id);
+    }
+    const bump = (personId: string, harness: string, day: string | null) => {
+      if (day === null) return;
+      const key = `${personId}\u0000${harness}`;
+      const prev = latest.get(key);
+      if (prev === undefined || day > prev) latest.set(key, day);
+    };
+    const sql = this.ctx.storage.sql;
+    for (const row of sql
+      .exec<{ person_id: string; harness: string; day: string | null }>(
+        `SELECT json_extract(k.value, '$[0]') AS person_id, json_extract(k.value, '$[1]') AS harness,
+           (SELECT MAX(d.day) FROM rollup_daily d WHERE d.person_id = json_extract(k.value, '$[0]') AND d.harness = json_extract(k.value, '$[1]')) AS day
+         FROM json_each(?) k`,
+        JSON.stringify([...seenPairs.values()]),
+      )
+      .toArray()) {
+      bump(row.person_id, row.harness, row.day);
+    }
+    const peopleJson = JSON.stringify([...people]);
+    for (const row of sql
+      .exec<{ person_id: string; harness: string; day: string }>(
+        `SELECT person_id, harness, MAX(day) AS day FROM rollup_quota_daily
+         WHERE person_id IN (SELECT value FROM json_each(?)) GROUP BY person_id, harness`,
+        peopleJson,
+      )
+      .toArray()) {
+      bump(row.person_id, row.harness, row.day);
+    }
+    for (const row of sql
+      .exec<{ person_id: string; harness: string; day: string }>(
+        `SELECT person_id, harness, MAX(substr(at, 1, 10)) AS day FROM quota_latest
+         WHERE person_id IN (SELECT value FROM json_each(?)) GROUP BY person_id, harness`,
+        peopleJson,
+      )
+      .toArray()) {
+      bump(row.person_id, row.harness, row.day);
+    }
+    return latest;
+  }
+
+  /**
+   * One page of the ledger, newest start first, and a summary of every open
+   * seat: how many, their monthly sum, and how many are stale or unconfirmed.
+   */
+  async seatList(
+    orgId: string,
+    status: "open" | "ended" | "all",
+    cursor: SeatCursor | null,
+    limit: number,
+    today: string,
+  ): Promise<{ rows: SeatRow[]; next: SeatCursor | null; summary: SeatSummary } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const where = status === "open" ? "ended_on IS NULL" : status === "ended" ? "ended_on IS NOT NULL" : "1 = 1";
+    const rows = cursor
+      ? sql
+          .exec<Seat>(
+            `SELECT ${SEAT_COLUMNS} FROM seats
+             WHERE ${where}
+               AND (started_on < ? OR (started_on = ? AND created_at < ?) OR (started_on = ? AND created_at = ? AND seat_id > ?))
+             ORDER BY started_on DESC, created_at DESC, seat_id ASC LIMIT ?`,
+            cursor[0],
+            cursor[0],
+            cursor[1],
+            cursor[0],
+            cursor[1],
+            cursor[2],
+            limit + 1,
+          )
+          .toArray()
+      : sql
+          .exec<Seat>(`SELECT ${SEAT_COLUMNS} FROM seats WHERE ${where} ORDER BY started_on DESC, created_at DESC, seat_id ASC LIMIT ?`, limit + 1)
+          .toArray();
+    const slice = rows.slice(0, limit);
+    const open = sql.exec<Pick<Seat, "person_id" | "harness" | "monthly_microusd">>("SELECT person_id, harness, monthly_microusd FROM seats WHERE ended_on IS NULL").toArray();
+    const seen = this.lastSeenMap([...slice, ...open]);
+    const page: SeatRow[] = slice.map((seat) => {
+      const lastSeen = seen.get(`${seat.person_id}\u0000${seat.harness}`) ?? null;
+      return { ...seat, last_seen: lastSeen, flag: seat.ended_on === null ? flagOf(lastSeen, today) : null };
+    });
+    const summary: SeatSummary = { open: 0, monthly_microusd: 0, stale: 0, unconfirmed: 0 };
+    for (const seat of open) {
+      const flag = flagOf(seen.get(`${seat.person_id}\u0000${seat.harness}`) ?? null, today);
+      summary.open += 1;
+      summary.monthly_microusd += seat.monthly_microusd;
+      if (flag === "stale") summary.stale += 1;
+      if (flag === "unconfirmed") summary.unconfirmed += 1;
+    }
+    const last = slice.at(-1);
+    return { rows: page, next: rows.length > limit && last ? [last.started_on, last.created_at, last.seat_id] : null, summary };
+  }
+
+  /** Which of `inputs` an open seat already refuses, by index. Writes nothing. */
+  async seatClashes(orgId: string, inputs: Pick<SeatInput, "person_id" | "harness">[]): Promise<number[] | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return this.seatClashesOf(inputs);
+  }
+
+  /**
+   * Open every seat in `inputs`, in one transaction, or none: `clashes` lists
+   * the inputs refused by an open seat or an earlier entry in `inputs`.
+   */
+  async openSeats(orgId: string, inputs: SeatInput[], now: string): Promise<{ seats: Seat[] } | { clashes: number[] } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return this.ctx.storage.transactionSync(() => {
+      const seen = this.openSeatKeys();
+      const clashes: number[] = [];
+      for (const [index, input] of inputs.entries()) {
+        const key = `${input.person_id}\u0000${input.harness}`;
+        if (seen.has(key)) clashes.push(index);
+        else seen.add(key);
+      }
+      if (clashes.length > 0) return { clashes };
+      return { seats: inputs.map((input) => this.insertSeat(input, now)) };
+    });
+  }
+
+  /** End an open seat: `endedOn` is its first day without it. */
+  async endSeat(
+    orgId: string,
+    seatId: string,
+    endedOn: string,
+    now: string,
+  ): Promise<{ seat: Seat } | SeatRefusal | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return this.ctx.storage.transactionSync(() => {
+      const seat = this.storedSeat(seatId);
+      if (!seat) return "not_found";
+      if (seat.ended_on !== null) return "seat_ended";
+      if (endedOn < seat.started_on) return "before_start";
+      this.ctx.storage.sql.exec("UPDATE seats SET ended_on = ?, updated_at = ? WHERE seat_id = ?", endedOn, now, seatId);
+      return { seat: { ...seat, ended_on: endedOn, updated_at: now } };
+    });
+  }
+
+  /**
+   * A new plan, price or payer: end the open seat on `on` and open its
+   * successor from `on`, in one transaction. A failure in either half changes
+   * nothing.
+   */
+  async changeSeat(
+    orgId: string,
+    seatId: string,
+    on: string,
+    change: SeatChange,
+    now: string,
+  ): Promise<{ ended: Seat; seat: Seat } | SeatRefusal | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return this.ctx.storage.transactionSync(() => {
+      const seat = this.storedSeat(seatId);
+      if (!seat) return "not_found";
+      if (seat.ended_on !== null) return "seat_ended";
+      if (on < seat.started_on) return "before_start";
+      this.ctx.storage.sql.exec("UPDATE seats SET ended_on = ?, updated_at = ? WHERE seat_id = ?", on, now, seatId);
+      const next = this.insertSeat({ person_id: seat.person_id, harness: seat.harness, started_on: on, ...change }, now);
+      return { ended: { ...seat, ended_on: on, updated_at: now }, seat: next };
+    });
+  }
+
+  /**
+   * People among `people` whose latest plan reading for a harness names a
+   * plan, and who have no open seat for it, with the plan it suggests and the
+   * price of the organization's latest seat on that plan.
+   */
+  async detectedSeats(orgId: string, people: string[]): Promise<DetectedSeat[] | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    if (people.length === 0) return [];
+    const sql = this.ctx.storage.sql;
+    const readings = sql
+      .exec<{ person_id: string; harness: string; plan: string; at: string }>(
+        `SELECT person_id, harness, plan, at FROM (
+           SELECT q.person_id, q.harness, q.plan, q.at,
+             ROW_NUMBER() OVER (PARTITION BY q.person_id, q.harness ORDER BY q.at DESC, q.event_id DESC) AS rn
+           FROM quota_latest q
+           WHERE q.harness != '' AND q.plan IS NOT NULL AND TRIM(q.plan) != ''
+             AND q.person_id IN (SELECT value FROM json_each(?))
+             AND NOT EXISTS (SELECT 1 FROM seats s WHERE s.person_id = q.person_id AND s.harness = q.harness AND s.ended_on IS NULL)
+         ) WHERE rn = 1 ORDER BY person_id, harness`,
+        JSON.stringify(people),
+      )
+      .toArray()
+      .filter((reading) => isSeatHarness(reading.harness));
+    const prices = new Map<string, number | null>();
+    return readings.map((reading) => {
+      const suggested = suggestedPlan(reading.harness, reading.plan);
+      const priceKey = `${reading.harness}\u0000${suggested.plan}\u0000${suggested.plan_label ?? ""}`;
+      if (!prices.has(priceKey)) {
+        const price = sql
+          .exec<{ monthly_microusd: number }>(
+            `SELECT monthly_microusd FROM seats WHERE harness = ? AND plan = ? AND COALESCE(plan_label, '') = ?
+             ORDER BY created_at DESC, seat_id DESC LIMIT 1`,
+            reading.harness,
+            suggested.plan,
+            suggested.plan_label ?? "",
+          )
+          .toArray()[0];
+        prices.set(priceKey, price?.monthly_microusd ?? null);
+      }
+      return {
+        person_id: reading.person_id,
+        harness: reading.harness,
+        reading_plan: reading.plan,
+        read_at: reading.at,
+        plan: suggested.plan,
+        plan_label: suggested.plan_label,
+        monthly_microusd: prices.get(priceKey) ?? null,
+      };
+    });
+  }
+
+  /** What seats cost over the range, prorated by day (`seatCostIn`), in total, per harness and per person. */
+  async seatCost(orgId: string, range: DayRange, today: string): Promise<SeatCost | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const seats = this.ctx.storage.sql
+      .exec<Seat>(`SELECT ${SEAT_COLUMNS} FROM seats WHERE started_on <= ? AND (ended_on IS NULL OR ended_on > ?)`, range.to, range.from)
+      .toArray();
+    const byPerson = new Map<string, { person_id: string; harness: string; microusd: number }>();
+    const byHarness = new Map<string, number>();
+    let total = 0;
+    for (const seat of seats) {
+      const cost = seatCostIn(seat, range.from, range.to, today);
+      if (cost === 0) continue;
+      const key = `${seat.person_id}\u0000${seat.harness}`;
+      const entry = byPerson.get(key) ?? { person_id: seat.person_id, harness: seat.harness, microusd: 0 };
+      entry.microusd += cost;
+      byPerson.set(key, entry);
+      byHarness.set(seat.harness, (byHarness.get(seat.harness) ?? 0) + cost);
+      total += cost;
+    }
+    return {
+      from: range.from,
+      to: range.to,
+      total_microusd: total,
+      by_harness: [...byHarness].map(([harness, microusd]) => ({ harness, microusd })).toSorted((a, b) => a.harness.localeCompare(b.harness)),
+      by_person: [...byPerson.values()].toSorted((a, b) => a.person_id.localeCompare(b.person_id) || a.harness.localeCompare(b.harness)),
     };
   }
 }

@@ -64,6 +64,10 @@ pub struct TeamTelemetryStatus {
     /// Why the last upload did not go, in words a person can act on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// The admin console's My usage page in the managing organization, when
+    /// it records the person and this build knows where the console is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub my_usage_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

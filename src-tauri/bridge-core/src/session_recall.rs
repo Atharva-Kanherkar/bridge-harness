@@ -27,27 +27,10 @@ pub(crate) fn install_fts(transaction: &Transaction<'_>) -> Result<(), BridgeErr
         DROP TRIGGER IF EXISTS session_entries_ai_fts;
         DROP TRIGGER IF EXISTS session_entries_ad_fts;
         DROP TRIGGER IF EXISTS session_entries_au_fts;
-        CREATE TRIGGER session_entries_ai_fts AFTER INSERT ON session_entries
-        WHEN NEW.kind IN ({INDEXABLE_KINDS})
-         AND NEW.context_visibility IN ('eligible','visible')
-        BEGIN
-          INSERT INTO session_entry_fts(entry_id, session_id, kind, body)
-          SELECT NEW.id, NEW.session_id, NEW.kind, {body_sql}
-          WHERE length({body_sql}) > 0;
-        END;
+        {write_triggers}
         CREATE TRIGGER session_entries_ad_fts AFTER DELETE ON session_entries
         BEGIN
           DELETE FROM session_entry_fts WHERE entry_id = OLD.id;
-        END;
-        CREATE TRIGGER session_entries_au_fts AFTER UPDATE OF payload, kind, session_id, context_visibility
-        ON session_entries
-        BEGIN
-          DELETE FROM session_entry_fts WHERE entry_id = OLD.id;
-          INSERT INTO session_entry_fts(entry_id, session_id, kind, body)
-          SELECT NEW.id, NEW.session_id, NEW.kind, {new_body_sql}
-          WHERE NEW.kind IN ({INDEXABLE_KINDS})
-            AND NEW.context_visibility IN ('eligible','visible')
-            AND length({new_body_sql}) > 0;
         END;
         INSERT INTO session_entry_fts(entry_id, session_id, kind, body)
         SELECT id, session_id, kind, {table_body_sql}
@@ -56,11 +39,38 @@ pub(crate) fn install_fts(transaction: &Transaction<'_>) -> Result<(), BridgeErr
           AND context_visibility IN ('eligible','visible')
           AND length({table_body_sql}) > 0
           AND id NOT IN (SELECT entry_id FROM session_entry_fts);",
-        body_sql = searchable_body_sql("NEW.payload"),
-        new_body_sql = searchable_body_sql("NEW.payload"),
+        write_triggers = index_write_triggers_sql(""),
         table_body_sql = searchable_body_sql("payload"),
     ))?;
     Ok(())
+}
+
+/// The two triggers that write the index: on insert, and on an update that
+/// changes what is indexed. `extra` is one more condition on the new row,
+/// starting with `AND`, or empty. `crate::incognito` reinstalls them with one
+/// that keeps an incognito chat out of the index.
+pub(crate) fn index_write_triggers_sql(extra: &str) -> String {
+    format!(
+        "CREATE TRIGGER session_entries_ai_fts AFTER INSERT ON session_entries
+        WHEN NEW.kind IN ({INDEXABLE_KINDS})
+         AND NEW.context_visibility IN ('eligible','visible'){extra}
+        BEGIN
+          INSERT INTO session_entry_fts(entry_id, session_id, kind, body)
+          SELECT NEW.id, NEW.session_id, NEW.kind, {body_sql}
+          WHERE length({body_sql}) > 0;
+        END;
+        CREATE TRIGGER session_entries_au_fts AFTER UPDATE OF payload, kind, session_id, context_visibility
+        ON session_entries
+        BEGIN
+          DELETE FROM session_entry_fts WHERE entry_id = OLD.id;
+          INSERT INTO session_entry_fts(entry_id, session_id, kind, body)
+          SELECT NEW.id, NEW.session_id, NEW.kind, {body_sql}
+          WHERE NEW.kind IN ({INDEXABLE_KINDS})
+            AND NEW.context_visibility IN ('eligible','visible')
+            AND length({body_sql}) > 0{extra};
+        END;",
+        body_sql = searchable_body_sql("NEW.payload"),
+    )
 }
 
 pub(crate) fn searchable_body_sql(payload_expr: &str) -> String {

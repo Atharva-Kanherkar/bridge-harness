@@ -24,6 +24,22 @@ pub struct TerminalRecord {
     pub exit_code: Option<u32>,
     #[serde(default)]
     pub history_truncated: bool,
+    /// When the person closed it. A closed terminal keeps its output until
+    /// they delete it or the history budget trims it.
+    #[serde(default)]
+    pub closed_at: Option<String>,
+    /// The last output or start, for ordering terminals beside chats.
+    #[serde(default)]
+    pub last_active_at: Option<String>,
+    /// The first command typed into a plain shell, for its display title.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// The chat whose dock or code block started this terminal.
+    #[serde(default)]
+    pub chat_id: Option<String>,
+    /// The agent CLI's own session id, so a restart resumes its conversation.
+    #[serde(default)]
+    pub agent_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -35,6 +51,9 @@ pub struct CreateTerminalParams {
     pub cwd: Option<String>,
     #[serde(default)]
     pub restart: bool,
+    /// The chat that asked for this terminal, kept on its record.
+    #[serde(default)]
+    pub chat_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -143,6 +162,63 @@ pub struct ListTerminalsParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListTerminalsResult {
     pub terminal_ids: Vec<String>,
+}
+
+/// Every terminal the person had, closed ones included, newest activity
+/// first. Without `workspace_ids`, every workspace that still exists.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListTerminalHistoryParams {
+    #[serde(default)]
+    pub workspace_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ListTerminalHistoryResult {
+    pub terminals: Vec<TerminalRecord>,
+}
+
+/// Bring a closed terminal back into its workspace with its saved output.
+/// Starts no process: the person chooses to start a shell or resume.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReopenTerminalParams {
+    pub workspace_id: String,
+    pub terminal_id: String,
+}
+
+/// Forget a terminal and its saved output, ending its process first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteTerminalHistoryParams {
+    pub workspace_id: String,
+    pub terminal_id: String,
+}
+
+/// Saved terminal output containing `query`, one hit per terminal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchTerminalHistoryParams {
+    pub query: String,
+    #[serde(default)]
+    pub workspace_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalSearchHit {
+    pub record: TerminalRecord,
+    /// Plain text around the match; empty when only the title matched.
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchTerminalHistoryResult {
+    pub hits: Vec<TerminalSearchHit>,
 }
 
 #[cfg(test)]

@@ -389,6 +389,10 @@ pub struct MergeStrategies {
 pub struct GithubMergeConfigResult {
     pub strategies: MergeStrategies,
     pub default_strategy: MergeStrategy,
+    /// The viewer administers the repository, so a merge may bypass its
+    /// branch rules (`admin` on the merge action). GitHub can still refuse.
+    #[serde(default)]
+    pub viewer_can_bypass: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -440,6 +444,10 @@ pub enum GithubAction {
         // `rename_all` does not reach struct-variant fields; name it explicitly.
         #[serde(rename = "deleteBranch", skip_serializing_if = "Option::is_none")]
         delete_branch: Option<bool>,
+        /// Merge with administrator rights, bypassing branch rules
+        /// (`gh pr merge --admin`). Added in protocol 1.96.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        admin: Option<bool>,
     },
     Review { number: u64, event: ReviewEvent, body: String },
     Reply {
@@ -1182,6 +1190,7 @@ mod tests {
                 subject: None,
                 body: None,
                 delete_branch: Some(true),
+                admin: None,
             },
         };
         // Optional merge fields ride the same camelCase wire; absent options
@@ -1262,14 +1271,43 @@ mod tests {
                 rebase: false,
             },
             default_strategy: MergeStrategy::Squash,
+            viewer_can_bypass: true,
         };
         assert_eq!(round_trip(&config), config);
+        assert_eq!(serde_json::to_value(config).unwrap()["viewerCanBypass"], json!(true));
 
         let acted = GithubActResult {
             executed: false,
             message: "Declined: merge PR #328 (squash)".into(),
         };
         assert_eq!(round_trip(&acted), acted);
+    }
+
+    #[test]
+    fn an_admin_merge_is_optional_on_the_wire() {
+        // Without `admin` (every client before 1.96) the field decodes to None
+        // and serializes away, so the old payload is unchanged.
+        let plain: GithubAction =
+            serde_json::from_value(json!({"kind": "merge", "number": 7, "strategy": "squash"})).unwrap();
+        assert!(matches!(plain, GithubAction::Merge { admin: None, .. }));
+        assert_eq!(
+            serde_json::to_value(&plain).unwrap(),
+            json!({"kind": "merge", "number": 7, "strategy": "squash"})
+        );
+
+        let admin: GithubAction =
+            serde_json::from_value(json!({"kind": "merge", "number": 7, "strategy": "rebase", "admin": true})).unwrap();
+        assert!(matches!(admin, GithubAction::Merge { admin: Some(true), .. }));
+        assert_eq!(round_trip(&admin), admin);
+        assert_eq!(serde_json::to_value(&admin).unwrap()["admin"], json!(true));
+
+        // A config from a daemon that never reports the field reads as "cannot bypass".
+        let config: GithubMergeConfigResult = serde_json::from_value(json!({
+            "strategies": {"merge": true, "squash": true, "rebase": false},
+            "defaultStrategy": "squash",
+        }))
+        .unwrap();
+        assert!(!config.viewer_can_bypass);
     }
 
     #[test]

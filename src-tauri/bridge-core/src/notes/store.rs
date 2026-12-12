@@ -16,7 +16,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::ids::new_id;
 use crate::BridgeError;
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 pub const FILE_NAME: &str = "notes.db";
 
 const SCHEMA_V1: &str = "
@@ -373,6 +373,79 @@ fn move_local_links(transaction: &Connection) -> Result<(), BridgeError> {
     Ok(())
 }
 
+/// v7: shared pages over Bridge Cloud (`docs/notes-storage.md`, schema v7).
+/// Additive except `spaces`, rebuilt so its `kind` accepts `org` and `shared`.
+const SCHEMA_V7: &str = "
+CREATE TABLE page_sync(
+    page_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    artifact_id TEXT,
+    pushed_n INTEGER NOT NULL DEFAULT 0,
+    pulled_seq INTEGER NOT NULL DEFAULT 0,
+    snapshot_sha256 TEXT,
+    scrubbed_v6 INTEGER NOT NULL DEFAULT 0,
+    pinned_offline INTEGER NOT NULL DEFAULT 0,
+    access_revoked_at TEXT,
+    last_synced_at TEXT,
+    last_error TEXT
+);
+CREATE TABLE owner_sync(
+    owner_id TEXT PRIMARY KEY,
+    feed_seq INTEGER NOT NULL DEFAULT 0,
+    last_polled_at TEXT,
+    last_error TEXT
+);
+ALTER TABLE assets ADD COLUMN sha256 TEXT;
+CREATE TABLE owner_asset_uploads(
+    owner_id TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    uploaded_at TEXT NOT NULL,
+    PRIMARY KEY(owner_id, sha256)
+);
+";
+
+/// Widen `spaces.kind`, fill `assets.sha256` from the stored bytes, and make
+/// the v7 tables. SQLite cannot change a `CHECK` in place, so `spaces` is
+/// copied under its own definition with the wider check, following SQLite's
+/// procedure for changing a table: the caller turns foreign keys off around
+/// this transaction, and `foreign_key_check` must come back empty before it
+/// commits.
+fn migrate_v7(transaction: &Connection) -> Result<(), BridgeError> {
+    use sha2::{Digest, Sha256};
+
+    let definition: String = transaction.query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='spaces'", [], |row| row.get(0))?;
+    let narrow = "CHECK(kind IN ('personal','team'))";
+    if !definition.contains(narrow) {
+        return Err(BridgeError::Invalid("notes.db spaces table has an unexpected shape".into()));
+    }
+    let widened = definition
+        .replacen(narrow, "CHECK(kind IN ('personal','team','org','shared'))", 1)
+        .replacen("CREATE TABLE spaces", "CREATE TABLE spaces_v7", 1);
+    transaction.execute_batch(&format!(
+        "{widened};
+         INSERT INTO spaces_v7 SELECT * FROM spaces;
+         DROP TABLE spaces;
+         ALTER TABLE spaces_v7 RENAME TO spaces;
+         CREATE UNIQUE INDEX idx_spaces_owner ON spaces(owner_id) WHERE owner_id IS NOT NULL;"
+    ))?;
+    transaction.execute_batch(SCHEMA_V7)?;
+    {
+        let mut read = transaction.prepare("SELECT space_id, hash, bytes FROM assets")?;
+        let mut write = transaction.prepare("UPDATE assets SET sha256=?3 WHERE space_id=?1 AND hash=?2")?;
+        let mut rows = read.query([])?;
+        while let Some(row) = rows.next()? {
+            let bytes: Vec<u8> = row.get(2)?;
+            write.execute(params![row.get::<_, String>(0)?, row.get::<_, String>(1)?, format!("{:x}", Sha256::digest(&bytes))])?;
+        }
+    }
+    transaction.execute_batch("CREATE UNIQUE INDEX idx_assets_sha256 ON assets(space_id, sha256) WHERE sha256 IS NOT NULL;")?;
+    let violations: i64 = transaction.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row.get(0))?;
+    if violations > 0 {
+        return Err(BridgeError::Invalid(format!("notes.db v7 migration found {violations} broken references")));
+    }
+    Ok(())
+}
+
 fn migrate(connection: &mut Connection) -> Result<(), BridgeError> {
     migrate_to(connection, SCHEMA_VERSION)
 }
@@ -389,6 +462,23 @@ fn migrate_to(connection: &mut Connection, target: i64) -> Result<(), BridgeErro
         )));
     }
     for version in (current + 1)..=target {
+        // Rebuilding `spaces` (v7) needs foreign keys off; it cannot be
+        // changed inside a transaction, so it is set around this one.
+        let rebuilds_spaces = version == 7;
+        if rebuilds_spaces {
+            connection.execute_batch("PRAGMA foreign_keys=OFF;")?;
+        }
+        let migrated = migrate_one(connection, version);
+        if rebuilds_spaces {
+            connection.execute_batch("PRAGMA foreign_keys=ON;")?;
+        }
+        migrated?;
+    }
+    Ok(())
+}
+
+fn migrate_one(connection: &mut Connection, version: i64) -> Result<(), BridgeError> {
+    {
         let transaction = connection.transaction()?;
         match version {
             1 => transaction.execute_batch(SCHEMA_V1)?,
@@ -400,6 +490,7 @@ fn migrate_to(connection: &mut Connection, target: i64) -> Result<(), BridgeErro
             4 => transaction.execute_batch(SCHEMA_V4)?,
             5 => transaction.execute_batch(SCHEMA_V5)?,
             6 => migrate_v6(&transaction)?,
+            7 => migrate_v7(&transaction)?,
             _ => unreachable!("every version up to SCHEMA_VERSION has an arm"),
         }
         transaction.execute(
@@ -642,7 +733,7 @@ mod tests {
         let path = dir.path().join(FILE_NAME);
         let (space, device) = v5_fixture(&path);
         let db = open(&path).unwrap();
-        assert_eq!(db.query_row("SELECT max(version) FROM notes_schema_version", [], |r| r.get::<_, i64>(0)).unwrap(), 6);
+        assert_eq!(db.query_row("SELECT max(version) FROM notes_schema_version", [], |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
         // The page reads the same project and chats, now from its local rows.
         let (page, seq) = doc::load_page(&db, "launch", None).unwrap();
         let props = page.props();
@@ -750,6 +841,52 @@ mod tests {
             before.len(),
             linked.len()
         );
+    }
+
+    #[test]
+    fn v6_migrates_to_v7_widening_spaces_and_filling_asset_hashes() {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        {
+            let mut db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "PRAGMA foreign_keys=ON;
+                 CREATE TABLE IF NOT EXISTS notes_schema_version(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
+            )
+            .unwrap();
+            migrate_to(&mut db, 6).unwrap();
+            ensure_personal_space(&db).unwrap();
+            db.execute(
+                "INSERT INTO spaces(id, name, kind, created_at, owner_id, owner_kind) VALUES('team1', 'Eng', 'team', 't', 'own_x', 'team')",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO assets(space_id, hash, mime, ext, size, bytes, created_at) VALUES('team1', '0123456789abcdef', 'image/png', 'png', 3, X'010203', 't')",
+                [],
+            )
+            .unwrap();
+        }
+        let db = open(&path).unwrap();
+        let version: i64 = db.query_row("SELECT max(version) FROM notes_schema_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 7);
+        let spaces: i64 = db.query_row("SELECT count(*) FROM spaces", [], |r| r.get(0)).unwrap();
+        assert_eq!(spaces, 2);
+        let owner: String = db.query_row("SELECT owner_id FROM spaces WHERE id='team1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(owner, "own_x");
+        let sha: String = db.query_row("SELECT sha256 FROM assets WHERE space_id='team1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(sha, format!("{:x}", Sha256::digest([1u8, 2, 3])));
+        db.execute("INSERT INTO spaces(id, name, kind, created_at) VALUES('org1', 'Acme', 'org', 't')", []).unwrap();
+        db.execute("INSERT INTO spaces(id, name, kind, created_at) VALUES('sh1', 'Shared', 'shared', 't')", []).unwrap();
+        assert!(db.execute("INSERT INTO spaces(id, name, kind, created_at) VALUES('x', 'X', 'bogus', 't')", []).is_err());
+        // The owner index survived the rebuild.
+        assert!(db.execute("INSERT INTO spaces(id, name, kind, created_at, owner_id) VALUES('dup', 'D', 'team', 't', 'own_x')", []).is_err());
+        for table in ["page_sync", "owner_sync", "owner_asset_uploads"] {
+            assert!(tables(&db).contains(&table.to_owned()), "{table}");
+        }
+        let violations: i64 = db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(violations, 0);
     }
 
     #[test]

@@ -3,9 +3,19 @@ import { describe, expect, it } from "vitest";
 
 /** The epic's directory contract, column for column. */
 const CONTRACT: Record<string, string[]> = {
-  organizations: ["id", "name", "workos_organization_id", "region", "policy", "created_at", "deleted_at"],
+  organizations: [
+    "id",
+    "name",
+    "workos_organization_id",
+    "region",
+    "policy",
+    "created_at",
+    "deleted_at",
+    // 0002_artifacts.sql: one counter voids every viewer ticket in the org.
+    "policy_epoch",
+  ],
   organization_domains: ["org_id", "domain", "verified_at"],
-  persons: ["id", "email", "name", "avatar_url", "managed_org_id", "created_at"],
+  persons: ["id", "email", "name", "avatar_url", "managed_org_id", "created_at", "authz_epoch"],
   owners: [
     "id",
     "kind",

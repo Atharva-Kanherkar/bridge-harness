@@ -136,6 +136,8 @@ pub struct UsageLedgerRow {
     pub prompt_schema_version: Option<JsSafeI64>,
     pub prefix_token_estimate: Option<JsSafeI64>,
     pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     pub model: Option<String>,
     pub role: Option<String>,
     pub task_family: Option<String>,
@@ -361,6 +363,7 @@ mod tests {
                 prompt_schema_version: Some(safe_i64(1)),
                 prefix_token_estimate: Some(safe_i64(700)),
                 harness: Some("codex".into()),
+                account: None,
                 model: Some("gpt-5".into()),
                 role: Some("orchestrator".into()),
                 task_family: Some("rust".into()),

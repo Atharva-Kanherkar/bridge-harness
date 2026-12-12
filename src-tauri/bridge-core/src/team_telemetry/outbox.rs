@@ -413,9 +413,10 @@ pub(crate) fn is_current(db: &Connection, person_id: &str, capture_id: &str) -> 
 }
 
 /// The server said capture is off for this capture: its rows, cursors and
-/// entry log go, so nothing from the time it was off is ever sent. Nothing
-/// happens when the capture changed meanwhile.
-pub(crate) fn pause(db: &Connection, person_id: &str, capture_id: &str) -> Result<bool, BridgeError> {
+/// entry log go, so nothing from the time it was off is ever sent, and it is
+/// marked paused under the policy read at `policy_at`, all in one
+/// transaction. Nothing happens when the capture changed meanwhile.
+pub(crate) fn pause(db: &Connection, person_id: &str, capture_id: &str, policy_at: &str, at: DateTime<Utc>) -> Result<bool, BridgeError> {
     let transaction = db.unchecked_transaction()?;
     if !is_current(&transaction, person_id, capture_id)? {
         return Ok(false);
@@ -423,6 +424,7 @@ pub(crate) fn pause(db: &Connection, person_id: &str, capture_id: &str) -> Resul
     transaction.execute("DELETE FROM telemetry_outbox WHERE person_id = ?1", [person_id])?;
     transaction.execute("DELETE FROM team_telemetry_cursors WHERE person_id = ?1", [person_id])?;
     transaction.execute("DELETE FROM team_telemetry_entry_log", [])?;
+    record(&transaction, person_id, capture_id, Uploaded::Paused { policy_at, at })?;
     transaction.commit()?;
     Ok(true)
 }

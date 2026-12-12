@@ -16,7 +16,7 @@ import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skel
 import { cn } from "@/lib/utils";
 import type { Api, Invitation, InviteInput, PersonRow, Role, Team } from "../api";
 import type { ScreenProps } from "../Console";
-import { ConfirmDialog, Heading, Notice, ROLE_LABELS } from "../ui";
+import { AppLink, ConfirmDialog, Heading, Notice, ROLE_LABELS } from "../ui";
 
 const ORG_ROLES: Role[] = ["org_owner", "org_admin", "member"];
 const NO_TEAM = "";
@@ -282,8 +282,8 @@ export function PeopleScreen({ api, org, selfId }: ScreenProps) {
     <section aria-labelledby="people-title">
       <Heading
         id="people-title"
-        title="People"
-        description="Everyone in the organization, their role, and the teams they are in."
+        title="Members"
+        description="Everyone in the organization, their role, and the teams they are in. Their agent usage is under People."
         action={<Button onClick={() => setInviting(true)}>Invite</Button>}
       />
       <div className="mb-4 flex flex-col gap-2">
@@ -309,6 +309,9 @@ export function PeopleScreen({ api, org, selfId }: ScreenProps) {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-ui font-medium">{label}</span>
                     {person.directory_managed ? <Badge variant="outline">From your directory</Badge> : null}
+                    <AppLink href={`/${org.id}/people/${encodeURIComponent(person.person_id)}`} className="text-meta text-muted-foreground">
+                      Agent usage
+                    </AppLink>
                   </div>
                   {person.email && person.email !== label ? (
                     <p className="text-meta text-muted-foreground">{person.email}</p>

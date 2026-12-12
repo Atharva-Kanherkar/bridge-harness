@@ -629,9 +629,9 @@ describe("GET /v1/organizations/:org_id/telemetry/...", () => {
       org.admin,
       "sessions/s_m1",
     );
-    expect(opened.body.session).toEqual(
-      expect.objectContaining({ turns: 1, tokens_total: 150, estimated_microusd: 2000, has_text: false }),
-    );
+    expect(opened.body.session).toEqual(expect.objectContaining({ turns: 1, tokens_total: 150, estimated_microusd: 2000 }));
+    // Below Prompts no row says whether it holds text.
+    expect(opened.body.session).not.toHaveProperty("has_text");
     // Two people hold "shared": without a person it is no answer, with one it is theirs.
     expect((await read(org, org.admin, "sessions/shared")).status).toBe(404);
     const theirs = await read<{ session: { person_id: string; harness: string } }>(
@@ -665,14 +665,13 @@ describe("GET /v1/organizations/:org_id/telemetry/...", () => {
     ]);
   });
 
-  it("is the organization admins' alone: everyone else gets 404", async () => {
+  it("is closed to anyone outside the organization", async () => {
+    // Team admins and members get their own views: telemetry-access.test.ts.
     const org = await seeded();
     const other = await organization();
     const paths = ["overview", "people", `people/${org.member.sub}`, "sessions", "sessions/s_m1", "teams", "repositories"];
     for (const path of paths) {
-      for (const who of [org.member, org.teamAdmin, other.owner]) {
-        expect((await read(org, who, path)).status, `${path}`).toBe(404);
-      }
+      expect((await read(org, other.owner, path)).status, path).toBe(404);
       expect((await read(org, org.owner, path)).status, path).toBe(200);
     }
   });
@@ -743,5 +742,34 @@ describe("GET /v1/organizations/:org_id/telemetry/...", () => {
     for (const bad of ["people/%E0%A4%A", "sessions/%E0%A4%A", "sessions/%2e%2e", "people/%2e%2e"]) {
       expect((await read(org, org.admin, bad)).status, bad).toBe(404);
     }
+  });
+
+  it("accepts and validates optional account metadata at level 1", async () => {
+    const org = await organization();
+    await setLevel(org, 1);
+    await manage(org.member, org.id);
+    const bad = await ingest(org.member, [fresh("turn.usage", { account: { id: "../bad" } })]);
+    expect(bad.status).toBe(400);
+    const unknown = await ingest(org.member, [fresh("turn.usage", { account: { extra: "nope" } })]);
+    expect(unknown.status).toBe(400);
+    const ok = await ingest(org.member, [
+      fresh("turn.usage", {
+        harness: "claude",
+        account: { id: "personal", label: "Personal", email: "Me@Example.Test" },
+        tokens: { output: 12 },
+      }),
+      fresh("turn.usage", { harness: "claude", account: {} }),
+    ]);
+    expect(ok).toEqual({ status: 202, body: { accepted: 2, duplicates: 0, dropped_fields: 0 } });
+    const page = await read<{ by_account: { account_id: string | null; account_label: string | null; account_email: string | null }[] }>(
+      org,
+      org.member,
+      `people/${org.member.sub}`,
+    );
+    expect(page.status).toBe(200);
+    expect(page.body.by_account.map((row) => [row.account_id, row.account_label, row.account_email])).toEqual([
+      [null, null, null],
+      ["personal", "Personal", "me@example.test"],
+    ]);
   });
 });

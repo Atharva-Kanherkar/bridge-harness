@@ -1,3 +1,18 @@
+import {
+  deleteArtifactHandler,
+  deleteVersionHandler,
+  ensureArtifactHandler,
+  getArtifactHandler,
+  getVersionHandler,
+  pageArtifactHandler,
+  listVersionsHandler,
+  nameVersionHandler,
+  patchArtifactHandler,
+  putVersionHandler,
+  setCurrentHandler,
+  unpublishArtifactHandler,
+} from "./artifacts";
+import { commitAssetHandler, getAssetHandler, presignAssetHandler } from "./assets-presign";
 import { auditExportHandler, auditListHandler } from "./audit";
 import type { Caller } from "./auth";
 import {
@@ -55,15 +70,29 @@ import {
 } from "./orgs";
 import type { Env } from "./env";
 import type { ChangeResult, Page } from "./owner-store";
+import { pageChangesHandler, pageStateHandler, pullUpdatesHandler, pushUpdatesHandler } from "./pages";
 import { policyRefusal } from "./policy";
+import {
+  changeSeatHandler,
+  createSeatHandler,
+  detectedSeatsHandler,
+  endSeatHandler,
+  importSeatsHandler,
+  listSeatsHandler,
+  seatCostHandler,
+} from "./seats";
 import { ingestTelemetryHandler } from "./telemetry-ingest";
 import {
+  telemetryAccessHandler,
   telemetryOverviewHandler,
   telemetryPeopleHandler,
   telemetryPersonHandler,
   telemetryRepositoriesHandler,
+  telemetrySearchHandler,
+  telemetrySessionEventsHandler,
   telemetrySessionHandler,
   telemetrySessionsHandler,
+  telemetrySessionTextHandler,
   telemetryTeamsHandler,
 } from "./telemetry-read";
 import { workosWebhook } from "./webhooks";
@@ -420,6 +449,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
   },
   {
     method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/access$/,
+    name: "/v1/organizations/:org_id/telemetry/access",
+    device: "registered",
+    handle: telemetryAccessHandler,
+  },
+  {
+    method: "GET",
     pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/overview$/,
     name: "/v1/organizations/:org_id/telemetry/overview",
     device: "registered",
@@ -455,6 +491,27 @@ export const ROUTES: (Route | PublicRoute)[] = [
   },
   {
     method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/sessions\/([^/]+)\/events$/,
+    name: "/v1/organizations/:org_id/telemetry/sessions/:session_id/events",
+    device: "registered",
+    handle: telemetrySessionEventsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/sessions\/([^/]+)\/text$/,
+    name: "/v1/organizations/:org_id/telemetry/sessions/:session_id/text",
+    device: "registered",
+    handle: telemetrySessionTextHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/search$/,
+    name: "/v1/organizations/:org_id/telemetry/search",
+    device: "registered",
+    handle: telemetrySearchHandler,
+  },
+  {
+    method: "GET",
     pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/teams$/,
     name: "/v1/organizations/:org_id/telemetry/teams",
     device: "registered",
@@ -466,6 +523,55 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/telemetry/repositories",
     device: "registered",
     handle: telemetryRepositoriesHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/seats$/,
+    name: "/v1/organizations/:org_id/seats",
+    device: "registered",
+    handle: listSeatsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/seats$/,
+    name: "/v1/organizations/:org_id/seats",
+    device: "registered",
+    handle: createSeatHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/seats:import$/,
+    name: "/v1/organizations/:org_id/seats:import",
+    device: "registered",
+    handle: importSeatsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/seats\/detected$/,
+    name: "/v1/organizations/:org_id/seats/detected",
+    device: "registered",
+    handle: detectedSeatsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/seats\/cost$/,
+    name: "/v1/organizations/:org_id/seats/cost",
+    device: "registered",
+    handle: seatCostHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/seats\/([^/:]+):end$/,
+    name: "/v1/organizations/:org_id/seats/:seat_id:end",
+    device: "registered",
+    handle: endSeatHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/seats\/([^/:]+):change$/,
+    name: "/v1/organizations/:org_id/seats/:seat_id:change",
+    device: "registered",
+    handle: changeSeatHandler,
   },
   {
     method: "POST",
@@ -572,6 +678,140 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/companions/events",
     device: "any",
     handle: postEvents,
+  },
+  // Notes sync (A1) and published artifacts (A2): docs/artifacts.md.
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/updates:push$/,
+    name: "/v1/pages/:page_id/updates:push",
+    device: "registered",
+    handle: pushUpdatesHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/updates$/,
+    name: "/v1/pages/:page_id/updates",
+    device: "registered",
+    handle: pullUpdatesHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/state\/([^/]+)$/,
+    name: "/v1/pages/:page_id/state/:sha256",
+    device: "registered",
+    handle: pageStateHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/owners\/([^/]+)\/pages\/changes$/,
+    name: "/v1/owners/:owner_id/pages/changes",
+    device: "registered",
+    handle: pageChangesHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/assets:presign$/,
+    name: "/v1/pages/:page_id/assets:presign",
+    device: "registered",
+    handle: presignAssetHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/assets:commit$/,
+    name: "/v1/pages/:page_id/assets:commit",
+    device: "registered",
+    handle: commitAssetHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/assets\/([^/]+)$/,
+    name: "/v1/pages/:page_id/assets/:sha256",
+    device: "registered",
+    handle: getAssetHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/artifact$/,
+    name: "/v1/pages/:page_id/artifact",
+    device: "registered",
+    handle: ensureArtifactHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/artifact$/,
+    name: "/v1/pages/:page_id/artifact",
+    device: "registered",
+    handle: pageArtifactHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/artifacts\/([^/]+)$/,
+    name: "/v1/artifacts/:artifact_id",
+    device: "registered",
+    handle: getArtifactHandler,
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/v1\/artifacts\/([^/]+)$/,
+    name: "/v1/artifacts/:artifact_id",
+    device: "registered",
+    handle: patchArtifactHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/artifacts\/([^/]+)$/,
+    name: "/v1/artifacts/:artifact_id",
+    device: "registered",
+    handle: deleteArtifactHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/artifacts\/([^/]+)\/unpublish$/,
+    name: "/v1/artifacts/:artifact_id/unpublish",
+    device: "registered",
+    handle: unpublishArtifactHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/artifacts\/([^/]+)\/current$/,
+    name: "/v1/artifacts/:artifact_id/current",
+    device: "registered",
+    handle: setCurrentHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/artifacts\/([^/]+)\/versions$/,
+    name: "/v1/artifacts/:artifact_id/versions",
+    device: "registered",
+    handle: listVersionsHandler,
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/artifacts\/([^/]+)\/versions\/([^/]+)$/,
+    name: "/v1/artifacts/:artifact_id/versions/:hash",
+    device: "registered",
+    handle: putVersionHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/artifacts\/([^/]+)\/versions\/([^/]+)$/,
+    name: "/v1/artifacts/:artifact_id/versions/:hash",
+    device: "registered",
+    handle: getVersionHandler,
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/v1\/artifacts\/([^/]+)\/versions\/([^/]+)$/,
+    name: "/v1/artifacts/:artifact_id/versions/:hash",
+    device: "registered",
+    handle: nameVersionHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/artifacts\/([^/]+)\/versions\/([^/]+)$/,
+    name: "/v1/artifacts/:artifact_id/versions/:hash",
+    device: "registered",
+    handle: deleteVersionHandler,
   },
   { method: "POST", pattern: /^\/v1\/companion\/pair$/, name: "/v1/companion/pair", public: true, handle: pairPhone },
   { method: "GET", pattern: /^\/v1\/companion$/, name: "/v1/companion", public: true, handle: getPhone },

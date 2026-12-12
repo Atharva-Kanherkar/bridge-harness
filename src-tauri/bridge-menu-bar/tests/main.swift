@@ -101,6 +101,29 @@ check(notificationClickJSON("allow-once", clickInfo) == #"{"action":"allow-once"
 check(notificationClickJSON("open", ["sessionId": "s2"]) == #"{"action":"open","sessionId":"s2"}"#, "Open without an approval id")
 check(notificationClickJSON(UNNotificationDismissActionIdentifier, clickInfo) == nil, "Dismissing says nothing")
 check(!notificationsAvailable(), "A test binary is not an app bundle")
+check(notificationStatusName(.notDetermined, .none) == "notAsked", "Never asked is its own state, so Settings can offer to ask")
+check(notificationStatusName(.denied, .banner) == "off", "Denied is off")
+check(notificationStatusName(.authorized, .banner) == "allowed" && notificationStatusName(.authorized, .alert) == "allowed", "Banners and alerts both show")
+check(notificationStatusName(.authorized, .none) == "off", "Allowed with the style set to None still shows nothing")
+check(notificationStatusName(.provisional, .banner) == "allowed", "Provisional delivery still delivers")
+check(!notificationStatus(true, { _ in }), "No status before the center is installed")
+
+// The dev helper's lines (NotifierProtocol.swift), as src-tauri/src/notifications.rs writes and reads them.
+let posted = notifierCommand(Data(#"{"type":"post","request":{"title":"Bridge needs you","body":"Run tests?","sessionId":"s1","approvalEventId":42}}"#.utf8))
+if case .post(let data)? = posted, let request = notificationRequest(data) {
+    check(request.content.title == "Bridge needs you" && request.content.categoryIdentifier == BridgeNotification.approvalCategory,
+          "A posted line becomes the same banner the app posts in process")
+} else {
+    check(false, "A post line carries its request")
+}
+check(notifierCommand(Data(#"{"type":"status","ask":true}"#.utf8)) == .status(ask: true), "A status line can ask")
+check(notifierCommand(Data(#"{"type":"status"}"#.utf8)) == .status(ask: false), "A status line without ask only reports")
+check(notifierCommand(Data(#"{"type":"post"}"#.utf8)) == nil && notifierCommand(Data("nope".utf8)) == nil && notifierCommand(Data(#"{"type":"quit"}"#.utf8)) == nil,
+      "Anything else is ignored")
+check(notifierClickLine(#"{"action":"allow-once","approvalEventId":42,"sessionId":"s1"}"#) == #"{"click":{"action":"allow-once","approvalEventId":42,"sessionId":"s1"},"type":"click"}"#,
+      "A click goes back wrapped, ids intact")
+check(notifierClickLine("not json") == nil, "A broken click is dropped")
+check(notifierLine(["type": "hello", "token": "t-1"]) == #"{"token":"t-1","type":"hello"}"#, "The hello carries the launch token")
 
 var available = fixture.selectedUsage!
 available.windows[1].usedPercent = Metric(value: 58, source: "reported", status: "current")

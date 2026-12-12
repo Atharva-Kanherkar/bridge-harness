@@ -1493,12 +1493,7 @@ mod tests {
 
     fn executable_at(path: &Path, bytes: &[u8]) -> PathBuf {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::test_exec::write_executable(path, bytes).unwrap();
         path.to_path_buf()
     }
 

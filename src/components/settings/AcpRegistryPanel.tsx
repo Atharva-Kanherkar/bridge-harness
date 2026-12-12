@@ -12,12 +12,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, Search } from "lucide-react";
 import type { AcpRegistryEntry, AcpRegistrySnapshot, AcpSignInMethod } from "../../protocol/generated/protocol";
+import type { Harness, HarnessConfig } from "../../types";
 import { bridgeApi } from "../../api";
-import { errorMessage } from "../../errors";
+import { errorMessage, friendlyError } from "../../errors";
 import {
   busyLabel, distributionLabel, filterRegistryEntries, operationLabel, registryIconAllowed, registryNeedsRefresh,
   registryRowState, safeSourceUrl, signInSummary,
 } from "../../acpRegistry";
+import { accountsOf, envVarAccountProvider, type ProviderAccount } from "../../providerAccounts";
 import { harnessLabel } from "../../utils";
 import { useLatest } from "../../useLatest";
 import { ProviderLoginPane } from "../ProviderLoginPane";
@@ -26,6 +28,16 @@ import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Skeleton, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { GhostButton, SettingsGroup, SettingsRow, StatusPill, TextButton } from "./kit";
+import { ProviderAccountsSettings } from "./ProviderAccountsSettings";
+
+function firstEnvVar(methods: readonly AcpSignInMethod[]): string | null {
+  for (const method of methods) {
+    if (method.kind !== "env_var" || !method.variables) continue;
+    const found = method.variables.map(name => name.trim()).find(Boolean);
+    if (found) return found;
+  }
+  return null;
+}
 
 /** While an install, sign-in or refresh runs, re-read on this beat in case an event is missed. */
 const WORKING_POLL_MS = 2_500;
@@ -52,9 +64,12 @@ function metaLine(entry: AcpRegistryEntry): string {
   return parts.filter(Boolean).join(" · ");
 }
 
-export function AcpRegistryPanel({ onAgentsChanged }: {
+export function AcpRegistryPanel({ onAgentsChanged, harnesses, onSaveHarness, onError }: {
   /** An agent was added, updated, removed or signed in: re-read harnesses. */
   onAgentsChanged?: () => void;
+  harnesses?: readonly HarnessConfig[];
+  onSaveHarness?: (next: HarnessConfig) => Promise<void>;
+  onError?: (message: string) => void;
 }) {
   const [snapshot, setSnapshot] = useState<AcpRegistrySnapshot | null>(null);
   const [query, setQuery] = useState("");
@@ -144,20 +159,46 @@ export function AcpRegistryPanel({ onAgentsChanged }: {
       {!snapshot && !error && <div className="p-3.5"><SkeletonRegion label="Loading agents"><SkeletonRows density="flush" rows={4} /></SkeletonRegion></div>}
       {snapshot && entries.length === 0 && !snapshot.refreshing && <SettingsRow label={query ? `No agent matches "${query}"` : "The catalog is empty"} description={query ? undefined : "Check again to load the list of agents."} />}
       {snapshot && entries.length === 0 && snapshot.refreshing && <div className="p-3.5"><SkeletonRegion label="Loading agents"><SkeletonRows density="flush" rows={4} /></SkeletonRegion></div>}
-      {entries.map(entry => <RegistryRow
-        key={entry.id}
-        entry={entry}
-        onInstall={() => act(() => bridgeApi.installAcpAgent(entry.id))}
-        onUninstall={() => act(() => bridgeApi.uninstallAcpAgent(entry.id))}
-        onAuthenticate={method => act(() => bridgeApi.authenticateAcpAgent(entry.id, method.id))}
-        onSignedIn={() => { void load().catch(() => undefined); changed.current?.(); }}
-      />)}
+      {entries.map(entry => {
+        const stored = harnesses?.find(item => item.id === entry.id);
+        return <RegistryRow
+          key={entry.id}
+          entry={entry}
+          accounts={accountsOf(stored)}
+          onSaveAccounts={onSaveHarness ? async next => {
+            const base: HarnessConfig = stored ?? ({
+              id: entry.id as Harness,
+              label: entry.name,
+              enabled: true,
+              defaultModel: null,
+              effort: null,
+              systemPrompt: "",
+              advanced: {},
+              isOverride: true,
+            } as HarnessConfig);
+            const { accounts: _previous, ...rest } = (base.advanced ?? {}) as Record<string, unknown>;
+            try { await onSaveHarness({ ...base, advanced: next.length ? { ...rest, accounts: next } : rest }); }
+            catch (caught) {
+              const message = friendlyError(caught, `Couldn't save the ${entry.name} accounts.`);
+              if (onError) onError(message);
+              else setError(message);
+              throw caught;
+            }
+          } : undefined}
+          onInstall={() => act(() => bridgeApi.installAcpAgent(entry.id))}
+          onUninstall={() => act(() => bridgeApi.uninstallAcpAgent(entry.id))}
+          onAuthenticate={method => act(() => bridgeApi.authenticateAcpAgent(entry.id, method.id))}
+          onSignedIn={() => { void load().catch(() => undefined); changed.current?.(); }}
+        />;
+      })}
     </SettingsGroup>
   </div>;
 }
 
-function RegistryRow({ entry, onInstall, onUninstall, onAuthenticate, onSignedIn }: {
+function RegistryRow({ entry, accounts, onSaveAccounts, onInstall, onUninstall, onAuthenticate, onSignedIn }: {
   entry: AcpRegistryEntry;
+  accounts: ProviderAccount[];
+  onSaveAccounts?: (next: ProviderAccount[]) => Promise<void>;
   onInstall: () => Promise<void>;
   onUninstall: () => Promise<void>;
   onAuthenticate: (method: AcpSignInMethod) => Promise<void>;
@@ -170,15 +211,17 @@ function RegistryRow({ entry, onInstall, onUninstall, onAuthenticate, onSignedIn
   const [pending, setPending] = useState(false);
   // Signed in already, and the person asked to sign in another way.
   const [changing, setChanging] = useState(false);
+  const [showAccounts, setShowAccounts] = useState(false);
   // The method the person last chose, named while its sign-in runs.
   const [chosen, setChosen] = useState<string | null>(null);
   const run = (work: () => Promise<void>) => { setPending(true); void work().finally(() => setPending(false)); };
   // Any step that replaces or removes the install closes the login pane first;
   // the pane cancels its own login process when it goes.
-  const replacing = (work: () => Promise<void>) => () => { setTerminal(null); setConfirming(false); run(work); };
+  const replacing = (work: () => Promise<void>) => () => { setTerminal(null); setConfirming(false); setShowAccounts(false); run(work); };
   const source = safeSourceUrl(entry.repository ?? entry.website);
   const installed = entry.installed;
   const methods = installed?.signInMethods ?? [];
+  const envVar = installed ? firstEnvVar(methods) : null;
   const operation = entry.operation;
   const failure = operation && !operation.running ? operation.error : null;
   const terminalMethod = terminal && installed && state !== "working"
@@ -217,6 +260,7 @@ function RegistryRow({ entry, onInstall, onUninstall, onAuthenticate, onSignedIn
       case "installed":
         return <>
           {state === "broken" && entry.installMethod && <GhostButton busy={pending} onClick={replacing(onInstall)} ariaLabel={`Reinstall ${entry.name}`}>Reinstall</GhostButton>}
+          {envVar && onSaveAccounts && <TextButton disabled={pending} onClick={() => setShowAccounts(open => !open)} ariaLabel={`Manage accounts for ${entry.name}`}>Accounts{accounts.length > 0 ? ` (${accounts.length})` : ""}</TextButton>}
           {signedIn && summary && !checking && !changing && <TextButton disabled={pending} onClick={() => setChanging(true)} ariaLabel={`Change how ${entry.name} signs in`}>Change sign-in</TextButton>}
           <TextButton tone="destructive" disabled={pending} onClick={() => setConfirming(true)} ariaLabel={`Remove ${entry.name}`}>Remove</TextButton>
         </>;
@@ -269,6 +313,16 @@ function RegistryRow({ entry, onInstall, onUninstall, onAuthenticate, onSignedIn
     />}
     {terminalMethod && <div className="px-3.5 pb-3">
       <ProviderLoginPane provider={entry.id} method={terminalMethod.id} label={entry.name} onClose={() => { setTerminal(null); onSignedIn(); }} />
+    </div>}
+    {showAccounts && envVar && onSaveAccounts && state !== "working" && <div className="px-3.5 pb-3">
+      <ProviderAccountsSettings
+        harness={entry.id}
+        label={entry.name}
+        providerOverride={envVarAccountProvider(entry.name, envVar)}
+        accounts={accounts}
+        disabled={pending}
+        onChange={onSaveAccounts}
+      />
     </div>}
     {failure && <SettingsRow label={<span role="alert" className="text-destructive" data-testid={`acp-failure-${entry.id}`}>{failure}</span>} />}
   </div>;

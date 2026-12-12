@@ -58,7 +58,7 @@ pub(crate) fn configured<'a>(
         .collect()
 }
 
-fn configured_in(db: &Connection) -> Vec<(MenuBarProvider, ProviderAccount)> {
+pub(crate) fn configured_in(db: &Connection) -> Vec<(MenuBarProvider, ProviderAccount)> {
     let Ok(state) = crate::agent_config::state(db) else { return Vec::new() };
     configured(state.harnesses.iter().map(|item| (item.id.as_str(), item.enabled, &item.advanced)))
 }

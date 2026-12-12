@@ -1,6 +1,8 @@
 import type { CompanionHub } from "./companion-hub";
 import type { OrgTelemetry } from "./org-telemetry";
+import type { OwnerCatalog } from "./owner-catalog";
 import type { OwnerStore } from "./owner-store";
+import type { PageRoom } from "./page-room";
 
 export interface Env {
   DB: D1Database;
@@ -62,4 +64,28 @@ export interface Env {
   API_ORIGIN?: string;
   /** The console's built files (`admin/dist`). */
   ASSETS?: Fetcher;
+  /** One per synced page: its Yjs log, snapshots and versions (`page-room.ts`). */
+  PAGE_ROOM: DurableObjectNamespace<PageRoom>;
+  /** One per owner: the change feed of its pages' heads (`owner-catalog.ts`). */
+  OWNER_CATALOG: DurableObjectNamespace<OwnerCatalog>;
+  /**
+   * `bridge-pages-<env>`: compacted page state, version bundles and images,
+   * under the keys in `docs/artifacts.md` (D2).
+   */
+  PAGES_BUCKET: R2Bucket;
+  /** That bucket's name, for presigned upload URLs. */
+  PAGES_BUCKET_NAME?: string;
+  /**
+   * An R2 S3 API token for presigned image uploads. Any of the three unset:
+   * presign answers 503 `assets_unavailable` and the rest of notes sync works.
+   */
+  R2_ACCOUNT_ID?: string;
+  R2_ACCESS_KEY_ID?: string;
+  R2_SECRET_ACCESS_KEY?: string;
+  /**
+   * Where artifacts open on the web, such as
+   * `https://bridge-pages-staging.agentclash.dev` (D4). Unset, links use the
+   * production host.
+   */
+  PAGES_ORIGIN?: string;
 }

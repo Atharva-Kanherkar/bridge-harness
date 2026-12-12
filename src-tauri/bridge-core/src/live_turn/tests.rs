@@ -1781,6 +1781,8 @@ fn start_session_starts_a_new_session_when_none_is_reusable() {
 }
 
 mod off_trace;
+mod prewarm;
+mod prewarm_characterization;
 mod send_latency;
 
 #[test]

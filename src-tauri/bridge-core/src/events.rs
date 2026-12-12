@@ -116,6 +116,8 @@ pub enum CoreEvent {
     NotesPageChanged(bridge_protocol::messages::NotePageChanged),
     /// A notes pass's reply so far.
     NotesPassProgress(bridge_protocol::messages::NotePassProgress),
+    /// Refetch hint: one artifact (shared page) changed.
+    ArtifactsChanged(bridge_protocol::messages::ArtifactsChanged),
     /// A background import's progress, and its end.
     ImportProgress(bridge_protocol::messages::ImportJob),
     /// Refetch hint for trails, carrying what the automatic sweep added.
@@ -180,6 +182,7 @@ impl CoreEvent {
             CoreEvent::ConnectorInboxChanged { .. } => NotificationName::ConnectorInboxChanged,
             CoreEvent::NotesPageChanged(_) => NotificationName::NotesPageChanged,
             CoreEvent::NotesPassProgress(_) => NotificationName::NotesPassProgress,
+            CoreEvent::ArtifactsChanged(_) => NotificationName::ArtifactsChanged,
             CoreEvent::ImportProgress(_) => NotificationName::ImportProgress,
             CoreEvent::TrailsChanged(_) => NotificationName::TrailsChanged,
             CoreEvent::FactoryRunChanged(_) => NotificationName::FactoryRunChanged,
@@ -263,6 +266,7 @@ impl CoreEvent {
             CoreEvent::ConnectorInboxChanged { family } => serde_json::json!({ "family": family }),
             CoreEvent::NotesPageChanged(change) => serde_json::to_value(change).expect("page change serializes"),
             CoreEvent::NotesPassProgress(progress) => serde_json::to_value(progress).expect("pass progress serializes"),
+            CoreEvent::ArtifactsChanged(changed) => serde_json::to_value(changed).unwrap_or(serde_json::Value::Null),
             CoreEvent::ImportProgress(job) => serde_json::to_value(job).unwrap_or(serde_json::Value::Null),
             CoreEvent::TrailsChanged(changed) => serde_json::to_value(changed).expect("trails change serializes"),
             CoreEvent::FactoryRunChanged(changed) => serde_json::to_value(changed).unwrap_or(serde_json::Value::Null),
@@ -543,6 +547,7 @@ impl EventBus {
                 | CoreEvent::ConnectorInboxChanged { .. }
                 | CoreEvent::NotesPageChanged(_)
                 | CoreEvent::NotesPassProgress(_)
+                | CoreEvent::ArtifactsChanged(_)
                 | CoreEvent::ImportProgress(_)
                 | CoreEvent::TrailsChanged(_)
                 | CoreEvent::FactoryRunChanged(_)
@@ -793,6 +798,7 @@ mod tests {
             CoreEvent::ConnectorInboxChanged { family: "slack".into() },
             CoreEvent::NotesPageChanged(bridge_protocol::messages::NotePageChanged { page_id: "p1".into(), actor: "person".into(), seq: 3 }),
             CoreEvent::NotesPassProgress(bridge_protocol::messages::NotePassProgress { job_id: "j1".into(), page_id: "p1".into(), kind: "structure".into(), text: "{\"title\"".into() }),
+            CoreEvent::ArtifactsChanged(bridge_protocol::messages::ArtifactsChanged { artifact_id: "art_x".into(), page_id: "p1".into(), reason: bridge_protocol::messages::ArtifactChangeReason::Published }),
             CoreEvent::ImportProgress(bridge_protocol::messages::ImportJob::default()),
             CoreEvent::TrailsChanged(bridge_protocol::messages::TrailsChanged { trail_id: Some("t".into()), added: Vec::new() }),
             CoreEvent::FactoryRunChanged(bridge_protocol::messages::FactoryRunChanged {

@@ -1,16 +1,34 @@
+import type { AuditAction } from "./audit";
+import { newAuditId } from "./directory";
 import { badRequest, json, notFound } from "./http";
-import type { DayRange, OtherOrganization, SessionKey } from "./org-telemetry";
-import { requireOrgAdminView } from "./orgs";
+import {
+  type Board,
+  compareNullable,
+  type DayRange,
+  type EventKind,
+  MATCH_CLOSE,
+  MATCH_OPEN,
+  type OtherOrganization,
+  type RosterRow,
+  SESSION_SORTS,
+  type SessionKey,
+  type SessionSort,
+  type SessionView,
+  type TimelineEvent,
+  type TimelineKey,
+} from "./org-telemetry";
+import type { TelemetryLevel } from "./policy";
 import type { Context } from "./routes";
-import { queryInt, strictQuery } from "./validate";
+import { accessView, inScope, mayReadContent, teamSubtree, telemetryAccess, type TelemetryAccess } from "./telemetry-access";
+import { ORG_ID, OWNER_ID, queryInt, strictQuery } from "./validate";
 
 /**
  * `GET /v1/organizations/:org_id/telemetry/...`: what an organization's
  * telemetry store adds up to (#1426). Aggregates only, every list a page.
  *
- * For now only the organization's owners and admins may read, and anyone
- * else gets the same 404 an unknown organization gets. #1428 adds the team
- * admin and member views through one access function.
+ * Who may read what is `telemetryAccess` (#1428), applied in each store
+ * query. Anyone with no access gets the same 404 an unknown organization gets,
+ * before any store is opened.
  */
 
 export const READ_LIMITS = { defaultDays: 30, maxDays: 366, defaultLimit: 50, maxLimit: 200 } as const;
@@ -94,15 +112,23 @@ const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 const isText = (key: unknown): key is string => typeof key === "string" && key.length <= 512;
 const isPersonKey = (key: unknown): key is string => typeof key === "string" && PERSON_ID.test(key);
-/** A session cursor's key: the stored start time, person id and session id of the last row. */
+/** A session cursor's key: the sort, the last row's value for it, its person id and session id. */
 const isSessionKey = (key: unknown): key is SessionKey =>
   Array.isArray(key) &&
-  key.length === 3 &&
-  typeof key[0] === "string" &&
-  ISO_TIME.test(key[0]) &&
-  isPersonKey(key[1]) &&
-  typeof key[2] === "string" &&
-  SESSION_ID.test(key[2]);
+  key.length === 4 &&
+  (SESSION_SORTS as readonly unknown[]).includes(key[0]) &&
+  (key[0] === "started"
+    ? typeof key[1] === "string" && ISO_TIME.test(key[1])
+    : typeof key[1] === "number" && Number.isSafeInteger(key[1]) && key[1] >= -1) &&
+  isPersonKey(key[2]) &&
+  typeof key[3] === "string" &&
+  SESSION_ID.test(key[3]);
+
+const EVENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A timeline or search cursor's key: the last row's time and event id. */
+const isTimelineKey = (key: unknown): key is TimelineKey =>
+  Array.isArray(key) && key.length === 2 && typeof key[0] === "string" && ISO_TIME.test(key[0]) && typeof key[1] === "string" && EVENT_ID.test(key[1]);
 
 /** A path id percent-decoded, as a client's `encodeURIComponent` wrote it; null when it does not decode. */
 function pathId(ctx: Context): string | null {
@@ -121,9 +147,69 @@ function answered<R extends object | null>(result: R): Exclude<R, OtherOrganizat
 }
 
 async function orgStore(ctx: Context) {
-  const access = await requireOrgAdminView(ctx);
-  const orgId = access.org.id;
-  return { orgId, store: ctx.env.ORG_TELEMETRY.get(ctx.env.ORG_TELEMETRY.idFromName(orgId)) };
+  const orgId = ctx.params[0] ?? "";
+  if (!ORG_ID.test(orgId)) throw notFound();
+  const access = await telemetryAccess(ctx.env.DB, ctx.caller.personId, orgId);
+  if (!access || access.scope === "none") throw notFound();
+  return { access, orgId, store: ctx.env.ORG_TELEMETRY.get(ctx.env.ORG_TELEMETRY.idFromName(orgId)) };
+}
+
+/** The level each kind's text needs (#1424): prompts at Prompts, replies and tool output at Transcripts. */
+const TEXT_LEVEL: Partial<Record<EventKind, TelemetryLevel>> = { prompt: 3, reply: 4, "tool.io": 4 };
+
+/** Whether the caller may read `personId`'s text at all at the organization's current level. */
+const readsText = (access: TelemetryAccess, personId: string) => access.level >= 3 && mayReadContent(access, personId);
+
+/** A session row, without whether it holds text when that is not the caller's to know. */
+function sessionFor(access: TelemetryAccess, session: SessionView) {
+  if (readsText(access, session.person_id)) return session;
+  const { has_text: _hidden, ...rest } = session;
+  return rest;
+}
+
+/** The kinds a timeline shows at `level`; text kinds only to a caller who may read them. */
+function timelineKinds(level: TelemetryLevel, content: boolean): EventKind[] {
+  const kinds: EventKind[] = ["session.started", "session.ended", "turn.usage"];
+  if (level >= 2) kinds.push("tool.completed", "approval.decided", "pr.linked");
+  if (content) {
+    for (const [kind, needs] of Object.entries(TEXT_LEVEL)) if (needs <= level) kinds.push(kind as EventKind);
+  }
+  return kinds;
+}
+
+/** A timeline row as the caller may see it: Activity details only from level 2, `has_text` only on text kinds. */
+function eventFor(level: TelemetryLevel, event: TimelineEvent) {
+  const { tool, approval, pr, has_text: hasText, ...rest } = event;
+  return {
+    ...rest,
+    ...(level >= 2 ? { tool, approval, pr } : {}),
+    ...(TEXT_LEVEL[event.kind] === undefined ? {} : { has_text: hasText }),
+  };
+}
+
+/** An audit row for a read of agent text (#1424 rule 7), written before anything is returned. */
+async function auditRead(
+  ctx: Context,
+  orgId: string,
+  action: Extract<AuditAction, "telemetry.content_viewed" | "telemetry.content_searched">,
+  target: { kind: "person" | "organization"; id: string },
+  detail: Record<string, unknown>,
+): Promise<void> {
+  await ctx.env.DB.prepare(
+    `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
+  )
+    .bind(newAuditId(), orgId, ctx.caller.personId, ctx.deviceId, action, target.kind, target.id, JSON.stringify(detail), new Date(ctx.now).toISOString())
+    .run();
+}
+
+const NO_STORE = { "cache-control": "no-store" };
+
+/** `GET .../telemetry/access`: what the caller may read here, for the console's nav. */
+export async function telemetryAccessHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const { access } = await orgStore(ctx);
+  return json(200, accessView(access));
 }
 
 /** Names and emails for a page of people, read from the directory in chunks D1 accepts. */
@@ -168,29 +254,327 @@ async function isOrgMember(db: D1Database, orgId: string, personId: string): Pro
   return row !== null;
 }
 
-export async function telemetryOverviewHandler(ctx: Context): Promise<Response> {
-  const query = strictQuery(ctx.url, ["from", "to"]);
-  const range = parseRange(query, ctx.now);
-  const { orgId, store } = await orgStore(ctx);
-  return json(200, { ...range, ...answered(await store.overview(orgId, range)) });
+const HARNESS = /^[A-Za-z0-9._-]{1,64}$/;
+const ZONE = /^[A-Za-z0-9_+\-/]{1,64}$/;
+
+/** An IANA zone name the runtime knows, else a 400. */
+function parseZone(raw: string | undefined): string {
+  if (raw === undefined) return "UTC";
+  let known = ZONE.test(raw);
+  if (known) {
+    try {
+      known = new Intl.DateTimeFormat("en-US", { timeZone: raw }).resolvedOptions().timeZone !== "";
+    } catch {
+      known = false;
+    }
+  }
+  if (!known) throw badRequest("query.tz: an IANA time zone, such as Europe/Berlin");
+  return raw;
 }
 
+const within = (list: string[] | null, allowed: string[]) => (list === null ? allowed : list.filter((id) => allowed.includes(id)));
+
+/** The organization's live teams (not soft-deleted). */
+async function liveTeamIds(db: D1Database, orgId: string): Promise<string[]> {
+  const { results } = await db
+    .prepare("SELECT id FROM owners WHERE org_id = ?1 AND kind = 'team' AND deleted_at IS NULL ORDER BY id")
+    .bind(orgId)
+    .all<{ id: string }>();
+  return results.map((row) => row.id);
+}
+
+/** The organization's active managed members among `people`, and whether each has a device that still syncs. */
+async function managedPeople(db: D1Database, orgId: string, people: string[] | null) {
+  const allowed = people === null ? null : JSON.stringify(people);
+  const { results } = await db
+    .prepare(
+      `SELECT p.id, EXISTS (SELECT 1 FROM devices d WHERE d.person_id = p.id AND d.revoked_at IS NULL) AS signed_in
+       FROM persons p
+       JOIN organizations org ON org.id = p.managed_org_id AND org.deleted_at IS NULL
+       JOIN owners oo ON oo.org_id = org.id AND oo.kind = 'org' AND oo.deleted_at IS NULL
+       JOIN memberships m ON m.owner_id = oo.id AND m.person_id = p.id
+       WHERE p.managed_org_id = ?1 AND (?2 IS NULL OR p.id IN (SELECT value FROM json_each(?2)))
+       ORDER BY p.id`,
+    )
+    .bind(orgId, allowed)
+    .all<{ id: string; signed_in: number }>();
+  return results;
+}
+
+/**
+ * `GET .../telemetry/overview`: the Overview screen's numbers (#1429). Org
+ * admins and team admins see names, within their scope; a member with team or
+ * org totals sees the figures with nobody named.
+ */
+export async function telemetryOverviewHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["from", "to", "team", "harness", "tz"]);
+  const range = parseRange(query, ctx.now);
+  const harness = query.get("harness") ?? null;
+  if (harness !== null && !HARNESS.test(harness)) throw badRequest("query.harness: a harness name");
+  const tz = parseZone(query.get("tz"));
+  const teamId = query.get("team") ?? null;
+  if (teamId !== null && !OWNER_ID.test(teamId)) throw badRequest("query.team: a team id");
+  const { access, orgId, store } = await orgStore(ctx);
+  const db = ctx.env.DB;
+
+  const names = access.scope === "org" || typeof access.scope === "object";
+  let people = names ? access.people : access.summed;
+  let teams: string[] | null = access.scope === "org" ? null : typeof access.scope === "object" ? access.scope.teams : [];
+  if (teamId !== null) {
+    const subtree = names ? await teamSubtree(db, orgId, teamId) : null;
+    if (!subtree || (teams !== null && !teams.includes(teamId))) throw notFound();
+    people = within(people, subtree.people);
+    teams = within(teams, subtree.teams);
+  } else if (teams === null) {
+    teams = await liveTeamIds(db, orgId);
+  }
+
+  const managed = names ? await managedPeople(db, orgId, people) : null;
+  const board = answered(
+    await store.board(orgId, range, {
+      people,
+      teams,
+      harness,
+      tz,
+      names,
+      coverage: managed === null ? null : managed.map((row) => row.id),
+    }),
+  );
+  const { reporting, ...shown } = board;
+
+  let coverage = null;
+  let named: { people: Record<string, { name: string | null; email: string | null }>; teams: Record<string, string> } = {
+    people: {},
+    teams: {},
+  };
+  if (managed !== null && reporting !== null) {
+    const recent = new Set(reporting.recent);
+    const ever = new Set(reporting.ever);
+    coverage = {
+      managed: managed.length,
+      signed_in: managed.filter((row) => row.signed_in === 1).length,
+      reporting: managed.filter((row) => recent.has(row.id)).length,
+      never_reported: managed.filter((row) => !ever.has(row.id)).length,
+      people: managed.map((row) => ({
+        person_id: row.id,
+        signed_in: row.signed_in === 1,
+        reporting: recent.has(row.id),
+        ever_reported: ever.has(row.id),
+      })),
+    };
+    named = await namesFor(db, orgId, board, coverage.people.map((row) => row.person_id));
+  }
+  return json(200, { ...range, tz, level: access.level, ...shown, coverage, names: named });
+}
+
+/** Names for everyone and every team a board mentions. */
+async function namesFor(db: D1Database, orgId: string, board: Board, more: string[]) {
+  const personIds = new Set(more);
+  const teamIds = new Set<string>();
+  for (const list of Object.values(board.top?.people ?? {})) for (const row of list) personIds.add(row.person_id);
+  for (const list of Object.values(board.top?.teams ?? {})) for (const row of list) teamIds.add(row.team_id);
+  for (const row of board.pressure?.people ?? []) personIds.add(row.person_id);
+  for (const cell of board.heatmap.cells) {
+    for (const list of Object.values(cell.top ?? {})) for (const row of list) personIds.add(row.person_id);
+  }
+  const people = await peopleNames(db, [...personIds].toSorted());
+  const teams = await teamNames(db, orgId, [...teamIds].toSorted());
+  return { people: Object.fromEntries(people), teams: Object.fromEntries(teams) };
+}
+
+/** What decides a person's status on the People list (#1430), read over the 14 days up to `to`. */
+export const PERSON_STATUSES = ["active", "quiet", "not_reporting", "never_reported"] as const;
+export type PersonStatus = (typeof PERSON_STATUSES)[number];
+
+export function statusOf(row: Pick<RosterRow, "ever" | "recent" | "recent_session">): PersonStatus {
+  if (!row.ever) return "never_reported";
+  if (!row.recent) return "not_reporting";
+  return row.recent_session ? "active" : "quiet";
+}
+
+const PERSON_SORTS = ["active_days", "name", "status", "sessions", "top_model"] as const;
+const HARNESS_SORTS = ["tokens", "billed", "api_equivalent", "peak_7d", "five_hour_hits"] as const;
+type HarnessSort = (typeof HARNESS_SORTS)[number];
+
+/** `active_days`, `name`, ..., or `<figure>:<harness>`; an empty harness is work that named none. */
+function parseSort(raw: string | undefined): string {
+  if (raw === undefined) return "active_days";
+  if ((PERSON_SORTS as readonly string[]).includes(raw)) return raw;
+  const [figure, harness, extra] = raw.split(":");
+  if (
+    extra === undefined &&
+    harness !== undefined &&
+    (HARNESS_SORTS as readonly string[]).includes(figure ?? "") &&
+    (harness === "" || HARNESS.test(harness))
+  ) {
+    return raw;
+  }
+  throw badRequest(`query.sort: one of ${PERSON_SORTS.join(", ")}, or <${HARNESS_SORTS.join("|")}>:<harness>`);
+}
+
+type PeopleCursor = [sort: string, dir: "asc" | "desc", offset: number];
+const isPeopleCursor = (key: unknown): key is PeopleCursor =>
+  Array.isArray(key) &&
+  key.length === 3 &&
+  typeof key[0] === "string" &&
+  key[0].length <= 80 &&
+  (key[1] === "asc" || key[1] === "desc") &&
+  Number.isSafeInteger(key[2]) &&
+  (key[2] as number) >= 0;
+
+interface ListedPerson extends RosterRow {
+  name: string | null;
+  email: string | null;
+  teams: { team_id: string; name: string }[];
+  signed_in: boolean;
+  managed: boolean;
+  status: PersonStatus;
+}
+
+const STATUS_RANK: Record<PersonStatus, number> = { active: 3, quiet: 2, not_reporting: 1, never_reported: 0 };
+
+const personSortLabel = (row: ListedPerson) => (row.name || row.email || row.person_id).toLowerCase();
+
+/** A row's value for a sort; null sorts last whichever the direction. */
+function sortValue(row: ListedPerson, sort: string): number | string | null {
+  switch (sort) {
+    case "active_days":
+      return row.active_days;
+    case "sessions":
+      return row.sessions;
+    case "status":
+      return STATUS_RANK[row.status];
+    case "top_model":
+      return row.top_model;
+    case "name":
+      return personSortLabel(row);
+    default: {
+      const [figure, harness] = sort.split(":") as [HarnessSort, string];
+      const entry = row.by_harness.find((item) => (item.harness ?? "") === harness);
+      if (!entry) return null;
+      if (figure === "tokens") return entry.tokens;
+      if (figure === "billed") return entry.billed_microusd;
+      if (figure === "api_equivalent") return entry.api_equivalent_microusd;
+      if (figure === "peak_7d") return entry.peak_7d;
+      return entry.five_hour_hits;
+    }
+  }
+}
+
+function sortPeople(rows: ListedPerson[], sort: string, dir: "asc" | "desc"): ListedPerson[] {
+  return rows.toSorted((a, b) => {
+    const left = sortValue(a, sort);
+    const right = sortValue(b, sort);
+    if (left !== right) {
+      if (left === null) return 1;
+      if (right === null) return -1;
+      const order = typeof left === "number" && typeof right === "number" ? left - right : String(left).localeCompare(String(right));
+      if (order !== 0) return dir === "asc" ? order : -order;
+    }
+    return personSortLabel(a).localeCompare(personSortLabel(b)) || a.person_id.localeCompare(b.person_id);
+  });
+}
+
+/** Names, emails, whether a device still syncs, and direct teams, for `ids`: two queries whatever the count. */
+async function directoryOf(db: D1Database, orgId: string, ids: string[]) {
+  const list = JSON.stringify(ids);
+  const [persons, teams] = await Promise.all([
+    db
+      .prepare(
+        `SELECT p.id, p.name, p.email,
+           EXISTS (SELECT 1 FROM devices d WHERE d.person_id = p.id AND d.revoked_at IS NULL) AS signed_in
+         FROM persons p WHERE p.id IN (SELECT value FROM json_each(?1))`,
+      )
+      .bind(list)
+      .all<{ id: string; name: string | null; email: string | null; signed_in: number }>(),
+    db
+      .prepare(
+        `SELECT m.person_id, o.id, o.name FROM memberships m JOIN owners o ON o.id = m.owner_id
+         WHERE o.org_id = ?1 AND o.kind = 'team' AND o.deleted_at IS NULL
+           AND m.person_id IN (SELECT value FROM json_each(?2))
+         ORDER BY o.name, o.id`,
+      )
+      .bind(orgId, list)
+      .all<{ person_id: string; id: string; name: string }>(),
+  ]);
+  const out = new Map<string, { name: string | null; email: string | null; signed_in: boolean; teams: { team_id: string; name: string }[] }>();
+  for (const row of persons.results) out.set(row.id, { name: row.name, email: row.email, signed_in: row.signed_in === 1, teams: [] });
+  for (const row of teams.results) out.get(row.person_id)?.teams.push({ team_id: row.id, name: row.name });
+  return out;
+}
+
+/**
+ * `GET .../telemetry/people`: the People list (#1430). Everyone in scope
+ * with usage in the range, and every managed person in scope, so someone who
+ * never reported is listed. Sorted and paged here; the store adds up.
+ */
 export async function telemetryPeopleHandler(ctx: Context): Promise<Response> {
-  const query = strictQuery(ctx.url, ["from", "to", "limit", "cursor"]);
+  const query = strictQuery(ctx.url, ["from", "to", "limit", "cursor", "team", "sort", "dir"]);
   const range = parseRange(query, ctx.now);
   const limit = parseLimit(query);
-  const after = decodeCursor(query.get("cursor"), "people", isPersonKey);
-  const { orgId, store } = await orgStore(ctx);
-  const page = answered(await store.people(orgId, range, after, limit));
-  const names = await peopleNames(ctx.env.DB, page.rows.map((row) => row.person_id));
+  const sort = parseSort(query.get("sort"));
+  const dirRaw = query.get("dir");
+  if (dirRaw !== undefined && dirRaw !== "asc" && dirRaw !== "desc") throw badRequest("query.dir: asc or desc");
+  const dir = dirRaw ?? (sort === "name" ? "asc" : "desc");
+  const cursor = decodeCursor(query.get("cursor"), "people", isPeopleCursor);
+  if (cursor && (cursor[0] !== sort || cursor[1] !== dir)) throw badRequest("query.cursor: from another sort");
+  const teamId = query.get("team") ?? null;
+  if (teamId !== null && !OWNER_ID.test(teamId)) throw badRequest("query.team: a team id");
+  const { access, orgId, store } = await orgStore(ctx);
+  const db = ctx.env.DB;
+
+  let people = access.people;
+  if (teamId !== null) {
+    const names = access.scope === "org" || typeof access.scope === "object";
+    const subtree = names ? await teamSubtree(db, orgId, teamId) : null;
+    if (!subtree || (typeof access.scope === "object" && !access.scope.teams.includes(teamId))) throw notFound();
+    people = within(people, subtree.people);
+  }
+  const managed = await managedPeople(db, orgId, people);
+  const managedIds = new Set(managed.map((row) => row.id));
+  const roster = answered(await store.roster(orgId, range, people, [...managedIds]));
+  const directory = await directoryOf(db, orgId, roster.map((row) => row.person_id));
+  const allowedTeams = typeof access.scope === "object" ? new Set(access.scope.teams) : null;
+  const listed: ListedPerson[] = roster.map((row) => {
+    const entry = directory.get(row.person_id);
+    const teams =
+      allowedTeams === null || row.person_id === access.selfId
+        ? (entry?.teams ?? [])
+        : (entry?.teams ?? []).filter((team) => allowedTeams.has(team.team_id));
+    return {
+      ...row,
+      name: entry?.name ?? null,
+      email: entry?.email ?? null,
+      teams,
+      signed_in: entry?.signed_in ?? false,
+      managed: managedIds.has(row.person_id),
+      status: statusOf(row),
+    };
+  });
+
+  const harnesses = new Map<string, { harness: string | null; api_key: boolean; subscription: boolean }>();
+  for (const row of listed) {
+    for (const entry of row.by_harness) {
+      const key = entry.harness ?? "";
+      const held = harnesses.get(key) ?? { harness: entry.harness, api_key: false, subscription: false };
+      held.api_key ||= entry.api_key_turns > 0;
+      held.subscription ||= entry.subscription_turns > 0;
+      harnesses.set(key, held);
+    }
+  }
+  const sorted = sortPeople(listed, sort, dir);
+  const offset = cursor?.[2] ?? 0;
+  const page = sorted.slice(offset, offset + limit);
+  const next = offset + limit < sorted.length ? encodeCursor("people", [sort, dir, offset + limit]) : null;
   return json(200, {
     ...range,
-    people: page.rows.map((row) => ({
-      ...row,
-      name: names.get(row.person_id)?.name ?? null,
-      email: names.get(row.person_id)?.email ?? null,
-    })),
-    next_cursor: page.next === null ? null : encodeCursor("people", page.next),
+    level: access.level,
+    sort,
+    dir,
+    total: sorted.length,
+    harnesses: [...harnesses.values()].toSorted((a, b) => compareNullable(a.harness, b.harness)),
+    people: page.map(({ recent: _recent, recent_session: _session, ever: _ever, ...row }) => row),
+    next_cursor: next,
   });
 }
 
@@ -198,44 +582,251 @@ export async function telemetryPersonHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["from", "to"]);
   const range = parseRange(query, ctx.now);
   const personId = pathId(ctx);
-  const { orgId, store } = await orgStore(ctx);
-  if (personId === null || !PERSON_ID.test(personId)) throw notFound();
+  const { access, orgId, store } = await orgStore(ctx);
+  if (personId === null || !PERSON_ID.test(personId) || !inScope(access, personId)) throw notFound();
   const { known, ...view } = answered(await store.person(orgId, range, personId));
   if (!known && !(await isOrgMember(ctx.env.DB, orgId, personId))) throw notFound();
   const names = await peopleNames(ctx.env.DB, [personId]);
   return json(200, {
     ...range,
+    level: access.level,
     person: { id: personId, name: names.get(personId)?.name ?? null, email: names.get(personId)?.email ?? null },
     ...view,
   });
 }
 
+const REPO = /^[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}$/;
+
+/** The person's name, email and teams on each row; a team admin sees only teams in their scope. */
+async function withPeople<Row extends { person_id: string }>(db: D1Database, orgId: string, access: TelemetryAccess, rows: Row[]) {
+  const directory = await directoryOf(db, orgId, [...new Set(rows.map((row) => row.person_id))]);
+  const allowed = typeof access.scope === "object" ? new Set(access.scope.teams) : null;
+  return rows.map((row) => {
+    const entry = directory.get(row.person_id);
+    const teams = entry?.teams ?? [];
+    return {
+      ...row,
+      name: entry?.name ?? null,
+      email: entry?.email ?? null,
+      teams: allowed === null || row.person_id === access.selfId ? teams : teams.filter((team) => allowed.has(team.team_id)),
+    };
+  });
+}
+
+/**
+ * `GET .../telemetry/sessions`: the sessions explorer (#1432). Filters on
+ * person, team, harness, repository and text; sorted newest, by cost or by
+ * duration, largest first, with a cursor bound to the sort.
+ */
 export async function telemetrySessionsHandler(ctx: Context): Promise<Response> {
-  const query = strictQuery(ctx.url, ["from", "to", "limit", "cursor", "person_id"]);
+  const query = strictQuery(ctx.url, ["from", "to", "limit", "cursor", "person_id", "called_model", "team", "harness", "repo", "text", "sort"]);
   const range = parseRange(query, ctx.now);
   const limit = parseLimit(query);
   const personId = query.get("person_id") ?? null;
   if (personId !== null && !PERSON_ID.test(personId)) throw badRequest("query.person_id: malformed");
+  const calledModel = query.get("called_model");
+  if (calledModel !== undefined && calledModel !== "1") throw badRequest("query.called_model: 1, or leave it out");
+  const harness = query.get("harness") ?? null;
+  if (harness !== null && !HARNESS.test(harness)) throw badRequest("query.harness: a harness name");
+  const repo = query.get("repo") ?? null;
+  if (repo !== null && !REPO.test(repo)) throw badRequest("query.repo: owner/name");
+  const text = query.get("text");
+  if (text !== undefined && text !== "1") throw badRequest("query.text: 1, or leave it out");
+  const sortRaw = query.get("sort") ?? "started";
+  if (!(SESSION_SORTS as readonly string[]).includes(sortRaw)) throw badRequest(`query.sort: one of ${SESSION_SORTS.join(", ")}`);
+  const sort = sortRaw as SessionSort;
   const after = decodeCursor(query.get("cursor"), "sessions", isSessionKey);
-  const { orgId, store } = await orgStore(ctx);
-  const page = answered(await store.sessions(orgId, range, personId, after, limit));
+  if (after && after[0] !== sort) throw badRequest("query.cursor: from another sort");
+  const teamId = query.get("team") ?? null;
+  if (teamId !== null && !OWNER_ID.test(teamId)) throw badRequest("query.team: a team id");
+  const { access, orgId, store } = await orgStore(ctx);
+  const db = ctx.env.DB;
+
+  let people = access.people;
+  if (teamId !== null) {
+    const names = access.scope === "org" || typeof access.scope === "object";
+    const subtree = names ? await teamSubtree(db, orgId, teamId) : null;
+    if (!subtree || (typeof access.scope === "object" && !access.scope.teams.includes(teamId))) throw notFound();
+    people = within(people, subtree.people);
+  }
+  // Text only of people whose text the caller may read, and none below Prompts.
+  const readable = access.level < 3 ? [] : access.content ? access.people : [access.selfId];
+  const page = answered(
+    await store.sessions(
+      orgId,
+      range,
+      { people, personId, harness, repo, calledModel: calledModel === "1", withText: text === "1" ? readable : undefined, sort },
+      after,
+      limit,
+    ),
+  );
   return json(200, {
     ...range,
-    sessions: page.rows,
+    level: access.level,
+    sort,
+    sessions: await withPeople(db, orgId, access, page.rows.map((row) => sessionFor(access, row))),
     next_cursor: page.next === null ? null : encodeCursor("sessions", page.next),
   });
 }
 
-export async function telemetrySessionHandler(ctx: Context): Promise<Response> {
-  const query = strictQuery(ctx.url, ["person_id"]);
+/** The session at the path, in the caller's scope; a 404 otherwise. */
+async function sessionAt(ctx: Context, personId: string | null) {
+  const sessionId = pathId(ctx);
+  const opened = await orgStore(ctx);
+  if (sessionId === null || !SESSION_ID.test(sessionId)) throw notFound();
+  const session = answered(await opened.store.session(opened.orgId, sessionId, personId, opened.access.people));
+  if (!session) throw notFound();
+  return { ...opened, session };
+}
+
+function personQuery(query: Map<string, string>): string | null {
   const personId = query.get("person_id") ?? null;
   if (personId !== null && !PERSON_ID.test(personId)) throw badRequest("query.person_id: malformed");
-  const sessionId = pathId(ctx);
-  const { orgId, store } = await orgStore(ctx);
-  if (sessionId === null || !SESSION_ID.test(sessionId)) throw notFound();
-  const session = answered(await store.session(orgId, sessionId, personId));
-  if (!session) throw notFound();
-  return json(200, { session });
+  return personId;
+}
+
+export async function telemetrySessionHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["person_id"]);
+  const { access, orgId, session } = await sessionAt(ctx, personQuery(query));
+  const [shown] = await withPeople(ctx.env.DB, orgId, access, [sessionFor(access, session)]);
+  return json(200, { level: access.level, session: shown });
+}
+
+export const TIMELINE_LIMITS = { defaultLimit: 500, maxLimit: 1000 } as const;
+
+/**
+ * `GET .../telemetry/sessions/:session_id/events`: one session's timeline
+ * (#1432), in time order and paged. What it holds follows the organization's
+ * level now: turns and usage at Usage; tools, approvals and pull requests
+ * from Activity; prompts from Prompts and replies and tool output at
+ * Transcripts, only for a caller who may read that person's content. Never
+ * text: `sessions/:session_id/text` returns it, audited.
+ */
+export async function telemetrySessionEventsHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["person_id", "cursor", "limit"]);
+  const personId = personQuery(query);
+  const limit = queryInt(query.get("limit"), TIMELINE_LIMITS.defaultLimit, "query.limit");
+  if (limit < 1 || limit > TIMELINE_LIMITS.maxLimit) throw badRequest(`query.limit: 1 to ${TIMELINE_LIMITS.maxLimit}`);
+  const after = decodeCursor(query.get("cursor"), "events", isTimelineKey);
+  const { access, orgId, store, session } = await sessionAt(ctx, personId);
+  const content = readsText(access, session.person_id);
+  const page = answered(
+    await store.timeline(orgId, session.person_id, session.session_id, timelineKinds(access.level, content), after, limit),
+  );
+  return json(200, {
+    level: access.level,
+    content,
+    events: page.rows.map((event) => eventFor(access.level, event)),
+    next_cursor: page.next === null ? null : encodeCursor("events", page.next),
+  });
+}
+
+/**
+ * `GET .../telemetry/sessions/:session_id/text?event_id=`: one event's text
+ * (#1432). A 404 unless the caller may read that person's content and the
+ * organization's level allows that kind now. Each answer is one
+ * `telemetry.content_viewed` row, written before the text leaves.
+ */
+export async function telemetrySessionTextHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["event_id", "person_id"]);
+  const eventId = query.get("event_id");
+  if (eventId === undefined || !EVENT_ID.test(eventId)) throw badRequest("query.event_id: an event id");
+  const { access, orgId, store, session } = await sessionAt(ctx, personQuery(query));
+  if (!readsText(access, session.person_id)) throw notFound();
+  const found = answered(await store.eventText(orgId, session.person_id, session.session_id, eventId));
+  const needs = found ? TEXT_LEVEL[found.kind] : undefined;
+  if (!found || needs === undefined || needs > access.level) throw notFound();
+  await auditRead(
+    ctx,
+    orgId,
+    "telemetry.content_viewed",
+    { kind: "person", id: session.person_id },
+    { session_id: session.session_id, event_id: eventId, kind: found.kind },
+  );
+  return json(200, { event_id: eventId, kind: found.kind, text: found.text }, undefined, NO_STORE);
+}
+
+const WORD = /[\p{L}\p{N}]/u;
+const CONTROL = /\p{Cc}/gu;
+export const SEARCH_LIMITS = { maxQuery: 200, maxTerms: 16 } as const;
+
+/**
+ * The caller's words as an FTS5 query: each one quoted, so FTS5 syntax
+ * (`"`, `*`, `NEAR`, `OR`, `col:`) is only ever a word to find. Every word
+ * must appear.
+ */
+export function ftsQuery(raw: string | undefined): string {
+  if (raw === undefined || raw.length === 0 || raw.length > SEARCH_LIMITS.maxQuery) {
+    throw badRequest(`query.q: 1 to ${SEARCH_LIMITS.maxQuery} characters`);
+  }
+  // SQLite reads a query only up to a NUL, which would leave a quote open: control characters only separate words.
+  const terms = raw
+    .replace(CONTROL, " ")
+    .split(/\s+/)
+    .filter((term) => WORD.test(term))
+    .slice(0, SEARCH_LIMITS.maxTerms);
+  if (terms.length === 0) throw badRequest("query.q: at least one word");
+  return terms.map((term) => `"${term.replaceAll('"', '""')}"`).join(" ");
+}
+
+/** A snippet as text and matched pieces, so nothing in it is ever read as markup. */
+export function snippetParts(snippet: string): { text: string; match: boolean }[] {
+  const parts: { text: string; match: boolean }[] = [];
+  const push = (text: string, match: boolean) => {
+    if (text) parts.push({ text, match });
+  };
+  for (const [index, piece] of snippet.split(MATCH_OPEN).entries()) {
+    if (index === 0) {
+      push(piece.replaceAll(MATCH_CLOSE, ""), false);
+      continue;
+    }
+    const close = piece.indexOf(MATCH_CLOSE);
+    if (close === -1) {
+      push(piece, true);
+      continue;
+    }
+    push(piece.slice(0, close), true);
+    push(piece.slice(close + 1).replaceAll(MATCH_CLOSE, ""), false);
+  }
+  return parts;
+}
+
+/**
+ * `GET .../telemetry/search?q=`: prompts that match, newest first (#1432).
+ * Only at Prompts and above, and only of people whose content the caller may
+ * read. Each query, every page included, is one
+ * `telemetry.content_searched` row with the words and how many matched.
+ */
+export async function telemetrySearchHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["q", "from", "to", "limit", "cursor"]);
+  const range = parseRange(query, ctx.now);
+  const limit = parseLimit(query);
+  const q = query.get("q");
+  const match = ftsQuery(q);
+  const after = decodeCursor(query.get("cursor"), "search", isTimelineKey);
+  const { access, orgId, store } = await orgStore(ctx);
+  if (access.level < 3) throw notFound();
+  const readable = access.content ? access.people : [access.selfId];
+  const found = answered(await store.searchPrompts(orgId, match, range, readable, after, limit));
+  await auditRead(ctx, orgId, "telemetry.content_searched", { kind: "organization", id: orgId }, { q, hits: found.total, ...range });
+  const results = await withPeople(
+    ctx.env.DB,
+    orgId,
+    access,
+    found.page.rows.map((row) => ({ ...row, snippet: snippetParts(row.snippet) })),
+  );
+  return json(
+    200,
+    {
+      ...range,
+      q,
+      total: found.total,
+      results,
+      next_cursor: found.page.next === null ? null : encodeCursor("search", found.page.next),
+    },
+    undefined,
+    NO_STORE,
+  );
 }
 
 export async function telemetryTeamsHandler(ctx: Context): Promise<Response> {
@@ -243,8 +834,9 @@ export async function telemetryTeamsHandler(ctx: Context): Promise<Response> {
   const range = parseRange(query, ctx.now);
   const limit = parseLimit(query);
   const after = decodeCursor(query.get("cursor"), "teams", isText);
-  const { orgId, store } = await orgStore(ctx);
-  const page = answered(await store.teams(orgId, range, after, limit));
+  const { access, orgId, store } = await orgStore(ctx);
+  if (!access.teamsOpen) throw notFound();
+  const page = answered(await store.teams(orgId, range, after, limit, access.teams));
   const names = await teamNames(ctx.env.DB, orgId, page.rows.map((row) => row.team_id));
   return json(200, {
     ...range,
@@ -258,8 +850,8 @@ export async function telemetryRepositoriesHandler(ctx: Context): Promise<Respon
   const range = parseRange(query, ctx.now);
   const limit = parseLimit(query);
   const after = decodeCursor(query.get("cursor"), "repositories", isText);
-  const { orgId, store } = await orgStore(ctx);
-  const page = answered(await store.repositories(orgId, range, after, limit));
+  const { access, orgId, store } = await orgStore(ctx);
+  const page = answered(await store.repositories(orgId, range, after, limit, access.people));
   return json(200, {
     ...range,
     repositories: page.rows,

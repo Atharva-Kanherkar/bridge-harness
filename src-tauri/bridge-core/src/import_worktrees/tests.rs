@@ -20,6 +20,11 @@ pub(crate) fn repo(root: &Path, name: &str) -> PathBuf {
     let path = root.join(name);
     fs::create_dir_all(&path).unwrap();
     git(&path, &["init", "-q", "-b", "main"]);
+    // A commit starts `git maintenance run --auto --detach`, which can write
+    // into `.git` after the commit returns. Tests here compare snapshots of
+    // every file, so nothing may write in the background.
+    git(&path, &["config", "maintenance.auto", "false"]);
+    git(&path, &["config", "gc.auto", "0"]);
     fs::write(path.join("README.md"), "hello\n").unwrap();
     git(&path, &["add", "-A"]);
     git(&path, &["commit", "-q", "-m", "first"]);

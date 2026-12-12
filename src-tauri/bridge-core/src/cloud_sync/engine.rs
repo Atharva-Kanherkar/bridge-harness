@@ -51,8 +51,9 @@ pub(crate) enum Outcome {
     Idle(Idle),
     Synced { changed: bool },
     /// Stopped before any owner synced: the person's company manages them
-    /// and they have not read the notice about it yet.
-    Held,
+    /// and they have not read the notice about it yet. `changed` when the
+    /// pass still changed what the Account page shows (a policy, a level).
+    Held { changed: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,13 +201,14 @@ pub(crate) fn run(
     pass.register(&me)?;
     pass.drop_departed(&me)?;
     if !pass.managed_gate(&me)? {
-        return Ok(Outcome::Held);
+        return Ok(Outcome::Held { changed: pass.changed });
     }
     pass.hold(collections)?;
     pass.on = in_pass(core, &pass.person.id, collections)?;
     for owner in &me.owners {
         pass.sync_owner(owner)?;
     }
+    pass.sync_notes(&me)?;
     pass.finish()?;
     Ok(Outcome::Synced { changed: pass.changed })
 }
@@ -297,6 +299,140 @@ impl<'a> Session<'a> {
     pub fn sync_owners(&mut self, me: &Me) -> Result<(), PassError> {
         self.pass.drop_departed(me)
     }
+}
+
+impl super::notes::PageCloud for Session<'_> {
+    fn push(&mut self, page_id: &str, owner_id: &str, updates: &[super::client::WireUpdate]) -> Result<super::client::PagePushAnswer, CallError> {
+        self.pass.push_page(page_id, owner_id, updates)
+    }
+    fn pull(&mut self, page_id: &str, after: u64) -> Result<super::client::PagePullAnswer, CallError> {
+        super::notes::PageCloud::pull(&mut self.pass, page_id, after)
+    }
+    fn state(&mut self, page_id: &str, sha256: &str) -> Result<Vec<u8>, CallError> {
+        super::notes::PageCloud::state(&mut self.pass, page_id, sha256)
+    }
+    fn changes(&mut self, owner_id: &str, after: u64) -> Result<super::client::ChangesAnswer, CallError> {
+        super::notes::PageCloud::changes(&mut self.pass, owner_id, after)
+    }
+    fn presign(&mut self, page_id: &str, sha256: &str, mime: &str, size: u64) -> Result<super::client::PresignAnswer, CallError> {
+        super::notes::PageCloud::presign(&mut self.pass, page_id, sha256, mime, size)
+    }
+    fn upload(&mut self, url: &str, headers: &BTreeMap<String, String>, bytes: Vec<u8>) -> Result<(), CallError> {
+        super::notes::PageCloud::upload(&mut self.pass, url, headers, bytes)
+    }
+    fn commit(&mut self, page_id: &str, sha256: &str) -> Result<(), CallError> {
+        super::notes::PageCloud::commit(&mut self.pass, page_id, sha256)
+    }
+    fn asset(&mut self, page_id: &str, hash: &str) -> Result<super::client::AssetDownload, CallError> {
+        super::notes::PageCloud::asset(&mut self.pass, page_id, hash)
+    }
+}
+
+impl super::notes::PageCloud for Pass<'_> {
+    fn push(&mut self, page_id: &str, owner_id: &str, updates: &[super::client::WireUpdate]) -> Result<super::client::PagePushAnswer, CallError> {
+        self.push_page(page_id, owner_id, updates)
+    }
+    fn pull(&mut self, page_id: &str, after: u64) -> Result<super::client::PagePullAnswer, CallError> {
+        self.call(|client, token, device| client.page_pull(token, device, page_id, after))
+    }
+    fn state(&mut self, page_id: &str, sha256: &str) -> Result<Vec<u8>, CallError> {
+        self.call(|client, token, device| client.page_state(token, device, page_id, sha256))
+    }
+    fn changes(&mut self, owner_id: &str, after: u64) -> Result<super::client::ChangesAnswer, CallError> {
+        self.call(|client, token, device| client.page_changes(token, device, owner_id, after))
+    }
+    fn presign(&mut self, page_id: &str, sha256: &str, mime: &str, size: u64) -> Result<super::client::PresignAnswer, CallError> {
+        self.call(|client, token, device| client.asset_presign(token, device, page_id, sha256, mime, size))
+    }
+    fn upload(&mut self, url: &str, headers: &BTreeMap<String, String>, bytes: Vec<u8>) -> Result<(), CallError> {
+        self.client.upload_presigned(url, headers, bytes)
+    }
+    fn commit(&mut self, page_id: &str, sha256: &str) -> Result<(), CallError> {
+        self.call(|client, token, device| client.asset_commit(token, device, page_id, sha256))
+    }
+    fn asset(&mut self, page_id: &str, hash: &str) -> Result<super::client::AssetDownload, CallError> {
+        self.call(|client, token, device| client.asset_get(token, device, page_id, hash))
+    }
+}
+
+impl Pass<'_> {
+    fn push_page(&mut self, page_id: &str, owner_id: &str, updates: &[super::client::WireUpdate]) -> Result<super::client::PagePushAnswer, CallError> {
+        self.call(|client, token, device| client.page_push(token, device, page_id, owner_id, updates))
+    }
+
+    /// Notes, after the record collections: each space this person syncs,
+    /// pulled then pushed through its page rooms.
+    fn sync_notes(&mut self, me: &Me) -> Result<(), PassError> {
+        let name = super::notes::NAME;
+        if !self.on.iter().any(|collection| collection.name() == name) {
+            return Ok(());
+        }
+        self.same_person()?;
+        let notes = self.core.notes.clone();
+        let owners: Vec<Owner> = me
+            .owners
+            .iter()
+            .filter(|owner| match owner.kind.as_str() {
+                "person" => !self.held.contains(name),
+                _ => owner.org_id.as_ref().and_then(|org_id| self.policies.get(org_id)).is_none_or(|policy| policy.allows(name)),
+            })
+            .cloned()
+            .collect();
+        let targets = super::notes::notes_targets(&notes, &owners, &me.owners)?;
+        let mut errors = Vec::new();
+        for target in targets {
+            self.same_person()?;
+            match super::notes::sync_space(&notes, self, &target) {
+                Ok(report) => {
+                    self.changed |= report.moved();
+                    errors.extend(report.page_errors);
+                    if report.assets_unavailable {
+                        errors.push((String::new(), "This Bridge Cloud does not store images yet, so images stay on this Mac.".into()));
+                    }
+                }
+                // The owner left between `/me` and now, or its policy keeps notes out.
+                Err(CallError::NotFound) => {}
+                Err(CallError::Rejected(403)) => errors.push((String::new(), "Your organization keeps notes out of Bridge Cloud.".into())),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if let Some(line) = super::notes::error_line(&errors) {
+            let db = self.core.try_db()?;
+            store::mark_error(&db, &self.person.id, name, &line)?;
+            self.errored.insert(name);
+        }
+        Ok(())
+    }
+}
+
+/// A quick notes pass between full ones: the spaces already bound, no `/me`,
+/// no records. Skipped when notes are off, nobody is signed in, or the
+/// managing organization holds them.
+pub(crate) fn notes_pass(core: &BridgeCore, config: Option<&Config>, auth: &dyn Auth, collections: &[Arc<dyn Collection>]) -> Result<bool, PassError> {
+    let Some(config) = config else { return Ok(false) };
+    let Some(person) = signed_in(core)? else { return Ok(false) };
+    let on = in_pass(core, &person.id, collections)?;
+    let notes_on = on.iter().any(|collection| collection.name() == super::notes::NAME);
+    let held = store::held_collections(&*core.try_db()?, &person.id, [super::notes::NAME])?.0;
+    if !notes_on || !held.is_empty() {
+        return Ok(false);
+    }
+    let notes = core.notes.clone();
+    let targets = super::notes::bound_targets(&notes)?;
+    if targets.is_empty() {
+        return Ok(false);
+    }
+    let mut pass = Pass::open(core, config, auth, person, on, Vec::new(), Utc::now())?;
+    let mut moved = false;
+    for target in targets {
+        pass.same_person()?;
+        match super::notes::sync_space(&notes, &mut pass, &target) {
+            Ok(report) => moved |= report.moved(),
+            Err(CallError::NotFound | CallError::Rejected(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(moved)
 }
 
 impl<'a> Pass<'a> {
@@ -617,7 +753,7 @@ impl Pass<'_> {
         for collection in self.on.clone() {
             // Held by the managing organization: never gathered, queued,
             // pushed or pulled for the person's own owner.
-            if self.held.contains(collection.name()) {
+            if self.held.contains(collection.name()) || !collection.records() {
                 continue;
             }
             self.same_person()?;
@@ -674,7 +810,7 @@ impl Pass<'_> {
         }
         for collection in self.on.clone() {
             self.same_person()?;
-            if policy.as_ref().is_some_and(|policy| !policy.allows(collection.name())) {
+            if !collection.records() || policy.as_ref().is_some_and(|policy| !policy.allows(collection.name())) {
                 continue;
             }
             let enabled = {

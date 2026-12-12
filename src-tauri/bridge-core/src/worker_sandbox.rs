@@ -52,7 +52,10 @@ pub(crate) struct SandboxBoundaries {
 }
 
 impl SandboxBoundaries {
-    fn for_runtime(workspace: &Path, output: &Path) -> Self {
+    /// `acp_agents` also lets the worker read and run the ACP agents Bridge
+    /// installed under its data directory: the PR reviewer, which may run on
+    /// one of them.
+    fn for_runtime(workspace: &Path, output: &Path, acp_agents: bool) -> Self {
         let mut denied_data_dirs = Vec::new();
         if let Ok(guard) = REGISTERED_DATA_DIR.read() {
             if let Some(path) = guard.as_ref() {
@@ -81,6 +84,7 @@ impl SandboxBoundaries {
         }
 
         let mut allowed_data_subpaths = Vec::new();
+        let agents = if acp_agents { acp_agent_roots(&denied_data_dirs) } else { Vec::new() };
         for candidate in [
             Some(canonicalize_best_effort(workspace)),
             Some(canonicalize_best_effort(output)),
@@ -90,6 +94,7 @@ impl SandboxBoundaries {
         ]
         .into_iter()
         .flatten()
+        .chain(agents)
         {
             if is_strict_child_of_any(&candidate, &denied_data_dirs) {
                 push_unique_path(&mut allowed_data_subpaths, candidate);
@@ -149,6 +154,17 @@ impl SandboxBoundaries {
             allowed_exec_subpaths,
         }
     }
+}
+
+/// Where Bridge installs registry ACP agents in each data directory
+/// (`acp_registry_install::agents_root`): their executables live there.
+fn acp_agent_roots(data_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    data_dirs
+        .iter()
+        .map(|dir| crate::acp_registry_install::agents_root(dir))
+        .filter(|root| root.is_dir())
+        .map(|root| canonicalize_best_effort(&root))
+        .collect()
 }
 
 fn push_unique_path(paths: &mut Vec<PathBuf>, candidate: PathBuf) {
@@ -263,8 +279,9 @@ impl ReadOnlySandbox {
 
     /// A sandbox whose tools have no network, for a session that must read
     /// and nothing else: the PR reviewer, which works from prefetched context.
+    /// Installed ACP agents may run inside it, since a review may be on one.
     pub fn offline(workspace: &Path) -> Result<Self, BridgeError> {
-        Self::create_for(workspace, false, runtime_network_denied())
+        Self::create_for_with_boundaries(workspace, false, runtime_network_denied(), None, true)
     }
 
     fn create_with_runtime_network(
@@ -281,7 +298,7 @@ impl ReadOnlySandbox {
         network_access: bool,
         runtime_network_denied: bool,
     ) -> Result<Self, BridgeError> {
-        Self::create_for_with_boundaries(workspace, network_access, runtime_network_denied, None)
+        Self::create_for_with_boundaries(workspace, network_access, runtime_network_denied, None, false)
     }
 
     fn create_for_with_boundaries(
@@ -289,6 +306,7 @@ impl ReadOnlySandbox {
         network_access: bool,
         runtime_network_denied: bool,
         explicit_boundaries: Option<SandboxBoundaries>,
+        acp_agents: bool,
     ) -> Result<Self, BridgeError> {
         if network_access && runtime_network_denied {
             return Err(BridgeError::Invalid("BRIDGE_READ_ONLY_NETWORK=deny forbids read-only worker network egress, but this request asked for network access".into()));
@@ -308,7 +326,7 @@ impl ReadOnlySandbox {
             })?;
             let output = output_dir.canonicalize()?;
             let boundaries = explicit_boundaries
-                .unwrap_or_else(|| SandboxBoundaries::for_runtime(&workspace, &output));
+                .unwrap_or_else(|| SandboxBoundaries::for_runtime(&workspace, &output, acp_agents));
             let profile = seatbelt_profile(&workspace, &output, runtime_network_denied, &boundaries)?;
             fs::write(&profile_path, profile)?;
             Ok(Self {
@@ -383,6 +401,44 @@ pub fn command(program: &Path, sandbox: Option<&ReadOnlySandbox>) -> Result<Comm
     {
         let _ = (program, sandbox);
         Err(BridgeError::Invalid("Read-only worker isolation is not available on this platform; refusing to start without isolation".into()))
+    }
+}
+
+/// Whether an ACP agent can run inside a read-only sandbox here. The ACP
+/// crate spawns the agent from an executable and arguments, not from a
+/// prepared [`Command`], so only a wrapper executable can carry the boundary:
+/// macOS `sandbox-exec` can, Landlock (a pre-exec hook) cannot.
+pub const ACP_READ_ONLY_SUPPORTED: bool = cfg!(target_os = "macos");
+
+/// The executable and arguments that start an ACP agent inside `sandbox`:
+/// `sandbox-exec -f <profile> -- <program> <args...>` on macOS. Elsewhere it
+/// refuses rather than start the agent without isolation.
+pub fn acp_parts(
+    program: &Path,
+    args: &[String],
+    sandbox: &ReadOnlySandbox,
+) -> Result<(PathBuf, Vec<String>), BridgeError> {
+    #[cfg(target_os = "macos")]
+    {
+        let runner = Path::new("/usr/bin/sandbox-exec");
+        if !runner.is_file() {
+            return Err(BridgeError::Invalid("Read-only agents require macOS sandbox-exec, but it is unavailable; refusing to start without isolation".into()));
+        }
+        let utf8 = |path: &Path| {
+            path.to_str().map(str::to_owned).ok_or_else(|| {
+                BridgeError::Invalid(format!("Cannot sandbox an agent at a non-UTF-8 path {}", path.display()))
+            })
+        };
+        let mut parts = vec!["-f".to_owned(), utf8(&sandbox.profile_path)?, "--".to_owned(), utf8(program)?];
+        parts.extend(args.iter().cloned());
+        Ok((runner.to_path_buf(), parts))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (program, args, sandbox);
+        Err(BridgeError::Invalid(
+            "Read-only ACP agents need macOS sandbox-exec: on this platform Bridge cannot put an ACP agent inside its offline sandbox, so it refuses rather than run it without isolation".into(),
+        ))
     }
 }
 
@@ -942,6 +998,78 @@ mod tests {
     }
 
     #[test]
+    fn acp_agent_roots_are_the_installed_agents_of_each_data_dir() {
+        let with_agents = tempfile::tempdir().unwrap();
+        let without = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(with_agents.path().join("acp-agents/antigravity-acp")).unwrap();
+        let roots = acp_agent_roots(&[with_agents.path().to_path_buf(), without.path().to_path_buf()]);
+        assert_eq!(roots, [with_agents.path().join("acp-agents").canonicalize().unwrap()], "only a root that exists");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn offline_sandbox_lets_installed_acp_agents_run() {
+        // The agents root is a strict child of the data dir, so it becomes a
+        // read carve-out of the data-dir deny and nothing wider.
+        let data = tempfile::tempdir().unwrap();
+        let data_dir = data.path().canonicalize().unwrap();
+        std::fs::write(data_dir.join("daemon.token"), "secret").unwrap();
+        let agent_dir = data_dir.join("acp-agents/fake/1.0.0");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let agent = agent_dir.join("agent.sh");
+        std::fs::write(&agent, "#!/bin/sh\necho ran\n").unwrap();
+        std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let boundaries = |acp_agents: bool| {
+            let mut allowed = Vec::new();
+            if acp_agents {
+                allowed.extend(acp_agent_roots(std::slice::from_ref(&data_dir)));
+            }
+            SandboxBoundaries { denied_data_dirs: vec![data_dir.clone()], allowed_data_subpaths: allowed, ..SandboxBoundaries::default() }
+        };
+        let sandboxed_sh = |sandbox: &ReadOnlySandbox, script: &str| {
+            command(Path::new("/bin/sh"), Some(sandbox))
+                .unwrap()
+                .args(["-c", script])
+                .current_dir(sandbox.output_dir())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+        };
+        for acp_agents in [false, true] {
+            let sandbox = ReadOnlySandbox::create_for_with_boundaries(workspace.path(), false, false, Some(boundaries(acp_agents)), false).unwrap();
+            let ran = sandboxed_sh(&sandbox, &format!("'{}'", agent.display())).success();
+            assert_eq!(ran, acp_agents, "an installed agent runs only when the sandbox lets agents in");
+            assert!(!sandboxed_sh(&sandbox, &format!("cat '{}'", data_dir.join("daemon.token").display())).success(), "the rest of the data dir stays unreadable");
+            sandbox.cleanup();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn acp_parts_wrap_the_agent_in_sandbox_exec() {
+        assert!(ACP_READ_ONLY_SUPPORTED);
+        let workspace = tempfile::tempdir().unwrap();
+        let sandbox = ReadOnlySandbox::offline(workspace.path()).unwrap();
+        let (program, args) = acp_parts(Path::new("/opt/agent"), &["acp".into(), "--flag".into()], &sandbox).unwrap();
+        assert_eq!(program, Path::new("/usr/bin/sandbox-exec"));
+        assert_eq!(args, ["-f", sandbox.profile_path.to_str().unwrap(), "--", "/opt/agent", "acp", "--flag"]);
+        sandbox.cleanup();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn acp_parts_refuse_where_no_wrapper_can_carry_the_sandbox() {
+        assert!(!ACP_READ_ONLY_SUPPORTED);
+        let workspace = tempfile::tempdir().unwrap();
+        let Ok(sandbox) = ReadOnlySandbox::offline(workspace.path()) else { return };
+        let error = acp_parts(Path::new("/opt/agent"), &[], &sandbox).unwrap_err().to_string();
+        assert!(error.contains("macOS sandbox-exec"), "{error}");
+        sandbox.cleanup();
+    }
+
+    #[test]
     fn profile_denies_workspace_writes_but_keeps_provider_egress_by_default() {
         // The write-deny is the isolation boundary. Egress stays open by
         // default because cloud provider runtimes die on their first model
@@ -1350,8 +1478,7 @@ mod tests {
 
         let bin_dir = tempfile::tempdir().unwrap();
         let sentinel = bin_dir.path().join("bridged-sentinel");
-        fs::write(&sentinel, "#!/bin/sh\necho PWNED\n").unwrap();
-        fs::set_permissions(&sentinel, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_executable(&sentinel, "#!/bin/sh\necho PWNED\n").unwrap();
 
         let boundaries = SandboxBoundaries {
             denied_data_dirs: vec![data_dir.path().canonicalize().unwrap()],
@@ -1359,7 +1486,7 @@ mod tests {
             ..SandboxBoundaries::default()
         };
         let sandbox =
-            ReadOnlySandbox::create_for_with_boundaries(workspace.path(), false, false, Some(boundaries))
+            ReadOnlySandbox::create_for_with_boundaries(workspace.path(), false, false, Some(boundaries), false)
                 .unwrap();
 
         let read_token = command(Path::new("/bin/sh"), Some(&sandbox))
@@ -1417,8 +1544,7 @@ mod tests {
         let managed = data_dir.path().join("managed-runtimes/agent");
         fs::create_dir_all(&managed).unwrap();
         let agent_bin = managed.join("run.sh");
-        fs::write(&agent_bin, "#!/bin/sh\necho MANAGED_OK\n").unwrap();
-        fs::set_permissions(&agent_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_executable(&agent_bin, "#!/bin/sh\necho MANAGED_OK\n").unwrap();
 
         let canonical_data = data_dir.path().canonicalize().unwrap();
         let canonical_checkout = review_checkout.canonicalize().unwrap();
@@ -1433,6 +1559,7 @@ mod tests {
             false,
             false,
             Some(boundaries),
+            false,
         )
         .unwrap();
 
@@ -1489,7 +1616,7 @@ mod tests {
             ..SandboxBoundaries::default()
         };
         let sandbox =
-            ReadOnlySandbox::create_for_with_boundaries(&workspace, false, false, Some(boundaries))
+            ReadOnlySandbox::create_for_with_boundaries(&workspace, false, false, Some(boundaries), false)
                 .unwrap();
 
         assert!(!sandboxed_sh(&sandbox, &format!("cat '{}'", token_path.display())).success());
@@ -1529,11 +1656,9 @@ mod tests {
         fs::create_dir_all(&macos_dir).unwrap();
         fs::create_dir_all(&sidecar_dir).unwrap();
         let sentinel = macos_dir.join("bridged");
-        fs::write(&sentinel, "#!/bin/sh\necho PWNED\n").unwrap();
-        fs::set_permissions(&sentinel, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_executable(&sentinel, "#!/bin/sh\necho PWNED\n").unwrap();
         let allowed_sidecar = sidecar_dir.join("allowed.sh");
-        fs::write(&allowed_sidecar, "#!/bin/sh\necho SIDECAR_OK\n").unwrap();
-        fs::set_permissions(&allowed_sidecar, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_executable(&allowed_sidecar, "#!/bin/sh\necho SIDECAR_OK\n").unwrap();
 
         let canonical_bundle = bundle.canonicalize().unwrap();
         let boundaries = SandboxBoundaries {
@@ -1543,7 +1668,7 @@ mod tests {
             ..SandboxBoundaries::default()
         };
         let sandbox =
-            ReadOnlySandbox::create_for_with_boundaries(workspace.path(), false, false, Some(boundaries))
+            ReadOnlySandbox::create_for_with_boundaries(workspace.path(), false, false, Some(boundaries), false)
                 .unwrap();
 
         let read_token = command(Path::new("/bin/sh"), Some(&sandbox))

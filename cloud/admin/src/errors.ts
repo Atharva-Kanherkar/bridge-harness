@@ -29,6 +29,12 @@ const MESSAGES: Record<string, string> = {
   auth_unavailable: "Bridge Cloud could not check your sign-in. Try again in a minute.",
   internal: "Bridge Cloud had a problem. Try again in a minute.",
   network: "Bridge Cloud could not be reached. Check your connection.",
+  seat_open: "This person already has an open seat for that harness. Change or end that seat instead.",
+  seat_ended: "That seat has already ended. Reload to see the current seats.",
+  invalid_rows: "Some rows cannot be imported, so nothing was. Check the preview.",
+  invalid_file: "That file is not a seat CSV. Download the template and start from it.",
+  unsupported_media_type: "Bridge Cloud could not read that file. Pick a CSV file.",
+  body_too_large: "That file is too large. Import at most 2,000 seats at a time.",
 };
 
 export const GENERIC_MESSAGE = "That did not work. Try again, or reload the page.";

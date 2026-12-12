@@ -45,6 +45,7 @@ methods![
     // state — the aggregate application snapshot
     (GetState, "state", "get_state"),
     (GetAppState, "state", "get_app_state"),
+    (GetAppStateDelta, "state", "get_app_state_delta"),
     // projects
     (AddProject, "projects", "add_project"),
     // external harness import
@@ -165,6 +166,8 @@ methods![
     (GetChatSettings, "sessions", "get_chat_settings"),
     (UpdateChatOptions, "sessions", "update_chat_options"),
     (GetChatTools, "sessions", "get_chat_tools"),
+    (PrewarmChat, "sessions", "prewarm_chat"),
+    (CancelChatPrewarm, "sessions", "cancel_chat_prewarm"),
     (UpdateChatTools, "sessions", "update_chat_tools"),
     (GetReviewerSettings, "config", "get_reviewer_settings"),
     (SaveReviewerSettings, "config", "save_reviewer_settings"),
@@ -256,6 +259,10 @@ methods![
     (GetTerminalWorkspace, "terminal", "get_terminal_workspace"),
     (SaveTerminalWorkspace, "terminal", "save_terminal_workspace"),
     (RenameTerminal, "terminal", "rename_terminal"),
+    (ListTerminalHistory, "terminal", "list_terminal_history"),
+    (ReopenTerminal, "terminal", "reopen_terminal"),
+    (DeleteTerminalHistory, "terminal", "delete_terminal_history"),
+    (SearchTerminalHistory, "terminal", "search_terminal_history"),
     // slash commands
     (ListSlashCommands, "slash", "list_slash_commands"),
     (ResolveSlashCommand, "slash", "resolve_slash_command"),
@@ -352,6 +359,21 @@ methods![
     (SaveView, "notes", "save_view"),
     (DeleteView, "notes", "delete_view"),
     (QueryDatabase, "notes", "query_database"),
+    // artifacts: notes pages shared with people, teams, organizations or the web
+    (PublishArtifact, "artifacts", "publish_artifact"),
+    (ShareArtifact, "artifacts", "share_artifact"),
+    (UnpublishArtifact, "artifacts", "unpublish_artifact"),
+    (DeleteArtifact, "artifacts", "delete_artifact"),
+    (GetArtifact, "artifacts", "get_artifact"),
+    (ListArtifacts, "artifacts", "list_artifacts"),
+    (ListArtifactVersions, "artifacts", "list_artifact_versions"),
+    (NameArtifactVersion, "artifacts", "name_artifact_version"),
+    (DeleteArtifactVersion, "artifacts", "delete_artifact_version"),
+    (RestoreArtifactVersion, "artifacts", "restore_artifact_version"),
+    (ResetArtifactLink, "artifacts", "reset_artifact_link"),
+    (RevokeArtifactInvite, "artifacts", "revoke_artifact_invite"),
+    (OpenArtifactLink, "artifacts", "open_artifact_link"),
+    (DuplicateArtifact, "artifacts", "duplicate_artifact"),
     // token and cost usage
     (UsageSummary, "usage", "summary"),
     (ListUsagePriceOverrides, "usage", "list_price_overrides"),

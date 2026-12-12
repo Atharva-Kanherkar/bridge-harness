@@ -24,12 +24,14 @@ pub mod agent_config;
 pub mod agent_integration;
 pub mod agent_lifecycle;
 pub mod analytics;
+pub mod artifacts;
 pub mod attention;
 pub mod attention_presence;
 pub mod attention_wait;
 pub mod auto;
 pub mod auto_run;
 pub mod api;
+pub mod app_state_delta;
 pub mod apps;
 pub mod app_preferences;
 pub mod approvals;
@@ -67,6 +69,8 @@ mod orchestrator_wait_eval;
 mod perf_bench;
 #[cfg(test)]
 mod settings_tools_eval;
+#[cfg(test)]
+pub(crate) mod test_exec;
 /// Composes the clone process, guard, sign-in, and agent tool into the
 /// actual flow: approve, spawn, sign in, arm, drive, and destroy.
 #[cfg(target_os = "macos")]
@@ -76,6 +80,7 @@ pub mod capability_projection;
 pub mod chat_changes;
 pub mod chat_search;
 pub mod chat_defaults;
+pub mod chat_prewarm;
 pub mod check_runner;
 pub mod claude_adapter;
 pub mod claude_import;
@@ -119,6 +124,7 @@ pub mod factory;
 pub mod import_bundle;
 pub mod import_continue;
 pub mod import_flags;
+pub mod incognito;
 pub mod import_job;
 pub mod import_worktrees;
 pub mod import_sqlite;

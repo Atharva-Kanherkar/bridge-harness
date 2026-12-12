@@ -476,6 +476,7 @@ impl Daemon {
         bridge_core::team_telemetry::flush_on_quit(&self.core, bridge_core::team_telemetry::QUIT_FLUSH_BUDGET);
         // The next owner of the directory may start in this same process;
         // this core's maintenance loops must not act on its rows after that.
+        // Retiring also stops a warm chat process, which no chat owns yet.
         self.core.retire();
         bridge_core::provider_usage::shutdown();
         let deadline = Instant::now() + drain_timeout;
@@ -511,6 +512,9 @@ impl Daemon {
                 eprintln!("bridged: could not settle session {session_id} during shutdown: {error}");
             }
         }
+        // Bridge is quitting, so every incognito chat ends here, its processes
+        // already stopped above. One this misses is erased at the next start.
+        bridge_core::incognito::end_all(&self.core);
         let _ = std::fs::remove_file(&self.socket_path);
     }
 }
@@ -780,10 +784,20 @@ mod tests {
         let error = prepare_socket_path(&live).unwrap_err();
         assert!(matches!(error, StartupError::SocketInUse { .. }), "{error}");
 
-        // A dead daemon's socket is stale and reclaimed.
+        // A dead daemon's socket is stale and reclaimed. Another test's fork
+        // can hold a copy of the dropped listener until that child execs, and
+        // the socket answers until then, so allow that moment to pass.
         let stale = fixture.path().join("stale.sock");
         drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
-        prepare_socket_path(&stale).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match prepare_socket_path(&stale) {
+                Err(StartupError::SocketInUse { .. }) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                result => break result.unwrap(),
+            }
+        }
         assert!(!stale.exists());
 
         // A missing path is fine.

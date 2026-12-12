@@ -968,12 +968,27 @@ pub(crate) fn load_provider(db: &Connection, provider: &str) -> Result<CachedPro
 
 /// The plan the provider's account is on, as its collector last read it.
 pub(crate) fn cached_plan(db: &Connection, provider: bridge_protocol::messages::MenuBarProvider) -> Option<String> {
-    let plan = if provider == bridge_protocol::messages::MenuBarProvider::Codex {
+    cached_plan_for_key(db, provider.id())
+}
+
+pub(crate) fn cached_plan_for_key(db: &Connection, key: &str) -> Option<String> {
+    let plan = if key == bridge_protocol::messages::MenuBarProvider::Codex.id() {
         load_cache(db).ok()?.quota?.plan
     } else {
-        load_provider(db, provider.id()).ok()?.usage?.plan
+        load_provider(db, key).ok()?.usage?.plan
     };
     plan.map(|plan| plan.trim().chars().take(64).collect::<String>()).filter(|plan| !plan.is_empty() && !plan.chars().any(char::is_control))
+}
+
+pub(crate) fn cached_account(db: &Connection, key: &str) -> Option<String> {
+    let account = if key == bridge_protocol::messages::MenuBarProvider::Codex.id() {
+        load_cache(db).ok()?.quota?.account
+    } else {
+        load_provider(db, key).ok()?.usage?.account
+    };
+    account
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty() && !value.chars().any(char::is_control))
 }
 
 /// Each menu-bar provider's quota windows as its collector last read them,
@@ -1003,11 +1018,20 @@ pub(crate) fn cached_windows_of(
     provider: bridge_protocol::messages::MenuBarProvider,
     now: i64,
 ) -> Result<Vec<UsageQuotaWindow>, BridgeError> {
-    if provider == bridge_protocol::messages::MenuBarProvider::Codex {
+    cached_windows_for_key(db, provider.id(), now)
+}
+
+/// The plan windows last read for a default provider id or extra-account cache key.
+pub(crate) fn cached_windows_for_key(
+    db: &Connection,
+    key: &str,
+    now: i64,
+) -> Result<Vec<UsageQuotaWindow>, BridgeError> {
+    if key == bridge_protocol::messages::MenuBarProvider::Codex.id() {
         let cache = load_cache(db)?;
         return Ok(windows(cache.quota.as_ref(), cache.error.is_some(), now));
     }
-    let cache = load_provider(db, provider.id())?;
+    let cache = load_provider(db, key)?;
     let mut quota = cache.usage.unwrap_or_default();
     expire_provider(&mut quota, cache.error.is_some(), now);
     Ok(quota.windows)

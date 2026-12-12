@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { HarnessConfig } from "./types";
 import {
-  ACCOUNT_HARNESSES, ACCOUNT_PROVIDERS, accountChoices, accountIdFromLabel, accountLabel, accountsOf, folderError, loginCommand, normalizeAccount, shellPath, suggestedFolder, supportsAccounts,
+  ACCOUNT_HARNESSES, ACCOUNT_PROVIDERS, accountChoices, accountIdFromLabel, accountLabel, accountsOf,
+  envVarAccountProvider, folderError, loginCommand, normalizeAccount, shellPath, suggestedFolder, supportsAccounts,
 } from "./providerAccounts";
 
-const config = (id: string, advanced: unknown, enabled = true) =>
-  ({ id, label: id, enabled, defaultModel: null, effort: null, systemPrompt: "", advanced, isOverride: true }) as HarnessConfig;
+const config = (id: string, advanced: unknown, enabled = true, isOverride = true) =>
+  ({ id, label: id, enabled, defaultModel: null, effort: null, systemPrompt: "", advanced, isOverride }) as HarnessConfig;
 
 describe("provider accounts", () => {
   it("reads accounts and skips malformed entries", () => {
@@ -26,26 +27,44 @@ describe("provider accounts", () => {
       config("codex", { accounts }, false),
       config("opencode", { accounts }),
       config("cursor", { accounts: [{ id: "team", label: "Team" }] }),
-      config("grok", { accounts }),
+      config("pi", { accounts }),
+      config("grok", { accounts: [{ id: "alt", label: "Alt" }] }),
+      config("custom-acp", { accounts: [{ id: "org", label: "Org" }] }),
+      config("bridge", { accounts }),
     ])).toEqual([
       { harness: "claude", id: "work", label: "Work" },
       { harness: "opencode", id: "work", label: "Work" },
       { harness: "cursor", id: "team", label: "Team" },
+      { harness: "pi", id: "work", label: "Work" },
+      { harness: "grok", id: "alt", label: "Alt" },
+      { harness: "custom-acp", id: "org", label: "Org" },
     ]);
     // Mirrors DRIVERS in provider_accounts.rs.
-    expect(ACCOUNT_HARNESSES).toEqual(["claude", "codex", "opencode", "cursor"]);
+    expect(ACCOUNT_HARNESSES).toEqual(["claude", "codex", "opencode", "cursor", "pi", "grok"]);
     expect(supportsAccounts("codex")).toBe(true);
-    expect(supportsAccounts("grok")).toBe(false);
+    expect(supportsAccounts("pi")).toBe(true);
+    expect(supportsAccounts("grok")).toBe(true);
+    expect(supportsAccounts("bridge")).toBe(false);
     expect(supportsAccounts("toString")).toBe(false);
+    expect(envVarAccountProvider("Acme", "ACME_API_KEY")).toMatchObject({
+      signIn: "apiKey",
+      variable: "ACME_API_KEY",
+      key: { required: true },
+    });
   });
 
-  it("signs OpenCode and Cursor accounts in inside Bridge, not with a CLI command", () => {
+  it("signs OpenCode, Cursor, Pi, and Grok accounts without a built-in CLI login pane", () => {
     expect(loginCommand("opencode", { homePath: "~/.opencode_go" })).toBeNull();
     expect(loginCommand("cursor", {})).toBeNull();
+    expect(loginCommand("pi", { homePath: "~/.pi_work" })).toBeNull();
+    expect(loginCommand("grok", {})).toBeNull();
     expect(ACCOUNT_PROVIDERS.opencode.signIn).toBe("folderKey");
     expect(ACCOUNT_PROVIDERS.cursor.signIn).toBe("apiKey");
     expect(ACCOUNT_PROVIDERS.cursor.key.required).toBe(true);
+    expect(ACCOUNT_PROVIDERS.pi.signIn).toBe("folderKey");
+    expect(ACCOUNT_PROVIDERS.grok.signIn).toBe("apiKey");
     expect(suggestedFolder("opencode", "go")).toBe("~/.opencode_go");
+    expect(suggestedFolder("pi", "work")).toBe("~/.pi_work");
   });
 
   it("treats the harness id and blank as the user's own login", () => {

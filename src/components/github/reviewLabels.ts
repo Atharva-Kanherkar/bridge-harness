@@ -1,10 +1,11 @@
 import type { ReviewJobStatus, ReviewSeverity } from "../../protocol/generated/protocol";
+import { harnessLabel as sharedHarnessLabel } from "../../utils";
 
 // Words and colours the review pane, its draft and its toasts share.
 
-const HARNESS_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", opencode: "OpenCode" };
-
-export const harnessLabel = (id: string) => HARNESS_LABELS[id] ?? id.charAt(0).toUpperCase() + id.slice(1);
+/** A reviewer's name: the app-wide harness label, so a registry ACP agent
+ *  shows under its registry name rather than its install id. */
+export const harnessLabel = (id: string) => sharedHarnessLabel(id);
 
 export const SEVERITY_TEXT: Record<ReviewSeverity, string> = {
   critical: "text-destructive",

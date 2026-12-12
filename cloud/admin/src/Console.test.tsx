@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Console } from "./Console";
+import { emptyBoard, peopleList, personUsage } from "./test/boards";
 import { apiFor, byText, cleanup, click, FakeCloud, inDialog, refusal, render, type } from "./test/harness";
 
 const person = { id: "p_ada", email: "ada@acme.test", name: "Ada" };
@@ -10,8 +11,20 @@ function cloudWith(owners: object[]) {
   return new FakeCloud()
     .on("GET /v1/me", { person, owners: [{ id: "own_p", kind: "person", name: "Ada", org_id: null, role: "member" }, ...owners] })
     .on("GET /v1/organizations/org_1/teams", { teams: [] })
-    .on("GET /v1/organizations/org_1/people", { people: [] });
+    .on("GET /v1/organizations/org_1/people", { people: [] })
+    .on("GET /v1/organizations/org_1/telemetry/overview", emptyBoard())
+    .on("GET /v1/organizations/org_1/telemetry/teams", { teams: [], next_cursor: null });
 }
+
+/** My usage's reads, for a person with nothing sent yet. */
+function usageCloud(cloud: FakeCloud): FakeCloud {
+  return cloud
+    .on("GET /v1/organizations/org_1/telemetry/access", { scope: "self", content: false, totals: "own", self_id: "p_ada", level: 1 })
+    .on("GET /v1/organizations/org_1/telemetry/people/p_ada", personUsage())
+    .on("GET /v1/organizations/org_1/telemetry/sessions", { sessions: [], next_cursor: null });
+}
+
+const navLabels = (host: HTMLElement) => [...host.querySelectorAll('nav[aria-label="Console"] a')].map((link) => link.textContent);
 
 beforeEach(() => window.history.replaceState(null, "", "/"));
 afterEach(cleanup);
@@ -27,13 +40,105 @@ describe("console shell", () => {
     expect(cloud.sent.map((sent) => `${sent.method} ${sent.path}`)).toEqual(["GET /v1/me"]);
   });
 
-  it("names the organizations a member or team admin already belongs to, and still offers the form", async () => {
-    const cloud = cloudWith([org("org_1", "Acme", "member"), { id: "own_t", kind: "team", name: "Platform", org_id: "org_1", role: "team_admin" }]);
+  it("names the organizations a guest belongs to, and still offers the form", async () => {
+    // A member the organization does not manage, who admins no team in it.
+    const cloud = cloudWith([org("org_1", "Acme", "member")]);
     const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
     expect(host.textContent).toContain("You already belong to Acme. To manage it, ask an admin there");
-    expect(host.textContent).not.toContain("Platform");
     expect(host.querySelector("h1")?.textContent).toBe("Create an organization");
     expect(cloud.sent.map((sent) => `${sent.method} ${sent.path}`)).toEqual(["GET /v1/me"]);
+  });
+
+  it("opens My usage, with only Sessions beside it, for a member the organization manages", async () => {
+    const cloud = usageCloud(
+      new FakeCloud().on("GET /v1/me", { person: { ...person, managed_org_id: "org_1" }, owners: [org("org_1", "Acme", "member")] }),
+    );
+    const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
+    expect(window.location.pathname).toBe("/org_1/me");
+    expect(host.querySelector("h1")?.textContent).toBe("My usage");
+    expect(navLabels(host)).toEqual(["Sessions", "My usage"]);
+  });
+
+  it("sends a team admin from an admin screen to Overview", async () => {
+    window.history.replaceState(null, "", "/org_1/policy");
+    const cloud = usageCloud(
+      cloudWith([org("org_1", "Acme", "member"), { id: "own_t", kind: "team", name: "Platform", org_id: "org_1", role: "team_admin" }]),
+    );
+    const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
+    expect(window.location.pathname).toBe("/org_1/overview");
+    expect(navLabels(host)).toEqual(["Overview", "People", "Sessions", "My usage"]);
+    expect(cloud.count("GET /v1/organizations/org_1/policy")).toBe(0);
+  });
+
+  it("keeps Seats from team admins and members, and sends them home from its route", async () => {
+    const teamAdmin = usageCloud(
+      cloudWith([org("org_1", "Acme", "member"), { id: "own_t", kind: "team", name: "Platform", org_id: "org_1", role: "team_admin" }]),
+    );
+    const member = usageCloud(
+      new FakeCloud().on("GET /v1/me", { person: { ...person, managed_org_id: "org_1" }, owners: [org("org_1", "Acme", "member")] }),
+    );
+    for (const [cloud, home] of [
+      [teamAdmin, "/org_1/overview"],
+      [member, "/org_1/me"],
+    ] as const) {
+      window.history.replaceState(null, "", "/org_1/seats");
+      const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
+      expect(window.location.pathname).toBe(home);
+      expect(navLabels(host)).not.toContain("Seats");
+      expect(cloud.count("GET /v1/organizations/org_1/seats")).toBe(0);
+      await cleanup();
+    }
+  });
+
+  it("opens the People list and a person's page for those who run the organization's telemetry", async () => {
+    window.history.replaceState(null, "", "/org_1/people");
+    const cloud = cloudWith([org("org_1", "Acme", "org_admin")])
+      .on("GET /v1/organizations/org_1/telemetry/people", peopleList([]))
+      .on("GET /v1/organizations/org_1/telemetry/people/p_bo", personUsage({ person: { id: "p_bo", name: "Bo", email: "bo@acme.test" } }))
+      .on("GET /v1/organizations/org_1/telemetry/sessions", { sessions: [], next_cursor: null });
+    const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
+    expect(window.location.pathname).toBe("/org_1/people");
+    expect(host.querySelector("h1")?.textContent).toBe("People");
+    expect(host.querySelector('nav a[aria-current="page"]')?.textContent).toBe("People");
+    await cleanup();
+
+    window.history.replaceState(null, "", "/org_1/people/p_bo");
+    const page = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
+    expect(page.querySelector("h1")?.textContent).toBe("Bo");
+    expect(page.querySelector('nav a[aria-current="page"]')?.textContent).toBe("People");
+  });
+
+  it("sends a member who opens People or a person's page to My usage", async () => {
+    const cloud = usageCloud(
+      new FakeCloud().on("GET /v1/me", { person: { ...person, managed_org_id: "org_1" }, owners: [org("org_1", "Acme", "member")] }),
+    );
+    for (const path of ["/org_1/people", "/org_1/people/p_bo"]) {
+      window.history.replaceState(null, "", path);
+      await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
+      expect(window.location.pathname, path).toBe("/org_1/me");
+      await cleanup();
+    }
+    expect(cloud.count("GET /v1/organizations/org_1/telemetry/people/p_bo")).toBe(0);
+  });
+
+  it("offers Overview to a member only when the organization shares team or org totals", async () => {
+    const member = (totals: string) =>
+      usageCloud(
+        new FakeCloud()
+          .on("GET /v1/me", { person: { ...person, managed_org_id: "org_1" }, owners: [org("org_1", "Acme", "member")] })
+          .on("GET /v1/organizations/org_1/telemetry/overview", emptyBoard(1, { top: null, pressure: null, coverage: null })),
+      ).on("GET /v1/organizations/org_1/telemetry/access", { scope: "self", content: false, totals, self_id: "p_ada", level: 1 });
+
+    window.history.replaceState(null, "", "/org_1/overview");
+    let host = await render(<Console api={apiFor(member("org_totals"))} email="ada@acme.test" onSignOut={() => {}} />);
+    expect(window.location.pathname).toBe("/org_1/overview");
+    expect(navLabels(host)).toEqual(["Overview", "Sessions", "My usage"]);
+    await cleanup();
+
+    window.history.replaceState(null, "", "/org_1/overview");
+    host = await render(<Console api={apiFor(member("own"))} email="ada@acme.test" onSignOut={() => {}} />);
+    expect(window.location.pathname).toBe("/org_1/me");
+    expect(navLabels(host)).toEqual(["Sessions", "My usage"]);
   });
 
   it("creates an organization with the trimmed name and opens it", async () => {
@@ -100,10 +205,24 @@ describe("console shell", () => {
   it("opens the one organization this person administers", async () => {
     const cloud = cloudWith([org("org_1", "Acme", "org_admin")]);
     const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
-    expect(window.location.pathname).toBe("/org_1/teams");
-    expect(host.querySelector("h1")?.textContent).toBe("Teams");
+    expect(window.location.pathname).toBe("/org_1/overview");
+    expect(host.querySelector("h1")?.textContent).toBe("Overview");
     expect(host.querySelector('[aria-label="Organization"]')).toBeNull();
-    expect(host.querySelector('nav a[aria-current="page"]')?.textContent).toBe("Teams");
+    expect(host.querySelector('nav a[aria-current="page"]')?.textContent).toBe("Overview");
+    expect(navLabels(host)).toEqual([
+      "Overview",
+      "People",
+      "Sessions",
+      "My usage",
+      "Teams",
+      "Members",
+      "Seats",
+      "Sign-in and directory",
+      "Policy",
+      "Rules",
+      "Audit log",
+      "Settings",
+    ]);
   });
 
   it("offers a picker when this person administers several organizations", async () => {
@@ -126,6 +245,8 @@ describe("console shell", () => {
       .on("GET /v1/me", () => ({ person, owners: owners() }))
       .on("GET /v1/organizations/org_1/teams", { teams: [] })
       .on("GET /v1/organizations/org_1/people", { people: [] })
+      .on("GET /v1/organizations/org_1/telemetry/overview", emptyBoard())
+      .on("GET /v1/organizations/org_1/telemetry/teams", { teams: [], next_cursor: null })
       .on("POST /v1/organizations", () => {
         created = true;
         return Response.json({ organization: { id: "org_new", name: "Globex" }, owner: org("org_new", "Globex", "org_owner") }, { status: 201 });
@@ -133,7 +254,7 @@ describe("console shell", () => {
       .on("GET /v1/organizations/org_new/teams", { teams: [] })
       .on("GET /v1/organizations/org_new/people", { people: [] });
     await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
-    expect(window.location.pathname).toBe("/org_1/teams");
+    expect(window.location.pathname).toBe("/org_1/overview");
 
     await click(byText("New organization"));
     expect(document.querySelector('[data-slot="dialog-popup"]')?.textContent).toContain("New organization");

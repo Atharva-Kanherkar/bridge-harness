@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 132;
+const LATEST_SCHEMA_VERSION: i64 = 133;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +53,9 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     if path != Path::new(":memory:") {
         prune_migration_backups_and_report(path, None);
     }
+    // Incognito chats a crash or a kill left behind go before a migration
+    // backup can copy them. A store from before incognito chats has none.
+    crate::incognito::sweep(&connection, path);
     let migration_backup = run_migrations(&mut connection, path)?;
     if path != Path::new(":memory:") {
         prune_migration_backups_and_report(path, migration_backup.as_deref());
@@ -108,6 +111,10 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     crate::session_interruption::install_store(&mut connection)?;
     // Auto mode chat flags and plan proposal history. See `auto_run`.
     crate::auto_run::install_store(&mut connection)?;
+    // Incognito chats: the flag, and the search triggers that skip them.
+    // Then erase any a crash left behind. See `incognito`.
+    crate::incognito::install(&mut connection)?;
+    crate::incognito::sweep(&connection, path);
     // Chats created before titles existed still read "Orchestrator"; name them
     // from what they already contain. Local-only, so opening stays cheap.
     let _ = crate::session_titles::backfill_from_messages(&connection);
@@ -290,6 +297,15 @@ pub fn export_history_snapshot(
     let pending_manifest = snapshot_dir.join(format!("{PENDING_PREFIX}{id}.manifest.tmp"));
     let escaped = pending_database.to_string_lossy().replace('\'', "''");
     db.execute_batch(&format!("VACUUM INTO '{escaped}'"))?;
+    // An incognito chat open right now is not history: erase it from the copy
+    // before the copy is hashed and published.
+    if let Err(error) = crate::incognito::scrub_snapshot(&pending_database) {
+        // The copy may still hold the chat: it never stays on disk.
+        if let Err(removal) = std::fs::remove_file(&pending_database) {
+            diagnostics::record(&format!("bridge: could not remove an unscrubbed snapshot copy: {removal}"));
+        }
+        return Err(error);
+    }
     let sha256 = hash_file_streaming(&pending_database)?;
     let manifest = HistorySnapshotManifest {
         schema_version: 1,
@@ -1036,6 +1052,9 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // When a pass with nothing on last asked whether an organization
             // manages the person.
             132 => crate::cloud_sync::store::install_management_checks(&transaction)?,
+            // Provider account id active when each usage ledger row was recorded
+            // ("" for the explicit own login, NULL for rows written before this column).
+            133 => add_column_if_missing(&transaction, "usage_ledger", "account", "TEXT")?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -3440,8 +3459,12 @@ pub fn workspace(db: &Connection, workspace_id: &str) -> Result<Option<Workspace
         .optional()?)
 }
 
-const SESSION_COLUMNS: &str = "s.id,s.workspace_id,s.harness,s.label,s.status,s.started_at,s.ended_at,s.context_percent,s.usage_percent,s.metric_source,s.provider_session_id,s.active_turn_id,s.model,s.requested_tier,s.effort,s.parent_session_id,s.depth,COALESCE(h.restoration_mode,'fresh'),s.continuation_fidelity,s.title,s.kind,s.cwd,s.fork_parent_session_id,s.fork_parent_entry_id,s.account,CASE WHEN s.title_ladder_for IS s.title THEN s.title_ladder END,s.speed,CASE WHEN s.status='stopped' THEN s.stop_reason END,s.auto_mode,s.auto_run_state,s.auto_non_interactive";
-const SESSION_COLUMN_COUNT: usize = 31;
+const SESSION_COLUMNS: &str = concat!(
+    "s.id,s.workspace_id,s.harness,s.label,s.status,s.started_at,s.ended_at,s.context_percent,s.usage_percent,s.metric_source,s.provider_session_id,s.active_turn_id,s.model,s.requested_tier,s.effort,s.parent_session_id,s.depth,COALESCE(h.restoration_mode,'fresh'),s.continuation_fidelity,s.title,s.kind,s.cwd,s.fork_parent_session_id,s.fork_parent_entry_id,s.account,CASE WHEN s.title_ladder_for IS s.title THEN s.title_ladder END,s.speed,CASE WHEN s.status='stopped' THEN s.stop_reason END,s.auto_mode,s.auto_run_state,s.auto_non_interactive,",
+    crate::background_activity::open_background_count_column!(),
+    ",s.incognito"
+);
+const SESSION_COLUMN_COUNT: usize = 33;
 
 fn session_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let auto_mode_flag = r.get::<_, i64>(28)? != 0;
@@ -3492,6 +3515,8 @@ fn session_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         auto_mode: auto_mode_flag.then_some(true),
         auto_run_state,
         auto_non_interactive,
+        background_tasks: Some(r.get::<_, u32>(31)?).filter(|count| *count > 0),
+        incognito: (r.get::<_, i64>(32)? != 0).then_some(true),
     })
 }
 
@@ -5091,8 +5116,8 @@ pub fn cancel_worker_queue_for_approval(
 
 pub fn append_usage_ledger(db: &Connection, usage: &UsageLedgerRow) -> Result<i64, BridgeError> {
     db.execute(
-        "INSERT INTO usage_ledger(workspace_id,session_id,turn_id,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,uncached_input_tokens,context_percent,capability_units,runtime_ms,cost_microusd,cost_source,stable_prefix_id,stable_prefix_hash,prompt_schema_version,prefix_token_estimate,harness,model,role,task_family,restoration_mode,cross_harness_reuse,source,created_at,reasoning_tokens,serving_model,context_window_tokens,context_used_tokens,provider_record_id,cache_savings_microusd)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31)",
+        "INSERT INTO usage_ledger(workspace_id,session_id,turn_id,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,uncached_input_tokens,context_percent,capability_units,runtime_ms,cost_microusd,cost_source,stable_prefix_id,stable_prefix_hash,prompt_schema_version,prefix_token_estimate,harness,account,model,role,task_family,restoration_mode,cross_harness_reuse,source,created_at,reasoning_tokens,serving_model,context_window_tokens,context_used_tokens,provider_record_id,cache_savings_microusd)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32)",
         params![
             usage.workspace_id,
             usage.session_id,
@@ -5112,6 +5137,7 @@ pub fn append_usage_ledger(db: &Connection, usage: &UsageLedgerRow) -> Result<i6
             usage.prompt_schema_version,
             usage.prefix_token_estimate,
             usage.harness,
+            usage.account,
             usage.model,
             usage.role,
             usage.task_family,
@@ -5130,7 +5156,7 @@ pub fn append_usage_ledger(db: &Connection, usage: &UsageLedgerRow) -> Result<i6
     Ok(db.last_insert_rowid())
 }
 
-const USAGE_LEDGER_COLUMNS: &str = "id,workspace_id,session_id,turn_id,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,uncached_input_tokens,context_percent,capability_units,runtime_ms,cost_microusd,cost_source,stable_prefix_id,stable_prefix_hash,prompt_schema_version,prefix_token_estimate,harness,model,role,task_family,restoration_mode,cross_harness_reuse,source,created_at,reasoning_tokens,serving_model,context_window_tokens,context_used_tokens,provider_record_id,cache_savings_microusd";
+const USAGE_LEDGER_COLUMNS: &str = "id,workspace_id,session_id,turn_id,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,uncached_input_tokens,context_percent,capability_units,runtime_ms,cost_microusd,cost_source,stable_prefix_id,stable_prefix_hash,prompt_schema_version,prefix_token_estimate,harness,account,model,role,task_family,restoration_mode,cross_harness_reuse,source,created_at,reasoning_tokens,serving_model,context_window_tokens,context_used_tokens,provider_record_id,cache_savings_microusd";
 
 fn usage_ledger_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UsageLedgerRow> {
     Ok(UsageLedgerRow {
@@ -5153,19 +5179,20 @@ fn usage_ledger_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UsageLedgerRow>
         prompt_schema_version: row.get(16)?,
         prefix_token_estimate: row.get(17)?,
         harness: row.get(18)?,
-        model: row.get(19)?,
-        role: row.get(20)?,
-        task_family: row.get(21)?,
-        restoration_mode: row.get(22)?,
-        cross_harness_reuse: row.get(23)?,
-        source: row.get(24)?,
-        created_at: row.get(25)?,
-        reasoning_tokens: row.get(26)?,
-        serving_model: row.get(27)?,
-        context_window_tokens: row.get(28)?,
-        context_used_tokens: row.get(29)?,
-        provider_record_id: row.get(30)?,
-        cache_savings_microusd: row.get(31)?,
+        account: row.get(19)?,
+        model: row.get(20)?,
+        role: row.get(21)?,
+        task_family: row.get(22)?,
+        restoration_mode: row.get(23)?,
+        cross_harness_reuse: row.get(24)?,
+        source: row.get(25)?,
+        created_at: row.get(26)?,
+        reasoning_tokens: row.get(27)?,
+        serving_model: row.get(28)?,
+        context_window_tokens: row.get(29)?,
+        context_used_tokens: row.get(30)?,
+        provider_record_id: row.get(31)?,
+        cache_savings_microusd: row.get(32)?,
     })
 
 }
@@ -5232,6 +5259,19 @@ pub fn session_harness_and_model(
     Ok(db
         .query_row(
             "SELECT harness,model FROM sessions WHERE id=?1",
+            params![session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
+}
+
+pub fn session_account(
+    db: &Connection,
+    session_id: &str,
+) -> Result<Option<(String, Option<String>)>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT harness,account FROM sessions WHERE id=?1",
             params![session_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -9489,6 +9529,7 @@ mod tests {
             prompt_schema_version: Some(1),
             prefix_token_estimate: Some(100),
             harness: Some("codex".into()),
+            account: None,
             model: Some("gpt".into()),
             role: Some("worker:implementation".into()),
             task_family: Some("implementation".into()),

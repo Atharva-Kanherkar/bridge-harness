@@ -6,11 +6,14 @@ import UserNotifications
 // the webview's request here and hears clicks back as JSON; resolving an
 // approval stays in the webview, through the same call the in-app card makes.
 //
-// UNUserNotificationCenter works only from an app bundle. A bare binary (as
-// `tauri dev` runs) refuses it, so `bridge_notifications_install` says no and
-// Rust falls back to plain banners.
+// UNUserNotificationCenter works only from an app bundle that LaunchServices
+// started. A bare binary (as `tauri dev` runs) is refused, so
+// `bridge_notifications_install` says no there and Rust posts through
+// `Bridge (dev).app` instead, a helper built from this same file (see
+// `notifier/main.swift`).
 
 typealias NotificationClickHandler = @convention(c) (UnsafePointer<CChar>) -> Void
+typealias NotificationStatusHandler = @convention(c) (UnsafePointer<CChar>) -> Void
 
 enum BridgeNotification {
     static let approvalCategory = "bridge.approval"
@@ -128,8 +131,42 @@ public func installNotifications(_ handler: @escaping @convention(c) (UnsafePoin
     return true
 }
 
-/// Post one banner from the webview's JSON. Asks for permission on the first
-/// one; a denial posts nothing. False when not installed or not a request.
+/// Whether macOS shows Bridge's banners, as the Settings page words it:
+/// `allowed`, `off` (denied, or allowed with the alert style set to None) or
+/// `notAsked`.
+func notificationStatusName(_ authorization: UNAuthorizationStatus, _ alertStyle: UNAlertStyle) -> String {
+    switch authorization {
+    case .notDetermined:
+        return "notAsked"
+    case .denied:
+        return "off"
+    default:
+        return alertStyle == .none ? "off" : "allowed"
+    }
+}
+
+/// Report whether banners show, asking first when `ask` and macOS has never
+/// asked. Bridge asks at launch, while the person is looking at it: the first
+/// banner fires only while Bridge is in the background, so a prompt raised
+/// then is easy to miss, and an unanswered prompt drops every banner. The
+/// handler gets the status name on any thread, once the person answers if a
+/// prompt is up. False when not installed.
+@_cdecl("bridge_notifications_status")
+public func notificationStatus(_ ask: Bool, _ handler: @escaping @convention(c) (UnsafePointer<CChar>) -> Void) -> Bool {
+    guard notificationsInstalled else { return false }
+    let center = UNUserNotificationCenter.current()
+    let report: (UNNotificationSettings) -> Void = { settings in
+        notificationStatusName(settings.authorizationStatus, settings.alertStyle).withCString { handler($0) }
+    }
+    center.getNotificationSettings { settings in
+        guard ask, settings.authorizationStatus == .notDetermined else { return report(settings) }
+        center.requestAuthorization(options: [.alert]) { _, _ in center.getNotificationSettings(completionHandler: report) }
+    }
+    return true
+}
+
+/// Post one banner from the webview's JSON. Asks for permission if macOS
+/// never has; a denial posts nothing. False when not installed or not a request.
 @_cdecl("bridge_notifications_post")
 public func postNotification(_ bytes: UnsafePointer<UInt8>, _ count: Int) -> Bool {
     guard notificationsInstalled, count > 0, count <= 65_536,

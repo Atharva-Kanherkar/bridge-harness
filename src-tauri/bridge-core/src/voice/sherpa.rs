@@ -890,11 +890,10 @@ mod tests {
 
     fn write_file(path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b"fixture").unwrap();
-        #[cfg(unix)]
         if path.file_name().is_some_and(|name| name == "helper") {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+            crate::test_exec::write_executable(path, b"fixture").unwrap();
+        } else {
+            fs::write(path, b"fixture").unwrap();
         }
     }
 
@@ -977,10 +976,8 @@ mod tests {
 
     #[cfg(unix)]
     fn scripted_provider(directory: &Path, script: &[u8]) -> SherpaProvider {
-        use std::os::unix::fs::PermissionsExt;
         let helper = directory.join("helper.sh");
-        fs::write(&helper, script).unwrap();
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_exec::write_executable(&helper, script).unwrap();
         SherpaProvider {
             helper,
             runtime: directory.join("runtime"),
@@ -1017,16 +1014,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn cancellation_kills_and_reaps_a_blocked_helper() {
-        use std::os::unix::fs::PermissionsExt;
-
         let fixture = tempfile::tempdir().unwrap();
         let helper = fixture.path().join("helper.sh");
-        fs::write(
+        crate::test_exec::write_executable(
             &helper,
             b"#!/bin/sh\nprintf '\\200\\000\\000\\000\\000'\nsleep 30\n",
         )
         .unwrap();
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
         let provider = SherpaProvider {
             helper,
             runtime: fixture.path().join("runtime"),

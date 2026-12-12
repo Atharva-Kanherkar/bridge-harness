@@ -1470,6 +1470,15 @@ async fn get_app_state(state: State<'_, Arc<BridgeCore>>) -> Result<BridgeState,
 }
 
 #[tauri::command]
+async fn get_app_state_delta(
+    since: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::app_state_delta::AppStateDelta, BridgeError> {
+    let core = state.inner().clone();
+    blocking("State read", move || api::get_app_state_delta(&core, since.as_deref())).await
+}
+
+#[tauri::command]
 async fn get_session(
     session_id: String,
     state: State<'_, Arc<BridgeCore>>,
@@ -1795,14 +1804,27 @@ async fn save_app_preferences(values: bridge_protocol::messages::AppPreferenceVa
 #[tauri::command]
 async fn resolve_chat_settings(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:Option<bridge_protocol::messages::ChatDefaultsRevision>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ResolvedChatSettings, BridgeError> { api::resolve_chat_settings(state.inner(),&bridge_protocol::messages::ResolveChatSettingsParams {workspace_id,overrides,expected_revision}) }
 #[tauri::command]
-async fn create_configured_chat(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatResult, BridgeError> {
+async fn create_configured_chat(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, incognito:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatResult, BridgeError> {
     let core=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,incognito})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
 #[tauri::command]
-async fn create_configured_chat_session(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatSessionResult, BridgeError> {
+async fn create_configured_chat_session(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, reserved_id:Option<String>, incognito:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatSessionResult, BridgeError> {
     let core=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat_session(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat_session_reserved(&core,bridge_protocol::messages::CreateConfiguredChatSessionParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,reserved_id,incognito})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+}
+/// Answers at once; the warm spawn runs on the core's prewarm worker. The
+/// embedded host has one window, so it names no owner.
+#[tauri::command]
+async fn prewarm_chat(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, speed:Option<String>, reserved_id:Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PrewarmChatResult, BridgeError> {
+    let core=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move ||api::prewarm_chat(&core,&bridge_protocol::messages::PrewarmChatParams {workspace_id,overrides,expected_revision,tool_selection,speed,reserved_id},None)).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+}
+/// Stops a process: off the async runtime.
+#[tauri::command]
+async fn cancel_chat_prewarm(reserved_id:String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CancelChatPrewarmResult, BridgeError> {
+    let core=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move ||api::cancel_chat_prewarm(&core,&bridge_protocol::messages::CancelChatPrewarmParams {reserved_id})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
 #[tauri::command]
 async fn get_chat_settings(session_id:String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ChatSessionSettings, BridgeError> { api::get_chat_settings(state.inner(),&session_id) }
@@ -2040,6 +2062,99 @@ async fn delete_view(database_id: String, view_id: String, core: State<'_, Arc<B
 async fn query_database(database_id: String, view_id: Option<String>, filter: Option<serde_json::Value>, sorts: Option<Vec<bridge_protocol::messages::NoteSort>>, group_by: Option<bridge_protocol::messages::NoteGroupBy>, group_limit: Option<u32>, query: Option<String>, today: Option<String>, limit: Option<u32>, cursor: Option<String>, notes_only: Option<bool>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DatabaseQueryResult, BridgeError> {
     let core = core.inner().clone();
     blocking("query database", move || api::query_database(&core, &bridge_protocol::messages::QueryDatabaseParams { database_id, view_id, filter, sorts, group_by, group_limit, query, today, limit, cursor, notes_only: notes_only.unwrap_or(false) })).await
+}
+
+// Artifacts: shared pages. Publishing and versions call Bridge Cloud, so
+// they run off the async runtime; the rest answer `artifact_not_available`
+// until their slice of the epic lands.
+async fn artifact_blocking<T, F>(work: F) -> Result<T, bridge_core::artifacts::ArtifactError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, bridge_core::artifacts::ArtifactError> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| bridge_core::artifacts::ArtifactError::Runtime(BridgeError::Invalid(format!("Shared page task failed: {error}"))))?
+}
+
+#[tauri::command]
+async fn publish_artifact(page_id: String, name: Option<String>, base_room_seq: Option<u64>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PublishArtifactResult, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::publish_artifact(&core, &bridge_protocol::messages::PublishArtifactParams { page_id, name, base_room_seq })).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn share_artifact(artifact_id: String, grants: Option<Vec<bridge_protocol::messages::ArtifactGrantChange>>, remove_grants: Option<Vec<bridge_protocol::messages::ArtifactPrincipalRef>>, public_link: Option<bridge_protocol::messages::ArtifactPublicLinkSetting>, invites: Option<Vec<bridge_protocol::messages::ArtifactInviteChange>>, share_latest: Option<bool>, allow_viewer_history: Option<bool>, allow_viewer_shared_storage: Option<bool>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+    api::share_artifact(core.inner(), &bridge_protocol::messages::ShareArtifactParams { artifact_id, grants, remove_grants, public_link, invites, share_latest, allow_viewer_history, allow_viewer_shared_storage })
+}
+
+#[tauri::command]
+async fn unpublish_artifact(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::unpublish_artifact(&core, &bridge_protocol::messages::UnpublishArtifactParams { artifact_id })).await
+}
+
+#[tauri::command]
+async fn delete_artifact(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::UnitResult, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::delete_artifact(&core, &bridge_protocol::messages::DeleteArtifactParams { artifact_id })).await
+}
+
+#[tauri::command]
+async fn get_artifact(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::get_artifact(&core, &bridge_protocol::messages::GetArtifactParams { artifact_id })).await
+}
+
+#[tauri::command]
+async fn list_artifacts(filter: bridge_protocol::messages::ArtifactListFilter, page_id: Option<String>, cursor: Option<String>, limit: Option<u32>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactList, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::list_artifacts(&core, &bridge_protocol::messages::ListArtifactsParams { filter, page_id, cursor, limit })).await
+}
+
+#[tauri::command]
+async fn list_artifact_versions(artifact_id: String, cursor: Option<String>, limit: Option<u32>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactVersionList, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::list_artifact_versions(&core, &bridge_protocol::messages::ListArtifactVersionsParams { artifact_id, cursor, limit })).await
+}
+
+#[tauri::command]
+async fn name_artifact_version(artifact_id: String, hash: String, name: Option<String>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactVersion, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::name_artifact_version(&core, &bridge_protocol::messages::NameArtifactVersionParams { artifact_id, hash, name })).await
+}
+
+#[tauri::command]
+async fn delete_artifact_version(artifact_id: String, hash: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::UnitResult, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::delete_artifact_version(&core, &bridge_protocol::messages::DeleteArtifactVersionParams { artifact_id, hash })).await
+}
+
+#[tauri::command]
+async fn restore_artifact_version(artifact_id: String, hash: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::restore_artifact_version(&core, &bridge_protocol::messages::RestoreArtifactVersionParams { artifact_id, hash })).await
+}
+
+#[tauri::command]
+async fn reset_artifact_link(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+    api::reset_artifact_link(core.inner(), &bridge_protocol::messages::ResetArtifactLinkParams { artifact_id })
+}
+
+#[tauri::command]
+async fn revoke_artifact_invite(artifact_id: String, invite_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+    api::revoke_artifact_invite(core.inner(), &bridge_protocol::messages::RevokeArtifactInviteParams { artifact_id, invite_id })
+}
+
+#[tauri::command]
+async fn open_artifact_link(url: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::OpenArtifactLinkResult, bridge_core::artifacts::ArtifactError> {
+    api::open_artifact_link(core.inner(), &bridge_protocol::messages::OpenArtifactLinkParams { url })
+}
+
+#[tauri::command]
+async fn duplicate_artifact(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DuplicateArtifactResult, bridge_core::artifacts::ArtifactError> {
+    api::duplicate_artifact(core.inner(), &bridge_protocol::messages::DuplicateArtifactParams { artifact_id })
 }
 
 #[tauri::command]
@@ -3245,10 +3360,34 @@ async fn cancel_provider_login(
 }
 
 #[tauri::command]
-async fn create_terminal(workspace_id: String, terminal_id: String, agent_id: Option<String>, cwd: Option<String>, restart: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::TerminalRecord, BridgeError> {
+async fn create_terminal(workspace_id: String, terminal_id: String, agent_id: Option<String>, cwd: Option<String>, restart: Option<bool>, chat_id: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::TerminalRecord, BridgeError> {
     let restart = restart.unwrap_or_default();
     let core = state.inner().clone();
-    blocking("Create terminal", move || api::create_terminal(&core, &wire::CreateTerminalParams { workspace_id, terminal_id, agent_id, cwd, restart })).await
+    blocking("Create terminal", move || api::create_terminal(&core, &wire::CreateTerminalParams { workspace_id, terminal_id, agent_id, cwd, restart, chat_id })).await
+}
+
+#[tauri::command]
+async fn list_terminal_history(workspace_ids: Option<Vec<String>>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::ListTerminalHistoryResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Terminal history", move || api::list_terminal_history(&core, workspace_ids.as_deref())).await
+}
+
+#[tauri::command]
+async fn reopen_terminal(workspace_id: String, terminal_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::TerminalRecord, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Reopen terminal", move || api::reopen_terminal(&core, &workspace_id, &terminal_id)).await
+}
+
+#[tauri::command]
+async fn delete_terminal_history(workspace_id: String, terminal_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<(), BridgeError> {
+    let core = state.inner().clone();
+    blocking("Delete terminal history", move || api::delete_terminal_history(&core, &workspace_id, &terminal_id)).await
+}
+
+#[tauri::command]
+async fn search_terminal_history(query: String, workspace_ids: Option<Vec<String>>, limit: Option<u32>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::SearchTerminalHistoryResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Search terminal history", move || api::search_terminal_history(&core, &query, workspace_ids.as_deref(), limit)).await
 }
 
 #[tauri::command]
@@ -4982,6 +5121,7 @@ pub fn run() -> i32 {
             save_review_job_settings,
             get_state,
             get_app_state,
+            get_app_state_delta,
             get_session,
             list_sessions,
             get_session_forest,
@@ -5073,6 +5213,20 @@ pub fn run() -> i32 {
             edit_page,
             update_note,
             delete_note,
+            publish_artifact,
+            share_artifact,
+            unpublish_artifact,
+            delete_artifact,
+            get_artifact,
+            list_artifacts,
+            list_artifact_versions,
+            name_artifact_version,
+            delete_artifact_version,
+            restore_artifact_version,
+            reset_artifact_link,
+            revoke_artifact_invite,
+            open_artifact_link,
+            duplicate_artifact,
             create_database,
             update_schema,
             save_view,
@@ -5194,6 +5348,10 @@ pub fn run() -> i32 {
             get_terminal_workspace,
             save_terminal_workspace,
             rename_terminal,
+            list_terminal_history,
+            reopen_terminal,
+            delete_terminal_history,
+            search_terminal_history,
             write_terminal,
             resize_terminal,
             close_terminal,
@@ -5205,6 +5363,8 @@ pub fn run() -> i32 {
             approve_auto_plan,
             revise_auto_plan,
             cancel_auto_run,
+            prewarm_chat,
+            cancel_chat_prewarm,
             voice_capabilities,
             voice_start,
             voice_append,
@@ -5472,9 +5632,18 @@ pub fn run() -> i32 {
                     // bounded wait; the rest goes at the next launch.
                     if let Some(core) = app.try_state::<Arc<BridgeCore>>() {
                         bridge_core::team_telemetry::flush_on_quit(&core, bridge_core::team_telemetry::QUIT_FLUSH_BUDGET);
+                        // Quitting ends every incognito chat.
+                        bridge_core::incognito::end_all(core.inner());
                     }
                 }
                 _ => {}
+            }
+            // The embedded host's core is retired with the process: a warm
+            // chat process belongs to no chat yet, so nothing else stops it.
+            if let Some(HostMode::Embedded) = exit_host.get() {
+                if let Some(core) = app.try_state::<Arc<BridgeCore>>() {
+                    core.chat_prewarm.shutdown(core.inner());
+                }
             }
         }
     })

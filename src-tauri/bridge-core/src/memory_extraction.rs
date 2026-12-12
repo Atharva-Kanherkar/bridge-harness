@@ -220,9 +220,10 @@ pub fn enqueue_after_turn(
     memory: &MemoryModelSettings,
     now: DateTime<Utc>,
 ) -> Result<bool, BridgeError> {
+    // An incognito chat is never read for memory.
     let kind: Option<Option<String>> = db
         .query_row(
-            "SELECT kind FROM sessions WHERE id=?1",
+            "SELECT kind FROM sessions WHERE id=?1 AND incognito=0",
             params![session_id],
             |row| row.get(0),
         )

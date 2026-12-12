@@ -817,6 +817,98 @@ pub struct StartedAdapter {
     pub skills_dropped: bool,
 }
 
+/// What one chat launch would run, one SHA-256 per named component: the
+/// adoption key of a warm process (`crate::chat_prewarm`). Built from the
+/// prepared command, never from the request that asked for it. Values are
+/// hashed, never kept.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LaunchFingerprint {
+    parts: BTreeMap<String, String>,
+}
+
+impl LaunchFingerprint {
+    /// Set one component to the hash of `value`.
+    pub fn insert(&mut self, component: &str, value: impl AsRef<[u8]>) {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(value.as_ref());
+        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        self.parts.insert(component.to_owned(), hex);
+    }
+
+    /// The names of the components that differ, present on one side only
+    /// included. Empty when the two launches are the same.
+    pub fn diff(&self, other: &Self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .parts
+            .iter()
+            .filter(|(name, hash)| other.parts.get(*name) != Some(*hash))
+            .map(|(name, _)| name.clone())
+            .chain(other.parts.keys().filter(|name| !self.parts.contains_key(*name)).cloned())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+}
+
+/// A warm chat launch: the process a chat start would spawn, spawned before
+/// the chat exists and sent nothing, with the fingerprint of what it runs.
+pub struct WarmStart {
+    pub started: StartedAdapter,
+    pub fingerprint: LaunchFingerprint,
+}
+
+/// A `BufRead` over lines handed through a frame queue: the reader a session
+/// gets when another thread owns its process's stdout (an OpenCode event
+/// stream, a prewarm pump). An empty read is the end of the stream.
+pub struct ChannelReader {
+    receiver: crate::frame_queue::FrameReceiver,
+    buffer: Vec<u8>,
+    position: usize,
+}
+
+impl ChannelReader {
+    pub(crate) fn new(receiver: crate::frame_queue::FrameReceiver) -> Self {
+        Self {
+            receiver,
+            buffer: Vec::new(),
+            position: 0,
+        }
+    }
+}
+
+impl std::io::Read for ChannelReader {
+    fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+        let available = self.fill_buf()?;
+        let count = available.len().min(output.len());
+        output[..count].copy_from_slice(&available[..count]);
+        self.consume(count);
+        Ok(count)
+    }
+}
+
+impl BufRead for ChannelReader {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.position >= self.buffer.len() {
+            match self.receiver.recv() {
+                Ok(next) => {
+                    self.buffer = next.into_bytes();
+                    self.position = 0;
+                }
+                Err(_) => {
+                    self.buffer.clear();
+                    self.position = 0;
+                }
+            }
+        }
+        Ok(&self.buffer[self.position..])
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.position = (self.position + amount).min(self.buffer.len());
+    }
+}
+
 pub trait HarnessAdapter: Send + Sync + Any {
     fn as_any(&self) -> &dyn Any;
     fn descriptor(&self) -> AdapterDescriptor;
@@ -850,6 +942,18 @@ pub trait HarnessAdapter: Send + Sync + Any {
     /// Resume an interactive chat, with its tool launch beside the request.
     fn resume_chat(&self, request: ResumeRequest<'_>, _tools: Option<&ToolLaunch>) -> Result<StartedAdapter, BridgeError> {
         self.resume(request)
+    }
+    /// Spawn exactly what [`Self::start_chat`] would spawn for `request`,
+    /// write nothing to it, and say what it runs. `None` for a harness that
+    /// cannot be warmed, which is every harness but Claude.
+    fn prewarm_chat(&self, _request: StartRequest<'_>, _tools: Option<&ToolLaunch>) -> Result<Option<WarmStart>, BridgeError> {
+        Ok(None)
+    }
+    /// The fingerprint of the launch [`Self::start_chat`] would make for
+    /// `request`, without spawning anything. `None` where
+    /// [`Self::prewarm_chat`] is.
+    fn chat_fingerprint(&self, _request: StartRequest<'_>, _tools: Option<&ToolLaunch>) -> Result<Option<LaunchFingerprint>, BridgeError> {
+        Ok(None)
     }
     fn supports_native_resume(&self) -> bool;
     /// Whether [`ResumeRequest::fork`] can fork a stored provider thread into
@@ -1192,6 +1296,17 @@ impl AdapterRegistry {
             .map(f)
     }
 
+    /// Display label, primary variable, and override variables for an installed
+    /// registry ACP agent that authenticates with an environment variable.
+    pub fn env_var_account_driver(&self, harness: &str) -> Option<(String, String, Vec<String>)> {
+        self.with_registry_agent(harness, |adapter| {
+            adapter
+                .env_var_auth()
+                .map(|(primary, overrides)| (adapter.receipt().name.clone(), primary, overrides))
+        })
+        .flatten()
+    }
+
     fn registry_snapshot(&self) -> Vec<Arc<dyn HarnessAdapter>> {
         self.registry_agents
             .read()
@@ -1263,6 +1378,32 @@ impl AdapterRegistry {
         tools: Option<&ToolLaunch>,
     ) -> Result<StartedAdapter, BridgeError> {
         self.launch(self.prepare(id, LaunchPlan::chat(request, tools))?)
+    }
+
+    /// A warm chat launch on `id`, through the same gates and narrowing as
+    /// [`Self::start_chat`]. `None` when the harness cannot be warmed.
+    pub fn prewarm_chat(
+        &self,
+        id: &str,
+        request: StartRequest<'_>,
+        tools: Option<&ToolLaunch>,
+    ) -> Result<Option<WarmStart>, BridgeError> {
+        let prepared = self.prepare(id, LaunchPlan::chat(request, tools))?;
+        let adapter = self.registered(prepared.adapter_id())?;
+        adapter.prewarm_chat(prepared.start_request(), tools)
+    }
+
+    /// The fingerprint of the chat launch [`Self::start_chat`] would make on
+    /// `id`, after the same gates and narrowing. Spawns nothing.
+    pub fn chat_fingerprint(
+        &self,
+        id: &str,
+        request: StartRequest<'_>,
+        tools: Option<&ToolLaunch>,
+    ) -> Result<Option<LaunchFingerprint>, BridgeError> {
+        let prepared = self.prepare(id, LaunchPlan::chat(request, tools))?;
+        let adapter = self.registered(prepared.adapter_id())?;
+        adapter.chat_fingerprint(prepared.start_request(), tools)
     }
 
     pub fn start_app_courier(&self, id: &str, request: StartRequest<'_>, permission: &str, server: &str) -> Result<StartedAdapter, BridgeError> {
@@ -1869,6 +2010,7 @@ impl HarnessAdapter for OpenCodeAdapter {
                 "history",
                 "interrupt",
                 "briefings",
+                "reviews",
             ]
             .into_iter()
             .map(str::to_owned)
@@ -2182,6 +2324,7 @@ impl HarnessAdapter for CodexAdapter {
                 "history",
                 "interrupt",
                 "briefings",
+                "reviews",
             ]
             .into_iter()
             .map(str::to_owned)
@@ -2367,6 +2510,7 @@ impl HarnessAdapter for ClaudeAdapter {
                 // message written mid-turn is consumed by the turn in flight
                 // rather than starting a second one.
                 "steering",
+                "reviews",
             ]
             .into_iter()
             .map(str::to_owned)
@@ -2428,6 +2572,21 @@ impl HarnessAdapter for ClaudeAdapter {
             startup_messages: started.startup_messages,
             skills_dropped: false,
         })
+    }
+    fn prewarm_chat(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<Option<WarmStart>, BridgeError> {
+        let (started, fingerprint) = claude_adapter::prewarm_chat(request, tools)?;
+        Ok(Some(WarmStart {
+            started: StartedAdapter {
+                runtime: Box::new(started.runtime),
+                reader: Box::new(started.reader),
+                startup_messages: started.startup_messages,
+                skills_dropped: false,
+            },
+            fingerprint,
+        }))
+    }
+    fn chat_fingerprint(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<Option<LaunchFingerprint>, BridgeError> {
+        claude_adapter::chat_fingerprint(request, tools).map(Some)
     }
     fn resume(&self, request: ResumeRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         self.resume_chat(request, None)
@@ -2908,12 +3067,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn check_again_observes_upgrades_behind_an_unchanged_launcher() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let answer = dir.path().join("answer");
         let executable = dir.path().join("opencode");
-        std::fs::write(&executable, format!("#!/bin/sh\ncat '{}'\n", answer.display())).unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_exec::write_executable(&executable, format!("#!/bin/sh\ncat '{}'\n", answer.display())).unwrap();
         std::fs::write(&answer, "1.0.0\n").unwrap();
         let adapter = availability_opencode(&executable);
         assert!(!adapter.descriptor().available);
@@ -3055,15 +3212,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn check_again_reads_a_failed_opencode_version_again() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let answer = dir.path().join("answer");
         let executable = dir.path().join("opencode");
         // The executable's file never changes; what it prints does.
-        std::fs::write(&executable, format!("#!/bin/sh\ncat '{}' || exit 1\n", answer.display())).unwrap();
-        let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&executable, permissions).unwrap();
+        crate::test_exec::write_executable(&executable, format!("#!/bin/sh\ncat '{}' || exit 1\n", answer.display())).unwrap();
         let adapter = availability_opencode(&executable);
         adapter.refreshing.store(true, Ordering::Release);
         let mut registry = AdapterRegistry::empty();
@@ -3090,13 +3243,9 @@ mod tests {
     #[test]
     fn an_opencode_descriptor_is_not_ready_until_a_model_is_usable() {
         use crate::model::UnavailableKind;
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let executable = dir.path().join("opencode");
-        std::fs::write(&executable, "#!/bin/sh\necho 1.18.3\n").unwrap();
-        let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&executable, permissions).unwrap();
+        crate::test_exec::write_executable(&executable, "#!/bin/sh\necho 1.18.3\n").unwrap();
         crate::binary::forget_version(&executable);
         // Built by hand: `new` starts a real discovery in the background,
         // which would race the states this test sets.
@@ -4172,6 +4321,46 @@ mod tests {
         // the test leaves nothing behind.
         let _ = terminate_process_group(supervisor.id());
     }
+    /// Adoption compares against what the Claude adapter answers, so it must
+    /// answer with the fingerprint of the launch it would make: never `None`
+    /// (no warm process could ever be adopted) and never an empty one.
+    #[test]
+    fn launch_fingerprint_is_what_the_claude_adapter_answers() {
+        let scratch = tempfile::tempdir().unwrap();
+        let cwd = scratch.path().to_string_lossy().into_owned();
+        let request = StartRequest {
+            session_id: Some("chat-1"),
+            cwd: &cwd,
+            model: Some("sonnet"),
+            effort: None,
+            speed: None,
+            instructions: None,
+            write_mode: None,
+            read_only_sandbox: None,
+            briefing: None,
+            interactive: true,
+            account: None,
+            on_progress: None,
+        };
+        // Built directly: `ClaudeAdapter::new` would start a model refresh.
+        let adapter = ClaudeAdapter {
+            streams: Mutex::new(HashMap::new()),
+            models: Arc::new(RwLock::new(model_catalog::resolve(
+                "claude",
+                Err("not discovered in this test".into()),
+                &claude_fallback_candidates(),
+                None,
+                chrono::Utc::now(),
+            ))),
+            notify: None,
+            refreshing: Arc::new(AtomicBool::new(false)),
+        };
+        let expected = claude_adapter::chat_fingerprint(request, None).expect("node and the in-repo sidecar resolve");
+        let answered = adapter.chat_fingerprint(request, None).unwrap().expect("Claude can be warmed");
+        assert_ne!(answered, LaunchFingerprint::default());
+        assert_eq!(answered, expected);
+    }
+
 }
 
 #[cfg(test)]

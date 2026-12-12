@@ -157,6 +157,15 @@
           ],
           "description": "Current lifecycle phase of an Auto mode chat. Absent on normal chats."
         },
+        "backgroundTasks": {
+          "description": "How many background tasks the chat's agent left running: a shell it backgrounded, a watcher it armed, a process it yielded. They outlive the turn, so a chat can be busy while `status` is `ready`. Absent when there are none.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "contextPercent": {
           "anyOf": [
             {
@@ -221,6 +230,13 @@
         },
         "id": {
           "type": "string"
+        },
+        "incognito": {
+          "description": "True for an incognito chat: Bridge erases it when it ends. Absent on ordinary chats.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "kind": {
           "type": "string"

@@ -117,6 +117,16 @@ pub fn get_app_state(core: &Arc<BridgeCore>) -> Result<BridgeState, BridgeError>
     core.state_snapshot()
 }
 
+/// [`get_app_state`]'s document as a change since `since`, a revision this
+/// client already holds ([`crate::app_state_delta`]).
+pub fn get_app_state_delta(
+    core: &Arc<BridgeCore>,
+    since: Option<&str>,
+) -> Result<crate::app_state_delta::AppStateDelta, BridgeError> {
+    let state = core.state_snapshot()?;
+    core.app_state_revisions.answer(state, since)
+}
+
 /// Fetch one session by id, including background runs omitted from
 /// [`get_app_state`].
 pub fn get_session(
@@ -5698,15 +5708,34 @@ pub(crate) fn login_shell() -> String {
 // Both desktop transports expose this shared API seam; the terminal module
 // owns the implementation and its PTY/checkpoint lifecycle.
 pub use crate::terminal_workspace::{
-    create as create_terminal, rename as rename_terminal,
+    create as create_terminal, delete_history as delete_terminal_history,
+    reopen as reopen_terminal, rename as rename_terminal,
     save_layout as save_terminal_workspace, snapshot as get_terminal_snapshot,
     workspace as get_terminal_workspace,
 };
 
 pub fn open_terminal(core: &Arc<BridgeCore>, workspace_id: &str, terminal_id: &str) -> Result<(), BridgeError> {
     crate::terminal_workspace::create(core, &wire::CreateTerminalParams {
-        workspace_id: workspace_id.into(), terminal_id: terminal_id.into(), agent_id: None, cwd: None, restart: true,
+        workspace_id: workspace_id.into(), terminal_id: terminal_id.into(), agent_id: None, cwd: None, restart: true, chat_id: None,
     }).map(|_| ())
+}
+
+/// Every terminal of the listed workspaces (all live ones when `None`),
+/// closed ones included, newest activity first.
+pub fn list_terminal_history(
+    core: &Arc<BridgeCore>,
+    workspace_ids: Option<&[String]>,
+) -> Result<wire::ListTerminalHistoryResult, BridgeError> {
+    Ok(wire::ListTerminalHistoryResult { terminals: crate::terminal_workspace::history(core, workspace_ids)? })
+}
+
+pub fn search_terminal_history(
+    core: &Arc<BridgeCore>,
+    query: &str,
+    workspace_ids: Option<&[String]>,
+    limit: Option<u32>,
+) -> Result<wire::SearchTerminalHistoryResult, BridgeError> {
+    Ok(wire::SearchTerminalHistoryResult { hits: crate::terminal_workspace::search(core, query, workspace_ids, limit)? })
 }
 
 pub fn close_terminal(
@@ -5788,6 +5817,7 @@ fn send_terminal_input(
         .get(&terminal_runtime_id(workspace_id, terminal_id))
         .map(|runtime| runtime.input.clone())
         .ok_or_else(closed)?;
+    crate::terminal_workspace::observe_input(core, workspace_id, terminal_id, &bytes);
     input.send(bytes).map_err(|_| closed())
 }
 
@@ -7612,6 +7642,19 @@ pub(crate) fn archive_chat_quietly(
     session_id: &str,
     project: Option<&str>,
 ) -> Result<worktree_registry::ArchiveChatResult, BridgeError> {
+    // An incognito chat is not put away: it ends, and Bridge erases it.
+    if crate::incognito::end(core, session_id)? {
+        return Ok(worktree_registry::ArchiveChatResult { archived: true, bytes_freed: 0, worktree_detail: None });
+    }
+    put_chat_away(core, session_id, project)
+}
+
+/// Hide a chat that is kept, stop its family and reclaim its worktree.
+fn put_chat_away(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    project: Option<&str>,
+) -> Result<worktree_registry::ArchiveChatResult, BridgeError> {
     // Hold every hidden session's lifecycle claim through shutdown and reclaim.
     // Acquire all claims before changing anything, so a concurrent launch fails
     // the archive without partially stopping the family.
@@ -8244,20 +8287,41 @@ pub fn save_harness_config(
     core: &Arc<BridgeCore>,
     config: agent_config::HarnessConfig,
 ) -> Result<agent_config::ConfigState, BridgeError> {
+    let env_var_driver = core.adapter_registry.env_var_account_driver(&config.id);
     let opencode_settings = (config.id == "opencode")
         .then(|| agent_config::opencode_settings(Some(&config)))
         .transpose()?;
-    let accounts_may_change = crate::provider_accounts::supports_accounts(&config.id);
+    let accounts_may_change =
+        crate::provider_accounts::supports_accounts(&config.id) || env_var_driver.is_some();
     // Keys of accounts this save removes, deleted once the save lands.
     let dropped_keys = keyed_accounts(core, &config.id).map(|before| {
-        let after: Vec<String> = crate::provider_accounts::accounts(&config.id, &config.advanced)
+        let parsed = match &env_var_driver {
+            Some((label, _, _)) if !crate::provider_accounts::supports_accounts(&config.id) => {
+                crate::provider_accounts::accounts_with_env_var(&config.id, label, &config.advanced)
+            }
+            _ => crate::provider_accounts::accounts(&config.id, &config.advanced),
+        };
+        let after: Vec<String> = parsed
             .map(|accounts| accounts.into_iter().map(|account| account.id).collect())
             .unwrap_or_default();
         before.into_iter().filter(|id| !after.contains(id)).collect::<Vec<_>>()
     });
     let harness = config.id.clone();
-    let next = agent_config::save_harness(&core.db.lock().unwrap(), config)?;
+    let next = {
+        let db = core.db.lock().unwrap();
+        match &env_var_driver {
+            Some((label, _, _)) if !agent_config::VALID_HARNESS_IDS.contains(&config.id.as_str()) => {
+                agent_config::save_harness_with_env_var(&db, config, label)?
+            }
+            _ => agent_config::save_harness(&db, config)?,
+        }
+    };
     forget_account_keys(&harness, dropped_keys.unwrap_or_default());
+    // A warm Claude process was launched with the settings this replaces
+    // (enabled, accounts, defaults): it stops, and the draft warms again.
+    if harness == "claude" {
+        core.chat_prewarm.stop_all(core);
+    }
     if let Some(settings) = opencode_settings {
         let directory = opencode_directory(None)?;
         let _ = core.adapter_registry.refresh_opencode(settings, &directory);
@@ -8275,10 +8339,14 @@ pub fn reset_harness_config(
     core: &Arc<BridgeCore>,
     id: &str,
 ) -> Result<agent_config::ConfigState, BridgeError> {
+    let has_env_var_driver = core.adapter_registry.env_var_account_driver(id).is_some();
     let dropped_keys = keyed_accounts(core, id).unwrap_or_default();
-    let next = agent_config::reset_harness(&core.db.lock().unwrap(), id)?;
+    let next = agent_config::reset_harness_allowing(&core.db.lock().unwrap(), id, has_env_var_driver)?;
     forget_account_keys(id, dropped_keys);
-    if crate::provider_accounts::supports_accounts(id) {
+    if id == "claude" {
+        core.chat_prewarm.stop_all(core);
+    }
+    if crate::provider_accounts::supports_accounts(id) || has_env_var_driver {
         core.events.publish(crate::events::CoreEvent::StateChanged);
     }
     publish_memory_model_inputs_changed(core);
@@ -8303,13 +8371,21 @@ pub fn refresh_opencode_catalog(
 /// The stored accounts of a harness whose accounts sign in with a saved key,
 /// or `None` for any other harness.
 fn keyed_accounts(core: &Arc<BridgeCore>, harness: &str) -> Option<Vec<String>> {
-    let driver = crate::provider_accounts::driver(harness)?;
-    if !matches!(driver.login, crate::provider_accounts::AccountLogin::ApiKey { .. }) {
-        return None;
-    }
+    let env_label = if let Some(driver) = crate::provider_accounts::driver(harness) {
+        if !matches!(driver.login, crate::provider_accounts::AccountLogin::ApiKey { .. }) {
+            return None;
+        }
+        None
+    } else {
+        Some(core.adapter_registry.env_var_account_driver(harness)?.0)
+    };
     let db = core.db.lock().unwrap();
     let advanced = agent_config::state(&db).ok()?.harnesses.into_iter().find(|item| item.id == harness)?.advanced;
-    Some(crate::provider_accounts::accounts(harness, &advanced).ok()?.into_iter().map(|account| account.id).collect())
+    let parsed = match env_label {
+        Some(label) => crate::provider_accounts::accounts_with_env_var(harness, &label, &advanced),
+        None => crate::provider_accounts::accounts(harness, &advanced),
+    };
+    Some(parsed.ok()?.into_iter().map(|account| account.id).collect())
 }
 
 fn forget_account_keys(harness: &str, ids: Vec<String>) {
@@ -8328,18 +8404,34 @@ pub fn set_account_api_key(
     account: &str,
     api_key: &str,
 ) -> Result<agent_config::ConfigState, BridgeError> {
-    let driver = crate::provider_accounts::driver(harness)
-        .ok_or_else(|| BridgeError::Invalid(format!("{harness} does not support extra accounts")))?;
-    if !matches!(driver.login, crate::provider_accounts::AccountLogin::ApiKey { .. }) {
-        return Err(BridgeError::Invalid(format!(
-            "{} accounts sign in inside their own folder, not with a key saved by Bridge",
-            driver.label
-        )));
-    }
+    let env_label = if let Some(driver) = crate::provider_accounts::driver(harness) {
+        if !matches!(driver.login, crate::provider_accounts::AccountLogin::ApiKey { .. }) {
+            return Err(BridgeError::Invalid(format!(
+                "{} accounts sign in inside their own folder, not with a key saved by Bridge",
+                driver.label
+            )));
+        }
+        None
+    } else {
+        let (label, _, _) = core
+            .adapter_registry
+            .env_var_account_driver(harness)
+            .ok_or_else(|| BridgeError::Invalid(format!("{harness} does not support extra accounts")))?;
+        Some(label)
+    };
     let db = core.db.lock().unwrap();
-    agent_config::account(&db, harness, account)?;
+    match env_label {
+        Some(label) => agent_config::account_with_env_var(&db, harness, &label, account)?,
+        None => agent_config::account(&db, harness, account)?,
+    };
     crate::account_secrets::save(harness, account, api_key)?;
-    agent_config::state(&db)
+    let state = agent_config::state(&db);
+    drop(db);
+    // A warm process may sign in with the key this replaces.
+    if harness == "claude" {
+        core.chat_prewarm.stop_all(core);
+    }
+    state
 }
 
 fn harness_accounts(core: &BridgeCore, harness: &str) -> Result<Vec<crate::provider_accounts::ProviderAccount>, BridgeError> {
@@ -10305,7 +10397,7 @@ mod tests {
 
         assert!(super::set_account_api_key(&core, "cursor", "api-gone", "key").unwrap_err().to_string().contains("no longer in Settings"));
         assert!(super::set_account_api_key(&core, "claude", "x", "key").unwrap_err().to_string().contains("their own folder"));
-        assert!(super::set_account_api_key(&core, "grok", "x", "key").unwrap_err().to_string().contains("does not support"));
+        assert!(super::set_account_api_key(&core, "no-such-agent", "x", "key").unwrap_err().to_string().contains("does not support"));
         super::set_account_api_key(&core, "cursor", "api-work", "key_work").unwrap();
         super::set_account_api_key(&core, "cursor", "api-team", "key_team").unwrap();
         let stored = serde_json::to_string(&harness("cursor").advanced).unwrap();
@@ -10689,7 +10781,26 @@ mod tests {
     }
 
     fn merge_103() -> wire::GithubAction {
-        wire::GithubAction::Merge { number: 103, strategy: wire::MergeStrategy::Squash, subject: None, body: None, delete_branch: None }
+        wire::GithubAction::Merge { number: 103, strategy: wire::MergeStrategy::Squash, subject: None, body: None, delete_branch: None, admin: None }
+    }
+
+    #[test]
+    fn github_act_runs_an_admin_merge_only_through_its_own_approval() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (core, _repo, gh) = github_fixture_core(scratch.path());
+        let unapproved = super::github_act(&core, "w", "not-an-approval").unwrap();
+        assert!(!unapproved.executed);
+        assert_eq!(merges_logged(&gh), 0, "no approval, no merge");
+
+        let admin = wire::GithubAction::Merge { number: 103, strategy: wire::MergeStrategy::Squash, subject: None, body: None, delete_branch: None, admin: Some(true) };
+        let prepared = super::github_prepare_act(&core, "w", admin).unwrap();
+        assert_eq!(prepared.statement, "merge PR #103 (squash, bypassing rules) on fixture/project");
+        assert_eq!(merges_logged(&gh), 0, "preparing writes nothing");
+
+        let acted = super::github_act(&core, "w", &prepared.approval_id).unwrap();
+        assert!(acted.executed, "{}", acted.message);
+        let log = std::fs::read_to_string(gh.join("invocations.log")).unwrap();
+        assert!(log.contains("pr merge 103 --repo fixture/project --squash --admin"), "{log}");
     }
 
     #[test]
@@ -11896,6 +12007,8 @@ pub fn cancel_account_sign_in(core: &Arc<BridgeCore>) -> Result<wire::AccountSta
     crate::bridge_account::cancel_sign_in(core)
 }
 pub fn sign_out_account(core: &Arc<BridgeCore>) -> Result<wire::AccountStatus, BridgeError> {
+    // A warm process belongs to the person who is signing out.
+    core.chat_prewarm.stop_all(core);
     crate::bridge_account::sign_out(core)
 }
 /// Bridge Cloud sync. See `cloud_sync`; each answers from local state at once
@@ -11991,11 +12104,41 @@ pub fn create_configured_chat_session(
     crate::chat_defaults::create_for_app(core, params, params.tool_selection.as_ref())
 }
 
+/// `sessions/create_configured_chat_session` as the wire carries it: with the
+/// optional `reservedId` of the draft's prewarm.
+pub fn create_configured_chat_session_reserved(
+    core: &Arc<BridgeCore>,
+    params: wire::CreateConfiguredChatSessionParams,
+) -> Result<wire::ConfiguredChatSessionResult, BridgeError> {
+    let reserved_id = params.reserved_id.clone();
+    let params = wire::CreateConfiguredChatParams::from(params);
+    crate::chat_defaults::create_for_app_reserved(core, &params, params.tool_selection.as_ref(), reserved_id.as_deref())
+}
+
 pub fn start_chat_session(
     core: &Arc<BridgeCore>,
     session_id: String,
 ) -> Result<wire::StartChatSessionResult, BridgeError> {
     live_turn::start_chat_session(core, session_id)
+}
+
+/// Start the Claude harness for a new chat draft while the person types.
+/// Answers at once. `owner` is the daemon connection that asked; its close
+/// stops what it started.
+pub fn prewarm_chat(
+    core: &Arc<BridgeCore>,
+    params: &wire::PrewarmChatParams,
+    owner: Option<String>,
+) -> Result<wire::PrewarmChatResult, BridgeError> {
+    core.chat_prewarm.prewarm(core, params, owner)
+}
+
+/// The draft of `reserved_id` closed: stop its warm process.
+pub fn cancel_chat_prewarm(
+    core: &Arc<BridgeCore>,
+    params: &wire::CancelChatPrewarmParams,
+) -> Result<wire::CancelChatPrewarmResult, BridgeError> {
+    Ok(wire::CancelChatPrewarmResult { cancelled: core.chat_prewarm.cancel(core, &params.reserved_id) })
 }
 pub fn get_chat_settings(core: &Arc<BridgeCore>, session_id: &str) -> Result<wire::ChatSessionSettings, BridgeError> {
     crate::chat_defaults::session_settings(&core.db.lock().unwrap(),session_id)
@@ -12153,6 +12296,68 @@ pub fn delete_view(core: &Arc<BridgeCore>, params: &wire::DeleteViewParams) -> R
 pub fn query_database(core: &Arc<BridgeCore>, params: &wire::QueryDatabaseParams) -> Result<wire::DatabaseQueryResult, BridgeError> {
     let result = core.notes.query_database(&params.database_id, &crate::notes::wire::query_spec(params))?;
     Ok(crate::notes::wire::query_result(result))
+}
+
+// ---- artifacts: shared pages (epic #1455) ----
+//
+// Contracted end to end. Publishing and versions are A2's
+// (`cloud_sync::artifacts`); the rest answer `artifact_not_available` until
+// the slice that owns it lands (see `docs/artifacts.md`, wire contract table).
+
+pub fn publish_artifact(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams) -> crate::artifacts::Result<wire::PublishArtifactResult> {
+    crate::cloud_sync::artifacts::publish(core, params)
+}
+
+pub fn share_artifact(_core: &Arc<BridgeCore>, _params: &wire::ShareArtifactParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::ShareArtifact)
+}
+
+pub fn unpublish_artifact(core: &Arc<BridgeCore>, params: &wire::UnpublishArtifactParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::cloud_sync::artifacts::unpublish(core, params)
+}
+
+pub fn delete_artifact(core: &Arc<BridgeCore>, params: &wire::DeleteArtifactParams) -> crate::artifacts::Result<wire::UnitResult> {
+    crate::cloud_sync::artifacts::delete(core, params)
+}
+
+pub fn get_artifact(core: &Arc<BridgeCore>, params: &wire::GetArtifactParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::cloud_sync::artifacts::get(core, params)
+}
+
+pub fn list_artifacts(core: &Arc<BridgeCore>, params: &wire::ListArtifactsParams) -> crate::artifacts::Result<wire::ArtifactList> {
+    crate::cloud_sync::artifacts::list(core, params)
+}
+
+pub fn list_artifact_versions(core: &Arc<BridgeCore>, params: &wire::ListArtifactVersionsParams) -> crate::artifacts::Result<wire::ArtifactVersionList> {
+    crate::cloud_sync::artifacts::list_versions(core, params)
+}
+
+pub fn name_artifact_version(core: &Arc<BridgeCore>, params: &wire::NameArtifactVersionParams) -> crate::artifacts::Result<wire::ArtifactVersion> {
+    crate::cloud_sync::artifacts::name_version(core, params)
+}
+
+pub fn delete_artifact_version(core: &Arc<BridgeCore>, params: &wire::DeleteArtifactVersionParams) -> crate::artifacts::Result<wire::UnitResult> {
+    crate::cloud_sync::artifacts::delete_version(core, params)
+}
+
+pub fn restore_artifact_version(core: &Arc<BridgeCore>, params: &wire::RestoreArtifactVersionParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::cloud_sync::artifacts::restore_version(core, params)
+}
+
+pub fn reset_artifact_link(_core: &Arc<BridgeCore>, _params: &wire::ResetArtifactLinkParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::ResetArtifactLink)
+}
+
+pub fn revoke_artifact_invite(_core: &Arc<BridgeCore>, _params: &wire::RevokeArtifactInviteParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::RevokeArtifactInvite)
+}
+
+pub fn open_artifact_link(_core: &Arc<BridgeCore>, _params: &wire::OpenArtifactLinkParams) -> crate::artifacts::Result<wire::OpenArtifactLinkResult> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::OpenArtifactLink)
+}
+
+pub fn duplicate_artifact(_core: &Arc<BridgeCore>, _params: &wire::DuplicateArtifactParams) -> crate::artifacts::Result<wire::DuplicateArtifactResult> {
+    crate::artifacts::not_available(bridge_protocol::MethodName::DuplicateArtifact)
 }
 
 pub fn delete_note(core: &Arc<BridgeCore>, params: &wire::DeleteNoteParams) -> Result<wire::UnitResult, BridgeError> {
@@ -12746,14 +12951,12 @@ exec git "${verb#git-}" "$root/hosts/$path"
     }
 
     fn pr_fixture_with_timeout(timeout: std::time::Duration) -> PrFixture {
-        use std::os::unix::fs::PermissionsExt;
         let mut gh = PathBuf::new();
         let f = fixture_with(|core, scratch| {
             gh = scratch.join("gh-bin");
             std::fs::create_dir_all(&gh).unwrap();
             for (name, script) in [("gh", FAKE_GH), ("ssh", FAKE_SSH)] {
-                std::fs::write(gh.join(name), script).unwrap();
-                std::fs::set_permissions(gh.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+                crate::test_exec::write_executable(gh.join(name), script).unwrap();
             }
             core.github_surface = crate::github_surface::GithubSurface::discover_on_path(&gh)
                 .with_command_timeout(timeout);

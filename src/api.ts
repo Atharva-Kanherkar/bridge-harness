@@ -1,6 +1,9 @@
+import { errorMessage } from "./errors";
+import { createAppStateReader } from "./appStateDelta";
 import { mockDefaultsView, mockSaveDefaults, mockResolveSettings, mockSessionSettings } from "./chatDefaultsMock";
 import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./chatToolsMock";
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
+import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, PrewarmChatParams, PrewarmChatResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
 import type { UnavailableKind } from "./protocol/generated/protocol";
@@ -20,8 +23,8 @@ import type { AlwaysAllowToolResult, RunWorkflowResult, ShareWorkflowResult, Wor
 import type { DeliverQueuedInputResult, ListAttentionParams, ListAttentionResult, MarkAttentionSeenResult, MarkAttentionUnreadResult, ReportPresenceResult, UnreadSummary } from "./protocol/generated/protocol";
 import { mockListAttention, mockMarkAttentionSeen, mockMarkAttentionUnread, mockUnreadSummary, onMockAttentionChanged, pushMockAttention } from "./attentionMock";
 import { harnessLabel } from "./utils";
-import { mockTerminalWorkspace, mockCreateTerminal, mockSnapshot, mockSaveLayout, mockRenameTerminal, mockCloseTerminal } from "./terminal/mock";
-import type { TerminalRecord, TerminalSnapshot, TerminalWorkspace, CreateTerminalParams, TerminalFrame } from "./terminal/types";
+import { mockTerminalWorkspace, mockCreateTerminal, mockSnapshot, mockSaveLayout, mockRenameTerminal, mockCloseTerminal, mockTerminalHistory, mockReopenTerminal, mockDeleteTerminalHistory, mockSearchTerminalHistory } from "./terminal/mock";
+import type { TerminalRecord, TerminalSearchHit, TerminalSnapshot, TerminalWorkspace, CreateTerminalParams, TerminalFrame } from "./terminal/types";
 import { recordStreamReceipt } from "./streamTiming";
 import { observeSendLatency, setLatencyReporter } from "./sendLatency";
 import { invoke } from "@tauri-apps/api/core";
@@ -36,6 +39,8 @@ import { asWireKind, readWireKind } from "./transcript/wire";
 import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { AutoPlanProposal, AutoRunActionResult } from "./types";
+import type { Artifact, ArtifactList, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, PublishArtifactResult } from "./types";
+import { mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockRestoreArtifactVersion, mockUnpublishArtifact } from "./artifactsMock";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
 import type { ApiKeysSnapshot, ChatApiKey, SaveApiKeyParams, SavedApiKey } from "./types";
@@ -263,6 +268,24 @@ function call<M extends BridgeMethod>(
     reportDaemonCallSuccess();
     return result;
   }) as Promise<BridgeMethodResults[M]>;
+}
+
+/** The app state, read as changes since the last document this window holds:
+ *  a state read follows every `state-changed`, and most change one chat. */
+const readAppState = createAppStateReader(
+  since => call("state/get_app_state_delta", since ? { since } : {}),
+  () => call("state/get_app_state"),
+  isMissingMethod,
+);
+
+/** A prewarm answer, with `unsupported` set when the host has no such method. */
+export type PrewarmChatAnswer = PrewarmChatResult & { unsupported?: true };
+
+const MISSING_METHOD = /method_not_found|unknown method|unknown command|not found/i;
+
+/** Whether a rejection says the host does not have the method. */
+function isMissingMethod(error: unknown): boolean {
+  return MISSING_METHOD.test(errorMessage(error));
 }
 
 /** How often the desktop asks the daemon a cheap question while it is shown as unreachable. */
@@ -1722,10 +1745,10 @@ function appendAgent(sessionId: string, kind: string, fields: Partial<AgentEvent
 const mockHealth: Health = {
   ok: true, version: "0.1.0-demo", harnesses: { claude: true, codex: true, cursor: true, opencode: true, shell: true }, database: "demo", snapshot_directory: "demo-snapshots", snapshot_count: 3, snapshot_total_bytes: 12_288, telemetry_database: "demo-telemetry", warnings: [],
   adapters: [
-    { id: "codex", label: "Codex", available: true, authState: "signed_in", version: "mock", capabilities: ["messages", "streaming", "reasoning", "plans", "steering", "tools", "commands", "file_changes", "approvals", "usage", "history", "interrupt"], unavailableReason: null, models: [{ id: "gpt-5.6-luna", label: "GPT Luna", tier: "fast", defaultForTier: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }, { id: "gpt-5.6-terra", label: "GPT Terra", tier: "standard", defaultForTier: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }, { id: "gpt-6.1-sol", label: "GPT-6.1 Sol", tier: "strong", defaultForTier: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }, { id: "gpt-5.6-sol", label: "GPT Sol", tier: "strong", defaultForTier: false, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }, { id: "gpt-5.3-codex", label: "GPT-5.3 Codex", tier: "standard", defaultForTier: false, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }], defaultModel: "gpt-5.6-luna" },
-    { id: "claude", label: "Claude Code", available: true, authState: "signed_in", version: "mock", capabilities: ["messages", "streaming", "reasoning", "tools", "commands", "file_changes", "approvals", "usage", "interrupt", "steering"], unavailableReason: null, models: [{ id: "sonnet", label: "Claude Sonnet", tier: "standard", defaultForTier: true }, { id: "opus", label: "Claude Opus", tier: "strong", defaultForTier: false, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] }, { id: "haiku", label: "Claude Haiku", tier: "fast", defaultForTier: true }, { id: "fable", label: "Claude Fable", tier: "strong", defaultForTier: true }], defaultModel: "sonnet" },
-    { id: "cursor", label: "Cursor", available: true, authState: "signed_in", version: "mock", capabilities: ["messages", "streaming", "reasoning", "plans", "tools", "commands", "file_changes", "approvals", "usage", "history", "interrupt"], unavailableReason: null, models: [{ id: "auto", label: "Auto", tier: "standard", defaultForTier: true }, { id: "composer-2.5", label: "Composer 2.5", tier: "fast", defaultForTier: true }, { id: "gpt-5.3-codex", label: "Codex 5.3", tier: "standard", defaultForTier: false }, { id: "claude-opus-5-thinking-high", label: "Claude Opus 5 1M Thinking", tier: "strong", defaultForTier: true }], defaultModel: "auto" },
-    { id: "opencode", label: "OpenCode", available: true, authState: "signed_in", version: "mock", capabilities: ["messages", "streaming", "reasoning", "plans", "tools", "commands", "file_changes", "approvals", "usage", "history", "interrupt"], unavailableReason: null, models: [{ id: "opencode/deepseek-v4-flash-free", label: "DeepSeek V4 Flash", tier: "fast", defaultForTier: true }, { id: "opencode/north-mini-code-free", label: "North Mini Code", tier: "standard", defaultForTier: true }, { id: "opencode/big-pickle", label: "Big Pickle", tier: "strong", defaultForTier: true }], defaultModel: "opencode/north-mini-code-free" }
+    { id: "codex", label: "Codex", available: true, authState: "signed_in", version: "mock", capabilities: ["messages", "streaming", "reasoning", "plans", "steering", "tools", "commands", "file_changes", "approvals", "usage", "history", "interrupt", "reviews"], unavailableReason: null, models: [{ id: "gpt-5.6-luna", label: "GPT Luna", tier: "fast", defaultForTier: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }, { id: "gpt-5.6-terra", label: "GPT Terra", tier: "standard", defaultForTier: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }, { id: "gpt-6.1-sol", label: "GPT-6.1 Sol", tier: "strong", defaultForTier: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }, { id: "gpt-5.6-sol", label: "GPT Sol", tier: "strong", defaultForTier: false, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }, { id: "gpt-5.3-codex", label: "GPT-5.3 Codex", tier: "standard", defaultForTier: false, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }], defaultModel: "gpt-5.6-luna" },
+    { id: "claude", label: "Claude Code", available: true, authState: "signed_in", version: "mock", capabilities: ["messages", "streaming", "reasoning", "tools", "commands", "file_changes", "approvals", "usage", "interrupt", "steering", "reviews"], unavailableReason: null, models: [{ id: "sonnet", label: "Claude Sonnet", tier: "standard", defaultForTier: true }, { id: "opus", label: "Claude Opus", tier: "strong", defaultForTier: false, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] }, { id: "haiku", label: "Claude Haiku", tier: "fast", defaultForTier: true }, { id: "fable", label: "Claude Fable", tier: "strong", defaultForTier: true }], defaultModel: "sonnet" },
+    { id: "cursor", label: "Cursor", available: true, authState: "signed_in", version: "mock", capabilities: ["messages", "streaming", "reasoning", "plans", "tools", "commands", "file_changes", "approvals", "usage", "history", "interrupt", "reviews"], unavailableReason: null, models: [{ id: "auto", label: "Auto", tier: "standard", defaultForTier: true }, { id: "composer-2.5", label: "Composer 2.5", tier: "fast", defaultForTier: true }, { id: "gpt-5.3-codex", label: "Codex 5.3", tier: "standard", defaultForTier: false }, { id: "claude-opus-5-thinking-high", label: "Claude Opus 5 1M Thinking", tier: "strong", defaultForTier: true }], defaultModel: "auto" },
+    { id: "opencode", label: "OpenCode", available: true, authState: "signed_in", version: "mock", capabilities: ["messages", "streaming", "reasoning", "plans", "tools", "commands", "file_changes", "approvals", "usage", "history", "interrupt", "reviews"], unavailableReason: null, models: [{ id: "opencode/deepseek-v4-flash-free", label: "DeepSeek V4 Flash", tier: "fast", defaultForTier: true }, { id: "opencode/north-mini-code-free", label: "North Mini Code", tier: "standard", defaultForTier: true }, { id: "opencode/big-pickle", label: "Big Pickle", tier: "strong", defaultForTier: true }], defaultModel: "opencode/north-mini-code-free" }
   ]
 };
 
@@ -2580,14 +2603,18 @@ export const bridgeApi = {
   createConfiguredChat: async (params: CreateConfiguredChatParams): Promise<ConfiguredChatResult> => {
     if (hasBackend()) return call("sessions/create_configured_chat", params);
     const settings = mockResolveSettings(mockState,mockHealth.adapters,mockConfigState.agents,params);
+    // The host's own refusal, so the mock never starts what the app cannot.
+    if (params.incognito && (params.workspaceId || params.autoMode || settings.target.kind !== "direct" || settings.createWorktree)) throw new Error("Incognito chats are direct chats outside a project, with no agent, Auto mode or worktree");
     const id=crypto.randomUUID();
     if (params.toolSelection) mockSaveFirstToolChoice(id,settings.model,params.toolSelection);
-    mockState.sessions.push({ id, workspaceId: params.workspaceId ?? null, harness: settings.model.harness, label: settings.target.kind === "direct" ? "Chat" : "Orchestrator", status: "idle", startedAt:null, endedAt:null, contextPercent:null,usagePercent:null,metricSource:"estimated",providerSessionId:null,activeTurnId:null,model:settings.model.model ?? null,account:normalizeAccount(settings.model.harness,settings.model.account),effort:settings.effort,requestedTier:"standard",restorationMode:"fresh",continuationFidelity:"native",title:params.title ?? null,kind:settings.target.kind === "direct" ? "direct" : "orchestrator",cwd:settings.createWorktree ? `/tmp/bridge/worktrees/${id}` : mockState.workspaces.find(w=>w.id===params.workspaceId)?.path ?? null, ...(params.autoMode ? { autoMode: true, autoRunState: "planning" as const } : {}) });
+    mockState.sessions.push({ id, workspaceId: params.workspaceId ?? null, harness: settings.model.harness, label: settings.target.kind === "direct" ? "Chat" : "Orchestrator", status: "idle", startedAt:null, endedAt:null, contextPercent:null,usagePercent:null,metricSource:"estimated",providerSessionId:null,activeTurnId:null,model:settings.model.model ?? null,account:normalizeAccount(settings.model.harness,settings.model.account),effort:settings.effort,requestedTier:"standard",restorationMode:"fresh",continuationFidelity:"native",title:params.title ?? null,kind:settings.target.kind === "direct" ? "direct" : "orchestrator",cwd:settings.createWorktree ? `/tmp/bridge/worktrees/${id}` : mockState.workspaces.find(w=>w.id===params.workspaceId)?.path ?? null, ...(params.autoMode ? { autoMode: true, autoRunState: "planning" as const } : {}), ...(params.incognito ? { incognito: true } : {}) });
     const configuration={revision:1,settings};mockSessionSettings.set(id,configuration);emitState();return {sessionId:id,state:snapshot(),configuration};
   },
-  createConfiguredChatSession: async (params: CreateConfiguredChatParams): Promise<ConfiguredChatSessionResult> => {
+  createConfiguredChatSession: async (params: CreateConfiguredChatSessionParams): Promise<ConfiguredChatSessionResult> => {
     if (hasBackend()) return call("sessions/create_configured_chat_session", params);
-    const legacy = await bridgeApi.createConfiguredChat(params);
+    // Mock mode issues no reservations, so a reserved id never reaches it.
+    const { reservedId: _reservedId, ...legacyParams } = params;
+    const legacy = await bridgeApi.createConfiguredChat(legacyParams);
     const session = legacy.state.sessions.find(item => item.id === legacy.sessionId);
     if (!session) throw new Error("The host did not return the created chat");
     return { session, configuration: legacy.configuration };
@@ -2604,6 +2631,29 @@ export const bridgeApi = {
     const current=await bridgeApi.chatSettings(params.sessionId);if(current.revision!==params.expectedRevision) throw new Error("Chat settings changed. Reload before saving");
     const next={revision:current.revision+1,settings:{...current.settings,access:params.access,activeTurnInput:params.activeTurnInput}};
     mockSessionSettings.set(params.sessionId,next);emitState();return structuredClone(next);
+  },
+  /**
+   * Start the Claude harness for a new chat draft while the person types. A
+   * missed prewarm is a cold launch, never an error: mock mode, a failure, and
+   * a host without the method all resolve `skipped`. `unsupported` marks the
+   * last, so a caller can stop asking for the life of the connection.
+   */
+  prewarmChat: async (params: PrewarmChatParams): Promise<PrewarmChatAnswer> => {
+    if (!hasBackend()) return { outcome: "skipped", reason: "unavailable" };
+    try {
+      return await call("sessions/prewarm_chat", params);
+    } catch (error) {
+      return { outcome: "skipped", reason: "unavailable", ...(isMissingMethod(error) ? { unsupported: true } : {}) };
+    }
+  },
+  /** The draft closed: stop its warm process. Never throws; a cancel that did nothing says so. */
+  cancelChatPrewarm: async (reservedId: string): Promise<CancelChatPrewarmResult> => {
+    if (!hasBackend()) return { cancelled: false };
+    try {
+      return await call("sessions/cancel_chat_prewarm", { reservedId });
+    } catch {
+      return { cancelled: false };
+    }
   },
   /** The tools of a chat, or of a draft with no chat yet. The read starts no process. */
   chatTools: async (params: GetChatToolsParams): Promise<GetChatToolsResult> => hasBackend() ? call("sessions/get_chat_tools", params) : Promise.resolve(mockChatTools(mockState, params)),
@@ -3302,7 +3352,7 @@ export const bridgeApi = {
   },
   // The app's own read: no background runs (connector polls, suggestions,
   // briefings, workflows). `state/get_state` still answers other clients with them.
-  state: (): Promise<BridgeState> => hasBackend() ? call("state/get_app_state") : Promise.resolve(snapshot()),
+  state: (): Promise<BridgeState> => hasBackend() ? readAppState() : Promise.resolve(snapshot()),
   /** Fetch one session by id on demand, including background runs omitted from `state()`. */
   getSession: (sessionId: string): Promise<WireSession | null> => hasBackend()
     ? call("sessions/get_session", { sessionId }).then(result => result.session ?? null)
@@ -4114,6 +4164,43 @@ export const bridgeApi = {
   saveNotesSettings: async (params: SaveNotesSettingsParams): Promise<NotesSettings> => {
     if (hasBackend()) return call("notes/save_notes_settings", params);
     return mockSaveNotesSettings(params);
+  },
+  // Published pages (docs/artifacts.md A2). Signed out or without Bridge
+  // Cloud, these answer a plain-words error; the page list answers none.
+  publishArtifact: async (params: { pageId: string; name?: string | null }): Promise<PublishArtifactResult> => {
+    if (hasBackend()) return call("artifacts/publish_artifact", { pageId: params.pageId, name: params.name ?? null });
+    const page = mockReadPage(params.pageId);
+    return mockPublishArtifact(params, page.markdown, page.note.title ?? "");
+  },
+  pageArtifact: async (pageId: string): Promise<Artifact | null> => {
+    const list: ArtifactList = hasBackend() ? await call("artifacts/list_artifacts", { filter: "page", pageId }) : mockListPageArtifacts(pageId);
+    return list.artifacts[0] ?? null;
+  },
+  listArtifactVersions: async (artifactId: string): Promise<ArtifactVersionList> => {
+    if (hasBackend()) return call("artifacts/list_artifact_versions", { artifactId });
+    return mockListArtifactVersions(artifactId);
+  },
+  nameArtifactVersion: async (artifactId: string, hash: string, name: string | null): Promise<ArtifactVersion> => {
+    if (hasBackend()) return call("artifacts/name_artifact_version", { artifactId, hash, name });
+    return mockNameArtifactVersion(artifactId, hash, name);
+  },
+  deleteArtifactVersion: async (artifactId: string, hash: string): Promise<void> => {
+    if (hasBackend()) { await call("artifacts/delete_artifact_version", { artifactId, hash }); return; }
+    mockDeleteArtifactVersion(artifactId, hash);
+  },
+  restoreArtifactVersion: async (artifactId: string, hash: string): Promise<Artifact> => {
+    if (hasBackend()) return call("artifacts/restore_artifact_version", { artifactId, hash });
+    const { artifact, words } = mockRestoreArtifactVersion(artifactId, hash);
+    mockEditPage({ id: artifact.pageId, text: words });
+    return artifact;
+  },
+  unpublishArtifact: async (artifactId: string): Promise<Artifact> => {
+    if (hasBackend()) return call("artifacts/unpublish_artifact", { artifactId });
+    return mockUnpublishArtifact(artifactId);
+  },
+  onArtifactsChanged: async (handler: (payload: ArtifactsChangedPayload) => void): Promise<UnlistenFn> => {
+    if (hasBackend()) return subscribe<ArtifactsChangedPayload>("artifacts/changed", handler);
+    return () => {};
   },
   onNotesPageChanged: async (handler: (payload: NotePageChangedPayload) => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe<NotePageChangedPayload>("notes/page_changed", handler);
@@ -4945,7 +5032,7 @@ export const bridgeApi = {
         role: "assistant",
         title: revision > 1 ? `Revising plan (v${revision})` : "Drafting plan",
         status: "planning",
-        text: revision > 1 ? "Revising plan from your feedback (read-only)…" : "Reading repository files to write a tailored plan (read-only)…",
+        text: revision > 1 ? "Revising plan from your feedback (read-only)" : "Reading repository files to write a tailored plan (read-only)",
         data: { planId, revision, executionMode, goal, ...(prev ? { previousPlanId: prev.planId, feedback: trimmed } : {}) },
       });
       appendAgent(sessionId, "auto.plan_proposed", {
@@ -5023,7 +5110,7 @@ export const bridgeApi = {
         role: "assistant",
         title: `Revising plan (v${nextRevision})`,
         status: "planning",
-        text: "Revising plan from your feedback (read-only)…",
+        text: "Revising plan from your feedback (read-only)",
         data: { planId: nextPlanId, revision: nextRevision, executionMode: prev.executionMode, goal: prev.summary, previousPlanId: prev.planId, feedback: trimmed },
       });
     }
@@ -5160,6 +5247,14 @@ export const bridgeApi = {
   terminalWorkspace: async (workspaceId: string): Promise<TerminalWorkspace> => hasBackend() ? call("terminal/get_terminal_workspace", { workspaceId }) : mockTerminalWorkspace(workspaceId),
   saveTerminalLayout: async (workspaceId: string, layout: unknown): Promise<void> => hasBackend() ? unit(call("terminal/save_terminal_workspace", { workspaceId, layout })) : mockSaveLayout(workspaceId, layout),
   renameTerminal: async (workspaceId: string, terminalId: string, title: string): Promise<TerminalRecord> => hasBackend() ? call("terminal/rename_terminal", { workspaceId, terminalId, title }) : mockRenameTerminal(workspaceId, terminalId, title),
+  /** Every terminal, closed ones included, newest activity first. Without
+   *  ids, every workspace that is not archived. */
+  listTerminalHistory: async (workspaceIds?: string[]): Promise<TerminalRecord[]> => hasBackend() ? (await call("terminal/list_terminal_history", workspaceIds ? { workspaceIds } : {})).terminals : mockTerminalHistory(workspaceIds),
+  /** A closed terminal back in its workspace with its output; starts no process. */
+  reopenTerminal: async (workspaceId: string, terminalId: string): Promise<TerminalRecord> => hasBackend() ? call("terminal/reopen_terminal", { workspaceId, terminalId }) : mockReopenTerminal(workspaceId, terminalId),
+  /** Ends the terminal's process when one runs, then forgets its output. */
+  deleteTerminalHistory: (workspaceId: string, terminalId: string): Promise<void> => hasBackend() ? unit(call("terminal/delete_terminal_history", { workspaceId, terminalId })) : Promise.resolve(mockDeleteTerminalHistory(workspaceId, terminalId)),
+  searchTerminalHistory: async (query: string, workspaceIds?: string[]): Promise<TerminalSearchHit[]> => hasBackend() ? (await call("terminal/search_terminal_history", { query, ...(workspaceIds ? { workspaceIds } : {}) })).hits : mockSearchTerminalHistory(query, workspaceIds),
   onTerminalFrame: async (handler: (frame: TerminalFrame) => void): Promise<UnlistenFn> => hasBackend() ? subscribe<TerminalFrame>("terminal-frame", handler) : () => undefined,
   onTerminalLagged: async (handler: () => void): Promise<UnlistenFn> => hasBackend() ? subscribe("stream-lagged", handler) : () => undefined,
   /** The live channel dropped frames. Durable ones come back by cursor replay. */
@@ -5537,7 +5632,7 @@ const mockGithubCheckout = (_workspaceId: string, number: number): GithubCheckou
 
 const mockGithubPullRequests = (workspaceId: string): GithubPullRequestsResult => (simulateMockCiFinished(workspaceId), {
   pullRequests: [
-    { number: 341, title: "Render the native GitHub read surface", state: "open", isDraft: false, author: { login: "atharva" }, headBranch: "feat/github-read-surface", reviewDecision: "reviewRequired", mergeability: "mergeable", mergeStateStatus: "CLEAN", checks: { total: 3, queued: 0, inProgress: 1, passed: 2, failed: 0, skipped: 0, cancelled: 0 }, url: "https://github.com/Atharva-Kanherkar/bridge-harness/pull/341" },
+    { number: 341, title: "Render the native GitHub read surface", state: "open", isDraft: false, author: { login: "atharva" }, headBranch: "feat/github-read-surface", reviewDecision: "reviewRequired", mergeability: "mergeable", mergeStateStatus: "BLOCKED", checks: { total: 3, queued: 0, inProgress: 1, passed: 2, failed: 0, skipped: 0, cancelled: 0 }, url: "https://github.com/Atharva-Kanherkar/bridge-harness/pull/341" },
     { number: 340, title: "Add the deterministic gh reader", state: "open", isDraft: false, author: { login: "bridge" }, headBranch: "feat/github-surface-core", reviewDecision: "approved", mergeability: "conflicting", mergeStateStatus: "DIRTY", checks: { total: 3, queued: 0, inProgress: 1, passed: 1, failed: 1, skipped: 0, cancelled: 0 }, url: "https://github.com/Atharva-Kanherkar/bridge-harness/pull/340" },
   ],
 });
@@ -5613,7 +5708,7 @@ async function mockGithubAttachPr(sessionId: string, reference: string): Promise
   for (const listener of sessionPrListeners) listener({ sessionId });
   return { attached: true, message: `Attached PR #${number}.`, pullRequest: mockChatPrView(entry) };
 }
-const mockGithubMergeConfig = (): GithubMergeConfigResult => ({ strategies: { merge: true, squash: true, rebase: false }, defaultStrategy: "squash" });
+const mockGithubMergeConfig = (): GithubMergeConfigResult => ({ strategies: { merge: true, squash: true, rebase: false }, defaultStrategy: "squash", viewerCanBypass: true });
 // Browser-mode writes land in these so `bun run dev` shows a reply appearing
 // and a conversation resolving without GitHub.
 const mockPostedComments: string[] = [];
@@ -5843,6 +5938,7 @@ const mockGithubAct = (action: GithubAction): GithubActResult => {
   else if (action.kind === "resolveThread") mockThreadResolved.set(action.threadId, action.resolved);
   else if (action.kind === "reply") mockThreadReplies.set(action.commentId, [...(mockThreadReplies.get(action.commentId) ?? []), action.body]);
   else if (action.kind === "reviewComment") mockLineThreads.push({ path: action.path, line: action.line, body: action.body });
+  if (action.kind === "merge" && action.admin) return { executed: true, message: `Merge requested for PR #${action.number} (${action.strategy}), bypassing branch rules.` };
   return { executed: true, message: `Ran ${action.kind}.` };
 };
 const mockGithubReview = (number: number, harness: string): GithubReviewResult =>

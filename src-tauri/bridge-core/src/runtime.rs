@@ -595,6 +595,8 @@ pub struct BridgeCore {
         Mutex<HashMap<String, crate::external_import::DiscoveryResult>>,
     /// A background import is running in this process. One at a time.
     pub import_job_running: std::sync::atomic::AtomicBool,
+    /// The last few app state revisions clients may read a change against.
+    pub app_state_revisions: crate::app_state_delta::AppStateRevisions,
     /// This core gave up its data directory (its host shut down). Background
     /// loops that act on durable rows stop at their next pass, so a stopped
     /// core that outlives its host in one process (a test, a host restart)
@@ -622,6 +624,9 @@ pub struct BridgeCore {
     /// The review runner's live state in this process: the steps it runs,
     /// the cancel token of each job it is driving, and its wake signal.
     pub reviews: crate::reviews::ReviewRuntime,
+    /// The prewarm of a new Claude chat: its reservations and its one warm
+    /// process. See [`crate::chat_prewarm`].
+    pub chat_prewarm: crate::chat_prewarm::ChatPrewarm,
 }
 
 /// An exclusive per-session lifecycle claim; released on drop.
@@ -732,6 +737,8 @@ impl BridgeCore {
         self.retired.store(true, std::sync::atomic::Ordering::SeqCst);
         self.wake_limit_recovery();
         crate::team_telemetry::wake(self);
+        // A warm process is no chat's yet; nothing else would stop it.
+        self.chat_prewarm.shutdown(self);
     }
 
     pub fn is_retired(&self) -> bool {
@@ -931,6 +938,7 @@ impl BridgeCore {
             workspace_operations: Mutex::new(HashMap::new()),
             external_import_discoveries: Mutex::new(HashMap::new()),
             import_job_running: std::sync::atomic::AtomicBool::new(false),
+            app_state_revisions: crate::app_state_delta::AppStateRevisions::default(),
             retired: std::sync::atomic::AtomicBool::new(false),
             limit_recovery_wake: (Mutex::new(0), std::sync::Condvar::new()),
             external_import_previews: Mutex::new(HashMap::new()),
@@ -939,6 +947,7 @@ impl BridgeCore {
             usage_overview: crate::usage_overview::UsageOverviewService::default(),
             early_compaction: crate::early_compaction::Tracker::default(),
             reviews: crate::reviews::ReviewRuntime::default(),
+            chat_prewarm: crate::chat_prewarm::ChatPrewarm::default(),
         }
     }
 
@@ -1150,6 +1159,7 @@ impl BridgeCore {
             workspace_operations: Mutex::new(HashMap::new()),
             external_import_discoveries: Mutex::new(HashMap::new()),
             import_job_running: std::sync::atomic::AtomicBool::new(false),
+            app_state_revisions: crate::app_state_delta::AppStateRevisions::default(),
             retired: std::sync::atomic::AtomicBool::new(false),
             limit_recovery_wake: (Mutex::new(0), std::sync::Condvar::new()),
             external_import_previews: Mutex::new(HashMap::new()),
@@ -1158,6 +1168,7 @@ impl BridgeCore {
             usage_overview: crate::usage_overview::UsageOverviewService::default(),
             early_compaction,
             reviews: crate::reviews::ReviewRuntime::default(),
+            chat_prewarm: crate::chat_prewarm::ChatPrewarm::default(),
         })
     }
 }
@@ -1177,11 +1188,15 @@ fn build_clone_orchestrator(
     let orchestrator = crate::clone_orchestrator::CloneOrchestrator::new(supervisor, tool);
     // The lease is enforced here: every few seconds, destroy any clone whose
     // time is up. The thread holds only a Weak, so it ends with the core.
+    // Tests build thousands of cores; a 15 s sleep kept each one's thread
+    // alive long enough that a full macOS run hit the thread limit.
+    const SWEEP_EVERY: std::time::Duration =
+        std::time::Duration::from_secs(if cfg!(test) { 1 } else { 15 });
     let weak = Arc::downgrade(&orchestrator);
     std::thread::Builder::new()
         .name("bridge-clone-lease".into())
         .spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_secs(15));
+            std::thread::sleep(SWEEP_EVERY);
             let Some(orchestrator) = weak.upgrade() else { break };
             orchestrator.sweep_expired();
         })
@@ -1860,11 +1875,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "attempted to spawn a process (gh) while holding the database lock")]
     fn spawning_gh_under_db_lock_panics() {
-        use std::os::unix::fs::PermissionsExt;
         let fixture = tempfile::tempdir().unwrap();
         let fake_gh = fixture.path().join("gh");
-        std::fs::write(&fake_gh, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&fake_gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_executable(&fake_gh, "#!/bin/sh\nexit 0\n").unwrap();
 
         let core = BridgeCore::for_tests(fixture.path());
         let _guard = core.db.lock().unwrap();

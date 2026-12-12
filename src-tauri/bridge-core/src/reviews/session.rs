@@ -1,14 +1,16 @@
-//! The hidden reviewer session: one bounded, headless turn on Claude, Codex
-//! or OpenCode that reads the prepared PR checkout and answers with the
-//! findings contract.
+//! The hidden reviewer session: one bounded, headless turn on Claude, Codex,
+//! OpenCode or an ACP agent that reads the prepared PR checkout and answers
+//! with the findings contract.
 //!
 //! The session is offline and read-only by construction. It runs in the PR
 //! checkout inside the read-only sandbox with no network, with each
 //! harness's read-only file tools (Claude: Read, Grep, Glob; Codex: its
 //! read-only sandbox; OpenCode: read, grep, glob and list, everything else
-//! denied). Bridge, not the reviewer, touches GitHub. Every permission request
-//! or question is declined on the spot and counted, so nothing waits for a
-//! person, and the session has a wall clock, a tool-call cap and a cancel.
+//! denied; an ACP agent: its own tools inside the sandbox, with only its read
+//! and search permission requests allowed). Bridge, not the reviewer, touches
+//! GitHub. Every other permission request or question is declined on the spot
+//! and counted, so nothing waits for a person, and the session has a wall
+//! clock, a tool-call cap and a cancel.
 //!
 //! A review never resumes an earlier session: an old transcript describes
 //! code at an old head, and the checkout it read is gone. No `sessions` row is
@@ -165,6 +167,8 @@ pub trait Session: Send {
     fn send_turn(&mut self, text: &str) -> Result<(), String>;
     fn next(&mut self, wait: Duration) -> Next;
     fn decline(&mut self, request_id: Value) -> Result<(), String>;
+    /// Allow one request, once: only ever an ACP agent asking to read.
+    fn allow(&mut self, request_id: Value) -> Result<(), String>;
     /// Refuse a question in the shape its channel (`requestMethod`) expects.
     fn reject_question(&mut self, request_id: Value, method: Option<&str>) -> Result<(), String>;
     fn stop(&mut self, completed: bool);
@@ -262,6 +266,12 @@ impl Session for RegistrySession {
     fn decline(&mut self, request_id: Value) -> Result<(), String> {
         // "decline" is the one decision every adapter accepts as a refusal.
         self.runtime.respond(request_id, "decline").map_err(|error| error.to_string())
+    }
+
+    fn allow(&mut self, request_id: Value) -> Result<(), String> {
+        // "accept" is a once-only allow on every adapter: ACP maps it to the
+        // agent's allow_once option, never to allow_always.
+        self.runtime.respond(request_id, "accept").map_err(|error| error.to_string())
     }
 
     fn reject_question(&mut self, request_id: Value, method: Option<&str>) -> Result<(), String> {
@@ -397,6 +407,16 @@ fn provider_reason(message: &str) -> &'static str {
     } else {
         "its provider reported an error"
     }
+}
+
+/// Tool kinds a reviewer on an ACP agent may have when it asks first. They
+/// read the checkout and nothing else. Edits, deletes, moves, commands,
+/// fetches and anything unlabelled stay refused. Claude, Codex and OpenCode
+/// never ask to read, so every request they make is still refused.
+const ALLOWED_ACP_KINDS: [&str; 2] = ["read", "search"];
+
+fn allowed_read(event: &NormalizedEvent) -> bool {
+    crate::acp_events::permission_tool_kind(event).is_some_and(|kind| ALLOWED_ACP_KINDS.contains(&kind))
 }
 
 fn request_id(event: &NormalizedEvent) -> Value {
@@ -555,6 +575,15 @@ fn turn(session: &mut dyn Session, ask: &TurnAsk<'_>, usage: &mut Usage) -> Resu
                         if usage.tool_calls > ask.limits.max_tool_calls {
                             return Err(SessionError::ToolLimit(ask.limits.max_tool_calls));
                         }
+                    }
+                }
+                // An ACP agent asking to read the checkout: allow it once.
+                // Its reads stay inside the offline sandbox either way, and a
+                // review that cannot read is no review.
+                "permission.requested" if allowed_read(&event) => {
+                    if let Err(error) = session.allow(request_id(&event)) {
+                        eprintln!("[reviews] could not allow a read request: {error}");
+                        let _ = session.decline(request_id(&event));
                     }
                 }
                 // Nobody answers a hidden session: refuse at once, and count.
