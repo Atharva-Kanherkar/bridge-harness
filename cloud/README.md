@@ -79,7 +79,8 @@ used for access.
 | `POST /v1/organizations/{org_id}/admin_portal` | `{intent}` (`sso`, `dsync` or `domain_verification`): a WorkOS Admin Portal link for an `org_owner` or `org_admin`, valid five minutes, never stored |
 | `POST /v1/webhooks/workos` | WorkOS events, signed with `WORKOS_WEBHOOK_SECRET`; no bearer token (see below) |
 | `POST /v1/telemetry:ingest` | `{schema: 1, events}`: a managed person's agent telemetry, from a registered device. See "Agent telemetry store" |
-| `GET /v1/organizations/{org_id}/telemetry/{access,overview,people,people/{person_id},sessions,sessions/{session_id},teams,repositories}` | What the organization's telemetry adds up to, as far as the caller's role allows. See "Agent telemetry store" |
+| `GET /v1/organizations/{org_id}/telemetry/{access,overview,people,people/{person_id},sessions,sessions/{session_id},sessions/{session_id}/events,teams,repositories}` | What the organization's telemetry adds up to, and one session's timeline, as far as the caller's role allows. See "Agent telemetry store" |
+| `GET /v1/organizations/{org_id}/telemetry/{sessions/{session_id}/text,search}` | One event's prompt or transcript text, and prompt search. Each answer is an audit row. See "Agent telemetry store" |
 
 Limits: `collection` matches `^[a-z][a-z0-9_]{1,31}$`, `payload` at most 64 KB
 of JSON, at most 100 changes per push and 500 records per pull, `scope_key` is
@@ -263,6 +264,8 @@ fails when code writes one that is not here):
 | `artifact.report` | Someone reported a public artifact |
 | `seat.create`, `seat.end`, `seat.change` | An admin opened, ended or changed a seat in the seat ledger; the seat's person, harness, plan, price and dates (a change holds the ended seat and its successor) |
 | `seat.import` | An admin imported a seat CSV; the count and the new seat ids |
+| `telemetry.content_viewed` | Someone opened the text of one agent event (a prompt, reply or tool output); the target is the person whose work it is, the detail the session, event and kind |
+| `telemetry.content_searched` | Someone searched prompt text; the words, how many prompts matched, and the days searched |
 
 ## Artifacts (shared pages)
 
@@ -331,10 +334,19 @@ key is stored in the organization's object, wrapped by the Worker secret
 `TELEMETRY_CONTENT_KEY`, so deleting it leaves every body of that organization
 unreadable before the objects are gone; reading never makes a new key, and a
 missing or wrong secret reads as no text. A batch writes at most 8 bodies at
-a time. No route returns text yet: the slice that shows it audits every read.
+a time. Only `sessions/{session_id}/text` and `search` return text, and each
+answer writes its audit row before the text leaves.
+
+Prompt text is also indexed for search in the organization's object
+(`events_fts`, FTS5), in the same transaction that stores the prompt. Long
+prompts are indexed as well, so their words live in the object as well as in
+R2; deleting an organization's telemetry (#1436) deletes the index with the
+object. Prompts stored before the index existed are indexed at the first
+search.
 
 **Reads.** `GET /v1/organizations/{org_id}/telemetry/...` returns aggregates
-only, never events, to a registered device. `from` and `to` are inclusive UTC
+to a registered device, never a range of events; the one exception is one
+session's timeline, a page at a time. `from` and `to` are inclusive UTC
 days (`YYYY-MM-DD` from 1970-01-01; by default the 30 days ending today; at
 most 366). Person and session ids in the path are percent-decoded. Lists take `limit` (1 to 200,
 default 50) and the opaque `cursor` from the previous page's `next_cursor`.
@@ -353,7 +365,8 @@ each store query, never after:
 
 Someone out of the caller's scope is a 404 on `people/{person_id}` and is left
 out of every list. `has_text` is absent from a session row whose content the
-caller may not read. Team membership is today's directory, so a team admin sees
+caller may not read, and from every row below Prompts. Lowering the level
+hides stored text from every read without deleting it. Team membership is today's directory, so a team admin sees
 the history of whoever is in their teams now. When a directory read fails, the
 caller sees only themselves once eligible, otherwise nothing.
 
@@ -363,8 +376,11 @@ caller sees only themselves once eligible, otherwise nothing.
 | `overview` | The Overview screen's numbers (#1429), below |
 | `people` | The People list (#1430), below |
 | `people/{person_id}` | That person's `totals`, `by_day`, `by_harness`, latest plan reading per harness and window (`quota`), and the person page's `level`, `kpis`, `trend` (per day and harness), `models`, `tools` (calls, failures and timed duration per kind, server and name; empty below Activity) and `pressure` (7-day peak per day, 5-hour windows that ran out, `null` when no reading arrived) |
-| `sessions` | Sessions started in the range, newest first; `?person_id=` narrows, `?called_model=1` keeps sessions with a turn |
-| `sessions/{session_id}` | One session's counts |
+| `sessions` | Sessions started in the range (#1432). Narrow with `person_id`, `team` (that team and every team inside it, within the caller's scope), `harness`, `repo` (`owner/name`, any case), `called_model=1` (sessions with a turn) and `text=1` (sessions with text the caller may read). `sort` is `started` (default), `cost` or `duration`, always largest first; an unknown cost or a session that never ended sorts last. Each row has the person's `name`, `email`, `teams` and `duration_ms` (null until it ends) |
+| `sessions/{session_id}` | One session's counts, its person and the organization's `level` |
+| `sessions/{session_id}/events` | The session's timeline (#1432), in time order: `limit` 1 to 1000 (default 500) and `cursor`. What it holds follows the organization's level now: session and turn events at Usage; tool, approval and pull request events from Activity; `prompt` from Prompts and `reply` and `tool.io` at Transcripts, only to a caller who may read that person's content (`content`). A text event says `has_text`; the text itself is never here |
+| `sessions/{session_id}/text?event_id=` | One event's text, `Cache-Control: no-store`. A 404 unless the caller may read the person's content and the level allows the kind now (prompt 3, reply and tool output 4). Writes one `telemetry.content_viewed` row first |
+| `search?q=` | Prompts whose text has every word of `q` (1 to 200 characters; each word is quoted, so FTS syntax is only text), newest first, `from`/`to`/`limit`/`cursor` as for lists, `Cache-Control: no-store`. A 404 below Prompts. Searches only people whose content the caller may read; each query, every page included, writes one `telemetry.content_searched` row. Each result has the event, session, person and a `snippet` as `[{text, match}]` |
 | `teams` | One row per team; a team counts everyone in it and in the teams inside it |
 | `repositories` | One row per repository; work with no repository is `repo: null` |
 
