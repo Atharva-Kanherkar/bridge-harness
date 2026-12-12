@@ -82,7 +82,7 @@ impl PhoneLinkRuntime {
         self.wake.notify_all();
     }
 
-    /// May this address try to sign in now? Checked before any key agreement.
+    /// May this address try to sign in now? Checked before its sign-in is.
     pub fn allows(&self, address: IpAddr) -> bool {
         locked(&self.throttle).allows(address, Instant::now())
     }

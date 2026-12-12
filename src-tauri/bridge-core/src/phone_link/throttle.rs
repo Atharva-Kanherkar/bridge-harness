@@ -1,7 +1,8 @@
 //! Failed sign-ins per address. Five within a minute shut the address out,
 //! for 30 seconds the first time and twice as long each time after, up to 15
-//! minutes. A success forgets the address. Checked before any key agreement,
-//! so a shut-out address costs the Mac nothing.
+//! minutes. A success forgets the address. A shut-out address costs the Mac
+//! one key agreement per try: its sign-in is answered `throttled`, sealed, and
+//! never checked.
 
 use std::collections::HashMap;
 use std::net::IpAddr;

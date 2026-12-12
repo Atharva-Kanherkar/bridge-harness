@@ -300,16 +300,19 @@ fn an_oversized_hello_is_refused() {
 fn five_failed_sign_ins_shut_the_address_out() {
     let mac = mac(Duration::from_secs(5));
     let port = mac.port().unwrap();
+    let offer = mac.offer();
+    let key = DeviceKey::generate(&mut OsRng);
+    drop(pair(&mac, &offer, &key).unwrap());
     for _ in 0..5 {
         let mut socket = open(port);
         socket.send(Message::text("not a hello")).unwrap();
         assert!(matches!(socket.read(), Ok(Message::Close(_)) | Err(_)));
     }
     wait_until(|| !mac.core.phone_link.allows(IpAddr::V4(Ipv4Addr::LOCALHOST)));
-    match tungstenite::connect(format!("ws://127.0.0.1:{port}/")) {
-        Err(WsError::Http(response)) => assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS),
-        other => panic!("expected 429, got {:?}", other.map(|_| ())),
-    }
+    // Told so, sealed, so the phone waits rather than reading it as a Mac it
+    // cannot reach; and not checked, so even the right key does not get in.
+    assert_eq!(again(&mac, &offer, &key).err(), Some(RejectCode::Throttled));
+    assert_eq!(again(&mac, &offer, &key).err(), Some(RejectCode::Throttled));
 }
 
 #[test]

@@ -213,10 +213,15 @@ Settings > iPhone > Control from your iPhone turned on. It is off by default.
 - **Before any key agreement** the listener refuses a WebSocket upgrade a
   web page made (an `Origin` other than the iOS WebSocket's own
   `http://<Host>` for an IP or `.local` host, which also shuts out DNS
-  rebinding), a path other than `/`, an address with 5
-  failed sign-ins in a minute (HTTP 429, 30 seconds doubling up to 15
-  minutes), and anything past the daemon's connection cap (503). Until a
-  phone signs in no message may exceed 8 KiB.
+  rebinding), a path other than `/`, and anything past 8 phones that have
+  not signed in yet (503). Those have a cap of their own and never hold one
+  of the daemon's connection slots; a phone takes one only once it signs in.
+  Until a phone signs in no message may exceed 8 KiB.
+- **Throttle.** An address with 5 failed sign-ins in a minute is shut out
+  for 30 seconds, doubling up to 15 minutes. It still gets the key
+  agreement, and its sign-in is answered with a sealed `rejected`
+  `throttled` without being checked, so the phone waits rather than taking
+  the Mac for unreachable.
 - **Deadline.** The upgrade, the handshake, sign-in and the JSON-RPC
   `protocol/handshake` share one 10-second budget from TCP accept.
 - **After sign-in** the phone speaks the daemon's JSON-RPC, one line per

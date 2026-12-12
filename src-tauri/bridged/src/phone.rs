@@ -15,6 +15,11 @@
 //! [`PHONE_METHODS`] and [`PHONE_NOTIFICATIONS`] pass. Revoking the phone,
 //! resetting pairing or turning the link off closes it within one poll.
 //!
+//! An address that failed sign-in too often still gets the key agreement, so
+//! its sign-in can be answered with a sealed `throttled` the phone can trust:
+//! told plainly, it waits instead of reading the refusal as a Mac it cannot
+//! reach. The sign-in itself is not checked while the address is shut out.
+//!
 //! What this module refuses before any key agreement: a request a web page
 //! made (see [`origin_allowed`]), a path other than `/`, and anything past
 //! [`MAX_SIGNING_IN`] phones that have not signed in yet (503). Those have a
@@ -30,12 +35,12 @@ use crate::{DaemonState, EventHub, MAX_FRAME_BYTES};
 use bridge_core::phone_link::{self, SignInError};
 use bridge_core::BridgeCore;
 use bridge_phone_link::{
-    respond, AuthReply, AuthRequest, Opener, PayloadKind, Sealer, MAX_HANDSHAKE_TEXT_BYTES, MIN_FRAME_LEN,
+    respond, AuthReply, AuthRequest, Opener, PayloadKind, RejectCode, Sealer, MAX_HANDSHAKE_TEXT_BYTES, MIN_FRAME_LEN,
     MIN_PHONE_API_VERSION, PHONE_API_VERSION,
 };
 use bridge_protocol::{MethodName, NotificationName};
 use rand_core::OsRng;
-use std::io::{ErrorKind, Write};
+use std::io::ErrorKind;
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -189,10 +194,6 @@ fn admit(
     if stream.set_nonblocking(false).is_err() {
         return;
     }
-    if !core.phone_link.allows(peer) {
-        refuse_throttled(stream);
-        return;
-    }
     if !reserve_slot(signing_in, MAX_SIGNING_IN) {
         refuse_overloaded(stream);
         return;
@@ -216,18 +217,12 @@ impl Drop for Slot {
     }
 }
 
-/// Too many failed sign-ins from this address: no upgrade, no key agreement.
-fn refuse_throttled(mut stream: TcpStream) {
-    drop(stream.set_write_timeout(Some(POLL_INTERVAL)));
-    drop(stream.write_all(
-        b"HTTP/1.1 429 Too Many Requests\r\nretry-after: 60\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-    ));
-}
-
 /// Why a phone did not get in: its own doing, which counts against its
-/// address, or a fault on this Mac, which does not.
+/// address; an address already shut out, which is told so and not counted
+/// again; or a fault on this Mac, which does not count.
 enum Fault {
     Peer,
+    Throttled,
     Mac,
 }
 
@@ -263,7 +258,7 @@ fn serve(
     // Read before signing in: a revocation that lands between the sign-in
     // and the first poll still moves the epoch past this.
     let seen = core.phone_link.epoch();
-    let (device_id, mut sealer, opener) = match sign_in(core, &mut socket) {
+    let (device_id, mut sealer, opener) = match sign_in(core, &mut socket, peer) {
         Ok(signed) => signed,
         Err(fault) => {
             if matches!(fault, Fault::Peer) {
@@ -371,7 +366,7 @@ fn origin_allowed(origin: Option<&str>, host: Option<&str>) -> bool {
 
 /// Key agreement, then the sealed sign-in. `Ok` carries the device id and
 /// the two halves of the session.
-fn sign_in(core: &BridgeCore, socket: &mut WebSocket<DeadlineStream>) -> Result<(String, Sealer, Opener), Fault> {
+fn sign_in(core: &BridgeCore, socket: &mut WebSocket<DeadlineStream>, peer: IpAddr) -> Result<(String, Sealer, Opener), Fault> {
     let hello = match socket.read() {
         Ok(Message::Text(text)) if text.len() <= MAX_HANDSHAKE_TEXT_BYTES => text,
         _ => return Err(Fault::Peer),
@@ -391,7 +386,14 @@ fn sign_in(core: &BridgeCore, socket: &mut WebSocket<DeadlineStream>) -> Result<
         _ => return Err(Fault::Peer),
     };
     let transcript_hash = *session.transcript_hash();
-    let (reply, outcome) = match phone_link::sign_in(core, &request, &transcript_hash) {
+    // Checked here rather than at accept, so a block that began while this
+    // phone was mid-handshake still applies.
+    let verdict = if core.phone_link.allows(peer) {
+        phone_link::sign_in(core, &request, &transcript_hash)
+    } else {
+        Err(SignInError::Rejected(RejectCode::Throttled))
+    };
+    let (reply, outcome) = match verdict {
         Ok(device_id) => (
             AuthReply::Authenticated {
                 device_id: device_id.clone(),
@@ -400,6 +402,7 @@ fn sign_in(core: &BridgeCore, socket: &mut WebSocket<DeadlineStream>) -> Result<
             },
             Ok(device_id),
         ),
+        Err(SignInError::Rejected(RejectCode::Throttled)) => (AuthReply::Rejected(RejectCode::Throttled), Err(Fault::Throttled)),
         Err(SignInError::Rejected(code)) => (AuthReply::Rejected(code), Err(Fault::Peer)),
         Err(SignInError::Failed(error)) => {
             bridge_core::diagnostics::record(&format!("bridged: phone sign-in failed on this Mac: {error}"));
