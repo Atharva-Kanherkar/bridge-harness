@@ -518,6 +518,26 @@ struct TurnAsk<'a> {
     activity: Option<&'a dyn ActivitySink>,
 }
 
+/// Answer a permission request in a hidden session. An ACP agent asking to
+/// read the checkout is allowed once: its reads stay inside the offline
+/// sandbox either way, and a review that cannot read is no review. Anything
+/// else is refused at once and counted, since nobody can answer it.
+fn answer_permission(session: &mut dyn Session, event: &NormalizedEvent, usage: &mut Usage, log: &mut TurnLog<'_>) {
+    if event.kind == "permission.requested" && allowed_read(event) {
+        let Err(error) = session.allow(request_id(event)) else { return };
+        eprintln!("[reviews] could not allow a read request: {error}");
+        if let Err(error) = session.decline(request_id(event)) {
+            eprintln!("[reviews] could not decline a read request after failing to allow it: {error}");
+        }
+        return;
+    }
+    usage.denied_requests += 1;
+    log.record(ReviewActivityKind::Denied, Some("Refused a permission request"), event.title.as_deref().or(event.text.as_deref()));
+    if let Err(error) = session.decline(request_id(event)) {
+        eprintln!("[reviews] could not decline a permission request: {error}");
+    }
+}
+
 /// Drive one turn to its end. Returns what the assistant said, in order: its
 /// messages, then the turn's result text when it carries one.
 fn turn(session: &mut dyn Session, ask: &TurnAsk<'_>, usage: &mut Usage) -> Result<Vec<String>, SessionError> {
@@ -577,23 +597,7 @@ fn turn(session: &mut dyn Session, ask: &TurnAsk<'_>, usage: &mut Usage) -> Resu
                         }
                     }
                 }
-                // An ACP agent asking to read the checkout: allow it once.
-                // Its reads stay inside the offline sandbox either way, and a
-                // review that cannot read is no review.
-                "permission.requested" if allowed_read(&event) => {
-                    if let Err(error) = session.allow(request_id(&event)) {
-                        eprintln!("[reviews] could not allow a read request: {error}");
-                        let _ = session.decline(request_id(&event));
-                    }
-                }
-                // Nobody answers a hidden session: refuse at once, and count.
-                "permission.requested" | "approval.requested" => {
-                    usage.denied_requests += 1;
-                    log.record(ReviewActivityKind::Denied, Some("Refused a permission request"), event.title.as_deref().or(event.text.as_deref()));
-                    if let Err(error) = session.decline(request_id(&event)) {
-                        eprintln!("[reviews] could not decline a permission request: {error}");
-                    }
-                }
+                "permission.requested" | "approval.requested" => answer_permission(session, &event, usage, &mut log),
                 "question.requested" => {
                     usage.denied_requests += 1;
                     log.record(ReviewActivityKind::Denied, Some("Refused a question"), event.text.as_deref().or(event.title.as_deref()));
