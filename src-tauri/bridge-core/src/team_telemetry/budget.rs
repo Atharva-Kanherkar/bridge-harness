@@ -43,10 +43,22 @@ struct Answer {
 struct Item {
     target_kind: wire::TeamBudgetTarget,
     name: String,
+    #[serde(deserialize_with = "saturating_percent")]
     percent: u32,
     state: String,
     month_microusd: Option<u64>,
     spent_microusd: Option<u64>,
+}
+
+/// A whole percent from any JSON number, capped at `u32::MAX`: a tiny budget
+/// can pass it, and one such budget must not discard the others.
+fn saturating_percent<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let value = f64::deserialize(deserializer)?;
+    if value.is_nan() || value <= 0.0 {
+        return Ok(0);
+    }
+    // `as` saturates a float above `u32::MAX` and drops the fraction.
+    Ok(value as u32)
 }
 
 fn read_at(db: &Connection, person_id: &str, org_id: &str) -> Result<Option<DateTime<Utc>>, BridgeError> {

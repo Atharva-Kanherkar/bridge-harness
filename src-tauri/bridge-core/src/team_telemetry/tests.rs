@@ -1915,6 +1915,28 @@ fn the_budget_is_read_at_most_every_15_minutes_and_a_failed_read_keeps_the_last(
 }
 
 #[test]
+fn a_percent_past_u32_still_loads_the_other_budgets() {
+    let cloud = FakeIngest::start();
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    // A $0.000001 budget with $51 spent, and a fractional percent.
+    let mut over = budget_item("person", "Ada", 0, "over");
+    over["percent"] = json!(5_100_000_000_u64);
+    let mut warning = budget_item("team", "Platform", 0, "warning");
+    warning["percent"] = json!(85.5);
+    cloud.budget(budget_answer(json!([warning.clone(), over])));
+    mac.tick(Some(&cloud), t(1));
+    assert_eq!(cloud.budget_reads(), 1);
+    let budget = super::telemetry_status(&mac.core).unwrap().budget.expect("the answer loads");
+    assert_eq!((budget.name.as_str(), budget.percent), ("Ada", u32::MAX));
+    cloud.budget(budget_answer(json!([warning])));
+    mac.tick(Some(&cloud), t(16));
+    assert_eq!(cloud.budget_reads(), 2);
+    let budget = super::telemetry_status(&mac.core).unwrap().budget.expect("a fresh answer replaces it");
+    assert_eq!((budget.name.as_str(), budget.percent), ("Platform", 85));
+}
+
+#[test]
 fn turning_capture_off_or_another_person_signing_in_forgets_the_budget() {
     let cloud = FakeIngest::start();
     let mac = Mac::managed(2);
