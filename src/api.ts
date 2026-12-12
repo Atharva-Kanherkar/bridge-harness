@@ -9,7 +9,7 @@ import type { SharedCapabilities, SharedCapabilityKind } from "./protocol/genera
 import type { CompanionList, CompanionPairing, CompanionSettings, CompanionTestResult } from "./protocol/generated/protocol";
 import { mockBeginCompanionPairing, mockListCompanions, mockRemoveCompanion, mockSaveCompanionSettings, mockSendCompanionTest } from "./companionMock";
 import type { PhoneLinkSettings, PhoneLinkStatus, PhoneOffer } from "./protocol/generated/protocol";
-import { mockCreatePhoneOffer, mockPhoneLinkStatus, mockRenamePhoneDevice, mockResetPhoneLink, mockRevokePhoneDevice, mockSavePhoneLinkSettings } from "./phoneLinkMock";
+import { mockCancelPhoneOffer, mockCreatePhoneOffer, mockPhoneLinkStatus, mockRenamePhoneDevice, mockResetPhoneLink, mockRevokePhoneDevice, mockSavePhoneLinkSettings } from "./phoneLinkMock";
 import type { DeleteEverywhereHistoryResult, EverywhereHistoryScope, EverywhereOverview, EverywhereSettings, EverywhereSettingsSnapshot, ListEverywhereConnectorsResult, ListEverywhereSessionsResult } from "./protocol/generated/protocol";
 import { mockDeleteEverywhereHistory, mockEverywhereConnectors, mockEverywhereNativeStatus, mockEverywhereOverview, mockEverywhereSessions, mockEverywhereSettings, mockSaveEverywhereSettings } from "./everywhereMock";
 import { NATIVE_UNSUPPORTED, type EverywhereNativeStatus } from "./everywhere";
@@ -2548,6 +2548,8 @@ export const bridgeApi = {
   savePhoneLinkSettings: async (settings: PhoneLinkSettings): Promise<PhoneLinkStatus> => hasBackend() ? call("phone/save_phone_link_settings", { settings }) : mockSavePhoneLinkSettings(settings),
   /** A single-use pairing link (valid ten minutes) and its QR code. Replaces the previous one. */
   createPhoneOffer: async (): Promise<PhoneOffer> => hasBackend() ? call("phone/create_phone_offer") : mockCreatePhoneOffer(),
+  /** Withdraw a code nobody has used yet, so it stops working now. */
+  cancelPhoneOffer: async (deviceId: string): Promise<PhoneLinkStatus> => hasBackend() ? call("phone/cancel_phone_offer", { deviceId }) : mockCancelPhoneOffer(deviceId),
   renamePhoneDevice: async (deviceId: string, name: string): Promise<PhoneLinkStatus> => hasBackend() ? call("phone/rename_phone_device", { deviceId, name }) : mockRenamePhoneDevice(deviceId, name),
   revokePhoneDevice: async (deviceId: string): Promise<PhoneLinkStatus> => hasBackend() ? call("phone/revoke_phone_device", { deviceId }) : mockRevokePhoneDevice(deviceId),
   /** A new key for this Mac: every phone must pair again. */

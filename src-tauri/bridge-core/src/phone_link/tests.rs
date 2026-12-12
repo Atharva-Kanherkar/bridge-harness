@@ -225,6 +225,30 @@ fn a_new_offer_cancels_the_unredeemed_one() {
 }
 
 #[test]
+fn a_cancelled_offer_and_one_left_when_the_link_turns_off_stop_working() {
+    let (_dir, core) = install();
+    listening(&core);
+    let key = DeviceKey::generate(&mut OsRng);
+    let cancelled = manual_offer(&core, "dev-c", 60_000);
+    cancel_offer(&core, "dev-c").unwrap();
+    assert_eq!(rejected(redeem(&core, &cancelled, &key)), RejectCode::UnknownDevice);
+
+    // A cancel aimed at a paired phone leaves it paired; a second cancel is fine.
+    let paired = manual_offer(&core, "dev-p", 60_000);
+    redeem(&core, &paired, &key).unwrap();
+    cancel_offer(&core, "dev-p").unwrap();
+    cancel_offer(&core, "dev-c").unwrap();
+    assert_eq!(again(&core, "dev-p", &key).unwrap(), "dev-p");
+
+    // Off and on again inside the ten minutes: the code left on screen is dead.
+    let left = manual_offer(&core, "dev-l", 60_000);
+    save_settings(&core, &PhoneLinkSettings { enabled: false, port: DEFAULT_PORT }).unwrap();
+    listening(&core);
+    assert_eq!(rejected(redeem(&core, &left, &DeviceKey::generate(&mut OsRng))), RejectCode::UnknownDevice);
+    assert_eq!(again(&core, "dev-p", &key).unwrap(), "dev-p");
+}
+
+#[test]
 fn revoking_refuses_the_key_and_moves_the_epoch() {
     let (_dir, core) = install();
     listening(&core);

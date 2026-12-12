@@ -46,6 +46,7 @@ function host(initial: PhoneLinkStatus) {
     phoneLinkStatus: vi.fn(async () => current),
     savePhoneLinkSettings: vi.fn(async (settings: PhoneLinkSettings) => (current = status(settings, current.devices))),
     createPhoneOffer: vi.fn(async () => OFFER),
+    cancelPhoneOffer: vi.fn(async (_deviceId: string) => current),
     renamePhoneDevice: vi.fn(async (deviceId: string, name: string) => {
       current = { ...current, devices: current.devices.map(device => (device.deviceId === deviceId ? { ...device, name } : device)) };
       return current;
@@ -104,6 +105,26 @@ it("shows the code until the phone it was made for pairs, and never shows the li
   });
   expect(container.querySelector('svg[role="img"]')).toBeNull();
   expect(container.textContent).toContain("Work phone is paired.");
+});
+
+it("cancel withdraws the code on the Mac, and so does leaving the page with one on screen", async () => {
+  const fake = await mount(status({ enabled: true, port: 4319 }));
+  await click(button("Pair iPhone"));
+  await click(button("Cancel"));
+  expect(fake.api.cancelPhoneOffer).toHaveBeenCalledWith(OFFER.deviceId);
+  expect(container.querySelector('svg[role="img"]')).toBeNull();
+
+  await click(button("Pair iPhone"));
+  act(() => root.unmount());
+  root = createRoot(container);
+  expect(fake.api.cancelPhoneOffer).toHaveBeenCalledTimes(2);
+});
+
+it("leaving the page with no code on screen withdraws nothing", async () => {
+  const fake = await mount(status({ enabled: true, port: 4319 }));
+  act(() => root.unmount());
+  root = createRoot(container);
+  expect(fake.api.cancelPhoneOffer).not.toHaveBeenCalled();
 });
 
 it("removing a phone asks first", async () => {

@@ -2431,6 +2431,13 @@
       "resultSchema": "phone-offer.json"
     },
     {
+      "command": "cancel_phone_offer",
+      "domain": "phone",
+      "method": "phone/cancel_phone_offer",
+      "paramsSchema": "cancel-phone-offer-params.json",
+      "resultSchema": "phone-link-status.json"
+    },
+    {
       "command": "rename_phone_device",
       "domain": "phone",
       "method": "phone/rename_phone_device",

@@ -16,7 +16,7 @@ import { relativeTime } from "../workflows/format";
 import { GhostButton, PrimaryButton, SettingsBlockRow, SettingsGroup, SettingsRow, StatusPill, Switch, TextButton } from "./kit";
 import { countdown, QrCode } from "./pairingCode";
 
-export type PhoneLinkApi = Pick<typeof bridgeApi, "phoneLinkStatus" | "savePhoneLinkSettings" | "createPhoneOffer" | "renamePhoneDevice" | "revokePhoneDevice" | "resetPhoneLink">;
+export type PhoneLinkApi = Pick<typeof bridgeApi, "phoneLinkStatus" | "savePhoneLinkSettings" | "createPhoneOffer" | "cancelPhoneOffer" | "renamePhoneDevice" | "revokePhoneDevice" | "resetPhoneLink">;
 
 /** How often the status is read again while a pairing code is on screen. */
 export const PHONE_PAIRING_POLL_MS = 3_000;
@@ -52,6 +52,13 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
   const [renaming, setRenaming] = useState<{ device: PhoneDevice; name: string }>();
   const alive = useRef(true);
   const ticket = useRef(0);
+  // The code on screen, for withdrawing it when the page goes away.
+  const shown = useRef<string>(undefined);
+  useEffect(() => { shown.current = offer?.deviceId; }, [offer]);
+  useEffect(() => () => {
+    // Leaving the page takes the code with it: a photo of it must not pair later.
+    if (shown.current) api.cancelPhoneOffer(shown.current).catch(() => {});
+  }, [api]);
 
   const read = useCallback(() => {
     const mine = ++ticket.current;
@@ -151,6 +158,15 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
     }
   }
 
+  /** Hidden is not enough: until the Mac drops it, a photo of the code still pairs. */
+  async function cancelOffer() {
+    if (!offer) return;
+    const withdrawn = offer.deviceId;
+    setOffer(undefined);
+    shown.current = undefined;
+    await run(() => api.cancelPhoneOffer(withdrawn), "Couldn't cancel the code. It stops working when it expires.");
+  }
+
   async function confirmAction() {
     if (!confirm) return;
     const ok = confirm.kind === "remove"
@@ -211,7 +227,7 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
       anchor="iphone-control-pairing"
       label="Scan with Bridge for iPhone"
       description={expired ? "This code expired." : `Works once. Expires in ${countdown(offer.expiresAt, now)}.`}
-      action={<TextButton onClick={() => setOffer(undefined)}>Cancel</TextButton>}
+      action={<TextButton onClick={() => void cancelOffer()}>Cancel</TextButton>}
     >
       <div className="flex flex-wrap items-center gap-5">
         {expired

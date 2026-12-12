@@ -524,6 +524,7 @@ typed_methods![
     (PhoneLinkStatus, _, PhoneLinkStatus),
     (SavePhoneLinkSettings, SavePhoneLinkSettingsParams, PhoneLinkStatus),
     (CreatePhoneOffer, _, PhoneOffer),
+    (CancelPhoneOffer, CancelPhoneOfferParams, PhoneLinkStatus),
     (RenamePhoneDevice, RenamePhoneDeviceParams, PhoneLinkStatus),
     (RevokePhoneDevice, RevokePhoneDeviceParams, PhoneLinkStatus),
     (ResetPhoneLink, _, PhoneLinkStatus),

@@ -432,6 +432,7 @@ methods![
     (PhoneLinkStatus, "phone", "phone_link_status"),
     (SavePhoneLinkSettings, "phone", "save_phone_link_settings"),
     (CreatePhoneOffer, "phone", "create_phone_offer"),
+    (CancelPhoneOffer, "phone", "cancel_phone_offer"),
     (RenamePhoneDevice, "phone", "rename_phone_device"),
     (RevokePhoneDevice, "phone", "revoke_phone_device"),
     (ResetPhoneLink, "phone", "reset_phone_link"),

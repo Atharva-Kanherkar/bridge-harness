@@ -1072,6 +1072,7 @@ pub fn dispatch(
         MethodName::PhoneLinkStatus => reply(api::phone_link_status(core)),
         MethodName::SavePhoneLinkSettings => { let p:wire::SavePhoneLinkSettingsParams=decode(method,params)?; reply(api::save_phone_link_settings(core,&p)) },
         MethodName::CreatePhoneOffer => reply(api::create_phone_offer(core)),
+        MethodName::CancelPhoneOffer => { let p:wire::CancelPhoneOfferParams=decode(method,params)?; reply(api::cancel_phone_offer(core,&p)) },
         MethodName::RenamePhoneDevice => { let p:wire::RenamePhoneDeviceParams=decode(method,params)?; reply(api::rename_phone_device(core,&p)) },
         MethodName::RevokePhoneDevice => { let p:wire::RevokePhoneDeviceParams=decode(method,params)?; reply(api::revoke_phone_device(core,&p)) },
         MethodName::ResetPhoneLink => reply(api::reset_phone_link(core)),

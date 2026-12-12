@@ -208,8 +208,10 @@ Settings > iPhone > Control from your iPhone turned on. It is off by default.
   its public half. Reset pairing makes a new key and forgets every phone.
 - **Registry.** The `phone_devices` table holds, per phone, the SHA-256 of its
   ticket, its Ed25519 public key once it paired, its name and timestamps. One
-  unredeemed offer at a time: a new one deletes the last. Revoked rows are
-  deleted after 30 days.
+  unredeemed offer at a time: a new one deletes the last. Cancel on the
+  pairing code, leaving the page, and turning the switch off delete it too,
+  so a photo of a code stops working when the code leaves the screen.
+  Revoked rows are deleted after 30 days.
 - **Before any key agreement** the listener refuses a WebSocket upgrade a
   web page made (an `Origin` other than the iOS WebSocket's own
   `http://<Host>` for an IP or `.local` host, which also shuts out DNS
@@ -235,6 +237,7 @@ Settings > iPhone > Control from your iPhone turned on. It is off by default.
   that phone's socket within one poll.
 
 The Mac manages the link with `phone/phone_link_status`,
-`save_phone_link_settings`, `create_phone_offer`, `rename_phone_device`,
-`revoke_phone_device` and `reset_phone_link` (protocol 1.92). None of them is
+`save_phone_link_settings`, `create_phone_offer`, `cancel_phone_offer`,
+`rename_phone_device`, `revoke_phone_device` and `reset_phone_link`
+(protocol 1.92). None of them is
 on the phone's allowlist.

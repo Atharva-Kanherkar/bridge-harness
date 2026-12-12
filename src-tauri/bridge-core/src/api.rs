@@ -11918,6 +11918,9 @@ pub fn save_phone_link_settings(core: &Arc<BridgeCore>, params: &wire::SavePhone
 pub fn create_phone_offer(core: &Arc<BridgeCore>) -> Result<wire::PhoneOffer, BridgeError> {
     crate::phone_link::create_offer(core)
 }
+pub fn cancel_phone_offer(core: &Arc<BridgeCore>, params: &wire::CancelPhoneOfferParams) -> Result<wire::PhoneLinkStatus, BridgeError> {
+    crate::phone_link::cancel_offer(core, &params.device_id)
+}
 pub fn rename_phone_device(core: &Arc<BridgeCore>, params: &wire::RenamePhoneDeviceParams) -> Result<wire::PhoneLinkStatus, BridgeError> {
     crate::phone_link::rename_device(core, &params.device_id, &params.name)
 }

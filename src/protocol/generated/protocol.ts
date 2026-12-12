@@ -354,6 +354,7 @@ export type BridgeMethod =
   | "phone/phone_link_status"
   | "phone/save_phone_link_settings"
   | "phone/create_phone_offer"
+  | "phone/cancel_phone_offer"
   | "phone/rename_phone_device"
   | "phone/revoke_phone_device"
   | "phone/reset_phone_link"
@@ -822,6 +823,7 @@ export const BRIDGE_METHODS = [
   { method: "phone/phone_link_status", domain: "phone", command: "phone_link_status" },
   { method: "phone/save_phone_link_settings", domain: "phone", command: "save_phone_link_settings" },
   { method: "phone/create_phone_offer", domain: "phone", command: "create_phone_offer" },
+  { method: "phone/cancel_phone_offer", domain: "phone", command: "cancel_phone_offer" },
   { method: "phone/rename_phone_device", domain: "phone", command: "rename_phone_device" },
   { method: "phone/revoke_phone_device", domain: "phone", command: "revoke_phone_device" },
   { method: "phone/reset_phone_link", domain: "phone", command: "reset_phone_link" },
@@ -1340,6 +1342,7 @@ export interface BridgeMethodParams {
   "phone/phone_link_status": undefined;
   "phone/save_phone_link_settings": SavePhoneLinkSettingsParams;
   "phone/create_phone_offer": undefined;
+  "phone/cancel_phone_offer": CancelPhoneOfferParams;
   "phone/rename_phone_device": RenamePhoneDeviceParams;
   "phone/revoke_phone_device": RevokePhoneDeviceParams;
   "phone/reset_phone_link": undefined;
@@ -1880,6 +1883,7 @@ export interface BridgeMethodResults {
   "phone/phone_link_status": PhoneLinkStatus;
   "phone/save_phone_link_settings": PhoneLinkStatus;
   "phone/create_phone_offer": PhoneOffer;
+  "phone/cancel_phone_offer": PhoneLinkStatus;
   "phone/rename_phone_device": PhoneLinkStatus;
   "phone/revoke_phone_device": PhoneLinkStatus;
   "phone/reset_phone_link": PhoneLinkStatus;
@@ -8005,6 +8009,10 @@ export interface PhoneOffer {
   expiresAt: string;
   link: string;
   qr: string[];
+}
+
+export interface CancelPhoneOfferParams {
+  deviceId: string;
 }
 
 export interface RenamePhoneDeviceParams {

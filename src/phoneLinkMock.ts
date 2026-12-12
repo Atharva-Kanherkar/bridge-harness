@@ -8,6 +8,7 @@ const PORT = 4319;
 let settings: PhoneLinkSettings = { enabled: false, port: PORT };
 let devices: PhoneDevice[] = [];
 let pairingTimer: ReturnType<typeof setTimeout> | undefined;
+let pendingDeviceId: string | undefined;
 
 export function mockPhoneLinkStatus(): PhoneLinkStatus {
   const listening = settings.enabled;
@@ -30,7 +31,9 @@ export function mockCreatePhoneOffer(): PhoneOffer {
   if (!settings.enabled) throw "Turn on \"Control from your iPhone\" first.";
   if (pairingTimer) clearTimeout(pairingTimer);
   const deviceId = `ph_mock_${devices.length + 1}`;
+  pendingDeviceId = deviceId;
   pairingTimer = setTimeout(() => {
+    pendingDeviceId = undefined;
     const now = new Date().toISOString();
     devices = [{ deviceId, name: "iPhone", pairedAt: now, lastSeenAt: now, connected: true }, ...devices];
   }, 6_000);
@@ -40,6 +43,15 @@ export function mockCreatePhoneOffer(): PhoneOffer {
     expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
     deviceId,
   };
+}
+
+export function mockCancelPhoneOffer(deviceId: string): PhoneLinkStatus {
+  if (pairingTimer && pendingDeviceId === deviceId) {
+    clearTimeout(pairingTimer);
+    pairingTimer = undefined;
+    pendingDeviceId = undefined;
+  }
+  return mockPhoneLinkStatus();
 }
 
 export function mockRenamePhoneDevice(deviceId: string, name: string): PhoneLinkStatus {

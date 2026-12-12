@@ -1800,6 +1800,11 @@ async fn create_phone_offer(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_
     blocking("Pair a phone", move || api::create_phone_offer(&core)).await
 }
 #[tauri::command]
+async fn cancel_phone_offer(device_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Cancel a pairing code", move || api::cancel_phone_offer(&core, &bridge_protocol::messages::CancelPhoneOfferParams { device_id })).await
+}
+#[tauri::command]
 async fn rename_phone_device(device_id: String, name: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
     let core = state.inner().clone();
     blocking("Rename a phone", move || api::rename_phone_device(&core, &bridge_protocol::messages::RenamePhoneDeviceParams { device_id, name })).await
@@ -5055,6 +5060,7 @@ pub fn run() -> i32 {
             phone_link_status,
             save_phone_link_settings,
             create_phone_offer,
+            cancel_phone_offer,
             rename_phone_device,
             revoke_phone_device,
             reset_phone_link,

@@ -217,7 +217,13 @@ pub fn save_settings(core: &BridgeCore, settings: &PhoneLinkSettings) -> Result<
         // switch the person just turned, rather than only in the status.
         host_key(core)?;
     }
-    settings::save(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), settings)?;
+    {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        settings::save(&db, settings)?;
+        if !settings.enabled {
+            registry::cancel_offers(&db)?;
+        }
+    }
     core.phone_link.changed();
     status(core)
 }
@@ -267,6 +273,13 @@ pub fn create_offer_with(core: &BridgeCore, endpoints: Vec<String>) -> Result<Ph
     offer.validate(now as u64).map_err(|error| BridgeError::Invalid(format!("Bridge could not make a pairing code: {error}")))?;
     let link = offer.to_link();
     Ok(PhoneOffer { qr: crate::companion::qr::matrix(&link)?, link, expires_at: rfc3339(expires_at), device_id })
+}
+
+/// Withdraw an unredeemed offer: its ticket stops working now, not when it
+/// expires. A phone already paired with it stays paired.
+pub fn cancel_offer(core: &BridgeCore, device_id: &str) -> Result<PhoneLinkStatus, BridgeError> {
+    registry::cancel_offer(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), device_id)?;
+    status(core)
 }
 
 pub fn rename_device(core: &BridgeCore, device_id: &str, name: &str) -> Result<PhoneLinkStatus, BridgeError> {

@@ -439,8 +439,8 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 ///
 /// **1.92 lets the Bridge phone app in on the local network**:
 /// `phone/phone_link_status`, `save_phone_link_settings`,
-/// `create_phone_offer`, `rename_phone_device`, `revoke_phone_device` and
-/// `reset_phone_link`. A phone itself handshakes with no token: its signed-in
+/// `create_phone_offer`, `cancel_phone_offer`, `rename_phone_device`,
+/// `revoke_phone_device` and `reset_phone_link`. A phone itself handshakes with no token: its signed-in
 /// device stands in for it, on the phone listener only. Additive: a 1.91
 /// client pairs and never calls them; a 1.91 daemon refuses a 1.92 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
@@ -1551,6 +1551,7 @@ mod tests {
             "phone/phone_link_status",
             "phone/save_phone_link_settings",
             "phone/create_phone_offer",
+            "phone/cancel_phone_offer",
             "phone/rename_phone_device",
             "phone/revoke_phone_device",
             "phone/reset_phone_link",

@@ -198,6 +198,14 @@ fn a_phone_pairs_signs_in_again_and_calls_only_its_methods() {
 }
 
 #[test]
+fn a_cancelled_code_no_longer_pairs() {
+    let mac = mac(Duration::from_secs(5));
+    let offer = mac.offer();
+    phone_link::cancel_offer(&mac.core, &offer.device_id).unwrap();
+    assert_eq!(pair(&mac, &offer, &DeviceKey::generate(&mut OsRng)).err(), Some(RejectCode::UnknownDevice));
+}
+
+#[test]
 fn revoking_closes_the_live_socket_and_refuses_the_key() {
     let mac = mac(Duration::from_secs(5));
     let offer = mac.offer();

@@ -65,6 +65,14 @@ pub struct SavePhoneLinkSettingsParams {
     pub settings: PhoneLinkSettings,
 }
 
+/// Withdraw an offer nobody has redeemed, so its code stops working now
+/// rather than when it expires.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CancelPhoneOfferParams {
+    pub device_id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RenamePhoneDeviceParams {
@@ -89,6 +97,8 @@ mod tests {
         assert!(serde_json::from_value::<SavePhoneLinkSettingsParams>(json!({ "settings": settings.clone() })).is_ok());
         assert!(serde_json::from_value::<SavePhoneLinkSettingsParams>(json!({ "settings": { "enabled": true, "port": 4319, "host": "0.0.0.0" } })).is_err());
         assert!(serde_json::from_value::<RevokePhoneDeviceParams>(json!({ "deviceId": "d", "all": true })).is_err());
+        assert!(serde_json::from_value::<CancelPhoneOfferParams>(json!({ "deviceId": "d" })).is_ok());
+        assert!(serde_json::from_value::<CancelPhoneOfferParams>(json!({ "deviceId": "d", "all": true })).is_err());
         assert!(serde_json::from_value::<RenamePhoneDeviceParams>(json!({ "deviceId": "d", "name": "Work phone" })).is_ok());
     }
 

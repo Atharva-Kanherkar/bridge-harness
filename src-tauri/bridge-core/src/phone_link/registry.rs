@@ -157,6 +157,20 @@ pub(crate) fn list(db: &Connection) -> Result<Vec<Device>, BridgeError> {
     Ok(devices)
 }
 
+/// The offer for `device_id`, if nobody redeemed it yet. Anything else (a
+/// paired phone, an offer already gone) is left alone.
+pub(crate) fn cancel_offer(db: &Connection, device_id: &str) -> Result<(), BridgeError> {
+    db.execute("DELETE FROM phone_devices WHERE device_id=?1 AND paired_at IS NULL", params![device_id])?;
+    Ok(())
+}
+
+/// Every offer nobody redeemed, for a link turned off: a code on screen, or a
+/// photo of one, must not work the moment the link comes back on.
+pub(crate) fn cancel_offers(db: &Connection) -> Result<(), BridgeError> {
+    db.execute("DELETE FROM phone_devices WHERE paired_at IS NULL", [])?;
+    Ok(())
+}
+
 pub(crate) fn rename(db: &Connection, device_id: &str, name: &str) -> Result<(), BridgeError> {
     let name = clean_name(name);
     if name.is_empty() {
