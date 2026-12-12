@@ -24,6 +24,7 @@ import {
   DELIVERY_ATTEMPTS,
   DELIVERY_TIMEOUT_MS,
   dayOfMs,
+  monthEnd,
   monthOf,
   newChannelId,
   newlyCrossed,
@@ -859,14 +860,22 @@ function measuresOf(event: TelemetryEvent): Measures | null {
 const addSum = (column: string) =>
   `${column} = CASE WHEN excluded.${column} IS NULL THEN ${column} ELSE COALESCE(${column}, 0) + excluded.${column} END`;
 
-function rollupUpsert(table: string, keys: readonly string[]): string {
-  const columns = [...keys, ...COUNTERS, ...SUMS];
+function rollupUpsert(table: string, keys: readonly string[], extra: readonly string[] = []): string {
+  const columns = [...keys, ...COUNTERS, ...SUMS, ...extra];
   return `INSERT INTO ${table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})
     ON CONFLICT (${keys.join(", ")}) DO UPDATE SET
-    ${[...COUNTERS.map((column) => `${column} = ${column} + excluded.${column}`), ...SUMS.map(addSum)].join(",\n    ")}`;
+    ${[...COUNTERS.map((column) => `${column} = ${column} + excluded.${column}`), ...[...SUMS, ...extra].map(addSum)].join(",\n    ")}`;
 }
 
-const DAILY_UPSERT = rollupUpsert("rollup_daily", ["day", "person_id", "harness", "model", "repo", "billing_mode"]);
+/**
+ * A turn's billed cost: what the harness reported, else Bridge's estimate.
+ * Summed per turn into `rollup_daily.cost_microusd`, so turns priced
+ * differently add up; summing each column first would drop one kind.
+ */
+const turnCost = (event: TelemetryEvent): number | null =>
+  event.kind === "turn.usage" ? (event.cost?.reported_microusd ?? event.cost?.estimated_microusd ?? null) : null;
+
+const DAILY_UPSERT = rollupUpsert("rollup_daily", ["day", "person_id", "harness", "model", "repo", "billing_mode"], ["cost_microusd"]);
 const TEAM_UPSERT = rollupUpsert("rollup_team_daily", ["day", "team_id", "harness", "model", "repo", "billing_mode"]);
 const TEAM_PERSON_UPSERT = rollupUpsert("rollup_team_person_daily", ["day", "team_id", "person_id", "harness", "model", "repo", "billing_mode"]);
 const ACCOUNT_DAILY_COLUMNS = ["day", "person_id", "harness", "account_id", "account_email", "account_label", ...COUNTERS, ...SUMS];
@@ -1232,6 +1241,12 @@ const ACCOUNTS_MIGRATED = "account_rollups_v1";
 const turnSum = (value: string) => `SUM(CASE WHEN kind = 'turn.usage' THEN ${value} END)`;
 /** Whether `rollup_team_person_daily` holds every event stored before it existed. */
 const TEAM_PEOPLE_FILLED = "team_person_rollups_v1";
+/** Deliveries one budget run sends at most; the rest wait for the next. */
+const DELIVERIES_PER_RUN = 50;
+/** The last month, `YYYY-MM`, the budget job evaluated. */
+const BUDGET_MONTH = "budget_month";
+/** Whether `rollup_daily` has `cost_microusd` filled for every event stored before it existed. */
+const COST_FILLED = "rollup_cost_v1";
 
 const EVENT_TOKENS = `CASE WHEN ${TOKEN_FIELDS.map((field) => `json_extract(tokens, '$.${field}') IS NULL`).join(" AND ")}
   THEN NULL ELSE ${TOKEN_FIELDS.map((field) => `COALESCE(json_extract(tokens, '$.${field}'), 0)`).join(" + ")} END`;
@@ -1249,6 +1264,37 @@ export class OrgTelemetry extends DurableObject<Env> {
     this.migrateAccounts();
     this.fillPeopleRollups();
     this.fillTeamPeople();
+    this.fillRollupCost();
+  }
+
+  /**
+   * Add `rollup_daily.cost_microusd` and fill it once from the events of a
+   * store that predates it, each turn's reported cost else its estimate. A row
+   * whose events are gone keeps the old figure, its reported sum else its
+   * estimated sum. One transaction, so a restart starts again.
+   */
+  private fillRollupCost(): void {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(COST_FILLED) !== undefined) return;
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const existing = new Set(sql.exec<{ name: string }>("PRAGMA table_info(rollup_daily)").toArray().map((row) => row.name));
+      if (!existing.has("cost_microusd")) sql.exec("ALTER TABLE rollup_daily ADD COLUMN cost_microusd INTEGER");
+      sql.exec(
+        `UPDATE rollup_daily SET cost_microusd = turn_cost.cost
+         FROM (
+           SELECT substr(at, 1, 10) AS day, person_id, COALESCE(harness, '') AS harness, COALESCE(model, '') AS model,
+             COALESCE(repo, '') AS repo, COALESCE(billing_mode, '') AS billing_mode,
+             SUM(COALESCE(json_extract(cost, '$.reported_microusd'), json_extract(cost, '$.estimated_microusd'))) AS cost
+           FROM events WHERE kind = 'turn.usage' GROUP BY 1, 2, 3, 4, 5, 6
+         ) AS turn_cost
+         WHERE rollup_daily.day = turn_cost.day AND rollup_daily.person_id = turn_cost.person_id
+           AND rollup_daily.harness = turn_cost.harness AND rollup_daily.model = turn_cost.model
+           AND rollup_daily.repo = turn_cost.repo AND rollup_daily.billing_mode = turn_cost.billing_mode`,
+      );
+      sql.exec("UPDATE rollup_daily SET cost_microusd = COALESCE(reported_microusd, estimated_microusd) WHERE cost_microusd IS NULL");
+      kv.put(COST_FILLED, 1);
+    });
   }
 
   /**
@@ -1582,7 +1628,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       const values = [...COUNTERS.map((column) => measures[column]), ...SUMS.map((column) => measures[column])];
       const dims = [event.harness ?? "", event.model ?? "", event.repo ?? "", event.billing_mode ?? ""];
       const day = event.at.slice(0, 10);
-      sql.exec(DAILY_UPSERT, day, source.personId, ...dims, ...values);
+      sql.exec(DAILY_UPSERT, day, source.personId, ...dims, ...values, turnCost(event));
       sql.exec(ACCOUNT_DAILY_UPSERT, day, source.personId, harness, accountId, accountEmail, accountLabel, ...values);
       for (const teamId of source.teamIds) {
         sql.exec(TEAM_UPSERT, day, teamId, ...dims, ...values);
@@ -3647,14 +3693,31 @@ export class OrgTelemetry extends DurableObject<Env> {
     await this.runBudgets(orgId, Date.now());
   }
 
-  /** Record newly crossed thresholds and queue one delivery per channel for the highest. Returns deliveries queued. */
+  /**
+   * Record newly crossed thresholds and queue one delivery per channel for the
+   * highest. A month that ended since the last run is judged first, through
+   * its last day, so spend in its final hour still alerts; its thresholds are
+   * keyed by that month, so a retry fires nothing twice. Returns deliveries queued.
+   */
   private async evaluateBudgets(orgId: string, nowMs: number): Promise<number> {
+    const kv = this.ctx.storage.kv;
+    const month = monthOf(dayOfMs(nowMs));
+    const last = kv.get<string>(BUDGET_MONTH);
+    let queued = 0;
+    if (last !== undefined && last < month) queued += await this.evaluateBudgetsOn(orgId, monthEnd(`${last}-01`), nowMs);
+    queued += await this.evaluateBudgetsOn(orgId, dayOfMs(nowMs), nowMs);
+    kv.put(BUDGET_MONTH, month);
+    return queued;
+  }
+
+  /** Evaluate every active budget on `today`'s month, with spend from the 1st through `today`. Skips budgets made after `today`. */
+  private async evaluateBudgetsOn(orgId: string, today: string, nowMs: number): Promise<number> {
     const sql = this.ctx.storage.sql;
-    const today = dayOfMs(nowMs);
     const month = monthOf(today);
     const at = iso(nowMs);
     let queued = 0;
     for (const row of activeBudgets(sql)) {
+      if (row.created_at.slice(0, 10) > today) continue;
       const spent = billedSpendOf(sql, await this.budgetPeople(orgId, row), today);
       const percent = percentOf(spent.total_microusd, row.month_microusd);
       if (newlyCrossed(thresholdsOf(row), percent, firedIn(sql, row.budget_id, month)).length === 0) continue;
@@ -3710,51 +3773,68 @@ export class OrgTelemetry extends DurableObject<Env> {
     return queued;
   }
 
-  /** Send every delivery due at `nowMs`. Each is claimed first, so a second run never sends it again. */
+  /**
+   * Send the deliveries due at `nowMs`, one at a time. Each is checked and
+   * claimed (`attempts` + 1, `next_at` pushed out) just before it goes, so an
+   * archive or a removed channel stops every one not yet sent, and another run
+   * never sends it again. Its outcome is written only while that claim holds:
+   * a failure never brings a dropped delivery back. One that went is delivered.
+   */
   private async sendDeliveries(orgId: string, nowMs: number): Promise<{ sent: number; failed: number }> {
     const sql = this.ctx.storage.sql;
-    const claimed = this.ctx.storage.transactionSync(() => {
-      const due = sql
-        .exec<DeliveryRow>("SELECT * FROM budget_deliveries WHERE status = 'pending' AND next_at <= ? ORDER BY next_at, delivery_id LIMIT 50", nowMs)
-        .toArray();
-      const out: { delivery: DeliveryRow; channel: StoredChannel }[] = [];
-      for (const delivery of due) {
-        const budget = budgetRow(sql, delivery.budget_id);
-        const channel = budget && budget.archived_at === null ? storedChannels(budget).find((item) => item.channel_id === delivery.channel_id) : undefined;
-        if (!channel) {
-          sql.exec("UPDATE budget_deliveries SET status = 'dropped' WHERE delivery_id = ?", delivery.delivery_id);
-          continue;
-        }
-        const attempts = delivery.attempts + 1;
-        sql.exec("UPDATE budget_deliveries SET attempts = ?, next_at = ? WHERE delivery_id = ?", attempts, nowMs + backoffMs(attempts), delivery.delivery_id);
-        out.push({ delivery: { ...delivery, attempts }, channel });
-      }
-      return out;
-    });
     let sent = 0;
     let failed = 0;
-    for (const { delivery, channel } of claimed) {
+    for (let n = 0; n < DELIVERIES_PER_RUN; n += 1) {
+      const claimed = this.ctx.storage.transactionSync(() => {
+        for (;;) {
+          const delivery = sql
+            .exec<DeliveryRow>("SELECT * FROM budget_deliveries WHERE status = 'pending' AND next_at <= ? ORDER BY next_at, delivery_id LIMIT 1", nowMs)
+            .toArray()[0];
+          if (!delivery) return null;
+          const budget = budgetRow(sql, delivery.budget_id);
+          const channel = budget && budget.archived_at === null ? storedChannels(budget).find((item) => item.channel_id === delivery.channel_id) : undefined;
+          if (!channel) {
+            sql.exec("UPDATE budget_deliveries SET status = 'dropped' WHERE delivery_id = ?", delivery.delivery_id);
+            continue;
+          }
+          const attempts = delivery.attempts + 1;
+          sql.exec("UPDATE budget_deliveries SET attempts = ?, next_at = ? WHERE delivery_id = ?", attempts, nowMs + backoffMs(attempts), delivery.delivery_id);
+          return { delivery: { ...delivery, attempts }, channel };
+        }
+      });
+      if (!claimed) break;
+      const { delivery, channel } = claimed;
       const error = await this.deliver(orgId, channel, JSON.parse(delivery.payload) as DeliveryFacts, nowMs);
       const at = iso(nowMs);
       if (error === null) {
         sent += 1;
-        sql.exec("UPDATE budget_deliveries SET status = 'delivered', delivered_at = ?, last_error = NULL WHERE delivery_id = ?", at, delivery.delivery_id);
-        sql.exec("UPDATE budgets SET last_failure_at = NULL, last_failure_channel = NULL, last_failure_error = NULL WHERE budget_id = ?", delivery.budget_id);
+        const done = sql.exec(
+          "UPDATE budget_deliveries SET status = 'delivered', delivered_at = ?, last_error = NULL WHERE delivery_id = ? AND attempts = ? AND status IN ('pending', 'dropped')",
+          at,
+          delivery.delivery_id,
+          delivery.attempts,
+        ).rowsWritten;
+        if (done > 0) {
+          sql.exec("UPDATE budgets SET last_failure_at = NULL, last_failure_channel = NULL, last_failure_error = NULL WHERE budget_id = ?", delivery.budget_id);
+        }
       } else {
         failed += 1;
-        sql.exec(
-          "UPDATE budget_deliveries SET status = ?, last_error = ? WHERE delivery_id = ?",
+        const held = sql.exec(
+          "UPDATE budget_deliveries SET status = ?, last_error = ? WHERE delivery_id = ? AND attempts = ? AND status = 'pending'",
           delivery.attempts >= DELIVERY_ATTEMPTS ? "failed" : "pending",
           error,
           delivery.delivery_id,
-        );
-        sql.exec(
-          "UPDATE budgets SET last_failure_at = ?, last_failure_channel = ?, last_failure_error = ? WHERE budget_id = ?",
-          at,
-          delivery.channel_id,
-          error,
-          delivery.budget_id,
-        );
+          delivery.attempts,
+        ).rowsWritten;
+        if (held > 0) {
+          sql.exec(
+            "UPDATE budgets SET last_failure_at = ?, last_failure_channel = ?, last_failure_error = ? WHERE budget_id = ?",
+            at,
+            delivery.channel_id,
+            error,
+            delivery.budget_id,
+          );
+        }
       }
     }
     return { sent, failed };

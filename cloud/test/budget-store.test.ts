@@ -6,7 +6,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { nextHour, signatureOf } from "../src/budgets";
-import type { ChannelInput } from "../src/budget-store";
+import type { BudgetStatus, ChannelInput } from "../src/budget-store";
 import type { EmailSender, IngestSource, OrgTelemetry, TelemetryEvent } from "../src/org-telemetry";
 import { seatCostIn } from "../src/seat-cost";
 
@@ -46,6 +46,9 @@ function turn(costMicrousd: number, billing: "api_key" | "subscription", at = ne
   };
 }
 
+/** An `api_key` turn with exactly these prices. */
+const priced = (cost: { reported_microusd?: number; estimated_microusd?: number }): TelemetryEvent => ({ ...turn(0, "api_key"), cost });
+
 async function spend(orgId: string, personId: string, ...turns: TelemetryEvent[]) {
   const result = await storeOf(orgId).ingest(source(orgId, personId), turns);
   expect(result).toMatchObject({ accepted: turns.length });
@@ -78,6 +81,21 @@ function hooks(status: (url: string, n: number) => number = () => 200) {
     return new Response("ok", { status: status(url, sent.length) });
   });
   return sent;
+}
+
+/** Stub outbound fetch so the first request waits until `release()`; every request answers `status`. */
+function heldHooks(status: number) {
+  const urls: string[] = [];
+  const gate: { open?: () => void } = {};
+  const held = new Promise<void>((done) => {
+    gate.open = done;
+  });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    urls.push(input instanceof Request ? input.url : String(input));
+    if (urls.length === 1) await held;
+    return new Response("ok", { status });
+  });
+  return { urls, release: () => gate.open?.() };
 }
 
 const rows = (orgId: string, query: string, ...binds: unknown[]) =>
@@ -123,6 +141,52 @@ describe("billed spend and thresholds", () => {
     // The same spend an hour later fires nothing more.
     expect(await storeOf(orgId).runBudgets(orgId, NOW + 3_600_000)).toEqual({ queued: 0, sent: 0, failed: 0 });
     expect(sent).toHaveLength(2);
+    // 50% was reached, 80% was sent.
+    const listed = (await storeOf(orgId).budgetList(orgId, NOW, { org: true, teams: null, people: null })) as BudgetStatus[];
+    expect(listed[0]).toMatchObject({ fired: [50, 80], sent: [80] });
+  });
+
+  it("adds each turn's own price: $7 estimated and $4 reported are $11, and a turn with both counts its reported price", async () => {
+    const orgId = newOrg();
+    await spend(orgId, "user_ada", priced({ estimated_microusd: 7 * USD }));
+    const made = await budget(orgId, { month_microusd: 10 * USD, channels: [{ kind: "webhook", url: HOOK }] });
+    const sent = hooks();
+    await storeOf(orgId).runBudgets(orgId, NOW);
+    await spend(orgId, "user_ada", priced({ reported_microusd: 4 * USD }));
+    await spend(orgId, "user_ada", priced({ reported_microusd: 3 * USD, estimated_microusd: 5 * USD }));
+    // One rollup row holds all three turns.
+    expect(await rows(orgId, "SELECT COUNT(*) AS n FROM rollup_daily")).toEqual([{ n: 1 }]);
+
+    const [listed] = (await storeOf(orgId).budgetList(orgId, NOW, { org: true, teams: null, people: null })) as BudgetStatus[];
+    expect(listed?.spent).toMatchObject({ api_key_microusd: 14 * USD, total_microusd: 14 * USD });
+    expect(listed?.percent).toBe(140);
+    expect(listed?.days.at(-1)).toEqual({ day: TODAY, total_microusd: 14 * USD });
+    expect(listed?.forecast_microusd).toBeGreaterThanOrEqual(14 * USD);
+    expect(await storeOf(orgId).coveringBudgets(orgId, "user_ada", NOW, { teams: true, org: true })).toMatchObject([
+      { budget_id: made.budget.budget_id, percent: 140 },
+    ]);
+    expect(await storeOf(orgId).runBudgets(orgId, NOW)).toMatchObject({ queued: 1, sent: 1 });
+    expect((JSON.parse(sent.at(-1)?.body ?? "{}") as { threshold: number; spent: unknown }).threshold).toBe(100);
+  });
+
+  it("fills each turn's price into the rollup of a store from before, once", async () => {
+    const orgId = newOrg();
+    await spend(orgId, "user_ada", priced({ estimated_microusd: 7 * USD }), priced({ reported_microusd: 4 * USD }));
+    await spend(orgId, "user_ben", priced({ estimated_microusd: 2 * USD }));
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry, state) => {
+      const sql = state.storage.sql;
+      sql.exec("ALTER TABLE rollup_daily DROP COLUMN cost_microusd");
+      // A row whose events are gone keeps its old figure.
+      sql.exec("DELETE FROM events WHERE person_id = 'user_ben'");
+      state.storage.kv.delete("rollup_cost_v1");
+      (instance as unknown as { fillRollupCost(): void }).fillRollupCost();
+    });
+    expect(await rows(orgId, "SELECT person_id, cost_microusd FROM rollup_daily ORDER BY person_id")).toEqual([
+      { person_id: "user_ada", cost_microusd: 11 * USD },
+      { person_id: "user_ben", cost_microusd: 2 * USD },
+    ]);
+    await spend(orgId, "user_ada", priced({ reported_microusd: 1 * USD }));
+    expect(await rows(orgId, "SELECT cost_microusd FROM rollup_daily WHERE person_id = 'user_ada'")).toEqual([{ cost_microusd: 12 * USD }]);
   });
 
   it("never counts subscription usage: $500 of it fires nothing", async () => {
@@ -203,6 +267,46 @@ describe("billed spend and thresholds", () => {
     expect(await storeOf(orgId).runBudgets(orgId, NEXT_MONTH)).toEqual({ queued: 1, sent: 1, failed: 0 });
     expect(sent.map((item) => (JSON.parse(item.body) as { month: string; threshold: number }).threshold)).toEqual([80, 80]);
     expect((JSON.parse(sent[1]?.body ?? "{}") as { month: string }).month).toBe(new Date(NEXT_MONTH).toISOString().slice(0, 7));
+  });
+
+  it("alerts on spend in a month's last hour at the next month's first run, once, under that month", async () => {
+    const orgId = newOrg();
+    const lastHour = Date.UTC(new Date(NOW).getUTCFullYear(), new Date(NOW).getUTCMonth() + 1, 1) - 3_600_000;
+    await budget(orgId, { channels: [{ kind: "webhook", url: HOOK }] });
+    const sent = hooks();
+    const store = storeOf(orgId);
+    expect(await store.runBudgets(orgId, lastHour)).toMatchObject({ queued: 0 });
+    await spend(orgId, "user_ada", turn(41 * USD, "api_key", new Date(lastHour + 30 * 60_000).toISOString()));
+    const midnight = lastHour + 3_600_000;
+    expect(await store.runBudgets(orgId, midnight)).toEqual({ queued: 1, sent: 1, failed: 0 });
+    const month = TODAY.slice(0, 7);
+    expect(await rows(orgId, "SELECT month, threshold FROM budget_alerts ORDER BY threshold")).toEqual([
+      { month, threshold: 50 },
+      { month, threshold: 80 },
+    ]);
+    expect(JSON.parse(sent[0]?.body ?? "{}")).toMatchObject({ month, threshold: 80, percent: 82 });
+    // A retry of the same run, and the next hour's, send nothing more.
+    expect(await store.runBudgets(orgId, midnight)).toMatchObject({ queued: 0 });
+    expect(await store.runBudgets(orgId, midnight + 3_600_000)).toMatchObject({ queued: 0 });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("never judges a budget on the month before it was made", async () => {
+    const orgId = newOrg();
+    const lastHour = Date.UTC(new Date(NOW).getUTCFullYear(), new Date(NOW).getUTCMonth() + 1, 1) - 3_600_000;
+    const store = storeOf(orgId);
+    await spend(orgId, "user_ada", turn(41 * USD, "api_key", new Date(lastHour + 30 * 60_000).toISOString()));
+    await budget(orgId, { target_id: "user_ben" });
+    expect(await store.runBudgets(orgId, lastHour)).toMatchObject({ queued: 0 });
+    const made = await store.createBudget(
+      orgId,
+      { target_kind: "person", target_id: "user_ada", month_microusd: 50 * USD, thresholds: [50, 80, 100], channels: [] },
+      "user_admin",
+      lastHour + 70 * 60_000,
+    );
+    expect(made).toHaveProperty("budget");
+    expect(await store.runBudgets(orgId, lastHour + 71 * 60_000)).toMatchObject({ queued: 0 });
+    expect(await rows(orgId, "SELECT threshold FROM budget_alerts")).toEqual([]);
   });
 
   it("lets a threshold fire again after the amount goes up, and not before", async () => {
@@ -286,12 +390,52 @@ describe("deliveries", () => {
     expect(sent).toHaveLength(2);
   });
 
+  it("sends nothing more once the budget is archived mid-run, and a failure in flight stays dropped", async () => {
+    const orgId = newOrg();
+    await spend(orgId, "user_ada", turn(41 * USD, "api_key"));
+    const made = await budget(orgId, { channels: [{ kind: "webhook", url: HOOK }, { kind: "slack", url: SLACK }] });
+    const { urls, release } = heldHooks(500);
+    const store = storeOf(orgId);
+    const run = store.runBudgets(orgId, NOW);
+    await vi.waitFor(() => expect(urls).toHaveLength(1));
+    await store.archiveBudget(orgId, made.budget.budget_id, NOW);
+    release();
+    expect(await run).toEqual({ queued: 2, sent: 0, failed: 1 });
+    expect(urls).toHaveLength(1);
+    expect(await rows(orgId, "SELECT status FROM budget_deliveries")).toEqual([{ status: "dropped" }, { status: "dropped" }]);
+    expect(await rows(orgId, "SELECT last_failure_error FROM budgets")).toEqual([{ last_failure_error: null }]);
+    await store.runBudgets(orgId, NOW + 3_600_000);
+    expect(urls).toHaveLength(1);
+  });
+
+  it("never sends to a channel removed mid-run, and records the one in flight as delivered", async () => {
+    const orgId = newOrg();
+    await spend(orgId, "user_ada", turn(41 * USD, "api_key"));
+    const made = await budget(orgId, { channels: [{ kind: "webhook", url: HOOK }, { kind: "slack", url: SLACK }] });
+    const { urls, release } = heldHooks(200);
+    const store = storeOf(orgId);
+    const run = store.runBudgets(orgId, NOW);
+    await vi.waitFor(() => expect(urls).toHaveLength(1));
+    const inFlight = urls[0] === HOOK ? "webhook" : "slack";
+    const kept = made.budget.channels.find((channel) => channel.kind === inFlight)?.channel_id as string;
+    await store.updateBudget(orgId, made.budget.budget_id, { channels: [{ channel_id: kept }] }, NOW);
+    release();
+    expect(await run).toEqual({ queued: 2, sent: 1, failed: 0 });
+    expect(urls).toHaveLength(1);
+    expect(await rows(orgId, "SELECT kind, status FROM budget_deliveries ORDER BY status")).toEqual([
+      { kind: inFlight, status: "delivered" },
+      { kind: inFlight === "webhook" ? "slack" : "webhook", status: "dropped" },
+    ]);
+  });
+
   it("fails an email alert with 'Email is not set up' when the binding is missing", async () => {
     const orgId = newOrg();
     await spend(orgId, "user_ada", turn(41 * USD, "api_key"));
     await budget(orgId, { channels: [{ kind: "email", people: ["user_ada"] }] });
     expect(await storeOf(orgId).runBudgets(orgId, NOW)).toEqual({ queued: 1, sent: 0, failed: 1 });
     expect(await rows(orgId, "SELECT last_failure_error FROM budgets")).toEqual([{ last_failure_error: "Email is not set up." }]);
+    const listed = (await storeOf(orgId).budgetList(orgId, NOW, { org: true, teams: null, people: null })) as BudgetStatus[];
+    expect(listed[0]).toMatchObject({ fired: [50, 80], sent: [] });
   });
 
   it("emails only the channel's people who are members, when email is set up", async () => {

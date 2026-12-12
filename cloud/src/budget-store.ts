@@ -116,8 +116,10 @@ export interface BudgetStatus extends BudgetRecord {
   spent: Spend;
   percent: number;
   forecast_microusd: number;
-  /** Thresholds already fired this month. */
+  /** Thresholds reached this month, each recorded once. */
   fired: number[];
+  /** Thresholds with an alert delivered on some channel this month. */
+  sent: number[];
   /** Cumulative billed spend at the end of each day from the 1st to today. */
   days: { day: string; total_microusd: number }[];
 }
@@ -163,7 +165,8 @@ const peopleBinds = (people: string[] | null) => {
   const list = people === null ? null : JSON.stringify(people);
   return [list, list] as const;
 };
-const API_KEY_COST = "CASE WHEN billing_mode = 'api_key' THEN COALESCE(reported_microusd, estimated_microusd) END";
+/** Each turn's reported cost, else its estimate, added up per turn (`rollup_daily.cost_microusd`). */
+const API_KEY_COST = "CASE WHEN billing_mode = 'api_key' THEN cost_microusd END";
 
 /** The target people's seats open on any day from `from` to `to`. */
 function seatsIn(sql: SqlStorage, people: string[] | null, from: string, to: string): Seat[] {
@@ -235,6 +238,14 @@ export function statusOf(sql: SqlStorage, row: BudgetRow, people: string[] | nul
     .exec<{ threshold: number }>("SELECT threshold FROM budget_alerts WHERE budget_id = ? AND month = ? ORDER BY threshold", row.budget_id, month)
     .toArray()
     .map((alert) => alert.threshold);
+  const sent = sql
+    .exec<{ threshold: number }>(
+      "SELECT DISTINCT threshold FROM budget_deliveries WHERE budget_id = ? AND month = ? AND status = 'delivered' ORDER BY threshold",
+      row.budget_id,
+      month,
+    )
+    .toArray()
+    .map((delivery) => delivery.threshold);
   return {
     ...recordOf(row),
     month,
@@ -242,6 +253,7 @@ export function statusOf(sql: SqlStorage, row: BudgetRow, people: string[] | nul
     percent: percentOf(spent.total_microusd, row.month_microusd),
     forecast_microusd: forecastOf(spent.total_microusd, apiKeyLast7, seatsRest, today),
     fired,
+    sent,
     days,
   };
 }

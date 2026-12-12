@@ -547,9 +547,9 @@ write is an audit row.
 
 A monthly dollar budget on the organization, a team or a person (#1434), with
 alerts when spend crosses its thresholds (default 50%, 80% and 100%; at most
-five, 1 to 200). Months are UTC. Spend is billed spend only: `api_key` turn
-cost from `rollup_daily` plus the seat ledger's seats for the days they were
-open. Subscription usage never counts, and unpriced turns are counted apart.
+five, 1 to 200). Months are UTC. Spend is billed spend only: each `api_key`
+turn's reported cost, else its estimate, added up per turn in `rollup_daily`
+(`cost_microusd`), plus the seat ledger's seats for the days they were open. Subscription usage never counts, and unpriced turns are counted apart.
 The forecast is spend so far, plus the last seven days' `api_key` spend per day
 for each day left, plus the rest of the month for seats open today.
 
@@ -557,10 +557,13 @@ Budgets live in the organization's telemetry store (`budgets`,
 `budget_alerts`, `budget_deliveries`). The store's alarm checks every active
 budget each hour (a new or changed budget within a minute). Every newly
 crossed threshold is recorded once per budget and month; only the highest of
-them is sent. Raising the amount re-arms the thresholds it moves above. Each
-channel gets one delivery, retried after 1 minute, then 4, 16 and so on (at
-most 6 hours apart, 6 attempts). The last failure shows on the budget until
-a later delivery succeeds.
+them is sent. The first run in a new month first judges the month that ended,
+through its last day, so spend in its final hour still alerts. Raising the
+amount re-arms the thresholds it moves above. Each channel gets one delivery,
+retried after 1 minute, then 4, 16 and so on (at most 6 hours apart, 6
+attempts). Each delivery is checked and claimed just before it is sent, so
+archiving a budget or removing a channel stops every one not yet sent. The
+last failure shows on the budget until a later delivery succeeds.
 
 Channels: a Slack incoming webhook (`https://hooks.slack.com/...`), a webhook
 (`https://` only), or email to up to ten members chosen by id. Webhook bodies
@@ -580,11 +583,11 @@ Every write is an audit row, never with a URL or secret.
 
 | Route | Does |
 | --- | --- |
-| `GET /v1/organizations/{org_id}/budgets` | This month's active budgets the caller may read, each with spend, percent, forecast, fired thresholds, daily spend, channels (a URL hint only) and `can_edit`, plus the people and teams the caller may target |
+| `GET /v1/organizations/{org_id}/budgets` | This month's active budgets the caller may read, each with spend, percent, forecast, the thresholds reached (`fired`) and those an alert was delivered for (`sent`), daily spend, channels (a URL hint only) and `can_edit`, plus the people and teams the caller may target |
 | `POST /v1/organizations/{org_id}/budgets` | `target_kind` (`org`, `team`, `person`), `target_id`, `month_microusd`, optional `thresholds` and `channels`. A second active budget on a target is `409 budget_exists`; a team admin targeting the org or a team is `403 budget_target_forbidden`. Returns the budget and each new webhook's `signing_secrets` once |
 | `PATCH /v1/organizations/{org_id}/budgets/{budget_id}` | Changes the amount, thresholds or channels. A channel sent back as `{ "channel_id" }` keeps its URL and secret |
 | `POST /v1/organizations/{org_id}/budgets/{budget_id}:archive` | Stops the budget; its pending deliveries are dropped |
-| `GET /v1/me/telemetry/budget` | The caller's Mac: the active budgets covering them this month, most used first, with `state` `ok`, `warning` (80%) or `over` (100%). Their own budget always; their teams' and the organization's only as the member visibility setting shows those totals. Nothing while capture is off |
+| `GET /v1/me/telemetry/budget` | The caller's Mac: the active budgets covering them this month, most used first, with `state` `ok`, `warning` (80%) or `over` (100%) and a whole `percent` capped at 4294967295. Their own budget always; their teams' and the organization's only as the member visibility setting shows those totals. Nothing while capture is off |
 
 ## Enterprise sign-in
 

@@ -298,9 +298,12 @@ export async function archiveBudgetHandler(ctx: Context): Promise<Response> {
   return json(200, { budget: archived.budget }, undefined, NO_STORE);
 }
 
+/** The highest percent the Mac reads (`u32::MAX`); a $1 budget can pass it. */
+const DEVICE_PERCENT_MAX = 4_294_967_295;
+
 /** One budget as a person's Mac reads it. */
 function deviceView(status: BudgetStatus, name: string) {
-  const percent = Math.floor(status.percent);
+  const percent = Math.min(Math.floor(status.percent), DEVICE_PERCENT_MAX);
   return {
     target_kind: status.target_kind,
     name,

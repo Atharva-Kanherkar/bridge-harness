@@ -272,7 +272,7 @@ describe("channels and secrets", () => {
       },
     ]);
     const listed = await list(org, org.owner);
-    expect(listed.body.budgets[0]).toMatchObject({ fired: [50, 80], percent: 82 });
+    expect(listed.body.budgets[0]).toMatchObject({ fired: [50, 80], sent: [80], percent: 82 });
     expect(listed.body.people[ada.sub]).toBeDefined();
   });
 });
