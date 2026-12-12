@@ -366,6 +366,8 @@ const SCREENS = [
   ['members', 'Members'],
   ['seats', 'Seats'],
   ['sessions', 'Sessions'],
+  ['teams-usage', 'Team usage'],
+  ['repositories', 'Repositories'],
   ['sign-in', 'Sign-in and directory'],
   ['policy', 'Policy'],
   ['rules', 'Rules'],
@@ -1411,6 +1413,116 @@ async function main() {
         check((await page.locator('main').textContent()).includes('Tools, approvals and prompts are not recorded at this level.'), 'the timeline says what Usage leaves out');
         check((await status(textPath, ada)) === 404, 'at Usage the text route answers 404');
         await shot(page, 'timeline-usage-light.png');
+        await context.close();
+      }
+    }
+
+    // Team usage and Repositories (#1433): nested teams, a double member, both attributions,
+    // a team's and a repository's page, and a team admin's subtree.
+    {
+      const shot = async (page, name) => {
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(OUT, name), fullPage: true });
+      };
+      const today = Date.now() - (Date.now() % DAY_MS);
+      const range = { from: new Date(today - 29 * DAY_MS).toISOString().slice(0, 10), to: new Date(today).toISOString().slice(0, 10) };
+      const window30 = `from=${range.from}&to=${range.to}`;
+      await apiCall('PATCH', `/v1/organizations/${orgId}/policy`, ada, { telemetry_level: 2 });
+      // Person 1 works in Marketing; from today they are in Store 12 as well.
+      sql(
+        persist,
+        `INSERT INTO memberships (owner_id, person_id, role, source, created_at) VALUES ('${teams.store}', 'user_e2e_p001', 'member', 'manual', '${new Date().toISOString()}')`,
+      );
+      const teamRead = async (attribution) =>
+        Object.fromEntries((await apiCall('GET', `/v1/organizations/${orgId}/telemetry/team-usage?${window30}&attribution=${attribution}`, ada)).teams.map((row) => [row.team_id, row]));
+      const recorded = await teamRead('recorded');
+      const current = await teamRead('current');
+      check(
+        current[teams.store].people === recorded[teams.store].people + 1 && current[teams.region].people === recorded[teams.region].people + 1,
+        `today's teams count the double member where their work was not recorded (Store 12 ${recorded[teams.store].people} then ${current[teams.store].people})`,
+      );
+      check(
+        recorded[teams.marketing].people === current[teams.marketing].people && recorded[teams.region].sessions >= recorded[teams.store].sessions,
+        'Marketing keeps the double member either way, and Region East counts at least Store 12',
+      );
+      const overviewRegion = await apiCall('GET', `/v1/organizations/${orgId}/telemetry/overview?${window30}&tz=UTC&team=${teams.region}`, ada);
+      check(
+        current[teams.region].tokens === overviewRegion.kpis.tokens,
+        `Region East by today's teams matches the Overview's team filter (${current[teams.region].tokens} and ${overviewRegion.kpis.tokens} tokens)`,
+      );
+      const repos = await apiCall('GET', `/v1/organizations/${orgId}/telemetry/repository-usage?${window30}&sort=name`, ada);
+      const api = repos.repositories.find((row) => row.repo === 'acme/api');
+      check(api && api.tool_calls >= 2 && api.tool_failures >= 1 && api.prs >= 1, `acme/api carries tool failures and linked pull requests (${JSON.stringify(api)})`);
+      const rate = api ? `${Math.round((api.tool_failures / api.tool_calls) * 100)}% (${api.tool_failures} of ${api.tool_calls})` : '';
+
+      for (const scheme of ['light', 'dark']) {
+        const { context, page } = await open(scheme);
+        await signIn(page, 'Ada');
+        await visit(page, 'teams-usage', 'Team usage');
+        const order = await page.locator('table[aria-label="Team usage"] tbody tr').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-team')));
+        check(order.indexOf(teams.store) === order.indexOf(teams.region) + 1, `Store 12 sits under Region East (${order})`);
+        check((await page.locator(`tr[data-team="${teams.store}"] td`).first().getAttribute('class')).includes('pl-7'), 'the child team is indented');
+        const peopleCell = async () => (await page.locator(`tr[data-team="${teams.store}"] td`).nth(1).textContent()) ?? '';
+        check((await peopleCell()).startsWith(String(recorded[teams.store].people)), `the list counts recorded teams first (${await peopleCell()})`);
+        await axe(page, `Team usage (${scheme})`);
+        await csp(page, `Team usage (${scheme})`);
+        await shot(page, `teams-usage-${scheme}.png`);
+        if (scheme === 'light') {
+          const switched = page.waitForResponse((r) => r.url().includes('/telemetry/team-usage?') && r.url().includes('attribution=current'));
+          await page.getByRole('switch', { name: 'Attribute by current teams' }).click();
+          await switched;
+          await settled(page);
+          check(page.url().endsWith('?by=current'), 'the attribution is kept in the address');
+          check((await peopleCell()).startsWith(String(current[teams.store].people)), `today's teams move the double member in (${await peopleCell()})`);
+          await shot(page, 'teams-usage-current-light.png');
+        }
+        await page.locator(`tr[data-team="${teams.region}"] a`).first().click();
+        await page.getByRole('heading', { level: 1, name: 'Region East' }).waitFor();
+        await settled(page);
+        check((await page.locator(`table[aria-label="Teams inside it"] tr[data-team="${teams.store}"]`).count()) === 1, "the team page lists the team inside it");
+        check((await page.locator('table[aria-label="Members"] tbody tr').count()) > 0, 'the team page lists members');
+        await axe(page, `a team's page (${scheme})`);
+        await csp(page, `a team's page (${scheme})`);
+        await shot(page, `team-usage-page-${scheme}.png`);
+
+        await visit(page, 'repositories', 'Repositories');
+        const apiCells = await page.locator('tr[data-repo="acme/api"] td').allTextContents();
+        check(apiCells.includes(rate) && apiCells.at(-1) === String(api?.prs), `a repository row reads tool failures and linked pull requests (${apiCells.join(' | ')})`);
+        await axe(page, `Repositories (${scheme})`);
+        await csp(page, `Repositories (${scheme})`);
+        await shot(page, `repositories-${scheme}.png`);
+        await page.getByRole('link', { name: 'acme/api', exact: true }).click();
+        await page.getByRole('heading', { level: 1, name: 'acme/api' }).waitFor();
+        await page.locator('tr[data-session="e2e_cy_billing"]').waitFor();
+        await settled(page);
+        await axe(page, `a repository's page (${scheme})`);
+        await csp(page, `a repository's page (${scheme})`);
+        await shot(page, `repository-page-${scheme}.png`);
+        if (scheme === 'light') {
+          await page.locator('tr[data-session="e2e_cy_billing"] a').click();
+          await page.getByRole('heading', { level: 1, name: 'Claude session' }).waitFor();
+          check(page.url().includes('/sessions/e2e_cy_billing'), "a repository's session opens its timeline");
+        }
+        await context.close();
+      }
+
+      // Lee runs Store 12: only that team, no seats, and only its people's repositories.
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Lee');
+        const nav = await page.getByRole('navigation', { name: 'Console' }).textContent();
+        check(nav.includes('Team usage') && nav.includes('Repositories'), 'a team admin has Team usage and Repositories');
+        await visit(page, 'teams-usage', 'Team usage');
+        const order = await page.locator('table[aria-label="Team usage"] tbody tr').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-team')));
+        check(JSON.stringify(order) === JSON.stringify([teams.store]), `a team admin sees their team only (${order})`);
+        const heads = await page.locator('table[aria-label="Team usage"] thead th').allTextContents();
+        check(!heads.some((head) => head.startsWith('Seats')), 'a team admin sees no seats');
+        await visit(page, 'repositories', 'Repositories');
+        const listed = await page.locator('table[aria-label="Repositories"] tbody tr').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-repo')));
+        check(listed.includes('acme/api') && !listed.includes('acme/web'), `a team admin sees their people's repositories only (${listed})`);
+        await axe(page, 'Repositories, team admin (light)');
+        await shot(page, 'repositories-team-admin-light.png');
         await context.close();
       }
     }

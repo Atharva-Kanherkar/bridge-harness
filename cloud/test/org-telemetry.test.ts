@@ -152,6 +152,15 @@ const PAIRS: [string, string][] = [
      GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 1, 2, 3, 4, 5, 6`,
   ],
   [
+    `SELECT day, team_id, person_id, harness, model, repo, billing_mode, ${MEASURE_COLUMNS}
+     FROM rollup_team_person_daily ORDER BY 1, 2, 3, 4, 5, 6, 7`,
+    `SELECT substr(at, 1, 10) AS day, team.value AS team_id, person_id, COALESCE(harness, '') AS harness,
+       COALESCE(model, '') AS model, COALESCE(repo, '') AS repo, COALESCE(billing_mode, '') AS billing_mode,
+       ${MEASURE_RECOUNT}
+     FROM events, json_each(events.team_ids) AS team WHERE ${ROLLED_KINDS}
+     GROUP BY 1, 2, 3, 4, 5, 6, 7 ORDER BY 1, 2, 3, 4, 5, 6, 7`,
+  ],
+  [
     "SELECT hour, person_id, harness, sessions, turns, tokens FROM rollup_hourly ORDER BY 1, 2, 3",
     `SELECT substr(at, 1, 13) AS hour, person_id, COALESCE(harness, '') AS harness,
        SUM(kind = 'session.started') AS sessions, SUM(kind = 'turn.usage') AS turns,
@@ -248,7 +257,7 @@ async function sha256(text: string): Promise<string> {
 
 describe("the store's schema", () => {
   // Additive only. A change here is deliberate: add, never alter, then update the pin.
-  const ORG_TELEMETRY_SCHEMA_SHA256 = "f1fbbfe0fc1fcbf68ca4353fc3547ccaa9cf334f6e7b3bc8fe9a29e4313a7a7d";
+  const ORG_TELEMETRY_SCHEMA_SHA256 = "61f8eb87b97da9a174c41ddfacb6cd440c7f1dfeea191b66c8ee25384af6d408";
 
   it("is pinned", async () => {
     expect(await sha256(SCHEMA.join("\n"))).toBe(ORG_TELEMETRY_SCHEMA_SHA256);
@@ -292,6 +301,7 @@ describe("rollups", () => {
       for (const table of [
         "rollup_daily",
         "rollup_team_daily",
+        "rollup_team_person_daily",
         "rollup_hourly",
         "rollup_hourly_presence",
         "quota_latest",
@@ -1059,6 +1069,26 @@ describe("the tool and plan-reading rollups", () => {
     });
     expect(await rowCount(orgId, "rollup_tool_daily")).toBeGreaterThan(0);
     expect(await rowCount(orgId, "rollup_quota_daily")).toBeGreaterThan(0);
+    await expectRollupsMatchEvents(orgId);
+  });
+});
+
+describe("the team and person rollup (#1433)", () => {
+  it("fills once from the events of a store that predates it, by the teams each event recorded", async () => {
+    const orgId = newOrg();
+    const rng = random(133);
+    for (const [index, teams] of [["own_team_1"], ["own_team_1", "own_team_2"], []].entries()) {
+      const events = Array.from({ length: 200 }, (_, n) => randomEvent(rng, 960_000 + index * 1000 + n));
+      await storeOf(orgId).ingest(source(orgId, `user_${index}`, teams), events);
+    }
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry, state) => {
+      state.storage.sql.exec("DELETE FROM rollup_team_person_daily");
+      state.storage.kv.delete("team_person_rollups_v1");
+      (instance as unknown as { fillTeamPeople(): void }).fillTeamPeople();
+      // A second start adds nothing.
+      (instance as unknown as { fillTeamPeople(): void }).fillTeamPeople();
+    });
+    expect(await rowCount(orgId, "rollup_team_person_daily")).toBeGreaterThan(0);
     await expectRollupsMatchEvents(orgId);
   });
 });

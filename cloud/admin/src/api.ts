@@ -379,6 +379,134 @@ export interface TeamUsage extends UsageTotals {
   name: string | null;
 }
 
+/** Which team work counts for (#1433): the team recorded at the time, or today's teams. */
+export type Attribution = "recorded" | "current";
+
+/** One team's row on the Team usage table. Billed spend and API-equivalent are never added together. */
+export interface TeamUsageFigures {
+  /** People with usage counted for the team. */
+  people: number;
+  active_people: number;
+  sessions: number;
+  turns: number;
+  unpriced_turns: number;
+  tokens: number | null;
+  /** API-key turns. Null when none was priced. */
+  billed_microusd: number | null;
+  /** Subscription turns at list price, not billed. */
+  api_equivalent_microusd: number | null;
+  harnesses: { harness: string | null; sessions: number; turns: number; tokens: number | null }[];
+  /** People at plan pressure in the range. */
+  pressure: number;
+  not_reporting: number;
+  /** Seats of today's members, prorated over the range. Only org admins get it. */
+  seats_microusd?: number;
+}
+
+export interface TeamUsageRow extends TeamUsageFigures {
+  team_id: string;
+  name: string;
+  parent_id: string | null;
+  /** Today's members of the team and the teams inside it. */
+  members_now: number;
+}
+
+export interface TeamUsageList {
+  from: string;
+  to: string;
+  level: TelemetryLevel;
+  attribution: Attribution;
+  total: number;
+  teams: TeamUsageRow[];
+  /** The whole organization once; org admins only. */
+  organization: TeamUsageFigures | null;
+  next_cursor: string | null;
+}
+
+export interface TeamMemberRow {
+  person_id: string;
+  name: string | null;
+  email: string | null;
+  /** Whether they are in the team or a team inside it today. */
+  member_now: boolean;
+  sessions: number;
+  turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  active_days: number;
+  peak_7d: number | null;
+  five_hour_hits: number | null;
+}
+
+export interface RepoFigures {
+  repo: string;
+  sessions: number;
+  turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+}
+
+export interface TeamUsagePage {
+  from: string;
+  to: string;
+  level: TelemetryLevel;
+  attribution: Attribution;
+  team: { id: string; name: string; parent: { id: string; name: string } | null };
+  figures: TeamUsageRow;
+  children: TeamUsageRow[];
+  trend: (BoardFigures & { day: string; harness: string | null })[];
+  repositories: RepoFigures[];
+  members: TeamMemberRow[];
+  members_total: number;
+  /** People the figures count whom the caller may not name. */
+  unlisted: number;
+  next_cursor: string | null;
+}
+
+export type RepositorySort = "tokens" | "sessions" | "people" | "billed" | "api_equivalent" | "name";
+
+/** One repository's row (#1433). Tool and pull request figures only from Activity. */
+export interface RepositoryRow {
+  repo: string;
+  people: number;
+  sessions: number;
+  turns: number;
+  unpriced_turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  top_harness: string | null;
+  top_model: string | null;
+  tool_calls?: number;
+  tool_failures?: number;
+  prs?: number;
+}
+
+export interface RepositoryList {
+  from: string;
+  to: string;
+  level: TelemetryLevel;
+  sort: RepositorySort;
+  total: number;
+  repositories: RepositoryRow[];
+  next_cursor: string | null;
+}
+
+export interface RepositoryPage {
+  from: string;
+  to: string;
+  level: TelemetryLevel;
+  repo: string;
+  figures: RepositoryRow;
+  harnesses: (Omit<RepoFigures, "repo"> & { harness: string | null })[];
+  trend: (BoardFigures & { day: string; harness: string | null })[];
+  people: (Omit<RepoFigures, "repo"> & { person_id: string; name: string | null; email: string | null })[];
+  people_total: number;
+  next_cursor: string | null;
+}
+
 export interface Team {
   id: string;
   name: string;
@@ -976,6 +1104,45 @@ export class Api {
       params.set("to", range.to);
     }
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/teams?${params.toString()}`);
+  }
+
+  /** The Team usage table (#1433): every team in the caller's scope, in tree order. */
+  telemetryTeamUsage(
+    orgId: string,
+    query: { from: string; to: string; attribution: Attribution; cursor?: string; limit?: number },
+  ): Promise<TeamUsageList> {
+    const params = new URLSearchParams({ from: query.from, to: query.to, attribution: query.attribution, limit: String(query.limit ?? 50) });
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/team-usage?${params.toString()}`);
+  }
+
+  /** One team's page; `cursor` pages its members. */
+  telemetryTeamUsagePage(
+    orgId: string,
+    teamId: string,
+    query: { from: string; to: string; attribution: Attribution; cursor?: string; limit?: number },
+  ): Promise<TeamUsagePage> {
+    const params = new URLSearchParams({ from: query.from, to: query.to, attribution: query.attribution, limit: String(query.limit ?? 50) });
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/team-usage/${enc(teamId)}?${params.toString()}`);
+  }
+
+  /** The Repositories table (#1433), sorted on the server. */
+  telemetryRepositoryUsage(
+    orgId: string,
+    query: { from: string; to: string; sort: RepositorySort; cursor?: string; limit?: number },
+  ): Promise<RepositoryList> {
+    const params = new URLSearchParams({ from: query.from, to: query.to, sort: query.sort, limit: String(query.limit ?? 50) });
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/repository-usage?${params.toString()}`);
+  }
+
+  /** One repository's page; `repo` is `owner/name`, and `cursor` pages its people. */
+  telemetryRepositoryPage(orgId: string, repo: string, query: { from: string; to: string; cursor?: string; limit?: number }): Promise<RepositoryPage> {
+    const [owner = "", name = ""] = repo.split("/");
+    const params = new URLSearchParams({ from: query.from, to: query.to, limit: String(query.limit ?? 50) });
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/repository-usage/${enc(owner)}/${enc(name)}?${params.toString()}`);
   }
 
   audit(orgId: string, filters: AuditFilters, after?: string): Promise<{ events: AuditEvent[]; next_after: string | null }> {

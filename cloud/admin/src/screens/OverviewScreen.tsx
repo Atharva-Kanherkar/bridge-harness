@@ -631,7 +631,7 @@ export function OverviewScreen({ api, org }: ScreenProps) {
                 board={board}
                 metric={metric}
                 nameOf={nameOf}
-                teamHref={admin ? (id) => `/${org.id}/teams/${id}` : null}
+                teamHref={named ? (id) => `/${org.id}/teams-usage/${encodeURIComponent(id)}` : null}
                 personHref={personHref}
               />
             </>
