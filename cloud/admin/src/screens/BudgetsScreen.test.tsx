@@ -29,6 +29,7 @@ const budget = (id: string, extra: Partial<BudgetStatus> = {}): BudgetStatus => 
   percent: 82,
   forecast_microusd: 70 * USD,
   fired: [50, 80],
+  sent: [],
   days: days([5, 12, 20, 33, 41].map((value) => value * USD)),
   ...extra,
 });
@@ -104,7 +105,7 @@ describe("budgets", () => {
       "Slack hooks.slack.com/…XYZ1Email Ada Lovelace, Ben NgLast alert failed on 2026-12-04: Email is not set up.",
       "EditArchive",
     ]);
-    expect(cells(host, "bud_ada").slice(0, 6)).toEqual(["Ada LovelacePerson", "$50.00", "$41.00$41.00 API keys, $0.00 seats", "82%", "$70.00over budget", "50% sent80% sent100%"]);
+    expect(cells(host, "bud_ada").slice(0, 6)).toEqual(["Ada LovelacePerson", "$50.00", "$41.00$41.00 API keys, $0.00 seats", "82%", "$70.00over budget", "50% reached80% reached100%"]);
     expect(host.querySelector('tr[data-budget="bud_ada"] a')?.getAttribute("href")).toBe("/org_1/people/p_ada");
     expect(host.textContent).toContain("for December 2026");
     expect(host.textContent).not.toMatch(/equivalent value counts/i);
@@ -115,6 +116,18 @@ describe("budgets", () => {
     await choose("Chart", "Ada Lovelace (Person)");
     expect(host.querySelector('svg[role="img"]')?.getAttribute("aria-label")).toContain("$41.00 spent so far of a $50.00 budget");
     expect(host.querySelector("h2")?.textContent).toBe("December 2026: Ada Lovelace");
+  });
+
+  it("says sent only for a threshold a channel took, and reached for the rest", async () => {
+    const delivered = budget("bud_ben", {
+      target_id: "p_ben",
+      target_name: "Ben Ng",
+      channels: [{ channel_id: "ch_cccccccccccc", kind: "webhook", hint: "hooks.example.com/…a9f2" }],
+      fired: [50, 80],
+      sent: [80],
+    });
+    const host = await show(new FakeCloud().on(`GET ${BASE}`, listOf([delivered])));
+    expect(cells(host, "bud_ben")[5]).toBe("50% reached80% sent100%");
   });
 
   it("sets a person budget with email and a webhook, then shows the signing secret once", async () => {

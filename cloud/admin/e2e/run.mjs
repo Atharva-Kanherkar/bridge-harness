@@ -1211,7 +1211,8 @@ async function main() {
 
     // Budgets (#1434): Ada sets a $1 budget on Hana, whose seat already costs more today, with an
     // email alert. The store's alarm runs in wrangler dev a minute later: every threshold fires, the
-    // highest is sent, and with no EMAIL binding the row says email is not set up.
+    // highest is queued, and with no EMAIL binding the row says email is not set up and nothing says
+    // sent. With its channel removed the thresholds still read reached.
     {
       const shot = async (page, name, fullPage = true) => {
         await page.mouse.move(0, 0);
@@ -1266,7 +1267,10 @@ async function main() {
         await visit(page, 'overview', 'Overview');
         await visit(page, 'budgets', 'Budgets');
         const row = await budgetRow(page, 'Hana Okafor').textContent();
-        check(row.includes('100% sent') && row.includes('Email is not set up'), `the row shows the sent threshold and the failure (${row})`);
+        check(
+          row.includes('100% reached') && !row.includes(' sent') && row.includes('Email is not set up'),
+          `a failed email leaves the threshold reached, not sent, beside the failure (${row})`,
+        );
         await axe(page, 'Budgets (light)');
         await shot(page, 'budgets-light.png');
 
@@ -1288,6 +1292,17 @@ async function main() {
         await axe(page, 'edit budget dialog (dark)');
         await shot(page, 'budgets-dialog-dark.png', false);
         await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+
+        // No channel: the fired thresholds still read reached, never sent.
+        const hana = (await apiCall('GET', `/v1/organizations/${orgId}/budgets`, ada)).budgets.find((row) => row.target_id === 'user_e2e_hana');
+        await apiCall('PATCH', `/v1/organizations/${orgId}/budgets/${hana.budget_id}`, ada, { channels: [] });
+        await visit(page, 'overview', 'Overview');
+        await visit(page, 'budgets', 'Budgets');
+        const row = await budgetRow(page, 'Hana Okafor').textContent();
+        check(
+          row.includes('Only here and in Bridge') && row.includes('50% reached') && row.includes('100% reached') && !row.includes(' sent'),
+          `a budget with no channel shows its thresholds reached, not sent (${row})`,
+        );
         await context.close();
       }
     }

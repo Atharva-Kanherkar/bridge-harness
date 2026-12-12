@@ -585,10 +585,12 @@ export function BudgetsScreen({ api, org }: ScreenProps) {
                             <ul aria-label="Thresholds" className="flex flex-wrap gap-1">
                               {budget.thresholds.map((threshold) => {
                                 const fired = budget.fired.includes(threshold);
+                                // "Sent" only once a channel took it: with no channel, or a failing one, it was only reached.
+                                const word = budget.sent.includes(threshold) ? " sent" : fired ? " reached" : "";
                                 return (
                                   <li key={threshold}>
                                     <Badge variant={fired ? (threshold >= 100 ? "error" : "warning") : "muted"} size="sm">
-                                      {threshold}%{fired ? " sent" : ""}
+                                      {threshold}%{word}
                                     </Badge>
                                   </li>
                                 );

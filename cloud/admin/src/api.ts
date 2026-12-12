@@ -657,8 +657,10 @@ export interface BudgetStatus extends Budget {
   spent: BudgetSpend;
   percent: number;
   forecast_microusd: number;
-  /** Thresholds already fired this month. */
+  /** Thresholds reached this month, each recorded once. */
   fired: number[];
+  /** Thresholds with an alert delivered on some channel this month. */
+  sent: number[];
   /** Cumulative billed spend at the end of each day of the month so far. */
   days: { day: string; total_microusd: number }[];
 }
