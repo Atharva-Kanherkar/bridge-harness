@@ -322,6 +322,23 @@ Spikes R1 and R2 (staging, recorded in the PR):
 - R2: after a warm request, `?utm_source=a` and `?utm_source=b` either `HIT`
   or `301`.
 
+Spike outcomes (run on staging on 2026-12-12; they change the design as
+planned):
+
+- R2: a warm `/p/t1` then `?utm_source=a` and `?utm_source=b` were both
+  `MISS`, so the query string splits the cache. The Worker answers a `/p/*`
+  request with a query string with a `301` to the bare path, and a test
+  covers it.
+- R1: cached `/p/` hits did not run the Worker: the cached body kept the
+  miss's timestamp, and invocations did not grow over 80 more requests. Cached
+  hits and `/assets/*` requests still show in the account's Workers request
+  count, and the docs say static assets become billed with Workers Cache on.
+  So the viewer's `/assets/*` files move to `bridge-viewer-<env>`, an
+  assets-only Worker with caching off. It is bound by a zone route
+  `<pages-host>/assets/*`, which was verified to override the pages custom
+  domain, so the files stay on the same origin. Smoke: `/assets/*` is served
+  by `bridge-viewer` with `immutable`.
+
 End to end (staging; two WorkOS accounts; scratch Macs; Playwright with a fresh
 profile):
 
