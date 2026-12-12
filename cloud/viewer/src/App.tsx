@@ -1,0 +1,119 @@
+// The viewer: one shared page, or the reason it does not open.
+
+import { useEffect, useState } from "react";
+import { LockKeyhole } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { routesFor, type Boot, type Refusal } from "./boot";
+import { isBundle, type Bundle } from "./bundle";
+import { Page } from "./Page";
+
+const REFUSALS: Record<Refusal | "missing", { title: string; detail: string }> = {
+  no_access: { title: "You don't have access to this page", detail: "It may have been removed, or it was not shared with you." },
+  policy_off: { title: "Shared pages are off", detail: "Your organization turned off shared pages." },
+  taken_down: { title: "This page was taken down", detail: "It no longer opens for anyone." },
+  unpublished: { title: "This page is not published", detail: "Its owner has not published it yet, or unpublished it." },
+  missing: { title: "Page not found", detail: "Check the link and try again." },
+};
+
+function Notice({ title, detail, children }: { title: string; detail: string; children?: React.ReactNode }) {
+  return (
+    <main className="mx-auto flex min-h-dvh max-w-md flex-col items-center justify-center gap-3 px-6 text-center">
+      <LockKeyhole size={20} aria-hidden="true" className="text-muted-foreground" />
+      <h1 className="text-heading font-semibold">{title}</h1>
+      <p className="text-ui text-muted-foreground">{detail}</p>
+      {children}
+    </main>
+  );
+}
+
+type Asked = "idle" | "sending" | "sent" | "recent" | "failed";
+
+function RequestAccess({ artifactId }: { artifactId: string }) {
+  const [asked, setAsked] = useState<Asked>("idle");
+  const send = async () => {
+    setAsked("sending");
+    try {
+      const response = await fetch(`/api/a/${artifactId}/access-requests`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ role: "viewer" }),
+        credentials: "same-origin",
+      });
+      if (response.status === 409) return window.location.reload();
+      setAsked(response.ok ? "sent" : response.status === 429 ? "recent" : "failed");
+    } catch {
+      setAsked("failed");
+    }
+  };
+  if (asked === "sent") return <p className="text-ui text-muted-foreground">Request sent. You'll get access when the owner approves it.</p>;
+  if (asked === "recent") return <p className="text-ui text-muted-foreground">You asked recently. Wait for the owner to answer.</p>;
+  return (
+    <>
+      <Button onClick={() => void send()} disabled={asked === "sending"}>
+        Request access
+      </Button>
+      {asked === "failed" && <p className="text-ui text-destructive">Couldn't send the request. Try again.</p>}
+    </>
+  );
+}
+
+function Reader({ boot }: { boot: Extract<Boot, { mode: "public" | "private" }> }) {
+  const routes = routesFor(boot, window.location.pathname);
+  const [bundle, setBundle] = useState<Bundle | "failed" | null>(null);
+  useEffect(() => {
+    let current = true;
+    const load = async () => {
+      try {
+        const response = await fetch(routes.bundle, { credentials: "same-origin" });
+        const value: unknown = response.ok ? await response.json() : null;
+        if (current) setBundle(isBundle(value) ? value : "failed");
+      } catch {
+        if (current) setBundle("failed");
+      }
+    };
+    void load();
+    return () => {
+      current = false;
+    };
+  }, [routes.bundle]);
+  if (bundle === "failed") {
+    return (
+      <Notice title="This page didn't load" detail="It may have changed while it was opening.">
+        <Button variant="ghost" onClick={() => window.location.reload()}>
+          Try again
+        </Button>
+      </Notice>
+    );
+  }
+  const older = boot.mode === "private" && boot.version !== boot.currentVersion;
+  return (
+    <div className="mx-auto flex min-h-dvh max-w-3xl flex-col gap-6 px-6 py-10">
+      {older && (
+        <p role="status" className="rounded-lg border border-border px-3 py-2 text-ui text-muted-foreground">
+          You're reading an earlier version.{" "}
+          <a className="text-foreground underline" href={`/a/${boot.artifactId}`}>
+            Open the latest
+          </a>
+        </p>
+      )}
+      {bundle === null ? <p className="text-ui text-muted-foreground">Loading…</p> : <Page bundle={bundle} asset={routes.asset} />}
+      <footer className="mt-auto border-t border-border pt-4 text-meta text-muted-foreground">Shared from Bridge</footer>
+    </div>
+  );
+}
+
+export function App({ boot }: { boot: Boot | null }) {
+  useEffect(() => {
+    if (boot?.mode === "public" || boot?.mode === "private") document.title = boot.title || "Untitled";
+  }, [boot]);
+  if (!boot) return <Notice {...REFUSALS.missing} />;
+  if (boot.mode === "signed_out") {
+    return (
+      <Notice title="Sign in to view this page" detail="This page is shared privately. Sign in with the account it was shared with.">
+        <Button render={<a href={boot.signIn} />}>Sign in</Button>
+      </Notice>
+    );
+  }
+  if (boot.mode === "public" || boot.mode === "private") return <Reader boot={boot} />;
+  return <Notice {...REFUSALS[boot.mode]}>{boot.canRequest && boot.artifactId && <RequestAccess artifactId={boot.artifactId} />}</Notice>;
+}
