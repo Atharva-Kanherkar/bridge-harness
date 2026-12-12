@@ -39,7 +39,7 @@ export function safeNext(raw: string | null): string {
     if (parts.length === 3) return raw;
     if (parts.length === 5 && parts[3] === "v" && CONTENT_HASH.test(parts[4] ?? "")) return raw;
   }
-  if (parts[1] === "invite" && parts.length === 3 && INVITE_TOKEN.test(parts[2] ?? "")) return raw;
+  if (parts[1] === "i" && parts.length === 3 && INVITE_TOKEN.test(parts[2] ?? "")) return raw;
   return "/";
 }
 

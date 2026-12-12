@@ -374,7 +374,7 @@ function acting(env: PagesEnv, session: WebSession): ActingWith {
   };
 }
 
-/** `GET /invite/:token`: sign in if needed, then accept with A3's rules and open the page. */
+/** `GET /i/:token` (the invite link A3 hands out): sign in if needed, then accept with A3's rules and open the page. */
 export async function inviteRoute(request: Request, env: PagesEnv, url: URL, token: string | undefined): Promise<Response> {
   if (!token || !INVITE_TOKEN.test(token)) return page(env, request, url, 404, GENERIC_TITLE, { mode: "no_access", canRequest: false }, () => {});
   const session = await readSession(env, request);

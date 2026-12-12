@@ -22,7 +22,7 @@ function routeName(parts: string[]): string {
   const [head, second, kind] = parts;
   if (head === "p") return kind ? `/p/:token/${word(kind)}` : "/p/:token";
   if (head === "a") return kind ? `/a/:id/${word(kind)}` : "/a/:id";
-  if (head === "invite") return "/invite/:token";
+  if (head === "i") return "/i/:token";
   if (head === "api") return parts[3] ? `/api/:id/${word(parts[3].replace(/-/g, ""))}` : "/api/:id";
   if (head === "auth" || head === "m") return second ? `/${head}/${word(second)}` : `/${head}`;
   return `/${word(head)}`;
@@ -64,7 +64,7 @@ export class PublicPages extends WorkerEntrypoint<PagesEnv> {
     if (url.pathname === "/health") return new Response("ok", { headers: { "cache-control": "no-store", ...SECURITY_HEADERS } });
     if (head === "p") return publicRoute(request, this.env, url, parts.slice(1));
     if (head === "a") return privateRoute(request, this.env, url, parts.slice(1));
-    if (head === "invite" && parts.length === 2) return inviteRoute(request, this.env, url, parts[1]);
+    if (head === "i" && parts.length === 2) return inviteRoute(request, this.env, url, parts[1]);
     return notFound();
   }
 

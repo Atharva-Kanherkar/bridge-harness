@@ -105,7 +105,8 @@ describe("sign-in", () => {
   it("accepts only private pages and invites as the place to go next", () => {
     expect(safeNext("/a/art_ABCDEFGHIJKLMNOPQRSTUVWX")).toBe("/a/art_ABCDEFGHIJKLMNOPQRSTUVWX");
     expect(safeNext(`/a/art_ABCDEFGHIJKLMNOPQRSTUVWX/v/${"a".repeat(64)}`)).toBe(`/a/art_ABCDEFGHIJKLMNOPQRSTUVWX/v/${"a".repeat(64)}`);
-    expect(safeNext(`/invite/ainv_${"A".repeat(43)}`)).toBe(`/invite/ainv_${"A".repeat(43)}`);
+    expect(safeNext(`/i/ainv_${"A".repeat(43)}`)).toBe(`/i/ainv_${"A".repeat(43)}`);
+    expect(safeNext(`/invite/ainv_${"A".repeat(43)}`)).toBe("/");
     for (const bad of ["//evil.example", "https://evil.example/a/x", "/a/../auth/logout", "/a/art_ABCDEFGHIJKLMNOPQRSTUVWX?x=1", "/\\evil.example", "", null, "/p/x"]) {
       expect(safeNext(bad)).toBe("/");
     }
@@ -413,15 +414,15 @@ describe("invites and the viewer API", () => {
     )
       .bind(`ainv_${"0".repeat(20)}${reader.slice(-4)}`, seeded.artifactId, "cy@example.org", await tokenHash(token), seeded.personId, new Date(Date.now() + 86_400_000).toISOString(), new Date().toISOString())
       .run();
-    const signedOut = await get(`/invite/${token}`);
+    const signedOut = await get(`/i/${token}`);
     expect(signedOut.status).toBe(302);
-    expect(signedOut.headers.get("location")).toBe(`/auth/start?next=${encodeURIComponent(`/invite/${token}`)}`);
+    expect(signedOut.headers.get("location")).toBe(`/auth/start?next=${encodeURIComponent(`/i/${token}`)}`);
     const wrongPerson = await seedPerson();
     workosUser(wrongPerson, "someone@example.org");
-    expect((await get(`/invite/${token}`, { headers: { cookie: await sessionFor(wrongPerson) } })).status).toBe(404);
+    expect((await get(`/i/${token}`, { headers: { cookie: await sessionFor(wrongPerson) } })).status).toBe(404);
     vi.restoreAllMocks();
     workosUser(reader, "Cy@example.org");
-    const accepted = await get(`/invite/${token}`, { headers: { cookie: await sessionFor(reader) } });
+    const accepted = await get(`/i/${token}`, { headers: { cookie: await sessionFor(reader) } });
     expect(accepted.status).toBe(303);
     expect(accepted.headers.get("location")).toBe(`/a/${seeded.artifactId}`);
     const row = await env.DB.prepare("SELECT role FROM artifact_grants WHERE artifact_id = ?1 AND principal_id = ?2").bind(seeded.artifactId, reader).first<{ role: string }>();
