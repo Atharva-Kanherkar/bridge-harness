@@ -91,6 +91,10 @@
     },
     {
       "delivery": "transient",
+      "notification": "artifacts/changed"
+    },
+    {
+      "delivery": "transient",
       "notification": "attention/changed"
     },
     {
@@ -112,6 +116,10 @@
     {
       "delivery": "transient",
       "notification": "apps/changed"
+    },
+    {
+      "delivery": "transient",
+      "notification": "sessions/chat_layout_changed"
     },
     {
       "delivery": "transient",

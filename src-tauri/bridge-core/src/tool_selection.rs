@@ -627,6 +627,24 @@ pub fn launch_for(
     Ok(Some(ToolLaunch::from_row(&row).with_opencode_config(target.opencode_config)))
 }
 
+/// [`launch_for`] for a draft: the tool launch its created chat will have,
+/// from the first choice the create will write. A draft is a top-level chat.
+pub fn launch_for_draft(
+    choice: Option<&ChatToolSelection>,
+    account: Option<&str>,
+    target: &LaunchTarget<'_>,
+) -> Result<Option<ToolLaunch>, BridgeError> {
+    if !target.interactive || target.workflow {
+        return Ok(None);
+    }
+    let Some(choice) = choice else { return Ok(None) };
+    let row = ToolSelectionRow::new(1, check(choice)?);
+    if !status(&row, target.harness, account).applies {
+        return Ok(None);
+    }
+    Ok(Some(ToolLaunch::from_row(&row).with_opencode_config(target.opencode_config)))
+}
+
 // --- the choice that a warm runtime applies ---------------------------------------
 
 /// The entry kind that records a changed effective set.

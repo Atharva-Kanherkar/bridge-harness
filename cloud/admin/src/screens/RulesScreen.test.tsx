@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import type { CloudRecord } from "../api";
-import { apiFor, cleanup, click, FakeCloud, ORG, refusal, render } from "../test/harness";
+import { apiFor, cleanup, click, FakeCloud, noReload, ORG, refusal, render } from "../test/harness";
 import { RulesScreen } from "./RulesScreen";
 
 const rule = (id: string, extra: Partial<CloudRecord> = {}, payload: object = {}): CloudRecord => ({
@@ -35,7 +35,7 @@ describe("rules", () => {
       )
       .on("POST /v1/owners/own_org1/records/taste_rule/r1/lock", { record: rule("r1", { locked: true, rev: 2 }) })
       .on("POST /v1/owners/own_org1/records/taste_rule/r2/unlock", refusal(403, "role_required"));
-    const host = await render(<RulesScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    const host = await render(<RulesScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     const rows = [...host.querySelectorAll("li")];
     expect(rows.map((li) => li.querySelector("p")?.textContent)).toEqual(["Rule r1", "Rule r2"]);
     expect(fake.sent.map((sent) => sent.url)).toEqual([

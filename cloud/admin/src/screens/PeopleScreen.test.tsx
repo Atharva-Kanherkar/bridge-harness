@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonRow } from "../api";
-import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, ORG, refusal, render, type } from "../test/harness";
+import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, refusal, render, type } from "../test/harness";
 import { act } from "react";
 import { DIRECTORY_NOTE, MANAGED_NOTE, PeopleScreen } from "./PeopleScreen";
 
@@ -27,6 +27,7 @@ const PEOPLE = [
 function cloud() {
   return new FakeCloud()
     .on("GET /v1/organizations/org_1/people", { people: PEOPLE })
+    .on("GET /v1/organizations/org_1/invitations", { invitations: [] })
     .on("GET /v1/organizations/org_1/teams", {
       teams: [{ id: "t_a", name: "Platform", parent_owner_id: ORG.ownerId, directory_managed: false }],
     });
@@ -38,7 +39,7 @@ afterEach(cleanup);
 
 describe("people", () => {
   it("lists each person with role and teams", async () => {
-    await render(<PeopleScreen api={apiFor(cloud())} org={ORG} selfId="p_self" />);
+    await render(<PeopleScreen api={apiFor(cloud())} org={ORG} selfId="p_self" reload={noReload} />);
     expect(rowOf("Bob").textContent).toContain("Platform (Team admin)");
     expect(rowOf("Ada").textContent).toContain("Owner");
   });
@@ -47,7 +48,7 @@ describe("people", () => {
     const fake = cloud()
       .on("PATCH /v1/owners/own_org1/members/p_bob", { member: { role: "org_admin" } })
       .on("DELETE /v1/owners/own_org1/members/p_bob", { removed: true });
-    await render(<PeopleScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    await render(<PeopleScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     await choose("Role for Bob", "Admin");
     await click([...rowOf("Bob").querySelectorAll("button")].find((b) => b.textContent === "Remove")!);
     await click(inDialog("Remove"));
@@ -58,7 +59,7 @@ describe("people", () => {
   });
 
   it("gives a directory-owned person and the caller no role change or remove, and says why", async () => {
-    await render(<PeopleScreen api={apiFor(cloud())} org={ORG} selfId="p_self" />);
+    await render(<PeopleScreen api={apiFor(cloud())} org={ORG} selfId="p_self" reload={noReload} />);
     for (const name of ["Cy", "Ada"]) {
       expect(rowOf(name).querySelector(`[aria-label="Role for ${name}"]`)).toBeNull();
       expect([...rowOf(name).querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Remove");
@@ -70,8 +71,9 @@ describe("people", () => {
     const fake = new FakeCloud()
       .on("GET /v1/organizations/org_1/people", { people: [...PEOPLE, row("p_dee", "Dee", { managed: true })] })
       .on("GET /v1/organizations/org_1/teams", { teams: [] })
+      .on("GET /v1/organizations/org_1/invitations", { invitations: [] })
       .on("PATCH /v1/owners/own_org1/members/p_dee", { member: { role: "org_admin" } });
-    await render(<PeopleScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    await render(<PeopleScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     expect([...rowOf("Dee").querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Remove");
     expect(rowOf("Dee").textContent).toContain(MANAGED_NOTE);
     await choose("Role for Dee", "Admin");
@@ -81,8 +83,9 @@ describe("people", () => {
   it("offers an org admin no Owner role and leaves an owner's row alone", async () => {
     const fake = new FakeCloud()
       .on("GET /v1/organizations/org_1/people", { people: [row("p_ann", "Ann", { role: "org_owner" }), ...PEOPLE.slice(1)] })
-      .on("GET /v1/organizations/org_1/teams", { teams: [] });
-    await render(<PeopleScreen api={apiFor(fake)} org={{ ...ORG, role: "org_admin" }} selfId="p_self" />);
+      .on("GET /v1/organizations/org_1/teams", { teams: [] })
+      .on("GET /v1/organizations/org_1/invitations", { invitations: [] });
+    await render(<PeopleScreen api={apiFor(fake)} org={{ ...ORG, role: "org_admin" }} selfId="p_self" reload={noReload} />);
     expect(rowOf("Ann").querySelector('[aria-label="Role for Ann"]')).toBeNull();
     expect([...rowOf("Ann").querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Remove");
     const trigger = document.querySelector<HTMLElement>('[aria-label="Role for Bob"]');
@@ -93,7 +96,7 @@ describe("people", () => {
 
   it("invites with the fields chosen and says it was sent", async () => {
     const fake = cloud().on("POST /v1/organizations/org_1/invitations", { invitation: { email: "dee@acme.test" } });
-    await render(<PeopleScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    await render(<PeopleScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     await click(byText("Invite"));
     await type(document.querySelector<HTMLInputElement>("#invite-email")!, "dee@acme.test");
     await choose("Role in the organization", "Admin");
@@ -108,10 +111,49 @@ describe("people", () => {
 
   it("shows a refusal in words on the row", async () => {
     const fake = cloud().on("PATCH /v1/owners/own_org1/members/p_bob", refusal(409, "last_org_owner"));
-    await render(<PeopleScreen api={apiFor(fake)} org={ORG} selfId="p_self" />);
+    await render(<PeopleScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     await choose("Role for Bob", "Owner");
     expect(rowOf("Bob").querySelector('[role="alert"]')?.textContent).toBe(
       "The organization needs an owner. Make someone else an owner first.",
     );
   });
+  it("lists pending invitations and resends one", async () => {
+    const invitations = [
+      { id: "inv_2", email: "eve@acme.test", role: "org_admin", team_owner_id: "t_a", team_name: "Platform", team_role: "team_admin", invited_by: "p_self", created_at: "2026-12-02T10:00:00.000Z" },
+      { id: "inv_1", email: "fay@acme.test", role: "member", team_owner_id: null, team_name: null, team_role: null, invited_by: "p_self", created_at: "2026-12-01T10:00:00.000Z" },
+    ];
+    const fake = cloud()
+      .on("GET /v1/organizations/org_1/invitations", { invitations })
+      .on("POST /v1/organizations/org_1/invitations/inv_1/resend", { invitation: { id: "inv_1", email: "fay@acme.test" } });
+    await render(<PeopleScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
+    const pending = () => [...document.querySelectorAll('[aria-label="Pending invitations"] > li')];
+    expect(pending().map((li) => li.textContent)).toEqual([
+      expect.stringContaining("eve@acme.testAdmin, Platform (Team admin). Sent 2026-12-02"),
+      expect.stringContaining("fay@acme.testMember. Sent 2026-12-01"),
+    ]);
+    await click([...pending()[1]!.querySelectorAll("button")].find((b) => b.textContent === "Resend")!);
+    expect(fake.writes().map((sent) => [sent.method, sent.path])).toEqual([["POST", "/v1/organizations/org_1/invitations/inv_1/resend"]]);
+    expect(pending()[1]!.textContent).toContain("Sent again to fay@acme.test.");
+  });
+
+  it("cancels an invitation after asking, and has no section without any", async () => {
+    let invitations = [
+      { id: "inv_1", email: "fay@acme.test", role: "member", team_owner_id: null, team_name: null, team_role: null, invited_by: "p_self", created_at: "2026-12-01T10:00:00.000Z" },
+    ];
+    const fake = cloud()
+      .on("GET /v1/organizations/org_1/invitations", () => ({ invitations }))
+      .on("DELETE /v1/organizations/org_1/invitations/inv_1", () => {
+        invitations = [];
+        return { revoked: true };
+      });
+    await render(<PeopleScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
+    await click(byText("Cancel"));
+    expect(document.querySelector('[data-slot="dialog-popup"]')?.textContent).toContain("Cancel the invitation to fay@acme.test?");
+    expect(fake.writes()).toHaveLength(0);
+    await click(inDialog("Cancel invitation"));
+    expect(fake.writes().map((sent) => [sent.method, sent.path])).toEqual([["DELETE", "/v1/organizations/org_1/invitations/inv_1"]]);
+    expect(document.querySelector('[aria-label="Pending invitations"]')).toBeNull();
+    expect(document.body.textContent).not.toContain("Pending invitations");
+  });
 });
+

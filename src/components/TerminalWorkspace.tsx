@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import { Columns2, ExternalLink, GripVertical, Keyboard, Maximize2, Minimize2, Plus, RotateCcw, Rows2, Search, TerminalSquare, X } from "lucide-react";
+import { Columns2, ExternalLink, GripVertical, History, Keyboard, Maximize2, MessageSquare, Minimize2, Plus, RotateCcw, Rows2, Search, TerminalSquare, Trash2, X } from "lucide-react";
 import { bridgeApi } from "../api";
+import { useNow } from "../useNow";
 import { friendlyError } from "../errors";
 import { cn } from "../lib/utils";
 import { addTab, appendToLastLeaf, autoSplitDirection, closeLeaves, emptyLayout, insertSplit, leafIds, reorderTab, resizeNode, restoreLayout, type PaneNode, type SplitDirection, type TerminalLayout, type TerminalTab } from "../terminal/layout";
 import type { TerminalRecord } from "../terminal/types";
 import { TERMINAL_SHORTCUTS, terminalChord, terminalCommand, type TerminalCommand } from "../terminal/shortcuts";
+import { TERMINAL_AGENTS, recentlyClosed, resumesConversation, terminalHistoryChanged, terminalTitle, useTerminalHistory } from "../terminal/history";
+import { chatListTime } from "./sidebarChats";
 import { HarnessMark } from "./harnessMarks";
 import { TerminalSurface } from "./TerminalSurface";
 import { Button } from "./ui/button";
@@ -26,9 +29,10 @@ import { useLatest } from "../useLatest";
 
 const PANE_DRAG = "application/x-bridge-terminal-pane";
 const TAB_DRAG = "application/x-bridge-terminal-tab";
-const AGENTS = [{ id: "codex", label: "Codex" }, { id: "claude", label: "Claude Code" }, { id: "opencode", label: "OpenCode" }, { id: "cursor", label: "Cursor" }, { id: "grok", label: "Grok" }];
-/** Records created for an agent carry the raw agent id as their title. */
-const displayTitle = (record: TerminalRecord) => (record.agentId && record.title === record.agentId ? AGENTS.find(a => a.id === record.agentId)?.label : undefined) ?? record.title;
+const AGENTS = TERMINAL_AGENTS;
+/** A renamed terminal keeps its name; agents read as their label; a shell
+ *  reads as its first command. The footer already names the branch. */
+const displayTitle = (record: TerminalRecord) => terminalTitle(record);
 function measuredDirection(element: HTMLElement | undefined): SplitDirection | undefined {
   const rect = element?.getBoundingClientRect();
   if (!rect?.width || !rect.height) return;
@@ -52,6 +56,7 @@ type PaneActions = {
   split: (id: string, direction: SplitDirection) => void;
   close: (id: string) => void;
   restart: (id: string) => void;
+  deleteHistory: (id: string) => void;
   rename: (id: string, title: string) => void;
   maximize: (id: string) => void;
   move: (id: string, target: string, direction: SplitDirection, before: boolean) => void;
@@ -161,7 +166,11 @@ function Pane({ id, actions, chrome }: { id: string; actions: PaneActions; chrom
       </div>
     </>}
     <TerminalSurface record={record} focused={focused} onRecord={actions.onRecord} onSearchHandled={actions.searchHandled} searchRequest={actions.searchRequest?.id === id ? actions.searchRequest.serial : 0} />
-    {record.status !== "running" && <div className="flex shrink-0 items-center gap-2 border-t border-border bg-background px-2 py-1.5 text-caption text-muted-foreground"><span className="flex-1">Process ended{record.exitCode != null ? ` · exit ${record.exitCode}` : ""}. History restored.</span><Button variant="ghost" size="2xs" onClick={() => actions.restart(id)}><RotateCcw />Restart</Button></div>}
+    {record.status !== "running" && <div data-ended-bar className="flex shrink-0 items-center gap-2 border-t border-border bg-background px-2 py-1.5 text-caption text-muted-foreground">
+      <span className="min-w-0 flex-1 truncate">Process ended{record.exitCode != null ? ` · exit ${record.exitCode}` : ""} · history kept</span>
+      <Button variant="ghost" size="2xs" onClick={() => actions.restart(id)}>{resumesConversation(record) ? <><MessageSquare />Resume conversation</> : record.agentId ? <><RotateCcw />Restart</> : <><RotateCcw />Start shell here</>}</Button>
+      <Button variant="ghost" size="2xs" onClick={() => actions.deleteHistory(id)}><Trash2 />Delete history</Button>
+    </div>}
     {drop && <div aria-hidden="true" className={cn("pointer-events-none absolute z-10 rounded border-2 border-ring bg-selection/40", drop === "left" && "inset-y-0 left-0 w-1/2", drop === "right" && "inset-y-0 right-0 w-1/2", drop === "top" && "inset-x-0 top-0 h-1/2", drop === "bottom" && "inset-x-0 bottom-0 h-1/2")} />}
   </section>;
 }
@@ -255,7 +264,18 @@ function StripTab({ tab, label, record, ended, panes, active, single, expanded, 
   </div>;
 }
 
-export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceId: string; branch: string; onError: (message: string) => void }) {
+export type TerminalFocusRequest = { terminalId: string; nonce: number };
+
+export function TerminalWorkspace({ workspaceId, branch, onError, focusRequest, chatTitle, onOpenChat }: {
+  workspaceId: string;
+  branch: string;
+  onError: (message: string) => void;
+  /** Show this terminal: select its tab, or reopen it when it was closed. */
+  focusRequest?: TerminalFocusRequest | null;
+  /** The chat a terminal came from, by id, when it is still around. */
+  chatTitle?: (chatId: string) => string | undefined;
+  onOpenChat?: (chatId: string) => void;
+}) {
   const [state, setState] = useState<WorkspaceState | null>(null);
   const [error, setError] = useState<string>();
   const [retrySave, setRetrySave] = useState(false);
@@ -280,6 +300,17 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
   const alive = useRef(true);
   const dirty = useRef(false);
   const closeMenus = () => { newTabMenu.close(); tabMenu.close(); paneMenu.close(); };
+  // Every terminal the runtime keeps for this workspace, closed ones too:
+  // the Recently closed menu, and titles a shell earned after it opened.
+  const history = useTerminalHistory();
+  const closedTerminals = recentlyClosed(history, workspaceId);
+  const now = useNow(60_000);
+  const fresh = new Map(history.filter(r => r.workspaceId === workspaceId).map(r => [r.terminalId, r]));
+  /** A record with what the runtime learned since this page read it. */
+  const latest = (record: TerminalRecord): TerminalRecord => {
+    const known = fresh.get(record.terminalId);
+    return known && !record.command && known.command ? { ...record, command: known.command } : record;
+  };
   const errorHandler = useCallback((value: unknown, fallback: string) => { if (alive.current) { setError(friendlyError(value, fallback)); setRetrySave(false); } }, []);
   const load = useCallback(async () => {
     try {
@@ -354,6 +385,7 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
         const direction = split?.direction ?? measuredDirection(elements.get(target)) ?? autoSplitDirection(tab.root, target);
         return { records, layout: insertSplit(previous.layout, target, record.terminalId, direction) };
       });
+      terminalHistoryChanged();
     } catch (value) { if (alive.current) onError(friendlyError(value, agentId ? "Couldn't start the agent." : "Couldn't open a terminal.")); }
     finally { if (alive.current) setBusy(false); }
   }
@@ -380,10 +412,59 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
       }
       const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
       if (failure) errorHandler(failure.reason, pending.length > 1 ? "Couldn't close every terminal." : "Couldn't close the terminal.");
+      if (closed.length) terminalHistoryChanged();
     } finally {
       for (const id of pending) closing.current.delete(id);
     }
   }
+  /** Bring a closed terminal back as a tab with its saved output. */
+  async function reopenClosed(id: string) {
+    closeMenus();
+    try {
+      const record = await bridgeApi.reopenTerminal(workspaceId, id);
+      if (!alive.current) return;
+      releaseTerminalFocus();
+      dirty.current = true;
+      setState(s => {
+        const previous = s ?? { layout: emptyLayout(), records: {} };
+        const records = { ...previous.records, [record.terminalId]: record };
+        const owner = previous.layout.tabs.find(t => leafIds(t.root).includes(record.terminalId));
+        if (owner) return { records, layout: { ...previous.layout, activeTabId: owner.id, activeLeafId: record.terminalId, expandedLeafId: null } };
+        return { records, layout: addTab(previous.layout, record.terminalId, displayTitle(record)) };
+      });
+      terminalHistoryChanged();
+    } catch (value) { errorHandler(value, "Couldn't reopen the terminal."); }
+  }
+  /** Forget a terminal for good: its pane leaves and its output is deleted. */
+  async function deleteHistory(id: string) {
+    const record = current.current?.records[id];
+    if (!window.confirm(`Delete the saved output of ${record ? displayTitle(record) : "this terminal"}? This can't be undone.`)) return;
+    try {
+      await bridgeApi.deleteTerminalHistory(workspaceId, id);
+      if (!alive.current) return;
+      releaseTerminalFocus();
+      dirty.current = true;
+      setState(s => {
+        if (!s) return s;
+        const records = { ...s.records };
+        delete records[id];
+        return { records, layout: syncTabTitles(s.layout, closeLeaves(s.layout, [id]), records) };
+      });
+      terminalHistoryChanged();
+    } catch (value) { errorHandler(value, "Couldn't delete the terminal's history."); }
+  }
+  // A terminal named from outside (the sidebar, Archived chats): select its
+  // tab, or reopen it when it was closed. Once per request.
+  const handledFocus = useRef(0);
+  const focusTarget = focusRequest && state ? focusRequest : null;
+  useEffect(() => {
+    if (!focusTarget || handledFocus.current === focusTarget.nonce) return;
+    handledFocus.current = focusTarget.nonce;
+    const owner = current.current?.layout.tabs.find(t => leafIds(t.root).includes(focusTarget.terminalId));
+    if (owner) change(l => ({ ...l, activeTabId: owner.id, activeLeafId: focusTarget.terminalId, expandedLeafId: null }), true);
+    // oxlint-disable-next-line react/set-state-in-effect -- consumes the sidebar's focus request once; reopening closes any open menu before it awaits
+    else void reopenClosed(focusTarget.terminalId);
+  });
   const onRecord = useCallback((record: TerminalRecord) => {
     if (!alive.current) return;
     setState(s => s?.records[record.terminalId] ? { ...s, records: { ...s.records, [record.terminalId]: record } } : s);
@@ -391,7 +472,7 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
   async function restart(id: string) {
     if (busy) return;
     setBusy(true);
-    try { onRecord(await bridgeApi.createTerminal({ workspaceId, terminalId: id, restart: true })); }
+    try { onRecord(await bridgeApi.createTerminal({ workspaceId, terminalId: id, restart: true })); terminalHistoryChanged(); }
     catch (value) { errorHandler(value, "Couldn't restart the terminal."); }
     finally { if (alive.current) setBusy(false); }
   }
@@ -401,6 +482,7 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
       if (!alive.current) return;
       onRecord(updated);
       change(layout => ({ ...layout, tabs: layout.tabs.map(t => leafIds(t.root)[0] === id ? { ...t, title } : t) }));
+      terminalHistoryChanged();
     } catch (value) { errorHandler(value, "Couldn't rename the terminal."); }
   }
   function selectTab(id: string) {
@@ -425,7 +507,7 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
     } catch { /* External drag. */ }
   }
   const layout = state?.layout ?? emptyLayout();
-  const records = state?.records ?? {};
+  const records = Object.fromEntries(Object.entries(state?.records ?? {}).map(([id, record]) => [id, latest(record)]));
   const tab = layout.tabs.find(t => t.id === layout.activeTabId);
   // Persisted tab titles may still carry a raw agent id; label from the live record.
   const tabLabel = (t: TerminalTab) => { const first = records[leafIds(t.root)[0]]; return first && t.title === first.title ? displayTitle(first) : t.title; };
@@ -437,6 +519,7 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
     focus: id => { if (current.current?.layout.activeLeafId !== id) change(l => ({ ...l, activeLeafId: id })); },
     split: (id, direction) => { void launch(undefined, { target: id, direction }); },
     close: id => { void closeTerminals([id]); }, restart: id => { void restart(id); }, rename: (id, title) => { void rename(id, title); },
+    deleteHistory: id => { void deleteHistory(id); },
     maximize: id => change(l => {
       const owner = l.tabs.find(t => leafIds(t.root).includes(id));
       if (!owner || leafIds(owner.root).length < 2) return l.expandedLeafId ? { ...l, expandedLeafId: null } : l;
@@ -457,6 +540,7 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
     closeMenus();
     const active = layout.activeLeafId;
     if (id === "new-tab") { void launch(); return; }
+    if (id === "reopen-closed") { if (closedTerminals[0]) void reopenClosed(closedTerminals[0].terminalId); return; }
     if (!active || !tab) return;
     if (id === "split-right" || id === "split-down") actions.split(active, id === "split-right" ? "horizontal" : "vertical");
     if (id === "close-pane") actions.close(active);
@@ -558,6 +642,13 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
       <MenuSeparator />
       <p className="px-2 pt-1 pb-1.5 text-micro text-muted-foreground">Agent CLIs</p>
       {AGENTS.map(agent => <MenuItem key={agent.id} label={agent.label} leading={<HarnessMark harness={agent.id} size={13} />} onClick={() => { void launch(agent.id); }} />)}
+      {closedTerminals.length > 0 && <>
+        <MenuSeparator />
+        <p className="flex items-center gap-1.5 px-2 pt-1 pb-1.5 text-micro text-muted-foreground"><History size={11} aria-hidden="true" />Recently closed</p>
+        {closedTerminals.map((record, index) => <MenuItem key={record.terminalId} label={displayTitle(record)} leading={<TerminalIcon record={record} />}
+          trailing={index === 0 ? <Kbd>{terminalChord("reopen-closed")}</Kbd> : <span className="text-micro text-muted-foreground">{chatListTime(Date.parse(record.closedAt ?? record.createdAt), now)}</span>}
+          onClick={() => { void reopenClosed(record.terminalId); }} />)}
+      </>}
     </MenuPanel>
     {menuTabValue && <MenuPanel controller={tabMenu} label="Tab actions">
       <MenuItem label="Split right" onClick={() => pick(() => actions.split(tabTarget(menuTabValue), "horizontal"))} />
@@ -577,6 +668,7 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
       {menuPaneRecord.status !== "running" && <MenuItem label="Restart" onClick={() => pick(() => actions.restart(menuPane))} />}
       <MenuSeparator />
       <MenuItem label="Close pane" onClick={() => pick(() => actions.close(menuPane))} />
+      <MenuItem label="Delete history" onClick={() => pick(() => actions.deleteHistory(menuPane))} />
     </MenuPanel>}
     {error && <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2 text-xs text-destructive"><span className="flex-1">{error}</span>{(!state || retrySave) && <Button variant="link" size="inline" onClick={() => { if (state) void saveLayout(workspaceId, state.layout).then(() => setError(undefined)).catch(value => { errorHandler(value, "Couldn't save the terminal layout."); if (alive.current) setRetrySave(true); }); else void load(); }}>Retry</Button>}<Button variant="destructive-ghost" size="icon-2xs" aria-label="Dismiss terminal error" onClick={() => setError(undefined)}><X /></Button></div>}
     {shortcuts && <div className="grid shrink-0 grid-cols-2 gap-x-5 gap-y-1 border-b border-border bg-muted/30 px-4 py-3 text-caption sm:grid-cols-3">{TERMINAL_SHORTCUTS.map(s => <div key={s.id} className="flex justify-between gap-3"><span className="text-muted-foreground">{s.label}</span><kbd className="font-mono">{terminalChord(s.id)}</kbd></div>)}</div>}
@@ -590,6 +682,7 @@ export function TerminalWorkspace({ workspaceId, branch, onError }: { workspaceI
     {focusedRecord && <div data-terminal-footer className="flex h-6 shrink-0 items-center gap-3 border-t border-border bg-background px-3 font-mono text-micro text-muted-foreground">
       <Tip label={focusedRecord.cwd}><span className="min-w-0 flex-1 truncate">{focusedRecord.cwd}</span></Tip>
       {focusedRecord.historyTruncated && <Tip label="Older history was trimmed to the storage budget"><span className="shrink-0">History trimmed</span></Tip>}
+      {focusedRecord.chatId && chatTitle?.(focusedRecord.chatId) && onOpenChat && <Button variant="link" size="inline" className="max-w-56 shrink-0" onClick={() => onOpenChat(focusedRecord.chatId!)}><span className="truncate">from {chatTitle(focusedRecord.chatId)}</span></Button>}
       {branch && <span className="max-w-48 shrink-0 truncate">{branch}</span>}
     </div>}
   </div>;

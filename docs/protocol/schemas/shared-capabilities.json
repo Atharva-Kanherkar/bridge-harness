@@ -31,6 +31,13 @@
             "$ref": "#/definitions/AccountOnlyCapability"
           },
           "type": "array"
+        },
+        "signedInAs": {
+          "description": "The email this account's login was last signed in with, when its CLI recorded one. Says whose login it is, not whether it still works.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -172,6 +179,13 @@
     "sharedHome": {
       "description": "The own login's folder, which holds the shared set.",
       "type": "string"
+    },
+    "signedInAs": {
+      "description": "The email the own login was last signed in with, when its CLI recorded one.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

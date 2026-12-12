@@ -130,6 +130,31 @@
       "code": 3007,
       "name": "unknown_agent",
       "summary": "No built-in integration has that agent id"
+    },
+    {
+      "code": 3100,
+      "name": "artifact_not_available",
+      "summary": "This build or this Bridge Cloud cannot do that with shared pages yet"
+    },
+    {
+      "code": 3101,
+      "name": "artifact_stale",
+      "summary": "The change was based on an older revision of the shared page"
+    },
+    {
+      "code": 3102,
+      "name": "artifact_quota_exceeded",
+      "summary": "A storage or artifact quota for this owner refused the change"
+    },
+    {
+      "code": 3103,
+      "name": "artifact_policy_refused",
+      "summary": "The organization's policy does not allow that for shared pages"
+    },
+    {
+      "code": 3104,
+      "name": "artifact_takedown_active",
+      "summary": "An organization admin took this shared page down"
     }
   ]
 }

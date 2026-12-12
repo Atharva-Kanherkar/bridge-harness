@@ -130,6 +130,38 @@ describe("BridgeSidebar responsive rail", () => {
     expect(html).toContain("bg-success");
   });
 
+  it("marks a chat whose agent left background tasks running after its turn ended", () => {
+    const html = render({
+      chats: [
+        session("bg-one", { status: "ready", backgroundTasks: 1 }),
+        session("bg-many", { status: "ready", backgroundTasks: 3 }),
+        session("idle", { status: "ready" }),
+      ],
+    });
+    // Once on the chat's row in its project, once in the Running group.
+    expect(html.match(/1 task in background/g)).toHaveLength(2);
+    expect(html.match(/3 tasks in background/g)).toHaveLength(2);
+    expect(html).toContain('data-running-row="bg-one"');
+    expect(html).toContain("bg-info");
+    // A chat with nothing left running still reads idle.
+    expect(html).not.toContain('data-running-row="idle"');
+  });
+
+  it("lets a turn in flight, a request and live agents outrank background tasks", () => {
+    const html = render({
+      chats: [
+        session("turning", { status: "working", activeTurnId: "turn-1", backgroundTasks: 2 }),
+        session("asking", { status: "waiting", backgroundTasks: 2 }),
+        session("delegating", { status: "ready", backgroundTasks: 2 }),
+      ],
+      liveAgents: new Map([["delegating", ["w1"]]]),
+    });
+    expect(html).toContain("working");
+    expect(html).toContain("needs you");
+    expect(html).toContain("1 agent working");
+    expect(html).not.toContain("in background");
+  });
+
   it("shows a linked pull request's state on the chat's row, and nothing for chats without one", () => {
     const at = "2026-11-14T00:00:00Z";
     const merged = {

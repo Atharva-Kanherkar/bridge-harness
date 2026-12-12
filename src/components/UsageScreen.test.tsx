@@ -12,6 +12,9 @@ import { formatDayShort, USAGE_LAYOUT_OPTIONS, USAGE_PREFERENCES_KEY, type Usage
 import { clearUsageCacheForTests, UsageScreen } from "./UsageScreen";
 import { chooseOption, openSelect, selectValue } from "@/testing/select";
 
+const openInSystemBrowser = vi.hoisted(() => vi.fn(async (_url: string) => {}));
+vi.mock("../externalLinks", async importOriginal => ({ ...await importOriginal<typeof import("../externalLinks")>(), openInSystemBrowser }));
+
 let container: HTMLDivElement;
 let root: Root;
 const flush = async () => { await act(async () => {}); };
@@ -65,6 +68,8 @@ beforeEach(() => {
   scanSpy = vi.spyOn(bridgeApi, "scanUsageHistory").mockResolvedValue({ durationMs: 1, recordsImported: 0, recordsSkipped: 0, sources: [] });
   vi.spyOn(bridgeApi, "listUsageHistorySources").mockResolvedValue([source]);
   vi.spyOn(bridgeApi, "listUsagePriceOverrides").mockResolvedValue([]);
+  vi.spyOn(bridgeApi, "telemetryStatus").mockResolvedValue({ level: 0, scope: {}, pending: 0 });
+  openInSystemBrowser.mockClear();
 });
 
 afterEach(() => {
@@ -385,6 +390,29 @@ describe("UsageScreen", () => {
     await act(async () => { pending.resolve(old); });
     expect(text()).not.toContain("$999.00");
     expect(text()).toContain("$4.50");
+  });
+});
+
+describe("UsageScreen org usage link", () => {
+  const orgUsage = () => container.querySelector<HTMLButtonElement>('button[aria-label="Org usage"]');
+
+  it("links a managed person to My usage in the console, opened in the browser", async () => {
+    vi.spyOn(bridgeApi, "telemetryStatus").mockResolvedValue({ level: 2, scope: {}, pending: 0, myUsageUrl: "https://console.example/org_1/me" });
+    await mount();
+    expect(orgUsage()).not.toBeNull();
+    click(orgUsage()!);
+    expect(openInSystemBrowser).toHaveBeenCalledWith("https://console.example/org_1/me");
+  });
+
+  it("shows no link when the status carries no My usage address", async () => {
+    await mount();
+    expect(orgUsage()).toBeNull();
+  });
+
+  it("shows no link when the status cannot be read", async () => {
+    vi.spyOn(bridgeApi, "telemetryStatus").mockRejectedValue(new Error("offline"));
+    await mount();
+    expect(orgUsage()).toBeNull();
   });
 });
 

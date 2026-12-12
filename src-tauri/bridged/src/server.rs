@@ -422,11 +422,24 @@ pub(crate) fn handle_connection(
         .expect("event forwarder spawns");
 
     // --- request loop ------------------------------------------------------
+    // Requests run on this thread, so a prewarm it asks for names this
+    // connection as its owner, and the connection's close stops it.
+    let owner = next_connection_owner();
+    bridge_core::chat_prewarm::set_thread_owner(Some(owner.clone()));
     let result = request_loop(core, state, &mut reader, &*writer, &closed);
+    bridge_core::chat_prewarm::set_thread_owner(None);
+    core.chat_prewarm.release_owner(core, &owner);
     closed.store(true, Ordering::SeqCst);
     writer.close();
     let _ = forwarder.join();
     result
+}
+
+/// A name for one connection, unique in this process: the owner of the
+/// prewarms it asks for.
+fn next_connection_owner() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    format!("connection-{}", NEXT.fetch_add(1, Ordering::SeqCst))
 }
 
 /// Enforce handshake-first: the first frame must be a `protocol/handshake`
@@ -591,7 +604,7 @@ const SEND_PATH_METHODS: &[&str] = &[
 /// The state-read methods. Every `state-changed` triggers one, so both are
 /// counted on every call and written as one `latency.rpc_window` row per
 /// minute per method rather than a row per call.
-const STATE_METHODS: &[&str] = &["state/get_state", "state/get_app_state"];
+const STATE_METHODS: &[&str] = &["state/get_state", "state/get_app_state", "state/get_app_state_delta"];
 /// Any other request this slow is counted in its method's window.
 const SLOW_REQUEST: Duration = Duration::from_millis(250);
 const WINDOW: Duration = Duration::from_secs(60);

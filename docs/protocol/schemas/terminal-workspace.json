@@ -11,10 +11,42 @@
             "null"
           ]
         },
+        "agentSessionId": {
+          "default": null,
+          "description": "The agent CLI's own session id, so a restart resumes its conversation.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "chatId": {
+          "default": null,
+          "description": "The chat whose dock or code block started this terminal.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "closedAt": {
+          "default": null,
+          "description": "When the person closed it. A closed terminal keeps its output until they delete it or the history budget trims it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "cols": {
           "format": "uint16",
           "minimum": 0.0,
           "type": "integer"
+        },
+        "command": {
+          "default": null,
+          "description": "The first command typed into a plain shell, for its display title.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "createdAt": {
           "type": "string"
@@ -37,6 +69,14 @@
         "historyTruncated": {
           "default": false,
           "type": "boolean"
+        },
+        "lastActiveAt": {
+          "default": null,
+          "description": "The last output or start, for ordering terminals beside chats.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "rows": {
           "format": "uint16",

@@ -88,6 +88,7 @@ pub fn carry_brief(
     if target_session_id == source_session_id {
         return Ok(false);
     }
+    crate::incognito::refuse_carry(db, source_session_id)?;
     for session_id in [target_session_id, source_session_id] {
         let exists: i64 = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1)",
@@ -135,6 +136,7 @@ pub fn carry_brief_in_transaction(
     source_session_id: &str,
 ) -> Result<bool, BridgeError> {
     if target_session_id == source_session_id { return Ok(false); }
+    crate::incognito::refuse_carry(transaction, source_session_id)?;
     for session_id in [target_session_id, source_session_id] {
         let exists: i64 = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1)", params![session_id], |row| row.get(0),

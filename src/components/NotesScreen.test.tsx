@@ -674,17 +674,21 @@ describe("streaming passes", () => {
   });
 
   it("shows the tasks Turn into tasks is writing as drafts until it settles", async () => {
-    setMockNotesPassDelay(300);
+    // The pass streams at 1/3 and 2/3 of its length and settles at the end.
+    // Poll inside that window rather than sample one instant of it: a loaded
+    // runner can stall a timer past a narrow window.
+    setMockNotesPassDelay(1500);
     await render();
     await openNote(ONBOARDING);
     await click(button("Turn into tasks"));
     await click(button("Turn into tasks", host.querySelector("[aria-label='Turn into tasks options']")!));
-    await settle(250);
-    const drafts = [...host.querySelectorAll("section[aria-label='Tasks'] li[data-draft]")].map(item => item.getAttribute("aria-label"));
+    const draftLabels = () => [...host.querySelectorAll("section[aria-label='Tasks'] li[data-draft]")].map(item => item.getAttribute("aria-label"));
+    for (let round = 0; round < 60 && draftLabels().length === 0; round++) await settle(25);
+    const drafts = draftLabels();
     expect(drafts.length).toBeGreaterThan(0);
     expect(drafts[0]).toContain("need to fix the onbaording flow");
     expect(host.querySelector("section[aria-label='Tasks'] [role='status'][aria-label='Finding tasks']")).not.toBeNull();
-    await settle(300);
+    for (let round = 0; round < 80 && host.querySelectorAll("li[data-draft]").length > 0; round++) await settle(25);
     expect(host.querySelectorAll("li[data-draft]")).toHaveLength(0);
     expect(host.querySelector("section[aria-label='Tasks']")?.textContent).toContain("add a skip button");
   });

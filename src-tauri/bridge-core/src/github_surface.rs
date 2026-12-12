@@ -428,6 +428,10 @@ pub struct MergeStrategies {
 pub struct MergeConfig {
     pub strategies: MergeStrategies,
     pub default_strategy: MergeStrategy,
+    /// The viewer administers the repository, so `gh pr merge --admin` may
+    /// bypass its branch rules. "May": protection that also binds admins
+    /// still refuses, and that refusal surfaces verbatim.
+    pub viewer_can_bypass: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -519,6 +523,9 @@ pub enum GithubAction {
         body: Option<String>,
         #[serde(rename = "deleteBranch")]
         delete_branch: Option<bool>,
+        /// Merge with administrator rights, bypassing branch rules (`--admin`).
+        #[serde(default)]
+        admin: Option<bool>,
     },
     Review {
         number: u64,
@@ -1947,6 +1954,7 @@ impl GithubSurface {
         Ok(MergeConfig {
             strategies,
             default_strategy,
+            viewer_can_bypass: raw.permissions.is_some_and(|permissions| permissions.admin),
         })
     }
 
@@ -2197,6 +2205,7 @@ impl GithubSurface {
                 subject,
                 body,
                 delete_branch,
+                admin,
             } => {
                 // Optional commit text rides `--subject`/`--body`; the branch
                 // cleanup rides `--delete-branch` (issue #1028 slice 5).
@@ -2219,8 +2228,19 @@ impl GithubSurface {
                 if *delete_branch == Some(true) {
                     args.push("--delete-branch".into());
                 }
+                let admin = *admin == Some(true);
+                if admin {
+                    args.push("--admin".into());
+                }
                 self.run_gh(workspace, "pr merge", &args, false)?;
-                Ok(format!("Merge requested for PR #{number} ({}).", strategy_label(*strategy)))
+                if admin {
+                    Ok(format!(
+                        "Merge requested for PR #{number} ({}), bypassing branch rules.",
+                        strategy_label(*strategy)
+                    ))
+                } else {
+                    Ok(format!("Merge requested for PR #{number} ({}).", strategy_label(*strategy)))
+                }
             }
             GithubAction::Review {
                 number,
@@ -3171,6 +3191,15 @@ struct RawRepositorySettings {
     allow_squash_merge: bool,
     #[serde(default)]
     allow_rebase_merge: bool,
+    /// Present only for an authenticated viewer.
+    #[serde(default)]
+    permissions: Option<RawRepositoryPermissions>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawRepositoryPermissions {
+    #[serde(default)]
+    admin: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -5012,7 +5041,7 @@ mod tests {
         let complete_old_read = defer_resolution_completion(&surface, repository.path());
         git(repository.path(), &["remote", "set-url", "origin", "https://github.com/fixture/other.git"]);
 
-        surface.act(repository.path(), &GithubAction::Merge { number: 103, strategy: MergeStrategy::Squash, subject: None, body: None, delete_branch: None }).unwrap();
+        surface.act(repository.path(), &GithubAction::Merge { number: 103, strategy: MergeStrategy::Squash, subject: None, body: None, delete_branch: None, admin: None }).unwrap();
         complete_old_read();
         assert_eq!(surface.resolve_repository(repository.path()).unwrap(), expected("fixture", "other"));
         assert!(invocations(&fake).contains("pr merge 103 --repo fixture/other --squash"));
@@ -5069,7 +5098,7 @@ mod tests {
             let message = surface
                 .act(
                     repository.path(),
-                    &GithubAction::Merge { number: 103, strategy, subject: None, body: None, delete_branch: None },
+                    &GithubAction::Merge { number: 103, strategy, subject: None, body: None, delete_branch: None, admin: None },
                 )
                 .unwrap();
             assert!(message.contains("Merge requested for PR #103"));
@@ -5096,6 +5125,7 @@ mod tests {
                     subject: None,
                     body: None,
                     delete_branch: None,
+                    admin: None,
                 },
             )
             .unwrap_err();
@@ -5111,6 +5141,78 @@ mod tests {
         }
         // The refusal is never retried: exactly one merge attempt was spawned.
         assert_eq!(invocation_count(&fake, "pr merge"), 1);
+    }
+
+    fn merge_action(admin: Option<bool>) -> GithubAction {
+        GithubAction::Merge {
+            number: 103,
+            strategy: MergeStrategy::Squash,
+            subject: None,
+            body: None,
+            delete_branch: None,
+            admin,
+        }
+    }
+
+    #[test]
+    fn merge_with_admin_sends_the_admin_flag() {
+        let repository = repository_with_origin();
+        let fake = fake_gh(true, None);
+        let surface = GithubSurface::discover_on_path(fake.path());
+        let message = surface.act(repository.path(), &merge_action(Some(true))).unwrap();
+        assert_eq!(message, "Merge requested for PR #103 (squash), bypassing branch rules.");
+        assert!(invocations(&fake).contains("pr merge 103 --repo fixture/project --squash --admin"));
+    }
+
+    #[test]
+    fn merge_without_admin_omits_the_admin_flag() {
+        let repository = repository_with_origin();
+        let fake = fake_gh(true, None);
+        let surface = GithubSurface::discover_on_path(fake.path());
+        for admin in [None, Some(false)] {
+            let message = surface.act(repository.path(), &merge_action(admin)).unwrap();
+            assert_eq!(message, "Merge requested for PR #103 (squash).");
+        }
+        let log = invocations(&fake);
+        assert_eq!(invocation_count(&fake, "pr merge"), 2);
+        assert!(!log.contains("--admin"), "{log}");
+    }
+
+    #[test]
+    fn merge_config_reports_whether_the_viewer_can_bypass() {
+        let repository = repository_with_origin();
+        let fake = fake_gh(true, None);
+        let surface = GithubSurface::discover_on_path(fake.path());
+        assert!(surface.merge_config(repository.path()).unwrap().viewer_can_bypass);
+
+        let fake = fake_gh(true, None);
+        fs::write(fake.path().join("no-admin"), "").unwrap();
+        let surface = GithubSurface::discover_on_path(fake.path());
+        let config = surface.merge_config(repository.path()).unwrap();
+        assert!(!config.viewer_can_bypass);
+        // The strategies still come from the same read.
+        assert_eq!(config.default_strategy, MergeStrategy::Squash);
+    }
+
+    #[test]
+    fn merge_config_without_a_permissions_object_cannot_bypass() {
+        let raw: RawRepositorySettings =
+            serde_json::from_str(r#"{"allow_merge_commit":true,"allow_squash_merge":true,"allow_rebase_merge":false}"#).unwrap();
+        assert!(raw.permissions.is_none());
+    }
+
+    #[test]
+    fn admin_merge_succeeds_where_a_plain_merge_is_blocked() {
+        let repository = repository_with_origin();
+        let fake = fake_gh(true, None);
+        fs::write(fake.path().join("pr-merge-blocked"), "").unwrap();
+        let surface = GithubSurface::discover_on_path(fake.path());
+        assert!(matches!(
+            surface.act(repository.path(), &merge_action(None)),
+            Err(GithubSurfaceError::CommandFailed { .. })
+        ));
+        surface.act(repository.path(), &merge_action(Some(true))).unwrap();
+        assert_eq!(invocation_count(&fake, "pr merge"), 2);
     }
 
     #[test]

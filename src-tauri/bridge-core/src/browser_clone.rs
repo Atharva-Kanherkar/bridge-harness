@@ -1614,8 +1614,7 @@ while (defined(my $raw = <$in>)) {
 
     fn fake_browser(dir: &Path, mode: &str) -> PathBuf {
         let path = dir.join("fake-browser");
-        fs::write(&path, FAKE_BROWSER.replace("__MODE__", mode)).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_executable(&path, FAKE_BROWSER.replace("__MODE__", mode)).unwrap();
         path
     }
 

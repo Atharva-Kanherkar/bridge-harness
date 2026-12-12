@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 import { PassPicker, PopoverAction, StartPicker, type StartChoice } from "./NotePickers";
 import { NoteHistoryDialog } from "./NoteHistoryDialog";
+import { PublishPanel } from "./PublishPanel";
 import { NoteTasks } from "./NoteTasks";
 import { MenuDivider, Option, OptionList, Pill, Popover, StatusGlyph, useAutoGrow } from "./NotesUi";
 import { NoteEditor, type NoteEditorHandle } from "./editor/NoteEditor";
@@ -206,6 +207,7 @@ export function NotePageView(props: NotePageViewProps) {
       </nav>
       <span role="status" aria-label="Save status" className="shrink-0 px-2 text-meta text-muted-foreground">{draft.status === "saved" ? editedLabel(note.updatedAt) : STATUS_COPY[draft.status]}</span>
       {onToggleChat && <Pill aria-pressed={!!chatOpen} active={!!chatOpen} onClick={onToggleChat}>Ask AI</Pill>}
+      {!page.database && <PublishPanel pageId={note.id} flush={flush} onChanged={onChanged} />}
       <MoreMenu
         note={note}
         taskCount={page.tasks.length}

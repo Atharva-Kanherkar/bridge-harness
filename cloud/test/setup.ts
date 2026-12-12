@@ -28,6 +28,12 @@ const KEYS = new Set(["event", "method", "route", "status", "code", "error", "ms
 afterAll(() => {
   for (const line of captured) {
     const parsed = JSON.parse(line) as Record<string, unknown>;
+    // A room's own line carries a constant code and a count, nothing else.
+    if (parsed.event === "page_room") {
+      expect(Object.keys(parsed).toSorted(), line).toEqual(["code", "event", "failures"]);
+      expect(parsed.code, line).toMatch(/^[a-z_]+$/);
+      continue;
+    }
     expect(Object.keys(parsed).every((key) => KEYS.has(key)), line).toBe(true);
     expect(parsed.event, line).toBe("request");
     expect(METHODS.has(String(parsed.method)), line).toBe(true);

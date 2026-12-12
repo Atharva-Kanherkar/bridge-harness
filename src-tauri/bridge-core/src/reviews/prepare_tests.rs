@@ -930,12 +930,11 @@ fn a_sweep_during_checkout_creation_keeps_the_new_checkout() {
     let paused = fixture.root.join("paused");
     let resume = fixture.root.join("resume");
     let hook = fixture.local.join(".git/hooks/post-checkout");
-    std::fs::write(
+    crate::test_exec::write_executable(
         &hook,
         format!("#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.02; done\n", paused.display(), resume.display()),
     )
     .unwrap();
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 
     let job = claimed(&fixture, 7, &fixture.head);
     let preparing = {

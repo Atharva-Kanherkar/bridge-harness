@@ -5,6 +5,8 @@ import {
   newAuditId,
   newOwnerId,
   type AuditActor,
+  bumpAuthzEpoch,
+  bumpMembersAuthzEpoch,
 } from "./directory";
 import type { Env } from "./env";
 import { HttpError } from "./http";
@@ -278,6 +280,8 @@ async function planOffboard(
            SELECT id FROM owners WHERE org_id = ?2 AND kind IN ('org', 'team'))`,
       )
       .bind(personId, org.id),
+    // Offboarding always narrows: tickets and sockets minted before it end.
+    db.prepare("UPDATE persons SET authz_epoch = authz_epoch + 1 WHERE id = ?1").bind(personId),
   ];
   if (managed) {
     statements.push(
@@ -306,6 +310,7 @@ async function planOffboard(
           )
           .bind(newAuditId(), org.id, ownerId, personId, now),
         db.prepare("UPDATE owners SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL").bind(ownerId, now),
+        bumpMembersAuthzEpoch(db, ownerId),
         db.prepare("DELETE FROM memberships WHERE owner_id = ?1").bind(ownerId),
       );
     }
@@ -448,6 +453,7 @@ async function planGroup(env: Env, event: WorkosEvent, now: string): Promise<Eve
       orgId: org.id,
       statements: [
         env.DB.prepare("UPDATE owners SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL").bind(team.id, now),
+        bumpMembersAuthzEpoch(env.DB, team.id),
         env.DB.prepare("DELETE FROM memberships WHERE owner_id = ?1").bind(team.id),
         env.DB.prepare(
           `INSERT INTO audit_events
@@ -521,6 +527,7 @@ async function planGroupUser(env: Env, event: WorkosEvent, now: string): Promise
         env.DB.prepare(
           "DELETE FROM memberships WHERE owner_id = ?1 AND person_id = ?2 AND source = 'directory'",
         ).bind(team.id, personId),
+        bumpAuthzEpoch(env.DB, personId),
         auditStatement(
           env.DB,
           { action: "membership.remove", targetId: team.id, detail: { person_id: personId, source: "directory" } },

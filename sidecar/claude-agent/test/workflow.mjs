@@ -328,6 +328,12 @@ test("an ephemeral briefing writes no transcript; nothing else changes", () => {
   assert.equal(buildOptions({ writeMode: "Isolated", ephemeral: true }).persistSession, undefined, "a chat is never ephemeral");
 });
 
+test("an incognito chat writes no transcript; an ordinary chat still does", () => {
+  assert.equal(buildOptions({ writeMode: "Shared", incognito: true }).persistSession, false);
+  assert.equal(buildOptions({ writeMode: "Shared", incognito: false }).persistSession, undefined);
+  assert.equal(buildOptions({ writeMode: "Shared", incognito: "yes" }).persistSession, undefined, "only a real true counts");
+});
+
 /** Spawn the real sidecar over the fake SDK; return its frames once a result arrives. */
 async function runSidecar(config, env = {}) {
   const here = fileURLToPath(new URL(".", import.meta.url));

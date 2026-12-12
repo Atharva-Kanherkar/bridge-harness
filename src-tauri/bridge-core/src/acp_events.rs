@@ -416,6 +416,15 @@ pub fn permission_request_event(
     event
 }
 
+/// The kind of tool an ACP permission request is for (`read`, `search`,
+/// `edit`, `execute`, ...), as the agent labels its own tool. `None` for a
+/// request that did not come from an ACP agent, or one without a kind.
+pub fn permission_tool_kind(event: &NormalizedEvent) -> Option<&str> {
+    let acp = event.kind == "permission.requested"
+        && event.data.get("requestMethod").and_then(Value::as_str) == Some(ACP_PERMISSION_REQUEST_METHOD);
+    acp.then(|| event.data.pointer("/toolCall/kind").and_then(Value::as_str)).flatten()
+}
+
 /// A permission Bridge answered, so a caller can retire the pending row it
 /// raised — including the ones a cancel answered on its behalf.
 pub fn approval_settled_event(request_id: u64, outcome: &str) -> NormalizedEvent {
@@ -1059,6 +1068,22 @@ mod tests {
                 .and_then(Value::as_u64),
             Some(200_000)
         );
+    }
+
+    #[test]
+    fn a_permission_request_names_the_tool_kind_it_is_for() {
+        let options = || vec![PermissionOption::new("no", "Reject", PermissionOptionKind::RejectOnce)];
+        let asked = |fields: ToolCallUpdateFields| {
+            permission_request_event(1, &RequestPermissionRequest::new("s", ToolCallUpdate::new("c", fields), options()))
+        };
+        assert_eq!(permission_tool_kind(&asked(ToolCallUpdateFields::new().kind(ToolKind::Read))), Some("read"));
+        assert_eq!(permission_tool_kind(&asked(ToolCallUpdateFields::new().kind(ToolKind::Search))), Some("search"));
+        assert_eq!(permission_tool_kind(&asked(ToolCallUpdateFields::new().kind(ToolKind::Execute))), Some("execute"));
+        assert_eq!(permission_tool_kind(&asked(ToolCallUpdateFields::new().title("no kind"))), None);
+        // A request from any other harness has no ACP kind, whatever its data.
+        let mut other = NormalizedEvent::new("permission.requested");
+        other.data = json!({"requestMethod": "item/commandExecution/requestApproval", "toolCall": {"kind": "read"}});
+        assert_eq!(permission_tool_kind(&other), None);
     }
 
     #[test]

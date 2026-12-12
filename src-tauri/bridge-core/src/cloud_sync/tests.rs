@@ -40,6 +40,18 @@ fn config_prefers_the_run_time_value_and_defaults_to_staging_only_in_debug() {
 }
 
 #[test]
+fn the_console_is_the_override_or_the_known_api_s_own() {
+    let console = |api: &str, env: Option<&str>| Config::parse(api).unwrap().console_from(env);
+    assert_eq!(console("https://bridge-cloud.agentclash.dev", None), Some("https://bridge-admin.agentclash.dev".into()));
+    assert_eq!(console("https://bridge-cloud-staging.agentclash.dev", None), Some("https://bridge-admin-staging.agentclash.dev".into()));
+    assert_eq!(console("https://cloud.example", None), None, "an unknown API has no known console");
+    assert_eq!(console("https://cloud.example", Some("https://admin.example/")), Some("https://admin.example".into()));
+    assert_eq!(console("https://bridge-cloud.agentclash.dev", Some("  ")), Some("https://bridge-admin.agentclash.dev".into()));
+    assert_eq!(console("https://bridge-cloud.agentclash.dev", Some("http://admin.example")), None, "a bad override is no console");
+    assert_eq!(console("https://bridge-cloud.agentclash.dev", Some("https://admin.example/me?x=1")), None);
+}
+
+#[test]
 fn migration_114_creates_the_sync_tables_with_no_token_columns() {
     let db = db();
     let columns = |table: &str| -> Vec<String> {
@@ -412,8 +424,12 @@ fn synced(outcome: Result<Outcome, PassError>) {
     assert!(matches!(outcome, Ok(Outcome::Synced { .. })), "{outcome:?}");
 }
 
+fn held(outcome: Result<Outcome, PassError>) {
+    assert!(matches!(outcome, Ok(Outcome::Held { .. })), "{outcome:?}");
+}
+
 #[test]
-fn zero_requests_when_signed_out_without_an_address_or_with_everything_off() {
+fn zero_requests_when_signed_out_or_without_an_address_and_one_a_day_with_everything_off() {
     let cloud = cloud_with(&[("ana", "tok_ana")]);
     let no_address = Install::new(Some("ana"), "tok_ana");
     no_address.put("a", json!({ "v": 1 }));
@@ -423,13 +439,49 @@ fn zero_requests_when_signed_out_without_an_address_or_with_everything_off() {
     signed_out.put("a", json!({ "v": 1 }));
     assert_eq!(signed_out.sync(&cloud), Ok(Outcome::Idle(Idle::SignedOut)));
 
+    assert_eq!(cloud.request_count(), 0, "not one request to Bridge Cloud");
+
+    // Everything off: one /v1/me a day finds an organization that manages
+    // the person through its directory (#1427), and nothing else is asked.
     let all_off = Install::new(None, "tok_ana");
     all_off.sign_in("ana");
     all_off.put("a", json!({ "v": 1 }));
     assert_eq!(all_off.sync(&cloud), Ok(Outcome::Idle(Idle::NothingOn)));
-
-    assert_eq!(cloud.request_count(), 0, "not one request to Bridge Cloud");
+    assert_eq!(cloud.request_count(), 1);
+    assert_eq!(cloud.requests_matching("/v1/me"), 1);
+    assert_eq!(all_off.sync(&cloud), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(cloud.request_count(), 1, "not again the same day");
     assert_eq!(all_off.auth.refreshes.load(Ordering::SeqCst), 0, "not even a token refresh");
+}
+
+#[test]
+fn the_daily_management_check_counts_wall_clock_time_and_sync_now_or_a_new_sign_in_asks_at_once() {
+    let cloud = cloud_with(&[("ana", "tok_ana")]);
+    let mac = Install::new(None, "tok_ana");
+    mac.sign_in("ana");
+    let me = || cloud.requests_matching("/v1/me");
+    let at = chrono::Utc::now();
+    let hours = |hours: i64| at + chrono::Duration::hours(hours);
+    assert_eq!(mac.sync_at(Some(&cloud), at), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(me(), 1);
+    // A Mac asleep most of the day still counts the hours it slept.
+    assert_eq!(mac.sync_at(Some(&cloud), hours(23)), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(me(), 1);
+    assert_eq!(mac.sync_at(Some(&cloud), hours(24)), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(me(), 2, "a day later by the wall clock");
+    // Sync now asks within the day.
+    run_now(&mac.core).unwrap();
+    assert_eq!(mac.sync_at(Some(&cloud), hours(25)), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(me(), 3);
+    assert_eq!(mac.sync_at(Some(&cloud), hours(26)), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(me(), 3, "only that once");
+    // So does signing in again.
+    mac.core.db.lock().unwrap().execute("UPDATE bridge_account SET signed_in_at = ?1", [store::stamp(hours(27))]).unwrap();
+    assert_eq!(mac.sync_at(Some(&cloud), hours(27) + chrono::Duration::seconds(5)), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(me(), 4);
+    // A clock set back asks rather than waiting for a day that already went.
+    assert_eq!(mac.sync_at(Some(&cloud), hours(2)), Ok(Outcome::Idle(Idle::NothingOn)));
+    assert_eq!(me(), 5);
 }
 
 #[test]
@@ -1018,6 +1070,20 @@ fn listing_devices_marks_this_mac_and_leaves_out_revoked_ones() {
     assert_eq!(listed.devices[1].platform, "macos");
     assert_eq!(listed.devices[1].last_seen_at.as_deref(), Some("2026-11-28T00:00:00.000Z"));
     assert_eq!(listed.devices[3].last_seen_at, None);
+}
+
+#[test]
+fn a_mac_that_never_synced_registers_itself_to_open_a_shared_page() {
+    let cloud = cloud_with(&[("ana", "tok_mac1")]);
+    let mac = Install::new(Some("ana"), "tok_mac1");
+    let params = bridge_protocol::messages::GetArtifactParams { artifact_id: "art_0123456789abcdefABCDEFgh".into() };
+    let artifact = super::artifacts::get_with(&mac.core, &cloud.config, &mac.auth, &params).unwrap();
+    assert_eq!(artifact.viewer_role, bridge_protocol::messages::ArtifactRole::Viewer);
+    assert_eq!(cloud.requests_matching("POST /v1/devices"), 1);
+    assert_eq!(cloud.requests_matching("GET /v1/artifacts/"), 2, "refused once, then read");
+    super::artifacts::get_with(&mac.core, &cloud.config, &mac.auth, &params).unwrap();
+    assert_eq!(cloud.requests_matching("POST /v1/devices"), 1, "registered once");
+    assert_eq!(cloud.requests_matching("GET /v1/artifacts/"), 3);
 }
 
 #[test]

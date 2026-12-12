@@ -731,7 +731,6 @@ pub(crate) mod tests {
     // A real Git checkout plus a deterministic gh process. The marker lets a
     // successful brief read coexist with a transient checks-only outage.
     pub(crate) fn fixture() -> (tempfile::TempDir, Arc<BridgeCore>, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let scratch = tempfile::tempdir().unwrap();
         let repo = scratch.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
@@ -746,7 +745,7 @@ pub(crate) mod tests {
         std::fs::write(scratch.path().join("brief.json"), brief.to_string()).unwrap();
         std::fs::write(scratch.path().join("checks.json"), r#"[{"name":"test","state":"SUCCESS","bucket":"pass","link":"","workflow":"CI"}]"#).unwrap();
         let binary = scratch.path().join("gh");
-        std::fs::write(&binary, r#"#!/bin/sh
+        crate::test_exec::write_executable(&binary, r#"#!/bin/sh
 root=$(dirname "$0")
 case "$1 $2" in
   "auth status") exit 0 ;;
@@ -757,7 +756,6 @@ case "$1 $2" in
   *) exit 1 ;;
 esac
 "#).unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut core = BridgeCore::for_tests(scratch.path());
         core.github_surface = crate::github_surface::GithubSurface::discover_on_path(scratch.path());
         {

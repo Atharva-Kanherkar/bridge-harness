@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   Ban,
   Check,
+  ShieldAlert,
   ChevronDown,
   CircleCheck,
   CircleDashed,
@@ -51,8 +52,12 @@ export type MergeState = {
   strategy: MergeStrategy;
   subject: string;
   deleteBranch: boolean;
+  /** Merge with admin rights, bypassing branch rules. Unchecked on every open. */
+  admin: boolean;
   /** The refusal reason, verbatim from `gh`. */
   message?: string;
+  /** GitHub refused the last attempt for its branch rules, which an admin may bypass. */
+  refusedByRules?: boolean;
   /** The landing choreography plays once, on a real `executed: true`. */
   celebrate: boolean;
   /** False when the PR was already merged on load: the strategy is unknown. */
@@ -67,9 +72,11 @@ export type MergeEvent =
   | { type: "collapse" }
   | { type: "subject"; subject: string }
   | { type: "deleteBranch"; value: boolean }
-  | { type: "merging" }
+  | { type: "admin"; value: boolean }
+  /** `admin` is what the write actually carries, so the receipt never claims a bypass that was not sent. */
+  | { type: "merging"; admin?: boolean }
   | { type: "succeed" }
-  | { type: "fail"; message: string };
+  | { type: "fail"; message: string; refusedByRules?: boolean };
 
 /** Collapsed regions leave the tab order too, not just the pointer. */
 const inertWhen = (shut: boolean) => (shut ? ({ inert: "" } as Record<string, string>) : {});
@@ -91,39 +98,75 @@ export function mergeReducer(state: MergeState, event: MergeEvent): MergeState {
       return { ...state, strategy: event.strategy };
     case "open":
       return state.phase === "idle"
-        ? { ...state, phase: "confirming", subject: event.subject, message: undefined }
+        ? { ...state, phase: "confirming", subject: event.subject, message: undefined, admin: false, refusedByRules: false }
         : state;
     case "pick":
       // A merge in flight or done is not reopened by a stale menu.
       if (state.phase === "merging" || state.phase === "merged") return state;
-      return { ...state, phase: "confirming", strategy: event.strategy, subject: event.subject, message: undefined };
+      // Opening from idle starts unchecked; switching strategy in the open
+      // confirm keeps what the person already chose.
+      return {
+        ...state,
+        phase: "confirming",
+        strategy: event.strategy,
+        subject: event.subject,
+        message: undefined,
+        ...(state.phase === "idle" ? { admin: false, refusedByRules: false } : {}),
+      };
     case "collapse":
-      return state.phase === "merging" ? state : { ...state, phase: "idle", message: undefined, celebrate: false };
+      return state.phase === "merging" ? state : { ...state, phase: "idle", message: undefined, celebrate: false, admin: false, refusedByRules: false };
     case "subject":
       return { ...state, subject: event.subject };
     case "deleteBranch":
       return { ...state, deleteBranch: event.value };
+    case "admin":
+      return state.phase === "merging" || state.phase === "merged" ? state : { ...state, admin: event.value };
     case "merging":
-      return { ...state, phase: "merging", message: undefined };
+      return { ...state, phase: "merging", message: undefined, admin: event.admin ?? state.admin };
     case "succeed":
       return { ...state, phase: "merged", celebrate: true, message: undefined };
     case "fail":
-      return { ...state, phase: "failed", message: event.message, celebrate: false };
+      return { ...state, phase: "failed", message: event.message, celebrate: false, refusedByRules: event.refusedByRules ?? false };
   }
 }
 
 /** A detail that already reports merged renders the receipt, never a replay. */
 export function initialMergeState(summary?: PullRequestSummary): MergeState {
   if (summary?.state === "merged") {
-    return { phase: "merged", strategy: "squash", subject: "", deleteBranch: false, celebrate: false, strategyKnown: false };
+    return { phase: "merged", strategy: "squash", subject: "", deleteBranch: false, admin: false, celebrate: false, strategyKnown: false };
   }
-  return { phase: "idle", strategy: "squash", subject: "", deleteBranch: false, celebrate: false };
+  return { phase: "idle", strategy: "squash", subject: "", deleteBranch: false, admin: false, celebrate: false };
+}
+
+/** A `gh pr merge` refusal that came from the repository's branch rules
+ *  (protection, required reviews or checks, rulesets, the merge queue), the
+ *  kind an admin merge may bypass. Conflicts and auth failures are not. */
+export function refusedByBranchRules(message: string): boolean {
+  return /branch protection|protected branch|base branch policy|required status check|approving review|review is required|repository rule|rule violation|merge queue|--admin/i.test(message);
+}
+
+/** GitHub merge states where nothing stands in the way. */
+const CLEAR_MERGE_STATES = new Set(["CLEAN", "HAS_HOOKS", "UNSTABLE"]);
+
+/** Whether the confirm step offers the admin bypass: the viewer administers
+ *  the repository and the branch rules hold this pull request back (or just
+ *  refused it). Bypass never fixes a draft or a conflict, so neither offers it. */
+export function mayBypassRules(summary: PullRequestSummary, config: GithubMergeConfigResult | undefined, state: MergeState): boolean {
+  if (config?.viewerCanBypass !== true || summary.isDraft || summary.mergeability === "conflicting") return false;
+  return !CLEAR_MERGE_STATES.has(summary.mergeStateStatus.toUpperCase()) || state.refusedByRules === true;
 }
 
 export const MERGE_BUTTON_LABEL: Record<MergeStrategy, string> = {
   merge: "Create a merge commit",
   squash: "Squash and merge",
   rebase: "Rebase and merge",
+};
+
+/** The confirm button once the admin bypass is checked, as GitHub words it. */
+export const BYPASS_BUTTON_LABEL: Record<MergeStrategy, string> = {
+  merge: "Bypass rules and merge",
+  squash: "Bypass rules and squash",
+  rebase: "Bypass rules and rebase",
 };
 
 export type OverflowItem = {
@@ -232,6 +275,8 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
   const failed = state.phase === "failed";
   const merging = state.phase === "merging";
   const showConfirm = state.phase === "confirming" || merging || failed;
+  const canBypass = mayBypassRules(summary, config, state);
+  const bypassing = canBypass && state.admin;
   // Reduced motion never plays: the receipt renders its settled frame.
   const celebrate = merged && state.celebrate && !reduced;
 
@@ -273,7 +318,7 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
     ? `Squashed ${commitCount} commit${commitCount === 1 ? "" : "s"} into ${baseBranch}`
     : state.strategy === "rebase"
       ? `Replayed ${commitCount} commit${commitCount === 1 ? "" : "s"} onto ${baseBranch}`
-      : `Merged ${commitCount} commit${commitCount === 1 ? "" : "s"} into ${baseBranch}`}${state.deleteBranch ? " · branch deleted" : ""}`;
+      : `Merged ${commitCount} commit${commitCount === 1 ? "" : "s"} into ${baseBranch}`}${state.deleteBranch ? " · branch deleted" : ""}${state.admin ? " · rules bypassed" : ""}`;
 
   return (
     <div ref={boxRef} className="relative mt-4" aria-label="Merge pull request">
@@ -398,7 +443,7 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
           <div className="px-3.5 pb-3.5 pt-2">
             <div className="flex items-center gap-2 rounded-lg bg-muted px-2.5 py-2 text-caption text-muted-foreground">
               <FileDiff size={13} className="shrink-0" aria-hidden="true" />
-              <span>{lands}</span>
+              <span>{lands}{bypassing && <>, bypassing the branch rules</>}</span>
             </div>
             {state.strategy !== "rebase" && (
               <label className="mt-2.5 block">
@@ -420,10 +465,34 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
               />
               Delete <span className="rounded-sm bg-muted px-1.5 py-px font-mono text-caption text-foreground/80">{headBranch}</span> after merge
             </label>
+            {canBypass && (
+              <label className="mt-2 flex items-start gap-2 text-meta text-foreground" data-merge-bypass>
+                <Checkbox
+                  checked={state.admin}
+                  onCheckedChange={value => dispatch({ type: "admin", value })}
+                  disabled={merging}
+                  aria-label="Merge without waiting for requirements to be met (bypass rules)"
+                  className="mt-px"
+                />
+                <span className="min-w-0">
+                  Merge without waiting for requirements to be met (bypass rules)
+                  <span className="mt-0.5 block text-caption text-muted-foreground">Uses your admin rights on this repository.</span>
+                </span>
+              </label>
+            )}
             {failed && state.message && (
               <div role="alert" className="mt-2.5 flex items-start gap-2 rounded-lg bg-destructive/10 px-2.5 py-2 text-caption leading-relaxed text-destructive">
                 <CircleX size={13} className="mt-px shrink-0" aria-hidden="true" />
-                <span><b className="font-semibold">GitHub refused the merge.</b> {state.message}</span>
+                <span className="min-w-0 flex-1">
+                  <b className="font-semibold">GitHub refused the merge.</b> {state.message}
+                  {canBypass && state.refusedByRules && !state.admin && (
+                    <span className="mt-2 block">
+                      <Button variant="destructive-outline" size="xs" onClick={() => dispatch({ type: "admin", value: true })}>
+                        <ShieldAlert size={12} aria-hidden="true" /> Merge with admin rights
+                      </Button>
+                    </span>
+                  )}
+                </span>
               </div>
             )}
             <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -435,6 +504,7 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
               <span className={cn("inline-flex", shaking && "merge-shake")} onAnimationEnd={() => setShaking(false)}>
               <Button
                 size="sm"
+                variant={bypassing ? "destructive" : "default"}
                 data-merge-go
                 onClick={onConfirm}
                 disabled={merging || busy}
@@ -444,8 +514,8 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
                   "inline-flex items-center gap-1.5 transition-[opacity,transform] duration-200 ease-out-bridge",
                   merging && "pointer-events-none -translate-y-2.5 opacity-0",
                 )}>
-                  <GitMerge size={12} aria-hidden="true" />
-                  {failed ? "Try again" : `Confirm ${MERGE_BUTTON_LABEL[state.strategy]}`}
+                  {bypassing ? <ShieldAlert size={12} aria-hidden="true" /> : <GitMerge size={12} aria-hidden="true" />}
+                  {bypassing ? BYPASS_BUTTON_LABEL[state.strategy] : failed ? "Try again" : `Confirm ${MERGE_BUTTON_LABEL[state.strategy]}`}
                 </span>
                 <span className={cn(
                   "absolute inset-0 flex items-center justify-center gap-1.5 transition-[opacity,transform] duration-200 ease-out-bridge",

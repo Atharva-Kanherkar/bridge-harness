@@ -38,7 +38,7 @@ export class FakeCloud {
       method: init?.method ?? "GET",
       url: url.toString(),
       path: url.pathname,
-      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      body: bodyOf(init?.body, headers),
       headers,
     };
     this.sent.push(sent);
@@ -58,6 +58,13 @@ export class FakeCloud {
   count(route: string): number {
     return this.sent.filter((sent) => `${sent.method} ${sent.path}` === route).length;
   }
+}
+
+/** A JSON body as its value; any other body (a CSV) as its text. */
+function bodyOf(body: unknown, headers: Record<string, string>): unknown {
+  if (!body) return undefined;
+  const type = Object.entries(headers).find(([name]) => name.toLowerCase() === "content-type")?.[1] ?? "";
+  return type.startsWith("application/json") ? JSON.parse(String(body)) : String(body);
 }
 
 export const refusal = (status: number, error: string) => Response.json({ error }, { status });
@@ -129,6 +136,9 @@ export async function choose(label: string, text: string): Promise<void> {
   });
   await settle();
 }
+
+/** A screen's `reload` when the test does not watch it. */
+export const noReload = async () => {};
 
 export const ORG = { id: "org_1", ownerId: "own_org1", name: "Acme", role: "org_owner" as const };
 

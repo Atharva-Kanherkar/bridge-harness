@@ -12,8 +12,9 @@ import { PAGES } from "./sections";
 import { AgentConversation } from "../AgentConversation";
 import { RowButton } from "@/components/ui/row";
 import { useResetOnChange } from "../../useResetOnChange";
+import { ClosedTerminals } from "./ClosedTerminals";
 
-export function ArchivedChatsPage() {
+export function ArchivedChatsPage({ onOpenTerminal }: { onOpenTerminal?: (workspaceId: string, terminalId: string) => void } = {}) {
   const [query, setQuery] = useState("");
   const [offset, setOffset] = useState(0);
   const [chats, setChats] = useState<ArchivedChat[]>([]);
@@ -159,6 +160,7 @@ export function ArchivedChatsPage() {
         {offset > 0 && <GhostButton disabled={loading} onClick={() => setOffset(value => Math.max(0, value - 50))}>Previous</GhostButton>}
         {hasMore && <GhostButton disabled={loading} onClick={() => setOffset(value => value + 50)}>Next page</GhostButton>}
       </div>
+      <ClosedTerminals query={query} onOpenTerminal={onOpenTerminal} />
     </>}
   </SettingsPage>;
 }

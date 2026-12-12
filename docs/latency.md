@@ -22,7 +22,7 @@ The release-mode benchmark drives the real core API and forest writer with an in
 
 The measured column records the median of three release-mode rounds on THINKBOOK (Linux x86-64, 2026-11-25), on `35cf95b6` with the benchmark and fixture version 1.
 
-The Send latency job publishes the current p95 beside each target in the job summary. It compares the median of three round p95s for the merge base and head on one runner. A metric fails when its slowdown exceeds the larger of 20% of the base p95 or the noise floor. The initial floors are 1 ms for forest persistence and 5 ms for the other metrics. The summary flags absolute target overruns, including ones already present on the merge base. Download the `send-latency` artifact for both sets of raw reports and the compared revisions.
+The Send latency job publishes the current p95 beside each target in the job summary. It compares the fastest of three round p95s for the merge base and head on one runner: a loaded runner stalls whole rounds now and then (new_chat's p95 on one commit read about 13 ms in some rounds and 32 ms in others), stalls only add time, and a real slowdown moves every round. A metric fails when its slowdown exceeds the larger of 20% of the base p95 or the noise floor. The floors are 1 ms for forest persistence, 10 ms for new_chat (above the spread between fastest rounds of one commit), and 5 ms for the other metrics. The summary flags absolute target overruns, including ones already present on the merge base. Download the `send-latency` artifact for both sets of raw reports and the compared revisions.
 
 CI shares the workload and keeps each revision's composer entry points. A change to how the composer creates or starts a chat should update the corresponding calls in [`composer.rs`](../src-tauri/bridge-core/src/live_turn/tests/send_latency/composer.rs).
 
@@ -80,6 +80,10 @@ Find the dispatch and adapter reader threads. Look for time waiting on the datab
 ### Read pool kill switch
 
 Reads that do not depend on the writer's uncommitted state run on a small pool of read-only connections (`bridge_core::read_pool`, through `BridgeCore::with_read`). Set `BRIDGE_READ_POOL=off` (or `0`, `false`, `disabled`) before Bridge starts to turn the pool off: every such read then takes the writer lock again, exactly as before the pool existed. The value is read once at boot. Use it only to rule the pool out while investigating a wrong or stale read; it brings back the lock waits the pool removed.
+
+### Claude prewarm kill switch
+
+While a person types the first message of a new Claude chat, the app asks the core (`sessions/prewarm_chat`) to start the Claude harness for that draft under a reserved chat id, so its boot is over by Send. The first send adopts the warm process only when the launch it would make has exactly the warm launch's fingerprint; any difference stops the warm process and launches cold. One warm process exists at a time; it stops after 3 minutes with no touch, when its draft closes, when its daemon connection closes, on a Claude settings or account change, on sign-out and at shutdown. Each first launch's `latency.launch` row carries a `prewarm` object (`outcome` of `adopted`, `mismatch`, `dead` or `gone`, `ageMs`, `droppedFrames`, and the differing component names of a mismatch). Set `BRIDGE_PREWARM=off` (or `0`, `false`, `disabled`) before Bridge starts to turn it off: the method answers `skipped: disabled`, a reserved id on create is ignored, and every first Send launches cold as before. The value is read once at boot. The design is in [`testing/perf-prewarm-claude-launch.md`](../testing/perf-prewarm-claude-launch.md).
 
 ## Build profiles and daily driver
 

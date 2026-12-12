@@ -6,7 +6,7 @@ use super::store;
 use super::worker::wake;
 use crate::runtime::BridgeCore;
 use crate::BridgeError;
-use bridge_protocol::messages::{SetSyncCollectionParams, SyncCollectionStatus, SyncManagedNotice, SyncStatus};
+use bridge_protocol::messages::{SetSyncCollectionParams, SyncCollectionStatus, SyncManagedNotice, SyncStatus, SyncTelemetry};
 
 const NO_ADDRESS: &str = "This build of Bridge has no Bridge Cloud address, so it does not sync.";
 const NO_ACCOUNT: &str = "Sync needs a Bridge sign-in, which this build of Bridge does not have.";
@@ -74,6 +74,15 @@ pub(crate) fn status_with(core: &BridgeCore, config: Option<&Config>, account_av
             .map(|notice| SyncManagedNotice { organization_name: notice.org_name, acknowledged: notice.acknowledged }),
         _ => None,
     };
+    let telemetry = match &person {
+        Some(person) if available => store::telemetry_row(&db, &person.id)?.map(|row| SyncTelemetry {
+            organization_name: row.telemetry.org_name.unwrap_or_default(),
+            level: row.telemetry.level,
+            repositories: row.telemetry.repositories,
+            notice_pending: row.notice_pending,
+        }),
+        _ => None,
+    };
     drop(db);
     let worker = core.sync.state();
     Ok(SyncStatus {
@@ -83,7 +92,34 @@ pub(crate) fn status_with(core: &BridgeCore, config: Option<&Config>, account_av
         last_error: worker.last_error.filter(|_| available),
         collections: out,
         managed,
+        telemetry,
     })
+}
+
+/// `sync/acknowledge_telemetry_notice`: the person read what their company
+/// now records of their agent work.
+pub fn acknowledge_telemetry_notice(core: &BridgeCore) -> Result<SyncStatus, BridgeError> {
+    let account_available = crate::bridge_account::status(core)?.available;
+    acknowledge_telemetry_notice_with(core, Config::resolve().as_ref(), account_available)
+}
+
+pub(crate) fn acknowledge_telemetry_notice_with(
+    core: &BridgeCore,
+    config: Option<&Config>,
+    account_available: bool,
+) -> Result<SyncStatus, BridgeError> {
+    if let Some(reason) = status_with(core, config, account_available)?.reason {
+        return Err(BridgeError::Invalid(reason));
+    }
+    let acknowledged = {
+        let db = core.try_db()?;
+        let person = crate::bridge_account::stored_user(&db)?.ok_or_else(|| BridgeError::Invalid(SIGNED_OUT.into()))?;
+        store::acknowledge_telemetry(&db, &person.id, chrono::Utc::now())?
+    };
+    if acknowledged {
+        super::announce(core);
+    }
+    status_with(core, config, account_available)
 }
 
 /// `sync/acknowledge_managed_notice`: the person read what their company's
@@ -167,8 +203,10 @@ pub(crate) fn set_collection_with(
     status_with(core, config, account_available)
 }
 
-/// Wake the worker and answer the status as it is now.
+/// Wake the worker and answer the status as it is now. The pass asks
+/// whether an organization manages the person, even with nothing on.
 pub fn run_now(core: &BridgeCore) -> Result<SyncStatus, BridgeError> {
+    core.sync.request_management_check();
     wake(core);
     status(core)
 }

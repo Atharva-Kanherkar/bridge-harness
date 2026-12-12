@@ -84,7 +84,7 @@ pub struct RemoteApplied {
 pub struct SpaceInfo {
     pub id: String,
     pub name: String,
-    /// `personal` or `team`.
+    /// `personal`, `team` or `org`.
     pub kind: String,
     pub owner_id: Option<String>,
     pub owner_kind: Option<String>,
@@ -382,9 +382,10 @@ impl NotesService {
                 return Err(invalid("that owner already has a space on this install"));
             }
             let id = new_id();
+            let kind = if owner_kind == "org" { "org" } else { "team" };
             db.execute(
-                "INSERT INTO spaces(id, name, kind, created_at, owner_id, owner_kind) VALUES(?1, ?2, 'team', ?3, ?4, ?5)",
-                params![id, name, now(), owner_id, owner_kind],
+                "INSERT INTO spaces(id, name, kind, created_at, owner_id, owner_kind) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, name, kind, now(), owner_id, owner_kind],
             )?;
             Ok(id)
         })
@@ -398,12 +399,14 @@ impl NotesService {
         // Hold the projection lock so no mirror writes a file back mid-drop.
         let _projection = self.projection_guard();
         let (files, pages): (Vec<String>, usize) = self.with_db(|db| {
-            let kind: Option<String> = db.query_row("SELECT kind FROM spaces WHERE id=?1", params![space], |row| row.get(0)).optional()?;
-            match kind.as_deref() {
+            let space_row: Option<(String, Option<String>)> = db
+                .query_row("SELECT kind, owner_id FROM spaces WHERE id=?1", params![space], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?;
+            let owner_id = match space_row.as_ref().map(|(kind, _)| kind.as_str()) {
                 None => return Err(invalid(format!("no space with id {space}"))),
                 Some("personal") => return Err(invalid("the personal space cannot be dropped")),
-                Some(_) => {}
-            }
+                Some(_) => space_row.and_then(|(_, owner_id)| owner_id),
+            };
             let transaction = db.unchecked_transaction()?;
             let files: Vec<String> = {
                 let mut statement = transaction.prepare("SELECT path FROM pages WHERE space_id=?1 AND path IS NOT NULL")?;
@@ -423,8 +426,14 @@ impl NotesService {
                 ("page_snapshots", "page_id"),
                 ("structured_views", "page_id"),
                 ("page_updates", "page_id"),
+                ("page_sync", "page_id"),
             ] {
                 transaction.execute(&format!("DELETE FROM {table} WHERE {column} IN (SELECT id FROM dropped_pages)"), [])?;
+            }
+            if let Some(owner_id) = owner_id.as_deref() {
+                for table in ["page_sync", "owner_sync", "owner_asset_uploads"] {
+                    transaction.execute(&format!("DELETE FROM {table} WHERE owner_id=?1"), params![owner_id])?;
+                }
             }
             for table in ["page_links", "page_values", "database_props", "page_notices", "model_jobs", "assets", "space_sync", "pages"] {
                 transaction.execute(&format!("DELETE FROM {table} WHERE space_id=?1"), params![space])?;

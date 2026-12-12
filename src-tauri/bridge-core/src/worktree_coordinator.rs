@@ -287,7 +287,6 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_slow_worker_checkout_releases_the_database_but_reserves_its_path() {
-        use std::os::unix::fs::PermissionsExt;
         let (scratch, clone) = fixture();
         let db = database();
         db.lock().unwrap().execute_batch(
@@ -299,8 +298,7 @@ mod tests {
         let entered = scratch.path().join("entered");
         let release = scratch.path().join("release");
         let hook = clone.join(".git/hooks/post-checkout");
-        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\nwhile ! test -f '{}'; do sleep 0.02; done\n", entered.display(), release.display())).unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_executable(&hook, format!("#!/bin/sh\ntouch '{}'\nwhile ! test -f '{}'; do sleep 0.02; done\n", entered.display(), release.display())).unwrap();
         let namespace = scratch.path().join("workers");
         std::thread::scope(|scope| {
             let handle = scope.spawn(|| WorktreeCoordinator::prepare_isolated_worker(&db, &namespace, "w", &clone, "main", "child", &["src/**".into()]));

@@ -13,6 +13,7 @@
 //! never pushed, and dropped when the cloud stops listing that owner;
 //! `effective` resolves them with the person's own.
 
+pub(crate) mod artifacts;
 pub(crate) mod client;
 pub mod collection;
 mod config;
@@ -20,6 +21,7 @@ mod devices;
 pub mod effective;
 pub(crate) mod engine;
 pub(crate) mod memory;
+pub(crate) mod notes;
 pub(crate) mod orgs;
 pub(crate) mod policy;
 pub(crate) mod settings;
@@ -33,7 +35,8 @@ pub use collection::{Applied, Collection, LocalChange, LocalChanges, LocalRefusa
 pub use config::{Config, CLOUD_URL_ENV};
 pub use devices::{delete_cloud_data, list_devices, revoke_device};
 pub use orgs::{delete_shared_workflow, edit_shared_workflow, leave_cloud_owner, list_cloud_owners, share_taste_rule, share_workflow};
-pub use status::{acknowledge_managed_notice, run_now, set_collection, status};
+pub use policy::{effective_telemetry, repository_matches, EffectiveTelemetry};
+pub use status::{acknowledge_managed_notice, acknowledge_telemetry_notice, run_now, set_collection, status};
 pub use worker::{notify_local_change, register_collection, start_cloud_sync, wake, SyncRuntime};
 pub(crate) use worker::AccountAuth;
 #[cfg(test)]

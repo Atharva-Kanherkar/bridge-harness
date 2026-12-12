@@ -220,6 +220,24 @@ impl AcpLaunch {
         self.ledger_kind = kind;
         self
     }
+
+    /// The same launch inside Bridge's read-only `sandbox`: the agent starts
+    /// under the sandbox's wrapper ([`crate::worker_sandbox::acp_parts`]),
+    /// keeps its own home so its sign-in still reads, and gets the sandbox's
+    /// output directory for temporary files. The shared build caches go: they
+    /// live in Bridge's data directory, which the sandbox cannot write.
+    pub fn read_only(mut self, sandbox: &crate::worker_sandbox::ReadOnlySandbox) -> Result<Self, crate::BridgeError> {
+        let (executable, args) = crate::worker_sandbox::acp_parts(&self.executable, &self.args, sandbox)?;
+        self.executable = executable;
+        self.args = args;
+        for (name, _) in crate::build_cache::env_for(&self.cwd) {
+            self.env.remove(name);
+        }
+        let output = sandbox.output_dir().to_string_lossy().into_owned();
+        self.env.insert("TMPDIR".into(), output.clone());
+        self.env.insert("BRIDGE_WORKER_OUTPUT_DIR".into(), output);
+        Ok(self)
+    }
 }
 
 /// One authentication method an agent offered at initialization.
@@ -2309,6 +2327,30 @@ mod tests {
         let (unsupported, agent) = connect_with_capabilities(json!({}));
         assert!(matches!(unsupported.prompt_with_images("describe", &[image]), Err(AcpError::Unsupported { .. })));
         assert!(agent.params_of("session/prompt").is_none());
+    }
+
+    #[test]
+    fn a_read_only_launch_runs_the_agent_under_the_sandbox_wrapper() {
+        let workspace = tempfile::tempdir().unwrap();
+        let sandbox = crate::worker_sandbox::ReadOnlySandbox::offline(workspace.path()).unwrap();
+        let plain = AcpLaunch::new("/opt/agent", workspace.path()).arg("acp").env("KEY", "value");
+        let launch = plain.clone().read_only(&sandbox);
+        if !crate::worker_sandbox::ACP_READ_ONLY_SUPPORTED {
+            assert!(launch.is_err(), "no wrapper can carry the sandbox here");
+            sandbox.cleanup();
+            return;
+        }
+        let launch = launch.unwrap();
+        assert_eq!(launch.executable, std::path::Path::new("/usr/bin/sandbox-exec"));
+        assert_eq!(launch.args[2..], ["--", "/opt/agent", "acp"], "the agent and its own arguments, unchanged");
+        let output = sandbox.output_dir().to_string_lossy().into_owned();
+        assert_eq!(launch.env.get("TMPDIR"), Some(&output));
+        assert_eq!(launch.env.get("KEY").map(String::as_str), Some("value"), "the agent's own environment rides along");
+        for (name, _) in crate::build_cache::env_for(workspace.path()) {
+            assert!(!launch.env.contains_key(name), "{name}: the shared caches are outside the sandbox");
+        }
+        assert_eq!((launch.cwd, launch.mcp_servers), (plain.cwd, plain.mcp_servers));
+        sandbox.cleanup();
     }
 
     #[test]

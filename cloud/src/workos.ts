@@ -42,7 +42,7 @@ function apiKey(env: Env): string {
 
 async function workosRequest(
   env: Env,
-  method: "GET" | "POST" | "DELETE",
+  method: "GET" | "POST" | "PUT" | "DELETE",
   path: string,
   body?: Record<string, unknown>,
 ): Promise<Response> {
@@ -118,6 +118,32 @@ export async function sendWorkosInvitation(
   };
 }
 
+/** Rename the WorkOS organization, whose name its invitation emails carry. */
+export async function renameWorkosOrganization(env: Env, organizationId: string, name: string): Promise<void> {
+  await workosRequest(env, "PUT", `/organizations/${encodeURIComponent(organizationId)}`, { name });
+}
+
+/** Where an invitation stands in WorkOS: `pending`, `accepted`, `expired` or `revoked`. */
+export async function workosInvitationState(
+  env: Env,
+  invitationId: string,
+  organizationId: string,
+): Promise<string | null> {
+  const response = await workosRequest(env, "GET", `/user_management/invitations/${encodeURIComponent(invitationId)}`);
+  const data = (await response.json()) as Record<string, unknown>;
+  if (data.id !== invitationId || data.organization_id !== organizationId) return null;
+  return typeof data.state === "string" ? data.state : null;
+}
+
+export async function revokeWorkosInvitation(env: Env, invitationId: string): Promise<void> {
+  await workosRequest(env, "POST", `/user_management/invitations/${encodeURIComponent(invitationId)}/revoke`);
+}
+
+/** Send a pending invitation's email again. WorkOS refuses one that is not pending. */
+export async function resendWorkosInvitation(env: Env, invitationId: string): Promise<void> {
+  await workosRequest(env, "POST", `/user_management/invitations/${encodeURIComponent(invitationId)}/resend`);
+}
+
 export async function workosInvitationAcceptedBy(
   env: Env,
   invitationId: string,
@@ -177,6 +203,54 @@ export async function deleteWorkosOrgMembership(env: Env, membershipId: string):
     "DELETE",
     `/user_management/organization_memberships/${encodeURIComponent(membershipId)}`,
   );
+}
+
+/**
+ * One AuthKit user's email and whether WorkOS verified it; null when there is
+ * no such user. Invites trust this, never `persons.email`.
+ */
+/**
+ * A user's email and whether WorkOS verified it. Null when WorkOS has no such
+ * user; any other failure throws 502, so a caller can tell "no" from "could
+ * not ask".
+ */
+export async function getWorkosUser(
+  env: Env,
+  userId: string,
+): Promise<{ email: string; email_verified: boolean } | null> {
+  let response: Response;
+  try {
+    response = await fetch(`${workosApiBase(env)}/user_management/users/${encodeURIComponent(userId)}`, {
+      headers: { authorization: `Bearer ${apiKey(env)}`, accept: "application/json" },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+  } catch {
+    throw new HttpError(502, "workos_error");
+  }
+  if (response.status === 404) return null;
+  if (!response.ok) throw new HttpError(502, "workos_error");
+  const body = (await response.json()) as Record<string, unknown>;
+  if (typeof body.email !== "string") return null;
+  return { email: body.email, email_verified: body.email_verified === true };
+}
+
+/**
+ * The one WorkOS user who owns this address and verified it, or null: none,
+ * more than one, unverified, or WorkOS not configured. Sharing by email uses
+ * this, never `persons.email`, which a device declares for itself.
+ */
+export async function findVerifiedWorkosUser(env: Env, email: string): Promise<{ id: string; email: string } | null> {
+  if (!workosConfigured(env)) return null;
+  const query = new URLSearchParams({ email });
+  const response = await workosRequest(env, "GET", `/user_management/users?${query.toString()}`);
+  const body = (await response.json()) as { data?: unknown };
+  if (!Array.isArray(body.data)) return null;
+  const matches = body.data.filter((item): item is Record<string, unknown> => {
+    const row = typeof item === "object" && item !== null ? (item as Record<string, unknown>) : null;
+    return typeof row?.id === "string" && typeof row.email === "string" && row.email.toLowerCase() === email.toLowerCase();
+  });
+  if (matches.length !== 1 || matches[0]?.email_verified !== true) return null;
+  return { id: matches[0].id as string, email: (matches[0].email as string).toLowerCase() };
 }
 
 /** AuthKit user ids with this email. WorkOS keeps an email to one user per environment. */

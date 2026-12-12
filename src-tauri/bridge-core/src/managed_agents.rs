@@ -933,19 +933,11 @@ mod tests {
     fn install_fixture_at(store: &ManagedPayloadStore, fixture: &Path, agent_id: &str, version: &str) -> PathBuf {
         let source = fixture.join(format!("{agent_id}-{version}-tree"));
         std::fs::create_dir_all(source.join("bin")).unwrap();
-        std::fs::write(
+        crate::test_exec::write_executable(
             source.join("bin/agent"),
             format!("{agent_id} fixture").as_bytes(),
         )
         .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let path = source.join("bin/agent");
-            let mut permissions = std::fs::metadata(&path).unwrap().permissions();
-            permissions.set_mode(0o755);
-            std::fs::set_permissions(&path, permissions).unwrap();
-        }
         std::fs::write(source.join("README"), b"fixture").unwrap();
         let entrypoint = PathBuf::from("bin/agent");
         let recipe = PayloadRecipe {
@@ -1031,6 +1023,9 @@ mod tests {
 
     #[test]
     fn list_and_inspect_read_each_payload_once() {
+        // The listing reads the keeper's shared `updating` and target state,
+        // which other tests set while this one runs.
+        let _state = crate::agent_updates::isolated_state();
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().join("managed-runtimes");
         let store = ManagedPayloadStore::new(&root);
@@ -1201,12 +1196,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_configured_executable_is_the_copy_the_status_reports() {
-        use std::os::unix::fs::PermissionsExt;
         let fixture = tempfile::tempdir().unwrap();
         let _root = exclusive_managed_root(&fixture.path().join("managed-runtimes"));
         let chosen = fixture.path().join("my-opencode");
-        std::fs::write(&chosen, "#!/bin/sh\necho 1.19.6\n").unwrap();
-        std::fs::set_permissions(&chosen, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_executable(&chosen, "#!/bin/sh\necho 1.19.6\n").unwrap();
 
         let explicit = std::collections::HashMap::from([("opencode".to_owned(), chosen.clone())]);
         let opencode = list_managed_agents_with(&explicit)
@@ -1299,12 +1292,7 @@ mod tests {
             let source = fixture.path().join(format!("src-{label}"));
             std::fs::create_dir_all(source.join("bin")).unwrap();
             let bin = source.join("bin/agent");
-            std::fs::write(&bin, format!("#!/bin/sh\necho {version}\n")).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            crate::test_exec::write_executable(&bin, format!("#!/bin/sh\necho {version}\n")).unwrap();
             let entrypoint = PathBuf::from("bin/agent");
             PayloadRecipe {
                 agent_id: "codex".into(),

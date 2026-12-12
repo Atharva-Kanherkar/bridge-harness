@@ -119,11 +119,13 @@ impl Retrieval {
 }
 
 /// SQL filter shared by both queries: top-level, visible chats in the
-/// harness and window asked for. `?2` harness, `?3` since, `?4` until.
+/// harness and window asked for. `?2` harness, `?3` since, `?4` until. An
+/// incognito chat is never found: nothing of it reaches another chat.
 fn chat_filter() -> String {
     format!(
         "s.parent_session_id IS NULL
          AND coalesce(s.kind, 'direct') NOT IN ({HIDDEN_KINDS_SQL})
+         AND coalesce(s.incognito, 0) = 0
          AND (?2 IS NULL OR s.harness = ?2)"
     )
 }

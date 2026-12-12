@@ -1003,8 +1003,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = workspace();
         let script = dir.path().join("run.sh");
-        std::fs::write(&script, "echo one\n").unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_executable(&script, "echo one\n").unwrap();
         let base = read_file(dir.path(), "run.sh").unwrap().sha256;
 
         write_file(dir.path(), "run.sh", "echo two\n", Some(&base)).unwrap();

@@ -196,7 +196,7 @@ function worktreeWorkflowOptions() {
   };
 }
 
-export function buildOptions({ sessionId, model, cwd, resume, instructions, writeMode, networkAllowed = false, outputDir = null, plugins = [], mcpServers = {}, briefing = null, effort = null, speed = null, projectTrusted = false, toolSelection = null }, ask = null) {
+export function buildOptions({ sessionId, model, cwd, resume, instructions, writeMode, networkAllowed = false, outputDir = null, plugins = [], mcpServers = {}, briefing = null, effort = null, speed = null, projectTrusted = false, toolSelection = null, incognito = false }, ask = null) {
   // Only a chat applies its tool choice. A briefing or a workflow keeps the
   // authority that Bridge compiled for it.
   const selection = isBriefing({ briefing }) ? null : chatToolSelection(toolSelection);
@@ -245,7 +245,9 @@ export function buildOptions({ sessionId, model, cwd, resume, instructions, writ
   // A hidden one-turn run (connector ingress and render, a workflow draft)
   // is never resumed, so Claude Code writes no transcript for it. Without
   // this every poll left a session folder behind.
-  const ephemeral = isBriefing({ briefing }) && briefing.ephemeral === true;
+  // An incognito chat is the person's own: Bridge erases its copy when the
+  // chat ends, and Claude Code keeps none to begin with.
+  const ephemeral = (isBriefing({ briefing }) && briefing.ephemeral === true) || incognito === true;
   // A workflow's own budget, or any other briefing's ceilings.
   const budget = briefing?.workflow?.budget ?? (isBriefing({ briefing }) ? briefing.budget : null);
   return {

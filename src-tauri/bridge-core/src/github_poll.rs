@@ -633,7 +633,6 @@ mod tests {
     /// A checkout with a GitHub origin and a `gh` that answers every pull
     /// request read the way GitHub does once the GraphQL budget is spent.
     fn rate_limited_gh() -> (tempfile::TempDir, crate::runtime::BridgeCore, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let scratch = tempfile::tempdir().unwrap();
         let repo = scratch.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
@@ -643,7 +642,7 @@ mod tests {
         }
         let bin = scratch.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
-        std::fs::write(bin.join("gh"), r#"#!/bin/sh
+        crate::test_exec::write_executable(bin.join("gh"), r#"#!/bin/sh
 root=$(dirname "$0")
 echo "$1 $2" >> "$root/invocations.log"
 case "$1 $2" in
@@ -652,7 +651,6 @@ case "$1 $2" in
   *) exit 1 ;;
 esac
 "#).unwrap();
-        std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut core = crate::runtime::BridgeCore::for_tests(scratch.path());
         core.github_surface = crate::github_surface::GithubSurface::discover_on_path(&bin);
         (scratch, core, repo)

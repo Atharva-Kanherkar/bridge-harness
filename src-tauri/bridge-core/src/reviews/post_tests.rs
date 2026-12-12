@@ -595,10 +595,7 @@ fn fixture(mode: ReviewPostMode) -> Fixture {
     let gh = dir.path().join("gh-bin");
     std::fs::create_dir(&gh).unwrap();
     let script = gh.join("gh");
-    std::fs::write(&script, STUB).unwrap();
-    let mut permissions = std::fs::metadata(&script).unwrap().permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-    std::fs::set_permissions(&script, permissions).unwrap();
+    crate::test_exec::write_executable(&script, STUB).unwrap();
     let workspace = dir.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
 
