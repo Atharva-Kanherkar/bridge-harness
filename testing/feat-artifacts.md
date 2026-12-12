@@ -137,27 +137,77 @@ Docs:
 
 ## A3: share dialog and permissions (#1459)
 
-- One artifact holds a team `editor` grant, an organization `viewer` grant and
+- [x] One artifact holds a team `editor` grant, an organization `viewer` grant and
   a public link at once; turning the link off leaves both grants unchanged.
-- Reopening Share on a second Mac shows the working public URL via
+- [x] Reopening Share on a second Mac shows the working public URL via
   `public_token_ciphertext`; D1 holds no plaintext token and no log line
-  contains one.
-- Highest role wins across overlapping grants; a nested child team's member
+  contains one. *Live on staging R2 with two Macs; audit rows checked for
+  tokens.*
+- [ ] Highest role wins across overlapping grants; a nested child team's member
   does not inherit a parent-team grant without direct membership.
-- Plain team-space members get `editor`, team admins `owner`.
-- An external email invite (only when `artifact_people_outside_org` is on)
+  *Resolution for readers lands with the A4 viewer; A3 writes the grants.*
+- [ ] Plain team-space members get `editor`, team admins `owner`.
+  *Same: team-space artifacts are not reachable from `notes/*` yet, so Mac
+  pages are personal.*
+- [x] An external email invite (only when `artifact_people_outside_org` is on)
   writes `artifact_email_invites` and **no** WorkOS invitation or membership;
   redemption refuses an unverified or different email.
-- Removing a team member bumps `persons.authz_epoch` in the same batch and the
+- [x] Removing a team member bumps `persons.authz_epoch` in the same batch and the
   next API request is refused.
-- Unknown or cross-organization `art_` ids get identical generic `404`s; a
+- [x] Unknown or cross-organization `art_` ids get identical generic `404`s; a
   same-organization non-grantee can hold one pending request.
-- Organization defaults keep public links and outside people off; disabled
+- [x] Organization defaults keep public links and outside people off; disabled
   options show their reason; the API refuses widening; turning public links
-  off bumps `policy_epoch` and enqueues `org:<orgId>`.
-- Every mutation writes one `audit_events` row in the same D1 batch with
+  off bumps `policy_epoch` and enqueues `org:<orgId>`. *The purge is logged
+  and skipped until A4 binds `PAGES_PURGE`.*
+- [x] Every mutation writes one `audit_events` row in the same D1 batch with
   before and after.
-- Widening access through an agent asks in every permission mode (with A6).
+- [ ] Widening access through an agent asks in every permission mode (with A6).
+  *A6.*
+
+### A3 review fixes (PR #1492 review)
+
+- [x] Sharing by email resolves the address only through WorkOS (one user,
+  `email_verified`, member of the governing organization). A self-declared
+  `persons.email` never earns a grant; the grant row shows the verified address.
+- [x] Approving an access request rechecks that the requester is still a member,
+  grants `viewer` unless the owner picks a role, and requests from people who
+  left are not listed.
+- [x] Accepting an invite rechecks the `people` audience, outside sharing and
+  takedown; WorkOS is asked before the token is looked up, so a WorkOS failure
+  answers the same for a real and a made-up token; acceptance does not bump
+  `grant_epoch`.
+- [x] A narrowed policy takes effect on the next read, with no sweep: grants of
+  an audience no longer allowed, person grants to non-members when outside
+  sharing is off, and every grant while artifacts are off stop counting for
+  `GET /v1/artifacts/*`, versions, uploads and the live page. The dialog shows
+  them as paused; allowing the audience again restores them (issue #1459:
+  "cleanly reversible"). A public link outside the allowed audiences is paused
+  the same way.
+- [x] A person id is shareable only when the sharer already shares an owner with
+  that person or that person holds a grant on this artifact; anyone else gets
+  the generic 404, and no grant shows a self-declared address.
+- [x] At most 50 open invites and 200 grants per artifact, and 30 invites per
+  person per hour, each refused with a typed error.
+- [x] Invite tokens are stored only hashed. A pending invite whose link the
+  dialog no longer holds offers "New link", which mints a new link; the old one
+  stops working.
+- [x] The token envelope names its key by fingerprint; opening picks that key,
+  and an envelope under the previous key is re-sealed under the current one on
+  read. The additional data separates public link tokens by kind.
+- [x] One `POST /v1/artifacts/:id/share` applies removals, grants, invites,
+  invite revocations, settings and the link in one D1 batch, guarded in SQL by
+  the takedown, `grant_epoch` and `policy_epoch` it was checked against; a
+  concurrent change answers `409 artifact_changed` and writes nothing. The Mac
+  makes one call per share and announces `artifacts/changed` on success and
+  on failure.
+- [x] Access requests and denials are audited; a denied person waits 7 days
+  before asking again; decided requests older than 30 days are deleted; notes
+  lose bidi and zero-width characters.
+- [x] One share click reads the governing organization and its policy once and
+  imports the token key at most once per isolate.
+- [x] The dialog shows each requester's verified address and a role picker
+  beside Approve that starts at "Can view".
 
 ## A4: web viewer (#1460)
 

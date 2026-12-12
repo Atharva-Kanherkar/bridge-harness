@@ -175,10 +175,16 @@ sync and record no agent telemetry.
 | `telemetry_member_visibility` | `own`, `team_totals` or `org_totals`: what a member sees beyond their own usage | `own` |
 | `telemetry_content_readers` | `org_admins`, or `org_and_team_admins` to let team admins read prompts and transcripts in their own teams | `org_admins` |
 | `telemetry_retention_days` | Days recorded telemetry is kept, 30 to 730 | `180` |
+| `artifacts` | `on` or `off`: `off` stops members publishing and widening sharing; narrowing still works | `on` |
+| `artifact_audiences` | Which of `people`, `team`, `organization`, `public` members may share published pages with | `["people","team","organization"]` |
+| `artifact_people_outside_org` | Members may invite email addresses outside the organization | `false` |
+| `artifact_agent_publish` | `off`, `ask`, `always_ask` or `allowed`: whether agents may publish pages (enforced from A6) | `ask` |
+| `artifact_agent_comments` | `off`, `owner_approve` or `page_only`: agent comments on shared pages (enforced from A8) | `owner_approve` |
 
 A stored value that is not valid reads as its default, except a damaged
 `telemetry_scope`, which reads as `[]` (no repository) so it never widens what
-is recorded.
+is recorded, and damaged artifact keys, which read as their narrowest (`off`,
+`[]`, `false`). Changing any artifact key bumps `organizations.policy_epoch`.
 
 **Agent telemetry for one person** is the organization's `telemetry_level`,
 lowered by the ceiling of each team they are in and each team those sit in. A
@@ -259,6 +265,7 @@ fails when code writes one that is not here):
 | `artifact.link_create`, `artifact.link_reset`, `artifact.link_disable` | The public link was turned on, given a new token, or turned off |
 | `artifact.unpublish`, `artifact.delete`, `artifact.expire` | An artifact's link was taken down, the artifact was deleted, or retention expired it |
 | `artifact.takedown`, `artifact.takedown_clear` | An organization admin took an artifact down with a reason, or cleared it |
+| `artifact.access_request`, `artifact.access_deny` | A colleague asked the owner for access, or the owner denied it (approving writes `artifact.share`) |
 | `artifact.transfer` | Offboarding moved a managed person's shared artifact to a team or the organization |
 | `artifact.token_mint`, `artifact.token_revoke` | A scoped page token for a cloud agent was minted or revoked |
 | `artifact.report` | Someone reported a public artifact |
@@ -269,9 +276,10 @@ fails when code writes one that is not here):
 
 ## Artifacts (shared pages)
 
-Slices A1 (sync) and A2 (publish and versions) are live; sharing and the web
-viewer are not. The design, decisions, role matrix and every route are in
-[`docs/artifacts.md`](../docs/artifacts.md#cloud-routes-added-by-a1-and-a2).
+Slices A1 (sync), A2 (publish and versions) and A3 (sharing) are live; the
+web viewer is not, so invite and public links resolve only once A4 ships. The
+design, decisions, role matrix and every route are in
+[`docs/artifacts.md`](../docs/artifacts.md#cloud-routes-added-by-a3).
 
 Page rooms sync Yjs updates per page and compact into R2 snapshots under
 `pages/<page_id>/`. Images are presigned R2 PUTs checked at `:commit`.
@@ -287,6 +295,10 @@ Prerequisites per environment:
   image upload. Unset, presign answers `503 assets_unavailable`: text still
   syncs and publishes, images stay on the Mac that made them.
 - `PAGES_ORIGIN` names the public pages host that artifact URLs point at.
+- `ARTIFACT_TOKEN_KEY` (and `ARTIFACT_TOKEN_KEY_PREV` while rotating), a
+  base64 32-byte AES key, as a secret. It seals public link tokens so the
+  owner can copy them again; invite tokens are stored only hashed. Unset,
+  creating or resetting a link answers `503 artifacts_unavailable`.
 
 `migrations/0002_artifacts.sql` adds the directory rows (`cloud_pages`,
 `artifacts`, `artifact_grants`, `artifact_email_invites`,
@@ -296,6 +308,10 @@ revocation counters, `organizations.policy_epoch` and `persons.authz_epoch`.
 D1 never holds page content. `src/page-room.ts` (`PageRoom`, one per shared
 page) and `src/owner-catalog.ts` (`OwnerCatalog`, one change feed per owner)
 export their pinned `SCHEMA` and are bound by the wrangler `v4` migration. `src/artifact-ids.ts` makes and checks the prefixed ids.
+`migrations/0003_artifact_sharing.sql` adds `persons.verified_email` and the
+indexes the share rate limits read. `src/artifact-share.ts` holds the sharing
+routes (the all-or-nothing `POST /v1/artifacts/:id/share`, grants, invites,
+links, access requests).
 
 ## Agent telemetry store
 

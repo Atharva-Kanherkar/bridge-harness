@@ -514,6 +514,7 @@ typed_methods![
     (RestoreArtifactVersion, RestoreArtifactVersionParams, Artifact),
     (ResetArtifactLink, ResetArtifactLinkParams, Artifact),
     (RevokeArtifactInvite, RevokeArtifactInviteParams, Artifact),
+    (DecideArtifactAccessRequest, DecideArtifactAccessRequestParams, Artifact),
     (OpenArtifactLink, OpenArtifactLinkParams, OpenArtifactLinkResult),
     (DuplicateArtifact, DuplicateArtifactParams, DuplicateArtifactResult),
     (ArchiveChat, ArchiveChatParams, ArchiveChatResult),

@@ -1671,7 +1671,7 @@ fn artifact_methods_answer_not_available_with_typed_detail_and_refuse_unknown_fi
     assert!(client.handshake(&running.token).get("result").is_some());
     let artifact = "art_0123456789abcdefABCDEFgh";
     let hash = "a".repeat(64);
-    // Publishing and versions (A2) are live: signed out, they say so in plain
+    // Publishing, versions (A2) and sharing (A3) are live: signed out, they say so in plain
     // words, never as a missing feature.
     for (offset, (method, params)) in [
         ("artifacts/publish_artifact", json!({"pageId": "01938a3c-0000-7000-8000-000000000001"})),
@@ -1682,6 +1682,21 @@ fn artifact_methods_answer_not_available_with_typed_detail_and_refuse_unknown_fi
         ("artifacts/name_artifact_version", json!({"artifactId": artifact, "hash": hash, "name": "v1"})),
         ("artifacts/delete_artifact_version", json!({"artifactId": artifact, "hash": hash})),
         ("artifacts/restore_artifact_version", json!({"artifactId": artifact, "hash": hash})),
+        // Sharing (A3).
+        (
+            "artifacts/share_artifact",
+            json!({
+                "artifactId": artifact,
+                "grants": [{"principalKind": "team", "principalId": "own_eng", "role": "editor"}],
+                "publicLink": "viewer"
+            }),
+        ),
+        ("artifacts/reset_artifact_link", json!({"artifactId": artifact})),
+        ("artifacts/revoke_artifact_invite", json!({"artifactId": artifact, "inviteId": "ainv_0123456789abcdefABCDEFgh"})),
+        (
+            "artifacts/decide_artifact_access_request",
+            json!({"artifactId": artifact, "requestId": "areq_0123456789abcdefABCDEFgh", "decision": "approve"}),
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -1695,17 +1710,7 @@ fn artifact_methods_answer_not_available_with_typed_detail_and_refuse_unknown_fi
     let (answer, _) = client.call(50, "artifacts/list_artifacts", Some(json!({"filter": "page", "pageId": "01938a3c-0000-7000-8000-000000000001"})));
     assert_eq!(answer["result"], json!({"artifacts": [], "nextCursor": null}), "{answer}");
     for (offset, (method, params)) in [
-        (
-            "artifacts/share_artifact",
-            json!({
-                "artifactId": artifact,
-                "grants": [{"principalKind": "team", "principalId": "own_eng", "role": "editor"}],
-                "publicLink": "viewer"
-            }),
-        ),
         ("artifacts/list_artifacts", json!({"filter": "shared_with_me", "limit": 20})),
-        ("artifacts/reset_artifact_link", json!({"artifactId": artifact})),
-        ("artifacts/revoke_artifact_invite", json!({"artifactId": artifact, "inviteId": "ainv_0123456789abcdefABCDEFgh"})),
         ("artifacts/open_artifact_link", json!({"url": format!("bridge://a/{artifact}")})),
         ("artifacts/duplicate_artifact", json!({"artifactId": artifact})),
     ]

@@ -8,6 +8,7 @@ import {
   type PolicyPatch,
   type PolicyRefusal,
   type TelemetryLevel,
+  ARTIFACT_AUDIENCES,
 } from "./policy";
 
 /**
@@ -645,6 +646,38 @@ export function parsePolicyPatch(body: unknown): PolicyPatch {
       );
     }
     out.telemetry_retention_days = value;
+  }
+  if ("artifacts" in obj) {
+    if (obj.artifacts !== "on" && obj.artifacts !== "off") throw badRequest("body.artifacts: on or off");
+    out.artifacts = obj.artifacts;
+  }
+  if ("artifact_audiences" in obj) {
+    const value = obj.artifact_audiences;
+    if (!Array.isArray(value)) throw badRequest("body.artifact_audiences: expected a list");
+    for (const [index, item] of value.entries()) {
+      if (!(ARTIFACT_AUDIENCES as readonly unknown[]).includes(item)) {
+        throw badRequest(`body.artifact_audiences[${index}]: people, team, organization or public_link`);
+      }
+    }
+    if (new Set(value).size !== value.length) throw badRequest("body.artifact_audiences: duplicate audience");
+    out.artifact_audiences = ARTIFACT_AUDIENCES.filter((audience) => value.includes(audience));
+  }
+  if ("artifact_people_outside_org" in obj) {
+    out.artifact_people_outside_org = boolean(obj.artifact_people_outside_org, "body.artifact_people_outside_org");
+  }
+  if ("artifact_agent_publish" in obj) {
+    const value = obj.artifact_agent_publish;
+    if (value !== "ask" && value !== "always_ask" && value !== "allowed" && value !== "off") {
+      throw badRequest("body.artifact_agent_publish: ask, always_ask, allowed or off");
+    }
+    out.artifact_agent_publish = value;
+  }
+  if ("artifact_agent_comments" in obj) {
+    const value = obj.artifact_agent_comments;
+    if (value !== "off" && value !== "owner_approve" && value !== "page_only") {
+      throw badRequest("body.artifact_agent_comments: off, owner_approve or page_only");
+    }
+    out.artifact_agent_comments = value;
   }
   return out;
 }

@@ -6,10 +6,13 @@ every slice of epic #1455 builds against. Slice A0 (#1456) wrote it, together
 with the wire types, the D1 migration, the Durable Object schemas and the test
 contract in [`testing/feat-artifacts.md`](../testing/feat-artifacts.md).
 
-Status: **sync, publish and versions shipped** (A1 #1457, A2 #1458). Pages and
-their images sync through Bridge Cloud, and a page can be published, named,
-restored and unpublished from its page header. Sharing, the web viewer and the
-remaining slices still answer `artifact_not_available` (code 3100).
+Status: **sync, publish, versions and sharing shipped** (A1 #1457, A2 #1458,
+A3 #1459). Pages and their images sync through Bridge Cloud, and a page can be
+published, named, restored, unpublished and shared from its page header: with
+people by email, teams, the whole organization, or a public link, within what
+the organization's policy allows. Invites and public links resolve in the web
+viewer (A4); the remaining slices still answer `artifact_not_available`
+(code 3100).
 
 ## The shape in one picture
 
@@ -156,14 +159,23 @@ Access is the union of:
 3. **Highest role wins**: `owner > editor > commenter > viewer`.
 4. **Public link**, independent and nullable: `public_link_role` is `NULL` or
    `'viewer'`. D1 keeps `public_token_hash` (SHA-256, indexed, for lookup) and
-   `public_token_ciphertext` (AES-256-GCM under `ARTIFACT_TOKEN_KEY`) so an
-   owner on any device can copy the link again. The plaintext token is never
-   stored or logged.
+   `public_token_ciphertext` (AES-256-GCM under `ARTIFACT_TOKEN_KEY`, bound to
+   the artifact id, envelope `v1:<kid>:<iv>:<ct>`) so an owner on any device
+   can copy the link again. The plaintext token is never stored or logged.
+   Opening picks the key by `kid`; a link sealed under `_PREV` is sealed again
+   under the current key on its next read. Retiring `_PREV` before every link
+   has been read once breaks the unread ones, so two rotations in a row need a
+   backfill read of every artifact with a link first.
 5. **`visibility`** (`private`, `shared`, `organization`, `public`) is derived
    for display only and never stored.
 6. **External email sharing** (only when `artifact_people_outside_org` is on)
    writes `artifact_email_invites`, one artifact and one role, redeemed only
-   after a verified-email sign-in. It never creates a WorkOS organization
+   after a verified-email sign-in. Only the token's hash is stored: the link
+   is in the answer of the share that made it and nowhere else, and copying it
+   later means inviting the address again, which replaces the old link. Share
+   by email finds a colleague only through WorkOS (exactly one user with that
+   verified address who is a member of the governing organization), never
+   through `persons.email`, which a client can set. It never creates a WorkOS organization
    invitation or membership (`cloud/src/orgs.ts`).
 
 Organization policy defaults (A3 adds the keys): `artifacts = 'on'`,
@@ -338,9 +350,9 @@ Every timestamp is UTC ISO-8601 with milliseconds (`toISOString()`), like
 | Mint or revoke a scoped `page_tok` | No | No | No | Yes, if policy allows | Yes | Revoke only |
 | Grants, invites, public link, `share_latest`, delete | No | No | No | No | Yes | Unpublish, takedown, delete, disable link |
 
-## The wire contract (protocol 1.97)
+## The wire contract (protocol 1.97, sharing additions in 1.100)
 
-All fourteen methods live in the `artifacts` domain. Until their slice lands,
+All fifteen methods live in the `artifacts` domain. Until their slice lands,
 each one answers `artifact_not_available`. Since A2, `list_artifacts` answers
 the `page` filter (the page's own artifact, or an empty list); the other
 filters land in A5.
@@ -348,7 +360,7 @@ filters land in A5.
 | Method | Params | Result | Lands in |
 | --- | --- | --- | --- |
 | `artifacts/publish_artifact` | `pageId`, `name?`, `baseRoomSeq?` | `PublishArtifactResult` | A2 |
-| `artifacts/share_artifact` | `artifactId`, `grants?`, `removeGrants?`, `publicLink?`, `invites?`, `shareLatest?`, `allowViewerHistory?`, `allowViewerSharedStorage?` | `Artifact` | A3 |
+| `artifacts/share_artifact` | `artifactId`, `grants?`, `removeGrants?`, `publicLink?`, `invites?`, `revokeInvites?`, `shareLatest?`, `allowViewerHistory?`, `allowViewerSharedStorage?` | `Artifact` | A3 |
 | `artifacts/unpublish_artifact` | `artifactId` | `Artifact` | A2 |
 | `artifacts/delete_artifact` | `artifactId` | `UnitResult` | A2 |
 | `artifacts/get_artifact` | `artifactId` | `Artifact` | A2 |
@@ -359,10 +371,36 @@ filters land in A5.
 | `artifacts/restore_artifact_version` | `artifactId`, `hash` | `Artifact` | A2 |
 | `artifacts/reset_artifact_link` | `artifactId` | `Artifact` | A3 |
 | `artifacts/revoke_artifact_invite` | `artifactId`, `inviteId` | `Artifact` | A3 |
+| `artifacts/decide_artifact_access_request` | `artifactId`, `requestId`, `decision` (`approve`, `deny`), `role?` | `Artifact` | A3 (1.100) |
 | `artifacts/open_artifact_link` | `url` | `OpenArtifactLinkResult` | A5 |
 | `artifacts/duplicate_artifact` | `artifactId` | `DuplicateArtifactResult` | A5 |
 
 Event `artifacts/changed` carries `{ artifactId, pageId, reason }`.
+
+Protocol 1.100 adds, all optional so a 1.99 reader still parses an `Artifact`:
+`ArtifactEmailInvite.inviteUrl` (present only in the answer of the share that
+made the invite), `ArtifactGrant.email` and `ArtifactAccessRequest.email` (the
+address WorkOS verified), `ArtifactGrant.suspended` and
+`Artifact.publicLinkSuspended` (what the policy pauses, below),
+`ShareArtifactParams.revokeInvites`, `Artifact.accessRequests` (pending requests, owner only) and
+`Artifact.sharingPolicy` (`{ artifacts, audiences, peopleOutsideOrg }` of the
+governing organization, `null` for a person no organization manages).
+
+The governing organization is the owner's managing organization today, not the
+one recorded when the page was first published: a person who joins a managed
+organization brings their existing pages under its policy. `policy_refused`
+reasons are `policy_artifacts_off`, `policy_audience_<audience>` and
+`policy_people_outside_org`; the Mac shows each in plain words. Narrowing
+(removing access, turning a link off, revoking an invite) always works, even
+under a takedown or with artifacts off.
+
+Policy is enforced when access is read, not only when it is granted. A grant
+of an audience the policy no longer allows (artifacts off, the audience
+removed, or a person outside the organization once outsiders are off) gives
+no access and shows as `suspended`; a public link the policy no longer allows
+opens nothing and shows `publicLinkSuspended`. Nothing is deleted, so allowing
+it again restores it. Accepting an invite and approving a request check the
+policy at that moment too.
 
 Errors use their own range, 3100 to 3199, and carry typed detail in the
 JSON-RPC error's `data` (`ArtifactErrorDetail`, tagged by `kind`):
@@ -377,7 +415,7 @@ JSON-RPC error's `data` (`ArtifactErrorDetail`, tagged by `kind`):
 
 ## Audit actions
 
-`cloud/src/audit.ts` lists 22 artifact actions, documented in
+`cloud/src/audit.ts` lists 24 artifact actions, documented in
 [`cloud/README.md`](../cloud/README.md): `artifact.create`, `artifact.publish`,
 `artifact.version_restore`, `artifact.version_delete`, `artifact.share`,
 `artifact.unshare`, `artifact.role_change`, `artifact.invite_create`,
@@ -385,7 +423,7 @@ JSON-RPC error's `data` (`ArtifactErrorDetail`, tagged by `kind`):
 `artifact.link_reset`, `artifact.link_disable`, `artifact.unpublish`,
 `artifact.takedown`, `artifact.takedown_clear`, `artifact.transfer`,
 `artifact.delete`, `artifact.expire`, `artifact.token_mint`,
-`artifact.token_revoke`, `artifact.report`.
+`artifact.token_revoke`, `artifact.report`, `artifact.access_request`, `artifact.access_deny`.
 
 ## Local `notes.db` v7
 
@@ -407,6 +445,27 @@ the migration shipped in A1.
 | `GET /v1/artifacts/:artifact_id/versions`, `PUT`, `GET`, `PATCH`, `DELETE .../versions/:hash` | List, upload a canonical bundle, read, name, delete a version |
 | `POST /v1/artifacts/:artifact_id/current` | Move the current pointer: `manual` by compare-and-swap, `auto` forward only by `base_room_seq`, `restore` |
 
+## Cloud routes added by A3
+
+| Route | Purpose |
+| --- | --- |
+| `PATCH /v1/artifacts/:artifact_id` | Also takes `public_link_role` (`viewer` or `null`), `share_latest`, `allow_viewer_history`, `allow_viewer_shared_storage`. Creating a link answers its URL once |
+| `POST /v1/artifacts/:artifact_id/link:reset` | New link token by compare-and-swap on the old hash; the old URL stops resolving (`409 public_link_off` when there is no link) |
+| `POST /v1/artifacts/:artifact_id/share` | Every change of one share (`remove_grants`, `revoke_invites`, `grants`, `invites`, `public_link_role`, the three settings) in one D1 batch: all applied or none. A guard row aborts the batch when the artifact, its `grant_epoch` or, for a widening, its takedown or `policy_epoch` moved since the plan (`409 artifact_changed`). At most 100 changes. This is the route the Mac uses |
+| `PUT`, `DELETE /v1/artifacts/:artifact_id/grants/:kind/:principal` | Grant or remove a person, team or the organization (`kind` = `user`, `team`, `org`) |
+| `POST /v1/artifacts/:artifact_id/invites`, `DELETE .../invites/:invite_id` | Invite by email (an organization member becomes a direct grant), revoke. Invites expire after 7 days and replace an open invite to the same address |
+| `POST /v1/artifact-invites/accept` | Redeem an invite token; WorkOS is asked for the signed-in person's email, which must match and be verified, and the takedown and policy are checked again. Every refusal answers the same `404` |
+| `POST`, `GET /v1/artifacts/:artifact_id/access-requests`, `POST .../access-requests/:request_id:decide` | A colleague asks for access (one pending request each); the owner lists the newest 50 from current members and approves with the role they pick (view by default) or denies. A requester who has left the organization is closed as denied |
+
+Limits: at most 200 grants and 50 open invites per artifact (`409
+share_limit`); 30 invites per inviter and 20 access requests per requester per
+hour (`429 rate_limited`); a denied requester waits 7 days before asking again,
+and decided requests are deleted after 30 days. Request notes lose control,
+bidirectional and zero-width characters.
+
+Migration `0003_artifact_sharing.sql` adds `persons.verified_email` (written
+only from WorkOS answers) and the two indexes the rate limits read.
+
 ## Secrets, bindings and Cloudflare prerequisites
 
 | Resource | Where | Purpose, and behavior when absent |
@@ -417,7 +476,7 @@ the migration shipped in A1.
 | `PURGE_QUEUE` | `bridge-pages` (migration `v1`) | Revocation tag batching |
 | `PAGES_PURGE?: Service<PublicPages>` | `bridge-cloud` to `bridge-pages` | Optional in dev (logged, skipped); asserted by the production smoke check |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | `bridge-cloud` | Presigned PUTs; unset answers `503 assets_unavailable` |
-| `ARTIFACT_TOKEN_KEY` (+ `_PREV`) | `bridge-cloud` | Encrypts `public_token_ciphertext`; unset answers `503 artifacts_unavailable` |
+| `ARTIFACT_TOKEN_KEY` (+ `_PREV`, by `kid`) | `bridge-cloud` | Encrypts `public_token_ciphertext`; unset, creating or resetting a link answers `503 artifacts_unavailable` |
 | `VIEWER_TICKET_KEY` (+ `_PREV`, by `kid`) | `bridge-pages` | Signs `bridge_web_session` and ticket cookies |
 | `PAGE_TOKEN_KEY` (+ `_PREV`, by `kid`) | `bridge-cloud` | Signs A6 scoped `page_tok` tokens |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | `bridge-pages` (A12) | Bot gate on abuse reports |

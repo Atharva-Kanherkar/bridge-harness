@@ -12300,7 +12300,7 @@ pub fn query_database(core: &Arc<BridgeCore>, params: &wire::QueryDatabaseParams
 
 // ---- artifacts: shared pages (epic #1455) ----
 //
-// Contracted end to end. Publishing and versions are A2's
+// Contracted end to end. Publishing and versions are A2's, sharing A3's
 // (`cloud_sync::artifacts`); the rest answer `artifact_not_available` until
 // the slice that owns it lands (see `docs/artifacts.md`, wire contract table).
 
@@ -12308,8 +12308,8 @@ pub fn publish_artifact(core: &Arc<BridgeCore>, params: &wire::PublishArtifactPa
     crate::cloud_sync::artifacts::publish(core, params)
 }
 
-pub fn share_artifact(_core: &Arc<BridgeCore>, _params: &wire::ShareArtifactParams) -> crate::artifacts::Result<wire::Artifact> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::ShareArtifact)
+pub fn share_artifact(core: &Arc<BridgeCore>, params: &wire::ShareArtifactParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::cloud_sync::artifacts::share(core, params)
 }
 
 pub fn unpublish_artifact(core: &Arc<BridgeCore>, params: &wire::UnpublishArtifactParams) -> crate::artifacts::Result<wire::Artifact> {
@@ -12344,12 +12344,16 @@ pub fn restore_artifact_version(core: &Arc<BridgeCore>, params: &wire::RestoreAr
     crate::cloud_sync::artifacts::restore_version(core, params)
 }
 
-pub fn reset_artifact_link(_core: &Arc<BridgeCore>, _params: &wire::ResetArtifactLinkParams) -> crate::artifacts::Result<wire::Artifact> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::ResetArtifactLink)
+pub fn reset_artifact_link(core: &Arc<BridgeCore>, params: &wire::ResetArtifactLinkParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::cloud_sync::artifacts::reset_link(core, params)
 }
 
-pub fn revoke_artifact_invite(_core: &Arc<BridgeCore>, _params: &wire::RevokeArtifactInviteParams) -> crate::artifacts::Result<wire::Artifact> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::RevokeArtifactInvite)
+pub fn revoke_artifact_invite(core: &Arc<BridgeCore>, params: &wire::RevokeArtifactInviteParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::cloud_sync::artifacts::revoke_invite(core, params)
+}
+
+pub fn decide_artifact_access_request(core: &Arc<BridgeCore>, params: &wire::DecideArtifactAccessRequestParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::cloud_sync::artifacts::decide_access_request(core, params)
 }
 
 pub fn open_artifact_link(_core: &Arc<BridgeCore>, _params: &wire::OpenArtifactLinkParams) -> crate::artifacts::Result<wire::OpenArtifactLinkResult> {

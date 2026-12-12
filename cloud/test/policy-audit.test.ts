@@ -289,6 +289,11 @@ interface PolicyView {
   telemetry_member_visibility: string;
   telemetry_content_readers: string;
   telemetry_retention_days: number;
+  artifacts: "on" | "off";
+  artifact_audiences: string[];
+  artifact_people_outside_org: boolean;
+  artifact_agent_publish: string;
+  artifact_agent_comments: string;
 }
 
 const DEFAULT_POLICY: PolicyView = {
@@ -302,6 +307,11 @@ const DEFAULT_POLICY: PolicyView = {
   telemetry_member_visibility: "own",
   telemetry_content_readers: "org_admins",
   telemetry_retention_days: 180,
+  artifacts: "on",
+  artifact_audiences: ["people", "team", "organization"],
+  artifact_people_outside_org: false,
+  artifact_agent_publish: "ask",
+  artifact_agent_comments: "owner_approve",
 };
 
 /** What a `policy.update` row holds: the policy without its telemetry keys. */

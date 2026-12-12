@@ -44,6 +44,8 @@ export default defineConfig({
           R2_SECRET_ACCESS_KEY: "test-secret-access-key",
           PAGES_BUCKET_NAME: "bridge-pages-dev",
           PAGES_ORIGIN: "https://pages.test",
+          // Seals public and invite tokens (artifact-tokens.ts); made per run.
+          ARTIFACT_TOKEN_KEY: randomBytes(32).toString("base64"),
         },
         // A stand-in for the built console, so the tests never need a build.
         assets: {

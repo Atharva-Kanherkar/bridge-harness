@@ -26,6 +26,20 @@ export interface Env {
    */
   TELEMETRY_CONTENT_KEY?: string;
   /**
+   * Base64 of 32 random bytes (`wrangler secret put ARTIFACT_TOKEN_KEY`). It
+   * encrypts each artifact's public link token so its owner can copy the link
+   * again from any Mac. `_PREV` is read too while a key rotates. Unset,
+   * turning a public link on or reading its URL answers 503
+   * `artifacts_unavailable`; grants and invites are unaffected.
+   */
+  ARTIFACT_TOKEN_KEY?: string;
+  ARTIFACT_TOKEN_KEY_PREV?: string;
+  /**
+   * The `bridge-pages` Worker's revocation queue (A4). Absent, purges are
+   * skipped: public pages already expire from the edge cache in 30 s.
+   */
+  PAGES_PURGE?: { enqueueTags(tags: string[]): Promise<void> };
+  /**
    * APNs token auth. With any of these missing, pairing and events answer 503
    * `push_unavailable` and the rest of the API is unaffected. The key is a
    * secret (`wrangler secret put APNS_PRIVATE_KEY`); the rest are vars.

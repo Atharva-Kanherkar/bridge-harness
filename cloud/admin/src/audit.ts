@@ -54,6 +54,8 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "artifact.token_mint": "Issued an artifact page token",
   "artifact.token_revoke": "Revoked an artifact page token",
   "artifact.report": "Reported an artifact",
+  "artifact.access_request": "Asked for access to an artifact",
+  "artifact.access_deny": "Denied a request for artifact access",
   "seat.create": "Added a seat",
   "seat.end": "Ended a seat",
   "seat.change": "Changed a seat's plan or price",

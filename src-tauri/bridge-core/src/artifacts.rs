@@ -63,9 +63,19 @@ impl fmt::Display for ArtifactError {
                 let resource = serde_json::to_value(resource).ok().and_then(|value| value.as_str().map(str::to_owned));
                 write!(formatter, "The {} quota is full ({used} of {limit}).", resource.unwrap_or_default().replace('_', " "))
             }
-            Self::PolicyRefused { reason } => {
-                write!(formatter, "Your organization's policy does not allow this for shared pages ({reason}).")
-            }
+            Self::PolicyRefused { reason } => match reason.as_str() {
+                "policy_artifacts_off" => write!(formatter, "Your organization has turned off publishing and sharing pages."),
+                "policy_audience_public_link" => write!(formatter, "Your organization does not allow public links to pages."),
+                "policy_audience_team" => write!(formatter, "Your organization does not allow sharing pages with teams."),
+                "policy_audience_organization" => {
+                    write!(formatter, "Your organization does not allow sharing pages with the whole organization.")
+                }
+                "policy_audience_people" => write!(formatter, "Your organization does not allow sharing pages with individual people."),
+                "policy_people_outside_org" => {
+                    write!(formatter, "Your organization does not allow sharing pages with people outside it.")
+                }
+                _ => write!(formatter, "Your organization's policy does not allow this for shared pages ({reason})."),
+            },
             Self::TakedownActive { reason } => {
                 write!(formatter, "An organization admin took this page down: {reason}")
             }
@@ -180,5 +190,9 @@ mod tests {
         assert_eq!(quota.to_string(), "The total bytes quota is full (12 of 10).");
         let missing = not_available::<()>(bridge_protocol::MethodName::ShareArtifact).unwrap_err();
         assert!(missing.to_string().contains("artifacts/share_artifact"), "{missing}");
+        let outside = ArtifactError::PolicyRefused { reason: "policy_people_outside_org".into() };
+        assert_eq!(outside.to_string(), "Your organization does not allow sharing pages with people outside it.");
+        let unknown = ArtifactError::PolicyRefused { reason: "policy_new_rule".into() };
+        assert!(unknown.to_string().contains("policy_new_rule"), "{unknown}");
     }
 }

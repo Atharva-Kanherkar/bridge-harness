@@ -531,6 +531,22 @@ export function addMembershipStatements(
  * (rule 3). Their next request for any of those owners is a 404. False when
  * there was no such membership.
  */
+/**
+ * Bump `persons.authz_epoch` so viewer tickets and page sockets minted before
+ * a narrowing change are refused. Runs only when the statement before it in
+ * the batch changed a row.
+ */
+export function bumpAuthzEpoch(db: D1Database, personId: string): D1PreparedStatement {
+  return db.prepare("UPDATE persons SET authz_epoch = authz_epoch + 1 WHERE id = ?1 AND changes() > 0").bind(personId);
+}
+
+/** Bump every member of an owner that is about to lose them all. */
+export function bumpMembersAuthzEpoch(db: D1Database, ownerId: string): D1PreparedStatement {
+  return db
+    .prepare("UPDATE persons SET authz_epoch = authz_epoch + 1 WHERE id IN (SELECT person_id FROM memberships WHERE owner_id = ?1)")
+    .bind(ownerId);
+}
+
 export async function removeMembership(
   db: D1Database,
   input: { ownerId: string; personId: string; expectedRole?: Role; leave?: boolean },
@@ -548,6 +564,7 @@ export async function removeMembership(
            ))`,
       )
       .bind(input.ownerId, input.personId, input.expectedRole ?? null),
+    bumpAuthzEpoch(db, input.personId),
     auditStatement(
       db,
       { action: input.leave ? "membership.leave" : "membership.remove", targetId: input.ownerId, detail: { person_id: input.personId } },
@@ -582,6 +599,7 @@ export async function countMembers(db: D1Database, ownerId: string): Promise<num
 export async function markOwnerDeleted(db: D1Database, ownerId: string, now: string): Promise<void> {
   await db.batch([
     db.prepare("UPDATE owners SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL").bind(ownerId, now),
+    bumpMembersAuthzEpoch(db, ownerId),
     db.prepare("DELETE FROM memberships WHERE owner_id = ?1").bind(ownerId),
   ]);
 }
@@ -966,6 +984,7 @@ export async function markTeamsDeleted(
       db
         .prepare("UPDATE owners SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL")
         .bind(ownerId, now),
+      bumpMembersAuthzEpoch(db, ownerId),
       db.prepare("DELETE FROM memberships WHERE owner_id = ?1").bind(ownerId),
     );
   }
@@ -1140,6 +1159,7 @@ export async function changeMembershipRole(
            AND owner_id IN (SELECT id FROM owners WHERE kind IN ('org', 'team') AND deleted_at IS NULL)`,
       )
       .bind(input.ownerId, input.personId, input.toRole, input.fromRole),
+    bumpAuthzEpoch(db, input.personId),
     auditStatement(
       db,
       {
@@ -1444,14 +1464,17 @@ export async function revokeDevice(
   deviceId: string,
   now: string,
 ): Promise<Device | null> {
-  return db
-    .prepare(
-      `UPDATE devices SET revoked_at = coalesce(revoked_at, ?3)
-       WHERE id = ?1 AND person_id = ?2
-       RETURNING ${DEVICE_COLUMNS}`,
-    )
-    .bind(deviceId, personId, now)
-    .first<Device>();
+  const [revoked] = await db.batch<Device>([
+    db
+      .prepare(
+        `UPDATE devices SET revoked_at = coalesce(revoked_at, ?3)
+         WHERE id = ?1 AND person_id = ?2
+         RETURNING ${DEVICE_COLUMNS}`,
+      )
+      .bind(deviceId, personId, now),
+    bumpAuthzEpoch(db, personId),
+  ]);
+  return revoked?.results[0] ?? null;
 }
 
 /**

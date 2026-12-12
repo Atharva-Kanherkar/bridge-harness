@@ -1,7 +1,7 @@
 import { ownerAccess, parsePolicy, type OwnerAccess } from "./directory";
 import type { Env } from "./env";
 import { HttpError, notFound } from "./http";
-import { policyRefusal, publicPolicy } from "./policy";
+import { policyRefusal, publicPolicy, type ArtifactAudience, type PublicPolicy } from "./policy";
 
 /**
  * Who may do what with a synced page or its artifact. Design in
@@ -49,11 +49,44 @@ export function inheritedRole(access: OwnerAccess | null): PageRole | null {
   }
 }
 
-/** The highest direct grant on a live artifact the person holds, directly or through a team or organization. */
+/**
+ * Whether a grant still counts under the policy of the organization that
+ * governs its artifact. Narrowing a policy revokes nothing in D1: it is
+ * enforced here, on every read, so it takes effect at once for any number of
+ * artifacts, and allowing the audience again restores the grants (#1459:
+ * "cleanly reversible"). An ungoverned artifact's grants always count.
+ */
+export function grantCounts(
+  policy: Pick<PublicPolicy, "artifacts" | "artifact_audiences" | "artifact_people_outside_org"> | null,
+  kind: string,
+  memberOfGoverningOrg: boolean,
+): boolean {
+  if (policy === null) return true;
+  if (policy.artifacts === "off") return false;
+  const audience: ArtifactAudience = kind === "person" ? "people" : kind === "team" ? "team" : "organization";
+  if (!policy.artifact_audiences.includes(audience)) return false;
+  return kind !== "person" || memberOfGoverningOrg || policy.artifact_people_outside_org;
+}
+
+/** Whether a public link resolves under the governing organization's policy now (A4 reads this too). */
+export function linkCounts(policy: Pick<PublicPolicy, "artifacts" | "artifact_audiences"> | null): boolean {
+  return policy === null || (policy.artifacts === "on" && policy.artifact_audiences.includes("public_link"));
+}
+
+/**
+ * The highest direct grant on a live artifact the person holds, directly or
+ * through a team or organization, counting only grants the governing
+ * organization's policy still allows. One query.
+ */
 export async function grantRole(db: D1Database, artifactId: string, personId: string): Promise<PageRole | null> {
   const rows = await db
     .prepare(
-      `SELECT g.role FROM artifact_grants g JOIN artifacts a ON a.id = g.artifact_id
+      `SELECT g.principal_kind, g.role, org.policy AS policy, coalesce(ow.org_id, a.org_id) AS governing_org,
+         EXISTS (SELECT 1 FROM memberships m JOIN owners o ON o.id = m.owner_id
+           WHERE m.person_id = ?2 AND o.kind = 'org' AND o.org_id = coalesce(ow.org_id, a.org_id) AND o.deleted_at IS NULL) AS member
+       FROM artifact_grants g JOIN artifacts a ON a.id = g.artifact_id
+       LEFT JOIN owners ow ON ow.id = a.owner_id
+       LEFT JOIN organizations org ON org.id = coalesce(ow.org_id, a.org_id)
        WHERE a.id = ?1 AND a.deleted_at IS NULL AND (
          (g.principal_kind = 'person' AND g.principal_id = ?2)
          OR (g.principal_kind = 'team' AND EXISTS (
@@ -65,9 +98,12 @@ export async function grantRole(db: D1Database, artifactId: string, personId: st
        )`,
     )
     .bind(artifactId, personId)
-    .all<{ role: PageRole }>();
+    .all<{ principal_kind: string; role: PageRole; policy: string | null; governing_org: string | null; member: number }>();
   let best: PageRole | null = null;
-  for (const row of rows.results) best = highest(best, row.role);
+  for (const row of rows.results) {
+    const policy = row.governing_org === null ? null : publicPolicy(parsePolicy(row.policy));
+    if (grantCounts(policy, row.principal_kind, row.member === 1)) best = highest(best, row.role);
+  }
   return best;
 }
 
