@@ -205,6 +205,54 @@ export async function deleteWorkosOrgMembership(env: Env, membershipId: string):
   );
 }
 
+/**
+ * One AuthKit user's email and whether WorkOS verified it; null when there is
+ * no such user. Invites trust this, never `persons.email`.
+ */
+/**
+ * A user's email and whether WorkOS verified it. Null when WorkOS has no such
+ * user; any other failure throws 502, so a caller can tell "no" from "could
+ * not ask".
+ */
+export async function getWorkosUser(
+  env: Env,
+  userId: string,
+): Promise<{ email: string; email_verified: boolean } | null> {
+  let response: Response;
+  try {
+    response = await fetch(`${workosApiBase(env)}/user_management/users/${encodeURIComponent(userId)}`, {
+      headers: { authorization: `Bearer ${apiKey(env)}`, accept: "application/json" },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+  } catch {
+    throw new HttpError(502, "workos_error");
+  }
+  if (response.status === 404) return null;
+  if (!response.ok) throw new HttpError(502, "workos_error");
+  const body = (await response.json()) as Record<string, unknown>;
+  if (typeof body.email !== "string") return null;
+  return { email: body.email, email_verified: body.email_verified === true };
+}
+
+/**
+ * The one WorkOS user who owns this address and verified it, or null: none,
+ * more than one, unverified, or WorkOS not configured. Sharing by email uses
+ * this, never `persons.email`, which a device declares for itself.
+ */
+export async function findVerifiedWorkosUser(env: Env, email: string): Promise<{ id: string; email: string } | null> {
+  if (!workosConfigured(env)) return null;
+  const query = new URLSearchParams({ email });
+  const response = await workosRequest(env, "GET", `/user_management/users?${query.toString()}`);
+  const body = (await response.json()) as { data?: unknown };
+  if (!Array.isArray(body.data)) return null;
+  const matches = body.data.filter((item): item is Record<string, unknown> => {
+    const row = typeof item === "object" && item !== null ? (item as Record<string, unknown>) : null;
+    return typeof row?.id === "string" && typeof row.email === "string" && row.email.toLowerCase() === email.toLowerCase();
+  });
+  if (matches.length !== 1 || matches[0]?.email_verified !== true) return null;
+  return { id: matches[0].id as string, email: (matches[0].email as string).toLowerCase() };
+}
+
 /** AuthKit user ids with this email. WorkOS keeps an email to one user per environment. */
 export async function listWorkosUserIdsByEmail(env: Env, email: string): Promise<string[]> {
   const query = new URLSearchParams({ email });

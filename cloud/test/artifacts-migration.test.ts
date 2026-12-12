@@ -330,4 +330,42 @@ describe("artifacts migration", () => {
     expect(after.person).toEqual([{ id: "per_old", email: "old@example.com", authz_epoch: 1 }]);
     expect(after.artifacts).toEqual({ n: 0 });
   });
+
+  it("adds the verified address and rate-limit indexes to a database at 0002 without touching its rows", async () => {
+    const [directory, artifactsMigration, inviteLinks] = env.TEST_MIGRATIONS;
+    expect(inviteLinks?.name).toBe("0003_artifact_sharing.sql");
+    const scratch = env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName("migration-0003-scratch"));
+    const after = await runInDurableObject(scratch, (_instance, state) => {
+      const sql = state.storage.sql;
+      for (const query of [...(directory?.queries ?? []), ...(artifactsMigration?.queries ?? [])]) sql.exec(query);
+      sql.exec("INSERT INTO persons (id, email, created_at) VALUES ('per_old', 'old@example.com', ?)", NOW);
+      sql.exec("INSERT INTO owners (id, kind, name, created_at) VALUES ('own_old', 'person', 'Old', ?)", NOW);
+      sql.exec(
+        "INSERT INTO cloud_pages (page_id, owner_id, created_by, created_at) VALUES ('page_old', 'own_old', 'per_old', ?)",
+        NOW,
+      );
+      sql.exec(
+        "INSERT INTO artifacts (id, page_id, owner_id, created_by, created_at, updated_at) VALUES ('art_old', 'page_old', 'own_old', 'per_old', ?1, ?1)",
+        NOW,
+      );
+      sql.exec(
+        `INSERT INTO artifact_email_invites (id, artifact_id, email_lower, role, token_hash, invited_by, expires_at, created_at)
+         VALUES ('ainv_old', 'art_old', 'old@example.com', 'viewer', 'hash_old', 'per_old', ?1, ?2)`,
+        LATER,
+        NOW,
+      );
+      for (const query of inviteLinks?.queries ?? []) sql.exec(query);
+      return {
+        invites: sql.exec("SELECT id, token_hash FROM artifact_email_invites").toArray(),
+        person: sql.exec("SELECT id, email, verified_email FROM persons").toArray(),
+        indexes: sql
+          .exec("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('artifact_email_invites_inviter', 'artifact_access_requests_requester') ORDER BY name")
+          .toArray(),
+      };
+    });
+    expect(after.invites).toEqual([{ id: "ainv_old", token_hash: "hash_old" }]);
+    // A self-declared address never becomes a verified one.
+    expect(after.person).toEqual([{ id: "per_old", email: "old@example.com", verified_email: null }]);
+    expect(after.indexes).toEqual([{ name: "artifact_access_requests_requester" }, { name: "artifact_email_invites_inviter" }]);
+  });
 });

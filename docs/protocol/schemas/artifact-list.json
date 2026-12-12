@@ -5,6 +5,14 @@
     "Artifact": {
       "description": "A shared page, as one caller sees it.",
       "properties": {
+        "accessRequests": {
+          "default": [],
+          "description": "Pending access requests. Empty for a caller who cannot share.",
+          "items": {
+            "$ref": "#/definitions/ArtifactAccessRequest"
+          },
+          "type": "array"
+        },
         "allowViewerHistory": {
           "type": "boolean"
         },
@@ -99,9 +107,26 @@
             }
           ]
         },
+        "publicLinkSuspended": {
+          "default": false,
+          "description": "The governing organization's policy no longer allows public links, so the link opens nothing until the policy allows it again.",
+          "type": "boolean"
+        },
         "shareLatest": {
           "description": "Publish automatically after typing pauses.",
           "type": "boolean"
+        },
+        "sharingPolicy": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ArtifactSharingPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the governing organization allows, for a caller who can share. None when no organization governs the page, or for anyone else."
         },
         "summary": {
           "type": "string"
@@ -157,6 +182,62 @@
       ],
       "type": "object"
     },
+    "ArtifactAccessRequest": {
+      "description": "A same-organization person asking the owner for access to an artifact.",
+      "properties": {
+        "createdAt": {
+          "type": "string"
+        },
+        "displayName": {
+          "description": "Their name, else their verified address, for display.",
+          "type": "string"
+        },
+        "email": {
+          "description": "The address WorkOS verified for them, when Bridge Cloud has it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "note": {
+          "description": "What they wrote, at most 500 characters.",
+          "type": "string"
+        },
+        "personId": {
+          "type": "string"
+        },
+        "role": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ArtifactGrantRole"
+            }
+          ],
+          "description": "The role they asked for. Approving grants the role the owner picks."
+        }
+      },
+      "required": [
+        "createdAt",
+        "displayName",
+        "id",
+        "note",
+        "personId",
+        "role"
+      ],
+      "type": "object"
+    },
+    "ArtifactAudience": {
+      "description": "Who an organization lets its members share a page with.",
+      "enum": [
+        "people",
+        "team",
+        "organization",
+        "public_link"
+      ],
+      "type": "string"
+    },
     "ArtifactEmailInvite": {
       "description": "An invite to one artifact for an address outside the organization. It never makes anyone a member of the organization.",
       "properties": {
@@ -171,6 +252,13 @@
         },
         "id": {
           "type": "string"
+        },
+        "inviteUrl": {
+          "description": "The link to send. Present only in the answer of the share that made the invite: Bridge Cloud keeps invite tokens hashed, so copying a link again means inviting the address again, which replaces the old link.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "role": {
           "$ref": "#/definitions/ArtifactGrantRole"
@@ -192,6 +280,13 @@
           "description": "The person's, team's or organization's name, for display.",
           "type": "string"
         },
+        "email": {
+          "description": "For a person, the address WorkOS verified for them, so the owner sees who a grant really belongs to. Absent when Bridge Cloud has none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "grantedAt": {
           "type": "string"
         },
@@ -203,6 +298,11 @@
         },
         "role": {
           "$ref": "#/definitions/ArtifactGrantRole"
+        },
+        "suspended": {
+          "default": false,
+          "description": "The governing organization's policy no longer allows this grant, so it gives no access until the policy allows it again.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -280,6 +380,14 @@
       ],
       "type": "string"
     },
+    "ArtifactPublishing": {
+      "description": "Whether an organization lets its members publish and share pages.",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
     "ArtifactRole": {
       "description": "A caller's effective role on an artifact, highest first: `owner > editor > commenter > viewer`.",
       "enum": [
@@ -289,6 +397,29 @@
         "owner"
       ],
       "type": "string"
+    },
+    "ArtifactSharingPolicy": {
+      "description": "The part of the governing organization's policy the share dialog explains. Bridge Cloud enforces it; this only lets the app say why an option is off.",
+      "properties": {
+        "artifacts": {
+          "$ref": "#/definitions/ArtifactPublishing"
+        },
+        "audiences": {
+          "items": {
+            "$ref": "#/definitions/ArtifactAudience"
+          },
+          "type": "array"
+        },
+        "peopleOutsideOrg": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "artifacts",
+        "audiences",
+        "peopleOutsideOrg"
+      ],
+      "type": "object"
     },
     "ArtifactTakedown": {
       "description": "An organization admin took the artifact down. The owner cannot republish until an admin clears it.",

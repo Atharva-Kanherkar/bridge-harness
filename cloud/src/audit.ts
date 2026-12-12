@@ -65,6 +65,8 @@ export const AUDIT_ACTIONS = [
   "artifact.token_mint",
   "artifact.token_revoke",
   "artifact.report",
+  "artifact.access_request",
+  "artifact.access_deny",
   "seat.create",
   "seat.end",
   "seat.change",

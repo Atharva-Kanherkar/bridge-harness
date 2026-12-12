@@ -145,6 +145,16 @@
         "null"
       ]
     },
+    "revokeInvites": {
+      "description": "Open invites to revoke, by id, in the same all-or-nothing change.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "shareLatest": {
       "default": null,
       "type": [

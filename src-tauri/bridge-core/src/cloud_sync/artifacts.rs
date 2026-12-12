@@ -52,6 +52,13 @@ pub(crate) fn refused(refusal: &Refusal, current_rev: u64) -> ArtifactError {
         (409, "version_conflict") => ArtifactError::Stale { current_rev },
         (409, "version_in_use") => invalid(IN_USE),
         (409, "images_not_committed") => invalid("An image of this page did not finish uploading. Publish again."),
+        (409, "public_link_off") => invalid("Turn the public link on before resetting it."),
+        (409, "already_has_access") => invalid("You can already open this page."),
+        (409, "artifact_changed") => invalid("This page's sharing changed while you were editing it, so nothing was changed. Look again and retry."),
+        (409, "share_limit") => invalid("This page has as many people and open invites as it can hold. Remove some first."),
+        (429, "rate_limited") => invalid("Too many invites or requests in the last hour. Try again later."),
+        (503, "artifacts_unavailable") => invalid("This Bridge Cloud cannot make share links yet."),
+        (400, code) => invalid(format!("Bridge Cloud did not accept this change ({code}).")),
         (404, _) => invalid("Bridge Cloud has no such shared page, or you cannot change it."),
         (status, code) => invalid(format!("Bridge Cloud refused this (error {status}, {code}).")),
     }
@@ -109,7 +116,18 @@ struct Cloud<'a> {
 
 impl Cloud<'_> {
     fn json(&mut self, method: Method, path: &str, body: Option<Value>) -> Result<std::result::Result<Value, Refusal>> {
-        self.session.call(|client, token, device| client.json_call(method.clone(), path, token, device, body.as_ref())).map_err(call_error)
+        let answer = self.send(&method, path, body.as_ref())?;
+        // A Mac that never synced opens shared pages too: register it as the
+        // person's device once, then ask again.
+        if matches!(&answer, Err(refusal) if refusal.status == 403 && refusal.code == "device_not_registered") {
+            self.session.me().map_err(|error| invalid(error.message()))?;
+            return self.send(&method, path, body.as_ref());
+        }
+        Ok(answer)
+    }
+
+    fn send(&mut self, method: &Method, path: &str, body: Option<&Value>) -> Result<std::result::Result<Value, Refusal>> {
+        self.session.call(|client, token, device| client.json_call(method.clone(), path, token, device, body)).map_err(call_error)
     }
 
     /// A JSON call that must succeed; a refusal maps to its protocol error.
@@ -136,7 +154,7 @@ fn open(core: &Arc<BridgeCore>) -> Result<(Config, AccountAuth)> {
     Ok((config, AccountAuth(core.clone())))
 }
 
-fn session<'a>(core: &'a BridgeCore, config: &Config, auth: &'a AccountAuth) -> Result<Cloud<'a>> {
+fn session<'a>(core: &'a BridgeCore, config: &Config, auth: &'a dyn super::engine::Auth) -> Result<Cloud<'a>> {
     match Session::open(core, config, auth) {
         Ok(session) => Ok(Cloud { session }),
         Err(PassError::PersonChanged) => Err(invalid(SIGN_IN)),
@@ -278,7 +296,11 @@ pub fn publish(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams) -> 
 
 pub fn get(core: &Arc<BridgeCore>, params: &wire::GetArtifactParams) -> Result<wire::Artifact> {
     let (config, auth) = open(core)?;
-    session(core, &config, &auth)?.artifact(&params.artifact_id)
+    get_with(core, &config, &auth, params)
+}
+
+pub(crate) fn get_with(core: &BridgeCore, config: &Config, auth: &dyn super::engine::Auth, params: &wire::GetArtifactParams) -> Result<wire::Artifact> {
+    session(core, config, auth)?.artifact(&params.artifact_id)
 }
 
 /// Only the one-page filter is this slice's: the lists of what a person
@@ -424,6 +446,128 @@ pub fn restore_version(core: &Arc<BridgeCore>, params: &wire::RestoreArtifactVer
     Ok(artifact)
 }
 
+/// A wire enum's snake_case name, as the cloud's paths and bodies spell it.
+fn wire_name<T: serde::Serialize>(value: &T) -> String {
+    serde_json::to_value(value).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default()
+}
+
+/// The body of `POST /v1/artifacts/:id/share`: every change the share names,
+/// which Bridge Cloud applies all together or not at all.
+fn share_body(params: &wire::ShareArtifactParams) -> Value {
+    let mut body = serde_json::Map::new();
+    let removals: Vec<Value> = params
+        .remove_grants
+        .iter()
+        .flatten()
+        .map(|removed| json!({"principal_kind": wire_name(&removed.principal_kind), "principal_id": removed.principal_id}))
+        .collect();
+    if !removals.is_empty() {
+        body.insert("remove_grants".into(), Value::Array(removals));
+    }
+    if let Some(ids) = params.revoke_invites.as_ref().filter(|ids| !ids.is_empty()) {
+        body.insert("revoke_invites".into(), json!(ids));
+    }
+    let grants: Vec<Value> = params
+        .grants
+        .iter()
+        .flatten()
+        .map(|grant| {
+            json!({
+                "principal_kind": wire_name(&grant.principal_kind),
+                "principal_id": grant.principal_id,
+                "role": wire_name(&grant.role),
+            })
+        })
+        .collect();
+    if !grants.is_empty() {
+        body.insert("grants".into(), Value::Array(grants));
+    }
+    let invites: Vec<Value> =
+        params.invites.iter().flatten().map(|invite| json!({"email": invite.email, "role": wire_name(&invite.role)})).collect();
+    if !invites.is_empty() {
+        body.insert("invites".into(), Value::Array(invites));
+    }
+    if let Some(on) = params.share_latest {
+        body.insert("share_latest".into(), json!(on));
+    }
+    if let Some(on) = params.allow_viewer_history {
+        body.insert("allow_viewer_history".into(), json!(on));
+    }
+    if let Some(on) = params.allow_viewer_shared_storage {
+        body.insert("allow_viewer_shared_storage".into(), json!(on));
+    }
+    if let Some(link) = params.public_link {
+        let role = match link {
+            wire::ArtifactPublicLinkSetting::Off => Value::Null,
+            wire::ArtifactPublicLinkSetting::Viewer => json!("viewer"),
+        };
+        body.insert("public_link_role".into(), role);
+    }
+    Value::Object(body)
+}
+
+/// Apply a share as one change: Bridge Cloud applies every removal, grant,
+/// invite and setting it names, or none of them. A refused share still
+/// announces the artifact as it now stands, so an open dialog never keeps
+/// showing a state the cloud no longer has.
+pub fn share(core: &Arc<BridgeCore>, params: &wire::ShareArtifactParams) -> Result<wire::Artifact> {
+    let (config, auth) = open(core)?;
+    let mut cloud = session(core, &config, &auth)?;
+    let id = segment(&params.artifact_id)?.to_owned();
+    let answer = match cloud.expect(Method::POST, &format!("/v1/artifacts/{id}/share"), Some(share_body(params)), 0) {
+        Ok(answer) => answer,
+        Err(error) => {
+            if let Ok(artifact) = cloud.artifact(&id) {
+                changed(core, &artifact, wire::ArtifactChangeReason::Shared);
+            }
+            return Err(error);
+        }
+    };
+    let artifact: wire::Artifact = parse(answer.get("artifact"))?;
+    changed(core, &artifact, wire::ArtifactChangeReason::Shared);
+    Ok(artifact)
+}
+
+/// A new public link; the old one stops working.
+pub fn reset_link(core: &Arc<BridgeCore>, params: &wire::ResetArtifactLinkParams) -> Result<wire::Artifact> {
+    let (config, auth) = open(core)?;
+    let mut cloud = session(core, &config, &auth)?;
+    let answer = cloud.expect(Method::POST, &format!("/v1/artifacts/{}/link:reset", segment(&params.artifact_id)?), Some(json!({})), 0)?;
+    let artifact: wire::Artifact = parse(answer.get("artifact"))?;
+    changed(core, &artifact, wire::ArtifactChangeReason::LinkReset);
+    Ok(artifact)
+}
+
+/// An open email invite stops working.
+pub fn revoke_invite(core: &Arc<BridgeCore>, params: &wire::RevokeArtifactInviteParams) -> Result<wire::Artifact> {
+    let (config, auth) = open(core)?;
+    let mut cloud = session(core, &config, &auth)?;
+    let path = format!("/v1/artifacts/{}/invites/{}", segment(&params.artifact_id)?, segment(&params.invite_id)?);
+    let answer = cloud.expect(Method::DELETE, &path, None, 0)?;
+    let artifact: wire::Artifact = parse(answer.get("artifact"))?;
+    changed(core, &artifact, wire::ArtifactChangeReason::Shared);
+    Ok(artifact)
+}
+
+/// The owner approves or denies a colleague's access request.
+pub fn decide_access_request(core: &Arc<BridgeCore>, params: &wire::DecideArtifactAccessRequestParams) -> Result<wire::Artifact> {
+    let (config, auth) = open(core)?;
+    let mut cloud = session(core, &config, &auth)?;
+    let path = format!(
+        "/v1/artifacts/{}/access-requests/{}:decide",
+        segment(&params.artifact_id)?,
+        segment(&params.request_id)?
+    );
+    let mut body = json!({"decision": wire_name(&params.decision)});
+    if let Some(role) = params.role {
+        body["role"] = json!(wire_name(&role));
+    }
+    let answer = cloud.expect(Method::POST, &path, Some(body), 0)?;
+    let artifact: wire::Artifact = parse(answer.get("artifact"))?;
+    changed(core, &artifact, wire::ArtifactChangeReason::Shared);
+    Ok(artifact)
+}
+
 pub fn unpublish(core: &Arc<BridgeCore>, params: &wire::UnpublishArtifactParams) -> Result<wire::Artifact> {
     let (config, auth) = open(core)?;
     let mut cloud = session(core, &config, &auth)?;
@@ -469,6 +613,46 @@ mod tests {
         assert!(matches!(refused(&refusal(403, "policy_collections_allowed"), 0), ArtifactError::PolicyRefused { reason } if reason == "policy_collections_allowed"));
         assert!(matches!(refused(&refusal(409, "version_conflict"), 7), ArtifactError::Stale { current_rev: 7 }));
         assert_eq!(refused(&refusal(409, "version_in_use"), 0).to_string(), IN_USE);
+        // Sharing refusals keep the cloud's own policy code, so the app can name the rule.
+        for code in ["policy_audience_public_link", "policy_people_outside_org", "policy_artifacts_off"] {
+            assert!(matches!(refused(&refusal(403, code), 0), ArtifactError::PolicyRefused { reason } if reason == code));
+        }
+        assert!(refused(&refusal(409, "public_link_off"), 0).to_string().contains("public link"));
+        assert!(refused(&refusal(409, "artifact_changed"), 0).to_string().contains("nothing was changed"));
+        assert!(refused(&refusal(409, "share_limit"), 0).to_string().contains("open invites"));
+        assert!(refused(&refusal(429, "rate_limited"), 0).to_string().contains("Try again later"));
+    }
+
+    #[test]
+    fn a_share_is_one_body_naming_only_what_it_changes() {
+        let mut params = wire::ShareArtifactParams { artifact_id: "art_x".into(), ..Default::default() };
+        assert_eq!(share_body(&params), json!({}));
+        params.public_link = Some(wire::ArtifactPublicLinkSetting::Off);
+        params.allow_viewer_history = Some(true);
+        assert_eq!(share_body(&params), json!({"public_link_role": null, "allow_viewer_history": true}));
+        params.public_link = Some(wire::ArtifactPublicLinkSetting::Viewer);
+        params.remove_grants = Some(vec![wire::ArtifactPrincipalRef {
+            principal_kind: wire::ArtifactPrincipalKind::Person,
+            principal_id: "per_ben".into(),
+        }]);
+        params.revoke_invites = Some(vec!["inv_1".into()]);
+        params.grants = Some(vec![wire::ArtifactGrantChange {
+            principal_kind: wire::ArtifactPrincipalKind::Organization,
+            principal_id: "org_1".into(),
+            role: wire::ArtifactGrantRole::Commenter,
+        }]);
+        params.invites = Some(vec![wire::ArtifactInviteChange { email: "cy@example.org".into(), role: wire::ArtifactGrantRole::Viewer }]);
+        assert_eq!(
+            share_body(&params),
+            json!({
+                "remove_grants": [{"principal_kind": "person", "principal_id": "per_ben"}],
+                "revoke_invites": ["inv_1"],
+                "grants": [{"principal_kind": "organization", "principal_id": "org_1", "role": "commenter"}],
+                "invites": [{"email": "cy@example.org", "role": "viewer"}],
+                "allow_viewer_history": true,
+                "public_link_role": "viewer",
+            })
+        );
     }
 
     #[test]

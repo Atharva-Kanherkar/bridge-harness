@@ -372,6 +372,7 @@ methods![
     (RestoreArtifactVersion, "artifacts", "restore_artifact_version"),
     (ResetArtifactLink, "artifacts", "reset_artifact_link"),
     (RevokeArtifactInvite, "artifacts", "revoke_artifact_invite"),
+    (DecideArtifactAccessRequest, "artifacts", "decide_artifact_access_request"),
     (OpenArtifactLink, "artifacts", "open_artifact_link"),
     (DuplicateArtifact, "artifacts", "duplicate_artifact"),
     // token and cost usage

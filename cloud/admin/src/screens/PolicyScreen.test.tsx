@@ -17,6 +17,11 @@ const OPEN: Policy = {
   telemetry_member_visibility: "own",
   telemetry_content_readers: "org_admins",
   telemetry_retention_days: 180,
+  artifacts: "on",
+  artifact_audiences: ["people", "team", "organization"],
+  artifact_people_outside_org: false,
+  artifact_agent_publish: "ask",
+  artifact_agent_comments: "off",
 };
 
 function cloudWith(policy: Policy) {
@@ -27,6 +32,10 @@ function cloudWith(policy: Policy) {
 
 const radio = (name: string) => document.querySelector<HTMLElement>(`[role="radio"][aria-label="${name}"]`)!;
 const saveButton = () => inDialog("Save policy");
+const audience = (label: string) =>
+  [...document.querySelectorAll('[aria-label="Who pages may be shared with"] label')]
+    .find((el) => el.textContent === label)
+    ?.querySelector<HTMLElement>('[role="checkbox"], button, input') as HTMLElement;
 
 async function typeArea(area: HTMLTextAreaElement, value: string) {
   await act(async () => {
@@ -202,6 +211,39 @@ describe("agent telemetry", () => {
     expect(document.querySelector("#telemetry-retention-hint")?.textContent).toBe("Keep recorded data between 30 and 730 days.");
     await type(days, "365");
     expect(byText<HTMLButtonElement>("Review changes").disabled).toBe(false);
+  });
+
+  it("says what each published-pages change means", () => {
+    expect(
+      changeSentences({
+        artifacts: "off",
+        artifact_audiences: ["people", "public_link"],
+        artifact_people_outside_org: true,
+        artifact_agent_publish: "always_ask",
+        artifact_agent_comments: "owner_approve",
+      }),
+    ).toEqual([
+      "Members stop publishing and sharing pages. Pages already shared stay readable until their owners unshare them.",
+      "Pages may be shared with people and anyone with a public link.",
+      "Members may invite people outside the organization to a single page by email.",
+      "Agents publishing a page: ask every time.",
+      "Agents answering comments: after the owner approves.",
+    ]);
+    expect(changeSentences({ artifacts: "on", artifact_audiences: [] })).toEqual([
+      "Members may publish and share pages again.",
+      "Pages may be shared with no one.",
+      "No page may have a public link.",
+    ]);
+  });
+
+  it("sends the published-pages audiences in a fixed order", async () => {
+    const fake = cloudWith(OPEN);
+    await render(<PolicyScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
+    await click(audience("Anyone with a public link"));
+    await click(audience("Teams"));
+    await click(byText("Review changes"));
+    await click(saveButton());
+    expect(fake.writes().map((sent) => sent.body)).toEqual([{ artifact_audiences: ["people", "organization", "public_link"] }]);
   });
 
   it("says what each telemetry change means", () => {
