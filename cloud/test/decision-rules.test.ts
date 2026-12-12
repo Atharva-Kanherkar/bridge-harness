@@ -45,21 +45,21 @@ const facts = (over: Partial<SeatFacts> = {}): SeatFacts => ({
 
 describe("skips", () => {
   it("skips a seat nobody ever saw used: not set up is not the same as not using", () => {
-    expect(judgeSeat(seat(), facts({ seen: false, sessions_30d: 0 }), settings, TODAY)).toEqual({ skip: "not_seen" });
+    expect(judgeSeat(seat(), facts({ seen: false, sessions_30d: 0, active_days_30d: 0 }), settings, TODAY)).toEqual({ skip: "not_seen" });
   });
 
   it("skips every seat of a harness nobody reported on for 7 days, instead of cancelling them all", () => {
-    expect(judgeSeat(seat(), facts({ harness_last_day: "2026-12-05", sessions_30d: 0 }), settings, TODAY)).toEqual({ skip: "stalled" });
-    expect(judgeSeat(seat(), facts({ harness_last_day: null, sessions_30d: 0 }), settings, TODAY)).toEqual({ skip: "stalled" });
+    expect(judgeSeat(seat(), facts({ harness_last_day: "2026-12-05", sessions_30d: 0, active_days_30d: 0 }), settings, TODAY)).toEqual({ skip: "stalled" });
+    expect(judgeSeat(seat(), facts({ harness_last_day: null, sessions_30d: 0, active_days_30d: 0 }), settings, TODAY)).toEqual({ skip: "stalled" });
     // Reported 6 days ago: within the 7 days.
-    expect(judgeSeat(seat(), facts({ harness_last_day: "2026-12-06", sessions_30d: 0 }), settings, TODAY)).toMatchObject({ kind: "cancel" });
+    expect(judgeSeat(seat(), facts({ harness_last_day: "2026-12-06", sessions_30d: 0, active_days_30d: 0 }), settings, TODAY)).toMatchObject({ kind: "cancel" });
   });
 
   it("skips a seat started or decided in the last 30 days", () => {
-    expect(judgeSeat(seat({ started_on: "2026-11-13" }), facts({ sessions_30d: 0 }), settings, TODAY)).toEqual({ skip: "cooldown" });
-    expect(judgeSeat(seat(), facts({ sessions_30d: 0, last_decided_on: "2026-11-20" }), settings, TODAY)).toEqual({ skip: "cooldown" });
+    expect(judgeSeat(seat({ started_on: "2026-11-13" }), facts({ sessions_30d: 0, active_days_30d: 0 }), settings, TODAY)).toEqual({ skip: "cooldown" });
+    expect(judgeSeat(seat(), facts({ sessions_30d: 0, active_days_30d: 0, last_decided_on: "2026-11-20" }), settings, TODAY)).toEqual({ skip: "cooldown" });
     // 30 days ago is outside the window.
-    expect(judgeSeat(seat({ started_on: "2026-11-12" }), facts({ sessions_30d: 0 }), settings, TODAY)).toMatchObject({ kind: "cancel" });
+    expect(judgeSeat(seat({ started_on: "2026-11-12" }), facts({ sessions_30d: 0, active_days_30d: 0 }), settings, TODAY)).toMatchObject({ kind: "cancel" });
   });
 
   it("says nothing about a seat in steady use", () => {
@@ -76,6 +76,10 @@ describe("cancel", () => {
   it("proposes cancelling a seat used on fewer than 4 days in each of two months", () => {
     const verdict = judgeSeat(seat(), facts({ sessions_30d: 3, active_days_30d: 2, active_days_prev_30d: 3 }), settings, TODAY);
     expect(verdict).toMatchObject({ kind: "cancel", reason_text: "Used Claude on 2 days in the last 30 and 3 days in the 30 before." });
+  });
+
+  it("counts turns on a session started earlier as use", () => {
+    expect(judgeSeat(seat(), facts({ sessions_30d: 0, active_days_30d: 5 }), settings, TODAY)).toBeNull();
   });
 
   it("keeps a seat that was quiet for one month only", () => {

@@ -172,7 +172,8 @@ function cancelOf(seat: RuleSeat, facts: SeatFacts, settings: DecisionSettings):
     cancel_active_days: settings.cancel_active_days,
   };
   const name = harnessName(seat.harness);
-  if (facts.sessions_30d === 0) {
+  // A turn on a session that started earlier counts as use too.
+  if (facts.sessions_30d === 0 && facts.active_days_30d === 0) {
     return { kind: "cancel", plan: null, evidence, reason_text: `No ${name} sessions in the last 30 days.` };
   }
   if (facts.active_days_30d < settings.cancel_active_days && facts.active_days_prev_30d < settings.cancel_active_days) {
