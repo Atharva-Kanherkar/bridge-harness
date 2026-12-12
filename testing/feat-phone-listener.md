@@ -16,15 +16,23 @@ Off by default. Nothing listens until a person turns it on.
   on a new data directory. `phone/save_phone_link_settings {settings}` saves
   and answers the new status. Port `0` means "any free port"; 1 to 1023 is
   refused.
-- Turning it on binds `0.0.0.0:<port>` within one supervisor poll. Port busy:
-  it binds an OS-picked port, and `phone/phone_link_status` reports the real one.
-  Turning it off closes the listener and every phone socket within one poll.
+- Turning it on binds `<port>` on each address the Mac advertises (RFC 1918
+  and Tailscale), never `0.0.0.0`, within one supervisor poll. The address set
+  is read again every poll and the listener rebinds when it changes. No such
+  address: nothing is bound and `lastError` says to join Wi-Fi or Tailscale.
+- Port busy and no phone paired: it binds an OS-picked port and saves it as the
+  setting, so the port stays put across restarts. Port busy with phones paired:
+  it binds nothing (they know only the old port), `lastError` names the port,
+  and it retries every poll.
+- Turning it off closes the listener and every phone socket within one poll,
+  and deletes every unredeemed offer.
 - `phone/phone_link_status` answers `{settings, listening, port?, endpoints,
   devices, lastError?}`. `endpoints` lists `host:port` for each RFC 1918,
   Tailscale (`100.64.0.0/10`) or `.local` address this Mac has; never a public
   address, loopback, or link-local.
 - The settings live in `configuration_entries` (kind `phone_link`) and never
-  sync: no new `*_settings` table.
+  sync: no new `*_settings` table. `cloud_sync/settings.rs` lists them in
+  `STAYS_LOCAL` so the choice is explicit.
 
 ### Host key
 
@@ -47,6 +55,9 @@ Off by default. Nothing listens until a person turns it on.
   previous one, so its ticket stops working.
 - Listener off, or no endpoint: `create_phone_offer` fails with a plain message
   naming what to do.
+- `phone/cancel_phone_offer {deviceId}` deletes that offer's unredeemed row,
+  so a photo of the code stops working the moment it is cancelled. An offer
+  already redeemed, cancelled or expired is left alone and the call succeeds.
 
 ### Sign-in on the socket
 
@@ -72,10 +83,12 @@ Off by default. Nothing listens until a person turns it on.
   unknown device `unknown_device`; a revoked one `revoked`; a phone whose
   API version is below `MIN_PHONE_API_VERSION` `incompatible`. Device ids
   are 128 random bits, so naming an unknown one tells a guesser nothing.
-- Throttle per remote address: 5 failed sign-ins within a minute, then each
-  further attempt is refused with HTTP 429 before the upgrade, for 30
-  seconds doubling each time up to 15 minutes. A success clears the
-  address.
+- Throttle per remote address: 5 failed sign-ins within a minute shut the
+  address out for 30 seconds, doubling each time up to 15 minutes. While shut
+  out, a sign-in from it is answered with a sealed `rejected` `throttled`
+  without being checked, so the phone knows to wait rather than reading it as
+  an unreachable Mac. A throttled attempt does not lengthen the block. A
+  success clears the address.
 - A success answers sealed `authenticated {deviceId, protocolVersion,
   minPhoneVersion}` and stamps `last_seen_at`.
 
@@ -114,8 +127,11 @@ Off by default. Nothing listens until a person turns it on.
   frame cap, a text WebSocket message or a sealed binary payload closes the
   socket.
 - A phone that connects and says nothing holds no slot past the deadline.
-- Phone connections count against the daemon's connection cap; past the cap
-  the upgrade is refused with 503 before any crypto work.
+- Phone connections that have not signed in have their own cap of 8 and
+  never take the daemon's connection slots, so strangers on the Wi-Fi cannot
+  lock the desktop app out. Past it the upgrade is refused with 503 before any
+  crypto work. A phone that signs in then takes a daemon slot; with none free
+  it gets a sealed `overloaded` error and the socket closes.
 - Two sign-ins racing on one ticket: exactly one wins.
 - A daemon restart keeps paired phones; the host key is read back.
 - The listener and the Unix socket share no auth state: a phone principal
@@ -126,6 +142,8 @@ Off by default. Nothing listens until a person turns it on.
 - Every `phone/*` error is a plain sentence a person can act on.
 - A listener that fails to bind reports it in the status's `lastError` and
   retries on the next supervisor poll; the daemon keeps running.
+- An embedded host runs no listener. Its status says so in `lastError` rather
+  than "Not listening yet." forever.
 
 ## UI
 
@@ -133,6 +151,12 @@ Off by default. Nothing listens until a person turns it on.
   addresses, a Pair button that shows the QR code with a countdown, and the
   paired phones with rename and remove (with a confirmation).
 - The QR code disappears when the offer expires or a phone pairs.
+- Cancel calls `phone/cancel_phone_offer`, and so does leaving the page with a
+  code on screen.
+- After the switch turns on, the status is read again every 250 ms until it
+  is listening or reports `lastError` (for at most 5 s), so Pair appears
+  without waiting for the 15 s poll. Mock mode binds a second after the switch
+  turns on, as `bridged` does.
 - Copy link puts the pairing link on the clipboard for pasting into the
   phone app; the link is never shown as text.
 - Mock mode renders the group with demo data.
@@ -147,9 +171,13 @@ Off by default. Nothing listens until a person turns it on.
   `bridge-phone-link` client: pair with a ticket, sign in again with the
   device key, call `health/health`, refused method, no-token handshake works
   only for the phone, revoked device refused and its live socket closed,
-  Origin refused, throttle.
-- protocol: the 1.92 version test; generated artifacts in sync.
+  Origin refused, throttle answered with a sealed `throttled`, phones that
+  have not signed in never take a daemon slot, a cancelled offer and an offer
+  left when the link turns off are refused, a busy port moves only while no
+  phone is paired.
+- protocol: the 1.92 version test, including `phone/cancel_phone_offer`; generated artifacts in sync.
 - deck: `cargo test -p bridge-deck --lib` for the command contract.
-- UI: vitest for the new group in mock mode.
+- UI: vitest for the new group in mock mode, Cancel calling the API, and a
+  save that answers `listening: false` first.
 - Fuzz: no new parser of untrusted bytes beyond `bridge-phone-link`, which
   was fuzzed in its own PR; the listener only frames bytes into it.
