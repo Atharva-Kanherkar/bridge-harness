@@ -381,10 +381,10 @@ export function PolicyScreen({ api, org }: ScreenProps) {
             Published pages
           </h2>
           <p className="mb-3 text-meta text-muted-foreground">
-            Who members may share pages with. Bridge Cloud refuses anything wider, and narrowing it takes effect at once.
+            Who members may share pages with. Bridge Cloud refuses anything wider. Narrowing pauses access it no longer allows on the next request, without deleting it, so allowing it again restores it.
           </p>
           <div className="divide-y divide-border rounded-card border border-border" aria-labelledby="artifacts-title" role="group">
-            <Row title="Publishing" sentence="Off stops new publishing and sharing. Removing access is always allowed.">
+            <Row title="Publishing" sentence="Off stops publishing and sharing, and pauses every share. Removing access is always allowed.">
               <Switch
                 aria-label="Members may publish and share pages"
                 checked={draft.artifacts === "on"}
