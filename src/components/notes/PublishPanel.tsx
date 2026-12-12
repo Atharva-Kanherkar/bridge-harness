@@ -1,7 +1,7 @@
 // Publish a page to Bridge Cloud and manage its versions (docs/artifacts.md
 // A2): a header pill that says whether the page is published, and a popover
-// with Publish, the link, and the versions (name, restore, delete). Sharing
-// it with people comes with A3; until then only the owner opens the link.
+// with Publish, the link, and the versions (name, restore, delete). Share
+// opens the share dialog (A3).
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { bridgeApi } from "../../api";
@@ -11,6 +11,7 @@ import type { Artifact, ArtifactVersion } from "../../types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MenuDivider, Pill, Popover, PrimaryButton } from "./NotesUi";
+import { audienceSentence, ShareDialog } from "./ShareDialog";
 
 /** "Published just now", "Published 5m ago", "Published Oct 3". */
 export function publishedLabel(iso: string | null | undefined, now?: Date): string {
@@ -47,6 +48,7 @@ function PublishPanelInner({ pageId, flush, onChanged }: PublishPanelProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [naming, setNaming] = useState<{ hash: string; name: string } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
   const aliveRef = useRef(true);
   const openRef = useRef(false);
 
@@ -162,12 +164,13 @@ function PublishPanelInner({ pageId, flush, onChanged }: PublishPanelProps) {
         <div>
           <p className="m-0 text-ui font-medium text-foreground">{live ? publishedLabel(artifact?.lastPublishedAt) : "Publish this page"}</p>
           <p className="m-0 mt-0.5 text-meta text-muted-foreground">
-            {live ? "Only you can open the link until you share it." : "A frozen copy goes to Bridge Cloud. Links to unpublished pages become plain text, and the project and chats stay on this Mac."}
+            {live && artifact ? audienceSentence(artifact) : "A frozen copy goes to Bridge Cloud. Links to unpublished pages become plain text, and the project and chats stay on this Mac."}
           </p>
         </div>
         {live && artifact && <div className="flex items-center gap-2 rounded-md bg-muted px-2 py-1.5">
           <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">{artifact.links.webUrl}</span>
           <Button variant="quiet" size="xs" onClick={() => copyLink(artifact.links.webUrl)}>Copy link</Button>
+          {artifact.viewerRole === "owner" && <Button variant="quiet" size="xs" onClick={() => { close(); setSharing(true); }}>Share</Button>}
         </div>}
         <div className="flex items-center gap-2">
           <Input size="sm" aria-label="Version name" placeholder="Version name (optional)" value={name} maxLength={120} onChange={event => setName(event.target.value)} className="min-w-0 flex-1" />
@@ -207,5 +210,6 @@ function PublishPanelInner({ pageId, flush, onChanged }: PublishPanelProps) {
         </>}
       </div>
     </Popover>
+    {sharing && artifact && <ShareDialog artifact={artifact} onClose={() => setSharing(false)} onChanged={setArtifact} />}
   </div>;
 }

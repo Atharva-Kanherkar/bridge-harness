@@ -39,8 +39,8 @@ import { asWireKind, readWireKind } from "./transcript/wire";
 import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { AutoPlanProposal, AutoRunActionResult } from "./types";
-import type { Artifact, ArtifactList, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, PublishArtifactResult } from "./types";
-import { mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockRestoreArtifactVersion, mockUnpublishArtifact } from "./artifactsMock";
+import type { Artifact, ArtifactList, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, DecideArtifactAccessRequestParams, PublishArtifactResult, ShareArtifactParams } from "./types";
+import { mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockUnpublishArtifact } from "./artifactsMock";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
 import type { ApiKeysSnapshot, ChatApiKey, SaveApiKeyParams, SavedApiKey } from "./types";
@@ -4197,6 +4197,24 @@ export const bridgeApi = {
   unpublishArtifact: async (artifactId: string): Promise<Artifact> => {
     if (hasBackend()) return call("artifacts/unpublish_artifact", { artifactId });
     return mockUnpublishArtifact(artifactId);
+  },
+  // Sharing (A3). A change that widens access asks the person first (D8):
+  // these run only from the share dialog, on the person's own click.
+  shareArtifact: async (params: ShareArtifactParams): Promise<Artifact> => {
+    if (hasBackend()) return call("artifacts/share_artifact", params);
+    return mockShareArtifact(params);
+  },
+  resetArtifactLink: async (artifactId: string): Promise<Artifact> => {
+    if (hasBackend()) return call("artifacts/reset_artifact_link", { artifactId });
+    return mockResetArtifactLink(artifactId);
+  },
+  revokeArtifactInvite: async (artifactId: string, inviteId: string): Promise<Artifact> => {
+    if (hasBackend()) return call("artifacts/revoke_artifact_invite", { artifactId, inviteId });
+    return mockRevokeArtifactInvite(artifactId, inviteId);
+  },
+  decideArtifactAccessRequest: async (params: DecideArtifactAccessRequestParams): Promise<Artifact> => {
+    if (hasBackend()) return call("artifacts/decide_artifact_access_request", params);
+    return mockDecideArtifactAccessRequest(params);
   },
   onArtifactsChanged: async (handler: (payload: ArtifactsChangedPayload) => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe<ArtifactsChangedPayload>("artifacts/changed", handler);
