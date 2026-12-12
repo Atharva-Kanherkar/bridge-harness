@@ -87,6 +87,9 @@ export const buttonVariants = cva(
           "border-transparent bg-foreground/7 text-foreground transition-[color,background-color,box-shadow,opacity] duration-150 hover:bg-foreground/10 data-pressed:bg-foreground/12 disabled:opacity-40",
         "toolbar-outline":
           "border-foreground/14 text-foreground transition-[color,background-color,box-shadow,opacity] duration-150 hover:bg-foreground/5 data-pressed:bg-foreground/8 aria-expanded:bg-foreground/5 disabled:opacity-40",
+        // Takes its row's ink: a mark inside a tile or row that is also a control.
+        inherit:
+          "border-transparent text-inherit transition-[color,background-color,opacity] hover:bg-foreground/8 data-pressed:bg-foreground/8",
         secondary:
           "border-transparent bg-secondary text-secondary-foreground hover:bg-secondary/90 data-pressed:bg-secondary/90 [:active,[data-pressed]]:bg-secondary/80",
       },

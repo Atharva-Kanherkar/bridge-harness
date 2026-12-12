@@ -92,9 +92,11 @@ describe("launcherSections", () => {
     expect(long.find(section => section.id === "actions")?.items.map(item => item.kind)).toEqual(["search-all"]);
   });
 
-  it("shows at most five chats", () => {
+  it("shows three recent chats at rest and up to five matches for a query", () => {
     const many = Array.from({ length: 9 }, (_, index) => ({ id: `c${index}`, title: `Chat ${index}` }));
-    expect(launcherSections({ apps: BUILTIN_APPS, query: "", badges: {}, chats: many, chatOpen: false }).find(section => section.id === "chats")?.items).toHaveLength(5);
+    const chats = (query: string) => launcherSections({ apps: BUILTIN_APPS, query, badges: {}, chats: many, chatOpen: false }).find(section => section.id === "chats")?.items;
+    expect(chats("")).toHaveLength(3);
+    expect(chats("chat")).toHaveLength(5);
   });
 });
 

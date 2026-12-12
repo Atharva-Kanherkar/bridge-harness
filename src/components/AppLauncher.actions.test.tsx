@@ -8,7 +8,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Code2, FileCode2, ListChecks, Monitor, TerminalSquare } from "lucide-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AppLauncher, LAUNCHER_COMMANDS, LAUNCHER_SKIPPED, launcherSections, type AppLauncherProps, type LauncherDockPane } from "./AppLauncher";
+import { AppLauncher, footerHints, LAUNCHER_COMMANDS, LAUNCHER_SKIPPED, launcherSections, type AppLauncherProps, type LauncherDockPane } from "./AppLauncher";
 import { type PinResult } from "../apps/pins";
 import { BUILTIN_APPS } from "../apps/registry";
 import { DOCK_PANES } from "../dockLayout";
@@ -174,14 +174,32 @@ describe("launcher actions", () => {
     expect(rows("actions")).toEqual([`Search this chat${chordLabel("open-recall")}`, "Search all chats for “search”"]);
   });
 
-  it("teaches the keys in the footer", async () => {
+  it("teaches the keys for the active row in the footer", async () => {
     await mount();
-    const footer = document.querySelector('[role="status"]')!.parentElement!.textContent;
-    for (const hint of ["↑↓Move", "↵Run", "→Open submenu", "⌫Back", `${chordLabel("open-launcher")}Close`]) expect(footer).toContain(hint);
-    // ⌘P pins an app, so it is taught while an app is listed.
-    expect(footer).toContain("Pin to sidebar");
+    const footer = () => document.querySelector('[role="status"]')!.parentElement!.textContent;
+    // An app teaches Open and the pin chord, and the pin follows its state.
+    await moveTo("Notes");
+    expect(footer()).toBe("↑↓Move⌘PPin↵Open Notes");
     await type("dock");
-    expect(document.querySelector('[role="status"]')!.parentElement!.textContent).not.toContain("Pin to sidebar");
+    // A command with a submenu teaches → before Enter.
+    await moveTo("Open dock pane");
+    expect(footer()).toContain("→Open");
+    expect(footer()).toContain("↵Show dock panes");
+    expect(footer()).not.toContain("Pin");
+    await press("ArrowRight");
+    expect(footer()).toContain("⌫Back");
+    expect(footer()).toMatch(/↵Open \w+/);
+  });
+});
+
+describe("footerHints", () => {
+  it("names the action Enter takes for each kind of row", () => {
+    const items = launcherSections({ apps: BUILTIN_APPS, query: "", badges: { memory: { count: 2 } }, chats: [{ id: "c1", title: "Release" }], chatOpen: false }).flatMap(section => section.items);
+    const hints = (kind: string) => footerHints(items.find(item => item.kind === kind), ["notes"], false);
+    expect(footerHints(undefined, [], false)).toEqual({});
+    expect(hints("needs")).toEqual({ primary: "Open Memory", secondary: { key: "⌘P", label: "Pin" } });
+    expect(footerHints(items.find(item => item.kind === "app" && item.app.key === "notes"), ["notes"], false).secondary?.label).toBe("Unpin");
+    expect(hints("chat")).toEqual({ primary: "Open chat" });
   });
 });
 

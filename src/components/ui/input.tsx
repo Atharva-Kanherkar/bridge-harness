@@ -14,6 +14,10 @@ export type InputProps = Omit<
   nativeInput?: boolean;
   /** Code-like values: paths, ids, cron expressions. */
   mono?: boolean;
+  /** `launcher`: the launcher's search box, its words set 8px past the glyph
+   *  in softer ink with the link-blue caret. `app-field`: a field inside an
+   *  app screen's framed box, with a lighter placeholder. */
+  look?: "default" | "launcher" | "app-field";
 };
 
 export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Input({
@@ -22,6 +26,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
   unstyled = false,
   nativeInput = false,
   mono = false,
+  look = "default",
   style,
   ...props
 }, ref): React.ReactElement {
@@ -36,6 +41,8 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
       "h-7.5 px-[calc(--spacing(2.5)-1px)] leading-7.5 sm:h-6.5 sm:leading-6.5",
     size === "lg" && "h-9.5 leading-9.5 sm:h-8.5 sm:leading-8.5",
     mono && "font-mono",
+    look === "launcher" && "pl-2 caret-info placeholder:text-foreground/60",
+    look === "app-field" && "caret-info placeholder:text-foreground/70",
     props.type === "search" &&
       "[&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none [&::-webkit-search-results-button]:appearance-none [&::-webkit-search-results-decoration]:appearance-none",
     props.type === "file" &&
