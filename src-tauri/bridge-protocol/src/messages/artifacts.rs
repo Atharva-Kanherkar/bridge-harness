@@ -125,6 +125,32 @@ pub struct ArtifactEmailInvite {
     pub role: ArtifactGrantRole,
     pub expires_at: String,
     pub created_at: String,
+    /// The link to send, for the owner to copy again. Absent for an invite
+    /// made before Bridge Cloud kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_url: Option<String>,
+}
+
+/// A same-organization person asking the owner for access to an artifact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactAccessRequest {
+    pub id: String,
+    pub person_id: String,
+    /// Their name, else their email, for display.
+    pub display_name: String,
+    pub role: ArtifactGrantRole,
+    /// What they wrote, at most 500 characters.
+    pub note: String,
+    pub created_at: String,
+}
+
+/// The owner's answer to an [`ArtifactAccessRequest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactAccessDecision {
+    Approve,
+    Deny,
 }
 
 /// An organization admin took the artifact down. The owner cannot republish
@@ -190,6 +216,9 @@ pub struct Artifact {
     pub grants: Vec<ArtifactGrant>,
     /// Open external invites. Empty for a caller who cannot share.
     pub pending_invites: Vec<ArtifactEmailInvite>,
+    /// Pending access requests. Empty for a caller who cannot share.
+    #[serde(default)]
+    pub access_requests: Vec<ArtifactAccessRequest>,
     /// The role the page's space gives its members, when it gives one.
     pub inherited_role: Option<ArtifactRole>,
     pub public_link_role: Option<ArtifactPublicLinkRole>,
@@ -473,6 +502,18 @@ pub struct RevokeArtifactInviteParams {
     pub invite_id: String,
 }
 
+/// Approve or deny a pending access request. Approving grants the person the
+/// role they asked for, or `role` when the owner picks another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DecideArtifactAccessRequestParams {
+    pub artifact_id: String,
+    pub request_id: String,
+    pub decision: ArtifactAccessDecision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<ArtifactGrantRole>,
+}
+
 /// Resolve a pasted `/a/<art_id>`, `/p/<pub_token>` or `bridge://a/<art_id>`
 /// link to the artifact it names, at the caller's role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -532,6 +573,15 @@ mod tests {
                 role: ArtifactGrantRole::Commenter,
                 expires_at: "2026-12-24T00:00:00.000Z".into(),
                 created_at: "2026-12-10T00:00:00.000Z".into(),
+                invite_url: Some("https://bridge-pages.agentclash.dev/i/ainv_x".into()),
+            }],
+            access_requests: vec![ArtifactAccessRequest {
+                id: "areq_0123456789abcdefABCDEFgh".into(),
+                person_id: "per_ada".into(),
+                display_name: "Ada".into(),
+                role: ArtifactGrantRole::Viewer,
+                note: "for the review".into(),
+                created_at: "2026-12-11T00:00:00.000Z".into(),
             }],
             inherited_role: Some(ArtifactRole::Editor),
             public_link_role: Some(ArtifactPublicLinkRole::Viewer),
@@ -572,6 +622,19 @@ mod tests {
         assert_eq!(wire["currentVersionRoomSeq"], 42);
         assert_eq!(wire["viewerRole"], "owner");
         assert!(wire.get("owner_kind").is_none());
+        assert_eq!(wire["pendingInvites"][0]["inviteUrl"], "https://bridge-pages.agentclash.dev/i/ainv_x");
+        assert_eq!(wire["accessRequests"][0]["personId"], "per_ada");
+    }
+
+    #[test]
+    fn an_artifact_from_before_sharing_still_reads() {
+        let mut wire = serde_json::to_value(artifact()).unwrap();
+        let object = wire.as_object_mut().unwrap();
+        object.remove("accessRequests");
+        object["pendingInvites"][0].as_object_mut().unwrap().remove("inviteUrl");
+        let read: Artifact = serde_json::from_value(wire).unwrap();
+        assert!(read.access_requests.is_empty());
+        assert_eq!(read.pending_invites[0].invite_url, None);
     }
 
     #[test]

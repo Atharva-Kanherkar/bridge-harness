@@ -2102,6 +2102,13 @@
       "resultSchema": "artifact.json"
     },
     {
+      "command": "decide_artifact_access_request",
+      "domain": "artifacts",
+      "method": "artifacts/decide_artifact_access_request",
+      "paramsSchema": "decide-artifact-access-request-params.json",
+      "resultSchema": "artifact.json"
+    },
+    {
       "command": "open_artifact_link",
       "domain": "artifacts",
       "method": "artifacts/open_artifact_link",
@@ -3385,7 +3392,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 99
+    "minor": 100
   },
   "reserved": {
     "cancel": "$/cancel",

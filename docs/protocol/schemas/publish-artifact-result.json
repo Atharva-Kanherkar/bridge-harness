@@ -5,6 +5,14 @@
     "Artifact": {
       "description": "A shared page, as one caller sees it.",
       "properties": {
+        "accessRequests": {
+          "default": [],
+          "description": "Pending access requests. Empty for a caller who cannot share.",
+          "items": {
+            "$ref": "#/definitions/ArtifactAccessRequest"
+          },
+          "type": "array"
+        },
         "allowViewerHistory": {
           "type": "boolean"
         },
@@ -157,6 +165,40 @@
       ],
       "type": "object"
     },
+    "ArtifactAccessRequest": {
+      "description": "A same-organization person asking the owner for access to an artifact.",
+      "properties": {
+        "createdAt": {
+          "type": "string"
+        },
+        "displayName": {
+          "description": "Their name, else their email, for display.",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "note": {
+          "description": "What they wrote, at most 500 characters.",
+          "type": "string"
+        },
+        "personId": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/definitions/ArtifactGrantRole"
+        }
+      },
+      "required": [
+        "createdAt",
+        "displayName",
+        "id",
+        "note",
+        "personId",
+        "role"
+      ],
+      "type": "object"
+    },
     "ArtifactEmailInvite": {
       "description": "An invite to one artifact for an address outside the organization. It never makes anyone a member of the organization.",
       "properties": {
@@ -171,6 +213,13 @@
         },
         "id": {
           "type": "string"
+        },
+        "inviteUrl": {
+          "description": "The link to send, for the owner to copy again. Absent for an invite made before Bridge Cloud kept it.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "role": {
           "$ref": "#/definitions/ArtifactGrantRole"

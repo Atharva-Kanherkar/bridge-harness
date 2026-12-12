@@ -52,6 +52,10 @@ pub(crate) fn refused(refusal: &Refusal, current_rev: u64) -> ArtifactError {
         (409, "version_conflict") => ArtifactError::Stale { current_rev },
         (409, "version_in_use") => invalid(IN_USE),
         (409, "images_not_committed") => invalid("An image of this page did not finish uploading. Publish again."),
+        (409, "public_link_off") => invalid("Turn the public link on before resetting it."),
+        (409, "already_has_access") => invalid("You can already open this page."),
+        (503, "artifacts_unavailable") => invalid("This Bridge Cloud cannot make share links yet."),
+        (400, code) => invalid(format!("Bridge Cloud did not accept this change ({code}).")),
         (404, _) => invalid("Bridge Cloud has no such shared page, or you cannot change it."),
         (status, code) => invalid(format!("Bridge Cloud refused this (error {status}, {code}).")),
     }
@@ -424,6 +428,105 @@ pub fn restore_version(core: &Arc<BridgeCore>, params: &wire::RestoreArtifactVer
     Ok(artifact)
 }
 
+/// A wire enum's snake_case name, as the cloud's paths and bodies spell it.
+fn wire_name<T: serde::Serialize>(value: &T) -> String {
+    serde_json::to_value(value).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default()
+}
+
+/// The PATCH body for the settings and public link a share names; None when it names none.
+fn settings_patch(params: &wire::ShareArtifactParams) -> Option<Value> {
+    let mut patch = serde_json::Map::new();
+    if let Some(on) = params.share_latest {
+        patch.insert("share_latest".into(), json!(on));
+    }
+    if let Some(on) = params.allow_viewer_history {
+        patch.insert("allow_viewer_history".into(), json!(on));
+    }
+    if let Some(on) = params.allow_viewer_shared_storage {
+        patch.insert("allow_viewer_shared_storage".into(), json!(on));
+    }
+    if let Some(link) = params.public_link {
+        let role = match link {
+            wire::ArtifactPublicLinkSetting::Off => Value::Null,
+            wire::ArtifactPublicLinkSetting::Viewer => json!("viewer"),
+        };
+        patch.insert("public_link_role".into(), role);
+    }
+    (!patch.is_empty()).then_some(Value::Object(patch))
+}
+
+/// Apply a share in the cloud's terms: removals first, so a narrowing in the
+/// same request is never held up by a refused widening, then grants, invites,
+/// and the settings and public link. Each step is its own audited change; a
+/// refusal stops there and returns its error, keeping the steps before it.
+pub fn share(core: &Arc<BridgeCore>, params: &wire::ShareArtifactParams) -> Result<wire::Artifact> {
+    let (config, auth) = open(core)?;
+    let mut cloud = session(core, &config, &auth)?;
+    let id = segment(&params.artifact_id)?.to_owned();
+    let mut last: Option<Value> = None;
+    for removed in params.remove_grants.iter().flatten() {
+        let path = format!("/v1/artifacts/{id}/grants/{}/{}", wire_name(&removed.principal_kind), segment(&removed.principal_id)?);
+        last = Some(cloud.expect(Method::DELETE, &path, None, 0)?);
+    }
+    for grant in params.grants.iter().flatten() {
+        let path = format!("/v1/artifacts/{id}/grants/{}/{}", wire_name(&grant.principal_kind), segment(&grant.principal_id)?);
+        last = Some(cloud.expect(Method::PUT, &path, Some(json!({"role": wire_name(&grant.role)})), 0)?);
+    }
+    for invite in params.invites.iter().flatten() {
+        let body = json!({"email": invite.email, "role": wire_name(&invite.role)});
+        last = Some(cloud.expect(Method::POST, &format!("/v1/artifacts/{id}/invites"), Some(body), 0)?);
+    }
+    if let Some(patch) = settings_patch(params) {
+        last = Some(cloud.expect(Method::PATCH, &format!("/v1/artifacts/{id}"), Some(patch), 0)?);
+    }
+    let artifact = match last {
+        Some(answer) => parse(answer.get("artifact"))?,
+        None => cloud.artifact(&id)?,
+    };
+    changed(core, &artifact, wire::ArtifactChangeReason::Shared);
+    Ok(artifact)
+}
+
+/// A new public link; the old one stops working.
+pub fn reset_link(core: &Arc<BridgeCore>, params: &wire::ResetArtifactLinkParams) -> Result<wire::Artifact> {
+    let (config, auth) = open(core)?;
+    let mut cloud = session(core, &config, &auth)?;
+    let answer = cloud.expect(Method::POST, &format!("/v1/artifacts/{}/link:reset", segment(&params.artifact_id)?), Some(json!({})), 0)?;
+    let artifact: wire::Artifact = parse(answer.get("artifact"))?;
+    changed(core, &artifact, wire::ArtifactChangeReason::LinkReset);
+    Ok(artifact)
+}
+
+/// An open email invite stops working.
+pub fn revoke_invite(core: &Arc<BridgeCore>, params: &wire::RevokeArtifactInviteParams) -> Result<wire::Artifact> {
+    let (config, auth) = open(core)?;
+    let mut cloud = session(core, &config, &auth)?;
+    let path = format!("/v1/artifacts/{}/invites/{}", segment(&params.artifact_id)?, segment(&params.invite_id)?);
+    let answer = cloud.expect(Method::DELETE, &path, None, 0)?;
+    let artifact: wire::Artifact = parse(answer.get("artifact"))?;
+    changed(core, &artifact, wire::ArtifactChangeReason::Shared);
+    Ok(artifact)
+}
+
+/// The owner approves or denies a colleague's access request.
+pub fn decide_access_request(core: &Arc<BridgeCore>, params: &wire::DecideArtifactAccessRequestParams) -> Result<wire::Artifact> {
+    let (config, auth) = open(core)?;
+    let mut cloud = session(core, &config, &auth)?;
+    let path = format!(
+        "/v1/artifacts/{}/access-requests/{}:decide",
+        segment(&params.artifact_id)?,
+        segment(&params.request_id)?
+    );
+    let mut body = json!({"decision": wire_name(&params.decision)});
+    if let Some(role) = params.role {
+        body["role"] = json!(wire_name(&role));
+    }
+    let answer = cloud.expect(Method::POST, &path, Some(body), 0)?;
+    let artifact: wire::Artifact = parse(answer.get("artifact"))?;
+    changed(core, &artifact, wire::ArtifactChangeReason::Shared);
+    Ok(artifact)
+}
+
 pub fn unpublish(core: &Arc<BridgeCore>, params: &wire::UnpublishArtifactParams) -> Result<wire::Artifact> {
     let (config, auth) = open(core)?;
     let mut cloud = session(core, &config, &auth)?;
@@ -469,6 +572,24 @@ mod tests {
         assert!(matches!(refused(&refusal(403, "policy_collections_allowed"), 0), ArtifactError::PolicyRefused { reason } if reason == "policy_collections_allowed"));
         assert!(matches!(refused(&refusal(409, "version_conflict"), 7), ArtifactError::Stale { current_rev: 7 }));
         assert_eq!(refused(&refusal(409, "version_in_use"), 0).to_string(), IN_USE);
+        // Sharing refusals keep the cloud's own policy code, so the app can name the rule.
+        for code in ["policy_audience_public_link", "policy_people_outside_org", "policy_artifacts_off"] {
+            assert!(matches!(refused(&refusal(403, code), 0), ArtifactError::PolicyRefused { reason } if reason == code));
+        }
+        assert!(refused(&refusal(409, "public_link_off"), 0).to_string().contains("public link"));
+    }
+
+    #[test]
+    fn a_share_sends_only_the_settings_it_names() {
+        let mut params = wire::ShareArtifactParams { artifact_id: "art_x".into(), ..Default::default() };
+        assert_eq!(settings_patch(&params), None);
+        params.public_link = Some(wire::ArtifactPublicLinkSetting::Off);
+        params.allow_viewer_history = Some(true);
+        assert_eq!(settings_patch(&params), Some(json!({"public_link_role": null, "allow_viewer_history": true})));
+        params.public_link = Some(wire::ArtifactPublicLinkSetting::Viewer);
+        assert_eq!(settings_patch(&params).and_then(|patch| patch.get("public_link_role").cloned()), Some(json!("viewer")));
+        assert_eq!(wire_name(&wire::ArtifactPrincipalKind::Organization), "organization");
+        assert_eq!(wire_name(&wire::ArtifactGrantRole::Commenter), "commenter");
     }
 
     #[test]

@@ -1059,6 +1059,10 @@ pub fn dispatch(
             let p: wire::RevokeArtifactInviteParams = decode(method, params)?;
             reply_artifact(api::revoke_artifact_invite(core, &p))
         }
+        MethodName::DecideArtifactAccessRequest => {
+            let p: wire::DecideArtifactAccessRequestParams = decode(method, params)?;
+            reply_artifact(api::decide_artifact_access_request(core, &p))
+        }
         MethodName::OpenArtifactLink => {
             let p: wire::OpenArtifactLinkParams = decode(method, params)?;
             reply_artifact(api::open_artifact_link(core, &p))
