@@ -606,6 +606,19 @@ export const SCHEMA = [
   // It holds long prompts in the clear too, so deleting the R2 data key (#1436) does not make them unreadable:
   // anything that erases or expires prompt text must delete its `events_fts` rows in the same step.
   "CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(body, event_id UNINDEXED, tokenize = 'unicode61 remove_diacritics 2')",
+  // Usage by team and person (#1433): the teams in each event's team_ids, as ingest recorded them, so a team can
+  // count people, list members and keep last month when someone moves.
+  `CREATE TABLE IF NOT EXISTS rollup_team_person_daily (
+    day TEXT NOT NULL,
+    team_id TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    model TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    billing_mode TEXT NOT NULL,${MEASURES},
+    PRIMARY KEY (day, team_id, person_id, harness, model, repo, billing_mode)
+  )`,
+  "CREATE INDEX IF NOT EXISTS rollup_team_person_daily_team ON rollup_team_person_daily (team_id, day)",
 ];
 
 /**
@@ -679,6 +692,7 @@ function rollupUpsert(table: string, keys: readonly string[]): string {
 
 const DAILY_UPSERT = rollupUpsert("rollup_daily", ["day", "person_id", "harness", "model", "repo", "billing_mode"]);
 const TEAM_UPSERT = rollupUpsert("rollup_team_daily", ["day", "team_id", "harness", "model", "repo", "billing_mode"]);
+const TEAM_PERSON_UPSERT = rollupUpsert("rollup_team_person_daily", ["day", "team_id", "person_id", "harness", "model", "repo", "billing_mode"]);
 const ACCOUNT_DAILY_COLUMNS = ["day", "person_id", "harness", "account_id", "account_email", "account_label", ...COUNTERS, ...SUMS];
 const ACCOUNT_DAILY_UPSERT = `INSERT INTO rollup_account_daily (${ACCOUNT_DAILY_COLUMNS.join(", ")}) VALUES (${ACCOUNT_DAILY_COLUMNS.map(() => "?").join(", ")})
   ON CONFLICT (day, person_id, harness, account_id, account_email) DO UPDATE SET
@@ -977,6 +991,10 @@ const PEOPLE_ROLLUPS_FILLED = "people_rollups_v1";
 const HOURLY_FILLED = "rollup_hourly_filled";
 /** Whether `events` has account columns and account rollups hold earlier events. */
 const ACCOUNTS_MIGRATED = "account_rollups_v1";
+/** A sum over the turns of a group of events: null when no turn carried the value. */
+const turnSum = (value: string) => `SUM(CASE WHEN kind = 'turn.usage' THEN ${value} END)`;
+/** Whether `rollup_team_person_daily` holds every event stored before it existed. */
+const TEAM_PEOPLE_FILLED = "team_person_rollups_v1";
 
 const EVENT_TOKENS = `CASE WHEN ${TOKEN_FIELDS.map((field) => `json_extract(tokens, '$.${field}') IS NULL`).join(" AND ")}
   THEN NULL ELSE ${TOKEN_FIELDS.map((field) => `COALESCE(json_extract(tokens, '$.${field}'), 0)`).join(" + ")} END`;
@@ -992,6 +1010,37 @@ export class OrgTelemetry extends DurableObject<Env> {
     this.fillHourly();
     this.migrateAccounts();
     this.fillPeopleRollups();
+    this.fillTeamPeople();
+  }
+
+  /**
+   * A store from before `rollup_team_person_daily` (#1433) adds up its events
+   * into it once, by the teams each event recorded. One transaction, so a
+   * restart halfway through starts again from empty.
+   */
+  private fillTeamPeople(): void {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(TEAM_PEOPLE_FILLED) !== undefined) return;
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      sql.exec("DELETE FROM rollup_team_person_daily");
+      sql.exec(
+        `INSERT INTO rollup_team_person_daily (day, team_id, person_id, harness, model, repo, billing_mode, ${[...COUNTERS, ...SUMS].join(", ")})
+         SELECT substr(at, 1, 10), team.value, person_id, COALESCE(harness, ''), COALESCE(model, ''), COALESCE(repo, ''),
+           COALESCE(billing_mode, ''),
+           SUM(kind = 'session.started'),
+           SUM(kind = 'turn.usage'),
+           SUM(kind = 'turn.usage' AND json_extract(cost, '$.reported_microusd') IS NULL AND json_extract(cost, '$.estimated_microusd') IS NULL),
+           SUM(kind = 'presence.minute'),
+           ${TOKEN_FIELDS.map((field) => turnSum(`json_extract(tokens, '$.${field}')`)).join(", ")},
+           ${turnSum("json_extract(cost, '$.reported_microusd')")},
+           ${turnSum("json_extract(cost, '$.estimated_microusd')")}
+         FROM events, json_each(events.team_ids) AS team
+         WHERE kind IN ('session.started', 'turn.usage', 'presence.minute')
+         GROUP BY 1, 2, 3, 4, 5, 6, 7`,
+      );
+      kv.put(TEAM_PEOPLE_FILLED, 1);
+    });
   }
 
   /**
@@ -1297,7 +1346,10 @@ export class OrgTelemetry extends DurableObject<Env> {
       const day = event.at.slice(0, 10);
       sql.exec(DAILY_UPSERT, day, source.personId, ...dims, ...values);
       sql.exec(ACCOUNT_DAILY_UPSERT, day, source.personId, harness, accountId, accountEmail, accountLabel, ...values);
-      for (const teamId of source.teamIds) sql.exec(TEAM_UPSERT, day, teamId, ...dims, ...values);
+      for (const teamId of source.teamIds) {
+        sql.exec(TEAM_UPSERT, day, teamId, ...dims, ...values);
+        sql.exec(TEAM_PERSON_UPSERT, day, teamId, source.personId, ...dims, ...values);
+      }
     }
     if (event.kind === "session.started" || event.kind === "turn.usage") {
       const turn = event.kind === "turn.usage";
