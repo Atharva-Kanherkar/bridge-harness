@@ -411,3 +411,217 @@ describe("a team's page", () => {
     expect((await team(w, w.org.owner, w.org.sub)).team.parent).toEqual({ id: w.org.parent, name: "Parent" });
   });
 });
+
+interface RepoRow {
+  repo: string;
+  people: number;
+  sessions: number;
+  turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  top_harness: string | null;
+  top_model: string | null;
+  tool_calls?: number;
+  tool_failures?: number;
+  prs?: number;
+}
+
+interface RepoList {
+  sort: string;
+  total: number;
+  repositories: RepoRow[];
+  next_cursor: string | null;
+}
+
+interface RepoPage {
+  repo: string;
+  figures: RepoRow;
+  harnesses: { harness: string | null; tokens: number | null }[];
+  trend: { day: string; tokens: number | null }[];
+  people: { person_id: string; name: string | null; tokens: number | null }[];
+  people_total: number;
+  next_cursor: string | null;
+}
+
+/** The world, plus tool calls and pull requests in acme/api: two failures of three calls, PRs 7 (twice) and 8. */
+async function repoWorld(): Promise<World> {
+  const w = await world();
+  const tool = (success: boolean) => ({
+    kind: "tool.completed",
+    at: ago(1),
+    session_id: "n1",
+    harness: "claude",
+    repo: "acme/api",
+    tool: { name: "Bash", kind: "builtin", success },
+  });
+  await send(w.nest, [
+    tool(true),
+    tool(false),
+    tool(false),
+    { kind: "pr.linked", at: ago(1), session_id: "n1", repo: "acme/api", pr: { repo: "acme/api", number: 7, state: "open" } },
+    { kind: "pr.linked", at: ago(0), session_id: "n1", repo: "acme/api", pr: { repo: "acme/api", number: 7, state: "merged" } },
+    { kind: "pr.linked", at: ago(0), session_id: "n1", repo: "acme/api", pr: { repo: "acme/api", number: 8, state: "open" } },
+  ]);
+  return w;
+}
+
+async function repos(w: World, who: Person, query = "") {
+  const answer = await callJson<RepoList>(`/v1/organizations/${w.org.id}/telemetry/repository-usage${query}`, as(who));
+  expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+  return answer.body;
+}
+
+async function repoPage(w: World, who: Person, path: string, query = "") {
+  const answer = await callJson<RepoPage>(`/v1/organizations/${w.org.id}/telemetry/repository-usage/${path}${query}`, as(who));
+  expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+  return answer.body;
+}
+
+describe("repository usage", () => {
+  it("lists each repository's people, sessions, tokens beside cost, top harness and model, and from Activity tools and PRs", async () => {
+    const w = await repoWorld();
+    const list = await repos(w, w.org.owner);
+    expect(list.sort).toBe("tokens");
+    expect(list.repositories.map((row) => row.repo)).toEqual(["acme/api", "acme/web"]);
+    expect(list.repositories[0]).toEqual({
+      repo: "acme/api",
+      people: 4,
+      sessions: 5,
+      turns: 2 + 3 + 4 + 5 + 6,
+      unpriced_turns: 0,
+      tokens: 2000,
+      billed_microusd: 18_000,
+      api_equivalent_microusd: 6000,
+      top_harness: "claude",
+      top_model: "opus",
+      tool_calls: 3,
+      tool_failures: 2,
+      prs: 2,
+    });
+    expect(list.repositories[1]).toMatchObject({ repo: "acme/web", people: 1, tokens: 100, top_harness: "codex", tool_calls: 0, prs: 0 });
+  });
+
+  it("leaves out tool and pull request figures below Activity, even when they were stored", async () => {
+    const w = await repoWorld();
+    await patchPolicy(w.org, { telemetry_level: 1 });
+    const list = await repos(w, w.org.owner);
+    for (const row of list.repositories) {
+      expect(row).not.toHaveProperty("tool_calls");
+      expect(row).not.toHaveProperty("tool_failures");
+      expect(row).not.toHaveProperty("prs");
+    }
+    expect((await repoPage(w, w.org.owner, "acme/api")).figures).not.toHaveProperty("prs");
+  });
+
+  it("sorts on the server and pages with a cursor bound to the sort", async () => {
+    const w = await repoWorld();
+    expect((await repos(w, w.org.owner, "?sort=name")).repositories.map((row) => row.repo)).toEqual(["acme/api", "acme/web"]);
+    expect((await repos(w, w.org.owner, "?sort=people")).repositories.map((row) => row.repo)).toEqual(["acme/api", "acme/web"]);
+    const first = await repos(w, w.org.owner, "?limit=1");
+    expect(first.total).toBe(2);
+    const second = await repos(w, w.org.owner, `?limit=1&cursor=${first.next_cursor}`);
+    expect(second.repositories.map((row) => row.repo)).toEqual(["acme/web"]);
+    expect(second.next_cursor).toBeNull();
+    for (const [query, field] of [
+      [`?sort=name&cursor=${first.next_cursor}`, "query.cursor"],
+      ["?sort=cost", "query.sort"],
+      ["?team=x", "query"],
+      ["?limit=500", "query.limit"],
+    ] as const) {
+      const answer = await callJson(`/v1/organizations/${w.org.id}/telemetry/repository-usage${query}`, as(w.org.owner));
+      expect(answer.status, query).toBe(400);
+      expect(JSON.stringify(answer.body), query).toContain(field);
+    }
+  });
+
+  it("adds up only a team admin's people", async () => {
+    const w = await repoWorld();
+    const list = await repos(w, w.parentAdmin);
+    expect(list.repositories.map((row) => [row.repo, row.people, row.tokens])).toEqual([
+      ["acme/api", 2, 700],
+      ["acme/web", 1, 100],
+    ]);
+    const page = await repoPage(w, w.parentAdmin, "acme/api");
+    expect(page.people.map((row) => row.person_id).toSorted()).toEqual([w.nest.sub, w.parentOnly.sub].toSorted());
+  });
+
+  it("opens one repository with its harnesses, trend and people, whatever the case of the path", async () => {
+    const w = await repoWorld();
+    const page = await repoPage(w, w.org.owner, "ACME/Api");
+    expect(page.repo).toBe("acme/api");
+    expect(page.figures).toMatchObject({ people: 4, tokens: 2000, prs: 2 });
+    expect(page.harnesses).toEqual([expect.objectContaining({ harness: "claude", tokens: 2000 })]);
+    expect(page.trend.reduce((sum, row) => sum + (row.tokens ?? 0), 0)).toBe(2000);
+    expect(page.people.map((row) => [row.person_id, row.tokens])).toEqual([
+      [w.mover.sub, 1100],
+      [w.parentOnly.sub, 400],
+      [w.nest.sub, 300],
+      [w.both.sub, 200],
+    ]);
+    expect(page.people[0]?.name).not.toBeUndefined();
+    const first = await repoPage(w, w.org.owner, "acme/api", "?limit=3");
+    expect(first.people).toHaveLength(3);
+    const second = await repoPage(w, w.org.owner, "acme/api", `?limit=3&cursor=${first.next_cursor}`);
+    expect(second.people.map((row) => row.person_id)).toEqual([w.both.sub]);
+    expect((await call(`/v1/organizations/${w.org.id}/telemetry/repository-usage/acme/web?cursor=${first.next_cursor}`, as(w.org.owner))).status).toBe(400);
+  });
+
+  it("answers a repository with nothing in the range with zeros", async () => {
+    const w = await repoWorld();
+    const page = await repoPage(w, w.org.owner, "acme/quiet");
+    expect(page.figures).toEqual({
+      repo: "acme/quiet",
+      people: 0,
+      sessions: 0,
+      turns: 0,
+      unpriced_turns: 0,
+      tokens: null,
+      billed_microusd: null,
+      api_equivalent_microusd: null,
+      top_harness: null,
+      top_model: null,
+      tool_calls: 0,
+      tool_failures: 0,
+      prs: 0,
+    });
+    expect(page.people).toEqual([]);
+  });
+
+  it("never holds a path: ingest refuses one, and a path-like repository is a 404", async () => {
+    const w = await world();
+    const refused = await callJson("/v1/telemetry:ingest", {
+      method: "POST",
+      ...as(w.both),
+      body: { schema: 1, events: [{ event_id: crypto.randomUUID(), kind: "session.started", at: ago(0), repo: "/Users/ada/code/api" }] },
+    });
+    expect(refused.status).toBe(400);
+    for (const path of ["acme/a%20b", "acme%2Fapi/x", "acme/..", "acme/%2E%2E", "acme", "acme/api/extra"]) {
+      const answer = await call(`/v1/organizations/${w.org.id}/telemetry/repository-usage/${path}`, as(w.org.owner));
+      expect(answer.status, path).toBe(404);
+    }
+    for (const row of (await repos(w, w.org.owner)).repositories) expect(row.repo).toMatch(/^[a-z0-9._-]+\/[a-z0-9._-]+$/);
+  });
+
+  it("is a 404 for members, guests and other organizations", async () => {
+    const w = await world();
+    const other = await organization();
+    for (const who of [w.org.member, w.both, w.guest, other.owner]) {
+      for (const path of ["repository-usage", "repository-usage/acme/api"]) {
+        expect((await call(`/v1/organizations/${w.org.id}/telemetry/${path}`, as(who))).status, `${path} for ${who.sub}`).toBe(404);
+      }
+    }
+  });
+
+  it("leaves the existing teams and repositories reads as they were", async () => {
+    const w = await world();
+    const teamsRead = await callJson<{ teams: { team_id: string; turns: number; name: string | null }[] }>(
+      `/v1/organizations/${w.org.id}/telemetry/teams`,
+      as(w.org.owner),
+    );
+    expect(teamsRead.status).toBe(200);
+    expect(Object.keys(teamsRead.body).toSorted()).toEqual(["from", "next_cursor", "teams", "to"]);
+    const reposRead = await callJson<{ repositories: { repo: string | null }[] }>(`/v1/organizations/${w.org.id}/telemetry/repositories`, as(w.org.owner));
+    expect(reposRead.body.repositories.map((row) => row.repo)).toEqual(["acme/api", "acme/web"]);
+  });
+});

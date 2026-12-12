@@ -463,6 +463,33 @@ export interface TeamDetail {
   members: TeamMemberFigures[];
 }
 
+/** One repository's row (#1433). The Activity figures are there only when asked for. */
+export interface RepositoryRow {
+  repo: string;
+  people: number;
+  sessions: number;
+  turns: number;
+  unpriced_turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  /** The harness and model with the most tokens there, then turns, then name; null when none was named. */
+  top_harness: string | null;
+  top_model: string | null;
+  /** Tool calls and failures in sessions started in the range there. */
+  tool_calls?: number;
+  tool_failures?: number;
+  /** Distinct pull requests linked in the range whose repository it is. */
+  prs?: number;
+}
+
+export interface RepositoryDetail {
+  row: RepositoryRow | null;
+  harnesses: (Omit<RepoFigures, "repo"> & { harness: string | null })[];
+  trend: (Figures & { day: string; harness: string | null })[];
+  people: (Omit<RepoFigures, "repo"> & { person_id: string })[];
+}
+
 /** A 7-day plan reading at or above this, or a 5-hour window at 100%, is plan pressure. */
 export const PRESSURE_PEAK = 90;
 
@@ -2804,6 +2831,152 @@ export class OrgTelemetry extends DurableObject<Env> {
       memberOf(row.person_id).five_hour_hits = row.hits;
     }
     return { trend, repositories, members: [...members.values()].toSorted((a, b) => a.person_id.localeCompare(b.person_id)) };
+  }
+
+  /**
+   * Repository rows among `people` (null is everyone) in the range, one per
+   * repository with usage, or only `repo`. Work with no repository is left out.
+   */
+  private repositoryRows(range: DayRange, people: string[] | null, activity: boolean, repo: string | null): RepositoryRow[] {
+    const sql = this.ctx.storage.sql;
+    const who = personBinds(people);
+    const where = `FROM rollup_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN} AND repo <> '' AND (? IS NULL OR repo = ?)`;
+    const binds = [range.from, range.to, ...who, repo, repo];
+    const rows = new Map<string, RepositoryRow>();
+    for (const row of sql
+      .exec<SpendRow & { repo: string; people: number; sessions: number; unpriced: number }>(
+        `SELECT repo, COUNT(DISTINCT person_id) AS people, TOTAL(sessions) AS sessions, TOTAL(unpriced_turns) AS unpriced, ${SPEND}
+         ${where} GROUP BY repo`,
+        ...binds,
+      )
+      .toArray()) {
+      const spend = spendOf(row);
+      rows.set(row.repo, {
+        repo: row.repo,
+        people: row.people,
+        sessions: orNull(row.sessions) ?? 0,
+        turns: spend.turns,
+        unpriced_turns: orNull(row.unpriced) ?? 0,
+        tokens: spend.tokens,
+        billed_microusd: spend.billed_microusd,
+        api_equivalent_microusd: spend.api_equivalent_microusd,
+        top_harness: null,
+        top_model: null,
+      });
+    }
+    for (const column of ["harness", "model"] as const) {
+      const best = new Map<string, { name: string; tokens: number; turns: number }>();
+      for (const row of sql
+        .exec<{ repo: string; name: string; tokens: number; turns: number }>(
+          `SELECT repo, ${column} AS name, TOTAL(${TOKENS_ROW}) AS tokens, TOTAL(turns) AS turns ${where} AND ${column} <> ''
+           GROUP BY repo, ${column}`,
+          ...binds,
+        )
+        .toArray()) {
+        const held = best.get(row.repo);
+        const better =
+          !held ||
+          row.tokens > held.tokens ||
+          (row.tokens === held.tokens && (row.turns > held.turns || (row.turns === held.turns && row.name < held.name)));
+        if (better) best.set(row.repo, { name: row.name, tokens: row.tokens, turns: row.turns });
+      }
+      for (const [name, held] of best) {
+        const row = rows.get(name);
+        if (row) row[column === "harness" ? "top_harness" : "top_model"] = held.name;
+      }
+    }
+    if (activity) {
+      for (const row of rows.values()) Object.assign(row, { tool_calls: 0, tool_failures: 0, prs: 0 });
+      for (const row of sql
+        .exec<{ repo: string; calls: number; failures: number }>(
+          `SELECT repo, TOTAL(tool_calls) AS calls, TOTAL(tool_failures) AS failures FROM sessions
+           WHERE ${SESSION_STARTED} BETWEEN ? AND ? AND ${PERSON_IN} AND repo IS NOT NULL AND (? IS NULL OR repo = ?)
+           GROUP BY repo`,
+          `${range.from}T00:00:00.000Z`,
+          `${range.to}T23:59:59.999Z`,
+          ...who,
+          repo,
+          repo,
+        )
+        .toArray()) {
+        const held = rows.get(row.repo);
+        if (held) Object.assign(held, { tool_calls: row.calls, tool_failures: row.failures });
+      }
+      for (const row of sql
+        .exec<{ repo: string; prs: number }>(
+          `SELECT COALESCE(json_extract(pr, '$.repo'), repo) AS repo, COUNT(DISTINCT json_extract(pr, '$.number')) AS prs
+           FROM events
+           WHERE kind = 'pr.linked' AND at BETWEEN ? AND ? AND ${PERSON_IN} AND json_extract(pr, '$.number') IS NOT NULL
+           GROUP BY 1`,
+          `${range.from}T00:00:00.000Z`,
+          `${range.to}T23:59:59.999Z`,
+          ...who,
+        )
+        .toArray()) {
+        const held = row.repo === null ? undefined : rows.get(row.repo);
+        if (held) held.prs = row.prs;
+      }
+    }
+    return [...rows.values()];
+  }
+
+  /** The repositories table (#1433): every repository with usage in the range among `people`. */
+  async repositoryUsage(
+    orgId: string,
+    range: DayRange,
+    people: string[] | null,
+    activity: boolean,
+  ): Promise<RepositoryRow[] | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return this.repositoryRows(range, people, activity, null);
+  }
+
+  /** One repository's page (#1433): its row, harnesses, trend and a row per person with usage there. */
+  async repositoryDetail(
+    orgId: string,
+    range: DayRange,
+    repo: string,
+    people: string[] | null,
+    activity: boolean,
+  ): Promise<RepositoryDetail | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const where = `FROM rollup_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN} AND repo = ?`;
+    const binds = [range.from, range.to, ...personBinds(people), repo];
+    const figures = (row: SpendRow & { sessions: number }) => {
+      const spend = spendOf(row);
+      return {
+        sessions: orNull(row.sessions) ?? 0,
+        turns: spend.turns,
+        tokens: spend.tokens,
+        billed_microusd: spend.billed_microusd,
+        api_equivalent_microusd: spend.api_equivalent_microusd,
+      };
+    };
+    return {
+      row: this.repositoryRows(range, people, activity, repo)[0] ?? null,
+      harnesses: sql
+        .exec<SpendRow & { harness: string; sessions: number }>(
+          `SELECT harness, TOTAL(sessions) AS sessions, ${SPEND} ${where} GROUP BY harness ORDER BY harness`,
+          ...binds,
+        )
+        .toArray()
+        .map((row) => ({ harness: keyOrNull(row.harness), ...figures(row) })),
+      trend: sql
+        .exec<FiguresRow & { day: string; harness: string }>(
+          `SELECT day, harness, ${FIGURES} ${where} GROUP BY day, harness ORDER BY day, harness`,
+          ...binds,
+        )
+        .toArray()
+        .map((row) => ({ day: row.day, harness: keyOrNull(row.harness), ...figuresOf(row) })),
+      people: sql
+        .exec<SpendRow & { person_id: string; sessions: number }>(
+          `SELECT person_id, TOTAL(sessions) AS sessions, ${SPEND} ${where} GROUP BY person_id ORDER BY person_id`,
+          ...binds,
+        )
+        .toArray()
+        .map((row) => ({ person_id: row.person_id, ...figures(row) })),
+    };
   }
 
   // ------------------------------------------------------------- seats (#1431)

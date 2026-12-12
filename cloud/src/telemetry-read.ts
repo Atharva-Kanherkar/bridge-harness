@@ -11,6 +11,7 @@ import {
   MATCH_CLOSE,
   MATCH_OPEN,
   type OtherOrganization,
+  type RepositoryRow,
   type RosterRow,
   SESSION_SORTS,
   type SessionKey,
@@ -1110,5 +1111,138 @@ export async function telemetryTeamUsageDetailHandler(ctx: Context): Promise<Res
     members_total: listed.length,
     unlisted: detail.members.length - nameable.length,
     next_cursor: offset + limit < listed.length ? encodeCursor("team-members", [team.id, attribution, offset + limit]) : null,
+  });
+}
+
+// ------------------------------------------------- repository rollups (#1433)
+
+export const REPOSITORY_SORTS = ["tokens", "sessions", "people", "billed", "api_equivalent", "name"] as const;
+type RepositorySort = (typeof REPOSITORY_SORTS)[number];
+
+const isRepositoryCursor = (key: unknown): key is [RepositorySort, number] =>
+  Array.isArray(key) && key.length === 2 && (REPOSITORY_SORTS as readonly unknown[]).includes(key[0]) && isOffset(key[1]);
+
+const isRepositoryPeopleCursor = (key: unknown): key is [string, number] =>
+  Array.isArray(key) && key.length === 2 && typeof key[0] === "string" && REPO.test(key[0]) && isOffset(key[1]);
+
+const DOT_SEGMENT = /^\.{1,2}$/;
+
+/** `owner/name` as ingest stores it, lowercase; null for anything else, a path above all. */
+function repositoryName(owner: string | null, name: string | null): string | null {
+  if (owner === null || name === null || DOT_SEGMENT.test(owner) || DOT_SEGMENT.test(name)) return null;
+  const repo = `${owner}/${name}`.toLowerCase();
+  return REPO.test(repo) ? repo : null;
+}
+
+function repositoryValue(row: RepositoryRow, sort: RepositorySort): number | null {
+  if (sort === "tokens") return row.tokens;
+  if (sort === "sessions") return row.sessions;
+  if (sort === "people") return row.people;
+  if (sort === "billed") return row.billed_microusd;
+  if (sort === "api_equivalent") return row.api_equivalent_microusd;
+  return null;
+}
+
+/** Largest first with null last, or by name; ties by name. */
+function sortRepositories(rows: RepositoryRow[], sort: RepositorySort): RepositoryRow[] {
+  return rows.toSorted((a, b) => {
+    if (sort !== "name") {
+      const left = repositoryValue(a, sort);
+      const right = repositoryValue(b, sort);
+      if (left !== right) {
+        if (left === null) return 1;
+        if (right === null) return -1;
+        return right - left;
+      }
+    }
+    return a.repo.localeCompare(b.repo);
+  });
+}
+
+/** A path id percent-decoded; null when it is missing or does not decode. */
+function decodedSegment(raw: string | undefined): string | null {
+  try {
+    return raw === undefined ? null : decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
+/** Path ids two and three, percent-decoded. */
+const pathPair = (ctx: Context): [string | null, string | null] => [decodedSegment(ctx.params[1]), decodedSegment(ctx.params[2])];
+
+/**
+ * `GET .../telemetry/repository-usage`: the repositories table (#1433). One
+ * row per repository the caller's people worked in during the range, sorted
+ * and paged here. Tool and pull request figures only from Activity.
+ */
+export async function telemetryRepositoryUsageHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["from", "to", "sort", "limit", "cursor"]);
+  const range = parseRange(query, ctx.now);
+  const limit = parseLimit(query);
+  const sortRaw = query.get("sort") ?? "tokens";
+  if (!(REPOSITORY_SORTS as readonly string[]).includes(sortRaw)) throw badRequest(`query.sort: one of ${REPOSITORY_SORTS.join(", ")}`);
+  const sort = sortRaw as RepositorySort;
+  const cursor = decodeCursor(query.get("cursor"), "repository-usage", isRepositoryCursor);
+  if (cursor && cursor[0] !== sort) throw badRequest("query.cursor: from another sort");
+  const { access, orgId, store } = await runnerStore(ctx);
+  const rows = answered(await store.repositoryUsage(orgId, range, access.people, access.level >= 2)).filter((row) => REPO.test(row.repo));
+  const sorted = sortRepositories(rows, sort);
+  const offset = cursor?.[1] ?? 0;
+  return json(200, {
+    ...range,
+    level: access.level,
+    sort,
+    total: sorted.length,
+    repositories: sorted.slice(offset, offset + limit),
+    next_cursor: offset + limit < sorted.length ? encodeCursor("repository-usage", [sort, offset + limit]) : null,
+  });
+}
+
+/**
+ * `GET .../telemetry/repository-usage/:owner/:name`: one repository's page
+ * (#1433). Its row, harnesses and trend over the caller's people, and a page
+ * of those people. Nothing in the range is a row of zeros, not a 404.
+ */
+export async function telemetryRepositoryDetailHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["from", "to", "limit", "cursor"]);
+  const range = parseRange(query, ctx.now);
+  const limit = parseLimit(query);
+  const [owner, name] = pathPair(ctx);
+  const repo = repositoryName(owner, name);
+  const cursor = decodeCursor(query.get("cursor"), "repository-people", isRepositoryPeopleCursor);
+  const { access, orgId, store } = await runnerStore(ctx);
+  if (repo === null) throw notFound();
+  if (cursor && cursor[0] !== repo) throw badRequest("query.cursor: from another repository");
+  const activity = access.level >= 2;
+  const detail = answered(await store.repositoryDetail(orgId, range, repo, access.people, activity));
+  const directory = await directoryOf(ctx.env.DB, orgId, detail.people.map((row) => row.person_id));
+  const people = detail.people
+    .map((row) => ({ ...row, name: directory.get(row.person_id)?.name ?? null, email: directory.get(row.person_id)?.email ?? null }))
+    .toSorted((a, b) => (b.tokens ?? -1) - (a.tokens ?? -1) || nameKey(a).localeCompare(nameKey(b)) || a.person_id.localeCompare(b.person_id));
+  const offset = cursor?.[1] ?? 0;
+  const zero: RepositoryRow = {
+    repo,
+    people: 0,
+    sessions: 0,
+    turns: 0,
+    unpriced_turns: 0,
+    tokens: null,
+    billed_microusd: null,
+    api_equivalent_microusd: null,
+    top_harness: null,
+    top_model: null,
+    ...(activity ? { tool_calls: 0, tool_failures: 0, prs: 0 } : {}),
+  };
+  return json(200, {
+    ...range,
+    level: access.level,
+    repo,
+    figures: detail.row ?? zero,
+    harnesses: detail.harnesses,
+    trend: detail.trend,
+    people: people.slice(offset, offset + limit),
+    people_total: people.length,
+    next_cursor: offset + limit < people.length ? encodeCursor("repository-people", [repo, offset + limit]) : null,
   });
 }
