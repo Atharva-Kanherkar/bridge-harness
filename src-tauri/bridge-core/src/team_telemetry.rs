@@ -282,7 +282,9 @@ pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn A
     if let (Some(config), Some(upload::Ended::Done { .. })) = (config, &uploaded) {
         // Read with the upload, never while uploads back off. A budget notice
         // is a courtesy: a failed read never fails the tick.
-        let _ = budget::read_when_due(core, config, auth, &person_id, &org_id, now);
+        if let Err(error) = budget::read_when_due(core, config, auth, &person_id, &org_id, now) {
+            eprintln!("bridge team telemetry: could not read the budget: {error}");
+        }
     }
     Ok(Tick::Capturing { enqueued, uploaded })
 }
