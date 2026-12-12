@@ -77,6 +77,43 @@ describe("purge queue", () => {
     });
   });
 
+  it("keeps a tag enqueued again while its purge is in flight, and purges it again", async () => {
+    let release: ((result: PurgeResult) => void) | undefined;
+    const held = new Promise<PurgeResult>((resolve) => {
+      release = resolve;
+    });
+    await runInDurableObject(queue(), async (q: PurgeQueue, state) => {
+      const sent: string[][] = [];
+      q.purger = async (tags) => {
+        sent.push(tags);
+        return sent.length === 1 ? held : ok();
+      };
+      const t = base();
+      await q.enqueue(["u:user_x"], t);
+      const flushing = q.flush(t);
+      // A new revocation for the same tag lands while the first purge is out.
+      await q.enqueue(["u:user_x"], t + 1);
+      release?.(ok());
+      await flushing;
+      expect(q.pending()).toBe(1);
+      expect(await state.storage.getAlarm()).toBe(t + PURGE_LIMITS.spacingMs);
+      await q.flush(t + PURGE_LIMITS.spacingMs);
+      expect(sent).toEqual([["u:user_x"], ["u:user_x"]]);
+      expect(q.pending()).toBe(0);
+    });
+  });
+
+  it("counts the give-up from a tag's latest enqueue", async () => {
+    await withQueue(ok, async (q, sent) => {
+      const t = base();
+      await q.enqueue(["a:late"], t);
+      await q.enqueue(["a:late"], t + 50_000);
+      const result = await q.flush(t + 70_000);
+      expect(result.dropped).toBe(0);
+      expect(sent).toEqual([["a:late"]]);
+    });
+  });
+
   it("treats a thrown purge like a refused one", async () => {
     await withQueue(() => {
       throw new Error("down");

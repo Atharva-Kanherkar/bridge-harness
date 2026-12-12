@@ -384,7 +384,7 @@ cURL:
   accepts. Test: `HEAD` and `GET` leave the invite unused and write no grant; a
   cross-site `POST` is `403`; a same-origin `POST` accepts and answers `303` to
   `/a/<id>`.
-- [ ] A tag enqueued again while its purge is in flight survives that purge's
+- [x] A tag enqueued again while its purge is in flight survives that purge's
   success and is purged again: each tag carries a generation, and a flush
   deletes only the generation it sent. The 60 s give-up counts from the latest
   enqueue. Test: hold the purger, enqueue the same tag, resolve success, and the
