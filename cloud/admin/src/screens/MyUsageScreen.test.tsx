@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonUsage, TelemetryAccess, UsageTotals } from "../api";
+import { personUsage } from "../test/boards";
 import { apiFor, cleanup, FakeCloud, noReload, refusal, render } from "../test/harness";
 import { formatCost, MyUsageScreen, NOT_MEASURED, tokenTotal } from "./MyUsageScreen";
 
@@ -26,22 +27,42 @@ const access = (totalsVisibility: TelemetryAccess["totals"]): TelemetryAccess =>
   level: 1,
 });
 
-function usage(own: UsageTotals = totals(), days = [{ day: "2026-12-09", ...totals() }]): PersonUsage {
-  return {
-    from: "2026-11-10",
-    to: "2026-12-09",
-    person: { id: "p_ada", name: "Ada", email: "ada@acme.test" },
-    totals: own,
-    by_day: days,
-    by_harness: days.length > 0 ? [{ harness: "claude", ...own }] : [],
-    quota: [],
-  };
+/** Three sessions on Claude, on a subscription, on one day. */
+function usage(overrides: Partial<PersonUsage> = {}): PersonUsage {
+  return personUsage({
+    totals: totals(),
+    kpis: {
+      sessions: 3,
+      turns: 12,
+      tokens: 1500,
+      billed_microusd: null,
+      api_equivalent_microusd: 2_500_000,
+      active_minutes: 40,
+      unpriced_turns: 0,
+      active_days: 1,
+    },
+    trend: [
+      {
+        day: "2026-12-09",
+        harness: "claude",
+        sessions: 3,
+        turns: 12,
+        tokens: 1500,
+        billed_microusd: null,
+        api_equivalent_microusd: 2_500_000,
+        active_minutes: 40,
+      },
+    ],
+    pressure: [{ harness: "claude", measured: false, daily: [], weekly: [], five_hour_hits: null, hit_days: [] }],
+    ...overrides,
+  });
 }
 
 function cloud(visibility: TelemetryAccess["totals"], own = usage()) {
   return new FakeCloud()
     .on("GET /v1/organizations/org_1/telemetry/access", access(visibility))
     .on("GET /v1/organizations/org_1/telemetry/people/p_ada", own)
+    .on("GET /v1/organizations/org_1/telemetry/sessions", { sessions: [], next_cursor: null })
     .on("GET /v1/organizations/org_1/telemetry/teams", {
       teams: [{ team_id: "t_a", name: "Platform", ...totals({ sessions: 9 }) }],
       next_cursor: null,
@@ -54,19 +75,26 @@ const asked = (fake: FakeCloud) => fake.sent.map((sent) => sent.path.split("?")[
 afterEach(cleanup);
 
 describe("my usage", () => {
-  it("shows the person's own totals, tokens and cost side by side, and asks for nothing more with `own`", async () => {
+  it("is the person page for the signed-in person, and asks for nothing more with `own`", async () => {
     const fake = cloud("own");
     const host = await render(<MyUsageScreen api={apiFor(fake)} org={MEMBER} selfId="p_ada" reload={noReload} />);
     expect(host.querySelector("h1")?.textContent).toBe("My usage");
-    const figures = host.querySelector('[aria-label="Your totals"]')?.textContent ?? "";
+    const figures = host.querySelector('[aria-label="Key figures"]')?.textContent ?? "";
     expect(figures).toContain("Sessions3");
     expect(figures).toContain("Tokens1,500");
-    expect(figures).toContain("Estimated cost (API-equivalent)$2.50");
-    expect(figures).toContain(`Reported cost${NOT_MEASURED}`);
-    expect(host.querySelector('[aria-label="By harness"]')?.textContent).toContain("claude");
+    expect(figures).toContain("API-equivalent value$2.50");
+    expect(figures).toContain(`Billed spend${NOT_MEASURED}`);
+    expect(host.querySelector('[aria-label="By harness"]')?.textContent).toContain("Claude");
     expect(host.textContent).not.toContain("Team totals");
     expect(host.textContent).not.toContain("Acme totals");
-    expect(asked(fake)).toEqual(["/v1/organizations/org_1/telemetry/access", "/v1/organizations/org_1/telemetry/people/p_ada"]);
+    expect([...asked(fake)].sort()).toEqual([
+      "/v1/organizations/org_1/telemetry/access",
+      "/v1/organizations/org_1/telemetry/people/p_ada",
+      "/v1/organizations/org_1/telemetry/sessions",
+    ]);
+    // The person read asks only about this person, and nothing on the page leads to anyone else.
+    expect(fake.sent.find((sent) => sent.path.endsWith("/sessions"))?.url).toContain("person_id=p_ada");
+    expect([...host.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual([]);
   });
 
   it("adds their teams' totals with `team_totals`, and the organization's with `org_totals`", async () => {
@@ -94,10 +122,9 @@ describe("my usage", () => {
   });
 
   it("says nothing was reported yet rather than showing zeros", async () => {
-    const empty = usage(totals({ sessions: 0, turns: 0, tokens: { uncached_input: null, cache_read: null, cache_write: null, output: null, reasoning: null } }), []);
-    const host = await render(<MyUsageScreen api={apiFor(cloud("own", empty))} org={MEMBER} selfId="p_ada" reload={noReload} />);
+    const host = await render(<MyUsageScreen api={apiFor(cloud("own", personUsage()))} org={MEMBER} selfId="p_ada" reload={noReload} />);
     expect(host.textContent).toContain("Nothing reported yet.");
-    expect(host.querySelector('[aria-label="Your totals"]')).toBeNull();
+    expect(host.querySelector('[aria-label="Key figures"]')).toBeNull();
   });
 
   it("says the organization records nothing of a person it gives no access", async () => {
@@ -105,12 +132,6 @@ describe("my usage", () => {
     const host = await render(<MyUsageScreen api={apiFor(fake)} org={MEMBER} selfId="p_ada" reload={noReload} />);
     expect(host.textContent).toContain("Acme does not record your agent work.");
     expect(asked(fake)).toEqual(["/v1/organizations/org_1/telemetry/access"]);
-  });
-
-  it("shows reported cost in breakdown tables for API-key usage", async () => {
-    const apiKey = usage(totals({ cost: { reported_microusd: 1_750_000, estimated_microusd: null } }));
-    const host = await render(<MyUsageScreen api={apiFor(cloud("own", apiKey))} org={MEMBER} selfId="p_ada" reload={noReload} />);
-    expect(host.querySelector('[aria-label="By harness"]')?.textContent).toContain("$1.75");
   });
 
   it("never turns a sum nobody sent into zero", () => {
@@ -121,16 +142,12 @@ describe("my usage", () => {
   });
 
   it("hides By account when rows are unattributed and renders accounts and plan limits when present", async () => {
-    const unattributed = {
-      ...usage(),
-      by_account: [{ harness: "claude", account_id: null, account_label: null, account_email: null, ...totals() }],
-    };
+    const unattributed = usage({ by_account: [{ harness: "claude", account_id: null, account_label: null, account_email: null, ...totals() }] });
     let host = await render(<MyUsageScreen api={apiFor(cloud("own", unattributed))} org={MEMBER} selfId="p_ada" reload={noReload} />);
     expect(host.querySelector('[aria-label="By account"]')).toBeNull();
     await cleanup();
 
-    const attributed = {
-      ...usage(),
+    const attributed = usage({
       by_account: [
         { harness: "claude", account_id: "default", account_label: "Your own login", account_email: "work@acme.test", ...totals({ turns: 8 }) },
         { harness: "claude", account_id: "personal", account_label: "Personal", account_email: "me@home.test", ...totals({ turns: 4 }) },
@@ -160,15 +177,15 @@ describe("my usage", () => {
           at: "2026-12-09T12:00:00.000Z",
         },
       ],
-    };
+    });
     host = await render(<MyUsageScreen api={apiFor(cloud("own", attributed))} org={MEMBER} selfId="p_ada" reload={noReload} />);
     const table = host.querySelector('[aria-label="By account"]')?.textContent ?? "";
-    expect(table).toContain("claude · Your own login (work@acme.test)");
-    expect(table).toContain("claude · Personal (me@home.test)");
-    expect(table).toContain("claude · Unattributed");
-    const limits = host.querySelectorAll('[aria-label="Plan limits"] li');
+    expect(table).toContain("Claude · Your own login (work@acme.test)");
+    expect(table).toContain("Claude · Personal (me@home.test)");
+    expect(table).toContain("Claude · Unattributed");
+    const limits = host.querySelectorAll('[aria-label="Claude latest readings"] li');
     expect(limits).toHaveLength(2);
-    expect(limits[0]?.textContent).toContain("claude · Your own login (work@acme.test), 5h: 25% used");
-    expect(limits[1]?.textContent).toContain("claude · Personal (me@home.test), 5h: 60% used");
+    expect(limits[0]?.textContent).toContain("Claude · Your own login (work@acme.test), 5h: 25% used, resets 2026-12-09 15:00 UTC");
+    expect(limits[1]?.textContent).toContain("Claude · Personal (me@home.test), 5h: 60% used");
   });
 });

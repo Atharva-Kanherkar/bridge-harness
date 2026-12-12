@@ -7,8 +7,21 @@ import { cn } from "@/lib/utils";
 import type { Board, BoardFigures, BoardMetric, HeatCell, HeatMetric, TokenField } from "../api";
 import type { ScreenProps } from "../Console";
 import { navigate } from "../router";
-import { Heading, Notice } from "../ui";
-import { formatCost, formatTokens, NOT_MEASURED } from "./MyUsageScreen";
+import { AppLink, Heading, Notice } from "../ui";
+import {
+  daysOf,
+  fillOf,
+  formatCost,
+  formatTokens,
+  harnessName,
+  NOT_MEASURED,
+  RANGES,
+  type Range,
+  rangeOf,
+  swatchOf,
+} from "../usage";
+
+export { harnessName, RANGES, rangeOf };
 
 /**
  * The first screen an admin sees (#1429): who is active, on which agents,
@@ -17,22 +30,11 @@ import { formatCost, formatTokens, NOT_MEASURED } from "./MyUsageScreen";
  * named.
  */
 
-export const RANGES = [7, 30, 90] as const;
-type Range = (typeof RANGES)[number];
-
-const DAY_MS = 86_400_000;
-const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-
-/** The `days` UTC days ending today. */
-export function rangeOf(days: Range, now: number): { from: string; to: string } {
-  return { from: dayOf(now - (days - 1) * DAY_MS), to: dayOf(now) };
-}
-
 /**
  * The shared track's inactive labels are 4.48:1 on --muted in dark, under the
  * console's 4.5:1 bar, so the track sits on the page ground in dark.
  */
-const TRACK = "dark:bg-background";
+export const TRACK = "dark:bg-background";
 
 const METRICS: { value: BoardMetric; label: string }[] = [
   { value: "sessions", label: "Sessions" },
@@ -54,35 +56,6 @@ const TOKEN_KINDS: { field: TokenField; label: string }[] = [
   { field: "output", label: "Output" },
   { field: "reasoning", label: "Reasoning" },
 ];
-
-const HARNESS_NAMES: Record<string, string> = {
-  claude: "Claude",
-  codex: "Codex",
-  opencode: "OpenCode",
-  cursor: "Cursor",
-  antigravity: "Antigravity",
-};
-
-export const harnessName = (harness: string | null) =>
-  harness === null ? "Unknown" : (HARNESS_NAMES[harness] ?? harness);
-
-/** Each harness's chart color, as whole class names so Tailwind sees them. */
-const HARNESS_FILL: Record<string, string> = {
-  claude: "fill-chart-claude",
-  codex: "fill-chart-codex",
-  opencode: "fill-chart-opencode",
-  cursor: "fill-chart-cursor",
-  antigravity: "fill-chart-antigravity",
-};
-const HARNESS_SWATCH: Record<string, string> = {
-  claude: "bg-chart-claude",
-  codex: "bg-chart-codex",
-  opencode: "bg-chart-opencode",
-  cursor: "bg-chart-cursor",
-  antigravity: "bg-chart-antigravity",
-};
-const fillOf = (harness: string | null) => HARNESS_FILL[harness ?? ""] ?? "fill-muted-foreground";
-const swatchOf = (harness: string | null) => HARNESS_SWATCH[harness ?? ""] ?? "bg-muted-foreground";
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -130,20 +103,29 @@ function Kpis({ board }: { board: Board }) {
   );
 }
 
-/** Every day of the range, oldest first. */
-function daysOf(from: string, to: string): string[] {
-  const out: string[] = [];
-  for (let ms = Date.parse(`${from}T00:00:00.000Z`); ms <= Date.parse(`${to}T00:00:00.000Z`); ms += DAY_MS) out.push(dayOf(ms));
-  return out;
-}
-
-function Trend({ board, metric }: { board: Board; metric: BoardMetric }) {
-  const days = daysOf(board.from, board.to);
-  const harnesses = [...new Set(board.trend.map((row) => row.harness))].sort((a, b) => (a ?? "").localeCompare(b ?? ""));
+/**
+ * Bars by UTC day, stacked by harness, for any figure: the Overview's trend
+ * and the person page's (#1430). An accessible table carries the totals.
+ */
+export function TrendChart({
+  from,
+  to,
+  rows,
+  label,
+  format,
+}: {
+  from: string;
+  to: string;
+  rows: { day: string; harness: string | null; value: number }[];
+  label: string;
+  format: (value: number) => string;
+}) {
+  const days = daysOf(from, to);
+  const harnesses = [...new Set(rows.map((row) => row.harness))].sort((a, b) => (a ?? "").localeCompare(b ?? ""));
   const byDay = new Map<string, Map<string | null, number>>();
-  for (const row of board.trend) {
+  for (const row of rows) {
     const day = byDay.get(row.day) ?? new Map<string | null, number>();
-    day.set(row.harness, metricValue(row, metric));
+    day.set(row.harness, (day.get(row.harness) ?? 0) + row.value);
     byDay.set(row.day, day);
   }
   const totals = days.map((day) => [...(byDay.get(day)?.values() ?? [])].reduce((sum, value) => sum + value, 0));
@@ -152,13 +134,12 @@ function Trend({ board, metric }: { board: Board; metric: BoardMetric }) {
   const height = 160;
   const slot = width / days.length;
   const bar = Math.max(1, slot * 0.7);
-  const label = METRICS.find((item) => item.value === metric)?.label ?? metric;
   return (
     <figure className="flex flex-col gap-2">
       <svg
         viewBox={`0 0 ${width} ${height}`}
         role="img"
-        aria-label={`${label} by day, stacked by harness. Highest day ${formatMetric(max, metric)}.`}
+        aria-label={`${label} by day, stacked by harness. Highest day ${format(max)}.`}
         className="h-40 w-full"
         preserveAspectRatio="none"
       >
@@ -180,7 +161,7 @@ function Trend({ board, metric }: { board: Board; metric: BoardMetric }) {
                 data-day={day}
                 data-harness={harness ?? ""}
               >
-                <title>{`${day} ${harnessName(harness)}: ${formatMetric(value, metric)}`}</title>
+                <title>{`${day} ${harnessName(harness)}: ${format(value)}`}</title>
               </rect>
             );
           });
@@ -188,7 +169,7 @@ function Trend({ board, metric }: { board: Board; metric: BoardMetric }) {
       </svg>
       <figcaption className="flex flex-wrap items-center justify-between gap-3 text-meta text-muted-foreground">
         <span className="tabular-nums">
-          {board.from} to {board.to}
+          {from} to {to}
         </span>
         <ul aria-label="Harnesses" className="flex flex-wrap gap-3">
           {harnesses.map((harness) => (
@@ -205,12 +186,25 @@ function Trend({ board, metric }: { board: Board; metric: BoardMetric }) {
           {days.map((day, index) => (
             <tr key={day}>
               <th scope="row">{day}</th>
-              <td>{formatMetric(totals[index] ?? 0, metric)}</td>
+              <td>{format(totals[index] ?? 0)}</td>
             </tr>
           ))}
         </tbody>
       </table>
     </figure>
+  );
+}
+
+function Trend({ board, metric }: { board: Board; metric: BoardMetric }) {
+  const label = METRICS.find((item) => item.value === metric)?.label ?? metric;
+  return (
+    <TrendChart
+      from={board.from}
+      to={board.to}
+      rows={board.trend.map((row) => ({ day: row.day, harness: row.harness, value: metricValue(row, metric) }))}
+      label={label}
+      format={(value) => formatMetric(value, metric)}
+    />
   );
 }
 
@@ -280,7 +274,10 @@ function Section({ title, action, children }: { title: string; action?: ReactNod
   );
 }
 
-function Pressure({ board, nameOf }: { board: Board; nameOf: (id: string) => string }) {
+/** A person's name, linked to their person page when the caller may open it (#1430). */
+type PersonLabel = (id: string) => ReactNode;
+
+function Pressure({ board, nameOf }: { board: Board; nameOf: PersonLabel }) {
   const pressure = board.pressure;
   if (!pressure) return null;
   return (
@@ -319,7 +316,7 @@ function Pressure({ board, nameOf }: { board: Board; nameOf: (id: string) => str
   );
 }
 
-function Coverage({ board, nameOf }: { board: Board; nameOf: (id: string) => string }) {
+function Coverage({ board, nameOf }: { board: Board; nameOf: PersonLabel }) {
   const coverage = board.coverage;
   if (!coverage) return null;
   const quiet = coverage.people.filter((row) => !row.reporting);
@@ -387,11 +384,13 @@ function Tops({
   metric,
   nameOf,
   teamHref,
+  personHref,
 }: {
   board: Board;
   metric: BoardMetric;
   nameOf: (id: string) => string;
   teamHref: ((id: string) => string) | null;
+  personHref: ((id: string) => string) | null;
 }) {
   const top = board.top;
   if (!top) return null;
@@ -402,7 +401,12 @@ function Tops({
         <TopList
           title="People"
           metric={metric}
-          rows={top.people[metric].map((row) => ({ key: row.person_id, label: nameOf(row.person_id), value: row.value }))}
+          rows={top.people[metric].map((row) => ({
+            key: row.person_id,
+            label: nameOf(row.person_id),
+            href: personHref?.(row.person_id),
+            value: row.value,
+          }))}
         />
         <TopList
           title="Teams"
@@ -545,6 +549,16 @@ export function OverviewScreen({ api, org }: ScreenProps) {
     const person = board?.names.people[id];
     return person?.name || person?.email || "Someone";
   };
+  // Names come only to callers who run the People list, so each opens the person's page.
+  const personHref = named ? (id: string) => `/${org.id}/people/${encodeURIComponent(id)}` : null;
+  const personLink: PersonLabel = (id) =>
+    personHref ? (
+      <AppLink href={personHref(id)} className="truncate">
+        {nameOf(id)}
+      </AppLink>
+    ) : (
+      nameOf(id)
+    );
 
   const filters = (
     <div className="flex flex-wrap items-end gap-2">
@@ -612,13 +626,19 @@ export function OverviewScreen({ api, org }: ScreenProps) {
                 <Heatmap board={board} metric={heatMetric} nameOf={nameOf} />
                 <p className="text-meta text-muted-foreground">Times in {board.heatmap.tz}.</p>
               </Section>
-              <Pressure board={board} nameOf={nameOf} />
-              <Tops board={board} metric={metric} nameOf={nameOf} teamHref={admin ? (id) => `/${org.id}/teams/${id}` : null} />
+              <Pressure board={board} nameOf={personLink} />
+              <Tops
+                board={board}
+                metric={metric}
+                nameOf={nameOf}
+                teamHref={admin ? (id) => `/${org.id}/teams/${id}` : null}
+                personHref={personHref}
+              />
             </>
           ) : (
             <Empty board={board} admin={admin} orgId={org.id} />
           )}
-          <Coverage board={board} nameOf={nameOf} />
+          <Coverage board={board} nameOf={personLink} />
         </>
       )}
     </section>

@@ -42,6 +42,10 @@ pub fn dispatch(
         MethodName::InstallCodexUpdate => reply(api::install_codex_update()),
         MethodName::GetState => reply(api::get_state(core)),
         MethodName::GetAppState => reply(api::get_app_state(core)),
+        MethodName::GetAppStateDelta => {
+            let p: wire::GetAppStateDeltaParams = decode(method, params)?;
+            reply(api::get_app_state_delta(core, p.since.as_deref()))
+        }
 
         MethodName::GithubStatus => {
             let p: wire::GithubStatusParams = decode(method, params)?;

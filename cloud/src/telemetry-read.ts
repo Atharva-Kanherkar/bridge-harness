@@ -1,5 +1,5 @@
 import { badRequest, json, notFound } from "./http";
-import type { Board, DayRange, OtherOrganization, SessionKey, SessionView } from "./org-telemetry";
+import { type Board, compareNullable, type DayRange, type OtherOrganization, type RosterRow, type SessionKey, type SessionView } from "./org-telemetry";
 import type { Context } from "./routes";
 import { accessView, inScope, mayReadContent, teamSubtree, telemetryAccess, type TelemetryAccess } from "./telemetry-access";
 import { ORG_ID, OWNER_ID, queryInt, strictQuery } from "./validate";
@@ -312,22 +312,199 @@ async function namesFor(db: D1Database, orgId: string, board: Board, more: strin
   return { people: Object.fromEntries(people), teams: Object.fromEntries(teams) };
 }
 
+/** What decides a person's status on the People list (#1430), read over the 14 days up to `to`. */
+export const PERSON_STATUSES = ["active", "quiet", "not_reporting", "never_reported"] as const;
+export type PersonStatus = (typeof PERSON_STATUSES)[number];
+
+export function statusOf(row: Pick<RosterRow, "ever" | "recent" | "recent_session">): PersonStatus {
+  if (!row.ever) return "never_reported";
+  if (!row.recent) return "not_reporting";
+  return row.recent_session ? "active" : "quiet";
+}
+
+const PERSON_SORTS = ["active_days", "name", "status", "sessions", "top_model"] as const;
+const HARNESS_SORTS = ["tokens", "billed", "api_equivalent", "peak_7d", "five_hour_hits"] as const;
+type HarnessSort = (typeof HARNESS_SORTS)[number];
+
+/** `active_days`, `name`, ..., or `<figure>:<harness>`; an empty harness is work that named none. */
+function parseSort(raw: string | undefined): string {
+  if (raw === undefined) return "active_days";
+  if ((PERSON_SORTS as readonly string[]).includes(raw)) return raw;
+  const [figure, harness, extra] = raw.split(":");
+  if (
+    extra === undefined &&
+    harness !== undefined &&
+    (HARNESS_SORTS as readonly string[]).includes(figure ?? "") &&
+    (harness === "" || HARNESS.test(harness))
+  ) {
+    return raw;
+  }
+  throw badRequest(`query.sort: one of ${PERSON_SORTS.join(", ")}, or <${HARNESS_SORTS.join("|")}>:<harness>`);
+}
+
+type PeopleCursor = [sort: string, dir: "asc" | "desc", offset: number];
+const isPeopleCursor = (key: unknown): key is PeopleCursor =>
+  Array.isArray(key) &&
+  key.length === 3 &&
+  typeof key[0] === "string" &&
+  key[0].length <= 80 &&
+  (key[1] === "asc" || key[1] === "desc") &&
+  Number.isSafeInteger(key[2]) &&
+  (key[2] as number) >= 0;
+
+interface ListedPerson extends RosterRow {
+  name: string | null;
+  email: string | null;
+  teams: { team_id: string; name: string }[];
+  signed_in: boolean;
+  managed: boolean;
+  status: PersonStatus;
+}
+
+const STATUS_RANK: Record<PersonStatus, number> = { active: 3, quiet: 2, not_reporting: 1, never_reported: 0 };
+
+const personSortLabel = (row: ListedPerson) => (row.name || row.email || row.person_id).toLowerCase();
+
+/** A row's value for a sort; null sorts last whichever the direction. */
+function sortValue(row: ListedPerson, sort: string): number | string | null {
+  switch (sort) {
+    case "active_days":
+      return row.active_days;
+    case "sessions":
+      return row.sessions;
+    case "status":
+      return STATUS_RANK[row.status];
+    case "top_model":
+      return row.top_model;
+    case "name":
+      return personSortLabel(row);
+    default: {
+      const [figure, harness] = sort.split(":") as [HarnessSort, string];
+      const entry = row.by_harness.find((item) => (item.harness ?? "") === harness);
+      if (!entry) return null;
+      if (figure === "tokens") return entry.tokens;
+      if (figure === "billed") return entry.billed_microusd;
+      if (figure === "api_equivalent") return entry.api_equivalent_microusd;
+      if (figure === "peak_7d") return entry.peak_7d;
+      return entry.five_hour_hits;
+    }
+  }
+}
+
+function sortPeople(rows: ListedPerson[], sort: string, dir: "asc" | "desc"): ListedPerson[] {
+  return rows.toSorted((a, b) => {
+    const left = sortValue(a, sort);
+    const right = sortValue(b, sort);
+    if (left !== right) {
+      if (left === null) return 1;
+      if (right === null) return -1;
+      const order = typeof left === "number" && typeof right === "number" ? left - right : String(left).localeCompare(String(right));
+      if (order !== 0) return dir === "asc" ? order : -order;
+    }
+    return personSortLabel(a).localeCompare(personSortLabel(b)) || a.person_id.localeCompare(b.person_id);
+  });
+}
+
+/** Names, emails, whether a device still syncs, and direct teams, for `ids`: two queries whatever the count. */
+async function directoryOf(db: D1Database, orgId: string, ids: string[]) {
+  const list = JSON.stringify(ids);
+  const [persons, teams] = await Promise.all([
+    db
+      .prepare(
+        `SELECT p.id, p.name, p.email,
+           EXISTS (SELECT 1 FROM devices d WHERE d.person_id = p.id AND d.revoked_at IS NULL) AS signed_in
+         FROM persons p WHERE p.id IN (SELECT value FROM json_each(?1))`,
+      )
+      .bind(list)
+      .all<{ id: string; name: string | null; email: string | null; signed_in: number }>(),
+    db
+      .prepare(
+        `SELECT m.person_id, o.id, o.name FROM memberships m JOIN owners o ON o.id = m.owner_id
+         WHERE o.org_id = ?1 AND o.kind = 'team' AND o.deleted_at IS NULL
+           AND m.person_id IN (SELECT value FROM json_each(?2))
+         ORDER BY o.name, o.id`,
+      )
+      .bind(orgId, list)
+      .all<{ person_id: string; id: string; name: string }>(),
+  ]);
+  const out = new Map<string, { name: string | null; email: string | null; signed_in: boolean; teams: { team_id: string; name: string }[] }>();
+  for (const row of persons.results) out.set(row.id, { name: row.name, email: row.email, signed_in: row.signed_in === 1, teams: [] });
+  for (const row of teams.results) out.get(row.person_id)?.teams.push({ team_id: row.id, name: row.name });
+  return out;
+}
+
+/**
+ * `GET .../telemetry/people`: the People list (#1430). Everyone in scope
+ * with usage in the range, and every managed person in scope, so someone who
+ * never reported is listed. Sorted and paged here; the store adds up.
+ */
 export async function telemetryPeopleHandler(ctx: Context): Promise<Response> {
-  const query = strictQuery(ctx.url, ["from", "to", "limit", "cursor"]);
+  const query = strictQuery(ctx.url, ["from", "to", "limit", "cursor", "team", "sort", "dir"]);
   const range = parseRange(query, ctx.now);
   const limit = parseLimit(query);
-  const after = decodeCursor(query.get("cursor"), "people", isPersonKey);
+  const sort = parseSort(query.get("sort"));
+  const dirRaw = query.get("dir");
+  if (dirRaw !== undefined && dirRaw !== "asc" && dirRaw !== "desc") throw badRequest("query.dir: asc or desc");
+  const dir = dirRaw ?? (sort === "name" ? "asc" : "desc");
+  const cursor = decodeCursor(query.get("cursor"), "people", isPeopleCursor);
+  if (cursor && (cursor[0] !== sort || cursor[1] !== dir)) throw badRequest("query.cursor: from another sort");
+  const teamId = query.get("team") ?? null;
+  if (teamId !== null && !OWNER_ID.test(teamId)) throw badRequest("query.team: a team id");
   const { access, orgId, store } = await orgStore(ctx);
-  const page = answered(await store.people(orgId, range, after, limit, access.people));
-  const names = await peopleNames(ctx.env.DB, page.rows.map((row) => row.person_id));
+  const db = ctx.env.DB;
+
+  let people = access.people;
+  if (teamId !== null) {
+    const names = access.scope === "org" || typeof access.scope === "object";
+    const subtree = names ? await teamSubtree(db, orgId, teamId) : null;
+    if (!subtree || (typeof access.scope === "object" && !access.scope.teams.includes(teamId))) throw notFound();
+    people = within(people, subtree.people);
+  }
+  const managed = await managedPeople(db, orgId, people);
+  const managedIds = new Set(managed.map((row) => row.id));
+  const roster = answered(await store.roster(orgId, range, people, [...managedIds]));
+  const directory = await directoryOf(db, orgId, roster.map((row) => row.person_id));
+  const allowedTeams = typeof access.scope === "object" ? new Set(access.scope.teams) : null;
+  const listed: ListedPerson[] = roster.map((row) => {
+    const entry = directory.get(row.person_id);
+    const teams =
+      allowedTeams === null || row.person_id === access.selfId
+        ? (entry?.teams ?? [])
+        : (entry?.teams ?? []).filter((team) => allowedTeams.has(team.team_id));
+    return {
+      ...row,
+      name: entry?.name ?? null,
+      email: entry?.email ?? null,
+      teams,
+      signed_in: entry?.signed_in ?? false,
+      managed: managedIds.has(row.person_id),
+      status: statusOf(row),
+    };
+  });
+
+  const harnesses = new Map<string, { harness: string | null; api_key: boolean; subscription: boolean }>();
+  for (const row of listed) {
+    for (const entry of row.by_harness) {
+      const key = entry.harness ?? "";
+      const held = harnesses.get(key) ?? { harness: entry.harness, api_key: false, subscription: false };
+      held.api_key ||= entry.api_key_turns > 0;
+      held.subscription ||= entry.subscription_turns > 0;
+      harnesses.set(key, held);
+    }
+  }
+  const sorted = sortPeople(listed, sort, dir);
+  const offset = cursor?.[2] ?? 0;
+  const page = sorted.slice(offset, offset + limit);
+  const next = offset + limit < sorted.length ? encodeCursor("people", [sort, dir, offset + limit]) : null;
   return json(200, {
     ...range,
-    people: page.rows.map((row) => ({
-      ...row,
-      name: names.get(row.person_id)?.name ?? null,
-      email: names.get(row.person_id)?.email ?? null,
-    })),
-    next_cursor: page.next === null ? null : encodeCursor("people", page.next),
+    level: access.level,
+    sort,
+    dir,
+    total: sorted.length,
+    harnesses: [...harnesses.values()].toSorted((a, b) => compareNullable(a.harness, b.harness)),
+    people: page.map(({ recent: _recent, recent_session: _session, ever: _ever, ...row }) => row),
+    next_cursor: next,
   });
 }
 
@@ -342,20 +519,23 @@ export async function telemetryPersonHandler(ctx: Context): Promise<Response> {
   const names = await peopleNames(ctx.env.DB, [personId]);
   return json(200, {
     ...range,
+    level: access.level,
     person: { id: personId, name: names.get(personId)?.name ?? null, email: names.get(personId)?.email ?? null },
     ...view,
   });
 }
 
 export async function telemetrySessionsHandler(ctx: Context): Promise<Response> {
-  const query = strictQuery(ctx.url, ["from", "to", "limit", "cursor", "person_id"]);
+  const query = strictQuery(ctx.url, ["from", "to", "limit", "cursor", "person_id", "called_model"]);
   const range = parseRange(query, ctx.now);
   const limit = parseLimit(query);
   const personId = query.get("person_id") ?? null;
   if (personId !== null && !PERSON_ID.test(personId)) throw badRequest("query.person_id: malformed");
+  const calledModel = query.get("called_model");
+  if (calledModel !== undefined && calledModel !== "1") throw badRequest("query.called_model: 1, or leave it out");
   const after = decodeCursor(query.get("cursor"), "sessions", isSessionKey);
   const { access, orgId, store } = await orgStore(ctx);
-  const page = answered(await store.sessions(orgId, range, personId, after, limit, access.people));
+  const page = answered(await store.sessions(orgId, range, personId, after, limit, access.people, calledModel === "1"));
   return json(200, {
     ...range,
     sessions: page.rows.map((row) => sessionFor(access, row)),

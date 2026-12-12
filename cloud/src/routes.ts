@@ -72,6 +72,15 @@ import type { Env } from "./env";
 import type { ChangeResult, Page } from "./owner-store";
 import { pageChangesHandler, pageStateHandler, pullUpdatesHandler, pushUpdatesHandler } from "./pages";
 import { policyRefusal } from "./policy";
+import {
+  changeSeatHandler,
+  createSeatHandler,
+  detectedSeatsHandler,
+  endSeatHandler,
+  importSeatsHandler,
+  listSeatsHandler,
+  seatCostHandler,
+} from "./seats";
 import { ingestTelemetryHandler } from "./telemetry-ingest";
 import {
   telemetryAccessHandler,
@@ -490,6 +499,55 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/telemetry/repositories",
     device: "registered",
     handle: telemetryRepositoriesHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/seats$/,
+    name: "/v1/organizations/:org_id/seats",
+    device: "registered",
+    handle: listSeatsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/seats$/,
+    name: "/v1/organizations/:org_id/seats",
+    device: "registered",
+    handle: createSeatHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/seats:import$/,
+    name: "/v1/organizations/:org_id/seats:import",
+    device: "registered",
+    handle: importSeatsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/seats\/detected$/,
+    name: "/v1/organizations/:org_id/seats/detected",
+    device: "registered",
+    handle: detectedSeatsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/seats\/cost$/,
+    name: "/v1/organizations/:org_id/seats/cost",
+    device: "registered",
+    handle: seatCostHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/seats\/([^/:]+):end$/,
+    name: "/v1/organizations/:org_id/seats/:seat_id:end",
+    device: "registered",
+    handle: endSeatHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/seats\/([^/:]+):change$/,
+    name: "/v1/organizations/:org_id/seats/:seat_id:change",
+    device: "registered",
+    handle: changeSeatHandler,
   },
   {
     method: "POST",

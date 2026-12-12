@@ -238,9 +238,9 @@ fn is_worker(db: &Connection, session_id: &str) -> bool {
 }
 
 /// The chat `id` names, when `caller` may read it: another top-level chat
-/// that is not a hidden background session or a worker.
+/// that is not a hidden background session, a worker or incognito.
 fn readable(db: &Connection, caller: &str, id: &str) -> Result<Option<Candidate>, ToolError> {
-    if id.is_empty() || id == caller || is_worker(db, id) {
+    if id.is_empty() || id == caller || is_worker(db, id) || crate::incognito::stored_is_incognito(db, id).map_err(internal)? {
         return Ok(None);
     }
     retrieve::describe(db, id).map_err(internal)
@@ -792,6 +792,25 @@ mod tests {
             assert_eq!((error.status, error.message.as_str()), (404, NOT_FOUND), "{id}: one answer, so a hidden chat's existence does not show");
         }
         assert_eq!(call(&db, "me", READ, json!({"id": "visible"})).unwrap()["id"], "visible");
+    }
+
+    #[test]
+    fn an_incognito_chat_is_never_found_or_read_by_another_chat_but_reads_its_own() {
+        let (_dir, db) = db();
+        chat(&db, "visible", "claude", "Zeppelin plan", "direct", None);
+        say(&db, "visible", "user.message", "zeppelin launch plan");
+        chat(&db, "secret", "claude", "Zeppelin secret", "direct", None);
+        db.execute("UPDATE sessions SET incognito=1, workspace_id=NULL WHERE id='secret'", []).unwrap();
+        say(&db, "secret", "user.message", "zeppelin launch plan");
+        chat(&db, "me", "claude", "Other", "direct", None);
+
+        let found = call(&db, "me", SEARCH, json!({"query": "zeppelin", "limit": 8})).unwrap();
+        assert_eq!(ids(&found), vec!["visible"], "{found}");
+        let listed = call(&db, "me", SEARCH, json!({"since": "2020-01-01", "limit": 8})).unwrap();
+        assert!(!ids(&listed).contains(&"secret".to_owned()), "{listed}");
+        let error = call(&db, "me", READ, json!({"id": "secret"})).unwrap_err();
+        assert_eq!((error.status, error.message.as_str()), (404, NOT_FOUND));
+        assert!(reads_own_history(&db, "secret"), "the chat still pages its own history");
     }
 
     #[test]

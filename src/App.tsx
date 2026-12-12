@@ -136,6 +136,7 @@ import { overviewUsage } from "./usageOverview";
 import { SteerComposer } from "./components/SteerComposer";
 import { ComposerPill } from "./components/ComposerPill";
 import { AutoModeToggle, AutoRunStatePill, SessionModeToggle, chatRunModeDescription, sessionModeDescription } from "./components/SessionModeToggle";
+import { IncognitoBadge, IncognitoNotice } from "./components/IncognitoChat";
 import { useActiveTurnInput } from "./activeTurnSettings";
 import { activeTurnAction, queuedFollowUps } from "./sessionInput";
 import { OrchestratorCreateDialog } from "./components/OrchestratorCreateDialog";
@@ -258,6 +259,8 @@ type NewChatDraft = {
   toolSelection?: ChatToolSelection | null;
   /** Whether the new chat starts in Auto mode (plan-approval gate before unattended execution). */
   autoMode?: boolean;
+  /** A temporary direct chat outside any project: Bridge erases it when it ends. */
+  incognito?: boolean;
 };
 
 type AsidePhase = "creating" | "handing_off" | "ready" | "switching" | "failed" | "cancelled" | "closed";
@@ -1763,7 +1766,7 @@ function AppContent() {
     : (prewarmOverrides.model?.harness ?? draftSettings.settings.model.harness) !== "claude"
       || prewarmTarget?.kind === "agent"
       || (prewarmOverrides.createWorktree ?? draftSettings.settings.createWorktree)
-      || newChatDraft?.autoMode || newChatDraft?.carryFromSessionId || newChatDraft?.trailCarry ? null
+      || newChatDraft?.autoMode || newChatDraft?.incognito || newChatDraft?.carryFromSessionId || newChatDraft?.trailCarry ? null
     : {
       workspaceId: resolvedWelcomeWorkspaceId,
       overrides: prewarmOverrides,
@@ -1814,7 +1817,17 @@ function AppContent() {
     setNewChatDraft(current => ({ ...(current ?? { workspaceId: resolvedWelcomeWorkspaceId }), toolSelection }));
   }
   function setDraftAutoMode(autoMode: boolean) {
-    setNewChatDraft(current => ({ ...(current ?? { workspaceId: resolvedWelcomeWorkspaceId }), autoMode }));
+    setNewChatDraft(current => ({ ...(current ?? { workspaceId: resolvedWelcomeWorkspaceId }), autoMode, ...(autoMode ? { incognito: false } : {}) }));
+  }
+  // A fresh incognito draft: a direct chat outside any project, with nothing
+  // carried in and no harness warmed for it.
+  function openIncognitoChat() {
+    if (newChatPendingRef.current) return;
+    if (!adaptersReady) { setError("No model adapter is available. Install or sign in to Codex, Claude, or OpenCode, then retry model setup."); return; }
+    setView("workspace"); setParadigm("single");
+    draftSettings.reload();
+    setNewChatDraft({ workspaceId: null, incognito: true, overrides: { target: { kind: "direct" } } });
+    setSelectedSessionId(undefined);
   }
   const [autoRevisionTarget, setAutoRevisionTarget] = useState<{ sessionId: string; planId: string; revision: number } | null>(null);
   const currentSessionId = session?.id ?? null;
@@ -1849,10 +1862,10 @@ function AppContent() {
     const repository = !!workspaces.find(item => item.id === workspaceId)?.projectId;
     setNewChatDraft(current => {
       if (!current) return current;
-      if (repository || current.overrides?.createWorktree !== true) return { ...current, workspaceId };
+      if (repository || current.overrides?.createWorktree !== true) return { ...current, workspaceId, incognito: false };
       const overrides = { ...current.overrides };
       delete overrides.createWorktree;
-      return { ...current, workspaceId, overrides };
+      return { ...current, workspaceId, overrides, incognito: false };
     });
   }
 
@@ -2356,7 +2369,11 @@ function AppContent() {
   const archiveChat = useCallback(async (chat: Session) => {
     if (archivingChatIds.current.has(chat.id)) return;
     const name = chat.title?.trim() || chat.label || "this chat";
-    if (!window.confirm(`Archive ${name}? Any running session will stop automatically. Its history is kept, and its worktree is reclaimed if nothing is unsaved there.`)) return;
+    // Ending an incognito chat erases it: there is nothing to archive or restore.
+    const prompt = chat.incognito
+      ? `End ${name}? Bridge erases this incognito chat and keeps nothing of it. This cannot be undone.`
+      : `Archive ${name}? Any running session will stop automatically. Its history is kept, and its worktree is reclaimed if nothing is unsaved there.`;
+    if (!window.confirm(prompt)) return;
     archivingChatIds.current.add(chat.id);
     setArchiveNotice(undefined);
     try {
@@ -2380,7 +2397,9 @@ function AppContent() {
       // Why the checkout stayed is the reclaim's own refusal; shown only when it reads as a sentence.
       const keptBecause = friendlyError(result.worktreeDetail, "");
       setArchiveNotice({
-        message: result.worktreeDetail
+        message: chat.incognito
+          ? `${name} was erased. Bridge kept nothing of it.`
+          : result.worktreeDetail
           ? `${name} was archived. Its worktree was kept${keptBecause ? `: ${keptBecause}` : "."}`
           : `${name} was archived. Its history is kept in Settings > Archived chats.`,
         retained: !!result.worktreeDetail,
@@ -2603,7 +2622,7 @@ function AppContent() {
       // The draft's warm harness, if any. The create uses the id only while
       // the host still holds it; the host adopts the process only when the
       // created chat launches exactly as it was warmed.
-      const reservedId = fromDraftSurface ? chatPrewarm.consume() : undefined;
+      const reservedId = fromDraftSurface && !draft.incognito ? chatPrewarm.consume() : undefined;
       try {
         const overrides = draft.overrides ?? {};
         const reviewed = draftSettings.settings?.workspaceId === draft.workspaceId ? draftSettings.settings : undefined;
@@ -2616,7 +2635,7 @@ function AppContent() {
         }
         // The tool choice commits in the create, so a choice for another
         // harness or account fails here and nothing starts.
-        const result = await bridgeApi.createConfiguredChatSession({workspaceId:draft.workspaceId,overrides,expectedRevision:settings.revision,title:null,...(draft.toolSelection ? {toolSelection:draft.toolSelection} : {}),...(draft.autoMode ? {autoMode:true} : {}),...(reservedId ? {reservedId} : {})});
+        const result = await bridgeApi.createConfiguredChatSession({workspaceId:draft.workspaceId,overrides,expectedRevision:settings.revision,title:null,...(draft.toolSelection ? {toolSelection:draft.toolSelection} : {}),...(draft.autoMode ? {autoMode:true} : {}),...(draft.incognito ? {incognito:true} : {}),...(reservedId ? {reservedId} : {})});
         markFlight(latency, "create_configured_chat");
         const created = result.session;
         // The state this render closed over is older than the awaits above,
@@ -4235,6 +4254,8 @@ function AppContent() {
       accountName={localAccountName(health.database, workspace?.path)}
       newChatBusy={busy}
       onOpenNewChat={() => void startChatInCurrentRepo()}
+      onOpenIncognitoChat={openIncognitoChat}
+      incognitoDraftOpen={!session && !!newChatDraft?.incognito}
       onNewChatInProject={workspaceId => void startChatInWorkspace(workspaceId)}
       onArchiveProject={workspaceId => void archiveProject(workspaceId)}
       onOpenProjects={() => setView("projects")}
@@ -4381,7 +4402,7 @@ function AppContent() {
           onOpenTrail={openTrail}
           onAddToTrail={!session.parentSessionId ? () => setAddToTrail({ member: { kind: "session", ref: session.id }, title: chatName(session), workspaceId: session.workspaceId ?? null }) : undefined}
           projectName={workspace?.title}
-          center={session.autoMode ? <><AutoModeToggle value="auto" disabled /><AutoRunStatePill state={session.autoRunState} /></> : undefined}
+          center={session.autoMode ? <><AutoModeToggle value="auto" disabled /><AutoRunStatePill state={session.autoRunState} /></> : session.incognito ? <IncognitoBadge /> : undefined}
           sourceBadge={session.kind === "imported" ? importedChatBadge(importedSource?.tool, importedSource?.fingerprint) : undefined}
           leading={sidebarNav}
           sidebarHidden={sidebarCollapsed}
@@ -4500,6 +4521,7 @@ function AppContent() {
           />}
           <div className={cn("flex-1 min-w-0 flex flex-col relative", dockExpandedVisible && "hidden")}>
             <>
+              {session.incognito && <div className="shrink-0 px-4 pt-3"><IncognitoNotice harness={session.harness} onEnd={() => void archiveChat(session)} busy={busy} /></div>}
               {recallOpen && (
                 <SessionRecallSearch
                   sessionId={session.id}
@@ -4875,6 +4897,7 @@ function AppContent() {
         onSelectSessionKind={kind => patchDraft({target:{kind}})}
         autoMode={newChatDraft?.autoMode ?? false}
         onSelectAutoMode={setDraftAutoMode}
+        incognito={newChatDraft?.incognito ?? false}
         branches={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranches : []}
         currentBranch={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranchCurrent : welcomeWorkspace?.branch ?? null}
         branchBusy={branchWorkspaceId === welcomeWorkspace?.id && branchBusy}
@@ -4888,6 +4911,7 @@ function AppContent() {
           // A specialist runs as a worker on the user's own login, so an
           // account picked earlier in this draft goes with the switch.
           const model = newChatDraft?.overrides?.model;
+          if (agent?.id) setNewChatDraft(current => current && { ...current, incognito: false });
           patchDraft({target:agent?.id ? {kind:"agent",agentId:agent.id} : {kind:"orchestrator"}, ...(agent?.id && model?.account ? {model:{harness:model.harness,model:model.model}} : {})});
         }}
         defaultsNotice={draftSettings.error ?? undefined}
@@ -5107,7 +5131,7 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 
 const NEW_CHAT_VOICE_OWNER = "new-chat";
 
-function Welcome({ defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+function Welcome({ defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
   /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
   onOpenAgents: () => void;
@@ -5153,6 +5177,8 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
   /** Whether the new chat starts in Auto mode (`Normal | Auto` top toggle). */
   autoMode: boolean;
   onSelectAutoMode: (autoMode: boolean) => void;
+  /** Whether the new chat starts incognito: erased when it ends. */
+  incognito: boolean;
   branches: string[];
   currentBranch: string | null;
   branchBusy: boolean;
@@ -5347,7 +5373,7 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       onVoiceCancel={voice.cancel}
       onVoiceRetry={voice.retry}
       onVoiceSetup={onVoiceSetup}
-      placeholder={canStartChat ? (autoMode ? "Describe a task — Auto inspects the repo, drafts a plan for approval, then runs unattended" : "Ask Bridge anything, or type / for commands") : "Paste a repo, or install an agent…"}
+      placeholder={canStartChat ? (incognito ? "Ask anything. Bridge keeps nothing of this chat once it ends" : autoMode ? "Describe a task — Auto inspects the repo, drafts a plan for approval, then runs unattended" : "Ask Bridge anything, or type / for commands") : "Paste a repo, or install an agent…"}
       // Opening a project (typing a bare repo URL, or the folder `+` below)
       // needs no adapter — only starting an actual chat turn does, and
       // submitNewChatDraft already guards that with its own adaptersReady

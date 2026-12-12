@@ -1470,6 +1470,15 @@ async fn get_app_state(state: State<'_, Arc<BridgeCore>>) -> Result<BridgeState,
 }
 
 #[tauri::command]
+async fn get_app_state_delta(
+    since: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::app_state_delta::AppStateDelta, BridgeError> {
+    let core = state.inner().clone();
+    blocking("State read", move || api::get_app_state_delta(&core, since.as_deref())).await
+}
+
+#[tauri::command]
 async fn get_session(
     session_id: String,
     state: State<'_, Arc<BridgeCore>>,
@@ -1795,14 +1804,14 @@ async fn save_app_preferences(values: bridge_protocol::messages::AppPreferenceVa
 #[tauri::command]
 async fn resolve_chat_settings(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:Option<bridge_protocol::messages::ChatDefaultsRevision>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ResolvedChatSettings, BridgeError> { api::resolve_chat_settings(state.inner(),&bridge_protocol::messages::ResolveChatSettingsParams {workspace_id,overrides,expected_revision}) }
 #[tauri::command]
-async fn create_configured_chat(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatResult, BridgeError> {
+async fn create_configured_chat(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, incognito:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatResult, BridgeError> {
     let core=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,incognito})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
 #[tauri::command]
-async fn create_configured_chat_session(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, reserved_id:Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatSessionResult, BridgeError> {
+async fn create_configured_chat_session(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, reserved_id:Option<String>, incognito:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatSessionResult, BridgeError> {
     let core=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat_session_reserved(&core,bridge_protocol::messages::CreateConfiguredChatSessionParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,reserved_id})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat_session_reserved(&core,bridge_protocol::messages::CreateConfiguredChatSessionParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,reserved_id,incognito})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
 /// Answers at once; the warm spawn runs on the core's prewarm worker. The
 /// embedded host has one window, so it names no owner.
@@ -5112,6 +5121,7 @@ pub fn run() -> i32 {
             save_review_job_settings,
             get_state,
             get_app_state,
+            get_app_state_delta,
             get_session,
             list_sessions,
             get_session_forest,
@@ -5622,6 +5632,8 @@ pub fn run() -> i32 {
                     // bounded wait; the rest goes at the next launch.
                     if let Some(core) = app.try_state::<Arc<BridgeCore>>() {
                         bridge_core::team_telemetry::flush_on_quit(&core, bridge_core::team_telemetry::QUIT_FLUSH_BUDGET);
+                        // Quitting ends every incognito chat.
+                        bridge_core::incognito::end_all(core.inner());
                     }
                 }
                 _ => {}

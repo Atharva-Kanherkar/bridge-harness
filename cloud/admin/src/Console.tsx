@@ -11,8 +11,10 @@ import { AuditScreen } from "./screens/AuditScreen";
 import { MyUsageScreen } from "./screens/MyUsageScreen";
 import { OverviewScreen } from "./screens/OverviewScreen";
 import { PeopleScreen } from "./screens/PeopleScreen";
+import { PeopleUsageScreen } from "./screens/PeopleUsageScreen";
 import { PolicyScreen } from "./screens/PolicyScreen";
 import { RulesScreen } from "./screens/RulesScreen";
+import { SeatsScreen } from "./screens/SeatsScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { SignInScreen } from "./screens/SignInScreen";
 import { TeamsScreen } from "./screens/TeamsScreen";
@@ -46,13 +48,16 @@ export interface ScreenProps {
 /**
  * Every screen, and who it is for. The nav shows only what the person can use
  * (#1428): the agent screens to anyone the organization records or who admins
- * a team in it, the rest to org owners and admins.
+ * a team in it, the rest to org owners and admins. People (#1430) lists agent
+ * usage per person; Members manages who is in the organization.
  */
 export const SCREENS = [
   { slug: "overview", label: "Overview", Screen: OverviewScreen, admin: false },
+  { slug: "people", label: "People", Screen: PeopleUsageScreen, admin: false },
   { slug: "me", label: "My usage", Screen: MyUsageScreen, admin: false },
   { slug: "teams", label: "Teams", Screen: TeamsScreen, admin: true },
-  { slug: "people", label: "People", Screen: PeopleScreen, admin: true },
+  { slug: "members", label: "Members", Screen: PeopleScreen, admin: true },
+  { slug: "seats", label: "Seats", Screen: SeatsScreen, admin: true },
   { slug: "sign-in", label: "Sign-in and directory", Screen: SignInScreen, admin: true },
   { slug: "policy", label: "Policy", Screen: PolicyScreen, admin: true },
   { slug: "rules", label: "Rules", Screen: RulesScreen, admin: true },
@@ -70,11 +75,13 @@ const runsOverview = (org: OrgView) => isAdminRole(org.role) || org.teamAdmin ==
 /**
  * The screens `org` offers this person. Overview (#1429) is for org owners,
  * admins and team admins, and for a member whose organization shares team or
- * org totals (`access`, once read).
+ * org totals (`access`, once read). People (#1430) names others, so it is for
+ * org owners, admins and team admins only.
  */
 export function screensFor(org: OrgView, access?: TelemetryAccess | null): readonly ScreenEntry[] {
   return SCREENS.filter((screen) => {
     if (screen.slug === "overview") return runsOverview(org) || (access != null && access.totals !== "own");
+    if (screen.slug === "people") return runsOverview(org);
     return isAdminRole(org.role) || !screen.admin;
   });
 }

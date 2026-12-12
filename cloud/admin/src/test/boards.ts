@@ -1,4 +1,4 @@
-import type { Board, BoardMetric, UsageTotals } from "../api";
+import type { Board, BoardMetric, PeopleList, PeopleRow, PersonUsage, UsageTotals } from "../api";
 
 export const zeroTotals = (overrides: Partial<UsageTotals> = {}): UsageTotals => ({
   sessions: 0,
@@ -120,4 +120,50 @@ export function fullBoard(overrides: Partial<Board> = {}): Board {
     },
     ...overrides,
   });
+}
+
+/** A person read (#1430) with nothing in it; `overrides` fills sections. */
+export function personUsage(overrides: Partial<PersonUsage> = {}): PersonUsage {
+  return {
+    from: "2026-11-11",
+    to: "2026-12-10",
+    level: 1,
+    person: { id: "p_ada", name: "Ada", email: "ada@acme.test" },
+    totals: zeroTotals(),
+    by_day: [],
+    by_harness: [],
+    by_account: [],
+    quota: [],
+    kpis: {
+      sessions: 0,
+      turns: 0,
+      tokens: null,
+      billed_microusd: null,
+      api_equivalent_microusd: null,
+      active_minutes: 0,
+      unpriced_turns: 0,
+      active_days: 0,
+    },
+    trend: [],
+    models: [],
+    tools: [],
+    pressure: [],
+    ...overrides,
+  };
+}
+
+/** A People list read (#1430) holding `people`. */
+export function peopleList(people: PeopleRow[], overrides: Partial<PeopleList> = {}): PeopleList {
+  return {
+    from: "2026-11-11",
+    to: "2026-12-10",
+    level: 1,
+    sort: "active_days",
+    dir: "desc",
+    total: people.length,
+    harnesses: [],
+    people,
+    next_cursor: null,
+    ...overrides,
+  };
 }

@@ -587,6 +587,10 @@ pub struct Session {
     /// when there are none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_tasks: Option<u32>,
+    /// True for an incognito chat (`crate::incognito`). Absent on ordinary
+    /// chats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incognito: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

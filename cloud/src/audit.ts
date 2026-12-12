@@ -65,6 +65,10 @@ export const AUDIT_ACTIONS = [
   "artifact.token_mint",
   "artifact.token_revoke",
   "artifact.report",
+  "seat.create",
+  "seat.end",
+  "seat.change",
+  "seat.import",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

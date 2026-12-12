@@ -65,7 +65,8 @@ pub(crate) struct SessionFacts {
     /// A chat the person opened (a top-level direct or orchestrator
     /// session), not a briefing, suggestion, subagent or workflow Bridge ran.
     /// Only these make session, presence, entry and pull request events, and
-    /// only their turns carry a `session_id`.
+    /// only their turns carry a `session_id`. An incognito chat is not one:
+    /// its usage is counted, its conversation is never sent.
     pub person_driven: bool,
 }
 
@@ -104,6 +105,7 @@ impl Sessions {
             .query_row(
                 "SELECT s.harness, s.account, COALESCE(w.path, s.cwd),
                         s.parent_session_id IS NULL AND COALESCE(s.kind, 'direct') IN ('direct', 'orchestrator')
+                            AND s.incognito = 0
                  FROM sessions s LEFT JOIN workspaces w ON w.id = s.workspace_id WHERE s.id = ?1",
                 [session_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),

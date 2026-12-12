@@ -231,6 +231,10 @@ pub struct Session {
     /// there are none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_tasks: Option<u32>,
+    /// True for an incognito chat: Bridge erases it when it ends. Absent on
+    /// ordinary chats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incognito: Option<bool>,
 }
 
 /// Lifecycle phase of an Auto mode chat.
@@ -277,6 +281,48 @@ pub struct BridgeState {
     pub workspaces: Vec<Workspace>,
     pub sessions: Vec<Session>,
     pub events: Vec<BridgeEvent>,
+}
+
+/// Read `state/get_app_state`'s document as a change since a revision this
+/// client already holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetAppStateDeltaParams {
+    /// The `revision` of the last answer this client applied. Absent, or a
+    /// revision the host no longer remembers (it keeps a few, and forgets them
+    /// all when it restarts), answers with the whole document in `full`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+}
+
+/// `state/get_app_state`'s document, whole or as a change.
+///
+/// With `full`, that is the document and every other field is empty. Without
+/// it, the document is the one at `since` with these changes: each session in
+/// `sessions` replaces the one with its id, or, when new, is appended in the
+/// order given; every id in `removedSessionIds` is dropped; and `projects`,
+/// `workspaces` and `events`, when present, replace their list. Sessions keep
+/// their order; the host answers in full whenever applying a change would not
+/// reproduce its order exactly.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AppStateDelta {
+    /// Names this document. Send it back as `since` on the next read.
+    pub revision: String,
+    /// The revision this change applies to; absent with `full`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<BridgeState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects: Option<Vec<Project>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspaces: Option<Vec<Workspace>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events: Option<Vec<BridgeEvent>>,
+    /// New and changed sessions.
+    pub sessions: Vec<Session>,
+    pub removed_session_ids: Vec<String>,
 }
 
 /// Mirrors `bridge_core::model::ModelOption`.
@@ -612,6 +658,7 @@ mod tests {
                 auto_run_state: None,
                 auto_non_interactive: None,
                 background_tasks: None,
+                incognito: None,
             }],
             events: vec![BridgeEvent {
                 id: JsSafeI64::new(9).unwrap(),

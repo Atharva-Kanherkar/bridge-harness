@@ -227,6 +227,133 @@ async function seedUsage(fake, persist, orgId, orgOwner, teams) {
   return { all: { ...all, people: all.people.size }, region };
 }
 
+const HEAVY_TURNS = 50_000;
+
+// The People list's other states and one heavy person (#1430): Hana sends 50,000
+// turns on two harnesses with tools and plan readings, Lee stopped reporting 40
+// days ago, Bea only opened a session in the last 14 days, and Cy, now managed,
+// never reported. Runs at the Activity level so tool calls are kept.
+async function seedPeoplePage(fake, persist, orgId, orgOwner) {
+  const now = Date.now();
+  const today = now - (now % DAY_MS);
+  const extra = {
+    heavy: { id: 'user_e2e_hana', email: 'hana@acme.test', first_name: 'Hana', last_name: 'Okafor' },
+    late: { id: 'user_e2e_lee', email: 'lee@acme.test', first_name: 'Lee', last_name: 'Park' },
+    quiet: { id: 'user_e2e_bea', email: 'bea@acme.test', first_name: 'Bea', last_name: 'Quinn' },
+  };
+  const who = {};
+  for (const [key, person] of Object.entries(extra)) {
+    fake.addUser(person);
+    who[key] = {
+      token: fake.token(person.id),
+      device: `dev_e2e_${key}`,
+      profile: b64url(JSON.stringify({ email: person.email, name: `${person.first_name} ${person.last_name}` })),
+    };
+    await apiCall('GET', '/v1/me', who[key]);
+    await apiCall('POST', '/v1/devices', who[key], { id: who[key].device, name: 'Mac', platform: 'macos' });
+  }
+  const stamp = new Date(now).toISOString();
+  sql(
+    persist,
+    `INSERT INTO memberships (owner_id, person_id, role, source, created_at) VALUES
+       ${Object.values(extra).map((person) => `('${orgOwner}', '${person.id}', 'member', 'manual', '${stamp}')`).join(', ')};
+     UPDATE persons SET managed_org_id = '${orgId}' WHERE id IN ('${PEOPLE.cy.id}', ${Object.values(extra).map((person) => `'${person.id}'`).join(', ')});`,
+  );
+  const send = async (session, events) => {
+    for (let from = 0; from < events.length; from += 500) {
+      const result = await apiCall('POST', '/v1/telemetry:ingest', session, { schema: 1, events: events.slice(from, from + 500) });
+      if (result.accepted !== Math.min(500, events.length - from)) throw new Error(`ingest accepted ${result.accepted}`);
+    }
+  };
+  const id = () => crypto.randomUUID();
+  const iso = (ms) => new Date(ms).toISOString();
+  const turn = (session, harness, billing, model, at, n, account) => ({
+    event_id: id(),
+    kind: 'turn.usage',
+    at: iso(at),
+    session_id: session,
+    turn_id: `${session}_t${n}`,
+    harness,
+    billing_mode: billing,
+    origin: 'bridge',
+    account,
+    model,
+    tokens: { uncached_input: 1200 + (n % 50), cache_read: 4000, output: 300 + (n % 40) },
+    cost: billing === 'api_key' ? { reported_microusd: 9000 + (n % 100) } : { estimated_microusd: 6000 + (n % 100) },
+  });
+
+  // Hana: 500 sessions over 50 days, 100 turns each.
+  const TOOLS = [
+    { name: 'Bash', kind: 'builtin' },
+    { name: 'Edit', kind: 'builtin' },
+    { name: 'search_issues', kind: 'mcp', mcp_server: 'linear' },
+    { name: 'review', kind: 'skill' },
+    { name: 'explore', kind: 'subagent' },
+  ];
+  const heavy = [];
+  const perSession = HEAVY_TURNS / 500;
+  for (let s = 0; s < 500; s += 1) {
+    const d = Math.floor(s / 10);
+    const claude = s % 2 === 0;
+    const harness = claude ? 'claude' : 'codex';
+    const billing = claude ? 'subscription' : 'api_key';
+    const model = claude ? (s % 4 === 0 ? 'claude-opus-5-5' : 'claude-sonnet-5-5') : 'gpt-5.5';
+    const account = claude ? { id: 'acct_hana_max', label: 'Max', email: 'hana@acme.test' } : { id: 'acct_hana_api', label: 'API key' };
+    const start = d === 0 ? now - (s + 1) * 5 * 60_000 : today - d * DAY_MS + (8 + (s % 10)) * 60 * 60 * 1000;
+    const session = `s_hana_${s}`;
+    heavy.push({ event_id: id(), kind: 'session.started', at: iso(start), session_id: session, harness, billing_mode: billing, origin: 'bridge', account });
+    for (let t = 0; t < perSession; t += 1) heavy.push(turn(session, harness, billing, model, start + (t + 1) * 1000, t, account));
+    for (let k = 0; k < 4; k += 1) {
+      const tool = TOOLS[(s + k) % TOOLS.length];
+      heavy.push({
+        event_id: id(),
+        kind: 'tool.completed',
+        at: iso(start + (k + 1) * 7000),
+        session_id: session,
+        harness,
+        origin: 'bridge',
+        tool: { ...tool, success: (s + k) % 9 !== 0, duration_ms: 400 + ((s * 37 + k * 11) % 4000) },
+      });
+    }
+  }
+  for (let d = 0; d < 50; d += 1) {
+    const at = today - d * DAY_MS + 15 * 60 * 60 * 1000;
+    const week = 30 + ((49 - d) % 7) * 10;
+    heavy.push(
+      { event_id: id(), kind: 'quota.reading', at: iso(at), harness: 'claude', quota: { window: '7d', used_percent: Math.min(100, week), plan: 'max' } },
+      { event_id: id(), kind: 'quota.reading', at: iso(at), harness: 'codex', quota: { window: '7d', used_percent: 20 + (d % 5) * 8, plan: 'pro' } },
+    );
+    if (d % 6 === 0) {
+      heavy.push({
+        event_id: id(),
+        kind: 'quota.reading',
+        at: iso(at),
+        harness: 'claude',
+        quota: { window: '5h', used_percent: 100, resets_at: iso(at + 2 * 60 * 60 * 1000), plan: 'max' },
+      });
+    }
+  }
+  await send(who.heavy, heavy);
+
+  // Lee: sessions 40 to 44 days ago and nothing since.
+  const late = [];
+  for (let d = 40; d < 45; d += 1) {
+    const start = today - d * DAY_MS + 10 * 60 * 60 * 1000;
+    late.push({ event_id: id(), kind: 'session.started', at: iso(start), session_id: `s_lee_${d}`, harness: 'codex', billing_mode: 'subscription', origin: 'bridge' });
+    for (let t = 0; t < 3; t += 1) late.push(turn(`s_lee_${d}`, 'codex', 'subscription', 'gpt-5.5', start + (t + 1) * 1000, t));
+  }
+  await send(who.late, late);
+
+  // Bea: turns 20 days ago, then a session two days ago that never called a model.
+  const quietStart = today - 20 * DAY_MS + 9 * 60 * 60 * 1000;
+  await send(who.quiet, [
+    { event_id: id(), kind: 'session.started', at: iso(quietStart), session_id: 's_bea_old', harness: 'claude', billing_mode: 'subscription', origin: 'bridge' },
+    turn('s_bea_old', 'claude', 'subscription', 'claude-sonnet-5-5', quietStart + 1000, 0),
+    { event_id: id(), kind: 'session.started', at: iso(today - 2 * DAY_MS + 9 * 60 * 60 * 1000), session_id: 's_bea_new', harness: 'claude', billing_mode: 'subscription', origin: 'bridge' },
+  ]);
+  return { heavy: extra.heavy.id, late: extra.late.id, quiet: extra.quiet.id, never: PEOPLE.cy.id };
+}
+
 async function settled(page) {
   await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
   await page.waitForTimeout(300);
@@ -236,6 +363,8 @@ const SCREENS = [
   ['overview', 'Overview'],
   ['teams', 'Teams'],
   ['people', 'People'],
+  ['members', 'Members'],
+  ['seats', 'Seats'],
   ['sign-in', 'Sign-in and directory'],
   ['policy', 'Policy'],
   ['rules', 'Rules'],
@@ -345,10 +474,10 @@ async function main() {
         await page.getByRole('heading', { level: 1, name: 'Teams' }).waitFor();
         await settled(page);
         check((await page.locator('header').textContent()).includes('Dee Labs'), 'the new organization opens with its name in the header');
-        await page.getByRole('navigation', { name: 'Console' }).getByRole('link', { name: 'People', exact: true }).click();
-        await page.getByRole('heading', { level: 1, name: 'People' }).waitFor();
+        await page.getByRole('navigation', { name: 'Console' }).getByRole('link', { name: 'Members', exact: true }).click();
+        await page.getByRole('heading', { level: 1, name: 'Members' }).waitFor();
         await settled(page);
-        check((await page.locator('main').textContent()).includes('dee@acme.test'), 'People lists the creator');
+        check((await page.locator('main').textContent()).includes('dee@acme.test'), 'Members lists the creator');
         await page.screenshot({ path: join(OUT, 'create-org-created-dark.png'), fullPage: true });
       }
       await context.close();
@@ -368,14 +497,14 @@ async function main() {
       check((await page.getByRole('list', { name: 'Teams' }).textContent()).includes('Store 12'), 'teams show the tree');
       await page.screenshot({ path: join(OUT, 'teams-light.png'), fullPage: true });
 
-      await visit(page, 'people', 'People');
+      await visit(page, 'members', 'Members');
       const patch = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes('/members/'));
       await page.getByRole('combobox', { name: 'Role for Cy Young' }).click();
       await page.getByRole('option', { name: 'Admin', exact: true }).click();
       check((await patch).status() === 200, 'role change answered 200');
       await settled(page);
       check((await page.getByRole('combobox', { name: 'Role for Cy Young' }).textContent()).includes('Admin'), 'the row shows the new role');
-      await page.screenshot({ path: join(OUT, 'people-light.png'), fullPage: true });
+      await page.screenshot({ path: join(OUT, 'members-light.png'), fullPage: true });
 
       // A team's page: add someone already in the organization, change their team role, take them out.
       await visit(page, 'teams', 'Teams');
@@ -420,7 +549,7 @@ async function main() {
       check(!(await page.locator('main').textContent()).includes('dee@acme.test'), 'the person leaves the team list');
 
       // Pending invitations: send one, see it, send it again, cancel it.
-      await visit(page, 'people', 'People');
+      await visit(page, 'members', 'Members');
       await page.getByRole('button', { name: 'Invite', exact: true }).click();
       await page.getByRole('dialog').getByLabel('Email').fill('eve@acme.test');
       await page.getByRole('dialog').getByRole('button', { name: 'Send invitation' }).click();
@@ -558,7 +687,7 @@ async function main() {
       await page.getByRole('dialog').waitFor({ state: 'detached' });
 
       // The invite dialog, for comparison with the new organization dialog's layout.
-      await visit(page, 'people', 'People');
+      await visit(page, 'members', 'Members');
       await page.getByRole('button', { name: 'Invite', exact: true }).click();
       await page.getByRole('dialog').waitFor();
       await page.waitForTimeout(400);
@@ -709,6 +838,369 @@ async function main() {
           check(teamShown.Sessions === seeded.region.sessions.toLocaleString('en-US'), `the Team filter narrows the screen (${teamShown.Sessions})`);
           await page.screenshot({ path: join(OUT, 'overview-team-light.png'), fullPage: true });
         }
+        await context.close();
+      }
+
+      // People (#1430): the list, its statuses and CSV, and a person with 50,000 turns.
+      await apiCall('PATCH', `/v1/organizations/${orgId}/policy`, ada, { telemetry_level: 2 });
+      const extraStart = performance.now();
+      const who = await seedPeoplePage(fake, persist, orgId, orgOwner);
+      console.log(`seeded the People states and ${HEAVY_TURNS} turns for one person in ${Math.round(performance.now() - extraStart)} ms`);
+      const listReads = [];
+      for (let i = 0; i < 5; i += 1) {
+        const started = performance.now();
+        await apiCall('GET', `/v1/organizations/${orgId}/telemetry/people?from=${range.from}&to=${range.to}&limit=50`, ada);
+        listReads.push(Math.round(performance.now() - started));
+      }
+      check(Math.max(...listReads) < 1000, `the 90-day People read for 204 people answers in under 1 s (${listReads.join(', ')} ms)`);
+      const everyone = [];
+      let cursor = null;
+      do {
+        const listPage = await apiCall(
+          'GET',
+          `/v1/organizations/${orgId}/telemetry/people?from=${range.from}&to=${range.to}&limit=200&sort=name&dir=asc${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
+          ada,
+        );
+        everyone.push(...listPage.people);
+        cursor = listPage.next_cursor;
+      } while (cursor);
+      const row = Object.fromEntries(everyone.map((person) => [person.person_id, person]));
+      check(everyone.length === USAGE_PEOPLE + 4, `People lists every managed person (${everyone.length})`);
+      check(
+        row[who.heavy]?.status === 'active' && row[who.quiet]?.status === 'quiet' && row[who.late]?.status === 'not_reporting' && row[who.never]?.status === 'never_reported',
+        `statuses: ${[who.heavy, who.quiet, who.late, who.never].map((key) => `${key} ${row[key]?.status}`).join(', ')}`,
+      );
+      const codexOnly = row.user_e2e_p001;
+      check(
+        (codexOnly?.by_harness ?? []).map((cell) => cell.harness).join() === 'codex' && codexOnly.by_harness[0].peak_7d === null,
+        `a Codex-only person has only Codex figures, and no plan reading reads as not measured (${JSON.stringify(codexOnly?.by_harness)})`,
+      );
+      check(row[who.heavy]?.sessions === 500, `Hana's sessions are the 500 that called a model (${row[who.heavy]?.sessions})`);
+
+      const personQuery = `from=${range.from}&to=${range.to}`;
+      const personReads = [];
+      for (let i = 0; i < 5; i += 1) {
+        const started = performance.now();
+        await apiCall('GET', `/v1/organizations/${orgId}/telemetry/people/${who.heavy}?${personQuery}`, ada);
+        personReads.push(Math.round(performance.now() - started));
+      }
+      const hana = await apiCall('GET', `/v1/organizations/${orgId}/telemetry/people/${who.heavy}?${personQuery}`, ada);
+      check(Math.max(...personReads) < 1000, `the 90-day read of a person with ${HEAVY_TURNS} turns answers in under 1 s (${personReads.join(', ')} ms)`);
+      check(hana.kpis.turns === HEAVY_TURNS && hana.kpis.sessions === 500, `the person read counts every turn (${hana.kpis.turns}) and session (${hana.kpis.sessions})`);
+      check(hana.kpis.billed_microusd > 0 && hana.kpis.api_equivalent_microusd > 0, 'the person read keeps billed and API-equivalent apart');
+      check(hana.tools.length === 5 && hana.pressure.length === 2, `the person read has tools (${hana.tools.length}) and pressure for both harnesses (${hana.pressure.length})`);
+
+      for (const scheme of ['light', 'dark']) {
+        const { context, page } = await open(scheme);
+        await signIn(page, 'Ada');
+        await visit(page, 'people', 'People');
+        await csp(page, `People (${scheme})`);
+        const started = performance.now();
+        const loaded = page.waitForResponse((r) => r.url().includes('/telemetry/people?') && r.url().includes(`from=${range.from}`));
+        await choose(page, 'Range', `Last ${USAGE_DAYS} days`);
+        await loaded;
+        await settled(page);
+        console.log(`People drew 90 days for 204 people in about ${Math.round(performance.now() - started - 300)} ms (${scheme})`);
+        const byName = page.waitForResponse((r) => r.url().includes('/telemetry/people?') && r.url().includes('sort=name'));
+        await page.locator('thead').getByRole('button', { name: 'Person', exact: true }).click();
+        await byName;
+        await settled(page);
+        const cells = async (person) => page.locator(`tr[data-person="${person}"] td`).allTextContents();
+        check((await page.locator('tr[data-person]').count()) === 50, `People shows the first 50 rows (${scheme})`);
+        check((await page.locator('main').textContent()).includes(`Showing 50 of ${USAGE_PEOPLE + 4}`), `People says how many it shows (${scheme})`);
+        check((await cells(who.never)).includes('Never reported'), `Cy reads as never reported (${scheme})`);
+        check((await cells(who.late)).includes('Not reporting'), `Lee reads as not reporting (${scheme})`);
+        check((await cells(who.quiet)).includes('Quiet'), `Bea reads as quiet (${scheme})`);
+        const p1 = await cells('user_e2e_p001');
+        check(p1.includes('Not used') && p1.includes('Not measured'), `a Codex-only person reads Not used for Claude and Not measured for plan pressure (${scheme}: ${p1.join(' | ')})`);
+        await axe(page, `People (${scheme})`);
+        await page.screenshot({ path: join(OUT, `people-${scheme}.png`), fullPage: true });
+        // The harness columns scroll under a sticky Person column.
+        const scrolled = await page.locator('main table').evaluate((table) => {
+          const box = table.parentElement;
+          box.scrollLeft = box.scrollWidth;
+          return box.scrollLeft > 0;
+        });
+        check(scrolled, `the People table scrolls sideways to its harness columns (${scheme})`);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await page.screenshot({ path: join(OUT, `people-scrolled-${scheme}.png`) });
+
+        if (scheme === 'light') {
+          const download = page.waitForEvent('download');
+          await page.getByRole('button', { name: 'Export CSV' }).click();
+          const file = await (await download).path();
+          const csv = readFileSync(file, 'utf8');
+          const lines = csv.split('\r\n').filter(Boolean);
+          check(csv.startsWith('\uFEFFPerson,Email,Teams,Status'), `the CSV starts with a BOM and the person columns (${JSON.stringify(lines[0].slice(0, 60))})`);
+          check(lines.length === USAGE_PEOPLE + 5, `the CSV has a header and every person, not only the loaded page (${lines.length - 1} rows)`);
+        }
+
+        await page.locator(`tr[data-person="${who.heavy}"] a`).first().click();
+        await page.waitForURL(`${CONSOLE}/${orgId}/people/${who.heavy}`);
+        await page.getByRole('heading', { level: 1, name: 'Hana Okafor' }).waitFor();
+        await settled(page);
+        const drawStart = performance.now();
+        const personLoaded = page.waitForResponse((r) => r.url().includes(`/telemetry/people/${who.heavy}?`) && r.url().includes(`from=${range.from}`));
+        await choose(page, 'Range', `Last ${USAGE_DAYS} days`);
+        await personLoaded;
+        await page.locator('[aria-label="Key figures"]').waitFor();
+        await settled(page);
+        const drawn = Math.round(performance.now() - drawStart - 300);
+        check(drawn < 1000, `the person page draws ${HEAVY_TURNS} turns over 90 days in under 1 s (about ${drawn} ms, ${scheme})`);
+        const shown = await figures(page);
+        check(shown.Turns === HEAVY_TURNS.toLocaleString('en-US') && shown.Sessions === '500', `the person page shows the seeded sums (${scheme}: ${JSON.stringify(shown)})`);
+        for (const section of ['Daily trend', 'By harness', 'Models', 'Tools', 'Plan pressure', 'By account', 'Sessions']) {
+          check((await page.locator(`section[aria-label="${section}"]`).count()) === 1, `the person page shows ${section} (${scheme})`);
+        }
+        check((await page.locator('[aria-label="Claude plan pressure"]').textContent()).includes('5-hour limit hits'), `Claude plan pressure shows 5-hour hits (${scheme})`);
+        await axe(page, `person page (${scheme})`);
+        await page.screenshot({ path: join(OUT, `person-${scheme}.png`), fullPage: true });
+        if (scheme === 'light') {
+          await page.locator('section[aria-label="Tools"]').screenshot({ path: join(OUT, 'person-tools-light.png') });
+          await page.locator('section[aria-label="Plan pressure"]').screenshot({ path: join(OUT, 'person-pressure-light.png') });
+          const sessionsMore = page.getByRole('button', { name: 'Load more sessions' });
+          if (await sessionsMore.count()) {
+            const more = page.waitForResponse((r) => r.url().includes('/telemetry/sessions?') && r.url().includes('called_model=1'));
+            await sessionsMore.click();
+            check((await more).status() === 200, 'Load more sessions reads the next page of sessions that called a model');
+            await settled(page);
+          }
+        }
+        await context.close();
+      }
+    }
+
+    // Seats (#1431): add, change and end seats, import a CSV, add a detected plan; a team admin sees none of it.
+    {
+      const today = new Date().toISOString().slice(0, 10);
+      const seatFigures = (page) =>
+        page.locator('dl[aria-label="Seat figures"] dt').evaluateAll((dts) =>
+          Object.fromEntries(dts.map((dt) => [dt.textContent, dt.nextElementSibling?.textContent ?? ''])),
+        );
+      const pick = async (page, field, option) => {
+        await page.getByRole('dialog').getByRole('combobox', { name: field }).click();
+        await page.getByRole('option', { name: option, exact: true }).click();
+      };
+      const write = (page, pattern) => page.waitForResponse((r) => r.request().method() === 'POST' && pattern.test(new URL(r.url()).pathname + new URL(r.url()).search));
+      const seatRow = (page, table, text) => page.getByRole('table', { name: table }).locator('tbody tr', { hasText: text });
+      const tab = (page, name) => page.getByRole('tab', { name: new RegExp(`^${name} \\(`) });
+      // The tab indicator slides for 200 ms, and axe holds the main thread; let both finish before a screenshot.
+      const shot = async (page, name, fullPage = true) => {
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(OUT, name), fullPage });
+      };
+      const detectedBefore = (await apiCall('GET', `/v1/organizations/${orgId}/seats/detected`, ada)).detected;
+      const hanaClaude = detectedBefore.find((row) => row.person_id === 'user_e2e_hana' && row.harness === 'claude');
+      check(
+        hanaClaude?.reading_plan === 'max' && hanaClaude.plan === 'max5x' && hanaClaude.monthly_microusd === null,
+        `Detected reads Hana's Claude plan reading as Max 5x with no price yet (${JSON.stringify(hanaClaude)})`,
+      );
+      const BAD_CSV = [
+        'email,harness,plan,monthly_usd,billing_source,payment_ref,started_on,approved_by,note',
+        `bea@acme.test,codex,chatgpt_plus,20,company_card,PO-77,${today},Ada Lovelace,`,
+        `zed@elsewhere.test,claude,pro,20,company_card,,${today},,`,
+        `dee@acme.test,cursor,other:Cursor Business,19.999,company_card,,${today},,`,
+      ].join('\r\n');
+      const GOOD_CSV = [BAD_CSV.split('\r\n')[0], BAD_CSV.split('\r\n')[1], `dee@acme.test,cursor,other:Cursor Business,40,reimbursed,,${today},,"Design, contract"`].join('\r\n');
+      const csvFile = (text) => ({ name: 'seats.csv', mimeType: 'text/csv', buffer: Buffer.from(`\uFEFF${text}\r\n`) });
+
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Ada');
+        await visit(page, 'seats', 'Seats');
+        check((await page.locator('main').textContent()).includes('No open seats.'), 'Seats starts with no open seats');
+        check((await seatFigures(page))['Open seats'] === '0', 'Seats counts no open seat yet');
+        // Before any Select opens: base-ui's Select adds a style tag the console CSP blocks.
+        await csp(page, 'Seats (light)');
+
+        // Add a seat for Cy, who never reported: Unconfirmed, not Unused.
+        await page.getByRole('button', { name: 'Add seat', exact: true }).click();
+        await page.getByRole('dialog').waitFor();
+        await pick(page, 'Person', 'Cy Young');
+        await pick(page, 'Plan', 'Pro');
+        await page.locator('#seat-price').fill('20');
+        await page.locator('#seat-payment-ref').fill('PO-1042');
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'add seat dialog (light)');
+        await shot(page, 'seats-add-dialog-light.png', false);
+        let answer = write(page, /\/seats$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'Add seat' }).click();
+        check((await answer).status() === 201, 'adding a seat answered 201');
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+        check((await seatRow(page, 'Open seats', 'Cy Young').textContent()).includes('Unconfirmed'), 'a seat for someone never seen reads Unconfirmed');
+
+        // Add Hana's detected Claude plan: no price yet, so it is typed in.
+        await tab(page, 'Detected').click();
+        await page.getByRole('button', { name: "Add Hana Okafor's Claude seat" }).click();
+        await page.getByRole('dialog').waitFor();
+        check((await page.locator('#seat-price').inputValue()) === '', 'a detected plan with no known price leaves the price to fill in');
+        await page.locator('#seat-price').fill('100');
+        answer = write(page, /\/seats$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'Add seat' }).click();
+        check(JSON.parse((await answer).request().postData()).plan === 'max5x', 'the detected seat is added with its suggested plan');
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+        check(
+          (await page.getByRole('button', { name: "Add Hana Okafor's Claude seat" }).count()) === 0,
+          'an added detected seat leaves Detected',
+        );
+        const others = (await apiCall('GET', `/v1/organizations/${orgId}/seats/detected`, ada)).detected.filter((row) => row.plan === 'max5x');
+        check(others.length > 0 && others.every((row) => row.monthly_microusd === 100_000_000), `other Max readings now suggest the price just entered (${others.length} rows)`);
+        await axe(page, 'Seats Detected (light)');
+        await shot(page, 'seats-detected-light.png');
+
+        // Lee stopped reporting 40 days ago: his seat reads Stale.
+        await tab(page, 'Active').click();
+        await page.getByRole('button', { name: 'Add seat', exact: true }).click();
+        await page.getByRole('dialog').waitFor();
+        await pick(page, 'Person', 'Lee Park');
+        await pick(page, 'Harness', 'Codex');
+        await pick(page, 'Plan', 'ChatGPT Plus');
+        await page.locator('#seat-price').fill('20');
+        await pick(page, 'Paid by', 'Reimbursed');
+        answer = write(page, /\/seats$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'Add seat' }).click();
+        await answer;
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+        check((await seatRow(page, 'Open seats', 'Lee Park').textContent()).includes('Stale'), 'a seat unused for 14 days reads Stale');
+        check(!(await seatRow(page, 'Open seats', 'Hana Okafor').textContent()).match(/Stale|Unconfirmed/), 'a seat in use has no flag');
+
+        // A second seat for the same person and harness is refused, and the dialog says why.
+        await page.getByRole('button', { name: 'Add seat', exact: true }).click();
+        await page.getByRole('dialog').waitFor();
+        await pick(page, 'Person', 'Lee Park');
+        await pick(page, 'Harness', 'Codex');
+        await page.locator('#seat-price').fill('20');
+        answer = write(page, /\/seats$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'Add seat' }).click();
+        check((await answer).status() === 409, 'a second open seat for one harness answers 409');
+        await page.getByRole('dialog').getByText('already has an open seat').waitFor();
+        await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+
+        // Change Cy's plan from today; the Pro seat moves to History.
+        await page.getByRole('button', { name: "Change Cy Young's Claude seat" }).click();
+        await page.getByRole('dialog').waitFor();
+        await pick(page, 'Plan', 'Max 5x');
+        await page.locator('#seat-price').fill('100');
+        answer = write(page, /:change$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'Save change' }).click();
+        check((await answer).status() === 200, 'a plan change answered 200');
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+        check((await seatRow(page, 'Open seats', 'Cy Young').textContent()).includes('Max 5x'), 'the changed seat shows its new plan');
+
+        // End Lee's seat.
+        await page.getByRole('button', { name: "End Lee Park's Codex seat" }).click();
+        await page.getByRole('dialog').waitFor();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'end seat dialog (light)');
+        answer = write(page, /:end$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'End seat' }).click();
+        check((await answer).status() === 200, 'ending a seat answered 200');
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+        await tab(page, 'History').click();
+        const history = await page.getByRole('table', { name: 'Ended seats' }).textContent();
+        check(history.includes('Cy Young') && history.includes('Pro') && history.includes('Lee Park'), 'History keeps the changed and the ended seat');
+        await axe(page, 'Seats History (light)');
+        await shot(page, 'seats-history-light.png');
+
+        // Import: a bad file is previewed and refused, the fixed one goes in whole.
+        await tab(page, 'Active').click();
+        await page.getByRole('button', { name: 'Import CSV' }).click();
+        await page.getByRole('dialog').waitFor();
+        const templateDownload = page.waitForEvent('download');
+        await page.getByRole('dialog').getByRole('button', { name: 'Download template' }).click();
+        const template = readFileSync(await (await templateDownload).path(), 'utf8');
+        check(template.split('\r\n')[0] === BAD_CSV.split('\r\n')[0] && template.split('\r\n').filter(Boolean).length === 2, 'the template is the header and one example row');
+        let preview = page.waitForResponse((r) => r.url().includes('seats:import?dry_run=1'));
+        await page.locator('#seat-csv').setInputFiles(csvFile(BAD_CSV));
+        check((await preview).status() === 200, 'the import preview answered 200');
+        await settled(page);
+        const dialogText = await page.getByRole('dialog').textContent();
+        check(dialogText.includes('email: not a member of this organization') && dialogText.includes('monthly_usd: dollars with at most two decimals'), 'the preview names each bad row and why');
+        check(await page.getByRole('dialog').getByRole('button', { name: 'Import', exact: true }).isDisabled(), 'Import stays off while a row is bad');
+        await axe(page, 'import preview (light)');
+        await shot(page, 'seats-import-preview-light.png', false);
+        preview = page.waitForResponse((r) => r.url().includes('seats:import?dry_run=1'));
+        await page.locator('#seat-csv').setInputFiles(csvFile(GOOD_CSV));
+        await preview;
+        await settled(page);
+        answer = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('seats:import'));
+        await page.getByRole('dialog').getByRole('button', { name: 'Import 2 seats' }).click();
+        check((await answer).status() === 201, 'importing the fixed file answered 201');
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+        const shown = await seatFigures(page);
+        check(
+          shown['Open seats'] === '4' && shown['Monthly total'] === '$260.00' && shown.Stale === '0' && shown.Unconfirmed === '3',
+          `the figures add up the open seats (${JSON.stringify(shown)})`,
+        );
+        check((await seatRow(page, 'Open seats', 'Dee Member').textContent()).includes('Cursor Business'), 'an other plan shows its own name');
+        await axe(page, 'Seats (light)');
+        await shot(page, 'seats-light.png');
+
+        await visit(page, 'audit', 'Audit log');
+        const auditText = await page.locator('main').textContent();
+        check(
+          ['Added a seat', 'Changed a seat', 'Ended a seat', 'Imported seats from a CSV'].every((label) => auditText.includes(label)),
+          'the audit log labels every seat write',
+        );
+        await context.close();
+      }
+
+      {
+        const { context, page } = await open('dark');
+        await signIn(page, 'Ada');
+        await visit(page, 'seats', 'Seats');
+        await axe(page, 'Seats (dark)');
+        await csp(page, 'Seats (dark)');
+        await shot(page, 'seats-dark.png');
+        await tab(page, 'History').click();
+        await shot(page, 'seats-history-dark.png');
+        await tab(page, 'Detected').click();
+        await axe(page, 'Seats Detected (dark)');
+        await shot(page, 'seats-detected-dark.png');
+        await page.getByRole('button', { name: 'Import CSV' }).click();
+        await page.getByRole('dialog').waitFor();
+        const preview = page.waitForResponse((r) => r.url().includes('seats:import?dry_run=1'));
+        await page.locator('#seat-csv').setInputFiles(csvFile(BAD_CSV));
+        await preview;
+        await settled(page);
+        await axe(page, 'import preview (dark)');
+        await shot(page, 'seats-import-preview-dark.png', false);
+        await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+        await context.close();
+      }
+
+      // A team admin: no Seats in the nav, and its address sends them to Overview without a seat read.
+      // Lee, an organization member (Cy was made an org admin above), runs Store 12.
+      sql(
+        persist,
+        `INSERT INTO memberships (owner_id, person_id, role, source, created_at) VALUES ('${teams.store}', 'user_e2e_lee', 'team_admin', 'manual', '${new Date().toISOString()}')`,
+      );
+      {
+        const { context, page } = await open('light');
+        const seatReads = [];
+        page.on('request', (request) => {
+          if (new URL(request.url()).origin === API && new URL(request.url()).pathname.includes('/seats')) seatReads.push(request.url());
+        });
+        await signIn(page, 'Lee');
+        const nav = await page.getByRole('navigation', { name: 'Console' }).textContent();
+        check(!nav.includes('Seats'), `a team admin has no Seats in the nav (${nav})`);
+        // In-app navigation: a full load would sign in again.
+        await page.evaluate((path) => {
+          window.history.pushState(null, '', path);
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        }, `/${orgId}/seats`);
+        await page.waitForURL(`${CONSOLE}/${orgId}/overview`);
+        check(seatReads.length === 0, `a team admin never reads seats (${seatReads.join(', ')})`);
         await context.close();
       }
     }

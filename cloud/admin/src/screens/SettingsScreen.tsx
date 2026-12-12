@@ -82,8 +82,8 @@ export function SettingsScreen({ api, org, reload }: ScreenProps) {
         <h2 className="text-ui font-semibold">Hand over or leave</h2>
         <p className="text-meta text-muted-foreground">
           To hand the organization over, make someone an Owner in{" "}
-          <AppLink href={`/${org.id}/people`} className="underline">
-            People
+          <AppLink href={`/${org.id}/members`} className="underline">
+            Members
           </AppLink>
           , then leave. An organization always keeps at least one owner.
         </p>

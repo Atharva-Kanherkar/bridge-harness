@@ -209,6 +209,10 @@ fn launch_args(
     ]);
     if completion {
         args.extend(["--no-session".into(), "--no-tools".into()]);
+    } else if crate::incognito::launch_is_incognito(request.session_id) {
+        // An incognito chat: Pi keeps no session file. Bridge never resumes
+        // it natively, so `resume` is never set alongside.
+        args.push("--no-session".into());
     }
     if let Some(resume) = resume {
         args.extend(["--session".into(), resume.into()]);

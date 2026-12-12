@@ -1,4 +1,5 @@
 import { errorMessage } from "./errors";
+import { createAppStateReader } from "./appStateDelta";
 import { mockDefaultsView, mockSaveDefaults, mockResolveSettings, mockSessionSettings } from "./chatDefaultsMock";
 import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./chatToolsMock";
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
@@ -268,6 +269,14 @@ function call<M extends BridgeMethod>(
     return result;
   }) as Promise<BridgeMethodResults[M]>;
 }
+
+/** The app state, read as changes since the last document this window holds:
+ *  a state read follows every `state-changed`, and most change one chat. */
+const readAppState = createAppStateReader(
+  since => call("state/get_app_state_delta", since ? { since } : {}),
+  () => call("state/get_app_state"),
+  isMissingMethod,
+);
 
 /** A prewarm answer, with `unsupported` set when the host has no such method. */
 export type PrewarmChatAnswer = PrewarmChatResult & { unsupported?: true };
@@ -2594,9 +2603,11 @@ export const bridgeApi = {
   createConfiguredChat: async (params: CreateConfiguredChatParams): Promise<ConfiguredChatResult> => {
     if (hasBackend()) return call("sessions/create_configured_chat", params);
     const settings = mockResolveSettings(mockState,mockHealth.adapters,mockConfigState.agents,params);
+    // The host's own refusal, so the mock never starts what the app cannot.
+    if (params.incognito && (params.workspaceId || params.autoMode || settings.target.kind !== "direct" || settings.createWorktree)) throw new Error("Incognito chats are direct chats outside a project, with no agent, Auto mode or worktree");
     const id=crypto.randomUUID();
     if (params.toolSelection) mockSaveFirstToolChoice(id,settings.model,params.toolSelection);
-    mockState.sessions.push({ id, workspaceId: params.workspaceId ?? null, harness: settings.model.harness, label: settings.target.kind === "direct" ? "Chat" : "Orchestrator", status: "idle", startedAt:null, endedAt:null, contextPercent:null,usagePercent:null,metricSource:"estimated",providerSessionId:null,activeTurnId:null,model:settings.model.model ?? null,account:normalizeAccount(settings.model.harness,settings.model.account),effort:settings.effort,requestedTier:"standard",restorationMode:"fresh",continuationFidelity:"native",title:params.title ?? null,kind:settings.target.kind === "direct" ? "direct" : "orchestrator",cwd:settings.createWorktree ? `/tmp/bridge/worktrees/${id}` : mockState.workspaces.find(w=>w.id===params.workspaceId)?.path ?? null, ...(params.autoMode ? { autoMode: true, autoRunState: "planning" as const } : {}) });
+    mockState.sessions.push({ id, workspaceId: params.workspaceId ?? null, harness: settings.model.harness, label: settings.target.kind === "direct" ? "Chat" : "Orchestrator", status: "idle", startedAt:null, endedAt:null, contextPercent:null,usagePercent:null,metricSource:"estimated",providerSessionId:null,activeTurnId:null,model:settings.model.model ?? null,account:normalizeAccount(settings.model.harness,settings.model.account),effort:settings.effort,requestedTier:"standard",restorationMode:"fresh",continuationFidelity:"native",title:params.title ?? null,kind:settings.target.kind === "direct" ? "direct" : "orchestrator",cwd:settings.createWorktree ? `/tmp/bridge/worktrees/${id}` : mockState.workspaces.find(w=>w.id===params.workspaceId)?.path ?? null, ...(params.autoMode ? { autoMode: true, autoRunState: "planning" as const } : {}), ...(params.incognito ? { incognito: true } : {}) });
     const configuration={revision:1,settings};mockSessionSettings.set(id,configuration);emitState();return {sessionId:id,state:snapshot(),configuration};
   },
   createConfiguredChatSession: async (params: CreateConfiguredChatSessionParams): Promise<ConfiguredChatSessionResult> => {
@@ -3341,7 +3352,7 @@ export const bridgeApi = {
   },
   // The app's own read: no background runs (connector polls, suggestions,
   // briefings, workflows). `state/get_state` still answers other clients with them.
-  state: (): Promise<BridgeState> => hasBackend() ? call("state/get_app_state") : Promise.resolve(snapshot()),
+  state: (): Promise<BridgeState> => hasBackend() ? readAppState() : Promise.resolve(snapshot()),
   /** Fetch one session by id on demand, including background runs omitted from `state()`. */
   getSession: (sessionId: string): Promise<WireSession | null> => hasBackend()
     ? call("sessions/get_session", { sessionId }).then(result => result.session ?? null)
