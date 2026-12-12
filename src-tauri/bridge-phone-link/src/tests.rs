@@ -142,7 +142,7 @@ fn offer_cases() -> Value {
         .map(|offer| json!({ "link": offer.to_link(), "offer": serde_json::to_value(&offer).expect("offer") }))
         .collect();
 
-    let encode = |value: Value| b64url(value.to_string().as_bytes());
+    let encode = |value: Value| b64url(sorted(value).to_string().as_bytes());
     let base = serde_json::to_value(&plain).expect("offer");
     let with = |key: &str, value: Value| {
         let mut changed = base.clone();
@@ -201,16 +201,39 @@ fn vectors() -> Value {
     })
 }
 
+/// Keys in sorted order, all the way down. The workspace turns on serde_json's
+/// `preserve_order`, under which two maps that differ only in key order are
+/// unequal and serialize differently, so both sides are put in one order.
+fn sorted(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map.into_iter().collect();
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            Value::Object(entries.into_iter().map(|(key, value)| (key, sorted(value))).collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
+        other => other,
+    }
+}
+
+#[test]
+fn key_order_never_decides_whether_vectors_match() {
+    let built = sorted(json!({ "b": 1, "a": { "d": [{ "f": 1, "e": 2 }], "c": 3 } }));
+    let read = sorted(serde_json::from_str(r#"{"a":{"c":3,"d":[{"e":2,"f":1}]},"b":1}"#).expect("json"));
+    assert_eq!(built, read);
+    assert_eq!(serde_json::to_string(&built).expect("json"), r#"{"a":{"c":3,"d":[{"e":2,"f":1}]},"b":1}"#);
+}
+
 #[test]
 fn vectors_match_the_checked_in_file() {
-    let generated = vectors();
+    let generated = sorted(vectors());
     if std::env::var_os("BRIDGE_PHONE_LINK_WRITE_VECTORS").is_some() {
         let text = serde_json::to_string_pretty(&generated).expect("vectors serialize") + "\n";
         std::fs::write(VECTORS, text).expect("write vectors");
         return;
     }
     let text = std::fs::read_to_string(VECTORS).expect("read testing/phone-link/vectors.json");
-    let checked_in: Value = serde_json::from_str(&text).expect("vectors are JSON");
+    let checked_in = sorted(serde_json::from_str(&text).expect("vectors are JSON"));
     assert_eq!(checked_in, generated, "regenerate with BRIDGE_PHONE_LINK_WRITE_VECTORS=1 if the contract changed on purpose");
 }
 
