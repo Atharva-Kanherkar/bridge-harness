@@ -31,14 +31,14 @@ reorder the sidebar" in Bridge Notes.
 - Archiving a chat keeps its pin and place, so unarchiving brings it back
   where it was. Clients draw only chats they list.
 
-### Protocol (1.100)
+### Protocol (1.101)
 
 - `sessions/get_chat_layout` (no params) → `ChatLayout { pinned, order }`.
 - `sessions/arrange_chats` `ArrangeChatsParams { pinned?, order? }`
   (`deny_unknown_fields`) → `ChatLayout`. A change publishes the transient
   hint `sessions/chat_layout_changed` (empty payload). A no-op does not.
-- `PROTOCOL_VERSION` is 1.100 with `CHAT_LAYOUT_MINOR = 100`, additive over
-  1.99. Generated artifacts are regenerated, not hand-edited.
+- `PROTOCOL_VERSION` is 1.101 with `CHAT_LAYOUT_MINOR = 101`, additive over
+  1.100. Generated artifacts are regenerated, not hand-edited.
 - bridged dispatch, the Tauri command and `generate_handler!` entry exist for
   both methods. `api.ts` serves both, plus `onChatLayoutChanged`, and a mock
   that keeps the layout in memory and fires the hint.
