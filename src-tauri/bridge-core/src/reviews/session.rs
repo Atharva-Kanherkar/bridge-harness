@@ -518,6 +518,40 @@ struct TurnAsk<'a> {
     activity: Option<&'a dyn ActivitySink>,
 }
 
+/// Answer what the provider asked mid-turn: a permission, an approval or a
+/// question.
+fn answer_request(session: &mut dyn Session, event: &NormalizedEvent, usage: &mut Usage, log: &TurnLog<'_>) {
+    match event.kind.as_str() {
+        // An ACP agent asking to read the checkout: allow it once. Its reads
+        // stay inside the offline sandbox either way, and a review that
+        // cannot read is no review.
+        "permission.requested" if allowed_read(event) => {
+            if let Err(error) = session.allow(request_id(event)) {
+                eprintln!("[reviews] could not allow a read request: {error}");
+                if let Err(error) = session.decline(request_id(event)) {
+                    eprintln!("[reviews] could not decline it either: {error}");
+                }
+            }
+        }
+        "question.requested" => {
+            usage.denied_requests += 1;
+            log.record(ReviewActivityKind::Denied, Some("Refused a question"), event.text.as_deref().or(event.title.as_deref()));
+            let method = event.data.get("requestMethod").and_then(Value::as_str);
+            if let Err(error) = session.reject_question(request_id(event), method) {
+                eprintln!("[reviews] could not reject a question: {error}");
+            }
+        }
+        // Nobody answers a hidden session: refuse at once, and count.
+        _ => {
+            usage.denied_requests += 1;
+            log.record(ReviewActivityKind::Denied, Some("Refused a permission request"), event.title.as_deref().or(event.text.as_deref()));
+            if let Err(error) = session.decline(request_id(event)) {
+                eprintln!("[reviews] could not decline a permission request: {error}");
+            }
+        }
+    }
+}
+
 /// Drive one turn to its end. Returns what the assistant said, in order: its
 /// messages, then the turn's result text when it carries one.
 fn turn(session: &mut dyn Session, ask: &TurnAsk<'_>, usage: &mut Usage) -> Result<Vec<String>, SessionError> {
@@ -577,31 +611,7 @@ fn turn(session: &mut dyn Session, ask: &TurnAsk<'_>, usage: &mut Usage) -> Resu
                         }
                     }
                 }
-                // An ACP agent asking to read the checkout: allow it once.
-                // Its reads stay inside the offline sandbox either way, and a
-                // review that cannot read is no review.
-                "permission.requested" if allowed_read(&event) => {
-                    if let Err(error) = session.allow(request_id(&event)) {
-                        eprintln!("[reviews] could not allow a read request: {error}");
-                        let _ = session.decline(request_id(&event));
-                    }
-                }
-                // Nobody answers a hidden session: refuse at once, and count.
-                "permission.requested" | "approval.requested" => {
-                    usage.denied_requests += 1;
-                    log.record(ReviewActivityKind::Denied, Some("Refused a permission request"), event.title.as_deref().or(event.text.as_deref()));
-                    if let Err(error) = session.decline(request_id(&event)) {
-                        eprintln!("[reviews] could not decline a permission request: {error}");
-                    }
-                }
-                "question.requested" => {
-                    usage.denied_requests += 1;
-                    log.record(ReviewActivityKind::Denied, Some("Refused a question"), event.text.as_deref().or(event.title.as_deref()));
-                    let method = event.data.get("requestMethod").and_then(Value::as_str);
-                    if let Err(error) = session.reject_question(request_id(&event), method) {
-                        eprintln!("[reviews] could not reject a question: {error}");
-                    }
-                }
+                "permission.requested" | "approval.requested" | "question.requested" => answer_request(session, &event, usage, &log),
                 "turn.completed" => {
                     if let Some(result) = event.data.get("result").and_then(Value::as_str) {
                         result_text = Some(result.to_owned());

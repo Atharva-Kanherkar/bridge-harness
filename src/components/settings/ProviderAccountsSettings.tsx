@@ -69,17 +69,24 @@ export function ProviderAccountsSettings({ harness, label, accounts, providerOve
   // subscription, or each other's, and nothing says so.
   const [signIns, setSignIns] = useState<SignIns>({ accounts: {} });
   const ticket = useRef(0);
-  const readSignIns = useCallback(async () => {
-    if (provider.signIn !== "cli") return;
+  /** Answers whether this read landed. */
+  const readSignIns = useCallback(async (): Promise<boolean> => {
+    if (provider.signIn !== "cli") return false;
     const mine = ++ticket.current;
     // Best effort: a failed read leaves the rows as they were before this.
     const view = await bridgeApi.getSharedCapabilities(harness).catch(() => undefined);
-    if (!view || mine !== ticket.current) return;
+    if (!view || mine !== ticket.current) return false;
     setSignIns({
       own: view.signedInAs ?? undefined,
       accounts: Object.fromEntries(view.accounts.flatMap(account => account.signedInAs ? [[account.id, account.signedInAs]] : [])),
     });
+    return true;
   }, [harness, provider.signIn]);
+  // A row that just signed in and could not be read back holds an unknown
+  // sign-in, not the one it held before.
+  const forgetSignIn = (row: LoginRow) => setSignIns(current => row.id
+    ? { ...current, accounts: Object.fromEntries(Object.entries(current.accounts).filter(([id]) => id !== row.id)) }
+    : { ...current, own: undefined });
   const accountKey = accounts.map(account => `${account.id}:${account.homePath ?? ""}:${account.shadowHomePath ?? ""}`).join("|");
   useEffect(() => {
     void readSignIns();
@@ -173,7 +180,7 @@ export function ProviderAccountsSettings({ harness, label, accounts, providerOve
         const ok = !loginOutputFailed(output);
         // Read who it signed in as before the verdict, so the verdict names
         // the sign-in and never says "signed in" and then changes its mind.
-        if (ok) await readSignIns();
+        if (ok && !(await readSignIns())) forgetSignIn(loginAccount);
         setLoginResult({ account: loginAccount, ok });
         setLoginAccount(null);
         // A new login has limits of its own; read them now rather than at

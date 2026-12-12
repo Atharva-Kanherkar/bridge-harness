@@ -69,6 +69,10 @@ instead of "Done".
 
 U8. A failed sign-in keeps today's "sign-in didn't finish" line and Try again.
 
+U9. A sign-in that ended cleanly but could not be read back is unknown. The
+row drops the email it held before, the result line is "Personal is signed
+in.", and no same sign-in warning is shown for it. Other rows keep theirs.
+
 ## Not in this change
 
 - Codex identity.
