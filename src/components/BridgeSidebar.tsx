@@ -1189,7 +1189,7 @@ export function BridgeSidebar({
         onDrop={dragging ? dropHere : undefined}
       >
         {(lineBefore || lineAfter) && (
-          <span aria-hidden="true" data-drop-line={lineBefore ? "before" : "after"} className={cn("pointer-events-none absolute inset-x-1 z-10 h-0.5 rounded-full bg-ring", lineBefore ? "-top-px" : "-bottom-px")} />
+          <span aria-hidden="true" data-drop-line={lineBefore ? "before" : "after"} className={cn("pointer-events-none absolute inset-x-1 z-10 h-0.5 rounded-full bg-foreground/70", lineBefore ? "-top-px" : "-bottom-px")} />
         )}
         <ChatRow
           chat={chat}
@@ -1430,24 +1430,27 @@ export function BridgeSidebar({
               onOpen={id => { onOpenSession(id); closeSearch(); }}
             />
           )}
-          {(pinnedRows.length > 0 || showPinZone) && (
+          {/* Nothing pinned yet: while a chat is dragged, a place to pin it
+              floats over the top of the list. It takes no room, so the rows
+              under the pointer never jump when the drag starts. */}
+          {showPinZone && (
+            <div
+              data-pin-zone=""
+              onDragOver={overRow(PINNED_SECTION, 0)}
+              onDrop={dropHere}
+              className={cn(
+                "sticky top-0 z-20 -mb-7 flex h-7 items-center justify-center gap-1.5 rounded-md border border-dashed bg-popover text-caption text-muted-foreground shadow-float transition-colors",
+                dropAt?.section === PINNED_SECTION ? "border-foreground/50 text-foreground" : "border-border",
+              )}
+            >
+              <Pin size={11} strokeWidth={1.7} aria-hidden="true" />
+              Drop here to pin
+            </div>
+          )}
+          {pinnedRows.length > 0 && (
             <section aria-label="Pinned chats" className="mb-2 flex flex-col gap-0.5" data-sidebar-pinned="">
               <SectionLabel icon={Pin}>Pinned</SectionLabel>
               {pinnedRows.map((chat, index) => renderChat(chat, PINNED_SECTION, index, pinnedRows.length, false))}
-              {showPinZone && (
-                <div
-                  data-pin-zone=""
-                  onDragOver={overRow(PINNED_SECTION, 0)}
-                  onDrop={dropHere}
-                  className={cn(
-                    "flex h-9 items-center justify-center gap-1.5 rounded-md border border-dashed text-caption text-muted-foreground transition-colors",
-                    dropAt?.section === PINNED_SECTION ? "border-ring bg-selection/40" : "border-border",
-                  )}
-                >
-                  <Pin size={11} strokeWidth={1.7} aria-hidden="true" />
-                  Drop here to pin
-                </div>
-              )}
             </section>
           )}
           <SectionLabel action={
