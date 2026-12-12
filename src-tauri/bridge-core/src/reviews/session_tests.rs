@@ -21,6 +21,7 @@ struct Script {
     starts: Mutex<Vec<(String, Option<String>, Option<String>, String)>>,
     sent: Mutex<Vec<String>>,
     declined: Mutex<Vec<Value>>,
+    allowed: Mutex<Vec<Value>>,
     rejected: Mutex<Vec<(Value, Option<String>)>>,
     stopped: Mutex<Vec<bool>>,
 }
@@ -68,6 +69,11 @@ impl Session for ScriptedSession {
 
     fn decline(&mut self, request_id: Value) -> Result<(), String> {
         self.script.declined.lock().unwrap().push(request_id);
+        Ok(())
+    }
+
+    fn allow(&mut self, request_id: Value) -> Result<(), String> {
+        self.script.allowed.lock().unwrap().push(request_id);
         Ok(())
     }
 
@@ -153,6 +159,33 @@ fn permission_requests_and_questions_are_declined_at_once_and_counted() {
         [(json!("q1"), Some("mcpServer/elicitation/request".to_owned()))],
         "the question is refused on its own channel"
     );
+}
+
+#[test]
+fn acp_read_permissions_are_allowed_and_the_rest_refused() {
+    let acp = |id: u64, kind: Option<&str>| {
+        let mut tool_call = json!({"toolCallId": format!("c{id}")});
+        if let Some(kind) = kind {
+            tool_call["kind"] = json!(kind);
+        }
+        with_data("permission.requested", json!({"requestId": id, "requestMethod": crate::acp_events::ACP_PERMISSION_REQUEST_METHOD, "toolCall": tool_call}))
+    };
+    let script = script(vec![vec![
+        Step::Events(vec![event("turn.started"), acp(1, Some("read")), acp(2, Some("search"))]),
+        Step::Events(vec![acp(3, Some("edit")), acp(4, Some("execute")), acp(5, Some("fetch")), acp(6, Some("delete")), acp(7, None)]),
+        // Another harness's request that says "read" is not an ACP read.
+        Step::Events(vec![with_data("permission.requested", json!({"requestId": "p8", "requestMethod": "item/fileRead/requestApproval", "toolCall": {"kind": "read"}}))]),
+        Step::Events(vec![said("m", &answer(json!([]))), event("turn.completed")]),
+    ]]);
+    let (result, usage) = run(&ScriptedTransport(script.clone()), "antigravity-acp", &start(Path::new("/tmp")), "go", &CancelToken::new(), Limits::default());
+    assert!(result.is_ok());
+    assert_eq!(script.allowed.lock().unwrap().as_slice(), [json!(1), json!(2)], "reads and searches, once each");
+    assert_eq!(
+        script.declined.lock().unwrap().as_slice(),
+        [json!(3), json!(4), json!(5), json!(6), json!(7), json!("p8")],
+        "everything else is refused"
+    );
+    assert_eq!(usage.denied_requests, 6, "an allowed read is not a denial");
 }
 
 #[test]
