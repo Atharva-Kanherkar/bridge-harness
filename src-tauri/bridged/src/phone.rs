@@ -16,12 +16,16 @@
 //! resetting pairing or turning the link off closes it within one poll.
 //!
 //! What this module refuses before any key agreement: a request a web page
-//! made (see [`origin_allowed`]), a path other than `/`, an address that
-//! failed sign-in too often (429), and anything past the connection cap
-//! (503).
+//! made (see [`origin_allowed`]), a path other than `/`, and anything past
+//! [`MAX_SIGNING_IN`] phones that have not signed in yet (503). Those have a
+//! cap of their own: until a phone signs in it never holds one of the
+//! daemon's connection slots, so strangers on the network cannot lock the
+//! desktop app out.
 
 use crate::remote::{refuse_overloaded, DeadlineStream, CLOSE_FRAME_TIMEOUT, POLL_INTERVAL};
-use crate::server::{admit_state, handle_connection, spawn_with, Frame, FrameSink, FrameSource, Principal};
+use crate::server::{
+    admit_state, handle_connection, overloaded_response, reserve_slot, Frame, FrameSink, FrameSource, Principal,
+};
 use crate::{DaemonState, EventHub, MAX_FRAME_BYTES};
 use bridge_core::phone_link::{self, SignInError};
 use bridge_core::BridgeCore;
@@ -33,7 +37,7 @@ use bridge_protocol::{MethodName, NotificationName};
 use rand_core::OsRng;
 use std::io::{ErrorKind, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -82,6 +86,11 @@ pub(crate) const PHONE_NOTIFICATIONS: &[NotificationName] = &[
     NotificationName::StreamLagged,
 ];
 
+/// Phones connected but not yet signed in. Counted apart from the daemon's
+/// own connection cap; a phone takes one of those slots only once it has
+/// signed in.
+pub(crate) const MAX_SIGNING_IN: usize = 8;
+
 /// While listening, how often the accept loop looks for new phones.
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
 /// While off, how often the supervisor looks at the shutdown flag.
@@ -94,6 +103,7 @@ const RECHECK: Duration = Duration::from_secs(5);
 /// while the setting says so, and serve phones from it.
 pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: EventHub, ip: IpAddr) {
     let mut bound: Option<(u16, TcpListener)> = None;
+    let signing_in = Arc::new(AtomicUsize::new(0));
     let mut recheck_at = Instant::now();
     let mut changed = true;
     while !state.shutting_down.load(Ordering::SeqCst) {
@@ -127,7 +137,7 @@ pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: 
         }
         changed = match &bound {
             Some((_, listener)) => {
-                accept_ready(&core, &state, &events, listener);
+                accept_ready(&core, &state, &events, &signing_in, listener);
                 core.phone_link.wait_for_change(ACCEPT_POLL)
             }
             None => core.phone_link.wait_for_change(IDLE_POLL),
@@ -151,10 +161,16 @@ fn bind(core: &BridgeCore, ip: IpAddr, port: u16) -> Result<TcpListener, String>
     Ok(listener)
 }
 
-fn accept_ready(core: &Arc<BridgeCore>, state: &Arc<DaemonState>, events: &EventHub, listener: &TcpListener) {
+fn accept_ready(
+    core: &Arc<BridgeCore>,
+    state: &Arc<DaemonState>,
+    events: &EventHub,
+    signing_in: &Arc<AtomicUsize>,
+    listener: &TcpListener,
+) {
     loop {
         match listener.accept() {
-            Ok((stream, peer)) => admit(core, state, events, stream, peer.ip()),
+            Ok((stream, peer)) => admit(core, state, events, signing_in, stream, peer.ip()),
             // WouldBlock: nobody waiting. Anything else (out of descriptors)
             // is retried on the next poll.
             Err(_) => return,
@@ -162,7 +178,14 @@ fn accept_ready(core: &Arc<BridgeCore>, state: &Arc<DaemonState>, events: &Event
     }
 }
 
-fn admit(core: &Arc<BridgeCore>, state: &Arc<DaemonState>, events: &EventHub, stream: TcpStream, peer: IpAddr) {
+fn admit(
+    core: &Arc<BridgeCore>,
+    state: &Arc<DaemonState>,
+    events: &EventHub,
+    signing_in: &Arc<AtomicUsize>,
+    stream: TcpStream,
+    peer: IpAddr,
+) {
     if stream.set_nonblocking(false).is_err() {
         return;
     }
@@ -170,14 +193,27 @@ fn admit(core: &Arc<BridgeCore>, state: &Arc<DaemonState>, events: &EventHub, st
         refuse_throttled(stream);
         return;
     }
-    if !admit_state(state) {
+    if !reserve_slot(signing_in, MAX_SIGNING_IN) {
         refuse_overloaded(stream);
         return;
     }
+    let pending = Slot(signing_in.clone());
     let accepted_at = Instant::now();
-    spawn_with(core.clone(), state.clone(), events.clone(), move |core, state, events| {
-        serve(core, state, events, stream, peer, accepted_at)
+    let (core, state, events) = (core.clone(), state.clone(), events.clone());
+    let spawned = std::thread::Builder::new().name("bridged-phone".into()).spawn(move || {
+        drop(serve(&core, &state, &events, stream, peer, accepted_at, pending));
     });
+    // Out of threads: the closure, and the slot with it, is already dropped.
+    drop(spawned);
+}
+
+/// A reserved place in a connection count, given back when dropped.
+struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Too many failed sign-ins from this address: no upgrade, no key agreement.
@@ -202,6 +238,7 @@ fn serve(
     stream: TcpStream,
     peer: IpAddr,
     accepted_at: Instant,
+    signing_in: Slot,
 ) -> std::io::Result<()> {
     // One budget from accept covers the upgrade, the key agreement, sign-in
     // and the JSON-RPC handshake, so a peer cannot stretch any of them by
@@ -226,7 +263,7 @@ fn serve(
     // Read before signing in: a revocation that lands between the sign-in
     // and the first poll still moves the epoch past this.
     let seen = core.phone_link.epoch();
-    let (device_id, sealer, opener) = match sign_in(core, &mut socket) {
+    let (device_id, mut sealer, opener) = match sign_in(core, &mut socket) {
         Ok(signed) => signed,
         Err(fault) => {
             if matches!(fault, Fault::Peer) {
@@ -239,6 +276,14 @@ fn serve(
         }
     };
     phone_link::signed_in(core, peer);
+    // Signed in: from here it is one of the daemon's connections, and counts
+    // against its cap like any other.
+    drop(signing_in);
+    if !admit_state(state) {
+        refuse_signed_in_overloaded(&mut socket, &mut sealer);
+        return Ok(());
+    }
+    let _daemon_slot = DaemonSlot(state.clone());
     socket.set_config(signed_in_config);
     socket.get_mut().read_deadline = None;
     socket.get_mut().write_deadline = None;
@@ -247,6 +292,28 @@ fn serve(
     let link = Arc::new(PhoneLink { wire: Mutex::new(Wire { socket, sealer }), control, closed });
     let source = PhoneSource { link: link.clone(), opener, deadline, core: core.clone(), device_id, seen };
     handle_connection(core, state, events, source, link, Principal::Phone)
+}
+
+/// The daemon slot a signed-in phone holds, given back when it goes.
+struct DaemonSlot(Arc<DaemonState>);
+
+impl Drop for DaemonSlot {
+    fn drop(&mut self) {
+        self.0.connections.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Signed in, but the daemon is at its connection cap: the same `overloaded`
+/// error the Unix socket answers, sealed, then close. The phone retries.
+fn refuse_signed_in_overloaded(socket: &mut WebSocket<DeadlineStream>, sealer: &mut Sealer) {
+    if let Ok(frame) = serde_json::to_vec(&overloaded_response()) {
+        if let Ok(sealed) = sealer.seal(PayloadKind::Text, &frame) {
+            drop(socket.send(Message::binary(sealed)));
+        }
+    }
+    socket.get_mut().write_deadline = Some(Instant::now() + CLOSE_FRAME_TIMEOUT);
+    drop(socket.close(None));
+    drop(socket.flush());
 }
 
 /// Until a phone signs in, no message may be bigger than the hello or the

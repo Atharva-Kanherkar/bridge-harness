@@ -115,7 +115,7 @@ pub(crate) fn admit_state(state: &DaemonState) -> bool {
     reserve_slot(&state.connections, MAX_CONNECTIONS)
 }
 
-fn reserve_slot(connections: &std::sync::atomic::AtomicUsize, cap: usize) -> bool {
+pub(crate) fn reserve_slot(connections: &std::sync::atomic::AtomicUsize, cap: usize) -> bool {
     connections
         .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| (count < cap).then_some(count + 1))
         .is_ok()

@@ -265,6 +265,30 @@ fn a_silent_phone_holds_no_slot_past_the_deadline() {
 }
 
 #[test]
+fn phones_that_have_not_signed_in_never_take_the_daemons_slots() {
+    let mac = mac(Duration::from_secs(5));
+    let port = mac.port().unwrap();
+    let offer = mac.offer();
+    let key = DeviceKey::generate(&mut OsRng);
+    let mut phone = pair(&mac, &offer, &key).unwrap();
+    assert!(phone.handshake().get("result").is_some());
+    assert_eq!(mac.state.connections.load(Ordering::SeqCst), 1, "a signed-in phone is a daemon connection");
+
+    // Strangers on the Wi-Fi holding sockets open fill only their own cap.
+    let idle: Vec<TcpStream> = (0..MAX_SIGNING_IN).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+    match tungstenite::connect(format!("ws://127.0.0.1:{port}/")) {
+        Err(WsError::Http(response)) => assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE),
+        // The 503 went out and the socket closed with the request unread.
+        Err(WsError::Io(error)) if error.kind() == ErrorKind::ConnectionReset => {}
+        other => panic!("expected 503, got {:?}", other.map(|_| ())),
+    }
+    assert_eq!(mac.state.connections.load(Ordering::SeqCst), 1, "the desktop's slots are untouched");
+    assert!(admit_state(&mac.state), "the desktop app still gets in");
+    mac.state.connections.fetch_sub(1, Ordering::SeqCst);
+    drop(idle);
+}
+
+#[test]
 fn an_oversized_hello_is_refused() {
     let mac = mac(Duration::from_secs(5));
     let mut socket = open(mac.port().unwrap());
