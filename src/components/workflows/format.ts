@@ -197,3 +197,95 @@ const HARNESS_NAMES: Record<string, string> = { claude: "Claude", codex: "Codex"
 export function harnessName(id: string): string {
   return HARNESS_NAMES[id] ?? (id ? id[0].toUpperCase() + id.slice(1) : "");
 }
+
+// The library's short words. They read as cells in a table, so each says
+// one thing: what starts a workflow, when it last ran, when it runs next.
+
+const SHORT_EVENT: Record<WorkflowEventKind, string> = {
+  slack_mention: "Slack mention",
+  slack_direct_message: "Slack message",
+  slack_thread_reply: "Thread reply",
+  github_pull_request_opened: "Pull request opened",
+  github_issue_opened: "Issue opened",
+  github_review_requested: "Review requested",
+  gmail_message_received: "New email",
+  linear_issue_assigned: "Issue assigned",
+  notion_page_created: "Page added",
+};
+
+/** A trigger as a table cell: "New email", "Fridays at 16:00", "Daily at 18:00". */
+export function shortTrigger(trigger: WorkflowTrigger): string {
+  if (trigger.kind === "manual") return "On demand";
+  if (trigger.kind === "event") return SHORT_EVENT[trigger.event] ?? eventSummary(trigger);
+  return cronSummary(trigger.cron).replace(/^Every day at/, "Daily at");
+}
+
+const SHORT_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** Whole calendar days from `now` to `at` in local time: 0 today, 1 tomorrow, -1 yesterday. */
+function dayOffset(at: Date, now: Date): number {
+  const start = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  return Math.round((start(at) - start(now)) / 86_400_000);
+}
+
+const clock = (date: Date) => `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+
+function parse(iso: string | null | undefined): Date | null {
+  if (!iso) return null;
+  const at = Date.parse(iso);
+  return Number.isNaN(at) ? null : new Date(at);
+}
+
+/** When a run happened, as a person says it: "3 min ago", "7 hr ago", "Yesterday", "4 days ago". */
+export function runAgo(iso: string | null | undefined, now: number): string | null {
+  const at = parse(iso);
+  if (!at) return null;
+  const minutes = Math.floor((now - at.getTime()) / 60_000);
+  if (minutes < 1) return "Just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const days = -dayOffset(at, new Date(now));
+  if (days <= 0) return `${Math.floor(minutes / 60)} hr ago`;
+  if (days === 1) return "Yesterday";
+  return `${days} days ago`;
+}
+
+/** A run's start in a list of runs: "Today, 09:00", "Yesterday, 09:00", "Wed, 09:00", "Jan 2, 09:00". */
+export function runStamp(iso: string | null | undefined, now: number): string {
+  const at = parse(iso);
+  if (!at) return "";
+  const days = -dayOffset(at, new Date(now));
+  const day = days === 0 ? "Today" : days === 1 ? "Yesterday" : days > 1 && days < 7 ? SHORT_DAYS[at.getDay()] : `${MONTHS[at.getMonth()]} ${at.getDate()}`;
+  return `${day}, ${clock(at)}`;
+}
+
+/** The Next run cell. `paused` marks the one that draws a pause glyph. */
+export function nextRunLabel(row: { approved: boolean; enabled: boolean; trigger: WorkflowTrigger; nextRunAt?: string | null }, now: number): { label: string; paused?: boolean } {
+  if (!row.approved) return { label: "Needs approval" };
+  if (!row.enabled) return { label: "Paused", paused: true };
+  if (row.trigger.kind === "event") return { label: "On event" };
+  if (row.trigger.kind === "manual") return { label: "On demand" };
+  const at = parse(row.nextRunAt);
+  if (!at) return { label: "Not scheduled" };
+  const days = dayOffset(at, new Date(now));
+  if (days <= 0) return { label: `Today, ${clock(at)}` };
+  if (days === 1) return { label: `Tomorrow, ${clock(at)}` };
+  if (days < 7) return { label: `${SHORT_DAYS[at.getDay()]}, ${clock(at)}` };
+  if (days === 7) return { label: `Next ${DAY_NAMES[at.getDay()]}` };
+  return { label: `${MONTHS[at.getMonth()]} ${at.getDate()}, ${clock(at)}` };
+}
+
+/** The details heading's "Next run Monday at 09:00", or null without a time. */
+export function nextRunSentence(iso: string | null | undefined, now: number): string | null {
+  const at = parse(iso);
+  if (!at) return null;
+  const days = dayOffset(at, new Date(now));
+  const day = days <= 0 ? "today" : days === 1 ? "tomorrow" : days < 7 ? DAY_NAMES[at.getDay()] : days === 7 ? `next ${DAY_NAMES[at.getDay()]}` : `${MONTHS[at.getMonth()]} ${at.getDate()}`;
+  return `Next run ${day} at ${clock(at)}`;
+}
+
+/** A run's status as a sentence-case label: "Waiting for you", "Succeeded". */
+export function runStatusLabel(status: WorkflowRunStatus): string {
+  const label = RUN_STATUS_LABEL[status];
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}

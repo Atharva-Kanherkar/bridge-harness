@@ -31,7 +31,9 @@ afterEach(async () => {
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 const buttons = () => [...document.querySelectorAll<HTMLButtonElement>("button")];
 const button = (label: string) => buttons().find(candidate => candidate.textContent?.trim() === label);
-const openRow = (name: string) => buttons().find(candidate => candidate.querySelector("h3")?.textContent === name);
+// A library row's button opens the workflow; it starts with the workflow's name.
+const libraryRow = (name: string) => [...container.querySelectorAll<HTMLElement>('[role="table"] [role="row"]')].find(row => row.querySelector('[role="cell"]')?.textContent?.startsWith(name));
+const openRow = (name: string) => libraryRow(name)?.querySelector<HTMLButtonElement>("button");
 const noop = () => {};
 
 const ENGINEERING = { id: "own_team_eng", kind: "team", name: "Engineering" };
@@ -84,10 +86,9 @@ describe("owner badge", () => {
   it("marks the shared workflow in the list and no personal one", async () => {
     await act(async () => root.render(<WorkflowsScreen projects={[]} onContinueInChat={noop}/>));
     await settle();
-    const article = (name: string) => [...container.querySelectorAll("article")].find(candidate => candidate.querySelector("h3")?.textContent === name)!;
-    expect(article("Team standup notes").textContent).toContain("Team · Engineering");
-    expect(article("Morning brief").textContent).not.toContain("Team ·");
-    expect(article("Morning brief").textContent).not.toContain("Org ·");
+    expect(libraryRow("Team standup notes")!.textContent).toContain("Team · Engineering");
+    expect(libraryRow("Morning brief")!.textContent).not.toContain("Team ·");
+    expect(libraryRow("Morning brief")!.textContent).not.toContain("Org ·");
   });
 
   it("shows on the detail of a shared workflow", async () => {
