@@ -260,9 +260,10 @@ Functional behaviour, beyond the list above:
   `private, no-store`. Signed out, they serve a shell titled "Bridge Page" with
   no title, summary or existence signal.
 - Sign-in is WorkOS AuthKit with PKCE: `/auth/start?next=`, `/auth/callback`,
-  `POST /auth/logout`. `next` must match the `/a/` or `/invite/` pattern, or
+  `POST /auth/logout`. `next` must match the `/a/` or `/i/` pattern, or
   sign-in falls back to `/`.
-- `GET /invite/:token` signs in if needed, accepts through A3's rules, and
+- `GET /i/:token` (the invite link A3 already hands out) signs in if needed,
+  accepts through A3's rules, and
   redirects to `/a/<art_id>`. A refused invite gets the generic not-found page.
 - `bridge-cloud` calls `PAGES_PURGE.enqueueTags` only on the revocations A3
   already tags. A publish enqueues nothing.
