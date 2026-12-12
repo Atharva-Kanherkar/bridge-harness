@@ -19,6 +19,7 @@ import { SessionsScreen } from "./screens/SessionsScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { SignInScreen } from "./screens/SignInScreen";
 import { TeamsScreen } from "./screens/TeamsScreen";
+import { RepositoriesScreen } from "./screens/RepositoriesScreen";
 import { TeamsUsageScreen } from "./screens/TeamsUsageScreen";
 import { Notice } from "./ui";
 
@@ -52,8 +53,9 @@ export interface ScreenProps {
  * (#1428): the agent screens to anyone the organization records or who admins
  * a team in it, the rest to org owners and admins. People (#1430) lists agent
  * usage per person; Members manages who is in the organization. Sessions
- * (#1432) is for everyone: a member sees their own. Team usage (#1433) is
- * for those who run the organization's telemetry, like People; Teams manages
+ * (#1432) is for everyone: a member sees their own. Team usage and
+ * Repositories (#1433) are for those who run the organization's telemetry,
+ * like People; Teams manages
  * the teams themselves.
  */
 export const SCREENS = [
@@ -61,6 +63,7 @@ export const SCREENS = [
   { slug: "people", label: "People", Screen: PeopleUsageScreen, admin: false },
   { slug: "sessions", label: "Sessions", Screen: SessionsScreen, admin: false },
   { slug: "teams-usage", label: "Team usage", Screen: TeamsUsageScreen, admin: false },
+  { slug: "repositories", label: "Repositories", Screen: RepositoriesScreen, admin: false },
   { slug: "me", label: "My usage", Screen: MyUsageScreen, admin: false },
   { slug: "teams", label: "Teams", Screen: TeamsScreen, admin: true },
   { slug: "members", label: "Members", Screen: PeopleScreen, admin: true },

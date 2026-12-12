@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Switch } from "@/components/ui/switch";
 import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import type { Attribution, TeamUsageFigures, TeamUsageRow } from "./api";
+import type { Attribution, RepositoryRow, TeamUsageFigures, TeamUsageRow } from "./api";
 import { AppLink } from "./ui";
 import { fillOf, formatCost, formatCount, formatTokens, harnessName } from "./usage";
 
@@ -28,6 +28,14 @@ export const teamHref = (orgId: string, teamId: string, attribution: Attribution
   `/${orgId}/teams-usage/${encodeURIComponent(teamId)}${attributionQuery(attribution)}`;
 
 export const repositoryHref = (orgId: string, repo: string) => `/${orgId}/repositories/${repo.split("/").map(encodeURIComponent).join("/")}`;
+
+/** Failed tool calls as a share of all of them, with the counts. */
+export function failureRate(row: Pick<RepositoryRow, "tool_calls" | "tool_failures">): string {
+  const calls = row.tool_calls ?? 0;
+  if (calls === 0) return "No tool calls";
+  const failures = row.tool_failures ?? 0;
+  return `${Math.round((failures / calls) * 100)}% (${formatCount(failures)} of ${formatCount(calls)})`;
+}
 
 export const personHref = (orgId: string, personId: string) => `/${orgId}/people/${encodeURIComponent(personId)}`;
 

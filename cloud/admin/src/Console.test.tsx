@@ -66,7 +66,7 @@ describe("console shell", () => {
     );
     const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
     expect(window.location.pathname).toBe("/org_1/overview");
-    expect(navLabels(host)).toEqual(["Overview", "People", "Sessions", "Team usage", "My usage"]);
+    expect(navLabels(host)).toEqual(["Overview", "People", "Sessions", "Team usage", "Repositories", "My usage"]);
     expect(cloud.count("GET /v1/organizations/org_1/policy")).toBe(0);
   });
 
@@ -90,8 +90,8 @@ describe("console shell", () => {
     }
   });
 
-  it("keeps Team usage from members, and sends them home from its route and a team's page", async () => {
-    for (const path of ["/org_1/teams-usage", "/org_1/teams-usage/own_t"]) {
+  it("keeps Team usage and Repositories from members, and sends them home from their routes and pages", async () => {
+    for (const path of ["/org_1/teams-usage", "/org_1/teams-usage/own_t", "/org_1/repositories", "/org_1/repositories/acme/api"]) {
       const cloud = usageCloud(
         new FakeCloud().on("GET /v1/me", { person: { ...person, managed_org_id: "org_1" }, owners: [org("org_1", "Acme", "member")] }),
       );
@@ -99,7 +99,8 @@ describe("console shell", () => {
       const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
       expect(window.location.pathname, path).toBe("/org_1/me");
       expect(navLabels(host)).not.toContain("Team usage");
-      expect(cloud.sent.some((sent) => sent.path.includes("/team-usage"))).toBe(false);
+      expect(navLabels(host)).not.toContain("Repositories");
+      expect(cloud.sent.some((sent) => sent.path.includes("/team-usage") || sent.path.includes("/repository-usage"))).toBe(false);
       await cleanup();
     }
   });
@@ -228,6 +229,7 @@ describe("console shell", () => {
       "People",
       "Sessions",
       "Team usage",
+      "Repositories",
       "My usage",
       "Teams",
       "Members",
