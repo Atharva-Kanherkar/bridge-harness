@@ -629,9 +629,9 @@ describe("GET /v1/organizations/:org_id/telemetry/...", () => {
       org.admin,
       "sessions/s_m1",
     );
-    expect(opened.body.session).toEqual(
-      expect.objectContaining({ turns: 1, tokens_total: 150, estimated_microusd: 2000, has_text: false }),
-    );
+    expect(opened.body.session).toEqual(expect.objectContaining({ turns: 1, tokens_total: 150, estimated_microusd: 2000 }));
+    // Below Prompts no row says whether it holds text.
+    expect(opened.body.session).not.toHaveProperty("has_text");
     // Two people hold "shared": without a person it is no answer, with one it is theirs.
     expect((await read(org, org.admin, "sessions/shared")).status).toBe(404);
     const theirs = await read<{ session: { person_id: string; harness: string } }>(

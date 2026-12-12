@@ -1,5 +1,23 @@
+import type { AuditAction } from "./audit";
+import { newAuditId } from "./directory";
 import { badRequest, json, notFound } from "./http";
-import { type Board, compareNullable, type DayRange, type OtherOrganization, type RosterRow, type SessionKey, type SessionView } from "./org-telemetry";
+import {
+  type Board,
+  compareNullable,
+  type DayRange,
+  type EventKind,
+  MATCH_CLOSE,
+  MATCH_OPEN,
+  type OtherOrganization,
+  type RosterRow,
+  SESSION_SORTS,
+  type SessionKey,
+  type SessionSort,
+  type SessionView,
+  type TimelineEvent,
+  type TimelineKey,
+} from "./org-telemetry";
+import type { TelemetryLevel } from "./policy";
 import type { Context } from "./routes";
 import { accessView, inScope, mayReadContent, teamSubtree, telemetryAccess, type TelemetryAccess } from "./telemetry-access";
 import { ORG_ID, OWNER_ID, queryInt, strictQuery } from "./validate";
@@ -94,15 +112,23 @@ const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 const isText = (key: unknown): key is string => typeof key === "string" && key.length <= 512;
 const isPersonKey = (key: unknown): key is string => typeof key === "string" && PERSON_ID.test(key);
-/** A session cursor's key: the stored start time, person id and session id of the last row. */
+/** A session cursor's key: the sort, the last row's value for it, its person id and session id. */
 const isSessionKey = (key: unknown): key is SessionKey =>
   Array.isArray(key) &&
-  key.length === 3 &&
-  typeof key[0] === "string" &&
-  ISO_TIME.test(key[0]) &&
-  isPersonKey(key[1]) &&
-  typeof key[2] === "string" &&
-  SESSION_ID.test(key[2]);
+  key.length === 4 &&
+  (SESSION_SORTS as readonly unknown[]).includes(key[0]) &&
+  (key[0] === "started"
+    ? typeof key[1] === "string" && ISO_TIME.test(key[1])
+    : typeof key[1] === "number" && Number.isSafeInteger(key[1]) && key[1] >= -1) &&
+  isPersonKey(key[2]) &&
+  typeof key[3] === "string" &&
+  SESSION_ID.test(key[3]);
+
+const EVENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A timeline or search cursor's key: the last row's time and event id. */
+const isTimelineKey = (key: unknown): key is TimelineKey =>
+  Array.isArray(key) && key.length === 2 && typeof key[0] === "string" && ISO_TIME.test(key[0]) && typeof key[1] === "string" && EVENT_ID.test(key[1]);
 
 /** A path id percent-decoded, as a client's `encodeURIComponent` wrote it; null when it does not decode. */
 function pathId(ctx: Context): string | null {
@@ -128,12 +154,56 @@ async function orgStore(ctx: Context) {
   return { access, orgId, store: ctx.env.ORG_TELEMETRY.get(ctx.env.ORG_TELEMETRY.idFromName(orgId)) };
 }
 
+/** The level each kind's text needs (#1424): prompts at Prompts, replies and tool output at Transcripts. */
+const TEXT_LEVEL: Partial<Record<EventKind, TelemetryLevel>> = { prompt: 3, reply: 4, "tool.io": 4 };
+
+/** Whether the caller may read `personId`'s text at all at the organization's current level. */
+const readsText = (access: TelemetryAccess, personId: string) => access.level >= 3 && mayReadContent(access, personId);
+
 /** A session row, without whether it holds text when that is not the caller's to know. */
 function sessionFor(access: TelemetryAccess, session: SessionView) {
-  if (mayReadContent(access, session.person_id)) return session;
+  if (readsText(access, session.person_id)) return session;
   const { has_text: _hidden, ...rest } = session;
   return rest;
 }
+
+/** The kinds a timeline shows at `level`; text kinds only to a caller who may read them. */
+function timelineKinds(level: TelemetryLevel, content: boolean): EventKind[] {
+  const kinds: EventKind[] = ["session.started", "session.ended", "turn.usage"];
+  if (level >= 2) kinds.push("tool.completed", "approval.decided", "pr.linked");
+  if (content) {
+    for (const [kind, needs] of Object.entries(TEXT_LEVEL)) if (needs <= level) kinds.push(kind as EventKind);
+  }
+  return kinds;
+}
+
+/** A timeline row as the caller may see it: Activity details only from level 2, `has_text` only on text kinds. */
+function eventFor(level: TelemetryLevel, event: TimelineEvent) {
+  const { tool, approval, pr, has_text: hasText, ...rest } = event;
+  return {
+    ...rest,
+    ...(level >= 2 ? { tool, approval, pr } : {}),
+    ...(TEXT_LEVEL[event.kind] === undefined ? {} : { has_text: hasText }),
+  };
+}
+
+/** An audit row for a read of agent text (#1424 rule 7), written before anything is returned. */
+async function auditRead(
+  ctx: Context,
+  orgId: string,
+  action: Extract<AuditAction, "telemetry.content_viewed" | "telemetry.content_searched">,
+  target: { kind: "person" | "organization"; id: string },
+  detail: Record<string, unknown>,
+): Promise<void> {
+  await ctx.env.DB.prepare(
+    `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
+  )
+    .bind(newAuditId(), orgId, ctx.caller.personId, ctx.deviceId, action, target.kind, target.id, JSON.stringify(detail), new Date(ctx.now).toISOString())
+    .run();
+}
+
+const NO_STORE = { "cache-control": "no-store" };
 
 /** `GET .../telemetry/access`: what the caller may read here, for the console's nav. */
 export async function telemetryAccessHandler(ctx: Context): Promise<Response> {
@@ -525,34 +595,238 @@ export async function telemetryPersonHandler(ctx: Context): Promise<Response> {
   });
 }
 
+const REPO = /^[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}$/;
+
+/** The person's name, email and teams on each row; a team admin sees only teams in their scope. */
+async function withPeople<Row extends { person_id: string }>(db: D1Database, orgId: string, access: TelemetryAccess, rows: Row[]) {
+  const directory = await directoryOf(db, orgId, [...new Set(rows.map((row) => row.person_id))]);
+  const allowed = typeof access.scope === "object" ? new Set(access.scope.teams) : null;
+  return rows.map((row) => {
+    const entry = directory.get(row.person_id);
+    const teams = entry?.teams ?? [];
+    return {
+      ...row,
+      name: entry?.name ?? null,
+      email: entry?.email ?? null,
+      teams: allowed === null || row.person_id === access.selfId ? teams : teams.filter((team) => allowed.has(team.team_id)),
+    };
+  });
+}
+
+/**
+ * `GET .../telemetry/sessions`: the sessions explorer (#1432). Filters on
+ * person, team, harness, repository and text; sorted newest, by cost or by
+ * duration, largest first, with a cursor bound to the sort.
+ */
 export async function telemetrySessionsHandler(ctx: Context): Promise<Response> {
-  const query = strictQuery(ctx.url, ["from", "to", "limit", "cursor", "person_id", "called_model"]);
+  const query = strictQuery(ctx.url, ["from", "to", "limit", "cursor", "person_id", "called_model", "team", "harness", "repo", "text", "sort"]);
   const range = parseRange(query, ctx.now);
   const limit = parseLimit(query);
   const personId = query.get("person_id") ?? null;
   if (personId !== null && !PERSON_ID.test(personId)) throw badRequest("query.person_id: malformed");
   const calledModel = query.get("called_model");
   if (calledModel !== undefined && calledModel !== "1") throw badRequest("query.called_model: 1, or leave it out");
+  const harness = query.get("harness") ?? null;
+  if (harness !== null && !HARNESS.test(harness)) throw badRequest("query.harness: a harness name");
+  const repo = query.get("repo") ?? null;
+  if (repo !== null && !REPO.test(repo)) throw badRequest("query.repo: owner/name");
+  const text = query.get("text");
+  if (text !== undefined && text !== "1") throw badRequest("query.text: 1, or leave it out");
+  const sortRaw = query.get("sort") ?? "started";
+  if (!(SESSION_SORTS as readonly string[]).includes(sortRaw)) throw badRequest(`query.sort: one of ${SESSION_SORTS.join(", ")}`);
+  const sort = sortRaw as SessionSort;
   const after = decodeCursor(query.get("cursor"), "sessions", isSessionKey);
+  if (after && after[0] !== sort) throw badRequest("query.cursor: from another sort");
+  const teamId = query.get("team") ?? null;
+  if (teamId !== null && !OWNER_ID.test(teamId)) throw badRequest("query.team: a team id");
   const { access, orgId, store } = await orgStore(ctx);
-  const page = answered(await store.sessions(orgId, range, personId, after, limit, access.people, calledModel === "1"));
+  const db = ctx.env.DB;
+
+  let people = access.people;
+  if (teamId !== null) {
+    const names = access.scope === "org" || typeof access.scope === "object";
+    const subtree = names ? await teamSubtree(db, orgId, teamId) : null;
+    if (!subtree || (typeof access.scope === "object" && !access.scope.teams.includes(teamId))) throw notFound();
+    people = within(people, subtree.people);
+  }
+  // Text only of people whose text the caller may read, and none below Prompts.
+  const readable = access.level < 3 ? [] : access.content ? access.people : [access.selfId];
+  const page = answered(
+    await store.sessions(
+      orgId,
+      range,
+      { people, personId, harness, repo, calledModel: calledModel === "1", withText: text === "1" ? readable : undefined, sort },
+      after,
+      limit,
+    ),
+  );
   return json(200, {
     ...range,
-    sessions: page.rows.map((row) => sessionFor(access, row)),
+    level: access.level,
+    sort,
+    sessions: await withPeople(db, orgId, access, page.rows.map((row) => sessionFor(access, row))),
     next_cursor: page.next === null ? null : encodeCursor("sessions", page.next),
   });
 }
 
-export async function telemetrySessionHandler(ctx: Context): Promise<Response> {
-  const query = strictQuery(ctx.url, ["person_id"]);
+/** The session at the path, in the caller's scope; a 404 otherwise. */
+async function sessionAt(ctx: Context, personId: string | null) {
+  const sessionId = pathId(ctx);
+  const opened = await orgStore(ctx);
+  if (sessionId === null || !SESSION_ID.test(sessionId)) throw notFound();
+  const session = answered(await opened.store.session(opened.orgId, sessionId, personId, opened.access.people));
+  if (!session) throw notFound();
+  return { ...opened, session };
+}
+
+function personQuery(query: Map<string, string>): string | null {
   const personId = query.get("person_id") ?? null;
   if (personId !== null && !PERSON_ID.test(personId)) throw badRequest("query.person_id: malformed");
-  const sessionId = pathId(ctx);
+  return personId;
+}
+
+export async function telemetrySessionHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["person_id"]);
+  const { access, orgId, session } = await sessionAt(ctx, personQuery(query));
+  const [shown] = await withPeople(ctx.env.DB, orgId, access, [sessionFor(access, session)]);
+  return json(200, { level: access.level, session: shown });
+}
+
+export const TIMELINE_LIMITS = { defaultLimit: 500, maxLimit: 1000 } as const;
+
+/**
+ * `GET .../telemetry/sessions/:session_id/events`: one session's timeline
+ * (#1432), in time order and paged. What it holds follows the organization's
+ * level now: turns and usage at Usage; tools, approvals and pull requests
+ * from Activity; prompts from Prompts and replies and tool output at
+ * Transcripts, only for a caller who may read that person's content. Never
+ * text: `sessions/:session_id/text` returns it, audited.
+ */
+export async function telemetrySessionEventsHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["person_id", "cursor", "limit"]);
+  const personId = personQuery(query);
+  const limit = queryInt(query.get("limit"), TIMELINE_LIMITS.defaultLimit, "query.limit");
+  if (limit < 1 || limit > TIMELINE_LIMITS.maxLimit) throw badRequest(`query.limit: 1 to ${TIMELINE_LIMITS.maxLimit}`);
+  const after = decodeCursor(query.get("cursor"), "events", isTimelineKey);
+  const { access, orgId, store, session } = await sessionAt(ctx, personId);
+  const content = readsText(access, session.person_id);
+  const page = answered(
+    await store.timeline(orgId, session.person_id, session.session_id, timelineKinds(access.level, content), after, limit),
+  );
+  return json(200, {
+    level: access.level,
+    content,
+    events: page.rows.map((event) => eventFor(access.level, event)),
+    next_cursor: page.next === null ? null : encodeCursor("events", page.next),
+  });
+}
+
+/**
+ * `GET .../telemetry/sessions/:session_id/text?event_id=`: one event's text
+ * (#1432). A 404 unless the caller may read that person's content and the
+ * organization's level allows that kind now. Each answer is one
+ * `telemetry.content_viewed` row, written before the text leaves.
+ */
+export async function telemetrySessionTextHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["event_id", "person_id"]);
+  const eventId = query.get("event_id");
+  if (eventId === undefined || !EVENT_ID.test(eventId)) throw badRequest("query.event_id: an event id");
+  const { access, orgId, store, session } = await sessionAt(ctx, personQuery(query));
+  if (!readsText(access, session.person_id)) throw notFound();
+  const found = answered(await store.eventText(orgId, session.person_id, session.session_id, eventId));
+  const needs = found ? TEXT_LEVEL[found.kind] : undefined;
+  if (!found || needs === undefined || needs > access.level) throw notFound();
+  await auditRead(
+    ctx,
+    orgId,
+    "telemetry.content_viewed",
+    { kind: "person", id: session.person_id },
+    { session_id: session.session_id, event_id: eventId, kind: found.kind },
+  );
+  return json(200, { event_id: eventId, kind: found.kind, text: found.text }, undefined, NO_STORE);
+}
+
+const WORD = /[\p{L}\p{N}]/u;
+const CONTROL = /\p{Cc}/gu;
+export const SEARCH_LIMITS = { maxQuery: 200, maxTerms: 16 } as const;
+
+/**
+ * The caller's words as an FTS5 query: each one quoted, so FTS5 syntax
+ * (`"`, `*`, `NEAR`, `OR`, `col:`) is only ever a word to find. Every word
+ * must appear.
+ */
+export function ftsQuery(raw: string | undefined): string {
+  if (raw === undefined || raw.length === 0 || raw.length > SEARCH_LIMITS.maxQuery) {
+    throw badRequest(`query.q: 1 to ${SEARCH_LIMITS.maxQuery} characters`);
+  }
+  // SQLite reads a query only up to a NUL, which would leave a quote open: control characters only separate words.
+  const terms = raw
+    .replace(CONTROL, " ")
+    .split(/\s+/)
+    .filter((term) => WORD.test(term))
+    .slice(0, SEARCH_LIMITS.maxTerms);
+  if (terms.length === 0) throw badRequest("query.q: at least one word");
+  return terms.map((term) => `"${term.replaceAll('"', '""')}"`).join(" ");
+}
+
+/** A snippet as text and matched pieces, so nothing in it is ever read as markup. */
+export function snippetParts(snippet: string): { text: string; match: boolean }[] {
+  const parts: { text: string; match: boolean }[] = [];
+  const push = (text: string, match: boolean) => {
+    if (text) parts.push({ text, match });
+  };
+  for (const [index, piece] of snippet.split(MATCH_OPEN).entries()) {
+    if (index === 0) {
+      push(piece.replaceAll(MATCH_CLOSE, ""), false);
+      continue;
+    }
+    const close = piece.indexOf(MATCH_CLOSE);
+    if (close === -1) {
+      push(piece, true);
+      continue;
+    }
+    push(piece.slice(0, close), true);
+    push(piece.slice(close + 1).replaceAll(MATCH_CLOSE, ""), false);
+  }
+  return parts;
+}
+
+/**
+ * `GET .../telemetry/search?q=`: prompts that match, newest first (#1432).
+ * Only at Prompts and above, and only of people whose content the caller may
+ * read. Each query, every page included, is one
+ * `telemetry.content_searched` row with the words and how many matched.
+ */
+export async function telemetrySearchHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["q", "from", "to", "limit", "cursor"]);
+  const range = parseRange(query, ctx.now);
+  const limit = parseLimit(query);
+  const q = query.get("q");
+  const match = ftsQuery(q);
+  const after = decodeCursor(query.get("cursor"), "search", isTimelineKey);
   const { access, orgId, store } = await orgStore(ctx);
-  if (sessionId === null || !SESSION_ID.test(sessionId)) throw notFound();
-  const session = answered(await store.session(orgId, sessionId, personId, access.people));
-  if (!session) throw notFound();
-  return json(200, { session: sessionFor(access, session) });
+  if (access.level < 3) throw notFound();
+  const readable = access.content ? access.people : [access.selfId];
+  const found = answered(await store.searchPrompts(orgId, match, range, readable, after, limit));
+  await auditRead(ctx, orgId, "telemetry.content_searched", { kind: "organization", id: orgId }, { q, hits: found.total, ...range });
+  const results = await withPeople(
+    ctx.env.DB,
+    orgId,
+    access,
+    found.page.rows.map((row) => ({ ...row, snippet: snippetParts(row.snippet) })),
+  );
+  return json(
+    200,
+    {
+      ...range,
+      q,
+      total: found.total,
+      results,
+      next_cursor: found.page.next === null ? null : encodeCursor("search", found.page.next),
+    },
+    undefined,
+    NO_STORE,
+  );
 }
 
 export async function telemetryTeamsHandler(ctx: Context): Promise<Response> {

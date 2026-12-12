@@ -69,6 +69,8 @@ export const AUDIT_ACTIONS = [
   "seat.end",
   "seat.change",
   "seat.import",
+  "telemetry.content_viewed",
+  "telemetry.content_searched",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

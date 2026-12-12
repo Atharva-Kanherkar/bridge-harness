@@ -88,8 +88,11 @@ import {
   telemetryPeopleHandler,
   telemetryPersonHandler,
   telemetryRepositoriesHandler,
+  telemetrySearchHandler,
+  telemetrySessionEventsHandler,
   telemetrySessionHandler,
   telemetrySessionsHandler,
+  telemetrySessionTextHandler,
   telemetryTeamsHandler,
 } from "./telemetry-read";
 import { workosWebhook } from "./webhooks";
@@ -485,6 +488,27 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/telemetry/sessions/:session_id",
     device: "registered",
     handle: telemetrySessionHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/sessions\/([^/]+)\/events$/,
+    name: "/v1/organizations/:org_id/telemetry/sessions/:session_id/events",
+    device: "registered",
+    handle: telemetrySessionEventsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/sessions\/([^/]+)\/text$/,
+    name: "/v1/organizations/:org_id/telemetry/sessions/:session_id/text",
+    device: "registered",
+    handle: telemetrySessionTextHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/search$/,
+    name: "/v1/organizations/:org_id/telemetry/search",
+    device: "registered",
+    handle: telemetrySearchHandler,
   },
   {
     method: "GET",

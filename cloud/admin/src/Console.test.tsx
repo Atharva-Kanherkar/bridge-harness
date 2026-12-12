@@ -49,14 +49,14 @@ describe("console shell", () => {
     expect(cloud.sent.map((sent) => `${sent.method} ${sent.path}`)).toEqual(["GET /v1/me"]);
   });
 
-  it("opens My usage, and only My usage, for a member the organization manages", async () => {
+  it("opens My usage, with only Sessions beside it, for a member the organization manages", async () => {
     const cloud = usageCloud(
       new FakeCloud().on("GET /v1/me", { person: { ...person, managed_org_id: "org_1" }, owners: [org("org_1", "Acme", "member")] }),
     );
     const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
     expect(window.location.pathname).toBe("/org_1/me");
     expect(host.querySelector("h1")?.textContent).toBe("My usage");
-    expect(navLabels(host)).toEqual(["My usage"]);
+    expect(navLabels(host)).toEqual(["Sessions", "My usage"]);
   });
 
   it("sends a team admin from an admin screen to Overview", async () => {
@@ -66,7 +66,7 @@ describe("console shell", () => {
     );
     const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
     expect(window.location.pathname).toBe("/org_1/overview");
-    expect(navLabels(host)).toEqual(["Overview", "People", "My usage"]);
+    expect(navLabels(host)).toEqual(["Overview", "People", "Sessions", "My usage"]);
     expect(cloud.count("GET /v1/organizations/org_1/policy")).toBe(0);
   });
 
@@ -132,13 +132,13 @@ describe("console shell", () => {
     window.history.replaceState(null, "", "/org_1/overview");
     let host = await render(<Console api={apiFor(member("org_totals"))} email="ada@acme.test" onSignOut={() => {}} />);
     expect(window.location.pathname).toBe("/org_1/overview");
-    expect(navLabels(host)).toEqual(["Overview", "My usage"]);
+    expect(navLabels(host)).toEqual(["Overview", "Sessions", "My usage"]);
     await cleanup();
 
     window.history.replaceState(null, "", "/org_1/overview");
     host = await render(<Console api={apiFor(member("own"))} email="ada@acme.test" onSignOut={() => {}} />);
     expect(window.location.pathname).toBe("/org_1/me");
-    expect(navLabels(host)).toEqual(["My usage"]);
+    expect(navLabels(host)).toEqual(["Sessions", "My usage"]);
   });
 
   it("creates an organization with the trimmed name and opens it", async () => {
@@ -212,6 +212,7 @@ describe("console shell", () => {
     expect(navLabels(host)).toEqual([
       "Overview",
       "People",
+      "Sessions",
       "My usage",
       "Teams",
       "Members",

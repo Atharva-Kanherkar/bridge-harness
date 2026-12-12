@@ -8,6 +8,7 @@ import {
   contentObjectKey,
   EVENT_KINDS,
   INLINE_TEXT_BYTES,
+  PROMPT_BACKFILL,
   SCHEMA,
   zoneSlot,
   type BoardFilter,
@@ -128,6 +129,12 @@ const ROLLED_KINDS = "kind IN ('turn.usage', 'session.started', 'presence.minute
 
 /** Each derived table next to the same table recounted from `events`. */
 const PAIRS: [string, string][] = [
+  // The search index holds exactly the prompts with text (#1432).
+  [
+    "SELECT event_id, body FROM events_fts ORDER BY 1",
+    `SELECT event_id, text_inline AS body FROM events
+     WHERE kind = 'prompt' AND COALESCE(text_inline, '') <> '' ORDER BY 1`,
+  ],
   [
     `SELECT day, person_id, harness, model, repo, billing_mode, ${MEASURE_COLUMNS}
      FROM rollup_daily ORDER BY 1, 2, 3, 4, 5, 6`,
@@ -241,7 +248,7 @@ async function sha256(text: string): Promise<string> {
 
 describe("the store's schema", () => {
   // Additive only. A change here is deliberate: add, never alter, then update the pin.
-  const ORG_TELEMETRY_SCHEMA_SHA256 = "944376cf8a9454a886d1b03a60a1320737a82af80309a07b9c6200f521cc6d5d";
+  const ORG_TELEMETRY_SCHEMA_SHA256 = "f1fbbfe0fc1fcbf68ca4353fc3547ccaa9cf334f6e7b3bc8fe9a29e4313a7a7d";
 
   it("is pinned", async () => {
     expect(await sha256(SCHEMA.join("\n"))).toBe(ORG_TELEMETRY_SCHEMA_SHA256);
@@ -292,6 +299,7 @@ describe("rollups", () => {
         "rollup_tool_daily",
         "rollup_quota_daily",
         "quota_cap_hits",
+        "events_fts",
       ]) {
         filled.set(table, (filled.get(table) ?? 0) + (await rowCount(orgId, table)));
       }
@@ -452,6 +460,155 @@ describe("the organization", () => {
   });
 });
 
+const minuteOn3rd = (minute: number) => new Date(Date.UTC(2026, 11, 3, 9) + minute * 60_000).toISOString();
+
+describe("a session's timeline and prompt search (#1432)", () => {
+  const at = minuteOn3rd;
+  const ALL: EventKind[] = ["session.started", "session.ended", "turn.usage", "tool.completed", "prompt", "reply"];
+
+  it("pages one session's events in time order, only the kinds asked for, and never text", async () => {
+    const orgId = newOrg();
+    const events: TelemetryEvent[] = [
+      { event_id: eventId(5), kind: "turn.usage", at: at(2), session_id: "s1", turn_id: "t1", model: "opus", tokens: { output: 9 } },
+      { event_id: eventId(1), kind: "session.started", at: at(0), session_id: "s1" },
+      { event_id: eventId(3), kind: "prompt", at: at(1), session_id: "s1", turn_id: "t1", text: "secret plan" },
+      { event_id: eventId(2), kind: "prompt", at: at(1), session_id: "s1", turn_id: "t1" },
+      { event_id: eventId(4), kind: "tool.completed", at: at(1), session_id: "s1", tool: { name: "Bash", success: false } },
+      { event_id: eventId(6), kind: "presence.minute", at: at(2), session_id: "s1" },
+      { event_id: eventId(7), kind: "turn.usage", at: at(3), session_id: "s2" },
+    ];
+    await storeOf(orgId).ingest(source(orgId), events);
+    const seen: string[] = [];
+    let after: [string, string] | null = null;
+    do {
+      const page = await storeOf(orgId).timeline(orgId, "user_a", "s1", ALL, after, 2);
+      if ("refused" in page) throw new Error("refused");
+      for (const row of page.rows) expect(row).not.toHaveProperty("text");
+      seen.push(...page.rows.map((row) => `${row.kind}${row.has_text ? "+text" : ""}`));
+      // The stub's types widen the key tuple to an array.
+      after = page.next as [string, string] | null;
+    } while (after);
+    expect(seen).toEqual(["session.started", "prompt", "prompt+text", "tool.completed", "turn.usage"]);
+    const usage = await storeOf(orgId).timeline(orgId, "user_a", "s1", ["turn.usage"], null, 10);
+    if ("refused" in usage) throw new Error("refused");
+    expect(usage.rows).toEqual([
+      { event_id: eventId(5), kind: "turn.usage", at: at(2), turn_id: "t1", model: "opus", tokens: { output: 9 }, has_text: false },
+    ]);
+    expect(await storeOf(orgId).timeline(orgId, "user_b", "s1", ALL, null, 10)).toEqual({ rows: [], next: null });
+  });
+
+  it("gives an event's text only for its own person and session, from R2 too", async () => {
+    const orgId = newOrg();
+    const long = `long ${"w".repeat(3000)}`;
+    await storeOf(orgId).ingest(source(orgId), [
+      { event_id: eventId(1), kind: "prompt", at: at(0), session_id: "s1", text: "short one" },
+      { event_id: eventId(2), kind: "reply", at: at(1), session_id: "s1", text: long },
+      { event_id: eventId(3), kind: "prompt", at: at(2), session_id: "s1" },
+    ]);
+    const store = storeOf(orgId);
+    expect(await store.eventText(orgId, "user_a", "s1", eventId(1))).toEqual({ kind: "prompt", text: "short one" });
+    expect(await store.eventText(orgId, "user_a", "s1", eventId(2))).toEqual({ kind: "reply", text: long });
+    expect(await store.eventText(orgId, "user_a", "s1", eventId(3))).toBeNull();
+    expect(await store.eventText(orgId, "user_a", "s2", eventId(1))).toBeNull();
+    expect(await store.eventText(orgId, "user_b", "s1", eventId(1))).toBeNull();
+    expect(await store.eventText(newOrg(), "user_a", "s1", eventId(1))).toEqual({ refused: "another_organization" });
+  });
+
+  it("finds prompts, long ones too, among the people and days asked for, with the matches marked", async () => {
+    const orgId = newOrg();
+    const store = storeOf(orgId);
+    await store.ingest(source(orgId, "user_a"), [
+      { event_id: eventId(1), kind: "prompt", at: at(0), session_id: "s1", text: "Refactor the billing worker" },
+      { event_id: eventId(2), kind: "prompt", at: at(5), session_id: "s1", text: `${"pad ".repeat(800)}billing again` },
+      { event_id: eventId(3), kind: "reply", at: at(6), session_id: "s1", text: "billing reply is not searched" },
+      // Stray snippet markers in the text never reach the index.
+      { event_id: eventId(4), kind: "prompt", at: at(7), session_id: "s1", text: "\u0002billing\u0003 marked" },
+    ]);
+    await store.ingest(source(orgId, "user_b"), [{ event_id: eventId(5), kind: "prompt", at: at(8), session_id: "s9", text: "billing for b" }]);
+    const range = { from: "2026-12-03", to: "2026-12-03" };
+    const everyone = await store.searchPrompts(orgId, '"billing"', range, null, null, 10);
+    if ("refused" in everyone) throw new Error("refused");
+    expect(everyone.total).toBe(4);
+    expect(everyone.page.rows.map((row) => row.event_id)).toEqual([eventId(5), eventId(4), eventId(2), eventId(1)]);
+    expect(everyone.page.rows.at(-1)?.snippet).toBe("Refactor the \u0002billing\u0003 worker");
+    expect(everyone.page.rows[1]?.snippet).toBe("\u0002billing\u0003 marked");
+    const onlyA = await store.searchPrompts(orgId, '"billing"', range, ["user_a"], null, 2);
+    if ("refused" in onlyA) throw new Error("refused");
+    expect(onlyA.total).toBe(3);
+    expect(onlyA.page.rows.map((row) => row.event_id)).toEqual([eventId(4), eventId(2)]);
+    const next = await store.searchPrompts(orgId, '"billing"', range, ["user_a"], onlyA.page.next, 2);
+    if ("refused" in next) throw new Error("refused");
+    expect(next.page).toEqual({ rows: [expect.objectContaining({ event_id: eventId(1), session_id: "s1", person_id: "user_a" })], next: null });
+    const otherDay = await store.searchPrompts(orgId, '"billing"', { from: "2026-12-04", to: "2026-12-05" }, null, null, 10);
+    expect(otherDay).toEqual({ total: 0, page: { rows: [], next: null } });
+  });
+
+  it("indexes prompts stored before the index, once, and skips a body that no longer opens", async () => {
+    const orgId = newOrg();
+    const store = storeOf(orgId);
+    const gone: TelemetryEvent = { event_id: eventId(3), kind: "prompt", at: at(2), session_id: "s1", text: `gone ${"g".repeat(3000)} zebra` };
+    await store.ingest(source(orgId), [
+      { event_id: eventId(1), kind: "prompt", at: at(0), session_id: "s1", text: "zebra inline" },
+      { event_id: eventId(2), kind: "prompt", at: at(1), session_id: "s1", text: `${"l".repeat(3000)} zebra long` },
+      gone,
+      { event_id: eventId(4), kind: "prompt", at: at(3), session_id: "s1", text: "zebra indexed already" },
+    ]);
+    // As a store from before the index: nothing indexed but the last prompt, and no mark that it ran.
+    await runInDurableObject(store, (_instance: OrgTelemetry, state) => {
+      state.storage.sql.exec("DELETE FROM events_fts WHERE event_id <> ?", eventId(4));
+      state.storage.kv.delete("prompt_fts_v1");
+    });
+    await env.TELEMETRY_CONTENT.delete(contentObjectKey(orgId, gone));
+    const range = { from: "2026-12-03", to: "2026-12-03" };
+    for (let round = 0; round < 2; round += 1) {
+      const found = await store.searchPrompts(orgId, '"zebra"', range, null, null, 10);
+      if ("refused" in found) throw new Error("refused");
+      expect(found.page.rows.map((row) => row.event_id), `round ${round}`).toEqual([eventId(4), eventId(2), eventId(1)]);
+    }
+    expect(await rowCount(orgId, "events_fts")).toBe(3);
+  });
+
+  it("reads at most a budget of long prompts per search, resumes from its cursor, and is never blocked by a body that is gone", async () => {
+    const orgId = newOrg();
+    const store = storeOf(orgId);
+    const long = (n: number): TelemetryEvent => ({ event_id: eventId(n), kind: "prompt", at: at(n), session_id: "s1", text: `${"l".repeat(3000)} yak ${n}` });
+    await store.ingest(source(orgId), [
+      { event_id: eventId(1), kind: "prompt", at: at(0), session_id: "s1", text: "yak inline" },
+      long(2),
+      long(3),
+      long(4),
+      long(5),
+    ]);
+    await runInDurableObject(store, (_instance: OrgTelemetry, state) => {
+      state.storage.sql.exec("DELETE FROM events_fts");
+      state.storage.kv.delete("prompt_fts_v1");
+    });
+    // The first body in cursor order no longer opens; the rest must still be indexed after it.
+    await env.TELEMETRY_CONTENT.delete(contentObjectKey(orgId, long(2)));
+    const range = { from: "2026-12-03", to: "2026-12-03" };
+    const before = PROMPT_BACKFILL.longPerCall;
+    PROMPT_BACKFILL.longPerCall = 2;
+    try {
+      const seen: number[] = [];
+      for (let round = 0; round < 4; round += 1) {
+        const found = await store.searchPrompts(orgId, '"yak"', range, null, null, 10);
+        if ("refused" in found) throw new Error("refused");
+        seen.push(found.total);
+      }
+      // Inline at once; two long ones a search (2 gone, 3), then (4, 5), then none left: done.
+      expect(seen).toEqual([2, 4, 4, 4]);
+      const state = await runInDurableObject(store, (_instance: OrgTelemetry, s) => ({
+        done: s.storage.kv.get("prompt_fts_v1"),
+        cursor: s.storage.kv.get("prompt_fts_after"),
+      }));
+      expect(state).toEqual({ done: 1, cursor: undefined });
+      expect(await rowCount(orgId, "events_fts")).toBe(4);
+    } finally {
+      PROMPT_BACKFILL.longPerCall = before;
+    }
+  });
+});
+
 /** A turn and an active minute as a busy Usage-level day sends them. */
 const usageTurn = (n: number, minute: number): TelemetryEvent => ({
   event_id: eventId(n),
@@ -539,7 +696,7 @@ describe("reads", () => {
     await storeOf(orgId).ingest(source(orgId), [
       { event_id: eventId(1), kind: "session.started", at: "9999-12-31T23:59:59.999Z", session_id: "last" },
     ]);
-    const page = await storeOf(orgId).sessions(orgId, { from: "9999-12-01", to: "9999-12-31" }, null, null, 10);
+    const page = await storeOf(orgId).sessions(orgId, { from: "9999-12-01", to: "9999-12-31" }, { people: null }, null, 10);
     if ("refused" in page) throw new Error("refused");
     expect(page.rows.map((row) => row.session_id)).toEqual(["last"]);
   });
@@ -1167,8 +1324,8 @@ describe("the people list and person page", () => {
 
   it("lists only sessions that called a model when asked", async () => {
     const orgId = await scenario();
-    const all = await storeOf(orgId).sessions(orgId, RANGE, "user_codex", null, 10);
-    const called = await storeOf(orgId).sessions(orgId, RANGE, "user_codex", null, 10, null, true);
+    const all = await storeOf(orgId).sessions(orgId, RANGE, { people: null, personId: "user_codex" }, null, 10);
+    const called = await storeOf(orgId).sessions(orgId, RANGE, { people: null, personId: "user_codex", calledModel: true }, null, 10);
     if ("refused" in all || "refused" in called) throw new Error("refused");
     expect(all.rows.map((row) => row.session_id)).toEqual(["c1", "c2"]);
     expect(called.rows.map((row) => row.session_id)).toEqual(["c1"]);
