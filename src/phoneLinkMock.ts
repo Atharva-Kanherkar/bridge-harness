@@ -1,6 +1,7 @@
 // The phone link outside the desktop app (the dev server, component tests):
-// off at first, a listener that "binds" when it is turned on, and a pairing
-// code that pairs a phone a few seconds after it is shown.
+// off at first, a listener that binds a second after it is turned on (the
+// save answers before the bind, as bridged's does), and a pairing code that
+// pairs a phone a few seconds after it is shown.
 import { fakeQr } from "./companionMock";
 import type { PhoneDevice, PhoneLinkSettings, PhoneLinkStatus, PhoneOffer } from "./protocol/generated/protocol";
 
@@ -9,9 +10,12 @@ let settings: PhoneLinkSettings = { enabled: false, port: PORT };
 let devices: PhoneDevice[] = [];
 let pairingTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingDeviceId: string | undefined;
+/** When the listener "binds" after being turned on. */
+let boundAt: number | undefined;
+const BIND_DELAY_MS = 1_000;
 
 export function mockPhoneLinkStatus(): PhoneLinkStatus {
-  const listening = settings.enabled;
+  const listening = settings.enabled && boundAt !== undefined && Date.now() >= boundAt;
   return {
     settings,
     listening,
@@ -23,12 +27,15 @@ export function mockPhoneLinkStatus(): PhoneLinkStatus {
 
 export function mockSavePhoneLinkSettings(next: PhoneLinkSettings): PhoneLinkStatus {
   if (next.port !== 0 && next.port < 1024) throw "Pick a port from 1024 to 65535, or 0 to let Bridge choose one.";
+  if (next.enabled && !settings.enabled) boundAt = Date.now() + BIND_DELAY_MS;
+  if (!next.enabled) boundAt = undefined;
   settings = { ...next };
   return mockPhoneLinkStatus();
 }
 
 export function mockCreatePhoneOffer(): PhoneOffer {
   if (!settings.enabled) throw "Turn on \"Control from your iPhone\" first.";
+  if (!mockPhoneLinkStatus().listening) throw "Bridge is not listening for phones yet. Try again in a moment.";
   if (pairingTimer) clearTimeout(pairingTimer);
   const deviceId = `ph_mock_${devices.length + 1}`;
   pendingDeviceId = deviceId;

@@ -22,6 +22,13 @@ export type PhoneLinkApi = Pick<typeof bridgeApi, "phoneLinkStatus" | "savePhone
 export const PHONE_PAIRING_POLL_MS = 3_000;
 /** How often the status is read while the link is on, so "connected" stays true. */
 export const PHONE_STATUS_POLL_MS = 15_000;
+/**
+ * Right after the switch turns on, the listener binds a moment after the save
+ * answers. Read this often, for at most `PHONE_BIND_WAIT_MS`, until it is
+ * listening or says why not, so Pair shows up without the 15 s wait.
+ */
+export const PHONE_BIND_POLL_MS = 250;
+export const PHONE_BIND_WAIT_MS = 5_000;
 
 /** The pill says "Connected"; the line says when it was last seen otherwise. */
 function describe(device: PhoneDevice, now: number): string {
@@ -31,10 +38,10 @@ function describe(device: PhoneDevice, now: number): string {
   return [seen, `Paired ${at(device.pairedAt)}`].filter(Boolean).join(" · ");
 }
 
-function listening(status: PhoneLinkStatus): string {
+function listening(status: PhoneLinkStatus, binding: boolean): string {
   if (!status.settings.enabled) return "Chats, approvals and terminals from Bridge for iPhone on the same Wi-Fi or Tailscale.";
   if (status.lastError) return status.lastError;
-  if (!status.listening) return "Not listening yet.";
+  if (!status.listening) return binding ? "Starting…" : "Not listening yet.";
   const where = status.endpoints[0];
   return where ? `Listening at ${where.replace(/^ws:\/\//, "")}.` : `Listening on port ${status.port}, but this Mac has no network address a phone can reach.`;
 }
@@ -50,6 +57,7 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
   const [now, setNow] = useState(() => Date.now());
   const [confirm, setConfirm] = useState<Confirm>();
   const [renaming, setRenaming] = useState<{ device: PhoneDevice; name: string }>();
+  const [binding, setBinding] = useState(false);
   const alive = useRef(true);
   const ticket = useRef(0);
   // The code on screen, for withdrawing it when the page goes away.
@@ -87,6 +95,23 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
     const poll = setInterval(() => { void read(); }, PHONE_STATUS_POLL_MS);
     return () => clearInterval(poll);
   }, [enabled, offer, read]);
+
+  // Just turned on: read quickly until the listener has bound or failed.
+  useEffect(() => {
+    if (!binding) return;
+    const started = Date.now();
+    const poll = setInterval(() => {
+      if (Date.now() - started > PHONE_BIND_WAIT_MS) {
+        clearInterval(poll);
+        setBinding(false);
+        return;
+      }
+      void read().then(next => {
+        if (alive.current && (!next || next.listening || next.lastError || !next.settings.enabled)) setBinding(false);
+      });
+    }, PHONE_BIND_POLL_MS);
+    return () => clearInterval(poll);
+  }, [binding, read]);
 
   // While a code is on screen: tick the countdown, and read until the phone
   // the code was made for shows up.
@@ -129,7 +154,12 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
   async function toggle(on: boolean) {
     if (!status) return;
     if (!on) setOffer(undefined);
-    await run(() => api.savePhoneLinkSettings({ ...status.settings, enabled: on }), "Couldn't change that.");
+    setBinding(false);
+    await run(async () => {
+      const next = await api.savePhoneLinkSettings({ ...status.settings, enabled: on });
+      if (alive.current && next.settings.enabled && !next.listening && !next.lastError) setBinding(true);
+      return next;
+    }, "Couldn't change that.");
   }
 
   async function copyLink() {
@@ -204,7 +234,7 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
     <SettingsRow
       anchor="iphone-control-switch"
       label="Let Bridge for iPhone in"
-      description={<span className={status.settings.enabled && status.lastError ? "text-destructive" : undefined}>{listening(status)}</span>}
+      description={<span className={status.settings.enabled && status.lastError ? "text-destructive" : undefined}>{listening(status, binding)}</span>}
       control={<Switch checked={status.settings.enabled} disabled={busy} onChange={on => void toggle(on)} label="Let Bridge for iPhone in" />}
     />
     {status.devices.map(device => <SettingsRow

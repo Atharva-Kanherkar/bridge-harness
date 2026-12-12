@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { PhoneDevice, PhoneLinkSettings, PhoneLinkStatus, PhoneOffer } from "../../protocol/generated/protocol";
-import { PHONE_PAIRING_POLL_MS, PhoneLinkGroup, type PhoneLinkApi } from "./PhoneLinkGroup";
+import { PHONE_BIND_POLL_MS, PHONE_BIND_WAIT_MS, PHONE_PAIRING_POLL_MS, PhoneLinkGroup, type PhoneLinkApi } from "./PhoneLinkGroup";
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -89,6 +89,42 @@ it("is off by default and turning it on shows where it listens and lets a phone 
   expect(fake.api.savePhoneLinkSettings).toHaveBeenCalledWith({ enabled: true, port: 4319 });
   expect(container.textContent).toContain("Listening at 192.168.1.24:4319.");
   expect(button("Pair iPhone")).toBeTruthy();
+});
+
+it("reads again quickly after turning on, so Pair appears once the listener binds rather than 15 s later", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const fake = await mount(status({ enabled: false, port: 4319 }));
+  // bridged answers the save before its listener has bound.
+  fake.api.savePhoneLinkSettings.mockImplementationOnce(async (settings: PhoneLinkSettings) => {
+    fake.set(status(settings));
+    return { settings, listening: false, endpoints: [], devices: [] };
+  });
+  await click(container.querySelector('[role="switch"]')!);
+  expect(container.textContent).toContain("Starting…");
+  expect(container.textContent).not.toContain("Pair iPhone");
+  await act(async () => {
+    vi.advanceTimersByTime(PHONE_BIND_POLL_MS);
+  });
+  expect(button("Pair iPhone")).toBeTruthy();
+  expect(container.textContent).toContain("Listening at 192.168.1.24:4319.");
+});
+
+it("stops reading quickly when the listener never binds", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const off = status({ enabled: false, port: 4319 });
+  const fake = await mount(off);
+  const stuck: PhoneLinkStatus = { settings: { enabled: true, port: 4319 }, listening: false, endpoints: [], devices: [] };
+  fake.api.savePhoneLinkSettings.mockImplementationOnce(async () => {
+    fake.set(stuck);
+    return stuck;
+  });
+  await click(container.querySelector('[role="switch"]')!);
+  await act(async () => {
+    vi.advanceTimersByTime(PHONE_BIND_WAIT_MS * 2);
+  });
+  const reads = fake.api.phoneLinkStatus.mock.calls.length;
+  expect(reads).toBeLessThanOrEqual(1 + PHONE_BIND_WAIT_MS / PHONE_BIND_POLL_MS);
+  expect(container.textContent).toContain("Not listening yet.");
 });
 
 it("shows the code until the phone it was made for pairs, and never shows the link as text", async () => {
