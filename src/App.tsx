@@ -1007,7 +1007,9 @@ function AppContent() {
     for (const id of new Set([chatId, ...tree])) void bridgeApi.markAttentionSeen(id).catch(() => undefined);
   }, [state.sessions, unread.bySession]);
   // A refused arrange already puts core's layout back on screen.
-  const arrangeSidebarChats = useCallback((params: ArrangeChatsParams) => { void arrangeChats(params); }, []);
+  const arrangeSidebarChats = useCallback((params: ArrangeChatsParams) => {
+    void arrangeChats(params).then(result => { if (!result.ok) setError(result.message); });
+  }, []);
   const markChatUnread = useCallback((chatId: string) => {
     if (onScreenIds.includes(chatId)) heldUnreadRef.current = new Set([...heldUnreadRef.current, chatId]);
     void bridgeApi.markAttentionUnread(chatId).catch(() => undefined);
