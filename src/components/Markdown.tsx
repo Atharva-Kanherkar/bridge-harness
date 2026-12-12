@@ -1,6 +1,7 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog, DialogPopup } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Tip } from "@/components/ui/tooltip";
 import { Check, Copy, Info, KeyRound, Lightbulb, Maximize2, MessageSquareWarning, Minimize2, OctagonAlert, TriangleAlert } from "lucide-react";
 import type Katex from "katex";
@@ -727,7 +728,18 @@ function renderBlocks(blocks: Block[]): React.ReactNode[] {
       );
     }
     if (block.kind === "list") {
-      const items = block.items.map((item, itemIndex) => <li key={itemIndex}>{renderInline(item.text)}{renderBlocks(item.children)}</li>);
+      const items = block.items.map((item, itemIndex) => {
+        const task = TASK_ITEM.exec(item.text);
+        if (!task) return <li key={itemIndex}>{renderInline(item.text)}{renderBlocks(item.children)}</li>;
+        // A GitHub task item, which is also how a note's to-do list exports.
+        // Read-only: ticking it here would change nothing anywhere.
+        return (
+          <li key={itemIndex} className="list-none">
+            <Checkbox checked={task[1] !== " "} readOnly aria-label={task[1] === " " ? "Not done" : "Done"} className="-ml-[1.4em] mr-[0.4em] align-[-0.15em]" />
+            {renderInline(task[2])}{renderBlocks(item.children)}
+          </li>
+        );
+      });
       return block.ordered
         ? <ol key={index} start={block.start === 1 ? undefined : block.start}>{items}</ol>
         : <ul key={index}>{items}</ul>;
@@ -735,6 +747,8 @@ function renderBlocks(blocks: Block[]): React.ReactNode[] {
     return <p key={index}>{renderInline(block.text)}</p>;
   });
 }
+
+const TASK_ITEM = /^\[([ xX])\]\s+([\s\S]*)$/;
 
 export const Markdown = memo(function Markdown({ text, richFences = true }: { text: string; richFences?: boolean }) {
   return <div className="md select-text">{renderBlocks(splitBlocks(text, { richFences }))}</div>;
