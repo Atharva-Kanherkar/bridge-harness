@@ -8,6 +8,7 @@ import {
   contentObjectKey,
   EVENT_KINDS,
   INLINE_TEXT_BYTES,
+  PROMPT_BACKFILL,
   SCHEMA,
   zoneSlot,
   type BoardFilter,
@@ -565,6 +566,46 @@ describe("a session's timeline and prompt search (#1432)", () => {
       expect(found.page.rows.map((row) => row.event_id), `round ${round}`).toEqual([eventId(4), eventId(2), eventId(1)]);
     }
     expect(await rowCount(orgId, "events_fts")).toBe(3);
+  });
+
+  it("reads at most a budget of long prompts per search, resumes from its cursor, and is never blocked by a body that is gone", async () => {
+    const orgId = newOrg();
+    const store = storeOf(orgId);
+    const long = (n: number): TelemetryEvent => ({ event_id: eventId(n), kind: "prompt", at: at(n), session_id: "s1", text: `${"l".repeat(3000)} yak ${n}` });
+    await store.ingest(source(orgId), [
+      { event_id: eventId(1), kind: "prompt", at: at(0), session_id: "s1", text: "yak inline" },
+      long(2),
+      long(3),
+      long(4),
+      long(5),
+    ]);
+    await runInDurableObject(store, (_instance: OrgTelemetry, state) => {
+      state.storage.sql.exec("DELETE FROM events_fts");
+      state.storage.kv.delete("prompt_fts_v1");
+    });
+    // The first body in cursor order no longer opens; the rest must still be indexed after it.
+    await env.TELEMETRY_CONTENT.delete(contentObjectKey(orgId, long(2)));
+    const range = { from: "2026-12-03", to: "2026-12-03" };
+    const before = PROMPT_BACKFILL.longPerCall;
+    PROMPT_BACKFILL.longPerCall = 2;
+    try {
+      const seen: number[] = [];
+      for (let round = 0; round < 4; round += 1) {
+        const found = await store.searchPrompts(orgId, '"yak"', range, null, null, 10);
+        if ("refused" in found) throw new Error("refused");
+        seen.push(found.total);
+      }
+      // Inline at once; two long ones a search (2 gone, 3), then (4, 5), then none left: done.
+      expect(seen).toEqual([2, 4, 4, 4]);
+      const state = await runInDurableObject(store, (_instance: OrgTelemetry, s) => ({
+        done: s.storage.kv.get("prompt_fts_v1"),
+        cursor: s.storage.kv.get("prompt_fts_after"),
+      }));
+      expect(state).toEqual({ done: 1, cursor: undefined });
+      expect(await rowCount(orgId, "events_fts")).toBe(4);
+    } finally {
+      PROMPT_BACKFILL.longPerCall = before;
+    }
   });
 });
 

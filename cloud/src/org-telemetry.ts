@@ -603,6 +603,8 @@ export const SCHEMA = [
   // One session's events in time order, for its timeline (#1432).
   "CREATE INDEX IF NOT EXISTS events_session_at ON events (person_id, session_id, at, event_id)",
   // Prompt text, for search at Prompts (#1432). Joined to `events` by id, never by rowid, which VACUUM may renumber.
+  // It holds long prompts in the clear too, so deleting the R2 data key (#1436) does not make them unreadable:
+  // anything that erases or expires prompt text must delete its `events_fts` rows in the same step.
   "CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(body, event_id UNINDEXED, tokenize = 'unicode61 remove_diacritics 2')",
 ];
 
@@ -628,6 +630,15 @@ const indexable = (text: string) => text.replaceAll(MATCH_OPEN, "").replaceAll(M
 
 /** Whether prompts stored before `events_fts` existed have been indexed. */
 const PROMPTS_INDEXED = "prompt_fts_v1";
+/** The last long prompt the backfill has read from R2, by event id; absent before it starts. */
+const PROMPTS_BACKFILL_AFTER = "prompt_fts_after";
+
+/**
+ * How many long prompts one search reads from R2 to index earlier prompts:
+ * enough to finish a typical organization in a few searches, few enough to
+ * stay inside one request's subrequest and time budget. Mutable for tests.
+ */
+export const PROMPT_BACKFILL = { longPerCall: 200 };
 
 /** Where a long body lives: one prefix per organization, then month, then event. */
 export const contentObjectKey = (orgId: string, event: Pick<TelemetryEvent, "event_id" | "at">) =>
@@ -2269,9 +2280,13 @@ export class OrgTelemetry extends DurableObject<Env> {
   }
 
   /**
-   * Index prompts stored before `events_fts` existed, once: inline ones from
-   * their row, long ones read from R2. Runs in the ingest queue, so a batch
-   * arriving meanwhile is indexed by its own ingest and never twice.
+   * Index prompts stored before `events_fts` existed: inline ones from their
+   * row on the first search, long ones from R2 at most
+   * `PROMPT_BACKFILL.longPerCall` per search, in event id order from a saved
+   * cursor. One request never reads an unbounded number of R2 bodies or holds
+   * the ingest queue for long, and a body that fails to open never blocks the
+   * rest. Runs in the ingest queue, so a batch arriving meanwhile is indexed
+   * by its own ingest and never twice.
    */
   private async indexEarlierPrompts(orgId: string): Promise<void> {
     const kv = this.ctx.storage.kv;
@@ -2280,17 +2295,29 @@ export class OrgTelemetry extends DurableObject<Env> {
       if (kv.get(PROMPTS_INDEXED) !== undefined) return;
       const sql = this.ctx.storage.sql;
       const missing = "kind = 'prompt' AND event_id NOT IN (SELECT event_id FROM events_fts)";
-      sql.exec(
-        `INSERT INTO events_fts (body, event_id)
-         SELECT replace(replace(text_inline, char(2), ''), char(3), ''), event_id FROM events
-         WHERE ${missing} AND text_ref IS NULL AND COALESCE(text_inline, '') <> ''`,
-      );
+      let after = kv.get<string>(PROMPTS_BACKFILL_AFTER);
+      if (after === undefined) {
+        sql.exec(
+          `INSERT INTO events_fts (body, event_id)
+           SELECT replace(replace(text_inline, char(2), ''), char(3), ''), event_id FROM events
+           WHERE ${missing} AND text_ref IS NULL AND COALESCE(text_inline, '') <> ''`,
+        );
+        after = "";
+        kv.put(PROMPTS_BACKFILL_AFTER, after);
+      }
+      const budget = PROMPT_BACKFILL.longPerCall;
       const long = sql
-        .exec<{ event_id: string; text_ref: string }>(`SELECT event_id, text_ref FROM events WHERE ${missing} AND text_ref IS NOT NULL`)
+        .exec<{ event_id: string; text_ref: string }>(
+          `SELECT event_id, text_ref FROM events WHERE ${missing} AND text_ref IS NOT NULL AND event_id > ?
+           ORDER BY event_id LIMIT ?`,
+          after,
+          budget,
+        )
         .toArray();
       for (let start = 0; start < long.length; start += R2_PUTS_AT_ONCE) {
+        const chunk = long.slice(start, start + R2_PUTS_AT_ONCE);
         const texts = await Promise.all(
-          long.slice(start, start + R2_PUTS_AT_ONCE).map(async (row) => ({
+          chunk.map(async (row) => ({
             id: row.event_id,
             text: await this.textOf(orgId, { text_inline: null, text_ref: row.text_ref }),
           })),
@@ -2298,8 +2325,13 @@ export class OrgTelemetry extends DurableObject<Env> {
         for (const { id, text } of texts) {
           if (text) sql.exec("INSERT INTO events_fts (body, event_id) VALUES (?, ?)", indexable(text), id);
         }
+        const last = chunk.at(-1);
+        if (last) kv.put(PROMPTS_BACKFILL_AFTER, last.event_id);
       }
-      kv.put(PROMPTS_INDEXED, 1);
+      if (long.length < budget) {
+        kv.put(PROMPTS_INDEXED, 1);
+        kv.delete(PROMPTS_BACKFILL_AFTER);
+      }
     });
   }
 
