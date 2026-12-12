@@ -20,6 +20,7 @@ import { SettingsScreen } from "./screens/SettingsScreen";
 import { SignInScreen } from "./screens/SignInScreen";
 import { TeamsScreen } from "./screens/TeamsScreen";
 import { BudgetsScreen } from "./screens/BudgetsScreen";
+import { DecisionsScreen } from "./screens/DecisionsScreen";
 import { RepositoriesScreen } from "./screens/RepositoriesScreen";
 import { TeamsUsageScreen } from "./screens/TeamsUsageScreen";
 import { Notice } from "./ui";
@@ -70,6 +71,7 @@ export const SCREENS = [
   { slug: "teams", label: "Teams", Screen: TeamsScreen, admin: true },
   { slug: "members", label: "Members", Screen: PeopleScreen, admin: true },
   { slug: "seats", label: "Seats", Screen: SeatsScreen, admin: true },
+  { slug: "decisions", label: "Plan decisions", Screen: DecisionsScreen, admin: true },
   { slug: "sign-in", label: "Sign-in and directory", Screen: SignInScreen, admin: true },
   { slug: "policy", label: "Policy", Screen: PolicyScreen, admin: true },
   { slug: "rules", label: "Rules", Screen: RulesScreen, admin: true },

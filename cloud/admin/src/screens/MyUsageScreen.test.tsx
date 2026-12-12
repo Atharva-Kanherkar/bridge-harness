@@ -6,6 +6,8 @@ import { apiFor, cleanup, FakeCloud, noReload, refusal, render } from "../test/h
 import { formatCost, MyUsageScreen, NOT_MEASURED, tokenTotal } from "./MyUsageScreen";
 
 const MEMBER = { id: "org_1", ownerId: "own_org1", name: "Acme", role: "member" as const };
+const MINE = "GET /v1/organizations/org_1/decisions/mine";
+const NOTHING_MINE = { seats: [], requests: [], plans: { claude: ["pro", "max5x", "other"] } };
 
 function totals(overrides: Partial<UsageTotals> = {}): UsageTotals {
   return {
@@ -67,7 +69,8 @@ function cloud(visibility: TelemetryAccess["totals"], own = usage()) {
       teams: [{ team_id: "t_a", name: "Platform", ...totals({ sessions: 9 }) }],
       next_cursor: null,
     })
-    .on("GET /v1/organizations/org_1/telemetry/overview", { totals: totals({ sessions: 40 }), people_reporting: 6 });
+    .on("GET /v1/organizations/org_1/telemetry/overview", { totals: totals({ sessions: 40 }), people_reporting: 6 })
+    .on(MINE, NOTHING_MINE);
 }
 
 const asked = (fake: FakeCloud) => fake.sent.map((sent) => sent.path.split("?")[0]);
@@ -88,6 +91,7 @@ describe("my usage", () => {
     expect(host.textContent).not.toContain("Team totals");
     expect(host.textContent).not.toContain("Acme totals");
     expect([...asked(fake)].sort()).toEqual([
+      "/v1/organizations/org_1/decisions/mine",
       "/v1/organizations/org_1/telemetry/access",
       "/v1/organizations/org_1/telemetry/people/p_ada",
       "/v1/organizations/org_1/telemetry/sessions",
@@ -128,10 +132,12 @@ describe("my usage", () => {
   });
 
   it("says the organization records nothing of a person it gives no access", async () => {
-    const fake = new FakeCloud().on("GET /v1/organizations/org_1/telemetry/access", () => refusal(404, "not_found"));
+    const fake = new FakeCloud().on("GET /v1/organizations/org_1/telemetry/access", () => refusal(404, "not_found")).on(MINE, NOTHING_MINE);
     const host = await render(<MyUsageScreen api={apiFor(fake)} org={MEMBER} selfId="p_ada" reload={noReload} />);
     expect(host.textContent).toContain("Acme does not record your agent work.");
-    expect(asked(fake)).toEqual(["/v1/organizations/org_1/telemetry/access"]);
+    // Seat requests do not depend on telemetry: a member may ask for a seat before anything is recorded.
+    expect(host.querySelector("#seat-requests")?.textContent).toBe("Seat requests");
+    expect([...asked(fake)].sort()).toEqual(["/v1/organizations/org_1/decisions/mine", "/v1/organizations/org_1/telemetry/access"]);
   });
 
   it("never turns a sum nobody sent into zero", () => {
