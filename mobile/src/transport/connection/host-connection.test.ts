@@ -98,6 +98,32 @@ describe('host connection', () => {
     await reach(connection, 'online', 0)
   })
 
+  it('gives up a dial still signing in when the app goes to the background, and dials at once on return', async () => {
+    const { network, credential } = await pairedPhone()
+    const realDial = network.dial
+    let hang = true
+    let hungOpen = 0
+    network.dial = (url, wireEvents) => {
+      if (!hang) {
+        return realDial(url, wireEvents)
+      }
+      // A socket that opens nothing and never answers, as on a Wi-Fi that drops packets.
+      hungOpen++
+      return { sendText: () => {}, sendBinary: () => {}, close: () => hungOpen-- }
+    }
+    const { connection } = supervise(credential, network)
+    connection.start()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(connection.getState().status).toBe('connecting')
+    expect(hungOpen).toBe(1)
+    connection.setForeground(false)
+    expect(hungOpen).toBe(0)
+    hang = false
+    connection.setForeground(true)
+    // Well inside the dial's 10 s deadline: the abandoned dial does not hold the next one back.
+    await reach(connection, 'online', 500)
+  })
+
   it('a drop fails pending requests without resending them, then reconnects', async () => {
     const { mac, network, credential } = await pairedPhone()
     const { connection, log } = supervise(credential, network)

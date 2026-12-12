@@ -128,7 +128,8 @@ function retryFor(failure: SessionFailure | null): RetryReason {
 }
 
 /** A socket this supervisor opened; events from any but the current one are stale. */
-type Slot = { session: Session | null }
+/** The socket this connection uses. While it signs in, `session` is null and `abort` gives it up. */
+type Slot = { session: Session | null; abort: AbortController }
 
 export class HostConnection {
   readonly hostId: string
@@ -284,7 +285,7 @@ export class HostConnection {
       }
       this.setState({ status: 'connecting', attempt: this.attempt, endpoint })
       this.log('dial', endpoint)
-      const slot: Slot = { session: null }
+      const slot: Slot = { session: null, abort: new AbortController() }
       this.current = slot
       let session: Session
       try {
@@ -295,6 +296,7 @@ export class HostConnection {
           signIn: { method: 'device-key', device: target.device, deviceId: target.deviceId },
           timeoutMs: SESSION_DEADLINE_MS,
           clock: this.clock,
+          signal: slot.abort.signal,
           ...(this.options.random ? { random: this.options.random } : {}),
           onLine: (line) => this.onLine(slot, line),
           onClose: (reason) => this.onSessionClosed(slot, reason)
@@ -477,6 +479,8 @@ export class HostConnection {
     const slot = this.current
     this.detach()
     slot?.session?.close()
+    // A socket still signing in closes now, so the next dial need not wait out its deadline.
+    slot?.abort.abort()
   }
 
   private detach(): void {

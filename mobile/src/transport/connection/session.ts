@@ -38,6 +38,8 @@ export type SessionFailure =
   | { kind: 'refused'; code: RejectCode }
   /** An unreadable sign-in reply, or one for another device. */
   | { kind: 'protocol' }
+  /** The caller gave up on it, so the socket closed early. */
+  | { kind: 'cancelled' }
 
 export class SessionError extends Error {
   constructor(readonly failure: SessionFailure) {
@@ -76,6 +78,8 @@ export type OpenSessionArgs = {
   timeoutMs: number
   clock?: Clock
   random?: RandomBytes
+  /** Aborting it before sign-in finishes closes the socket and rejects as `cancelled`. */
+  signal?: AbortSignal
   onLine: (line: string) => void
   /** Once, when an open session ends for any reason. */
   onClose: (reason: string) => void
@@ -102,9 +106,11 @@ export function openSession(args: OpenSessionArgs): Promise<Session> {
       }
       stage = 'done'
       clock.clearTimeout(timer)
+      args.signal?.removeEventListener('abort', cancel)
       wire?.close()
       reject(new SessionError(failure))
     }
+    const cancel = (): void => fail({ kind: 'cancelled' })
 
     const end = (reason: string): void => {
       if (stage !== 'open') {
@@ -145,6 +151,7 @@ export function openSession(args: OpenSessionArgs): Promise<Session> {
       }
       stage = 'open'
       clock.clearTimeout(timer)
+      args.signal?.removeEventListener('abort', cancel)
       const session = link
       resolve({
         endpoint: args.endpoint,
@@ -164,6 +171,12 @@ export function openSession(args: OpenSessionArgs): Promise<Session> {
         close: () => end('closed_by_phone')
       })
     }
+
+    if (args.signal?.aborted) {
+      cancel()
+      return
+    }
+    args.signal?.addEventListener('abort', cancel)
 
     wire = args.dial(args.endpoint, {
       open: () => {
