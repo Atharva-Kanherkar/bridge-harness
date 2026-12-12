@@ -286,3 +286,33 @@ curl -s -H "authorization: Bearer $DEVICE_TOKEN" -H "bridge-device-id: $DEVICE" 
 - Webhook URLs never appear in any API response in full.
 - Tests: alarm evaluation with a fake clock, proration, idempotent firing,
   HMAC signature, masking; banner test in light and dark.
+
+## Review Fixes (staging review of PR #1499)
+
+These change B2, B4, B6 and the console's threshold badges. Each has a test.
+
+- **R1. Each turn's own price.** `rollup_daily` gains `cost_microusd`, the
+  sum of each turn's reported cost, else its estimate. A store from before
+  adds the column once and fills it from `events`; a row with no events left
+  keeps `COALESCE(reported, estimated)`. Billed spend, the daily chart and the
+  forecast read it. A $7 estimated-only turn plus a $4 reported-only turn on
+  the same day, person, harness, model, repo and billing mode is $11; a turn
+  with both prices counts its reported one.
+- **R2. A month's last hour still alerts.** The store remembers the last
+  month it evaluated. The first run in a new month evaluates that month
+  through its last day before the new one, recording under that month's
+  key, so a retry fires nothing twice. A budget created after that month
+  is not judged on it.
+- **R3. Archive and channel removal stop queued sends.** Each delivery is
+  checked and claimed (`attempts` + 1, `next_at` pushed out) immediately
+  before it is sent, not in a batch. Its outcome is written only while that
+  claim holds (`status = 'pending'` and the same `attempts`), so a failure
+  in flight never moves a dropped delivery back to pending. A send that went
+  is still recorded as delivered.
+- **R4. A huge percent never discards the device answer.** The device route
+  caps `percent` at 4294967295 (`u32::MAX`), and the Mac reads any larger
+  or fractional number as that cap, so the other budgets still load.
+- **R5. Reached, not sent.** A fired threshold is labelled "reached". It
+  says "sent" only when a delivery of it this month was delivered. The list
+  carries `sent: number[]` beside `fired`. The browser run checks the
+  failed email case and a budget with no channels.
