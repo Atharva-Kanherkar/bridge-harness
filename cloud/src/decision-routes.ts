@@ -216,10 +216,11 @@ export async function approveDecisionHandler(ctx: Context): Promise<Response> {
     // Another plan than proposed takes its own latest price, never the proposal's.
     const otherPlan = body.plan !== undefined && body.plan !== decision.plan;
     let price: unknown = body.monthly_microusd ?? (otherPlan ? null : decision.monthly_microusd);
-    if (price === null && otherPlan && typeof body.plan === "string" && body.plan !== OTHER_PLAN && decision.harness !== null) {
-      price = await answered<"planPrice">(store.planPrice(orgId, decision.harness, body.plan));
+    // A plan that is not the harness's is left for the field check to name.
+    if (price === null && otherPlan && isSeatHarness(decision.harness) && isPlanFor(decision.harness, body.plan)) {
+      price = body.plan === OTHER_PLAN ? null : await answered<"planPrice">(store.planPrice(orgId, decision.harness, body.plan));
+      if (price === null) throw badRequest("body.monthly_microusd: no seat on that plan has a price yet; send the monthly price");
     }
-    if (price === null && otherPlan) throw badRequest("body.monthly_microusd: no seat on that plan has a price yet; send the monthly price");
     const checked = checkSeatFields(
       {
         harness: decision.harness,
