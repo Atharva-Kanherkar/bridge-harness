@@ -137,27 +137,33 @@ Docs:
 
 ## A3: share dialog and permissions (#1459)
 
-- One artifact holds a team `editor` grant, an organization `viewer` grant and
+- [x] One artifact holds a team `editor` grant, an organization `viewer` grant and
   a public link at once; turning the link off leaves both grants unchanged.
-- Reopening Share on a second Mac shows the working public URL via
+- [x] Reopening Share on a second Mac shows the working public URL via
   `public_token_ciphertext`; D1 holds no plaintext token and no log line
-  contains one.
-- Highest role wins across overlapping grants; a nested child team's member
+  contains one. *Live on staging R2 with two Macs; audit rows checked for
+  tokens.*
+- [ ] Highest role wins across overlapping grants; a nested child team's member
   does not inherit a parent-team grant without direct membership.
-- Plain team-space members get `editor`, team admins `owner`.
-- An external email invite (only when `artifact_people_outside_org` is on)
+  *Resolution for readers lands with the A4 viewer; A3 writes the grants.*
+- [ ] Plain team-space members get `editor`, team admins `owner`.
+  *Same: team-space artifacts are not reachable from `notes/*` yet, so Mac
+  pages are personal.*
+- [x] An external email invite (only when `artifact_people_outside_org` is on)
   writes `artifact_email_invites` and **no** WorkOS invitation or membership;
   redemption refuses an unverified or different email.
-- Removing a team member bumps `persons.authz_epoch` in the same batch and the
+- [x] Removing a team member bumps `persons.authz_epoch` in the same batch and the
   next API request is refused.
-- Unknown or cross-organization `art_` ids get identical generic `404`s; a
+- [x] Unknown or cross-organization `art_` ids get identical generic `404`s; a
   same-organization non-grantee can hold one pending request.
-- Organization defaults keep public links and outside people off; disabled
+- [x] Organization defaults keep public links and outside people off; disabled
   options show their reason; the API refuses widening; turning public links
-  off bumps `policy_epoch` and enqueues `org:<orgId>`.
-- Every mutation writes one `audit_events` row in the same D1 batch with
+  off bumps `policy_epoch` and enqueues `org:<orgId>`. *The purge is logged
+  and skipped until A4 binds `PAGES_PURGE`.*
+- [x] Every mutation writes one `audit_events` row in the same D1 batch with
   before and after.
-- Widening access through an agent asks in every permission mode (with A6).
+- [ ] Widening access through an agent asks in every permission mode (with A6).
+  *A6.*
 
 ## A4: web viewer (#1460)
 
