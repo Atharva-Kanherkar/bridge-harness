@@ -266,9 +266,24 @@ fails when code writes one that is not here):
 
 ## Artifacts (shared pages)
 
-Contract only, from slice A0 of the artifacts epic: nothing reads or writes
-these yet. The design, decisions and role matrix are in
-[`docs/artifacts.md`](../docs/artifacts.md).
+Slices A1 (sync) and A2 (publish and versions) are live; sharing and the web
+viewer are not. The design, decisions, role matrix and every route are in
+[`docs/artifacts.md`](../docs/artifacts.md#cloud-routes-added-by-a1-and-a2).
+
+Page rooms sync Yjs updates per page and compact into R2 snapshots under
+`pages/<page_id>/`. Images are presigned R2 PUTs checked at `:commit`.
+Versions are canonical JSON bundles at
+`artifacts/<artifact_id>/versions/<sha256>.json`.
+
+Prerequisites per environment:
+
+- The R2 bucket `bridge-pages-<env>` (`PAGES_BUCKET`, named again in
+  `PAGES_BUCKET_NAME` for presigning). **Create `bridge-pages-production`
+  before the first production deploy**; staging's bucket exists.
+- `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` as secrets for
+  image upload. Unset, presign answers `503 assets_unavailable`: text still
+  syncs and publishes, images stay on the Mac that made them.
+- `PAGES_ORIGIN` names the public pages host that artifact URLs point at.
 
 `migrations/0002_artifacts.sql` adds the directory rows (`cloud_pages`,
 `artifacts`, `artifact_grants`, `artifact_email_invites`,
@@ -277,8 +292,7 @@ these yet. The design, decisions and role matrix are in
 revocation counters, `organizations.policy_epoch` and `persons.authz_epoch`.
 D1 never holds page content. `src/page-room.ts` (`PageRoom`, one per shared
 page) and `src/owner-catalog.ts` (`OwnerCatalog`, one change feed per owner)
-export their pinned `SCHEMA`; neither is bound or migrated until the sync
-slice adds them. `src/artifact-ids.ts` makes and checks the prefixed ids.
+export their pinned `SCHEMA` and are bound by the wrangler `v4` migration. `src/artifact-ids.ts` makes and checks the prefixed ids.
 
 ## Agent telemetry store
 

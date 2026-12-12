@@ -7,14 +7,10 @@ import type { Env } from "./env";
  * `idFromName(ownerId)`. Design in `docs/artifacts.md` (D2).
  *
  * A `PageRoom` bumps its page's head here, coalesced, after a write. A Mac
- * polls (or listens to) one feed per owner and wakes a room only when that
- * page's head actually moved, so 500 idle pages cost zero room requests.
- * It is separate from `OwnerStore` on purpose: that object's schema is pinned
- * and stays untouched.
- *
- * Contract only for now: the class makes its tables and does nothing else.
- * A1 adds the `OWNER_CATALOG` binding and the wrangler migration with the
- * behavior.
+ * polls one feed per owner and wakes a room only when that page's head
+ * actually moved, so 500 idle pages cost zero room requests. It is separate
+ * from `OwnerStore` on purpose: that object's schema is pinned and stays
+ * untouched.
  */
 
 /**
@@ -38,9 +34,89 @@ export const SCHEMA = [
   )`,
 ];
 
+export type PageHead = {
+  page_id: string;
+  head_seq: number;
+  head_hlc: string;
+  head_at: string;
+  feed_seq: number;
+};
+
+export interface Changes {
+  changes: PageHead[];
+  /** The highest `feed_seq` returned, or `after` when there was nothing new. */
+  feed_seq: number;
+  has_more: boolean;
+  /**
+   * The feed's newest sequence. Below a reader's `after` only if the feed was
+   * reset, and then the reader starts again from 0.
+   */
+  latest_feed_seq: number;
+}
+
+export const MAX_CHANGES_LIMIT = 200;
+
 export class OwnerCatalog extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     for (const statement of SCHEMA) this.ctx.storage.sql.exec(statement);
+  }
+
+  private feedSeq(): number {
+    const row = this.ctx.storage.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'feed_seq'").toArray()[0];
+    return row ? Number(row.value) : 0;
+  }
+
+  /**
+   * Record that `pageId` reached `headSeq`. A head that did not move forward
+   * changes nothing, so a retried or reordered bump never rewinds the feed.
+   * Answers whether the feed moved.
+   */
+  bump(pageId: string, headSeq: number, headHlc: string, headAt: string): boolean {
+    return this.ctx.storage.transactionSync(() => {
+      const current = this.ctx.storage.sql
+        .exec<{ head_seq: number }>("SELECT head_seq FROM page_heads WHERE page_id = ?", pageId)
+        .toArray()[0];
+      if (current && current.head_seq >= headSeq) return false;
+      const next = this.feedSeq() + 1;
+      this.ctx.storage.sql.exec(
+        "INSERT INTO meta (key, value) VALUES ('feed_seq', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        String(next),
+      );
+      this.ctx.storage.sql.exec(
+        `INSERT INTO page_heads (page_id, head_seq, head_hlc, head_at, feed_seq)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (page_id) DO UPDATE SET
+           head_seq = excluded.head_seq, head_hlc = excluded.head_hlc,
+           head_at = excluded.head_at, feed_seq = excluded.feed_seq`,
+        pageId,
+        headSeq,
+        headHlc,
+        headAt,
+        next,
+      );
+      return true;
+    });
+  }
+
+  /** Page heads that moved after `after`, oldest change first. */
+  changes(after: number, limit: number): Changes {
+    const capped = Math.max(1, Math.min(limit, MAX_CHANGES_LIMIT));
+    const rows = this.ctx.storage.sql
+      .exec<PageHead>(
+        `SELECT page_id, head_seq, head_hlc, head_at, feed_seq FROM page_heads
+         WHERE feed_seq > ? AND deleted_at IS NULL ORDER BY feed_seq LIMIT ?`,
+        after,
+        capped + 1,
+      )
+      .toArray();
+    const page = rows.slice(0, capped);
+    const last = page.at(-1);
+    return {
+      changes: page,
+      feed_seq: last ? last.feed_seq : after,
+      has_more: rows.length > capped,
+      latest_feed_seq: this.feedSeq(),
+    };
   }
 }

@@ -1,3 +1,18 @@
+import {
+  deleteArtifactHandler,
+  deleteVersionHandler,
+  ensureArtifactHandler,
+  getArtifactHandler,
+  getVersionHandler,
+  pageArtifactHandler,
+  listVersionsHandler,
+  nameVersionHandler,
+  patchArtifactHandler,
+  putVersionHandler,
+  setCurrentHandler,
+  unpublishArtifactHandler,
+} from "./artifacts";
+import { commitAssetHandler, getAssetHandler, presignAssetHandler } from "./assets-presign";
 import { auditExportHandler, auditListHandler } from "./audit";
 import type { Caller } from "./auth";
 import {
@@ -55,6 +70,7 @@ import {
 } from "./orgs";
 import type { Env } from "./env";
 import type { ChangeResult, Page } from "./owner-store";
+import { pageChangesHandler, pageStateHandler, pullUpdatesHandler, pushUpdatesHandler } from "./pages";
 import { policyRefusal } from "./policy";
 import {
   changeSeatHandler,
@@ -638,6 +654,140 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/companions/events",
     device: "any",
     handle: postEvents,
+  },
+  // Notes sync (A1) and published artifacts (A2): docs/artifacts.md.
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/updates:push$/,
+    name: "/v1/pages/:page_id/updates:push",
+    device: "registered",
+    handle: pushUpdatesHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/updates$/,
+    name: "/v1/pages/:page_id/updates",
+    device: "registered",
+    handle: pullUpdatesHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/state\/([^/]+)$/,
+    name: "/v1/pages/:page_id/state/:sha256",
+    device: "registered",
+    handle: pageStateHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/owners\/([^/]+)\/pages\/changes$/,
+    name: "/v1/owners/:owner_id/pages/changes",
+    device: "registered",
+    handle: pageChangesHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/assets:presign$/,
+    name: "/v1/pages/:page_id/assets:presign",
+    device: "registered",
+    handle: presignAssetHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/assets:commit$/,
+    name: "/v1/pages/:page_id/assets:commit",
+    device: "registered",
+    handle: commitAssetHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/assets\/([^/]+)$/,
+    name: "/v1/pages/:page_id/assets/:sha256",
+    device: "registered",
+    handle: getAssetHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/artifact$/,
+    name: "/v1/pages/:page_id/artifact",
+    device: "registered",
+    handle: ensureArtifactHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/artifact$/,
+    name: "/v1/pages/:page_id/artifact",
+    device: "registered",
+    handle: pageArtifactHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/artifacts\/([^/]+)$/,
+    name: "/v1/artifacts/:artifact_id",
+    device: "registered",
+    handle: getArtifactHandler,
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/v1\/artifacts\/([^/]+)$/,
+    name: "/v1/artifacts/:artifact_id",
+    device: "registered",
+    handle: patchArtifactHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/artifacts\/([^/]+)$/,
+    name: "/v1/artifacts/:artifact_id",
+    device: "registered",
+    handle: deleteArtifactHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/artifacts\/([^/]+)\/unpublish$/,
+    name: "/v1/artifacts/:artifact_id/unpublish",
+    device: "registered",
+    handle: unpublishArtifactHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/artifacts\/([^/]+)\/current$/,
+    name: "/v1/artifacts/:artifact_id/current",
+    device: "registered",
+    handle: setCurrentHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/artifacts\/([^/]+)\/versions$/,
+    name: "/v1/artifacts/:artifact_id/versions",
+    device: "registered",
+    handle: listVersionsHandler,
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/artifacts\/([^/]+)\/versions\/([^/]+)$/,
+    name: "/v1/artifacts/:artifact_id/versions/:hash",
+    device: "registered",
+    handle: putVersionHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/artifacts\/([^/]+)\/versions\/([^/]+)$/,
+    name: "/v1/artifacts/:artifact_id/versions/:hash",
+    device: "registered",
+    handle: getVersionHandler,
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/v1\/artifacts\/([^/]+)\/versions\/([^/]+)$/,
+    name: "/v1/artifacts/:artifact_id/versions/:hash",
+    device: "registered",
+    handle: nameVersionHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/artifacts\/([^/]+)\/versions\/([^/]+)$/,
+    name: "/v1/artifacts/:artifact_id/versions/:hash",
+    device: "registered",
+    handle: deleteVersionHandler,
   },
   { method: "POST", pattern: /^\/v1\/companion\/pair$/, name: "/v1/companion/pair", public: true, handle: pairPhone },
   { method: "GET", pattern: /^\/v1\/companion$/, name: "/v1/companion", public: true, handle: getPhone },

@@ -70,54 +70,70 @@ Cloud:
 Docs:
 
 - [x] `docs/artifacts.md` records D1 to D12, with D4, D6, D7 and D8 marked as
-  proposed defaults awaiting confirmation before A1 merges.
+  proposed defaults awaiting confirmation before A1 merges (confirmed in A1).
 - [x] `docs/notes-storage.md` specifies `notes.db` v7.
 
 ## A1: sync transport (#1457)
 
-- Same person, two Macs: an edit on Mac A appears on Mac B within 5 s while
+- [ ] Same person, two Macs: an edit on Mac A appears on Mac B within 5 s while
   Notes is focused; concurrent offline edits converge with zero lost
-  characters.
-- A team space made on Mac A syncs its pages to a second member's Mac, and both
-  edit through the UI.
-- Idle spaces with 500 synced pages generate **zero** `PageRoom` requests
+  characters. *Convergence holds (`two_installs_converge`, and live on two
+  daemons against staging R2); the background poll is 15 s, so the 5 s
+  focused bound waits for a focused fast poll.*
+- [ ] A team space made on Mac A syncs its pages to a second member's Mac, and both
+  edit through the UI. *Team and org spaces are bound (`targets`); the live
+  run covered one person on two Macs only.*
+- [x] Idle spaces with 500 synced pages generate **zero** `PageRoom` requests
   while polling when no page was edited (counter test on the binding).
-- A push to a `page_id` registered to another owner answers `404` and writes
+- [x] A push to a `page_id` registered to another owner answers `404` and writes
   nothing to `PageRoom`.
-- A pre-v6 fixture with `workspaceId` and `sessionIds` in raw historical
+- [x] A pre-v6 fixture with `workspaceId` and `sessionIds` in raw historical
   `page_updates` uploads a scrubbed baseline whose bytes contain neither
   string; a synced `actor` has no local session id.
-- PNG, JPEG, GIF, WebP and sanitized SVG render on the second Mac; wrong bytes
+- [x] PNG, JPEG, GIF, WebP and sanitized SVG render on the second Mac; wrong bytes
   for a declared `Content-Type`, or an SVG with `<script>`, are refused at
-  `:commit` and the R2 object is deleted.
-- A room fed 10,000 small updates compacts into one R2 snapshot plus a tail
+  `:commit` and the R2 object is deleted. *Live against staging R2: all five
+  types arrive byte for byte on the second install; text declared as PNG
+  answers `422 asset_type_mismatch` and an SVG with a script
+  `422 asset_svg_refused`, and neither object is left in the bucket.*
+- [x] An image that misses a pass (its page arrived first, or Cloud refused
+  the upload) follows later with no edit; a refused Cloud is asked once per
+  pass (`images_that_missed_a_pass_follow_without_an_edit`).
+- [x] A room fed 10,000 small updates compacts into one R2 snapshot plus a tail
   under 500 rows; a corrupt update stops retrying after 5 failures and clears
-  its alarm.
-- An organization that excludes `notes` from `collections_allowed` shows the
+  its alarm. *Also live: 520 pushes into staging R2 left one snapshot whose
+  hash matched and a 270-row tail.*
+- [x] An organization that excludes `notes` from `collections_allowed` shows the
   toggle off, disabled, with the policy reason.
-- After compaction and the last request, `getAlarm() === null`.
-- The wrangler `v4` migration adds `PageRoom` and `OwnerCatalog` with their
+- [x] After compaction and the last request, `getAlarm() === null`.
+- [x] The wrangler `v4` migration adds `PageRoom` and `OwnerCatalog` with their
   bindings, and both classes still hash to their A0 pins (or the pins move in
   the same PR with an additive-only diff).
+- [x] A Yjs (JavaScript) update and a yrs (Rust) update read each other.
 
 ## A2: publish and versions (#1458)
 
-- A page with text, an Excalidraw drawing holding a pasted image, a `diagram`
+- [ ] A page with text, an Excalidraw drawing holding a pasted image, a `diagram`
   fence, a Mermaid fence, math, a filtered database view, an unshared
   `bridge://p/<id>` link and two inline images gives the **same SHA-256** on two
-  publishes at least 2 s apart, and on every platform.
-- Hidden database columns, filtered-out rows, `workspaceId`, `sessionIds` and
+  publishes at least 2 s apart, and on every platform. *Same hash across a
+  1.1 s gap in `deterministic` and live across republish; the cross-platform
+  half needs A14's Linux run.*
+- [x] Hidden database columns, filtered-out rows, `workspaceId`, `sessionIds` and
   unshared internal page ids are absent from the uploaded bundle.
-- With share latest on, 10 minutes of typing produce at most 10 versions,
+- [ ] With share latest on, 10 minutes of typing produce at most 10 versions,
   matching the page 30 to 35 s after typing stops; a lagging Mac with an older
   `baseRoomSeq` gets `skipped_stale` and cannot roll `current_version` back.
-- Pinning holds the link while edits continue; pruning never deletes the
+  *`skipped_stale` and the forward-only pointer are tested; the share latest
+  toggle is A3's.*
+- [x] Pinning holds the link while edits continue; pruning never deletes the
   current, pinned or a named version.
-- Restore updates the live page (attributed Yjs history) and `current_version`.
-- Deleting a historical version removes it from the list, decrements
+- [x] Restore updates the live page (attributed Yjs history) and `current_version`.
+- [x] Deleting a historical version removes it from the list, decrements
   `artifact_assets`, queues `r2_gc_queue`, enqueues the `a:<artifact_id>`
-  purge, and writes `artifact.version_delete`.
-- An agent publishes headlessly through `bridged` with no window open.
+  purge, and writes `artifact.version_delete`. *The purge is logged and
+  skipped until A4 binds `PAGES_PURGE`.*
+- [x] An agent publishes headlessly through `bridged` with no window open.
 
 ## A3: share dialog and permissions (#1459)
 

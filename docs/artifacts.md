@@ -6,8 +6,10 @@ every slice of epic #1455 builds against. Slice A0 (#1456) wrote it, together
 with the wire types, the D1 migration, the Durable Object schemas and the test
 contract in [`testing/feat-artifacts.md`](../testing/feat-artifacts.md).
 
-Status: **contract only.** Every `artifacts/*` method answers the typed error
-`artifact_not_available` (code 3100). Nothing syncs, publishes or renders yet.
+Status: **sync, publish and versions shipped** (A1 #1457, A2 #1458). Pages and
+their images sync through Bridge Cloud, and a page can be published, named,
+restored and unpublished from its page header. Sharing, the web viewer and the
+remaining slices still answer `artifact_not_available` (code 3100).
 
 ## The shape in one picture
 
@@ -62,9 +64,8 @@ flowchart LR
 
 ## Decisions
 
-D4, D6, D7 and D8 are **proposed defaults**. They are recorded here so A0 can
-lock types around them, and they must be confirmed or changed by the epic owner
-before A1 merges. Changing one after A1 means a migration or a protocol minor.
+D4, D6, D7 and D8 were proposed by A0 and **confirmed by the epic owner** before
+A1 merged. Changing one now means a migration or a protocol minor.
 
 ### D1. One noun
 
@@ -118,7 +119,7 @@ parity test compares both on golden fixtures.
   `truncated: true`.
 - No HTML is rendered on a server or on the Mac.
 
-### D4. Links and domains (proposed default)
+### D4. Links and domains (confirmed)
 
 | Link | Form | Rule |
 | --- | --- | --- |
@@ -171,14 +172,14 @@ Organization policy defaults (A3 adds the keys): `artifacts = 'on'`,
 `artifact_agent_comments = 'owner_approve'`. A personal owner with no
 organization may use every audience.
 
-### D6. Web viewers read published snapshots (proposed default)
+### D6. Web viewers read published snapshots (confirmed)
 
 Web viewers always read frozen version bundles. Live editing runs for editors
 in Bridge (A7) and later in the browser (A13). Viewers and public readers get
 `current_version` only, unless the owner sets `allow_viewer_history = 1`
 (default `0`).
 
-### D7. Cloud can read content; boundaries are scrubbed (proposed default)
+### D7. Cloud can read content; boundaries are scrubbed (confirmed)
 
 End-to-end encryption is out of scope. Cloudflare encrypts D1, Durable Object
 storage and R2 at rest, and `public_token_ciphertext` is envelope encrypted.
@@ -192,7 +193,7 @@ Before anything crosses to Cloud, Bridge:
 - strips `harness`, `account` and `cwd` from a published personal app manifest
   (`bridge-core/src/apps/personal.rs::Manifest`).
 
-### D8. Agents, concurrency and remote comments (proposed default)
+### D8. Agents, concurrency and remote comments (confirmed)
 
 - Republishing to the same effective access set does not ask, unless policy
   sets `artifact_agent_publish` to `always_ask` or `off`.
@@ -340,7 +341,9 @@ Every timestamp is UTC ISO-8601 with milliseconds (`toISOString()`), like
 ## The wire contract (protocol 1.97)
 
 All fourteen methods live in the `artifacts` domain. Until their slice lands,
-each one answers `artifact_not_available`.
+each one answers `artifact_not_available`. Since A2, `list_artifacts` answers
+the `page` filter (the page's own artifact, or an empty list); the other
+filters land in A5.
 
 | Method | Params | Result | Lands in |
 | --- | --- | --- | --- |
@@ -386,8 +389,23 @@ JSON-RPC error's `data` (`ArtifactErrorDetail`, tagged by `kind`):
 
 ## Local `notes.db` v7
 
-Specified in [`notes-storage.md`](notes-storage.md#schema-v7-shared-pages-specification);
-the migration runs in A1.
+Specified in [`notes-storage.md`](notes-storage.md#schema-v7-shared-pages);
+the migration shipped in A1.
+
+## Cloud routes added by A1 and A2
+
+| Route | Purpose |
+| --- | --- |
+| `POST /v1/pages/:page_id/updates:push` | Push Yjs updates (at most 50 and 3 MiB per request); answers each update's room `seq`. A page registered to another owner answers `404` |
+| `GET /v1/pages/:page_id/updates?after=` | Pull updates, or the compacted snapshot's hash plus its tail |
+| `GET /v1/pages/:page_id/state/:sha256` | The compacted snapshot bytes |
+| `GET /v1/owners/:owner_id/pages/changes?after=` | The owner's page change feed (`reset` when the cursor fell off) |
+| `POST /v1/pages/:page_id/assets:presign`, `assets:commit` | Presigned R2 PUT for an image, then a content check that deletes wrong bytes |
+| `GET /v1/pages/:page_id/assets/:sha256` | Image bytes by full SHA-256 or its 16-hex prefix (the name a page's markdown carries). `x-bridge-sha256` names the full hash; a prefix clash answers `409 asset_ambiguous` |
+| `POST`, `GET /v1/pages/:page_id/artifact` | Create the page's artifact, or find its live one (`404` when none) |
+| `GET`, `PATCH`, `DELETE /v1/artifacts/:artifact_id`, `POST .../unpublish` | Read, rename, delete, unpublish |
+| `GET /v1/artifacts/:artifact_id/versions`, `PUT`, `GET`, `PATCH`, `DELETE .../versions/:hash` | List, upload a canonical bundle, read, name, delete a version |
+| `POST /v1/artifacts/:artifact_id/current` | Move the current pointer: `manual` by compare-and-swap, `auto` forward only by `base_room_seq`, `restore` |
 
 ## Secrets, bindings and Cloudflare prerequisites
 

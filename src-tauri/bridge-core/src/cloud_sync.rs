@@ -13,6 +13,7 @@
 //! never pushed, and dropped when the cloud stops listing that owner;
 //! `effective` resolves them with the person's own.
 
+pub(crate) mod artifacts;
 pub(crate) mod client;
 pub mod collection;
 mod config;
@@ -20,6 +21,7 @@ mod devices;
 pub mod effective;
 pub(crate) mod engine;
 pub(crate) mod memory;
+pub(crate) mod notes;
 pub(crate) mod orgs;
 pub(crate) mod policy;
 pub(crate) mod settings;

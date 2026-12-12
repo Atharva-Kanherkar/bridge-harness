@@ -698,7 +698,7 @@ fn deleting_cloud_data_leaves_local_settings_and_taste_rules_untouched() {
 #[test]
 fn both_hosts_sync_settings_and_taste_rules_and_start_with_them_off() {
     let names: Vec<&str> = worker::builtin_collections().iter().map(|collection| collection.name()).collect();
-    assert_eq!(names, ["memory", "settings", "taste_rule", "workflow"]);
+    assert_eq!(names, ["memory", "notes", "settings", "taste_rule", "workflow"]);
     let mac = Mac::new("ana", "tok_a");
     store::set_enabled(&mac.db(), "ana", "settings", false).unwrap();
     store::set_enabled(&mac.db(), "ana", "taste_rule", false).unwrap();
@@ -712,6 +712,7 @@ fn both_hosts_sync_settings_and_taste_rules_and_start_with_them_off() {
         listed,
         [
             ("memory".to_owned(), false),
+            ("notes".to_owned(), false),
             ("settings".to_owned(), false),
             ("taste_rule".to_owned(), false),
             ("workflow".to_owned(), false),
