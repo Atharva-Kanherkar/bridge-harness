@@ -94,6 +94,8 @@ import {
   telemetrySessionsHandler,
   telemetrySessionTextHandler,
   telemetryTeamsHandler,
+  telemetryTeamUsageDetailHandler,
+  telemetryTeamUsageHandler,
 } from "./telemetry-read";
 import { workosWebhook } from "./webhooks";
 import { badRequest, HttpError, json, notFound } from "./http";
@@ -516,6 +518,20 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/telemetry/teams",
     device: "registered",
     handle: telemetryTeamsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/team-usage$/,
+    name: "/v1/organizations/:org_id/telemetry/team-usage",
+    device: "registered",
+    handle: telemetryTeamUsageHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/team-usage\/([^/]+)$/,
+    name: "/v1/organizations/:org_id/telemetry/team-usage/:team_id",
+    device: "registered",
+    handle: telemetryTeamUsageDetailHandler,
   },
   {
     method: "GET",
