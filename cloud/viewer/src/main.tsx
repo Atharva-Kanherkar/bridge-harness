@@ -1,3 +1,8 @@
+// First: Excalidraw builds its font faces when its chunk loads, which can come
+// before drawingCanvas's own import of this module runs, and the FontFace
+// shim in here has to be in place by then.
+// oxlint-disable-next-line import/no-unassigned-import
+import "./drawingAssets";
 import { createRoot } from "react-dom/client";
 import { followSystemTheme } from "../../admin/src/theme";
 import { App } from "./App";
