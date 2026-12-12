@@ -129,6 +129,13 @@ fn rfc3339(ms: i64) -> String {
     Utc.timestamp_millis_opt(ms).single().map(|at| at.to_rfc3339()).unwrap_or_default()
 }
 
+/// What the listener binds: the private and Tailscale addresses an offer
+/// names. Never every interface, so a public network the Mac joins cannot
+/// reach it.
+pub fn listen_addresses() -> Vec<IpAddr> {
+    endpoints::listen_addresses().into_iter().map(IpAddr::V4).collect()
+}
+
 pub fn settings(core: &BridgeCore) -> Result<PhoneLinkSettings, BridgeError> {
     settings::load(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
 }

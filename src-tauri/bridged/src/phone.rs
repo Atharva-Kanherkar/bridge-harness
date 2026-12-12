@@ -104,10 +104,29 @@ const IDLE_POLL: Duration = Duration::from_millis(200);
 /// failed bind is retried this often.
 const RECHECK: Duration = Duration::from_secs(5);
 
-/// Run until the daemon shuts down: keep a listener bound on `ip` exactly
-/// while the setting says so, and serve phones from it.
-pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: EventHub, ip: IpAddr) {
-    let mut bound: Option<(u16, TcpListener)> = None;
+/// The addresses to listen on, read again every recheck.
+pub(crate) type Addresses = Arc<dyn Fn() -> Vec<IpAddr> + Send + Sync>;
+
+/// What a pairing offer names: this Mac's private and Tailscale addresses.
+/// Never `0.0.0.0`, so a hotel or other public network the Mac joins cannot
+/// reach the throttle or the sign-in cap.
+pub(crate) fn advertised() -> Addresses {
+    Arc::new(phone_link::listen_addresses)
+}
+
+/// The listener while it runs: one socket per address, all on one port.
+struct Bound {
+    /// The port the setting asked for when this was bound.
+    asked: u16,
+    port: u16,
+    sockets: Vec<(IpAddr, TcpListener)>,
+}
+
+/// Run until the daemon shuts down: keep the listener bound on `addresses`
+/// exactly while the setting says so, follow the addresses as the network
+/// changes, and serve phones from it.
+pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: EventHub, addresses: Addresses) {
+    let mut bound: Option<Bound> = None;
     let signing_in = Arc::new(AtomicUsize::new(0));
     let mut recheck_at = Instant::now();
     let mut changed = true;
@@ -127,38 +146,79 @@ pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: 
                         core.phone_link.report(None, None);
                     }
                 }
-                Some(port) if bound.as_ref().is_none_or(|(asked, _)| *asked != port) => {
-                    bound = None;
-                    match bind(&core, ip, port) {
-                        Ok((asked, listener)) => {
-                            core.phone_link.report(listener.local_addr().ok().map(|addr| addr.port()), None);
-                            bound = Some((asked, listener));
-                        }
-                        Err(error) => core.phone_link.report(None, Some(error)),
-                    }
+                Some(port) => {
+                    let report = follow(&core, &mut bound, port, addresses());
+                    core.phone_link.report(report.as_ref().ok().copied(), report.err());
                 }
-                Some(_) => {}
             }
         }
         changed = match &bound {
-            Some((_, listener)) => {
-                accept_ready(&core, &state, &events, &signing_in, listener);
+            Some(listening) if !listening.sockets.is_empty() => {
+                for (_, listener) in &listening.sockets {
+                    accept_ready(&core, &state, &events, &signing_in, listener);
+                }
                 core.phone_link.wait_for_change(ACCEPT_POLL)
             }
-            None => core.phone_link.wait_for_change(IDLE_POLL),
+            _ => core.phone_link.wait_for_change(IDLE_POLL),
         };
     }
     core.phone_link.report(None, None);
 }
 
-/// Bind `port`, and answer the port the setting now asks for with the
-/// listener. A busy port moves only while no phone is paired: a paired phone
-/// knows the Mac by its port, so moving would lose it without a word.
-fn bind(core: &BridgeCore, ip: IpAddr, port: u16) -> Result<(u16, TcpListener), String> {
+/// Bring `bound` in line with the setting's `port` and the Mac's current
+/// `addresses`. A new address joins on the port already in use and a gone
+/// one is dropped, so phones keep the port they paired with. `Ok` is the
+/// port listening.
+fn follow(core: &BridgeCore, bound: &mut Option<Bound>, port: u16, addresses: Vec<IpAddr>) -> Result<u16, String> {
+    if addresses.is_empty() {
+        *bound = None;
+        return Err("This Mac has no address a phone on your network can reach. Connect to Wi-Fi or Tailscale.".into());
+    }
+    match bound {
+        Some(listening) if listening.asked == port && !listening.sockets.is_empty() => {
+            listening.sockets.retain(|(address, _)| addresses.contains(address));
+            for address in addresses {
+                if !listening.sockets.iter().any(|(bound, _)| *bound == address) {
+                    // One that will not bind now is tried again next recheck.
+                    if let Ok(listener) = listen(address, listening.port) {
+                        listening.sockets.push((address, listener));
+                    }
+                }
+            }
+            if listening.sockets.is_empty() {
+                *bound = None;
+                return Err(format!("Bridge could not listen for phones on port {port}."));
+            }
+            Ok(listening.port)
+        }
+        _ => {
+            *bound = None;
+            let fresh = bind(core, &addresses, port)?;
+            let listening = fresh.port;
+            *bound = Some(fresh);
+            Ok(listening)
+        }
+    }
+}
+
+fn listen(address: IpAddr, port: u16) -> std::io::Result<TcpListener> {
+    let listener = TcpListener::bind((address, port))?;
+    listener.set_nonblocking(true)?;
+    Ok(listener)
+}
+
+/// Bind `port` on the first address, then the rest on the port it got. A
+/// busy port moves only while no phone is paired: a paired phone knows the
+/// Mac by its port, so moving would lose it without a word.
+fn bind(core: &BridgeCore, addresses: &[IpAddr], port: u16) -> Result<Bound, String> {
     // A key file that is wrong keeps the listener off rather than letting
     // phones in under a key nobody paired with.
     phone_link::host_key(core).map_err(|error| error.to_string())?;
-    let (asked, listener) = match TcpListener::bind((ip, port)) {
+    let Some((first, rest)) = addresses.split_first() else {
+        return Err("This Mac has no address a phone on your network can reach.".into());
+    };
+    let could_not = |error: std::io::Error| format!("Bridge could not listen for phones: {error}");
+    let (asked, listener) = match listen(*first, port) {
         Ok(listener) => (port, listener),
         Err(error) if error.kind() == ErrorKind::AddrInUse && port != 0 => {
             if phone_link::has_paired_phones(core).unwrap_or(true) {
@@ -167,9 +227,8 @@ fn bind(core: &BridgeCore, ip: IpAddr, port: u16) -> Result<(u16, TcpListener), 
                      Quit that app, or reset pairing to move to a free port."
                 ));
             }
-            let listener =
-                TcpListener::bind((ip, 0)).map_err(|error| format!("Bridge could not listen for phones: {error}"))?;
-            let moved = listener.local_addr().map_err(|error| format!("Bridge could not listen for phones: {error}"))?.port();
+            let listener = listen(*first, 0).map_err(could_not)?;
+            let moved = listener.local_addr().map_err(could_not)?.port();
             // Saved, so the next start binds the same port and phones paired
             // from now on keep finding it. Not saved: stay on this one
             // anyway, rather than moving again every recheck.
@@ -178,8 +237,15 @@ fn bind(core: &BridgeCore, ip: IpAddr, port: u16) -> Result<(u16, TcpListener), 
         }
         Err(error) => return Err(format!("Bridge could not listen for phones on port {port}: {error}")),
     };
-    listener.set_nonblocking(true).map_err(|error| format!("Bridge could not listen for phones: {error}"))?;
-    Ok((asked, listener))
+    let actual = listener.local_addr().map_err(could_not)?.port();
+    let mut sockets = vec![(*first, listener)];
+    for address in rest {
+        // One that will not bind now is tried again next recheck.
+        if let Ok(listener) = listen(*address, actual) {
+            sockets.push((*address, listener));
+        }
+    }
+    Ok(Bound { asked, port: actual, sockets })
 }
 
 fn accept_ready(

@@ -10,16 +10,23 @@ pub(crate) const MAX_ENDPOINTS: usize = 8;
 
 /// `ws://` addresses for `port`, the likeliest to answer first.
 pub(crate) fn endpoints(port: u16) -> Vec<String> {
-    let mut addresses = interface_addresses();
-    addresses.sort_by_key(|address| (rank(*address), *address));
-    addresses.dedup();
     let mut endpoints: Vec<String> =
-        addresses.into_iter().filter(|address| rank(*address) < 3).map(|address| format!("ws://{address}:{port}")).collect();
+        listen_addresses().into_iter().map(|address| format!("ws://{address}:{port}")).collect();
     if let Some(name) = bonjour_name() {
         endpoints.push(format!("ws://{name}:{port}"));
     }
     endpoints.truncate(MAX_ENDPOINTS);
     endpoints
+}
+
+/// This Mac's private and Tailscale addresses, the likeliest to answer
+/// first: what an offer names, and so all the listener binds. The `.local`
+/// name resolves to one of them.
+pub(crate) fn listen_addresses() -> Vec<Ipv4Addr> {
+    let mut addresses: Vec<Ipv4Addr> = interface_addresses().into_iter().filter(|address| rank(*address) < 3).collect();
+    addresses.sort_by_key(|address| (rank(*address), *address));
+    addresses.dedup();
+    addresses
 }
 
 /// 0 home and office ranges, 1 the 172.16/12 range Docker also uses, 2
@@ -96,6 +103,16 @@ mod tests {
             ("172.32.0.1", 3),
         ] {
             assert_eq!(rank(address.parse().unwrap()), expected, "{address}");
+        }
+    }
+
+    #[test]
+    fn the_listener_binds_only_what_an_offer_names() {
+        let addresses = listen_addresses();
+        assert!(addresses.iter().all(|address| rank(*address) < 3), "{addresses:?}");
+        let offered = endpoints(4319);
+        for address in addresses.iter().take(MAX_ENDPOINTS) {
+            assert!(offered.contains(&format!("ws://{address}:4319")), "{address} bound but not offered");
         }
     }
 

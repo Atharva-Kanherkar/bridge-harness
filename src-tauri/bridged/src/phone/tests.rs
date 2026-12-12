@@ -27,6 +27,10 @@ impl Drop for Mac {
 }
 
 fn mac(handshake_timeout: Duration) -> Mac {
+    mac_on(handshake_timeout, Arc::new(|| vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]))
+}
+
+fn mac_on(handshake_timeout: Duration, addresses: Addresses) -> Mac {
     let dir = tempfile::tempdir().unwrap();
     let core = Arc::new(
         BridgeCore::boot(bridge_core::BootConfig {
@@ -42,7 +46,7 @@ fn mac(handshake_timeout: Duration) -> Mac {
     phone_link::save_settings(&core, &PhoneLinkSettings { enabled: true, port: 0 }).unwrap();
     let supervisor = {
         let (core, state) = (core.clone(), state.clone());
-        std::thread::spawn(move || supervise(core, state, events, IpAddr::V4(Ipv4Addr::LOCALHOST)))
+        std::thread::spawn(move || supervise(core, state, events, addresses))
     };
     let mac = Mac { _dir: dir, core, state, supervisor: Some(supervisor) };
     wait_until(|| mac.port().is_some());
@@ -259,6 +263,35 @@ fn a_busy_port_moves_only_while_no_phone_is_paired() {
     // Freed, it is taken on the next recheck.
     drop(blocker);
     wait_until_within(RECHECK * 2, || mac.port() == Some(busy));
+}
+
+#[test]
+fn the_listener_follows_the_macs_addresses_on_one_port() {
+    let v4 = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let v6 = IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
+    let current = Arc::new(Mutex::new(vec![v4]));
+    let source = current.clone();
+    let mac = mac_on(Duration::from_secs(5), Arc::new(move || source.lock().unwrap().clone()));
+    let port = mac.port().unwrap();
+    let answers = |address: IpAddr| TcpStream::connect((address, port)).is_ok();
+    assert!(answers(v4));
+    assert!(!answers(v6), "an address the Mac does not offer is not bound");
+
+    // A new network joins on the same port, so paired phones keep finding it.
+    *current.lock().unwrap() = vec![v4, v6];
+    wait_until_within(RECHECK * 2, || answers(v6));
+    assert_eq!(mac.port(), Some(port));
+
+    // Gone from the Mac, gone from the listener.
+    *current.lock().unwrap() = vec![v6];
+    wait_until_within(RECHECK * 2, || !answers(v4));
+    assert!(answers(v6));
+
+    // No network a phone could use: nothing listens, and the status says why.
+    *current.lock().unwrap() = vec![];
+    wait_until_within(RECHECK * 2, || mac.port().is_none());
+    let error = phone_link::status(&mac.core).unwrap().last_error.unwrap();
+    assert!(error.contains("Connect to Wi-Fi or Tailscale"), "{error}");
 }
 
 #[test]

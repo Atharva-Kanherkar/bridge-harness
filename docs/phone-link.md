@@ -200,7 +200,11 @@ update.
 `bridged` serves phones on the local network while the person has
 Settings > iPhone > Control from your iPhone turned on. It is off by default.
 
-- **Where.** `0.0.0.0:4319`. When 4319 is taken and no phone is paired, any
+- **Where.** Port 4319 on each address a pairing offer names (private IPv4
+  and Tailscale), never `0.0.0.0`, so a public network the Mac joins cannot
+  reach the listener. The addresses are read again every 5 seconds: a new
+  network joins on the same port and a gone one is dropped. When 4319 is
+  taken and no phone is paired, any
   free port, saved so it stays put. With phones paired it waits for 4319
   (they know only that port) and says so in Settings. The pairing
   offer lists this Mac's private IPv4 addresses, its Tailscale address

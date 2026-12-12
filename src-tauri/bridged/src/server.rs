@@ -54,7 +54,7 @@ pub fn serve_with_remote(
                 daemon.core.clone(),
                 daemon.state.clone(),
                 daemon.events.clone(),
-                std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+                crate::phone::advertised(),
             )
         });
         let remote_loop = remote.map(|remote| {
