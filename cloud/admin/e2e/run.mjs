@@ -365,6 +365,7 @@ const SCREENS = [
   ['people', 'People'],
   ['members', 'Members'],
   ['seats', 'Seats'],
+  ['sessions', 'Sessions'],
   ['sign-in', 'Sign-in and directory'],
   ['policy', 'Policy'],
   ['rules', 'Rules'],
@@ -1201,6 +1202,215 @@ async function main() {
         }, `/${orgId}/seats`);
         await page.waitForURL(`${CONSOLE}/${orgId}/overview`);
         check(seatReads.length === 0, `a team admin never reads seats (${seatReads.join(', ')})`);
+        await context.close();
+      }
+    }
+
+    // Sessions (#1432): the explorer, one session's timeline, audited text and search, a team admin
+    // without content rights, a 2,100-event session, and what Usage leaves out.
+    {
+      const shot = async (page, name, fullPage = true) => {
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(OUT, name), fullPage });
+      };
+      const device = (person, id, key) => ({
+        token: fake.token(person.id),
+        device: id,
+        profile: b64url(JSON.stringify({ email: person.email, name: key })),
+      });
+      const cy = device(PEOPLE.cy, 'dev_e2e_cy_seed', 'Cy Young');
+      const bea = device({ id: 'user_e2e_bea', email: 'bea@acme.test' }, 'dev_e2e_quiet', 'Bea Quinn');
+      const lee = device({ id: 'user_e2e_lee', email: 'lee@acme.test' }, 'dev_e2e_late', 'Lee Park');
+      const status = async (path, who) =>
+        (await fetch(`${API}${path}`, { headers: { authorization: `Bearer ${who.token}`, 'x-bridge-device': who.device } })).status;
+      const ingest = async (who, events) => {
+        for (let from = 0; from < events.length; from += 500) {
+          await apiCall('POST', '/v1/telemetry:ingest', who, { schema: 1, events: events.slice(from, from + 500) });
+        }
+      };
+      await apiCall('PATCH', `/v1/organizations/${orgId}/policy`, ada, { telemetry_level: 4 });
+      // The newest two sessions of the run, so they head the list.
+      const start = Date.now() - 60_000;
+      const iso = (ms) => new Date(start + ms).toISOString();
+      const base = { session_id: 'e2e_cy_billing', harness: 'claude', repo: 'acme/api', origin: 'bridge' };
+      const event = (kind, ms, extra = {}) => ({ event_id: crypto.randomUUID(), kind, at: iso(ms), ...base, ...extra });
+      await ingest(cy, [
+        event('session.started', 0),
+        event('prompt', 1000, { turn_id: 't1', text: 'Fix the flaky billing worker test and explain why it failed.' }),
+        event('tool.completed', 4000, { turn_id: 't1', tool: { name: 'Bash', kind: 'builtin', success: false, duration_ms: 2400, error_class: 'exit_code' } }),
+        event('tool.completed', 9000, { turn_id: 't1', tool: { name: 'search_issues', kind: 'mcp', mcp_server: 'linear', success: true, duration_ms: 800 } }),
+        event('approval.decided', 12_000, { turn_id: 't1', approval: { decision: 'deny', tool: 'Bash' } }),
+        event('reply', 30_000, { turn_id: 't1', text: 'The test waited on a fixed sleep. It now waits for the queue to drain.' }),
+        event('tool.io', 31_000, { turn_id: 't1', text: 'PASS billing/worker.test.ts (4 tests)' }),
+        event('turn.usage', 40_000, { turn_id: 't1', model: 'claude-opus-5-5', billing_mode: 'subscription', tokens: { uncached_input: 3000, cache_read: 40_000, output: 1200 }, cost: { estimated_microusd: 410_000 } }),
+        event('pr.linked', 45_000, { turn_id: 't1', pr: { repo: 'acme/api', number: 482, state: 'open' } }),
+        event('prompt', 60_000, { turn_id: 't2', text: 'Now add a regression test for the drain wait.' }),
+        event('turn.usage', 90_000, { turn_id: 't2', model: 'claude-sonnet-5-5', billing_mode: 'subscription', tokens: { uncached_input: 800, output: 600 }, cost: { estimated_microusd: 52_000 } }),
+        event('session.ended', 120_000),
+      ]);
+      const longStart = Date.now() - 90_000;
+      await ingest(bea, [
+        { event_id: crypto.randomUUID(), kind: 'session.started', at: new Date(longStart).toISOString(), session_id: 'e2e_bea_long', harness: 'codex', repo: 'acme/web' },
+        ...Array.from({ length: 2099 }, (_, n) => ({
+          event_id: crypto.randomUUID(),
+          kind: 'turn.usage',
+          at: new Date(longStart + (n + 1) * 200).toISOString(),
+          session_id: 'e2e_bea_long',
+          turn_id: `b${n}`,
+          harness: 'codex',
+          repo: 'acme/web',
+          model: 'gpt-5.5',
+          billing_mode: 'api_key',
+          tokens: { output: 20 },
+          cost: { reported_microusd: 300 },
+        })),
+      ]);
+      const timeline = await apiCall('GET', `/v1/organizations/${orgId}/telemetry/sessions/e2e_cy_billing/events?person_id=${PEOPLE.cy.id}`, ada);
+      const promptId = timeline.events.find((row) => row.kind === 'prompt').event_id;
+      const textPath = `/v1/organizations/${orgId}/telemetry/sessions/e2e_cy_billing/text?event_id=${promptId}&person_id=${PEOPLE.cy.id}`;
+      const auditCount = async (action) => (await apiCall('GET', `/v1/organizations/${orgId}/audit?action=${action}&limit=200`, ada)).events.length;
+      const openSession = async (page, sessionId, personId) => {
+        // In-app navigation: a full load would sign in again.
+        await page.evaluate((path) => {
+          window.history.pushState(null, '', path);
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        }, `/${orgId}/sessions/${sessionId}?person=${personId}`);
+        await page.locator('dl[aria-label="Session figures"]').waitFor();
+        await settled(page);
+      };
+      const turnHeaders = (page) => page.locator('ol[aria-label="Timeline"] > li > section > header').allTextContents();
+
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Ada');
+        await visit(page, 'sessions', 'Sessions');
+        // Before any Select opens: base-ui's Select adds a style tag the console CSP blocks.
+        await csp(page, 'Sessions (light)');
+        await axe(page, 'Sessions (light)');
+        const firstRows = await page.locator('table[aria-label="Sessions"] tbody tr').evaluateAll((rows) => rows.slice(0, 2).map((row) => row.getAttribute('data-session')));
+        check(JSON.stringify(firstRows) === JSON.stringify(['e2e_cy_billing', 'e2e_bea_long']), `Sessions lists the newest first (${firstRows})`);
+        const cyCells = await page.locator('tr[data-session="e2e_cy_billing"] td').allTextContents();
+        check(
+          cyCells.includes('Cy YoungStore 12') && cyCells.some((cell) => cell.endsWith('Claude, acme/api')) && cyCells.includes('2 (1 failed)') && cyCells.includes('Captured') && cyCells.includes('$0.46'),
+          `a session row reads where it ran, person, team, tool failures, text and cost (${cyCells.join(' | ')})`,
+        );
+        await shot(page, 'sessions-light.png');
+
+        const searched = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/telemetry/search'));
+        await page.locator('#prompt-search').fill('flaky billing');
+        await page.getByRole('button', { name: 'Search', exact: true }).click();
+        const searchResponse = await searched;
+        check(searchResponse.headers()['cache-control'] === 'no-store', 'a search answer is never cached');
+        await page.getByRole('list', { name: 'Matching prompts' }).waitFor();
+        const marks = await page.getByRole('list', { name: 'Matching prompts' }).locator('mark').allTextContents();
+        check(JSON.stringify(marks) === JSON.stringify(['flaky', 'billing']), `search marks the matched words (${marks})`);
+        await axe(page, 'Sessions search (light)');
+        await shot(page, 'sessions-search-light.png');
+
+        const sorted = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/telemetry/sessions') && new URL(r.url()).searchParams.get('sort') === 'duration');
+        await page.getByRole('combobox', { name: 'Sort' }).click();
+        await page.getByRole('option', { name: 'Longest first', exact: true }).click();
+        check((await sorted).status() === 200, 'sorting by duration asks the server');
+        await settled(page);
+        const filtered = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/telemetry/sessions') && new URL(r.url()).searchParams.get('harness') === 'codex');
+        await page.getByRole('combobox', { name: 'Harness' }).click();
+        await page.getByRole('option', { name: 'Codex', exact: true }).click();
+        await filtered;
+        await settled(page);
+        // The first cell's second line names where the session ran: "Codex, acme/web".
+        const harnesses = await page.locator('table[aria-label="Sessions"] tbody tr td:nth-child(1) > span').evaluateAll((lines) => lines.map((line) => line.textContent.split(',')[0]));
+        check(harnesses.length > 0 && harnesses.every((name) => name === 'Codex'), `the harness filter keeps Codex sessions only (${[...new Set(harnesses)].join(', ')})`);
+
+        await openSession(page, 'e2e_cy_billing', PEOPLE.cy.id);
+        check((await page.locator('h1').textContent()) === 'Claude session', 'the timeline opens with its harness');
+        const headers = await turnHeaders(page);
+        check(
+          headers.length === 2 && headers[0].includes('claude-opus-5-5') && headers[0].includes('44,200 tokens') && headers[0].includes('API-equivalent $0.41'),
+          `turn headers carry model, tokens and cost by how it is paid (${headers.join(' / ')})`,
+        );
+        const firstTurn = await page.locator('section[aria-label="Turn 1"]').textContent();
+        check(firstTurn.includes('Bash') && firstTurn.includes('Failed') && firstTurn.includes('exit_code') && firstTurn.includes('linear'), 'tool rows show name, server, outcome and error class');
+        check(firstTurn.includes('Denied') && firstTurn.includes('acme/api#482, open'), 'the denial and the pull request are on the timeline');
+        check((await page.locator('pre').count()) === 0, 'text is collapsed until asked');
+        await axe(page, 'session timeline (light)');
+        await shot(page, 'timeline-light.png');
+        const viewedBefore = await auditCount('telemetry.content_viewed');
+        const read = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/text'));
+        await page.locator('section[aria-label="Turn 1"]').getByRole('button', { name: 'Show text' }).first().click();
+        const readResponse = await read;
+        check(readResponse.status() === 200 && readResponse.headers()['cache-control'] === 'no-store', 'opening text answers 200, not cached');
+        await page.locator('pre').first().waitFor();
+        check((await page.locator('pre').first().textContent()).startsWith('Fix the flaky billing worker test'), 'the prompt text shows once opened');
+        check((await auditCount('telemetry.content_viewed')) === viewedBefore + 1, 'opening one prompt writes exactly one audit row');
+        await page.locator('section[aria-label="Turn 1"]').getByRole('button', { name: 'Hide text' }).click();
+        await page.locator('section[aria-label="Turn 1"]').getByRole('button', { name: 'Show text' }).first().click();
+        check((await auditCount('telemetry.content_viewed')) === viewedBefore + 1, 'showing the same text again reads nothing more');
+        await axe(page, 'session timeline with text (light)');
+        await shot(page, 'timeline-text-light.png');
+
+        // Bea's 2,100 events come in pages of 500.
+        await openSession(page, 'e2e_bea_long', 'user_e2e_bea');
+        let pages = 1;
+        while ((await page.getByRole('button', { name: 'Load more events' }).count()) > 0) {
+          const next = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/events') && new URL(r.url()).searchParams.has('cursor'));
+          await page.getByRole('button', { name: 'Load more events' }).click();
+          await next;
+          await settled(page);
+          pages += 1;
+        }
+        const turns = await page.locator('ol[aria-label="Timeline"] > li > section').count();
+        check(pages === 5 && turns === 2099, `a 2,100-event session pages to the end (${pages} pages, ${turns} turns)`);
+
+        await visit(page, 'audit', 'Audit log');
+        const auditText = await page.locator('main').textContent();
+        check(auditText.includes('Opened agent text') && auditText.includes('Searched prompts'), 'the audit log names text opened and prompts searched');
+        await context.close();
+      }
+
+      {
+        const { context, page } = await open('dark');
+        await signIn(page, 'Ada');
+        await visit(page, 'sessions', 'Sessions');
+        await csp(page, 'Sessions (dark)');
+        await axe(page, 'Sessions (dark)');
+        await shot(page, 'sessions-dark.png');
+        await openSession(page, 'e2e_cy_billing', PEOPLE.cy.id);
+        await page.locator('section[aria-label="Turn 1"]').getByRole('button', { name: 'Show text' }).first().click();
+        await page.locator('pre').first().waitFor();
+        await axe(page, 'session timeline with text (dark)');
+        await csp(page, 'session timeline (dark)');
+        await shot(page, 'timeline-text-dark.png');
+        await context.close();
+      }
+
+      // Lee runs Store 12, where Cy is: the timeline without any text, and the text route refuses.
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Lee');
+        const nav = await page.getByRole('navigation', { name: 'Console' }).textContent();
+        check(nav.includes('Sessions'), 'a team admin has Sessions in the nav');
+        await openSession(page, 'e2e_cy_billing', PEOPLE.cy.id);
+        check((await page.getByRole('button', { name: 'Show text' }).count()) === 0, 'a team admin without content rights gets no text controls');
+        const timelineText = await page.locator('ol[aria-label="Timeline"]').textContent();
+        check(!/Prompt|Reply|Tool output/.test(timelineText) && timelineText.includes('Bash'), 'their timeline has tools but no text rows');
+        check((await status(textPath, lee)) === 404, 'the text route refuses a team admin without content rights');
+        await axe(page, 'session timeline, team admin (light)');
+        await shot(page, 'timeline-team-admin-light.png');
+        await context.close();
+      }
+
+      // At Usage: turns and usage only, and the text route answers 404.
+      await apiCall('PATCH', `/v1/organizations/${orgId}/policy`, ada, { telemetry_level: 1 });
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Ada');
+        await openSession(page, 'e2e_cy_billing', PEOPLE.cy.id);
+        const timelineText = await page.locator('ol[aria-label="Timeline"]').textContent();
+        check(!timelineText.includes('Bash') && !timelineText.includes('Prompt') && (await turnHeaders(page)).length === 2, 'at Usage the timeline holds turns and usage only');
+        check((await page.locator('main').textContent()).includes('Tools, approvals and prompts are not recorded at this level.'), 'the timeline says what Usage leaves out');
+        check((await status(textPath, ada)) === 404, 'at Usage the text route answers 404');
+        await shot(page, 'timeline-usage-light.png');
         await context.close();
       }
     }
