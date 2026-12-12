@@ -19,21 +19,37 @@ export class HostRegistry {
   private readonly listeners = new Set<() => void>()
   private foreground = true
   private loaded = false
+  private loading: Promise<void> | null = null
 
   constructor(
     private readonly store: CredentialStore,
     private readonly connect: ConnectionFactory
   ) {}
 
-  /** Read the Keychain and start a supervisor per Mac. Runs once. */
-  async load(): Promise<void> {
+  /**
+   * Read the Keychain and start a supervisor per Mac. Done once it succeeds;
+   * a read that fails (the Keychain is locked until first unlock, say) is
+   * tried again by the next call, and every return to the foreground makes
+   * one.
+   */
+  load(): Promise<void> {
     if (this.loaded) {
-      return
+      return Promise.resolve()
     }
-    this.loaded = true
+    this.loading ??= this.readStore().finally(() => {
+      this.loading = null
+    })
+    return this.loading
+  }
+
+  private async readStore(): Promise<void> {
     const credentials = await this.store.list()
+    this.loaded = true
     for (const credential of credentials) {
-      this.attach(credential)
+      // A Mac paired while the read was out is already here.
+      if (!this.get(credential.hostId)) {
+        this.attach(credential)
+      }
     }
     this.emit()
   }
@@ -77,6 +93,9 @@ export class HostRegistry {
 
   setForeground(foreground: boolean): void {
     this.foreground = foreground
+    if (foreground && !this.loaded) {
+      this.load().catch(() => {})
+    }
     for (const host of this.hosts) {
       host.connection.setForeground(foreground)
     }

@@ -72,6 +72,33 @@ describe('host registry', () => {
     expect(mac.connections).toBe(1)
   })
 
+  it('a Keychain read that fails at launch is tried again on the next foreground', async () => {
+    const { network, credential } = await pairedPhone()
+    const keychain = memoryKeychain()
+    await new CredentialStore(keychain).save(credential)
+    let locked = true
+    const store = new CredentialStore({
+      ...keychain,
+      getItem: async (key) => (locked ? Promise.reject(new Error('before first unlock')) : keychain.getItem(key))
+    })
+    const registry = new HostRegistry(store, (entry) =>
+      new HostConnection({ target: targetFor(entry), dial: network.dial, client: { name: 'test', version: '0' }, jitter: () => 0 })
+    )
+    await expect(registry.load()).rejects.toThrow('before first unlock')
+    expect(registry.list()).toEqual([])
+
+    locked = false
+    registry.setForeground(false)
+    registry.setForeground(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(registry.list().map((host) => host.hostId)).toEqual([credential.hostId])
+    // Loaded once: a later foreground does not start a second supervisor.
+    registry.setForeground(false)
+    registry.setForeground(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(registry.list()).toHaveLength(1)
+  })
+
   it('forgetting a Mac stops it and deletes its credential', async () => {
     const { mac, network, credential } = await pairedPhone()
     const store = new CredentialStore(memoryKeychain())
