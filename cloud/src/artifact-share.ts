@@ -294,19 +294,25 @@ async function requirePrincipal(plan: Plan, kind: PrincipalKind, principalId: st
   const sharer = plan.ctx.caller.personId;
   const orgId = artifact.org_id;
   if (kind === "person") {
-    const known = await db
-      .prepare(
-        orgId !== null
-          ? `SELECT 1 AS ok FROM memberships m JOIN owners o ON o.id = m.owner_id
-             WHERE m.person_id = ?1 AND o.kind = 'org' AND o.org_id = ?4 AND o.deleted_at IS NULL`
-          : `SELECT 1 AS ok FROM persons p WHERE p.id = ?1 AND (
+    // D1 refuses a statement bound with more values than it uses, so each
+    // shape binds exactly its own.
+    const known = await (orgId !== null
+      ? db
+          .prepare(
+            `SELECT 1 AS ok FROM memberships m JOIN owners o ON o.id = m.owner_id
+             WHERE m.person_id = ?1 AND o.kind = 'org' AND o.org_id = ?2 AND o.deleted_at IS NULL`,
+          )
+          .bind(principalId, orgId)
+      : db
+          .prepare(
+            `SELECT 1 AS ok FROM persons p WHERE p.id = ?1 AND (
                EXISTS (SELECT 1 FROM memberships a JOIN memberships b ON b.owner_id = a.owner_id JOIN owners o ON o.id = a.owner_id
                        WHERE a.person_id = ?1 AND b.person_id = ?2 AND o.kind IN ('team', 'org') AND o.deleted_at IS NULL)
                OR EXISTS (SELECT 1 FROM artifact_grants g WHERE g.artifact_id = ?3 AND g.principal_kind = 'person' AND g.principal_id = ?1)
                OR EXISTS (SELECT 1 FROM artifact_email_invites i WHERE i.invited_by = ?2 AND i.accepted_by = ?1))`,
-      )
-      .bind(principalId, sharer, artifact.id, orgId)
-      .first();
+          )
+          .bind(principalId, sharer, artifact.id)
+    ).first();
     if (!known) throw notFound();
     return;
   }

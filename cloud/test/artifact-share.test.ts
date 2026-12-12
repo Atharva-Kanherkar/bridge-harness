@@ -659,9 +659,19 @@ describe("review fixes", () => {
     await env.DB.prepare("UPDATE persons SET email = 'private.person@elsewhere.test', name = '' WHERE id = ?").bind(stranger.sub).run();
     const refused = await grant(owner, artifact.id, "person", stranger.sub, "viewer");
     const missing = await grant(owner, artifact.id, "person", "user_does_not_exist", "viewer");
-    expect([refused.status, refused.body.error]).toEqual([missing.status, missing.body.error]);
+    expect([refused.status, refused.body.error]).toEqual([404, missing.body.error]);
+    expect(missing.status).toBe(404);
     expect(JSON.stringify(refused.body)).not.toContain("private.person");
     expect(await count("artifact_grants", "artifact_id = ?", artifact.id)).toBe(0);
+  });
+
+  it("grants by id on a personal page to someone the sharer already shares a team with", async () => {
+    const org = await fixture.organization();
+    await join(org, org.member, org.teamA);
+    const artifact = await artifactFor(org.teamAdmin);
+    const shared = await grant(org.teamAdmin, artifact.id, "person", org.member.sub, "viewer");
+    expect(shared.status).toBe(200);
+    expect(shared.body.artifact.grants.map(row => row.principal_id)).toEqual([org.member.sub]);
   });
 
   it("caps open invites and rate-limits invite creation", async () => {
