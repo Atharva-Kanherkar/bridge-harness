@@ -369,9 +369,10 @@ export async function privateRoute(request: Request, env: PagesEnv, url: URL, pa
     if (!asset) return dataNotFound(cookies);
     const object = await env.PAGES_BUCKET.get(`owners/${asset.owner_id}/assets/${file}`);
     if (!object) return dataNotFound(cookies);
+    // Never kept by the browser either: a sign-out or a revocation reaches images at once.
     const headers = new Headers({
       ...SECURITY_HEADERS,
-      "cache-control": "private, max-age=300",
+      "cache-control": PRIVATE_CACHE,
       "content-type": asset.mime,
       "content-security-policy": ASSET_CSP,
       "cross-origin-resource-policy": "same-origin",

@@ -389,7 +389,7 @@ cURL:
   deletes only the generation it sent. The 60 s give-up counts from the latest
   enqueue. Test: hold the purger, enqueue the same tag, resolve success, and the
   tag is still pending with an alarm armed.
-- [ ] Private images are `private, no-store`, like the private bundle, so a
+- [x] Private images are `private, no-store`, like the private bundle, so a
   revocation or a sign-out reaches them at once. D9 says so.
 
 ## A5: artifacts in Bridge (#1461)

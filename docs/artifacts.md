@@ -234,7 +234,7 @@ content-hashed or under a versioned path and served `immutable`.
 | Route | `Cache-Control` | Tags |
 | --- | --- | --- |
 | `/p/:token`, `/p/:token/pointer`, `/p/:token/bundle/:hash.json`, `/p/:token/assets/:sha256`, `/p/:token/og/:hash.png`, `/p/:token/embed` | `public, max-age=0, s-maxage=30, must-revalidate, no-transform` + `ETag` | `a:<art_id>`, `pt:<token_hash_16>`, `org:<org_id or personal>` |
-| `/a/:id*` | `private, no-store, no-transform` (images `private, max-age=300`) | none |
+| `/a/:id*` | `private, no-store, no-transform`, images included, so a sign-out or revocation reaches them at once | none |
 | `/m/a/:id`, `/m/u/:person/:sid`, `/m/o/:org` (markers, internal) | `public, max-age=0, s-maxage=30` | `a:<art_id>`, `u:<person>`, `org:<org_id>` |
 
 `no-transform` keeps Cloudflare from rewriting pages, for example by injecting

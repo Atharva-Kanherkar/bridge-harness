@@ -388,7 +388,10 @@ describe("private pages", () => {
     const as = { headers: { cookie: await sessionFor(seeded.personId) } };
     const response = await get(`/a/${seeded.artifactId}/assets/${sha}`, as);
     expect(response.status).toBe(200);
-    expect(response.headers.get("cache-control")).toBe("private, max-age=300");
+    // Like the bundle: nothing a revocation or a sign-out cannot reach.
+    expect(response.headers.get("cache-control")).toBe("private, no-store, no-transform");
+    const bundle = await get(`/a/${seeded.artifactId}/bundle/${seeded.version}.json`, as);
+    expect(bundle.headers.get("cache-control")).toBe(response.headers.get("cache-control"));
     expect(response.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     expect((await get(`/a/${seeded.artifactId}/assets/${unlisted}`, as)).status).toBe(404);
