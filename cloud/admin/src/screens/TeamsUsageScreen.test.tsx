@@ -88,8 +88,8 @@ describe("team usage", () => {
       "Not reporting14 days",
     ]);
     expect(cells(host, "own_a")).toEqual([
-      "Platform",
-      "35 members now",
+      "Platform5 members now",
+      "3",
       "2",
       "Sessions by harness: Claude 3, Codex 1",
       "12,000",
@@ -101,8 +101,8 @@ describe("team usage", () => {
     ]);
     expect(cells(host, "own_b").slice(3, 7)).toEqual(["None", "Not measured", "None", "None"]);
     // The child team sits indented under its parent.
-    expect(host.querySelector('tr[data-team="own_b"] td')?.className).toContain("pl-8");
-    expect(host.querySelector('tr[data-team="own_a"] td')?.className).not.toContain("pl-8");
+    expect(host.querySelector('tr[data-team="own_b"] td')?.className).toContain("pl-7");
+    expect(host.querySelector('tr[data-team="own_a"] td')?.className).not.toContain("pl-7");
     expect(cells(host, "organization")[0]).toBe("Whole organization");
     expect(cells(host, "organization")[7]).toBe("$600.00");
     expect(host.querySelector<HTMLAnchorElement>('tr[data-team="own_a"] a')?.getAttribute("href")).toBe("/org_1/teams-usage/own_a");

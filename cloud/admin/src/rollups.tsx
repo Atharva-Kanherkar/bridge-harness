@@ -84,7 +84,7 @@ export function HarnessMix({ harnesses }: { harnesses: TeamUsageFigures["harness
     .join(", ");
   let x = 0;
   return (
-    <div className="flex min-w-28 flex-col gap-1" title={words}>
+    <div className="flex min-w-20 flex-col gap-1" title={words}>
       <div aria-hidden="true" className="h-2 w-full overflow-hidden rounded-full">
         <svg viewBox="0 0 100 2" preserveAspectRatio="none" className="block size-full">
           <rect x={0} y={0} width={100} height={2} className="fill-muted" />
@@ -103,12 +103,12 @@ export function HarnessMix({ harnesses }: { harnesses: TeamUsageFigures["harness
   );
 }
 
-const CELL = "px-3 py-2 text-right tabular-nums whitespace-nowrap";
+const CELL = "px-2.5 py-2 text-right tabular-nums whitespace-nowrap";
 
 function figureCells(row: TeamUsageFigures, seats: boolean) {
   return (
     <>
-      <td className="px-3 py-2">
+      <td className="px-2.5 py-2">
         <HarnessMix harnesses={row.harnesses} />
       </td>
       <td className={cn(CELL, row.tokens === null && "text-muted-foreground")}>{formatTokens(row.tokens)}</td>
@@ -146,7 +146,7 @@ export function TeamTable({
   const seats = rows.some((row) => row.seats_microusd !== undefined) || organization?.seats_microusd !== undefined;
   const shown = new Set(rows.map((row) => row.team_id));
   const head = (title: string, note?: string, numeric = true) => (
-    <th key={title} scope="col" className={cn("px-3 py-1.5 align-bottom font-normal whitespace-nowrap", numeric && "text-right")}>
+    <th key={title} scope="col" className={cn("px-2.5 py-1.5 align-bottom font-normal", numeric && "text-right")}>
       {title}
       {note ? <span className="block text-caption">{note}</span> : null}
     </th>
@@ -173,15 +173,13 @@ export function TeamTable({
             const child = row.parent_id !== null && shown.has(row.parent_id);
             return (
               <tr key={row.team_id} data-team={row.team_id}>
-                <td className={cn("px-3 py-2", child && "pl-8")}>
+                <td className={cn("px-2.5 py-2", child && "pl-7")}>
                   <AppLink href={teamHref(orgId, row.team_id, attribution)} className="font-medium">
                     {row.name}
                   </AppLink>
+                  <span className="block text-meta whitespace-nowrap text-muted-foreground">{formatCount(row.members_now)} members now</span>
                 </td>
-                <td className={CELL}>
-                  {formatCount(row.people)}
-                  <span className="block text-meta text-muted-foreground">{formatCount(row.members_now)} members now</span>
-                </td>
+                <td className={CELL}>{formatCount(row.people)}</td>
                 <td className={CELL}>{formatCount(row.active_people)}</td>
                 {figureCells(row, seats)}
               </tr>
@@ -191,7 +189,7 @@ export function TeamTable({
         {organization ? (
           <tfoot className="border-t-2 border-border">
             <tr data-team="organization">
-              <th scope="row" className="px-3 py-2 text-left font-semibold">
+              <th scope="row" className="px-2.5 py-2 text-left font-semibold">
                 Whole organization
               </th>
               <td className={CELL}>{formatCount(organization.people)}</td>
