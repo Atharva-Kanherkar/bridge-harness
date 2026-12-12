@@ -67,8 +67,25 @@ it("invites an address, offers its link again, and revokes it", async () => {
   expect(text()).toContain("Invited · can view");
   expect(control("Copy invite link for client@example.com")).toBeTruthy();
   expect(onChanged).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: "shared" }));
+  // The link outlives later changes while the dialog stays open.
+  await click("Always share the latest version");
+  expect(control("Copy invite link for client@example.com")).toBeTruthy();
   await click("Revoke invite for client@example.com");
   expect(text()).not.toContain("client@example.com");
+});
+
+it("offers a new invite link, never the old one, once the dialog reopens", async () => {
+  const artifact = published();
+  mockShareArtifact({ artifactId: artifact.id, invites: [{ email: "client@example.com", role: "commenter" }] });
+  const stored = await bridgeApi.pageArtifact(artifact.pageId);
+  expect(stored?.pendingInvites[0]?.inviteUrl).toBeUndefined();
+  const share = vi.spyOn(bridgeApi, "shareArtifact");
+  await open({ ...artifact, ...stored });
+  expect(control("Copy invite link for client@example.com")).toBeUndefined();
+  await click("New invite link for client@example.com");
+  expect(share).toHaveBeenLastCalledWith({ artifactId: artifact.id, invites: [{ email: "client@example.com", role: "commenter" }] });
+  expect(control("Copy invite link for client@example.com")).toBeTruthy();
+  expect(document.body.querySelector('[role="status"]')?.textContent).toBe("New invite link made. The old one no longer works.");
 });
 
 it("turns the public link on, resets it to a new one, and turns it off", async () => {
@@ -112,8 +129,13 @@ it("approves one access request and denies another", async () => {
   await open({ ...artifact, ...(await bridgeApi.pageArtifact(artifact.pageId)) });
   expect(text()).toContain("Asking for access");
   expect(text()).toContain("for the review");
+  const decide = vi.spyOn(bridgeApi, "decideArtifactAccessRequest");
+  expect(text()).toContain("asks to comment");
   await click("Approve Ada");
+  // Approve grants the role the owner picks, view by default, not the asked one.
+  expect(decide).toHaveBeenLastCalledWith({ artifactId: artifact.id, requestId: "areq_a", decision: "approve", role: "viewer" });
   expect(control("Remove Ada")).toBeTruthy();
+  expect(control("Role for Ada")?.textContent).toContain("Can view");
   await click("Deny Bo");
   expect(text()).not.toContain("Asking for access");
   expect(control("Remove Bo")).toBeUndefined();
@@ -162,12 +184,37 @@ it("stops sharing in one click: grants, invites and the public link", async () =
   const artifact = published();
   mockShareArtifact({ artifactId: artifact.id, grants: [{ principalKind: "person", principalId: "per_ben", role: "editor" }], invites: [{ email: "x@example.com", role: "viewer" }], publicLink: "viewer" });
   await open({ ...artifact, ...(await bridgeApi.pageArtifact(artifact.pageId)) });
+  const share = vi.spyOn(bridgeApi, "shareArtifact");
+  const revoke = vi.spyOn(bridgeApi, "revokeArtifactInvite");
+  const invite = (await bridgeApi.pageArtifact(artifact.pageId))?.pendingInvites[0]?.id;
   await click("Stop sharing");
+  // One all-or-nothing change, so a refusal halfway can never leave a half-shared page.
+  expect(share).toHaveBeenCalledTimes(1);
+  expect(share).toHaveBeenLastCalledWith(expect.objectContaining({ revokeInvites: [invite], publicLink: "off" }));
+  expect(revoke).not.toHaveBeenCalled();
   expect(text()).toContain("Only you can open it.");
   expect(text()).not.toContain("x@example.com");
   expect(switchOn("Anyone with the link can view")).toBe(false);
   expect(control("Stop sharing")).toBeUndefined();
   expect((await bridgeApi.pageArtifact(artifact.pageId))?.visibility).toBe("private");
+});
+
+it("shows whose address a grant and a request carry, and what the policy paused", async () => {
+  const artifact = published({ orgId: "org_acme" });
+  mockAskForAccess(artifact.id, { id: "areq_c", personId: "per_cy", displayName: "Cy", role: "viewer", note: "" });
+  const stored = await bridgeApi.pageArtifact(artifact.pageId);
+  await open({
+    ...artifact,
+    ...stored,
+    accessRequests: (stored?.accessRequests ?? []).map(request => ({ ...request, email: "cy@example.org" })),
+    grants: [{ principalKind: "person", principalId: "per_ben", displayName: "Ben", email: "ben@example.org", role: "viewer", grantedAt: "2026-12-11T00:00:00.000Z", suspended: true }],
+    publicLinkRole: "viewer",
+    publicLinkSuspended: true,
+  });
+  expect(text()).toContain("ben@example.org");
+  expect(text()).toContain("Paused by your organization's policy");
+  expect(text()).toContain("cy@example.org");
+  expect(text()).toContain("Paused: your organization no longer allows public links");
 });
 
 it("shows the space's own members as read-only access, and shares the latest version on request", async () => {

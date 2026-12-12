@@ -19,7 +19,7 @@ function fresh(pageId: string): Artifact {
   const id = `art_mock${String(counter).padStart(20, "0")}`;
   return {
     id, pageId, ownerId: "own_person", ownerKind: "person", orgId: null, title: "", summary: "", visibility: "private",
-    grants: [], pendingInvites: [], accessRequests: [], inheritedRole: "owner", publicLinkRole: null,
+    grants: [], pendingInvites: [], accessRequests: [], inheritedRole: "owner", publicLinkRole: null, publicLinkSuspended: false,
     links: { webUrl: `https://pages.bridge.test/a/${id}`, appUrl: `bridge://a/${id}`, publicUrl: null, embedUrl: null },
     currentVersion: null, currentVersionRoomSeq: 0, pinnedVersion: null, shareLatest: false, allowViewerHistory: false,
     allowViewerSharedStorage: false, grantEpoch: 0, takedown: null, lastPublishedAt: null, createdAt: now(), updatedAt: now(), viewerRole: "owner",
@@ -120,12 +120,16 @@ export function mockShareArtifact(params: ShareArtifactParams): Artifact {
     const next: ArtifactGrant = { principalKind: change.principalKind, principalId: change.principalId, role: change.role, displayName: MOCK_NAMES[change.principalId] ?? change.principalId, grantedAt: now() };
     grants = existing ? grants.map(grant => (grant === existing ? next : grant)) : [...grants, next];
   }
-  let invites = a.pendingInvites;
+  // Bridge Cloud keeps invite tokens hashed: a link exists only in the answer
+  // of the share that made it, and inviting an address again replaces it.
+  let invites = a.pendingInvites.filter(open => !(params.revokeInvites ?? []).includes(open.id));
+  const freshLinks = new Map<string, string>();
   for (const invite of params.invites ?? []) {
     const email = invite.email.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Bridge Cloud did not accept this change (body.email: not an email address).");
     const id = `ainv_mock${token()}${token()}`.slice(0, 29);
-    invites = [...invites.filter(open => open.email !== email), { id, email, role: invite.role, createdAt: now(), expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(), inviteUrl: `https://pages.bridge.test/i/ainv_${token()}${token()}` }];
+    freshLinks.set(id, `https://pages.bridge.test/i/ainv_${token()}${token()}`);
+    invites = [...invites.filter(open => open.email !== email), { id, email, role: invite.role, createdAt: now(), expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString() }];
   }
   const change: Partial<Artifact> = { grants, pendingInvites: invites, grantEpoch: epoch };
   if (params.shareLatest != null) change.shareLatest = params.shareLatest;
@@ -139,7 +143,8 @@ export function mockShareArtifact(params: ShareArtifactParams): Artifact {
     change.links = { ...a.links, publicUrl: null };
     change.grantEpoch = (change.grantEpoch ?? a.grantEpoch) + 1;
   }
-  return settle(stored, change);
+  const answer = settle(stored, change);
+  return { ...answer, pendingInvites: answer.pendingInvites.map(open => (freshLinks.has(open.id) ? { ...open, inviteUrl: freshLinks.get(open.id) } : open)) };
 }
 
 export function mockResetArtifactLink(artifactId: string): Artifact {
