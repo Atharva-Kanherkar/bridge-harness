@@ -44,9 +44,10 @@ Store (`OrgTelemetry`, additive schema, pure math in `cloud/src/budgets.ts`):
   sends due deliveries, then sets the next alarm to the earliest of: the next
   whole hour (while any budget is active) and the earliest pending
   delivery's `next_at`. With neither, no alarm is set. Creating or changing a
-  budget sets the alarm to run now. The DO exposes `runBudgets(orgId,
-  nowMs)` so tests drive it with a fake clock; `alarm()` calls it with
-  `Date.now()`.
+  budget sets the alarm to run within a minute (now + 60 s) unless one is
+  already set earlier, so a test's request never races a background run.
+  The DO exposes `runBudgets(orgId, nowMs)` so tests drive it with a fake
+  clock; `alarm()` calls it with `Date.now()`.
 - **B6.** Delivery: a success marks the delivery delivered. A failure (a
   thrown error, a non-2xx answer, or 10 s without one) increments
   `attempts`, sets `next_at = now + 1 min × 4^(attempts-1)` capped at 6 h,
