@@ -248,6 +248,101 @@ Then:
 - Dark and light parity screenshots of the A2 fixture page, with no CSP
   violations.
 
+### A4 test plan (locked before code)
+
+Functional behaviour, beyond the list above:
+
+- Routes. `/p/:token`, `/p/:token/pointer`, `/p/:token/bundle/:hash.json` and
+  `/p/:token/assets/:sha256` serve anonymously. They ignore `Cookie` and
+  `Authorization`, never set a cookie, and answer one uniform `404` for a bad,
+  off, unpublished, policy-off or taken-down link (`s-maxage=5`). `/a/:id`,
+  `/a/:id/v/:hash`, `/a/:id/bundle/:hash.json` and `/a/:id/assets/:sha256` are
+  `private, no-store`. Signed out, they serve a shell titled "Bridge Page" with
+  no title, summary or existence signal.
+- Sign-in is WorkOS AuthKit with PKCE: `/auth/start?next=`, `/auth/callback`,
+  `POST /auth/logout`. `next` must match the `/a/` or `/invite/` pattern, or
+  sign-in falls back to `/`.
+- `GET /invite/:token` signs in if needed, accepts through A3's rules, and
+  redirects to `/a/<art_id>`. A refused invite gets the generic not-found page.
+- `bridge-cloud` calls `PAGES_PURGE.enqueueTags` only on the revocations A3
+  already tags. A publish enqueues nothing.
+- The viewer renders the bundle with Bridge's own note renderer, read-only,
+  in light and dark. Drawing, diagram, Mermaid and math load only when
+  `features[]` names them. `html` and `app` blocks show a read-only notice.
+
+Unit and integration tests (Vitest on the Workers pool, with D1 migrated and
+R2 seeded):
+
+- `cloud/pages/test/public-cache.test.ts`:
+  - headers: `Cache-Control`, `ETag`, `Cache-Tag`, `Referrer-Policy`,
+    `X-Robots-Tag`, `X-Frame-Options`, CSP;
+  - `If-None-Match` gives `304` and keeps `Cache-Tag`;
+  - a query string gives `301`;
+  - only the current version is served, and an old hash is `404`;
+  - the `artifact_assets` gate; SVG headers;
+  - a uniform `404` for each refusal;
+  - no cookie on the response, and no raw token in logs;
+  - the title is escaped (`</script><img onerror>`).
+- `cloud/pages/test/private-auth.test.ts`:
+  - PKCE start and callback against a fake WorkOS; an open `next` is rejected;
+  - session and ticket signing, with `kid` and `_PREV` rotation;
+  - the ticket cookie is scoped to `Path=/a/<id>`;
+  - a repeat hit does zero D1 reads (counted on a wrapped `DB`);
+  - a `grant_epoch`, `authz_epoch` or `policy_epoch` change, a takedown or a
+    delete each force a D1 recheck and refuse;
+  - history is gated by role and `allow_viewer_history`;
+  - the signed-out shell leaks nothing;
+  - `/api/a/:id/*` refuses a cross-origin non-GET.
+- `cloud/pages/test/purge-queue.test.ts`:
+  - duplicates are dropped;
+  - at most 100 tags per flush, at least 12 s apart;
+  - a `429` re-queues, and retries stop after 60 s;
+  - the alarm clears once the queue is empty;
+  - 250 tags make 3 flushes.
+- `cloud/test`: the `PAGES_PURGE` stub sees tags for unpublish, link reset
+  and off, unshare, takedown, version delete and org public links off, and
+  none for a publish.
+- `cloud/viewer`:
+  - every block kind renders;
+  - the error states: not found, signed out, no access (with Request access
+    only for a member of the same org), policy off, taken down;
+  - a build check that a Markdown-only page's chunks contain no Excalidraw,
+    Mermaid or KaTeX.
+
+Smoke (staging):
+
+- `bridge-pages-staging.agentclash.dev/health` answers `200`.
+- The viewer's static files are served with `immutable`.
+- `bridge-cloud-staging` has `PAGES_PURGE` bound.
+
+Spikes R1 and R2 (staging, recorded in the PR):
+
+- R1: `cf-cache-status` and the billed request count for cached `/p/` hits
+  and for `/assets/*`.
+- R2: after a warm request, `?utm_source=a` and `?utm_source=b` either `HIT`
+  or `301`.
+
+End to end (staging; two WorkOS accounts; scratch Macs; Playwright with a fresh
+profile):
+
+- Ada publishes and turns the link on. A signed-out browser opens `/p/` and
+  the page renders. A second request is `HIT`.
+- Cy is invited, signs in through AuthKit, lands on `/a/` and the page
+  renders.
+- Revoking (unshare, link reset, unpublish) cuts access within the purge
+  flush, and within 30 s at worst.
+- Dark and light screenshots of the A2 fixture page match Bridge, with no CSP
+  violations in the console.
+
+cURL:
+
+- `curl -sI $PAGES/p/$TOKEN` twice: the second answer is `cf-cache-status: HIT`.
+- `curl -sI "$PAGES/p/$TOKEN?utm_source=x"`: `301` or `HIT`.
+- `curl -s $PAGES/a/$ART`: the generic shell; grepping it for the title
+  finds nothing.
+- `curl -sI $PAGES/p/$TOKEN/assets/$SVG`: `content-security-policy:
+  default-src 'none'; sandbox`.
+
 ## A5: artifacts in Bridge (#1461)
 
 - A page shared with a team or person appears under **Shared with me** within
