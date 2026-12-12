@@ -5,6 +5,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import { nextHour } from "../src/budgets";
 import { nextLocalRun } from "../src/decision-rules";
 import type { DecisionApproval, DecisionView, IngestSource, OrgTelemetry, TelemetryEvent } from "../src/org-telemetry";
 import type { RunReport } from "../src/decision-store";
@@ -291,6 +292,20 @@ describe("requests", () => {
     expect(mine.requests.map((item) => `${item.status} ${item.plan}`).toSorted()).toEqual(["pending max5x", "withdrawn pro"]);
   });
 
+  it("lists every open request however many closed ones are newer", async () => {
+    const { orgId } = await world();
+    const store = storeOf(orgId);
+    const claude = (await ask(orgId, {})) as DecisionView;
+    for (let n = 0; n < 51; n += 1) {
+      const codex = (await ask(orgId, { harness: "codex", plan: "chatgpt_plus" })) as DecisionView;
+      expect(await store.withdrawDecision(orgId, codex.decision_id, "user_hal", NOW)).toMatchObject({ status: "withdrawn" });
+    }
+    const mine = await answer<{ requests: DecisionView[] }>(store.myDecisions(orgId, "user_hal"));
+    expect(mine.requests).toHaveLength(51);
+    expect(mine.requests.filter((item) => item.status === "pending").map((item) => item.decision_id)).toEqual([claude.decision_id]);
+    expect(mine.requests.filter((item) => item.status === "withdrawn")).toHaveLength(50);
+  });
+
   it("opens the requested seat on approval, and refuses when one is open by then", async () => {
     const { orgId } = await world();
     const made = (await ask(orgId, {})) as DecisionView;
@@ -320,6 +335,52 @@ describe("the nightly run", () => {
     expect(await storeOf(orgId).updateDecisionSettings(orgId, { time_zone: "Asia/Kolkata" }, NOW)).toMatchObject({ settings: { time_zone: "Asia/Kolkata" } });
     expect(await nextAt(orgId)).toBe(nextLocalRun(NOW, "Asia/Kolkata"));
     expect(await storeOf(orgId).updateDecisionSettings(orgId, { upgrade_peak_weeks: 9 }, NOW)).toEqual({ field: "upgrade_peak_weeks", reason: "a whole number from 1 to 4" });
+  });
+
+  it("never moves a new budget's first check past its minute when a seat opens or the settings change", async () => {
+    const orgId = newOrg();
+    const alarmOf = () => runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => state.storage.getAlarm());
+    const made = await storeOf(orgId).createBudget(
+      orgId,
+      { target_kind: "person", target_id: "user_bob", month_microusd: 50 * USD, thresholds: [50, 80, 100], channels: [] },
+      "user_admin",
+      NOW,
+    );
+    expect(made).toHaveProperty("budget");
+    expect(await alarmOf()).toBe(NOW + 60_000);
+    // At most the minute: the next hour may come sooner.
+    await openSeat(orgId, { person_id: "user_bob" });
+    expect(await alarmOf()).toBeLessThanOrEqual(NOW + 60_000);
+    await storeOf(orgId).updateDecisionSettings(orgId, { time_zone: "Asia/Tokyo" }, NOW + 10_000);
+    expect(await alarmOf()).toBeLessThanOrEqual(NOW + 60_000);
+    // Checked: the next alarm is the next hour or the night, whichever is first.
+    await storeOf(orgId).runBudgets(orgId, NOW + 60_000);
+    expect(await alarmOf()).toBe(Math.min(nextHour(NOW + 60_000), nextLocalRun(NOW + 10_000, "Asia/Tokyo")));
+  });
+
+  it("sets the nightly run for a store whose seats predate it, on start or from the alarm, with no budget", async () => {
+    const orgId = newOrg();
+    await openSeat(orgId, { person_id: "user_bob" });
+    await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry, state) => {
+      // Storage as it was before the queue: an open seat, no nightly run, no alarm.
+      state.storage.kv.delete("decisions_next_at");
+      await state.storage.deleteAlarm();
+      await (instance as unknown as { ensureNightly(nowMs: number): Promise<void> }).ensureNightly(NOW);
+      expect(state.storage.kv.get<number>("decisions_next_at")).toBe(nextLocalRun(NOW, "UTC"));
+      expect(await state.storage.getAlarm()).toBe(nextLocalRun(NOW, "UTC"));
+
+      state.storage.kv.delete("decisions_next_at");
+      await state.storage.deleteAlarm();
+      await instance.alarm();
+      expect(state.storage.kv.get<number>("decisions_next_at")).toBeGreaterThan(Date.now());
+      expect(await state.storage.getAlarm()).toBe(state.storage.kv.get<number>("decisions_next_at"));
+    });
+    // No open seat: nothing to schedule.
+    const empty = newOrg();
+    await runInDurableObject(storeOf(empty), async (instance: OrgTelemetry, state) => {
+      await (instance as unknown as { ensureNightly(nowMs: number): Promise<void> }).ensureNightly(NOW);
+      expect(state.storage.kv.get<number>("decisions_next_at")).toBeUndefined();
+    });
   });
 
   it("runs from the alarm when due, keeps the report and sets the next night", async () => {

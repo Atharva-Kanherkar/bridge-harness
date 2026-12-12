@@ -839,6 +839,8 @@ export interface EmailSender {
 export type BudgetRefusal = "budget_exists" | "not_found" | "unknown_channel" | "secrets_unavailable";
 /** A new or changed budget is first checked within this long. */
 const FIRST_CHECK_MS = 60_000;
+/** Closed requests My usage lists, newest first; open ones are always listed. */
+const CLOSED_REQUESTS_LISTED = 50;
 /** When a new or changed budget must be checked by (epoch ms), until a budget run starts. */
 const BUDGET_CHECK_KEY = "budget_check_at";
 /** The plan decision queue's settings, its next nightly run (epoch ms) and its last applied run (#1435). */
@@ -1315,6 +1317,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     this.fillPeopleRollups();
     this.fillTeamPeople();
     this.fillRollupCost();
+    void ctx.blockConcurrencyWhile(() => this.ensureNightly(Date.now()));
   }
 
   /**
@@ -3554,7 +3557,8 @@ export class OrgTelemetry extends DurableObject<Env> {
   /**
    * Check every budget by `at`, unless a check is due sooner. The deadline is
    * kept until a budget run starts, so a run already going, which sets the
-   * next hour when it ends, never moves the alarm past it.
+   * next hour when it ends, or a later reschedule (a seat, the decision
+   * settings) never moves the alarm past it.
    */
   private async checkBudgetsBy(at: number): Promise<void> {
     this.keepBudgetCheck(at);
@@ -3773,6 +3777,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     const orgId = this.ctx.storage.kv.get<string>(ORG_KEY);
     if (orgId === undefined) return;
     const now = Date.now();
+    await this.ensureNightly(now);
     await this.runNightly(orgId, now);
     await this.runBudgets(orgId, now);
   }
@@ -4030,17 +4035,58 @@ export class OrgTelemetry extends DurableObject<Env> {
     await this.scheduleJobs(nowMs);
   }
 
-  /** The nightly run when it is due, then the next one. A failed run never stops the budget job. */
+  /**
+   * A store with an open seat and no nightly run set schedules one: a store
+   * from before the queue (#1435), with or without budgets. On start and in
+   * the alarm.
+   */
+  private async ensureNightly(nowMs: number): Promise<void> {
+    if (this.ctx.storage.kv.get<number>(DECISIONS_NEXT_KEY) !== undefined) return;
+    if (this.ctx.storage.sql.exec("SELECT 1 FROM seats WHERE ended_on IS NULL LIMIT 1").toArray().length === 0) return;
+    await this.scheduleNightly(nowMs, false);
+  }
+
+  /** The nightly run when it is due, audited, then the next one. A failed run never stops the budget job. */
   private async runNightly(orgId: string, nowMs: number): Promise<void> {
     const due = this.ctx.storage.kv.get<number>(DECISIONS_NEXT_KEY);
     if (due === undefined || due > nowMs) return;
+    let report: RunReport | null = null;
     try {
-      this.applyRun(nowMs, false);
+      report = this.applyRun(nowMs, false);
     } catch (error) {
       console.log(JSON.stringify({ event: "decisions.run_failed", org_id: orgId, error: error instanceof Error ? error.message : String(error) }));
     }
+    if (report) {
+      try {
+        await this.auditNightly(orgId, due, report);
+      } catch (error) {
+        console.log(JSON.stringify({ event: "decisions.audit_failed", org_id: orgId, error: error instanceof Error ? error.message : String(error) }));
+      }
+    }
     this.ctx.storage.kv.delete(DECISIONS_NEXT_KEY);
     await this.scheduleNightly(nowMs, true);
+  }
+
+  /**
+   * One `decision.run` audit row for a nightly run, with no actor. Its id
+   * comes from the time the run was set for, so a retried alarm writes it once.
+   */
+  private async auditNightly(orgId: string, due: number, report: RunReport): Promise<void> {
+    const detail = {
+      nightly: true,
+      scheduled_at: iso(due),
+      created: report.created,
+      updated: report.updated,
+      expired: report.expired,
+      skipped: report.skipped_counts,
+    };
+    await this.env.DB.prepare(
+      `INSERT OR IGNORE INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+       SELECT ?1, o.org_id, NULL, NULL, 'decision.run', 'owner', o.id, ?2, ?3
+       FROM owners o WHERE o.org_id = ?4 AND o.kind = 'org' AND o.deleted_at IS NULL`,
+    )
+      .bind(`aud_nightly_${orgId}_${due}`, JSON.stringify(detail), report.at, orgId)
+      .run();
   }
 
   /** The rules over every open seat; `dryRun` writes nothing. An applied run is kept as the last run. */
@@ -4338,14 +4384,30 @@ export class OrgTelemetry extends DurableObject<Env> {
     return row ? this.viewOf(row) : "not_found";
   }
 
-  /** A member's open seats and their requests, newest first. */
+  /** The latest monthly price on a plan, from the newest seat on it; null when no seat has one. */
+  async planPrice(orgId: string, harness: string, plan: string): Promise<number | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return latestPrice(this.ctx.storage.sql, harness, plan);
+  }
+
+  /**
+   * A member's open seats and their requests, newest first: every open one,
+   * since an open request blocks another on its harness, and the 50 newest
+   * closed ones.
+   */
   async myDecisions(orgId: string, personId: string): Promise<{ seats: Seat[]; requests: DecisionView[] } | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     const sql = this.ctx.storage.sql;
     const seats = sql.exec<Seat>(`SELECT ${SEAT_COLUMNS} FROM seats WHERE person_id = ? AND ended_on IS NULL ORDER BY harness`, personId).toArray();
     const requests = sql
       .exec<DecisionRow>(
-        `SELECT ${DECISION_COLUMNS} FROM decisions WHERE source = 'request' AND person_id = ? ORDER BY created_at DESC, decision_id DESC LIMIT 50`,
+        `SELECT ${DECISION_COLUMNS} FROM decisions WHERE decision_id IN (
+           SELECT decision_id FROM decisions WHERE source = 'request' AND person_id = ?1 AND status IN ('pending', 'held')
+           UNION ALL
+           SELECT decision_id FROM (
+             SELECT decision_id FROM decisions WHERE source = 'request' AND person_id = ?1 AND status NOT IN ('pending', 'held')
+             ORDER BY created_at DESC, decision_id DESC LIMIT ${CLOSED_REQUESTS_LISTED}))
+         ORDER BY created_at DESC, decision_id DESC`,
         personId,
       )
       .toArray();

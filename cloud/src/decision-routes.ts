@@ -213,12 +213,19 @@ export async function approveDecisionHandler(ctx: Context): Promise<Response> {
   } else {
     const seat = decision.seat;
     if (kind === "change" && (!seat || seat.ended_on !== null)) refused("seat_ended");
+    // Another plan than proposed takes its own latest price, never the proposal's.
+    const otherPlan = body.plan !== undefined && body.plan !== decision.plan;
+    let price: unknown = body.monthly_microusd ?? (otherPlan ? null : decision.monthly_microusd);
+    if (price === null && otherPlan && typeof body.plan === "string" && body.plan !== OTHER_PLAN && decision.harness !== null) {
+      price = await answered<"planPrice">(store.planPrice(orgId, decision.harness, body.plan));
+    }
+    if (price === null && otherPlan) throw badRequest("body.monthly_microusd: no seat on that plan has a price yet; send the monthly price");
     const checked = checkSeatFields(
       {
         harness: decision.harness,
         plan: body.plan ?? decision.plan,
-        plan_label: body.plan_label ?? decision.plan_label,
-        monthly_microusd: body.monthly_microusd ?? decision.monthly_microusd,
+        plan_label: body.plan_label ?? (otherPlan ? null : decision.plan_label),
+        monthly_microusd: price,
         billing_source: body.billing_source ?? seat?.billing_source,
         payment_ref: body.payment_ref ?? seat?.payment_ref ?? null,
         started_on: on,
@@ -229,8 +236,8 @@ export async function approveDecisionHandler(ctx: Context): Promise<Response> {
     );
     if ("reasons" in checked) throw badRequest(`body.${checked.reasons[0]}`);
     const { harness, started_on: startedOn, ...change } = checked.fields;
-    // A request outlives its person's membership; their seat may not.
-    if (kind === "open" && !(decision.person_id && (await isMember(ctx.env.DB, access.orgOwnerId, decision.person_id)))) {
+    // A request outlives its person's membership; a seat for them may not. Ending their seat still works.
+    if (!(decision.person_id && (await isMember(ctx.env.DB, access.orgOwnerId, decision.person_id)))) {
       throw new HttpError(409, "person_left", "This person is no longer in the organization.");
     }
     approval =

@@ -1,8 +1,10 @@
 // The plan decision queue (#1435) through the Worker: who reads and decides,
 // who may request, what a body must hold, the 409s, and the audit rows.
 
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { OrgTelemetry } from "../src/org-telemetry";
 import { plansFor } from "../src/plans";
 import { call, callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
 import { join, manage, orgFixture, type Org, type Person } from "./org-fixture";
@@ -315,6 +317,45 @@ describe("deciding", () => {
     expect((await queue(org)).decisions.map((item) => item.status)).toEqual(["pending", "pending", "pending"]);
   });
 
+  it("refuses a change for someone who left, leaving the seat and request as they were, and still ends their seat", async () => {
+    const { org, ada } = await world();
+    const claude = await openSeat(org, ada, { started_on: dayAgo(10) });
+    const codex = await openSeat(org, ada, { harness: "codex", plan: "chatgpt_plus", started_on: dayAgo(10) });
+    const change = await ask(org, ada, { kind: "change", seat_id: claude.seat_id, plan: "max5x", reason: "More room" });
+    const cancel = await ask(org, ada, { kind: "cancel", seat_id: codex.seat_id, reason: "Not using it" });
+    await env.DB.prepare("DELETE FROM memberships WHERE owner_id = ?1 AND person_id = ?2").bind(org.ownerId, ada.sub).run();
+
+    const refused = await act(org, org.owner, change.body.decision.decision_id, "approve", { monthly_microusd: 100 * USD, billing_source: "company_card" });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toBe("person_left");
+    expect((await openSeats(org)).filter((seat) => seat.harness === "claude")).toEqual([expect.objectContaining({ seat_id: claude.seat_id, plan: "pro", ended_on: null })]);
+    expect((await queue(org)).decisions.find((item) => item.decision_id === change.body.decision.decision_id)).toMatchObject({ status: "pending", seat_id: claude.seat_id });
+
+    const ended = await act(org, org.owner, cancel.body.decision.decision_id, "approve", { on: TODAY() });
+    expect(ended.status, JSON.stringify(ended.body)).toBe(200);
+    expect(ended.body.ended).toMatchObject({ seat_id: codex.seat_id, ended_on: TODAY() });
+  });
+
+  it("prices another plan than proposed on its own latest seat, and asks for a price when it has none", async () => {
+    const { org, ada, bo } = await world();
+    await openSeat(org, bo, { plan: "max20x", monthly_microusd: 200 * USD, started_on: dayAgo(20) });
+    await openSeat(org, org.admin, { started_on: dayAgo(20) });
+    const asked = await ask(org, ada, { kind: "new_seat", harness: "claude", plan: "pro", reason: "Starting" });
+    expect(asked.body.decision.monthly_microusd).toBe(20 * USD);
+    const approved = await act(org, org.owner, asked.body.decision.decision_id, "approve", { plan: "max20x", billing_source: "company_card" });
+    expect(approved.status, JSON.stringify(approved.body)).toBe(200);
+    expect(approved.body.seat).toMatchObject({ plan: "max20x", monthly_microusd: 200 * USD });
+
+    const codex = await ask(org, bo, { kind: "new_seat", harness: "codex", plan: "chatgpt_plus", reason: "For reviews" });
+    const unpriced = await act(org, org.owner, codex.body.decision.decision_id, "approve", { plan: "chatgpt_pro", billing_source: "company_card" });
+    expect(unpriced.status).toBe(400);
+    expect(unpriced.body.detail).toMatch(/^body\.monthly_microusd/);
+    expect((await openSeats(org)).filter((seat) => seat.harness === "codex")).toEqual([]);
+    const priced = await act(org, org.owner, codex.body.decision.decision_id, "approve", { plan: "chatgpt_pro", monthly_microusd: 200 * USD, billing_source: "company_card" });
+    expect(priced.status).toBe(200);
+    expect(priced.body.seat).toMatchObject({ plan: "chatgpt_pro", monthly_microusd: 200 * USD });
+  });
+
   it("approves a change on the organization's latest price and the seat's payer by default", async () => {
     const { org, ada, bo } = await world();
     await openSeat(org, bo, { plan: "max5x", monthly_microusd: 100 * USD, started_on: dayAgo(20) });
@@ -385,6 +426,27 @@ describe("runs and settings", () => {
     expect(listed.last_run).toMatchObject({ dry_run: false, seats: 1 });
     expect(listed.people[ada.sub]?.name).toBe("Ada");
     expect((await audits(org)).map((row) => [row.action, row.actor_person_id])).toEqual([["decision.run", org.admin.sub]]);
+  });
+
+  it("audits each nightly run once with no actor, even when its alarm runs again", async () => {
+    const { org, ada } = await world();
+    await openSeat(org, ada, { started_on: dayAgo(60) });
+    const store = env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName(org.id));
+    const due = Date.now() - 1000;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await runInDurableObject(store, async (instance: OrgTelemetry, state) => {
+        state.storage.kv.put("decisions_next_at", due);
+        await instance.alarm();
+      });
+    }
+    expect(await audits(org)).toEqual([
+      {
+        action: "decision.run",
+        actor_person_id: null,
+        detail: { nightly: true, scheduled_at: new Date(due).toISOString(), created: 0, updated: 0, expired: 0, skipped: { not_seen: 1, stalled: 0, cooldown: 0 } },
+      },
+    ]);
+    expect((await queue(org)).last_run).toMatchObject({ dry_run: false, seats: 1 });
   });
 
   it("reads and changes settings, naming a bad field", async () => {

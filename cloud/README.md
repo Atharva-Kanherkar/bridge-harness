@@ -274,7 +274,7 @@ fails when code writes one that is not here):
 | `budget.create`, `budget.update`, `budget.archive` | A runner set, changed or archived a budget; the budget id, target, monthly amount, thresholds and channel kinds, never a channel URL or signing secret |
 | `decision.request`, `decision.withdraw` | A member asked for a new seat, a plan change or a cancel, or took the request back; the decision id, kind, harness, seat and plan, never the reason they typed |
 | `decision.approve`, `decision.hold`, `decision.dismiss` | An admin decided a queue item; the decision, the comment, and for an approval the seat it ended and the seat it opened |
-| `decision.run`, `decision.settings` | An admin applied a rules run (how many items it created, updated and expired, and its skip counts) or changed the rules' settings |
+| `decision.run`, `decision.settings` | An admin applied a rules run, or the nightly run applied one with no actor (`nightly`, `scheduled_at`): how many items it created, updated and expired, and its skip counts. Or an admin changed the rules' settings |
 | `telemetry.content_viewed` | Someone opened the text of one agent event (a prompt, reply or tool output); the target is the person whose work it is, the detail the session, event and kind |
 | `telemetry.content_searched` | Someone searched prompt text; the words, how many prompts matched, and the days searched |
 
@@ -628,7 +628,11 @@ setting. A run updates its own pending items, leaves held ones, and expires
 pending rule items it no longer proposes; requests survive every run.
 Approving a change or upgrade ends the seat and opens its successor in one
 transaction, on the plan and price given, else the one proposed at the
-organization's latest price on it, with the old seat's payer.
+organization's latest price on it, with the old seat's payer. A plan other
+than the proposal's takes its own latest price, or needs one. Nothing opens a
+seat for someone who has left; ending their seat still works. A store whose
+seats predate the queue sets its nightly run when it starts or its alarm
+runs, and the nightly run never delays a new budget's first check.
 
 Org owners and admins reach the queue; anyone else gets 404. Every member may
 request and withdraw their own. Every write is an audit row. In the console,
@@ -642,10 +646,10 @@ agent work.
 | `GET /v1/organizations/{org_id}/decisions?status=open\|history` | Open items oldest first, or the last 200 decided ones; each with its seat as it is now, the people named, and the last applied run's report |
 | `POST /v1/organizations/{org_id}/decisions:run[?dry_run=1]` | Runs the rules now. `dry_run=1` returns the report (seats judged, what it would create, update and expire, skips by reason) and writes nothing |
 | `GET`, `PUT /v1/organizations/{org_id}/decisions/settings` | The rules' settings; `PUT` takes any of them and a bad value is 400 naming the field |
-| `POST /v1/organizations/{org_id}/decisions/{decision_id}:approve` | `{ "on"?: day, plan?, plan_label?, monthly_microusd?, billing_source?, payment_ref?, note?, comment? }`. A new seat needs a price and a payer. `409 decision_closed`, `seat_open`, `seat_ended`, or `person_left` when the person asking has left the organization |
+| `POST /v1/organizations/{org_id}/decisions/{decision_id}:approve` | `{ "on"?: day, plan?, plan_label?, monthly_microusd?, billing_source?, payment_ref?, note?, comment? }`. A new seat needs a price and a payer. A plan other than the proposal's with no price takes that plan's latest seat price, else `400 body.monthly_microusd`. `409 decision_closed`, `seat_open`, `seat_ended`, or `person_left` when a new seat or a change would open a seat for someone who has left the organization |
 | `POST /v1/organizations/{org_id}/decisions/{decision_id}:hold` | `pending` to `held` |
 | `POST /v1/organizations/{org_id}/decisions/{decision_id}:dismiss` | `{ "comment"? }`: `pending` or `held` to `dismissed` |
-| `GET /v1/organizations/{org_id}/decisions/mine` | The caller's open seats, their requests newest first, and the plans per harness |
+| `GET /v1/organizations/{org_id}/decisions/mine` | The caller's open seats, their requests newest first (every open one and the 50 newest closed), and the plans per harness |
 | `POST /v1/organizations/{org_id}/decisions/requests` | `{ kind: "new_seat", harness, plan, plan_label? }`, `{ kind: "change", seat_id, plan }` or `{ kind: "cancel", seat_id }`, with a `reason` (1 to 500 characters). `409 decision_pending` while they have another open request for that harness, `409 seat_open` for a new seat beside an open one; someone else's seat is 404 |
 | `POST /v1/organizations/{org_id}/decisions/{decision_id}:withdraw` | The caller's own open request to `withdrawn`; anyone else's is 404 |
 
