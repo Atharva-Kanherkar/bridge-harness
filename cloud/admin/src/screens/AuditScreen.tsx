@@ -86,8 +86,9 @@ export function AuditScreen({ api, org }: ScreenProps) {
     void loadFirst();
   }, [loadFirst]);
 
-  const nameOf = (personId: string | null) => {
-    if (!personId) return "Directory";
+  const nameOf = (personId: string | null, action?: string) => {
+    // No person: the nightly plan rules, or the identity provider's directory.
+    if (!personId) return action === "decision.run" ? "Bridge" : "Directory";
     const person = people.find((row) => row.person_id === personId);
     return person?.name || person?.email || personId;
   };
@@ -225,7 +226,7 @@ export function AuditScreen({ api, org }: ScreenProps) {
               {(events ?? []).map((event) => (
                 <tr key={event.id} data-audit-id={event.id}>
                   <td className="whitespace-nowrap px-4 py-2 text-muted-foreground">{when(event.at)}</td>
-                  <td className="px-4 py-2">{nameOf(event.actor_person_id)}</td>
+                  <td className="px-4 py-2">{nameOf(event.actor_person_id, event.action)}</td>
                   <td className="px-4 py-2">{AUDIT_ACTION_LABELS[event.action] ?? event.action}</td>
                   <td className="px-4 py-2 text-muted-foreground">
                     {targetOf(event)}

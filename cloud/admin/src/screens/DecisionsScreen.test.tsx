@@ -150,7 +150,16 @@ describe("plan decisions", () => {
     await click(byText("Approve"));
     expect(document.querySelector('[role="dialog"] h2')?.textContent).toBe("Approve: Upgrade to Max 5x at $100.00 a month");
     expect(input("decision-price").value).toBe("100");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("The organization's latest price on this plan");
+    // Another plan clears the proposal's price and its hint; the proposed plan brings them back.
     await choose("Plan", "Max 20x");
+    expect(input("decision-price").value).toBe("");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("What the organization pays each month for this seat.");
+    await choose("Plan", "Max 5x");
+    expect(input("decision-price").value).toBe("100");
+    await choose("Plan", "Max 20x");
+    await click(inDialog("Approve"));
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Enter a monthly price in dollars");
     await type(input("decision-price"), "200");
     await type(input("decision-day"), "2026-08-01");
     await click(inDialog("Approve"));

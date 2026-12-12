@@ -201,10 +201,17 @@ function ApproveDialog({
   const opens = decision.kind !== "cancel" && decision.kind !== "budget_warning";
   const harness = decision.harness ?? "other";
   const seat = decision.seat;
-  const [plan, setPlan] = useState(decision.plan ?? seat?.plan ?? planOptions(harness)[0]?.value ?? OTHER_PLAN);
+  const proposedPlan = decision.plan ?? seat?.plan ?? planOptions(harness)[0]?.value ?? OTHER_PLAN;
+  const [plan, setPlan] = useState(proposedPlan);
   const [planLabel, setPlanLabel] = useState(decision.plan_label ?? "");
   const startPrice = decision.monthly_microusd ?? null;
   const [price, setPrice] = useState(startPrice === null ? "" : microToDollars(startPrice));
+  // The proposal's price belongs to its plan: another plan starts blank.
+  const proposedPrice = plan === proposedPlan && startPrice !== null;
+  const changePlan = (next: string) => {
+    setPlan(next);
+    setPrice(next === proposedPlan && startPrice !== null ? microToDollars(startPrice) : "");
+  };
   const [source, setSource] = useState(seat?.billing_source ?? "company_card");
   const [day, setDay] = useState(todayUtc);
   const [comment, setComment] = useState("");
@@ -266,14 +273,14 @@ function ApproveDialog({
             {opens ? (
               <>
                 <Field label="Plan">
-                  <SelectField label="Plan" value={plan} onChange={setPlan} options={planOptions(harness)} />
+                  <SelectField label="Plan" value={plan} onChange={changePlan} options={planOptions(harness)} />
                 </Field>
                 {plan === OTHER_PLAN ? (
                   <Field id="decision-plan-label" label="Plan name">
                     <Input id="decision-plan-label" value={planLabel} maxLength={64} onChange={(event) => setPlanLabel(event.target.value)} />
                   </Field>
                 ) : null}
-                <Field id="decision-price" label="Monthly price (USD)" hint={startPrice === null ? "What the organization pays each month for this seat." : "The organization's latest price on this plan; change it if this seat costs more or less."}>
+                <Field id="decision-price" label="Monthly price (USD)" hint={proposedPrice ? "The organization's latest price on this plan; change it if this seat costs more or less." : "What the organization pays each month for this seat."}>
                   <Input id="decision-price" inputMode="decimal" autoComplete="off" value={price} onChange={(event) => setPrice(event.target.value)} />
                 </Field>
                 <Field label="Paid by">
