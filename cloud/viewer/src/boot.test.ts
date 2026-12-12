@@ -20,6 +20,7 @@ describe("readBoot", () => {
     expect(readBoot(docWith(JSON.stringify({ mode: "public", title: "T", currentVersion: HASH })))).toEqual({ mode: "public", title: "T", currentVersion: HASH });
     expect(readBoot(docWith(JSON.stringify({ mode: "no_access", canRequest: true, artifactId: ART })))).toEqual({ mode: "no_access", canRequest: true, artifactId: ART });
     expect(readBoot(docWith(JSON.stringify({ mode: "signed_out", signIn: "https://evil.example" })))).toEqual({ mode: "signed_out", signIn: "/auth/start" });
+    expect(readBoot(docWith(JSON.stringify({ mode: "invite", token: "ainv_x" })))).toEqual({ mode: "invite" });
     expect(readBoot(docWith(JSON.stringify({ mode: "public", currentVersion: "../x" })))).toBeNull();
     expect(readBoot(docWith("{"))).toBeNull();
     expect(readBoot(docWith(JSON.stringify({ mode: "admin" })))).toBeNull();

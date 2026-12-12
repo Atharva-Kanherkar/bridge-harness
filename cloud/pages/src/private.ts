@@ -393,11 +393,23 @@ function acting(env: PagesEnv, session: WebSession): ActingWith {
   };
 }
 
-/** `GET /i/:token` (the invite link A3 hands out): sign in if needed, then accept with A3's rules and open the page. */
+/**
+ * `/i/:token`, the invite link A3 hands out. `GET` only asks: a link preview,
+ * a prefetch or a mail scanner can open it without using it up. The reader's
+ * same-origin `POST` from that page accepts with A3's rules and opens the page.
+ * `HEAD` and anything else is refused.
+ */
 export async function inviteRoute(request: Request, env: PagesEnv, url: URL, token: string | undefined): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "POST") {
+    return new Response("Method not allowed", { status: 405, headers: privateHeaders({ allow: "GET, POST" }) });
+  }
   if (!token || !INVITE_TOKEN.test(token)) return page(env, request, url, 404, GENERIC_TITLE, { mode: "no_access", canRequest: false }, () => {});
+  if (request.method === "POST" && !sameOrigin(env, request, url)) {
+    return new Response("Forbidden", { status: 403, headers: privateHeaders({ "content-type": "text/plain; charset=utf-8" }) });
+  }
   const session = await readSession(env, request);
-  if (!session) return new Response(null, { status: 302, headers: privateHeaders({ location: signInPath(url.pathname) }) });
+  if (!session) return new Response(null, { status: request.method === "POST" ? 303 : 302, headers: privateHeaders({ location: signInPath(url.pathname) }) });
+  if (request.method === "GET") return page(env, request, url, 200, GENERIC_TITLE, { mode: "invite" }, () => {});
   try {
     const accepted = await acceptInvite(acting(env, session), token);
     return new Response(null, { status: 303, headers: privateHeaders({ location: `/a/${accepted.artifact_id}` }) });

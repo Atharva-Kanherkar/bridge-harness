@@ -58,13 +58,14 @@ export class PublicPages extends WorkerEntrypoint<PagesEnv> {
     }
     if (head === "auth") return authRoute(request, this.env, url, parts[1]);
     if (head === "api") return apiRoute(request, this.env, url, parts.slice(1));
+    // An invite is accepted by POST only, so it takes its own methods.
+    if (head === "i") return parts.length === 2 ? inviteRoute(request, this.env, url, parts[1]) : notFound();
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response("Method not allowed", { status: 405, headers: { ...SECURITY_HEADERS, allow: "GET, HEAD", "cache-control": "no-store" } });
     }
     if (url.pathname === "/health") return new Response("ok", { headers: { "cache-control": "no-store", ...SECURITY_HEADERS } });
     if (head === "p") return publicRoute(request, this.env, url, parts.slice(1));
     if (head === "a") return privateRoute(request, this.env, url, parts.slice(1));
-    if (head === "i" && parts.length === 2) return inviteRoute(request, this.env, url, parts[1]);
     return notFound();
   }
 

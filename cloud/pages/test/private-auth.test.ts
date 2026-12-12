@@ -447,7 +447,7 @@ function workosUser(personId: string, email: string): void {
 }
 
 describe("invites and the viewer API", () => {
-  it("signs in first, then accepts with A3's rules and opens the page", async () => {
+  it("signs in first, asks on GET, and accepts only on a same-origin POST", async () => {
     const seeded = await seedArtifact();
     const reader = await seedPerson();
     const token = `ainv_${"B".repeat(39)}${reader.slice(-4)}`;
@@ -456,19 +456,40 @@ describe("invites and the viewer API", () => {
     )
       .bind(`ainv_${"0".repeat(20)}${reader.slice(-4)}`, seeded.artifactId, "cy@example.org", await tokenHash(token), seeded.personId, new Date(Date.now() + 86_400_000).toISOString(), new Date().toISOString())
       .run();
+    const invite = () => env.DB.prepare("SELECT accepted_at FROM artifact_email_invites WHERE artifact_id = ?1").bind(seeded.artifactId).first<{ accepted_at: string | null }>();
+    const grantRow = () => env.DB.prepare("SELECT role FROM artifact_grants WHERE artifact_id = ?1 AND principal_id = ?2").bind(seeded.artifactId, reader).first<{ role: string }>();
     const signedOut = await get(`/i/${token}`);
     expect(signedOut.status).toBe(302);
     expect(signedOut.headers.get("location")).toBe(`/auth/start?next=${encodeURIComponent(`/i/${token}`)}`);
+    workosUser(reader, "Cy@example.org");
+    const cookie = await sessionFor(reader);
+    // A probe or a link preview with the reader's cookies uses nothing up.
+    const head = await get(`/i/${token}`, { method: "HEAD", headers: { cookie } });
+    expect(head.status).toBe(405);
+    expect(head.headers.get("allow")).toBe("GET, POST");
+    const asked = await get(`/i/${token}`, { headers: { cookie } });
+    expect(asked.status).toBe(200);
+    expect(bootOf(await asked.text())).toEqual({ mode: "invite" });
+    expect(await invite()).toEqual({ accepted_at: null });
+    expect(await grantRow()).toBeNull();
+    // Another site cannot accept for the reader.
+    const crossSite = await get(`/i/${token}`, { method: "POST", headers: { cookie, origin: "https://evil.example", "sec-fetch-site": "cross-site" } });
+    expect(crossSite.status).toBe(403);
+    expect(await invite()).toEqual({ accepted_at: null });
+    expect(await grantRow()).toBeNull();
+    // The wrong account is refused; the reader's own POST accepts.
     const wrongPerson = await seedPerson();
+    vi.restoreAllMocks();
     workosUser(wrongPerson, "someone@example.org");
-    expect((await get(`/i/${token}`, { headers: { cookie: await sessionFor(wrongPerson) } })).status).toBe(404);
+    const same = { origin: ORIGIN, "sec-fetch-site": "same-origin" };
+    expect((await get(`/i/${token}`, { method: "POST", headers: { cookie: await sessionFor(wrongPerson), ...same } })).status).toBe(404);
     vi.restoreAllMocks();
     workosUser(reader, "Cy@example.org");
-    const accepted = await get(`/i/${token}`, { headers: { cookie: await sessionFor(reader) } });
+    const accepted = await get(`/i/${token}`, { method: "POST", headers: { cookie, ...same } });
     expect(accepted.status).toBe(303);
     expect(accepted.headers.get("location")).toBe(`/a/${seeded.artifactId}`);
-    const row = await env.DB.prepare("SELECT role FROM artifact_grants WHERE artifact_id = ?1 AND principal_id = ?2").bind(seeded.artifactId, reader).first<{ role: string }>();
-    expect(row?.role).toBe("commenter");
+    expect(await grantRow()).toEqual({ role: "commenter" });
+    expect((await invite())?.accepted_at).not.toBeNull();
     const audit = await env.DB.prepare("SELECT actor_device_id FROM audit_events WHERE action = 'artifact.invite_accept' AND target_id = ?1").bind(seeded.artifactId).first<{ actor_device_id: string | null }>();
     expect(audit).toEqual({ actor_device_id: null });
   });

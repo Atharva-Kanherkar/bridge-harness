@@ -262,9 +262,10 @@ Functional behaviour, beyond the list above:
 - Sign-in is WorkOS AuthKit with PKCE: `/auth/start?next=`, `/auth/callback`,
   `POST /auth/logout`. `next` must match the `/a/` or `/i/` pattern, or
   sign-in falls back to `/`.
-- `GET /i/:token` (the invite link A3 already hands out) signs in if needed,
-  accepts through A3's rules, and
-  redirects to `/a/<art_id>`. A refused invite gets the generic not-found page.
+- `GET /i/:token` (the invite link A3 already hands out) signs in if needed
+  and asks the reader to open the page; their same-origin `POST` accepts
+  through A3's rules and redirects to `/a/<art_id>` (see the review fixes
+  below). A refused invite gets the generic not-found page.
 - `bridge-cloud` calls `PAGES_PURGE.enqueueTags` only on the revocations A3
   already tags. A publish enqueues nothing.
 - The viewer renders the bundle with Bridge's own note renderer, read-only,
@@ -378,7 +379,7 @@ cURL:
   the page, so a stale cached shell still opens the current page. Only the
   current version's bytes are ever served. Test: fetch the shell on V1, publish
   V2, request V1's bundle: `302` to V2's, which serves V2.
-- [ ] `/i/:token` is side-effect free on `GET` and refuses `HEAD` (`405`):
+- [x] `/i/:token` is side-effect free on `GET` and refuses `HEAD` (`405`):
   `GET` signed in shows a confirmation page, and only a same-origin `POST`
   accepts. Test: `HEAD` and `GET` leave the invite unused and write no grant; a
   cross-site `POST` is `403`; a same-origin `POST` accepts and answers `303` to

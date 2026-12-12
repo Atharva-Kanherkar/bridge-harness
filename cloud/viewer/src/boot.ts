@@ -8,6 +8,7 @@ export type Boot =
   | { mode: "public"; title: string; currentVersion: string }
   | { mode: "private"; artifactId: string; role: string; title: string; currentVersion: string; version: string; history: boolean }
   | { mode: "signed_out"; signIn: string }
+  | { mode: "invite" }
   | { mode: Refusal; canRequest: boolean; artifactId: string | null };
 
 const HASH = /^[0-9a-f]{64}$/;
@@ -38,6 +39,8 @@ export function readBoot(doc: Document = document): Boot | null {
         version: text("version"),
         history: value.history === true,
       };
+    case "invite":
+      return { mode: "invite" };
     case "signed_out":
       return { mode: "signed_out", signIn: text("signIn").startsWith("/auth/start") ? text("signIn") : "/auth/start" };
     default:

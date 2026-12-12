@@ -114,6 +114,16 @@ export function App({ boot }: { boot: Boot | null }) {
       </Notice>
     );
   }
+  if (boot.mode === "invite") {
+    // Accepting is a POST from this page, so a link preview that only opens the link uses nothing up.
+    return (
+      <Notice title="You're invited to a Bridge page" detail="Open it to accept the invitation with the account you signed in with.">
+        <form method="post" action={window.location.pathname}>
+          <Button type="submit">Open the page</Button>
+        </form>
+      </Notice>
+    );
+  }
   if (boot.mode === "public" || boot.mode === "private") return <Reader boot={boot} />;
   return <Notice {...REFUSALS[boot.mode]}>{boot.canRequest && boot.artifactId && <RequestAccess artifactId={boot.artifactId} />}</Notice>;
 }

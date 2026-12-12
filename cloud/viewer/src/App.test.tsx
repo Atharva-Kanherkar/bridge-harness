@@ -52,6 +52,15 @@ describe("viewer states", () => {
     expect(host.querySelector("a")?.getAttribute("href")).toBe(`/auth/start?next=%2Fa%2F${ART}`);
   });
 
+  it("asks an invited reader to open the page, and accepts only by posting back", async () => {
+    await render({ mode: "invite" });
+    expect(host.textContent).toContain("You're invited to a Bridge page");
+    const form = host.querySelector("form");
+    expect(form?.getAttribute("method")).toBe("post");
+    expect(form?.getAttribute("action")).toBe(window.location.pathname);
+    expect(form?.querySelector("button[type=submit]")?.textContent).toBe("Open the page");
+  });
+
   it("offers Request access only when the server says the reader may ask", async () => {
     await render({ mode: "no_access", canRequest: false, artifactId: null });
     expect(host.textContent).toContain("You don't have access to this page");
