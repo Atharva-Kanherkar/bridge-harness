@@ -1021,6 +1021,22 @@ pub fn set_app_pinned(core: &Arc<BridgeCore>, params: &wire::SetAppPinnedParams)
     list_apps(core)
 }
 
+/// The chat list's layout: the pinned chats and the manual order.
+pub fn get_chat_layout(core: &Arc<BridgeCore>) -> Result<wire::ChatLayout, BridgeError> {
+    core.with_read(crate::chat_layout::layout)
+}
+
+/// Pin, unpin or move chats in the chat list. Every client rereads the layout
+/// on the hint, so the sidebars agree.
+pub fn arrange_chats(core: &Arc<BridgeCore>, params: &wire::ArrangeChatsParams) -> Result<wire::ChatLayout, BridgeError> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let (layout, changed) = crate::chat_layout::arrange(&*core.try_db()?, params.pinned.as_deref(), params.order.as_deref(), &now)?;
+    if changed {
+        core.events.publish(CoreEvent::ChatLayoutChanged);
+    }
+    Ok(layout)
+}
+
 /// Every personal app's latest version, most recently locked first.
 pub fn list_personal_apps(core: &Arc<BridgeCore>) -> Result<wire::ListPersonalAppsResult, BridgeError> {
     Ok(wire::ListPersonalAppsResult { apps: crate::apps::personal::list(&*core.try_db()?)? })

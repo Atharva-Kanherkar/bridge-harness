@@ -148,6 +148,10 @@ notifications![
     // its badges may have moved. Empty payload; clients reread
     // `apps/list_apps`, whose answer is the truth.
     (AppsChanged, "apps/changed", Transient),
+    // Refetch hint: a chat was pinned, unpinned or moved in the chat list.
+    // Empty payload; clients reread `sessions/get_chat_layout`, whose answer
+    // is the truth.
+    (ChatLayoutChanged, "sessions/chat_layout_changed", Transient),
     // Refetch hint: the app preferences record moved (theme, skin, transcript
     // display), whether a person or a chat changed it. Transient: a client that
     // missed it rereads `config/get_app_preferences`, whose revision is the truth.
@@ -235,6 +239,7 @@ mod tests {
             NotificationName::StreamLagged,
             NotificationName::AttentionChanged,
             NotificationName::AppsChanged,
+            NotificationName::ChatLayoutChanged,
             NotificationName::AccountChanged,
             NotificationName::SyncChanged,
             NotificationName::ReviewJobUpdated,

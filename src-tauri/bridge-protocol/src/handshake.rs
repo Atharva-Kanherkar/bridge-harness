@@ -484,10 +484,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// pending `accessRequests` and the owner's `sharingPolicy` on `Artifact`, and
 /// an owner-only `inviteUrl` on `ArtifactEmailInvite`. Additive: a 1.99 client still pairs and ignores the
 /// fields; a 1.99 daemon refuses a 1.100 client.
+/// **1.101 keeps the chat list's layout in core**: `sessions/get_chat_layout`,
+/// `sessions/arrange_chats` (pinned chats and the manual order) and the
+/// `sessions/chat_layout_changed` hint. Additive: a 1.100 client still pairs
+/// and never calls them; a 1.100 daemon refuses a 1.101 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: ARTIFACT_SHARING_MINOR,
+    minor: CHAT_LAYOUT_MINOR,
 };
+
+/// The first minor with the chat layout methods.
+pub const CHAT_LAYOUT_MINOR: u32 = 101;
 
 /// The first minor where an owner answers artifact access requests.
 pub const ARTIFACT_SHARING_MINOR: u32 = 100;
@@ -1707,9 +1714,19 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: APP_STATE_DELTA_MINOR };
         let sharing = ProtocolVersion { major: 1, minor: ARTIFACT_SHARING_MINOR };
         assert_eq!(ARTIFACT_SHARING_MINOR, APP_STATE_DELTA_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, sharing);
+        assert!(PROTOCOL_VERSION.accepts(sharing));
         assert!(sharing.accepts(before), "a 1.99 client ignores accessRequests and inviteUrl");
         assert!(!before.accepts(sharing), "a 1.100 client calls artifacts/decide_artifact_access_request");
         assert!(MethodName::parse("artifacts/decide_artifact_access_request").is_some());
+    }
+
+    #[test]
+    fn chat_layout_is_additive_over_1_100() {
+        let before = ProtocolVersion { major: 1, minor: ARTIFACT_SHARING_MINOR };
+        let layout = ProtocolVersion { major: 1, minor: CHAT_LAYOUT_MINOR };
+        assert_eq!(CHAT_LAYOUT_MINOR, ARTIFACT_SHARING_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, layout);
+        assert!(layout.accepts(before), "a 1.100 client never calls the chat layout methods");
+        assert!(!before.accepts(layout), "a 1.101 client reads sessions/get_chat_layout");
     }
 }
