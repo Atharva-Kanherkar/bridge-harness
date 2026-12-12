@@ -29,6 +29,9 @@ export const rowVariants = cva(
         // A table row whose cells sit on the table's grid: no gap of its own,
         // so its columns line up with the header's.
         cells: "gap-0 text-ui",
+        // Put the button in a single table cell. Its hit area and focus ring
+        // cover the nearest positioned ancestor, leaving sibling actions free.
+        stretched: "static block w-auto truncate text-ui font-medium after:absolute after:inset-0 after:rounded-[inherit] focus-visible:ring-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset",
       },
       tone: {
         default:

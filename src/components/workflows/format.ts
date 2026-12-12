@@ -268,9 +268,9 @@ export function nextRunLabel(row: { approved: boolean; enabled: boolean; trigger
   const at = parse(row.nextRunAt);
   if (!at) return { label: "Not scheduled" };
   const days = dayOffset(at, new Date(now));
-  if (days <= 0) return { label: `Today, ${clock(at)}` };
+  if (days === 0) return { label: `Today, ${clock(at)}` };
   if (days === 1) return { label: `Tomorrow, ${clock(at)}` };
-  if (days < 7) return { label: `${SHORT_DAYS[at.getDay()]}, ${clock(at)}` };
+  if (days > 1 && days < 7) return { label: `${SHORT_DAYS[at.getDay()]}, ${clock(at)}` };
   if (days === 7) return { label: `Next ${DAY_NAMES[at.getDay()]}` };
   return { label: `${MONTHS[at.getMonth()]} ${at.getDate()}, ${clock(at)}` };
 }
@@ -280,7 +280,7 @@ export function nextRunSentence(iso: string | null | undefined, now: number): st
   const at = parse(iso);
   if (!at) return null;
   const days = dayOffset(at, new Date(now));
-  const day = days <= 0 ? "today" : days === 1 ? "tomorrow" : days < 7 ? DAY_NAMES[at.getDay()] : days === 7 ? `next ${DAY_NAMES[at.getDay()]}` : `${MONTHS[at.getMonth()]} ${at.getDate()}`;
+  const day = days === 0 ? "today" : days === 1 ? "tomorrow" : days > 1 && days < 7 ? DAY_NAMES[at.getDay()] : days === 7 ? `next ${DAY_NAMES[at.getDay()]}` : `${MONTHS[at.getMonth()]} ${at.getDate()}`;
   return `Next run ${day} at ${clock(at)}`;
 }
 

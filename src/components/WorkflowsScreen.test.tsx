@@ -531,6 +531,8 @@ describe("Workflows library", () => {
     const runButton = first.querySelector<HTMLButtonElement>('[aria-label="Run Inbox triage now"]')!;
     const opener = first.querySelector<HTMLButtonElement>("button")!;
     expect(opener).not.toBe(runButton);
+    expect(opener.closest('[role="cell"]')).toBe(first.querySelector('[role="cell"]'));
+    expect(first.querySelector('button [role="cell"]')).toBeNull();
     expect(opener.contains(runButton)).toBe(false);
     await act(async () => runButton.click());
     await settle();
@@ -552,8 +554,8 @@ describe("Workflows library", () => {
     // Counts are the library's, not the filter's.
     expect(tab("All").textContent).toBe("All3");
     expect(tab("Inbox").getAttribute("aria-label")).toBe("Inbox, 2 need you");
-    // The emptied search closed when focus moved to the menu; open it again.
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Search workflows"]')!.click());
+    // Collapsing on blur can move Filter out from under a pointer before click.
+    expect(search.isConnected).toBe(true);
     await act(async () => typeInto(container.querySelector<HTMLInputElement>('input[aria-label="Search workflows"]')!, "inbox"));
     expect(tableRows()).toHaveLength(0);
     expect(container.querySelector('[role="status"]')!.textContent).toContain("No workflows match “inbox” in Failed.");
@@ -563,7 +565,7 @@ describe("Workflows library", () => {
     expect(container.querySelector('input[aria-label="Search workflows"]')).toBeNull();
   });
 
-  it("closes an empty search with Escape", async () => {
+  it("returns focus to Search after Escape", async () => {
     await mountLibrary();
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Search workflows"]')!.click());
     const search = container.querySelector<HTMLInputElement>('input[aria-label="Search workflows"]')!;
@@ -571,6 +573,17 @@ describe("Workflows library", () => {
     await act(async () => search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     expect(container.querySelector('input[aria-label="Search workflows"]')).toBeNull();
     expect(tableRows()).toHaveLength(3);
+    expect(document.activeElement).toBe(container.querySelector('button[aria-label="Search workflows"]'));
+  });
+
+  it("keeps the tab focused when returning to All with search open", async () => {
+    await mountLibrary();
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Search workflows"]')!.click());
+    await act(async () => { tab("All").focus(); tab("All").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+    expect(document.activeElement).toBe(tab("Inbox"));
+    await act(async () => tab("Inbox").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })));
+    expect(document.activeElement).toBe(tab("All"));
+    expect(container.querySelector('input[aria-label="Search workflows"]')).not.toBeNull();
   });
 
   it("folds the trigger under the name below 760 px and stacks fields below 540 px", async () => {

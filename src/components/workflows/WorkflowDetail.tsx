@@ -7,6 +7,7 @@ import { RowButton } from "@/components/ui/row";
 import { cn } from "@/lib/utils";
 import { HarnessMark, harnessTintClass } from "../harnessMarks";
 import { harnessName, nextRunSentence, runStamp, runStatusLabel, triggerSummary } from "./format";
+import { stepFiles, stepServers } from "./WorkflowEditor";
 import { RUN_STATUS_GLYPH } from "./glyphs";
 import { OwnerBadge, ownerLabel } from "./parts";
 import { useNow } from "../../useNow";
@@ -16,6 +17,7 @@ export type WorkflowDetailProps = {
   runs: WorkflowRun[];
   projects: Project[];
   nextRunAt: string | null;
+  estimatedCost?: string | null;
   busy: boolean;
   onBack: () => void;
   onRun: (dryRun: boolean) => void;
@@ -96,7 +98,7 @@ export function WorkflowDetailActions({ workflow, busy, onRun, onToggle, onAppro
 }
 
 /** The details page under the toolbar: the steps and recent runs, and what the workflow may use. */
-export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onOpenRun, onRevoke }: WorkflowDetailProps) {
+export function WorkflowDetail({ workflow, runs, projects, nextRunAt, estimatedCost, busy, onOpenRun, onRevoke }: WorkflowDetailProps) {
   const definition = workflow.definition;
   const project = definition.projectId ? projects.find(candidate => candidate.id === definition.projectId)?.name ?? "missing project" : "No project";
   const now = useNow(60_000);
@@ -114,7 +116,7 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onOp
   const trigger = definition.trigger;
   const grants = definition.grants ?? [];
 
-  return <div>
+  return <div className="wrap-anywhere">
     <header className="mb-5 flex items-center">
       <div className="min-w-0">
         <h1 className="font-display text-title font-semibold tracking-tight text-foreground">{definition.name}</h1>
@@ -136,6 +138,7 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onOp
         <h2 className="mb-5 text-body font-semibold">Steps</h2>
         <ol>{definition.steps.map((step, index) => {
           const text = stepText(step.instructions, index);
+          const access = stepFiles(definition, index) === "worktree" ? "Worktree" : stepServers(definition, index).join(", ");
           return <li key={index} className="relative flex gap-4 pb-6">
             {index < definition.steps.length - 1 && <div aria-hidden="true" className="absolute top-7 bottom-0 left-3.5 border-l border-foreground/12"/>}
             <div className="grid size-7 shrink-0 place-items-center font-mono text-meta text-foreground/65 tabular-nums">{index + 1}</div>
@@ -147,6 +150,7 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onOp
                   {`${harnessName(step.harness)} · ${step.model}`}
                 </span>
               </div>
+              {definition.steps.length > 1 && <p className="text-meta text-foreground/65">{access || "No connectors or files"}</p>}
               <p className="mt-1 max-w-[414px] whitespace-pre-wrap text-body leading-relaxed text-foreground/70">{text.body}</p>
             </div>
           </li>;
@@ -188,7 +192,10 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, busy, onOp
             })}</ul>
           </div>}
         </Fact>
-        <Fact icon={Timer} label="Budget per run"><p>{`${minutes} ${minutes === 1 ? "minute" : "minutes"} · ${budget.maxToolCalls} tool calls`}</p></Fact>
+        <Fact icon={Timer} label="Budget per run">
+          <p>{`${minutes} ${minutes === 1 ? "minute" : "minutes"} · ${budget.maxToolCalls} tool calls`}</p>
+          {estimatedCost && <p className="mt-1 text-meta text-foreground/65">{estimatedCost}</p>}
+        </Fact>
         {(workflow.repoFilePath || workflow.repoFileError) && <Fact icon={FileCode2} label="Repo file">
           {workflow.repoFilePath && <>
             <p className="break-all font-mono text-meta">{workflow.repoFilePath}</p>

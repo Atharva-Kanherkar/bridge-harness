@@ -28,8 +28,9 @@ later PRs.
 ### Shared app toolbar
 
 - `AppToolbar` renders at the top of an app screen, outside its scroll area:
-  48 px tall, a hairline under it, the app glyph and name on the left, an
-  optional breadcrumb (chevron + muted link), actions on the right.
+  48 px tall at full width, a hairline under it, the app glyph and name on the left, an
+  optional breadcrumb (chevron + muted link), actions on the right. When space
+  is tight, the actions wrap below the breadcrumb and stay reachable.
 - It keeps the old title bar's duties: drags the window, carries the panel and
   history controls when the sidebar is hidden, keeps clear of the traffic
   lights, and shows the Open navigation button below `sm`.
@@ -87,7 +88,8 @@ later PRs.
   Claude.") with Reconnect in place of run, and repo file export errors.
 - Search narrows by name; Filter narrows by state (All, Needs you, Failed,
   Active, Paused). An empty result says so and offers Clear filters, which
-  resets both.
+  resets both. Escape returns focus to Search. An empty search stays open
+  while clicking Filter or Import so the control stays under the pointer.
 
 ### Workflow details
 
@@ -104,12 +106,14 @@ later PRs.
   "Active · Bridge · Next run Monday at 09:00".
 - Steps: numbered, a rail between them, a heading from the first line of the
   instructions (or "Step N" when there is none), the agent mark with
-  "Codex · GPT-5" at the right, the rest of the instructions below.
+  "Codex · GPT-5" at the right, the rest of the instructions below. Multi-step
+  workflows show each step’s effective connector or worktree access before approval.
 - Recent runs: status, "Today, 09:00", duration, chevron; manual, dry, event
   and catch-up runs say how they started after the time.
 - Right column: Schedule (or Trigger), Access (grants as "GitHub · Read",
   "Notion · Ask before writing"; worktree; always-allowed tools with revoke),
-  Budget per run ("10 minutes · 20 tool calls"), Repo file when present.
+  Budget per run ("10 minutes · 20 tool calls") with estimates when available,
+  Repo file when present.
 - Shared, read-only and team rules, confirmation dialogs, the run view and the
   editor behave as before.
 
@@ -157,5 +161,13 @@ later PRs.
   ⌘P on an app, → into Jump to chat, ⌫ back, Escape.
 - Open Workflows: search, filter Failed, Clear filters, open a row, More menu
   with keyboard, Escape returns focus, Delete asks for confirmation.
-- Resize to 900 px and to 500 px: no horizontal scroll.
+- Open a shared workflow awaiting approval at 640 px with the sidebar open.
+  Check that Library, Approve for me and More are visible and clickable.
+- At 520 px, open Search, leave it empty and click Filter once. Select Failed.
+  Focus the All tab, press Right then Left and check that All keeps focus.
+- With a long team name and repository error, verify the workflow name
+  remains visible at 420, 640 and 900 px with no horizontal page scroll.
+- Check the accessibility tree for cells under each row. Click a status to open
+  details, then check that Run and Reconnect act independently.
+- Open the launcher with a long project name. The chat title stays visible.
 - No cURL: no wire changes.

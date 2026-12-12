@@ -173,6 +173,19 @@ describe("WorkflowDetail page", () => {
   const more = () => document.querySelector<HTMLButtonElement>('[aria-label="More"]')!;
   const frame = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
 
+  it("shows the effective access of each step before approval, including inherited and empty grants", async () => {
+    const workflow = makeWorkflow({ approved: false });
+    const [first, second] = workflow.definition.steps;
+    workflow.definition.steps = [{ ...first, servers: null }, { ...second, files: null }, { ...first, servers: [] }];
+    await mount(props({ workflow }));
+    const steps = container.querySelectorAll("ol > li");
+    expect(steps[0].textContent).toContain("claude.ai Slack");
+    expect(steps[0].textContent).not.toContain("Worktree");
+    expect(steps[1].textContent).toContain("Worktree");
+    expect(steps[1].textContent).not.toContain("Slack");
+    expect(steps[2].textContent).toContain("No connectors or files");
+  });
+
   it("leads with Dry run and Run now, and puts Approve first while it is unapproved", async () => {
     const value = props();
     await mount(value);
@@ -222,6 +235,12 @@ describe("WorkflowDetail page", () => {
     expect(container.querySelector("h1")!.nextElementSibling!.textContent).toBe("Active · Bridge · Next run tomorrow at 09:00");
     await mount(props({ workflow: makeWorkflow({ enabled: false }), nextRunAt: tomorrowAt(9) }));
     expect(container.querySelector("h1")!.nextElementSibling!.textContent).toBe("Paused · Bridge");
+  });
+
+  it("keeps cost estimates in reach when compact library rows hide them", async () => {
+    const estimatedCost = "≈ $0.040 a run · ≈ $0.88 a month";
+    await mount(props({ estimatedCost }));
+    expect(container.querySelector('[aria-label="Budget per run"]')!.textContent).toContain(estimatedCost);
   });
 
   it("titles a step from the first line of its instructions", () => {

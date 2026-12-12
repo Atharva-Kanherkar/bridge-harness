@@ -526,7 +526,7 @@ function Row({ item, active, ...option }: { item: Item; active: boolean } & Opti
     return <div {...option} className={base}>
       <MessageSquareText size={15} strokeWidth={1.6} className="shrink-0 text-foreground/60" aria-hidden="true" />
       <span className="min-w-0 truncate">{item.chat.title}</span>
-      {item.chat.detail && <span className="ml-auto min-w-0 shrink-0 truncate pl-3 text-meta text-foreground/65">{item.chat.detail}</span>}
+      {item.chat.detail && <span className="ml-auto max-w-[45%] min-w-0 shrink-0 truncate pl-3 text-meta text-foreground/65">{item.chat.detail}</span>}
     </div>;
   }
   if (item.kind === "search-chat") {

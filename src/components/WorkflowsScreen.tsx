@@ -16,7 +16,7 @@ import { AutomationsPanel } from "./AutomationsPanel";
 import { WorkflowDetail, WorkflowDetailActions, type WorkflowDetailProps } from "./workflows/WorkflowDetail";
 import { WorkflowEditor, type EditorSubmit } from "./workflows/WorkflowEditor";
 import { CLAUDE_CONNECTORS_URL, WorkflowRunView } from "./workflows/WorkflowRunView";
-import { ACTIVE_RUN_STATUSES, triggerSummary } from "./workflows/format";
+import { ACTIVE_RUN_STATUSES, costLine, triggerSummary } from "./workflows/format";
 import { WorkflowTemplates } from "./workflows/WorkflowTemplates";
 import { ErrorNote, ownerLabel, shareErrorText, writableTeams } from "./workflows/parts";
 import { LIBRARY_FILTERS, WorkflowLibrary, filterLibrary, type LibraryFilter } from "./workflows/WorkflowLibrary";
@@ -75,6 +75,16 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [filter, setFilter] = useState<LibraryFilter>("all");
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const wasSearching = useRef(false);
+  // Opening or dismissing search moves focus. Remounting the library when
+  // switching tabs must leave focus on the tab, even with an active query.
+  useLayoutEffect(() => {
+    if (searchOpen) searchInput.current?.focus();
+    else if (wasSearching.current) searchButton.current?.focus();
+    wasSearching.current = searchOpen;
+  }, [searchOpen]);
   const importInput = useRef<HTMLInputElement>(null);
   const describeField = useRef<HTMLInputElement>(null);
   const importToken = useRef(0);
@@ -423,6 +433,7 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
     crumbs = [{ label: "Library", onClick: backToLibrary }];
     const detail: WorkflowDetailProps = {
       workflow: selected, runs, projects, nextRunAt: summary?.nextRunAt ?? null, busy,
+      estimatedCost: costLine(summary?.averageRunCostMicrousd, summary?.monthlyCostEstimateMicrousd),
       onBack: () => setSelected(null),
       onRun: dryRun => void runWorkflow(selected.id, dryRun),
       onToggle: () => void act(() => bridgeApi.setWorkflowEnabled(selected.id, !selected.enabled)),
@@ -444,9 +455,9 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
     </>;
     body = <>
       <ScreenHeading title="Library" action={<>
-        {tab === "workflows" && (searchOpen || query
-          ? <LibrarySearch value={query} onChange={setQuery} onClose={() => { setQuery(""); setSearchOpen(false); }}/>
-          : <Button variant="toolbar" size="icon-toolbar" aria-label="Search workflows" tooltip="Search" onClick={() => setSearchOpen(true)}><Search strokeWidth={1.6}/></Button>)}
+        {tab === "workflows" && (searchOpen
+          ? <LibrarySearch inputRef={searchInput} value={query} onChange={setQuery} onClose={() => { setQuery(""); setSearchOpen(false); }}/>
+          : <Button ref={searchButton} variant="toolbar" size="icon-toolbar" aria-label="Search workflows" tooltip="Search" onClick={() => setSearchOpen(true)}><Search strokeWidth={1.6}/></Button>)}
         {tab === "workflows" && <FilterMenu value={filter} onChange={setFilter}/>}
         <Button variant="toolbar-outline" size="toolbar" loading={importing} tooltip="Import an n8n or Zapier export" onClick={() => importInput.current?.click()}><Import strokeWidth={1.6}/>Import</Button>
         <input ref={importInput} type="file" accept=".json,application/json" className="hidden" aria-label="Choose an n8n or Zapier export"
@@ -491,7 +502,7 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
           </div>
           : visible.length === 0 && filtered
             ? <div role="status" className="mt-10 flex flex-col items-center gap-3 text-center">
-              <p className="text-ui text-foreground/70">No workflows match{query.trim() ? ` “${query.trim()}”` : ""}{filter !== "all" ? ` in ${LIBRARY_FILTERS.find(entry => entry.value === filter)?.label}` : ""}.</p>
+              <p className="text-ui wrap-anywhere text-foreground/70">No workflows match{query.trim() ? ` “${query.trim()}”` : ""}{filter !== "all" ? ` in ${LIBRARY_FILTERS.find(entry => entry.value === filter)?.label}` : ""}.</p>
               <Button variant="toolbar-outline" size="toolbar" onClick={clearFilters}>Clear filters</Button>
             </div>
             : <WorkflowLibrary rows={visible} projectName={projectName} now={now} busy={busy} onOpen={open}
@@ -572,14 +583,14 @@ function useWiderThan(ref: RefObject<HTMLElement>, width: number): boolean {
 }
 
 /** The library's search, opened from its icon: narrows by name as you type; Escape clears and closes it. */
-function LibrarySearch({ value, onChange, onClose }: { value: string; onChange: (value: string) => void; onClose: () => void }) {
+function LibrarySearch({ inputRef, value, onChange, onClose }: { inputRef: RefObject<HTMLInputElement>; value: string; onChange: (value: string) => void; onClose: () => void }) {
   return <div className="flex h-[29px] w-56 items-center gap-2 rounded-app border border-foreground/14 pr-1 pl-2.5 text-ui focus-within:border-foreground/30">
     <Search size={14} strokeWidth={1.6} aria-hidden="true" className="shrink-0 text-foreground/68"/>
-    <Input unstyled size="bare" look="app-field" className="min-w-0 flex-1" aria-label="Search workflows" placeholder="Search workflows" autoFocus value={value}
+    <Input unstyled size="bare" look="app-field" className="min-w-0 flex-1" aria-label="Search workflows" placeholder="Search workflows" ref={inputRef} value={value}
       onChange={event => onChange(event.target.value)}
-      onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); onClose(); } }}
-      onBlur={() => { if (!value) onClose(); }}/>
-    {value && <Button variant="inherit" size="icon-2xs" aria-label="Clear search" onMouseDown={event => event.preventDefault()} onClick={onClose}><X strokeWidth={1.6}/></Button>}
+      onKeyDown={event => { if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); onClose(); } }}/>
+    {/* Collapsing on blur moves Filter and Import between pointer down and click. */}
+    <Button variant="inherit" size="icon-2xs" aria-label={value ? "Clear search" : "Close search"} onClick={onClose}><X strokeWidth={1.6}/></Button>
   </div>;
 }
 

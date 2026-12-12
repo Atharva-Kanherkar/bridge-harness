@@ -64,7 +64,7 @@ export function AppTabs<T extends string>({ label, tabs, value, onChange, end, c
   };
 
   return (
-    <div ref={strip} className={cn("relative flex h-10 items-center gap-6 border-b border-foreground/8 text-ui", className)}>
+    <div ref={strip} className={cn("relative flex h-10 items-center gap-6 overflow-x-auto border-b border-foreground/8 text-ui", className)}>
       <div role="tablist" aria-label={label} className="flex h-full items-center gap-6">
         {tabs.map((tab, index) => {
           const selected = tab.value === value;

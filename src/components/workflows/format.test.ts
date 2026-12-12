@@ -67,6 +67,7 @@ describe("library cells", () => {
     expect(row({ nextRunAt: at(10, 9) })).toEqual({ label: "Jan 20, 09:00" });
     expect(row({ enabled: false, nextRunAt: at(3, 10) })).toEqual({ label: "Paused", paused: true });
     expect(row({ approved: false })).toEqual({ label: "Needs approval" });
+    expect(row({ nextRunAt: at(-1, 9) })).toEqual({ label: "Jan 9, 09:00" });
     expect(row({ nextRunAt: null })).toEqual({ label: "Not scheduled" });
   });
 
@@ -80,6 +81,7 @@ describe("library cells", () => {
     expect(nextRunSentence(at(0, 18), NOW)).toBe("Next run today at 18:00");
     expect(nextRunSentence(at(1, 9), NOW)).toBe("Next run tomorrow at 09:00");
     expect(nextRunSentence(at(7, 16), NOW)).toBe("Next run next Friday at 16:00");
+    expect(nextRunSentence(at(-1, 9), NOW)).toBe("Next run Jan 9 at 09:00");
     expect(nextRunSentence(null, NOW)).toBeNull();
     expect(runStatusLabel("waiting_approval")).toBe("Waiting for you");
   });
