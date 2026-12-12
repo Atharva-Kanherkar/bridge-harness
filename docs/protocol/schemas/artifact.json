@@ -36,6 +36,16 @@
       ],
       "type": "object"
     },
+    "ArtifactAudience": {
+      "description": "Who an organization lets its members share a page with.",
+      "enum": [
+        "people",
+        "team",
+        "organization",
+        "public_link"
+      ],
+      "type": "string"
+    },
     "ArtifactEmailInvite": {
       "description": "An invite to one artifact for an address outside the organization. It never makes anyone a member of the organization.",
       "properties": {
@@ -166,6 +176,14 @@
       ],
       "type": "string"
     },
+    "ArtifactPublishing": {
+      "description": "Whether an organization lets its members publish and share pages.",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
     "ArtifactRole": {
       "description": "A caller's effective role on an artifact, highest first: `owner > editor > commenter > viewer`.",
       "enum": [
@@ -175,6 +193,29 @@
         "owner"
       ],
       "type": "string"
+    },
+    "ArtifactSharingPolicy": {
+      "description": "The part of the governing organization's policy the share dialog explains. Bridge Cloud enforces it; this only lets the app say why an option is off.",
+      "properties": {
+        "artifacts": {
+          "$ref": "#/definitions/ArtifactPublishing"
+        },
+        "audiences": {
+          "items": {
+            "$ref": "#/definitions/ArtifactAudience"
+          },
+          "type": "array"
+        },
+        "peopleOutsideOrg": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "artifacts",
+        "audiences",
+        "peopleOutsideOrg"
+      ],
+      "type": "object"
     },
     "ArtifactTakedown": {
       "description": "An organization admin took the artifact down. The owner cannot republish until an admin clears it.",
@@ -338,6 +379,18 @@
     "shareLatest": {
       "description": "Publish automatically after typing pauses.",
       "type": "boolean"
+    },
+    "sharingPolicy": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/ArtifactSharingPolicy"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "What the governing organization allows, for a caller who can share. None when no organization governs the page, or for anyone else."
     },
     "summary": {
       "type": "string"

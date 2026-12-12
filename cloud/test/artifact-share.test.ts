@@ -319,6 +319,7 @@ describe("email invites", () => {
     await setPolicy(org, { artifact_people_outside_org: true });
     const made = await send(org.teamAdmin, `/v1/artifacts/${artifact.id}/invites`, "POST", body);
     expect(made.status).toBe(201);
+    const before = await epoch(artifact.id);
     const [invite] = made.body.artifact.pending_invites;
     expect(invite?.email).toBe("client@example.com");
     expect(invite?.invite_url).toMatch(/^https:\/\/pages\.test\/i\/ainv_[A-Za-z0-9_-]{43}$/);
@@ -329,6 +330,7 @@ describe("email invites", () => {
     const accepted = await send<{ artifact_id: string; role: string }>(client, "/v1/artifact-invites/accept", "POST", { token });
     expect(accepted.status).toBe(200);
     expect(accepted.body).toMatchObject({ artifact_id: artifact.id, role: "viewer" });
+    expect(await epoch(artifact.id)).toBe(before + 1);
     expect((await view(client, artifact.id)).body.artifact.viewer_role).toBe("viewer");
     expect(await count("memberships m JOIN owners o ON o.id = m.owner_id", "m.person_id = ? AND o.org_id = ?", client.sub, org.id)).toBe(0);
     // Single use.
@@ -435,6 +437,32 @@ describe("access requests", () => {
     const personal = await artifactFor(owner);
     expect((await send(stranger, `/v1/artifacts/${personal.id}/access-requests`, "POST", {})).status).toBe(404);
     expect(await count("artifact_access_requests", "requester_person_id = ?", stranger.sub)).toBe(0);
+  });
+});
+
+describe("managed people", () => {
+  it("governs a managed person's personal pages by the organization that manages them", async () => {
+    const org = await fixture.organization();
+    const managed = await fixture.person("managed");
+    // Published before the organization took them over.
+    const artifact = await artifactFor(managed);
+    const link = () => send(managed, `/v1/artifacts/${artifact.id}`, "PATCH", { public_link_role: "viewer" });
+    await env.DB.batch([
+      env.DB.prepare("UPDATE persons SET managed_org_id = ?2 WHERE id = ?1").bind(managed.sub, org.id),
+      env.DB.prepare("UPDATE owners SET org_id = ?2 WHERE id = ?1").bind(managed.ownerId, org.id),
+    ]);
+    // As enterprise sign-in does: the managed person joins the organization too.
+    await join(org, managed, org.ownerId);
+    expect((await link()).body.error).toBe("policy_audience_public_link");
+    const outsider = await fixture.person("stranger2");
+    expect((await grant(managed, artifact.id, "person", outsider.sub, "viewer")).body.error).toBe("policy_people_outside_org");
+    const seen = (await view(managed, artifact.id)).body.artifact as ArtifactBody & { sharing_policy: unknown };
+    expect(seen.sharing_policy).toEqual({ artifacts: "on", audiences: ["people", "team", "organization"], people_outside_org: false });
+    // An ungoverned person may use every audience and sees no policy.
+    const free = await fixture.person("free");
+    const own = await artifactFor(free);
+    expect((await send(free, `/v1/artifacts/${own.id}`, "PATCH", { public_link_role: "viewer" })).status).toBe(200);
+    expect(((await view(free, own.id)).body.artifact as ArtifactBody & { sharing_policy: unknown }).sharing_policy).toBeNull();
   });
 });
 

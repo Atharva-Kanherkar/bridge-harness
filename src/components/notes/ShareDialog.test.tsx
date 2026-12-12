@@ -136,3 +136,45 @@ it("shows the organization's refusal in its own words", async () => {
   expect(document.body.querySelector('[role="alert"]')?.textContent).toBe("Your organization does not allow public links to pages.");
   expect(switchOn("Anyone with the link can view")).toBe(false);
 });
+
+it("names the organization's rule on each option it keeps off", async () => {
+  await open(published({ orgId: "org_acme", sharingPolicy: { artifacts: "on", audiences: ["people", "team", "organization"], peopleOutsideOrg: false } }));
+  expect(control("Anyone with the link can view")?.hasAttribute("disabled")).toBe(true);
+  expect(text()).toContain("Your organization does not allow public links.");
+  expect(text()).toContain("Only people in your organization can be added.");
+  expect(document.body.querySelector<HTMLInputElement>('input[aria-label="Email address"]')?.disabled).toBe(false);
+});
+
+it("when the organization turns sharing off, says so and keeps only narrowing", async () => {
+  const artifact = published({ orgId: "org_acme", sharingPolicy: { artifacts: "off", audiences: ["people", "public_link"], peopleOutsideOrg: true } });
+  mockShareArtifact({ artifactId: artifact.id, publicLink: "viewer" });
+  await open({ ...artifact, ...(await bridgeApi.pageArtifact(artifact.pageId)) });
+  expect(document.body.querySelector('[role="note"]')?.textContent).toContain("turned off sharing pages");
+  expect(document.body.querySelector<HTMLInputElement>('input[aria-label="Email address"]')?.disabled).toBe(true);
+  expect(control("Viewers can see earlier versions")?.hasAttribute("disabled")).toBe(true);
+  // The link that is already on can still be turned off.
+  expect(control("Anyone with the link can view")?.hasAttribute("disabled")).toBe(false);
+  await click("Anyone with the link can view");
+  expect(switchOn("Anyone with the link can view")).toBe(false);
+});
+
+it("stops sharing in one click: grants, invites and the public link", async () => {
+  const artifact = published();
+  mockShareArtifact({ artifactId: artifact.id, grants: [{ principalKind: "person", principalId: "per_ben", role: "editor" }], invites: [{ email: "x@example.com", role: "viewer" }], publicLink: "viewer" });
+  await open({ ...artifact, ...(await bridgeApi.pageArtifact(artifact.pageId)) });
+  await click("Stop sharing");
+  expect(text()).toContain("Only you can open it.");
+  expect(text()).not.toContain("x@example.com");
+  expect(switchOn("Anyone with the link can view")).toBe(false);
+  expect(control("Stop sharing")).toBeUndefined();
+  expect((await bridgeApi.pageArtifact(artifact.pageId))?.visibility).toBe("private");
+});
+
+it("shows the space's own members as read-only access, and shares the latest version on request", async () => {
+  const artifact = published({ ownerKind: "team", inheritedRole: "owner" });
+  await open(artifact);
+  expect(text()).toContain("Everyone in the team that owns this page · can edit");
+  expect(switchOn("Always share the latest version")).toBe(false);
+  await click("Always share the latest version");
+  expect(switchOn("Always share the latest version")).toBe(true);
+});

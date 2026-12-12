@@ -481,8 +481,8 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// Additive: a 1.98 client still pairs and reads `state/get_app_state`; a
 /// 1.98 daemon refuses a 1.99 client.
 /// **1.100 shares artifacts**: `artifacts/decide_artifact_access_request`,
-/// pending `accessRequests` on `Artifact`, and an owner-only `inviteUrl` on
-/// `ArtifactEmailInvite`. Additive: a 1.99 client still pairs and ignores the
+/// pending `accessRequests` and the owner's `sharingPolicy` on `Artifact`, and
+/// an owner-only `inviteUrl` on `ArtifactEmailInvite`. Additive: a 1.99 client still pairs and ignores the
 /// fields; a 1.99 daemon refuses a 1.100 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,

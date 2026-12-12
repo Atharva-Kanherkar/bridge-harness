@@ -145,6 +145,34 @@ pub struct ArtifactAccessRequest {
     pub created_at: String,
 }
 
+/// Who an organization lets its members share a page with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactAudience {
+    People,
+    Team,
+    Organization,
+    PublicLink,
+}
+
+/// Whether an organization lets its members publish and share pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactPublishing {
+    On,
+    Off,
+}
+
+/// The part of the governing organization's policy the share dialog explains.
+/// Bridge Cloud enforces it; this only lets the app say why an option is off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactSharingPolicy {
+    pub artifacts: ArtifactPublishing,
+    pub audiences: Vec<ArtifactAudience>,
+    pub people_outside_org: bool,
+}
+
 /// The owner's answer to an [`ArtifactAccessRequest`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -219,6 +247,10 @@ pub struct Artifact {
     /// Pending access requests. Empty for a caller who cannot share.
     #[serde(default)]
     pub access_requests: Vec<ArtifactAccessRequest>,
+    /// What the governing organization allows, for a caller who can share.
+    /// None when no organization governs the page, or for anyone else.
+    #[serde(default)]
+    pub sharing_policy: Option<ArtifactSharingPolicy>,
     /// The role the page's space gives its members, when it gives one.
     pub inherited_role: Option<ArtifactRole>,
     pub public_link_role: Option<ArtifactPublicLinkRole>,
@@ -583,6 +615,11 @@ mod tests {
                 note: "for the review".into(),
                 created_at: "2026-12-11T00:00:00.000Z".into(),
             }],
+            sharing_policy: Some(ArtifactSharingPolicy {
+                artifacts: ArtifactPublishing::On,
+                audiences: vec![ArtifactAudience::People, ArtifactAudience::PublicLink],
+                people_outside_org: false,
+            }),
             inherited_role: Some(ArtifactRole::Editor),
             public_link_role: Some(ArtifactPublicLinkRole::Viewer),
             links: ArtifactLink {
@@ -624,6 +661,7 @@ mod tests {
         assert!(wire.get("owner_kind").is_none());
         assert_eq!(wire["pendingInvites"][0]["inviteUrl"], "https://bridge-pages.agentclash.dev/i/ainv_x");
         assert_eq!(wire["accessRequests"][0]["personId"], "per_ada");
+        assert_eq!(wire["sharingPolicy"], json!({"artifacts": "on", "audiences": ["people", "public_link"], "peopleOutsideOrg": false}));
     }
 
     #[test]
@@ -631,9 +669,11 @@ mod tests {
         let mut wire = serde_json::to_value(artifact()).unwrap();
         let object = wire.as_object_mut().unwrap();
         object.remove("accessRequests");
+        object.remove("sharingPolicy");
         object["pendingInvites"][0].as_object_mut().unwrap().remove("inviteUrl");
         let read: Artifact = serde_json::from_value(wire).unwrap();
         assert!(read.access_requests.is_empty());
+        assert_eq!(read.sharing_policy, None);
         assert_eq!(read.pending_invites[0].invite_url, None);
     }
 

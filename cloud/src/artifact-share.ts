@@ -15,6 +15,7 @@ import {
   artifactAccess,
   artifactPolicy,
   artifactPurgeTags,
+  governed,
   requireArtifactsOn,
   artifactView,
   auditArtifact,
@@ -129,7 +130,8 @@ async function requirePrincipal(
 /** The share-only access: the caller must be able to share (owner role). */
 async function shareAccess(ctx: Context): Promise<{ artifact: ArtifactRow; policy: PublicPolicy | null }> {
   const artifactId = parseArtifactId(ctx.params[0]);
-  const { artifact } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  const { artifact: recorded } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  const artifact = await governed(primary(ctx.env), recorded);
   return { artifact, policy: await artifactPolicy(primary(ctx.env), artifact.org_id) };
 }
 
@@ -458,8 +460,9 @@ export async function acceptInviteHandler(ctx: Context): Promise<Response> {
   if (!invite) throw notFound();
   const user = await getWorkosUser(ctx.env, ctx.caller.personId);
   if (!user || !user.email_verified || user.email.toLowerCase() !== invite.email_lower) throw notFound();
-  const artifact = await getArtifact(db, invite.artifact_id);
-  if (!artifact) throw notFound();
+  const found = await getArtifact(db, invite.artifact_id);
+  if (!found) throw notFound();
+  const artifact = await governed(db, found);
   const policy = await artifactPolicy(db, artifact.org_id);
   requireArtifactsOn(policy);
   if (artifact.org_id !== null && !policy?.artifact_people_outside_org && !(await inOrganization(db, ctx.caller.personId, artifact.org_id))) {
@@ -483,6 +486,13 @@ export async function acceptInviteHandler(ctx: Context): Promise<Response> {
            ELSE artifact_grants.role END`,
       )
       .bind(artifact.id, ctx.caller.personId, invite.role, at, invite.id),
+    // Epochs move on every grant change the invite makes (#1459).
+    db
+      .prepare(
+        `UPDATE artifacts SET grant_epoch = grant_epoch + 1, updated_at = ?3 WHERE id = ?1
+           AND EXISTS (SELECT 1 FROM artifact_email_invites WHERE id = ?2 AND accepted_by = ?4 AND accepted_at = ?3)`,
+      )
+      .bind(artifact.id, invite.id, at, ctx.caller.personId),
     auditArtifact(db, artifact, "artifact.invite_accept", ctx, { invite_id: invite.id, role: invite.role }, true),
   ]);
   if ((stamped?.meta.changes ?? 0) === 0) throw notFound();
@@ -509,8 +519,10 @@ export async function requestAccessHandler(ctx: Context): Promise<Response> {
       ? [...body.note].map((char) => (char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f ? " " : char)).join("").trim()
       : "";
   const db = primary(ctx.env);
-  const artifact = await getArtifact(db, artifactId);
-  if (!artifact || artifact.takedown_at !== null || artifact.org_id === null) throw notFound();
+  const found = await getArtifact(db, artifactId);
+  if (!found) throw notFound();
+  const artifact = await governed(db, found);
+  if (artifact.takedown_at !== null || artifact.org_id === null) throw notFound();
   if (!(await inOrganization(db, ctx.caller.personId, artifact.org_id))) throw notFound();
   const policy = await artifactPolicy(db, artifact.org_id);
   if (policy?.artifacts === "off") throw notFound();

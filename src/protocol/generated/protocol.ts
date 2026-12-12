@@ -2275,6 +2275,7 @@ export interface Artifact {
   pinnedVersion?: string | null;
   publicLinkRole?: ArtifactPublicLinkRole | null;
   shareLatest: boolean;
+  sharingPolicy?: ArtifactSharingPolicy | null;
   summary: string;
   takedown?: ArtifactTakedown | null;
   title: string;
@@ -2293,6 +2294,8 @@ export interface ArtifactAccessRequest {
   personId: string;
   role: ArtifactGrantRole;
 }
+
+export type ArtifactAudience = "people" | "team" | "organization" | "public_link";
 
 export type ArtifactChangeReason = "published" | "shared" | "unpublished" | "deleted" | "versions_changed" | "link_reset" | "takedown" | "access_revoked";
 
@@ -2350,9 +2353,17 @@ export type ArtifactPublicLinkSetting = "off" | "viewer";
 
 export type ArtifactPublishOutcome = "published" | "unchanged" | "skipped_stale";
 
+export type ArtifactPublishing = "on" | "off";
+
 export type ArtifactQuotaResource = "artifacts" | "total_bytes" | "versions_per_artifact" | "asset_bytes" | "pending_uploads";
 
 export type ArtifactRole = "viewer" | "commenter" | "editor" | "owner";
+
+export interface ArtifactSharingPolicy {
+  artifacts: ArtifactPublishing;
+  audiences: ArtifactAudience[];
+  peopleOutsideOrg: boolean;
+}
 
 export interface ArtifactTakedown {
   at: string;

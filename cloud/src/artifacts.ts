@@ -133,7 +133,22 @@ export function auditArtifact(
     .bind(newAuditId(), artifact.org_id, ctx.caller.personId, ctx.deviceId, action, artifact.id, JSON.stringify(detail), iso(ctx.now));
 }
 
-/** The policy of the organization an artifact sits in; null outside any organization. */
+/**
+ * The organization that governs an owner's artifacts now: the owner's own
+ * `org_id`, which moves when a person becomes managed, else the one the
+ * artifact was made in. Null only for a person no organization manages.
+ */
+export async function governingOrg(db: D1Database, ownerId: string, recorded: string | null): Promise<string | null> {
+  const row = await db.prepare("SELECT org_id FROM owners WHERE id = ?1").bind(ownerId).first<{ org_id: string | null }>();
+  return row?.org_id ?? recorded;
+}
+
+/** An artifact as policy sees it: `org_id` is its governing organization. */
+export async function governed<T extends Pick<ArtifactRow, "owner_id" | "org_id">>(db: D1Database, artifact: T): Promise<T> {
+  return { ...artifact, org_id: await governingOrg(db, artifact.owner_id, artifact.org_id) };
+}
+
+/** The policy of the organization that governs an artifact; null when none does. */
 export async function artifactPolicy(db: D1Database, orgId: string | null): Promise<PublicPolicy | null> {
   if (orgId === null) return null;
   const row = await db.prepare("SELECT policy FROM organizations WHERE id = ?1").bind(orgId).first<{ policy: string | null }>();
@@ -191,6 +206,13 @@ export async function artifactView(env: Env, access: ArtifactAccess): Promise<Re
       return { ...invite, invite_url: token ? `${pagesOrigin(env)}/i/${token}` : null };
     }),
   );
+  // What the governing organization allows, so the owner's dialog can say why
+  // an option is off. Null for a person no organization manages.
+  const orgId = await governingOrg(db, artifact.owner_id, artifact.org_id);
+  const policy = canShare ? await artifactPolicy(db, orgId) : null;
+  const sharingPolicy = policy
+    ? { artifacts: policy.artifacts, audiences: policy.artifact_audiences, people_outside_org: policy.artifact_people_outside_org }
+    : null;
   // Same-organization people asking the owner for access.
   const accessRequests = canShare
     ? (
@@ -225,7 +247,8 @@ export async function artifactView(env: Env, access: ArtifactAccess): Promise<Re
     page_id: artifact.page_id,
     owner_id: artifact.owner_id,
     owner_kind: ownerKind,
-    org_id: artifact.org_id,
+    // The organization that governs it now, which moves with a managed owner.
+    org_id: orgId,
     title: artifact.published_title,
     summary: artifact.published_summary,
     visibility,
@@ -234,6 +257,7 @@ export async function artifactView(env: Env, access: ArtifactAccess): Promise<Re
       : [],
     pending_invites: pendingInvites,
     access_requests: accessRequests,
+    sharing_policy: sharingPolicy,
     inherited_role: inherited,
     public_link_role: artifact.public_link_role,
     links: {
@@ -324,7 +348,7 @@ export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
   }
   const owner = await ownerAccess(db, ctx.caller.personId, page.owner_id);
   if (!atLeast(inheritedRole(owner), "editor")) throw notFound();
-  requireArtifactsOn(await artifactPolicy(db, page.org_id));
+  requireArtifactsOn(await artifactPolicy(db, await governingOrg(db, page.owner_id, page.org_id)));
   const id = newArtifactId();
   const at = iso(ctx.now);
   const created = { id, org_id: page.org_id };
@@ -489,7 +513,7 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
   const access = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "editor");
   const { artifact } = access;
   if (artifact.takedown_at) throw new HttpError(403, "takedown_active");
-  requireArtifactsOn(await artifactPolicy(primary(ctx.env), artifact.org_id));
+  requireArtifactsOn(await artifactPolicy(primary(ctx.env), await governingOrg(primary(ctx.env), artifact.owner_id, artifact.org_id)));
   const rawRoomSeq = ctx.request.headers.get("x-bridge-room-seq") ?? "0";
   const roomSeq = /^\d+$/.test(rawRoomSeq) ? Number(rawRoomSeq) : Number.NaN;
   if (!Number.isSafeInteger(roomSeq) || roomSeq < 0) throw badRequest("x-bridge-room-seq: invalid");
@@ -684,7 +708,7 @@ export async function setCurrentHandler(ctx: Context): Promise<Response> {
   const { artifact } = access;
   if (artifact.takedown_at) throw new HttpError(403, "takedown_active");
   const db = primary(ctx.env);
-  if (mode !== "unpin") requireArtifactsOn(await artifactPolicy(db, artifact.org_id));
+  if (mode !== "unpin") requireArtifactsOn(await artifactPolicy(db, await governingOrg(db, artifact.owner_id, artifact.org_id)));
   const at = iso(ctx.now);
   const prefix = artifactPrefix(artifactId);
 

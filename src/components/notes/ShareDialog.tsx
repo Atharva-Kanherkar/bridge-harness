@@ -62,6 +62,24 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
   }, []);
 
   const takenDown = !!artifact.takedown;
+  const policy = artifact.sharingPolicy ?? null;
+  // Why an audience is off: the organization's words, or null when allowed.
+  const refused = (audience: "people" | "team" | "organization" | "public_link"): string | null => {
+    if (!policy) return null;
+    if (policy.artifacts === "off") return "Your organization has turned off sharing pages.";
+    if (policy.audiences.includes(audience)) return null;
+    return {
+      people: "Your organization does not allow sharing with individual people.",
+      team: "Your organization does not allow sharing with teams.",
+      organization: "Your organization does not allow sharing with the whole organization.",
+      public_link: "Your organization does not allow public links.",
+    }[audience];
+  };
+  const blocked = takenDown || policy?.artifacts === "off";
+  const inherited = artifact.ownerKind !== "person" && artifact.inheritedRole
+    ? `Everyone in the ${artifact.ownerKind === "team" ? "team" : "organization"} that owns this page · ${artifact.ownerKind === "team" ? "can edit" : "can view"}`
+    : null;
+  const shared = artifact.grants.length > 0 || artifact.pendingInvites.length > 0 || !!artifact.publicLinkRole;
   const org = artifact.orgId ? owners.find(owner => owner.kind === "org" && owner.orgId === artifact.orgId) : undefined;
   // Teams this page may be shared with: the artifact's organization's, or the
   // caller's own teams for a personal page.
@@ -108,6 +126,17 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
 
   const people = artifact.grants.filter(grant => grant.principalKind !== "organization");
 
+  // Removing access is always allowed, including during a takedown.
+  const stopSharing = () => void run("stop", async () => {
+    let next = await bridgeApi.shareArtifact({
+      artifactId: artifact.id,
+      removeGrants: artifact.grants.map(grant => ({ principalKind: grant.principalKind, principalId: grant.principalId })),
+      ...(artifact.publicLinkRole ? { publicLink: "off" as const } : {}),
+    });
+    for (const open of artifact.pendingInvites) next = await bridgeApi.revokeArtifactInvite(artifact.id, open.id);
+    return next;
+  }, "Couldn't stop sharing.", "Only you can open it now.");
+
   return <Dialog open onOpenChange={next => { if (!next && !busy) onClose(); }}>
     <DialogPopup aria-labelledby="share-title" className="max-h-[84dvh] max-w-md">
       <div className="flex min-h-0 flex-col gap-4 overflow-y-auto p-5">
@@ -116,32 +145,39 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
           <p className="m-0 mt-1 text-meta text-muted-foreground">{audienceSentence(artifact)} {artifact.currentVersion ? "They see the published version, not your draft." : "Publish the page so they have something to open."}</p>
         </header>
 
-        {takenDown && <p role="alert" className="m-0 rounded-md bg-muted px-3 py-2 text-meta text-foreground">
+        {takenDown ? <p role="alert" className="m-0 rounded-md bg-muted px-3 py-2 text-meta text-foreground">
           An organization admin took this page down{artifact.takedown?.reason ? `: ${artifact.takedown.reason}` : ""}. You can remove access, but not add it.
+        </p> : policy?.artifacts === "off" && <p role="note" className="m-0 rounded-md bg-muted px-3 py-2 text-meta text-foreground">
+          Your organization has turned off sharing pages. You can remove access, but not add it.
         </p>}
 
         <section aria-labelledby="share-people-title" className="flex flex-col gap-2">
           <h3 id="share-people-title" className="m-0 text-caption font-medium text-faint">Add people</h3>
           <form className="flex items-center gap-2" onSubmit={event => { event.preventDefault(); invite(); }}>
-            <Input size="sm" type="email" aria-label="Email address" placeholder="name@example.com" value={email} disabled={takenDown} onChange={event => setEmail(event.target.value)} className="min-w-0 flex-1" />
-            <SelectField label="Role for the invite" size="sm" value={inviteRole} disabled={takenDown} onChange={value => setInviteRole(value as ArtifactGrantRole)} options={ROLE_OPTIONS} className="w-32" />
-            <PrimaryButton type="submit" busy={busy === "invite"} disabled={!!busy || takenDown || !email.trim()}>Share</PrimaryButton>
+            <Input size="sm" type="email" aria-label="Email address" placeholder="name@example.com" value={email} disabled={blocked || !!refused("people")} onChange={event => setEmail(event.target.value)} className="min-w-0 flex-1" />
+            <SelectField label="Role for the invite" size="sm" value={inviteRole} disabled={blocked || !!refused("people")} onChange={value => setInviteRole(value as ArtifactGrantRole)} options={ROLE_OPTIONS} className="w-32" />
+            <PrimaryButton type="submit" busy={busy === "invite"} disabled={!!busy || blocked || !!refused("people") || !email.trim()}>Share</PrimaryButton>
           </form>
-          <p className="m-0 text-caption text-muted-foreground">A colleague gets access at once. Anyone else gets a link that works for this page only.</p>
+          <p className="m-0 text-caption text-muted-foreground">
+            {refused("people") ?? (policy && !policy.peopleOutsideOrg
+              ? "Only people in your organization can be added."
+              : "A colleague gets access at once. Anyone else gets a link that works for this page only.")}
+          </p>
         </section>
 
         {(teams.length > 0 || org) && <section aria-labelledby="share-groups-title" className="flex flex-col gap-2">
           <h3 id="share-groups-title" className="m-0 text-caption font-medium text-faint">Teams and organization</h3>
           {teams.length > 0 && <div className="flex items-center gap-2">
-            <SelectField label="Team" size="sm" placeholder="Choose a team" value={team} disabled={takenDown} onChange={setTeam} options={teams.filter(item => !sharedTeams.has(item.id)).map(item => ({ value: item.id, label: item.name }))} className="min-w-0 flex-1" />
-            <Button variant="outline" size="sm" loading={busy === "team"} disabled={!!busy || takenDown || !team} onClick={() => void share("team", { grants: [{ principalKind: "team", principalId: team, role: "viewer" }] }, "Couldn't share with that team.").then(() => { if (aliveRef.current) setTeam(""); })}>Add team</Button>
+            <SelectField label="Team" size="sm" placeholder="Choose a team" value={team} disabled={blocked || !!refused("team")} onChange={setTeam} options={teams.filter(item => !sharedTeams.has(item.id)).map(item => ({ value: item.id, label: item.name }))} className="min-w-0 flex-1" />
+            <Button variant="outline" size="sm" loading={busy === "team"} disabled={!!busy || blocked || !!refused("team") || !team} onClick={() => void share("team", { grants: [{ principalKind: "team", principalId: team, role: "viewer" }] }, "Couldn't share with that team.").then(() => { if (aliveRef.current) setTeam(""); })}>Add team</Button>
           </div>}
+          {teams.length > 0 && refused("team") && <p className="m-0 text-caption text-muted-foreground">{refused("team")}</p>}
           {org && artifact.orgId && <label className="flex items-center justify-between gap-3 text-ui text-foreground">
-            <span>Everyone in {org.name} can view</span>
+            <span>Everyone in {org.name} can view{!orgGrant && refused("organization") && <span className="block text-caption text-muted-foreground">{refused("organization")}</span>}</span>
             <Switch
               aria-label={`Everyone in ${org.name} can view`}
               checked={!!orgGrant}
-              disabled={!!busy || (takenDown && !orgGrant)}
+              disabled={!!busy || (!orgGrant && (blocked || !!refused("organization")))}
               onCheckedChange={on => void share("org", on
                 ? { grants: [{ principalKind: "organization", principalId: artifact.orgId ?? "", role: "viewer" }] }
                 : { removeGrants: [{ principalKind: "organization", principalId: artifact.orgId ?? "" }] }, "Couldn't change organization access.")}
@@ -149,9 +185,10 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
           </label>}
         </section>}
 
-        {(people.length > 0 || artifact.pendingInvites.length > 0) && <section aria-labelledby="share-access-title" className="flex flex-col gap-1">
+        {(people.length > 0 || artifact.pendingInvites.length > 0 || inherited) && <section aria-labelledby="share-access-title" className="flex flex-col gap-1">
           <h3 id="share-access-title" className="m-0 mb-1 text-caption font-medium text-faint">People with access</h3>
           <ul className="m-0 flex list-none flex-col gap-1 p-0">
+            {inherited && <li className="text-ui text-muted-foreground">{inherited}</li>}
             {people.map(grant => <li key={`${grant.principalKind}:${grant.principalId}`} className="flex items-center gap-2">
               <span className="min-w-0 flex-1 truncate text-ui text-foreground">{grant.displayName}<span className="ml-1.5 text-caption text-muted-foreground">{KIND_LABEL[grant.principalKind]}</span></span>
               <SelectField label={`Role for ${grant.displayName}`} size="sm" value={grant.role} disabled={!!busy} onChange={value => setRole(grant, value as ArtifactGrantRole)} options={ROLE_OPTIONS} className="w-32" />
@@ -182,30 +219,40 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
         <section aria-labelledby="share-link-title" className="flex flex-col gap-2 border-t border-border pt-3">
           <h3 id="share-link-title" className="sr-only">Public link</h3>
           <label className="flex items-center justify-between gap-3 text-ui text-foreground">
-            <span>Anyone with the link can view<span className="block text-caption text-muted-foreground">No sign-in. Search engines are asked not to list it.</span></span>
+            <span>Anyone with the link can view<span className="block text-caption text-muted-foreground">{(!artifact.publicLinkRole && refused("public_link")) || "No sign-in. Search engines are asked not to list it."}</span></span>
             <Switch
               aria-label="Anyone with the link can view"
               checked={!!artifact.publicLinkRole}
-              disabled={!!busy || (takenDown && !artifact.publicLinkRole)}
+              disabled={!!busy || (!artifact.publicLinkRole && (blocked || !!refused("public_link")))}
               onCheckedChange={on => void share("link", { publicLink: on ? "viewer" : "off" }, "Couldn't change the public link.")}
             />
           </label>
           {artifact.links.publicUrl && <div className="flex items-center gap-2 rounded-md bg-muted px-2 py-1.5">
             <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">{artifact.links.publicUrl}</span>
             <Button variant="quiet" size="xs" onClick={() => copy(artifact.links.publicUrl ?? "", "public link")}>Copy</Button>
-            <Button variant="quiet" size="xs" loading={busy === "reset"} disabled={!!busy} onClick={() => void run("reset", () => bridgeApi.resetArtifactLink(artifact.id), "Couldn't reset the link.", "New link made. The old one no longer works.")}>Reset</Button>
+            <Button variant="quiet" size="xs" loading={busy === "reset"} disabled={!!busy || blocked || !!refused("public_link")} onClick={() => void run("reset", () => bridgeApi.resetArtifactLink(artifact.id), "Couldn't reset the link.", "New link made. The old one no longer works.")}>Reset</Button>
           </div>}
+          <label className="flex items-center justify-between gap-3 text-ui text-foreground">
+            <span>Always share the latest version<span className="block text-caption text-muted-foreground">Off, people see the version you choose in Publish.</span></span>
+            <Switch
+              aria-label="Always share the latest version"
+              checked={artifact.shareLatest}
+              disabled={!!busy}
+              onCheckedChange={on => void share("latest", { shareLatest: on }, "Couldn't change which version is shared.")}
+            />
+          </label>
           <label className="flex items-center justify-between gap-3 text-ui text-foreground">
             <span>Viewers can see earlier versions</span>
             <Switch
               aria-label="Viewers can see earlier versions"
               checked={artifact.allowViewerHistory}
-              disabled={!!busy || (takenDown && !artifact.allowViewerHistory)}
+              disabled={!!busy || (blocked && !artifact.allowViewerHistory)}
               onCheckedChange={on => void share("history", { allowViewerHistory: on }, "Couldn't change version history.")}
             />
           </label>
         </section>
 
+        {shared && <Button variant="quiet" size="xs" className="self-start" loading={busy === "stop"} disabled={!!busy} onClick={stopSharing}>Stop sharing</Button>}
         {error && <p role="alert" className="m-0 text-meta text-destructive">{error}</p>}
         {notice && !error && <p role="status" className="m-0 text-meta text-muted-foreground">{notice}</p>}
       </div>
