@@ -2,6 +2,8 @@ import type { AuditAction } from "./audit";
 import { newAuditId } from "./directory";
 import { badRequest, json, notFound } from "./http";
 import {
+  ATTRIBUTIONS,
+  type Attribution,
   type Board,
   compareNullable,
   type DayRange,
@@ -9,11 +11,14 @@ import {
   MATCH_CLOSE,
   MATCH_OPEN,
   type OtherOrganization,
+  type RepositoryRow,
   type RosterRow,
   SESSION_SORTS,
   type SessionKey,
   type SessionSort,
   type SessionView,
+  type TeamAsk,
+  type TeamFigures,
   type TimelineEvent,
   type TimelineKey,
 } from "./org-telemetry";
@@ -856,5 +861,388 @@ export async function telemetryRepositoriesHandler(ctx: Context): Promise<Respon
     ...range,
     repositories: page.rows,
     next_cursor: page.next === null ? null : encodeCursor("repositories", page.next),
+  });
+}
+
+// ------------------------------------------------- team rollups (#1433)
+
+/** `recorded` (the default) or `current`. */
+function parseAttribution(raw: string | undefined): Attribution {
+  if (raw === undefined) return "recorded";
+  if ((ATTRIBUTIONS as readonly string[]).includes(raw)) return raw as Attribution;
+  throw badRequest(`query.attribution: one of ${ATTRIBUTIONS.join(", ")}`);
+}
+
+const isOffset = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+
+/** A team list cursor: its attribution and how many rows came before. */
+const isTeamCursor = (key: unknown): key is [Attribution, number] =>
+  Array.isArray(key) && key.length === 2 && (ATTRIBUTIONS as readonly unknown[]).includes(key[0]) && isOffset(key[1]);
+
+/** A members cursor: the team, its attribution and how many rows came before. */
+const isMembersCursor = (key: unknown): key is [string, Attribution, number] =>
+  Array.isArray(key) &&
+  key.length === 3 &&
+  typeof key[0] === "string" &&
+  OWNER_ID.test(key[0]) &&
+  (ATTRIBUTIONS as readonly unknown[]).includes(key[1]) &&
+  isOffset(key[2]);
+
+/**
+ * The organization's telemetry for a caller who runs it: org owners and
+ * admins, and team admins. Anyone else gets the same 404 as no access.
+ */
+async function runnerStore(ctx: Context) {
+  const opened = await orgStore(ctx);
+  if (opened.access.scope !== "org" && typeof opened.access.scope !== "object") throw notFound();
+  return opened;
+}
+
+interface LiveTeam {
+  id: string;
+  name: string;
+  /** The team it sits in, when that is a live team. */
+  parent_id: string | null;
+}
+
+/** The organization's live teams, each with its parent team. */
+async function liveTeams(db: D1Database, orgId: string): Promise<LiveTeam[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT t.id, t.name,
+         CASE WHEN p.kind = 'team' AND p.deleted_at IS NULL THEN t.parent_owner_id END AS parent_id
+       FROM owners t LEFT JOIN owners p ON p.id = t.parent_owner_id
+       WHERE t.org_id = ?1 AND t.kind = 'team' AND t.deleted_at IS NULL`,
+    )
+    .bind(orgId)
+    .all<LiveTeam>();
+  return results;
+}
+
+/** Each live team's direct members who are still members of the organization. */
+async function directMembers(db: D1Database, orgId: string): Promise<Map<string, string[]>> {
+  const { results } = await db
+    .prepare(
+      `SELECT m.owner_id AS team_id, m.person_id
+       FROM memberships m
+       JOIN owners t ON t.id = m.owner_id AND t.org_id = ?1 AND t.kind = 'team' AND t.deleted_at IS NULL
+       JOIN owners oo ON oo.org_id = ?1 AND oo.kind = 'org' AND oo.deleted_at IS NULL
+       JOIN memberships om ON om.owner_id = oo.id AND om.person_id = m.person_id
+       ORDER BY m.person_id`,
+    )
+    .bind(orgId)
+    .all<{ team_id: string; person_id: string }>();
+  const out = new Map<string, string[]>();
+  for (const row of results) out.set(row.team_id, [...(out.get(row.team_id) ?? []), row.person_id]);
+  return out;
+}
+
+/** Today's people in a team and every team inside it, each once. */
+function subtreePeople(teamId: string, teams: LiveTeam[], members: Map<string, string[]>): string[] {
+  const people = new Set<string>();
+  const seen = new Set<string>();
+  const walk = (id: string) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    for (const person of members.get(id) ?? []) people.add(person);
+    for (const child of teams) if (child.parent_id === id) walk(child.id);
+  };
+  walk(teamId);
+  return [...people].toSorted();
+}
+
+const teamOrder = (a: LiveTeam, b: LiveTeam) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id);
+
+/** Teams in tree order: each top-level team by name, followed by the teams inside it. A team whose parent is not shown is top-level. */
+export function treeOrder<Team extends LiveTeam>(teams: Team[]): Team[] {
+  const shown = new Set(teams.map((team) => team.id));
+  const out: Team[] = [];
+  const placed = new Set<string>();
+  const place = (team: Team) => {
+    if (placed.has(team.id)) return;
+    placed.add(team.id);
+    out.push(team);
+    for (const child of teams.filter((item) => item.parent_id === team.id).toSorted(teamOrder)) place(child);
+  };
+  for (const team of teams.filter((item) => item.parent_id === null || !shown.has(item.parent_id)).toSorted(teamOrder)) place(team);
+  return out;
+}
+
+const dayOfNow = (ctx: Context) => dayOf(ctx.now);
+
+/** How a named row sorts: its name, else email, else id, without case. */
+const nameKey = (row: { name: string | null; email: string | null; person_id: string }) => (row.name || row.email || row.person_id).toLowerCase();
+
+/** What a teams read needs from the directory and the store, for `teams` in that order. */
+async function teamRows(
+  ctx: Context,
+  opened: Awaited<ReturnType<typeof runnerStore>>,
+  range: DayRange,
+  attribution: Attribution,
+  shown: LiveTeam[],
+  all: LiveTeam[],
+  members: Map<string, string[]>,
+  organization: boolean,
+) {
+  const { access, orgId, store } = opened;
+  const db = ctx.env.DB;
+  const managed = new Set((await managedPeople(db, orgId, access.people)).map((row) => row.id));
+  const asks: TeamAsk[] = shown.map((team) => ({ team_id: team.id, people: subtreePeople(team.id, all, members) }));
+  const asked = organization ? [...managed] : asks.flatMap((ask) => ask.people.filter((id) => managed.has(id)));
+  const result = answered(await store.teamUsage(orgId, range, { attribution, teams: asks, organization, reporting: asked }));
+  const reporting = new Set(result.reporting);
+  // Seats are an org admin's ledger (#1431); a team admin never sees them.
+  const seats = access.scope === "org" ? answered(await store.seatCost(orgId, range, dayOfNow(ctx))) : null;
+  const seatOf = new Map<string, number>();
+  for (const row of seats?.by_person ?? []) seatOf.set(row.person_id, (seatOf.get(row.person_id) ?? 0) + row.microusd);
+  const notReporting = (people: string[]) => people.filter((id) => managed.has(id) && !reporting.has(id)).length;
+  const rows = shown.map((team, index) => {
+    const ask = asks[index] as TeamAsk;
+    const figures = result.rows[index] as TeamFigures;
+    return {
+      ...figures,
+      name: team.name,
+      parent_id: team.parent_id,
+      members_now: ask.people.length,
+      not_reporting: notReporting(ask.people),
+      ...(seats ? { seats_microusd: ask.people.reduce((sum, id) => sum + (seatOf.get(id) ?? 0), 0) } : {}),
+    };
+  });
+  const org =
+    result.organization && seats
+      ? {
+          ...result.organization,
+          not_reporting: notReporting([...managed]),
+          seats_microusd: seats.total_microusd,
+        }
+      : null;
+  return { rows, organization: org };
+}
+
+/**
+ * `GET .../telemetry/team-usage`: the teams table (#1433). Every live team in
+ * the caller's scope in tree order, a page at a time, under the attribution
+ * asked for. Org admins also get the organization once.
+ */
+export async function telemetryTeamUsageHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["from", "to", "attribution", "limit", "cursor"]);
+  const range = parseRange(query, ctx.now);
+  const limit = parseLimit(query);
+  const attribution = parseAttribution(query.get("attribution"));
+  const cursor = decodeCursor(query.get("cursor"), "team-usage", isTeamCursor);
+  if (cursor && cursor[0] !== attribution) throw badRequest("query.cursor: from another attribution");
+  const opened = await runnerStore(ctx);
+  const { access } = opened;
+  const db = ctx.env.DB;
+  const [all, members] = await Promise.all([liveTeams(db, opened.orgId), directMembers(db, opened.orgId)]);
+  const allowed = typeof access.scope === "object" ? new Set(access.scope.teams) : null;
+  const ordered = treeOrder(all.filter((team) => allowed === null || allowed.has(team.id)));
+  const offset = cursor?.[1] ?? 0;
+  const page = ordered.slice(offset, offset + limit);
+  const { rows, organization } = await teamRows(ctx, opened, range, attribution, page, all, members, access.scope === "org");
+  return json(200, {
+    ...range,
+    level: access.level,
+    attribution,
+    total: ordered.length,
+    teams: rows,
+    organization,
+    next_cursor: offset + limit < ordered.length ? encodeCursor("team-usage", [attribution, offset + limit]) : null,
+  });
+}
+
+/**
+ * `GET .../telemetry/team-usage/:team_id`: one team's page (#1433). Its row,
+ * its child teams' rows, its trend and top repositories, and a page of the
+ * people it counts and today's members. People the caller may not name are
+ * counted in `unlisted`, never listed.
+ */
+export async function telemetryTeamUsageDetailHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["from", "to", "attribution", "limit", "cursor"]);
+  const range = parseRange(query, ctx.now);
+  const limit = parseLimit(query);
+  const attribution = parseAttribution(query.get("attribution"));
+  const teamId = pathId(ctx);
+  const cursor = decodeCursor(query.get("cursor"), "team-members", isMembersCursor);
+  if (cursor && (cursor[0] !== teamId || cursor[1] !== attribution)) throw badRequest("query.cursor: from another team or attribution");
+  const opened = await runnerStore(ctx);
+  const { access, orgId, store } = opened;
+  if (teamId === null || !OWNER_ID.test(teamId)) throw notFound();
+  const db = ctx.env.DB;
+  const [all, members] = await Promise.all([liveTeams(db, orgId), directMembers(db, orgId)]);
+  const allowed = typeof access.scope === "object" ? new Set(access.scope.teams) : null;
+  const team = all.find((item) => item.id === teamId);
+  if (!team || (allowed !== null && !allowed.has(team.id))) throw notFound();
+  const children = treeOrder(all.filter((item) => item.parent_id === team.id && (allowed === null || allowed.has(item.id))));
+  const { rows } = await teamRows(ctx, opened, range, attribution, [team, ...children], all, members, false);
+  const people = subtreePeople(team.id, all, members);
+  const detail = answered(await store.teamDetail(orgId, range, { attribution, team: { team_id: team.id, people }, also: people }));
+
+  const now = new Set(people);
+  const nameable = detail.members.filter((row) => inScope(access, row.person_id));
+  const directory = await directoryOf(db, orgId, nameable.map((row) => row.person_id));
+  const listed = nameable
+    .map((row) => ({
+      ...row,
+      name: directory.get(row.person_id)?.name ?? null,
+      email: directory.get(row.person_id)?.email ?? null,
+      member_now: now.has(row.person_id),
+    }))
+    .toSorted(
+      (a, b) =>
+        (b.tokens ?? -1) - (a.tokens ?? -1) || nameKey(a).localeCompare(nameKey(b)) || a.person_id.localeCompare(b.person_id),
+    );
+  const offset = cursor?.[2] ?? 0;
+  const parent = team.parent_id === null ? undefined : all.find((item) => item.id === team.parent_id);
+  return json(200, {
+    ...range,
+    level: access.level,
+    attribution,
+    team: {
+      id: team.id,
+      name: team.name,
+      parent: parent && (allowed === null || allowed.has(parent.id)) ? { id: parent.id, name: parent.name } : null,
+    },
+    figures: rows[0],
+    children: rows.slice(1),
+    trend: detail.trend,
+    repositories: detail.repositories,
+    members: listed.slice(offset, offset + limit),
+    members_total: listed.length,
+    unlisted: detail.members.length - nameable.length,
+    next_cursor: offset + limit < listed.length ? encodeCursor("team-members", [team.id, attribution, offset + limit]) : null,
+  });
+}
+
+// ------------------------------------------------- repository rollups (#1433)
+
+export const REPOSITORY_SORTS = ["tokens", "sessions", "people", "billed", "api_equivalent", "name"] as const;
+type RepositorySort = (typeof REPOSITORY_SORTS)[number];
+
+const isRepositoryCursor = (key: unknown): key is [RepositorySort, number] =>
+  Array.isArray(key) && key.length === 2 && (REPOSITORY_SORTS as readonly unknown[]).includes(key[0]) && isOffset(key[1]);
+
+const isRepositoryPeopleCursor = (key: unknown): key is [string, number] =>
+  Array.isArray(key) && key.length === 2 && typeof key[0] === "string" && REPO.test(key[0]) && isOffset(key[1]);
+
+const DOT_SEGMENT = /^\.{1,2}$/;
+
+/** `owner/name` as ingest stores it, lowercase; null for anything else, a path above all. */
+function repositoryName(owner: string | null, name: string | null): string | null {
+  if (owner === null || name === null || DOT_SEGMENT.test(owner) || DOT_SEGMENT.test(name)) return null;
+  const repo = `${owner}/${name}`.toLowerCase();
+  return REPO.test(repo) ? repo : null;
+}
+
+function repositoryValue(row: RepositoryRow, sort: RepositorySort): number | null {
+  if (sort === "tokens") return row.tokens;
+  if (sort === "sessions") return row.sessions;
+  if (sort === "people") return row.people;
+  if (sort === "billed") return row.billed_microusd;
+  if (sort === "api_equivalent") return row.api_equivalent_microusd;
+  return null;
+}
+
+/** Largest first with null last, or by name; ties by name. */
+function sortRepositories(rows: RepositoryRow[], sort: RepositorySort): RepositoryRow[] {
+  return rows.toSorted((a, b) => {
+    if (sort !== "name") {
+      const left = repositoryValue(a, sort);
+      const right = repositoryValue(b, sort);
+      if (left !== right) {
+        if (left === null) return 1;
+        if (right === null) return -1;
+        return right - left;
+      }
+    }
+    return a.repo.localeCompare(b.repo);
+  });
+}
+
+/** A path id percent-decoded; null when it is missing or does not decode. */
+function decodedSegment(raw: string | undefined): string | null {
+  try {
+    return raw === undefined ? null : decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
+/** Path ids two and three, percent-decoded. */
+const pathPair = (ctx: Context): [string | null, string | null] => [decodedSegment(ctx.params[1]), decodedSegment(ctx.params[2])];
+
+/**
+ * `GET .../telemetry/repository-usage`: the repositories table (#1433). One
+ * row per repository the caller's people worked in during the range, sorted
+ * and paged here. Tool and pull request figures only from Activity.
+ */
+export async function telemetryRepositoryUsageHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["from", "to", "sort", "limit", "cursor"]);
+  const range = parseRange(query, ctx.now);
+  const limit = parseLimit(query);
+  const sortRaw = query.get("sort") ?? "tokens";
+  if (!(REPOSITORY_SORTS as readonly string[]).includes(sortRaw)) throw badRequest(`query.sort: one of ${REPOSITORY_SORTS.join(", ")}`);
+  const sort = sortRaw as RepositorySort;
+  const cursor = decodeCursor(query.get("cursor"), "repository-usage", isRepositoryCursor);
+  if (cursor && cursor[0] !== sort) throw badRequest("query.cursor: from another sort");
+  const { access, orgId, store } = await runnerStore(ctx);
+  const rows = answered(await store.repositoryUsage(orgId, range, access.people, access.level >= 2)).filter((row) => REPO.test(row.repo));
+  const sorted = sortRepositories(rows, sort);
+  const offset = cursor?.[1] ?? 0;
+  return json(200, {
+    ...range,
+    level: access.level,
+    sort,
+    total: sorted.length,
+    repositories: sorted.slice(offset, offset + limit),
+    next_cursor: offset + limit < sorted.length ? encodeCursor("repository-usage", [sort, offset + limit]) : null,
+  });
+}
+
+/**
+ * `GET .../telemetry/repository-usage/:owner/:name`: one repository's page
+ * (#1433). Its row, harnesses and trend over the caller's people, and a page
+ * of those people. Nothing in the range is a row of zeros, not a 404.
+ */
+export async function telemetryRepositoryDetailHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["from", "to", "limit", "cursor"]);
+  const range = parseRange(query, ctx.now);
+  const limit = parseLimit(query);
+  const [owner, name] = pathPair(ctx);
+  const repo = repositoryName(owner, name);
+  const cursor = decodeCursor(query.get("cursor"), "repository-people", isRepositoryPeopleCursor);
+  const { access, orgId, store } = await runnerStore(ctx);
+  if (repo === null) throw notFound();
+  if (cursor && cursor[0] !== repo) throw badRequest("query.cursor: from another repository");
+  const activity = access.level >= 2;
+  const detail = answered(await store.repositoryDetail(orgId, range, repo, access.people, activity));
+  const directory = await directoryOf(ctx.env.DB, orgId, detail.people.map((row) => row.person_id));
+  const people = detail.people
+    .map((row) => ({ ...row, name: directory.get(row.person_id)?.name ?? null, email: directory.get(row.person_id)?.email ?? null }))
+    .toSorted((a, b) => (b.tokens ?? -1) - (a.tokens ?? -1) || nameKey(a).localeCompare(nameKey(b)) || a.person_id.localeCompare(b.person_id));
+  const offset = cursor?.[1] ?? 0;
+  const zero: RepositoryRow = {
+    repo,
+    people: 0,
+    sessions: 0,
+    turns: 0,
+    unpriced_turns: 0,
+    tokens: null,
+    billed_microusd: null,
+    api_equivalent_microusd: null,
+    top_harness: null,
+    top_model: null,
+    ...(activity ? { tool_calls: 0, tool_failures: 0, prs: 0 } : {}),
+  };
+  return json(200, {
+    ...range,
+    level: access.level,
+    repo,
+    figures: detail.row ?? zero,
+    harnesses: detail.harnesses,
+    trend: detail.trend,
+    people: people.slice(offset, offset + limit),
+    people_total: people.length,
+    next_cursor: offset + limit < people.length ? encodeCursor("repository-people", [repo, offset + limit]) : null,
   });
 }

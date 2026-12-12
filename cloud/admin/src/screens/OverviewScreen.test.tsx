@@ -116,11 +116,15 @@ describe("overview", () => {
     expect(queries(cloud)[3]?.get("team")).toBe("own_platform");
   });
 
-  it("links teams to their page for org admins", async () => {
+  it("links teams to their Team usage page for those who see names", async () => {
     const host = await show(cloudWith(fullBoard()));
     const team = host.querySelector<HTMLAnchorElement>('[aria-label="Teams"] a');
     expect(team?.textContent).toBe("Platform");
-    expect(team?.getAttribute("href")).toBe("/org_1/teams/own_platform");
+    expect(team?.getAttribute("href")).toBe("/org_1/teams-usage/own_platform");
+    await cleanup();
+
+    const teamAdmin = await show(cloudWith(fullBoard()), { ...ORG, role: "member", teamAdmin: true });
+    expect(teamAdmin.querySelector<HTMLAnchorElement>('[aria-label="Teams"] a')?.getAttribute("href")).toBe("/org_1/teams-usage/own_platform");
   });
 
   it("explains an organization with capture off and links admins to Policy", async () => {

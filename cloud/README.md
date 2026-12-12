@@ -79,7 +79,7 @@ used for access.
 | `POST /v1/organizations/{org_id}/admin_portal` | `{intent}` (`sso`, `dsync` or `domain_verification`): a WorkOS Admin Portal link for an `org_owner` or `org_admin`, valid five minutes, never stored |
 | `POST /v1/webhooks/workos` | WorkOS events, signed with `WORKOS_WEBHOOK_SECRET`; no bearer token (see below) |
 | `POST /v1/telemetry:ingest` | `{schema: 1, events}`: a managed person's agent telemetry, from a registered device. See "Agent telemetry store" |
-| `GET /v1/organizations/{org_id}/telemetry/{access,overview,people,people/{person_id},sessions,sessions/{session_id},sessions/{session_id}/events,teams,repositories}` | What the organization's telemetry adds up to, and one session's timeline, as far as the caller's role allows. See "Agent telemetry store" |
+| `GET /v1/organizations/{org_id}/telemetry/{access,overview,people,people/{person_id},sessions,sessions/{session_id},sessions/{session_id}/events,teams,repositories,team-usage,team-usage/{team_id},repository-usage,repository-usage/{owner}/{name}}` | What the organization's telemetry adds up to, and one session's timeline, as far as the caller's role allows. See "Agent telemetry store" |
 | `GET /v1/organizations/{org_id}/telemetry/{sessions/{session_id}/text,search}` | One event's prompt or transcript text, and prompt search. Each answer is an audit row. See "Agent telemetry store" |
 
 Limits: `collection` matches `^[a-z][a-z0-9_]{1,31}$`, `payload` at most 64 KB
@@ -397,6 +397,8 @@ caller sees only themselves once eligible, otherwise nothing.
 | `search?q=` | Prompts whose text has every word of `q` (1 to 200 characters; each word is quoted, so FTS syntax is only text), newest first, `from`/`to`/`limit`/`cursor` as for lists, `Cache-Control: no-store`. A 404 below Prompts. Searches only people whose content the caller may read; each query, every page included, writes one `telemetry.content_searched` row. Each result has the event, session, person and a `snippet` as `[{text, match}]` |
 | `teams` | One row per team; a team counts everyone in it and in the teams inside it |
 | `repositories` | One row per repository; work with no repository is `repo: null` |
+| `team-usage`, `team-usage/{team_id}` | Team usage (#1433), below. Org owners, org admins and team admins only; a 404 for anyone else |
+| `repository-usage`, `repository-usage/{owner}/{name}` | Repositories (#1433), below. Same callers |
 
 **`overview`** takes `from`, `to`, `team` (that team and every team inside
 it, by today's directory), `harness` and `tz` (an IANA zone for the heatmap,
@@ -428,6 +430,39 @@ session that called a model), `quiet` (data, but no such session),
 (default), `name`, `status`, `sessions`, `top_model`, or
 `tokens|billed|api_equivalent|peak_7d|five_hour_hits:<harness>`; a figure nobody measured
 sorts last and ties go by name. The cursor is an offset tied to its sort.
+
+**`team-usage`** takes `from`, `to`, `attribution`, `limit` and `cursor`.
+`attribution` is `recorded` (default: work counts for the teams the person
+was in when it arrived, kept in `rollup_team_person_daily`) or `current`
+(work counts for today's teams, for planning a reorg). Each team in the
+caller's scope, parents before their children, has `name`, `parent_id`,
+`members_now`, `people` (with usage), `active_people`, `sessions`, `turns`,
+`tokens`, `billed_microusd`, `api_equivalent_microusd`, `harnesses`,
+`pressure` (people whose 7-day peak reached 90% or who hit a 5-hour limit)
+and `not_reporting` (managed members today with nothing in the 14 days up
+to `to`). A parent counts its own and its child teams' people once each; a
+person in two teams counts fully in each. For org owners and admins each
+row adds `seats_microusd` (today's members' seats over the range, never
+added to billed) and `organization` holds the whole organization once.
+
+**`team-usage/{team_id}`** takes the same keys and returns the team (`id`,
+`name`, `parent` when in scope), `figures`, `children`, `trend` (per day and
+harness), top `repositories`, and a page of `members`: people the caller may
+name who are counted or in the team today, with `member_now`, figures,
+`active_days`, `peak_7d` and `five_hour_hits`. `unlisted` counts people in
+the figures whom a team admin may no longer name. A team out of scope is a
+404.
+
+**`repository-usage`** takes `from`, `to`, `sort` (`tokens` default,
+`sessions`, `people`, `billed`, `api_equivalent`, `name`), `limit` and
+`cursor`. Each repository the caller's people worked in has `people`,
+`sessions`, `turns`, `unpriced_turns`, `tokens`, `billed_microusd`,
+`api_equivalent_microusd`, `top_harness` and `top_model`; from Activity it
+adds `tool_calls`, `tool_failures` and `prs` (distinct linked pull
+requests). Work with no repository is left out. **`repository-usage/{owner}/{name}`**
+(any case) returns `figures` (zeros when nobody in scope worked there),
+`harnesses`, `trend` and a page of `people`. A path that is not
+`owner/name` is a 404.
 
 **Billed** is API-key turns: per day, person, harness, model and repository,
 the provider's reported cost when a turn reported one, else the list-price
