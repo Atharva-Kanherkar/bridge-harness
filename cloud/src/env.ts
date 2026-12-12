@@ -102,4 +102,12 @@ export interface Env {
    * production host.
    */
   PAGES_ORIGIN?: string;
+  /**
+   * Cloudflare Email Service (`"send_email": [{ "name": "EMAIL" }]`) for
+   * budget alerts (#1434), sent from `BUDGET_EMAIL_FROM` on an onboarded
+   * domain. Either unset: an email alert fails with "Email is not set up",
+   * shown on its budget, and Slack and webhook alerts are unaffected.
+   */
+  EMAIL?: import("./org-telemetry").EmailSender;
+  BUDGET_EMAIL_FROM?: string;
 }

@@ -2,6 +2,41 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import type { TelemetryLevel } from "./policy";
 import { newWrappedKey, openBody, sealBody, unwrapKey, wrappingKeyBytes, type WrappedKey } from "./telemetry-content";
+import {
+  activeBudgets,
+  BUDGET_SCHEMA,
+  budgetRow,
+  firedIn,
+  billedSpendOf,
+  recordOf,
+  statusOf,
+  storedChannels,
+  thresholdsOf,
+  type BudgetRecord,
+  type BudgetRow,
+  type BudgetStatus,
+  type ChannelInput,
+  type DeliveryRow,
+} from "./budget-store";
+import {
+  alertMessage,
+  backoffMs,
+  DELIVERY_ATTEMPTS,
+  DELIVERY_TIMEOUT_MS,
+  dayOfMs,
+  monthOf,
+  newChannelId,
+  newlyCrossed,
+  newSigningSecret,
+  nextHour,
+  percentOf,
+  signatureHeader,
+  urlHint,
+  type AlertFacts,
+  type StoredChannel,
+} from "./budgets";
+import { fromBase64, iso, toBase64, toHex } from "./bytes";
+import { teamSubtree } from "./telemetry-access";
 import { isSeatHarness, suggestedPlan } from "./plans";
 import {
   flagOf,
@@ -716,6 +751,7 @@ export const SCHEMA = [
     PRIMARY KEY (day, team_id, person_id, harness, model, repo, billing_mode)
   )`,
   "CREATE INDEX IF NOT EXISTS rollup_team_person_daily_team ON rollup_team_person_daily (team_id, day)",
+  ...BUDGET_SCHEMA,
 ];
 
 /**
@@ -732,6 +768,49 @@ const personBinds = (ids: string[] | null): [string | null, string | null] => {
 const ORG_KEY = "org_id";
 /** The organization's data key for bodies in R2, wrapped by the Worker secret. */
 const DATA_KEY = "content_key";
+/**
+ * The organization's key for budget channel URLs and signing secrets (#1434),
+ * wrapped by the same Worker secret but apart from the content key, so
+ * shredding content (#1436) never breaks alerts.
+ */
+const SECRETS_KEY = "secrets_key";
+const channelLabel = (channelId: string, part: "url" | "secret") => `budget-channel:${channelId}:${part}`;
+
+/** What an alert's deliveries carry: the facts at the moment it fired. */
+export interface DeliveryFacts extends AlertFacts {
+  budget_id: string;
+  target_id: string;
+}
+
+/** A webhook's JSON body. Billed spend only. */
+export const webhookBody = (facts: DeliveryFacts) => ({
+  type: "budget.threshold_crossed",
+  budget: {
+    budget_id: facts.budget_id,
+    target_kind: facts.target_kind,
+    target_id: facts.target_id,
+    target_name: facts.target_name,
+    month_microusd: facts.month_microusd,
+  },
+  month: facts.month,
+  threshold: facts.threshold,
+  percent: Math.floor(facts.percent),
+  spent: {
+    api_key_microusd: facts.spent.api_key_microusd,
+    seats_microusd: facts.spent.seats_microusd,
+    total_microusd: facts.spent.total_microusd,
+  },
+  unpriced_turns: facts.spent.unpriced_turns,
+});
+
+/** Cloudflare Email Service's `send_email` binding, as far as alerts use it. */
+export interface EmailSender {
+  send(message: { to: string; from: { email: string; name: string }; subject: string; text: string }): Promise<unknown>;
+}
+
+export type BudgetRefusal = "budget_exists" | "not_found" | "unknown_channel" | "secrets_unavailable";
+/** A new or changed budget is first checked within this long. */
+const FIRST_CHECK_MS = 60_000;
 
 const textBytes = (text: string) => new TextEncoder().encode(text).byteLength;
 
@@ -1161,6 +1240,7 @@ export class OrgTelemetry extends DurableObject<Env> {
   /** Ingests run one at a time, so the duplicate check, R2 write and insert act as one step. */
   private queue: Promise<unknown> = Promise.resolve();
   private dataKey: CryptoKey | null = null;
+  private channelKey: CryptoKey | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -3276,5 +3356,471 @@ export class OrgTelemetry extends DurableObject<Env> {
       by_harness: [...byHarness].map(([harness, microusd]) => ({ harness, microusd })).toSorted((a, b) => a.harness.localeCompare(b.harness)),
       by_person: [...byPerson.values()].toSorted((a, b) => a.person_id.localeCompare(b.person_id) || a.harness.localeCompare(b.harness)),
     };
+  }
+
+  // ----------------------------------------------------------- budgets (#1434)
+
+  /**
+   * The key for channel URLs and secrets, made on first use when `make`.
+   * Null when the Worker secret is unset or does not unwrap the stored key.
+   */
+  private async secretsKey(orgId: string, make: boolean): Promise<CryptoKey | null> {
+    if (this.channelKey) return this.channelKey;
+    const wrapping = wrappingKeyBytes(this.env.TELEMETRY_CONTENT_KEY);
+    if (!wrapping) return null;
+    const kv = this.ctx.storage.kv;
+    const label = `secrets:${orgId}`;
+    if (make && kv.get<WrappedKey>(SECRETS_KEY) === undefined) {
+      const made = await newWrappedKey(wrapping, label);
+      if (kv.get<WrappedKey>(SECRETS_KEY) === undefined) kv.put(SECRETS_KEY, made);
+    }
+    const stored = kv.get<WrappedKey>(SECRETS_KEY);
+    if (!stored) return null;
+    try {
+      this.channelKey = await unwrapKey(wrapping, label, stored);
+    } catch {
+      return null;
+    }
+    return this.channelKey;
+  }
+
+  private async openSealed(key: CryptoKey, label: string, sealed: string): Promise<string | null> {
+    const bytes = fromBase64(sealed);
+    return bytes ? openBody(key, label, bytes) : null;
+  }
+
+  /** The stored channels for `inputs`: new ones sealed, `{channel_id}` kept from `kept`. */
+  private async channelsFrom(
+    orgId: string,
+    inputs: ChannelInput[],
+    kept: StoredChannel[],
+  ): Promise<{ channels: StoredChannel[]; secrets: { channel_id: string; secret: string }[] } | "unknown_channel" | "secrets_unavailable"> {
+    const channels: StoredChannel[] = [];
+    const secrets: { channel_id: string; secret: string }[] = [];
+    let key: CryptoKey | null | undefined;
+    for (const input of inputs) {
+      if ("channel_id" in input) {
+        const found = kept.find((channel) => channel.channel_id === input.channel_id);
+        if (!found || channels.some((channel) => channel.channel_id === found.channel_id)) return "unknown_channel";
+        channels.push(found);
+        continue;
+      }
+      const channelId = newChannelId();
+      if (input.kind === "email") {
+        channels.push({ channel_id: channelId, kind: "email", people: input.people });
+        continue;
+      }
+      key ??= await this.secretsKey(orgId, true);
+      if (!key) return "secrets_unavailable";
+      const urlSealed = toBase64(await sealBody(key, channelLabel(channelId, "url"), input.url));
+      if (input.kind === "slack") {
+        channels.push({ channel_id: channelId, kind: "slack", url_sealed: urlSealed, hint: urlHint(input.url) });
+      } else {
+        const secret = newSigningSecret();
+        const secretSealed = toBase64(await sealBody(key, channelLabel(channelId, "secret"), secret));
+        channels.push({ channel_id: channelId, kind: "webhook", url_sealed: urlSealed, secret_sealed: secretSealed, hint: urlHint(input.url) });
+        secrets.push({ channel_id: channelId, secret });
+      }
+    }
+    return { channels, secrets };
+  }
+
+  /** Whose spend a budget counts: everyone, the team's subtree today, or one person. */
+  private async budgetPeople(orgId: string, row: Pick<BudgetRow, "target_kind" | "target_id">): Promise<string[] | null> {
+    if (row.target_kind === "org") return null;
+    if (row.target_kind === "person") return [row.target_id];
+    return (await teamSubtree(this.env.DB, orgId, row.target_id))?.people ?? [];
+  }
+
+  /** The name an alert uses for a budget's target, from the directory. */
+  private async targetName(orgId: string, row: Pick<BudgetRow, "target_kind" | "target_id">): Promise<string> {
+    const db = this.env.DB;
+    if (row.target_kind === "org") {
+      return (await db.prepare("SELECT name FROM organizations WHERE id = ?1").bind(orgId).first<{ name: string }>())?.name ?? "Your organization";
+    }
+    if (row.target_kind === "team") {
+      const team = await db.prepare("SELECT name FROM owners WHERE id = ?1 AND org_id = ?2 AND kind = 'team'").bind(row.target_id, orgId).first<{ name: string }>();
+      return team?.name ?? "A team";
+    }
+    const person = await db.prepare("SELECT COALESCE(name, email) AS name FROM persons WHERE id = ?1").bind(row.target_id).first<{ name: string | null }>();
+    return person?.name ?? "A person";
+  }
+
+  /** Run the alarm within `ms` of `nowMs`, unless it is already due sooner. */
+  private async wakeWithin(ms: number, nowMs: number): Promise<void> {
+    const at = nowMs + ms;
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+  }
+
+  /** The next alarm: the next hour while a budget is active, or the earliest delivery waiting. None: no alarm. */
+  private async scheduleJobs(nowMs: number): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const due: number[] = [];
+    if (sql.exec("SELECT 1 FROM budgets WHERE archived_at IS NULL LIMIT 1").toArray().length > 0) due.push(nextHour(nowMs));
+    const pending = sql.exec<{ at: number | null }>("SELECT MIN(next_at) AS at FROM budget_deliveries WHERE status = 'pending'").one().at;
+    if (pending !== null) due.push(pending);
+    if (due.length === 0) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(Math.min(...due));
+  }
+
+  /** One budget, archived or not, or null. */
+  async budget(orgId: string, budgetId: string): Promise<BudgetRecord | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const row = budgetRow(this.ctx.storage.sql, budgetId);
+    return row ? recordOf(row) : null;
+  }
+
+  /** A new budget; the one-time signing secrets of its webhook channels. */
+  async createBudget(
+    orgId: string,
+    input: { target_kind: BudgetRow["target_kind"]; target_id: string; month_microusd: number; thresholds: number[]; channels: ChannelInput[] },
+    createdBy: string,
+    nowMs: number,
+  ): Promise<{ budget: BudgetRecord; signing_secrets: { channel_id: string; secret: string }[] } | BudgetRefusal | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sealed = await this.channelsFrom(orgId, input.channels, []);
+    if (typeof sealed === "string") return sealed;
+    const sql = this.ctx.storage.sql;
+    const budgetId = `bud_${toHex(crypto.getRandomValues(new Uint8Array(16)))}`;
+    const at = iso(nowMs);
+    const made = this.ctx.storage.transactionSync(() => {
+      const taken = sql
+        .exec("SELECT 1 FROM budgets WHERE target_kind = ? AND target_id = ? AND archived_at IS NULL", input.target_kind, input.target_id)
+        .toArray();
+      if (taken.length > 0) return null;
+      sql.exec(
+        `INSERT INTO budgets (budget_id, target_kind, target_id, month_microusd, thresholds, channels, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        budgetId,
+        input.target_kind,
+        input.target_id,
+        input.month_microusd,
+        JSON.stringify(input.thresholds),
+        JSON.stringify(sealed.channels),
+        createdBy,
+        at,
+        at,
+      );
+      return budgetRow(sql, budgetId);
+    });
+    if (!made) return "budget_exists";
+    await this.wakeWithin(FIRST_CHECK_MS, nowMs);
+    return { budget: recordOf(made), signing_secrets: sealed.secrets };
+  }
+
+  /**
+   * Change a budget's amount, thresholds or channels. A new amount or new
+   * thresholds forget this month's fired thresholds the spend no longer
+   * reaches; a removed channel's waiting deliveries are dropped.
+   */
+  async updateBudget(
+    orgId: string,
+    budgetId: string,
+    patch: { month_microusd?: number; thresholds?: number[]; channels?: ChannelInput[] },
+    nowMs: number,
+  ): Promise<{ budget: BudgetRecord; signing_secrets: { channel_id: string; secret: string }[] } | BudgetRefusal | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const row = budgetRow(sql, budgetId);
+    if (!row || row.archived_at !== null) return "not_found";
+    const sealed = patch.channels ? await this.channelsFrom(orgId, patch.channels, storedChannels(row)) : null;
+    if (typeof sealed === "string") return sealed;
+    const today = dayOfMs(nowMs);
+    const amount = patch.month_microusd ?? row.month_microusd;
+    const percent =
+      patch.month_microusd !== undefined || patch.thresholds !== undefined
+        ? percentOf(billedSpendOf(sql, await this.budgetPeople(orgId, row), today).total_microusd, amount)
+        : null;
+    const updated = this.ctx.storage.transactionSync(() => {
+      const current = budgetRow(sql, budgetId);
+      if (!current || current.archived_at !== null) return null;
+      const channels = sealed ? sealed.channels : storedChannels(current);
+      sql.exec(
+        "UPDATE budgets SET month_microusd = ?, thresholds = ?, channels = ?, updated_at = ? WHERE budget_id = ?",
+        amount,
+        JSON.stringify(patch.thresholds ?? thresholdsOf(current)),
+        JSON.stringify(channels),
+        iso(nowMs),
+        budgetId,
+      );
+      if (percent !== null) {
+        sql.exec("DELETE FROM budget_alerts WHERE budget_id = ? AND month = ? AND threshold > ?", budgetId, monthOf(today), percent);
+      }
+      if (sealed) {
+        const ids = JSON.stringify(channels.map((channel) => channel.channel_id));
+        sql.exec(
+          "UPDATE budget_deliveries SET status = 'dropped' WHERE budget_id = ? AND status = 'pending' AND channel_id NOT IN (SELECT value FROM json_each(?))",
+          budgetId,
+          ids,
+        );
+        sql.exec(
+          `UPDATE budgets SET last_failure_at = NULL, last_failure_channel = NULL, last_failure_error = NULL
+           WHERE budget_id = ? AND last_failure_channel NOT IN (SELECT value FROM json_each(?))`,
+          budgetId,
+          ids,
+        );
+      }
+      return budgetRow(sql, budgetId);
+    });
+    if (!updated) return "not_found";
+    await this.wakeWithin(FIRST_CHECK_MS, nowMs);
+    return { budget: recordOf(updated), signing_secrets: sealed?.secrets ?? [] };
+  }
+
+  /** Archive a budget and drop its waiting deliveries. */
+  async archiveBudget(orgId: string, budgetId: string, nowMs: number): Promise<{ budget: BudgetRecord } | "not_found" | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const archived = this.ctx.storage.transactionSync(() => {
+      const row = budgetRow(sql, budgetId);
+      if (!row || row.archived_at !== null) return null;
+      sql.exec("UPDATE budgets SET archived_at = ?, updated_at = ? WHERE budget_id = ?", iso(nowMs), iso(nowMs), budgetId);
+      sql.exec("UPDATE budget_deliveries SET status = 'dropped' WHERE budget_id = ? AND status = 'pending'", budgetId);
+      return budgetRow(sql, budgetId);
+    });
+    return archived ? { budget: recordOf(archived) } : "not_found";
+  }
+
+  /**
+   * Active budgets the caller may read, with where each stands today. `org`
+   * includes the org budget; `teams` and `people` limit team and person
+   * budgets (null: all).
+   */
+  async budgetList(
+    orgId: string,
+    nowMs: number,
+    scope: { org: boolean; teams: string[] | null; people: string[] | null },
+  ): Promise<BudgetStatus[] | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const today = dayOfMs(nowMs);
+    const visible = activeBudgets(sql).filter((row) =>
+      row.target_kind === "org"
+        ? scope.org
+        : row.target_kind === "team"
+          ? scope.teams === null || scope.teams.includes(row.target_id)
+          : scope.people === null || scope.people.includes(row.target_id),
+    );
+    const out: BudgetStatus[] = [];
+    for (const row of visible) out.push(statusOf(sql, row, await this.budgetPeople(orgId, row), today));
+    return out;
+  }
+
+  /** Active budgets that cover `personId` today, most used first. */
+  async coveringBudgets(
+    orgId: string,
+    personId: string,
+    nowMs: number,
+    show: { teams: boolean; org: boolean },
+  ): Promise<BudgetStatus[] | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const today = dayOfMs(nowMs);
+    const out: BudgetStatus[] = [];
+    for (const row of activeBudgets(sql)) {
+      if (row.target_kind === "person" && row.target_id !== personId) continue;
+      if (row.target_kind === "team" && !show.teams) continue;
+      if (row.target_kind === "org" && !show.org) continue;
+      const people = await this.budgetPeople(orgId, row);
+      if (people !== null && !people.includes(personId)) continue;
+      out.push(statusOf(sql, row, people, today));
+    }
+    return out.toSorted((a, b) => b.percent - a.percent);
+  }
+
+  /**
+   * The hourly budget job, for `alarm()` and for tests with a fake clock:
+   * evaluate every active budget, send what is due, set the next alarm.
+   */
+  async runBudgets(orgId: string, nowMs: number): Promise<{ queued: number; sent: number; failed: number } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const queued = await this.evaluateBudgets(orgId, nowMs);
+    const { sent, failed } = await this.sendDeliveries(orgId, nowMs);
+    await this.scheduleJobs(nowMs);
+    return { queued, sent, failed };
+  }
+
+  override async alarm(): Promise<void> {
+    const orgId = this.ctx.storage.kv.get<string>(ORG_KEY);
+    if (orgId === undefined) return;
+    await this.runBudgets(orgId, Date.now());
+  }
+
+  /** Record newly crossed thresholds and queue one delivery per channel for the highest. Returns deliveries queued. */
+  private async evaluateBudgets(orgId: string, nowMs: number): Promise<number> {
+    const sql = this.ctx.storage.sql;
+    const today = dayOfMs(nowMs);
+    const month = monthOf(today);
+    const at = iso(nowMs);
+    let queued = 0;
+    for (const row of activeBudgets(sql)) {
+      const spent = billedSpendOf(sql, await this.budgetPeople(orgId, row), today);
+      const percent = percentOf(spent.total_microusd, row.month_microusd);
+      if (newlyCrossed(thresholdsOf(row), percent, firedIn(sql, row.budget_id, month)).length === 0) continue;
+      const name = await this.targetName(orgId, row);
+      queued += this.ctx.storage.transactionSync(() => {
+        const current = budgetRow(sql, row.budget_id);
+        // Changed while the directory was read: the next run sees it as it is.
+        if (!current || current.archived_at !== null || current.month_microusd !== row.month_microusd) return 0;
+        const crossed = newlyCrossed(thresholdsOf(current), percent, firedIn(sql, row.budget_id, month));
+        const threshold = crossed.at(-1);
+        if (threshold === undefined) return 0;
+        for (const reached of crossed) {
+          sql.exec(
+            "INSERT INTO budget_alerts (budget_id, month, threshold, fired_at, spent_microusd, unpriced_turns) VALUES (?, ?, ?, ?, ?, ?)",
+            row.budget_id,
+            month,
+            reached,
+            at,
+            spent.total_microusd,
+            spent.unpriced_turns,
+          );
+        }
+        const facts: DeliveryFacts = {
+          budget_id: row.budget_id,
+          target_kind: row.target_kind,
+          target_id: row.target_id,
+          target_name: name,
+          month,
+          threshold,
+          percent,
+          month_microusd: current.month_microusd,
+          spent,
+        };
+        const channels = storedChannels(current);
+        for (const channel of channels) {
+          sql.exec(
+            `INSERT INTO budget_deliveries (delivery_id, budget_id, channel_id, kind, month, threshold, payload, status, attempts, next_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)`,
+            `del_${toHex(crypto.getRandomValues(new Uint8Array(16)))}`,
+            row.budget_id,
+            channel.channel_id,
+            channel.kind,
+            month,
+            threshold,
+            JSON.stringify(facts),
+            nowMs,
+            at,
+          );
+        }
+        return channels.length;
+      });
+    }
+    return queued;
+  }
+
+  /** Send every delivery due at `nowMs`. Each is claimed first, so a second run never sends it again. */
+  private async sendDeliveries(orgId: string, nowMs: number): Promise<{ sent: number; failed: number }> {
+    const sql = this.ctx.storage.sql;
+    const claimed = this.ctx.storage.transactionSync(() => {
+      const due = sql
+        .exec<DeliveryRow>("SELECT * FROM budget_deliveries WHERE status = 'pending' AND next_at <= ? ORDER BY next_at, delivery_id LIMIT 50", nowMs)
+        .toArray();
+      const out: { delivery: DeliveryRow; channel: StoredChannel }[] = [];
+      for (const delivery of due) {
+        const budget = budgetRow(sql, delivery.budget_id);
+        const channel = budget && budget.archived_at === null ? storedChannels(budget).find((item) => item.channel_id === delivery.channel_id) : undefined;
+        if (!channel) {
+          sql.exec("UPDATE budget_deliveries SET status = 'dropped' WHERE delivery_id = ?", delivery.delivery_id);
+          continue;
+        }
+        const attempts = delivery.attempts + 1;
+        sql.exec("UPDATE budget_deliveries SET attempts = ?, next_at = ? WHERE delivery_id = ?", attempts, nowMs + backoffMs(attempts), delivery.delivery_id);
+        out.push({ delivery: { ...delivery, attempts }, channel });
+      }
+      return out;
+    });
+    let sent = 0;
+    let failed = 0;
+    for (const { delivery, channel } of claimed) {
+      const error = await this.deliver(orgId, channel, JSON.parse(delivery.payload) as DeliveryFacts, nowMs);
+      const at = iso(nowMs);
+      if (error === null) {
+        sent += 1;
+        sql.exec("UPDATE budget_deliveries SET status = 'delivered', delivered_at = ?, last_error = NULL WHERE delivery_id = ?", at, delivery.delivery_id);
+        sql.exec("UPDATE budgets SET last_failure_at = NULL, last_failure_channel = NULL, last_failure_error = NULL WHERE budget_id = ?", delivery.budget_id);
+      } else {
+        failed += 1;
+        sql.exec(
+          "UPDATE budget_deliveries SET status = ?, last_error = ? WHERE delivery_id = ?",
+          delivery.attempts >= DELIVERY_ATTEMPTS ? "failed" : "pending",
+          error,
+          delivery.delivery_id,
+        );
+        sql.exec(
+          "UPDATE budgets SET last_failure_at = ?, last_failure_channel = ?, last_failure_error = ? WHERE budget_id = ?",
+          at,
+          delivery.channel_id,
+          error,
+          delivery.budget_id,
+        );
+      }
+    }
+    return { sent, failed };
+  }
+
+  /** What alerts send email through and from, or null when email is not set up. */
+  protected mailer(): { sender: EmailSender; from: string } | null {
+    return this.env.EMAIL && this.env.BUDGET_EMAIL_FROM ? { sender: this.env.EMAIL, from: this.env.BUDGET_EMAIL_FROM } : null;
+  }
+
+  /** Send one alert on one channel: null when it went, else why not, in words an admin can act on. Never a URL. */
+  private async deliver(orgId: string, channel: StoredChannel, facts: DeliveryFacts, nowMs: number): Promise<string | null> {
+    const message = alertMessage(facts);
+    try {
+      if (channel.kind === "email") return await this.sendEmail(orgId, channel.people, message);
+      const key = await this.secretsKey(orgId, false);
+      const url = key && (await this.openSealed(key, channelLabel(channel.channel_id, "url"), channel.url_sealed));
+      if (!key || !url) return "This channel's address cannot be read. Remove it and add it again.";
+      let response: Response;
+      if (channel.kind === "slack") {
+        response = await fetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ text: `${message.subject}\n${message.text}` }),
+          signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
+        });
+      } else {
+        const secret = await this.openSealed(key, channelLabel(channel.channel_id, "secret"), channel.secret_sealed);
+        if (!secret) return "This channel's address cannot be read. Remove it and add it again.";
+        const body = JSON.stringify(webhookBody(facts));
+        response = await fetch(url, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "bridge-event": "budget.threshold_crossed",
+            "bridge-signature": await signatureHeader(secret, nowMs, body),
+          },
+          body,
+          signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
+        });
+      }
+      await response.body?.cancel();
+      if (response.ok) return null;
+      return `${channel.kind === "slack" ? "Slack" : "The webhook"} answered ${response.status}.`;
+    } catch (error) {
+      if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) return `No answer in ${DELIVERY_TIMEOUT_MS / 1000} s.`;
+      if (channel.kind === "email") return "The email could not be sent.";
+      return `Could not reach ${channel.kind === "slack" ? "Slack" : "the webhook"}.`;
+    }
+  }
+
+  /** Email the channel's people who are members now, one message each. */
+  private async sendEmail(orgId: string, people: string[], message: { subject: string; text: string }): Promise<string | null> {
+    const mailer = this.mailer();
+    if (!mailer) return "Email is not set up.";
+    const rows = await this.env.DB.prepare(
+      `SELECT DISTINCT COALESCE(p.verified_email, p.email) AS email FROM persons p
+       JOIN memberships m ON m.person_id = p.id
+       JOIN owners o ON o.id = m.owner_id AND o.org_id = ?1 AND o.kind = 'org' AND o.deleted_at IS NULL
+       WHERE p.id IN (SELECT value FROM json_each(?2))`,
+    )
+      .bind(orgId, JSON.stringify(people))
+      .all<{ email: string | null }>();
+    const to = [...new Set(rows.results.map((row) => row.email?.trim() ?? "").filter((email) => email !== ""))];
+    if (to.length === 0) return "No one on this channel has an email address in the organization.";
+    for (const address of to) await mailer.sender.send({ to: address, from: { email: mailer.from, name: "Bridge" }, subject: message.subject, text: message.text });
+    return null;
   }
 }
