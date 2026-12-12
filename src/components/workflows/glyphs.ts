@@ -1,6 +1,6 @@
 import {
-  Archive, AtSign, CalendarClock, CalendarDays, CalendarRange, CircleAlert, CircleCheck, CircleDashed, CircleDot, CircleHelp, CircleSlash,
-  Clock3, FilePlus2, GitPullRequestArrow, Inbox, ListTodo, LoaderCircle, MessageSquare, MessagesSquare, Repeat, Sunrise, Waypoints, type LucideIcon,
+  Archive, AtSign, CalendarClock, CalendarDays, CalendarRange, CircleAlert, CircleCheck, CircleDashed, CircleDot, CircleHelp, CircleSlash, CirclePlay,
+  Clock3, FilePlus2, GitPullRequestArrow, Inbox, ListTodo, MessageSquare, MessagesSquare, Repeat, Sunrise, Waypoints, type LucideIcon,
 } from "lucide-react";
 import type { WorkflowEventKind, WorkflowRunStatus, WorkflowTrigger } from "../../protocol/generated/protocol";
 
@@ -40,7 +40,7 @@ export function workflowGlyph(workflow: { name: string; trigger: WorkflowTrigger
 export const RUN_STATUS_GLYPH: Record<WorkflowRunStatus, { icon: LucideIcon; tint: string }> = {
   queued: { icon: Clock3, tint: "text-foreground/60" },
   waiting_quota: { icon: Clock3, tint: "text-warning" },
-  running: { icon: LoaderCircle, tint: "text-info motion-safe:animate-spin" },
+  running: { icon: CirclePlay, tint: "text-info" },
   waiting_approval: { icon: CircleDashed, tint: "text-info" },
   succeeded: { icon: CircleCheck, tint: "text-success" },
   unverified: { icon: CircleHelp, tint: "text-warning" },

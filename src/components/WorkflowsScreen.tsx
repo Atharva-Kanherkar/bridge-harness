@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Radio } from "@base-ui/react/radio";
 import { Check, CornerDownLeft, Import, ListFilter, Plus, Search, SlidersHorizontal, WandSparkles, Waypoints, Workflow as WorkflowIcon, X } from "lucide-react";
 import { MAX_WORKFLOW_IMPORT_BYTES, WORKFLOW_IMPORT_TOO_LARGE, bridgeApi } from "../api";
@@ -13,7 +13,7 @@ import { AppTabs } from "@/components/ui/app-tabs";
 import { AppToolbar, ToolbarSeparator, type AppCrumb } from "@/components/ui/app-toolbar";
 import { MenuItem, MenuPanel, useMenuPanel } from "@/components/ui/menu-panel";
 import { AutomationsPanel } from "./AutomationsPanel";
-import { WorkflowDetail } from "./workflows/WorkflowDetail";
+import { WorkflowDetail, WorkflowDetailActions, type WorkflowDetailProps } from "./workflows/WorkflowDetail";
 import { WorkflowEditor, type EditorSubmit } from "./workflows/WorkflowEditor";
 import { CLAUDE_CONNECTORS_URL, WorkflowRunView } from "./workflows/WorkflowRunView";
 import { ACTIVE_RUN_STATUSES, triggerSummary } from "./workflows/format";
@@ -414,24 +414,28 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
   const removed = selected !== null && removedId === selected.id;
   let body;
   let crumbs: AppCrumb[] = [];
-  let actions = null;
+  let actions: ReactNode = null;
   if (selected && openRun) {
     crumbs = [{ label: "Library", onClick: backToLibrary }, { label: selected.definition.name, onClick: () => setOpenRun(null) }];
     body = <WorkflowRunView workflow={selected} run={openRun} removed={removed} onBack={() => setOpenRun(null)} onContinue={onContinueInChat} queuePosition={queuePositions(allRuns).get(openRun.id) ?? null}/>;
   } else if (selected && !removed) {
     const summary = rows?.find(row => row.id === selected.id);
     crumbs = [{ label: "Library", onClick: backToLibrary }];
-    body = <WorkflowDetail workflow={selected} runs={runs} projects={projects} nextRunAt={summary?.nextRunAt ?? null} busy={busy}
-      onBack={() => setSelected(null)}
-      onRun={dryRun => void runWorkflow(selected.id, dryRun)}
-      onToggle={() => void act(() => bridgeApi.setWorkflowEnabled(selected.id, !selected.enabled))}
-      onApprove={() => void act(() => bridgeApi.approveWorkflow(selected.id, selected.revisionId))}
-      onEdit={() => { setEditorError(null); setEditing({ workflow: selected }); }}
-      onDelete={() => setConfirmDelete(true)}
-      onCopy={() => void copyToPersonal(selected.id)}
-      onRevoke={identity => void act(() => bridgeApi.revokeAlwaysAllow(selected.id, identity))}
-      onShare={teams.length > 0 ? () => openShare(selected) : undefined}
-      onOpenRun={run => void act(() => openRunOf(run))}/>;
+    const detail: WorkflowDetailProps = {
+      workflow: selected, runs, projects, nextRunAt: summary?.nextRunAt ?? null, busy,
+      onBack: () => setSelected(null),
+      onRun: dryRun => void runWorkflow(selected.id, dryRun),
+      onToggle: () => void act(() => bridgeApi.setWorkflowEnabled(selected.id, !selected.enabled)),
+      onApprove: () => void act(() => bridgeApi.approveWorkflow(selected.id, selected.revisionId)),
+      onEdit: () => { setEditorError(null); setEditing({ workflow: selected }); },
+      onDelete: () => setConfirmDelete(true),
+      onCopy: () => void copyToPersonal(selected.id),
+      onRevoke: identity => void act(() => bridgeApi.revokeAlwaysAllow(selected.id, identity)),
+      onShare: teams.length > 0 ? () => openShare(selected) : undefined,
+      onOpenRun: run => void act(() => openRunOf(run)),
+    };
+    actions = <WorkflowDetailActions {...detail}/>;
+    body = <WorkflowDetail {...detail}/>;
   } else {
     actions = <>
       <Button variant="toolbar" size="icon-toolbar" aria-label="Workflow settings" tooltip="Workflow settings" onClick={() => setSettingsOpen(true)}><SlidersHorizontal strokeWidth={1.6}/></Button>

@@ -110,7 +110,7 @@ function LibraryRow({ row, project, now, busy, onOpen, onRun, onReconnect }: {
             <span className="hidden min-w-0 items-center gap-1.5 @min-[760px]/main:flex">
               {/* Marks drawn in page ink take the line's softer ink; tinted ones keep their colour. */}
               <HarnessMark harness={row.harness} size={13} className={harnessTintClass(row.harness) === "text-foreground" ? "text-current" : undefined} />
-              <span className="truncate">{harnessName(row.harness)}{` · ${project}${cost ? ` · ${cost}` : ""}`}</span>
+              <span className="truncate">{`${harnessName(row.harness)} · ${project}${cost ? ` · ${cost}` : ""}`}</span>
             </span>
             <span className="truncate @min-[760px]/main:hidden">{trigger}</span>
           </span>
