@@ -272,6 +272,106 @@ export interface SessionRow {
   tool_calls: number;
   tool_failures: number;
   denials: number;
+  /** Absent when the caller may not know whether the session holds text. */
+  has_text?: boolean;
+  /** From start to end; null until the session ends. */
+  duration_ms?: number | null;
+}
+
+/** A row of the sessions explorer (#1432): a session with its person's name and teams. */
+export interface SessionListRow extends SessionRow {
+  duration_ms: number | null;
+  name: string | null;
+  email: string | null;
+  teams: { team_id: string; name: string }[];
+}
+
+export type SessionSort = "started" | "cost" | "duration";
+
+export interface SessionsQuery {
+  from: string;
+  to: string;
+  person_id?: string;
+  team?: string;
+  harness?: string;
+  repo?: string;
+  /** Only sessions with text the caller may read. */
+  text?: boolean;
+  sort?: SessionSort;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface SessionsPage {
+  level: TelemetryLevel;
+  sort: SessionSort;
+  sessions: SessionListRow[];
+  next_cursor: string | null;
+}
+
+export type TimelineKind =
+  | "session.started"
+  | "session.ended"
+  | "turn.usage"
+  | "tool.completed"
+  | "approval.decided"
+  | "pr.linked"
+  | "prompt"
+  | "reply"
+  | "tool.io";
+
+/** One event of a session's timeline. A field the event did not carry is absent; text is never here. */
+export interface TimelineEvent {
+  event_id: string;
+  kind: TimelineKind;
+  at: string;
+  turn_id?: string;
+  model?: string;
+  serving_model?: string;
+  billing_mode?: "subscription" | "api_key" | "local" | "unknown";
+  tokens?: Partial<Record<"uncached_input" | "cache_read" | "cache_write" | "output" | "reasoning", number>>;
+  cost?: { reported_microusd?: number; estimated_microusd?: number; price_source?: string };
+  tool?: { name?: string; kind?: "builtin" | "mcp" | "skill" | "subagent"; mcp_server?: string; success?: boolean; duration_ms?: number; error_class?: string };
+  approval?: { decision?: "allow" | "deny" | "auto"; tool?: string };
+  pr?: { repo?: string; number?: number; state?: string };
+  /** Only on prompts, replies and tool output. */
+  has_text?: boolean;
+}
+
+export interface TimelinePage {
+  level: TelemetryLevel;
+  /** Whether the caller may read this session's text at the level now. */
+  content: boolean;
+  events: TimelineEvent[];
+  next_cursor: string | null;
+}
+
+export interface EventText {
+  event_id: string;
+  kind: TimelineKind;
+  text: string;
+}
+
+/** A prompt that matched a search; `snippet` holds the matched words apart, never as markup. */
+export interface PromptHit {
+  event_id: string;
+  session_id: string | null;
+  person_id: string;
+  at: string;
+  name: string | null;
+  email: string | null;
+  snippet: { text: string; match: boolean }[];
+}
+
+export interface PromptSearch {
+  q: string;
+  total: number;
+  results: PromptHit[];
+  next_cursor: string | null;
+}
+
+export interface RepositoryUsage extends UsageTotals {
+  repo: string | null;
 }
 
 export interface TeamUsage extends UsageTotals {
@@ -810,6 +910,50 @@ export class Api {
     params.set("limit", String(query.limit ?? 20));
     if (query.cursor) params.set("cursor", query.cursor);
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions?${params.toString()}`);
+  }
+
+  /** The sessions explorer (#1432): any session in the caller's scope, filtered and sorted on the server. */
+  telemetrySessionList(orgId: string, query: SessionsQuery): Promise<SessionsPage> {
+    const params = new URLSearchParams({ from: query.from, to: query.to, limit: String(query.limit ?? 50) });
+    for (const key of ["person_id", "team", "harness", "repo", "sort", "cursor"] as const) {
+      const value = query[key];
+      if (value) params.set(key, value);
+    }
+    if (query.text) params.set("text", "1");
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions?${params.toString()}`);
+  }
+
+  /** One session's counts and person; `personId` picks it when two people share its id. */
+  telemetrySession(orgId: string, sessionId: string, personId?: string | null): Promise<{ level: TelemetryLevel; session: SessionListRow }> {
+    const query = personId ? `?${new URLSearchParams({ person_id: personId }).toString()}` : "";
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions/${enc(sessionId)}${query}`);
+  }
+
+  telemetrySessionEvents(orgId: string, sessionId: string, query: { person_id?: string | null; cursor?: string }): Promise<TimelinePage> {
+    const params = new URLSearchParams();
+    if (query.person_id) params.set("person_id", query.person_id);
+    if (query.cursor) params.set("cursor", query.cursor);
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions/${enc(sessionId)}/events${suffix}`);
+  }
+
+  /** One event's text. The server writes an audit row for every answer, so call it only when someone asks to read. */
+  telemetryText(orgId: string, sessionId: string, eventId: string, personId?: string | null): Promise<EventText> {
+    const params = new URLSearchParams({ event_id: eventId });
+    if (personId) params.set("person_id", personId);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions/${enc(sessionId)}/text?${params.toString()}`);
+  }
+
+  /** Search prompt text. Every call is an audit row. */
+  telemetrySearch(orgId: string, query: { q: string; from: string; to: string; cursor?: string }): Promise<PromptSearch> {
+    const params = new URLSearchParams({ q: query.q, from: query.from, to: query.to, limit: "20" });
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/search?${params.toString()}`);
+  }
+
+  telemetryRepositories(orgId: string, range: { from: string; to: string }): Promise<{ repositories: RepositoryUsage[]; next_cursor: string | null }> {
+    const params = new URLSearchParams({ ...range, limit: "200" });
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/repositories?${params.toString()}`);
   }
 
   telemetryOverview(orgId: string, range?: { from: string; to: string }): Promise<{ totals: UsageTotals; people_reporting: number }> {

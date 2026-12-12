@@ -15,6 +15,7 @@ import { PeopleUsageScreen } from "./screens/PeopleUsageScreen";
 import { PolicyScreen } from "./screens/PolicyScreen";
 import { RulesScreen } from "./screens/RulesScreen";
 import { SeatsScreen } from "./screens/SeatsScreen";
+import { SessionsScreen } from "./screens/SessionsScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { SignInScreen } from "./screens/SignInScreen";
 import { TeamsScreen } from "./screens/TeamsScreen";
@@ -49,11 +50,13 @@ export interface ScreenProps {
  * Every screen, and who it is for. The nav shows only what the person can use
  * (#1428): the agent screens to anyone the organization records or who admins
  * a team in it, the rest to org owners and admins. People (#1430) lists agent
- * usage per person; Members manages who is in the organization.
+ * usage per person; Members manages who is in the organization. Sessions
+ * (#1432) is for everyone: a member sees their own.
  */
 export const SCREENS = [
   { slug: "overview", label: "Overview", Screen: OverviewScreen, admin: false },
   { slug: "people", label: "People", Screen: PeopleUsageScreen, admin: false },
+  { slug: "sessions", label: "Sessions", Screen: SessionsScreen, admin: false },
   { slug: "me", label: "My usage", Screen: MyUsageScreen, admin: false },
   { slug: "teams", label: "Teams", Screen: TeamsScreen, admin: true },
   { slug: "members", label: "Members", Screen: PeopleScreen, admin: true },
