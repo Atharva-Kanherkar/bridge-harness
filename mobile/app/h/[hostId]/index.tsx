@@ -7,7 +7,7 @@ import { RefreshCw, ScanLine, Trash2 } from 'lucide-react-native'
 import { StyleSheet, View } from 'react-native'
 import { AppText } from '../../../src/components/AppText'
 import { Button } from '../../../src/components/Button'
-import { confirmForget } from '../../../src/components/confirm-forget'
+import { confirmForget, forgetFailed } from '../../../src/components/confirm-forget'
 import { Group } from '../../../src/components/Group'
 import { Notice } from '../../../src/components/Notice'
 import { Row } from '../../../src/components/Row'
@@ -45,7 +45,10 @@ export default function HostScreen() {
   const status = describeConnection(state, now)
   const forget = (): void =>
     confirmForget(host.macName, () => {
-      void forgetHost(hostRegistry, queryClient, host.hostId).then(() => router.replace('/'))
+      forgetHost(hostRegistry, queryClient, host.hostId).then(
+        () => router.replace('/'),
+        () => forgetFailed(host.macName)
+      )
     })
 
   return (

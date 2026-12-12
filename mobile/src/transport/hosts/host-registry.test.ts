@@ -58,6 +58,20 @@ describe('host registry', () => {
     await reach(entry.connection, 'online')
   })
 
+  it('a Mac the Keychain will not forget stays listed and connected, and the caller hears why', async () => {
+    const { mac, network, credential } = await pairedPhone()
+    const keychain = memoryKeychain()
+    const registry = new HostRegistry(new CredentialStore({ ...keychain, deleteItem: async () => Promise.reject(new Error('locked')) }), (entry) =>
+      new HostConnection({ target: targetFor(entry), dial: network.dial, client: { name: 'test', version: '0' }, jitter: () => 0 })
+    )
+    const entry = await registry.add(credential)
+    await reach(entry.connection, 'online')
+    await expect(registry.forget(credential.hostId)).rejects.toThrow('locked')
+    expect(registry.list().map((host) => host.hostId)).toEqual([credential.hostId])
+    expect(entry.connection.getState().status).toBe('online')
+    expect(mac.connections).toBe(1)
+  })
+
   it('forgetting a Mac stops it and deletes its credential', async () => {
     const { mac, network, credential } = await pairedPhone()
     const store = new CredentialStore(memoryKeychain())

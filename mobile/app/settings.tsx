@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useRouter } from 'expo-router'
 import { Laptop, ScrollText } from 'lucide-react-native'
 import { AppText } from '../src/components/AppText'
-import { confirmForget } from '../src/components/confirm-forget'
+import { confirmForget, forgetFailed } from '../src/components/confirm-forget'
 import { Group } from '../src/components/Group'
 import { Row } from '../src/components/Row'
 import { Screen } from '../src/components/Screen'
@@ -35,7 +35,11 @@ export default function Settings() {
                   tone="destructive"
                   label={t('settings.forget', 'Forget')}
                   accessibilityLabel={t('settings.forgetLabel', 'Forget {{name}}', { name: host.macName })}
-                  onPress={() => confirmForget(host.macName, () => void forgetHost(hostRegistry, queryClient, host.hostId))}
+                  onPress={() =>
+                    confirmForget(host.macName, () => {
+                      forgetHost(hostRegistry, queryClient, host.hostId).catch(() => forgetFailed(host.macName))
+                    })
+                  }
                 />
               }
             />

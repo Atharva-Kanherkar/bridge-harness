@@ -9,6 +9,7 @@ class FakeKeychain implements SecureStorage {
   readonly items = new Map<string, string>()
   writes = 0
   failNextWrite = false
+  failNextDelete = false
 
   async getItem(key: string): Promise<string | null> {
     await Promise.resolve()
@@ -27,6 +28,10 @@ class FakeKeychain implements SecureStorage {
 
   async deleteItem(key: string): Promise<void> {
     await Promise.resolve()
+    if (this.failNextDelete) {
+      this.failNextDelete = false
+      throw new Error('keychain locked')
+    }
     this.items.delete(key)
   }
 }
@@ -98,6 +103,30 @@ describe('credential store', () => {
     await store.remove(one.hostId)
     expect(await store.list()).toEqual([two])
     expect(keychain.items.has(credentialKey(one.hostId))).toBe(false)
+  })
+
+  it('a delete the Keychain refuses changes nothing, and never strands a key outside the index', async () => {
+    const keychain = new FakeKeychain()
+    const store = new CredentialStore(keychain)
+    const one = credential(1)
+    await store.save(one)
+    keychain.failNextDelete = true
+    await expect(store.remove(one.hostId)).rejects.toThrow('keychain locked')
+    expect(await store.list()).toEqual([one])
+    expect(JSON.parse(keychain.items.get(INDEX_KEY) ?? '[]')).toEqual([one.hostId])
+  })
+
+  it('once the entry is gone the Mac stays forgotten, even if the index write fails', async () => {
+    const keychain = new FakeKeychain()
+    const store = new CredentialStore(keychain)
+    const one = credential(1)
+    const two = credential(2)
+    await store.save(one)
+    await store.save(two)
+    keychain.failNextWrite = true
+    await store.remove(one.hostId)
+    expect(keychain.items.has(credentialKey(one.hostId))).toBe(false)
+    expect(await store.list()).toEqual([two])
   })
 
   it('a failed write does not wedge the queue', async () => {

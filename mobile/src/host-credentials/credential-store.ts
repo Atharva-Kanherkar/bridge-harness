@@ -57,14 +57,23 @@ export class CredentialStore {
     })
   }
 
-  /** Forget a Mac: out of the index first, so a failure leaves no listed ghost. */
+  /**
+   * Forget a Mac. The entry goes first: if that fails nothing has changed and
+   * the caller hears it, and a key never outlives the index that lists it.
+   * Once the entry is gone the Mac is forgotten; an index write that fails
+   * after that leaves only an id `list` skips, never a Mac that comes back.
+   */
   remove(hostId: string): Promise<void> {
     return this.enqueue(async () => {
-      const ids = await this.readIndex()
-      if (ids.includes(hostId)) {
-        await this.writeIndex(ids.filter((id) => id !== hostId))
-      }
       await this.storage.deleteItem(credentialKey(hostId))
+      try {
+        const ids = await this.readIndex()
+        if (ids.includes(hostId)) {
+          await this.writeIndex(ids.filter((id) => id !== hostId))
+        }
+      } catch {
+        // Tidied on a later remove; the entry it names is already gone.
+      }
     })
   }
 

@@ -62,13 +62,17 @@ export class HostRegistry {
     return entry
   }
 
-  /** Forget a Mac: stop its connection and delete its credential. */
+  /**
+   * Forget a Mac: delete its credential, then stop its connection and drop
+   * it from the list. If the Keychain refuses, the Mac stays, connected, and
+   * the error reaches the caller to show.
+   */
   async forget(hostId: string): Promise<void> {
+    await this.store.remove(hostId)
     const entry = this.get(hostId)
     entry?.connection.stop()
     this.hosts = this.hosts.filter((host) => host.hostId !== hostId)
     this.emit()
-    await this.store.remove(hostId)
   }
 
   setForeground(foreground: boolean): void {
