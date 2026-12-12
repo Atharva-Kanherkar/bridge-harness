@@ -1111,3 +1111,15 @@ fn handoff_off_sends_nothing_from_the_runner() {
     assert!(script.calls("hand_off:").is_empty());
     assert!(job(&core, &id).handoff_note.is_none());
 }
+
+#[test]
+fn every_reviewer_is_named_by_its_harness_label() {
+    assert_eq!(harness_name("claude"), "Claude");
+    assert_eq!(harness_name("codex"), "Codex");
+    assert_eq!(harness_name("opencode"), "OpenCode");
+    assert_eq!(harness_name("cursor"), "Cursor");
+    assert_eq!(harness_name("grok"), "Grok Build");
+    assert_eq!(harness_name("antigravity-acp"), "antigravity-acp", "a registry agent keeps the id it was installed by");
+    let named = summaries(&[("claude".into(), "Fine.".into()), ("grok".into(), "Also fine.".into())], &[]).named.unwrap();
+    assert!(named.contains("**Claude:** Fine.") && named.contains("**Grok Build:** Also fine."), "{named}");
+}
