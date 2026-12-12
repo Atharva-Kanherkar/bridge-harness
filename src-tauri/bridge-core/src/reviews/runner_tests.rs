@@ -651,6 +651,21 @@ fn starting_a_review_creates_no_session() {
 }
 
 #[test]
+fn a_second_opinion_pairs_a_builtin_with_an_acp_agent() {
+    let (_scratch, core, script) = fixture();
+    second_opinion_on(&core);
+    let id = queue(&core, 1, &["claude", "antigravity-acp"]);
+    assert_eq!(job(&core, &id).harnesses, ["claude", "antigravity-acp"], "a registry agent's id is kept as given");
+    drain(&Runner::with(core.clone(), fast(), Arc::new(Utc::now)));
+    assert_eq!(job(&core, &id).status, Status::Drafted);
+    let detail = crate::reviews::get(&core, &id).unwrap();
+    let mut done: Vec<_> = detail.passes.iter().filter(|pass| pass.status == ReviewPassStatus::Done).map(|pass| pass.harness.as_str()).collect();
+    done.sort_unstable();
+    assert_eq!(done, ["antigravity-acp", "claude"], "both reviewers ran a pass on the one job");
+    assert_eq!(script.calls("review:").len(), 2);
+}
+
+#[test]
 fn start_resolves_harnesses_from_the_request_then_the_settings() {
     let (_scratch, core, _script) = fixture();
     let head = || PrHead { repo_host: "github.com".into(), repo_owner: "octo".into(), repo_name: "repo".into(), head_sha: "abc".into(), base_sha: None };
@@ -1110,4 +1125,16 @@ fn handoff_off_sends_nothing_from_the_runner() {
     std::thread::sleep(Duration::from_millis(100));
     assert!(script.calls("hand_off:").is_empty());
     assert!(job(&core, &id).handoff_note.is_none());
+}
+
+#[test]
+fn every_reviewer_is_named_by_its_harness_label() {
+    assert_eq!(harness_name("claude"), "Claude");
+    assert_eq!(harness_name("codex"), "Codex");
+    assert_eq!(harness_name("opencode"), "OpenCode");
+    assert_eq!(harness_name("cursor"), "Cursor");
+    assert_eq!(harness_name("grok"), "Grok Build");
+    assert_eq!(harness_name("antigravity-acp"), "antigravity-acp", "a registry agent keeps the id it was installed by");
+    let named = summaries(&[("claude".into(), "Fine.".into()), ("grok".into(), "Also fine.".into())], &[]).named.unwrap();
+    assert!(named.contains("**Claude:** Fine.") && named.contains("**Grok Build:** Also fine."), "{named}");
 }
