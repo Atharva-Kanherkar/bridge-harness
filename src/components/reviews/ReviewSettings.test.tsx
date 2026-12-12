@@ -14,14 +14,24 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); });
 
-const codex = { id: "codex", label: "Codex", available: true, models: [{ id: "gpt-5-codex", label: "GPT-5 Codex" }] } as unknown as AdapterDescriptor;
+const adapter = (id: string, label: string, extra: Partial<AdapterDescriptor> = {}) =>
+  ({ id, label, available: true, authState: "signed_in", capabilities: ["messages", "reviews"], models: [], ...extra }) as unknown as AdapterDescriptor;
+const codex = adapter("codex", "Codex", { models: [{ id: "gpt-5-codex", label: "GPT-5 Codex" }] as AdapterDescriptor["models"] });
+const ADAPTERS = [adapter("claude", "Claude Code"), codex, adapter("opencode", "OpenCode")];
+// A registry ACP agent that works, and harnesses that cannot review now.
+const antigravity = adapter("antigravity-acp", "Google Antigravity");
+const NOT_REVIEWING = [
+  adapter("grok", "Grok Build", { authState: "signed_out" }),
+  adapter("cursor", "Cursor", { available: false }),
+  adapter("pi", "Pi", { capabilities: ["messages"] }),
+];
 
 it("loads the stored reviewer settings and shows the default prompt as the placeholder", async () => {
   vi.spyOn(bridgeApi, "reviewerSettings").mockResolvedValue({
     settings: { harnesses: { codex: { model: "gpt-5-codex", effort: "xhigh" } }, systemPrompt: "" },
     defaultSystemPrompt: "Review pull request #{number}.",
   });
-  await act(async () => { root.render(<ReviewSettings adapters={[codex]} />); });
+  await act(async () => { root.render(<ReviewSettings adapters={ADAPTERS} />); });
   expect(host.querySelector<HTMLButtonElement>('[aria-label="Codex reviewer model"]')?.textContent).toContain("GPT-5 Codex");
   expect(host.querySelector<HTMLButtonElement>('[aria-label="Codex reviewer effort"]')?.textContent).toContain("xhigh");
   const prompt = host.querySelector<HTMLTextAreaElement>('[aria-label="Reviewer instructions"]')!;
@@ -35,7 +45,7 @@ it("saves an edited prompt through the save bar and never reports a failed save 
   const save = vi.spyOn(bridgeApi, "saveReviewerSettings")
     .mockRejectedValueOnce(new Error("Could not persist"))
     .mockResolvedValueOnce({ settings: { harnesses: {}, systemPrompt: "Only tests for PR {number}." }, defaultSystemPrompt: "default" });
-  await act(async () => { root.render(<ReviewSettings adapters={[codex]} />); });
+  await act(async () => { root.render(<ReviewSettings adapters={ADAPTERS} />); });
   const prompt = host.querySelector<HTMLTextAreaElement>('[aria-label="Reviewer instructions"]')!;
   await act(async () => {
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
@@ -58,7 +68,7 @@ it("saves an edited prompt through the save bar and never reports a failed save 
 it("saves a reviewer model on change without the unsaved prompt", async () => {
   vi.spyOn(bridgeApi, "reviewerSettings").mockResolvedValue({ settings: { harnesses: {}, systemPrompt: "stored" }, defaultSystemPrompt: "default" });
   const save = vi.spyOn(bridgeApi, "saveReviewerSettings").mockImplementation(async settings => ({ settings, defaultSystemPrompt: "default" }));
-  await act(async () => { root.render(<ReviewSettings adapters={[codex]} />); });
+  await act(async () => { root.render(<ReviewSettings adapters={ADAPTERS} />); });
   const prompt = host.querySelector<HTMLTextAreaElement>('[aria-label="Reviewer instructions"]')!;
   await act(async () => {
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
@@ -78,7 +88,7 @@ it("saves every field of the loaded record, not only the two the form edits", as
   const loaded = { harnesses: {}, systemPrompt: "stored", futureSetting: "keep me" } as ReviewerSettingsWithExtra;
   vi.spyOn(bridgeApi, "reviewerSettings").mockResolvedValue({ settings: loaded, defaultSystemPrompt: "default" });
   const save = vi.spyOn(bridgeApi, "saveReviewerSettings").mockImplementation(async settings => ({ settings, defaultSystemPrompt: "default" }));
-  await act(async () => { root.render(<ReviewSettings adapters={[codex]} />); });
+  await act(async () => { root.render(<ReviewSettings adapters={ADAPTERS} />); });
   const prompt = host.querySelector<HTMLTextAreaElement>('[aria-label="Reviewer instructions"]')!;
   await act(async () => {
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
@@ -113,7 +123,7 @@ const pressButton = async (text: string) => act(async () => { [...host.querySele
 
 it("round-trips every review job setting", async () => {
   const save = mockJobSettings();
-  await act(async () => { root.render(<ReviewSettings adapters={[codex]} />); });
+  await act(async () => { root.render(<ReviewSettings adapters={ADAPTERS} />); });
   expect(host.textContent).toContain("Findings wait in the pane");
 
   await pressButton("Post automatically");
@@ -145,7 +155,7 @@ it("round-trips every review job setting", async () => {
 
 it("round-trips auto-review, draft skipping and incremental re-review, each saying what it does", async () => {
   const save = mockJobSettings();
-  await act(async () => { root.render(<ReviewSettings adapters={[codex]} />); });
+  await act(async () => { root.render(<ReviewSettings adapters={ADAPTERS} />); });
   expect(host.textContent).toContain("Reviews start only when you ask from the GitHub pane.");
   const skip = () => host.querySelector<HTMLButtonElement>('[aria-label="Skip draft PRs"]')!;
   expect(skip().disabled, "nothing to skip while auto-review is off").toBe(true);
@@ -172,7 +182,7 @@ it("round-trips auto-review, draft skipping and incremental re-review, each sayi
 
 it("hides findings you keep dropping by default, and says so, until turned off", async () => {
   const save = mockJobSettings();
-  await act(async () => { root.render(<ReviewSettings adapters={[codex]} />); });
+  await act(async () => { root.render(<ReviewSettings adapters={ADAPTERS} />); });
   const toggle = () => host.querySelector<HTMLButtonElement>('[aria-label="Hide findings you keep dropping"]')!;
   expect(toggle().getAttribute("aria-checked")).toBe("true");
   expect(host.textContent).toContain("critical or security findings are never hidden");
@@ -183,7 +193,7 @@ it("hides findings you keep dropping by default, and says so, until turned off",
 
 it("follows your taste rules by default, and says so, until turned off", async () => {
   const save = mockJobSettings();
-  await act(async () => { root.render(<ReviewSettings adapters={[codex]} />); });
+  await act(async () => { root.render(<ReviewSettings adapters={ADAPTERS} />); });
   const toggle = () => host.querySelector<HTMLButtonElement>('[aria-label="Follow your taste rules"]')!;
   expect(toggle().getAttribute("aria-checked")).toBe("true");
   expect(host.textContent).toContain("says which shaped a finding");
@@ -194,7 +204,7 @@ it("follows your taste rules by default, and says so, until turned off", async (
 
 it("turning Second opinion off keeps only the first default reviewer", async () => {
   const save = mockJobSettings({ ...JOB_DEFAULTS, secondOpinion: true, defaultHarnesses: ["codex", "claude"] });
-  await act(async () => { root.render(<ReviewSettings adapters={[codex]} />); });
+  await act(async () => { root.render(<ReviewSettings adapters={ADAPTERS} />); });
   expect(host.querySelector('[aria-label="Second reviewer"]')).not.toBeNull();
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Second opinion"]')!.click());
   expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ secondOpinion: false, defaultHarnesses: ["codex"] }));
@@ -204,7 +214,7 @@ it("turning Second opinion off keeps only the first default reviewer", async () 
 it("a refused job settings save shows the reason and keeps the stored value", async () => {
   const save = mockJobSettings();
   save.mockRejectedValueOnce(new Error("Reviews at once must be between 1 and 4"));
-  await act(async () => { root.render(<ReviewSettings adapters={[codex]} />); });
+  await act(async () => { root.render(<ReviewSettings adapters={ADAPTERS} />); });
   await pressButton("Post automatically");
   expect(host.querySelector('[role="alert"]')!.textContent).toContain("between 1 and 4");
   expect(host.querySelector('[aria-label="When a review finishes"] [aria-pressed="true"]')!.textContent).toBe("Draft first");
@@ -212,7 +222,7 @@ it("a refused job settings save shows the reason and keeps the stored value", as
 
 it("sends reviews to the chat that wrote the pull request only when turned on, and says how", async () => {
   const save = mockJobSettings();
-  await act(async () => { root.render(<ReviewSettings adapters={[codex]} />); });
+  await act(async () => { root.render(<ReviewSettings adapters={ADAPTERS} />); });
   const group = host.querySelector<HTMLElement>('[aria-label="Send reviews to the chat that wrote the pull request"]')!;
   expect(group.querySelector('[aria-pressed="true"]')?.textContent, "off unless you turn it on").toBe("Off");
   expect(host.textContent).toContain("Reviews stay here and on GitHub.");
@@ -223,4 +233,55 @@ it("sends reviews to the chat that wrote the pull request only when turned on, a
   await act(async () => [...group.querySelectorAll("button")].find(button => button.textContent === "When posted")!.click());
   expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ handoff: "posted" }));
   expect(host.textContent).toContain("what you posted (with your edits)");
+});
+
+// --- any live harness can review (testing/feat-review-any-harness.md) --------
+
+const rowLabels = () => [...host.querySelectorAll<HTMLButtonElement>('[aria-label$=" reviewer model"]')].map(node => node.getAttribute("aria-label")!.replace(" reviewer model", ""));
+const optionsOf = async (label: string) => {
+  await act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+  // An earlier select's list can still be mounted: read the newest one.
+  const list = [...document.querySelectorAll<HTMLElement>('[role="listbox"]')].at(-1)!;
+  const options = [...list.querySelectorAll<HTMLElement>('[role="option"]')].map(node => node.textContent);
+  await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  return options;
+};
+
+it("lists every connected harness that can review, ACP agents included, and none that cannot", async () => {
+  mockJobSettings();
+  await act(async () => { root.render(<ReviewSettings adapters={[antigravity, ...NOT_REVIEWING, ...ADAPTERS]} />); });
+  expect(rowLabels(), "built-ins first, then the rest by label").toEqual(["Claude", "Codex", "OpenCode", "Google Antigravity"]);
+  const options = await optionsOf("Default reviewer");
+  expect(options).toEqual(expect.arrayContaining(["Automatic", "Claude", "Codex", "OpenCode", "Google Antigravity"]));
+  for (const missing of ["Grok Build", "Cursor", "Pi"]) expect(options).not.toContain(missing);
+});
+
+it("pairs any two harnesses for a second opinion, an ACP agent with Claude", async () => {
+  const save = mockJobSettings();
+  await act(async () => { root.render(<ReviewSettings adapters={[...ADAPTERS, antigravity]} />); });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Second opinion"]')!.click());
+  await pick("Default reviewer", "Google Antigravity");
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ defaultHarnesses: ["antigravity-acp"] }));
+  expect(await optionsOf("Second reviewer"), "the first pick is not offered twice").not.toContain("Google Antigravity");
+  await pick("Second reviewer", "Claude");
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ secondOpinion: true, defaultHarnesses: ["antigravity-acp", "claude"] }));
+  await pick("First fallback", "Google Antigravity");
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ fallbackHarnesses: ["antigravity-acp"] }));
+});
+
+it("keeps a stored pick that cannot review now, marked unavailable, rather than dropping it", async () => {
+  mockJobSettings({ ...JOB_DEFAULTS, defaultHarnesses: ["grok"] });
+  vi.spyOn(bridgeApi, "reviewerSettings").mockResolvedValue({ settings: { harnesses: { grok: { model: "grok-code", effort: null } }, systemPrompt: "" }, defaultSystemPrompt: "default" });
+  await act(async () => { root.render(<ReviewSettings adapters={[...ADAPTERS, ...NOT_REVIEWING]} />); });
+  expect(host.querySelector('[aria-label="Default reviewer"]')!.textContent).toContain("Grok Build (unavailable)");
+  expect(rowLabels()).toContain("Grok Build");
+  expect(rowLabels()).not.toContain("Cursor");
+  expect(host.textContent).toContain("Unavailable right now");
+});
+
+it("says so when no harness can review", async () => {
+  mockJobSettings();
+  await act(async () => { root.render(<ReviewSettings adapters={NOT_REVIEWING} />); });
+  expect(rowLabels()).toEqual([]);
+  expect(host.textContent).toContain("No harness can review right now.");
 });

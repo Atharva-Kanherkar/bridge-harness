@@ -230,7 +230,7 @@ describe("ReviewsScreen: activity, handoff and settings", () => {
 
   it("holds each reviewer's model and effort in its Settings, saved from there", async () => {
     await mount(overview());
-    vi.spyOn(bridgeApi, "health").mockResolvedValue({ adapters: [{ id: "claude", label: "Claude", available: true, models: [{ id: "claude-opus-5-5", label: "Opus 5.5" }] }] } as never);
+    vi.spyOn(bridgeApi, "health").mockResolvedValue({ adapters: [{ id: "claude", label: "Claude", available: true, authState: "signed_in", capabilities: ["reviews"], models: [{ id: "claude-opus-5-5", label: "Opus 5.5" }] }] } as never);
     vi.spyOn(bridgeApi, "reviewerSettings").mockResolvedValue({ settings: { harnesses: {}, systemPrompt: "" }, defaultSystemPrompt: "default" });
     vi.spyOn(bridgeApi, "getReviewJobSettings").mockResolvedValue({});
     const save = vi.spyOn(bridgeApi, "saveReviewerSettings").mockImplementation(async settings => ({ settings, defaultSystemPrompt: "default" }));
