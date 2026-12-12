@@ -165,6 +165,49 @@ Docs:
 - [ ] Widening access through an agent asks in every permission mode (with A6).
   *A6.*
 
+### A3 review fixes (PR #1492 review)
+
+- [ ] Sharing by email resolves the address only through WorkOS (one user,
+  `email_verified`, member of the governing organization). A self-declared
+  `persons.email` never earns a grant; the grant row shows the verified address.
+- [ ] Approving an access request rechecks that the requester is still a member,
+  grants `viewer` unless the owner picks a role, and requests from people who
+  left are not listed.
+- [ ] Accepting an invite rechecks the `people` audience, outside sharing and
+  takedown; WorkOS is asked before the token is looked up, so a WorkOS failure
+  answers the same for a real and a made-up token; acceptance does not bump
+  `grant_epoch`.
+- [ ] A narrowed policy takes effect on the next read, with no sweep: grants of
+  an audience no longer allowed, person grants to non-members when outside
+  sharing is off, and every grant while artifacts are off stop counting for
+  `GET /v1/artifacts/*`, versions, uploads and the live page. The dialog shows
+  them as paused; allowing the audience again restores them (issue #1459:
+  "cleanly reversible"). A public link outside the allowed audiences is paused
+  the same way.
+- [ ] A person id is shareable only when the sharer already shares an owner with
+  that person or that person holds a grant on this artifact; anyone else gets
+  the generic 404, and no grant shows a self-declared address.
+- [ ] At most 50 open invites and 200 grants per artifact, and 30 invites per
+  person per hour, each refused with a typed error.
+- [ ] Invite tokens are stored only hashed. "Copy link" on a pending invite
+  mints a new link and the old one stops working.
+- [ ] The token envelope names its key by fingerprint; opening picks that key,
+  and an envelope under the previous key is re-sealed under the current one on
+  read. The additional data separates public link tokens by kind.
+- [ ] One `POST /v1/artifacts/:id/share` applies removals, grants, invites,
+  invite revocations, settings and the link in one D1 batch, guarded in SQL by
+  the takedown, `grant_epoch` and `policy_epoch` it was checked against; a
+  concurrent change answers `409 artifact_changed` and writes nothing. The Mac
+  makes one call per share and announces `artifacts/changed` on success and
+  on failure.
+- [ ] Access requests and denials are audited; a denied person waits 7 days
+  before asking again; decided requests older than 30 days are deleted; notes
+  lose bidi and zero-width characters.
+- [ ] One share click reads the governing organization and its policy once and
+  imports the token key at most once per isolate.
+- [ ] The dialog shows each requester's verified address and a role picker
+  beside Approve that starts at "Can view".
+
 ## A4: web viewer (#1460)
 
 Spikes first (they decide the design before the rest is built):
