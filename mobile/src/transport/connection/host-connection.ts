@@ -352,7 +352,7 @@ export class HostConnection {
       if (generation !== this.generation) {
         return
       }
-      const gate = isRequestError(error, 'rpc') ? gateHandshakeError(error.code) : null
+      const gate = isRequestError(error, 'rpc') ? gateHandshakeError(error.code, error.data) : null
       if (gate && !gate.ok) {
         this.block(gate.update === 'mac' ? 'update_mac' : 'update_phone')
         return

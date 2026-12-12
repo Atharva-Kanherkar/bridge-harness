@@ -178,6 +178,19 @@ describe('host connection', () => {
     second.connection.start()
     await reach(second.connection, 'blocked')
     expect(second.connection.getState()).toEqual({ status: 'blocked', reason: 'update_mac' })
+
+    // A refused handshake names the Mac's version: the side behind is the one to update.
+    for (const [refuseRpcAt, reason] of [
+      [{ major: 1, minor: 91 }, 'update_mac'],
+      [{ major: 1, minor: 140 }, 'update_phone'],
+      [{ major: 2, minor: 0 }, 'update_phone']
+    ] as const) {
+      const refusing = new MockMac({ hostSecret: phoneTooOld.mac.hostSecret, devices: phoneTooOld.mac.paired(), refuseRpcAt })
+      const run = supervise(phoneTooOld.credential, memoryNetwork(refusing))
+      run.connection.start()
+      await reach(run.connection, 'blocked')
+      expect(run.connection.getState()).toEqual({ status: 'blocked', reason })
+    }
   })
 
   it('streams hear notifications and resume once after each reconnect', async () => {

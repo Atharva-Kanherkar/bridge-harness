@@ -47,7 +47,27 @@ export function gateHandshake(result: unknown): HandshakeGate {
   return { ok: true, serverVersion: parsed.data.server.version, protocol: { major, minor } }
 }
 
-/** A refused handshake: the Mac's protocol is too old for this app. */
-export function gateHandshakeError(code: number | undefined): Gate | null {
-  return code === RPC_CODES.incompatibleProtocol ? { ok: false, update: 'mac' } : null
+const RefusalShape = z.looseObject({
+  serverProtocolVersion: z.looseObject({ major: z.number().int(), minor: z.number().int() })
+})
+
+/**
+ * A refused handshake, and which side is behind. The Mac puts its own version
+ * in the error's `data`: older than this app asks for, the Mac needs
+ * updating; as new or newer and still refusing (a new major, or a raised
+ * minimum), this app does. No version to read: the Mac, which is the likelier
+ * to lag.
+ */
+export function gateHandshakeError(code: number | undefined, data?: unknown): Gate | null {
+  if (code !== RPC_CODES.incompatibleProtocol) {
+    return null
+  }
+  const refusal = RefusalShape.safeParse(data)
+  if (!refusal.success) {
+    return { ok: false, update: 'mac' }
+  }
+  const { major, minor } = refusal.data.serverProtocolVersion
+  const macIsBehind =
+    major < PHONE_RPC_VERSION.major || (major === PHONE_RPC_VERSION.major && minor < PHONE_RPC_VERSION.minor)
+  return { ok: false, update: macIsBehind ? 'mac' : 'phone' }
 }

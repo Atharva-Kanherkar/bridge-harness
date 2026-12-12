@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { BACKOFF_MAX_MS, backoffStep, reconnectDelay } from './backoff'
 import { endpointOrder } from './host-connection'
-import { gateHandshake, gateHandshakeError, gateSignIn } from './version-gate'
+import { gateHandshake, gateHandshakeError, gateSignIn, PHONE_RPC_VERSION } from './version-gate'
 
 describe('reconnect schedule', () => {
   it('doubles from half a second and stops at thirty', () => {
@@ -42,6 +42,14 @@ describe('endpoint order', () => {
   })
 })
 
+/** The Mac's refusal of this app's handshake, from a Mac at `major.minor`. */
+function refused(major: number, minor: number) {
+  return gateHandshakeError(2000, {
+    clientProtocolVersion: PHONE_RPC_VERSION,
+    serverProtocolVersion: { major, minor }
+  })
+}
+
 function answer(major: number) {
   return { protocolVersion: { major, minor: 95 }, server: { name: 'bridged', version: '1.2.3' }, capabilities: [] }
 }
@@ -65,5 +73,19 @@ describe('version gate', () => {
     expect(gateHandshake({ nope: true })).toEqual({ ok: false, update: null })
     expect(gateHandshakeError(2000)).toEqual({ ok: false, update: 'mac' })
     expect(gateHandshakeError(-32603)).toBeNull()
+  })
+
+  it('reads which side is behind from a refused handshake', () => {
+    const { major, minor } = PHONE_RPC_VERSION
+    // An older Mac: before the phone link, or an older major.
+    expect(refused(major, minor - 1)).toEqual({ ok: false, update: 'mac' })
+    expect(refused(major - 1, minor + 10)).toEqual({ ok: false, update: 'mac' })
+    // A newer Mac that still refuses: a new major, or a raised minimum.
+    expect(refused(major + 1, 0)).toEqual({ ok: false, update: 'phone' })
+    expect(refused(major, minor + 7)).toEqual({ ok: false, update: 'phone' })
+    expect(refused(major, minor)).toEqual({ ok: false, update: 'phone' })
+    // Nothing to read: the Mac.
+    expect(gateHandshakeError(2000, { serverProtocolVersion: 'new' })).toEqual({ ok: false, update: 'mac' })
+    expect(gateHandshakeError(2000, null)).toEqual({ ok: false, update: 'mac' })
   })
 })

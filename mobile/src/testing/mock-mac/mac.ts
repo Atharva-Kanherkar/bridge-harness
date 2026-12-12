@@ -36,6 +36,8 @@ export type MockMacOptions = {
   phoneApi?: { protocolVersion: number; minPhoneVersion: number }
   /** What `protocol/handshake` answers. */
   rpcVersion?: { major: number; minor: number }
+  /** Refuse `protocol/handshake` as `incompatible_protocol`, as a Mac at this version that does not accept the phone. */
+  refuseRpcAt?: { major: number; minor: number }
   serverVersion?: string
   /** Answers for methods beyond the handshake and health; return undefined for "not found". */
   handle?: (method: string, params: unknown) => unknown
@@ -48,6 +50,8 @@ export type MacPeer = {
 }
 
 type Offer = { ticketHash: Uint8Array; expiresAt: number }
+
+type RpcErrorAnswer = { code: number; message: string; data?: unknown }
 
 function reject(code: RejectCode): { reply: AuthReply } {
   return { reply: { type: 'rejected', code } }
@@ -204,10 +208,20 @@ export class MockMac {
   }
 
   /** @internal One JSON-RPC request; undefined result means no answer. */
-  answer(method: string, params: unknown): { result: unknown } | { error: { code: number; message: string } } | null {
+  answer(method: string, params: unknown): { result: unknown } | { error: RpcErrorAnswer } | null {
     this.calls.push(method)
     if (this.silent) {
       return null
+    }
+    if (method === 'protocol/handshake' && this.options.refuseRpcAt) {
+      const asked = (params as { protocolVersion?: unknown } | undefined)?.protocolVersion
+      return {
+        error: {
+          code: RPC_CODES.incompatibleProtocol,
+          message: 'client and server protocol versions do not meet',
+          data: { clientProtocolVersion: asked, serverProtocolVersion: this.options.refuseRpcAt }
+        }
+      }
     }
     if (method === 'protocol/handshake') {
       return {
@@ -341,7 +355,7 @@ export class MacConnection {
     this.reply(request.id, answer)
   }
 
-  private reply(id: number, answer: { result: unknown } | { error: { code: number; message: string } }): void {
+  private reply(id: number, answer: { result: unknown } | { error: RpcErrorAnswer }): void {
     this.send(JSON.stringify({ jsonrpc: '2.0', id, ...answer }))
   }
 
