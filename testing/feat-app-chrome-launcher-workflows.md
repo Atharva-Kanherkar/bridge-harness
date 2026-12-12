@@ -50,8 +50,9 @@ later PRs.
   ringed. Tiles keep their option role, accessible name
   ("Usage, pinned, 48 waiting for you") and the pointer pin button that never
   opens the app.
-- Recent chats: under a hairline, at most five, each with its detail
-  (project name) at the right.
+- Recent chats: under a hairline, at most three while nothing is typed (the
+  mockup's resting panel fits without scrolling) and at most five matches for
+  a query, each with its detail (project name) at the right.
 - Footer names only what applies to the highlighted item: ↑ ↓ Move always;
   ⌘P Pin or Unpin on an app; → Open submenu on a command with a submenu;
   ⌫ Back inside a submenu; ↵ then a bold "Open Workflows" (an app),
