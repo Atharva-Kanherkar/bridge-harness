@@ -90,7 +90,7 @@ fn needs_better_title_sql() -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "s.parent_session_id IS NULL AND s.kind IN ('direct','orchestrator')
+        "s.parent_session_id IS NULL AND s.kind IN ('direct','orchestrator') AND s.incognito = 0
          AND (s.title_source IS 'derived'
               OR lower(trim(CASE WHEN s.title IS NULL THEN s.label ELSE s.title END)) IN ('',{placeholders}))"
     )
@@ -99,7 +99,7 @@ fn needs_better_title_sql() -> String {
 /// SQL for "this chat's automatic title has no ladder", or a ladder written for
 /// a title it has since lost. A user's title (no source) never gets one.
 fn needs_ladder_sql() -> &'static str {
-    "s.parent_session_id IS NULL AND s.kind IN ('direct','orchestrator')
+    "s.parent_session_id IS NULL AND s.kind IN ('direct','orchestrator') AND s.incognito = 0
      AND s.title_source IN ('generated','provider') AND trim(coalesce(s.title,''))<>''
      AND s.title_ladder_for IS NOT s.title"
 }
@@ -877,7 +877,8 @@ mod tests {
             "PRAGMA foreign_keys=ON;
              CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT, label TEXT NOT NULL, harness TEXT NOT NULL,
                 provider_session_id TEXT, title_source TEXT, cwd TEXT, model TEXT, kind TEXT NOT NULL DEFAULT 'orchestrator',
-                parent_session_id TEXT, started_at TEXT, title_ladder TEXT, title_ladder_for TEXT);
+                parent_session_id TEXT, started_at TEXT, title_ladder TEXT, title_ladder_for TEXT,
+                incognito INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE session_entries(rowid INTEGER PRIMARY KEY, session_id TEXT, kind TEXT, payload TEXT);",
         )
         .unwrap();

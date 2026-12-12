@@ -512,6 +512,9 @@ impl Daemon {
                 eprintln!("bridged: could not settle session {session_id} during shutdown: {error}");
             }
         }
+        // Bridge is quitting, so every incognito chat ends here, its processes
+        // already stopped above. One this misses is erased at the next start.
+        bridge_core::incognito::end_all(&self.core);
         let _ = std::fs::remove_file(&self.socket_path);
     }
 }

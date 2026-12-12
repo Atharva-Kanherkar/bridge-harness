@@ -257,6 +257,9 @@ struct SidecarConfig<'a> {
     effort: Option<&'a str>,
     speed: Option<&'a str>,
     tools: Option<&'a ToolLaunch>,
+    /// An incognito chat (`crate::incognito`): Claude Code writes no
+    /// transcript for it.
+    incognito: bool,
 }
 
 /// The config JSON that the sidecar reads from its first argument.
@@ -301,6 +304,11 @@ fn sidecar_config(launch: &SidecarConfig<'_>) -> Value {
         .and_then(crate::tool_selection::claude_sidecar_selection);
     if let (Some(selection), Some(fields)) = (selection, config.as_object_mut()) {
         fields.insert("toolSelection".into(), selection);
+    }
+    // Only for an incognito chat, so every other launch keeps its bytes. The
+    // sidecar turns it into `persistSession: false`.
+    if let (true, Some(fields)) = (launch.incognito, config.as_object_mut()) {
+        fields.insert("incognito".into(), Value::Bool(true));
     }
     config
 }
@@ -635,6 +643,7 @@ pub(crate) fn prepare_command(
         effort,
         speed,
         tools,
+        incognito: crate::incognito::launch_is_incognito(bridge_session_id),
     });
     let command = sidecar_command(&node, &sidecar, &config, cwd, account, read_only_sandbox)?;
     Ok(PreparedCommand {
@@ -2227,6 +2236,7 @@ mod tests {
             effort: Some("high"),
             speed: None,
             tools,
+            incognito: false,
         })
     }
 
@@ -2341,6 +2351,7 @@ mod tests {
             effort: Some("high"),
             speed,
             tools,
+            incognito: false,
         })
     }
 

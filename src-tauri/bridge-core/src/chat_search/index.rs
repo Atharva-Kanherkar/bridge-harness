@@ -33,7 +33,9 @@ pub const HIDDEN_KINDS_SQL: &str =
     "'briefing','suggestion','extraction','outcome_evaluation','consolidation','connector','chat_search','workflow','workflow_draft'";
 
 /// Upsert the digest for the session whose id is the SQL expression `id`.
-fn rebuild_sql(id: &str) -> String {
+/// `extra` is one more condition on the session `s`, starting with `AND`, or
+/// empty (see [`session_triggers_sql`]).
+fn rebuild_sql(id: &str, extra: &str) -> String {
     format!(
         "INSERT INTO chat_digests(session_id, body)
          SELECT s.id, trim(
@@ -52,7 +54,7 @@ fn rebuild_sql(id: &str) -> String {
                  ORDER BY e.sequence DESC LIMIT 1), 1, {SUMMARY_CHARS}), ''))
          FROM sessions s
          WHERE s.id = {id} AND s.parent_session_id IS NULL
-           AND coalesce(s.kind, 'direct') NOT IN ({HIDDEN_KINDS_SQL})
+           AND coalesce(s.kind, 'direct') NOT IN ({HIDDEN_KINDS_SQL}){extra}
          ON CONFLICT(session_id) DO UPDATE SET body = excluded.body
          WHERE chat_digests.body IS NOT excluded.body;"
     )
@@ -87,7 +89,31 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
           INSERT INTO chat_digest_fts(rowid, body) VALUES (NEW.id, NEW.body);
         END;
 
-        CREATE TRIGGER IF NOT EXISTS chat_digest_sessions_ai AFTER INSERT ON sessions BEGIN
+        {session_triggers}
+
+        {backfill}",
+        session_triggers = session_triggers_sql(""),
+        backfill = rebuild_sql("s.id", "").replace("WHERE s.id = s.id AND", "WHERE"),
+    ))?;
+    Ok(())
+}
+
+/// The triggers that keep a chat's digest current, by name.
+pub(crate) const SESSION_TRIGGERS: &[&str] = &[
+    "chat_digest_sessions_ai",
+    "chat_digest_sessions_au",
+    "chat_digest_sessions_ad",
+    "chat_digest_entries_ai",
+    "chat_digest_entries_au",
+    "chat_digest_entries_ad",
+];
+
+/// The [`SESSION_TRIGGERS`]. `extra` is one more condition on the session,
+/// starting with `AND`, or empty. `crate::incognito` reinstalls them with one
+/// that never writes a digest for an incognito chat.
+pub(crate) fn session_triggers_sql(extra: &str) -> String {
+    format!(
+        "CREATE TRIGGER IF NOT EXISTS chat_digest_sessions_ai AFTER INSERT ON sessions BEGIN
           {on_session}
         END;
         CREATE TRIGGER IF NOT EXISTS chat_digest_sessions_au
@@ -119,15 +145,11 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
         WHEN OLD.kind IN ('user.message', {SUMMARY_KINDS})
         BEGIN
           {on_entry_old}
-        END;
-
-        {backfill}",
-        on_session = rebuild_sql("NEW.id"),
-        on_entry_new = rebuild_sql("NEW.session_id"),
-        on_entry_old = rebuild_sql("OLD.session_id"),
-        backfill = rebuild_sql("s.id").replace("WHERE s.id = s.id AND", "WHERE"),
-    ))?;
-    Ok(())
+        END;",
+        on_session = rebuild_sql("NEW.id", extra),
+        on_entry_new = rebuild_sql("NEW.session_id", extra),
+        on_entry_old = rebuild_sql("OLD.session_id", extra),
+    )
 }
 
 #[cfg(test)]

@@ -128,6 +128,12 @@ pub struct CreateConfiguredChatParams {
     /// Start the chat in Auto mode (plan-approval gate before execution).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_mode: Option<bool>,
+    /// A temporary chat: Bridge erases everything it kept of it when it ends
+    /// (archived, Bridge quits, or the next start after a crash), and asks the
+    /// harness to keep nothing where the harness can. Direct chats outside a
+    /// project only. Absent is an ordinary chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incognito: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -165,6 +171,12 @@ pub struct CreateConfiguredChatSessionParams {
     /// this daemon; anything else is ignored and a fresh id is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserved_id: Option<String>,
+    /// A temporary chat: Bridge erases everything it kept of it when it ends
+    /// (archived, Bridge quits, or the next start after a crash), and asks the
+    /// harness to keep nothing where the harness can. Direct chats outside a
+    /// project only. Absent is an ordinary chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incognito: Option<bool>,
 }
 
 impl From<CreateConfiguredChatSessionParams> for CreateConfiguredChatParams {
@@ -176,6 +188,7 @@ impl From<CreateConfiguredChatSessionParams> for CreateConfiguredChatParams {
             title: params.title,
             tool_selection: params.tool_selection,
             auto_mode: params.auto_mode,
+            incognito: params.incognito,
         }
     }
 }

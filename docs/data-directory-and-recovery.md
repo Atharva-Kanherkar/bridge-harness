@@ -28,6 +28,12 @@ Shortly after startup and every 15 minutes, Bridge exports a consistent copy of 
 
 The snapshots sit on the same disk as the database. They protect against a damaged file, not against losing the Mac. To keep a backup, copy the folder to another device.
 
+## Incognito chats
+
+An incognito chat is a direct chat outside any project that Bridge keeps nothing of once it ends. Ending it, quitting Bridge or stopping the daemon erases every row it wrote in `bridge.db`, with SQLite's secure delete on so the freed pages are zeroed, then truncates `bridge.db-wal` and removes its scratch folder under `chats/`. If Bridge stops without ending it, the next start erases what is left before anything else reads the database. It is never indexed for search, never titled, never proposed for memory and never read by another chat, and history snapshots drop it before they are checksummed. Its token usage is still counted, without its words.
+
+Claude, Codex, OpenCode and Pi run an incognito chat in their own keep-nothing mode (no saved session, an ephemeral thread, a deleted server session, `--no-session`). Other harnesses have none and may keep their own transcript.
+
 ## When the database is damaged
 
 If `bridge.db` cannot be opened because the file is damaged, Bridge stops starting. It does not try to repair the file, and it never recovers on its own. A person chooses.

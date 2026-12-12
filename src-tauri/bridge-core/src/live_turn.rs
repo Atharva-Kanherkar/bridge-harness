@@ -2707,11 +2707,14 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     // must never write to, so the raw instruction is passed un-gated and the
     // ladder vetoes plain resume for it in every branch.
     let head_says_fork = head_mode.as_deref() == Some(RestorationMode::NativeFork.as_str());
+    // An incognito chat's harness kept no thread to resume (see
+    // `crate::incognito`), so it always restores from Bridge's own copy.
+    let native = !crate::incognito::is_incognito(&session_id);
     let plan = restoration::select_plan(
         false,
         provider_id.as_deref(),
-        state.adapter_registry.supports_native_resume(&dispatch_id),
-        state.adapter_registry.supports_native_fork(&dispatch_id),
+        native && state.adapter_registry.supports_native_resume(&dispatch_id),
+        native && state.adapter_registry.supports_native_fork(&dispatch_id),
         checkpoint_context.is_some(),
         head_says_fork,
     );
@@ -4931,13 +4934,16 @@ fn handle_agent_value_timed(
                     &serde_json::json!({"adapter":adapter_id,"method":value.get("method")}),
                     repository_state,
                 ) {
-                    pending_telemetry.push(store::telemetry_span(
-                        &trace_id,
-                        session_id,
-                        &adapter_id,
-                        &normalized_event,
-                        &event.created_at,
-                    ));
+                    // An incognito chat leaves no telemetry behind it.
+                    if !crate::incognito::is_incognito(session_id) {
+                        pending_telemetry.push(store::telemetry_span(
+                            &trace_id,
+                            session_id,
+                            &adapter_id,
+                            &normalized_event,
+                            &event.created_at,
+                        ));
+                    }
                     // A policy match needs the durable sequence of the request it
                     // is answering. `session_event` returns sequence 0 for a frame it
                     // chose not to persist, and answering 0 would resolve whatever

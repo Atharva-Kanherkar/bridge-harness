@@ -5421,7 +5421,8 @@
         "stop_reason": null,
         "auto_mode": 0,
         "auto_run_state": null,
-        "auto_non_interactive": 0
+        "auto_non_interactive": 0,
+        "incognito": 0
       },
       {
         "id": "codex-chat",
@@ -5466,7 +5467,8 @@
         "stop_reason": null,
         "auto_mode": 0,
         "auto_run_state": null,
-        "auto_non_interactive": 0
+        "auto_non_interactive": 0,
+        "incognito": 0
       }
     ],
     "usage_ledger": [

@@ -435,6 +435,7 @@ impl BridgeCore {
         // a subprocess would stall every other session operation.
         let codex_can_fork = adapter_id.as_ref() == "codex" && crate::codex_adapter::supports_native_fork();
         let mut db = self.db.lock().unwrap();
+        crate::incognito::refuse_carry(&db, source_session_id)?;
         let transaction = db.transaction()?;
         let (workspace_id, source_cwd, source_harness, source_thread, source_turn, source_account): (
             Option<String>,
@@ -538,7 +539,11 @@ impl BridgeCore {
         model: Option<&str>,
         worktree_policy: &str,
     ) -> Result<(String, SessionForestSnapshot, String), BridgeError> {
-        crate::harness_subagents::require_process_session(&self.db.lock().unwrap(), session_id)?;
+        {
+            let db = self.db.lock().unwrap();
+            crate::harness_subagents::require_process_session(&db, session_id)?;
+            crate::incognito::refuse_carry(&db, session_id)?;
+        }
         // A "new" worktree is a git operation: prepare it before the database
         // lock so a slow repository never stalls every other session op, and
         // remove it if the durable fork fails so a retry starts clean.
