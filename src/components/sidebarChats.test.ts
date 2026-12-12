@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Session, SessionStatus, Workspace } from "../types";
 import { HIDDEN_SESSION_KINDS as PROTOCOL_HIDDEN_SESSION_KINDS } from "../protocol/generated/protocol";
-import { chatBucket, chatName, importedSubagents, isWorkerSession, liveAgentSessions, HIDDEN_SESSION_KINDS, BRIEFING_SESSION_KIND, EXTRACTION_SESSION_KIND, EVALUATION_SESSION_KIND, CONSOLIDATION_SESSION_KIND, CONNECTOR_SESSION_KIND, CHAT_SEARCH_SESSION_KIND, WORKFLOW_SESSION_KIND, WORKFLOW_DRAFT_SESSION_KIND, CHAT_VIEW_KEY, DEFAULT_CHAT_VIEW, agentOptions, chatListTime, chatTimestamp, dayLabel, filterChats, groupChats, isHiddenSession, readChatView, statusBucket, visibleChats, writeChatView, SUGGESTION_SESSION_KIND } from "./sidebarChats";
+import { chatBucket, chatGroupKey, chatName, chatRanks, importedSubagents, moveWithin, splitPinned, isWorkerSession, liveAgentSessions, HIDDEN_SESSION_KINDS, BRIEFING_SESSION_KIND, EXTRACTION_SESSION_KIND, EVALUATION_SESSION_KIND, CONSOLIDATION_SESSION_KIND, CONNECTOR_SESSION_KIND, CHAT_SEARCH_SESSION_KIND, WORKFLOW_SESSION_KIND, WORKFLOW_DRAFT_SESSION_KIND, CHAT_VIEW_KEY, DEFAULT_CHAT_VIEW, agentOptions, chatListTime, chatTimestamp, dayLabel, filterChats, groupChats, isHiddenSession, readChatView, statusBucket, visibleChats, writeChatView, SUGGESTION_SESSION_KIND } from "./sidebarChats";
 
 const chat = (id: string, overrides: Partial<Session> = {}): Session => ({
   id,
@@ -252,6 +252,11 @@ describe("chat view persistence", () => {
     expect(readChatView()).toEqual({ status: "failed", agent: "claude", groupBy: "project", sortBy: "name" });
   });
 
+  it("round-trips the manual sort", () => {
+    writeChatView({ ...DEFAULT_CHAT_VIEW, sortBy: "manual" });
+    expect(readChatView().sortBy).toBe("manual");
+  });
+
   it("falls back per field on an unknown value", () => {
     localStorage.setItem(CHAT_VIEW_KEY, JSON.stringify({ status: "bogus", agent: "codex", groupBy: "nope", sortBy: "name" }));
     expect(readChatView()).toEqual({ status: "all", agent: "codex", groupBy: "project", sortBy: "name" });
@@ -444,3 +449,71 @@ describe("isWorkerSession", () => {
   });
 });
 
+
+describe("manual order", () => {
+  const workspaces = [workspace("w1", "Alpha"), workspace("w2", "Beta")];
+  const chats = [
+    chat("old", { workspaceId: "w1", startedAt: at(2026, 8, 10) }),
+    chat("mid", { workspaceId: "w1", startedAt: at(2026, 8, 12) }),
+    chat("new", { workspaceId: "w1", startedAt: at(2026, 8, 18) }),
+    chat("newest", { workspaceId: "w1", startedAt: at(2026, 8, 19) }),
+    chat("other", { workspaceId: "w2", startedAt: at(2026, 8, 15) }),
+  ];
+  const ids = (groups: { chats: Session[] }[]) => groups.map(group => group.chats.map(item => item.id));
+
+  it("lists chats never arranged first, newest first, then the arranged ones in their order", () => {
+    const groups = groupChats(chats, { groupBy: "project", sortBy: "manual", workspaces, now: NOW, ranks: chatRanks(["old", "mid", "other"]) });
+    expect(ids(groups)).toEqual([["newest", "new", "old", "mid"], ["other"]]);
+  });
+
+  it("orders project groups by their newest chat, as recency does", () => {
+    const groups = groupChats(chats, { groupBy: "project", sortBy: "manual", workspaces, now: NOW, ranks: chatRanks(["other"]) });
+    expect(groups.map(group => group.label)).toEqual(["Alpha", "Beta"]);
+  });
+
+  it("reads as recency when nothing was arranged, and ignores ranks under other sorts", () => {
+    const manual = groupChats(chats, { groupBy: "none", sortBy: "manual", now: NOW });
+    const recency = groupChats(chats, { groupBy: "none", sortBy: "recency", now: NOW, ranks: chatRanks(["old"]) });
+    expect(ids(manual)).toEqual(ids(groupChats(chats, { groupBy: "none", sortBy: "recency", now: NOW })));
+    expect(ids(recency)[0][0]).toBe("newest");
+  });
+
+  it("files every chat under the key its group carries, for every grouping", () => {
+    const live = new Map([["old", ["worker"]]]);
+    const mixed = [...chats, chat("loose", { workspaceId: null, harness: "claude", status: "failed" as SessionStatus }), chat("undated", { startedAt: null })];
+    for (const groupBy of ["date", "project", "agent", "status", "none"] as const) {
+      for (const group of groupChats(mixed, { groupBy, sortBy: "recency", workspaces, now: NOW, liveAgents: live })) {
+        for (const item of group.chats) expect(chatGroupKey(item, groupBy, live), `${groupBy} ${item.id}`).toBe(group.key);
+      }
+    }
+  });
+});
+
+describe("splitPinned", () => {
+  const chats = [chat("a"), chat("b"), chat("c")];
+
+  it("returns pinned chats in pin order and leaves them out of the rest", () => {
+    const { pinned, rest } = splitPinned(chats, ["c", "a"]);
+    expect(pinned.map(item => item.id)).toEqual(["c", "a"]);
+    expect(rest.map(item => item.id)).toEqual(["b"]);
+  });
+
+  it("skips ids the list does not hold, and a repeated id", () => {
+    const { pinned, rest } = splitPinned(chats, ["gone", "b", "b"]);
+    expect(pinned.map(item => item.id)).toEqual(["b"]);
+    expect(rest.map(item => item.id)).toEqual(["a", "c"]);
+  });
+});
+
+describe("moveWithin", () => {
+  it("moves an id to a place, clamped to the list", () => {
+    expect(moveWithin(["a", "b", "c", "d"], "d", 0)).toEqual(["d", "a", "b", "c"]);
+    expect(moveWithin(["a", "b", "c", "d"], "a", 2)).toEqual(["b", "c", "a", "d"]);
+    expect(moveWithin(["a", "b", "c"], "a", 99)).toEqual(["b", "c", "a"]);
+    expect(moveWithin(["a", "b", "c"], "c", -4)).toEqual(["c", "a", "b"]);
+  });
+
+  it("leaves the list alone for an id it does not hold", () => {
+    expect(moveWithin(["a", "b"], "z", 0)).toEqual(["a", "b"]);
+  });
+});

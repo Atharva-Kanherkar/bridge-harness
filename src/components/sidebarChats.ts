@@ -37,7 +37,9 @@ export function visibleChats(chats: Session[]): Session[] {
 }
 
 export type ChatGroupBy = "date" | "project" | "agent" | "status" | "none";
-export type ChatSortBy = "recency" | "name";
+/** `manual` is the order the person dragged chats into: chats never arranged
+ *  come first, newest first, then the arranged ones in their saved order. */
+export type ChatSortBy = "recency" | "name" | "manual";
 export type ChatStatusFilter = "all" | "active" | "waiting" | "failed";
 
 export type ChatView = {
@@ -58,7 +60,7 @@ export const DEFAULT_CHAT_VIEW: ChatView = { status: "all", agent: "all", groupB
 export const GROUP_ROW_CAP = 12;
 
 const GROUP_BY_VALUES: ChatGroupBy[] = ["date", "project", "agent", "status", "none"];
-const SORT_BY_VALUES: ChatSortBy[] = ["recency", "name"];
+const SORT_BY_VALUES: ChatSortBy[] = ["recency", "name", "manual"];
 const STATUS_VALUES: ChatStatusFilter[] = ["all", "active", "waiting", "failed"];
 
 export const CHAT_GROUP_BY_LABELS: Record<ChatGroupBy, string> = {
@@ -72,6 +74,7 @@ export const CHAT_GROUP_BY_LABELS: Record<ChatGroupBy, string> = {
 export const CHAT_SORT_BY_LABELS: Record<ChatSortBy, string> = {
   recency: "Recency",
   name: "Name",
+  manual: "Manual",
 };
 
 export const CHAT_STATUS_LABELS: Record<ChatStatusFilter, string> = {
@@ -299,7 +302,25 @@ function byName(a: Session, b: Session): number {
   return chatName(a).localeCompare(chatName(b));
 }
 
-function sortChats(chats: Session[], sortBy: ChatSortBy): Session[] {
+/** Each arranged chat's place in the manual order. */
+export type ChatRanks = ReadonlyMap<string, number>;
+
+export function chatRanks(order: readonly string[]): ChatRanks {
+  return new Map(order.map((id, index) => [id, index]));
+}
+
+function sortChatsBy(chats: Session[], sortBy: ChatSortBy, ranks?: ChatRanks): Session[] {
+  if (sortBy === "manual") {
+    return [...chats].sort((a, b) => {
+      const left = ranks?.get(a.id);
+      const right = ranks?.get(b.id);
+      // A chat never arranged is new to the list, so it leads, newest first.
+      if (left === undefined && right === undefined) return byRecency(a, b);
+      if (left === undefined) return -1;
+      if (right === undefined) return 1;
+      return left - right;
+    });
+  }
   return [...chats].sort(sortBy === "name" ? byName : byRecency);
 }
 
@@ -320,6 +341,25 @@ function mostRecent(chats: Session[]): number {
 
 export const NO_PROJECT_GROUP_KEY = "__no_project__";
 const UNDATED_KEY = "__earlier__";
+const ALL_KEY = "all";
+
+/** The key of the group `groupChats` files this chat under. */
+export function chatGroupKey(chat: Session, groupBy: ChatGroupBy, liveAgents?: LiveAgents): string {
+  switch (groupBy) {
+    case "none":
+      return ALL_KEY;
+    case "date": {
+      const at = chatTimestamp(chat);
+      return at === null ? UNDATED_KEY : String(startOfDay(at));
+    }
+    case "project":
+      return chat.workspaceId ?? NO_PROJECT_GROUP_KEY;
+    case "agent":
+      return chat.harness;
+    case "status":
+      return chatBucket(chat, liveAgents);
+  }
+}
 
 export function groupChats(
   chats: Session[],
@@ -329,15 +369,23 @@ export function groupChats(
     workspaces = [],
     now,
     liveAgents,
-  }: { groupBy: ChatGroupBy; sortBy: ChatSortBy; workspaces?: Workspace[]; now: number; liveAgents?: LiveAgents },
+    ranks,
+  }: {
+    groupBy: ChatGroupBy;
+    sortBy: ChatSortBy;
+    workspaces?: Workspace[];
+    now: number;
+    liveAgents?: LiveAgents;
+    /** The manual order, read only when `sortBy` is `manual`. */
+    ranks?: ChatRanks;
+  },
 ): ChatGroup[] {
-  if (groupBy === "none") return [{ key: "all", label: "", chats: sortChats(chats, sortBy) }];
+  const sortChats = (group: Session[], by: ChatSortBy) => sortChatsBy(group, by, ranks);
+  const keyOf = (chat: Session) => chatGroupKey(chat, groupBy, liveAgents);
+  if (groupBy === "none") return [{ key: ALL_KEY, label: "", chats: sortChats(chats, sortBy) }];
 
   if (groupBy === "date") {
-    const buckets = bucketBy(chats, chat => {
-      const at = chatTimestamp(chat);
-      return at === null ? UNDATED_KEY : String(startOfDay(at));
-    });
+    const buckets = bucketBy(chats, keyOf);
     const days = [...buckets.keys()]
       .filter(key => key !== UNDATED_KEY)
       .sort((a, b) => Number(b) - Number(a))
@@ -348,7 +396,7 @@ export function groupChats(
 
   if (groupBy === "project") {
     const titles = new Map(workspaces.map(workspace => [workspace.id, workspace.title]));
-    const buckets = bucketBy(chats, chat => chat.workspaceId ?? NO_PROJECT_GROUP_KEY);
+    const buckets = bucketBy(chats, keyOf);
     const projects = [...buckets.keys()]
       .filter(key => key !== NO_PROJECT_GROUP_KEY)
       .map(key => ({ key, label: titles.get(key) ?? "Unknown project", chats: sortChats(buckets.get(key)!, sortBy) }));
@@ -358,18 +406,43 @@ export function groupChats(
   }
 
   if (groupBy === "agent") {
-    const buckets = bucketBy(chats, chat => chat.harness);
+    const buckets = bucketBy(chats, keyOf);
     return [...buckets.entries()]
       .map(([key, group]) => ({ key, label: harnessLabel(key), chats: sortChats(group, sortBy) }))
       .sort((a, b) => b.chats.length - a.chats.length || a.label.localeCompare(b.label));
   }
 
-  const buckets = bucketBy(chats, chat => chatBucket(chat, liveAgents));
+  const buckets = bucketBy(chats, keyOf);
   return STATUS_BUCKET_ORDER.filter(bucket => buckets.has(bucket)).map(bucket => ({
     key: bucket,
     label: STATUS_BUCKET_LABELS[bucket],
     chats: sortChats(buckets.get(bucket)!, sortBy),
   }));
+}
+
+/** The pinned chats, in pin order, and every other chat. An id `chats` does
+ *  not hold (a chat archived, filtered out or gone) is skipped, and a pinned
+ *  chat is never also in `rest`. */
+export function splitPinned(chats: readonly Session[], pinned: readonly string[]): { pinned: Session[]; rest: Session[] } {
+  const byId = new Map(chats.map(chat => [chat.id, chat]));
+  const pins = new Set<string>();
+  const out: Session[] = [];
+  for (const id of pinned) {
+    const chat = byId.get(id);
+    if (!chat || pins.has(id)) continue;
+    pins.add(id);
+    out.push(chat);
+  }
+  return { pinned: out, rest: chats.filter(chat => !pins.has(chat.id)) };
+}
+
+/** `ids` with `id` moved to `toIndex` (clamped), or unchanged when absent. */
+export function moveWithin(ids: readonly string[], id: string, toIndex: number): string[] {
+  const from = ids.indexOf(id);
+  if (from < 0) return [...ids];
+  const rest = ids.filter((_, index) => index !== from);
+  const at = Math.max(0, Math.min(rest.length, toIndex));
+  return [...rest.slice(0, at), id, ...rest.slice(at)];
 }
 
 function oneOf<T extends string>(value: unknown, allowed: T[], fallback: T): T {
