@@ -1,7 +1,7 @@
 import { newArtifactId, ARTIFACT_ID } from "./artifact-ids";
 import { iso, sha256Hex } from "./bytes";
 import type { AuditAction } from "./audit";
-import { newAuditId, ownerAccess } from "./directory";
+import { newAuditId, ownerAccess, parsePolicy } from "./directory";
 import type { Env } from "./env";
 import { badRequest, HttpError, json, notFound } from "./http";
 import {
@@ -16,6 +16,8 @@ import {
 import { ACTOR, parsePageId } from "./pages";
 import { ROOM_LIMITS, type RemovedVersion, type VersionRow } from "./page-room";
 import type { Context } from "./routes";
+import { enqueuePurge, openToken } from "./artifact-tokens";
+import { publicPolicy, type PublicPolicy } from "./policy";
 import { queryInt, readBody, readJson, strictObject, strictQuery } from "./validate";
 
 /**
@@ -65,7 +67,7 @@ export interface ArtifactRow {
   updated_at: string;
 }
 
-interface ArtifactAccess {
+export interface ArtifactAccess {
   artifact: ArtifactRow;
   role: PageRole;
   inherited: PageRole | null;
@@ -75,11 +77,11 @@ interface ArtifactAccess {
 const artifactPrefix = (artifactId: string) => `artifacts/${artifactId}/`;
 const versionKey = (artifactId: string, hash: string) => `${artifactPrefix(artifactId)}versions/${hash}.json`;
 
-async function getArtifact(db: D1Database, artifactId: string): Promise<ArtifactRow | null> {
+export async function getArtifact(db: D1Database, artifactId: string): Promise<ArtifactRow | null> {
   return db.prepare("SELECT * FROM artifacts WHERE id = ? AND deleted_at IS NULL").bind(artifactId).first<ArtifactRow>();
 }
 
-function parseArtifactId(raw: string | undefined): string {
+export function parseArtifactId(raw: string | undefined): string {
   let id: string;
   try {
     id = decodeURIComponent(raw ?? "");
@@ -94,7 +96,7 @@ function parseArtifactId(raw: string | undefined): string {
  * The caller's role on an artifact, or a 404 identical for a missing
  * artifact and one the caller may not see.
  */
-async function artifactAccess(env: Env, personId: string, artifactId: string, needed: PageRole): Promise<ArtifactAccess> {
+export async function artifactAccess(env: Env, personId: string, artifactId: string, needed: PageRole): Promise<ArtifactAccess> {
   const db = primary(env);
   const artifact = await getArtifact(db, artifactId);
   if (!artifact) throw notFound();
@@ -110,44 +112,112 @@ async function artifactAccess(env: Env, personId: string, artifactId: string, ne
   return { artifact, role, inherited, ownerKind: kind };
 }
 
-function room(env: Env, pageId: string) {
+export function room(env: Env, pageId: string) {
   return env.PAGE_ROOM.get(env.PAGE_ROOM.idFromName(pageId));
 }
 
-function auditArtifact(
+export function auditArtifact(
   db: D1Database,
   artifact: Pick<ArtifactRow, "id" | "org_id">,
   action: AuditAction,
   ctx: Context,
   detail: Record<string, unknown>,
+  /** In a batch: write the row only if the statement before it changed a row. */
+  onlyIfChanged = false,
 ): D1PreparedStatement {
   return db
     .prepare(
       `INSERT INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
-       VALUES (?1, ?2, ?3, ?4, ?5, 'artifact', ?6, ?7, ?8)`,
+       SELECT ?1, ?2, ?3, ?4, ?5, 'artifact', ?6, ?7, ?8${onlyIfChanged ? " WHERE changes() > 0" : ""}`,
     )
     .bind(newAuditId(), artifact.org_id, ctx.caller.personId, ctx.deviceId, action, artifact.id, JSON.stringify(detail), iso(ctx.now));
 }
 
+/** The policy of the organization an artifact sits in; null outside any organization. */
+export async function artifactPolicy(db: D1Database, orgId: string | null): Promise<PublicPolicy | null> {
+  if (orgId === null) return null;
+  const row = await db.prepare("SELECT policy FROM organizations WHERE id = ?1").bind(orgId).first<{ policy: string | null }>();
+  return publicPolicy(parsePolicy(row?.policy));
+}
+
+/** Refuse when the organization turned artifacts off. Narrowing actions stay allowed. */
+export function requireArtifactsOn(policy: PublicPolicy | null): void {
+  if (policy && policy.artifacts === "off") throw new HttpError(403, "policy_artifacts_off");
+}
+
+/** Purge tags for an artifact and its public link (the first 16 hex of the token hash). */
+export function artifactPurgeTags(artifact: Pick<ArtifactRow, "id" | "public_token_hash">): string[] {
+  return [`a:${artifact.id}`, ...(artifact.public_token_hash ? [`pt:${artifact.public_token_hash.slice(0, 16)}`] : [])];
+}
+
 // ---------------------------------------------------------------- views
 
-function pagesOrigin(env: Env): string {
+export function pagesOrigin(env: Env): string {
   return env.PAGES_ORIGIN ?? "https://bridge-pages.agentclash.dev";
 }
 
-async function artifactView(env: Env, access: ArtifactAccess): Promise<Record<string, unknown>> {
+export async function artifactView(env: Env, access: ArtifactAccess): Promise<Record<string, unknown>> {
   const { artifact, role, inherited, ownerKind } = access;
   const db = primary(env);
   const canShare = role === "owner";
+  // A grant's name comes from the directory: a person's name or email, a
+  // team's or organization's name. A principal gone from it keeps its id.
   const grants = await db
-    .prepare("SELECT principal_kind, principal_id, role, granted_at FROM artifact_grants WHERE artifact_id = ? ORDER BY granted_at")
+    .prepare(
+      `SELECT g.principal_kind, g.principal_id, g.role, g.granted_at,
+         CASE g.principal_kind
+           WHEN 'person' THEN (SELECT coalesce(nullif(p.name, ''), p.email) FROM persons p WHERE p.id = g.principal_id)
+           WHEN 'team' THEN (SELECT o.name FROM owners o WHERE o.id = g.principal_id)
+           ELSE (SELECT org.name FROM organizations org WHERE org.id = g.principal_id)
+         END AS display_name
+       FROM artifact_grants g WHERE g.artifact_id = ? ORDER BY g.granted_at, g.principal_kind, g.principal_id`,
+    )
     .bind(artifact.id)
-    .all<{ principal_kind: string; principal_id: string; role: string; granted_at: string }>();
+    .all<{ principal_kind: string; principal_id: string; role: string; granted_at: string; display_name: string | null }>();
+  const invites = canShare
+    ? await db
+        .prepare(
+          `SELECT id, email_lower AS email, role, expires_at, created_at, token_ciphertext FROM artifact_email_invites
+           WHERE artifact_id = ?1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?2 ORDER BY created_at`,
+        )
+        .bind(artifact.id, new Date().toISOString())
+        .all<{ id: string; email: string; role: string; expires_at: string; created_at: string; token_ciphertext: string | null }>()
+    : { results: [] };
+  // The owner can copy an invite link again; it is decrypted per read, like
+  // the public link. Invites made before 0003 have no stored link.
+  const pendingInvites = await Promise.all(
+    invites.results.map(async ({ token_ciphertext, ...invite }) => {
+      const token = token_ciphertext ? await openToken(env, invite.id, token_ciphertext).catch(() => null) : null;
+      return { ...invite, invite_url: token ? `${pagesOrigin(env)}/i/${token}` : null };
+    }),
+  );
+  // Same-organization people asking the owner for access.
+  const accessRequests = canShare
+    ? (
+        await db
+          .prepare(
+            `SELECT r.id, r.requester_person_id AS person_id,
+               coalesce(nullif(p.name, ''), p.email, r.requester_person_id) AS display_name,
+               r.requested_role AS role, r.note, r.created_at
+             FROM artifact_access_requests r LEFT JOIN persons p ON p.id = r.requester_person_id
+             WHERE r.artifact_id = ?1 AND r.status = 'pending' ORDER BY r.created_at`,
+          )
+          .bind(artifact.id)
+          .all<{ id: string; person_id: string; display_name: string; role: string; note: string; created_at: string }>()
+      ).results
+    : [];
+  // The public URL goes only to those who may share it, decrypted per read
+  // so D1 never holds the token in the clear.
+  let publicUrl: string | null = null;
+  if (canShare && artifact.public_link_role && artifact.public_token_ciphertext) {
+    const token = await openToken(env, artifact.id, artifact.public_token_ciphertext).catch(() => null);
+    if (token) publicUrl = `${pagesOrigin(env)}/p/${token}`;
+  }
   const visibility = artifact.public_link_role
     ? "public"
     : ownerKind === "org" || grants.results.some((grant) => grant.principal_kind === "organization")
       ? "organization"
-      : ownerKind === "team" || grants.results.length > 0
+      : ownerKind === "team" || grants.results.length > 0 || invites.results.length > 0
         ? "shared"
         : "private";
   return {
@@ -160,15 +230,16 @@ async function artifactView(env: Env, access: ArtifactAccess): Promise<Record<st
     summary: artifact.published_summary,
     visibility,
     grants: canShare
-      ? grants.results.map((grant) => ({ ...grant, display_name: grant.principal_id }))
+      ? grants.results.map((grant) => ({ ...grant, display_name: grant.display_name ?? grant.principal_id }))
       : [],
-    pending_invites: [],
+    pending_invites: pendingInvites,
+    access_requests: accessRequests,
     inherited_role: inherited,
     public_link_role: artifact.public_link_role,
     links: {
       web_url: `${pagesOrigin(env)}/a/${artifact.id}`,
       app_url: `bridge://a/${artifact.id}`,
-      public_url: null,
+      public_url: publicUrl,
       embed_url: null,
     },
     current_version: artifact.current_version,
@@ -203,7 +274,7 @@ function versionView(version: VersionRow, artifact: ArtifactRow): Record<string,
   };
 }
 
-async function reread(env: Env, ctx: Context, artifactId: string): Promise<ArtifactAccess> {
+export async function reread(env: Env, ctx: Context, artifactId: string): Promise<ArtifactAccess> {
   return artifactAccess(env, ctx.caller.personId, artifactId, "viewer");
 }
 
@@ -253,6 +324,7 @@ export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
   }
   const owner = await ownerAccess(db, ctx.caller.personId, page.owner_id);
   if (!atLeast(inheritedRole(owner), "editor")) throw notFound();
+  requireArtifactsOn(await artifactPolicy(db, page.org_id));
   const id = newArtifactId();
   const at = iso(ctx.now);
   const created = { id, org_id: page.org_id };
@@ -304,20 +376,6 @@ export async function getArtifactHandler(ctx: Context): Promise<Response> {
   return json(200, { artifact: await artifactView(ctx.env, access) });
 }
 
-/** PATCH /v1/artifacts/:id: the owner's publishing settings. Sharing itself is A3. */
-export async function patchArtifactHandler(ctx: Context): Promise<Response> {
-  const artifactId = parseArtifactId(ctx.params[0]);
-  const body = strictObject(await readJson(ctx.request), ["share_latest"], "body");
-  if (typeof body.share_latest !== "boolean") throw badRequest("body.share_latest: expected a boolean");
-  await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
-  const updated = await primary(ctx.env)
-    .prepare("UPDATE artifacts SET share_latest = ?2, updated_at = ?3 WHERE id = ?1 AND deleted_at IS NULL")
-    .bind(artifactId, body.share_latest ? 1 : 0, iso(ctx.now))
-    .run();
-  if ((updated.meta.changes ?? 0) === 0) throw notFound();
-  return json(200, { artifact: await artifactView(ctx.env, await reread(ctx.env, ctx, artifactId)) });
-}
-
 /** POST /v1/artifacts/:id/unpublish: take the link down; versions stay for the owner. */
 export async function unpublishArtifactHandler(ctx: Context): Promise<Response> {
   const artifactId = parseArtifactId(ctx.params[0]);
@@ -328,6 +386,7 @@ export async function unpublishArtifactHandler(ctx: Context): Promise<Response> 
     db
       .prepare(
         `UPDATE artifacts SET current_version = NULL, pinned_version = NULL, share_latest = 0,
+           public_link_role = NULL, public_token_hash = NULL, public_token_ciphertext = NULL, public_token_created_at = NULL,
            grant_epoch = grant_epoch + 1, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL`,
       )
       .bind(artifactId, at),
@@ -339,6 +398,7 @@ export async function unpublishArtifactHandler(ctx: Context): Promise<Response> 
       .bind(newAuditId(), artifact.org_id, ctx.caller.personId, ctx.deviceId, artifact.id, JSON.stringify({ before: artifact.current_version }), at),
   ]);
   if ((updated?.meta.changes ?? 0) === 0) throw notFound();
+  await enqueuePurge(ctx.env, artifactPurgeTags(artifact));
   return json(200, { artifact: await artifactView(ctx.env, await reread(ctx.env, ctx, artifactId)) });
 }
 
@@ -351,7 +411,10 @@ export async function deleteArtifactHandler(ctx: Context): Promise<Response> {
   const auditId = newAuditId();
   const [deleted] = await db.batch([
     db
-      .prepare("UPDATE artifacts SET deleted_at = ?2, grant_epoch = grant_epoch + 1, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL")
+      .prepare(
+        `UPDATE artifacts SET deleted_at = ?2, public_link_role = NULL, public_token_hash = NULL, public_token_ciphertext = NULL, public_token_created_at = NULL,
+           grant_epoch = grant_epoch + 1, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL`,
+      )
       .bind(artifactId, at),
     db
       .prepare(
@@ -367,6 +430,7 @@ export async function deleteArtifactHandler(ctx: Context): Promise<Response> {
       .bind(artifact.owner_id, at, auditId),
   ]);
   if ((deleted?.meta.changes ?? 0) === 0) throw notFound();
+  await enqueuePurge(ctx.env, artifactPurgeTags(artifact));
   const removed = await room(ctx.env, artifact.page_id).clearVersions(artifact.owner_id, artifactPrefix(artifactId));
   if (removed.length > 0) await db.batch(releaseStatements(db, artifact, removed, ctx.now));
   return json(200, { ok: true });
@@ -425,6 +489,7 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
   const access = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "editor");
   const { artifact } = access;
   if (artifact.takedown_at) throw new HttpError(403, "takedown_active");
+  requireArtifactsOn(await artifactPolicy(primary(ctx.env), artifact.org_id));
   const rawRoomSeq = ctx.request.headers.get("x-bridge-room-seq") ?? "0";
   const roomSeq = /^\d+$/.test(rawRoomSeq) ? Number(rawRoomSeq) : Number.NaN;
   if (!Number.isSafeInteger(roomSeq) || roomSeq < 0) throw badRequest("x-bridge-room-seq: invalid");
@@ -619,6 +684,7 @@ export async function setCurrentHandler(ctx: Context): Promise<Response> {
   const { artifact } = access;
   if (artifact.takedown_at) throw new HttpError(403, "takedown_active");
   const db = primary(ctx.env);
+  if (mode !== "unpin") requireArtifactsOn(await artifactPolicy(db, artifact.org_id));
   const at = iso(ctx.now);
   const prefix = artifactPrefix(artifactId);
 

@@ -10,7 +10,7 @@ let fakeSeq = 0;
  */
 export class WorkosDirectoryFake {
   readonly orgs = new Map<string, { id: string; name: string }>();
-  readonly users = new Map<string, { id: string; email: string }>();
+  readonly users = new Map<string, { id: string; email: string; email_verified: boolean }>();
   readonly memberships = new Map<
     string,
     { id: string; user_id: string; organization_id: string; status: string; directory_managed: boolean }
@@ -30,8 +30,8 @@ export class WorkosDirectoryFake {
   }
 
   /** An AuthKit user. */
-  addUser(id: string, email: string): void {
-    this.users.set(id, { id, email });
+  addUser(id: string, email: string, emailVerified = true): void {
+    this.users.set(id, { id, email, email_verified: emailVerified });
   }
 
   /** A membership in a WorkOS organization, as Directory Provisioning or SSO makes one. */
@@ -92,6 +92,11 @@ export class WorkosDirectoryFake {
             statuses.includes(m.status),
         );
         return Response.json({ object: "list", data });
+      }
+      if (request.method === "GET" && url.pathname.startsWith("/user_management/users/")) {
+        const user = this.users.get(decodeURIComponent(url.pathname.slice("/user_management/users/".length)));
+        if (!user) return Response.json({ message: "not found" }, { status: 404 });
+        return Response.json({ object: "user", ...user });
       }
       if (request.method === "GET" && url.pathname === "/user_management/users") {
         const email = url.searchParams.get("email");

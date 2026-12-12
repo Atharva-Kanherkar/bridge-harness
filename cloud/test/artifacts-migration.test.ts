@@ -54,6 +54,8 @@ const CONTRACT: Record<string, string[]> = {
     "accepted_at",
     "revoked_at",
     "created_at",
+    // 0003: the sealed invite token, so its owner can copy the link again.
+    "token_ciphertext",
   ],
   artifact_access_requests: [
     "id",
@@ -329,5 +331,34 @@ describe("artifacts migration", () => {
     expect(after.org).toEqual([{ id: "org_old", name: "Before", policy_epoch: 1 }]);
     expect(after.person).toEqual([{ id: "per_old", email: "old@example.com", authz_epoch: 1 }]);
     expect(after.artifacts).toEqual({ n: 0 });
+  });
+
+  it("adds invite link storage to a database at 0002 without touching its invites", async () => {
+    const [directory, artifactsMigration, inviteLinks] = env.TEST_MIGRATIONS;
+    expect(inviteLinks?.name).toBe("0003_artifact_invite_links.sql");
+    const scratch = env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName("migration-0003-scratch"));
+    const after = await runInDurableObject(scratch, (_instance, state) => {
+      const sql = state.storage.sql;
+      for (const query of [...(directory?.queries ?? []), ...(artifactsMigration?.queries ?? [])]) sql.exec(query);
+      sql.exec("INSERT INTO persons (id, email, created_at) VALUES ('per_old', 'old@example.com', ?)", NOW);
+      sql.exec("INSERT INTO owners (id, kind, name, created_at) VALUES ('own_old', 'person', 'Old', ?)", NOW);
+      sql.exec(
+        "INSERT INTO cloud_pages (page_id, owner_id, created_by, created_at) VALUES ('page_old', 'own_old', 'per_old', ?)",
+        NOW,
+      );
+      sql.exec(
+        "INSERT INTO artifacts (id, page_id, owner_id, created_by, created_at, updated_at) VALUES ('art_old', 'page_old', 'own_old', 'per_old', ?1, ?1)",
+        NOW,
+      );
+      sql.exec(
+        `INSERT INTO artifact_email_invites (id, artifact_id, email_lower, role, token_hash, invited_by, expires_at, created_at)
+         VALUES ('ainv_old', 'art_old', 'old@example.com', 'viewer', 'hash_old', 'per_old', ?1, ?2)`,
+        LATER,
+        NOW,
+      );
+      for (const query of inviteLinks?.queries ?? []) sql.exec(query);
+      return sql.exec("SELECT id, token_hash, token_ciphertext FROM artifact_email_invites").toArray();
+    });
+    expect(after).toEqual([{ id: "ainv_old", token_hash: "hash_old", token_ciphertext: null }]);
   });
 });

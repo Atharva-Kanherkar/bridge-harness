@@ -205,6 +205,20 @@ export async function deleteWorkosOrgMembership(env: Env, membershipId: string):
   );
 }
 
+/**
+ * One AuthKit user's email and whether WorkOS verified it; null when there is
+ * no such user. Invites trust this, never `persons.email`.
+ */
+export async function getWorkosUser(
+  env: Env,
+  userId: string,
+): Promise<{ email: string; email_verified: boolean } | null> {
+  const response = await workosRequest(env, "GET", `/user_management/users/${encodeURIComponent(userId)}`);
+  const body = (await response.json()) as Record<string, unknown>;
+  if (typeof body.email !== "string") return null;
+  return { email: body.email, email_verified: body.email_verified === true };
+}
+
 /** AuthKit user ids with this email. WorkOS keeps an email to one user per environment. */
 export async function listWorkosUserIdsByEmail(env: Env, email: string): Promise<string[]> {
   const query = new URLSearchParams({ email });

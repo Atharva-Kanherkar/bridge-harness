@@ -30,7 +30,31 @@ export interface PublicPolicy {
   telemetry_content_readers: "org_admins" | "org_and_team_admins";
   /** Days recorded telemetry is kept. */
   telemetry_retention_days: number;
+  /** `off` refuses creating, sharing, publishing and web reads of artifacts. */
+  artifacts: "on" | "off";
+  /** Who an artifact may be shared with beyond its own space. */
+  artifact_audiences: ArtifactAudience[];
+  /** Whether an artifact may invite an email outside the organization. */
+  artifact_people_outside_org: boolean;
+  /** When an agent's publish asks first: `ask` asks only when it widens. */
+  artifact_agent_publish: "ask" | "always_ask" | "allowed" | "off";
+  /** Agent comments on artifacts (A8). */
+  artifact_agent_comments: "off" | "owner_approve" | "page_only";
 }
+
+export type ArtifactAudience = "people" | "team" | "organization" | "public_link";
+export const ARTIFACT_AUDIENCES: readonly ArtifactAudience[] = ["people", "team", "organization", "public_link"];
+/** An organization's default: everything inside it, nothing outside. */
+export const DEFAULT_ARTIFACT_AUDIENCES: readonly ArtifactAudience[] = ["people", "team", "organization"];
+
+/** The artifact keys; a change to any bumps `organizations.policy_epoch`. */
+export const ARTIFACT_KEYS = [
+  "artifacts",
+  "artifact_audiences",
+  "artifact_people_outside_org",
+  "artifact_agent_publish",
+  "artifact_agent_comments",
+] as const;
 
 /**
  * 0 Off, 1 Usage, 2 Activity, 3 Prompts, 4 Transcripts. Each level records
@@ -61,6 +85,7 @@ export const POLICY_KEYS = [
   "telemetry_member_visibility",
   "telemetry_content_readers",
   "telemetry_retention_days",
+  ...ARTIFACT_KEYS,
 ] as const;
 
 /** The keys that govern agent telemetry; a change to any is audited as `policy.telemetry_changed`. */
@@ -110,6 +135,21 @@ function storedScope(raw: unknown): TelemetryScope {
   return { repositories: [] };
 }
 
+/**
+ * A stored artifact key: absent reads as its default, anything malformed as
+ * its narrowest value, so a damaged policy never widens who sees a page.
+ */
+function storedAudiences(raw: unknown): ArtifactAudience[] {
+  if (raw === undefined) return [...DEFAULT_ARTIFACT_AUDIENCES];
+  if (!Array.isArray(raw) || !raw.every((item) => (ARTIFACT_AUDIENCES as readonly unknown[]).includes(item))) return [];
+  return ARTIFACT_AUDIENCES.filter((audience) => raw.includes(audience));
+}
+
+function storedChoice<T extends string>(raw: unknown, allowed: readonly T[], fallback: T, narrowest: T): T {
+  if (raw === undefined) return fallback;
+  return (allowed as readonly unknown[]).includes(raw) ? (raw as T) : narrowest;
+}
+
 /** The public view of a stored policy, every default filled in. */
 export function publicPolicy(stored: OrgPolicy): PublicPolicy {
   const allowed = stored.collections_allowed;
@@ -134,7 +174,30 @@ export function publicPolicy(stored: OrgPolicy): PublicPolicy {
       (stored.telemetry_retention_days as number) <= TELEMETRY_RETENTION.max
         ? (stored.telemetry_retention_days as number)
         : TELEMETRY_RETENTION.default,
+    artifacts: storedChoice(stored.artifacts, ["on", "off"], "on", "off"),
+    artifact_audiences: storedAudiences(stored.artifact_audiences),
+    artifact_people_outside_org: stored.artifact_people_outside_org === true,
+    artifact_agent_publish: storedChoice(
+      stored.artifact_agent_publish,
+      ["ask", "always_ask", "allowed", "off"],
+      "ask",
+      "off",
+    ),
+    artifact_agent_comments: storedChoice(
+      stored.artifact_agent_comments,
+      ["off", "owner_approve", "page_only"],
+      "owner_approve",
+      "off",
+    ),
   };
+}
+
+/** Only the artifact keys of a policy. */
+export function artifactPart(policy: PublicPolicy): Pick<PublicPolicy, (typeof ARTIFACT_KEYS)[number]> {
+  return Object.fromEntries(ARTIFACT_KEYS.map((key) => [key, policy[key]])) as Pick<
+    PublicPolicy,
+    (typeof ARTIFACT_KEYS)[number]
+  >;
 }
 
 /** Only the telemetry keys of a policy, for the audit row's before and after. */

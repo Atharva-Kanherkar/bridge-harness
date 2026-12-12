@@ -707,12 +707,14 @@ describe("the schema C5 proves", () => {
     { name: "0001_directory.sql", sha256: "1974f1f07a9865605ceab2a56024efd3d7098496404181bf63d05f83fbefd5c5" },
     // The artifacts contract (docs/artifacts.md): additive, 0001 unchanged.
     { name: "0002_artifacts.sql", sha256: "e863b9c4ea2d1583e65c4b6b7915926017a1891a708f5594b33682286544052c" },
+    // Sharing (A3): invite links an owner can copy again. Additive.
+    { name: "0003_artifact_invite_links.sql", sha256: "7e84259471c53b3e3caa80c8b974eb3ae08dbbe7c08d179715fd3022fb162a6c" },
   ];
   const OWNER_STORE_SCHEMA_SHA256 = "00cd7f40455f9c03fc7a188f2cdd2de7dc4be2a2407eed83ae793e7ebe380ab9";
 
   it("is byte-identical to C1 and C3's migrations", async () => {
     expect(JSON.parse(env.MIGRATION_DIGESTS)).toEqual(DIRECTORY_MIGRATIONS);
-    expect(env.TEST_MIGRATIONS.map((migration) => migration.name)).toEqual(["0001_directory.sql", "0002_artifacts.sql"]);
+    expect(env.TEST_MIGRATIONS.map((migration) => migration.name)).toEqual(["0001_directory.sql", "0002_artifacts.sql", "0003_artifact_invite_links.sql"]);
     expect(await sha256(SCHEMA.join("\n"))).toBe(OWNER_STORE_SCHEMA_SHA256);
 
     const directory = await env.DB.prepare(
