@@ -298,44 +298,59 @@ export async function privateRoute(request: Request, env: PagesEnv, url: URL, pa
     }
     return page(env, request, url, 404, GENERIC_TITLE, { mode: verdict.reason, canRequest: verdict.canRequest, artifactId: verdict.canRequest ? artifactId : null }, clear);
   }
-  const cookies = (headers: Headers) => ticketCookies(headers, artifactId, verdict.ticket, false);
-  const { marker } = verdict;
+  let allowed: Allowed = verdict;
+  const cookies = (headers: Headers) => ticketCookies(headers, artifactId, allowed.ticket, false);
+  /**
+   * Whether the reader may have this. A publish moves no epoch, so for up to
+   * 30 s the cached marker can still name the version before; a refusal based
+   * on it asks the primary once before it stands.
+   */
+  const settles = async (holds: (reader: Allowed) => boolean | Promise<boolean>): Promise<boolean> => {
+    if (await holds(allowed)) return true;
+    if (allowed.ticket !== null) return false;
+    const fresh = await recheck(env, session, artifactId);
+    if (!fresh.ok) return false;
+    allowed = fresh;
+    return holds(allowed);
+  };
 
   if (isPage) {
-    const version = kind === "v" ? file : marker.currentVersion;
-    if (!version || !CONTENT_HASH.test(version) || !mayReadVersion(verdict, version)) {
+    const wanted = kind === "v" ? file : allowed.marker.currentVersion;
+    if (!wanted || !CONTENT_HASH.test(wanted) || !(await settles((reader) => mayReadVersion(reader, wanted)))) {
       return page(env, request, url, 404, GENERIC_TITLE, { mode: "no_access", canRequest: false }, cookies);
     }
+    const { marker } = allowed;
     return page(
       env,
       request,
       url,
       200,
       marker.title || "Untitled",
-      { mode: "private", artifactId, role: verdict.role, title: marker.title, currentVersion: marker.currentVersion, version, history: historyAllowed(verdict) },
+      { mode: "private", artifactId, role: allowed.role, title: marker.title, currentVersion: marker.currentVersion, version: wanted, history: historyAllowed(allowed) },
       cookies,
     );
   }
   if (kind === "pointer" && file === undefined) {
     const headers = privateHeaders({ "content-type": "application/json", "content-security-policy": DATA_CSP });
     cookies(headers);
+    const { marker } = allowed;
     const pointer = {
       artifact_id: artifactId,
       mode: "private",
-      role: verdict.role,
+      role: allowed.role,
       title: marker.title,
       summary: marker.summary,
       current_version: marker.currentVersion,
-      allow_history: historyAllowed(verdict),
+      allow_history: historyAllowed(allowed),
     };
     return new Response(request.method === "HEAD" ? null : JSON.stringify(pointer), { headers });
   }
   if (kind === "bundle" && file !== undefined) {
     const hash = file.endsWith(".json") ? file.slice(0, -5) : "";
-    if (!CONTENT_HASH.test(hash) || !mayReadVersion(verdict, hash)) return dataNotFound(cookies);
+    if (!CONTENT_HASH.test(hash) || !(await settles((reader) => mayReadVersion(reader, hash)))) return dataNotFound(cookies);
     const key = `artifacts/${artifactId}/versions/${hash}.json`;
     // A deleted version waits in the GC queue; it is gone for readers at once.
-    if (hash !== marker.currentVersion) {
+    if (hash !== allowed.marker.currentVersion) {
       const queued = await primary(env).prepare("SELECT 1 AS hit FROM r2_gc_queue WHERE r2_key = ?1").bind(key).first();
       if (queued) return dataNotFound(cookies);
     }
@@ -347,9 +362,9 @@ export async function privateRoute(request: Request, env: PagesEnv, url: URL, pa
   }
   if (kind === "assets" && file !== undefined && CONTENT_HASH.test(file)) {
     // History readers may see any recorded version's images; everyone else only the current one's.
-    if (!historyAllowed(verdict) && (marker.currentVersion === null || !(await versionImages(env, artifactId, marker.currentVersion)).has(file))) {
-      return dataNotFound(cookies);
-    }
+    const listed = async (reader: Allowed) =>
+      historyAllowed(reader) || (reader.marker.currentVersion !== null && (await versionImages(env, artifactId, reader.marker.currentVersion)).has(file));
+    if (!(await settles(listed))) return dataNotFound(cookies);
     const asset = await assetOf(env, artifactId, file);
     if (!asset) return dataNotFound(cookies);
     const object = await env.PAGES_BUCKET.get(`owners/${asset.owner_id}/assets/${file}`);

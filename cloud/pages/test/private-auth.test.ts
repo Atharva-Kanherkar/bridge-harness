@@ -232,6 +232,28 @@ describe("private pages", () => {
     }
   });
 
+  it("opens a version published while the markers still name the one before", async () => {
+    const seeded = await seedArtifact();
+    const viewer = await seedPerson();
+    await grant(seeded.artifactId, viewer, "viewer", seeded.personId);
+    const session = await sessionFor(viewer);
+    // Warm the artifact marker on V1 with a ticket visit.
+    const first = await get(`/a/${seeded.artifactId}`, { headers: { cookie: session } });
+    const warm = `${session}; bridge_at=${tickets(first).get(`/a/${seeded.artifactId}`)}`;
+    expect((await get(`/a/${seeded.artifactId}`, { headers: { cookie: warm } })).status).toBe(200);
+    // Publish V2: no epoch moves, nothing is purged.
+    const v2 = await seedVersion(seeded, { current: true, markdown: "# V2" });
+    // A fresh visit reads D1, so the page names V2 and mints a new ticket.
+    const fresh = await get(`/a/${seeded.artifactId}`, { headers: { cookie: session } });
+    expect(bootOf(await fresh.text())).toMatchObject({ version: v2, currentVersion: v2 });
+    const cookie = `${session}; bridge_at=${tickets(fresh).get(`/a/${seeded.artifactId}`)}`;
+    // The cached marker still says V1; the bundle request must not stop there.
+    const bundle = await get(`/a/${seeded.artifactId}/bundle/${v2}.json`, { headers: { cookie } });
+    expect(bundle.status).toBe(200);
+    expect(await bundle.text()).toContain("# V2");
+    expect((await get(`/a/${seeded.artifactId}/v/${v2}`, { headers: { cookie } })).status).toBe(200);
+  });
+
   it("refuses at once when a revocation changes an epoch and the purge reaches the markers", async () => {
     const cases: { name: string; revoke: (seeded: Seeded, reader: string) => Promise<string>; mode: string }[] = [
       {

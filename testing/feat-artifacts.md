@@ -368,7 +368,7 @@ cURL:
   older version lists is `404`; readers with history keep any listed version's
   images. Test: V1 and V2 list disjoint images, V2 is recorded but V1 stays
   current, and V2's image is `404` publicly and to a viewer without history.
-- [ ] A private request that a cached marker refuses because the marker names
+- [x] A private request that a cached marker refuses because the marker names
   an older version rechecks the primary once before refusing, for the page,
   the bundle and images. Test: warm the artifact marker on V1, publish V2, open
   the page as a viewer without a ticket (boot names V2), then fetch V2's bundle
