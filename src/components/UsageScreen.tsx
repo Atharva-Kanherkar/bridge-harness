@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Building2, ChevronDown, Gauge, RefreshCw, RotateCcw } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { RowButton } from "@/components/ui/row";
@@ -11,6 +12,7 @@ import { friendlyError } from "../errors";
 import { openInSystemBrowser } from "../externalLinks";
 import { harnessLabel } from "../utils";
 import type { UsageHistorySource, UsagePriceOverride, UsageSummaryResult } from "../types";
+import type { TeamBudget } from "../protocol/generated/protocol";
 import { HarnessMark } from "./harnessMarks";
 import { SCREEN_CONTENT, ScreenHeading } from "./ui/screen";
 import { UsageInsights } from "./UsageInsights";
@@ -110,6 +112,19 @@ function relativeStamp(iso: string | null | undefined): string {
   return formatDayShort(at.toISOString().slice(0, 10));
 }
 
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** What a budget the organization set for the person, a team of theirs or
+ *  the organization says once it reaches 80%: one quiet sentence. */
+export function budgetNotice(budget: TeamBudget): string {
+  const month = MONTHS[Number(budget.month.slice(5, 7)) - 1] ?? budget.month;
+  const used = budget.state === "over" ? "all of" : `${budget.percent}% of`;
+  const amount = budget.monthMicrousd != null ? `$${(budget.monthMicrousd / 1_000_000).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ` : "";
+  if (budget.targetKind === "person") return `You've used ${used} your ${amount}agent budget for ${month}.`;
+  if (budget.targetKind === "team") return `${budget.name} has used ${used} its agent budget for ${month}.`;
+  return `Your organization has used ${used} its agent budget for ${month}.`;
+}
+
 export function UsageScreen({ onError, onOpenMeter }: { onError: (message: string) => void; onOpenMeter?: () => void }) {
   const providerUsage = useProviderUsageOverviews();
   const { refresh: refreshProviderUsage } = providerUsage;
@@ -183,10 +198,15 @@ export function UsageScreen({ onError, onOpenMeter }: { onError: (message: strin
   // A managed person's organization also records their agent work; its
   // console shows them that record. No address, or no status, means no link.
   const [myUsageUrl, setMyUsageUrl] = useState<string | null>(null);
+  const [budget, setBudget] = useState<TeamBudget | null>(null);
   useEffect(() => {
     let cancelled = false;
     bridgeApi.telemetryStatus()
-      .then(status => { if (!cancelled) setMyUsageUrl(status.myUsageUrl ?? null); })
+      .then(status => {
+        if (cancelled) return;
+        setMyUsageUrl(status.myUsageUrl ?? null);
+        setBudget(status.budget ?? null);
+      })
       .catch(() => undefined);
     return () => { cancelled = true; };
   }, []);
@@ -322,6 +342,11 @@ export function UsageScreen({ onError, onOpenMeter }: { onError: (message: strin
           <Button variant="quiet" size="icon-sm" onClick={() => { setRefreshTick(tick => tick + 1); providerUsage.refresh(); }} disabled={loading || scanning} loading={loading || scanning} aria-label="Refresh usage" tooltip="Refresh usage"><RefreshCw aria-hidden="true" /></Button>
         </span>}
       />
+
+      {budget && <Alert role="status" aria-label="Agent budget" className="mb-5">
+        <AlertDescription>{budgetNotice(budget)}</AlertDescription>
+        {myUsageUrl && <AlertAction><Button variant="quiet" size="sm" onClick={() => { void openInSystemBrowser(myUsageUrl); }}>Open My usage</Button></AlertAction>}
+      </Alert>}
 
       {/* The column these layouts sit in is the window minus the sidebar, and
           zoom shrinks it further, so their grids break on this container's
