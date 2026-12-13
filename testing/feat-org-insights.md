@@ -314,13 +314,13 @@ Frontend (vitest, jsdom):
 
 ```sh
 # context (org admin token), then post an invented figure: 422
-curl -s -H "authorization: Bearer $T" -H "bridge-device: $D" \
+curl -s -H "authorization: Bearer $T" -H "x-bridge-device: $D" \
   "$CLOUD/v1/organizations/$ORG/telemetry/insights_context?scope=org" | jq .
-curl -s -X POST -H "authorization: Bearer $T" -H "bridge-device: $D" -H 'content-type: application/json' \
+curl -s -X POST -H "authorization: Bearer $T" -H "x-bridge-device: $D" -H 'content-type: application/json' \
   -d '{"context_id":"'$CTX'","harness":"claude","model":"haiku","report":{"headline":"Spend up 999%","summary":"s","highlights":[{"title":"t","detail":"d","tone":"watch"}],"risks":[],"recommendations":[]}}' \
   "$CLOUD/v1/organizations/$ORG/insights" | jq .   # 422 insight_unsupported, numbers ["999"]
 # team admin asking for org scope: 404
-curl -s -o /dev/null -w '%{http_code}\n' -H "authorization: Bearer $TA" -H "bridge-device: $DA" \
+curl -s -o /dev/null -w '%{http_code}\n' -H "authorization: Bearer $TA" -H "x-bridge-device: $DA" \
   "$CLOUD/v1/organizations/$ORG/telemetry/insights_context?scope=org"
 ```
 
