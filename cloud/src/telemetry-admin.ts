@@ -81,8 +81,9 @@ export async function telemetryExportHandler(ctx: Context): Promise<Response> {
     if (kinds.some((kind) => !(EVENT_KINDS as readonly string[]).includes(kind))) throw badRequest("query.kinds: event kinds, comma-separated");
   }
   if (textRaw !== undefined && textRaw !== "true" && textRaw !== "false") throw badRequest("query.text: true or false");
-  // Text only of the kinds the organization's level shows today, whatever was recorded under an earlier one.
-  const textKinds = textRaw === "true" ? textKindsAt(publicPolicy(access.org.policy).telemetry_level) : [];
+  // Text only of the kinds both asked for and shown by the organization's level today, whatever was recorded under an earlier one.
+  const levelTextKinds = textRaw === "true" ? textKindsAt(publicPolicy(access.org.policy).telemetry_level) : [];
+  const textKinds = kinds === null ? levelTextKinds : levelTextKinds.filter((kind) => kinds.includes(kind));
   const orgId = access.org.id;
   const store = storeOf(ctx, orgId);
   const count = await answered<"exportCount">(store.exportCount(orgId, { ...range, kinds, of: data }));
@@ -99,6 +100,7 @@ export async function telemetryExportHandler(ctx: Context): Promise<Response> {
   const encoder = new TextEncoder();
   let body: ReadableStream<Uint8Array>;
   if (data === "events") {
+    let firstPage: Answer<"exportEvents"> | null = await answered<"exportEvents">(store.exportEvents(orgId, { ...range, kinds, textKinds }, null));
     let after: EventCursor | null = null;
     let done = false;
     body = new ReadableStream<Uint8Array>({
@@ -107,7 +109,8 @@ export async function telemetryExportHandler(ctx: Context): Promise<Response> {
           controller.close();
           return;
         }
-        const page = await answered<"exportEvents">(store.exportEvents(orgId, { ...range, kinds, textKinds }, after));
+        const page = firstPage ?? (await answered<"exportEvents">(store.exportEvents(orgId, { ...range, kinds, textKinds }, after)));
+        firstPage = null;
         const chunk = page.events.map((event) => `${JSON.stringify(event)}\n`).join("");
         if (chunk) controller.enqueue(encoder.encode(chunk));
         after = page.next;
@@ -116,6 +119,7 @@ export async function telemetryExportHandler(ctx: Context): Promise<Response> {
       },
     });
   } else {
+    let firstPage: Answer<"exportRollups"> | null = await answered<"exportRollups">(store.exportRollups(orgId, range, null));
     let after: string[] | null = null;
     let started = false;
     let done = false;
@@ -127,9 +131,10 @@ export async function telemetryExportHandler(ctx: Context): Promise<Response> {
         }
         let chunk = started ? "" : `${ROLLUP_EXPORT_COLUMNS.join(",")}\r\n`;
         started = true;
-        const page = await answered<"exportRollups">(store.exportRollups(orgId, range, after));
+        const page = firstPage ?? (await answered<"exportRollups">(store.exportRollups(orgId, range, after)));
+        firstPage = null;
         for (const row of page.rows) chunk += `${row.map(rollupCell).join(",")}\r\n`;
-        controller.enqueue(encoder.encode(chunk));
+        if (chunk) controller.enqueue(encoder.encode(chunk));
         after = page.next;
         done = page.next === null;
         if (done) controller.close();
@@ -164,7 +169,7 @@ export async function telemetryPersonDeleteHandler(ctx: Context): Promise<Respon
   } catch {
     throw notFound();
   }
-  if (!PERSON_ID.test(personId)) throw notFound();
+  if (!PERSON_ID.test(personId) || personId.startsWith("deleted_")) throw notFound();
   const own = personId === ctx.caller.personId;
   const owner = access.role === "org_owner";
   if (!owner && !(own && publicPolicy(access.org.policy).telemetry_self_delete)) throw notFound();

@@ -7,6 +7,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Env } from "../src/env";
 import { contentObjectKey, INLINE_TEXT_BYTES, type IngestSource, type OrgTelemetry, type TelemetryEvent } from "../src/org-telemetry";
 import { wakeHourOf, wakeTelemetryStores } from "../src/telemetry-cron";
 import { nextRetentionAt, RETENTION } from "../src/telemetry-lifecycle";
@@ -133,13 +134,14 @@ describe("the daily run", () => {
     expect(await kvOf(orgId, "retention_run")).toBeNull();
   });
 
-  it("clears has_text on a session whose text expired, and keeps it on one with text left", async () => {
+  it("clears has_text on a session whose text expired, even if an empty-string text remains, and keeps it on one with text left", async () => {
     const orgId = await organization(30);
     await ingest(orgId, [turn(Date.now())]);
     const due = await dueOf(orgId);
     const old = due - 40 * DAY_MS;
     await ingest(orgId, [
       prompt(old, "gone", "session_gone"),
+      prompt(due - DAY_MS, "", "session_gone"),
       prompt(old, "gone too", "session_mixed"),
       prompt(due - DAY_MS, "still here", "session_mixed"),
     ]);
@@ -330,6 +332,114 @@ describe("the daily run", () => {
     // The ingest ran wholly before the run or wholly after it.
     expect([0, 20]).toContain(left[0]?.n);
   });
+
+  it("audits already-deleted events if the kill switch turns off mid-run", async () => {
+    const orgId = await organization(30);
+    await ingest(orgId, [turn(Date.now())]);
+    const due = await dueOf(orgId);
+    const old = due - 60 * DAY_MS;
+    await ingest(orgId, Array.from({ length: 12 }, (_, n) => turn(old + n * 1000)));
+    RETENTION.batch = 5;
+    RETENTION.batchesPerRun = 1;
+    expect(await storeOf(orgId).runRetention(orgId, due)).toEqual({ events: 5, bodies: 0, done: false });
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry) => {
+      Reflect.set(instance, "env", { ...env, TELEMETRY_RETENTION: undefined });
+    });
+    expect(await storeOf(orgId).runRetention(orgId, due + 60_000)).toEqual({ events: 0, bodies: 0, done: true });
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry) => {
+      Reflect.set(instance, "env", env);
+    });
+    await flushAudits(orgId);
+    expect(await audits(orgId)).toEqual([
+      {
+        action: "telemetry.retention_run",
+        actor_person_id: null,
+        detail: { retention_days: 30, cutoff: new Date(due - 30 * DAY_MS).toISOString(), events: 5, bodies: 0 },
+      },
+    ]);
+    expect(await rows(orgId, "SELECT COUNT(*) AS n FROM events WHERE at < ?", new Date(due - 30 * DAY_MS).toISOString())).toEqual([{ n: 7 }]);
+  });
+
+  it("re-reads policy on resumed batches so raising retention halts further deletion, and pauses on D1 failure", async () => {
+    const orgId = await organization(30);
+    await ingest(orgId, [turn(Date.now())]);
+    const due = await dueOf(orgId);
+    const old = due - 60 * DAY_MS;
+    await ingest(orgId, Array.from({ length: 12 }, (_, n) => turn(old + n * 1000)));
+    RETENTION.batch = 5;
+    RETENTION.batchesPerRun = 1;
+    expect(await storeOf(orgId).runRetention(orgId, due)).toEqual({ events: 5, bodies: 0, done: false });
+    // D1 fails mid-run: pauses without losing the run or deleting anything.
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry) => {
+      Reflect.set(instance, "env", {
+        ...env,
+        DB: {
+          prepare: () => {
+            throw new Error("D1 unavailable");
+          },
+        },
+      });
+    });
+    expect(await storeOf(orgId).runRetention(orgId, due + 60_000)).toEqual({ events: 0, bodies: 0, done: false });
+    expect(await kvOf(orgId, "retention_run")).not.toBeNull();
+    expect(await kvOf(orgId, "retention_next_at")).toBe(due + 60_000 + 10 * 60_000);
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry) => {
+      Reflect.set(instance, "env", env);
+    });
+    // Admin raises retention to 365 days: remaining 60-day-old events are now kept.
+    await env.DB.prepare("UPDATE organizations SET policy = ?1 WHERE id = ?2")
+      .bind(JSON.stringify({ version: 1, telemetry_level: 4, telemetry_retention_days: 365 }), orgId)
+      .run();
+    expect(await storeOf(orgId).runRetention(orgId, due + 60_000 + 10 * 60_000)).toEqual({ events: 0, bodies: 0, done: true });
+    expect(await rows(orgId, "SELECT COUNT(*) AS n FROM events WHERE at < ?", new Date(due - 30 * DAY_MS).toISOString())).toEqual([{ n: 7 }]);
+    await flushAudits(orgId);
+    expect(await audits(orgId)).toHaveLength(1);
+  });
+
+  it("schedules retention and erases a deleted organization even when only rollups remain", async () => {
+    const orgId = await organization(30);
+    await ingest(orgId, [turn(Date.now())]);
+    // Self-delete removes events, leaving rollups behind.
+    await storeOf(orgId).deletePersonTelemetry(orgId, "user_ada", "content", { personId: "user_ada", deviceId: "device_mac_01" }, true, Date.now());
+    expect(await rows(orgId, "SELECT COUNT(*) AS n FROM events")).toEqual([{ n: 0 }]);
+    expect(await rows(orgId, "SELECT COUNT(*) AS n FROM rollup_daily")).toEqual([{ n: 1 }]);
+    await runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => {
+      state.storage.kv.delete("retention_next_at");
+    });
+    const now = Date.now();
+    await storeOf(orgId).wake(orgId, now);
+    const due = await dueOf(orgId);
+    await env.DB.prepare("UPDATE organizations SET deleted_at = ?1 WHERE id = ?2").bind(new Date().toISOString(), orgId).run();
+    expect(await storeOf(orgId).runRetention(orgId, due)).toEqual({ events: 0, bodies: 0, done: true });
+    expect(await rows(orgId, "SELECT COUNT(*) AS n FROM rollup_daily")).toEqual([{ n: 0 }]);
+  });
+
+  it("still schedules retry alarms in alarm() if runBudgets throws", async () => {
+    const orgId = await organization(30);
+    await ingest(orgId, [turn(Date.now())]);
+    const alarm = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry, state) => {
+      state.storage.kv.put("store_audit:test_1", {
+        id: "aud_test_1",
+        org_id: orgId,
+        action: "telemetry.erased",
+        detail: "{}",
+        at: new Date().toISOString(),
+      });
+      // Both D1 (in sendStoreAudits) and runBudgets fail.
+      const failingDb = {
+        prepare: () => {
+          throw new Error("D1 down");
+        },
+      };
+      Reflect.set(instance, "env", { ...env, DB: failingDb });
+      Reflect.set(instance, "runBudgets", () => Promise.reject(new Error("budget boom")));
+      await expect(instance.alarm()).rejects.toThrow("budget boom");
+      Reflect.set(instance, "env", env);
+      return state.storage.getAlarm();
+    });
+    expect(alarm).not.toBeNull();
+    expect(alarm as number).toBeLessThanOrEqual(Date.now() + 31_000);
+  });
 });
 
 describe("the hourly cron", () => {
@@ -373,5 +483,37 @@ describe("the hourly cron", () => {
     expect(woken.failed).toBe(0);
     expect(woken.woken).toBeGreaterThan(0);
     expect(await kvOf(orgId, "retention_next_at")).toBe(nextRetentionAt(day + hour * 3_600_000));
+  });
+
+  it("logs wake_failed when D1 fails or a store refuses its organization id", async () => {
+    const logged = vi.spyOn(console, "log");
+    const dbFailure = await wakeTelemetryStores(
+      {
+        ...env,
+        DB: {
+          prepare: () => {
+            throw new Error("D1 down");
+          },
+        } as unknown as D1Database,
+      },
+      Date.UTC(2026, 11, 13, 5),
+    );
+    expect(dbFailure).toEqual({ woken: 0, failed: 1 });
+    expect(logged.mock.calls.map((args) => args[0])).toContain(JSON.stringify({ event: "telemetry_wake", code: "wake_failed" }));
+
+    const orgId = await organization(30);
+    const hour = wakeHourOf(orgId);
+    const refused = await wakeTelemetryStores(
+      {
+        ...env,
+        ORG_TELEMETRY: {
+          idFromName: (name: string) => env.ORG_TELEMETRY.idFromName(name),
+          get: () => ({ wake: () => Promise.resolve({ refused: "another_organization" as const }) }),
+        } as unknown as Env["ORG_TELEMETRY"],
+      },
+      Date.UTC(2026, 11, 13, hour),
+    );
+    expect(refused.failed).toBeGreaterThan(0);
+    expect(refused.woken).toBe(0);
   });
 });

@@ -21,7 +21,13 @@ export function wakeHourOf(orgId: string): number {
 /** Wake this hour's stores, deleted organizations' too, so their retention run erases them. Returns how many answered. */
 export async function wakeTelemetryStores(env: Env, nowMs: number): Promise<{ woken: number; failed: number }> {
   const hour = new Date(nowMs).getUTCHours();
-  const { results } = await env.DB.prepare("SELECT id FROM organizations").all<{ id: string }>();
+  let results: { id: string }[];
+  try {
+    ({ results } = await env.DB.prepare("SELECT id FROM organizations").all<{ id: string }>());
+  } catch {
+    console.log(JSON.stringify({ event: "telemetry_wake", code: "wake_failed" }));
+    return { woken: 0, failed: 1 };
+  }
   const due = results.map((row) => row.id).filter((id) => wakeHourOf(id) === hour);
   let woken = 0;
   let failed = 0;
@@ -30,7 +36,8 @@ export async function wakeTelemetryStores(env: Env, nowMs: number): Promise<{ wo
       due.slice(start, start + WAKE_AT_ONCE).map((orgId) => env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName(orgId)).wake(orgId, nowMs)),
     );
     for (const result of settled) {
-      if (result.status === "fulfilled") woken += 1;
+      const refused = result.status === "fulfilled" && typeof result.value === "object" && result.value !== null && "refused" in result.value;
+      if (result.status === "fulfilled" && !refused) woken += 1;
       else failed += 1;
     }
   }

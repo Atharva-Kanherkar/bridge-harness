@@ -93,7 +93,7 @@ export function deleteEvents(sql: SqlStorage, eventIds: string[], ftsMapped: boo
          AND (person_id, session_id) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))
          AND NOT EXISTS (
            SELECT 1 FROM events e WHERE e.person_id = sessions.person_id AND e.session_id = sessions.session_id
-             AND (e.text_inline IS NOT NULL OR e.text_ref IS NOT NULL)
+             AND (COALESCE(e.text_inline, '') <> '' OR e.text_ref IS NOT NULL)
          )`,
       JSON.stringify(sessions),
     );

@@ -309,7 +309,7 @@ const CSV_COLUMNS = [
  */
 export function csvCell(value: string | null): string {
   let text = value ?? "";
-  if (/^[\t\r ]*[=+\-@]|^[\t\r]/.test(text)) text = `'${text}`;
+  if (/^[\t\r\n ]*[=+\-@]|^[\t\r\n]/.test(text)) text = `'${text}`;
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 

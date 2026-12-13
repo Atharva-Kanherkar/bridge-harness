@@ -6,6 +6,7 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { csvCell } from "../src/audit";
 import { EXPORT_LIMITS, INLINE_TEXT_BYTES, PERSON_DELETE, ROLLUP_EXPORT_COLUMNS, type OrgTelemetry } from "../src/org-telemetry";
 import { RETENTION } from "../src/telemetry-lifecycle";
 import { call, callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
@@ -214,6 +215,57 @@ describe("telemetry export", () => {
     expect(events.some((event) => "text" in event)).toBe(false);
     const audits = await auditRows(org, "telemetry.exported");
     expect(audits.map((row) => row.detail.text)).toEqual([true, false]);
+  });
+
+  it("intersects textKinds with requested kinds so non-text or level-blocked kinds audit text:false and use maxEvents", async () => {
+    const { org } = await world();
+    await patchPolicy(org, { telemetry_level: 3 });
+    EXPORT_LIMITS.maxEventsWithText = 1;
+    EXPORT_LIMITS.maxEvents = 10;
+    // At Prompts (level 3), replies have no text; requesting kinds=reply&text=true must use maxEvents and audit text:false.
+    const replies = await exportOf(org, org.owner, "data=events&kinds=reply&text=true");
+    expect(replies.status).toBe(200);
+    expect(await lines(replies)).toHaveLength(2);
+    const audits = await auditRows(org, "telemetry.exported");
+    expect(audits.map((row) => row.detail.text)).toEqual([false]);
+  });
+
+  it("handles to=9999-12-31 without overflowing the upper bound and neutralizes leading newlines in CSV cells", async () => {
+    const { org } = await world();
+    const res = await exportOf(org, org.owner, "data=events&from=9999-12-01&to=9999-12-31");
+    expect(res.status).toBe(200);
+    expect(await lines(res)).toEqual([]);
+    expect(csvCell("\n=1+1")).toBe(`"'\n=1+1"`);
+    expect(csvCell("\nhello")).toBe(`"'\nhello"`);
+  });
+
+  it("marks text_unavailable when R2 get() throws instead of aborting the export stream", async () => {
+    const { org } = await world();
+    const long = "z".repeat(INLINE_TEXT_BYTES + 10);
+    await send(org.member, [{ kind: "prompt", at: new Date(Date.now() - 5 * 60_000).toISOString(), session_id: "s_r2err", turn_id: "t1", harness: "claude", text: long }]);
+    await runInDurableObject(stubOf(org), (instance: OrgTelemetry) => {
+      const refusing = new Proxy(env.TELEMETRY_CONTENT, {
+        get: (target, name) => (name === "get" ? () => Promise.reject(new Error("R2 read failed")) : Reflect.get(target, name)),
+      });
+      Reflect.set(instance, "env", { ...env, TELEMETRY_CONTENT: refusing });
+    });
+    const res = await exportOf(org, org.owner, "data=events&kinds=prompt&text=true");
+    expect(res.status).toBe(200);
+    const events = await lines(res);
+    expect(events.find((event) => event.session_id === "s_r2err")).toMatchObject({ text: null, text_unavailable: true });
+    await runInDurableObject(stubOf(org), (instance: OrgTelemetry) => {
+      Reflect.set(instance, "env", env);
+    });
+  });
+
+  it("answers 500 rather than a broken 200 stream when page 1 fails in the store", async () => {
+    const { org } = await world();
+    const stub = stubOf(org);
+    await runInDurableObject(stub, (instance: OrgTelemetry) => {
+      Reflect.set(instance, "exportEvents", () => Promise.reject(new Error("store boom")));
+    });
+    const res = await exportOf(org, org.owner, "data=events");
+    expect(res.status).toBe(500);
   });
 
   it("decrypts a body kept in R2, and marks one that no longer opens", async () => {
@@ -449,8 +501,35 @@ describe("person deletion", () => {
     for (const who of [org.admin, org.teamAdmin, outsider]) expect((await deletePerson(org, who, bo.sub)).status).toBe(404);
     expect((await deletePerson(org, org.owner, "bad id")).status).toBe(404);
     expect((await deletePerson(org, org.owner, "%E0%A4%A")).status).toBe(404);
+    expect((await deletePerson(org, org.owner, "deleted_0123456789abcdef")).status).toBe(404);
     expect(await auditRows(org, "telemetry.person_deleted")).toEqual([]);
     expect(await lines(await exportOf(org, org.owner, "data=events"))).toHaveLength(8);
+  });
+
+  it("keeps former members reachable on their person page and marked reported after events expire", async () => {
+    const { org, bo } = await world();
+    // Remove bo from org membership and delete only bo's events (as retention or self-delete would), keeping rollups.
+    await env.DB.prepare("DELETE FROM memberships WHERE person_id = ?1").bind(bo.sub).run();
+    await runInDurableObject(stubOf(org), (_instance: OrgTelemetry, state) => {
+      state.storage.sql.exec("DELETE FROM events WHERE person_id = ?", bo.sub);
+    });
+    const personRes = await callJson(`/v1/organizations/${org.id}/telemetry/people/${enc(bo.sub)}`, {
+      token: org.owner.token,
+      device: org.owner.device,
+    });
+    expect(personRes.status).toBe(200);
+    // For a current member whose events expired outside the selected range, roster must not mark them never_reported.
+    await runInDurableObject(stubOf(org), (_instance: OrgTelemetry, state) => {
+      state.storage.sql.exec("DELETE FROM events WHERE person_id = ?", org.member.sub);
+      state.storage.sql.exec("UPDATE rollup_daily SET day = '2026-01-01' WHERE person_id = ?", org.member.sub);
+    });
+    const listRes = await callJson<{ people: { person_id: string; status: string }[] }>(
+      `/v1/organizations/${org.id}/telemetry/people?from=2026-12-01&to=2026-12-13`,
+      { token: org.owner.token, device: org.owner.device },
+    );
+    expect(listRes.status).toBe(200);
+    const listedMember = listRes.body.people.find((row) => row.person_id === org.member.sub);
+    expect(listedMember?.status).toBe("not_reporting");
   });
 });
 

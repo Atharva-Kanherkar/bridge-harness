@@ -7,9 +7,9 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { contentObjectKey, INLINE_TEXT_BYTES, type Actor, type IngestSource, type OrgTelemetry, type TelemetryEvent } from "../src/org-telemetry";
+import { contentObjectKey, INLINE_TEXT_BYTES, PERSON_DELETE, type Actor, type IngestSource, type OrgTelemetry, type TelemetryEvent } from "../src/org-telemetry";
 import { openBody } from "../src/telemetry-content";
-import { PERSON_TABLES } from "../src/telemetry-lifecycle";
+import { PERSON_TABLES, RETENTION } from "../src/telemetry-lifecycle";
 
 const USD = 1_000_000;
 let orgs = 0;
@@ -66,8 +66,12 @@ function bound(target: R2Bucket, name: string | symbol): unknown {
   return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
 }
 
+const DELETION = { ...PERSON_DELETE };
+
 afterEach(() => {
   vi.restoreAllMocks();
+  Object.assign(PERSON_DELETE, DELETION);
+  RETENTION.batch = 500;
 });
 
 describe("deleting a person's telemetry", () => {
@@ -405,5 +409,197 @@ describe("a person's own deletion, search rows and what the store forgets", () =
       return state.storage.sql.exec("SELECT payload, status FROM budget_deliveries").toArray();
     });
     expect(status).toEqual([{ payload: "{}", status: "dropped" }]);
+  });
+
+  it("drops an email channel when pruning removes its sole recipient, along with pending deliveries and failure state", async () => {
+    const orgId = newOrg();
+    const store = storeOf(orgId);
+    const made = (await store.createBudget(
+      orgId,
+      { target_kind: "org", target_id: orgId, month_microusd: 500 * USD, thresholds: [50], channels: [{ kind: "email", people: ["user_ada"] }] },
+      "user_owner",
+      NOW,
+    )) as { budget: { budget_id: string; channels: { channel_id: string }[] } };
+    const channelId = made.budget.channels[0]?.channel_id as string;
+    await runInDurableObject(store, (_instance: OrgTelemetry, state) => {
+      state.storage.sql.exec(
+        "UPDATE budgets SET last_failure_at = ?, last_failure_channel = ?, last_failure_error = 'boom' WHERE budget_id = ?",
+        at(),
+        channelId,
+        made.budget.budget_id,
+      );
+      state.storage.sql.exec(
+        `INSERT INTO budget_deliveries (delivery_id, budget_id, channel_id, kind, month, threshold, payload, status, attempts, next_at, created_at)
+         VALUES ('del_sole', ?, ?, 'email', '2026-12', 50, '{}', 'pending', 0, 0, ?)`,
+        made.budget.budget_id,
+        channelId,
+        at(),
+      );
+    });
+    await deleteAll(orgId, "user_ada");
+    const [budget] = await rows(orgId, "SELECT channels, last_failure_channel, last_failure_error FROM budgets WHERE budget_id = ?", made.budget.budget_id);
+    expect(JSON.parse(String(budget?.channels))).toEqual([]);
+    expect(budget?.last_failure_channel).toBeNull();
+    expect(budget?.last_failure_error).toBeNull();
+    expect(await rows(orgId, "SELECT status FROM budget_deliveries WHERE delivery_id = 'del_sole'")).toEqual([{ status: "dropped" }]);
+  });
+
+  it("schedules the audit retry alarm when D1 fails after erase or person delete, and flushes in-flight retention audits and prompt backfill cursors", async () => {
+    const orgId = newOrg();
+    const store = storeOf(orgId);
+    await ingest(orgId, "user_ada", workOf("user_ada"));
+    const result = await runInDurableObject(store, async (instance: OrgTelemetry, state) => {
+      state.storage.kv.put("retention_run", { due: NOW - 1000, retention_days: 30, cutoff: at(-30 * 86_400_000), events: 42, bodies: 2 });
+      state.storage.kv.put("prompt_fts_after", "evt_old_cursor");
+      state.storage.kv.delete("prompt_fts_v1");
+      Reflect.set(instance, "env", {
+        ...env,
+        DB: {
+          prepare: () => {
+            throw new Error("D1 down");
+          },
+        },
+      });
+      await instance.eraseTelemetry(orgId, OWNER, NOW);
+      Reflect.set(instance, "env", env);
+      const audits = [...state.storage.kv.list<{ action?: string; detail: string }>({ prefix: "store_audit:" })].map(([, v]) => ({
+        action: v.action,
+        detail: JSON.parse(v.detail) as Record<string, unknown>,
+      }));
+      return {
+        alarm: await state.storage.getAlarm(),
+        retry: state.storage.kv.get<number>("nightly_audit_retry_at") ?? null,
+        promptBackfillAfter: state.storage.kv.get("prompt_fts_after") ?? null,
+        promptsIndexed: state.storage.kv.get("prompt_fts_v1") ?? null,
+        audits,
+      };
+    });
+    expect(result.retry).toBe(NOW + 30_000);
+    expect(result.alarm).toBe(NOW + 30_000);
+    expect(result.promptBackfillAfter).toBeNull();
+    expect(result.promptsIndexed).toBe(1);
+    expect(result.audits).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ action: "telemetry.retention_run", detail: expect.objectContaining({ events: 42, bodies: 2 }) }),
+        expect.objectContaining({ action: "telemetry.erased", detail: { events: 7 } }),
+      ]),
+    );
+
+    const org2 = newOrg();
+    await ingest(org2, "user_ada", workOf("user_ada"));
+    const delAlarm = await runInDurableObject(storeOf(org2), async (instance: OrgTelemetry, state) => {
+      Reflect.set(instance, "env", {
+        ...env,
+        DB: {
+          prepare: () => {
+            throw new Error("D1 down");
+          },
+        },
+      });
+      await instance.deletePersonTelemetry(org2, "user_ada", "all", OWNER, false, NOW);
+      Reflect.set(instance, "env", env);
+      return await state.storage.getAlarm();
+    });
+    expect(delAlarm).toBe(NOW + 30_000);
+  });
+
+  it("preserves a pending self-delete audit when an owner upgrades it, and never leaks an owner's delete to a member", async () => {
+    const orgId = newOrg();
+    const store = storeOf(orgId);
+    await ingest(orgId, "user_ada", workOf("user_ada"));
+    RETENTION.batch = 2;
+    PERSON_DELETE.batchesPerCall = 1;
+    const self: Actor = { personId: "user_ada", deviceId: "device_ada_01" };
+    // Member starts content self-delete: 2 events deleted, 5 pending.
+    const selfStart = await store.deletePersonTelemetry(orgId, "user_ada", "content", self, true, NOW);
+    expect(selfStart).toMatchObject({ events: 2, scope: "content", pending: true });
+    // Owner upgrades to full deletion: member's partial self-delete is audited separately, owner gets a fresh audit.
+    PERSON_DELETE.batchesPerCall = 10;
+    const ownerUpgrade = await store.deletePersonTelemetry(orgId, "user_ada", "all", OWNER, false, NOW + 1000);
+    expect(ownerUpgrade).toMatchObject({ events: 5, scope: "all", pending: false });
+    const queued = await runInDurableObject(store, (_instance: OrgTelemetry, state) =>
+      [...state.storage.kv.list<{ actor_person_id?: string; detail: string }>({ prefix: "store_audit:" })].map(([, v]) => ({
+        actor: v.actor_person_id,
+        detail: JSON.parse(v.detail) as Record<string, unknown>,
+      })),
+    );
+    // D1 had no org owner row in this unit store, so insert ran with 0 rows and deleted keys; inspect with D1 blocked instead on org2.
+    expect(queued).toEqual([]);
+
+    const org2 = newOrg();
+    await ingest(org2, "user_ada", workOf("user_ada"));
+    await storeOf(org2).openSeats(
+      org2,
+      [{ person_id: "user_ada", harness: "claude", plan: "pro", plan_label: null, monthly_microusd: 20 * USD, billing_source: "company_card", payment_ref: null, started_on: at().slice(0, 10), approved_by: "user_owner", note: null }],
+      at(),
+    );
+    RETENTION.batch = 2;
+    PERSON_DELETE.batchesPerCall = 1;
+    // Member starts self-delete, then owner upgrades with D1 blocked so we can inspect both queued audit rows.
+    const audits = await runInDurableObject(storeOf(org2), async (instance: OrgTelemetry, state) => {
+      Reflect.set(instance, "env", {
+        ...env,
+        DB: {
+          prepare: () => {
+            throw new Error("D1 down");
+          },
+        },
+      });
+      await instance.deletePersonTelemetry(org2, "user_ada", "content", self, true, NOW);
+      const ownerStart = await instance.deletePersonTelemetry(org2, "user_ada", "all", OWNER, false, NOW + 500);
+      expect(ownerStart).toMatchObject({ events: 2, scope: "all", pending: true });
+      expect((ownerStart as { tombstone: string }).tombstone).toMatch(/^deleted_[0-9a-f]{16}$/);
+      // Member calls self-delete while owner's deletion is pending: no tombstone or owner scope leaked.
+      const memberDuring = await instance.deletePersonTelemetry(org2, "user_ada", "content", self, true, NOW + 600);
+      expect(memberDuring).toEqual({ events: 0, bodies: 0, rollup_rows: 0, tombstone: null, scope: "content", pending: true });
+      // Finish owner deletion.
+      PERSON_DELETE.batchesPerCall = 10;
+      await instance.deletePersonTelemetry(org2, "user_ada", "all", OWNER, false, NOW + 700);
+      Reflect.set(instance, "env", env);
+      return [...state.storage.kv.list<{ actor_person_id?: string; detail: string }>({ prefix: "store_audit:" })].map(([, v]) => ({
+        actor: v.actor_person_id,
+        detail: JSON.parse(v.detail) as Record<string, unknown>,
+      }));
+    });
+    expect(audits).toEqual(
+      expect.arrayContaining([
+        { actor: "user_ada", detail: { person_id: "user_ada", scope: "content", events: 2, bodies: expect.any(Number) as number, by_self: true } },
+        { actor: "user_owner", detail: { person_id: "user_ada", scope: "all", events: 5, bodies: expect.any(Number) as number, by_self: false } },
+      ]),
+    );
+  });
+
+  it("backs off a throwing person deletion in alarm() and still finishes other queued deletions", async () => {
+    const orgId = newOrg();
+    const store = storeOf(orgId);
+    await ingest(orgId, "user_ada", workOf("user_ada"));
+    await ingest(orgId, "user_bo", workOf("user_bo"));
+    RETENTION.batch = 2;
+    PERSON_DELETE.batchesPerCall = 1;
+    await deleteAll(orgId, "user_ada");
+    await deleteAll(orgId, "user_bo");
+    PERSON_DELETE.batchesPerCall = 10;
+    const logged = vi.spyOn(console, "log");
+    const stateAfter = await runInDurableObject(store, async (instance: OrgTelemetry, state) => {
+      for (const [k, job] of state.storage.kv.list<Record<string, unknown>>({ prefix: "person_delete:" })) {
+        state.storage.kv.put(k, { ...job, next_at: 0 });
+      }
+      const orig = (instance as unknown as { continuePersonDeletion(o: string, k: string, n: number): Promise<unknown> }).continuePersonDeletion.bind(instance);
+      Reflect.set(instance, "continuePersonDeletion", (o: string, k: string, n: number) =>
+        k.endsWith("user_ada") ? Promise.reject(new Error("boom")) : orig(o, k, n),
+      );
+      await instance.alarm();
+      return {
+        adaJob: state.storage.kv.get<{ next_at: number }>("person_delete:user_ada") ?? null,
+        boJob: state.storage.kv.get("person_delete:user_bo") ?? null,
+        alarm: await state.storage.getAlarm(),
+      };
+    });
+    expect(logged.mock.calls.map((args) => args[0])).toContain(JSON.stringify({ event: "person_delete", code: "run_failed" }));
+    expect(stateAfter.boJob).toBeNull();
+    expect(await count(orgId, "events", "person_id = ?", "user_bo")).toBe(0);
+    expect(stateAfter.adaJob).not.toBeNull();
+    expect(stateAfter.adaJob?.next_at).toBeGreaterThan(Date.now() + 9 * 60_000);
+    expect(stateAfter.alarm).toBeGreaterThan(Date.now() + 5 * 60_000);
   });
 });

@@ -68,7 +68,6 @@ import {
   type SkippedSeat,
 } from "./decision-store";
 import {
-  addDays,
   flagOf,
   seatCostIn,
   type DetectedSeat,
@@ -1538,6 +1537,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       const now = Date.now();
       await this.ensureNightly(now);
       await this.ensureRetention(now);
+      if (this.ctx.storage.kv.get<number>(FTS_IDS_DONE) === undefined) await this.scheduleJobs(now);
     });
   }
 
@@ -2028,11 +2028,15 @@ export class OrgTelemetry extends DurableObject<Env> {
   /** A stored text, inline or opened from R2; null when it is missing or does not open. */
   private async textOf(orgId: string, row: { text_inline: string | null; text_ref: string | null }): Promise<string | null> {
     if (row.text_ref === null) return row.text_inline;
-    const object = await this.env.TELEMETRY_CONTENT.get(row.text_ref);
-    if (!object) return null;
-    const key = await this.storedContentKey(orgId);
-    if (!key) return null;
-    return openBody(key, row.text_ref, new Uint8Array(await object.arrayBuffer()));
+    try {
+      const object = await this.env.TELEMETRY_CONTENT.get(row.text_ref);
+      if (!object) return null;
+      const key = await this.storedContentKey(orgId);
+      if (!key) return null;
+      return openBody(key, row.text_ref, new Uint8Array(await object.arrayBuffer()));
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -2492,7 +2496,10 @@ export class OrgTelemetry extends DurableObject<Env> {
       for (const row of sql
         .exec<{ person_id: string }>(
           `SELECT value AS person_id FROM json_each(?)
-           WHERE EXISTS (SELECT 1 FROM events WHERE events.person_id = json_each.value)`,
+           WHERE EXISTS (SELECT 1 FROM events WHERE events.person_id = json_each.value)
+              OR EXISTS (SELECT 1 FROM rollup_daily WHERE rollup_daily.person_id = json_each.value)
+              OR EXISTS (SELECT 1 FROM rollup_quota_daily WHERE rollup_quota_daily.person_id = json_each.value)
+              OR EXISTS (SELECT 1 FROM rollup_tool_daily WHERE rollup_tool_daily.person_id = json_each.value)`,
           JSON.stringify(unknown),
         )
         .toArray()) {
@@ -2507,7 +2514,11 @@ export class OrgTelemetry extends DurableObject<Env> {
     if (!this.claim(orgId)) return otherOrganization;
     const sql = this.ctx.storage.sql;
     const within = "FROM rollup_daily WHERE person_id = ? AND day BETWEEN ? AND ?";
-    const known = sql.exec("SELECT 1 FROM events WHERE person_id = ? LIMIT 1", personId).toArray().length > 0;
+    const known =
+      sql.exec("SELECT 1 FROM events WHERE person_id = ? LIMIT 1", personId).toArray().length > 0 ||
+      sql.exec("SELECT 1 FROM rollup_daily WHERE person_id = ? LIMIT 1", personId).toArray().length > 0 ||
+      sql.exec("SELECT 1 FROM rollup_quota_daily WHERE person_id = ? LIMIT 1", personId).toArray().length > 0 ||
+      sql.exec("SELECT 1 FROM rollup_tool_daily WHERE person_id = ? LIMIT 1", personId).toArray().length > 0;
     const page = this.personPage(range, personId);
     return {
       ...page,
@@ -3798,6 +3809,15 @@ export class OrgTelemetry extends DurableObject<Env> {
     if (current === null || current > at) await this.ctx.storage.setAlarm(at);
   }
 
+  /** Whether any store-written audit row is still waiting to reach D1. */
+  private hasPendingAudits(): boolean {
+    const kv = this.ctx.storage.kv;
+    return (
+      [...kv.list({ prefix: NIGHTLY_AUDIT_PREFIX, limit: 1 })].length > 0 ||
+      [...kv.list({ prefix: STORE_AUDIT_PREFIX, limit: 1 })].length > 0
+    );
+  }
+
   /**
    * The next alarm: the earliest of the next hour while a budget is active, a
    * new or changed budget's check, the earliest delivery waiting and the
@@ -3815,6 +3835,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     if (nightly !== undefined) due.push(nightly);
     const auditRetry = this.ctx.storage.kv.get<number>(STORE_AUDIT_RETRY_KEY);
     if (auditRetry !== undefined) due.push(auditRetry);
+    else if (this.hasPendingAudits()) due.push(nowMs + STORE_AUDIT_RETRY_MS);
     const retention = this.ctx.storage.kv.get<number>(RETENTION_NEXT_KEY);
     if (retention !== undefined) due.push(retention);
     const sweep = this.ctx.storage.kv.get<ContentSweep>(CONTENT_SWEEP_KEY);
@@ -4028,15 +4049,15 @@ export class OrgTelemetry extends DurableObject<Env> {
       console.log(JSON.stringify({ event: "retention", code: "run_failed" }));
       this.ctx.storage.kv.put(RETENTION_NEXT_KEY, now + RETENTION_RETRY_MS);
     }
-    try {
-      await this.serial(() => this.runPersonDeletions(orgId, now));
-    } catch {
-      console.log(JSON.stringify({ event: "person_delete", code: "run_failed" }));
-    }
+    await this.serial(() => this.runPersonDeletions(orgId, now));
     const sweep = this.ctx.storage.kv.get<ContentSweep>(CONTENT_SWEEP_KEY);
     if (sweep !== undefined && sweep.next_at <= now) await this.serial(() => this.sweepContent(orgId, now));
     await this.sendStoreAudits(now);
-    await this.runBudgets(orgId, now);
+    try {
+      await this.runBudgets(orgId, now);
+    } finally {
+      await this.scheduleJobs(now);
+    }
   }
 
   /**
@@ -4366,9 +4387,9 @@ export class OrgTelemetry extends DurableObject<Env> {
     const kinds = query.kinds === null ? null : JSON.stringify(query.kinds);
     return sql
       .exec<{ n: number }>(
-        "SELECT COUNT(*) AS n FROM events WHERE at >= ? AND at < ? AND (? IS NULL OR kind IN (SELECT value FROM json_each(?)))",
+        "SELECT COUNT(*) AS n FROM events WHERE at >= ? AND at <= ? AND (? IS NULL OR kind IN (SELECT value FROM json_each(?)))",
         `${query.from}T00:00:00.000Z`,
-        `${addDays(query.to, 1)}T00:00:00.000Z`,
+        `${query.to}T23:59:59.999Z`,
         kinds,
         kinds,
       )
@@ -4400,11 +4421,11 @@ export class OrgTelemetry extends DurableObject<Env> {
            model, serving_model, billing_mode, repo, tokens, cost, quota, tool, approval, pr, level,
            text_inline, text_ref
          FROM events
-         WHERE at >= ? AND at < ? AND (? IS NULL OR kind IN (SELECT value FROM json_each(?)))
+         WHERE at >= ? AND at <= ? AND (? IS NULL OR kind IN (SELECT value FROM json_each(?)))
            AND (? IS NULL OR (at, event_id) > (?, ?))
          ORDER BY at, event_id LIMIT ?`,
         `${query.from}T00:00:00.000Z`,
-        `${addDays(query.to, 1)}T00:00:00.000Z`,
+        `${query.to}T23:59:59.999Z`,
         kinds,
         kinds,
         after === null ? null : 1,
@@ -4506,18 +4527,28 @@ export class OrgTelemetry extends DurableObject<Env> {
       const kv = this.ctx.storage.kv;
       const key = `${PERSON_DELETE_PREFIX}${personId}`;
       const under = kv.get<PersonDeleteJob>(key);
+      // An owner's full deletion is already draining: never hand a member its scope, counts or tombstone.
+      if (under !== undefined && scope === "content" && under.scope === "all") {
+        await this.sendStoreAudits(nowMs);
+        await this.scheduleJobs(nowMs);
+        return { events: 0, bodies: 0, rollup_rows: 0, tombstone: null, scope: "content", pending: true };
+      }
       if (under === undefined || (scope === "all" && under.scope === "content")) {
         this.ctx.storage.transactionSync(() => {
+          // Upgrading a pending self-delete audits what the person already removed under their own actor.
+          if (under !== undefined) {
+            kv.put(`${STORE_AUDIT_PREFIX}${under.audit_id}`, personDeletionAuditOf(orgId, under, nowMs));
+          }
           const job: PersonDeleteJob = {
             person_id: personId,
             scope,
             by_self: bySelf,
             actor,
-            audit_id: under?.audit_id ?? `aud_${toHex(crypto.getRandomValues(new Uint8Array(16)))}`,
+            audit_id: `aud_${toHex(crypto.getRandomValues(new Uint8Array(16)))}`,
             tombstone: null,
-            events: under?.events ?? 0,
-            bodies: under?.bodies ?? 0,
-            rollup_rows: under?.rollup_rows ?? 0,
+            events: 0,
+            bodies: 0,
+            rollup_rows: 0,
             next_at: nowMs,
           };
           if (scope === "all") {
@@ -4529,8 +4560,8 @@ export class OrgTelemetry extends DurableObject<Env> {
         });
       }
       const deletion = await this.continuePersonDeletion(orgId, key, nowMs);
-      await this.scheduleJobs(nowMs);
       await this.sendStoreAudits(nowMs);
+      await this.scheduleJobs(nowMs);
       return deletion;
     });
   }
@@ -4570,10 +4601,32 @@ export class OrgTelemetry extends DurableObject<Env> {
     for (const row of sql.exec<{ budget_id: string; channels: string }>("SELECT budget_id, channels FROM budgets").toArray()) {
       const channels = JSON.parse(row.channels) as StoredChannel[];
       if (!channels.some((channel) => channel.kind === "email" && channel.people.includes(personId))) continue;
-      const kept = channels.map((channel) =>
-        channel.kind === "email" ? { ...channel, people: channel.people.filter((id) => id !== personId) } : channel,
-      );
+      const kept: StoredChannel[] = [];
+      const removedIds: string[] = [];
+      for (const channel of channels) {
+        if (channel.kind !== "email") {
+          kept.push(channel);
+          continue;
+        }
+        const people = channel.people.filter((id) => id !== personId);
+        if (people.length > 0) kept.push({ ...channel, people });
+        else removedIds.push(channel.channel_id);
+      }
       sql.exec("UPDATE budgets SET channels = ?, updated_at = ? WHERE budget_id = ?", JSON.stringify(kept), at, row.budget_id);
+      if (removedIds.length > 0) {
+        const dropped = JSON.stringify(removedIds);
+        sql.exec(
+          "UPDATE budget_deliveries SET status = 'dropped' WHERE budget_id = ? AND status = 'pending' AND channel_id IN (SELECT value FROM json_each(?))",
+          row.budget_id,
+          dropped,
+        );
+        sql.exec(
+          `UPDATE budgets SET last_failure_at = NULL, last_failure_channel = NULL, last_failure_error = NULL
+           WHERE budget_id = ? AND last_failure_channel IN (SELECT value FROM json_each(?))`,
+          row.budget_id,
+          dropped,
+        );
+      }
     }
     const lastRun = kv.get<RunReport>(DECISIONS_LAST_RUN_KEY);
     if (lastRun && [...lastRun.proposed, ...lastRun.skipped].some((item) => item.person_id === personId)) {
@@ -4648,9 +4701,17 @@ export class OrgTelemetry extends DurableObject<Env> {
 
   /** Deletions the alarm goes on with: every one whose time has come. Run in `serial`. */
   private async runPersonDeletions(orgId: string, nowMs: number): Promise<void> {
+    const kv = this.ctx.storage.kv;
     // Read whole first: a finished job deletes its own key.
-    for (const [key, job] of Array.from(this.ctx.storage.kv.list<PersonDeleteJob>({ prefix: PERSON_DELETE_PREFIX }))) {
-      if (job.next_at <= nowMs) await this.continuePersonDeletion(orgId, key, nowMs);
+    for (const [key, job] of Array.from(kv.list<PersonDeleteJob>({ prefix: PERSON_DELETE_PREFIX }))) {
+      if (job.next_at > nowMs) continue;
+      try {
+        await this.continuePersonDeletion(orgId, key, nowMs);
+      } catch {
+        console.log(JSON.stringify({ event: "person_delete", code: "run_failed" }));
+        const current = kv.get<PersonDeleteJob>(key);
+        if (current !== undefined) kv.put(key, { ...current, next_at: nowMs + RETENTION_RETRY_MS });
+      }
     }
   }
 
@@ -4675,9 +4736,15 @@ export class OrgTelemetry extends DurableObject<Env> {
       kv.delete(DATA_KEY);
       const count = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM events").one().n;
       for (const table of TELEMETRY_TABLES) sql.exec(`DELETE FROM ${table}`);
+      const running = kv.get<RetentionRun>(RETENTION_RUN_KEY);
+      if (running && running.events > 0) {
+        kv.put(`${STORE_AUDIT_PREFIX}retention_${running.due}`, retentionAuditOf(orgId, running, nowMs));
+      }
       kv.delete(RETENTION_RUN_KEY);
       kv.delete(RETENTION_NEXT_KEY);
       kv.delete(DECISIONS_LAST_RUN_KEY);
+      kv.delete(PROMPTS_BACKFILL_AFTER);
+      kv.put(PROMPTS_INDEXED, 1);
       kv.delete(FTS_IDS_AFTER);
       kv.put(FTS_IDS_DONE, 1);
       // A deletion under way is done: nothing of the person is left.
@@ -4699,8 +4766,8 @@ export class OrgTelemetry extends DurableObject<Env> {
     });
     this.dataKey = null;
     const bodies = await this.sweepContent(orgId, nowMs);
-    await this.scheduleJobs(nowMs);
     await this.sendStoreAudits(nowMs);
+    await this.scheduleJobs(nowMs);
     return { events, bodies };
   }
 
@@ -4789,15 +4856,34 @@ export class OrgTelemetry extends DurableObject<Env> {
     }
   }
 
+  /** Whether the store holds any telemetry rows or content key that retention or org-deletion erase covers. */
+  private hasTelemetryData(): boolean {
+    if (this.ctx.storage.kv.get<WrappedKey>(DATA_KEY) !== undefined) return true;
+    const sql = this.ctx.storage.sql;
+    for (const table of [
+      "events",
+      "rollup_daily",
+      "rollup_account_daily",
+      "rollup_quota_daily",
+      "rollup_tool_daily",
+      "sessions",
+      "quota_latest",
+      "quota_account_latest",
+    ] as const) {
+      if (sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length > 0) return true;
+    }
+    return false;
+  }
+
   /**
-   * A store holding events and no retention run sets one, at the next 03:00
+   * A store holding telemetry and no retention run sets one, at the next 03:00
    * UTC: a store from before #1436 when it starts or the hourly cron wakes
    * it, a new one with its first events.
    */
   private async ensureRetention(nowMs: number): Promise<void> {
     const kv = this.ctx.storage.kv;
     if (kv.get<number>(RETENTION_NEXT_KEY) !== undefined) return;
-    if (this.ctx.storage.sql.exec("SELECT 1 FROM events LIMIT 1").toArray().length === 0) return;
+    if (!this.hasTelemetryData()) return;
     kv.put(RETENTION_NEXT_KEY, nextRetentionAt(nowMs));
     await this.scheduleJobs(nowMs);
   }
@@ -4838,25 +4924,34 @@ export class OrgTelemetry extends DurableObject<Env> {
     const due = kv.get<number>(RETENTION_NEXT_KEY);
     if (due === undefined || due > nowMs) return { events: 0, bodies: 0, done: true };
     if (this.env.TELEMETRY_RETENTION !== "on") {
-      kv.delete(RETENTION_RUN_KEY);
-      kv.put(RETENTION_NEXT_KEY, nextRetentionAt(nowMs));
+      this.ctx.storage.transactionSync(() => {
+        const running = kv.get<RetentionRun>(RETENTION_RUN_KEY);
+        if (running && running.events > 0) {
+          kv.put(`${STORE_AUDIT_PREFIX}retention_${running.due}`, retentionAuditOf(orgId, running, nowMs));
+        }
+        kv.delete(RETENTION_RUN_KEY);
+        kv.put(RETENTION_NEXT_KEY, nextRetentionAt(nowMs));
+      });
       await this.scheduleJobs(nowMs);
       return { events: 0, bodies: 0, done: true };
     }
     let begun = kv.get<RetentionRun>(RETENTION_RUN_KEY);
+    const days = await this.retentionDays(orgId);
+    if (days === "deleted") {
+      const erased = await this.eraseNow(orgId, { organization_deleted: true }, nowMs);
+      return { ...erased, done: true };
+    }
+    if (days === null) {
+      console.log(JSON.stringify({ event: "retention", code: "policy_unavailable" }));
+      kv.put(RETENTION_NEXT_KEY, begun ? nowMs + RETENTION_RETRY_MS : nextRetentionAt(nowMs));
+      await this.scheduleJobs(nowMs);
+      return { events: 0, bodies: 0, done: begun === undefined };
+    }
     if (begun === undefined) {
-      const days = await this.retentionDays(orgId);
-      if (days === "deleted") {
-        const erased = await this.eraseNow(orgId, { organization_deleted: true }, nowMs);
-        return { ...erased, done: true };
-      }
-      if (days === null) {
-        console.log(JSON.stringify({ event: "retention", code: "policy_unavailable" }));
-        kv.put(RETENTION_NEXT_KEY, nextRetentionAt(nowMs));
-        await this.scheduleJobs(nowMs);
-        return { events: 0, bodies: 0, done: true };
-      }
       begun = { due, retention_days: days, cutoff: retentionCutoff(nowMs, days), events: 0, bodies: 0 };
+      kv.put(RETENTION_RUN_KEY, begun);
+    } else if (days !== begun.retention_days) {
+      begun = { ...begun, retention_days: days, cutoff: retentionCutoff(begun.due, days) };
       kv.put(RETENTION_RUN_KEY, begun);
     }
     const first: RetentionRun = begun;
