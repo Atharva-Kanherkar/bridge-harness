@@ -403,9 +403,19 @@ function useMathReady(): boolean {
   return ready;
 }
 
+/** Inline math's place while KaTeX loads: a bar about as wide as the formula, its source kept for screen readers. */
+function MathPending({ tex }: { tex: string }) {
+  const width = tex.length <= 6 ? "w-8" : tex.length <= 16 ? "w-16" : tex.length <= 32 ? "w-28" : "w-40";
+  return <span data-math-pending="">
+    <Skeleton className={`inline-block h-[0.9em] ${width} align-middle`} />
+    <span className="sr-only">{tex}</span>
+  </span>;
+}
+
 function InlineMath({ tex }: { tex: string }) {
   const ready = useMathReady();
   const html = useMemo(() => ready ? renderMathToHtml(tex, false) : null, [ready, tex]);
+  if (!ready) return <MathPending tex={tex} />;
   if (html == null) return <code>{tex}</code>;
   return <span dangerouslySetInnerHTML={{ __html: html }} />;
 }
@@ -449,9 +459,9 @@ export function CopyButton({ text, floating = false, className }: { text: string
 function MathBlock({ tex }: { tex: string }) {
   const ready = useMathReady();
   const html = useMemo(() => ready ? renderMathToHtml(tex, true) : null, [ready, tex]);
-  // Not loaded yet is not a parse error: show the source plainly meanwhile.
+  // Not loaded yet is not a parse error: hold the formula's place until KaTeX arrives.
   // oxlint-disable-next-line shadcn/no-arbitrary-values -- prose spacing in em, like the rendered block it stands in for
-  if (!ready) return <pre className="my-[0.6em] overflow-x-auto px-[0.85em] py-[0.6em] text-muted-foreground"><code>{tex}</code></pre>;
+  if (!ready) return <SkeletonRegion label="Rendering math" className="my-[0.9em] flex justify-center"><Skeleton className="h-10 w-2/3" /></SkeletonRegion>;
   if (html == null) {
     return <pre className="my-[0.6em] overflow-x-auto rounded-panel border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive"><code>{tex}</code></pre>;
   }
