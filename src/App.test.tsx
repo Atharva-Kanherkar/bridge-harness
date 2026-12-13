@@ -1242,6 +1242,26 @@ describe("the dock in the session view", () => {
     expect(container.querySelector('button[aria-label="Toggle dock"]')).toBeNull();
   });
 
+  it("opens every app full screen without the chat sidebar, with Home back to chats", async () => {
+    await mountApp();
+    const sidebarHidden = () => container.querySelector('nav[aria-label="Main navigation"]')?.closest(".hidden") != null;
+    const home = () => appTitleBar()?.querySelector<HTMLButtonElement>('button[aria-label="Back to chats"]') ?? null;
+    expect(sidebarHidden()).toBe(false);
+    expect(home()).toBeNull();
+    for (const app of ["Terminals", "Usage", "Mission Control"]) {
+      await click(container.querySelector<HTMLButtonElement>('nav[aria-label="Main navigation"] button[aria-label^="Apps"]')!);
+      await click(launcherOption(app)!);
+      await settle(2);
+      expect(sidebarHidden(), app).toBe(true);
+      // No drawer to open either: Home is the way out at every width.
+      expect(appTitleBar()?.querySelector('button[aria-label="Open navigation"]'), app).toBeNull();
+      expect(home(), app).not.toBeNull();
+      await click(home()!);
+      await settle(2);
+      expect(sidebarHidden(), `${app} home`).toBe(false);
+    }
+  });
+
   it("gives Settings the sidebar's place and returns from its Back row", async () => {
     await mountApp();
     await click(container.querySelector<HTMLButtonElement>('button[aria-label^="Open settings"]')!);
