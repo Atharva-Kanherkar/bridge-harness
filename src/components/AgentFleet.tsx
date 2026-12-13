@@ -1,21 +1,25 @@
 import { useState } from "react";
-import { FolderGit2, GitBranch, History } from "lucide-react";
+import { FolderGit2, GitBranch, PanelLeft } from "lucide-react";
 import type { Workspace } from "../types";
 import { TerminalWorkspace } from "./TerminalWorkspace";
 import { TerminalHistoryRail } from "./TerminalHistoryRail";
 import { useResetOnChange } from "../useResetOnChange";
+import { chordLabel } from "../keymap";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select";
+import { Tip } from "@/components/ui/tooltip";
 
 const SELECTION_KEY = "bridge.agent-fleet.workspace";
 const HISTORY_KEY = "bridge.agent-fleet.history";
 /** A terminal another surface asked to show; a new nonce asks again. */
 export type FleetFocus = { workspaceId: string; terminalId: string; nonce: number };
 
-export function AgentFleet({ workspaces, initialWorkspaceId, focus, chatTitle, onOpenChat, onOpenProjects, onError }: {
+export function AgentFleet({ workspaces, initialWorkspaceId, focus, historyToggleRequest, chatTitle, onOpenChat, onOpenProjects, onError }: {
   workspaces: Workspace[];
   initialWorkspaceId?: string | null;
   focus?: FleetFocus | null;
+  /** ⌘B: each new value shows or hides the history rail. */
+  historyToggleRequest?: number;
   chatTitle?: (chatId: string) => string | undefined;
   onOpenChat?: (chatId: string) => void;
   onOpenProjects: () => void;
@@ -32,15 +36,19 @@ export function AgentFleet({ workspaces, initialWorkspaceId, focus, chatTitle, o
   // Showing a terminal means showing its workspace first.
   useResetOnChange([focus?.nonce], () => { if (focus) show(focus.workspaceId, focus.terminalId); });
   const [historyShown, setHistoryShown] = useState(() => localStorage.getItem(HISTORY_KEY) !== "hidden");
-  const toggleHistory = () => setHistoryShown(shown => { localStorage.setItem(HISTORY_KEY, shown ? "hidden" : "shown"); return !shown; });
+  const showHistory = (shown: boolean) => { localStorage.setItem(HISTORY_KEY, shown ? "shown" : "hidden"); setHistoryShown(shown); };
+  useResetOnChange([historyToggleRequest], () => { if (historyToggleRequest) showHistory(!historyShown); });
   const available = workspaces;
   const workspace = available.find(w => w.id === selected) ?? available.find(w => w.id === initialWorkspaceId) ?? available[0];
   return <main className="flex min-h-0 flex-1 overflow-hidden bg-background" aria-label="Agent Fleet">
     {historyShown && workspace && <TerminalHistoryRail workspaces={available} currentWorkspaceId={workspace.id} chatTitle={chatTitle}
+      onHide={() => showHistory(false)}
       onOpen={record => { localStorage.setItem(SELECTION_KEY, record.workspaceId); show(record.workspaceId, record.terminalId); }} />}
     <div className="flex min-w-0 flex-1 flex-col">
     <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border px-4 py-3">
-      <Button variant="quiet" size="icon-xs" aria-label="Agent history" aria-pressed={historyShown} tooltip={historyShown ? "Hide agent history" : "Show agent history"} onClick={toggleHistory}><History /></Button>
+      <Tip label={historyShown ? "Hide agent history" : "Show agent history"} shortcut={chordLabel("toggle-sidebar")}>
+        <Button variant="quiet" size="icon-xs" aria-label="Agent history" aria-pressed={historyShown} onClick={() => showHistory(!historyShown)}><PanelLeft /></Button>
+      </Tip>
       <FolderGit2 size={15} className="text-muted-foreground" aria-hidden="true" />
       <SelectField
         label="Agent Fleet workspace"
