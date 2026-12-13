@@ -42,8 +42,8 @@ Terms:
     neutral|good|watch}`.
   - `risks` has 0 to 5 items of `{title ≤ 48, detail ≤ 240}`.
   - `recommendations` has 0 to 4 items of `{title ≤ 60, why ≤ 240, action ≤
-    240, target ≤ 60}`, where `target` is a team name, a label, `org` or
-    `person`.
+    240, target ≤ 60}`, where `target` is `org` or text that appears in
+    the digest (a team name or a label).
   - Strings are trimmed. Unknown keys are refused.
 - **V5.** The device and the cloud give the same verdict on every case in
   `testing/fixtures/org-insights/validator-cases.json`. Each case is
