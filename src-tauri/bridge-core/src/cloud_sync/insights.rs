@@ -42,6 +42,13 @@ fn call_message(error: CallError) -> String {
 /// Run `body` on a session of the signed-in person. `Err` is why there is no
 /// session: Bridge Cloud not set up, or nobody signed in.
 pub(crate) fn with_cloud<T>(core: &Arc<BridgeCore>, body: impl FnOnce(&mut InsightCloud<'_>) -> T) -> Result<T, String> {
+    // Tests point the core at a fake cloud, as the membership check does.
+    #[cfg(test)]
+    if let Some(access) = core.sync.access() {
+        let config = access.config.ok_or_else(|| NOT_SET_UP.to_owned())?;
+        let session = Session::open(core, &config, access.auth.as_ref()).map_err(pass_message)?;
+        return Ok(body(&mut InsightCloud { session }));
+    }
     let config = Config::resolve().ok_or_else(|| NOT_SET_UP.to_owned())?;
     let auth = AccountAuth(core.clone());
     let session = Session::open(core, &config, &auth).map_err(pass_message)?;

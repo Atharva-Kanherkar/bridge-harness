@@ -90,6 +90,19 @@ pub struct State {
     /// How many times each person's personal owner was deleted. The next
     /// `/v1/me` gives them a fresh owner with a new id, as the cloud does.
     deleted_owners: HashMap<String, u32>,
+    /// Org owners in which every person is an org admin, not a member.
+    pub org_admin_owners: HashSet<String>,
+    /// Org insights (#1437): the digest every context carries, as
+    /// `(digest, labels)`; none answers 404.
+    pub insight_digest: Option<(String, Vec<String>)>,
+    /// The org's decision-settings time zone; none answers 404.
+    pub decision_time_zone: Option<String>,
+    /// Slack channels an org-scope insight is delivered to.
+    pub insight_slack_channels: usize,
+    /// Every posted insight body, in order.
+    pub insights: Vec<Value>,
+    /// Every Slack message the digest sent.
+    pub slack: Vec<String>,
 }
 
 impl State {
@@ -341,7 +354,8 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
                 json!({
                     "person": { "id": person, "managed_org_id": state.managed_org },
                     "owners": state.org_owners.iter()
-                        .map(|org| json!({ "id": org, "kind": "org", "name": "Org", "org_id": "org_1", "role": "member",
+                        .map(|org| json!({ "id": org, "kind": "org", "name": "Org", "org_id": "org_1",
+                            "role": if state.org_admin_owners.contains(org) { "org_admin" } else { "member" },
                             "workos_organization_id": "org_workos_1", "policy": state.org_policy,
                             "telemetry": state.org_telemetry }))
                         .chain(state.team_owners.iter()
@@ -352,6 +366,32 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
                     "devices": devices,
                 }),
             )
+        }
+        ("GET", "/v1/organizations/org_1/decisions/settings") => match &state.decision_time_zone {
+            Some(zone) => (200, json!({ "settings": { "time_zone": zone } })),
+            None => (404, json!({ "error": "not_found" })),
+        },
+        ("GET", "/v1/organizations/org_1/telemetry/insights_context") => match &state.insight_digest {
+            Some((digest, labels)) => {
+                let id = format!("ictx_{}", state.insights.len() + 1);
+                (200, json!({ "context_id": id, "scope": "org", "level": 1, "digest": digest, "labels": labels,
+                    "period": { "from": "2026-12-07", "to": "2026-12-13" }, "previous": { "from": "2026-11-30", "to": "2026-12-06" } }))
+            }
+            None => (404, json!({ "error": "not_found" })),
+        },
+        ("POST", "/v1/organizations/org_1/insights") => {
+            let headline = call.body.pointer("/report/headline").and_then(Value::as_str).unwrap_or_default().to_owned();
+            state.insights.push(call.body.clone());
+            for _ in 0..state.insight_slack_channels {
+                state.slack.push(format!("Bridge digest: {headline}"));
+            }
+            let insight = json!({
+                "insight_id": format!("ins_{}", state.insights.len()), "scope": "org", "scope_name": "Org",
+                "period": { "from": "2026-12-07", "to": "2026-12-13" },
+                "harness": call.body["harness"], "model": call.body["model"], "report": call.body["report"],
+                "names": {}, "created_by": { "person_id": person, "name": null }, "created_at": "2026-12-14T09:00:00.000Z",
+            });
+            (201, json!({ "insight": insight, "delivering": state.insight_slack_channels }))
         }
         ("POST", "/v1/devices") => {
             if call.body["id"].as_str() != Some(device_id.as_str()) {

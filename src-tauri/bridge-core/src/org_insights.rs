@@ -567,6 +567,39 @@ impl Backend for StepBackend<'_> {
     }
 }
 
+/// [`run_for_step`] against the real cloud with `script` answering each turn
+/// in place of the harness. Tests only.
+#[cfg(test)]
+pub(crate) fn run_for_step_with(
+    core: &Arc<BridgeCore>,
+    step: &wire::WorkflowStep,
+    org_id: &str,
+    scope: &wire::OrgInsightScope,
+    script: &mut dyn FnMut(&str) -> Result<String, String>,
+) -> wire::UsageRunOrgInsightResult {
+    struct Scripted<'a> {
+        inner: CoreBackend<'a>,
+        step: &'a wire::WorkflowStep,
+        script: &'a mut dyn FnMut(&str) -> Result<String, String>,
+    }
+    impl Backend for Scripted<'_> {
+        fn context(&mut self, params: &wire::RunOrgInsightParams) -> Result<Context, String> {
+            self.inner.context(params)
+        }
+        fn harness(&mut self) -> Result<(String, String, Option<String>), String> {
+            Ok((self.step.harness.as_str().to_owned(), self.step.model.clone(), self.step.effort.clone()))
+        }
+        fn turn(&mut self, _: &str, _: &str, _: Option<&str>, _: &str, task: &str) -> Result<String, String> {
+            (self.script)(task)
+        }
+        fn post(&mut self, org_id: &str, body: &Value) -> Result<wire::OrgInsight, String> {
+            self.inner.post(org_id, body)
+        }
+    }
+    let params = wire::RunOrgInsightParams { org_id: org_id.to_owned(), scope: scope.clone(), from: None, to: None };
+    run_with(&mut Scripted { inner: CoreBackend { core }, step, script }, &params)
+}
+
 /// `usage/list_org_insights`: the first page of reports the person may read.
 pub fn list(core: &Arc<BridgeCore>, params: &wire::ListOrgInsightsParams) -> Result<wire::UsageListOrgInsightsResult, BridgeError> {
     let org = org_segment(&params.org_id)?;

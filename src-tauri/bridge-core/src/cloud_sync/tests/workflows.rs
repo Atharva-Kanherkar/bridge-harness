@@ -1170,6 +1170,93 @@ fn taking_write_away_drops_grants_and_the_other_mac_applies_the_edit() {
     assert!(b.error("ana").is_none());
 }
 
+/// The weekly org digest's action, with the harness's answer scripted and
+/// everything else real: the context from the cloud, the check, the post.
+struct ScriptedDigest {
+    answer: String,
+}
+
+impl crate::workflow_run::StepActions for ScriptedDigest {
+    fn run(&self, core: &Arc<BridgeCore>, step: &wire::WorkflowStep, action: &wire::WorkflowStepAction, _session: &str) -> wire::UsageRunOrgInsightResult {
+        let wire::WorkflowStepAction::OrgInsight { org_id, scope } = action;
+        crate::org_insights::run_for_step_with(core, step, org_id, scope, &mut |_task| Ok(self.answer.clone()))
+    }
+}
+
+/// Issue acceptance 4: an org admin's Weekly org digest, from the template,
+/// fires once at Monday 09:00 in the org's time zone on a fake clock, and
+/// produces one stored insight and one Slack message against the fake server.
+#[test]
+fn the_weekly_digest_stores_one_insight_and_sends_one_slack_message() {
+    let cloud = cloud_with(&[("ana", "tok_a")]);
+    {
+        let mut state = cloud.state.lock().unwrap();
+        state.org_owners = vec!["own_org_1".into()];
+        state.org_admin_owners.insert("own_org_1".into());
+        state.decision_time_zone = Some("Europe/Berlin".into());
+        state.insight_slack_channels = 1;
+        state.insight_digest = Some((
+            "Scope: the organization, Org.\nTotals:\n- Sessions: 120 (previous period 80, up 50%)\nPeople, most tokens first:\n- Person 1 (active): 30 sessions".into(),
+            vec!["Person 1".into()],
+        ));
+    }
+    let mac = Mac::new("ana", "tok_a");
+    mac.sync(&cloud);
+    mac.confirm_with(&cloud, Arc::new(FakeAuth::with("tok_a")));
+
+    // The template, as an org admin is offered it.
+    let orgs = crate::org_insights::digest_orgs(&mac.core);
+    assert_eq!(orgs.len(), 1, "{orgs:?}");
+    assert_eq!((orgs[0].org_id.as_str(), orgs[0].timezone.as_deref()), ("org_1", Some("Europe/Berlin")), "the org id and its decision-settings time zone");
+    let context = crate::workflow_draft::DraftContext { servers: vec![], timezone: "Asia/Tokyo".into(), harness: "claude".into(), model: "haiku".into() };
+    let writer = ("claude".to_owned(), "haiku".to_owned(), None);
+    let template = crate::workflow_templates::templates(&context, &orgs, Some(&writer))
+        .into_iter()
+        .find(|template| template.id == crate::workflow_templates::ORG_DIGEST_ID)
+        .expect("offered to an org admin");
+    let validation = workflows::ValidationContext {
+        adapters: vec![workflows::AdapterFacts { id: "claude".into(), models: vec![] }],
+        org_admin: workflows::org_admin_of(&mac.db(), "ana").unwrap(),
+        ..Default::default()
+    };
+    assert_eq!(workflows::validate(&template.definition, &validation), Ok(()));
+    let saved = mac.save(None, &template.definition);
+    let id = saved.workflow.id.clone();
+    mac.approve(&id, &saved.workflow.revision_id);
+    let workflow = mac.set_enabled(&id, true);
+
+    // The fake clock: just past the next slot, which is a Monday at 09:00 in Berlin.
+    let next = workflow_trigger::next_run_at(&mac.db(), &workflow, Utc::now()).unwrap().expect("scheduled");
+    let slot = chrono::DateTime::parse_from_rfc3339(&next).unwrap().with_timezone(&Utc);
+    let berlin = slot.with_timezone(&chrono_tz::Europe::Berlin);
+    assert_eq!((berlin.format("%a %H:%M").to_string()), "Mon 09:00");
+    let mut claimed = workflow_trigger::tick(&mac.core, slot + Duration::minutes(1)).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert!(workflow_trigger::tick(&mac.core, slot + Duration::minutes(2)).unwrap().is_empty(), "one run per slot");
+    let mut run = claimed.remove(0);
+    run.quota_verdict = Some(crate::workflow_run::QuotaVerdict::Proceed { unknown: false });
+    let run_id = run.run.id.clone();
+
+    let report = json!({
+        "headline": "Sessions were up 50%",
+        "summary": "Person 1 was the most active, with 30 sessions.",
+        "highlights": [{ "title": "Busier week", "detail": "Sessions were up 50% on the period before.", "tone": "neutral" }],
+        "risks": [],
+        "recommendations": [],
+    });
+    let actions = ScriptedDigest { answer: format!("```json\n{report}\n```") };
+    crate::workflow_run::run_claimed_with(&mac.core, run, &actions).unwrap();
+
+    let state = cloud.state.lock().unwrap();
+    assert_eq!(state.insights.len(), 1, "one stored insight");
+    assert_eq!(state.insights[0]["context_id"], "ictx_1");
+    assert_eq!(state.insights[0]["report"]["headline"], "Sessions were up 50%");
+    assert_eq!(state.slack, ["Bridge digest: Sessions were up 50%"], "one Slack message");
+    drop(state);
+    let settled = workflow_trigger::require_run(&mac.db(), &run_id).unwrap();
+    assert_eq!((settled.status, settled.summary.as_deref()), (wire::WorkflowRunStatus::Succeeded, Some("Sessions were up 50%")));
+}
+
 /// W4: a weekly org digest reaches the person's other Mac intact, and an
 /// older build, which ignores the unknown `action` field, refuses that one
 /// record (its step has no instructions) instead of running it as an agent.

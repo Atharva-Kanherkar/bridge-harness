@@ -770,6 +770,17 @@ fn turn_outcome(
 }
 
 fn run(core: &Arc<BridgeCore>, claimed: ClaimedRun) -> Result<(), BridgeError> {
+    run_with_actions(core, claimed, &CoreActions)
+}
+
+/// A claimed run, end to end, with `actions` running its action steps.
+/// Tests script the actions; everything else is the runner's own.
+#[cfg(test)]
+pub(crate) fn run_claimed_with(core: &Arc<BridgeCore>, claimed: ClaimedRun, actions: &dyn StepActions) -> Result<(), BridgeError> {
+    run_with_actions(core, claimed, actions)
+}
+
+fn run_with_actions(core: &Arc<BridgeCore>, claimed: ClaimedRun, actions: &dyn StepActions) -> Result<(), BridgeError> {
     let ClaimedRun { run, lease_owner, quota_verdict: quota } = claimed;
     let definition = revision_definition(&core.db.lock().unwrap(), &run.revision_id)?;
     if definition.steps.is_empty() {
@@ -828,7 +839,7 @@ fn run(core: &Arc<BridgeCore>, claimed: ClaimedRun) -> Result<(), BridgeError> {
     let mut events = workflow_trigger::run_events(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &run.id)?;
     // `gh` runs with the store unlocked.
     crate::workflow_events::enrich_github(&mut events, &crate::workflow_events::SystemGh);
-    let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), actions: &CoreActions };
+    let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), actions };
     for index in 0..definition.steps.len() {
         match run_step(core, &run, &lease_owner, &events, &mut steps, index, quota_unknown)? {
             StepFlow::Next => {}
@@ -851,7 +862,7 @@ struct Steps<'a> {
 
 /// What an action step does (W1). The core writes the org insight; tests
 /// script it.
-trait StepActions {
+pub(crate) trait StepActions {
     /// Run `action` for `step`, recording its hidden turns' usage on
     /// `session_id`, the step's own session.
     fn run(&self, core: &Arc<BridgeCore>, step: &wire::WorkflowStep, action: &wire::WorkflowStepAction, session_id: &str) -> wire::UsageRunOrgInsightResult;
