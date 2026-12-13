@@ -2,7 +2,7 @@
 // one artifact per page, versions that hash their words, and a link that
 // moves the way Bridge Cloud moves it. Nothing leaves the browser.
 import type { Artifact, ArtifactGrant, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, CopySharedPageResult, DecideArtifactAccessRequestParams, OpenArtifactLinkResult, PublishArtifactParams, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./protocol/generated/protocol";
-import { mockCreatePage, mockDeleteNote, mockMarkShared, mockReadPage } from "./notesMock";
+import { mockCreatePage, mockDeleteNote, mockMarkShared, mockReadPage, mockStoreAsset } from "./notesMock";
 import { parseArtifactLink } from "./artifactLinks";
 
 interface Stored { artifact: Artifact; versions: ArtifactVersion[]; words: Map<string, string> }
@@ -312,6 +312,11 @@ export function mockSyncSharedPage(artifactId: string): SharedPage {
   }
   const page = mockCreatePage({ title: fixture.artifact.title, content: fixture.markdown });
   mockMarkShared(page.id);
+  // The pull brings the page's images down with it.
+  for (const image of fixture.images) {
+    const path = new RegExp(`assets/${image.shortHash}\\.[a-z]+`).exec(fixture.markdown)?.[0];
+    if (path) mockStoreAsset(path, image.mime, image.data);
+  }
   const made: SharedPage = { artifactId, pageId: page.id, role, mirrored: true, orgOwned: fixture.artifact.orgId !== null, pinned: false, state: "live", lastSyncedAt: now };
   mirrors.set(artifactId, made);
   return { ...made };

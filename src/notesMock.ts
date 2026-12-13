@@ -686,6 +686,11 @@ export function mockFinishAsset(params: { uploadId: string; mime: string }): Not
   return { path, mime: params.mime, size: Math.floor((data.replace(/=+$/, "").length * 3) / 4) };
 }
 
+/** An image a sync brought down (A5b): stored under the path its Markdown names. */
+export function mockStoreAsset(path: string, mime: string, data: string): void {
+  assets.set(path, { path, mime, data });
+}
+
 export function mockReadAsset(path: string): NoteAssetData {
   const asset = assets.get(path);
   if (!asset) throw new Error(`no asset at ${path}`);
