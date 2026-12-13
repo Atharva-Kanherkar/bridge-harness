@@ -4,7 +4,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
-import type { Api, TelemetryExportQuery } from "../api";
+import { pendingClass } from "@/components/ui/skeleton";
+import { ApiError, telemetryExportName, type Api, type TelemetryExportQuery } from "../api";
 import type { OrgView } from "../Console";
 import { saveFile } from "../download";
 import { ConfirmDialog, Notice } from "../ui";
@@ -17,6 +18,17 @@ const DATA_OPTIONS: { value: TelemetryExportQuery["data"]; label: string }[] = [
   { value: "events", label: "Events (JSON lines)" },
   { value: "rollups", label: "Daily totals (CSV)" },
 ];
+
+/** The browser's save dialog that writes a file as it arrives (Chromium); absent elsewhere. */
+type SaveFilePicker = (options: { suggestedName: string }) => Promise<{ name: string; createWritable(): Promise<WritableStream<Uint8Array>> }>;
+
+/** Words for an export the API refused as too large, or null for any other failure. */
+export function exportTooLarge(failure: unknown): string | null {
+  if (!(failure instanceof ApiError) || failure.status !== 400) return null;
+  const found = /more than (\d+) (events|rows)/.exec(failure.detail ?? "");
+  if (!found) return null;
+  return `This range holds more than ${formatCount(Number(found[1]))} ${found[2]}. Choose fewer days${found[2] === "events" ? ", fewer kinds or no text" : ""}.`;
+}
 
 /** Why the range cannot be exported, or null when it can. */
 export function exportRangeProblem(from: string, to: string): string | null {
@@ -44,15 +56,31 @@ export function TelemetryData({ api, org }: { api: Api; org: OrgView }) {
 
   const download = async () => {
     if (problem || exporting) return;
+    const query: TelemetryExportQuery = { data, from, to, text: data === "events" && text };
+    const picker = (window as { showSaveFilePicker?: SaveFilePicker }).showSaveFilePicker;
     setExporting(true);
     setError(null);
     setNotice(null);
     try {
-      const { blob, filename } = await api.exportTelemetry(org.id, { data, from, to, text: data === "events" && text });
-      saveFile(blob, filename);
-      setNotice(`Exported ${filename}. The export is in the audit log.`);
+      if (picker) {
+        // Written to disk as it arrives, so a large export never sits in memory.
+        let file: Awaited<ReturnType<SaveFilePicker>>;
+        try {
+          file = await picker.call(window, { suggestedName: telemetryExportName(query) });
+        } catch (failure) {
+          if (failure instanceof DOMException && failure.name === "AbortError") return;
+          throw failure;
+        }
+        const { body } = await api.exportTelemetryStream(org.id, query);
+        await body.pipeTo(await file.createWritable());
+        setNotice(`Exported ${file.name}. The export is in the audit log.`);
+      } else {
+        const { blob, filename } = await api.exportTelemetry(org.id, query);
+        saveFile(blob, filename);
+        setNotice(`Exported ${filename}. The export is in the audit log.`);
+      }
     } catch (failure) {
-      setError(failure);
+      setError(exportTooLarge(failure) ?? failure);
     } finally {
       setExporting(false);
     }
@@ -91,7 +119,8 @@ export function TelemetryData({ api, org }: { api: Api; org: OrgView }) {
           <div>
             <h3 className="text-ui font-medium">Export agent data</h3>
             <p className="mt-1 text-meta text-muted-foreground">
-              Events, oldest first, or the daily totals per person, harness, model and repository. Up to {EXPORT_MAX_DAYS} days at a time.
+              Events, oldest first, or the daily totals per person, harness, model and repository. Up to {EXPORT_MAX_DAYS} days at a time. Text
+              comes only for what the current capture level records.
             </p>
           </div>
           <div className="flex flex-wrap items-end gap-3">
@@ -130,8 +159,13 @@ export function TelemetryData({ api, org }: { api: Api; org: OrgView }) {
                 Include prompts, replies and tool output
               </label>
             ) : null}
-            <Button disabled={problem !== null || exporting} onClick={() => void download()}>
-              {exporting ? "Exporting…" : "Export"}
+            <Button
+              disabled={problem !== null || exporting}
+              aria-busy={exporting || undefined}
+              className={pendingClass(exporting) || undefined}
+              onClick={() => void download()}
+            >
+              Export
             </Button>
           </div>
           {problem ? (

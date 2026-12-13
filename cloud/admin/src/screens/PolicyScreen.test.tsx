@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Policy } from "../api";
+import { ApiError, type Policy } from "../api";
 import type { OrgView } from "../Console";
 import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, render, type } from "../test/harness";
 import { TELEMETRY_LEVELS } from "../telemetry";
 import { changeSentences, PolicyScreen, policyChanges } from "./PolicyScreen";
-import { EXPORT_MAX_DAYS, exportRangeProblem } from "./TelemetryData";
+import { EXPORT_MAX_DAYS, exportRangeProblem, exportTooLarge } from "./TelemetryData";
 
 const OPEN: Policy = {
   version: 1,
@@ -216,6 +216,21 @@ describe("agent telemetry", () => {
     expect(byText<HTMLButtonElement>("Review changes").disabled).toBe(false);
   });
 
+  it("leaves shortening retention and the self-delete toggle to org owners", async () => {
+    await render(<PolicyScreen api={apiFor(cloudWith(OPEN))} org={{ ...ORG, role: "org_admin" }} selfId="p_self" reload={noReload} />);
+    const toggle = document.querySelector<HTMLButtonElement>('[aria-label="People can delete their own agent data"]')!;
+    expect(toggle.disabled).toBe(true);
+    expect(document.body.textContent).toContain("Only org owners can change this.");
+    const days = document.querySelector<HTMLInputElement>('[aria-label="Days to keep recorded data"]')!;
+    const kept = Number(days.value);
+    await type(days, String(kept - 1));
+    expect(byText<HTMLButtonElement>("Review changes").disabled).toBe(true);
+    expect(document.querySelector("#telemetry-retention-hint")?.textContent).toBe("Only org owners can keep recorded data for fewer days. You can keep it longer.");
+    await type(days, String(kept + 1));
+    expect(byText<HTMLButtonElement>("Review changes").disabled).toBe(false);
+    expect(document.querySelector("#telemetry-retention-hint")).toBeNull();
+  });
+
   it("says what each published-pages change means", () => {
     expect(
       changeSentences({
@@ -286,7 +301,7 @@ describe("agent data", () => {
 
   it("saves the self-delete toggle with its line in the confirm dialog", async () => {
     expect(changeSentences({ telemetry_self_delete: true })).toEqual([
-      "Each person can delete their own recorded agent work from My usage. Their seats and plan decisions stay.",
+      "Each person can delete their own recorded events, prompts and transcripts from My usage. Their daily spend totals, seats and plan decisions stay.",
     ]);
     expect(changeSentences({ telemetry_self_delete: false })).toEqual(["Only org owners can delete a person's recorded agent work."]);
     const fake = cloudWith(OPEN);
@@ -294,7 +309,7 @@ describe("agent data", () => {
     await click(document.querySelector<HTMLElement>('[aria-label="People can delete their own agent data"]')!);
     await click(byText("Review changes"));
     expect([...document.querySelectorAll('[aria-label="What changes"] li')].map((li) => li.textContent)).toEqual([
-      "Each person can delete their own recorded agent work from My usage. Their seats and plan decisions stay.",
+      "Each person can delete their own recorded events, prompts and transcripts from My usage. Their daily spend totals, seats and plan decisions stay.",
     ]);
     await click(saveButton());
     expect(fake.writes().map((sent) => sent.body)).toEqual([{ telemetry_self_delete: true }]);
@@ -351,6 +366,67 @@ describe("agent data", () => {
     await type(field("telemetry-export-from"), "2026-12-20");
     expect(byText<HTMLButtonElement>("Export").disabled).toBe(true);
     expect(host.querySelector("#telemetry-export-hint")?.textContent).toBe("The first day comes after the last.");
+  });
+
+  it("writes the export straight to the file picked where the browser can, and does nothing when the pick is cancelled", async () => {
+    const fake = cloudWith(OPEN).on(
+      "GET /v1/organizations/org_1/telemetry/export",
+      () => new Response("line 1\nline 2\n", { headers: { "content-disposition": 'attachment; filename="bridge-telemetry-events-a-b.jsonl"' } }),
+    );
+    const written: string[] = [];
+    const picked: string[] = [];
+    let cancel = false;
+    const picker = vi.fn((options: { suggestedName: string }) => {
+      picked.push(options.suggestedName);
+      if (cancel) return Promise.reject(new DOMException("The user aborted a request.", "AbortError"));
+      return Promise.resolve({
+        name: "mine.jsonl",
+        createWritable: () =>
+          Promise.resolve(
+            new WritableStream<Uint8Array>({
+              write: (chunk) => {
+                written.push(new TextDecoder().decode(chunk));
+              },
+            }),
+          ),
+      });
+    });
+    Object.assign(window, { showSaveFilePicker: picker });
+    const anchor = vi.spyOn(HTMLAnchorElement.prototype, "click");
+    try {
+      const host = await show(fake);
+      await type(field("telemetry-export-from"), "2026-12-01");
+      await type(field("telemetry-export-to"), "2026-12-13");
+      await click(byText("Export"));
+      expect(picked).toEqual(["bridge-telemetry-events-2026-12-01-2026-12-13.jsonl"]);
+      expect(written.join("")).toBe("line 1\nline 2\n");
+      expect(anchor).not.toHaveBeenCalled();
+      expect(host.textContent).toContain("Exported mine.jsonl. The export is in the audit log.");
+      cancel = true;
+      await click(byText("Export"));
+      expect(fake.sent.filter((sent) => sent.path.endsWith("/telemetry/export"))).toHaveLength(1);
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      Reflect.deleteProperty(window, "showSaveFilePicker");
+    }
+  });
+
+  it("says when a range holds too much to export", async () => {
+    expect(exportTooLarge(new ApiError(400, "bad_request", "query.from: this range holds more than 200000 events; export a shorter one"))).toBe(
+      "This range holds more than 200,000 events. Choose fewer days, fewer kinds or no text.",
+    );
+    expect(exportTooLarge(new ApiError(400, "bad_request", "query.from: this range holds more than 400000 rows; export a shorter one"))).toBe(
+      "This range holds more than 400,000 rows. Choose fewer days.",
+    );
+    expect(exportTooLarge(new ApiError(400, "bad_request", "query.data: events or rollups"))).toBeNull();
+    expect(exportTooLarge(new Error("x"))).toBeNull();
+    const fake = cloudWith(OPEN).on(
+      "GET /v1/organizations/org_1/telemetry/export",
+      () => Response.json({ error: "bad_request", detail: "query.from: this range holds more than 200000 events; export a shorter one" }, { status: 400 }),
+    );
+    const host = await show(fake);
+    await click(byText("Export"));
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("This range holds more than 200,000 events. Choose fewer days, fewer kinds or no text.");
   });
 
   it("erases only once the organization's name is typed exactly", async () => {

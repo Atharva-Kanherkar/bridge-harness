@@ -139,7 +139,7 @@ function telemetrySentences(patch: PolicyPatch): string[] {
     out.push(`Recorded agent telemetry is kept for ${patch.telemetry_retention_days} days.`);
   }
   if (patch.telemetry_self_delete === true) {
-    out.push("Each person can delete their own recorded agent work from My usage. Their seats and plan decisions stay.");
+    out.push("Each person can delete their own recorded events, prompts and transcripts from My usage. Their daily spend totals, seats and plan decisions stay.");
   } else if (patch.telemetry_self_delete === false) {
     out.push("Only org owners can delete a person's recorded agent work.");
   }
@@ -254,6 +254,9 @@ export function PolicyScreen({ api, org }: ScreenProps) {
   const limited = draft?.collections_allowed ?? null;
   const scoped = draft?.telemetry_scope.repositories ?? null;
   const retentionOk = draft ? retentionValid(draft.telemetry_retention_days) : true;
+  // Shortening retention, and who may delete their own data, are the org owner's to change.
+  const isOwner = org.role === "org_owner";
+  const ownerNeeded = !isOwner && saved !== null && draft !== null && draft.telemetry_retention_days < saved.telemetry_retention_days;
   const mustType = saved && draft ? typedConfirmation(saved.telemetry_level, draft.telemetry_level) : null;
 
   const save = async () => {
@@ -560,8 +563,8 @@ export function PolicyScreen({ api, org }: ScreenProps) {
               <div className="flex items-center gap-2">
                 <Input
                   aria-label="Days to keep recorded data"
-                  aria-invalid={retentionOk ? undefined : true}
-                  aria-describedby={retentionOk ? undefined : "telemetry-retention-hint"}
+                  aria-invalid={retentionOk && !ownerNeeded ? undefined : true}
+                  aria-describedby={retentionOk && !ownerNeeded ? undefined : "telemetry-retention-hint"}
                   className="w-24"
                   inputMode="numeric"
                   value={Number.isNaN(draft.telemetry_retention_days) ? "" : String(draft.telemetry_retention_days)}
@@ -575,10 +578,11 @@ export function PolicyScreen({ api, org }: ScreenProps) {
             </Row>
             <Row
               title="People can delete their own agent data"
-              sentence="On, each person can delete everything recorded of their agent work from My usage. Org owners always can."
+              sentence={`On, each person can delete the events, prompts and transcripts recorded of their agent work from My usage; their daily spend totals stay. Org owners can always delete everything.${isOwner ? "" : " Only org owners can change this."}`}
             >
               <Switch
                 aria-label="People can delete their own agent data"
+                disabled={!isOwner}
                 checked={draft.telemetry_self_delete}
                 onCheckedChange={(on) => setDraft({ ...draft, telemetry_self_delete: on })}
               />
@@ -589,8 +593,13 @@ export function PolicyScreen({ api, org }: ScreenProps) {
               Keep recorded data between {RETENTION.min} and {RETENTION.max} days.
             </p>
           )}
+          {retentionOk && ownerNeeded ? (
+            <p id="telemetry-retention-hint" className="mt-2 text-meta text-destructive">
+              Only org owners can keep recorded data for fewer days. You can keep it longer.
+            </p>
+          ) : null}
           <div className="mt-4 flex flex-wrap gap-2">
-            <Button disabled={!changed || !retentionOk} onClick={() => setConfirming(true)}>
+            <Button disabled={!changed || !retentionOk || ownerNeeded} onClick={() => setConfirming(true)}>
               Review changes
             </Button>
             <Button variant="ghost" disabled={!changed} onClick={() => saved && showPolicy(saved)}>

@@ -53,10 +53,21 @@ export function telemetryExportPath(orgId: string, query: TelemetryExportQuery):
   return `/v1/organizations/${encodeURIComponent(orgId)}/telemetry/export?${params.toString()}`;
 }
 
-/** What deleting a person's agent data removed, and the id their seats and decisions now carry. */
+/** The file name an export gets when the API does not name one. */
+export const telemetryExportName = (query: TelemetryExportQuery) =>
+  `bridge-telemetry-${query.data}-${query.from}-${query.to}.${query.data === "events" ? "jsonl" : "csv"}`;
+
+/**
+ * What deleting a person's agent data removed so far, and the id their seats
+ * and decisions now carry. `content`, a person's own, keeps the daily totals;
+ * `all`, an org owner's, removes everything. `pending`: the rest is deleted
+ * in the background.
+ */
 export interface PersonDeletion {
   deleted: { events: number; bodies: number; rollup_rows: number };
   tombstone: string | null;
+  scope: "content" | "all";
+  pending: boolean;
 }
 
 /** A person whose agent data was deleted: their seats and decisions keep this id in place of theirs. */
@@ -1413,11 +1424,21 @@ export class Api {
 
   /** Recorded agent work as the file the API names: events as JSON lines, or the daily rollups as CSV. */
   async exportTelemetry(orgId: string, query: TelemetryExportQuery): Promise<{ blob: Blob; filename: string }> {
+    const { response, filename } = await this.#telemetryExport(orgId, query);
+    return { blob: await response.blob(), filename };
+  }
+
+  /** The same export as it arrives, for a caller that writes it straight to a file. */
+  async exportTelemetryStream(orgId: string, query: TelemetryExportQuery): Promise<{ body: ReadableStream<Uint8Array>; filename: string }> {
+    const { response, filename } = await this.#telemetryExport(orgId, query);
+    if (!response.body) throw new ApiError(0, "network");
+    return { body: response.body, filename };
+  }
+
+  async #telemetryExport(orgId: string, query: TelemetryExportQuery): Promise<{ response: Response; filename: string }> {
     const response = await this.#send("GET", telemetryExportPath(orgId, query));
     const disposition = response.headers.get("content-disposition") ?? "";
-    const extension = query.data === "events" ? "jsonl" : "csv";
-    const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? `bridge-telemetry-${query.data}.${extension}`;
-    return { blob: await response.blob(), filename };
+    return { response, filename: /filename="([^"]+)"/.exec(disposition)?.[1] ?? telemetryExportName(query) };
   }
 
   /** Delete one person's recorded agent work: an org owner's call, or the person's own when the policy allows. */

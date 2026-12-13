@@ -230,7 +230,7 @@ describe("person page", () => {
       .on("GET /v1/organizations/org_1/telemetry/people/p_bo", () => (deleted ? personUsage({ person: BO }) : bo()))
       .on("DELETE /v1/organizations/org_1/telemetry/people/p_bo", () => {
         deleted = true;
-        return { deleted: { events: 40, bodies: 5, rollup_rows: 9 }, tombstone: "deleted_00ff" };
+        return { deleted: { events: 40, bodies: 5, rollup_rows: 9 }, tombstone: "deleted_00ff", scope: "all", pending: false };
       });
     const host = await render(<PersonUsageScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} personId="p_bo" />);
     await click(byText("Delete agent data"));

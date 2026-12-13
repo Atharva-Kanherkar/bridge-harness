@@ -616,6 +616,7 @@ export function PersonUsageScreen({ api, org, personId, selfId }: ScreenProps & 
             orgId={org.id}
             personId={personId}
             own={personId === selfId}
+            owner
             name={usage?.person.name || usage?.person.email || "this person"}
             onDeleted={() => setVersion((value) => value + 1)}
           />

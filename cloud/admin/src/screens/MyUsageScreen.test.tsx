@@ -206,15 +206,15 @@ describe("my usage", () => {
     const fake = cloud("own", usage(), true)
       .on("DELETE /v1/organizations/org_1/telemetry/people/p_ada", () => {
         deleted = true;
-        return { deleted: { events: 12, bodies: 2, rollup_rows: 3 }, tombstone: "deleted_00ff" };
+        return { deleted: { events: 12, bodies: 2, rollup_rows: 1 }, tombstone: null, scope: "content", pending: false };
       })
       .on("GET /v1/organizations/org_1/telemetry/people/p_ada", () => (deleted ? personUsage() : usage()));
     host = await render(<MyUsageScreen api={apiFor(fake)} org={MEMBER} selfId="p_ada" reload={noReload} />);
     await click(byText("Delete my agent data"));
-    expect(document.body.textContent).toContain("Your seats and plan decisions stay, shown as Deleted person.");
+    expect(document.body.textContent).toContain("Your daily spend totals, seats and budgets stay, so plans and budgets still add up.");
     await click(inDialog("Delete agent data"));
     expect(fake.count("DELETE /v1/organizations/org_1/telemetry/people/p_ada")).toBe(1);
-    expect(host.textContent).toContain("Deleted 12 recorded events and every total built from them.");
+    expect(host.textContent).toContain("Deleted 12 recorded events with their prompts and transcripts.");
     expect(host.textContent).toContain("Nothing reported yet.");
     expect(fake.count("GET /v1/organizations/org_1/telemetry/people/p_ada")).toBe(2);
     expect(fake.count("GET /v1/organizations/org_1/decisions/mine")).toBe(2);
