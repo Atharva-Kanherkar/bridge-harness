@@ -125,7 +125,7 @@ mod tests {
     fn a_tool_owned_by_two_apps_is_rejected() {
         let error = validate_set([&app("linear", &["search"]), &app("jira", &["search"])], &[]).unwrap_err();
         assert!(error.contains("both linear and jira"), "{error}");
-        let error = validate_set([&app("linear", &["visualize"])], &["visualize"]).unwrap_err();
+        let error = validate_set([&app("linear", &["html_render"])], &["html_render"]).unwrap_err();
         assert!(error.contains("core tool"), "{error}");
         assert!(validate_set([&app("linear", &[]), &app("linear", &[])], &[]).unwrap_err().contains("id"));
     }

@@ -1,5 +1,5 @@
-//! `bridged --bridge-mcp-visualize` is the stdio MCP server chat harnesses
-//! spawn. It must answer over stdio and exit cleanly on EOF, without touching
+//! `bridged --bridge-mcp-visualize` is the stdio `bridge` MCP server chat
+//! harnesses spawn. It must answer over stdio and exit cleanly on EOF, without touching
 //! a data directory.
 
 use std::io::{BufRead, BufReader, Write};
@@ -31,19 +31,18 @@ fn bridged_helper_flag_serves_stdio() {
     );
     assert_eq!(init["result"]["serverInfo"]["name"], "bridge");
     let tools = ask(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
-    assert_eq!(tools["result"]["tools"][0]["name"], "visualize");
+    let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["html_preview", "html_render"]);
     let call = ask(
-        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "visualize", "arguments": {
-            "version": 1, "title": "Spend",
-            "sources": [{"id": "s", "kind": "user", "ref": "the user's numbers"}],
-            "blocks": [{"family": "chart", "form": "bar", "sourceIds": ["s"], "vegaLite": {
-                "mark": "bar",
-                "data": {"values": [{"k": "a", "v": 1}, {"k": "b", "v": 2}, {"k": "c", "v": 3}]},
-                "encoding": {"x": {"field": "k"}, "y": {"field": "v"}}
-            }}]
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "html_render", "arguments": {
+            "html": "<!doctype html><svg width=\"120\" height=\"40\"><rect width=\"60\" height=\"40\" fill=\"var(--chart-1)\"/></svg>",
+            "title": "Spend",
+            "height": 56
         }}}),
     );
     assert_eq!(call["result"]["isError"], false, "{call}");
+    let gone = ask(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "visualize", "arguments": {}}}));
+    assert_eq!(gone["error"]["code"], -32602, "{gone}");
 
     drop(stdin);
     let status = child.wait().expect("bridged exits");

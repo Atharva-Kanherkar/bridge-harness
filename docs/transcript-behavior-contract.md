@@ -129,8 +129,9 @@ something.
    and it settles into its summary without the row changing identity or the
    scroll position jumping.
 6. **A visual is something to read, not tool work.** A call to the `bridge`
-   server's `visualize` tool closes the run it interrupts and stands on its own
-   row, whether it is still being written, drawn, or refused. It is recognised
+   server's `html_render` tool closes the run it interrupts and stands on its
+   own row, whether it is still being written, shown, or refused. Checking a
+   page with `html_preview` is tool work and stays in the run. It is recognised
    by server and tool name, never by harness. A refused call is one quiet line
    that opens to the server's reasons; it never takes the alert tone, because
    the model is expected to fix it on its next call.

@@ -6,7 +6,7 @@ import { bridgeApi } from "../api";
 import { MOCK_APP_HASH, MOCK_APP_OPEN_ID, mockGetPersonalAppOpen } from "../personalAppMock";
 import { reportView, resetRetention, RETAINED_VIEWS } from "../mcp-apps/retention";
 import { CLOSED_BEFORE_SENT, CLOSED_WHILE_SENDING, PersonalAppOpenCard, WRITE_DECLINED, WRITE_WAITING } from "./PersonalAppOpenCall";
-import { VisualActionsContext } from "./VisualCall";
+import { FrameActionsContext } from "../mcp-apps/frameActions";
 
 type ToolCall = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 const frame: { onToolCall?: ToolCall; input?: unknown } = {};
@@ -39,7 +39,7 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); container.remove(); vi.restoreAllMocks(); resetRetention(); });
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 async function render(readOnly = false) {
-  act(() => root.render(<VisualActionsContext.Provider value={{ ask: vi.fn() }}><PersonalAppOpenCard sessionId="session-1" openId={MOCK_APP_OPEN_ID} contentHash={MOCK_APP_HASH} readOnly={readOnly} /></VisualActionsContext.Provider>));
+  act(() => root.render(<FrameActionsContext.Provider value={{ ask: vi.fn() }}><PersonalAppOpenCard sessionId="session-1" openId={MOCK_APP_OPEN_ID} contentHash={MOCK_APP_HASH} readOnly={readOnly} /></FrameActionsContext.Provider>));
   await settle();
 }
 const button = (text: string) => [...container.querySelectorAll("button")].find(node => node.textContent?.includes(text));

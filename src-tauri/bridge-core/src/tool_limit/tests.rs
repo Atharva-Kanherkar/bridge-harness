@@ -12,7 +12,7 @@ fn forwarded(result: Value) -> Value {
     })
 }
 
-/// A forwarded error, or a `visualize` reply.
+/// A forwarded error, or an `html_render` reply.
 fn text_reply(text: &str, is_error: bool) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": is_error})
 }
@@ -128,8 +128,8 @@ fn a_reply_below_the_ceiling_is_returned_unchanged() {
         let after = bound_reply(tool, &json!({}), reply.clone());
         assert_eq!(serde_json::to_string(&after).unwrap(), serde_json::to_string(&reply).unwrap(), "{tool}");
     }
-    let refusal = text_reply("The visual was not drawn.", true);
-    assert_eq!(bound_reply("visualize", &Value::Null, refusal.clone()), refusal);
+    let refusal = text_reply("The page was not shown.", true);
+    assert_eq!(bound_reply("html_render", &Value::Null, refusal.clone()), refusal);
 }
 
 #[test]
@@ -489,13 +489,13 @@ fn an_error_text_over_its_ceiling_is_cut_and_stays_an_error() {
     let after = bound_reply("notes_create", &json!({}), text_reply(&"x".repeat(9000), true));
     assert!(text_of(&after).len() <= ERROR_CEILING);
     let success = text_reply(&"x".repeat(9000), false);
-    assert_eq!(bound_reply("visualize", &json!({}), success.clone()), success);
+    assert_eq!(bound_reply("html_render", &json!({}), success.clone()), success);
 }
 
 #[test]
 fn a_text_reply_with_no_structure_is_cut_with_a_last_line() {
     let summary = text(Style::Plain, 5000, 6, 1);
-    let after = bound("visualize", 1000, &json!({}), text_reply(&summary, false));
+    let after = bound("html_render", 1000, &json!({}), text_reply(&summary, false));
     assert_eq!(after["isError"], false);
     let bounded = text_of(&after);
     assert!(bounded.len() <= 1000);
@@ -538,7 +538,7 @@ fn shapes() -> Vec<(&'static str, Value, Value)> {
                 }
             }
             cases.push(("notes_read", json!({}), text_reply(&text(style, bytes, 4, seed), true)));
-            cases.push(("visualize", json!({}), text_reply(&text(style, bytes, 0, seed), seed == 0)));
+            cases.push(("html_render", json!({}), text_reply(&text(style, bytes, 0, seed), seed == 0)));
             cases.push(("chats_read", json!({}), forwarded(json!({"chats": [{"id": "c", "snippet": text(style, bytes, 3, seed)}], "note": "data"}))));
             cases.push(("sql_query", json!({}), forwarded(json!(text(style, bytes, 0, seed)))));
         }
@@ -683,7 +683,8 @@ fn a_tool_with_no_entry_gets_the_write_limit() {
 #[test]
 fn every_bridge_tool_has_a_size_class() {
     let mut names: Vec<String> = crate::mcp_apps::notes_tools::all_definitions().iter().map(|definition| definition["name"].as_str().unwrap().to_owned()).collect();
-    names.push(crate::mcp_apps::tool::TOOL_NAME.to_owned());
+    names.push(crate::html_render::RENDER_TOOL.to_owned());
+    names.push(crate::html_render::PREVIEW_TOOL.to_owned());
     for name in &names {
         assert!(limit_of(name).is_some(), "{name} has no size class");
     }

@@ -7,7 +7,7 @@ import { bridgeApi } from "../api";
 import { MOCK_APP_DRAFT_ID, MOCK_APP_HASH, mockGetPersonalAppDraft } from "../personalAppMock";
 import { PersonalAppDraftCall } from "./PersonalAppDraftCall";
 import { reportView, resetRetention, RETAINED_VIEWS } from "../mcp-apps/retention";
-import { VisualActionsContext } from "./VisualCall";
+import { FrameActionsContext } from "../mcp-apps/frameActions";
 type ToolCall = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 const frame: { onToolCall?: ToolCall } = {};
 /** A call from the view, made the way the frame makes it: inside React's act. */
@@ -37,7 +37,7 @@ const draft = () => ({ ...mockGetPersonalAppDraft({ sessionId: "session-1", draf
 beforeEach(() => { container = document.createElement("div"); document.body.append(container); root = createRoot(container); vi.spyOn(bridgeApi, "getPersonalAppDraft").mockResolvedValue(draft()); vi.spyOn(bridgeApi, "isolateAppPreviews").mockResolvedValue(true); frame.onToolCall = undefined; view.near = true; view.mounts = 0; });
 afterEach(() => { act(() => root.unmount()); container.remove(); vi.restoreAllMocks(); resetRetention(); });
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-async function render(readOnly = false, ask = vi.fn()) { act(() => root.render(<VisualActionsContext.Provider value={{ ask }}><PersonalAppDraftCall item={item} sessionId="session-1" readOnly={readOnly} /></VisualActionsContext.Provider>)); await settle(); return ask; }
+async function render(readOnly = false, ask = vi.fn()) { act(() => root.render(<FrameActionsContext.Provider value={{ ask }}><PersonalAppDraftCall item={item} sessionId="session-1" readOnly={readOnly} /></FrameActionsContext.Provider>)); await settle(); return ask; }
 const button = (text: string) => [...container.querySelectorAll("button")].find(node => node.textContent?.includes(text))!;
 const click = async (text: string) => { act(() => button(text).click()); await settle(); };
 it("fetches canonical content and revises through the composer action", async () => {

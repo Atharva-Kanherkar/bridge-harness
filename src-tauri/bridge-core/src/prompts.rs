@@ -197,12 +197,12 @@ Bridge renders your replies inline — no external or headless browser is involv
 - HTML: put markup in a ```html fenced code block; it renders in a fully sandboxed iframe (no scripts run), so treat it as layout, not a live app.
 Reach for these when a diagram, formula, or formatted layout communicates better than plain prose; otherwise keep replies in plain markdown.";
 
-/// What a chat session needs to know about Bridge's own `visualize` tool.
-/// Chat prompts only: workers never get the tool, so their briefing keeps the
-/// plain rendering note. The when-and-when-not rubric lives in the tool's own
-/// description, which the model reads at the moment it decides.
-pub const VISUALIZE_NOTE: &str = "## Visuals in the Bridge chat UI
-For a chart, research findings with their sources, a comparison, or a diagram that carries the answer better than prose, call the `visualize` tool (MCP server `bridge`) with data, and Bridge draws it under your message. Image files, matplotlib output and HTML files you write do not display in this chat. The tool's description says when to call it and when not to: most turns need no visual, and one number or a short list never does.";
+/// What a chat session needs to know about Bridge's HTML visual replies.
+/// Chat prompts only: workers never get the tools, so their briefing keeps
+/// the plain rendering note. The layout and theme rules live in the tool's
+/// own description, which the model reads at the moment it writes the page.
+pub const VISUALS_NOTE: &str = "## Visuals in the Bridge chat UI
+For a chart, a diagram, a comparison, a table of findings or an image collage that carries the answer better than prose, write one self-contained HTML page and show it with the `html_render` tool (MCP server `bridge`); check it first with `html_preview`. The page appears above your reply, follows the person's light or dark theme through CSS variables, and is not something to describe again in words. Image files, matplotlib output and HTML files you write to disk do not display in this chat. Most turns need no visual, and one number or a short list never does.";
 
 /// What a chat session needs to know about personal apps. The personal-app
 /// eval found chats asked for "an app for <server>" writing their own web
@@ -211,10 +211,10 @@ For a chart, research findings with their sources, a comparison, or a diagram th
 pub const APPS_NOTE: &str = "## Personal apps
 When the person asks to open or use one of their saved apps, or for something one of them does, call `apps_open` (it lists their apps), never `apps_draft`. When they ask for a new app, tool, panel or dashboard for an MCP server or connector, call the `apps_draft` tool (MCP server `bridge`) when you have it: Bridge shows the app as a live card in this chat, on that server's real tools. Do not write HTML files, a web app or a local server for it; they do not display here and cannot reach the person's connections. Call it even when that server is not among your own tools: Bridge finds it on the person's other agents, or says what is connected, and a guessed tool name is answered with the server's real tools.";
 
-/// The rendering note a chat session gets: the inline formats, the
-/// `visualize` tool and personal apps.
+/// The rendering note a chat session gets: the inline formats, HTML visual
+/// replies and personal apps.
 pub fn chat_rendering_note() -> String {
-    format!("{RENDERING_NOTE}\n\n{VISUALIZE_NOTE}\n\n{APPS_NOTE}")
+    format!("{RENDERING_NOTE}\n\n{VISUALS_NOTE}\n\n{APPS_NOTE}")
 }
 
 #[cfg(test)]
@@ -222,14 +222,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rendering_note_points_to_the_visualize_tool() {
+    fn rendering_note_points_to_the_html_tools() {
         let note = chat_rendering_note();
         assert!(note.starts_with(RENDERING_NOTE));
-        for needle in ["`visualize`", "`bridge`", "do not display", "most turns need no visual"] {
+        for needle in ["`html_render`", "`html_preview`", "`bridge`", "do not display", "Most turns need no visual"] {
             assert!(note.contains(needle), "missing {needle:?}");
         }
-        assert!(!VISUALIZE_NOTE.contains('\u{2014}'), "no em dashes in model-facing text");
-        assert!(!RENDERING_NOTE.contains("visualize"), "workers share RENDERING_NOTE and never get the tool");
+        assert!(!note.contains("visualize"), "the spec tool is gone");
+        assert!(!VISUALS_NOTE.contains('\u{2014}'), "no em dashes in model-facing text");
+        assert!(!RENDERING_NOTE.contains("html_render"), "workers share RENDERING_NOTE and never get the tool");
     }
 
     #[test]

@@ -253,18 +253,18 @@ pub fn resume_chat_with_settings(
 }
 
 /// The `OPENCODE_CONFIG_CONTENT` a session runs with: unchanged for a worker,
-/// and with Bridge's `visualize` server merged in for a chat that has it.
+/// and with Bridge's `bridge` server merged in for a chat that has it.
 /// After that merge, each server that the tool choice of the chat leaves out
-/// gets `enabled: false`, also when no `visualize` server attaches. When the
+/// gets `enabled: false`, also when no `bridge` server attaches. When the
 /// inherited value does not parse, the choice is not applied and the value
 /// of today stays.
 fn chat_config_content(
-    visualize: Option<&crate::mcp_apps::ServerLaunch>,
+    bridge_server: Option<&crate::mcp_apps::ServerLaunch>,
     existing: Option<&str>,
     tools: Option<&ToolLaunch>,
 ) -> Option<String> {
     use crate::tool_selection::{merge_opencode, OpenCodeMerge};
-    let today = visualize.map(|launch| crate::mcp_apps::merge_opencode_config(existing, launch));
+    let today = bridge_server.map(|launch| crate::mcp_apps::merge_opencode_config(existing, launch));
     let off = tools.filter(|tools| tools.harness == "opencode").map_or(&[][..], |tools| tools.servers_off.as_slice());
     if off.is_empty() {
         return today;
@@ -317,11 +317,11 @@ fn apply_reviewer_isolation(command: &mut Command, existing: Option<&str>) {
 /// command sets nothing, so the server inherits the value of Bridge as is.
 fn apply_chat_config(
     command: &mut Command,
-    visualize: Option<&crate::mcp_apps::ServerLaunch>,
+    bridge_server: Option<&crate::mcp_apps::ServerLaunch>,
     existing: Option<&str>,
     tools: Option<&ToolLaunch>,
 ) {
-    if let Some(config) = chat_config_content(visualize, existing, tools) {
+    if let Some(config) = chat_config_content(bridge_server, existing, tools) {
         command.env("OPENCODE_CONFIG_CONTENT", config);
     }
 }
@@ -375,13 +375,13 @@ fn launch(
             }
         }
     }
-    // An interactive chat gets Bridge's `visualize` server, merged into
+    // An interactive chat gets Bridge's `bridge` server, merged into
     // whatever inline config the user already passes OpenCode.
-    let visualize = (matches!(kind, SessionKind::Chat)
+    let bridge_server = (matches!(kind, SessionKind::Chat)
         && crate::mcp_apps::attaches_to(request.interactive, request.write_mode, request.read_only_sandbox, request.briefing))
         .then(|| crate::mcp_apps::ServerLaunch::for_session(request.session_id.filter(|_| request.interactive)))
         .flatten();
-    apply_chat_config(&mut command, visualize.as_ref(), std::env::var("OPENCODE_CONFIG_CONTENT").ok().as_deref(), tools);
+    apply_chat_config(&mut command, bridge_server.as_ref(), std::env::var("OPENCODE_CONFIG_CONTENT").ok().as_deref(), tools);
     if matches!(kind, SessionKind::Reviewer) {
         apply_reviewer_isolation(&mut command, std::env::var("OPENCODE_CONFIG_CONTENT").ok().as_deref());
     }
@@ -4382,7 +4382,7 @@ mod tests {
                 assert_eq!(resolve_v2(&v2, tool), expected, "{tool} {mode:?} v2");
             }
         }
-        for tool in ["bridge_notes_search", "bridge_notes_read", "bridge_visualize", "bridge_memory_search", "bridge_chats_search", "bridge_chats_read"] {
+        for tool in ["bridge_notes_search", "bridge_notes_read", "bridge_html_render", "bridge_memory_search", "bridge_chats_search", "bridge_chats_read"] {
             assert_eq!(resolve_v1(&permission_rules(Some(WriteMode::Shared)), tool), "allow", "{tool} reads freely");
         }
         for tool in ["bridge_chats_search", "bridge_chats_read"] {
@@ -4473,9 +4473,9 @@ mod tests {
 
     /// The `OPENCODE_CONFIG_CONTENT` that the real command sets. `None` means
     /// the command sets nothing, so the server inherits the value as is.
-    fn config_env(visualize: Option<&crate::mcp_apps::ServerLaunch>, existing: Option<&str>, tools: Option<&ToolLaunch>) -> Option<String> {
+    fn config_env(bridge_server: Option<&crate::mcp_apps::ServerLaunch>, existing: Option<&str>, tools: Option<&ToolLaunch>) -> Option<String> {
         let mut command = Command::new("/opt/fake/bin/opencode");
-        apply_chat_config(&mut command, visualize, existing, tools);
+        apply_chat_config(&mut command, bridge_server, existing, tools);
         let set: Vec<Option<String>> = command
             .get_envs()
             .filter(|(key, _)| *key == "OPENCODE_CONFIG_CONTENT")
@@ -4521,15 +4521,15 @@ mod tests {
         })
         .to_string();
         let tools = opencode_tools(&["sentry", "github", "figma"]);
-        for visualize in [None, Some(bridge_launch())] {
-            let mut expected = match &visualize {
+        for bridge_server in [None, Some(bridge_launch())] {
+            let mut expected = match &bridge_server {
                 Some(launch) => parsed(Some(crate::mcp_apps::merge_opencode_config(Some(&inherited), launch))),
                 None => parsed(Some(inherited.clone())),
             };
             expected["mcp"]["github"]["enabled"] = json!(false);
             expected["mcp"]["sentry"]["enabled"] = json!(false);
             expected["mcp"]["figma"] = json!({"enabled": false});
-            let content = config_env(visualize.as_ref(), Some(&inherited), Some(&tools));
+            let content = config_env(bridge_server.as_ref(), Some(&inherited), Some(&tools));
             assert_eq!(parsed(content), expected);
         }
         // With no inherited value and no server to attach, the content holds the leaves only.
