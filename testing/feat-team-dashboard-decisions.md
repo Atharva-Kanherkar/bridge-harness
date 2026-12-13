@@ -244,3 +244,22 @@ Each has a test.
   `decision.run` row with no actor, the run time and its counts. Its id comes
   from the scheduled time, so a retried alarm writes it once. The audit log
   names the actor "Bridge".
+
+### Second review
+
+- **D-R7. An edit during a budget run keeps its check.** The budgets branch
+  now owns the check deadline: a run takes it before reading anything and
+  puts it back if it throws, so a budget changed while the run reads the
+  directory is checked again within a minute. Opening a seat or changing
+  decision settings still never moves the alarm past it.
+- **D-R8. A nightly audit row survives a D1 failure.** The applied run, its
+  pending audit row (scheduled time and original counts) and the next run
+  time are written together. The row is then sent to D1; on a failure it
+  stays queued and the alarm retries it every 30 seconds until D1 takes it.
+  Recovery writes one row with the original counts and applies no decisions
+  again.
+- **D-R9. Failure logs keep the log contract.** A failed nightly run or
+  audit write logs only `{"event":"decisions","code":"run_failed"}` or
+  `{"event":"decisions","code":"audit_failed"}`: no organization id, no
+  error text. The suite's log shape check accepts exactly those two codes,
+  and tests cause both.
