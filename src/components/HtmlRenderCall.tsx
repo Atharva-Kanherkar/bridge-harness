@@ -93,9 +93,9 @@ export function HtmlRenderFrame({ html, title, className, onContentHeight, onEsc
         return;
       }
       // A page can post at any time; links and images need the reader to be
-      // using this frame right now.
-      const activation = (view.navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
-      if (node.ownerDocument.activeElement !== node || activation?.isActive === false) return;
+      // in this frame. Focus, not user activation: WebKit does not carry a
+      // click in a cross-origin frame up to the host's activation.
+      if (node.ownerDocument.activeElement !== node) return;
       const url = readLinkRequest(event.data);
       if (url !== undefined) {
         latest.current.actions?.open?.(url);
