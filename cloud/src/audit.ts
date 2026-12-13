@@ -83,6 +83,10 @@ export const AUDIT_ACTIONS = [
   "decision.settings",
   "telemetry.content_viewed",
   "telemetry.content_searched",
+  "telemetry.exported",
+  "telemetry.person_deleted",
+  "telemetry.retention_run",
+  "telemetry.erased",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

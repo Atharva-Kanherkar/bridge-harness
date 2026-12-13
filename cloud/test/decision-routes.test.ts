@@ -479,7 +479,7 @@ describe("runs and settings", () => {
     expect(held.next).toBeGreaterThan(due);
     expect(held.alarm).toBeLessThanOrEqual(Date.now() + 30_000);
     expect(held.alarm).toBeGreaterThanOrEqual(before + 30_000);
-    expect(logged.mock.calls.map((args) => args[0])).toContain(JSON.stringify({ event: "decisions", code: "audit_failed" }));
+    expect(logged.mock.calls.map((args) => args[0])).toContain(JSON.stringify({ event: "org_store", code: "audit_failed" }));
     const lastRun = (await queue(org)).last_run;
     // The alarm again: the row goes, the run is not applied again.
     for (let attempt = 0; attempt < 2; attempt += 1) {

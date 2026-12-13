@@ -1,0 +1,282 @@
+// Retention (#1436) in the org store, driven with a fake clock: events past
+// the organization's window go with their R2 bodies and search rows, in
+// batches; rollups and session summaries stay; each finished run is audited
+// once.
+
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { contentObjectKey, INLINE_TEXT_BYTES, type IngestSource, type OrgTelemetry, type TelemetryEvent } from "../src/org-telemetry";
+import { nextRetentionAt, RETENTION } from "../src/telemetry-lifecycle";
+
+const DAY_MS = 86_400_000;
+let orgs = 0;
+const newOrgId = () => `org_${(orgs += 1).toString(16).padStart(28, "0")}7e7a`;
+const storeOf = (orgId: string) => env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName(orgId));
+let events = 0;
+const eventId = () => `00000000-0000-7000-8e7a-${(events += 1).toString(16).padStart(12, "0")}`;
+const source = (orgId: string, personId = "user_ada"): IngestSource => ({ orgId, personId, deviceId: "device_mac_01", teamIds: ["team_a"], level: 4 });
+
+/** An organization in D1 with this retention window, and its org owner, so audit rows land. */
+async function organization(days = 30): Promise<string> {
+  const orgId = newOrgId();
+  const at = new Date().toISOString();
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO organizations (id, name, policy, created_at) VALUES (?1, 'Acme', ?2, ?3)").bind(
+      orgId,
+      JSON.stringify({ version: 1, telemetry_level: 4, telemetry_retention_days: days }),
+      at,
+    ),
+    env.DB.prepare("INSERT INTO owners (id, kind, name, org_id, created_at) VALUES (?1, 'org', 'Acme', ?2, ?3)").bind(`own_${orgId}`, orgId, at),
+  ]);
+  return orgId;
+}
+
+const prompt = (at: number, text: string, session = "session_1"): TelemetryEvent => ({
+  event_id: eventId(),
+  kind: "prompt",
+  at: new Date(at).toISOString(),
+  session_id: session,
+  harness: "claude",
+  text,
+});
+
+const turn = (at: number, session = "session_1"): TelemetryEvent => ({
+  event_id: eventId(),
+  kind: "turn.usage",
+  at: new Date(at).toISOString(),
+  session_id: session,
+  harness: "claude",
+  model: "opus",
+  billing_mode: "api_key",
+  tokens: { output: 100 },
+  cost: { reported_microusd: 1_000_000 },
+});
+
+async function ingest(orgId: string, list: TelemetryEvent[], personId?: string) {
+  expect(await storeOf(orgId).ingest(source(orgId, personId), list)).toMatchObject({ accepted: list.length });
+}
+
+const rows = (orgId: string, query: string, ...binds: unknown[]) =>
+  runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => state.storage.sql.exec(query, ...binds).toArray());
+const kvOf = <T>(orgId: string, key: string) =>
+  runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => state.storage.kv.get<T>(key) ?? null);
+/** When the store's first retention run is set for: the next 03:00 UTC after its first events. */
+const dueOf = async (orgId: string) => {
+  const due = await kvOf<number>(orgId, "retention_next_at");
+  if (due === null) throw new Error("no retention run set");
+  return due;
+};
+const objectExists = async (key: string) => (await env.TELEMETRY_CONTENT.head(key)) !== null;
+const audits = async (orgId: string) =>
+  (
+    await env.DB.prepare("SELECT action, actor_person_id, detail FROM audit_events WHERE org_id = ?1 AND action = 'telemetry.retention_run' ORDER BY at")
+      .bind(orgId)
+      .all<{ action: string; actor_person_id: string | null; detail: string }>()
+  ).results.map((row) => ({ ...row, detail: JSON.parse(row.detail) as Record<string, unknown> }));
+/** Send the store's queued audit rows, as its alarm does. */
+const flushAudits = (orgId: string) =>
+  runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry) => {
+    await (instance as unknown as { sendStoreAudits(nowMs: number): Promise<void> }).sendStoreAudits(Date.now());
+  });
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  RETENTION.batch = 500;
+  RETENTION.batchesPerRun = 10;
+});
+
+describe("the daily run", () => {
+  it("sets the first run at the next 03:00 UTC once a store holds events", async () => {
+    const orgId = await organization();
+    expect(await kvOf(orgId, "retention_next_at")).toBeNull();
+    const before = Date.now();
+    await ingest(orgId, [turn(before)]);
+    const due = await dueOf(orgId);
+    expect(due).toBe(nextRetentionAt(due - 1));
+    expect(new Date(due).getUTCHours()).toBe(3);
+    expect(due).toBeGreaterThan(before);
+    expect(due - before).toBeLessThanOrEqual(DAY_MS);
+    const alarm = await runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => state.storage.getAlarm());
+    expect(alarm).toBeLessThanOrEqual(due);
+  });
+
+  it("removes day-31 events with their R2 bodies and search rows, keeps day-29 events and every rollup", async () => {
+    const orgId = await organization(30);
+    await ingest(orgId, [turn(Date.now())]);
+    const due = await dueOf(orgId);
+    const old = due - 31 * DAY_MS;
+    const recent = due - 29 * DAY_MS;
+    const long = prompt(old, "an old long prompt ".repeat(Math.ceil(INLINE_TEXT_BYTES / 10)), "session_old");
+    const short = prompt(old, "an old short prompt", "session_old");
+    const kept = prompt(recent, "a recent prompt", "session_new");
+    await ingest(orgId, [long, short, turn(old, "session_old"), kept, turn(recent, "session_new")]);
+    const longKey = contentObjectKey(orgId, long);
+    expect(await objectExists(longKey)).toBe(true);
+    const rollupsBefore = await rows(orgId, "SELECT * FROM rollup_daily ORDER BY day, person_id");
+    const teamBefore = await rows(orgId, "SELECT * FROM rollup_team_daily ORDER BY day");
+    const sessionsBefore = await rows(orgId, "SELECT session_id, turns FROM sessions ORDER BY session_id");
+
+    expect(await storeOf(orgId).runRetention(orgId, due)).toEqual({ events: 3, bodies: 1, done: true });
+
+    expect(await objectExists(longKey)).toBe(false);
+    expect(await rows(orgId, "SELECT event_id FROM events WHERE at < ?", new Date(due - 30 * DAY_MS).toISOString())).toEqual([]);
+    expect((await rows(orgId, "SELECT event_id FROM events ORDER BY at")).map((row) => row.event_id)).toContain(kept.event_id);
+    expect((await rows(orgId, "SELECT event_id FROM events_fts")).map((row) => row.event_id)).toEqual([kept.event_id]);
+    expect(await rows(orgId, "SELECT * FROM rollup_daily ORDER BY day, person_id")).toEqual(rollupsBefore);
+    expect(await rows(orgId, "SELECT * FROM rollup_team_daily ORDER BY day")).toEqual(teamBefore);
+    expect(await rows(orgId, "SELECT session_id, turns FROM sessions ORDER BY session_id")).toEqual(sessionsBefore);
+    // Done: the next run is the following 03:00.
+    expect(await kvOf(orgId, "retention_next_at")).toBe(due + DAY_MS);
+    expect(await kvOf(orgId, "retention_run")).toBeNull();
+  });
+
+  it("clears has_text on a session whose text expired, and keeps it on one with text left", async () => {
+    const orgId = await organization(30);
+    await ingest(orgId, [turn(Date.now())]);
+    const due = await dueOf(orgId);
+    const old = due - 40 * DAY_MS;
+    await ingest(orgId, [
+      prompt(old, "gone", "session_gone"),
+      prompt(old, "gone too", "session_mixed"),
+      prompt(due - DAY_MS, "still here", "session_mixed"),
+    ]);
+    await storeOf(orgId).runRetention(orgId, due);
+    expect(await rows(orgId, "SELECT session_id, has_text FROM sessions WHERE session_id LIKE 'session_%' ORDER BY session_id")).toEqual([
+      { session_id: "session_1", has_text: 0 },
+      { session_id: "session_gone", has_text: 0 },
+      { session_id: "session_mixed", has_text: 1 },
+    ]);
+  });
+
+  it("takes three batches for 1200 expired events, each next run within a minute, then the following 03:00", async () => {
+    const orgId = await organization(30);
+    await ingest(orgId, [turn(Date.now())]);
+    const due = await dueOf(orgId);
+    const old = due - 60 * DAY_MS;
+    await ingest(orgId, Array.from({ length: 1200 }, (_, n) => turn(old + n * 1000, `s${n % 7}`)));
+    RETENTION.batchesPerRun = 1;
+    const store = storeOf(orgId);
+    let at = due;
+    const runs: unknown[] = [];
+    for (let n = 0; n < 3; n += 1) {
+      runs.push(await store.runRetention(orgId, at));
+      const next = await kvOf<number>(orgId, "retention_next_at");
+      if (n < 2) {
+        expect(next).toBe(at + 60_000);
+        at = next as number;
+      } else {
+        expect(next).toBe(nextRetentionAt(at));
+      }
+    }
+    expect(runs).toEqual([
+      { events: 500, bodies: 0, done: false },
+      { events: 500, bodies: 0, done: false },
+      { events: 200, bodies: 0, done: true },
+    ]);
+    // Not due yet: nothing happens.
+    expect(await store.runRetention(orgId, at)).toEqual({ events: 0, bodies: 0, done: true });
+    await flushAudits(orgId);
+    expect(await audits(orgId)).toEqual([
+      {
+        action: "telemetry.retention_run",
+        actor_person_id: null,
+        detail: { retention_days: 30, cutoff: new Date(due - 30 * DAY_MS).toISOString(), events: 1200, bodies: 0 },
+      },
+    ]);
+  });
+
+  it("keeps the rows when R2 refuses the delete, and removes them on a later run", async () => {
+    const orgId = await organization(30);
+    await ingest(orgId, [turn(Date.now())]);
+    const due = await dueOf(orgId);
+    const long = prompt(due - 45 * DAY_MS, "x".repeat(INLINE_TEXT_BYTES + 10));
+    await ingest(orgId, [long]);
+    const logged = vi.spyOn(console, "log");
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry) => {
+      const bucket = env.TELEMETRY_CONTENT;
+      const refusing = new Proxy(bucket, {
+        get: (target, name) => (name === "delete" ? () => Promise.reject(new Error("R2 down")) : Reflect.get(target, name)),
+      });
+      Reflect.set(instance, "env", { ...env, TELEMETRY_CONTENT: refusing });
+    });
+    expect(await storeOf(orgId).runRetention(orgId, due)).toEqual({ events: 0, bodies: 0, done: false });
+    expect(await rows(orgId, "SELECT event_id FROM events WHERE event_id = ?", long.event_id)).toHaveLength(1);
+    expect(await objectExists(contentObjectKey(orgId, long))).toBe(true);
+    expect(await kvOf(orgId, "retention_next_at")).toBe(due + 10 * 60_000);
+    expect(logged.mock.calls.map((args) => args[0])).toContain(JSON.stringify({ event: "retention", code: "bodies_failed" }));
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry) => {
+      Reflect.set(instance, "env", env);
+    });
+    expect(await storeOf(orgId).runRetention(orgId, due + 10 * 60_000)).toEqual({ events: 1, bodies: 1, done: true });
+    expect(await objectExists(contentObjectKey(orgId, long))).toBe(false);
+  });
+
+  it("audits a finished run once across retried alarms, and a run that removes nothing not at all", async () => {
+    const orgId = await organization(30);
+    await ingest(orgId, [turn(Date.now())]);
+    const due = await dueOf(orgId);
+    await ingest(orgId, [turn(due - 31 * DAY_MS)]);
+    await storeOf(orgId).runRetention(orgId, due);
+    await flushAudits(orgId);
+    await flushAudits(orgId);
+    // The same run's row queued again, as a retried alarm would: still one.
+    await runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => {
+      state.storage.kv.put(`nightly_audit:retention_${due}`, {
+        id: `aud_retention_${orgId}_${due}`,
+        org_id: orgId,
+        action: "telemetry.retention_run",
+        detail: "{}",
+        at: new Date().toISOString(),
+      });
+    });
+    await flushAudits(orgId);
+    expect(await audits(orgId)).toHaveLength(1);
+    // The next day nothing has expired: no row.
+    expect(await storeOf(orgId).runRetention(orgId, due + DAY_MS)).toEqual({ events: 0, bodies: 0, done: true });
+    await flushAudits(orgId);
+    expect(await audits(orgId)).toHaveLength(1);
+  });
+
+  it("deletes nothing and keeps the schedule when D1 cannot give the window", async () => {
+    const orgId = await organization(30);
+    await ingest(orgId, [turn(Date.now())]);
+    const due = await dueOf(orgId);
+    await ingest(orgId, [turn(due - 90 * DAY_MS)]);
+    const logged = vi.spyOn(console, "log");
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry) => {
+      const failing = {
+        prepare: () => {
+          throw new Error("D1 unavailable");
+        },
+      };
+      Reflect.set(instance, "env", { ...env, DB: failing });
+    });
+    expect(await storeOf(orgId).runRetention(orgId, due)).toEqual({ events: 0, bodies: 0, done: true });
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry) => {
+      Reflect.set(instance, "env", env);
+    });
+    expect(await rows(orgId, "SELECT COUNT(*) AS n FROM events")).toEqual([{ n: 2 }]);
+    expect(await kvOf(orgId, "retention_next_at")).toBe(due + DAY_MS);
+    expect(logged.mock.calls.map((args) => args[0])).toContain(JSON.stringify({ event: "retention", code: "policy_unavailable" }));
+  });
+
+  it("uses the organization's own window", async () => {
+    const orgId = await organization(90);
+    await ingest(orgId, [turn(Date.now())]);
+    const due = await dueOf(orgId);
+    await ingest(orgId, [turn(due - 89 * DAY_MS), turn(due - 91 * DAY_MS)]);
+    expect(await storeOf(orgId).runRetention(orgId, due)).toEqual({ events: 1, bodies: 0, done: true });
+  });
+
+  it("sets a run for a store from before, in the alarm", async () => {
+    const orgId = await organization(30);
+    await ingest(orgId, [turn(Date.now())]);
+    const due = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry, state) => {
+      state.storage.kv.delete("retention_next_at");
+      await instance.alarm();
+      return state.storage.kv.get<number>("retention_next_at");
+    });
+    expect(due).toBe(nextRetentionAt(Date.now()));
+  });
+});

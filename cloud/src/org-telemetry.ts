@@ -1,6 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
-import type { TelemetryLevel } from "./policy";
+import { parsePolicy } from "./directory";
+import { publicPolicy, type TelemetryLevel } from "./policy";
+import { deleteEvents, nextRetentionAt, RETENTION, retentionCutoff } from "./telemetry-lifecycle";
 import { newWrappedKey, openBody, sealBody, unwrapKey, wrappingKeyBytes, type WrappedKey } from "./telemetry-content";
 import {
   activeBudgets,
@@ -847,22 +849,52 @@ const BUDGET_CHECK_KEY = "budget_check_at";
 const DECISION_SETTINGS_KEY = "decision_settings";
 const DECISIONS_NEXT_KEY = "decisions_next_at";
 const DECISIONS_LAST_RUN_KEY = "decisions_last_run";
-/** Nightly runs' audit rows D1 has not taken yet, by scheduled time, and when the alarm next tries them (epoch ms). */
-const NIGHTLY_AUDIT_PREFIX = "nightly_audit:";
-const NIGHTLY_AUDIT_RETRY_KEY = "nightly_audit_retry_at";
-/** How long a refused nightly audit row waits before the alarm tries again. */
-const NIGHTLY_AUDIT_RETRY_MS = 30_000;
+/**
+ * Audit rows the store writes itself, with no actor (a nightly run, a
+ * retention run), that D1 has not taken yet, and when the alarm next tries
+ * them (epoch ms). Named for their first use, the nightly run.
+ */
+const STORE_AUDIT_PREFIX = "nightly_audit:";
+const STORE_AUDIT_RETRY_KEY = "nightly_audit_retry_at";
+/** How long a refused store audit row waits before the alarm tries again. */
+const STORE_AUDIT_RETRY_MS = 30_000;
 
-/** A nightly run's `decision.run` audit row, kept in the store until D1 takes it. */
-interface NightlyAudit {
+/** An audit row the store wrote, kept here until D1 takes it. Rows from before #1436 carry no action: `decision.run`. */
+interface StoreAudit {
   id: string;
   org_id: string;
+  action?: "decision.run" | "telemetry.retention_run";
   detail: string;
   at: string;
 }
 
+/** The next retention run (epoch ms) and the run under way, kept across its batches (#1436). */
+const RETENTION_NEXT_KEY = "retention_next_at";
+const RETENTION_RUN_KEY = "retention_run";
+/** How soon a run with more to delete, or one R2 refused, goes on. */
+const RETENTION_AGAIN_MS = 60_000;
+const RETENTION_RETRY_MS = 10 * 60_000;
+
+/** A retention run: set for `due`, removing events before `cutoff`, with what it removed so far. */
+interface RetentionRun {
+  due: number;
+  retention_days: number;
+  cutoff: string;
+  events: number;
+  bodies: number;
+}
+
+/** The audit row of a finished retention run. Its id comes from `due`, so a retried alarm writes it once. */
+const retentionAuditOf = (orgId: string, run: RetentionRun, nowMs: number): StoreAudit => ({
+  id: `aud_retention_${orgId}_${run.due}`,
+  org_id: orgId,
+  action: "telemetry.retention_run",
+  detail: JSON.stringify({ retention_days: run.retention_days, cutoff: run.cutoff, events: run.events, bodies: run.bodies }),
+  at: iso(nowMs),
+});
+
 /** The audit row of the nightly run set for `due`: no actor, the counts it applied. Its id comes from `due`, so it is written once. */
-const nightlyAuditOf = (orgId: string, due: number, report: RunReport): NightlyAudit => ({
+const nightlyAuditOf = (orgId: string, due: number, report: RunReport): StoreAudit => ({
   id: `aud_nightly_${orgId}_${due}`,
   org_id: orgId,
   detail: JSON.stringify({
@@ -1345,7 +1377,11 @@ export class OrgTelemetry extends DurableObject<Env> {
     this.fillPeopleRollups();
     this.fillTeamPeople();
     this.fillRollupCost();
-    void ctx.blockConcurrencyWhile(() => this.ensureNightly(Date.now()));
+    void ctx.blockConcurrencyWhile(async () => {
+      const now = Date.now();
+      await this.ensureNightly(now);
+      await this.ensureRetention(now);
+    });
   }
 
   /**
@@ -1656,6 +1692,7 @@ export class OrgTelemetry extends DurableObject<Env> {
           }
         }
       });
+      if (accepted > 0) await this.ensureRetention(Date.now());
       return { accepted, duplicates: events.length - accepted };
     });
   }
@@ -3609,8 +3646,10 @@ export class OrgTelemetry extends DurableObject<Env> {
     if (check !== undefined) due.push(check);
     const nightly = this.ctx.storage.kv.get<number>(DECISIONS_NEXT_KEY);
     if (nightly !== undefined) due.push(nightly);
-    const auditRetry = this.ctx.storage.kv.get<number>(NIGHTLY_AUDIT_RETRY_KEY);
+    const auditRetry = this.ctx.storage.kv.get<number>(STORE_AUDIT_RETRY_KEY);
     if (auditRetry !== undefined) due.push(auditRetry);
+    const retention = this.ctx.storage.kv.get<number>(RETENTION_NEXT_KEY);
+    if (retention !== undefined) due.push(retention);
     if (due.length === 0) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(Math.min(...due));
   }
@@ -3808,8 +3847,16 @@ export class OrgTelemetry extends DurableObject<Env> {
     if (orgId === undefined) return;
     const now = Date.now();
     await this.ensureNightly(now);
+    await this.ensureRetention(now);
     await this.runNightly(orgId, now);
-    await this.sendNightlyAudits(now);
+    try {
+      await this.runRetention(orgId, now);
+    } catch {
+      // A failed run never stops the budget job; it tries again later.
+      console.log(JSON.stringify({ event: "retention", code: "run_failed" }));
+      this.ctx.storage.kv.put(RETENTION_NEXT_KEY, now + RETENTION_RETRY_MS);
+    }
+    await this.sendStoreAudits(now);
     await this.runBudgets(orgId, now);
   }
 
@@ -4090,7 +4137,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     try {
       const report = this.applyRun(nowMs, false);
       const audit = nightlyAuditOf(orgId, due, report);
-      kv.put(`${NIGHTLY_AUDIT_PREFIX}${due}`, audit);
+      kv.put(`${STORE_AUDIT_PREFIX}${due}`, audit);
     } catch {
       console.log(JSON.stringify({ event: "decisions", code: "run_failed" }));
     }
@@ -4099,30 +4146,126 @@ export class OrgTelemetry extends DurableObject<Env> {
   }
 
   /**
-   * Write the nightly audit rows D1 has not taken, each idempotent on its id,
-   * and drop each once D1 has it. On a failure the rest wait for the alarm,
-   * 30 seconds on, until D1 takes them all.
+   * Write the audit rows the store wrote itself and D1 has not taken, each
+   * idempotent on its id, and drop each once D1 has it. On a failure the rest
+   * wait for the alarm, 30 seconds on, until D1 takes them all.
    */
-  private async sendNightlyAudits(nowMs: number): Promise<void> {
+  private async sendStoreAudits(nowMs: number): Promise<void> {
     const kv = this.ctx.storage.kv;
-    const pending = [...kv.list<NightlyAudit>({ prefix: NIGHTLY_AUDIT_PREFIX })];
+    const pending = [...kv.list<StoreAudit>({ prefix: STORE_AUDIT_PREFIX })];
     for (const [key, audit] of pending) {
       try {
         await this.env.DB.prepare(
           `INSERT OR IGNORE INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
-           SELECT ?1, o.org_id, NULL, NULL, 'decision.run', 'owner', o.id, ?2, ?3
+           SELECT ?1, o.org_id, NULL, NULL, ?5, 'owner', o.id, ?2, ?3
            FROM owners o WHERE o.org_id = ?4 AND o.kind = 'org' AND o.deleted_at IS NULL`,
         )
-          .bind(audit.id, audit.detail, audit.at, audit.org_id)
+          .bind(audit.id, audit.detail, audit.at, audit.org_id, audit.action ?? "decision.run")
           .run();
       } catch {
-        console.log(JSON.stringify({ event: "decisions", code: "audit_failed" }));
-        kv.put(NIGHTLY_AUDIT_RETRY_KEY, nowMs + NIGHTLY_AUDIT_RETRY_MS);
+        console.log(JSON.stringify({ event: "org_store", code: "audit_failed" }));
+        kv.put(STORE_AUDIT_RETRY_KEY, nowMs + STORE_AUDIT_RETRY_MS);
         return;
       }
       kv.delete(key);
     }
-    kv.delete(NIGHTLY_AUDIT_RETRY_KEY);
+    kv.delete(STORE_AUDIT_RETRY_KEY);
+  }
+
+  // ------------------------------------------------------ retention (#1436)
+
+  /** The organization's retention window from D1; null when it cannot be read or the organization is gone. */
+  private async retentionDays(orgId: string): Promise<number | null> {
+    try {
+      const row = await this.env.DB.prepare("SELECT policy FROM organizations WHERE id = ?1 AND deleted_at IS NULL")
+        .bind(orgId)
+        .first<{ policy: string }>();
+      return row ? publicPolicy(parsePolicy(row.policy)).telemetry_retention_days : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * A store holding events and no retention run sets one, at the next 03:00
+   * UTC: a store from before #1436 when it starts, a new one with its first
+   * events.
+   */
+  private async ensureRetention(nowMs: number): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    if (kv.get<number>(RETENTION_NEXT_KEY) !== undefined) return;
+    if (this.ctx.storage.sql.exec("SELECT 1 FROM events LIMIT 1").toArray().length === 0) return;
+    kv.put(RETENTION_NEXT_KEY, nextRetentionAt(nowMs));
+    await this.scheduleJobs(nowMs);
+  }
+
+  /**
+   * The daily retention run when it is due, for `alarm()` and for tests with a
+   * fake clock. It deletes events older than the organization's window in
+   * batches, with their R2 bodies and their search rows; rollups, session
+   * summaries, seats, budgets and decisions stay. A body is deleted before its
+   * row, so a failed R2 delete leaves the row for the retry. A run with more
+   * left goes on within a minute; a finished one queues its audit row, in the
+   * same step as its last batch, and sets the next 03:00.
+   */
+  async runRetention(orgId: string, nowMs: number): Promise<{ events: number; bodies: number; done: boolean } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const kv = this.ctx.storage.kv;
+    const sql = this.ctx.storage.sql;
+    const due = kv.get<number>(RETENTION_NEXT_KEY);
+    if (due === undefined || due > nowMs) return { events: 0, bodies: 0, done: true };
+    let begun = kv.get<RetentionRun>(RETENTION_RUN_KEY);
+    if (begun === undefined) {
+      const days = await this.retentionDays(orgId);
+      if (days === null) {
+        console.log(JSON.stringify({ event: "retention", code: "policy_unavailable" }));
+        kv.put(RETENTION_NEXT_KEY, nextRetentionAt(nowMs));
+        await this.scheduleJobs(nowMs);
+        return { events: 0, bodies: 0, done: true };
+      }
+      begun = { due, retention_days: days, cutoff: retentionCutoff(nowMs, days), events: 0, bodies: 0 };
+      kv.put(RETENTION_RUN_KEY, begun);
+    }
+    const first: RetentionRun = begun;
+    let run: RetentionRun = first;
+    let done = false;
+    for (let batch = 0; batch < RETENTION.batchesPerRun && !done; batch += 1) {
+      const rows: { event_id: string; text_ref: string | null }[] = sql
+        .exec<{ event_id: string; text_ref: string | null }>("SELECT event_id, text_ref FROM events WHERE at < ? ORDER BY at LIMIT ?", run.cutoff, RETENTION.batch)
+        .toArray();
+      const refs = rows.flatMap((row) => (row.text_ref === null ? [] : [row.text_ref]));
+      if (refs.length > 0) {
+        try {
+          await this.env.TELEMETRY_CONTENT.delete(refs);
+        } catch {
+          console.log(JSON.stringify({ event: "retention", code: "bodies_failed" }));
+          kv.put(RETENTION_NEXT_KEY, nowMs + RETENTION_RETRY_MS);
+          await this.scheduleJobs(nowMs);
+          return { events: run.events - first.events, bodies: run.bodies - first.bodies, done: false };
+        }
+      }
+      const before: RetentionRun = run;
+      const last = rows.length < RETENTION.batch;
+      run = this.ctx.storage.transactionSync((): RetentionRun => {
+        const next: RetentionRun = {
+          ...before,
+          events: before.events + deleteEvents(sql, rows.map((row) => row.event_id)),
+          bodies: before.bodies + refs.length,
+        };
+        if (last) {
+          if (next.events > 0) kv.put(`${STORE_AUDIT_PREFIX}retention_${next.due}`, retentionAuditOf(orgId, next, nowMs));
+          kv.delete(RETENTION_RUN_KEY);
+          kv.put(RETENTION_NEXT_KEY, nextRetentionAt(nowMs));
+        } else {
+          kv.put(RETENTION_RUN_KEY, next);
+          kv.put(RETENTION_NEXT_KEY, nowMs + RETENTION_AGAIN_MS);
+        }
+        return next;
+      });
+      done = last;
+    }
+    await this.scheduleJobs(nowMs);
+    return { events: run.events - first.events, bodies: run.bodies - first.bodies, done };
   }
 
   /** The rules over every open seat; `dryRun` writes nothing. An applied run is kept as the last run. */

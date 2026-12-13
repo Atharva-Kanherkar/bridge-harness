@@ -277,6 +277,10 @@ fails when code writes one that is not here):
 | `decision.run`, `decision.settings` | An admin applied a rules run, or the nightly run applied one with no actor (`nightly`, `scheduled_at`): how many items it created, updated and expired, and its skip counts. Or an admin changed the rules' settings |
 | `telemetry.content_viewed` | Someone opened the text of one agent event (a prompt, reply or tool output); the target is the person whose work it is, the detail the session, event and kind |
 | `telemetry.content_searched` | Someone searched prompt text; the words, how many prompts matched, and the days searched |
+| `telemetry.exported` | An org owner exported agent data: which data (`events` or `rollups`), the days, the kinds, and whether text was included. Written before the first byte |
+| `telemetry.person_deleted` | An org owner, or the person themself when `telemetry_self_delete` allows, deleted one person's agent data: the person, how many events and bodies went, and whether it was their own |
+| `telemetry.retention_run` | The daily retention run removed events past the organization's window, with no actor: the window, the cutoff, how many events and bodies went. One row per finished run that removed anything |
+| `telemetry.erased` | An org owner erased all of the organization's agent data: how many events and bodies went |
 
 ## Artifacts (shared pages)
 
@@ -635,8 +639,9 @@ seats predate the queue sets its nightly run when it starts or its alarm
 runs, and the nightly run never delays a new budget's first check. The
 nightly run's audit row is stored with the run it describes and sent to D1
 after; one D1 refuses waits in the store and is retried every 30 seconds
-until D1 takes it, once. A failure logs only `{"event":"decisions","code":
-"run_failed"}` or `"audit_failed"`.
+until D1 takes it, once. A failed run logs only `{"event":"decisions","code":
+"run_failed"}`; a refused audit row, from any of the store's jobs, logs only
+`{"event":"org_store","code":"audit_failed"}`.
 
 Org owners and admins reach the queue; anyone else gets 404. Every member may
 request and withdraw their own. Every write is an audit row. In the console,
@@ -656,6 +661,24 @@ agent work.
 | `GET /v1/organizations/{org_id}/decisions/mine` | The caller's open seats, their requests newest first (every open one and the 50 newest closed), and the plans per harness |
 | `POST /v1/organizations/{org_id}/decisions/requests` | `{ kind: "new_seat", harness, plan, plan_label? }`, `{ kind: "change", seat_id, plan }` or `{ kind: "cancel", seat_id }`, with a `reason` (1 to 500 characters). `409 decision_pending` while they have another open request for that harness, `409 seat_open` for a new seat beside an open one; someone else's seat is 404 |
 | `POST /v1/organizations/{org_id}/decisions/{decision_id}:withdraw` | The caller's own open request to `withdrawn`; anyone else's is 404 |
+
+### Retention, export and deletion
+
+Recorded telemetry is kept for the organization's `telemetry_retention_days`
+(30 to 730, default 180). Each org store that holds events runs retention
+once a day at 03:00 UTC: it reads the window from the organization's policy
+in D1 and deletes every event recorded before now minus that many days, 500
+at a time, with its R2 body and its prompt search row, and clears a
+session's `has_text` once none of its text is left. Rollups, session
+summaries, plan readings, seats, budgets and decisions stay, so the
+dashboard's totals never change; text never outlives the window. A body is
+deleted before its row, so a failed R2 delete leaves the row for a retry ten
+minutes on. A run with more left goes on a minute later; one that cannot
+read the policy deletes nothing and waits for the next day. A finished run
+that deleted anything writes one `telemetry.retention_run` row, with no
+actor, through the store's audit outbox. Its logs are only
+`{"event":"retention","code":...}` with `policy_unavailable`,
+`bodies_failed` or `run_failed`.
 
 ## Enterprise sign-in
 
