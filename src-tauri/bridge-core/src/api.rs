@@ -7128,6 +7128,25 @@ pub fn usage_insights(
     crate::usage_insights::insights(core, params)
 }
 
+/// An org insight (#1437): the scope's digest from Bridge Cloud, a report
+/// from one or two tool-less hidden turns, checked and posted. Blocking for
+/// up to two turns of `usage_insights::MAX_WALL_SECONDS`; the daemon host
+/// gives it a longer call timeout.
+pub fn usage_run_org_insight(
+    core: &Arc<BridgeCore>,
+    params: &wire::RunOrgInsightParams,
+) -> Result<wire::UsageRunOrgInsightResult, BridgeError> {
+    crate::org_insights::run(core, params)
+}
+
+/// The org insights the signed-in person may read, newest period first.
+pub fn usage_list_org_insights(
+    core: &Arc<BridgeCore>,
+    params: &wire::ListOrgInsightsParams,
+) -> Result<wire::UsageListOrgInsightsResult, BridgeError> {
+    crate::org_insights::list(core, params)
+}
+
 /// Screen Time: stores the minutes the person was active in a Bridge window,
 /// and which chat was open in some of them.
 pub fn usage_record_presence(

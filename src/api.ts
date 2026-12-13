@@ -5,6 +5,8 @@ import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./c
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
 import type { ArrangeChatsParams, ChatLayout } from "./protocol/generated/protocol";
 import { mockArrangeChats, mockChatLayout, onMockChatLayoutChanged } from "./chatLayoutMock";
+import type { ListOrgInsightsParams, RunOrgInsightParams, UsageListOrgInsightsResult, UsageRunOrgInsightResult } from "./protocol/generated/protocol";
+import { mockListOrgInsights, mockRunOrgInsight } from "./orgInsightsMock";
 import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, PrewarmChatParams, PrewarmChatResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
@@ -3386,6 +3388,11 @@ export const bridgeApi = {
   // comes back at once when `refresh` is false.
   usageInsights: (params: InsightsParams): Promise<UsageInsightsResult> =>
     hasBackend() ? call("usage/insights", params) : new Promise(resolve => setTimeout(() => resolve(mockUsageInsights(params)), params.refresh ? 900 : 0)),
+  /** Org insights (#1437): one report on a scope's usage, written on this Mac and kept by Bridge Cloud. */
+  runOrgInsight: (params: RunOrgInsightParams): Promise<UsageRunOrgInsightResult> =>
+    hasBackend() ? call("usage/run_org_insight", params) : mockRunOrgInsight(params),
+  listOrgInsights: async (params: ListOrgInsightsParams): Promise<UsageListOrgInsightsResult> =>
+    hasBackend() ? call("usage/list_org_insights", params) : mockListOrgInsights(params),
   /** Screen Time: the minutes you were active in this window, and which chat was open in them. Recording one twice stores it once. */
   recordPresence: (params: RecordPresenceParams): Promise<UsageRecordPresenceResult> => {
     if (hasBackend()) return call("usage/record_presence", params);

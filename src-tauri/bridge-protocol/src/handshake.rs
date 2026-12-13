@@ -488,10 +488,16 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `sessions/arrange_chats` (pinned chats and the manual order) and the
 /// `sessions/chat_layout_changed` hint. Additive: a 1.100 client still pairs
 /// and never calls them; a 1.100 daemon refuses a 1.101 client.
+/// **1.102 writes org insights**: `usage/run_org_insight` and
+/// `usage/list_org_insights`. Additive: a 1.101 client still pairs and never
+/// calls them; a 1.101 daemon refuses a 1.102 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: CHAT_LAYOUT_MINOR,
+    minor: ORG_INSIGHTS_MINOR,
 };
+
+/// The first minor with the org insight methods.
+pub const ORG_INSIGHTS_MINOR: u32 = 102;
 
 /// The first minor with the chat layout methods.
 pub const CHAT_LAYOUT_MINOR: u32 = 101;
@@ -1725,8 +1731,20 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: ARTIFACT_SHARING_MINOR };
         let layout = ProtocolVersion { major: 1, minor: CHAT_LAYOUT_MINOR };
         assert_eq!(CHAT_LAYOUT_MINOR, ARTIFACT_SHARING_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, layout);
+        assert!(PROTOCOL_VERSION.accepts(layout));
         assert!(layout.accepts(before), "a 1.100 client never calls the chat layout methods");
         assert!(!before.accepts(layout), "a 1.101 client reads sessions/get_chat_layout");
+    }
+
+    #[test]
+    fn org_insights_are_additive_over_1_101() {
+        let before = ProtocolVersion { major: 1, minor: CHAT_LAYOUT_MINOR };
+        let insights = ProtocolVersion { major: 1, minor: ORG_INSIGHTS_MINOR };
+        assert_eq!(ORG_INSIGHTS_MINOR, CHAT_LAYOUT_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, insights);
+        assert!(insights.accepts(before), "a 1.101 client never calls the org insight methods");
+        assert!(!before.accepts(insights), "a 1.102 client calls usage/run_org_insight");
+        assert!(MethodName::parse("usage/run_org_insight").is_some());
+        assert!(MethodName::parse("usage/list_org_insights").is_some());
     }
 }
