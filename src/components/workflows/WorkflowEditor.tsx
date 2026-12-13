@@ -267,6 +267,9 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
   const step = definition.steps[0];
   const grants = definition.grants ?? [];
   const multi = definition.steps.length > 1;
+  // A workflow that writes an organization insight grants no connectors and
+  // uses no files; saving refuses both, so neither is offered.
+  const writesInsight = definition.steps.some(candidate => candidate.action);
   const harness = options?.harnesses.find(candidate => candidate.id === step.harness);
   const update = (change: Partial<WorkflowDefinition>) => setDefinition(current => ({ ...current, ...change }));
   const updateStepAt = (index: number, change: Partial<WorkflowStep>) => setDefinition(current => ({ ...current, steps: current.steps.map((existing, at) => at === index ? { ...existing, ...change } : existing) }));
@@ -432,7 +435,8 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
         {definition.steps.length < MAX_STEPS && <Button variant="text" size="inline" aria-label="Add a step" onClick={addStep}><Plus size={11}/>Add a step, with its own agent</Button>}
         <label className={FIELD}>What a finished run looks like<Input aria-label="Expected result" className="mt-1" value={definition.expectedResult ?? ""} onChange={event => update({ expectedResult: event.target.value })}/></label>
 
-        {definition.projectId && <label className="flex items-center gap-2 text-caption text-muted-foreground">
+        {writesInsight && <p className="text-caption text-muted-foreground">A workflow that writes an organization insight uses no connectors and no project files.</p>}
+        {definition.projectId && !writesInsight && <label className="flex items-center gap-2 text-caption text-muted-foreground">
           <Checkbox aria-label="Work in a worktree" checked={definition.files === "worktree"} onCheckedChange={on => {
             // One step: the worktree replaces connectors. Several: each step
             // chooses, and the ones in the worktree use no connectors.
@@ -448,7 +452,7 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
           {multi ? "Work in its own copy of the project (a worktree). Steps that work there use no connectors." : "Work in its own copy of the project (a worktree). Connectors are off for worktree jobs for now."}
         </label>}
 
-        {(definition.files === "none" || multi) && <div className={FIELD}><span className="flex items-center justify-between">Can use
+        {(definition.files === "none" || multi) && !writesInsight && <div className={FIELD}><span className="flex items-center justify-between">Can use
           {onRefreshConnectors && <Button variant="text" size="inline" onClick={onRefreshConnectors} disabled={refreshing} loading={refreshing}><RefreshCw size={11}/>Refresh</Button>}</span>
           <div className="mt-1 divide-y divide-border rounded-lg border border-border">
             {options?.connectorsError
