@@ -16,6 +16,7 @@ import type { TeamBudget } from "../protocol/generated/protocol";
 import { HarnessMark } from "./harnessMarks";
 import { SCREEN_CONTENT, ScreenHeading } from "./ui/screen";
 import { UsageInsights } from "./UsageInsights";
+import { managedOrgOf, OrgInsights, type InsightRequest } from "./OrgInsights";
 import { UsageScreenTime } from "./UsageScreenTime";
 import { UsageLedger } from "./UsageLedger";
 import { UsageStrips } from "./UsageStrips";
@@ -125,7 +126,7 @@ export function budgetNotice(budget: TeamBudget): string {
   return `Your organization has used ${used} its agent budget for ${month}.`;
 }
 
-export function UsageScreen({ onError, onOpenMeter }: { onError: (message: string) => void; onOpenMeter?: () => void }) {
+export function UsageScreen({ onError, onOpenMeter, insightRequest }: { onError: (message: string) => void; onOpenMeter?: () => void; insightRequest?: InsightRequest }) {
   const providerUsage = useProviderUsageOverviews();
   const { refresh: refreshProviderUsage } = providerUsage;
   useEffect(() => { refreshProviderUsage(); }, [refreshProviderUsage]);
@@ -148,7 +149,13 @@ export function UsageScreen({ onError, onOpenMeter }: { onError: (message: strin
   const [loading, setLoading] = useState(true);
   const [sources, setSources] = useState<UsageHistorySource[]>(cachedSources);
   const [overrides, setOverrides] = useState<UsagePriceOverride[]>([]);
-  const [tab, setTab] = useState<UsageTab>("usage");
+  const [tab, setTab] = useState<UsageTab>(insightRequest ? "insights" : "usage");
+  // A `bridge://insights/...` link opens the Insights tab on its panel, once per link.
+  const [linkSeen, setLinkSeen] = useState(insightRequest?.nonce);
+  if (insightRequest && insightRequest.nonce !== linkSeen) {
+    setLinkSeen(insightRequest.nonce);
+    setTab("insights");
+  }
   const [tableOpen, setTableOpen] = useState(false);
   const [scanning, setScanning] = useState(() => preferences.includeImported && autoScanDue());
   const [scanFailed, setScanFailed] = useState(false);
@@ -352,7 +359,7 @@ export function UsageScreen({ onError, onOpenMeter }: { onError: (message: strin
           zoom shrinks it further, so their grids break on this container's
           width. Viewport breakpoints put five columns in room for two. */}
       <div className="@container/usage">
-      {tab === "time" ? <UsageScreenTime onError={onError} refreshKey={refreshTick} /> : tab === "insights" ? <UsageInsights windowDays={preferences.windowDays} onError={onError} /> : <>
+      {tab === "time" ? <UsageScreenTime onError={onError} refreshKey={refreshTick} /> : tab === "insights" ? <><OrgInsights managedOrgId={managedOrgOf(myUsageUrl)} request={insightRequest} onError={onError} /><UsageInsights windowDays={preferences.windowDays} onError={onError} /></> : <>
       {providerUsage.overviews?.providers.filter(snapshot => !snapshot.accountId).map(snapshot =>
         <div key={snapshot.provider} className="mb-3 empty:hidden"><UsageResetRow snapshot={snapshot} onUpdated={providerUsage.refresh} /></div>)}
       <div className="mb-5 flex flex-wrap items-start gap-3">

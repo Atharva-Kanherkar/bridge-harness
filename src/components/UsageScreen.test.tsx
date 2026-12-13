@@ -416,6 +416,24 @@ describe("UsageScreen org usage link", () => {
   });
 });
 
+describe("UsageScreen organization insights link", () => {
+  it("opens the Insights tab on the panel with the link's scope, and runs nothing", async () => {
+    vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: [
+      { id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "org_admin" },
+      { id: "own_team_eng", kind: "team", name: "Engineering", orgId: "org_acme", parentOwnerId: "own_org_acme", role: "team_admin" },
+    ] });
+    const list = vi.spyOn(bridgeApi, "listOrgInsights").mockResolvedValue({ level: 2, mayGenerate: { org: true }, insights: [] });
+    const run = vi.spyOn(bridgeApi, "runOrgInsight");
+    act(() => { root.render(<UsageScreen onError={() => {}} insightRequest={{ orgId: "org_acme", scope: "team:own_team_eng", nonce: 1 }} />); });
+    await flush();
+    await flush();
+    await flush();
+    expect(container.querySelector('section[aria-label="Organization insights"]')).not.toBeNull();
+    expect(list).toHaveBeenLastCalledWith({ orgId: "org_acme", scope: { kind: "team", teamId: "own_team_eng" } });
+    expect(run).not.toHaveBeenCalled();
+  });
+});
+
 describe("UsageScreen budget notice", () => {
   const notice = () => container.querySelector<HTMLElement>('[aria-label="Agent budget"]');
   const budget = { month: "2026-12", monthMicrousd: 50_000_000, spentMicrousd: 41_000_000, name: "Ada", percent: 82 } as const;
