@@ -123,8 +123,10 @@ Confirmed decisions:
     needs the organization name typed.
 - Person usage page (owners): "Delete agent data", with a confirm dialog
   naming the person. After it, the page shows no usage.
-- My usage: "Delete my agent data" when `telemetry_self_delete` is on and
-  the person has data. After it, My usage shows nothing recorded.
+- My usage: "Delete my agent data" when `telemetry_self_delete` is on (an
+  org owner always). It shows whatever the range holds, since data older
+  than the range still exists; with nothing recorded the answer says so.
+  After it, My usage shows nothing recorded.
 - Seats and plan decisions show "Deleted person" for a tombstone id.
 
 ## Unit Tests
