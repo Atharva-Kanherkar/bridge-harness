@@ -5,6 +5,7 @@ import type { ScreenProps } from "../Console";
 import { Heading, Notice } from "../ui";
 import { formatCost, formatTokens, type Range, rangeOf, tokenTotal } from "../usage";
 import { PersonUsageView } from "./PersonUsageScreen";
+import { SeatRequests } from "./SeatRequests";
 
 export { formatAccount, formatCost, formatTokens, NOT_MEASURED, tokenTotal } from "../usage";
 
@@ -149,6 +150,9 @@ export function MyUsageScreen({ api, org, selfId }: ScreenProps) {
       <section aria-labelledby="my-usage">
         {heading}
         <p className="text-ui text-muted-foreground">{org.name} does not record your agent work.</p>
+        <div className="mt-8">
+          <SeatRequests api={api} orgId={org.id} />
+        </div>
       </section>
     );
   }
@@ -176,6 +180,7 @@ export function MyUsageScreen({ api, org, selfId }: ScreenProps) {
           <TotalsFigures totals={loaded.org} label={`${org.name} totals`} />
         </Section>
       ) : null}
+      <SeatRequests api={api} orgId={org.id} />
     </div>
   );
 }

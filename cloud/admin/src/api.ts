@@ -691,6 +691,93 @@ export interface BudgetSaved {
   signing_secrets: { channel_id: string; secret: string }[];
 }
 
+/** Plan decisions (#1435): rule suggestions and members' seat requests, for admins to decide. */
+export type DecisionKind = "upgrade" | "downgrade" | "cancel" | "budget_warning" | "new_seat" | "change";
+export type DecisionStatus = "pending" | "held" | "approved" | "dismissed" | "withdrawn" | "expired";
+export type RequestKind = "new_seat" | "change" | "cancel";
+export type SkipReason = "not_seen" | "stalled" | "cooldown";
+
+export interface Decision {
+  decision_id: string;
+  seat_id: string | null;
+  person_id: string | null;
+  harness: string | null;
+  kind: DecisionKind;
+  evidence: Record<string, unknown>;
+  reason_text: string;
+  status: DecisionStatus;
+  source: "rule" | "request";
+  /** The plan proposed or asked for, and the organization's latest price on it. */
+  plan: string | null;
+  plan_label: string | null;
+  monthly_microusd: number | null;
+  created_at: string;
+  updated_at: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  comment: string | null;
+  /** The seat it is about, as it is now. */
+  seat: Seat | null;
+}
+
+export interface DecisionRunReport {
+  at: string;
+  today: string;
+  dry_run: boolean;
+  seats: number;
+  proposed: { kind: DecisionKind; seat_id: string | null; person_id: string | null; harness: string | null; plan: string | null; monthly_microusd: number | null; reason_text: string; action: "create" | "update" }[];
+  created: number;
+  updated: number;
+  expired: number;
+  skipped_counts: Record<SkipReason, number>;
+  skipped: { seat_id: string; person_id: string; harness: string; reason: SkipReason }[];
+}
+
+export type DecisionPeople = Record<string, { name: string | null; email: string | null }>;
+
+export interface DecisionList {
+  status: "open" | "history";
+  today: string;
+  decisions: Decision[];
+  last_run: DecisionRunReport | null;
+  people: DecisionPeople;
+}
+
+export interface DecisionSettings {
+  time_zone: string;
+  upgrade_peak_percent: number;
+  upgrade_peak_weeks: number;
+  upgrade_cap_hits: number;
+  upgrade_rate_limit_days: number;
+  upgrade_active_days: number;
+  downgrade_min_monthly_microusd: number;
+  downgrade_peak_percent: number;
+  cancel_active_days: number;
+  budget_warning_percent: number;
+}
+
+export interface DecisionApprovalInput {
+  on?: string;
+  plan?: string;
+  plan_label?: string | null;
+  monthly_microusd?: number;
+  billing_source?: string;
+  payment_ref?: string | null;
+  note?: string | null;
+  comment?: string | null;
+}
+
+export interface MyDecisions {
+  seats: Seat[];
+  requests: Decision[];
+  plans: Record<string, string[]>;
+}
+
+export type DecisionRequestInput =
+  | { kind: "new_seat"; harness: string; plan: string; plan_label?: string | null; reason: string }
+  | { kind: "change"; seat_id: string; plan: string; plan_label?: string | null; reason: string }
+  | { kind: "cancel"; seat_id: string; reason: string };
+
 export interface PersonRow {
   person_id: string;
   email: string | null;
@@ -1014,6 +1101,50 @@ export class Api {
 
   async detectedSeats(orgId: string): Promise<DetectedSeat[]> {
     return (await this.request<{ detected: DetectedSeat[] }>("GET", `/v1/organizations/${enc(orgId)}/seats/detected`)).detected;
+  }
+
+  /** The decision queue: open items oldest first, or the last decided ones, with the last applied run. */
+  decisions(orgId: string, status: "open" | "history"): Promise<DecisionList> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/decisions?status=${status}`);
+  }
+
+  /** Run the plan rules now; `dryRun` previews and writes nothing. */
+  runDecisions(orgId: string, dryRun: boolean): Promise<{ report: DecisionRunReport; people: DecisionPeople }> {
+    return this.request("POST", `/v1/organizations/${enc(orgId)}/decisions:run${dryRun ? "?dry_run=1" : ""}`);
+  }
+
+  async decisionSettings(orgId: string): Promise<DecisionSettings> {
+    return (await this.request<{ settings: DecisionSettings }>("GET", `/v1/organizations/${enc(orgId)}/decisions/settings`)).settings;
+  }
+
+  async updateDecisionSettings(orgId: string, patch: Partial<DecisionSettings>): Promise<DecisionSettings> {
+    return (await this.request<{ settings: DecisionSettings }>("PUT", `/v1/organizations/${enc(orgId)}/decisions/settings`, patch)).settings;
+  }
+
+  /** Approve a decision: a plan change or new seat with its plan and price, a cancel on a day. */
+  approveDecision(orgId: string, decisionId: string, input: DecisionApprovalInput): Promise<{ decision: Decision; ended: Seat | null; seat: Seat | null }> {
+    return this.request("POST", `/v1/organizations/${enc(orgId)}/decisions/${enc(decisionId)}:approve`, input);
+  }
+
+  async holdDecision(orgId: string, decisionId: string): Promise<Decision> {
+    return (await this.request<{ decision: Decision }>("POST", `/v1/organizations/${enc(orgId)}/decisions/${enc(decisionId)}:hold`, {})).decision;
+  }
+
+  async dismissDecision(orgId: string, decisionId: string, comment: string | null): Promise<Decision> {
+    return (await this.request<{ decision: Decision }>("POST", `/v1/organizations/${enc(orgId)}/decisions/${enc(decisionId)}:dismiss`, comment ? { comment } : {})).decision;
+  }
+
+  /** The caller's own seats and seat requests, and the plans they may ask for. */
+  myDecisions(orgId: string): Promise<MyDecisions> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/decisions/mine`);
+  }
+
+  async requestDecision(orgId: string, input: DecisionRequestInput): Promise<Decision> {
+    return (await this.request<{ decision: Decision }>("POST", `/v1/organizations/${enc(orgId)}/decisions/requests`, input)).decision;
+  }
+
+  async withdrawDecision(orgId: string, decisionId: string): Promise<Decision> {
+    return (await this.request<{ decision: Decision }>("POST", `/v1/organizations/${enc(orgId)}/decisions/${enc(decisionId)}:withdraw`, {})).decision;
   }
 
   /** This month's budgets the caller may read, where each stands, and what they may budget. */

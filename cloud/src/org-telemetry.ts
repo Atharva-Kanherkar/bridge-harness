@@ -37,7 +37,34 @@ import {
 } from "./budgets";
 import { fromBase64, iso, toBase64, toHex } from "./bytes";
 import { teamSubtree } from "./telemetry-access";
-import { isSeatHarness, suggestedPlan } from "./plans";
+import { isSeatHarness, OTHER_PLAN, suggestedPlan } from "./plans";
+import {
+  budgetWarningOf,
+  DEFAULT_DECISION_SETTINGS,
+  judgeSeat,
+  mergeSettings,
+  nextLocalRun,
+  type DecisionSettings,
+  type SkipReason,
+} from "./decision-rules";
+import {
+  DECISION_COLUMNS,
+  DECISION_SCHEMA,
+  decisionRow,
+  factsFor,
+  harnessLastDays,
+  latestPrice,
+  newDecisionId,
+  recordOfDecision,
+  SKIPPED_LISTED,
+  storedSettings,
+  type DecisionRecord,
+  type DecisionRow,
+  type ProposedItem,
+  type RequestKind,
+  type RunReport,
+  type SkippedSeat,
+} from "./decision-store";
 import {
   flagOf,
   seatCostIn,
@@ -752,6 +779,7 @@ export const SCHEMA = [
   )`,
   "CREATE INDEX IF NOT EXISTS rollup_team_person_daily_team ON rollup_team_person_daily (team_id, day)",
   ...BUDGET_SCHEMA,
+  ...DECISION_SCHEMA,
 ];
 
 /**
@@ -811,8 +839,59 @@ export interface EmailSender {
 export type BudgetRefusal = "budget_exists" | "not_found" | "unknown_channel" | "secrets_unavailable";
 /** A new or changed budget is first checked within this long. */
 const FIRST_CHECK_MS = 60_000;
+/** Closed requests My usage lists, newest first; open ones are always listed. */
+const CLOSED_REQUESTS_LISTED = 50;
 /** When a new or changed budget must be checked by (epoch ms), until a budget run starts. */
 const BUDGET_CHECK_KEY = "budget_check_at";
+/** The plan decision queue's settings, its next nightly run (epoch ms) and its last applied run (#1435). */
+const DECISION_SETTINGS_KEY = "decision_settings";
+const DECISIONS_NEXT_KEY = "decisions_next_at";
+const DECISIONS_LAST_RUN_KEY = "decisions_last_run";
+/** Nightly runs' audit rows D1 has not taken yet, by scheduled time, and when the alarm next tries them (epoch ms). */
+const NIGHTLY_AUDIT_PREFIX = "nightly_audit:";
+const NIGHTLY_AUDIT_RETRY_KEY = "nightly_audit_retry_at";
+/** How long a refused nightly audit row waits before the alarm tries again. */
+const NIGHTLY_AUDIT_RETRY_MS = 30_000;
+
+/** A nightly run's `decision.run` audit row, kept in the store until D1 takes it. */
+interface NightlyAudit {
+  id: string;
+  org_id: string;
+  detail: string;
+  at: string;
+}
+
+/** The audit row of the nightly run set for `due`: no actor, the counts it applied. Its id comes from `due`, so it is written once. */
+const nightlyAuditOf = (orgId: string, due: number, report: RunReport): NightlyAudit => ({
+  id: `aud_nightly_${orgId}_${due}`,
+  org_id: orgId,
+  detail: JSON.stringify({
+    nightly: true,
+    scheduled_at: iso(due),
+    created: report.created,
+    updated: report.updated,
+    expired: report.expired,
+    skipped: report.skipped_counts,
+  }),
+  at: report.at,
+});
+
+/** Why the store refused a decision or a request. */
+export type DecisionRefusal = "not_found" | "decision_closed" | "seat_ended" | "seat_open" | "before_start" | "decision_pending";
+
+/** What approving writes: a successor plan for a change, a whole seat for a new one. */
+export type DecisionApproval =
+  | { kind: "change"; on: string; change: SeatChange }
+  | { kind: "end"; on: string }
+  | { kind: "open"; seat: SeatInput }
+  | { kind: "acknowledge" };
+
+/** What approving a decision of each kind writes. */
+export const approvalKindOf = (kind: DecisionRow["kind"]): DecisionApproval["kind"] =>
+  kind === "cancel" ? "end" : kind === "new_seat" ? "open" : kind === "budget_warning" ? "acknowledge" : "change";
+
+/** A decision as the queue shows it, with the seat it is about as it is now. */
+export type DecisionView = DecisionRecord & { seat: Seat | null };
 
 const textBytes = (text: string) => new TextEncoder().encode(text).byteLength;
 
@@ -1266,6 +1345,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     this.fillPeopleRollups();
     this.fillTeamPeople();
     this.fillRollupCost();
+    void ctx.blockConcurrencyWhile(() => this.ensureNightly(Date.now()));
   }
 
   /**
@@ -3271,7 +3351,7 @@ export class OrgTelemetry extends DurableObject<Env> {
    */
   async openSeats(orgId: string, inputs: SeatInput[], now: string): Promise<{ seats: Seat[] } | { clashes: number[] } | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
-    return this.ctx.storage.transactionSync(() => {
+    const opened = this.ctx.storage.transactionSync(() => {
       const seen = this.openSeatKeys();
       const clashes: number[] = [];
       for (const [index, input] of inputs.entries()) {
@@ -3282,6 +3362,8 @@ export class OrgTelemetry extends DurableObject<Env> {
       if (clashes.length > 0) return { clashes };
       return { seats: inputs.map((input) => this.insertSeat(input, now)) };
     });
+    if ("seats" in opened) await this.scheduleNightly(Date.parse(now), false);
+    return opened;
   }
 
   /** End an open seat: `endedOn` is its first day without it. */
@@ -3503,7 +3585,8 @@ export class OrgTelemetry extends DurableObject<Env> {
   /**
    * Check every budget by `at`, unless a check is due sooner. The deadline is
    * kept until a budget run starts, so a run already going, which sets the
-   * next hour when it ends, never moves the alarm past it.
+   * next hour when it ends, or a later reschedule (a seat, the decision
+   * settings) never moves the alarm past it.
    */
   private async checkBudgetsBy(at: number): Promise<void> {
     this.keepBudgetCheck(at);
@@ -3513,7 +3596,8 @@ export class OrgTelemetry extends DurableObject<Env> {
 
   /**
    * The next alarm: the earliest of the next hour while a budget is active, a
-   * new or changed budget's check and the earliest delivery waiting. None: no alarm.
+   * new or changed budget's check, the earliest delivery waiting and the
+   * nightly decisions run. None: no alarm.
    */
   private async scheduleJobs(nowMs: number): Promise<void> {
     const sql = this.ctx.storage.sql;
@@ -3523,6 +3607,10 @@ export class OrgTelemetry extends DurableObject<Env> {
     if (pending !== null) due.push(pending);
     const check = this.ctx.storage.kv.get<number>(BUDGET_CHECK_KEY);
     if (check !== undefined) due.push(check);
+    const nightly = this.ctx.storage.kv.get<number>(DECISIONS_NEXT_KEY);
+    if (nightly !== undefined) due.push(nightly);
+    const auditRetry = this.ctx.storage.kv.get<number>(NIGHTLY_AUDIT_RETRY_KEY);
+    if (auditRetry !== undefined) due.push(auditRetry);
     if (due.length === 0) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(Math.min(...due));
   }
@@ -3718,7 +3806,11 @@ export class OrgTelemetry extends DurableObject<Env> {
   override async alarm(): Promise<void> {
     const orgId = this.ctx.storage.kv.get<string>(ORG_KEY);
     if (orgId === undefined) return;
-    await this.runBudgets(orgId, Date.now());
+    const now = Date.now();
+    await this.ensureNightly(now);
+    await this.runNightly(orgId, now);
+    await this.sendNightlyAudits(now);
+    await this.runBudgets(orgId, now);
   }
 
   /**
@@ -3931,5 +4023,430 @@ export class OrgTelemetry extends DurableObject<Env> {
     if (to.length === 0) return "No one on this channel has an email address in the organization.";
     for (const address of to) await mailer.sender.send({ to: address, from: { email: mailer.from, name: "Bridge" }, subject: message.subject, text: message.text });
     return null;
+  }
+
+  // --------------------------------------------------- plan decisions (#1435)
+
+  private decisionSettingsNow(): DecisionSettings {
+    return storedSettings(this.ctx.storage.kv.get<Partial<DecisionSettings>>(DECISION_SETTINGS_KEY), DEFAULT_DECISION_SETTINGS);
+  }
+
+  async decisionSettings(orgId: string): Promise<DecisionSettings | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return this.decisionSettingsNow();
+  }
+
+  /** Change some settings; a new time zone moves the next nightly run. */
+  async updateDecisionSettings(
+    orgId: string,
+    patch: Record<string, unknown>,
+    nowMs: number,
+  ): Promise<{ settings: DecisionSettings } | { field: string; reason: string } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const merged = mergeSettings(this.decisionSettingsNow(), patch);
+    if ("field" in merged) return merged;
+    this.ctx.storage.kv.put(DECISION_SETTINGS_KEY, merged.settings);
+    await this.scheduleNightly(nowMs, true);
+    return merged;
+  }
+
+  /**
+   * Set the next nightly run when there is something to judge: at the next
+   * 04:00 in the organization's time zone. `again` moves a run already set
+   * (the time zone changed); otherwise one already set stays.
+   */
+  private async scheduleNightly(nowMs: number, again: boolean): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    const anySeat = this.ctx.storage.sql.exec("SELECT 1 FROM seats WHERE ended_on IS NULL LIMIT 1").toArray().length > 0;
+    if (!anySeat) {
+      kv.delete(DECISIONS_NEXT_KEY);
+    } else if (again || kv.get<number>(DECISIONS_NEXT_KEY) === undefined) {
+      kv.put(DECISIONS_NEXT_KEY, nextLocalRun(nowMs, this.decisionSettingsNow().time_zone));
+    }
+    await this.scheduleJobs(nowMs);
+  }
+
+  /**
+   * A store with an open seat and no nightly run set schedules one: a store
+   * from before the queue (#1435), with or without budgets. On start and in
+   * the alarm.
+   */
+  private async ensureNightly(nowMs: number): Promise<void> {
+    if (this.ctx.storage.kv.get<number>(DECISIONS_NEXT_KEY) !== undefined) return;
+    if (this.ctx.storage.sql.exec("SELECT 1 FROM seats WHERE ended_on IS NULL LIMIT 1").toArray().length === 0) return;
+    await this.scheduleNightly(nowMs, false);
+  }
+
+  /**
+   * The nightly run when it is due, then the next one. The applied run, its
+   * audit row and the next run time are stored together, with nothing awaited
+   * between, so a failure after never applies the run twice or loses its row.
+   * A failed run never stops the budget job.
+   */
+  private async runNightly(orgId: string, nowMs: number): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    const due = kv.get<number>(DECISIONS_NEXT_KEY);
+    if (due === undefined || due > nowMs) return;
+    try {
+      const report = this.applyRun(nowMs, false);
+      const audit = nightlyAuditOf(orgId, due, report);
+      kv.put(`${NIGHTLY_AUDIT_PREFIX}${due}`, audit);
+    } catch {
+      console.log(JSON.stringify({ event: "decisions", code: "run_failed" }));
+    }
+    kv.delete(DECISIONS_NEXT_KEY);
+    await this.scheduleNightly(nowMs, true);
+  }
+
+  /**
+   * Write the nightly audit rows D1 has not taken, each idempotent on its id,
+   * and drop each once D1 has it. On a failure the rest wait for the alarm,
+   * 30 seconds on, until D1 takes them all.
+   */
+  private async sendNightlyAudits(nowMs: number): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    const pending = [...kv.list<NightlyAudit>({ prefix: NIGHTLY_AUDIT_PREFIX })];
+    for (const [key, audit] of pending) {
+      try {
+        await this.env.DB.prepare(
+          `INSERT OR IGNORE INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+           SELECT ?1, o.org_id, NULL, NULL, 'decision.run', 'owner', o.id, ?2, ?3
+           FROM owners o WHERE o.org_id = ?4 AND o.kind = 'org' AND o.deleted_at IS NULL`,
+        )
+          .bind(audit.id, audit.detail, audit.at, audit.org_id)
+          .run();
+      } catch {
+        console.log(JSON.stringify({ event: "decisions", code: "audit_failed" }));
+        kv.put(NIGHTLY_AUDIT_RETRY_KEY, nowMs + NIGHTLY_AUDIT_RETRY_MS);
+        return;
+      }
+      kv.delete(key);
+    }
+    kv.delete(NIGHTLY_AUDIT_RETRY_KEY);
+  }
+
+  /** The rules over every open seat; `dryRun` writes nothing. An applied run is kept as the last run. */
+  async runDecisions(orgId: string, nowMs: number, dryRun: boolean): Promise<RunReport | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const report = this.applyRun(nowMs, dryRun);
+    if (!dryRun) await this.scheduleNightly(nowMs, false);
+    return report;
+  }
+
+  private applyRun(nowMs: number, dryRun: boolean): RunReport {
+    const sql = this.ctx.storage.sql;
+    const today = dayOfMs(nowMs);
+    const at = iso(nowMs);
+    const settings = this.decisionSettingsNow();
+    const seats = sql.exec<Seat>(`SELECT ${SEAT_COLUMNS} FROM seats WHERE ended_on IS NULL ORDER BY person_id, harness`).toArray();
+    const seen = this.lastSeenMap(seats);
+    const harnessLast = harnessLastDays(sql);
+    const skipped: SkippedSeat[] = [];
+    const skippedCounts: Record<SkipReason, number> = { not_seen: 0, stalled: 0, cooldown: 0 };
+    const proposals: Omit<ProposedItem, "action">[] = [];
+    const evidence = new Map<string, Record<string, unknown>>();
+    for (const seat of seats) {
+      const key = `${seat.person_id}\u0000${seat.harness}`;
+      const facts = factsFor(sql, seat, today, seen.has(key), harnessLast.get(seat.harness) ?? null);
+      const verdict = judgeSeat(seat, facts, settings, today);
+      if (verdict === null) continue;
+      if ("skip" in verdict) {
+        skippedCounts[verdict.skip] += 1;
+        if (skipped.length < SKIPPED_LISTED) skipped.push({ seat_id: seat.seat_id, person_id: seat.person_id, harness: seat.harness, reason: verdict.skip });
+        continue;
+      }
+      proposals.push({
+        kind: verdict.kind,
+        seat_id: seat.seat_id,
+        person_id: seat.person_id,
+        harness: seat.harness,
+        plan: verdict.plan,
+        monthly_microusd: verdict.plan ? latestPrice(sql, seat.harness, verdict.plan) : null,
+        reason_text: verdict.reason_text,
+      });
+      evidence.set(`${verdict.kind}\u0000${seat.seat_id}`, verdict.evidence);
+    }
+    const orgBudget = sql
+      .exec<{ month_microusd: number }>("SELECT month_microusd FROM budgets WHERE target_kind = 'org' AND archived_at IS NULL LIMIT 1")
+      .toArray()[0];
+    const seatsMonthly = seats.reduce((sum, seat) => sum + seat.monthly_microusd, 0);
+    const warning = budgetWarningOf(seatsMonthly, orgBudget?.month_microusd ?? null, settings);
+    if (warning) {
+      proposals.push({ kind: "budget_warning", seat_id: null, person_id: null, harness: null, plan: null, monthly_microusd: null, reason_text: warning.reason_text });
+      evidence.set("budget_warning\u0000", warning.evidence);
+    }
+    const open = sql
+      .exec<DecisionRow>(`SELECT ${DECISION_COLUMNS} FROM decisions WHERE source = 'rule' AND status IN ('pending', 'held')`)
+      .toArray();
+    const openByKey = new Map(open.map((row) => [`${row.kind}\u0000${row.seat_id ?? ""}`, row]));
+    const proposed: ProposedItem[] = proposals.map((item) => ({ ...item, action: openByKey.has(`${item.kind}\u0000${item.seat_id ?? ""}`) ? "update" : "create" }));
+    const kept = new Set(proposals.map((item) => `${item.kind}\u0000${item.seat_id ?? ""}`));
+    const expiring = open.filter((row) => row.status === "pending" && !kept.has(`${row.kind}\u0000${row.seat_id ?? ""}`));
+    const report: RunReport = {
+      at,
+      today,
+      dry_run: dryRun,
+      seats: seats.length,
+      proposed,
+      created: proposed.filter((item) => item.action === "create").length,
+      updated: proposed.filter((item) => item.action === "update").length,
+      expired: expiring.length,
+      skipped_counts: skippedCounts,
+      skipped,
+    };
+    if (dryRun) return report;
+    this.ctx.storage.transactionSync(() => {
+      for (const item of proposed) {
+        const key = `${item.kind}\u0000${item.seat_id ?? ""}`;
+        const facts = JSON.stringify(evidence.get(key) ?? {});
+        const existing = openByKey.get(key);
+        if (existing) {
+          sql.exec(
+            "UPDATE decisions SET evidence = ?, reason_text = ?, plan = ?, monthly_microusd = ?, updated_at = ? WHERE decision_id = ?",
+            facts,
+            item.reason_text,
+            item.plan,
+            item.monthly_microusd,
+            at,
+            existing.decision_id,
+          );
+          continue;
+        }
+        sql.exec(
+          `INSERT INTO decisions (${DECISION_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 'rule', ?, NULL, ?, ?, ?, NULL, NULL, NULL)`,
+          newDecisionId(),
+          item.seat_id,
+          item.person_id,
+          item.harness,
+          item.kind,
+          facts,
+          item.reason_text,
+          item.plan,
+          item.monthly_microusd,
+          at,
+          at,
+        );
+      }
+      for (const row of expiring) sql.exec("UPDATE decisions SET status = 'expired', updated_at = ? WHERE decision_id = ?", at, row.decision_id);
+    });
+    this.ctx.storage.kv.put(DECISIONS_LAST_RUN_KEY, report);
+    return report;
+  }
+
+  private viewOf(row: DecisionRow): DecisionView {
+    return { ...recordOfDecision(row), seat: row.seat_id ? this.storedSeat(row.seat_id) : null };
+  }
+
+  /** The open queue (pending and held, oldest first) or the latest 200 decided, with the last applied run. */
+  async decisionList(orgId: string, status: "open" | "history"): Promise<{ decisions: DecisionView[]; last_run: RunReport | null } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const rows = this.ctx.storage.sql
+      .exec<DecisionRow>(
+        status === "open"
+          ? `SELECT ${DECISION_COLUMNS} FROM decisions WHERE status IN ('pending', 'held') ORDER BY created_at ASC, decision_id ASC`
+          : `SELECT ${DECISION_COLUMNS} FROM decisions WHERE status NOT IN ('pending', 'held') ORDER BY updated_at DESC, decision_id DESC LIMIT 200`,
+      )
+      .toArray();
+    return { decisions: rows.map((row) => this.viewOf(row)), last_run: this.ctx.storage.kv.get<RunReport>(DECISIONS_LAST_RUN_KEY) ?? null };
+  }
+
+  async decision(orgId: string, decisionId: string): Promise<DecisionView | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const row = decisionRow(this.ctx.storage.sql, decisionId);
+    return row ? this.viewOf(row) : null;
+  }
+
+  /**
+   * Approve an open decision and write what it asks for, in one transaction:
+   * a failure anywhere leaves the ledger and the decision as they were.
+   */
+  async approveDecision(
+    orgId: string,
+    decisionId: string,
+    approval: DecisionApproval,
+    decidedBy: string,
+    comment: string | null,
+    nowMs: number,
+  ): Promise<{ decision: DecisionView; ended: Seat | null; seat: Seat | null } | DecisionRefusal | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const at = iso(nowMs);
+    const result = this.ctx.storage.transactionSync((): { ended: Seat | null; seat: Seat | null } | DecisionRefusal => {
+      const row = decisionRow(sql, decisionId);
+      if (!row) return "not_found";
+      if (row.status !== "pending" && row.status !== "held") return "decision_closed";
+      if (approval.kind !== approvalKindOf(row.kind)) throw new Error(`a ${row.kind} decision is not approved by ${approval.kind}`);
+      if (approval.kind === "open" && (approval.seat.person_id !== row.person_id || approval.seat.harness !== row.harness)) {
+        throw new Error("a new seat must be for the person and harness requested");
+      }
+      let ended: Seat | null = null;
+      let opened: Seat | null = null;
+      if (approval.kind === "change" || approval.kind === "end") {
+        const seat = row.seat_id ? this.storedSeat(row.seat_id) : null;
+        if (!seat || seat.ended_on !== null) return "seat_ended";
+        if (approval.on < seat.started_on) return "before_start";
+        sql.exec("UPDATE seats SET ended_on = ?, updated_at = ? WHERE seat_id = ?", approval.on, at, seat.seat_id);
+        ended = { ...seat, ended_on: approval.on, updated_at: at };
+        if (approval.kind === "change") {
+          opened = this.insertSeat({ person_id: seat.person_id, harness: seat.harness, started_on: approval.on, ...approval.change }, at);
+        }
+      } else if (approval.kind === "open") {
+        if (this.openSeatKeys().has(`${approval.seat.person_id}\u0000${approval.seat.harness}`)) return "seat_open";
+        opened = this.insertSeat(approval.seat, at);
+      }
+      sql.exec(
+        // A new seat's decision names the seat it opened, so History shows it.
+        `UPDATE decisions SET status = 'approved', decided_by = ?, decided_at = ?, comment = ?, updated_at = ?,
+           plan = COALESCE(?, plan), plan_label = COALESCE(?, plan_label), monthly_microusd = COALESCE(?, monthly_microusd),
+           seat_id = COALESCE(seat_id, ?)
+         WHERE decision_id = ?`,
+        decidedBy,
+        at,
+        comment,
+        at,
+        opened?.plan ?? null,
+        opened?.plan_label ?? null,
+        opened?.monthly_microusd ?? null,
+        opened?.seat_id ?? null,
+        decisionId,
+      );
+      return { ended, seat: opened };
+    });
+    if (typeof result === "string") return result;
+    if (result.seat) await this.scheduleNightly(nowMs, false);
+    const row = decisionRow(sql, decisionId);
+    if (!row) return "not_found";
+    return { decision: this.viewOf(row), ...result };
+  }
+
+  /** Hold (`pending` only) or dismiss (`pending` or `held`) a decision. */
+  async closeDecision(
+    orgId: string,
+    decisionId: string,
+    to: "held" | "dismissed",
+    decidedBy: string,
+    comment: string | null,
+    nowMs: number,
+  ): Promise<DecisionView | DecisionRefusal | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const at = iso(nowMs);
+    const done = this.ctx.storage.transactionSync((): DecisionRefusal | null => {
+      const row = decisionRow(sql, decisionId);
+      if (!row) return "not_found";
+      if (to === "held" ? row.status !== "pending" : row.status !== "pending" && row.status !== "held") return "decision_closed";
+      if (to === "held") sql.exec("UPDATE decisions SET status = 'held', updated_at = ? WHERE decision_id = ?", at, decisionId);
+      else {
+        sql.exec(
+          "UPDATE decisions SET status = 'dismissed', decided_by = ?, decided_at = ?, comment = ?, updated_at = ? WHERE decision_id = ?",
+          decidedBy,
+          at,
+          comment,
+          at,
+          decisionId,
+        );
+      }
+      return null;
+    });
+    if (done !== null) return done;
+    const row = decisionRow(sql, decisionId);
+    return row ? this.viewOf(row) : "not_found";
+  }
+
+  /**
+   * A member's request: a new seat, a change of plan or a cancel of one of
+   * their seats, with their reason. One open request per person and harness.
+   */
+  async requestDecision(
+    orgId: string,
+    input: { person_id: string; kind: RequestKind; harness: string | null; seat_id: string | null; plan: string | null; plan_label: string | null; reason: string },
+    nowMs: number,
+  ): Promise<DecisionView | DecisionRefusal | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const at = iso(nowMs);
+    const made = this.ctx.storage.transactionSync((): string | DecisionRefusal => {
+      let harness = input.harness;
+      let seatId: string | null = null;
+      if (input.kind === "new_seat") {
+        if (harness === null) return "not_found";
+        if (this.openSeatKeys().has(`${input.person_id}\u0000${harness}`)) return "seat_open";
+      } else {
+        const seat = input.seat_id ? this.storedSeat(input.seat_id) : null;
+        if (!seat || seat.person_id !== input.person_id || seat.ended_on !== null) return "not_found";
+        harness = seat.harness;
+        seatId = seat.seat_id;
+      }
+      const pending = sql
+        .exec("SELECT 1 FROM decisions WHERE source = 'request' AND status IN ('pending', 'held') AND person_id = ? AND harness = ?", input.person_id, harness)
+        .toArray();
+      if (pending.length > 0) return "decision_pending";
+      const decisionId = newDecisionId();
+      sql.exec(
+        `INSERT INTO decisions (${DECISION_COLUMNS}) VALUES (?, ?, ?, ?, ?, '{}', ?, 'pending', 'request', ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
+        decisionId,
+        seatId,
+        input.person_id,
+        harness,
+        input.kind,
+        input.reason,
+        input.kind === "cancel" ? null : input.plan,
+        input.kind === "cancel" ? null : input.plan_label,
+        input.kind === "cancel" || input.plan === null || input.plan === OTHER_PLAN ? null : latestPrice(sql, harness, input.plan),
+        at,
+        at,
+      );
+      return decisionId;
+    });
+    if (made === "not_found" || made === "seat_open" || made === "decision_pending") return made;
+    const row = decisionRow(sql, made);
+    return row ? this.viewOf(row) : "not_found";
+  }
+
+  /** A member takes back their own open request; anyone else's is not found. */
+  async withdrawDecision(orgId: string, decisionId: string, personId: string, nowMs: number): Promise<DecisionView | DecisionRefusal | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const at = iso(nowMs);
+    const done = this.ctx.storage.transactionSync((): DecisionRefusal | null => {
+      const row = decisionRow(sql, decisionId);
+      if (!row || row.source !== "request" || row.person_id !== personId) return "not_found";
+      if (row.status !== "pending" && row.status !== "held") return "decision_closed";
+      sql.exec("UPDATE decisions SET status = 'withdrawn', updated_at = ? WHERE decision_id = ?", at, decisionId);
+      return null;
+    });
+    if (done !== null) return done;
+    const row = decisionRow(sql, decisionId);
+    return row ? this.viewOf(row) : "not_found";
+  }
+
+  /** The latest monthly price on a plan, from the newest seat on it; null when no seat has one. */
+  async planPrice(orgId: string, harness: string, plan: string): Promise<number | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return latestPrice(this.ctx.storage.sql, harness, plan);
+  }
+
+  /**
+   * A member's open seats and their requests, newest first: every open one,
+   * since an open request blocks another on its harness, and the 50 newest
+   * closed ones.
+   */
+  async myDecisions(orgId: string, personId: string): Promise<{ seats: Seat[]; requests: DecisionView[] } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const seats = sql.exec<Seat>(`SELECT ${SEAT_COLUMNS} FROM seats WHERE person_id = ? AND ended_on IS NULL ORDER BY harness`, personId).toArray();
+    const requests = sql
+      .exec<DecisionRow>(
+        `SELECT ${DECISION_COLUMNS} FROM decisions WHERE decision_id IN (
+           SELECT decision_id FROM decisions WHERE source = 'request' AND person_id = ?1 AND status IN ('pending', 'held')
+           UNION ALL
+           SELECT decision_id FROM (
+             SELECT decision_id FROM decisions WHERE source = 'request' AND person_id = ?1 AND status NOT IN ('pending', 'held')
+             ORDER BY created_at DESC, decision_id DESC LIMIT ${CLOSED_REQUESTS_LISTED}))
+         ORDER BY created_at DESC, decision_id DESC`,
+        personId,
+      )
+      .toArray();
+    return { seats, requests: requests.map((row) => this.viewOf(row)) };
   }
 }

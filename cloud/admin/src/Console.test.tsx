@@ -21,7 +21,8 @@ function usageCloud(cloud: FakeCloud): FakeCloud {
   return cloud
     .on("GET /v1/organizations/org_1/telemetry/access", { scope: "self", content: false, totals: "own", self_id: "p_ada", level: 1 })
     .on("GET /v1/organizations/org_1/telemetry/people/p_ada", personUsage())
-    .on("GET /v1/organizations/org_1/telemetry/sessions", { sessions: [], next_cursor: null });
+    .on("GET /v1/organizations/org_1/telemetry/sessions", { sessions: [], next_cursor: null })
+    .on("GET /v1/organizations/org_1/decisions/mine", { seats: [], requests: [], plans: {} });
 }
 
 const navLabels = (host: HTMLElement) => [...host.querySelectorAll('nav[aria-label="Console"] a')].map((link) => link.textContent);
@@ -85,7 +86,9 @@ describe("console shell", () => {
       const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
       expect(window.location.pathname).toBe(home);
       expect(navLabels(host)).not.toContain("Seats");
+      expect(navLabels(host)).not.toContain("Plan decisions");
       expect(cloud.count("GET /v1/organizations/org_1/seats")).toBe(0);
+      expect(cloud.count("GET /v1/organizations/org_1/decisions")).toBe(0);
       await cleanup();
     }
   });
@@ -236,6 +239,7 @@ describe("console shell", () => {
       "Teams",
       "Members",
       "Seats",
+      "Plan decisions",
       "Sign-in and directory",
       "Policy",
       "Rules",

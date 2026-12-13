@@ -55,3 +55,41 @@ export function suggestedPlan(harness: string, reading: string): { plan: string;
   }
   return { plan: OTHER_PLAN, plan_label: reading.trim().slice(0, 64) || null };
 }
+
+/** Plan names as people say them, for decision reasons (#1435). */
+export const PLAN_NAMES: Record<string, string> = {
+  pro: "Pro",
+  max5x: "Max 5x",
+  max20x: "Max 20x",
+  team_standard: "Team Standard",
+  team_premium: "Team Premium",
+  enterprise: "Enterprise",
+  chatgpt_plus: "ChatGPT Plus",
+  chatgpt_pro: "ChatGPT Pro",
+  chatgpt_business: "ChatGPT Business",
+  chatgpt_enterprise: "ChatGPT Enterprise",
+};
+
+/**
+ * How much a plan allows next to the smallest plan of its harness, for
+ * projecting a plan reading onto another plan (#1435). A plan with no ratio
+ * is never proposed for a downgrade.
+ */
+export const PLAN_RATIOS: Partial<Record<SeatHarness, Record<string, number>>> = {
+  claude: { pro: 1, max5x: 5, max20x: 20, team_standard: 1.25, team_premium: 6.25 },
+};
+
+/** The plan above, for an upgrade proposal. */
+export const NEXT_PLAN_UP: Partial<Record<SeatHarness, Record<string, string>>> = {
+  claude: { pro: "max5x", max5x: "max20x", team_standard: "team_premium" },
+  codex: { chatgpt_plus: "chatgpt_pro" },
+};
+
+/** The plan below, for a downgrade proposal. */
+export const NEXT_PLAN_DOWN: Partial<Record<SeatHarness, Record<string, string>>> = {
+  claude: { max20x: "max5x", max5x: "pro", team_premium: "team_standard" },
+};
+
+/** The ratio of `plan` on `harness`, or null when unknown. */
+export const planRatio = (harness: string, plan: string): number | null =>
+  isSeatHarness(harness) ? (PLAN_RATIOS[harness]?.[plan] ?? null) : null;

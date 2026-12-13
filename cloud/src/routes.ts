@@ -94,6 +94,18 @@ import {
   seatCostHandler,
 } from "./seats";
 import { archiveBudgetHandler, createBudgetHandler, listBudgetsHandler, myBudgetHandler, updateBudgetHandler } from "./budget-routes";
+import {
+  approveDecisionHandler,
+  decisionSettingsHandler,
+  dismissDecisionHandler,
+  holdDecisionHandler,
+  listDecisionsHandler,
+  myDecisionsHandler,
+  requestDecisionHandler,
+  runDecisionsHandler,
+  updateDecisionSettingsHandler,
+  withdrawDecisionHandler,
+} from "./decision-routes";
 import { ingestTelemetryHandler } from "./telemetry-ingest";
 import {
   telemetryAccessHandler,
@@ -645,6 +657,76 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/budgets/:budget_id:archive",
     device: "registered",
     handle: archiveBudgetHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions$/,
+    name: "/v1/organizations/:org_id/decisions",
+    device: "registered",
+    handle: listDecisionsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions:run$/,
+    name: "/v1/organizations/:org_id/decisions:run",
+    device: "registered",
+    handle: runDecisionsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions\/settings$/,
+    name: "/v1/organizations/:org_id/decisions/settings",
+    device: "registered",
+    handle: decisionSettingsHandler,
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions\/settings$/,
+    name: "/v1/organizations/:org_id/decisions/settings",
+    device: "registered",
+    handle: updateDecisionSettingsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions\/mine$/,
+    name: "/v1/organizations/:org_id/decisions/mine",
+    device: "registered",
+    handle: myDecisionsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions\/requests$/,
+    name: "/v1/organizations/:org_id/decisions/requests",
+    device: "registered",
+    handle: requestDecisionHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions\/([^/:]+):approve$/,
+    name: "/v1/organizations/:org_id/decisions/:decision_id:approve",
+    device: "registered",
+    handle: approveDecisionHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions\/([^/:]+):hold$/,
+    name: "/v1/organizations/:org_id/decisions/:decision_id:hold",
+    device: "registered",
+    handle: holdDecisionHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions\/([^/:]+):dismiss$/,
+    name: "/v1/organizations/:org_id/decisions/:decision_id:dismiss",
+    device: "registered",
+    handle: dismissDecisionHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions\/([^/:]+):withdraw$/,
+    name: "/v1/organizations/:org_id/decisions/:decision_id:withdraw",
+    device: "registered",
+    handle: withdrawDecisionHandler,
   },
   {
     method: "GET",

@@ -74,6 +74,13 @@ export const AUDIT_ACTIONS = [
   "budget.create",
   "budget.update",
   "budget.archive",
+  "decision.request",
+  "decision.withdraw",
+  "decision.approve",
+  "decision.hold",
+  "decision.dismiss",
+  "decision.run",
+  "decision.settings",
   "telemetry.content_viewed",
   "telemetry.content_searched",
 ] as const;
