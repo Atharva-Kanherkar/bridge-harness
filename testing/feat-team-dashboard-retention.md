@@ -129,6 +129,70 @@ Confirmed decisions:
   After it, My usage shows nothing recorded.
 - Seats and plan decisions show "Deleted person" for a tombstone id.
 
+## Review changes (2026-12-13)
+
+These override the sections above where they differ.
+
+- **Kill switch.** Automatic deletion runs only when the Worker var
+  `TELEMETRY_RETENTION` is `on`. That covers the daily retention run and the
+  erase of a deleted organization's store. Unset or anything else: the run
+  deletes nothing and moves to the next 03:00. Both environments ship it
+  unset.
+- **Waking idle stores.** A Worker cron, hourly, wakes 1/24 of the
+  organizations each hour (by a hash of the id), so each store is woken once
+  a day. Waking a store that never stored anything writes nothing. Waking
+  schedules retention.
+- **Deleted organizations.** A store whose organization row has
+  `deleted_at` set is erased at its retention run (switch on), and audited
+  as `telemetry.erased` with no actor. A row that cannot be read, or is
+  missing, still skips the run.
+- **Serial.** A retention run, an erase and the person-deletion batches all
+  run in the store's serial queue, so none interleaves with another or with
+  ingest.
+- **Ingest.** Events older than the organization's retention window are not
+  stored; the answer counts them as `expired`.
+- **Content key.** The cached key is tied to the stored wrapped key. An
+  unwrap that finishes after the key was deleted or replaced is not cached.
+- **Audit of destruction.** `telemetry.person_deleted` and `telemetry.erased`
+  are queued in the store's outbox in the same transaction as the deletion,
+  with the actor, then sent to D1. The Worker no longer writes them.
+  Store-written rows use the `store_audit:` key prefix, so a rollback never
+  sends one as `decision.run`.
+- **Policy.** Changing `telemetry_self_delete`, or lowering
+  `telemetry_retention_days`, needs an org owner. An org admin gets 403
+  `role_required`. Raising retention stays open to org admins.
+- **Self-delete removes content only.** It deletes the person's events, R2
+  bodies, search rows and sessions. Every rollup, seat, decision, budget and
+  email channel stays under their own id, so budgets and seat governance
+  are unchanged. An org owner's delete is the full deletion with the
+  tombstone. The answer and the audit detail carry `scope: "content" | "all"`.
+- **Bounded deletion.** A person deletion handles at most 10 batches of 500
+  per call. If more remain, it answers `pending: true` and the alarm goes on
+  every few seconds, in serial, until done; the audit row is queued with the
+  last batch. A full deletion moves the rollups, the tombstone and the
+  budgets in its first step. Search rows are found through an
+  `events_fts_ids` map, not a scan.
+- **Decisions last run.** An owner's delete replaces the person's id in the
+  stored last run with the tombstone. An erase clears the stored last run.
+- **Export limits.** Before the audit row, the store counts the rows in
+  range. More than 200,000 events (100,000 with `text=true`) or 400,000
+  rollup rows is 400 `query.from` (narrow the range). Pages are 1,000 events
+  (250 with text, and at most 4 MB of text) and 2,000 rollup rows. Text is
+  given only for the kinds the current level shows: `prompt` from level 3;
+  `reply` and `tool.io` at 4. CSV cells are neutralised against formulas
+  as in the audit export. The answer has `x-content-type-options: nosniff`.
+  Where the browser supports it, the console streams the download to disk.
+- **Sweep.** The erase sweep pages R2 with `startAfter` on the last key,
+  runs only when due, and checks keys against an index on
+  `events(text_ref)`.
+- **Hardening.** An unknown kind is refused without echoing it. The erase body
+  is capped at 4 KB. Team totals are recomputed with `TOTAL()`, and the
+  touched keys are bound in chunks. A delivery whose payload a deletion
+  cleared stays `dropped`.
+- **Smoke.** `cloud/scripts/smoke.mjs` checks each new route answers 401
+  without a token, with `cache-control: no-store`, and that CORS allows
+  the console origin (exposing `content-disposition`) and not another.
+
 ## Unit Tests
 - `cloud/test/telemetry-retention.test.ts` (store, fake clock):
   - A 30-day window removes day-31 events, their R2 objects and their
