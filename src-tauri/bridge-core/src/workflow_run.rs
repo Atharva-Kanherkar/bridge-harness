@@ -976,36 +976,10 @@ fn run_step(
     let mut worked = StdDuration::ZERO;
     let mut baseline = 0;
     let (status, outcome) = match &step.action {
-        // A dry run sends nothing. The insight would be stored in Bridge
-        // Cloud and delivered to the organization's digest channels, so it is
-        // recorded as a preview and no turn runs.
-        Some(action) if run.dry_run => {
-            stop_process(core, &session_id);
-            let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let person = workflows::current_person(&db)?;
-            let input = serde_json::to_value(action).map_err(|error| BridgeError::Invalid(error.to_string()))?;
-            record_effect(&db, &run.id, ORG_INSIGHT_EFFECT, &input, "previewed", "workflow", &person)?;
-            let wire::WorkflowStepAction::OrgInsight { scope, .. } = action;
-            let summary = if matches!(scope, wire::OrgInsightScope::Org) {
-                "Dry run: nothing was written or sent. A real run writes the insight from last week's figures and sends it to the organization's digest channels."
-            } else {
-                "Dry run: nothing was written. A real run writes the insight from last week's figures."
-            };
-            (wire::WorkflowRunStatus::Succeeded, Outcome { summary: Some(summary.into()), ..Outcome::default() })
-        }
-        // No agent turn: the step's harness writes the insight in hidden,
-        // tool-less turns whose usage lands on this step's session.
-        Some(action) => {
-            let started = Instant::now();
-            let result = steps.actions.run(core, &step, action, &session_id);
-            worked = started.elapsed();
-            stop_process(core, &session_id);
-            // Stopped while the insight was written: someone else settled the run.
-            if !workflow_trigger::holds(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &run.id, lease_owner)? {
-                return Ok(StepFlow::Done);
-            }
-            action_outcome(result)
-        }
+        Some(action) => match action_step(core, run, lease_owner, steps, &step, action, &session_id, &mut worked)? {
+            Some(end) => end,
+            None => return Ok(StepFlow::Done),
+        },
         None => {
             baseline = max_sequence(&core.db.lock().unwrap(), &session_id)?;
             let mut turn = trigger_turn(run, events);
@@ -1035,24 +1009,7 @@ fn run_step(
         }
     };
 
-    // The step's own record, and what it spent of the run's budget.
-    {
-        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let usage = usage_used(&db, &session_id)?;
-        let (turns, tool_calls) = step_counts(&db, &session_id, baseline)?;
-        crate::workflow_steps::finish(&db, &session_id, status, &crate::workflow_steps::StepEnd {
-            failure_code: outcome.failure_code.clone(),
-            summary: outcome.summary.clone(),
-            tokens: usage.tokens,
-            cost_microusd: usage.cost_microusd,
-        }, Utc::now())?;
-        let spent = &mut steps.spent;
-        spent.wall_seconds += worked.as_millis().div_ceil(1000) as i64;
-        spent.turns += turns;
-        spent.tool_calls += tool_calls;
-        spent.output_tokens += usage.output_tokens;
-        spent.cost_microusd += usage.known_cost_microusd;
-    }
+    record_step(core, &mut steps.spent, &session_id, status, &outcome, baseline, worked)?;
 
     let last = index + 1 == count;
     if status != wire::WorkflowRunStatus::Succeeded || last {
@@ -1067,6 +1024,76 @@ fn run_step(
         summary: outcome.summary.unwrap_or_default(),
     });
     Ok(StepFlow::Next)
+}
+
+/// The step's own record, and what it spent of the run's budget.
+fn record_step(
+    core: &Arc<BridgeCore>,
+    spent: &mut crate::workflow_steps::Spent,
+    session_id: &str,
+    status: wire::WorkflowRunStatus,
+    outcome: &Outcome,
+    baseline: i64,
+    worked: StdDuration,
+) -> Result<(), BridgeError> {
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let usage = usage_used(&db, session_id)?;
+    let (turns, tool_calls) = step_counts(&db, session_id, baseline)?;
+    crate::workflow_steps::finish(&db, session_id, status, &crate::workflow_steps::StepEnd {
+        failure_code: outcome.failure_code.clone(),
+        summary: outcome.summary.clone(),
+        tokens: usage.tokens,
+        cost_microusd: usage.cost_microusd,
+    }, Utc::now())?;
+    spent.wall_seconds += worked.as_millis().div_ceil(1000) as i64;
+    spent.turns += turns;
+    spent.tool_calls += tool_calls;
+    spent.output_tokens += usage.output_tokens;
+    spent.cost_microusd += usage.known_cost_microusd;
+    Ok(())
+}
+
+/// A step that runs a Bridge action instead of an agent turn. `None` when the
+/// run was stopped meanwhile and someone else settled it.
+#[allow(clippy::too_many_arguments)]
+fn action_step(
+    core: &Arc<BridgeCore>,
+    run: &wire::WorkflowRun,
+    lease_owner: &str,
+    steps: &Steps<'_>,
+    step: &wire::WorkflowStep,
+    action: &wire::WorkflowStepAction,
+    session_id: &str,
+    worked: &mut StdDuration,
+) -> Result<Option<(wire::WorkflowRunStatus, Outcome)>, BridgeError> {
+    // A dry run sends nothing. The insight would be stored in Bridge Cloud
+    // and delivered to the organization's digest channels, so it is recorded
+    // as a preview and no turn runs.
+    if run.dry_run {
+        stop_process(core, session_id);
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let person = workflows::current_person(&db)?;
+        let input = serde_json::to_value(action).map_err(|error| BridgeError::Invalid(error.to_string()))?;
+        record_effect(&db, &run.id, ORG_INSIGHT_EFFECT, &input, "previewed", "workflow", &person)?;
+        let wire::WorkflowStepAction::OrgInsight { scope, .. } = action;
+        let summary = if matches!(scope, wire::OrgInsightScope::Org) {
+            "Dry run: nothing was written or sent. A real run writes the insight from last week's figures and sends it to the organization's digest channels."
+        } else {
+            "Dry run: nothing was written. A real run writes the insight from last week's figures."
+        };
+        return Ok(Some((wire::WorkflowRunStatus::Succeeded, Outcome { summary: Some(summary.into()), ..Outcome::default() })));
+    }
+    // No agent turn: the step's harness writes the insight in hidden,
+    // tool-less turns whose usage lands on this step's session.
+    let started = Instant::now();
+    let result = steps.actions.run(core, step, action, session_id);
+    *worked = started.elapsed();
+    stop_process(core, session_id);
+    // Stopped while the insight was written: someone else settled the run.
+    if !workflow_trigger::holds(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &run.id, lease_owner)? {
+        return Ok(None);
+    }
+    Ok(Some(action_outcome(result)))
 }
 
 /// Where a step works: the run's worktree for a worktree step (made by the

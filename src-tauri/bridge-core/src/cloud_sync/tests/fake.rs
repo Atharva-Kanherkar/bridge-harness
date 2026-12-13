@@ -310,6 +310,41 @@ struct Call {
     body: Value,
 }
 
+/// The routes the weekly organization digest calls: the decision settings'
+/// time zone, the anonymized digest, and the stored insight with its Slack
+/// delivery.
+fn insight_route(state: &mut State, call: &Call, person: &str, path: &str) -> (u16, Value) {
+    match (call.method.as_str(), path) {
+        ("GET", "/v1/organizations/org_1/decisions/settings") => match &state.decision_time_zone {
+            Some(zone) => (200, json!({ "settings": { "time_zone": zone } })),
+            None => (404, json!({ "error": "not_found" })),
+        },
+        ("GET", "/v1/organizations/org_1/telemetry/insights_context") => match &state.insight_digest {
+            Some((digest, labels)) => {
+                let id = format!("ictx_{}", state.insights.len() + 1);
+                (200, json!({ "context_id": id, "scope": "org", "level": 1, "digest": digest, "labels": labels,
+                    "period": { "from": "2026-12-07", "to": "2026-12-13" }, "previous": { "from": "2026-11-30", "to": "2026-12-06" } }))
+            }
+            None => (404, json!({ "error": "not_found" })),
+        },
+        ("POST", "/v1/organizations/org_1/insights") => {
+            let headline = call.body.pointer("/report/headline").and_then(Value::as_str).unwrap_or_default().to_owned();
+            state.insights.push(call.body.clone());
+            for _ in 0..state.insight_slack_channels {
+                state.slack.push(format!("Bridge digest: {headline}"));
+            }
+            let insight = json!({
+                "insight_id": format!("ins_{}", state.insights.len()), "scope": "org", "scope_name": "Org",
+                "period": { "from": "2026-12-07", "to": "2026-12-13" },
+                "harness": call.body["harness"], "model": call.body["model"], "report": call.body["report"],
+                "names": {}, "created_by": { "person_id": person, "name": null }, "created_at": "2026-12-14T09:00:00.000Z",
+            });
+            (201, json!({ "insight": insight, "delivering": state.insight_slack_channels }))
+        }
+        _ => (404, json!({ "error": "not_found" })),
+    }
+}
+
 fn handle(state: &mut State, call: &Call) -> (u16, Value) {
     state.requests.push(format!("{} {}", call.method, call.url));
     state.credentials.push((call.token.clone(), call.device.clone(), call.url.clone()));
@@ -367,31 +402,8 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
                 }),
             )
         }
-        ("GET", "/v1/organizations/org_1/decisions/settings") => match &state.decision_time_zone {
-            Some(zone) => (200, json!({ "settings": { "time_zone": zone } })),
-            None => (404, json!({ "error": "not_found" })),
-        },
-        ("GET", "/v1/organizations/org_1/telemetry/insights_context") => match &state.insight_digest {
-            Some((digest, labels)) => {
-                let id = format!("ictx_{}", state.insights.len() + 1);
-                (200, json!({ "context_id": id, "scope": "org", "level": 1, "digest": digest, "labels": labels,
-                    "period": { "from": "2026-12-07", "to": "2026-12-13" }, "previous": { "from": "2026-11-30", "to": "2026-12-06" } }))
-            }
-            None => (404, json!({ "error": "not_found" })),
-        },
-        ("POST", "/v1/organizations/org_1/insights") => {
-            let headline = call.body.pointer("/report/headline").and_then(Value::as_str).unwrap_or_default().to_owned();
-            state.insights.push(call.body.clone());
-            for _ in 0..state.insight_slack_channels {
-                state.slack.push(format!("Bridge digest: {headline}"));
-            }
-            let insight = json!({
-                "insight_id": format!("ins_{}", state.insights.len()), "scope": "org", "scope_name": "Org",
-                "period": { "from": "2026-12-07", "to": "2026-12-13" },
-                "harness": call.body["harness"], "model": call.body["model"], "report": call.body["report"],
-                "names": {}, "created_by": { "person_id": person, "name": null }, "created_at": "2026-12-14T09:00:00.000Z",
-            });
-            (201, json!({ "insight": insight, "delivering": state.insight_slack_channels }))
+        (_, "/v1/organizations/org_1/decisions/settings" | "/v1/organizations/org_1/telemetry/insights_context" | "/v1/organizations/org_1/insights") => {
+            insight_route(state, call, &person, path)
         }
         ("POST", "/v1/devices") => {
             if call.body["id"].as_str() != Some(device_id.as_str()) {

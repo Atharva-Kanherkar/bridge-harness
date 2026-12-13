@@ -643,7 +643,8 @@ pub(crate) fn digest_orgs(core: &Arc<BridgeCore>) -> Vec<crate::workflow_templat
     if orgs.is_empty() {
         return orgs;
     }
-    let _ = cloud::with_cloud(core, |session| {
+    // Without Bridge Cloud the template falls back to the person's own time zone.
+    cloud::with_cloud(core, |session| {
         for org in &mut orgs {
             let Some(segment) = cloud::segment(&org.org_id) else { continue };
             let path = format!("/v1/organizations/{segment}/decisions/settings");
@@ -651,7 +652,8 @@ pub(crate) fn digest_orgs(core: &Arc<BridgeCore>) -> Vec<crate::workflow_templat
                 org.timezone = answer.pointer("/settings/time_zone").and_then(Value::as_str).map(str::to_owned);
             }
         }
-    });
+    })
+    .ok();
     orgs
 }
 
