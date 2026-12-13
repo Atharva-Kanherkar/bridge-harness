@@ -7,7 +7,7 @@ import { ChevronRight, Copy, ExternalLink, FileText, Lock, RotateCw } from "luci
 import { clsx } from "clsx";
 import { bridgeApi } from "../../api";
 import { splitBundlePieces, type BundlePiece } from "../../artifactBundle";
-import { isAppArtifactLink } from "../../artifactLinks";
+import { isAppArtifactLink, pagesOrigin } from "../../artifactLinks";
 import { errorMessage, friendlyError } from "../../errors";
 import { relativeTime } from "../../connectorSurface";
 import { openInSystemBrowser } from "../../externalLinks";
@@ -28,6 +28,24 @@ const DrawingPreview = lazy(() => import("./editor/drawingCanvas").then(module =
 export const SHARED_REFRESH_MS = 60_000;
 /** A window focus re-reads it only when the last read is at least this old. */
 export const SHARED_FOCUS_MIN_MS = 30_000;
+
+/** List pages one refresh follows at most. A Cloud list page holds up to 50
+ *  rows and can come back short with a cursor, and `mine` counts unpublished
+ *  artifacts too, so stopping at the first page would drop published ones. */
+export const SHARED_LIST_PAGES = 4;
+
+/** Every row of one Shared list, following its cursor up to `SHARED_LIST_PAGES`. */
+async function listEvery(filter: "mine" | "shared_with_me"): Promise<Artifact[]> {
+  const rows: Artifact[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < SHARED_LIST_PAGES; page += 1) {
+    const list = await bridgeApi.listArtifacts(filter, cursor);
+    rows.push(...list.artifacts);
+    cursor = list.nextCursor ?? null;
+    if (!cursor) break;
+  }
+  return rows;
+}
 
 /** The core's words for a page that is gone or no longer shared with me
  *  (`shared::GONE`). */
@@ -80,12 +98,12 @@ export function SharedSection({ activeArtifactId, onOpen, onMine, onRefreshed, r
     const mine = ++ticket.current;
     lastRead.current = Date.now();
     try {
-      const [shared, published] = await Promise.all([bridgeApi.listArtifacts("shared_with_me"), bridgeApi.listArtifacts("mine")]);
+      const [shared, published] = await Promise.all([listEvery("shared_with_me"), listEvery("mine")]);
       if (mine !== ticket.current) return;
       // Cloud's `mine` endpoint returns unpublished artifacts too; only live
       // published ones belong under Published by me and carry the Shared badge.
-      const livePublished = published.artifacts.filter(artifact => Boolean(artifact.currentVersion));
-      setLists({ shared_with_me: shared.artifacts, mine: livePublished });
+      const livePublished = published.filter(artifact => Boolean(artifact.currentVersion));
+      setLists({ shared_with_me: shared, mine: livePublished });
       setFailure(null);
       onMineRef.current(new Set(livePublished.map(artifact => artifact.pageId)));
       if (notify) onRefreshedRef.current?.();
@@ -268,7 +286,14 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
     }
   };
 
-  if (state.kind === "removed") return <ReaderNotice title="Access removed" detail="The owner stopped sharing this page with you, or deleted it." onBack={onBack} />;
+  if (state.kind === "removed") {
+    // Cloud answers "never shared with me" and "no longer shared" alike, so the
+    // page's web address stays one click away: there a colleague can ask the
+    // owner for access, as the browser does for the same link.
+    const origin = pagesOrigin();
+    const pageUrl = origin ? `${origin}/a/${artifactId}` : webUrl;
+    return <ReaderNotice title="Access removed" detail="The owner stopped sharing this page with you, or deleted it." onOpenInBrowser={pageUrl ? () => void openInSystemBrowser(pageUrl) : undefined} onBack={onBack} />;
+  }
   if (state.kind === "failed") return <ReaderNotice title="This page didn't open" detail={friendlyError(state.detail, "Bridge couldn't read it.")} onRetry={() => { setState({ kind: "loading" }); void load(false); }} onBack={onBack} />;
   if (state.kind === "loading") {
     return <div className="mx-auto w-full max-w-[44rem] px-4 pt-10 @min-[540px]/main:px-6 @min-[760px]/main:px-8">
@@ -381,7 +406,7 @@ function SharedImage({ artifactId, alt, sha256 }: { artifactId: string; alt: str
   return <img src={source} alt={alt} className="my-3 max-w-full rounded-card" />;
 }
 
-function ReaderNotice({ title, detail, onRetry, onBack }: { title: string; detail: string; onRetry?: () => void; onBack: () => void }) {
+function ReaderNotice({ title, detail, onRetry, onOpenInBrowser, onBack }: { title: string; detail: string; onRetry?: () => void; onOpenInBrowser?: () => void; onBack: () => void }) {
   return <div role="alert" className="grid flex-1 place-items-center px-4 pb-24 pt-16">
     <div className="max-w-sm text-center">
       <span aria-hidden="true" className="mx-auto grid size-10 place-items-center rounded-tile bg-muted text-muted-foreground"><Lock size={18} strokeWidth={1.75} /></span>
@@ -390,6 +415,7 @@ function ReaderNotice({ title, detail, onRetry, onBack }: { title: string; detai
       <div className="mt-5 flex flex-wrap items-center justify-center gap-1">
         {onRetry && <PrimaryButton onClick={onRetry}>Try again</PrimaryButton>}
         {onRetry ? <Pill onClick={onBack}>Back to Notes</Pill> : <PrimaryButton onClick={onBack}>Back to Notes</PrimaryButton>}
+        {onOpenInBrowser && <Pill onClick={onOpenInBrowser}><ExternalLink aria-hidden="true" />Open in browser</Pill>}
       </div>
     </div>
   </div>;

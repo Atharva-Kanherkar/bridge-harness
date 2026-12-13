@@ -3,10 +3,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../../api";
+import { setPagesOrigin } from "../../artifactLinks";
+import * as externalLinks from "../../externalLinks";
 import { mockPublishArtifact, mockRevokeShared, mockUnpublishArtifact, resetArtifactsMock } from "../../artifactsMock";
 import { mockCreatePage, mockReadPage, resetMockNotes } from "../../notesMock";
 import type { ArtifactReading, ArtifactsChangedPayload } from "../../types";
-import { readingParts, SHARED_FOCUS_MIN_MS, SHARED_REFRESH_MS, SharedBadge, SharedPagesContext, SharedReader, SharedSection } from "./SharedPages";
+import { readingParts, SHARED_FOCUS_MIN_MS, SHARED_LIST_PAGES, SHARED_REFRESH_MS, SharedBadge, SharedPagesContext, SharedReader, SharedSection } from "./SharedPages";
 
 // Excalidraw needs a real canvas; mirror NoteEditor.test.tsx to test the block around it.
 vi.mock("./editor/drawingCanvas", () => ({
@@ -95,6 +97,34 @@ describe("Shared section", () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("Sign in to Bridge");
   });
 
+  it("follows each list's cursor, so rows past a first page still show and badge", async () => {
+    const [first, second] = (await bridgeApi.listArtifacts("shared_with_me")).artifacts;
+    const late = { ...first, id: "art_mockmine0000000000000099", pageId: "page-late", title: "Late page", viewerRole: "owner" as const };
+    const list = vi.spyOn(bridgeApi, "listArtifacts").mockImplementation(async (filter, cursor) => {
+      if (filter === "shared_with_me") return cursor ? { artifacts: [second], nextCursor: null } : { artifacts: [first], nextCursor: "c1" };
+      // A first page of my own artifacts that held only unpublished ones: the published one is on the next.
+      return cursor ? { artifacts: [late], nextCursor: null } : { artifacts: [], nextCursor: "c2" };
+    });
+    const onMine = vi.fn();
+    act(() => root.render(<SharedSection activeArtifactId={null} onOpen={() => {}} onMine={onMine} />));
+    await settle();
+    await settle();
+    expect(list).toHaveBeenCalledWith("shared_with_me", "c1");
+    expect(list).toHaveBeenCalledWith("mine", "c2");
+    expect(rows("Shared with me")).toEqual([expect.stringContaining(first.title), expect.stringContaining(second.title)]);
+    expect(onMine).toHaveBeenLastCalledWith(new Set(["page-late"]));
+  });
+
+  it("stops following a cursor after a few pages", async () => {
+    const [first] = (await bridgeApi.listArtifacts("shared_with_me")).artifacts;
+    const list = vi.spyOn(bridgeApi, "listArtifacts").mockImplementation(async () => ({ artifacts: [first], nextCursor: "again" }));
+    act(() => root.render(<SharedSection activeArtifactId={null} onOpen={() => {}} onMine={() => {}} />));
+    await settle();
+    await settle();
+    expect(list.mock.calls.filter(([filter]) => filter === "shared_with_me")).toHaveLength(SHARED_LIST_PAGES);
+    expect(list.mock.calls.filter(([filter]) => filter === "mine")).toHaveLength(SHARED_LIST_PAGES);
+  });
+
   it("badges only my published pages", () => {
     act(() => root.render(<SharedPagesContext.Provider value={new Set(["page-1"])}><SharedBadge pageId="page-1" /><SharedBadge pageId="page-2" /></SharedPagesContext.Provider>));
     expect(host.textContent).toBe("Shared");
@@ -171,6 +201,20 @@ describe("reader", () => {
     await change({ artifactId: ROADMAP, pageId: "", reason: "access_revoked" });
     expect(host.querySelector('[role="alert"] h2')?.textContent).toBe("Access removed");
     expect(host.querySelector("article")).toBeNull();
+  });
+
+  it("offers the page on the web from Access removed, where a colleague can ask for access", async () => {
+    setPagesOrigin("https://pages.bridge.test");
+    const browser = vi.spyOn(externalLinks, "openInSystemBrowser").mockResolvedValue();
+    mockRevokeShared(ONBOARDING);
+    try {
+      await read(ONBOARDING);
+      expect(host.querySelector('[role="alert"] h2')?.textContent).toBe("Access removed");
+      await click("Open in browser");
+      expect(browser).toHaveBeenCalledWith(`https://pages.bridge.test/a/${ONBOARDING}`);
+    } finally {
+      setPagesOrigin(null);
+    }
   });
 
   it("revalidates remotely revoked access on periodic refresh and focus without a synthetic notification", async () => {
