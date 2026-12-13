@@ -96,6 +96,14 @@ import {
 } from "./seats";
 import { archiveBudgetHandler, createBudgetHandler, listBudgetsHandler, myBudgetHandler, updateBudgetHandler } from "./budget-routes";
 import {
+  getInsightHandler,
+  insightContextHandler,
+  insightSettingsHandler,
+  listInsightsHandler,
+  postInsightHandler,
+  updateInsightSettingsHandler,
+} from "./insight-routes";
+import {
   approveDecisionHandler,
   decisionSettingsHandler,
   dismissDecisionHandler,
@@ -683,6 +691,48 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/budgets/:budget_id:archive",
     device: "registered",
     handle: archiveBudgetHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/insights_context$/,
+    name: "/v1/organizations/:org_id/telemetry/insights_context",
+    device: "registered",
+    handle: insightContextHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/insights$/,
+    name: "/v1/organizations/:org_id/insights",
+    device: "registered",
+    handle: listInsightsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/insights$/,
+    name: "/v1/organizations/:org_id/insights",
+    device: "registered",
+    handle: postInsightHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/insights\/settings$/,
+    name: "/v1/organizations/:org_id/insights/settings",
+    device: "registered",
+    handle: insightSettingsHandler,
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/organizations\/([^/]+)\/insights\/settings$/,
+    name: "/v1/organizations/:org_id/insights/settings",
+    device: "registered",
+    handle: updateInsightSettingsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/insights\/(ins_[0-9a-f]{32})$/,
+    name: "/v1/organizations/:org_id/insights/:insight_id",
+    device: "registered",
+    handle: getInsightHandler,
   },
   {
     method: "GET",

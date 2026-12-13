@@ -37,6 +37,8 @@ export const INSIGHT_LIMITS = {
   model: 128,
   /** People listed by label in a digest; the rest are counted. */
   peopleListed: 15,
+  /** Teams listed by name in a digest; the rest are counted. */
+  teamsListed: 25,
   listPage: 50,
 } as const;
 
@@ -309,6 +311,8 @@ export interface InsightFigures {
         before: HarnessFigures;
       }[]
     | null;
+  /** Teams in scope not listed one by one. */
+  teams_unlisted: number;
   people: {
     label: string;
     status: InsightPersonStatus;
@@ -402,6 +406,7 @@ export function renderDigest(figures: InsightFigures): string {
           `${countText(team.not_reporting)} not reporting`,
       );
     }
+    if (figures.teams_unlisted > 0) lines.push(`- ${countText(figures.teams_unlisted)} more teams not listed`);
   }
   lines.push("");
   lines.push("People, most tokens first:");

@@ -194,6 +194,7 @@ const figures = (): InsightFigures => ({
     { label: "Person 1", status: "active", sessions: 30, tokens: 300_000, billed_microusd: 50_000_000, api_equivalent_microusd: null, peak_7d: 95, five_hour_hits: 3 },
     { label: "Person 2", status: "never_reported", sessions: 0, tokens: null, billed_microusd: null, api_equivalent_microusd: null, peak_7d: null, five_hour_hits: null },
   ],
+  teams_unlisted: 0,
   people_unlisted: 4,
   statuses: { active: 5, quiet: 2, not_reporting: 1, never_reported: 1 },
   coverage: { managed: 9, signed_in: 8, reporting: 7, never_reported: 1 },

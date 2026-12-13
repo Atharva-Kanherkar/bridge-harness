@@ -38,6 +38,23 @@ import {
   type StoredChannel,
 } from "./budgets";
 import { fromBase64, iso, toBase64, toHex } from "./bytes";
+import { insightMessage, judgeReport, type InsightReport, type Verdict } from "./insights";
+import {
+  INSIGHT_SCHEMA,
+  INSIGHT_TABLES,
+  insightRecord,
+  insightSettingsView,
+  NO_INSIGHT_SETTINGS,
+  withoutPerson,
+  type InsightContextRow,
+  type InsightDeliveryRow,
+  type InsightFilter,
+  type InsightRecord,
+  type InsightRefusal,
+  type InsightRow,
+  type InsightSettings,
+  type InsightSettingsView,
+} from "./insight-store";
 import { teamSubtree } from "./telemetry-access";
 import { isSeatHarness, OTHER_PLAN, suggestedPlan } from "./plans";
 import {
@@ -787,6 +804,7 @@ export const SCHEMA = [
   "CREATE INDEX IF NOT EXISTS rollup_team_person_daily_team ON rollup_team_person_daily (team_id, day)",
   ...BUDGET_SCHEMA,
   ...DECISION_SCHEMA,
+  ...INSIGHT_SCHEMA,
 ];
 
 /**
@@ -850,6 +868,10 @@ const FIRST_CHECK_MS = 60_000;
 const CLOSED_REQUESTS_LISTED = 50;
 /** When a new or changed budget must be checked by (epoch ms), until a budget run starts. */
 const BUDGET_CHECK_KEY = "budget_check_at";
+/** The org digest's channels and its last failed delivery (#1437). */
+const INSIGHT_SETTINGS_KEY = "insight_settings";
+/** An insights list page's keyset: period end, made at, id. */
+export type InsightCursor = [string, string, string];
 /** The plan decision queue's settings, its next nightly run (epoch ms) and its last applied run (#1435). */
 const DECISION_SETTINGS_KEY = "decision_settings";
 const DECISIONS_NEXT_KEY = "decisions_next_at";
@@ -3829,6 +3851,8 @@ export class OrgTelemetry extends DurableObject<Env> {
     if (sql.exec("SELECT 1 FROM budgets WHERE archived_at IS NULL LIMIT 1").toArray().length > 0) due.push(nextHour(nowMs));
     const pending = sql.exec<{ at: number | null }>("SELECT MIN(next_at) AS at FROM budget_deliveries WHERE status = 'pending'").one().at;
     if (pending !== null) due.push(pending);
+    const digest = sql.exec<{ at: number | null }>("SELECT MIN(next_at) AS at FROM insight_deliveries WHERE status = 'pending'").one().at;
+    if (digest !== null) due.push(digest);
     const check = this.ctx.storage.kv.get<number>(BUDGET_CHECK_KEY);
     if (check !== undefined) due.push(check);
     const nightly = this.ctx.storage.kv.get<number>(DECISIONS_NEXT_KEY);
@@ -4054,6 +4078,12 @@ export class OrgTelemetry extends DurableObject<Env> {
     if (sweep !== undefined && sweep.next_at <= now) await this.serial(() => this.sweepContent(orgId, now));
     await this.sendStoreAudits(now);
     try {
+      await this.sendInsightDeliveries(orgId, now);
+    } catch {
+      // A failed digest run never stops the budget job; its deliveries stay pending.
+      console.log(JSON.stringify({ event: "insight_delivery", code: "run_failed" }));
+    }
+    try {
       await this.runBudgets(orgId, now);
     } finally {
       await this.scheduleJobs(now);
@@ -4214,8 +4244,22 @@ export class OrgTelemetry extends DurableObject<Env> {
   }
 
   /** Send one alert on one channel: null when it went, else why not, in words an admin can act on. Never a URL. */
-  private async deliver(orgId: string, channel: StoredChannel, facts: DeliveryFacts, nowMs: number): Promise<string | null> {
-    const message = alertMessage(facts);
+  private deliver(orgId: string, channel: StoredChannel, facts: DeliveryFacts, nowMs: number): Promise<string | null> {
+    return this.sendOn(orgId, channel, alertMessage(facts), { event: "budget.threshold_crossed", body: webhookBody(facts) }, nowMs);
+  }
+
+  /**
+   * Send a message on one channel: Slack gets its text, email its subject and
+   * text, a webhook `webhook.body` signed, under `webhook.event`. Null when it
+   * went, else why not, in words an admin can act on. Never a URL.
+   */
+  private async sendOn(
+    orgId: string,
+    channel: StoredChannel,
+    message: { subject: string; text: string },
+    webhook: { event: string; body: unknown },
+    nowMs: number,
+  ): Promise<string | null> {
     try {
       if (channel.kind === "email") return await this.sendEmail(orgId, channel.people, message);
       const key = await this.secretsKey(orgId, false);
@@ -4232,12 +4276,12 @@ export class OrgTelemetry extends DurableObject<Env> {
       } else {
         const secret = await this.openSealed(key, channelLabel(channel.channel_id, "secret"), channel.secret_sealed);
         if (!secret) return "This channel's address cannot be read. Remove it and add it again.";
-        const body = JSON.stringify(webhookBody(facts));
+        const body = JSON.stringify(webhook.body);
         response = await fetch(url, {
           method: "POST",
           headers: {
             "content-type": "application/json",
-            "bridge-event": "budget.threshold_crossed",
+            "bridge-event": webhook.event,
             "bridge-signature": await signatureHeader(secret, nowMs, body),
           },
           body,
@@ -4270,6 +4314,320 @@ export class OrgTelemetry extends DurableObject<Env> {
     if (to.length === 0) return "No one on this channel has an email address in the organization.";
     for (const address of to) await mailer.sender.send({ to: address, from: { email: mailer.from, name: "Bridge" }, subject: message.subject, text: message.text });
     return null;
+  }
+
+  // ------------------------------------------------------- org insights (#1437)
+
+  private insightSettingsNow(): InsightSettings {
+    return this.ctx.storage.kv.get<InsightSettings>(INSIGHT_SETTINGS_KEY) ?? NO_INSIGHT_SETTINGS;
+  }
+
+  /** Keep what one person fetched for a model to read, for 24 hours. Expired contexts go first. */
+  async saveInsightContext(
+    orgId: string,
+    input: { scope: string; period: DayRange; digest: string; labels: Record<string, string>; created_by: string },
+    nowMs: number,
+    ttlMs: number,
+  ): Promise<{ context_id: string } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const contextId = `ictx_${toHex(crypto.getRandomValues(new Uint8Array(16)))}`;
+    this.ctx.storage.transactionSync(() => {
+      sql.exec("DELETE FROM insight_contexts WHERE expires_at <= ?", nowMs);
+      sql.exec(
+        `INSERT INTO insight_contexts (context_id, scope, period_from, period_to, digest, labels, created_by, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        contextId,
+        input.scope,
+        input.period.from,
+        input.period.to,
+        input.digest,
+        JSON.stringify(input.labels),
+        input.created_by,
+        iso(nowMs),
+        nowMs + ttlMs,
+      );
+    });
+    return { context_id: contextId };
+  }
+
+  /** The scope of a context `personId` fetched and may still post for; null when there is none. */
+  async insightContextScope(orgId: string, contextId: string, personId: string, nowMs: number): Promise<string | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const row = this.ctx.storage.sql
+      .exec<{ scope: string }>("SELECT scope FROM insight_contexts WHERE context_id = ? AND created_by = ? AND expires_at > ?", contextId, personId, nowMs)
+      .toArray()[0];
+    return row?.scope ?? null;
+  }
+
+  /**
+   * Check a report against the context its author fetched, then store it in
+   * place of any report for the same scope and period. The context is used
+   * up. An org report queues one delivery per digest channel. Nothing is
+   * stored when the check fails.
+   */
+  async postInsight(
+    orgId: string,
+    input: { context_id: string; person_id: string; harness: string; model: string; report: InsightReport },
+    nowMs: number,
+  ): Promise<{ insight: InsightRecord; queued: number } | { unsupported: Verdict } | InsightRefusal | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const consoleUrl = this.env.ADMIN_ORIGIN ? `${this.env.ADMIN_ORIGIN.replace(/\/+$/, "")}/${orgId}/insights` : null;
+    const outcome = this.ctx.storage.transactionSync((): { insight: InsightRecord; queued: number } | { unsupported: Verdict } | InsightRefusal => {
+      const context = sql.exec<InsightContextRow>("SELECT * FROM insight_contexts WHERE context_id = ?", input.context_id).toArray()[0];
+      if (!context || context.created_by !== input.person_id || context.expires_at <= nowMs) return "context_not_found";
+      const labels = JSON.parse(context.labels) as Record<string, string>;
+      const verdict = judgeReport(input.report, context.digest, Object.keys(labels));
+      if (!verdict.ok) return { unsupported: verdict };
+      const row: InsightRow = {
+        insight_id: `ins_${toHex(crypto.getRandomValues(new Uint8Array(16)))}`,
+        scope: context.scope,
+        period_from: context.period_from,
+        period_to: context.period_to,
+        harness: input.harness,
+        model: input.model,
+        report: JSON.stringify(input.report),
+        labels: context.labels,
+        created_by: input.person_id,
+        created_at: iso(nowMs),
+      };
+      sql.exec("DELETE FROM insights WHERE scope = ? AND period_from = ? AND period_to = ?", row.scope, row.period_from, row.period_to);
+      sql.exec(
+        `INSERT INTO insights (insight_id, scope, period_from, period_to, harness, model, report, labels, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        row.insight_id,
+        row.scope,
+        row.period_from,
+        row.period_to,
+        row.harness,
+        row.model,
+        row.report,
+        row.labels,
+        row.created_by,
+        row.created_at,
+      );
+      sql.exec("DELETE FROM insight_contexts WHERE context_id = ?", context.context_id);
+      let queued = 0;
+      if (row.scope === "org") {
+        const period = { from: row.period_from, to: row.period_to };
+        const payload = JSON.stringify({
+          message: insightMessage(input.report, period, consoleUrl),
+          webhook: {
+            type: "insight.generated",
+            insight_id: row.insight_id,
+            scope: row.scope,
+            period,
+            headline: input.report.headline,
+            summary: input.report.summary,
+          },
+        });
+        for (const channel of this.insightSettingsNow().channels) {
+          sql.exec(
+            `INSERT INTO insight_deliveries (delivery_id, insight_id, channel_id, kind, payload, status, attempts, next_at, created_at)
+             VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?)`,
+            `idl_${toHex(crypto.getRandomValues(new Uint8Array(16)))}`,
+            row.insight_id,
+            channel.channel_id,
+            channel.kind,
+            payload,
+            nowMs,
+            row.created_at,
+          );
+          queued += 1;
+        }
+      }
+      return { insight: insightRecord(row), queued };
+    });
+    if (typeof outcome !== "string" && "insight" in outcome && outcome.queued > 0) await this.scheduleJobs(nowMs);
+    return outcome;
+  }
+
+  /** A page of insights the filter admits, newest period first. */
+  async insightList(
+    orgId: string,
+    filter: InsightFilter,
+    scope: string | null,
+    after: InsightCursor | null,
+    limit: number,
+  ): Promise<{ insights: InsightRecord[]; next: InsightCursor | null } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const allowed = filter.all ? null : JSON.stringify(filter.scopes);
+    const rows = this.ctx.storage.sql
+      .exec<InsightRow>(
+        `SELECT * FROM insights
+         WHERE (? IS NULL OR scope IN (SELECT value FROM json_each(?)))
+           AND (? IS NULL OR scope = ?)
+           AND (? IS NULL OR period_to < ? OR (period_to = ? AND (created_at < ? OR (created_at = ? AND insight_id > ?))))
+         ORDER BY period_to DESC, created_at DESC, insight_id
+         LIMIT ?`,
+        allowed,
+        allowed,
+        scope,
+        scope,
+        after === null ? null : 1,
+        after?.[0] ?? null,
+        after?.[0] ?? null,
+        after?.[1] ?? null,
+        after?.[1] ?? null,
+        after?.[2] ?? null,
+        limit + 1,
+      )
+      .toArray();
+    const page = rows.slice(0, limit).map(insightRecord);
+    const last = page.at(-1);
+    return { insights: page, next: rows.length > limit && last ? [last.period.to, last.created_at, last.insight_id] : null };
+  }
+
+  async insight(orgId: string, insightId: string): Promise<InsightRecord | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const row = this.ctx.storage.sql.exec<InsightRow>("SELECT * FROM insights WHERE insight_id = ?", insightId).toArray()[0];
+    return row ? insightRecord(row) : null;
+  }
+
+  async insightSettings(orgId: string): Promise<InsightSettingsView | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return insightSettingsView(this.insightSettingsNow());
+  }
+
+  /**
+   * Replace the digest channels. `{channel_id}` keeps a stored channel; a new
+   * webhook's secret is returned once. Deliveries waiting on a removed
+   * channel are dropped, and a failure on one is forgotten.
+   */
+  async updateInsightSettings(
+    orgId: string,
+    inputs: ChannelInput[],
+  ): Promise<
+    { settings: InsightSettingsView; signing_secrets: { channel_id: string; secret: string }[] } | "unknown_channel" | "secrets_unavailable" | OtherOrganization
+  > {
+    if (!this.claim(orgId)) return otherOrganization;
+    const made = await this.channelsFrom(orgId, inputs, this.insightSettingsNow().channels);
+    if (typeof made === "string") return made;
+    const sql = this.ctx.storage.sql;
+    const settings = this.ctx.storage.transactionSync(() => {
+      // Read again: another change may have landed while channels were sealed.
+      const current = this.insightSettingsNow();
+      const kept = new Set(made.channels.map((channel) => channel.channel_id));
+      const next: InsightSettings = {
+        channels: made.channels,
+        last_failure: current.last_failure && kept.has(current.last_failure.channel_id) ? current.last_failure : null,
+      };
+      this.ctx.storage.kv.put(INSIGHT_SETTINGS_KEY, next);
+      sql.exec(
+        "UPDATE insight_deliveries SET status = 'dropped' WHERE status = 'pending' AND channel_id NOT IN (SELECT value FROM json_each(?))",
+        JSON.stringify([...kept]),
+      );
+      return next;
+    });
+    return { settings: insightSettingsView(settings), signing_secrets: made.secrets };
+  }
+
+  /** Send the org digest deliveries due at `nowMs`, for the alarm and for tests with a fake clock. */
+  async runInsightDeliveries(orgId: string, nowMs: number): Promise<{ sent: number; failed: number } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const result = await this.sendInsightDeliveries(orgId, nowMs);
+    await this.scheduleJobs(nowMs);
+    return result;
+  }
+
+  /**
+   * As `sendDeliveries`, for the org digest: each delivery is claimed just
+   * before it goes, one whose channel was removed is dropped, a failure
+   * waits as a budget alert's does and gives up after the same attempts.
+   */
+  private async sendInsightDeliveries(orgId: string, nowMs: number): Promise<{ sent: number; failed: number }> {
+    const sql = this.ctx.storage.sql;
+    let sent = 0;
+    let failed = 0;
+    for (let n = 0; n < DELIVERIES_PER_RUN; n += 1) {
+      const claimed = this.ctx.storage.transactionSync(() => {
+        for (;;) {
+          const delivery = sql
+            .exec<InsightDeliveryRow>(
+              "SELECT * FROM insight_deliveries WHERE status = 'pending' AND next_at <= ? ORDER BY next_at, delivery_id LIMIT 1",
+              nowMs,
+            )
+            .toArray()[0];
+          if (!delivery) return null;
+          const channel = this.insightSettingsNow().channels.find((item) => item.channel_id === delivery.channel_id);
+          if (!channel) {
+            sql.exec("UPDATE insight_deliveries SET status = 'dropped' WHERE delivery_id = ?", delivery.delivery_id);
+            continue;
+          }
+          const attempts = delivery.attempts + 1;
+          sql.exec("UPDATE insight_deliveries SET attempts = ?, next_at = ? WHERE delivery_id = ?", attempts, nowMs + backoffMs(attempts), delivery.delivery_id);
+          return { delivery: { ...delivery, attempts }, channel };
+        }
+      });
+      if (!claimed) break;
+      const { delivery, channel } = claimed;
+      const payload = JSON.parse(delivery.payload) as { message: { subject: string; text: string }; webhook: unknown };
+      const error = await this.sendOn(orgId, channel, payload.message, { event: "insight.generated", body: payload.webhook }, nowMs);
+      const at = iso(nowMs);
+      if (error === null) {
+        sent += 1;
+        sql.exec(
+          "UPDATE insight_deliveries SET status = 'delivered', delivered_at = ?, last_error = NULL WHERE delivery_id = ? AND attempts = ? AND status = 'pending'",
+          at,
+          delivery.delivery_id,
+          delivery.attempts,
+        );
+        const settings = this.insightSettingsNow();
+        if (settings.last_failure !== null) this.ctx.storage.kv.put(INSIGHT_SETTINGS_KEY, { ...settings, last_failure: null });
+      } else {
+        failed += 1;
+        const held = sql.exec(
+          "UPDATE insight_deliveries SET status = ?, last_error = ? WHERE delivery_id = ? AND attempts = ? AND status = 'pending'",
+          delivery.attempts >= DELIVERY_ATTEMPTS ? "failed" : "pending",
+          error,
+          delivery.delivery_id,
+          delivery.attempts,
+        ).rowsWritten;
+        if (held > 0) {
+          this.ctx.storage.kv.put(INSIGHT_SETTINGS_KEY, {
+            ...this.insightSettingsNow(),
+            last_failure: { at, channel_id: delivery.channel_id, kind: channel.kind, error },
+          } satisfies InsightSettings);
+        }
+      }
+    }
+    return { sent, failed };
+  }
+
+  /**
+   * A person's full deletion (#1436), for insights: their own reports go, and
+   * every label that stood for them stands for no one, in kept reports and in
+   * contexts not yet used. They leave every digest email channel.
+   */
+  private forgetInsightPerson(personId: string): void {
+    const sql = this.ctx.storage.sql;
+    sql.exec("DELETE FROM insights WHERE scope = ?", `person:${personId}`);
+    sql.exec("DELETE FROM insight_contexts WHERE scope = ?", `person:${personId}`);
+    for (const table of ["insights", "insight_contexts"] as const) {
+      const key = table === "insights" ? "insight_id" : "context_id";
+      for (const row of sql.exec<{ id: string; labels: string }>(`SELECT ${key} AS id, labels FROM ${table}`).toArray()) {
+        const labels = JSON.parse(row.labels) as Record<string, string>;
+        const kept = withoutPerson(labels, personId);
+        if (Object.keys(kept).length !== Object.keys(labels).length) sql.exec(`UPDATE ${table} SET labels = ? WHERE ${key} = ?`, JSON.stringify(kept), row.id);
+      }
+    }
+    const settings = this.insightSettingsNow();
+    if (!settings.channels.some((channel) => channel.kind === "email" && channel.people.includes(personId))) return;
+    const channels: StoredChannel[] = [];
+    for (const channel of settings.channels) {
+      if (channel.kind !== "email") channels.push(channel);
+      else if (channel.people.some((id) => id !== personId)) channels.push({ ...channel, people: channel.people.filter((id) => id !== personId) });
+    }
+    const kept = new Set(channels.map((channel) => channel.channel_id));
+    this.ctx.storage.kv.put(INSIGHT_SETTINGS_KEY, {
+      channels,
+      last_failure: settings.last_failure && kept.has(settings.last_failure.channel_id) ? settings.last_failure : null,
+    } satisfies InsightSettings);
+    sql.exec(
+      "UPDATE insight_deliveries SET status = 'dropped' WHERE status = 'pending' AND channel_id NOT IN (SELECT value FROM json_each(?))",
+      JSON.stringify([...kept]),
+    );
   }
 
   // --------------------------------------------------- plan decisions (#1435)
@@ -4628,6 +4986,7 @@ export class OrgTelemetry extends DurableObject<Env> {
         );
       }
     }
+    this.forgetInsightPerson(personId);
     const lastRun = kv.get<RunReport>(DECISIONS_LAST_RUN_KEY);
     if (lastRun && [...lastRun.proposed, ...lastRun.skipped].some((item) => item.person_id === personId)) {
       renamed += 1;
@@ -4736,6 +5095,8 @@ export class OrgTelemetry extends DurableObject<Env> {
       kv.delete(DATA_KEY);
       const count = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM events").one().n;
       for (const table of TELEMETRY_TABLES) sql.exec(`DELETE FROM ${table}`);
+      // Reports are read from telemetry: they go with it (#1437).
+      for (const table of INSIGHT_TABLES) sql.exec(`DELETE FROM ${table}`);
       const running = kv.get<RetentionRun>(RETENTION_RUN_KEY);
       if (running && running.events > 0) {
         kv.put(`${STORE_AUDIT_PREFIX}retention_${running.due}`, retentionAuditOf(orgId, running, nowMs));
