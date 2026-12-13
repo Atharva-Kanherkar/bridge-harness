@@ -460,7 +460,10 @@ feed (the person joined that team), the copy's unsent rows are pushed and the
 copy goes; the page arrives in the owner space with no second copy.
 
 Access ends on a `404` or `403` for the artifact or its room, or on a role
-below `editor`. A copy of an organization's page (`org_id` set) is then wiped:
+below `editor`. It is noticed on open, in a pass for edited or pinned copies,
+and when a whole `shared_with_me` list (no cursor in or out) leaves a copy's
+artifact out: then up to 10 such copies are asked about, one artifact request
+each. A copy of an organization's page (`org_id` set) is then wiped:
 its rows in every page table, its images no other copy names, and its `.md`
 file. A copy of a person's page is locked instead (`access_revoked_at`): it
 stops syncing, refuses edits, and opens read only with **Save a personal

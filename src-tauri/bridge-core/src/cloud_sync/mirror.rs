@@ -36,6 +36,8 @@ use crate::BridgeError;
 pub(crate) const MAX_PINNED: i64 = 25;
 /// How often a pass pulls a pinned copy.
 pub(crate) const PINNED_EVERY_SECS: i64 = 5 * 60;
+/// At most this many copies are asked about per `shared_with_me` list.
+pub(crate) const UNLISTED_CHECKS: usize = 10;
 
 const PIN_LIMIT: &str = "You can keep up to 25 shared pages offline. Unpin one first.";
 const READ_ONLY: &str = "You can read this page but not edit it, so it opens in the reader.";
@@ -388,6 +390,35 @@ pub(crate) fn copy_with(core: &BridgeCore, params: &wire::CopySharedPageParams) 
 /// owner spaces still runs for them.
 pub(crate) fn has_work(notes: &NotesService, now: DateTime<Utc>) -> std::result::Result<bool, BridgeError> {
     Ok(!due(notes, now)?.is_empty())
+}
+
+/// A complete `shared_with_me` list that no longer names a copy's artifact:
+/// ask Cloud about that one (one metadata request, never a page room) and end
+/// access if it is gone or no longer editable. So a copy nobody opens or pins
+/// still leaves this Mac once its access ends. Best effort: any trouble
+/// leaves the copy for the next list, open or pass.
+pub(super) fn check_unlisted(core: &BridgeCore, cloud: &mut Cloud<'_>, listed: &[&str]) {
+    let copies = core.notes.with_db(|db| {
+        let mut statement = db.prepare(&format!(
+            "SELECT {MIRROR_COLUMNS} FROM page_sync ps JOIN pages p ON p.id=ps.page_id JOIN spaces s ON s.id=p.space_id
+             WHERE s.kind='shared' AND p.deleted_at IS NULL AND ps.access_revoked_at IS NULL AND ps.artifact_id IS NOT NULL
+             ORDER BY ps.last_synced_at"
+        ))?;
+        let rows = statement.query_map([], mirror_from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    });
+    let Ok(copies) = copies else { return };
+    let unlisted = copies.into_iter().filter(|mirror| !listed.contains(&mirror.artifact_id.as_deref().unwrap_or_default()));
+    for mirror in unlisted.take(UNLISTED_CHECKS) {
+        let ended = match fetch(cloud, mirror.artifact_id.as_deref().unwrap_or_default()) {
+            Ok(Fetched::Gone) => true,
+            Ok(Fetched::Artifact(artifact)) => !editable(artifact.viewer_role),
+            Ok(Fetched::Offline) | Err(_) => return,
+        };
+        if ended && end_access(core, &mirror).is_err() {
+            return;
+        }
+    }
 }
 
 /// Copies a pass touches: those with edits this Mac has not sent, and pinned

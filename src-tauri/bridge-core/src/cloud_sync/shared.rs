@@ -344,6 +344,11 @@ pub(crate) fn list_with(at: &Reach<'_>, params: &wire::ListArtifactsParams) -> R
             state.pages.insert(artifact.id.clone(), artifact.page_id.clone());
         }
     });
+    // The whole list in one answer: a copy it leaves out may have lost access.
+    if params.filter == wire::ArtifactListFilter::SharedWithMe && params.cursor.is_none() && next_cursor.is_none() {
+        let listed: Vec<&str> = artifacts.iter().map(|artifact| artifact.id.as_str()).collect();
+        super::mirror::check_unlisted(at.core, &mut cloud, &listed);
+    }
     Ok(wire::ArtifactList { artifacts, next_cursor })
 }
 

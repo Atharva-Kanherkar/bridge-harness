@@ -12,7 +12,7 @@ use super::fake::{artifact_json, FakeCloud};
 use super::{cloud_with, Install};
 use crate::cloud_sync::engine::Session;
 use crate::cloud_sync::mirror;
-use crate::cloud_sync::shared::Reach;
+use crate::cloud_sync::shared::{self, Reach};
 use crate::events::CoreEvent;
 use crate::notes::service::{CreatePage, EditPage, PERSON};
 
@@ -325,4 +325,45 @@ fn pinning_stops_at_twenty_five() {
     assert!(pinned.pinned);
     assert_eq!(sync_row(&mac, &page).map(|row| row.3), Some(1));
     assert!(mirror::pin_with(&mac.core, &wire::PinSharedPageParams { page_id: "not-a-copy".into(), pinned: true }).is_err());
+}
+
+#[test]
+fn a_complete_shared_list_that_drops_a_copy_ends_its_access_without_a_room() {
+    const ORG: &str = "art_0123456789abcdefABCDEFgj";
+    const KEPT: &str = "art_0123456789abcdefABCDEFgk";
+    let cloud = cloud_with(&[("ana", "tok_ana"), ("bo", "tok_bo")]);
+    let mac = Install::new(Some("ana"), "tok_ana");
+    shared_page(&cloud, ORG, "Org plan", "editor", Some("org_x"));
+    shared_page(&cloud, KEPT, "Kept", "editor", None);
+    let at = reach(&mac, &cloud);
+    let org_copy = sync(&at, ORG).unwrap().page_id;
+    let kept_copy = sync(&at, KEPT).unwrap().page_id;
+    let list = |at: &Reach<'_>| {
+        shared::list_with(at, &wire::ListArtifactsParams { filter: wire::ArtifactListFilter::SharedWithMe, page_id: None, cursor: None, limit: None }).unwrap()
+    };
+
+    // Every copy listed: the list is its one request.
+    let before = cloud.request_count();
+    assert_eq!(list(&at).artifacts.len(), 2);
+    assert_eq!(cloud.request_count(), before + 1);
+
+    // Bo stops sharing the organization's page. The next whole list leaves it
+    // out, so its copy is asked about once and wiped, with no page room.
+    cloud.with(|state| state.readers.remove(&("ana".to_owned(), ORG.to_owned())));
+    let rooms = cloud.requests_matching("/v1/pages/");
+    let asked = |id: &str| cloud.requests_matching(&format!("GET /v1/artifacts/{id}"));
+    let (org_asked, kept_asked) = (asked(ORG), asked(KEPT));
+    let mut events = mac.core.events.subscribe();
+    assert_eq!(list(&at).artifacts.len(), 1);
+    assert_eq!(asked(ORG), org_asked + 1);
+    assert_eq!(asked(KEPT), kept_asked, "a listed copy is not asked about");
+    assert_eq!(cloud.requests_matching("/v1/pages/"), rooms);
+    assert_eq!(space_kind(&mac, &org_copy), None);
+    assert_eq!(space_kind(&mac, &kept_copy).as_deref(), Some("shared"));
+    assert_eq!(revoked_events!(events), vec![(ORG.to_owned(), org_copy.clone())]);
+
+    // A list cut into pages proves nothing about what it left out.
+    cloud.with(|state| state.readers.remove(&("ana".to_owned(), KEPT.to_owned())));
+    shared::list_with(&at, &wire::ListArtifactsParams { filter: wire::ArtifactListFilter::SharedWithMe, page_id: None, cursor: Some("c1".into()), limit: None }).unwrap();
+    assert_eq!(space_kind(&mac, &kept_copy).as_deref(), Some("shared"));
 }
