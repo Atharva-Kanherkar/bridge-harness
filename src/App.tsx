@@ -124,7 +124,7 @@ import type { HunkRange } from "./components/DiffView";
 import { DOCK_PANES, DOCK_SHEET_THRESHOLD, useDockLayout } from "./dockLayout";
 import { SessionRecallSearch } from "./components/SessionRecallSearch";
 import { AppTitleBar } from "./components/AppTitleBar";
-import { WindowHistoryChevrons, WindowPanelButton } from "./components/WindowNavButtons";
+import { WindowHistoryChevrons, WindowHomeButton, WindowPanelButton } from "./components/WindowNavButtons";
 // The connector Inbox pane is unmounted until it works end to end. The code
 // stays; flip this to bring the tab and its toasts back.
 const INBOX_PANE_ENABLED = false;
@@ -224,6 +224,11 @@ import { useLatest } from "./useLatest";
 const STATE_RELOAD_MAX_PAUSE_MS = 750;
 /** Views drawn by SettingsScreen, which replaces the sidebar while open. */
 const SETTINGS_VIEWS: ReadonlySet<AppView> = new Set<AppView>(["settings", "archives", "saved-setups", "briefing-settings"]);
+/** Any full-screen view other than a chat: every app, the Work board, a
+ *  personal app, and the grid of chats. Settings pages are checked first. */
+function isAppView(view: AppView, paradigm: "single" | "grid"): boolean {
+  return view !== "workspace" || paradigm === "grid";
+}
 const SettingsScreen = lazy(() => import("./components/SettingsScreen").then(module => ({ default: module.SettingsScreen })));
 const WorkView = lazy(() => import("./components/WorkView").then(module => ({ default: module.WorkView })));
 const TerminalPane = lazy(() => import("./components/TerminalPane").then(module => ({ default: module.TerminalPane })));
@@ -336,6 +341,8 @@ function AppContent() {
   const [memoryDraft, setMemoryDraft] = useState<string | null>(null);
   // Bumped by `toggle-notes-list` while Notes is open.
   const [notesListToggle, setNotesListToggle] = useState(0);
+  // ⌘B inside Agent Fleet folds its session history, not the hidden sidebar.
+  const [fleetHistoryToggle, setFleetHistoryToggle] = useState(0);
   // Bumped by `capture-note`: Notes opens with its capture box focused.
   const [noteCaptureRequest, setNoteCaptureRequest] = useState(0);
   // A `bridge://p/<id>` link clicked anywhere: Notes opens on that page.
@@ -1087,6 +1094,14 @@ function AppContent() {
     setSelectedSessionId(place.sessionId ?? undefined);
     setParadigm(place.paradigm);
     setView(place.view);
+  }, [navPlaces, selectedSessionId]);
+  // An app's Home button returns to the last chat on screen before it, so a
+  // hop from Notes to Usage still lands back in that chat in one click.
+  const goHome = useCallback(() => {
+    const place = navPlaces.stack.slice(0, navPlaces.index).reverse().find(entry => entry.view === "workspace" && entry.paradigm === "single");
+    setSelectedSessionId((place ? place.sessionId : selectedSessionId) ?? undefined);
+    setParadigm("single");
+    setView("workspace");
   }, [navPlaces, selectedSessionId]);
   useEffect(() => {
     const previous = browserSessionRef.current;
@@ -4009,7 +4024,11 @@ function AppContent() {
         setView("settings");
         return;
       case "toggle-sidebar":
-        setSidebarCollapsed(value => !value);
+        // An app's full-screen view has no chat sidebar; ⌘B folds the app's
+        // own side panel where it has one.
+        if (view === "notes") setNotesListToggle(value => value + 1);
+        else if (view === "agent-fleet") setFleetHistoryToggle(value => value + 1);
+        else if (!isAppView(view, paradigm)) setSidebarCollapsed(value => !value);
         return;
       case "toggle-fullscreen":
         setFullscreen(value => !value);
@@ -4163,6 +4182,9 @@ function AppContent() {
   const isSessionChrome = view === "workspace" && paradigm !== "grid" && !!session;
   // Settings takes the sidebar's place with its own rail and title strip.
   const settingsView = SETTINGS_VIEWS.has(view);
+  // Every app opens full screen the same way: the chat sidebar steps aside
+  // and the title bar carries Home and the history chevrons instead.
+  const appView = !settingsView && isAppView(view, paradigm);
   const changeChatOptions = async (access: AccessMode, input?: ActiveTurnInput) => {
     if (!session) {patchDraft(input ? {access,activeTurnInput:input} : {access});return;}
     if (!currentChatConfiguration) return;
@@ -4236,6 +4258,8 @@ function AppContent() {
     return chat ? chatName(chat) : undefined;
   };
   const searchAllChats = (query: string) => {
+    // The search lives in the chat sidebar, which an app's view hides.
+    if (appView) goHome();
     setSidebarCollapsed(false);
     setNavOpen(true);
     setSidebarSearch(current => ({ query, nonce: (current?.nonce ?? 0) + 1 }));
@@ -4305,16 +4329,19 @@ function AppContent() {
   return <div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
     {/* Hidden rather than unmounted, so its search and scroll survive a visit
         to Settings. */}
-    <div className={settingsView ? "hidden" : "contents"}>{sidebar}</div>
+    <div className={settingsView || appView ? "hidden" : "contents"}>{sidebar}</div>
     <div data-look={pinsClassicLook({ view, paradigm, hasSession: !!session, settingsView, personalAppId }) ? "classic" : undefined} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
     {!isSessionChrome && !settingsView && <AppTitleBar
       flush
       hideBrand
       title={chromeTitle}
       navOpen={navOpen}
-      onOpenNav={() => setNavOpen(true)}
-      leading={sidebarNav}
-      sidebarHidden={sidebarCollapsed}
+      onOpenNav={appView ? undefined : () => setNavOpen(true)}
+      leading={appView ? <>
+        <WindowHomeButton onHome={goHome} />
+        <WindowHistoryChevrons canBack={canBack} canForward={canForward} onBack={goBack} onForward={goForward} />
+      </> : sidebarNav}
+      sidebarHidden={appView || sidebarCollapsed}
     />}
     <main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
       {!adaptersReady && !settingsView && <Alert variant="warning" className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl"><AlertTitle>No model adapters available</AlertTitle><AlertDescription>Bridge remains accessible, but chats and orchestrators are disabled until Codex, Claude, or OpenCode is installed and signed in.</AlertDescription></Alert>}
@@ -4388,6 +4415,7 @@ function AppContent() {
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
         focus={fleetFocus}
         chatTitle={terminalChatTitle}
+        historyToggleRequest={fleetHistoryToggle}
         onOpenChat={openSession}
         onOpenProjects={() => setView("projects")}
         onError={setError}
