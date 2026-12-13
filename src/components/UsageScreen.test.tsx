@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { bridgeApi } from "../api";
 import type { ScanHistoryResult, SummaryParams, UsageBucket, UsageHistorySource, UsageSummaryResult } from "../types";
 import { formatDayShort, USAGE_LAYOUT_OPTIONS, USAGE_PREFERENCES_KEY, type UsageLayout } from "../usageReport";
-import { clearUsageCacheForTests, UsageScreen } from "./UsageScreen";
+import { budgetNotice, clearUsageCacheForTests, UsageScreen } from "./UsageScreen";
 import { chooseOption, openSelect, selectValue } from "@/testing/select";
 
 const openInSystemBrowser = vi.hoisted(() => vi.fn(async (_url: string) => {}));
@@ -413,6 +413,35 @@ describe("UsageScreen org usage link", () => {
     vi.spyOn(bridgeApi, "telemetryStatus").mockRejectedValue(new Error("offline"));
     await mount();
     expect(orgUsage()).toBeNull();
+  });
+});
+
+describe("UsageScreen budget notice", () => {
+  const notice = () => container.querySelector<HTMLElement>('[aria-label="Agent budget"]');
+  const budget = { month: "2026-12", monthMicrousd: 50_000_000, spentMicrousd: 41_000_000, name: "Ada", percent: 82 } as const;
+
+  it("tells a person how much of their budget they used and links My usage", async () => {
+    vi.spyOn(bridgeApi, "telemetryStatus").mockResolvedValue({ level: 2, scope: {}, pending: 0, myUsageUrl: "https://console.example/org_1/me", budget: { ...budget, targetKind: "person", state: "warning" } });
+    await mount();
+    expect(notice()?.textContent).toContain("You've used 82% of your $50.00 agent budget for December.");
+    expect(notice()?.getAttribute("role")).toBe("status");
+    const open = [...notice()!.querySelectorAll("button")].find(button => button.textContent === "Open My usage")!;
+    click(open);
+    expect(openInSystemBrowser).toHaveBeenCalledWith("https://console.example/org_1/me");
+  });
+
+  it("names the team, and says all of it once over", async () => {
+    vi.spyOn(bridgeApi, "telemetryStatus").mockResolvedValue({ level: 1, scope: {}, pending: 0, budget: { ...budget, name: "Platform", percent: 104, targetKind: "team", state: "over" } });
+    await mount();
+    expect(notice()?.textContent).toBe("Platform has used all of its agent budget for December.");
+    expect(notice()?.querySelector("button")).toBeNull();
+  });
+
+  it("speaks for the organization, and shows nothing without a budget", async () => {
+    expect(budgetNotice({ ...budget, name: "Acme", percent: 91, targetKind: "org", state: "warning" })).toBe("Your organization has used 91% of its agent budget for December.");
+    expect(budgetNotice({ ...budget, monthMicrousd: null, targetKind: "person", state: "over" })).toBe("You've used all of your agent budget for December.");
+    await mount();
+    expect(notice()).toBeNull();
   });
 });
 

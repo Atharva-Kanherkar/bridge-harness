@@ -2,7 +2,7 @@ import { briefingOptions, isBriefing, wireServerName, workflowDeniedServers } fr
 import { readOnlyOptions } from "./read-only.mjs";
 
 /** The `bridge` server's tools that only read or display. */
-export const BRIDGE_READ_TOOLS = ["mcp__bridge__visualize", "mcp__bridge__notes_search", "mcp__bridge__notes_read", "mcp__bridge__memory_search", "mcp__bridge__settings_read", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history"];
+export const BRIDGE_READ_TOOLS = ["mcp__bridge__html_preview", "mcp__bridge__html_render", "mcp__bridge__notes_search", "mcp__bridge__notes_read", "mcp__bridge__memory_search", "mcp__bridge__settings_read", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history"];
 /** The `bridge` server's tools whose only effect waits for the person's review:
  *  a memory proposal changes nothing until they approve it in Bridge, and a
  *  drafted message is a card the person edits and sends themselves. */

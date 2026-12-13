@@ -14,6 +14,7 @@ pub mod drawing;
 mod drawing_check;
 mod drawing_layout;
 pub mod doc;
+pub mod publish;
 #[cfg(test)]
 mod evals;
 pub mod guards;
@@ -28,7 +29,7 @@ pub mod query;
 pub mod service;
 pub mod store;
 pub mod structure;
-mod sync;
+pub(crate) mod sync;
 pub mod tasks;
 pub mod tool;
 pub mod tool_db;

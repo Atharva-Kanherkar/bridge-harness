@@ -389,13 +389,13 @@ fn launch(
             json!({ "type": "dangerFullAccess" })
         }
     });
-    // An interactive chat gets Bridge's `visualize` server alongside the
+    // An interactive chat gets Bridge's `bridge` server alongside the
     // user's own servers.
-    let visualize = crate::mcp_apps::attaches_to(interactive, write_mode, read_only_sandbox, briefing)
+    let bridge_server = crate::mcp_apps::attaches_to(interactive, write_mode, read_only_sandbox, briefing)
         .then(|| crate::mcp_apps::ServerLaunch::for_session(bridge_session_id.filter(|_| interactive)))
         .flatten();
     let spawn = |tools: Option<&ToolLaunch>| -> Result<Spawned, BridgeError> {
-        let mut command = app_server_command(&binary, cwd, outer_sandbox, visualize.as_ref(), tools)?;
+        let mut command = app_server_command(&binary, cwd, outer_sandbox, bridge_server.as_ref(), tools)?;
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -814,13 +814,13 @@ fn app_server_command(
     program: &std::path::Path,
     cwd: &str,
     outer_sandbox: Option<&crate::worker_sandbox::ReadOnlySandbox>,
-    visualize: Option<&crate::mcp_apps::ServerLaunch>,
+    bridge_server: Option<&crate::mcp_apps::ServerLaunch>,
     tools: Option<&ToolLaunch>,
 ) -> Result<Command, BridgeError> {
     let mut command = crate::worker_sandbox::command(program, outer_sandbox)?;
     binary::hydrate_command_path(&mut command);
     let selection = tools.map(crate::tool_selection::codex_overrides).unwrap_or_default();
-    for value in chat_config_overrides(visualize).iter().chain(&selection) {
+    for value in chat_config_overrides(bridge_server).iter().chain(&selection) {
         command.args(["-c", value]);
     }
     command.args(["app-server", "--listen", "stdio://"]).current_dir(std::path::Path::new(cwd));
@@ -849,10 +849,10 @@ fn prepare_isolated_codex_home(
 /// tools competing for one decision.
 const CODEX_BUNDLED_VISUALIZE_OFF: &str = "plugins.visualize@openai-bundled.enabled=false";
 
-/// `-c` values for a session: none for a worker, Bridge's `visualize` server
+/// `-c` values for a session: none for a worker, Bridge's `bridge` server
 /// (and the bundled plugin it supersedes switched off) for a chat that has it.
-fn chat_config_overrides(visualize: Option<&crate::mcp_apps::ServerLaunch>) -> Vec<String> {
-    let Some(launch) = visualize else {
+fn chat_config_overrides(bridge_server: Option<&crate::mcp_apps::ServerLaunch>) -> Vec<String> {
+    let Some(launch) = bridge_server else {
         return Vec::new();
     };
     let mut overrides = launch.codex_overrides();
@@ -2511,14 +2511,14 @@ mod tests {
         }
     }
 
-    fn fake_command(visualize: Option<&crate::mcp_apps::ServerLaunch>, tools: Option<&ToolLaunch>) -> Command {
-        app_server_command(std::path::Path::new(FAKE_CODEX), "/w", None, visualize, tools).unwrap()
+    fn fake_command(bridge_server: Option<&crate::mcp_apps::ServerLaunch>, tools: Option<&ToolLaunch>) -> Command {
+        app_server_command(std::path::Path::new(FAKE_CODEX), "/w", None, bridge_server, tools).unwrap()
     }
 
     /// The arguments of the real `codex app-server` command after the program
     /// path, with or without the watchdog wrapper.
-    fn launch_args(visualize: Option<&crate::mcp_apps::ServerLaunch>, tools: Option<&ToolLaunch>) -> Vec<String> {
-        let command = fake_command(visualize, tools);
+    fn launch_args(bridge_server: Option<&crate::mcp_apps::ServerLaunch>, tools: Option<&ToolLaunch>) -> Vec<String> {
+        let command = fake_command(bridge_server, tools);
         let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
         let start = if command.get_program() == FAKE_CODEX { 0 } else { args.iter().position(|arg| arg == FAKE_CODEX).unwrap() + 1 };
         args[start..].to_vec()

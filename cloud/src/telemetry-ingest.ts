@@ -13,9 +13,10 @@ import {
   type Tokens,
   type ToolUse,
 } from "./org-telemetry";
-import { effectiveTelemetry, repositoryMatches, type TelemetryLevel } from "./policy";
+import { effectiveTelemetry, publicPolicy, repositoryMatches, type TelemetryLevel } from "./policy";
 import type { Context } from "./routes";
 import { wrappingKeyBytes } from "./telemetry-content";
+import { retentionCutoff } from "./telemetry-lifecycle";
 import { readJson, strictQuery } from "./validate";
 
 /**
@@ -366,8 +367,12 @@ export async function ingestTelemetryHandler(ctx: Context): Promise<Response> {
   const effective = effectiveTelemetry(source.policy, source.teamIds, true);
   if (effective.level === 0) throw new HttpError(409, "telemetry_off");
 
+  // An event already past the retention window would outlive it: it is not kept (#1436).
+  const cutoff = retentionCutoff(ctx.now, publicPolicy(source.policy).telemetry_retention_days);
+  const current = batch.events.filter((event) => event.at >= cutoff);
+  const expired = batch.events.length - current.length;
   let dropped = batch.dropped;
-  const events = batch.events.map((event) => {
+  const events = current.map((event) => {
     const filtered = filterEvent(event, effective.level, effective.repositories);
     dropped += filtered.dropped;
     return filtered.event;
@@ -380,6 +385,7 @@ export async function ingestTelemetryHandler(ctx: Context): Promise<Response> {
     throw new HttpError(503, "telemetry_content_unavailable");
   }
 
+  if (events.length === 0) return json(202, { accepted: 0, duplicates: 0, dropped_fields: dropped, expired });
   const store = ctx.env.ORG_TELEMETRY.get(ctx.env.ORG_TELEMETRY.idFromName(source.orgId));
   const result = await store.ingest(
     {
@@ -392,5 +398,5 @@ export async function ingestTelemetryHandler(ctx: Context): Promise<Response> {
     events,
   );
   if ("refused" in result) throw new Error("an organization's telemetry store refused its own organization");
-  return json(202, { accepted: result.accepted, duplicates: result.duplicates, dropped_fields: dropped });
+  return json(202, { accepted: result.accepted, duplicates: result.duplicates, dropped_fields: dropped, expired });
 }

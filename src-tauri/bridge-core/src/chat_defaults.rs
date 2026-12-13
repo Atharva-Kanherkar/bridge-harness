@@ -1772,7 +1772,7 @@ mod tests {
                         r.read_only_sandbox,
                         r.briefing
                     ),
-                "a configured interactive chat keeps the visualize tool"
+                "a configured interactive chat keeps the bridge server"
             );
             self.0.lock().unwrap().push((
                 r.write_mode,

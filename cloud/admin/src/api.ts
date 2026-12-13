@@ -23,9 +23,58 @@ export interface Policy {
   telemetry_member_visibility: "own" | "team_totals" | "org_totals";
   telemetry_content_readers: "org_admins" | "org_and_team_admins";
   telemetry_retention_days: number;
+  /** Whether a person may delete their own recorded agent work. */
+  telemetry_self_delete: boolean;
+  /** Published artifacts (docs/artifacts.md): off stops new publishing and sharing. */
+  artifacts: "on" | "off";
+  artifact_audiences: ArtifactAudience[];
+  artifact_people_outside_org: boolean;
+  artifact_agent_publish: "ask" | "always_ask" | "allowed" | "off";
+  artifact_agent_comments: "off" | "owner_approve" | "page_only";
 }
 
+export type ArtifactAudience = "people" | "team" | "organization" | "public_link";
+
 export type PolicyPatch = Partial<Omit<Policy, "version">>;
+
+/** What an export of recorded agent work covers (#1436). */
+export interface TelemetryExportQuery {
+  data: "events" | "rollups";
+  from: string;
+  to: string;
+  /** Events only: include each event's text. */
+  text?: boolean;
+}
+
+/** The export's path, as the API takes it. */
+export function telemetryExportPath(orgId: string, query: TelemetryExportQuery): string {
+  const params = new URLSearchParams({ data: query.data, from: query.from, to: query.to });
+  if (query.data === "events" && query.text) params.set("text", "true");
+  return `/v1/organizations/${encodeURIComponent(orgId)}/telemetry/export?${params.toString()}`;
+}
+
+/** The file name an export gets when the API does not name one. */
+export const telemetryExportName = (query: TelemetryExportQuery) =>
+  `bridge-telemetry-${query.data}-${query.from}-${query.to}.${query.data === "events" ? "jsonl" : "csv"}`;
+
+/**
+ * What deleting a person's agent data removed so far, and the id their seats
+ * and decisions now carry. `content`, a person's own, keeps the daily totals;
+ * `all`, an org owner's, removes everything. `pending`: the rest is deleted
+ * in the background.
+ */
+export interface PersonDeletion {
+  deleted: { events: number; bodies: number; rollup_rows: number };
+  tombstone: string | null;
+  scope: "content" | "all";
+  pending: boolean;
+}
+
+/** A person whose agent data was deleted: their seats and decisions keep this id in place of theirs. */
+export const isDeletedPerson = (personId: string | null | undefined) => typeof personId === "string" && personId.startsWith("deleted_");
+
+/** How the console names a deleted person. */
+export const DELETED_PERSON = "Deleted person";
 
 export interface Owner {
   id: string;
@@ -272,11 +321,239 @@ export interface SessionRow {
   tool_calls: number;
   tool_failures: number;
   denials: number;
+  /** Absent when the caller may not know whether the session holds text. */
+  has_text?: boolean;
+  /** From start to end; null until the session ends. */
+  duration_ms?: number | null;
+}
+
+/** A row of the sessions explorer (#1432): a session with its person's name and teams. */
+export interface SessionListRow extends SessionRow {
+  duration_ms: number | null;
+  name: string | null;
+  email: string | null;
+  teams: { team_id: string; name: string }[];
+}
+
+export type SessionSort = "started" | "cost" | "duration";
+
+export interface SessionsQuery {
+  from: string;
+  to: string;
+  person_id?: string;
+  team?: string;
+  harness?: string;
+  repo?: string;
+  /** Only sessions with text the caller may read. */
+  text?: boolean;
+  sort?: SessionSort;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface SessionsPage {
+  level: TelemetryLevel;
+  sort: SessionSort;
+  sessions: SessionListRow[];
+  next_cursor: string | null;
+}
+
+export type TimelineKind =
+  | "session.started"
+  | "session.ended"
+  | "turn.usage"
+  | "tool.completed"
+  | "approval.decided"
+  | "pr.linked"
+  | "prompt"
+  | "reply"
+  | "tool.io";
+
+/** One event of a session's timeline. A field the event did not carry is absent; text is never here. */
+export interface TimelineEvent {
+  event_id: string;
+  kind: TimelineKind;
+  at: string;
+  turn_id?: string;
+  model?: string;
+  serving_model?: string;
+  billing_mode?: "subscription" | "api_key" | "local" | "unknown";
+  tokens?: Partial<Record<"uncached_input" | "cache_read" | "cache_write" | "output" | "reasoning", number>>;
+  cost?: { reported_microusd?: number; estimated_microusd?: number; price_source?: string };
+  tool?: { name?: string; kind?: "builtin" | "mcp" | "skill" | "subagent"; mcp_server?: string; success?: boolean; duration_ms?: number; error_class?: string };
+  approval?: { decision?: "allow" | "deny" | "auto"; tool?: string };
+  pr?: { repo?: string; number?: number; state?: string };
+  /** Only on prompts, replies and tool output. */
+  has_text?: boolean;
+}
+
+export interface TimelinePage {
+  level: TelemetryLevel;
+  /** Whether the caller may read this session's text at the level now. */
+  content: boolean;
+  events: TimelineEvent[];
+  next_cursor: string | null;
+}
+
+export interface EventText {
+  event_id: string;
+  kind: TimelineKind;
+  text: string;
+}
+
+/** A prompt that matched a search; `snippet` holds the matched words apart, never as markup. */
+export interface PromptHit {
+  event_id: string;
+  session_id: string | null;
+  person_id: string;
+  at: string;
+  name: string | null;
+  email: string | null;
+  snippet: { text: string; match: boolean }[];
+}
+
+export interface PromptSearch {
+  q: string;
+  total: number;
+  results: PromptHit[];
+  next_cursor: string | null;
+}
+
+export interface RepositoryUsage extends UsageTotals {
+  repo: string | null;
 }
 
 export interface TeamUsage extends UsageTotals {
   team_id: string;
   name: string | null;
+}
+
+/** Which team work counts for (#1433): the team recorded at the time, or today's teams. */
+export type Attribution = "recorded" | "current";
+
+/** One team's row on the Team usage table. Billed spend and API-equivalent are never added together. */
+export interface TeamUsageFigures {
+  /** People with usage counted for the team. */
+  people: number;
+  active_people: number;
+  sessions: number;
+  turns: number;
+  unpriced_turns: number;
+  tokens: number | null;
+  /** API-key turns. Null when none was priced. */
+  billed_microusd: number | null;
+  /** Subscription turns at list price, not billed. */
+  api_equivalent_microusd: number | null;
+  harnesses: { harness: string | null; sessions: number; turns: number; tokens: number | null }[];
+  /** People at plan pressure in the range. */
+  pressure: number;
+  not_reporting: number;
+  /** Seats of today's members, prorated over the range. Only org admins get it. */
+  seats_microusd?: number;
+}
+
+export interface TeamUsageRow extends TeamUsageFigures {
+  team_id: string;
+  name: string;
+  parent_id: string | null;
+  /** Today's members of the team and the teams inside it. */
+  members_now: number;
+}
+
+export interface TeamUsageList {
+  from: string;
+  to: string;
+  level: TelemetryLevel;
+  attribution: Attribution;
+  total: number;
+  teams: TeamUsageRow[];
+  /** The whole organization once; org admins only. */
+  organization: TeamUsageFigures | null;
+  next_cursor: string | null;
+}
+
+export interface TeamMemberRow {
+  person_id: string;
+  name: string | null;
+  email: string | null;
+  /** Whether they are in the team or a team inside it today. */
+  member_now: boolean;
+  sessions: number;
+  turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  active_days: number;
+  peak_7d: number | null;
+  five_hour_hits: number | null;
+}
+
+export interface RepoFigures {
+  repo: string;
+  sessions: number;
+  turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+}
+
+export interface TeamUsagePage {
+  from: string;
+  to: string;
+  level: TelemetryLevel;
+  attribution: Attribution;
+  team: { id: string; name: string; parent: { id: string; name: string } | null };
+  figures: TeamUsageRow;
+  children: TeamUsageRow[];
+  trend: (BoardFigures & { day: string; harness: string | null })[];
+  repositories: RepoFigures[];
+  members: TeamMemberRow[];
+  members_total: number;
+  /** People the figures count whom the caller may not name. */
+  unlisted: number;
+  next_cursor: string | null;
+}
+
+export type RepositorySort = "tokens" | "sessions" | "people" | "billed" | "api_equivalent" | "name";
+
+/** One repository's row (#1433). Tool and pull request figures only from Activity. */
+export interface RepositoryRow {
+  repo: string;
+  people: number;
+  sessions: number;
+  turns: number;
+  unpriced_turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  top_harness: string | null;
+  top_model: string | null;
+  tool_calls?: number;
+  tool_failures?: number;
+  prs?: number;
+}
+
+export interface RepositoryList {
+  from: string;
+  to: string;
+  level: TelemetryLevel;
+  sort: RepositorySort;
+  total: number;
+  repositories: RepositoryRow[];
+  next_cursor: string | null;
+}
+
+export interface RepositoryPage {
+  from: string;
+  to: string;
+  level: TelemetryLevel;
+  repo: string;
+  figures: RepositoryRow;
+  harnesses: (Omit<RepoFigures, "repo"> & { harness: string | null })[];
+  trend: (BoardFigures & { day: string; harness: string | null })[];
+  people: (Omit<RepoFigures, "repo"> & { person_id: string; name: string | null; email: string | null })[];
+  people_total: number;
+  next_cursor: string | null;
 }
 
 export interface Team {
@@ -381,6 +658,166 @@ export interface SeatImportPreview {
   rows: SeatImportRow[];
   valid: boolean;
 }
+
+/** Budgets (#1434): a monthly limit on billed spend for the organization, a team or a person. */
+export type BudgetTarget = "org" | "team" | "person";
+
+/** A channel as the API shows it: Slack and webhook URLs only as a hint. */
+export type BudgetChannel =
+  | { channel_id: string; kind: "email"; people: string[] }
+  | { channel_id: string; kind: "slack" | "webhook"; hint: string };
+
+/** A channel to save: a new one, or `{channel_id}` to keep a stored one with its secrets. */
+export type BudgetChannelInput = { kind: "email"; people: string[] } | { kind: "slack" | "webhook"; url: string } | { channel_id: string };
+
+export interface BudgetSpend {
+  api_key_microusd: number;
+  seats_microusd: number;
+  total_microusd: number;
+  unpriced_turns: number;
+}
+
+export interface Budget {
+  budget_id: string;
+  target_kind: BudgetTarget;
+  target_id: string;
+  target_name: string;
+  month_microusd: number;
+  thresholds: number[];
+  channels: BudgetChannel[];
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  archived_at: string | null;
+  last_failure: { at: string; channel_id: string; kind: BudgetChannel["kind"] | null; error: string } | null;
+  can_edit: boolean;
+}
+
+export interface BudgetStatus extends Budget {
+  month: string;
+  spent: BudgetSpend;
+  percent: number;
+  forecast_microusd: number;
+  /** Thresholds reached this month, each recorded once. */
+  fired: number[];
+  /** Thresholds with an alert delivered on some channel this month. */
+  sent: number[];
+  /** Cumulative billed spend at the end of each day of the month so far. */
+  days: { day: string; total_microusd: number }[];
+}
+
+export interface BudgetList {
+  month: string;
+  today: string;
+  level: TelemetryLevel;
+  may_create: Record<BudgetTarget, boolean>;
+  budgets: BudgetStatus[];
+  /** Names for targets and email people. */
+  people: Record<string, { name: string | null; email: string | null }>;
+  /** Who and what the caller may budget or email. */
+  choices: { people: { person_id: string; name: string | null; email: string | null }[]; teams: { id: string; name: string }[] };
+}
+
+export interface BudgetInput {
+  target_kind: BudgetTarget;
+  target_id: string;
+  month_microusd: number;
+  thresholds: number[];
+  channels: BudgetChannelInput[];
+}
+
+/** A saved budget, and each new webhook's signing secret, shown this once. */
+export interface BudgetSaved {
+  budget: Budget;
+  signing_secrets: { channel_id: string; secret: string }[];
+}
+
+/** Plan decisions (#1435): rule suggestions and members' seat requests, for admins to decide. */
+export type DecisionKind = "upgrade" | "downgrade" | "cancel" | "budget_warning" | "new_seat" | "change";
+export type DecisionStatus = "pending" | "held" | "approved" | "dismissed" | "withdrawn" | "expired";
+export type RequestKind = "new_seat" | "change" | "cancel";
+export type SkipReason = "not_seen" | "stalled" | "cooldown";
+
+export interface Decision {
+  decision_id: string;
+  seat_id: string | null;
+  person_id: string | null;
+  harness: string | null;
+  kind: DecisionKind;
+  evidence: Record<string, unknown>;
+  reason_text: string;
+  status: DecisionStatus;
+  source: "rule" | "request";
+  /** The plan proposed or asked for, and the organization's latest price on it. */
+  plan: string | null;
+  plan_label: string | null;
+  monthly_microusd: number | null;
+  created_at: string;
+  updated_at: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  comment: string | null;
+  /** The seat it is about, as it is now. */
+  seat: Seat | null;
+}
+
+export interface DecisionRunReport {
+  at: string;
+  today: string;
+  dry_run: boolean;
+  seats: number;
+  proposed: { kind: DecisionKind; seat_id: string | null; person_id: string | null; harness: string | null; plan: string | null; monthly_microusd: number | null; reason_text: string; action: "create" | "update" }[];
+  created: number;
+  updated: number;
+  expired: number;
+  skipped_counts: Record<SkipReason, number>;
+  skipped: { seat_id: string; person_id: string; harness: string; reason: SkipReason }[];
+}
+
+export type DecisionPeople = Record<string, { name: string | null; email: string | null }>;
+
+export interface DecisionList {
+  status: "open" | "history";
+  today: string;
+  decisions: Decision[];
+  last_run: DecisionRunReport | null;
+  people: DecisionPeople;
+}
+
+export interface DecisionSettings {
+  time_zone: string;
+  upgrade_peak_percent: number;
+  upgrade_peak_weeks: number;
+  upgrade_cap_hits: number;
+  upgrade_rate_limit_days: number;
+  upgrade_active_days: number;
+  downgrade_min_monthly_microusd: number;
+  downgrade_peak_percent: number;
+  cancel_active_days: number;
+  budget_warning_percent: number;
+}
+
+export interface DecisionApprovalInput {
+  on?: string;
+  plan?: string;
+  plan_label?: string | null;
+  monthly_microusd?: number;
+  billing_source?: string;
+  payment_ref?: string | null;
+  note?: string | null;
+  comment?: string | null;
+}
+
+export interface MyDecisions {
+  seats: Seat[];
+  requests: Decision[];
+  plans: Record<string, string[]>;
+}
+
+export type DecisionRequestInput =
+  | { kind: "new_seat"; harness: string; plan: string; plan_label?: string | null; reason: string }
+  | { kind: "change"; seat_id: string; plan: string; plan_label?: string | null; reason: string }
+  | { kind: "cancel"; seat_id: string; reason: string };
 
 export interface PersonRow {
   person_id: string;
@@ -707,6 +1144,68 @@ export class Api {
     return (await this.request<{ detected: DetectedSeat[] }>("GET", `/v1/organizations/${enc(orgId)}/seats/detected`)).detected;
   }
 
+  /** The decision queue: open items oldest first, or the last decided ones, with the last applied run. */
+  decisions(orgId: string, status: "open" | "history"): Promise<DecisionList> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/decisions?status=${status}`);
+  }
+
+  /** Run the plan rules now; `dryRun` previews and writes nothing. */
+  runDecisions(orgId: string, dryRun: boolean): Promise<{ report: DecisionRunReport; people: DecisionPeople }> {
+    return this.request("POST", `/v1/organizations/${enc(orgId)}/decisions:run${dryRun ? "?dry_run=1" : ""}`);
+  }
+
+  async decisionSettings(orgId: string): Promise<DecisionSettings> {
+    return (await this.request<{ settings: DecisionSettings }>("GET", `/v1/organizations/${enc(orgId)}/decisions/settings`)).settings;
+  }
+
+  async updateDecisionSettings(orgId: string, patch: Partial<DecisionSettings>): Promise<DecisionSettings> {
+    return (await this.request<{ settings: DecisionSettings }>("PUT", `/v1/organizations/${enc(orgId)}/decisions/settings`, patch)).settings;
+  }
+
+  /** Approve a decision: a plan change or new seat with its plan and price, a cancel on a day. */
+  approveDecision(orgId: string, decisionId: string, input: DecisionApprovalInput): Promise<{ decision: Decision; ended: Seat | null; seat: Seat | null }> {
+    return this.request("POST", `/v1/organizations/${enc(orgId)}/decisions/${enc(decisionId)}:approve`, input);
+  }
+
+  async holdDecision(orgId: string, decisionId: string): Promise<Decision> {
+    return (await this.request<{ decision: Decision }>("POST", `/v1/organizations/${enc(orgId)}/decisions/${enc(decisionId)}:hold`, {})).decision;
+  }
+
+  async dismissDecision(orgId: string, decisionId: string, comment: string | null): Promise<Decision> {
+    return (await this.request<{ decision: Decision }>("POST", `/v1/organizations/${enc(orgId)}/decisions/${enc(decisionId)}:dismiss`, comment ? { comment } : {})).decision;
+  }
+
+  /** The caller's own seats and seat requests, and the plans they may ask for. */
+  myDecisions(orgId: string): Promise<MyDecisions> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/decisions/mine`);
+  }
+
+  async requestDecision(orgId: string, input: DecisionRequestInput): Promise<Decision> {
+    return (await this.request<{ decision: Decision }>("POST", `/v1/organizations/${enc(orgId)}/decisions/requests`, input)).decision;
+  }
+
+  async withdrawDecision(orgId: string, decisionId: string): Promise<Decision> {
+    return (await this.request<{ decision: Decision }>("POST", `/v1/organizations/${enc(orgId)}/decisions/${enc(decisionId)}:withdraw`, {})).decision;
+  }
+
+  /** This month's budgets the caller may read, where each stands, and what they may budget. */
+  budgets(orgId: string): Promise<BudgetList> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/budgets`);
+  }
+
+  createBudget(orgId: string, input: BudgetInput): Promise<BudgetSaved> {
+    return this.request("POST", `/v1/organizations/${enc(orgId)}/budgets`, input);
+  }
+
+  /** Change the amount, thresholds or channels; `channels` replaces the list. */
+  updateBudget(orgId: string, budgetId: string, patch: Partial<Omit<BudgetInput, "target_kind" | "target_id">>): Promise<BudgetSaved> {
+    return this.request("PATCH", `/v1/organizations/${enc(orgId)}/budgets/${enc(budgetId)}`, patch);
+  }
+
+  async archiveBudget(orgId: string, budgetId: string): Promise<Budget> {
+    return (await this.request<{ budget: Budget }>("POST", `/v1/organizations/${enc(orgId)}/budgets/${enc(budgetId)}:archive`)).budget;
+  }
+
   async people(orgId: string): Promise<PersonRow[]> {
     return (await this.request<{ people: PersonRow[] }>("GET", `/v1/organizations/${enc(orgId)}/people`)).people;
   }
@@ -812,6 +1311,50 @@ export class Api {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions?${params.toString()}`);
   }
 
+  /** The sessions explorer (#1432): any session in the caller's scope, filtered and sorted on the server. */
+  telemetrySessionList(orgId: string, query: SessionsQuery): Promise<SessionsPage> {
+    const params = new URLSearchParams({ from: query.from, to: query.to, limit: String(query.limit ?? 50) });
+    for (const key of ["person_id", "team", "harness", "repo", "sort", "cursor"] as const) {
+      const value = query[key];
+      if (value) params.set(key, value);
+    }
+    if (query.text) params.set("text", "1");
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions?${params.toString()}`);
+  }
+
+  /** One session's counts and person; `personId` picks it when two people share its id. */
+  telemetrySession(orgId: string, sessionId: string, personId?: string | null): Promise<{ level: TelemetryLevel; session: SessionListRow }> {
+    const query = personId ? `?${new URLSearchParams({ person_id: personId }).toString()}` : "";
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions/${enc(sessionId)}${query}`);
+  }
+
+  telemetrySessionEvents(orgId: string, sessionId: string, query: { person_id?: string | null; cursor?: string }): Promise<TimelinePage> {
+    const params = new URLSearchParams();
+    if (query.person_id) params.set("person_id", query.person_id);
+    if (query.cursor) params.set("cursor", query.cursor);
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions/${enc(sessionId)}/events${suffix}`);
+  }
+
+  /** One event's text. The server writes an audit row for every answer, so call it only when someone asks to read. */
+  telemetryText(orgId: string, sessionId: string, eventId: string, personId?: string | null): Promise<EventText> {
+    const params = new URLSearchParams({ event_id: eventId });
+    if (personId) params.set("person_id", personId);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/sessions/${enc(sessionId)}/text?${params.toString()}`);
+  }
+
+  /** Search prompt text. Every call is an audit row. */
+  telemetrySearch(orgId: string, query: { q: string; from: string; to: string; cursor?: string }): Promise<PromptSearch> {
+    const params = new URLSearchParams({ q: query.q, from: query.from, to: query.to, limit: "20" });
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/search?${params.toString()}`);
+  }
+
+  telemetryRepositories(orgId: string, range: { from: string; to: string }): Promise<{ repositories: RepositoryUsage[]; next_cursor: string | null }> {
+    const params = new URLSearchParams({ ...range, limit: "200" });
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/repositories?${params.toString()}`);
+  }
+
   telemetryOverview(orgId: string, range?: { from: string; to: string }): Promise<{ totals: UsageTotals; people_reporting: number }> {
     const query = range ? `?${new URLSearchParams(range).toString()}` : "";
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/overview${query}`);
@@ -834,10 +1377,79 @@ export class Api {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/teams?${params.toString()}`);
   }
 
+  /** The Team usage table (#1433): every team in the caller's scope, in tree order. */
+  telemetryTeamUsage(
+    orgId: string,
+    query: { from: string; to: string; attribution: Attribution; cursor?: string; limit?: number },
+  ): Promise<TeamUsageList> {
+    const params = new URLSearchParams({ from: query.from, to: query.to, attribution: query.attribution, limit: String(query.limit ?? 50) });
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/team-usage?${params.toString()}`);
+  }
+
+  /** One team's page; `cursor` pages its members. */
+  telemetryTeamUsagePage(
+    orgId: string,
+    teamId: string,
+    query: { from: string; to: string; attribution: Attribution; cursor?: string; limit?: number },
+  ): Promise<TeamUsagePage> {
+    const params = new URLSearchParams({ from: query.from, to: query.to, attribution: query.attribution, limit: String(query.limit ?? 50) });
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/team-usage/${enc(teamId)}?${params.toString()}`);
+  }
+
+  /** The Repositories table (#1433), sorted on the server. */
+  telemetryRepositoryUsage(
+    orgId: string,
+    query: { from: string; to: string; sort: RepositorySort; cursor?: string; limit?: number },
+  ): Promise<RepositoryList> {
+    const params = new URLSearchParams({ from: query.from, to: query.to, sort: query.sort, limit: String(query.limit ?? 50) });
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/repository-usage?${params.toString()}`);
+  }
+
+  /** One repository's page; `repo` is `owner/name`, and `cursor` pages its people. */
+  telemetryRepositoryPage(orgId: string, repo: string, query: { from: string; to: string; cursor?: string; limit?: number }): Promise<RepositoryPage> {
+    const [owner = "", name = ""] = repo.split("/");
+    const params = new URLSearchParams({ from: query.from, to: query.to, limit: String(query.limit ?? 50) });
+    if (query.cursor) params.set("cursor", query.cursor);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/repository-usage/${enc(owner)}/${enc(name)}?${params.toString()}`);
+  }
+
   audit(orgId: string, filters: AuditFilters, after?: string): Promise<{ events: AuditEvent[]; next_after: string | null }> {
     const extra: Record<string, string> = { limit: "50" };
     if (after) extra.after = after;
     return this.request("GET", `/v1/organizations/${enc(orgId)}/audit${filterQuery(filters, extra)}`);
+  }
+
+  /** Recorded agent work as the file the API names: events as JSON lines, or the daily rollups as CSV. */
+  async exportTelemetry(orgId: string, query: TelemetryExportQuery): Promise<{ blob: Blob; filename: string }> {
+    const { response, filename } = await this.#telemetryExport(orgId, query);
+    return { blob: await response.blob(), filename };
+  }
+
+  /** The same export as it arrives, for a caller that writes it straight to a file. */
+  async exportTelemetryStream(orgId: string, query: TelemetryExportQuery): Promise<{ body: ReadableStream<Uint8Array>; filename: string }> {
+    const { response, filename } = await this.#telemetryExport(orgId, query);
+    if (!response.body) throw new ApiError(0, "network");
+    return { body: response.body, filename };
+  }
+
+  async #telemetryExport(orgId: string, query: TelemetryExportQuery): Promise<{ response: Response; filename: string }> {
+    const response = await this.#send("GET", telemetryExportPath(orgId, query));
+    const disposition = response.headers.get("content-disposition") ?? "";
+    return { response, filename: /filename="([^"]+)"/.exec(disposition)?.[1] ?? telemetryExportName(query) };
+  }
+
+  /** Delete one person's recorded agent work: an org owner's call, or the person's own when the policy allows. */
+  deletePersonTelemetry(orgId: string, personId: string): Promise<PersonDeletion> {
+    return this.request("DELETE", `/v1/organizations/${enc(orgId)}/telemetry/people/${enc(personId)}`);
+  }
+
+  /** Erase all of the organization's recorded agent work; `confirm` is its name, exactly. */
+  async eraseTelemetry(orgId: string, confirm: string): Promise<{ events: number; bodies: number }> {
+    return (await this.request<{ erased: { events: number; bodies: number } }>("POST", `/v1/organizations/${enc(orgId)}/telemetry:erase`, { confirm }))
+      .erased;
   }
 
   /** The whole log for these filters, as the file the API names. */

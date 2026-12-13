@@ -12,10 +12,13 @@ export type AppTitleBarProps = {
   /** Names the current view where the sidebar is hidden and cannot. */
   title: string;
   navOpen: boolean;
-  onOpenNav: () => void;
+  /** Opens the sidebar drawer below `sm`. Left out on an app's full-screen
+   *  view, which has no sidebar to open: its leading cluster shows at every
+   *  width instead. */
+  onOpenNav?: () => void;
   /** Leading cluster, before the title: the panel toggle and history chevrons
-   *  the sidebar header owns while it is on screen. Desktop only — below `sm`
-   *  the drawer's own "Open navigation" button is the way in. */
+   *  the sidebar header owns while it is on screen. Desktop only while there is
+   *  a drawer — below `sm` its own "Open navigation" button is the way in. */
   leading?: ReactNode;
   /** Optional right-edge controls, kept clear of the window corner. */
   actions?: ReactNode;
@@ -38,14 +41,14 @@ export function AppTitleBar({ title, navOpen, onOpenNav, leading, actions, flush
         !flush || sidebarHidden ? "u-traffic-inset pl-24" : "pl-5",
       )}
     >
-      {leading && <div className="hidden shrink-0 items-center gap-0.5 sm:flex">{leading}</div>}
-      <Button variant="quiet" size="icon-sm" className="shrink-0 sm:hidden"
+      {leading && <div className={cn("shrink-0 items-center gap-0.5", onOpenNav ? "hidden sm:flex" : "flex")}>{leading}</div>}
+      {onOpenNav && <Button variant="quiet" size="icon-sm" className="shrink-0 sm:hidden"
         onClick={onOpenNav}
         aria-label="Open navigation"
         aria-expanded={navOpen}
       >
         <PanelLeft size={16} strokeWidth={1.7} aria-hidden="true" />
-      </Button>
+      </Button>}
       <p className="m-0 min-w-0 flex-1 truncate">
         <span className="text-ui font-semibold text-foreground">{title}</span>
       </p>

@@ -19,7 +19,8 @@
         "usage",
         "interrupt",
         "briefings",
-        "steering"
+        "steering",
+        "reviews"
       ],
       "sandboxModes": [
         "read_only",
@@ -50,7 +51,8 @@
         "usage",
         "history",
         "interrupt",
-        "briefings"
+        "briefings",
+        "reviews"
       ],
       "sandboxModes": [
         "read_only",
@@ -136,7 +138,8 @@
         "usage",
         "history",
         "interrupt",
-        "briefings"
+        "briefings",
+        "reviews"
       ],
       "sandboxModes": [
         "read_only",

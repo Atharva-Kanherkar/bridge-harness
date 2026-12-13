@@ -10,7 +10,9 @@ export type AppChrome = {
   leading?: ReactNode;
   sidebarHidden?: boolean;
   navOpen: boolean;
-  onOpenNav: () => void;
+  /** Absent in a full-screen app, which has no sidebar to open: its leading
+   *  cluster then shows at every width. */
+  onOpenNav?: () => void;
 };
 
 export const AppChromeContext = createContext<AppChrome | null>(null);
@@ -46,8 +48,8 @@ export function AppToolbar({ icon: Icon, name, crumbs = [], children, className 
       {/* Keep the route together. If space runs out, move actions below it
           before a breadcrumb can collapse or More can leave the window. */}
       <div className="flex min-w-0 max-w-full items-center gap-2.5">
-        {chrome?.leading && <div className="-ml-1 hidden shrink-0 items-center gap-0.5 sm:flex">{chrome.leading}</div>}
-        {chrome && <Button variant="quiet" size="icon-sm" className="-ml-1.5 shrink-0 sm:hidden" onClick={chrome.onOpenNav} aria-label="Open navigation" aria-expanded={chrome.navOpen}>
+        {chrome?.leading && <div className={cn("-ml-1 shrink-0 items-center gap-0.5", chrome.onOpenNav ? "hidden sm:flex" : "flex")}>{chrome.leading}</div>}
+        {chrome?.onOpenNav && <Button variant="quiet" size="icon-sm" className="-ml-1.5 shrink-0 sm:hidden" onClick={chrome.onOpenNav} aria-label="Open navigation" aria-expanded={chrome.navOpen}>
           <PanelLeft size={16} strokeWidth={1.7} aria-hidden="true" />
         </Button>}
         <Icon size={16} strokeWidth={1.6} className="shrink-0 text-foreground/68" aria-hidden="true" />

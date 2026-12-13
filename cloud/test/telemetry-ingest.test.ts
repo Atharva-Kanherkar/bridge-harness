@@ -367,7 +367,7 @@ describe("POST /v1/telemetry:ingest", () => {
     const prompt = fresh("prompt", { text: "fix the login bug" });
     const tool = fresh("tool.completed", { tool: { name: "Bash", success: false } });
     const answer = await ingest(org.member, [prompt, tool]);
-    expect(answer).toEqual({ status: 202, body: { accepted: 2, duplicates: 0, dropped_fields: 2 } });
+    expect(answer).toEqual({ status: 202, body: { accepted: 2, duplicates: 0, dropped_fields: 2, expired: 0 } });
     expect(await rows(org.id, "SELECT kind, text_inline, text_ref, tool, level FROM events ORDER BY kind")).toEqual([
       { kind: "prompt", text_inline: null, text_ref: null, tool: null, level: 1 },
       { kind: "tool.completed", text_inline: null, text_ref: null, tool: null, level: 1 },
@@ -387,7 +387,7 @@ describe("POST /v1/telemetry:ingest", () => {
       fresh("tool.completed", { session_id: "outside", repo: "personal/secret", tool: failed }),
       fresh("prompt", { session_id: "outside", repo: "acme/api", text: "" }),
     ]);
-    expect(answer).toEqual({ status: 202, body: { accepted: 3, duplicates: 0, dropped_fields: 1 } });
+    expect(answer).toEqual({ status: 202, body: { accepted: 3, duplicates: 0, dropped_fields: 1, expired: 0 } });
     expect(await rows(org.id, "SELECT session_id, tool_calls, tool_failures, has_text FROM sessions ORDER BY session_id")).toEqual([
       { session_id: "inside", tool_calls: 1, tool_failures: 1, has_text: 0 },
       { session_id: "outside", tool_calls: 0, tool_failures: 0, has_text: 0 },
@@ -404,11 +404,11 @@ describe("POST /v1/telemetry:ingest", () => {
     ];
     expect(await ingest(org.member, events)).toEqual({
       status: 202,
-      body: { accepted: 2, duplicates: 0, dropped_fields: 0 },
+      body: { accepted: 2, duplicates: 0, dropped_fields: 0, expired: 0 },
     });
     expect(await ingest(org.member, events)).toEqual({
       status: 202,
-      body: { accepted: 0, duplicates: 2, dropped_fields: 0 },
+      body: { accepted: 0, duplicates: 2, dropped_fields: 0, expired: 0 },
     });
     expect(await rows(org.id, "SELECT COUNT(*) AS n FROM events")).toEqual([{ n: 2 }]);
     expect(await rows(org.id, "SELECT turns, output, estimated_microusd FROM rollup_daily WHERE turns > 0")).toEqual([
@@ -429,7 +429,7 @@ describe("POST /v1/telemetry:ingest", () => {
     const answer = await ingest(org.member, [
       fresh("session.started", { person_id: org.owner.sub, org_id: other.id, device_id: "device_other_9" }),
     ]);
-    expect(answer).toEqual({ status: 202, body: { accepted: 1, duplicates: 0, dropped_fields: 3 } });
+    expect(answer).toEqual({ status: 202, body: { accepted: 1, duplicates: 0, dropped_fields: 3, expired: 0 } });
     const [row] = await rows(org.id, "SELECT person_id, device_id, team_ids FROM events");
     expect(row).toEqual({
       person_id: org.member.sub,
@@ -473,7 +473,7 @@ describe("POST /v1/telemetry:ingest", () => {
     await setLevel(org, 1);
     expect(await ingest(org.member, longReplies())).toEqual({
       status: 202,
-      body: { accepted: 65, duplicates: 0, dropped_fields: 65 },
+      body: { accepted: 65, duplicates: 0, dropped_fields: 65, expired: 0 },
     });
   });
 
@@ -629,9 +629,9 @@ describe("GET /v1/organizations/:org_id/telemetry/...", () => {
       org.admin,
       "sessions/s_m1",
     );
-    expect(opened.body.session).toEqual(
-      expect.objectContaining({ turns: 1, tokens_total: 150, estimated_microusd: 2000, has_text: false }),
-    );
+    expect(opened.body.session).toEqual(expect.objectContaining({ turns: 1, tokens_total: 150, estimated_microusd: 2000 }));
+    // Below Prompts no row says whether it holds text.
+    expect(opened.body.session).not.toHaveProperty("has_text");
     // Two people hold "shared": without a person it is no answer, with one it is theirs.
     expect((await read(org, org.admin, "sessions/shared")).status).toBe(404);
     const theirs = await read<{ session: { person_id: string; harness: string } }>(
@@ -760,7 +760,7 @@ describe("GET /v1/organizations/:org_id/telemetry/...", () => {
       }),
       fresh("turn.usage", { harness: "claude", account: {} }),
     ]);
-    expect(ok).toEqual({ status: 202, body: { accepted: 2, duplicates: 0, dropped_fields: 0 } });
+    expect(ok).toEqual({ status: 202, body: { accepted: 2, duplicates: 0, dropped_fields: 0, expired: 0 } });
     const page = await read<{ by_account: { account_id: string | null; account_label: string | null; account_email: string | null }[] }>(
       org,
       org.member,

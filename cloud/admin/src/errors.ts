@@ -35,6 +35,12 @@ const MESSAGES: Record<string, string> = {
   invalid_file: "That file is not a seat CSV. Download the template and start from it.",
   unsupported_media_type: "Bridge Cloud could not read that file. Pick a CSV file.",
   body_too_large: "That file is too large. Import at most 2,000 seats at a time.",
+  budget_exists: "That already has a budget. Edit it instead.",
+  budget_target_forbidden: "Only org owners and admins set organization and team budgets.",
+  decision_closed: "This has already been decided. Reload to see the queue.",
+  decision_pending: "You already have an open request for this harness. Withdraw it first.",
+  person_left: "This person is no longer in the organization, so no seat can open for them.",
+  budget_secrets_unavailable: "Slack and webhook alerts are not set up on this Bridge Cloud yet. Use email for now.",
 };
 
 export const GENERIC_MESSAGE = "That did not work. Try again, or reload the page.";

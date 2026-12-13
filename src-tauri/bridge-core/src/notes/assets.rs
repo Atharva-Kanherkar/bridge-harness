@@ -74,12 +74,13 @@ impl NotesService {
         if bytes.is_empty() {
             return Err(invalid("the image is empty"));
         }
-        let hash = format!("{:x}", Sha256::digest(&bytes))[..16].to_owned();
+        let sha256 = format!("{:x}", Sha256::digest(&bytes));
+        let hash = sha256[..16].to_owned();
         let size = bytes.len() as u64;
         self.with_db(|db| {
             db.execute(
-                "INSERT OR IGNORE INTO assets(space_id, hash, mime, ext, size, bytes, created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                params![self.space(), hash, mime, ext, size as i64, bytes, Utc::now().to_rfc3339()],
+                "INSERT OR IGNORE INTO assets(space_id, hash, mime, ext, size, bytes, created_at, sha256) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![self.space(), hash, mime, ext, size as i64, bytes, Utc::now().to_rfc3339(), sha256],
             )?;
             Ok(())
         })?;
@@ -93,11 +94,16 @@ impl NotesService {
         Ok(NoteAssetData { path: path.to_owned(), mime, data: base64::engine::general_purpose::STANDARD.encode(bytes) })
     }
 
-    fn asset_bytes(&self, path: &str) -> Result<Option<(String, Vec<u8>)>, BridgeError> {
+    pub(crate) fn asset_bytes(&self, path: &str) -> Result<Option<(String, Vec<u8>)>, BridgeError> {
         let (hash, _) = parse_path(path).ok_or_else(|| invalid(format!("{path} is not an asset path")))?;
         self.with_db(|db| {
             Ok(db
-                .query_row("SELECT mime, bytes FROM assets WHERE space_id=?1 AND hash=?2", params![self.space(), hash], |row| Ok((row.get(0)?, row.get(1)?)))
+                // A synced team page's images live in its own space.
+                .query_row(
+                    "SELECT mime, bytes FROM assets WHERE hash=?2 ORDER BY space_id=?1 DESC, created_at LIMIT 1",
+                    params![self.space(), hash],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
                 .optional()?)
         })
     }

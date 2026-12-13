@@ -42,6 +42,12 @@ const CONSOLES = {
   staging: 'bridge-admin-staging.agentclash.dev',
   production: 'bridge-admin.agentclash.dev',
 };
+/** The web viewer's hostname in each environment (cloud/pages/wrangler.jsonc). */
+const PAGES = {
+  staging: 'bridge-pages-staging.agentclash.dev',
+  production: 'bridge-pages.agentclash.dev',
+};
+const pagesWrangler = parseJsonc(readFileSync(join(root, 'cloud', 'pages', 'wrangler.jsonc'), 'utf8'));
 const PLACEHOLDER = /^0{8}-0{4}-0{4}-0{4}-0{11}\d$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -67,11 +73,13 @@ test('wrangler environments are separate', () => {
       { name: 'OWNER_STORE', class_name: 'OwnerStore' },
       { name: 'COMPANION_HUB', class_name: 'CompanionHub' },
       { name: 'ORG_TELEMETRY', class_name: 'OrgTelemetry' },
+      { name: 'PAGE_ROOM', class_name: 'PageRoom' },
+      { name: 'OWNER_CATALOG', class_name: 'OwnerCatalog' },
     ]);
-    const [bucket, ...extraBuckets] = env.r2_buckets ?? [];
-    assert.equal(extraBuckets.length, 0, `${envName}: one R2 bucket`);
-    assert.equal(bucket.binding, 'TELEMETRY_CONTENT');
-    assert.equal(bucket.bucket_name, `bridge-telemetry-${envName}`, `${envName}: its own telemetry bucket`);
+    assert.deepEqual(env.r2_buckets, [
+      { binding: 'TELEMETRY_CONTENT', bucket_name: `bridge-telemetry-${envName}` },
+      { binding: 'PAGES_BUCKET', bucket_name: `bridge-pages-${envName}` },
+    ], `${envName}: separate telemetry and pages buckets`);
     seen.name.add(env.name);
     seen.database_name.add(db.database_name);
     seen.database_id.add(db.database_id);
@@ -139,12 +147,17 @@ function jsonResponse(status, body, headers = { 'cache-control': 'no-store' }) {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 }
 
-/** A stub deployment: answers /v1/me and the unknown path as given. */
-function stubFetch({ me = () => jsonResponse(401, { error: 'unauthorized' }), unknown = () => jsonResponse(404, { error: 'not_found' }) } = {}) {
+/** A stub deployment: answers /v1/me, the export and the unknown path as given. */
+function stubFetch({
+  me = () => jsonResponse(401, { error: 'unauthorized' }),
+  exported = () => jsonResponse(401, { error: 'unauthorized' }),
+  unknown = () => jsonResponse(404, { error: 'not_found' }),
+} = {}) {
   const calls = [];
   const fetch = async (url, init) => {
     calls.push({ url, init });
-    return new URL(url).pathname === '/v1/me' ? me() : unknown();
+    const { pathname } = new URL(url);
+    return pathname === '/v1/me' ? me() : pathname.includes('/telemetry') ? exported(pathname) : unknown();
   };
   return { fetch, calls };
 }
@@ -161,14 +174,21 @@ test('smoke passes on a 401 for /v1/me and a 404 for an unknown path', async () 
     calls.map((c) => c.url),
     [
       'https://bridge-cloud-staging.agentclash.dev/v1/me',
+      `https://bridge-cloud-staging.agentclash.dev/v1/organizations/org_${'0'.repeat(32)}/telemetry/export?data=events`,
+      `https://bridge-cloud-staging.agentclash.dev/v1/organizations/org_${'0'.repeat(32)}/telemetry/people/user_smoke`,
+      `https://bridge-cloud-staging.agentclash.dev/v1/organizations/org_${'0'.repeat(32)}/telemetry:erase`,
       'https://bridge-cloud-staging.agentclash.dev/v1/smoke-unknown-path',
     ],
   );
   for (const { init } of calls) {
     const headers = new Headers(init.headers);
     assert.equal(headers.get('authorization'), null, 'sends no credentials');
-    assert.equal(init.method ?? 'GET', 'GET', 'writes nothing');
+    assert.equal(init.body, undefined, 'sends no body');
   }
+  assert.deepEqual(
+    calls.map(({ init }) => init.method ?? 'GET'),
+    ['GET', 'GET', 'DELETE', 'POST', 'GET'],
+  );
 });
 
 test('smoke fails on a 200, a wrong body, a missing no-store, a wrong 404 and a network error', async () => {
@@ -177,6 +197,9 @@ test('smoke fails on a 200, a wrong body, a missing no-store, a wrong 404 and a 
     'a wrong body': { me: () => jsonResponse(401, { error: 'nope' }) },
     'not JSON': { me: () => new Response('<html>', { status: 401, headers: { 'cache-control': 'no-store' } }) },
     'no no-store': { me: () => jsonResponse(401, { error: 'unauthorized' }, {}) },
+    'an open export': { exported: () => jsonResponse(200, {}) },
+    'an open erase': { exported: (pathname) => (pathname.endsWith(':erase') ? jsonResponse(200, {}) : jsonResponse(401, { error: 'unauthorized' })) },
+    'an export without no-store': { exported: () => jsonResponse(401, { error: 'unauthorized' }, {}) },
     'a wrong unknown path': { unknown: () => jsonResponse(200, { hello: 1 }) },
     'a network error': {
       me: () => {
@@ -273,6 +296,7 @@ test('a push deploys staging; production only from a manual run on main', () => 
       github_environment: 'cloud-staging',
       url: 'https://bridge-cloud-staging.agentclash.dev',
       console_url: 'https://bridge-admin-staging.agentclash.dev',
+      pages_url: 'https://bridge-pages-staging.agentclash.dev',
     },
   });
   // A push never reaches production, even if an input were somehow set.
@@ -285,6 +309,7 @@ test('a push deploys staging; production only from a manual run on main', () => 
     github_environment: 'cloud-production',
     url: 'https://bridge-cloud.agentclash.dev',
     console_url: 'https://bridge-admin.agentclash.dev',
+    pages_url: 'https://bridge-pages.agentclash.dev',
   });
   assert.equal(
     pickTarget({ EVENT: 'workflow_dispatch', REF: 'refs/heads/feature', CHOSEN: 'staging' }).outputs.environment,
@@ -317,10 +342,15 @@ test('gate before migrations before deploy before smoke', () => {
     'run: bun install --frozen-lockfile',
     'run: bun run admin:build',
     'run: bun run admin:test',
+    'run: bun run viewer:build',
+    'run: bun run viewer:test',
     'run: npx wrangler d1 migrations apply DB --env "$TARGET" --remote',
-    'run: npx wrangler deploy --env "$TARGET"',
+    'run: npx wrangler deploy --config viewer/wrangler.jsonc --env "$TARGET"',
+    'run: npx wrangler deploy --config pages/wrangler.jsonc --env "$TARGET"',
+    'run: npx wrangler deploy --env "$TARGET"\n',
     'run: node scripts/smoke.mjs "$URL"',
     'run: node scripts/console-smoke.mjs "$CONSOLE_URL" "$URL"',
+    'run: node scripts/pages-smoke.mjs "$PAGES_URL"',
   ];
   const at = order.map((line) => workflow.indexOf(line));
   for (const [i, index] of at.entries()) assert.ok(index > 0, `step present: ${order[i]}`);
@@ -330,12 +360,12 @@ test('gate before migrations before deploy before smoke', () => {
 
 test('the token comes from secrets only, inside step env, and only where wrangler needs it', () => {
   const secretLines = workflow.split('\n').filter((line) => line.includes('secrets.'));
-  assert.equal(secretLines.length, 2, 'migrations and deploy only');
+  assert.equal(secretLines.length, 4, 'migrations and the three deploys only');
   for (const line of secretLines) {
     assert.match(line, /^ {10}CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_API_TOKEN \}\}$/);
   }
   const accountLines = workflow.split('\n').filter((line) => line.includes('CLOUDFLARE_ACCOUNT_ID'));
-  assert.equal(accountLines.length, 2);
+  assert.equal(accountLines.length, 4);
   for (const line of accountLines) {
     assert.match(line, /^ {10}CLOUDFLARE_ACCOUNT_ID: \$\{\{ vars\.CLOUDFLARE_ACCOUNT_ID \}\}$/);
   }
@@ -357,7 +387,18 @@ test('the smoke check targets the hostnames wrangler.jsonc routes', () => {
 
 test('the console smoke check targets the console hostnames wrangler.jsonc routes', () => {
   for (const [envName, host] of Object.entries(CONSOLES)) {
-    assert.ok(workflow.includes(`console_url=https://${host} ;;`), `${envName} console_url`);
+    assert.ok(workflow.includes(`console_url=https://${host}\n`), `${envName} console_url`);
+  }
+});
+
+test('the viewer smoke check targets the hostnames cloud/pages/wrangler.jsonc routes', () => {
+  for (const [envName, host] of Object.entries(PAGES)) {
+    assert.ok(workflow.includes(`pages_url=https://${host} ;;`), `${envName} pages_url`);
+    assert.deepEqual(
+      pagesWrangler.env?.[envName]?.routes,
+      [{ pattern: host, custom_domain: true }],
+      `${envName} pages route`,
+    );
   }
 });
 
@@ -372,9 +413,21 @@ function consoleStub(overrides = {}) {
   const fetch = async (url, init = {}) => {
     calls.push({ url, init });
     const origin = new Headers(init.headers).get('origin');
+    const { pathname } = new URL(url);
     if (init.method === 'OPTIONS') {
-      const allow = overrides.allowAny || origin === CONSOLE ? { 'access-control-allow-origin': origin } : {};
+      const open = overrides.allowAny || origin === CONSOLE || (overrides.allowAnyOn && pathname.includes(overrides.allowAnyOn));
+      const allow = open ? { 'access-control-allow-origin': origin } : {};
       return new Response(null, { status: origin === CONSOLE ? 204 : 405, headers: allow });
+    }
+    if (url.startsWith(API) && pathname.endsWith('/telemetry/export')) {
+      return new Response(JSON.stringify({ error: 'unauthorized' }), {
+        status: overrides.exportStatus ?? 401,
+        headers: {
+          'cache-control': 'no-store',
+          ...(origin === CONSOLE ? { 'access-control-allow-origin': origin } : {}),
+          ...(overrides.noExpose ? {} : { 'access-control-expose-headers': 'content-disposition' }),
+        },
+      });
     }
     if (url === `${CONSOLE}/`) {
       return new Response(overrides.page ?? '<meta name="bridge-console" content="{}">', {
@@ -398,6 +451,8 @@ test('console smoke passes on the console page, a 404 for the API there, and COR
     assert.equal(new Headers(init.headers).get('authorization'), null, 'sends no credentials');
     assert.ok(['GET', 'OPTIONS'].includes(init.method ?? 'GET'), 'writes nothing');
   }
+  const preflights = calls.filter(({ init }) => init.method === 'OPTIONS').map(({ init }) => new Headers(init.headers).get('access-control-request-method'));
+  assert.deepEqual(preflights, ['GET', 'GET', 'GET', 'GET', 'DELETE', 'DELETE', 'POST', 'POST']);
 });
 
 test('console smoke fails on a missing CSP, the API on the console host, or CORS for any origin', async () => {
@@ -406,6 +461,9 @@ test('console smoke fails on a missing CSP, the API on the console host, or CORS
     page: { page: '<html></html>' },
     api: { apiStatus: 401 },
     cors: { allowAny: true },
+    'cors on erase': { allowAnyOn: 'telemetry:erase' },
+    'an open export': { exportStatus: 200 },
+    'no exposed file name': { noExpose: true },
   })) {
     const result = await consoleSmokeCheck(CONSOLE, API, { fetch: consoleStub(overrides).fetch, ...fast });
     assert.equal(result.ok, false, name);

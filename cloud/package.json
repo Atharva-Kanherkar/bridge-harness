@@ -5,12 +5,14 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "lint": "oxlint --deny-warnings src test scripts",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "lint": "oxlint --deny-warnings src test scripts pages",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p pages",
+    "test": "vitest run && vitest run -c pages/vitest.config.ts"
   },
   "dependencies": {
-    "jose": "^6.2.18"
+    "aws4fetch": "^1.0.20",
+    "jose": "^6.2.18",
+    "yjs": "^13.6.33"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.0",

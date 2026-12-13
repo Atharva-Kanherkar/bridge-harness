@@ -1,8 +1,72 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
-import type { TelemetryLevel } from "./policy";
+import { parsePolicy } from "./directory";
+import { publicPolicy, type TelemetryLevel } from "./policy";
+import { CONTENT_TABLES, deleteEvents, deletePersonRows, nextRetentionAt, RETENTION, retentionCutoff, TELEMETRY_TABLES } from "./telemetry-lifecycle";
 import { newWrappedKey, openBody, sealBody, unwrapKey, wrappingKeyBytes, type WrappedKey } from "./telemetry-content";
-import { isSeatHarness, suggestedPlan } from "./plans";
+import {
+  activeBudgets,
+  BUDGET_SCHEMA,
+  budgetRow,
+  firedIn,
+  billedSpendOf,
+  recordOf,
+  statusOf,
+  storedChannels,
+  thresholdsOf,
+  type BudgetRecord,
+  type BudgetRow,
+  type BudgetStatus,
+  type ChannelInput,
+  type DeliveryRow,
+} from "./budget-store";
+import {
+  alertMessage,
+  backoffMs,
+  DELIVERY_ATTEMPTS,
+  DELIVERY_TIMEOUT_MS,
+  dayOfMs,
+  monthOf,
+  newChannelId,
+  newlyCrossed,
+  newSigningSecret,
+  nextHour,
+  percentOf,
+  signatureHeader,
+  urlHint,
+  type AlertFacts,
+  type StoredChannel,
+} from "./budgets";
+import { fromBase64, iso, toBase64, toHex } from "./bytes";
+import { teamSubtree } from "./telemetry-access";
+import { isSeatHarness, OTHER_PLAN, suggestedPlan } from "./plans";
+import {
+  budgetWarningOf,
+  DEFAULT_DECISION_SETTINGS,
+  judgeSeat,
+  mergeSettings,
+  nextLocalRun,
+  type DecisionSettings,
+  type SkipReason,
+} from "./decision-rules";
+import {
+  DECISION_COLUMNS,
+  DECISION_SCHEMA,
+  decisionRow,
+  factsFor,
+  harnessLastDays,
+  latestPrice,
+  newDecisionId,
+  recordOfDecision,
+  SKIPPED_LISTED,
+  storedSettings,
+  type DecisionRecord,
+  type DecisionRow,
+  type ProposedItem,
+  type RequestKind,
+  type RunReport,
+  type SkippedSeat,
+} from "./decision-store";
 import {
   flagOf,
   seatCostIn,
@@ -337,6 +401,8 @@ export interface SessionView {
   tool_failures: number;
   denials: number;
   has_text: boolean;
+  /** From start to end; null until the session ends. */
+  duration_ms: number | null;
 }
 
 /** One page of a list, and the key of its last row when there is more. */
@@ -345,7 +411,155 @@ export interface Paged<Row, Key> {
   next: Key | null;
 }
 
-export type SessionKey = [startedAt: string, personId: string, sessionId: string];
+/** How the sessions list is ordered, always largest first. */
+export const SESSION_SORTS = ["started", "cost", "duration"] as const;
+export type SessionSort = (typeof SESSION_SORTS)[number];
+
+/** A session list's position: its sort, the last row's sort value, person and session. */
+export type SessionKey = [sort: SessionSort, value: string | number, personId: string, sessionId: string];
+
+/** What the sessions list keeps. `null` leaves a filter out. */
+export interface SessionFilter {
+  /** Whom the caller may see; `null` is everyone. */
+  people: string[] | null;
+  personId?: string | null;
+  harness?: string | null;
+  repo?: string | null;
+  /** Sessions that called a model. */
+  calledModel?: boolean;
+  /** Only sessions with text, of these people; `null` is anyone's. */
+  withText?: string[] | null | undefined;
+  sort?: SessionSort;
+}
+
+/** One event of a session's timeline, without its text. A field the event did not carry is absent. */
+export interface TimelineEvent {
+  event_id: string;
+  kind: EventKind;
+  at: string;
+  turn_id?: string;
+  model?: string;
+  serving_model?: string;
+  billing_mode?: TelemetryEvent["billing_mode"];
+  tokens?: Tokens;
+  cost?: Cost;
+  tool?: ToolUse;
+  approval?: Approval;
+  pr?: PullRequest;
+  has_text: boolean;
+}
+
+export type TimelineKey = [at: string, eventId: string];
+
+/** A prompt that matched a search; `snippet` marks matches between U+0002 and U+0003. */
+export type PromptHit = {
+  event_id: string;
+  session_id: string | null;
+  person_id: string;
+  at: string;
+  snippet: string;
+};
+
+/**
+ * Which team work counts for (#1433). `recorded`: the teams in the event's
+ * `team_ids`, as ingest captured them. `current`: the teams the person is in
+ * today, whenever the work happened.
+ */
+export const ATTRIBUTIONS = ["recorded", "current"] as const;
+export type Attribution = (typeof ATTRIBUTIONS)[number];
+
+/** A team to add up, and the people in its subtree today (what `current` counts). */
+export interface TeamAsk {
+  team_id: string;
+  people: string[];
+}
+
+/** One team's usage in a range. Billed and API-equivalent are never added together. */
+export interface TeamFigures {
+  team_id: string;
+  /** Distinct people with usage counted for the team. */
+  people: number;
+  /** Of them, people who started a session. */
+  active_people: number;
+  sessions: number;
+  turns: number;
+  unpriced_turns: number;
+  tokens: number | null;
+  /** API-key turns: reported cost, else estimated. Null when none was priced. */
+  billed_microusd: number | null;
+  /** Subscription turns at list price, not billed. Null when none was priced. */
+  api_equivalent_microusd: number | null;
+  harnesses: { harness: string | null; sessions: number; turns: number; tokens: number | null }[];
+  /** Of the people counted, those at plan pressure in the range. */
+  pressure: number;
+}
+
+/** One person's share of a team's usage, with their plan readings in the range. */
+export interface TeamMemberFigures {
+  person_id: string;
+  sessions: number;
+  turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  active_days: number;
+  /** The highest 7-day reading in the range; null with none. */
+  peak_7d: number | null;
+  /** 5-hour windows that reached 100%; null with no 5-hour reading. */
+  five_hour_hits: number | null;
+}
+
+/** Usage figures for a repository's or team's top list. */
+export interface RepoFigures {
+  repo: string;
+  sessions: number;
+  turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+}
+
+export interface TeamDetail {
+  trend: (Figures & { day: string; harness: string | null })[];
+  /** The ten repositories with the most tokens. Work with no repository is left out. */
+  repositories: RepoFigures[];
+  /** Everyone the team counts, and everyone in `also`, one row each. */
+  members: TeamMemberFigures[];
+}
+
+/** One repository's row (#1433). The Activity figures are there only when asked for. */
+export interface RepositoryRow {
+  repo: string;
+  people: number;
+  sessions: number;
+  turns: number;
+  unpriced_turns: number;
+  tokens: number | null;
+  billed_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  /** The harness and model with the most tokens there, then turns, then name; null when none was named. */
+  top_harness: string | null;
+  top_model: string | null;
+  /** Tool calls and failures in sessions started in the range there. */
+  tool_calls?: number;
+  tool_failures?: number;
+  /** Distinct pull requests linked in the range whose repository it is. */
+  prs?: number;
+}
+
+export interface RepositoryDetail {
+  row: RepositoryRow | null;
+  harnesses: (Omit<RepoFigures, "repo"> & { harness: string | null })[];
+  trend: (Figures & { day: string; harness: string | null })[];
+  people: (Omit<RepoFigures, "repo"> & { person_id: string })[];
+}
+
+/** A 7-day plan reading at or above this, or a 5-hour window at 100%, is plan pressure. */
+export const PRESSURE_PEAK = 90;
+
+/** U+0002 and U+0003 mark a match in a snippet, so they never stay in indexed text. */
+export const MATCH_OPEN = "\u0002";
+export const MATCH_CLOSE = "\u0003";
 
 /** Text longer than this many UTF-8 bytes goes to R2; shorter stays in the row. */
 export const INLINE_TEXT_BYTES = 2048;
@@ -547,6 +761,32 @@ export const SCHEMA = [
   "CREATE INDEX IF NOT EXISTS seats_started ON seats (started_on)",
   // The latest day a person used a harness, for a seat's flags.
   "CREATE INDEX IF NOT EXISTS rollup_daily_person ON rollup_daily (person_id, harness, day)",
+  // One session's events in time order, for its timeline (#1432).
+  "CREATE INDEX IF NOT EXISTS events_session_at ON events (person_id, session_id, at, event_id)",
+  // Prompt text, for search at Prompts (#1432). Joined to `events` by id, never by rowid, which VACUUM may renumber.
+  // It holds long prompts in the clear too, so deleting the R2 data key (#1436) does not make them unreadable:
+  // anything that erases or expires prompt text must delete its `events_fts` rows in the same step.
+  "CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(body, event_id UNINDEXED, tokenize = 'unicode61 remove_diacritics 2')",
+  // Each search row's FTS rowid by event id (#1436): `event_id` is UNINDEXED, so a delete by id would scan every
+  // prompt. FTS5 keeps its rowids, so this map stays right. Rows from before it are mapped from the alarm.
+  "CREATE TABLE IF NOT EXISTS events_fts_ids (event_id TEXT PRIMARY KEY, fts_rowid INTEGER NOT NULL) WITHOUT ROWID",
+  // The bodies an erase's sweep must keep: those a live event points to.
+  "CREATE INDEX IF NOT EXISTS events_text_ref ON events (text_ref) WHERE text_ref IS NOT NULL",
+  // Usage by team and person (#1433): the teams in each event's team_ids, as ingest recorded them, so a team can
+  // count people, list members and keep last month when someone moves.
+  `CREATE TABLE IF NOT EXISTS rollup_team_person_daily (
+    day TEXT NOT NULL,
+    team_id TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    model TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    billing_mode TEXT NOT NULL,${MEASURES},
+    PRIMARY KEY (day, team_id, person_id, harness, model, repo, billing_mode)
+  )`,
+  "CREATE INDEX IF NOT EXISTS rollup_team_person_daily_team ON rollup_team_person_daily (team_id, day)",
+  ...BUDGET_SCHEMA,
+  ...DECISION_SCHEMA,
 ];
 
 /**
@@ -563,8 +803,298 @@ const personBinds = (ids: string[] | null): [string | null, string | null] => {
 const ORG_KEY = "org_id";
 /** The organization's data key for bodies in R2, wrapped by the Worker secret. */
 const DATA_KEY = "content_key";
+/**
+ * The organization's key for budget channel URLs and signing secrets (#1434),
+ * wrapped by the same Worker secret but apart from the content key, so
+ * shredding content (#1436) never breaks alerts.
+ */
+const SECRETS_KEY = "secrets_key";
+const channelLabel = (channelId: string, part: "url" | "secret") => `budget-channel:${channelId}:${part}`;
+
+/** What an alert's deliveries carry: the facts at the moment it fired. */
+export interface DeliveryFacts extends AlertFacts {
+  budget_id: string;
+  target_id: string;
+}
+
+/** A webhook's JSON body. Billed spend only. */
+export const webhookBody = (facts: DeliveryFacts) => ({
+  type: "budget.threshold_crossed",
+  budget: {
+    budget_id: facts.budget_id,
+    target_kind: facts.target_kind,
+    target_id: facts.target_id,
+    target_name: facts.target_name,
+    month_microusd: facts.month_microusd,
+  },
+  month: facts.month,
+  threshold: facts.threshold,
+  percent: Math.floor(facts.percent),
+  spent: {
+    api_key_microusd: facts.spent.api_key_microusd,
+    seats_microusd: facts.spent.seats_microusd,
+    total_microusd: facts.spent.total_microusd,
+  },
+  unpriced_turns: facts.spent.unpriced_turns,
+});
+
+/** Cloudflare Email Service's `send_email` binding, as far as alerts use it. */
+export interface EmailSender {
+  send(message: { to: string; from: { email: string; name: string }; subject: string; text: string }): Promise<unknown>;
+}
+
+export type BudgetRefusal = "budget_exists" | "not_found" | "unknown_channel" | "secrets_unavailable";
+/** A new or changed budget is first checked within this long. */
+const FIRST_CHECK_MS = 60_000;
+/** Closed requests My usage lists, newest first; open ones are always listed. */
+const CLOSED_REQUESTS_LISTED = 50;
+/** When a new or changed budget must be checked by (epoch ms), until a budget run starts. */
+const BUDGET_CHECK_KEY = "budget_check_at";
+/** The plan decision queue's settings, its next nightly run (epoch ms) and its last applied run (#1435). */
+const DECISION_SETTINGS_KEY = "decision_settings";
+const DECISIONS_NEXT_KEY = "decisions_next_at";
+const DECISIONS_LAST_RUN_KEY = "decisions_last_run";
+/**
+ * Audit rows the store writes itself that D1 has not taken yet, and when the
+ * alarm next tries them (epoch ms). The nightly run's rows keep their first
+ * prefix; every other kind (#1436) uses its own, so a build from before it,
+ * which reads only the first and sends every row as `decision.run`, never
+ * sends one of them.
+ */
+const NIGHTLY_AUDIT_PREFIX = "nightly_audit:";
+const STORE_AUDIT_PREFIX = "store_audit:";
+const STORE_AUDIT_RETRY_KEY = "nightly_audit_retry_at";
+/** How long a refused store audit row waits before the alarm tries again. */
+const STORE_AUDIT_RETRY_MS = 30_000;
+
+/** An audit row the store wrote, kept here until D1 takes it. Rows from before #1436 carry no action: `decision.run`. */
+interface StoreAudit {
+  id: string;
+  org_id: string;
+  action?: "decision.run" | "telemetry.retention_run" | "telemetry.person_deleted" | "telemetry.erased";
+  detail: string;
+  at: string;
+  /** Who asked, for a deletion someone asked for; none for the store's own jobs. */
+  actor_person_id?: string;
+  actor_device_id?: string;
+}
+
+/** Who asked the store for a deletion, for its audit row. */
+export interface Actor {
+  personId: string;
+  deviceId: string;
+}
+
+/** The next retention run (epoch ms) and the run under way, kept across its batches (#1436). */
+const RETENTION_NEXT_KEY = "retention_next_at";
+const RETENTION_RUN_KEY = "retention_run";
+/** How soon a run with more to delete, or one R2 refused, goes on. */
+const RETENTION_AGAIN_MS = 60_000;
+const RETENTION_RETRY_MS = 10 * 60_000;
+
+/**
+ * An erase's sweep of the organization's R2 prefix, page by page, and when the
+ * alarm next goes on with it (epoch ms). An object no live event refers to is
+ * deleted; one written since the erase is kept.
+ */
+const CONTENT_SWEEP_KEY = "content_sweep";
+interface ContentSweep {
+  /** The last key swept; a listing goes on after it, so a retried page is listed again. */
+  after?: string;
+  next_at: number;
+}
+/** R2 list pages an erase sweeps before it answers, and each alarm after. */
+const SWEEP_PAGES = 5;
+
+/** An event as an export gives it: the row as recorded, objects parsed, never its R2 key or an account email (#1436). */
+export interface ExportedEvent {
+  event_id: string;
+  kind: EventKind;
+  at: string;
+  person_id: string;
+  device_id: string;
+  team_ids: string[];
+  session_id: string | null;
+  turn_id: string | null;
+  origin: string | null;
+  harness: string | null;
+  harness_version: string | null;
+  model: string | null;
+  serving_model: string | null;
+  billing_mode: string | null;
+  repo: string | null;
+  tokens: unknown;
+  cost: unknown;
+  quota: unknown;
+  tool: unknown;
+  approval: unknown;
+  pr: unknown;
+  level: number;
+  /** With text asked for: the event's text, or null when its body no longer opens. */
+  text?: string | null;
+  text_unavailable?: true;
+}
+
+/** A stored JSON column, parsed. */
+const parsedColumn = (value: string | null): unknown => (value === null ? null : JSON.parse(value));
+
+/** Where an events export page ends, for the next. */
+export interface EventCursor {
+  at: string;
+  event_id: string;
+}
+
+/** The columns of a daily rollups export, in order: the key, then every measure. */
+export const ROLLUP_EXPORT_COLUMNS = ["day", "person_id", "harness", "model", "repo", "billing_mode", ...COUNTERS, ...SUMS, "cost_microusd"] as const;
+const ROLLUP_KEY_COLUMNS = ROLLUP_EXPORT_COLUMNS.slice(0, 6);
+
+/**
+ * How much of a person's telemetry a deletion removes: `content`, their own
+ * call, is their events, bodies, search rows and sessions, keeping the
+ * totals budgets and seats rest on; `all`, an org owner's, is everything,
+ * with their seats, decisions and budgets moved to a tombstone id.
+ */
+export type DeletionScope = "content" | "all";
+
+/** What deleting one person's telemetry removed so far, and the id that stands in for them on records that stay. */
+export interface PersonDeletion {
+  events: number;
+  bodies: number;
+  rollup_rows: number;
+  tombstone: string | null;
+  scope: DeletionScope;
+  /** More events are left; the alarm deletes them, and the audit row is written when it finishes. */
+  pending: boolean;
+}
+
+/** A person's deletion under way, kept across calls and alarms until its last batch (#1436). */
+const PERSON_DELETE_PREFIX = "person_delete:";
+interface PersonDeleteJob {
+  person_id: string;
+  scope: DeletionScope;
+  by_self: boolean;
+  actor: Actor;
+  audit_id: string;
+  tombstone: string | null;
+  events: number;
+  bodies: number;
+  rollup_rows: number;
+  next_at: number;
+}
+/** Batches one call or alarm deletes, and how soon the alarm goes on with the rest. Mutable for tests. */
+export const PERSON_DELETE = { batchesPerCall: 10, againMs: 2_000 };
+
+/** The audit row of a finished deletion, queued with its last batch. */
+const personDeletionAuditOf = (orgId: string, job: PersonDeleteJob, nowMs: number): StoreAudit => ({
+  id: job.audit_id,
+  org_id: orgId,
+  action: "telemetry.person_deleted",
+  detail: JSON.stringify({ person_id: job.person_id, scope: job.scope, events: job.events, bodies: job.bodies, by_self: job.by_self }),
+  at: iso(nowMs),
+  actor_person_id: job.actor.personId,
+  actor_device_id: job.actor.deviceId,
+});
+
+/** Who erased, or why the store erased itself. */
+export type EraseCause = { actor: Actor } | { organization_deleted: true };
+
+/** Limits of one export (#1436): rows per export and per page, and text bytes per page. Mutable for tests. */
+export const EXPORT_LIMITS = {
+  maxEvents: 200_000,
+  maxEventsWithText: 100_000,
+  maxRollups: 400_000,
+  eventPage: 1_000,
+  textPage: 250,
+  rollupPage: 2_000,
+  pageTextBytes: 4 * 1024 * 1024,
+};
+/** R2 bodies an export page opens at once. */
+const EXPORT_READS_AT_ONCE = 25;
+
+/** A retention run: set for `due`, removing events before `cutoff`, with what it removed so far. */
+interface RetentionRun {
+  due: number;
+  retention_days: number;
+  cutoff: string;
+  events: number;
+  bodies: number;
+}
+
+/** The audit row of a finished retention run. Its id comes from `due`, so a retried alarm writes it once. */
+const retentionAuditOf = (orgId: string, run: RetentionRun, nowMs: number): StoreAudit => ({
+  id: `aud_retention_${orgId}_${run.due}`,
+  org_id: orgId,
+  action: "telemetry.retention_run",
+  detail: JSON.stringify({ retention_days: run.retention_days, cutoff: run.cutoff, events: run.events, bodies: run.bodies }),
+  at: iso(nowMs),
+});
+
+/** The audit row of the nightly run set for `due`: no actor, the counts it applied. Its id comes from `due`, so it is written once. */
+const nightlyAuditOf = (orgId: string, due: number, report: RunReport): StoreAudit => ({
+  id: `aud_nightly_${orgId}_${due}`,
+  org_id: orgId,
+  detail: JSON.stringify({
+    nightly: true,
+    scheduled_at: iso(due),
+    created: report.created,
+    updated: report.updated,
+    expired: report.expired,
+    skipped: report.skipped_counts,
+  }),
+  at: report.at,
+});
+
+/** Why the store refused a decision or a request. */
+export type DecisionRefusal = "not_found" | "decision_closed" | "seat_ended" | "seat_open" | "before_start" | "decision_pending";
+
+/** What approving writes: a successor plan for a change, a whole seat for a new one. */
+export type DecisionApproval =
+  | { kind: "change"; on: string; change: SeatChange }
+  | { kind: "end"; on: string }
+  | { kind: "open"; seat: SeatInput }
+  | { kind: "acknowledge" };
+
+/** What approving a decision of each kind writes. */
+export const approvalKindOf = (kind: DecisionRow["kind"]): DecisionApproval["kind"] =>
+  kind === "cancel" ? "end" : kind === "new_seat" ? "open" : kind === "budget_warning" ? "acknowledge" : "change";
+
+/** A decision as the queue shows it, with the seat it is about as it is now. */
+export type DecisionView = DecisionRecord & { seat: Seat | null };
 
 const textBytes = (text: string) => new TextEncoder().encode(text).byteLength;
+
+/** Prompt text as it is indexed: without the two characters that mark a match in a snippet. */
+const indexable = (text: string) => text.replaceAll(MATCH_OPEN, "").replaceAll(MATCH_CLOSE, "");
+
+/** Index one prompt for search, and map its FTS rowid to its event id. */
+function indexPrompt(sql: SqlStorage, eventId: string, body: string): void {
+  // An explicit rowid: after an FTS5 insert, last_insert_rowid() may name a shadow table's row.
+  const rowid = lastFtsRowid(sql) + 1;
+  sql.exec("INSERT INTO events_fts (rowid, body, event_id) VALUES (?, ?, ?)", rowid, body, eventId);
+  sql.exec("INSERT OR REPLACE INTO events_fts_ids (event_id, fts_rowid) VALUES (?, ?)", eventId, rowid);
+}
+
+/** The highest FTS rowid, 0 when there is none. FTS5 answers rowid order from its index. */
+function lastFtsRowid(sql: SqlStorage): number {
+  return sql.exec<{ rowid: number }>("SELECT rowid FROM events_fts ORDER BY rowid DESC LIMIT 1").toArray()[0]?.rowid ?? 0;
+}
+
+/** Whether prompts stored before `events_fts` existed have been indexed. */
+const PROMPTS_INDEXED = "prompt_fts_v1";
+/** The last long prompt the backfill has read from R2, by event id; absent before it starts. */
+const PROMPTS_BACKFILL_AFTER = "prompt_fts_after";
+
+/**
+ * How many long prompts one search reads from R2 to index earlier prompts:
+ * enough to finish a typical organization in a few searches, few enough to
+ * stay inside one request's subrequest and time budget. Mutable for tests.
+ */
+export const PROMPT_BACKFILL = { longPerCall: 200 };
+/** Set once every search row from before `events_fts_ids` is mapped; until then the last FTS rowid mapped. */
+const FTS_IDS_DONE = "fts_ids_v1";
+const FTS_IDS_AFTER = "fts_ids_after";
+/** Search rows one step maps, and steps a start or an alarm takes. Mutable for tests. */
+export const FTS_IDS = { perStep: 2000, steps: 10 };
 
 /** Where a long body lives: one prefix per organization, then month, then event. */
 export const contentObjectKey = (orgId: string, event: Pick<TelemetryEvent, "event_id" | "at">) =>
@@ -596,15 +1126,24 @@ function measuresOf(event: TelemetryEvent): Measures | null {
 const addSum = (column: string) =>
   `${column} = CASE WHEN excluded.${column} IS NULL THEN ${column} ELSE COALESCE(${column}, 0) + excluded.${column} END`;
 
-function rollupUpsert(table: string, keys: readonly string[]): string {
-  const columns = [...keys, ...COUNTERS, ...SUMS];
+function rollupUpsert(table: string, keys: readonly string[], extra: readonly string[] = []): string {
+  const columns = [...keys, ...COUNTERS, ...SUMS, ...extra];
   return `INSERT INTO ${table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})
     ON CONFLICT (${keys.join(", ")}) DO UPDATE SET
-    ${[...COUNTERS.map((column) => `${column} = ${column} + excluded.${column}`), ...SUMS.map(addSum)].join(",\n    ")}`;
+    ${[...COUNTERS.map((column) => `${column} = ${column} + excluded.${column}`), ...[...SUMS, ...extra].map(addSum)].join(",\n    ")}`;
 }
 
-const DAILY_UPSERT = rollupUpsert("rollup_daily", ["day", "person_id", "harness", "model", "repo", "billing_mode"]);
+/**
+ * A turn's billed cost: what the harness reported, else Bridge's estimate.
+ * Summed per turn into `rollup_daily.cost_microusd`, so turns priced
+ * differently add up; summing each column first would drop one kind.
+ */
+const turnCost = (event: TelemetryEvent): number | null =>
+  event.kind === "turn.usage" ? (event.cost?.reported_microusd ?? event.cost?.estimated_microusd ?? null) : null;
+
+const DAILY_UPSERT = rollupUpsert("rollup_daily", ["day", "person_id", "harness", "model", "repo", "billing_mode"], ["cost_microusd"]);
 const TEAM_UPSERT = rollupUpsert("rollup_team_daily", ["day", "team_id", "harness", "model", "repo", "billing_mode"]);
+const TEAM_PERSON_UPSERT = rollupUpsert("rollup_team_person_daily", ["day", "team_id", "person_id", "harness", "model", "repo", "billing_mode"]);
 const ACCOUNT_DAILY_COLUMNS = ["day", "person_id", "harness", "account_id", "account_email", "account_label", ...COUNTERS, ...SUMS];
 const ACCOUNT_DAILY_UPSERT = `INSERT INTO rollup_account_daily (${ACCOUNT_DAILY_COLUMNS.join(", ")}) VALUES (${ACCOUNT_DAILY_COLUMNS.map(() => "?").join(", ")})
   ON CONFLICT (day, person_id, harness, account_id, account_email) DO UPDATE SET
@@ -698,6 +1237,17 @@ const SESSION_STARTED = "COALESCE(started_at, first_at)";
 
 type SessionRow = Omit<SessionView, "has_text" | "started_at"> & { started: string; has_text: number };
 
+/** Milliseconds from start to end, never below 0; null until the session ends. */
+const SESSION_DURATION = `CASE WHEN ended_at IS NULL THEN NULL
+  ELSE MAX(0, CAST(ROUND((julianday(ended_at) - julianday(${SESSION_STARTED})) * 86400000) AS INTEGER)) END`;
+
+/** Each sort's value, largest first; an unknown cost or an open session is -1, so it sorts last. */
+const SESSION_SORT_VALUE: Record<SessionSort, string> = {
+  started: SESSION_STARTED,
+  cost: "COALESCE(estimated_microusd, -1)",
+  duration: `COALESCE(${SESSION_DURATION}, -1)`,
+};
+
 function sessionView(row: SessionRow): SessionView {
   return {
     person_id: row.person_id,
@@ -713,11 +1263,12 @@ function sessionView(row: SessionRow): SessionView {
     tool_failures: row.tool_failures,
     denials: row.denials,
     has_text: row.has_text === 1,
+    duration_ms: row.duration_ms,
   };
 }
 
 const SESSION_COLUMNS = `person_id, session_id, harness, repo, ${SESSION_STARTED} AS started, ended_at, turns,
-  tokens_total, estimated_microusd, tool_calls, tool_failures, denials, has_text`;
+  tokens_total, estimated_microusd, tool_calls, tool_failures, denials, has_text, ${SESSION_DURATION} AS duration_ms`;
 
 /** One bind pair: every harness when null, else that one. */
 const HARNESS_IS = "(? IS NULL OR harness = ?)";
@@ -769,6 +1320,67 @@ const spendOf = (row: Partial<SpendRow> | undefined) => ({
   api_key_turns: orNull(row?.s_api_key_turns) ?? 0,
   subscription_turns: orNull(row?.s_subscription_turns) ?? 0,
   active_minutes: orNull(row?.s_active_minutes) ?? 0,
+});
+
+const ROLLUP_COLUMNS = [...COUNTERS, ...SUMS];
+
+/**
+ * The rows a team read adds up, as a CTE named `src` with a `team_id` column.
+ * `recorded` reads the team rollup; `current` puts today's members onto
+ * `rollup_daily`. Its binds come first in the query.
+ */
+function teamSource(range: DayRange, attribution: Attribution, teams: TeamAsk[]): { cte: string; binds: unknown[] } {
+  if (attribution === "recorded") {
+    return {
+      cte: `src AS (
+        SELECT team_id, day, person_id, harness, model, repo, billing_mode, ${ROLLUP_COLUMNS.join(", ")}
+        FROM rollup_team_person_daily
+        WHERE day BETWEEN ? AND ? AND team_id IN (SELECT value FROM json_each(?)))`,
+      binds: [range.from, range.to, JSON.stringify(teams.map((team) => team.team_id))],
+    };
+  }
+  const pairs = teams.flatMap((team) => [...new Set(team.people)].map((person) => [team.team_id, person]));
+  return {
+    cte: `members AS (
+        SELECT json_extract(value, '$[0]') AS team_id, json_extract(value, '$[1]') AS person_id FROM json_each(?)),
+      src AS (
+        SELECT members.team_id AS team_id, r.day, r.person_id, r.harness, r.model, r.repo, r.billing_mode,
+          ${ROLLUP_COLUMNS.map((column) => `r.${column}`).join(", ")}
+        FROM rollup_daily r JOIN members ON members.person_id = r.person_id
+        WHERE r.day BETWEEN ? AND ?)`,
+    binds: [JSON.stringify(pairs), range.from, range.to],
+  };
+}
+
+/** Everyone in a range as one team with an empty id, for the organization line. */
+const everyoneSource = (range: DayRange) => ({
+  cte: `src AS (
+    SELECT '' AS team_id, day, person_id, harness, model, repo, billing_mode, ${ROLLUP_COLUMNS.join(", ")}
+    FROM rollup_daily WHERE day BETWEEN ? AND ?)`,
+  binds: [range.from, range.to] as unknown[],
+});
+
+/** People at plan pressure on a day in the range, as a CTE named `hot`. Four binds: from, to, from, to. */
+const HOT = `hot AS (
+  SELECT person_id FROM rollup_quota_daily WHERE day BETWEEN ? AND ? AND "window" = '7d' AND peak >= ${PRESSURE_PEAK}
+  UNION
+  SELECT person_id FROM quota_cap_hits WHERE day BETWEEN ? AND ?)`;
+
+const tokensKey = (value: number | null) => value ?? -1;
+
+/** A team with nothing in the range. */
+const emptyTeam = (teamId: string): TeamFigures => ({
+  team_id: teamId,
+  people: 0,
+  active_people: 0,
+  sessions: 0,
+  turns: 0,
+  unpriced_turns: 0,
+  tokens: null,
+  billed_microusd: null,
+  api_equivalent_microusd: null,
+  harnesses: [],
+  pressure: 0,
 });
 
 /** The 14 days up to `to`, inclusive: the window a status is read over. */
@@ -891,6 +1503,16 @@ const PEOPLE_ROLLUPS_FILLED = "people_rollups_v1";
 const HOURLY_FILLED = "rollup_hourly_filled";
 /** Whether `events` has account columns and account rollups hold earlier events. */
 const ACCOUNTS_MIGRATED = "account_rollups_v1";
+/** A sum over the turns of a group of events: null when no turn carried the value. */
+const turnSum = (value: string) => `SUM(CASE WHEN kind = 'turn.usage' THEN ${value} END)`;
+/** Whether `rollup_team_person_daily` holds every event stored before it existed. */
+const TEAM_PEOPLE_FILLED = "team_person_rollups_v1";
+/** Deliveries one budget run sends at most; the rest wait for the next. */
+const DELIVERIES_PER_RUN = 50;
+/** The last month, `YYYY-MM`, the budget job evaluated. */
+const BUDGET_MONTH = "budget_month";
+/** Whether `rollup_daily` has `cost_microusd` filled for every event stored before it existed. */
+const COST_FILLED = "rollup_cost_v1";
 
 const EVENT_TOKENS = `CASE WHEN ${TOKEN_FIELDS.map((field) => `json_extract(tokens, '$.${field}') IS NULL`).join(" AND ")}
   THEN NULL ELSE ${TOKEN_FIELDS.map((field) => `COALESCE(json_extract(tokens, '$.${field}'), 0)`).join(" + ")} END`;
@@ -898,7 +1520,9 @@ const EVENT_TOKENS = `CASE WHEN ${TOKEN_FIELDS.map((field) => `json_extract(toke
 export class OrgTelemetry extends DurableObject<Env> {
   /** Ingests run one at a time, so the duplicate check, R2 write and insert act as one step. */
   private queue: Promise<unknown> = Promise.resolve();
-  private dataKey: CryptoKey | null = null;
+  /** The unwrapped data key, with the stored wrapped key it came from, so a deleted or replaced key is never served. */
+  private dataKey: { wrapped: string; key: CryptoKey } | null = null;
+  private channelKey: CryptoKey | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -906,6 +1530,75 @@ export class OrgTelemetry extends DurableObject<Env> {
     this.fillHourly();
     this.migrateAccounts();
     this.fillPeopleRollups();
+    this.fillTeamPeople();
+    this.fillRollupCost();
+    this.mapFtsRows();
+    void ctx.blockConcurrencyWhile(async () => {
+      const now = Date.now();
+      await this.ensureNightly(now);
+      await this.ensureRetention(now);
+      if (this.ctx.storage.kv.get<number>(FTS_IDS_DONE) === undefined) await this.scheduleJobs(now);
+    });
+  }
+
+  /**
+   * Add `rollup_daily.cost_microusd` and fill it once from the events of a
+   * store that predates it, each turn's reported cost else its estimate. A row
+   * whose events are gone keeps the old figure, its reported sum else its
+   * estimated sum. One transaction, so a restart starts again.
+   */
+  private fillRollupCost(): void {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(COST_FILLED) !== undefined) return;
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const existing = new Set(sql.exec<{ name: string }>("PRAGMA table_info(rollup_daily)").toArray().map((row) => row.name));
+      if (!existing.has("cost_microusd")) sql.exec("ALTER TABLE rollup_daily ADD COLUMN cost_microusd INTEGER");
+      sql.exec(
+        `UPDATE rollup_daily SET cost_microusd = turn_cost.cost
+         FROM (
+           SELECT substr(at, 1, 10) AS day, person_id, COALESCE(harness, '') AS harness, COALESCE(model, '') AS model,
+             COALESCE(repo, '') AS repo, COALESCE(billing_mode, '') AS billing_mode,
+             SUM(COALESCE(json_extract(cost, '$.reported_microusd'), json_extract(cost, '$.estimated_microusd'))) AS cost
+           FROM events WHERE kind = 'turn.usage' GROUP BY 1, 2, 3, 4, 5, 6
+         ) AS turn_cost
+         WHERE rollup_daily.day = turn_cost.day AND rollup_daily.person_id = turn_cost.person_id
+           AND rollup_daily.harness = turn_cost.harness AND rollup_daily.model = turn_cost.model
+           AND rollup_daily.repo = turn_cost.repo AND rollup_daily.billing_mode = turn_cost.billing_mode`,
+      );
+      sql.exec("UPDATE rollup_daily SET cost_microusd = COALESCE(reported_microusd, estimated_microusd) WHERE cost_microusd IS NULL");
+      kv.put(COST_FILLED, 1);
+    });
+  }
+
+  /**
+   * A store from before `rollup_team_person_daily` (#1433) adds up its events
+   * into it once, by the teams each event recorded. One transaction, so a
+   * restart halfway through starts again from empty.
+   */
+  private fillTeamPeople(): void {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(TEAM_PEOPLE_FILLED) !== undefined) return;
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      sql.exec("DELETE FROM rollup_team_person_daily");
+      sql.exec(
+        `INSERT INTO rollup_team_person_daily (day, team_id, person_id, harness, model, repo, billing_mode, ${[...COUNTERS, ...SUMS].join(", ")})
+         SELECT substr(at, 1, 10), team.value, person_id, COALESCE(harness, ''), COALESCE(model, ''), COALESCE(repo, ''),
+           COALESCE(billing_mode, ''),
+           SUM(kind = 'session.started'),
+           SUM(kind = 'turn.usage'),
+           SUM(kind = 'turn.usage' AND json_extract(cost, '$.reported_microusd') IS NULL AND json_extract(cost, '$.estimated_microusd') IS NULL),
+           SUM(kind = 'presence.minute'),
+           ${TOKEN_FIELDS.map((field) => turnSum(`json_extract(tokens, '$.${field}')`)).join(", ")},
+           ${turnSum("json_extract(cost, '$.reported_microusd')")},
+           ${turnSum("json_extract(cost, '$.estimated_microusd')")}
+         FROM events, json_each(events.team_ids) AS team
+         WHERE kind IN ('session.started', 'turn.usage', 'presence.minute')
+         GROUP BY 1, 2, 3, 4, 5, 6, 7`,
+      );
+      kv.put(TEAM_PEOPLE_FILLED, 1);
+    });
   }
 
   /**
@@ -1085,16 +1778,24 @@ export class OrgTelemetry extends DurableObject<Env> {
    * does not unwrap it. Never makes or stores a key.
    */
   private async storedContentKey(orgId: string): Promise<CryptoKey | null> {
-    if (this.dataKey) return this.dataKey;
+    const kv = this.ctx.storage.kv;
+    const stored = kv.get<WrappedKey>(DATA_KEY);
+    if (!stored) return null;
+    const wrapped = JSON.stringify(stored);
+    if (this.dataKey?.wrapped === wrapped) return this.dataKey.key;
     const wrapping = wrappingKeyBytes(this.env.TELEMETRY_CONTENT_KEY);
-    const stored = this.ctx.storage.kv.get<WrappedKey>(DATA_KEY);
-    if (!wrapping || !stored) return null;
+    if (!wrapping) return null;
+    let key: CryptoKey;
     try {
-      this.dataKey = await unwrapKey(wrapping, orgId, stored);
+      key = await unwrapKey(wrapping, orgId, stored);
     } catch {
       return null;
     }
-    return this.dataKey;
+    // An erase may have deleted the key, or a new one replaced it, while this one unwrapped: never bring it back.
+    const now = kv.get<WrappedKey>(DATA_KEY);
+    if (!now || JSON.stringify(now) !== wrapped) return null;
+    this.dataKey = { wrapped, key };
+    return key;
   }
 
   /** The organization's data key, made on first write. Throws when the secret is missing or wrong. */
@@ -1156,6 +1857,7 @@ export class OrgTelemetry extends DurableObject<Env> {
           }
         }
       });
+      if (accepted > 0) await this.ensureRetention(Date.now());
       return { accepted, duplicates: events.length - accepted };
     });
   }
@@ -1209,9 +1911,12 @@ export class OrgTelemetry extends DurableObject<Env> {
       const values = [...COUNTERS.map((column) => measures[column]), ...SUMS.map((column) => measures[column])];
       const dims = [event.harness ?? "", event.model ?? "", event.repo ?? "", event.billing_mode ?? ""];
       const day = event.at.slice(0, 10);
-      sql.exec(DAILY_UPSERT, day, source.personId, ...dims, ...values);
+      sql.exec(DAILY_UPSERT, day, source.personId, ...dims, ...values, turnCost(event));
       sql.exec(ACCOUNT_DAILY_UPSERT, day, source.personId, harness, accountId, accountEmail, accountLabel, ...values);
-      for (const teamId of source.teamIds) sql.exec(TEAM_UPSERT, day, teamId, ...dims, ...values);
+      for (const teamId of source.teamIds) {
+        sql.exec(TEAM_UPSERT, day, teamId, ...dims, ...values);
+        sql.exec(TEAM_PERSON_UPSERT, day, teamId, source.personId, ...dims, ...values);
+      }
     }
     if (event.kind === "session.started" || event.kind === "turn.usage") {
       const turn = event.kind === "turn.usage";
@@ -1298,12 +2003,16 @@ export class OrgTelemetry extends DurableObject<Env> {
         event.text !== undefined && event.text.length > 0 ? 1 : 0,
       );
     }
+    // The level filter removes `text` where prompts are not allowed.
+    if (event.kind === "prompt" && event.text !== undefined && event.text.length > 0) {
+      indexPrompt(sql, event.event_id, indexable(event.text));
+    }
   }
 
   /**
    * An event's text, decrypted when it lives in R2; null when there is none or
-   * the body is missing or does not open. Not on any route yet: the slice
-   * that shows text audits every read (#1424 rule 7).
+   * the body is missing or does not open. Routes read text through
+   * `eventText`, which ties it to a session, and audit every read (#1424 rule 7).
    */
   async readText(orgId: string, eventId: string): Promise<string | null> {
     if (!this.claim(orgId)) return null;
@@ -1313,17 +2022,51 @@ export class OrgTelemetry extends DurableObject<Env> {
         eventId,
       )
       .toArray()[0];
-    if (!row) return null;
-    if (row.text_ref === null) return row.text_inline;
-    const object = await this.env.TELEMETRY_CONTENT.get(row.text_ref);
-    if (!object) return null;
-    const key = await this.storedContentKey(orgId);
-    if (!key) return null;
-    return openBody(key, row.text_ref, new Uint8Array(await object.arrayBuffer()));
+    return row ? this.textOf(orgId, row) : null;
   }
 
-  // Reads. Aggregates only (#1424 rule 9): no method returns events or text,
-  // and every list is a page. Each takes whom the caller may see (#1428) and
+  /** A stored text, inline or opened from R2; null when it is missing or does not open. */
+  private async textOf(orgId: string, row: { text_inline: string | null; text_ref: string | null }): Promise<string | null> {
+    if (row.text_ref === null) return row.text_inline;
+    try {
+      const object = await this.env.TELEMETRY_CONTENT.get(row.text_ref);
+      if (!object) return null;
+      const key = await this.storedContentKey(orgId);
+      if (!key) return null;
+      return openBody(key, row.text_ref, new Uint8Array(await object.arrayBuffer()));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The text of one event of one person's session, for a read the Worker has
+   * already allowed and will audit (#1432). Null when the event is not that
+   * session's, holds no text, or its body does not open.
+   */
+  async eventText(
+    orgId: string,
+    personId: string,
+    sessionId: string,
+    eventId: string,
+  ): Promise<{ kind: EventKind; text: string } | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const row = this.ctx.storage.sql
+      .exec<{ kind: EventKind; text_inline: string | null; text_ref: string | null }>(
+        "SELECT kind, text_inline, text_ref FROM events WHERE event_id = ? AND person_id = ? AND session_id = ?",
+        eventId,
+        personId,
+        sessionId,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    const text = await this.textOf(orgId, row);
+    return text === null || text === "" ? null : { kind: row.kind, text };
+  }
+
+  // Reads. Aggregates only (#1424 rule 9): no method returns a range of
+  // events, only one session's timeline a page at a time, and text only one
+  // event at a time for a read the Worker audits. Every list is a page. Each takes whom the caller may see (#1428) and
   // applies it in its query: `null` is everyone, a list only those ids.
 
   private summed<Row>(query: string, ...binds: unknown[]): (Row & SummedRow)[] {
@@ -1753,7 +2496,10 @@ export class OrgTelemetry extends DurableObject<Env> {
       for (const row of sql
         .exec<{ person_id: string }>(
           `SELECT value AS person_id FROM json_each(?)
-           WHERE EXISTS (SELECT 1 FROM events WHERE events.person_id = json_each.value)`,
+           WHERE EXISTS (SELECT 1 FROM events WHERE events.person_id = json_each.value)
+              OR EXISTS (SELECT 1 FROM rollup_daily WHERE rollup_daily.person_id = json_each.value)
+              OR EXISTS (SELECT 1 FROM rollup_quota_daily WHERE rollup_quota_daily.person_id = json_each.value)
+              OR EXISTS (SELECT 1 FROM rollup_tool_daily WHERE rollup_tool_daily.person_id = json_each.value)`,
           JSON.stringify(unknown),
         )
         .toArray()) {
@@ -1768,7 +2514,11 @@ export class OrgTelemetry extends DurableObject<Env> {
     if (!this.claim(orgId)) return otherOrganization;
     const sql = this.ctx.storage.sql;
     const within = "FROM rollup_daily WHERE person_id = ? AND day BETWEEN ? AND ?";
-    const known = sql.exec("SELECT 1 FROM events WHERE person_id = ? LIMIT 1", personId).toArray().length > 0;
+    const known =
+      sql.exec("SELECT 1 FROM events WHERE person_id = ? LIMIT 1", personId).toArray().length > 0 ||
+      sql.exec("SELECT 1 FROM rollup_daily WHERE person_id = ? LIMIT 1", personId).toArray().length > 0 ||
+      sql.exec("SELECT 1 FROM rollup_quota_daily WHERE person_id = ? LIMIT 1", personId).toArray().length > 0 ||
+      sql.exec("SELECT 1 FROM rollup_tool_daily WHERE person_id = ? LIMIT 1", personId).toArray().length > 0;
     const page = this.personPage(range, personId);
     return {
       ...page,
@@ -2013,40 +2763,208 @@ export class OrgTelemetry extends DurableObject<Env> {
     };
   }
 
-  /** Sessions started in the range, newest first. */
+  /** Sessions started in the range, largest first by the filter's sort (newest by default). */
   async sessions(
     orgId: string,
     range: DayRange,
-    personId: string | null,
+    filter: SessionFilter,
     after: SessionKey | null,
     limit: number,
-    people: string[] | null = null,
-    calledModel = false,
   ): Promise<Paged<SessionView, SessionKey> | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
+    const sort = filter.sort ?? "started";
+    const value = SESSION_SORT_VALUE[sort];
     // Every stored time is `toISOString` with milliseconds, so the day's last one is .999.
-    const binds: unknown[] = [`${range.from}T00:00:00.000Z`, `${range.to}T23:59:59.999Z`, ...personBinds(people)];
+    const binds: unknown[] = [`${range.from}T00:00:00.000Z`, `${range.to}T23:59:59.999Z`, ...personBinds(filter.people)];
     let where = `${SESSION_STARTED} BETWEEN ? AND ? AND ${PERSON_IN}`;
-    if (calledModel) where += " AND turns > 0";
-    if (personId !== null) {
+    if (filter.calledModel) where += " AND turns > 0";
+    if (filter.personId != null) {
       where += " AND person_id = ?";
-      binds.push(personId);
+      binds.push(filter.personId);
+    }
+    if (filter.harness != null) {
+      where += " AND harness = ?";
+      binds.push(filter.harness);
+    }
+    if (filter.repo != null) {
+      where += " AND repo = ? COLLATE NOCASE";
+      binds.push(filter.repo);
+    }
+    if (filter.withText !== undefined) {
+      where += ` AND has_text = 1 AND ${PERSON_IN}`;
+      binds.push(...personBinds(filter.withText));
     }
     if (after) {
-      where += ` AND (${SESSION_STARTED} < ? OR (${SESSION_STARTED} = ? AND (person_id, session_id) > (?, ?)))`;
-      binds.push(after[0], after[0], after[1], after[2]);
+      where += ` AND (${value} < ? OR (${value} = ? AND (person_id, session_id) > (?, ?)))`;
+      binds.push(after[1], after[1], after[2], after[3]);
     }
     const rows = this.ctx.storage.sql
-      .exec<SessionRow>(
-        `SELECT ${SESSION_COLUMNS} FROM sessions WHERE ${where}
-         ORDER BY ${SESSION_STARTED} DESC, person_id, session_id LIMIT ?`,
+      .exec<SessionRow & { sort_value: string | number }>(
+        `SELECT ${SESSION_COLUMNS}, ${value} AS sort_value FROM sessions WHERE ${where}
+         ORDER BY sort_value DESC, person_id, session_id LIMIT ?`,
         ...binds,
         limit + 1,
       )
       .toArray();
-    const page = rows.slice(0, limit).map(sessionView);
+    const last = rows.length > limit ? rows[limit - 1] : undefined;
+    return {
+      rows: rows.slice(0, limit).map(sessionView),
+      next: last ? [sort, last.sort_value, last.person_id, last.session_id] : null,
+    };
+  }
+
+  /**
+   * One person's session, event by event in time order, a page at a time
+   * (#1432). Only the kinds asked for, and never text: a text row says only
+   * whether it has some.
+   */
+  async timeline(
+    orgId: string,
+    personId: string,
+    sessionId: string,
+    kinds: readonly EventKind[],
+    after: TimelineKey | null,
+    limit: number,
+  ): Promise<Paged<TimelineEvent, TimelineKey> | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const binds: unknown[] = [personId, sessionId, JSON.stringify(kinds)];
+    let where = "person_id = ? AND session_id = ? AND kind IN (SELECT value FROM json_each(?))";
+    if (after) {
+      where += " AND (at > ? OR (at = ? AND event_id > ?))";
+      binds.push(after[0], after[0], after[1]);
+    }
+    const rows = this.ctx.storage.sql
+      .exec<{
+        event_id: string;
+        kind: EventKind;
+        at: string;
+        turn_id: string | null;
+        model: string | null;
+        serving_model: string | null;
+        billing_mode: string | null;
+        tokens: string | null;
+        cost: string | null;
+        tool: string | null;
+        approval: string | null;
+        pr: string | null;
+        has_text: number;
+      }>(
+        `SELECT event_id, kind, at, turn_id, model, serving_model, billing_mode, tokens, cost, tool, approval, pr,
+           (COALESCE(text_inline, '') <> '' OR text_ref IS NOT NULL) AS has_text
+         FROM events WHERE ${where} ORDER BY at, event_id LIMIT ?`,
+        ...binds,
+        limit + 1,
+      )
+      .toArray();
+    const page = rows.slice(0, limit).map((row) => {
+      const event: TimelineEvent = { event_id: row.event_id, kind: row.kind, at: row.at, has_text: row.has_text === 1 };
+      for (const field of ["turn_id", "model", "serving_model", "billing_mode"] as const) {
+        const value = row[field];
+        if (value !== null) Object.assign(event, { [field]: value });
+      }
+      for (const field of ["tokens", "cost", "tool", "approval", "pr"] as const) {
+        const value = row[field];
+        if (value !== null) Object.assign(event, { [field]: JSON.parse(value) as unknown });
+      }
+      return event;
+    });
     const last = page.at(-1);
-    return { rows: page, next: rows.length > limit && last ? [last.started_at, last.person_id, last.session_id] : null };
+    return { rows: page, next: rows.length > limit && last ? [last.at, last.event_id] : null };
+  }
+
+  /**
+   * Prompts whose text matches `match`, an FTS5 query the Worker built from
+   * quoted words, among `people`, newest first (#1432). `total` counts every
+   * match, not only this page.
+   */
+  async searchPrompts(
+    orgId: string,
+    match: string,
+    range: DayRange,
+    people: string[] | null,
+    after: TimelineKey | null,
+    limit: number,
+  ): Promise<{ total: number; page: Paged<PromptHit, TimelineKey> } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    await this.indexEarlierPrompts(orgId);
+    const sql = this.ctx.storage.sql;
+    const from = `FROM events_fts JOIN events e ON e.event_id = events_fts.event_id
+      WHERE events_fts MATCH ? AND e.kind = 'prompt' AND e.at BETWEEN ? AND ?
+        AND (? IS NULL OR e.person_id IN (SELECT value FROM json_each(?)))`;
+    const binds = [match, `${range.from}T00:00:00.000Z`, `${range.to}T23:59:59.999Z`, ...personBinds(people)];
+    const total = sql.exec<{ n: number }>(`SELECT COUNT(*) AS n ${from}`, ...binds).one().n;
+    const keyset = after ? " AND (e.at < ? OR (e.at = ? AND e.event_id > ?))" : "";
+    const rows = sql
+      .exec<PromptHit>(
+        `SELECT e.event_id AS event_id, e.session_id AS session_id, e.person_id AS person_id, e.at AS at,
+           snippet(events_fts, 0, char(2), char(3), '…', 24) AS snippet
+         ${from}${keyset} ORDER BY e.at DESC, e.event_id LIMIT ?`,
+        ...binds,
+        ...(after ? [after[0], after[0], after[1]] : []),
+        limit + 1,
+      )
+      .toArray();
+    const page = rows.slice(0, limit);
+    const last = page.at(-1);
+    return { total, page: { rows: page, next: rows.length > limit && last ? [last.at, last.event_id] : null } };
+  }
+
+  /**
+   * Index prompts stored before `events_fts` existed: inline ones from their
+   * row on the first search, long ones from R2 at most
+   * `PROMPT_BACKFILL.longPerCall` per search, in event id order from a saved
+   * cursor. One request never reads an unbounded number of R2 bodies or holds
+   * the ingest queue for long, and a body that fails to open never blocks the
+   * rest. Runs in the ingest queue, so a batch arriving meanwhile is indexed
+   * by its own ingest and never twice.
+   */
+  private async indexEarlierPrompts(orgId: string): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(PROMPTS_INDEXED) !== undefined) return;
+    await this.serial(async () => {
+      if (kv.get(PROMPTS_INDEXED) !== undefined) return;
+      const sql = this.ctx.storage.sql;
+      const missing = "kind = 'prompt' AND event_id NOT IN (SELECT event_id FROM events_fts)";
+      let after = kv.get<string>(PROMPTS_BACKFILL_AFTER);
+      if (after === undefined) {
+        const before = lastFtsRowid(sql);
+        sql.exec(
+          `INSERT INTO events_fts (body, event_id)
+           SELECT replace(replace(text_inline, char(2), ''), char(3), ''), event_id FROM events
+           WHERE ${missing} AND text_ref IS NULL AND COALESCE(text_inline, '') <> ''`,
+        );
+        sql.exec("INSERT OR REPLACE INTO events_fts_ids (event_id, fts_rowid) SELECT event_id, rowid FROM events_fts WHERE rowid > ?", before);
+        after = "";
+        kv.put(PROMPTS_BACKFILL_AFTER, after);
+      }
+      const budget = PROMPT_BACKFILL.longPerCall;
+      const long = sql
+        .exec<{ event_id: string; text_ref: string }>(
+          `SELECT event_id, text_ref FROM events WHERE ${missing} AND text_ref IS NOT NULL AND event_id > ?
+           ORDER BY event_id LIMIT ?`,
+          after,
+          budget,
+        )
+        .toArray();
+      for (let start = 0; start < long.length; start += R2_PUTS_AT_ONCE) {
+        const chunk = long.slice(start, start + R2_PUTS_AT_ONCE);
+        const texts = await Promise.all(
+          chunk.map(async (row) => ({
+            id: row.event_id,
+            text: await this.textOf(orgId, { text_inline: null, text_ref: row.text_ref }),
+          })),
+        );
+        for (const { id, text } of texts) {
+          if (text) indexPrompt(sql, id, indexable(text));
+        }
+        const last = chunk.at(-1);
+        if (last) kv.put(PROMPTS_BACKFILL_AFTER, last.event_id);
+      }
+      if (long.length < budget) {
+        kv.put(PROMPTS_INDEXED, 1);
+        kv.delete(PROMPTS_BACKFILL_AFTER);
+      }
+    });
   }
 
   /** One session. Without a person, an id two people hold is no answer at all. */
@@ -2117,6 +3035,369 @@ export class OrgTelemetry extends DurableObject<Env> {
     return {
       rows: page.map((row) => ({ repo: keyOrNull(row.repo), ...totalsOf(row) })),
       next: rows.length > limit && last ? last.repo : null,
+    };
+  }
+
+  // ------------------------------------------------- team rollups (#1433)
+
+  /** Figures per team over a `src` CTE, in no particular order. */
+  private teamFiguresOver(source: { cte: string; binds: unknown[] }, range: DayRange): Map<string, TeamFigures> {
+    const sql = this.ctx.storage.sql;
+    const out = new Map<string, TeamFigures>();
+    for (const row of sql
+      .exec<SpendRow & { team_id: string; people: number; active_people: number; sessions: number; unpriced: number }>(
+        `WITH ${source.cte}
+         SELECT team_id, COUNT(DISTINCT person_id) AS people,
+           COUNT(DISTINCT CASE WHEN sessions > 0 THEN person_id END) AS active_people,
+           TOTAL(sessions) AS sessions, TOTAL(unpriced_turns) AS unpriced, ${SPEND}
+         FROM src GROUP BY team_id`,
+        ...source.binds,
+      )
+      .toArray()) {
+      const spend = spendOf(row);
+      out.set(row.team_id, {
+        team_id: row.team_id,
+        people: row.people,
+        active_people: row.active_people,
+        sessions: orNull(row.sessions) ?? 0,
+        turns: spend.turns,
+        unpriced_turns: orNull(row.unpriced) ?? 0,
+        tokens: spend.tokens,
+        billed_microusd: spend.billed_microusd,
+        api_equivalent_microusd: spend.api_equivalent_microusd,
+        harnesses: [],
+        pressure: 0,
+      });
+    }
+    for (const row of sql
+      .exec<{ team_id: string; harness: string; sessions: number; turns: number; tokens: number | null }>(
+        `WITH ${source.cte}
+         SELECT team_id, harness, TOTAL(sessions) AS sessions, TOTAL(turns) AS turns,
+           CASE WHEN SUM(${TOKENS_KNOWN}) > 0 THEN TOTAL(${TOKENS_ROW}) END AS tokens
+         FROM src GROUP BY team_id, harness ORDER BY team_id, harness`,
+        ...source.binds,
+      )
+      .toArray()) {
+      out.get(row.team_id)?.harnesses.push({
+        harness: keyOrNull(row.harness),
+        sessions: row.sessions,
+        turns: row.turns,
+        tokens: orNull(row.tokens),
+      });
+    }
+    for (const row of sql
+      .exec<{ team_id: string; n: number }>(
+        `WITH ${source.cte}, ${HOT}
+         SELECT team_id, COUNT(DISTINCT person_id) AS n FROM src WHERE person_id IN (SELECT person_id FROM hot) GROUP BY team_id`,
+        ...source.binds,
+        range.from,
+        range.to,
+        range.from,
+        range.to,
+      )
+      .toArray()) {
+      const figures = out.get(row.team_id);
+      if (figures) figures.pressure = row.n;
+    }
+    for (const figures of out.values()) figures.harnesses.sort((a, b) => compareNullable(a.harness, b.harness));
+    return out;
+  }
+
+  /** Who among `people` sent usage, a plan reading or a tool call in the 14 days up to `to`. */
+  private reportingOf(to: string, people: string[]): string[] {
+    if (people.length === 0) return [];
+    const asked = JSON.stringify(people);
+    const from = recentFromOf(to);
+    return this.ctx.storage.sql
+      .exec<{ person_id: string }>(
+        `SELECT person_id FROM rollup_daily WHERE day BETWEEN ? AND ? AND person_id IN (SELECT value FROM json_each(?))
+         UNION SELECT person_id FROM rollup_quota_daily WHERE day BETWEEN ? AND ? AND person_id IN (SELECT value FROM json_each(?))
+         UNION SELECT person_id FROM rollup_tool_daily WHERE day BETWEEN ? AND ? AND person_id IN (SELECT value FROM json_each(?))
+         ORDER BY person_id`,
+        from,
+        to,
+        asked,
+        from,
+        to,
+        asked,
+        from,
+        to,
+        asked,
+      )
+      .toArray()
+      .map((row) => row.person_id);
+  }
+
+  /**
+   * The teams table (#1433): one row per team asked for, in that order, zeros
+   * for a team with nothing in the range. With `organization`, the whole
+   * organization once as well. `reporting` says who among `reporting` sent
+   * anything in the 14 days up to `range.to`.
+   */
+  async teamUsage(
+    orgId: string,
+    range: DayRange,
+    input: { attribution: Attribution; teams: TeamAsk[]; organization: boolean; reporting: string[] },
+  ): Promise<{ rows: TeamFigures[]; organization: TeamFigures | null; reporting: string[] } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const found = input.teams.length === 0 ? new Map<string, TeamFigures>() : this.teamFiguresOver(teamSource(range, input.attribution, input.teams), range);
+    const organization = input.organization ? (this.teamFiguresOver(everyoneSource(range), range).get("") ?? emptyTeam("")) : null;
+    return {
+      rows: input.teams.map((team) => found.get(team.team_id) ?? emptyTeam(team.team_id)),
+      organization,
+      reporting: this.reportingOf(range.to, [...new Set(input.reporting)]),
+    };
+  }
+
+  /**
+   * One team's page (#1433): its daily trend, top repositories and a row per
+   * person it counts, plus a row for each person in `also` with nothing
+   * counted, so today's members with no usage are listed too.
+   */
+  async teamDetail(
+    orgId: string,
+    range: DayRange,
+    input: { attribution: Attribution; team: TeamAsk; also: string[] },
+  ): Promise<TeamDetail | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const source = teamSource(range, input.attribution, [input.team]);
+    const trend = sql
+      .exec<FiguresRow & { day: string; harness: string }>(
+        `WITH ${source.cte} SELECT day, harness, ${FIGURES} FROM src GROUP BY day, harness ORDER BY day, harness`,
+        ...source.binds,
+      )
+      .toArray()
+      .map((row) => ({ day: row.day, harness: keyOrNull(row.harness), ...figuresOf(row) }));
+    const repositories = sql
+      .exec<SpendRow & { repo: string; sessions: number }>(
+        `WITH ${source.cte} SELECT repo, TOTAL(sessions) AS sessions, ${SPEND} FROM src WHERE repo <> '' GROUP BY repo`,
+        ...source.binds,
+      )
+      .toArray()
+      .map((row) => {
+        const spend = spendOf(row);
+        return {
+          repo: row.repo,
+          sessions: orNull(row.sessions) ?? 0,
+          turns: spend.turns,
+          tokens: spend.tokens,
+          billed_microusd: spend.billed_microusd,
+          api_equivalent_microusd: spend.api_equivalent_microusd,
+        };
+      })
+      .toSorted((a, b) => tokensKey(b.tokens) - tokensKey(a.tokens) || b.sessions - a.sessions || a.repo.localeCompare(b.repo))
+      .slice(0, 10);
+
+    const members = new Map<string, TeamMemberFigures>();
+    const memberOf = (personId: string) => {
+      let row = members.get(personId);
+      if (!row) {
+        row = {
+          person_id: personId,
+          sessions: 0,
+          turns: 0,
+          tokens: null,
+          billed_microusd: null,
+          api_equivalent_microusd: null,
+          active_days: 0,
+          peak_7d: null,
+          five_hour_hits: null,
+        };
+        members.set(personId, row);
+      }
+      return row;
+    };
+    for (const row of sql
+      .exec<SpendRow & { person_id: string; sessions: number; active_days: number }>(
+        `WITH ${source.cte}
+         SELECT person_id, TOTAL(sessions) AS sessions, COUNT(DISTINCT CASE WHEN turns > 0 THEN day END) AS active_days, ${SPEND}
+         FROM src GROUP BY person_id`,
+        ...source.binds,
+      )
+      .toArray()) {
+      const spend = spendOf(row);
+      Object.assign(memberOf(row.person_id), {
+        sessions: orNull(row.sessions) ?? 0,
+        turns: spend.turns,
+        tokens: spend.tokens,
+        billed_microusd: spend.billed_microusd,
+        api_equivalent_microusd: spend.api_equivalent_microusd,
+        active_days: row.active_days,
+      });
+    }
+    for (const id of input.also) memberOf(id);
+    const listed = JSON.stringify([...members.keys()]);
+    for (const row of sql
+      .exec<{ person_id: string; peak_7d: number | null; five_hour: number }>(
+        `SELECT person_id, MAX(CASE WHEN "window" = '7d' THEN peak END) AS peak_7d, SUM("window" = '5h') AS five_hour
+         FROM rollup_quota_daily WHERE day BETWEEN ? AND ? AND person_id IN (SELECT value FROM json_each(?)) GROUP BY person_id`,
+        range.from,
+        range.to,
+        listed,
+      )
+      .toArray()) {
+      const entry = memberOf(row.person_id);
+      entry.peak_7d = orNull(row.peak_7d);
+      if (row.five_hour > 0) entry.five_hour_hits = 0;
+    }
+    for (const row of sql
+      .exec<{ person_id: string; hits: number }>(
+        `SELECT person_id, COUNT(DISTINCT harness || char(0) || slot) AS hits FROM quota_cap_hits
+         WHERE day BETWEEN ? AND ? AND person_id IN (SELECT value FROM json_each(?)) GROUP BY person_id`,
+        range.from,
+        range.to,
+        listed,
+      )
+      .toArray()) {
+      memberOf(row.person_id).five_hour_hits = row.hits;
+    }
+    return { trend, repositories, members: [...members.values()].toSorted((a, b) => a.person_id.localeCompare(b.person_id)) };
+  }
+
+  /**
+   * Repository rows among `people` (null is everyone) in the range, one per
+   * repository with usage, or only `repo`. Work with no repository is left out.
+   */
+  private repositoryRows(range: DayRange, people: string[] | null, activity: boolean, repo: string | null): RepositoryRow[] {
+    const sql = this.ctx.storage.sql;
+    const who = personBinds(people);
+    const where = `FROM rollup_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN} AND repo <> '' AND (? IS NULL OR repo = ?)`;
+    const binds = [range.from, range.to, ...who, repo, repo];
+    const rows = new Map<string, RepositoryRow>();
+    for (const row of sql
+      .exec<SpendRow & { repo: string; people: number; sessions: number; unpriced: number }>(
+        `SELECT repo, COUNT(DISTINCT person_id) AS people, TOTAL(sessions) AS sessions, TOTAL(unpriced_turns) AS unpriced, ${SPEND}
+         ${where} GROUP BY repo`,
+        ...binds,
+      )
+      .toArray()) {
+      const spend = spendOf(row);
+      rows.set(row.repo, {
+        repo: row.repo,
+        people: row.people,
+        sessions: orNull(row.sessions) ?? 0,
+        turns: spend.turns,
+        unpriced_turns: orNull(row.unpriced) ?? 0,
+        tokens: spend.tokens,
+        billed_microusd: spend.billed_microusd,
+        api_equivalent_microusd: spend.api_equivalent_microusd,
+        top_harness: null,
+        top_model: null,
+      });
+    }
+    for (const column of ["harness", "model"] as const) {
+      const best = new Map<string, { name: string; tokens: number; turns: number }>();
+      for (const row of sql
+        .exec<{ repo: string; name: string; tokens: number; turns: number }>(
+          `SELECT repo, ${column} AS name, TOTAL(${TOKENS_ROW}) AS tokens, TOTAL(turns) AS turns ${where} AND ${column} <> ''
+           GROUP BY repo, ${column}`,
+          ...binds,
+        )
+        .toArray()) {
+        const held = best.get(row.repo);
+        const better =
+          !held ||
+          row.tokens > held.tokens ||
+          (row.tokens === held.tokens && (row.turns > held.turns || (row.turns === held.turns && row.name < held.name)));
+        if (better) best.set(row.repo, { name: row.name, tokens: row.tokens, turns: row.turns });
+      }
+      for (const [name, held] of best) {
+        const row = rows.get(name);
+        if (row) row[column === "harness" ? "top_harness" : "top_model"] = held.name;
+      }
+    }
+    if (activity) {
+      for (const row of rows.values()) Object.assign(row, { tool_calls: 0, tool_failures: 0, prs: 0 });
+      for (const row of sql
+        .exec<{ repo: string; calls: number; failures: number }>(
+          `SELECT repo, TOTAL(tool_calls) AS calls, TOTAL(tool_failures) AS failures FROM sessions
+           WHERE ${SESSION_STARTED} BETWEEN ? AND ? AND ${PERSON_IN} AND repo IS NOT NULL AND (? IS NULL OR repo = ?)
+           GROUP BY repo`,
+          `${range.from}T00:00:00.000Z`,
+          `${range.to}T23:59:59.999Z`,
+          ...who,
+          repo,
+          repo,
+        )
+        .toArray()) {
+        const held = rows.get(row.repo);
+        if (held) Object.assign(held, { tool_calls: row.calls, tool_failures: row.failures });
+      }
+      for (const row of sql
+        .exec<{ repo: string; prs: number }>(
+          `SELECT COALESCE(json_extract(pr, '$.repo'), repo) AS repo, COUNT(DISTINCT json_extract(pr, '$.number')) AS prs
+           FROM events
+           WHERE kind = 'pr.linked' AND at BETWEEN ? AND ? AND ${PERSON_IN} AND json_extract(pr, '$.number') IS NOT NULL
+           GROUP BY 1`,
+          `${range.from}T00:00:00.000Z`,
+          `${range.to}T23:59:59.999Z`,
+          ...who,
+        )
+        .toArray()) {
+        const held = row.repo === null ? undefined : rows.get(row.repo);
+        if (held) held.prs = row.prs;
+      }
+    }
+    return [...rows.values()];
+  }
+
+  /** The repositories table (#1433): every repository with usage in the range among `people`. */
+  async repositoryUsage(
+    orgId: string,
+    range: DayRange,
+    people: string[] | null,
+    activity: boolean,
+  ): Promise<RepositoryRow[] | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return this.repositoryRows(range, people, activity, null);
+  }
+
+  /** One repository's page (#1433): its row, harnesses, trend and a row per person with usage there. */
+  async repositoryDetail(
+    orgId: string,
+    range: DayRange,
+    repo: string,
+    people: string[] | null,
+    activity: boolean,
+  ): Promise<RepositoryDetail | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const where = `FROM rollup_daily WHERE day BETWEEN ? AND ? AND ${PERSON_IN} AND repo = ?`;
+    const binds = [range.from, range.to, ...personBinds(people), repo];
+    const figures = (row: SpendRow & { sessions: number }) => {
+      const spend = spendOf(row);
+      return {
+        sessions: orNull(row.sessions) ?? 0,
+        turns: spend.turns,
+        tokens: spend.tokens,
+        billed_microusd: spend.billed_microusd,
+        api_equivalent_microusd: spend.api_equivalent_microusd,
+      };
+    };
+    return {
+      row: this.repositoryRows(range, people, activity, repo)[0] ?? null,
+      harnesses: sql
+        .exec<SpendRow & { harness: string; sessions: number }>(
+          `SELECT harness, TOTAL(sessions) AS sessions, ${SPEND} ${where} GROUP BY harness ORDER BY harness`,
+          ...binds,
+        )
+        .toArray()
+        .map((row) => ({ harness: keyOrNull(row.harness), ...figures(row) })),
+      trend: sql
+        .exec<FiguresRow & { day: string; harness: string }>(
+          `SELECT day, harness, ${FIGURES} ${where} GROUP BY day, harness ORDER BY day, harness`,
+          ...binds,
+        )
+        .toArray()
+        .map((row) => ({ day: row.day, harness: keyOrNull(row.harness), ...figuresOf(row) })),
+      people: sql
+        .exec<SpendRow & { person_id: string; sessions: number }>(
+          `SELECT person_id, TOTAL(sessions) AS sessions, ${SPEND} ${where} GROUP BY person_id ORDER BY person_id`,
+          ...binds,
+        )
+        .toArray()
+        .map((row) => ({ person_id: row.person_id, ...figures(row) })),
     };
   }
 
@@ -2285,7 +3566,7 @@ export class OrgTelemetry extends DurableObject<Env> {
    */
   async openSeats(orgId: string, inputs: SeatInput[], now: string): Promise<{ seats: Seat[] } | { clashes: number[] } | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
-    return this.ctx.storage.transactionSync(() => {
+    const opened = this.ctx.storage.transactionSync(() => {
       const seen = this.openSeatKeys();
       const clashes: number[] = [];
       for (const [index, input] of inputs.entries()) {
@@ -2296,6 +3577,8 @@ export class OrgTelemetry extends DurableObject<Env> {
       if (clashes.length > 0) return { clashes };
       return { seats: inputs.map((input) => this.insertSeat(input, now)) };
     });
+    if ("seats" in opened) await this.scheduleNightly(Date.parse(now), false);
+    return opened;
   }
 
   /** End an open seat: `endedOn` is its first day without it. */
@@ -2417,5 +3700,1625 @@ export class OrgTelemetry extends DurableObject<Env> {
       by_harness: [...byHarness].map(([harness, microusd]) => ({ harness, microusd })).toSorted((a, b) => a.harness.localeCompare(b.harness)),
       by_person: [...byPerson.values()].toSorted((a, b) => a.person_id.localeCompare(b.person_id) || a.harness.localeCompare(b.harness)),
     };
+  }
+
+  // ----------------------------------------------------------- budgets (#1434)
+
+  /**
+   * The key for channel URLs and secrets, made on first use when `make`.
+   * Null when the Worker secret is unset or does not unwrap the stored key.
+   */
+  private async secretsKey(orgId: string, make: boolean): Promise<CryptoKey | null> {
+    if (this.channelKey) return this.channelKey;
+    const wrapping = wrappingKeyBytes(this.env.TELEMETRY_CONTENT_KEY);
+    if (!wrapping) return null;
+    const kv = this.ctx.storage.kv;
+    const label = `secrets:${orgId}`;
+    if (make && kv.get<WrappedKey>(SECRETS_KEY) === undefined) {
+      const made = await newWrappedKey(wrapping, label);
+      if (kv.get<WrappedKey>(SECRETS_KEY) === undefined) kv.put(SECRETS_KEY, made);
+    }
+    const stored = kv.get<WrappedKey>(SECRETS_KEY);
+    if (!stored) return null;
+    try {
+      this.channelKey = await unwrapKey(wrapping, label, stored);
+    } catch {
+      return null;
+    }
+    return this.channelKey;
+  }
+
+  private async openSealed(key: CryptoKey, label: string, sealed: string): Promise<string | null> {
+    const bytes = fromBase64(sealed);
+    return bytes ? openBody(key, label, bytes) : null;
+  }
+
+  /** The stored channels for `inputs`: new ones sealed, `{channel_id}` kept from `kept`. */
+  private async channelsFrom(
+    orgId: string,
+    inputs: ChannelInput[],
+    kept: StoredChannel[],
+  ): Promise<{ channels: StoredChannel[]; secrets: { channel_id: string; secret: string }[] } | "unknown_channel" | "secrets_unavailable"> {
+    const channels: StoredChannel[] = [];
+    const secrets: { channel_id: string; secret: string }[] = [];
+    let key: CryptoKey | null | undefined;
+    for (const input of inputs) {
+      if ("channel_id" in input) {
+        const found = kept.find((channel) => channel.channel_id === input.channel_id);
+        if (!found || channels.some((channel) => channel.channel_id === found.channel_id)) return "unknown_channel";
+        channels.push(found);
+        continue;
+      }
+      const channelId = newChannelId();
+      if (input.kind === "email") {
+        channels.push({ channel_id: channelId, kind: "email", people: input.people });
+        continue;
+      }
+      key ??= await this.secretsKey(orgId, true);
+      if (!key) return "secrets_unavailable";
+      const urlSealed = toBase64(await sealBody(key, channelLabel(channelId, "url"), input.url));
+      if (input.kind === "slack") {
+        channels.push({ channel_id: channelId, kind: "slack", url_sealed: urlSealed, hint: urlHint(input.url) });
+      } else {
+        const secret = newSigningSecret();
+        const secretSealed = toBase64(await sealBody(key, channelLabel(channelId, "secret"), secret));
+        channels.push({ channel_id: channelId, kind: "webhook", url_sealed: urlSealed, secret_sealed: secretSealed, hint: urlHint(input.url) });
+        secrets.push({ channel_id: channelId, secret });
+      }
+    }
+    return { channels, secrets };
+  }
+
+  /** Whose spend a budget counts: everyone, the team's subtree today, or one person. */
+  private async budgetPeople(orgId: string, row: Pick<BudgetRow, "target_kind" | "target_id">): Promise<string[] | null> {
+    if (row.target_kind === "org") return null;
+    if (row.target_kind === "person") return [row.target_id];
+    return (await teamSubtree(this.env.DB, orgId, row.target_id))?.people ?? [];
+  }
+
+  /** The name an alert uses for a budget's target, from the directory. */
+  private async targetName(orgId: string, row: Pick<BudgetRow, "target_kind" | "target_id">): Promise<string> {
+    const db = this.env.DB;
+    if (row.target_kind === "org") {
+      return (await db.prepare("SELECT name FROM organizations WHERE id = ?1").bind(orgId).first<{ name: string }>())?.name ?? "Your organization";
+    }
+    if (row.target_kind === "team") {
+      const team = await db.prepare("SELECT name FROM owners WHERE id = ?1 AND org_id = ?2 AND kind = 'team'").bind(row.target_id, orgId).first<{ name: string }>();
+      return team?.name ?? "A team";
+    }
+    const person = await db.prepare("SELECT COALESCE(name, email) AS name FROM persons WHERE id = ?1").bind(row.target_id).first<{ name: string | null }>();
+    return person?.name ?? "A person";
+  }
+
+  /** Keep `at` as the budget check deadline unless one sooner is kept. */
+  private keepBudgetCheck(at: number): void {
+    const kv = this.ctx.storage.kv;
+    const kept = kv.get<number>(BUDGET_CHECK_KEY);
+    if (kept === undefined || kept > at) kv.put(BUDGET_CHECK_KEY, at);
+  }
+
+  /**
+   * Check every budget by `at`, unless a check is due sooner. The deadline is
+   * kept until a budget run starts, so a run already going, which sets the
+   * next hour when it ends, or a later reschedule (a seat, the decision
+   * settings) never moves the alarm past it.
+   */
+  private async checkBudgetsBy(at: number): Promise<void> {
+    this.keepBudgetCheck(at);
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+  }
+
+  /** Whether any store-written audit row is still waiting to reach D1. */
+  private hasPendingAudits(): boolean {
+    const kv = this.ctx.storage.kv;
+    return (
+      [...kv.list({ prefix: NIGHTLY_AUDIT_PREFIX, limit: 1 })].length > 0 ||
+      [...kv.list({ prefix: STORE_AUDIT_PREFIX, limit: 1 })].length > 0
+    );
+  }
+
+  /**
+   * The next alarm: the earliest of the next hour while a budget is active, a
+   * new or changed budget's check, the earliest delivery waiting and the
+   * nightly decisions run. None: no alarm.
+   */
+  private async scheduleJobs(nowMs: number): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const due: number[] = [];
+    if (sql.exec("SELECT 1 FROM budgets WHERE archived_at IS NULL LIMIT 1").toArray().length > 0) due.push(nextHour(nowMs));
+    const pending = sql.exec<{ at: number | null }>("SELECT MIN(next_at) AS at FROM budget_deliveries WHERE status = 'pending'").one().at;
+    if (pending !== null) due.push(pending);
+    const check = this.ctx.storage.kv.get<number>(BUDGET_CHECK_KEY);
+    if (check !== undefined) due.push(check);
+    const nightly = this.ctx.storage.kv.get<number>(DECISIONS_NEXT_KEY);
+    if (nightly !== undefined) due.push(nightly);
+    const auditRetry = this.ctx.storage.kv.get<number>(STORE_AUDIT_RETRY_KEY);
+    if (auditRetry !== undefined) due.push(auditRetry);
+    else if (this.hasPendingAudits()) due.push(nowMs + STORE_AUDIT_RETRY_MS);
+    const retention = this.ctx.storage.kv.get<number>(RETENTION_NEXT_KEY);
+    if (retention !== undefined) due.push(retention);
+    const sweep = this.ctx.storage.kv.get<ContentSweep>(CONTENT_SWEEP_KEY);
+    if (sweep !== undefined) due.push(sweep.next_at);
+    for (const [, job] of this.ctx.storage.kv.list<PersonDeleteJob>({ prefix: PERSON_DELETE_PREFIX })) due.push(job.next_at);
+    if (this.ctx.storage.kv.get<number>(FTS_IDS_DONE) === undefined) due.push(nowMs + RETENTION_AGAIN_MS);
+    if (due.length === 0) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(Math.min(...due));
+  }
+
+  /** One budget, archived or not, or null. */
+  async budget(orgId: string, budgetId: string): Promise<BudgetRecord | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const row = budgetRow(this.ctx.storage.sql, budgetId);
+    return row ? recordOf(row) : null;
+  }
+
+  /** A new budget; the one-time signing secrets of its webhook channels. */
+  async createBudget(
+    orgId: string,
+    input: { target_kind: BudgetRow["target_kind"]; target_id: string; month_microusd: number; thresholds: number[]; channels: ChannelInput[] },
+    createdBy: string,
+    nowMs: number,
+  ): Promise<{ budget: BudgetRecord; signing_secrets: { channel_id: string; secret: string }[] } | BudgetRefusal | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sealed = await this.channelsFrom(orgId, input.channels, []);
+    if (typeof sealed === "string") return sealed;
+    const sql = this.ctx.storage.sql;
+    const budgetId = `bud_${toHex(crypto.getRandomValues(new Uint8Array(16)))}`;
+    const at = iso(nowMs);
+    const made = this.ctx.storage.transactionSync(() => {
+      const taken = sql
+        .exec("SELECT 1 FROM budgets WHERE target_kind = ? AND target_id = ? AND archived_at IS NULL", input.target_kind, input.target_id)
+        .toArray();
+      if (taken.length > 0) return null;
+      sql.exec(
+        `INSERT INTO budgets (budget_id, target_kind, target_id, month_microusd, thresholds, channels, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        budgetId,
+        input.target_kind,
+        input.target_id,
+        input.month_microusd,
+        JSON.stringify(input.thresholds),
+        JSON.stringify(sealed.channels),
+        createdBy,
+        at,
+        at,
+      );
+      return budgetRow(sql, budgetId);
+    });
+    if (!made) return "budget_exists";
+    await this.checkBudgetsBy(nowMs + FIRST_CHECK_MS);
+    return { budget: recordOf(made), signing_secrets: sealed.secrets };
+  }
+
+  /**
+   * Change a budget's amount, thresholds or channels. A new amount or new
+   * thresholds forget this month's fired thresholds the spend no longer
+   * reaches; a removed channel's waiting deliveries are dropped.
+   */
+  async updateBudget(
+    orgId: string,
+    budgetId: string,
+    patch: { month_microusd?: number; thresholds?: number[]; channels?: ChannelInput[] },
+    nowMs: number,
+  ): Promise<{ budget: BudgetRecord; signing_secrets: { channel_id: string; secret: string }[] } | BudgetRefusal | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const row = budgetRow(sql, budgetId);
+    if (!row || row.archived_at !== null) return "not_found";
+    const sealed = patch.channels ? await this.channelsFrom(orgId, patch.channels, storedChannels(row)) : null;
+    if (typeof sealed === "string") return sealed;
+    const today = dayOfMs(nowMs);
+    const amount = patch.month_microusd ?? row.month_microusd;
+    const percent =
+      patch.month_microusd !== undefined || patch.thresholds !== undefined
+        ? percentOf(billedSpendOf(sql, await this.budgetPeople(orgId, row), today).total_microusd, amount)
+        : null;
+    const updated = this.ctx.storage.transactionSync(() => {
+      const current = budgetRow(sql, budgetId);
+      if (!current || current.archived_at !== null) return null;
+      const channels = sealed ? sealed.channels : storedChannels(current);
+      sql.exec(
+        "UPDATE budgets SET month_microusd = ?, thresholds = ?, channels = ?, updated_at = ? WHERE budget_id = ?",
+        amount,
+        JSON.stringify(patch.thresholds ?? thresholdsOf(current)),
+        JSON.stringify(channels),
+        iso(nowMs),
+        budgetId,
+      );
+      if (percent !== null) {
+        sql.exec("DELETE FROM budget_alerts WHERE budget_id = ? AND month = ? AND threshold > ?", budgetId, monthOf(today), percent);
+      }
+      if (sealed) {
+        const ids = JSON.stringify(channels.map((channel) => channel.channel_id));
+        sql.exec(
+          "UPDATE budget_deliveries SET status = 'dropped' WHERE budget_id = ? AND status = 'pending' AND channel_id NOT IN (SELECT value FROM json_each(?))",
+          budgetId,
+          ids,
+        );
+        sql.exec(
+          `UPDATE budgets SET last_failure_at = NULL, last_failure_channel = NULL, last_failure_error = NULL
+           WHERE budget_id = ? AND last_failure_channel NOT IN (SELECT value FROM json_each(?))`,
+          budgetId,
+          ids,
+        );
+      }
+      return budgetRow(sql, budgetId);
+    });
+    if (!updated) return "not_found";
+    await this.checkBudgetsBy(nowMs + FIRST_CHECK_MS);
+    return { budget: recordOf(updated), signing_secrets: sealed?.secrets ?? [] };
+  }
+
+  /** Archive a budget and drop its waiting deliveries. */
+  async archiveBudget(orgId: string, budgetId: string, nowMs: number): Promise<{ budget: BudgetRecord } | "not_found" | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const archived = this.ctx.storage.transactionSync(() => {
+      const row = budgetRow(sql, budgetId);
+      if (!row || row.archived_at !== null) return null;
+      sql.exec("UPDATE budgets SET archived_at = ?, updated_at = ? WHERE budget_id = ?", iso(nowMs), iso(nowMs), budgetId);
+      sql.exec("UPDATE budget_deliveries SET status = 'dropped' WHERE budget_id = ? AND status = 'pending'", budgetId);
+      return budgetRow(sql, budgetId);
+    });
+    return archived ? { budget: recordOf(archived) } : "not_found";
+  }
+
+  /**
+   * Active budgets the caller may read, with where each stands today. `org`
+   * includes the org budget; `teams` and `people` limit team and person
+   * budgets (null: all).
+   */
+  async budgetList(
+    orgId: string,
+    nowMs: number,
+    scope: { org: boolean; teams: string[] | null; people: string[] | null },
+  ): Promise<BudgetStatus[] | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const today = dayOfMs(nowMs);
+    const visible = activeBudgets(sql).filter((row) =>
+      row.target_kind === "org"
+        ? scope.org
+        : row.target_kind === "team"
+          ? scope.teams === null || scope.teams.includes(row.target_id)
+          : scope.people === null || scope.people.includes(row.target_id),
+    );
+    const out: BudgetStatus[] = [];
+    for (const row of visible) out.push(statusOf(sql, row, await this.budgetPeople(orgId, row), today));
+    return out;
+  }
+
+  /** Active budgets that cover `personId` today, most used first. */
+  async coveringBudgets(
+    orgId: string,
+    personId: string,
+    nowMs: number,
+    show: { teams: boolean; org: boolean },
+  ): Promise<BudgetStatus[] | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const today = dayOfMs(nowMs);
+    const out: BudgetStatus[] = [];
+    for (const row of activeBudgets(sql)) {
+      if (row.target_kind === "person" && row.target_id !== personId) continue;
+      if (row.target_kind === "team" && !show.teams) continue;
+      if (row.target_kind === "org" && !show.org) continue;
+      const people = await this.budgetPeople(orgId, row);
+      if (people !== null && !people.includes(personId)) continue;
+      out.push(statusOf(sql, row, people, today));
+    }
+    return out.toSorted((a, b) => b.percent - a.percent);
+  }
+
+  /**
+   * The hourly budget job, for `alarm()` and for tests with a fake clock:
+   * evaluate every active budget, send what is due, set the next alarm.
+   */
+  async runBudgets(orgId: string, nowMs: number): Promise<{ queued: number; sent: number; failed: number } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    // Taken before anything is read: a budget changed while this run reads
+    // sets a fresh deadline, which the next alarm keeps. Put back on a throw.
+    const kv = this.ctx.storage.kv;
+    const check = kv.get<number>(BUDGET_CHECK_KEY);
+    kv.delete(BUDGET_CHECK_KEY);
+    let queued: number;
+    try {
+      queued = await this.evaluateBudgets(orgId, nowMs);
+    } catch (error) {
+      if (check !== undefined) this.keepBudgetCheck(check);
+      throw error;
+    }
+    const { sent, failed } = await this.sendDeliveries(orgId, nowMs);
+    await this.scheduleJobs(nowMs);
+    return { queued, sent, failed };
+  }
+
+  override async alarm(): Promise<void> {
+    const orgId = this.ctx.storage.kv.get<string>(ORG_KEY);
+    if (orgId === undefined) return;
+    const now = Date.now();
+    this.mapFtsRows();
+    await this.ensureNightly(now);
+    await this.ensureRetention(now);
+    await this.runNightly(orgId, now);
+    try {
+      await this.runRetention(orgId, now);
+    } catch {
+      // A failed run never stops the budget job; it tries again later.
+      console.log(JSON.stringify({ event: "retention", code: "run_failed" }));
+      this.ctx.storage.kv.put(RETENTION_NEXT_KEY, now + RETENTION_RETRY_MS);
+    }
+    await this.serial(() => this.runPersonDeletions(orgId, now));
+    const sweep = this.ctx.storage.kv.get<ContentSweep>(CONTENT_SWEEP_KEY);
+    if (sweep !== undefined && sweep.next_at <= now) await this.serial(() => this.sweepContent(orgId, now));
+    await this.sendStoreAudits(now);
+    try {
+      await this.runBudgets(orgId, now);
+    } finally {
+      await this.scheduleJobs(now);
+    }
+  }
+
+  /**
+   * Record newly crossed thresholds and queue one delivery per channel for the
+   * highest. The first run in a month, or the store's first run, judges the
+   * month before first, through its last day, so spend in its final hour
+   * still alerts, even on a budget made that hour; its thresholds are keyed
+   * by that month, so a retry fires nothing twice. Returns deliveries queued.
+   */
+  private async evaluateBudgets(orgId: string, nowMs: number): Promise<number> {
+    const kv = this.ctx.storage.kv;
+    const month = monthOf(dayOfMs(nowMs));
+    const last = kv.get<string>(BUDGET_MONTH);
+    let queued = 0;
+    if (last === undefined || last < month) queued += await this.evaluateBudgetsOn(orgId, dayOfMs(Date.parse(`${month}-01T00:00:00Z`) - 1), nowMs);
+    queued += await this.evaluateBudgetsOn(orgId, dayOfMs(nowMs), nowMs);
+    kv.put(BUDGET_MONTH, month);
+    return queued;
+  }
+
+  /** Evaluate every active budget on `today`'s month, with spend from the 1st through `today`. Skips budgets made after `today`. */
+  private async evaluateBudgetsOn(orgId: string, today: string, nowMs: number): Promise<number> {
+    const sql = this.ctx.storage.sql;
+    const month = monthOf(today);
+    const at = iso(nowMs);
+    let queued = 0;
+    for (const row of activeBudgets(sql)) {
+      if (row.created_at.slice(0, 10) > today) continue;
+      const spent = billedSpendOf(sql, await this.budgetPeople(orgId, row), today);
+      const percent = percentOf(spent.total_microusd, row.month_microusd);
+      if (newlyCrossed(thresholdsOf(row), percent, firedIn(sql, row.budget_id, month)).length === 0) continue;
+      const name = await this.targetName(orgId, row);
+      queued += this.ctx.storage.transactionSync(() => {
+        const current = budgetRow(sql, row.budget_id);
+        // Changed while the directory was read: the next run sees it as it is.
+        if (!current || current.archived_at !== null || current.month_microusd !== row.month_microusd) return 0;
+        const crossed = newlyCrossed(thresholdsOf(current), percent, firedIn(sql, row.budget_id, month));
+        const threshold = crossed.at(-1);
+        if (threshold === undefined) return 0;
+        for (const reached of crossed) {
+          sql.exec(
+            "INSERT INTO budget_alerts (budget_id, month, threshold, fired_at, spent_microusd, unpriced_turns) VALUES (?, ?, ?, ?, ?, ?)",
+            row.budget_id,
+            month,
+            reached,
+            at,
+            spent.total_microusd,
+            spent.unpriced_turns,
+          );
+        }
+        const facts: DeliveryFacts = {
+          budget_id: row.budget_id,
+          target_kind: row.target_kind,
+          target_id: row.target_id,
+          target_name: name,
+          month,
+          threshold,
+          percent,
+          month_microusd: current.month_microusd,
+          spent,
+        };
+        const channels = storedChannels(current);
+        for (const channel of channels) {
+          sql.exec(
+            `INSERT INTO budget_deliveries (delivery_id, budget_id, channel_id, kind, month, threshold, payload, status, attempts, next_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)`,
+            `del_${toHex(crypto.getRandomValues(new Uint8Array(16)))}`,
+            row.budget_id,
+            channel.channel_id,
+            channel.kind,
+            month,
+            threshold,
+            JSON.stringify(facts),
+            nowMs,
+            at,
+          );
+        }
+        return channels.length;
+      });
+    }
+    return queued;
+  }
+
+  /**
+   * Send the deliveries due at `nowMs`, one at a time. Each is checked and
+   * claimed (`attempts` + 1, `next_at` pushed out) just before it goes, so an
+   * archive or a removed channel stops every one not yet sent, and another run
+   * never sends it again. Its outcome is written only while that claim holds:
+   * a failure never brings a dropped delivery back. One that went is delivered.
+   */
+  private async sendDeliveries(orgId: string, nowMs: number): Promise<{ sent: number; failed: number }> {
+    const sql = this.ctx.storage.sql;
+    let sent = 0;
+    let failed = 0;
+    for (let n = 0; n < DELIVERIES_PER_RUN; n += 1) {
+      const claimed = this.ctx.storage.transactionSync(() => {
+        for (;;) {
+          const delivery = sql
+            .exec<DeliveryRow>("SELECT * FROM budget_deliveries WHERE status = 'pending' AND next_at <= ? ORDER BY next_at, delivery_id LIMIT 1", nowMs)
+            .toArray()[0];
+          if (!delivery) return null;
+          const budget = budgetRow(sql, delivery.budget_id);
+          const channel = budget && budget.archived_at === null ? storedChannels(budget).find((item) => item.channel_id === delivery.channel_id) : undefined;
+          if (!channel) {
+            sql.exec("UPDATE budget_deliveries SET status = 'dropped' WHERE delivery_id = ?", delivery.delivery_id);
+            continue;
+          }
+          const attempts = delivery.attempts + 1;
+          sql.exec("UPDATE budget_deliveries SET attempts = ?, next_at = ? WHERE delivery_id = ?", attempts, nowMs + backoffMs(attempts), delivery.delivery_id);
+          return { delivery: { ...delivery, attempts }, channel };
+        }
+      });
+      if (!claimed) break;
+      const { delivery, channel } = claimed;
+      const error = await this.deliver(orgId, channel, JSON.parse(delivery.payload) as DeliveryFacts, nowMs);
+      const at = iso(nowMs);
+      if (error === null) {
+        sent += 1;
+        const done = sql.exec(
+          "UPDATE budget_deliveries SET status = 'delivered', delivered_at = ?, last_error = NULL WHERE delivery_id = ? AND attempts = ? AND (status = 'pending' OR (status = 'dropped' AND payload <> '{}'))",
+          at,
+          delivery.delivery_id,
+          delivery.attempts,
+        ).rowsWritten;
+        if (done > 0) {
+          sql.exec("UPDATE budgets SET last_failure_at = NULL, last_failure_channel = NULL, last_failure_error = NULL WHERE budget_id = ?", delivery.budget_id);
+        }
+      } else {
+        failed += 1;
+        const held = sql.exec(
+          "UPDATE budget_deliveries SET status = ?, last_error = ? WHERE delivery_id = ? AND attempts = ? AND status = 'pending'",
+          delivery.attempts >= DELIVERY_ATTEMPTS ? "failed" : "pending",
+          error,
+          delivery.delivery_id,
+          delivery.attempts,
+        ).rowsWritten;
+        if (held > 0) {
+          sql.exec(
+            "UPDATE budgets SET last_failure_at = ?, last_failure_channel = ?, last_failure_error = ? WHERE budget_id = ?",
+            at,
+            delivery.channel_id,
+            error,
+            delivery.budget_id,
+          );
+        }
+      }
+    }
+    return { sent, failed };
+  }
+
+  /** What alerts send email through and from, or null when email is not set up. */
+  protected mailer(): { sender: EmailSender; from: string } | null {
+    return this.env.EMAIL && this.env.BUDGET_EMAIL_FROM ? { sender: this.env.EMAIL, from: this.env.BUDGET_EMAIL_FROM } : null;
+  }
+
+  /** Send one alert on one channel: null when it went, else why not, in words an admin can act on. Never a URL. */
+  private async deliver(orgId: string, channel: StoredChannel, facts: DeliveryFacts, nowMs: number): Promise<string | null> {
+    const message = alertMessage(facts);
+    try {
+      if (channel.kind === "email") return await this.sendEmail(orgId, channel.people, message);
+      const key = await this.secretsKey(orgId, false);
+      const url = key && (await this.openSealed(key, channelLabel(channel.channel_id, "url"), channel.url_sealed));
+      if (!key || !url) return "This channel's address cannot be read. Remove it and add it again.";
+      let response: Response;
+      if (channel.kind === "slack") {
+        response = await fetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ text: `${message.subject}\n${message.text}` }),
+          signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
+        });
+      } else {
+        const secret = await this.openSealed(key, channelLabel(channel.channel_id, "secret"), channel.secret_sealed);
+        if (!secret) return "This channel's address cannot be read. Remove it and add it again.";
+        const body = JSON.stringify(webhookBody(facts));
+        response = await fetch(url, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "bridge-event": "budget.threshold_crossed",
+            "bridge-signature": await signatureHeader(secret, nowMs, body),
+          },
+          body,
+          signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
+        });
+      }
+      await response.body?.cancel();
+      if (response.ok) return null;
+      return `${channel.kind === "slack" ? "Slack" : "The webhook"} answered ${response.status}.`;
+    } catch (error) {
+      if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) return `No answer in ${DELIVERY_TIMEOUT_MS / 1000} s.`;
+      if (channel.kind === "email") return "The email could not be sent.";
+      return `Could not reach ${channel.kind === "slack" ? "Slack" : "the webhook"}.`;
+    }
+  }
+
+  /** Email the channel's people who are members now, one message each. */
+  private async sendEmail(orgId: string, people: string[], message: { subject: string; text: string }): Promise<string | null> {
+    const mailer = this.mailer();
+    if (!mailer) return "Email is not set up.";
+    const rows = await this.env.DB.prepare(
+      `SELECT DISTINCT COALESCE(p.verified_email, p.email) AS email FROM persons p
+       JOIN memberships m ON m.person_id = p.id
+       JOIN owners o ON o.id = m.owner_id AND o.org_id = ?1 AND o.kind = 'org' AND o.deleted_at IS NULL
+       WHERE p.id IN (SELECT value FROM json_each(?2))`,
+    )
+      .bind(orgId, JSON.stringify(people))
+      .all<{ email: string | null }>();
+    const to = [...new Set(rows.results.map((row) => row.email?.trim() ?? "").filter((email) => email !== ""))];
+    if (to.length === 0) return "No one on this channel has an email address in the organization.";
+    for (const address of to) await mailer.sender.send({ to: address, from: { email: mailer.from, name: "Bridge" }, subject: message.subject, text: message.text });
+    return null;
+  }
+
+  // --------------------------------------------------- plan decisions (#1435)
+
+  private decisionSettingsNow(): DecisionSettings {
+    return storedSettings(this.ctx.storage.kv.get<Partial<DecisionSettings>>(DECISION_SETTINGS_KEY), DEFAULT_DECISION_SETTINGS);
+  }
+
+  async decisionSettings(orgId: string): Promise<DecisionSettings | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return this.decisionSettingsNow();
+  }
+
+  /** Change some settings; a new time zone moves the next nightly run. */
+  async updateDecisionSettings(
+    orgId: string,
+    patch: Record<string, unknown>,
+    nowMs: number,
+  ): Promise<{ settings: DecisionSettings } | { field: string; reason: string } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const merged = mergeSettings(this.decisionSettingsNow(), patch);
+    if ("field" in merged) return merged;
+    this.ctx.storage.kv.put(DECISION_SETTINGS_KEY, merged.settings);
+    await this.scheduleNightly(nowMs, true);
+    return merged;
+  }
+
+  /**
+   * Set the next nightly run when there is something to judge: at the next
+   * 04:00 in the organization's time zone. `again` moves a run already set
+   * (the time zone changed); otherwise one already set stays.
+   */
+  private async scheduleNightly(nowMs: number, again: boolean): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    const anySeat = this.ctx.storage.sql.exec("SELECT 1 FROM seats WHERE ended_on IS NULL LIMIT 1").toArray().length > 0;
+    if (!anySeat) {
+      kv.delete(DECISIONS_NEXT_KEY);
+    } else if (again || kv.get<number>(DECISIONS_NEXT_KEY) === undefined) {
+      kv.put(DECISIONS_NEXT_KEY, nextLocalRun(nowMs, this.decisionSettingsNow().time_zone));
+    }
+    await this.scheduleJobs(nowMs);
+  }
+
+  /**
+   * A store with an open seat and no nightly run set schedules one: a store
+   * from before the queue (#1435), with or without budgets. On start and in
+   * the alarm.
+   */
+  private async ensureNightly(nowMs: number): Promise<void> {
+    if (this.ctx.storage.kv.get<number>(DECISIONS_NEXT_KEY) !== undefined) return;
+    if (this.ctx.storage.sql.exec("SELECT 1 FROM seats WHERE ended_on IS NULL LIMIT 1").toArray().length === 0) return;
+    await this.scheduleNightly(nowMs, false);
+  }
+
+  /**
+   * The nightly run when it is due, then the next one. The applied run, its
+   * audit row and the next run time are stored together, with nothing awaited
+   * between, so a failure after never applies the run twice or loses its row.
+   * A failed run never stops the budget job.
+   */
+  private async runNightly(orgId: string, nowMs: number): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    const due = kv.get<number>(DECISIONS_NEXT_KEY);
+    if (due === undefined || due > nowMs) return;
+    try {
+      const report = this.applyRun(nowMs, false);
+      const audit = nightlyAuditOf(orgId, due, report);
+      kv.put(`${NIGHTLY_AUDIT_PREFIX}${due}`, audit);
+    } catch {
+      console.log(JSON.stringify({ event: "decisions", code: "run_failed" }));
+    }
+    kv.delete(DECISIONS_NEXT_KEY);
+    await this.scheduleNightly(nowMs, true);
+  }
+
+  /**
+   * Write the audit rows the store wrote itself and D1 has not taken, each
+   * idempotent on its id, and drop each once D1 has it. On a failure the rest
+   * wait for the alarm, 30 seconds on, until D1 takes them all.
+   */
+  private async sendStoreAudits(nowMs: number): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    const pending = [...kv.list<StoreAudit>({ prefix: NIGHTLY_AUDIT_PREFIX }), ...kv.list<StoreAudit>({ prefix: STORE_AUDIT_PREFIX })];
+    for (const [key, audit] of pending) {
+      try {
+        await this.env.DB.prepare(
+          `INSERT OR IGNORE INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+           SELECT ?1, o.org_id, ?6, ?7, ?5, 'owner', o.id, ?2, ?3
+           FROM owners o WHERE o.org_id = ?4 AND o.kind = 'org'`,
+        )
+          .bind(audit.id, audit.detail, audit.at, audit.org_id, audit.action ?? "decision.run", audit.actor_person_id ?? null, audit.actor_device_id ?? null)
+          .run();
+      } catch {
+        console.log(JSON.stringify({ event: "org_store", code: "audit_failed" }));
+        kv.put(STORE_AUDIT_RETRY_KEY, nowMs + STORE_AUDIT_RETRY_MS);
+        return;
+      }
+      kv.delete(key);
+    }
+    kv.delete(STORE_AUDIT_RETRY_KEY);
+  }
+
+  // ---------------------------------------------------------- export (#1436)
+
+  /** How many events, or rollup rows, an export from `from` through `to` would hold, for the Worker's limits. */
+  async exportCount(
+    orgId: string,
+    query: { from: string; to: string; kinds: string[] | null; of: "events" | "rollups" },
+  ): Promise<number | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    if (query.of === "rollups") {
+      return sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM rollup_daily WHERE day >= ? AND day <= ?", query.from, query.to).one().n;
+    }
+    const kinds = query.kinds === null ? null : JSON.stringify(query.kinds);
+    return sql
+      .exec<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM events WHERE at >= ? AND at <= ? AND (? IS NULL OR kind IN (SELECT value FROM json_each(?)))",
+        `${query.from}T00:00:00.000Z`,
+        `${query.to}T23:59:59.999Z`,
+        kinds,
+        kinds,
+      )
+      .one().n;
+  }
+
+  /**
+   * One page of events recorded from `from` through `to` (days, inclusive),
+   * oldest first, after `after`. An event of a kind in `textKinds` carries its
+   * text, a long body opened from R2 a few at a time; a page stops early once
+   * its text passes `EXPORT_LIMITS.pageTextBytes`. The Worker decides who may
+   * ask and which kinds the policy shows.
+   */
+  async exportEvents(
+    orgId: string,
+    query: { from: string; to: string; kinds: string[] | null; textKinds: string[] },
+    after: EventCursor | null,
+  ): Promise<{ events: ExportedEvent[]; next: EventCursor | null } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const kinds = query.kinds === null ? null : JSON.stringify(query.kinds);
+    const withText = query.textKinds.length > 0;
+    const limit = withText ? EXPORT_LIMITS.textPage : EXPORT_LIMITS.eventPage;
+    type Row = Omit<ExportedEvent, "team_ids" | "tokens" | "cost" | "quota" | "tool" | "approval" | "pr" | "text" | "text_unavailable"> &
+      Record<"team_ids", string> &
+      Record<"tokens" | "cost" | "quota" | "tool" | "approval" | "pr" | "text_inline" | "text_ref", string | null>;
+    const rows = this.ctx.storage.sql
+      .exec<Row>(
+        `SELECT event_id, kind, at, person_id, device_id, team_ids, session_id, turn_id, origin, harness, harness_version,
+           model, serving_model, billing_mode, repo, tokens, cost, quota, tool, approval, pr, level,
+           text_inline, text_ref
+         FROM events
+         WHERE at >= ? AND at <= ? AND (? IS NULL OR kind IN (SELECT value FROM json_each(?)))
+           AND (? IS NULL OR (at, event_id) > (?, ?))
+         ORDER BY at, event_id LIMIT ?`,
+        `${query.from}T00:00:00.000Z`,
+        `${query.to}T23:59:59.999Z`,
+        kinds,
+        kinds,
+        after === null ? null : 1,
+        after?.at ?? null,
+        after?.event_id ?? null,
+        limit,
+      )
+      .toArray();
+    const encoder = new TextEncoder();
+    const events: ExportedEvent[] = [];
+    let bytes = 0;
+    let full = false;
+    for (let start = 0; start < rows.length && !full; start += EXPORT_READS_AT_ONCE) {
+      const chunk = rows.slice(start, start + EXPORT_READS_AT_ONCE);
+      const texts = await Promise.all(
+        chunk.map((row) =>
+          query.textKinds.includes(row.kind) && (row.text_inline !== null || row.text_ref !== null) ? this.textOf(orgId, row) : undefined,
+        ),
+      );
+      for (const [at, { text_inline: _inline, text_ref: _ref, team_ids, tokens, cost, quota, tool, approval, pr, ...row }] of chunk.entries()) {
+        const event: ExportedEvent = {
+          ...row,
+          team_ids: JSON.parse(team_ids) as string[],
+          tokens: parsedColumn(tokens),
+          cost: parsedColumn(cost),
+          quota: parsedColumn(quota),
+          tool: parsedColumn(tool),
+          approval: parsedColumn(approval),
+          pr: parsedColumn(pr),
+        };
+        const text = texts[at];
+        if (text !== undefined) {
+          event.text = text;
+          if (text === null) event.text_unavailable = true;
+          else bytes += encoder.encode(text).byteLength;
+        }
+        events.push(event);
+        if (bytes >= EXPORT_LIMITS.pageTextBytes) {
+          full = true;
+          break;
+        }
+      }
+    }
+    const last = events.at(-1);
+    return { events, next: (full || rows.length === limit) && last ? { at: last.at, event_id: last.event_id } : null };
+  }
+
+  /** One page of `rollup_daily` rows from `from` through `to`, by day then key, after the key `after`. */
+  async exportRollups(
+    orgId: string,
+    query: { from: string; to: string },
+    after: string[] | null,
+  ): Promise<{ rows: (string | number | null)[][]; next: string[] | null } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const limit = EXPORT_LIMITS.rollupPage;
+    const keys = ROLLUP_KEY_COLUMNS.join(", ");
+    const rows = this.ctx.storage.sql
+      .exec<Record<(typeof ROLLUP_EXPORT_COLUMNS)[number], string | number | null>>(
+        `SELECT ${ROLLUP_EXPORT_COLUMNS.join(", ")} FROM rollup_daily
+         WHERE day >= ? AND day <= ? AND (? IS NULL OR (${keys}) > (${ROLLUP_KEY_COLUMNS.map(() => "?").join(", ")}))
+         ORDER BY ${keys} LIMIT ?`,
+        query.from,
+        query.to,
+        after === null ? null : 1,
+        ...ROLLUP_KEY_COLUMNS.map((_, at) => after?.[at] ?? null),
+        limit,
+      )
+      .toArray()
+      .map((row) => ROLLUP_EXPORT_COLUMNS.map((column) => row[column] ?? null));
+    const last = rows.at(-1);
+    return { rows, next: rows.length === limit && last ? last.slice(0, ROLLUP_KEY_COLUMNS.length).map(String) : null };
+  }
+
+  // --------------------------------------------- deletion and erase (#1436)
+
+  /**
+   * Delete one person's telemetry, a few batches now and the rest from the
+   * alarm every few seconds, between ingests. `content` (their own call)
+   * removes their events with their R2 bodies and search rows, and their
+   * session summaries; the daily totals budgets and seats rest on stay under
+   * their id. `all` (an org owner's) also removes their rows in every rollup,
+   * with the team totals set to what the others left; seats and decisions
+   * keep their amounts and history under one tombstone id, budgets on the
+   * person are archived under it with their alert payloads cleared, the
+   * person leaves every email channel and the last decisions run forgets
+   * them. The audit row is queued with the last batch, so a deletion is never
+   * done without one. A second call finds nothing.
+   */
+  async deletePersonTelemetry(
+    orgId: string,
+    personId: string,
+    scope: DeletionScope,
+    actor: Actor,
+    bySelf: boolean,
+    nowMs: number,
+  ): Promise<PersonDeletion | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return this.serial(async () => {
+      const kv = this.ctx.storage.kv;
+      const key = `${PERSON_DELETE_PREFIX}${personId}`;
+      const under = kv.get<PersonDeleteJob>(key);
+      // An owner's full deletion is already draining: never hand a member its scope, counts or tombstone.
+      if (under !== undefined && scope === "content" && under.scope === "all") {
+        await this.sendStoreAudits(nowMs);
+        await this.scheduleJobs(nowMs);
+        return { events: 0, bodies: 0, rollup_rows: 0, tombstone: null, scope: "content", pending: true };
+      }
+      if (under === undefined || (scope === "all" && under.scope === "content")) {
+        this.ctx.storage.transactionSync(() => {
+          // Upgrading a pending self-delete audits what the person already removed under their own actor.
+          if (under !== undefined) {
+            kv.put(`${STORE_AUDIT_PREFIX}${under.audit_id}`, personDeletionAuditOf(orgId, under, nowMs));
+          }
+          const job: PersonDeleteJob = {
+            person_id: personId,
+            scope,
+            by_self: bySelf,
+            actor,
+            audit_id: `aud_${toHex(crypto.getRandomValues(new Uint8Array(16)))}`,
+            tombstone: null,
+            events: 0,
+            bodies: 0,
+            rollup_rows: 0,
+            next_at: nowMs,
+          };
+          if (scope === "all") {
+            const tombstoned = this.tombstonePerson(personId, nowMs);
+            job.rollup_rows += tombstoned.rollup_rows;
+            job.tombstone = tombstoned.tombstone;
+          }
+          kv.put(key, job);
+        });
+      }
+      const deletion = await this.continuePersonDeletion(orgId, key, nowMs);
+      await this.sendStoreAudits(nowMs);
+      await this.scheduleJobs(nowMs);
+      return deletion;
+    });
+  }
+
+  /**
+   * An owner's deletion's first step, in its caller's transaction: the
+   * person's rows in every rollup, and their name on every record that stays
+   * moved to a new tombstone id. Returns the rows removed and the tombstone,
+   * null when no record named them.
+   */
+  private tombstonePerson(personId: string, nowMs: number): { rollup_rows: number; tombstone: string | null } {
+    const sql = this.ctx.storage.sql;
+    const kv = this.ctx.storage.kv;
+    const tombstone = `deleted_${toHex(crypto.getRandomValues(new Uint8Array(8)))}`;
+    const at = iso(nowMs);
+    const removed = deletePersonRows(sql, personId);
+    let renamed = sql.exec("UPDATE seats SET person_id = ?, updated_at = ? WHERE person_id = ?", tombstone, at, personId).rowsWritten;
+    renamed += sql.exec("UPDATE decisions SET person_id = ?, updated_at = ? WHERE person_id = ?", tombstone, at, personId).rowsWritten;
+    const theirs = JSON.stringify(
+      sql
+        .exec<{ budget_id: string }>("SELECT budget_id FROM budgets WHERE target_kind = 'person' AND target_id = ?", personId)
+        .toArray()
+        .map((row) => row.budget_id),
+    );
+    renamed += sql.exec(
+      "UPDATE budgets SET target_id = ?, archived_at = COALESCE(archived_at, ?), updated_at = ? WHERE budget_id IN (SELECT value FROM json_each(?))",
+      tombstone,
+      at,
+      at,
+      theirs,
+    ).rowsWritten;
+    sql.exec(
+      `UPDATE budget_deliveries SET payload = '{}', status = CASE WHEN status = 'pending' THEN 'dropped' ELSE status END
+       WHERE budget_id IN (SELECT value FROM json_each(?))`,
+      theirs,
+    );
+    for (const row of sql.exec<{ budget_id: string; channels: string }>("SELECT budget_id, channels FROM budgets").toArray()) {
+      const channels = JSON.parse(row.channels) as StoredChannel[];
+      if (!channels.some((channel) => channel.kind === "email" && channel.people.includes(personId))) continue;
+      const kept: StoredChannel[] = [];
+      const removedIds: string[] = [];
+      for (const channel of channels) {
+        if (channel.kind !== "email") {
+          kept.push(channel);
+          continue;
+        }
+        const people = channel.people.filter((id) => id !== personId);
+        if (people.length > 0) kept.push({ ...channel, people });
+        else removedIds.push(channel.channel_id);
+      }
+      sql.exec("UPDATE budgets SET channels = ?, updated_at = ? WHERE budget_id = ?", JSON.stringify(kept), at, row.budget_id);
+      if (removedIds.length > 0) {
+        const dropped = JSON.stringify(removedIds);
+        sql.exec(
+          "UPDATE budget_deliveries SET status = 'dropped' WHERE budget_id = ? AND status = 'pending' AND channel_id IN (SELECT value FROM json_each(?))",
+          row.budget_id,
+          dropped,
+        );
+        sql.exec(
+          `UPDATE budgets SET last_failure_at = NULL, last_failure_channel = NULL, last_failure_error = NULL
+           WHERE budget_id = ? AND last_failure_channel IN (SELECT value FROM json_each(?))`,
+          row.budget_id,
+          dropped,
+        );
+      }
+    }
+    const lastRun = kv.get<RunReport>(DECISIONS_LAST_RUN_KEY);
+    if (lastRun && [...lastRun.proposed, ...lastRun.skipped].some((item) => item.person_id === personId)) {
+      renamed += 1;
+      kv.put(DECISIONS_LAST_RUN_KEY, {
+        ...lastRun,
+        proposed: lastRun.proposed.map((item) => (item.person_id === personId ? { ...item, person_id: tombstone } : item)),
+        skipped: lastRun.skipped.map((item) => (item.person_id === personId ? { ...item, person_id: tombstone } : item)),
+      } satisfies RunReport);
+    }
+    return { rollup_rows: removed, tombstone: renamed > 0 ? tombstone : null };
+  }
+
+  /**
+   * Up to `PERSON_DELETE.batchesPerCall` batches of a deletion under way. Its
+   * bodies go before their rows, so a refused R2 delete leaves the rows for
+   * the retry. The last batch removes the rows an ingest wrote since, queues
+   * the audit row and ends the job, in one transaction. Run in `serial`.
+   */
+  private async continuePersonDeletion(orgId: string, key: string, nowMs: number): Promise<PersonDeletion> {
+    const kv = this.ctx.storage.kv;
+    const sql = this.ctx.storage.sql;
+    let job = kv.get<PersonDeleteJob>(key);
+    if (job === undefined) throw new Error("no deletion under way");
+    const answer = (of: PersonDeleteJob, pending: boolean): PersonDeletion => ({
+      events: of.events,
+      bodies: of.bodies,
+      rollup_rows: of.rollup_rows,
+      tombstone: of.tombstone,
+      scope: of.scope,
+      pending,
+    });
+    const mapped = kv.get<number>(FTS_IDS_DONE) !== undefined;
+    for (let batch = 0; batch < PERSON_DELETE.batchesPerCall; batch += 1) {
+      const rows = sql
+        .exec<{ event_id: string; text_ref: string | null }>("SELECT event_id, text_ref FROM events WHERE person_id = ? LIMIT ?", job.person_id, RETENTION.batch)
+        .toArray();
+      const refs = rows.flatMap((row) => (row.text_ref === null ? [] : [row.text_ref]));
+      if (refs.length > 0) {
+        try {
+          await this.env.TELEMETRY_CONTENT.delete(refs);
+        } catch {
+          console.log(JSON.stringify({ event: "person_delete", code: "bodies_failed" }));
+          const held: PersonDeleteJob = { ...job, next_at: nowMs + RETENTION_RETRY_MS };
+          kv.put(key, held);
+          return answer(held, true);
+        }
+      }
+      const before: PersonDeleteJob = job;
+      const last = rows.length < RETENTION.batch;
+      job = this.ctx.storage.transactionSync((): PersonDeleteJob => {
+        const next: PersonDeleteJob = {
+          ...before,
+          events: before.events + deleteEvents(sql, rows.map((row) => row.event_id), mapped),
+          bodies: before.bodies + refs.length,
+          next_at: nowMs + PERSON_DELETE.againMs,
+        };
+        if (!last) {
+          kv.put(key, next);
+          return next;
+        }
+        if (next.scope === "all") next.rollup_rows += deletePersonRows(sql, next.person_id);
+        else for (const table of CONTENT_TABLES) next.rollup_rows += sql.exec(`DELETE FROM ${table} WHERE person_id = ?`, next.person_id).rowsWritten;
+        kv.put(`${STORE_AUDIT_PREFIX}${next.audit_id}`, personDeletionAuditOf(orgId, next, nowMs));
+        kv.delete(key);
+        return next;
+      });
+      if (last) return answer(job, false);
+    }
+    return answer(job, true);
+  }
+
+  /** Deletions the alarm goes on with: every one whose time has come. Run in `serial`. */
+  private async runPersonDeletions(orgId: string, nowMs: number): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    // Read whole first: a finished job deletes its own key.
+    for (const [key, job] of Array.from(kv.list<PersonDeleteJob>({ prefix: PERSON_DELETE_PREFIX }))) {
+      if (job.next_at > nowMs) continue;
+      try {
+        await this.continuePersonDeletion(orgId, key, nowMs);
+      } catch {
+        console.log(JSON.stringify({ event: "person_delete", code: "run_failed" }));
+        const current = kv.get<PersonDeleteJob>(key);
+        if (current !== undefined) kv.put(key, { ...current, next_at: nowMs + RETENTION_RETRY_MS });
+      }
+    }
+  }
+
+  /**
+   * Erase all of the organization's telemetry: its content key first, so every
+   * body sealed under it is unreadable wherever a copy is, then every
+   * telemetry table and the last decisions run, then its R2 bodies, a few
+   * pages now and the rest from the alarm. Seats, budgets, decisions, their
+   * settings and the secrets key stay. The next long text makes a new key.
+   * The audit row is queued in the same step as the erase.
+   */
+  async eraseTelemetry(orgId: string, actor: Actor, nowMs: number): Promise<{ events: number; bodies: number } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return this.serial(() => this.eraseNow(orgId, { actor }, nowMs));
+  }
+
+  /** The erase, for its route and for the retention run of a deleted organization. Run in `serial`. */
+  private async eraseNow(orgId: string, cause: EraseCause, nowMs: number): Promise<{ events: number; bodies: number }> {
+    const sql = this.ctx.storage.sql;
+    const kv = this.ctx.storage.kv;
+    const events = this.ctx.storage.transactionSync(() => {
+      kv.delete(DATA_KEY);
+      const count = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM events").one().n;
+      for (const table of TELEMETRY_TABLES) sql.exec(`DELETE FROM ${table}`);
+      const running = kv.get<RetentionRun>(RETENTION_RUN_KEY);
+      if (running && running.events > 0) {
+        kv.put(`${STORE_AUDIT_PREFIX}retention_${running.due}`, retentionAuditOf(orgId, running, nowMs));
+      }
+      kv.delete(RETENTION_RUN_KEY);
+      kv.delete(RETENTION_NEXT_KEY);
+      kv.delete(DECISIONS_LAST_RUN_KEY);
+      kv.delete(PROMPTS_BACKFILL_AFTER);
+      kv.put(PROMPTS_INDEXED, 1);
+      kv.delete(FTS_IDS_AFTER);
+      kv.put(FTS_IDS_DONE, 1);
+      // A deletion under way is done: nothing of the person is left.
+      for (const [key, job] of Array.from(kv.list<PersonDeleteJob>({ prefix: PERSON_DELETE_PREFIX }))) {
+        kv.put(`${STORE_AUDIT_PREFIX}${job.audit_id}`, personDeletionAuditOf(orgId, job, nowMs));
+        kv.delete(key);
+      }
+      kv.put(CONTENT_SWEEP_KEY, { next_at: nowMs } satisfies ContentSweep);
+      const id = `aud_${toHex(crypto.getRandomValues(new Uint8Array(16)))}`;
+      kv.put(`${STORE_AUDIT_PREFIX}${id}`, {
+        id,
+        org_id: orgId,
+        action: "telemetry.erased",
+        detail: JSON.stringify("actor" in cause ? { events: count } : { events: count, organization_deleted: true }),
+        at: iso(nowMs),
+        ...("actor" in cause ? { actor_person_id: cause.actor.personId, actor_device_id: cause.actor.deviceId } : {}),
+      } satisfies StoreAudit);
+      return count;
+    });
+    this.dataKey = null;
+    const bodies = await this.sweepContent(orgId, nowMs);
+    await this.sendStoreAudits(nowMs);
+    await this.scheduleJobs(nowMs);
+    return { events, bodies };
+  }
+
+  /**
+   * Delete up to a few list pages of the organization's R2 bodies that no live
+   * event refers to, going on after the last key swept; the rest wait for the
+   * alarm. Run in `serial`: an ingest writes a body before its row. Returns
+   * the objects deleted.
+   */
+  private async sweepContent(orgId: string, nowMs: number): Promise<number> {
+    const kv = this.ctx.storage.kv;
+    const sql = this.ctx.storage.sql;
+    let deleted = 0;
+    for (let page = 0; page < SWEEP_PAGES; page += 1) {
+      const sweep = kv.get<ContentSweep>(CONTENT_SWEEP_KEY);
+      if (sweep === undefined) return deleted;
+      try {
+        const listed = await this.env.TELEMETRY_CONTENT.list({
+          prefix: `org/${orgId}/`,
+          limit: 1000,
+          ...(sweep.after === undefined ? {} : { startAfter: sweep.after }),
+        });
+        const keys = listed.objects.map((object) => object.key);
+        const live = new Set(
+          sql
+            .exec<{ text_ref: string }>("SELECT text_ref FROM events WHERE text_ref IN (SELECT value FROM json_each(?))", JSON.stringify(keys))
+            .toArray()
+            .map((row) => row.text_ref),
+        );
+        const gone = keys.filter((key) => !live.has(key));
+        if (gone.length > 0) await this.env.TELEMETRY_CONTENT.delete(gone);
+        deleted += gone.length;
+        const lastKey = keys.at(-1);
+        if (listed.truncated && lastKey !== undefined) kv.put(CONTENT_SWEEP_KEY, { after: lastKey, next_at: nowMs + RETENTION_AGAIN_MS } satisfies ContentSweep);
+        else kv.delete(CONTENT_SWEEP_KEY);
+      } catch {
+        console.log(JSON.stringify({ event: "erase", code: "bodies_failed" }));
+        kv.put(CONTENT_SWEEP_KEY, { ...sweep, next_at: nowMs + RETENTION_RETRY_MS } satisfies ContentSweep);
+        return deleted;
+      }
+    }
+    return deleted;
+  }
+
+  /**
+   * Map up to `FTS_IDS.steps` pages of search rows written before
+   * `events_fts_ids` to their events, so a deletion finds them by id. Marks
+   * the store done when none is left; a store made since is done at once.
+   */
+  private mapFtsRows(): void {
+    const kv = this.ctx.storage.kv;
+    const sql = this.ctx.storage.sql;
+    if (kv.get<number>(FTS_IDS_DONE) !== undefined) return;
+    for (let step = 0; step < FTS_IDS.steps; step += 1) {
+      this.ctx.storage.transactionSync(() => {
+        const after = kv.get<number>(FTS_IDS_AFTER) ?? 0;
+        const rows = sql
+          .exec<{ rowid: number; event_id: string }>("SELECT rowid, event_id FROM events_fts WHERE rowid > ? ORDER BY rowid LIMIT ?", after, FTS_IDS.perStep)
+          .toArray();
+        for (const row of rows) sql.exec("INSERT OR IGNORE INTO events_fts_ids (event_id, fts_rowid) VALUES (?, ?)", row.event_id, row.rowid);
+        const last = rows.at(-1);
+        if (rows.length < FTS_IDS.perStep || last === undefined) {
+          kv.put(FTS_IDS_DONE, 1);
+          kv.delete(FTS_IDS_AFTER);
+        } else kv.put(FTS_IDS_AFTER, last.rowid);
+      });
+      if (kv.get<number>(FTS_IDS_DONE) !== undefined) return;
+    }
+  }
+
+  // ------------------------------------------------------ retention (#1436)
+
+  /**
+   * The organization's retention window from D1; `deleted` when the
+   * organization is; null when it cannot be read or has no row.
+   */
+  private async retentionDays(orgId: string): Promise<number | "deleted" | null> {
+    try {
+      const row = await this.env.DB.prepare("SELECT policy, deleted_at FROM organizations WHERE id = ?1")
+        .bind(orgId)
+        .first<{ policy: string; deleted_at: string | null }>();
+      if (!row) return null;
+      return row.deleted_at === null ? publicPolicy(parsePolicy(row.policy)).telemetry_retention_days : "deleted";
+    } catch {
+      return null;
+    }
+  }
+
+  /** Whether the store holds any telemetry rows or content key that retention or org-deletion erase covers. */
+  private hasTelemetryData(): boolean {
+    if (this.ctx.storage.kv.get<WrappedKey>(DATA_KEY) !== undefined) return true;
+    const sql = this.ctx.storage.sql;
+    for (const table of [
+      "events",
+      "rollup_daily",
+      "rollup_account_daily",
+      "rollup_quota_daily",
+      "rollup_tool_daily",
+      "sessions",
+      "quota_latest",
+      "quota_account_latest",
+    ] as const) {
+      if (sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length > 0) return true;
+    }
+    return false;
+  }
+
+  /**
+   * A store holding telemetry and no retention run sets one, at the next 03:00
+   * UTC: a store from before #1436 when it starts or the hourly cron wakes
+   * it, a new one with its first events.
+   */
+  private async ensureRetention(nowMs: number): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    if (kv.get<number>(RETENTION_NEXT_KEY) !== undefined) return;
+    if (!this.hasTelemetryData()) return;
+    kv.put(RETENTION_NEXT_KEY, nextRetentionAt(nowMs));
+    await this.scheduleJobs(nowMs);
+  }
+
+  /**
+   * The hourly cron's call: a store that holds an organization sets the jobs
+   * it is missing and its alarm. A store never used writes nothing.
+   */
+  async wake(orgId: string, nowMs: number): Promise<void | OtherOrganization> {
+    const owner = this.ctx.storage.kv.get<string>(ORG_KEY);
+    if (owner === undefined) return;
+    if (owner !== orgId) return otherOrganization;
+    this.mapFtsRows();
+    await this.ensureNightly(nowMs);
+    await this.ensureRetention(nowMs);
+    await this.scheduleJobs(nowMs);
+  }
+
+  /**
+   * The daily retention run when it is due, for `alarm()` and for tests with a
+   * fake clock, between ingests. It deletes events older than the
+   * organization's window in batches, with their R2 bodies and their search
+   * rows; rollups, session summaries, seats, budgets and decisions stay. A
+   * body is deleted before its row, so a failed R2 delete leaves the row for
+   * the retry. A run with more left goes on within a minute; a finished one
+   * queues its audit row, in the same step as its last batch, and sets the
+   * next 03:00. A deleted organization's run erases its telemetry. Until
+   * `TELEMETRY_RETENTION` is `on`, a due run deletes nothing and waits a day.
+   */
+  async runRetention(orgId: string, nowMs: number): Promise<{ events: number; bodies: number; done: boolean } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return this.serial(() => this.retentionNow(orgId, nowMs));
+  }
+
+  private async retentionNow(orgId: string, nowMs: number): Promise<{ events: number; bodies: number; done: boolean }> {
+    const kv = this.ctx.storage.kv;
+    const sql = this.ctx.storage.sql;
+    const due = kv.get<number>(RETENTION_NEXT_KEY);
+    if (due === undefined || due > nowMs) return { events: 0, bodies: 0, done: true };
+    if (this.env.TELEMETRY_RETENTION !== "on") {
+      this.ctx.storage.transactionSync(() => {
+        const running = kv.get<RetentionRun>(RETENTION_RUN_KEY);
+        if (running && running.events > 0) {
+          kv.put(`${STORE_AUDIT_PREFIX}retention_${running.due}`, retentionAuditOf(orgId, running, nowMs));
+        }
+        kv.delete(RETENTION_RUN_KEY);
+        kv.put(RETENTION_NEXT_KEY, nextRetentionAt(nowMs));
+      });
+      await this.scheduleJobs(nowMs);
+      return { events: 0, bodies: 0, done: true };
+    }
+    let begun = kv.get<RetentionRun>(RETENTION_RUN_KEY);
+    const days = await this.retentionDays(orgId);
+    if (days === "deleted") {
+      const erased = await this.eraseNow(orgId, { organization_deleted: true }, nowMs);
+      return { ...erased, done: true };
+    }
+    if (days === null) {
+      console.log(JSON.stringify({ event: "retention", code: "policy_unavailable" }));
+      kv.put(RETENTION_NEXT_KEY, begun ? nowMs + RETENTION_RETRY_MS : nextRetentionAt(nowMs));
+      await this.scheduleJobs(nowMs);
+      return { events: 0, bodies: 0, done: begun === undefined };
+    }
+    if (begun === undefined) {
+      begun = { due, retention_days: days, cutoff: retentionCutoff(nowMs, days), events: 0, bodies: 0 };
+      kv.put(RETENTION_RUN_KEY, begun);
+    } else if (days !== begun.retention_days) {
+      begun = { ...begun, retention_days: days, cutoff: retentionCutoff(begun.due, days) };
+      kv.put(RETENTION_RUN_KEY, begun);
+    }
+    const first: RetentionRun = begun;
+    const mapped = kv.get<number>(FTS_IDS_DONE) !== undefined;
+    let run: RetentionRun = first;
+    let done = false;
+    for (let batch = 0; batch < RETENTION.batchesPerRun && !done; batch += 1) {
+      const rows: { event_id: string; text_ref: string | null }[] = sql
+        .exec<{ event_id: string; text_ref: string | null }>("SELECT event_id, text_ref FROM events WHERE at < ? ORDER BY at LIMIT ?", run.cutoff, RETENTION.batch)
+        .toArray();
+      const refs = rows.flatMap((row) => (row.text_ref === null ? [] : [row.text_ref]));
+      if (refs.length > 0) {
+        try {
+          await this.env.TELEMETRY_CONTENT.delete(refs);
+        } catch {
+          console.log(JSON.stringify({ event: "retention", code: "bodies_failed" }));
+          kv.put(RETENTION_NEXT_KEY, nowMs + RETENTION_RETRY_MS);
+          await this.scheduleJobs(nowMs);
+          return { events: run.events - first.events, bodies: run.bodies - first.bodies, done: false };
+        }
+      }
+      const before: RetentionRun = run;
+      const last = rows.length < RETENTION.batch;
+      run = this.ctx.storage.transactionSync((): RetentionRun => {
+        const next: RetentionRun = {
+          ...before,
+          events: before.events + deleteEvents(sql, rows.map((row) => row.event_id), mapped),
+          bodies: before.bodies + refs.length,
+        };
+        if (last) {
+          if (next.events > 0) kv.put(`${STORE_AUDIT_PREFIX}retention_${next.due}`, retentionAuditOf(orgId, next, nowMs));
+          kv.delete(RETENTION_RUN_KEY);
+          kv.put(RETENTION_NEXT_KEY, nextRetentionAt(nowMs));
+        } else {
+          kv.put(RETENTION_RUN_KEY, next);
+          kv.put(RETENTION_NEXT_KEY, nowMs + RETENTION_AGAIN_MS);
+        }
+        return next;
+      });
+      done = last;
+    }
+    await this.scheduleJobs(nowMs);
+    return { events: run.events - first.events, bodies: run.bodies - first.bodies, done };
+  }
+
+  /** The rules over every open seat; `dryRun` writes nothing. An applied run is kept as the last run. */
+  async runDecisions(orgId: string, nowMs: number, dryRun: boolean): Promise<RunReport | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const report = this.applyRun(nowMs, dryRun);
+    if (!dryRun) await this.scheduleNightly(nowMs, false);
+    return report;
+  }
+
+  private applyRun(nowMs: number, dryRun: boolean): RunReport {
+    const sql = this.ctx.storage.sql;
+    const today = dayOfMs(nowMs);
+    const at = iso(nowMs);
+    const settings = this.decisionSettingsNow();
+    const seats = sql.exec<Seat>(`SELECT ${SEAT_COLUMNS} FROM seats WHERE ended_on IS NULL ORDER BY person_id, harness`).toArray();
+    const seen = this.lastSeenMap(seats);
+    const harnessLast = harnessLastDays(sql);
+    const skipped: SkippedSeat[] = [];
+    const skippedCounts: Record<SkipReason, number> = { not_seen: 0, stalled: 0, cooldown: 0 };
+    const proposals: Omit<ProposedItem, "action">[] = [];
+    const evidence = new Map<string, Record<string, unknown>>();
+    for (const seat of seats) {
+      const key = `${seat.person_id}\u0000${seat.harness}`;
+      const facts = factsFor(sql, seat, today, seen.has(key), harnessLast.get(seat.harness) ?? null);
+      const verdict = judgeSeat(seat, facts, settings, today);
+      if (verdict === null) continue;
+      if ("skip" in verdict) {
+        skippedCounts[verdict.skip] += 1;
+        if (skipped.length < SKIPPED_LISTED) skipped.push({ seat_id: seat.seat_id, person_id: seat.person_id, harness: seat.harness, reason: verdict.skip });
+        continue;
+      }
+      proposals.push({
+        kind: verdict.kind,
+        seat_id: seat.seat_id,
+        person_id: seat.person_id,
+        harness: seat.harness,
+        plan: verdict.plan,
+        monthly_microusd: verdict.plan ? latestPrice(sql, seat.harness, verdict.plan) : null,
+        reason_text: verdict.reason_text,
+      });
+      evidence.set(`${verdict.kind}\u0000${seat.seat_id}`, verdict.evidence);
+    }
+    const orgBudget = sql
+      .exec<{ month_microusd: number }>("SELECT month_microusd FROM budgets WHERE target_kind = 'org' AND archived_at IS NULL LIMIT 1")
+      .toArray()[0];
+    const seatsMonthly = seats.reduce((sum, seat) => sum + seat.monthly_microusd, 0);
+    const warning = budgetWarningOf(seatsMonthly, orgBudget?.month_microusd ?? null, settings);
+    if (warning) {
+      proposals.push({ kind: "budget_warning", seat_id: null, person_id: null, harness: null, plan: null, monthly_microusd: null, reason_text: warning.reason_text });
+      evidence.set("budget_warning\u0000", warning.evidence);
+    }
+    const open = sql
+      .exec<DecisionRow>(`SELECT ${DECISION_COLUMNS} FROM decisions WHERE source = 'rule' AND status IN ('pending', 'held')`)
+      .toArray();
+    const openByKey = new Map(open.map((row) => [`${row.kind}\u0000${row.seat_id ?? ""}`, row]));
+    const proposed: ProposedItem[] = proposals.map((item) => ({ ...item, action: openByKey.has(`${item.kind}\u0000${item.seat_id ?? ""}`) ? "update" : "create" }));
+    const kept = new Set(proposals.map((item) => `${item.kind}\u0000${item.seat_id ?? ""}`));
+    const expiring = open.filter((row) => row.status === "pending" && !kept.has(`${row.kind}\u0000${row.seat_id ?? ""}`));
+    const report: RunReport = {
+      at,
+      today,
+      dry_run: dryRun,
+      seats: seats.length,
+      proposed,
+      created: proposed.filter((item) => item.action === "create").length,
+      updated: proposed.filter((item) => item.action === "update").length,
+      expired: expiring.length,
+      skipped_counts: skippedCounts,
+      skipped,
+    };
+    if (dryRun) return report;
+    this.ctx.storage.transactionSync(() => {
+      for (const item of proposed) {
+        const key = `${item.kind}\u0000${item.seat_id ?? ""}`;
+        const facts = JSON.stringify(evidence.get(key) ?? {});
+        const existing = openByKey.get(key);
+        if (existing) {
+          sql.exec(
+            "UPDATE decisions SET evidence = ?, reason_text = ?, plan = ?, monthly_microusd = ?, updated_at = ? WHERE decision_id = ?",
+            facts,
+            item.reason_text,
+            item.plan,
+            item.monthly_microusd,
+            at,
+            existing.decision_id,
+          );
+          continue;
+        }
+        sql.exec(
+          `INSERT INTO decisions (${DECISION_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 'rule', ?, NULL, ?, ?, ?, NULL, NULL, NULL)`,
+          newDecisionId(),
+          item.seat_id,
+          item.person_id,
+          item.harness,
+          item.kind,
+          facts,
+          item.reason_text,
+          item.plan,
+          item.monthly_microusd,
+          at,
+          at,
+        );
+      }
+      for (const row of expiring) sql.exec("UPDATE decisions SET status = 'expired', updated_at = ? WHERE decision_id = ?", at, row.decision_id);
+    });
+    this.ctx.storage.kv.put(DECISIONS_LAST_RUN_KEY, report);
+    return report;
+  }
+
+  private viewOf(row: DecisionRow): DecisionView {
+    return { ...recordOfDecision(row), seat: row.seat_id ? this.storedSeat(row.seat_id) : null };
+  }
+
+  /** The open queue (pending and held, oldest first) or the latest 200 decided, with the last applied run. */
+  async decisionList(orgId: string, status: "open" | "history"): Promise<{ decisions: DecisionView[]; last_run: RunReport | null } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const rows = this.ctx.storage.sql
+      .exec<DecisionRow>(
+        status === "open"
+          ? `SELECT ${DECISION_COLUMNS} FROM decisions WHERE status IN ('pending', 'held') ORDER BY created_at ASC, decision_id ASC`
+          : `SELECT ${DECISION_COLUMNS} FROM decisions WHERE status NOT IN ('pending', 'held') ORDER BY updated_at DESC, decision_id DESC LIMIT 200`,
+      )
+      .toArray();
+    return { decisions: rows.map((row) => this.viewOf(row)), last_run: this.ctx.storage.kv.get<RunReport>(DECISIONS_LAST_RUN_KEY) ?? null };
+  }
+
+  async decision(orgId: string, decisionId: string): Promise<DecisionView | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const row = decisionRow(this.ctx.storage.sql, decisionId);
+    return row ? this.viewOf(row) : null;
+  }
+
+  /**
+   * Approve an open decision and write what it asks for, in one transaction:
+   * a failure anywhere leaves the ledger and the decision as they were.
+   */
+  async approveDecision(
+    orgId: string,
+    decisionId: string,
+    approval: DecisionApproval,
+    decidedBy: string,
+    comment: string | null,
+    nowMs: number,
+  ): Promise<{ decision: DecisionView; ended: Seat | null; seat: Seat | null } | DecisionRefusal | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const at = iso(nowMs);
+    const result = this.ctx.storage.transactionSync((): { ended: Seat | null; seat: Seat | null } | DecisionRefusal => {
+      const row = decisionRow(sql, decisionId);
+      if (!row) return "not_found";
+      if (row.status !== "pending" && row.status !== "held") return "decision_closed";
+      if (approval.kind !== approvalKindOf(row.kind)) throw new Error(`a ${row.kind} decision is not approved by ${approval.kind}`);
+      if (approval.kind === "open" && (approval.seat.person_id !== row.person_id || approval.seat.harness !== row.harness)) {
+        throw new Error("a new seat must be for the person and harness requested");
+      }
+      let ended: Seat | null = null;
+      let opened: Seat | null = null;
+      if (approval.kind === "change" || approval.kind === "end") {
+        const seat = row.seat_id ? this.storedSeat(row.seat_id) : null;
+        if (!seat || seat.ended_on !== null) return "seat_ended";
+        if (approval.on < seat.started_on) return "before_start";
+        sql.exec("UPDATE seats SET ended_on = ?, updated_at = ? WHERE seat_id = ?", approval.on, at, seat.seat_id);
+        ended = { ...seat, ended_on: approval.on, updated_at: at };
+        if (approval.kind === "change") {
+          opened = this.insertSeat({ person_id: seat.person_id, harness: seat.harness, started_on: approval.on, ...approval.change }, at);
+        }
+      } else if (approval.kind === "open") {
+        if (this.openSeatKeys().has(`${approval.seat.person_id}\u0000${approval.seat.harness}`)) return "seat_open";
+        opened = this.insertSeat(approval.seat, at);
+      }
+      sql.exec(
+        // A new seat's decision names the seat it opened, so History shows it.
+        `UPDATE decisions SET status = 'approved', decided_by = ?, decided_at = ?, comment = ?, updated_at = ?,
+           plan = COALESCE(?, plan), plan_label = COALESCE(?, plan_label), monthly_microusd = COALESCE(?, monthly_microusd),
+           seat_id = COALESCE(seat_id, ?)
+         WHERE decision_id = ?`,
+        decidedBy,
+        at,
+        comment,
+        at,
+        opened?.plan ?? null,
+        opened?.plan_label ?? null,
+        opened?.monthly_microusd ?? null,
+        opened?.seat_id ?? null,
+        decisionId,
+      );
+      return { ended, seat: opened };
+    });
+    if (typeof result === "string") return result;
+    if (result.seat) await this.scheduleNightly(nowMs, false);
+    const row = decisionRow(sql, decisionId);
+    if (!row) return "not_found";
+    return { decision: this.viewOf(row), ...result };
+  }
+
+  /** Hold (`pending` only) or dismiss (`pending` or `held`) a decision. */
+  async closeDecision(
+    orgId: string,
+    decisionId: string,
+    to: "held" | "dismissed",
+    decidedBy: string,
+    comment: string | null,
+    nowMs: number,
+  ): Promise<DecisionView | DecisionRefusal | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const at = iso(nowMs);
+    const done = this.ctx.storage.transactionSync((): DecisionRefusal | null => {
+      const row = decisionRow(sql, decisionId);
+      if (!row) return "not_found";
+      if (to === "held" ? row.status !== "pending" : row.status !== "pending" && row.status !== "held") return "decision_closed";
+      if (to === "held") sql.exec("UPDATE decisions SET status = 'held', updated_at = ? WHERE decision_id = ?", at, decisionId);
+      else {
+        sql.exec(
+          "UPDATE decisions SET status = 'dismissed', decided_by = ?, decided_at = ?, comment = ?, updated_at = ? WHERE decision_id = ?",
+          decidedBy,
+          at,
+          comment,
+          at,
+          decisionId,
+        );
+      }
+      return null;
+    });
+    if (done !== null) return done;
+    const row = decisionRow(sql, decisionId);
+    return row ? this.viewOf(row) : "not_found";
+  }
+
+  /**
+   * A member's request: a new seat, a change of plan or a cancel of one of
+   * their seats, with their reason. One open request per person and harness.
+   */
+  async requestDecision(
+    orgId: string,
+    input: { person_id: string; kind: RequestKind; harness: string | null; seat_id: string | null; plan: string | null; plan_label: string | null; reason: string },
+    nowMs: number,
+  ): Promise<DecisionView | DecisionRefusal | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const at = iso(nowMs);
+    const made = this.ctx.storage.transactionSync((): string | DecisionRefusal => {
+      let harness = input.harness;
+      let seatId: string | null = null;
+      if (input.kind === "new_seat") {
+        if (harness === null) return "not_found";
+        if (this.openSeatKeys().has(`${input.person_id}\u0000${harness}`)) return "seat_open";
+      } else {
+        const seat = input.seat_id ? this.storedSeat(input.seat_id) : null;
+        if (!seat || seat.person_id !== input.person_id || seat.ended_on !== null) return "not_found";
+        harness = seat.harness;
+        seatId = seat.seat_id;
+      }
+      const pending = sql
+        .exec("SELECT 1 FROM decisions WHERE source = 'request' AND status IN ('pending', 'held') AND person_id = ? AND harness = ?", input.person_id, harness)
+        .toArray();
+      if (pending.length > 0) return "decision_pending";
+      const decisionId = newDecisionId();
+      sql.exec(
+        `INSERT INTO decisions (${DECISION_COLUMNS}) VALUES (?, ?, ?, ?, ?, '{}', ?, 'pending', 'request', ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
+        decisionId,
+        seatId,
+        input.person_id,
+        harness,
+        input.kind,
+        input.reason,
+        input.kind === "cancel" ? null : input.plan,
+        input.kind === "cancel" ? null : input.plan_label,
+        input.kind === "cancel" || input.plan === null || input.plan === OTHER_PLAN ? null : latestPrice(sql, harness, input.plan),
+        at,
+        at,
+      );
+      return decisionId;
+    });
+    if (made === "not_found" || made === "seat_open" || made === "decision_pending") return made;
+    const row = decisionRow(sql, made);
+    return row ? this.viewOf(row) : "not_found";
+  }
+
+  /** A member takes back their own open request; anyone else's is not found. */
+  async withdrawDecision(orgId: string, decisionId: string, personId: string, nowMs: number): Promise<DecisionView | DecisionRefusal | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const at = iso(nowMs);
+    const done = this.ctx.storage.transactionSync((): DecisionRefusal | null => {
+      const row = decisionRow(sql, decisionId);
+      if (!row || row.source !== "request" || row.person_id !== personId) return "not_found";
+      if (row.status !== "pending" && row.status !== "held") return "decision_closed";
+      sql.exec("UPDATE decisions SET status = 'withdrawn', updated_at = ? WHERE decision_id = ?", at, decisionId);
+      return null;
+    });
+    if (done !== null) return done;
+    const row = decisionRow(sql, decisionId);
+    return row ? this.viewOf(row) : "not_found";
+  }
+
+  /** The latest monthly price on a plan, from the newest seat on it; null when no seat has one. */
+  async planPrice(orgId: string, harness: string, plan: string): Promise<number | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return latestPrice(this.ctx.storage.sql, harness, plan);
+  }
+
+  /**
+   * A member's open seats and their requests, newest first: every open one,
+   * since an open request blocks another on its harness, and the 50 newest
+   * closed ones.
+   */
+  async myDecisions(orgId: string, personId: string): Promise<{ seats: Seat[]; requests: DecisionView[] } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const seats = sql.exec<Seat>(`SELECT ${SEAT_COLUMNS} FROM seats WHERE person_id = ? AND ended_on IS NULL ORDER BY harness`, personId).toArray();
+    const requests = sql
+      .exec<DecisionRow>(
+        `SELECT ${DECISION_COLUMNS} FROM decisions WHERE decision_id IN (
+           SELECT decision_id FROM decisions WHERE source = 'request' AND person_id = ?1 AND status IN ('pending', 'held')
+           UNION ALL
+           SELECT decision_id FROM (
+             SELECT decision_id FROM decisions WHERE source = 'request' AND person_id = ?1 AND status NOT IN ('pending', 'held')
+             ORDER BY created_at DESC, decision_id DESC LIMIT ${CLOSED_REQUESTS_LISTED}))
+         ORDER BY created_at DESC, decision_id DESC`,
+        personId,
+      )
+      .toArray();
+    return { seats, requests: requests.map((row) => this.viewOf(row)) };
   }
 }

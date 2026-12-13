@@ -69,10 +69,10 @@ per install), images (`assets` rows), and reading a team space through the
 moment can leave a cycle; the 64-ancestor bound stops traversal, and nothing
 repairs it yet.
 
-## Schema v7: shared pages (specification)
+## Schema v7: shared pages
 
-Specified by the artifacts contract ([`artifacts.md`](artifacts.md)); the
-migration runs in the sync slice (A1), not before. Additive except for the
+Specified by the artifacts contract ([`artifacts.md`](artifacts.md)) and
+shipped by the sync slice (A1). Additive except for the
 `spaces` rebuild.
 
 - **`spaces.kind`** widens to `('personal', 'team', 'org', 'shared')`. SQLite

@@ -154,6 +154,8 @@ methods![
     (VoiceLocalSetup, "voice", "voice_local_setup"),
     (VoiceLocalRemove, "voice", "voice_local_remove"),
     (ArchiveChat, "sessions", "archive_chat"),
+    (GetChatLayout, "sessions", "get_chat_layout"),
+    (ArrangeChats, "sessions", "arrange_chats"),
     (GetWorkerSettings, "config", "get_worker_settings"),
     (SaveWorkerSettings, "config", "save_worker_settings"),
     (GetChatDefaults, "config", "get_chat_defaults"),
@@ -372,6 +374,7 @@ methods![
     (RestoreArtifactVersion, "artifacts", "restore_artifact_version"),
     (ResetArtifactLink, "artifacts", "reset_artifact_link"),
     (RevokeArtifactInvite, "artifacts", "revoke_artifact_invite"),
+    (DecideArtifactAccessRequest, "artifacts", "decide_artifact_access_request"),
     (OpenArtifactLink, "artifacts", "open_artifact_link"),
     (DuplicateArtifact, "artifacts", "duplicate_artifact"),
     // token and cost usage

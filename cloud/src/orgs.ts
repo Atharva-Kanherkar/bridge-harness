@@ -49,8 +49,10 @@ import {
   teamShareNeedsAdmin,
   telemetryPart,
   type TelemetryLevel,
+  artifactPart,
 } from "./policy";
 import { badRequest, HttpError, json, notFound } from "./http";
+import { enqueuePurge, purgePeople } from "./artifact-tokens";
 import type { Context } from "./routes";
 import {
   INVITATION_ID,
@@ -259,8 +261,10 @@ export async function getPolicyHandler(ctx: Context): Promise<Response> {
 }
 
 /**
- * PATCH /v1/organizations/:org_id/policy: org owner or org admin. Writes only
- * the public keys, and only when one changes. A change to the sync keys
+ * PATCH /v1/organizations/:org_id/policy: org owner or org admin. Turning
+ * `telemetry_self_delete` on or off, or shortening `telemetry_retention_days`,
+ * is the org owner's alone (403 `role_required`). Writes only the public
+ * keys, and only when one changes. A change to the sync keys
  * writes one `policy.update` row and a change to the telemetry keys one
  * `policy.telemetry_changed` row, each holding only its own keys' before and
  * after. The write is conditional on the stored policy being the one read, so
@@ -281,11 +285,17 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
     const before = publicPolicy(parsePolicy(stored.policy));
     const after = { ...before, ...patch };
     if (samePolicy(before, after)) return json(200, { policy: before });
+    // Who may delete telemetry, and how soon it goes, are the org owner's to widen (#1436).
+    const ownerOnly =
+      after.telemetry_self_delete !== before.telemetry_self_delete || after.telemetry_retention_days < before.telemetry_retention_days;
+    if (ownerOnly && access.role !== "org_owner") throw new HttpError(403, "role_required");
     const audits: { action: "policy.update" | "policy.telemetry_changed"; before: object; after: object }[] = [];
     const [syncBefore, syncAfter] = [nonTelemetryPart(before), nonTelemetryPart(after)];
     if (JSON.stringify(syncBefore) !== JSON.stringify(syncAfter)) {
       audits.push({ action: "policy.update", before: syncBefore, after: syncAfter });
     }
+    // Any artifact key bumps `policy_epoch`, so open viewer tickets recheck.
+    const artifactsChanged = JSON.stringify(artifactPart(before)) !== JSON.stringify(artifactPart(after));
     const [telemetryBefore, telemetryAfter] = [telemetryPart(before), telemetryPart(after)];
     if (JSON.stringify(telemetryBefore) !== JSON.stringify(telemetryAfter)) {
       audits.push({ action: "policy.telemetry_changed", before: telemetryBefore, after: telemetryAfter });
@@ -303,7 +313,14 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
              '$.telemetry_scope', json(?8),
              '$.telemetry_member_visibility', ?9,
              '$.telemetry_content_readers', ?10,
-             '$.telemetry_retention_days', ?11)
+             '$.telemetry_retention_days', ?11,
+             '$.artifacts', ?12,
+             '$.artifact_audiences', json(?13),
+             '$.artifact_people_outside_org', json(?14),
+             '$.artifact_agent_publish', ?15,
+             '$.artifact_agent_comments', ?16,
+             '$.telemetry_self_delete', json(?18)),
+             policy_epoch = policy_epoch + ?17
            WHERE id = ?1 AND deleted_at IS NULL AND policy = ?2`,
         )
         .bind(
@@ -318,6 +335,13 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
           after.telemetry_member_visibility,
           after.telemetry_content_readers,
           after.telemetry_retention_days,
+          after.artifacts,
+          JSON.stringify(after.artifact_audiences),
+          JSON.stringify(after.artifact_people_outside_org),
+          after.artifact_agent_publish,
+          after.artifact_agent_comments,
+          artifactsChanged ? 1 : 0,
+          JSON.stringify(after.telemetry_self_delete),
         ),
       // Each row is written only if the statement before it wrote: the
       // update, then the first row.
@@ -331,7 +355,17 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
         ),
       ),
     ]);
-    if (updated?.meta.changes === 1) return json(200, { policy: after });
+    if (updated?.meta.changes === 1) {
+      // Cached public pages of a switched-off organization go at once, not
+      // when their 30 s run out.
+      // Private viewers' tickets recheck on any narrowing, not only on a switch-off.
+      const narrowed =
+        (before.artifacts === "on" && after.artifacts === "off") ||
+        before.artifact_audiences.some((audience) => !after.artifact_audiences.includes(audience)) ||
+        (before.artifact_people_outside_org && !after.artifact_people_outside_org);
+      if (narrowed) await enqueuePurge(ctx.env, [`org:${access.org.id}`]);
+      return json(200, { policy: after });
+    }
   }
   throw new HttpError(409, "policy_changed", "The policy changed while saving. Try again.");
 }
@@ -520,6 +554,11 @@ export async function deleteTeamHandler(ctx: Context): Promise<Response> {
 
   const now = iso(ctx.now);
   const allTeamIds = [teamOwnerId, ...childTeams];
+  // Read before the delete empties them: these people's viewer tickets recheck.
+  const members = await ctx.env.DB
+    .prepare(`SELECT DISTINCT person_id FROM memberships WHERE owner_id IN (SELECT value FROM json_each(?1))`)
+    .bind(JSON.stringify(allTeamIds))
+    .all<{ person_id: string }>();
   if (cascade) {
     const writer = { personId: ctx.caller.personId, deviceId: ctx.deviceId, audit: null };
     for (const id of allTeamIds) {
@@ -537,6 +576,7 @@ export async function deleteTeamHandler(ctx: Context): Promise<Response> {
     actorOf(ctx),
     now,
   );
+  await purgePeople(ctx.env, members.results.map((row) => row.person_id));
   return json(200, { deleted: true, deleted_owner_ids: allTeamIds });
 }
 
@@ -654,6 +694,7 @@ export async function changeRoleHandler(ctx: Context): Promise<Response> {
       iso(ctx.now),
     );
     if (!changed) await handleMembershipConflict(ctx, access, targetPersonId);
+    await purgePeople(ctx.env, [targetPersonId]);
   }
   return json(200, { member: { owner_id: access.owner.id, person_id: targetPersonId, role: nextRole } });
 }
@@ -687,6 +728,7 @@ export async function removeMemberHandler(ctx: Context): Promise<Response> {
     iso(ctx.now),
   );
   if (!removed) await handleMembershipConflict(ctx, access, targetPersonId);
+  await purgePeople(ctx.env, [targetPersonId]);
   if (access.owner.kind === "org") {
     await removeWorkosOrgMembershipIfConfigured(ctx.env, access.owner.org_id, targetPersonId);
   }
@@ -720,6 +762,7 @@ export async function leaveOwnerHandler(ctx: Context): Promise<Response> {
     iso(ctx.now),
   );
   if (!left) await handleMembershipConflict(ctx, access, ctx.caller.personId);
+  await purgePeople(ctx.env, [ctx.caller.personId]);
   if (access.owner.kind === "org") {
     await removeWorkosOrgMembershipIfConfigured(ctx.env, access.owner.org_id, ctx.caller.personId);
   }

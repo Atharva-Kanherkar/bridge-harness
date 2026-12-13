@@ -777,6 +777,39 @@ fn record_approval(approvals: &Approvals, event: &NormalizedEvent) {
     }
 }
 
+/// The offline sandbox a hidden PR reviewer on an ACP agent must run in.
+///
+/// An ordinary read-only worker on an ACP agent stays refused by `start`.
+/// The reviewer is the one read-only launch an ACP adapter accepts, because
+/// the agent runs inside this sandbox
+/// ([`crate::acp_session::AcpLaunch::read_only`]), Bridge answers every
+/// permission it asks for (reads only, see `reviews::session`), and it gets no
+/// tools of Bridge's own.
+pub(crate) fn reviewer_sandbox<'a>(
+    label: &str,
+    request: &crate::adapters::StartRequest<'a>,
+) -> Result<&'a crate::worker_sandbox::ReadOnlySandbox, BridgeError> {
+    if request.briefing.is_some() {
+        return Err(BridgeError::Invalid(format!(
+            "{label} cannot run a briefing: it has no certified permission representation, so an empty tool scope cannot be enforced on it"
+        )));
+    }
+    let Some(sandbox) = request.read_only_sandbox else {
+        return Err(BridgeError::Invalid(format!(
+            "{label} reviews only inside Bridge's offline read-only sandbox, and none was given"
+        )));
+    };
+    if !matches!(request.write_mode, None | Some(crate::delegation::WriteMode::ReadOnly)) {
+        return Err(BridgeError::Invalid(format!("{label} reviews read-only; a writable review was asked for")));
+    }
+    if !crate::worker_sandbox::ACP_READ_ONLY_SUPPORTED {
+        return Err(BridgeError::Invalid(format!(
+            "{label} cannot review on this platform: Bridge cannot put an ACP agent inside its offline sandbox here"
+        )));
+    }
+    Ok(sandbox)
+}
+
 /// The model and thinking level a session starts on, each by the agent's own
 /// value id. `None` leaves the agent's default.
 #[derive(Debug, Clone, Copy, Default)]

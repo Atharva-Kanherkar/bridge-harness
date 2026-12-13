@@ -388,8 +388,30 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
             state.blocked_sessions.insert(session);
             (200, json!({ "device": device_json(&id, &state.devices[&id]) }))
         }
+        // One shared page anyone signed in may read, as Bridge Cloud answers
+        // it, and only from a registered device.
+        ("GET", _) if path.starts_with("/v1/artifacts/") => {
+            if device.is_none() {
+                return (403, json!({ "error": "device_not_registered" }));
+            }
+            let id = path.trim_start_matches("/v1/artifacts/");
+            (200, json!({ "artifact": shared_artifact(id) }))
+        }
         _ => owner_route(state, call, &person, &device, path, query),
     }
+}
+
+fn shared_artifact(id: &str) -> Value {
+    json!({
+        "id": id, "page_id": "01938a3c-0000-7000-8000-000000000001", "owner_id": "own_someone", "owner_kind": "person",
+        "org_id": null, "title": "Shared plan", "summary": "", "visibility": "shared", "grants": [], "pending_invites": [],
+        "access_requests": [], "sharing_policy": null, "inherited_role": null, "public_link_role": null,
+        "links": { "web_url": format!("https://pages.test/a/{id}"), "app_url": format!("bridge://a/{id}"), "public_url": null, "embed_url": null },
+        "current_version": null, "current_version_room_seq": 0, "pinned_version": null, "share_latest": false,
+        "allow_viewer_history": false, "allow_viewer_shared_storage": false, "grant_epoch": 1, "takedown": null,
+        "last_published_at": null, "created_at": "2026-12-12T00:00:00.000Z", "updated_at": "2026-12-12T00:00:00.000Z",
+        "viewer_role": "viewer",
+    })
 }
 
 fn device_json(id: &str, device: &FakeDevice) -> Value {

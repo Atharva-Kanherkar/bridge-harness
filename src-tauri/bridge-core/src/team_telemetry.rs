@@ -10,6 +10,7 @@
 //! runs on its own thread, holds the database only for short transactions,
 //! and never holds it across a request, so a turn never waits on it.
 
+pub(crate) mod budget;
 pub(crate) mod event;
 pub(crate) mod filter;
 pub(crate) mod outbox;
@@ -277,6 +278,13 @@ pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn A
     };
     if uploaded == Some(upload::Ended::Paused) {
         return Ok(Tick::Paused);
+    }
+    if let (Some(config), Some(upload::Ended::Done { .. })) = (config, &uploaded) {
+        // Read with the upload, never while uploads back off. A budget notice
+        // is a courtesy: a failed read never fails the tick.
+        if let Err(error) = budget::read_when_due(core, config, auth, &person_id, &org_id, now) {
+            eprintln!("bridge team telemetry: could not read the budget: {error}");
+        }
     }
     Ok(Tick::Capturing { enqueued, uploaded })
 }
@@ -614,9 +622,14 @@ impl Flushable {
 /// `account/telemetry_status`: what the managing organization records of the
 /// signed-in person, and how the uploads are going.
 pub fn telemetry_status(core: &BridgeCore) -> Result<wire::TeamTelemetryStatus, BridgeError> {
-    let (telemetry, pending, state) = core.with_read(|db| -> Result<(EffectiveTelemetry, u64, Option<outbox::State>), BridgeError> {
-        let Some(person) = crate::bridge_account::stored_user(db)? else { return Ok((EffectiveTelemetry::off(), 0, None)) };
-        Ok((effective_telemetry_in(db)?, outbox::pending(db, &person.id)?, outbox::state(db, &person.id)?))
+    let (telemetry, pending, state, budget) = core.with_read(|db| -> Result<(EffectiveTelemetry, u64, Option<outbox::State>, Option<wire::TeamBudget>), BridgeError> {
+        let Some(person) = crate::bridge_account::stored_user(db)? else { return Ok((EffectiveTelemetry::off(), 0, None, None)) };
+        let telemetry = effective_telemetry_in(db)?;
+        let budget = match telemetry.org_id.as_deref() {
+            Some(org_id) if telemetry.level > crate::cloud_sync::policy::TELEMETRY_OFF => budget::notice(db, &person.id, org_id)?,
+            _ => None,
+        };
+        Ok((telemetry, outbox::pending(db, &person.id)?, outbox::state(db, &person.id)?, budget))
     })?;
     let console = Config::resolve().and_then(|config| config.console_origin());
     Ok(wire::TeamTelemetryStatus {
@@ -626,6 +639,7 @@ pub fn telemetry_status(core: &BridgeCore) -> Result<wire::TeamTelemetryStatus, 
         pending,
         last_upload_at: state.as_ref().and_then(|state| state.last_upload_at.clone()),
         last_error: state.and_then(|state| state.last_error),
+        budget,
     })
 }
 

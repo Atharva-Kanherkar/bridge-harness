@@ -51,7 +51,7 @@ function overview(over: Partial<ReviewOverview> = {}): ReviewOverview {
   };
 }
 
-async function mount(data: ReviewOverview | (() => ReviewOverview), props: { onOpenChat?: (sessionId: string) => void } = {}) {
+async function mount(data: ReviewOverview | (() => ReviewOverview), props: Parameters<typeof ReviewsScreen>[0] = {}) {
   const read = vi.spyOn(bridgeApi, "reviewOverview").mockImplementation(async () => typeof data === "function" ? data() : data);
   const handlers: Array<(payload: { job: ReviewJob }) => void> = [];
   vi.spyOn(bridgeApi, "onReviewJobUpdated").mockImplementation(async handler => { handlers.push(handler); return () => {}; });
@@ -211,6 +211,17 @@ describe("ReviewsScreen: activity, handoff and settings", () => {
     expect(view()).toBe("Findings");
   });
 
+  it("opens on the job a review row in the sidebar's Active group names, then hands the focus back", async () => {
+    vi.spyOn(bridgeApi, "getReview").mockImplementation(async id => detailOf(id)());
+    vi.spyOn(bridgeApi, "reviewActivity").mockResolvedValue({ entries: [] });
+    vi.spyOn(bridgeApi, "onReviewActivity").mockResolvedValue(() => {});
+    const onJobFocused = vi.fn();
+    await mount(overview(), { focusJob: "run", onJobFocused });
+    expect(host!.querySelector("[data-review-detail]")).not.toBeNull();
+    expect(host!.querySelector<HTMLElement>('[role="group"][aria-label="Review view"] [aria-pressed="true"]')!.textContent).toBe("Activity");
+    expect(onJobFocused).toHaveBeenCalledTimes(1);
+  });
+
   it("names the chat a review went to and opens it, or says why it did not go", async () => {
     const onOpenChat = vi.fn();
     const data = overview();
@@ -230,7 +241,7 @@ describe("ReviewsScreen: activity, handoff and settings", () => {
 
   it("holds each reviewer's model and effort in its Settings, saved from there", async () => {
     await mount(overview());
-    vi.spyOn(bridgeApi, "health").mockResolvedValue({ adapters: [{ id: "claude", label: "Claude", available: true, models: [{ id: "claude-opus-5-5", label: "Opus 5.5" }] }] } as never);
+    vi.spyOn(bridgeApi, "health").mockResolvedValue({ adapters: [{ id: "claude", label: "Claude", available: true, authState: "signed_in", capabilities: ["reviews"], models: [{ id: "claude-opus-5-5", label: "Opus 5.5" }] }] } as never);
     vi.spyOn(bridgeApi, "reviewerSettings").mockResolvedValue({ settings: { harnesses: {}, systemPrompt: "" }, defaultSystemPrompt: "default" });
     vi.spyOn(bridgeApi, "getReviewJobSettings").mockResolvedValue({});
     const save = vi.spyOn(bridgeApi, "saveReviewerSettings").mockImplementation(async settings => ({ settings, defaultSystemPrompt: "default" }));

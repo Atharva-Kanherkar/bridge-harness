@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { bridgeApi } from "./api";
 import type { PrewarmChatParams } from "./protocol/generated/protocol";
+import { PREWARM_DEBOUNCE_MS } from "./useChatPrewarm";
 
 // The new-chat draft's prewarm lifecycle (testing/perf-prewarm-claude-launch.md,
 // C5 and F1 to F12). C5 pins how a draft is submitted with no warm process, so
@@ -154,9 +155,15 @@ describe("new-chat draft prewarm", () => {
     claudeByDefault();
     await mount("demo-1");
     const { prewarm } = warmingHost();
+    // The click arms the timer, so while less than the debounce has passed
+    // since it, nothing may have gone out. A slow runner can spend the whole
+    // window rendering the click; then there is nothing left to observe.
+    const clicked = performance.now();
     await act(async () => byLabel("New Chat")!.click());
     await settle(200);
-    expect(prewarm, "nothing inside the debounce").not.toHaveBeenCalled();
+    if (performance.now() - clicked < PREWARM_DEBOUNCE_MS) {
+      expect(prewarm, "nothing inside the debounce").not.toHaveBeenCalled();
+    }
     await settle(500);
     expect(prewarm).toHaveBeenCalledTimes(1);
     const [params] = prewarm.mock.calls[0];

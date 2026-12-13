@@ -41,6 +41,7 @@ mod common;
 mod completion;
 mod config;
 mod chat_defaults;
+mod chat_layout;
 mod chat_tools;
 mod connectors;
 mod everywhere;
@@ -78,6 +79,7 @@ mod worktrees;
 pub use account::*;
 pub use agents::*;
 pub use apps::*;
+pub use chat_layout::*;
 pub use app_preferences::*;
 pub use approvals::*;
 pub use artifacts::*;
@@ -514,9 +516,12 @@ typed_methods![
     (RestoreArtifactVersion, RestoreArtifactVersionParams, Artifact),
     (ResetArtifactLink, ResetArtifactLinkParams, Artifact),
     (RevokeArtifactInvite, RevokeArtifactInviteParams, Artifact),
+    (DecideArtifactAccessRequest, DecideArtifactAccessRequestParams, Artifact),
     (OpenArtifactLink, OpenArtifactLinkParams, OpenArtifactLinkResult),
     (DuplicateArtifact, DuplicateArtifactParams, DuplicateArtifactResult),
     (ArchiveChat, ArchiveChatParams, ArchiveChatResult),
+    (GetChatLayout, _, ChatLayout),
+    (ArrangeChats, ArrangeChatsParams, ChatLayout),
     (GetWorkerSettings, GetWorkerSettingsParams, WorkerSettings),
     (SaveWorkerSettings, SaveWorkerSettingsParams, WorkerSettings),
     (GetChatDefaults, GetChatDefaultsParams, ChatDefaultsView),

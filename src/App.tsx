@@ -3,7 +3,7 @@ import { useResolvedChatDraft } from "./useChatDefaults";
 import { useChatPrewarm, type ChatPrewarmRequest } from "./useChatPrewarm";
 import { ChatOptionsControl } from "./components/ChatOptionsControl";
 import { ChatToolsControl } from "./components/ChatToolsControl";
-import type { ActiveTurnInput, ChatDefaults, ChatSessionSettings, ChatToolSelection, SessionPullRequest } from "./protocol/generated/protocol";
+import type { ActiveTurnInput, ArrangeChatsParams, ChatDefaults, ChatSessionSettings, ChatToolSelection, SessionPullRequest } from "./protocol/generated/protocol";
 import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, userPromptPayload, type SignInRetry, type SignInTarget } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { FIRST_PAGE_ENTRIES, ForestCache, isPartialForest, markPartialForest, pageIsComplete } from "./forestCache";
@@ -55,6 +55,7 @@ import { AppLauncher } from "./components/AppLauncher";
 import { appById, appForView, appsBadge, badgeText, builtinEntry, isAppId, personalEntry, personalIdOf, personalKey, type AppKey, type LaunchEntry } from "./apps/registry";
 import { setPinned, togglePin } from "./apps/pins";
 import { badgesOf, enabledApps, enabledPersonal, pinsOf, useApps, usePersonalApps } from "./apps/store";
+import { arrangeChats, useChatLayout } from "./chatLayout";
 import { PersonalAppSurface } from "./components/PersonalAppSurface";
 import { splitDockPanes, useAddedPanes } from "./dockVisibility";
 import { SessionToolbar } from "./components/SessionToolbar";
@@ -83,6 +84,7 @@ import { PullsScreen } from "./components/PullsScreen";
 import { pullsJumpStep, type PullsJump } from "./pullsJump";
 import { GithubToasts, type CiToast, type ReviewToast } from "./components/GithubToasts";
 import { reviewNotice } from "./reviewAttention";
+import { useActiveReviews } from "./useActiveReviews";
 import { ImportToast } from "./components/ImportToast";
 import { importNotice } from "./moveToBridge";
 import { TrailToasts, trailToastKey, type TrailToast } from "./components/trails/TrailToasts";
@@ -123,7 +125,7 @@ import type { HunkRange } from "./components/DiffView";
 import { DOCK_PANES, DOCK_SHEET_THRESHOLD, useDockLayout } from "./dockLayout";
 import { SessionRecallSearch } from "./components/SessionRecallSearch";
 import { AppTitleBar } from "./components/AppTitleBar";
-import { WindowHistoryChevrons, WindowPanelButton } from "./components/WindowNavButtons";
+import { WindowHistoryChevrons, WindowHomeButton, WindowPanelButton } from "./components/WindowNavButtons";
 // The connector Inbox pane is unmounted until it works end to end. The code
 // stays; flip this to bring the tab and its toasts back.
 const INBOX_PANE_ENABLED = false;
@@ -136,7 +138,7 @@ import { overviewUsage } from "./usageOverview";
 import { SteerComposer } from "./components/SteerComposer";
 import { ComposerPill } from "./components/ComposerPill";
 import { AutoModeToggle, AutoRunStatePill, SessionModeToggle, chatRunModeDescription, sessionModeDescription } from "./components/SessionModeToggle";
-import { IncognitoBadge, IncognitoNotice } from "./components/IncognitoChat";
+import { IncognitoBadge, IncognitoIntro, IncognitoNotice } from "./components/IncognitoChat";
 import { useActiveTurnInput } from "./activeTurnSettings";
 import { activeTurnAction, queuedFollowUps } from "./sessionInput";
 import { OrchestratorCreateDialog } from "./components/OrchestratorCreateDialog";
@@ -227,6 +229,11 @@ const SETTINGS_VIEWS: ReadonlySet<AppView> = new Set<AppView>(["settings", "arch
 /** App screens that draw their own AppToolbar in place of the title bar. The
  *  rest move over one by one (issue #1490). */
 const OWN_TOOLBAR_VIEWS: ReadonlySet<AppView> = new Set<AppView>(["workflows"]);
+/** Any full-screen view other than a chat: every app, the Work board, a
+ *  personal app, and the grid of chats. Settings pages are checked first. */
+function isAppView(view: AppView, paradigm: "single" | "grid"): boolean {
+  return view !== "workspace" || paradigm === "grid";
+}
 const SettingsScreen = lazy(() => import("./components/SettingsScreen").then(module => ({ default: module.SettingsScreen })));
 const WorkView = lazy(() => import("./components/WorkView").then(module => ({ default: module.WorkView })));
 const TerminalPane = lazy(() => import("./components/TerminalPane").then(module => ({ default: module.TerminalPane })));
@@ -339,6 +346,8 @@ function AppContent() {
   const [memoryDraft, setMemoryDraft] = useState<string | null>(null);
   // Bumped by `toggle-notes-list` while Notes is open.
   const [notesListToggle, setNotesListToggle] = useState(0);
+  // ⌘B inside Agent Fleet folds its session history, not the hidden sidebar.
+  const [fleetHistoryToggle, setFleetHistoryToggle] = useState(0);
   // Bumped by `capture-note`: Notes opens with its capture box focused.
   const [noteCaptureRequest, setNoteCaptureRequest] = useState(0);
   // A `bridge://p/<id>` link clicked anywhere: Notes opens on that page.
@@ -618,6 +627,12 @@ function AppContent() {
   const [workflowRuns, setWorkflowRuns] = useState<WorkflowRun[]>([]);
   const [workflowNames, setWorkflowNames] = useState<Map<string, string>>(() => new Map());
   const [focusWorkflowRun, setFocusWorkflowRun] = useState<{ workflowId: string; runId: string } | null>(null);
+  // A review row in the sidebar's Active group names the job the Reviews
+  // screen opens on. The screen clears it once taken, so a later visit to
+  // Reviews opens on the overview.
+  const [reviewFocus, setReviewFocus] = useState<string>();
+  const clearReviewFocus = useCallback(() => setReviewFocus(undefined), []);
+  const activeReviews = useActiveReviews();
   const clearFocusWorkflowRun = useCallback(() => setFocusWorkflowRun(null), []);
   const notifiedWorkflowRuns = useRef(new Set<string>());
   const workflowNamesRef = useRef(workflowNames);
@@ -1009,6 +1024,10 @@ function AppContent() {
     const tree = Object.keys(unread.bySession).filter(id => rootOf(id) === chatId);
     for (const id of new Set([chatId, ...tree])) void bridgeApi.markAttentionSeen(id).catch(() => undefined);
   }, [state.sessions, unread.bySession]);
+  // A refused arrange already puts core's layout back on screen.
+  const arrangeSidebarChats = useCallback((params: ArrangeChatsParams) => {
+    void arrangeChats(params).then(result => { if (!result.ok) setError(result.message); });
+  }, []);
   const markChatUnread = useCallback((chatId: string) => {
     if (onScreenIds.includes(chatId)) heldUnreadRef.current = new Set([...heldUnreadRef.current, chatId]);
     void bridgeApi.markAttentionUnread(chatId).catch(() => undefined);
@@ -1086,6 +1105,14 @@ function AppContent() {
     setSelectedSessionId(place.sessionId ?? undefined);
     setParadigm(place.paradigm);
     setView(place.view);
+  }, [navPlaces, selectedSessionId]);
+  // An app's Home button returns to the last chat on screen before it, so a
+  // hop from Notes to Usage still lands back in that chat in one click.
+  const goHome = useCallback(() => {
+    const place = navPlaces.stack.slice(0, navPlaces.index).reverse().find(entry => entry.view === "workspace" && entry.paradigm === "single");
+    setSelectedSessionId((place ? place.sessionId : selectedSessionId) ?? undefined);
+    setParadigm("single");
+    setView("workspace");
   }, [navPlaces, selectedSessionId]);
   useEffect(() => {
     const previous = browserSessionRef.current;
@@ -1494,6 +1521,11 @@ function AppContent() {
     openWorkspacePullRequest(toast.job.workspaceId, toast.job.number, `${toast.headline}, but its workspace has no open chat to show it in.`);
   }
 
+  function openReviewJob(job: ReviewJob) {
+    setReviewFocus(job.id);
+    setView("reviews");
+  }
+
   // A review job drafted, posted or failed: say so wherever the person is in
   // Bridge, and with a system notification when Bridge is in the background.
   // Only a change of status counts (see `reviewNotice`).
@@ -1827,11 +1859,18 @@ function AppContent() {
   // carried in and no harness warmed for it.
   function openIncognitoChat() {
     if (newChatPendingRef.current) return;
+    // Pressed again on its own draft, the button goes back to an ordinary chat.
+    if (!session && newChatDraft?.incognito) { leaveIncognito(); return; }
     if (!adaptersReady) { setError("No model adapter is available. Install or sign in to Codex, Claude, or OpenCode, then retry model setup."); return; }
     setView("workspace"); setParadigm("single");
     draftSettings.reload();
     setNewChatDraft({ workspaceId: null, incognito: true, overrides: { target: { kind: "direct" } } });
     setSelectedSessionId(undefined);
+  }
+  // Back to an ordinary new chat on the person's usual project and defaults.
+  function leaveIncognito() {
+    draftSettings.reload();
+    setNewChatDraft(null);
   }
   const [autoRevisionTarget, setAutoRevisionTarget] = useState<{ sessionId: string; planId: string; revision: number } | null>(null);
   const currentSessionId = session?.id ?? null;
@@ -3760,6 +3799,8 @@ function AppContent() {
   const [launcherOpen, setLauncherOpen] = useState(false);
   // Core owns the apps: which are on, the pins and the badges.
   const coreApps = useApps();
+  // Pinned chats and the order the person arranged chats in, as core keeps them.
+  const chatLayout = useChatLayout();
   const launcherApps = useMemo(() => enabledApps(coreApps), [coreApps]);
   const personalApps = usePersonalApps();
   const launcherPersonal = useMemo(() => enabledPersonal(personalApps), [personalApps]);
@@ -4006,7 +4047,11 @@ function AppContent() {
         setView("settings");
         return;
       case "toggle-sidebar":
-        setSidebarCollapsed(value => !value);
+        // An app's full-screen view has no chat sidebar; ⌘B folds the app's
+        // own side panel where it has one.
+        if (view === "notes") setNotesListToggle(value => value + 1);
+        else if (view === "agent-fleet") setFleetHistoryToggle(value => value + 1);
+        else if (!isAppView(view, paradigm)) setSidebarCollapsed(value => !value);
         return;
       case "toggle-fullscreen":
         setFullscreen(value => !value);
@@ -4160,6 +4205,9 @@ function AppContent() {
   const isSessionChrome = view === "workspace" && paradigm !== "grid" && !!session;
   // Settings takes the sidebar's place with its own rail and title strip.
   const settingsView = SETTINGS_VIEWS.has(view);
+  // Every app opens full screen the same way: the chat sidebar steps aside
+  // and the title bar carries Home and the history chevrons instead.
+  const appView = !settingsView && isAppView(view, paradigm);
   const changeChatOptions = async (access: AccessMode, input?: ActiveTurnInput) => {
     if (!session) {patchDraft(input ? {access,activeTurnInput:input} : {access});return;}
     if (!currentChatConfiguration) return;
@@ -4211,7 +4259,11 @@ function AppContent() {
   ) : undefined;
   // An app screen that draws its own toolbar takes over the title bar's
   // duties through this context.
-  const appChrome: AppChrome = { leading: sidebarNav, sidebarHidden: sidebarCollapsed, navOpen, onOpenNav: () => setNavOpen(true) };
+  // An app's own toolbar takes over the title bar's leading cluster, so it
+  // carries the same Home and history controls while the sidebar steps aside.
+  const appChrome: AppChrome = appView
+    ? { leading: <><WindowHomeButton onHome={goHome} /><WindowHistoryChevrons canBack={canBack} canForward={canForward} onBack={goBack} onForward={goForward} /></>, sidebarHidden: true, navOpen }
+    : { leading: sidebarNav, sidebarHidden: sidebarCollapsed, navOpen, onOpenNav: () => setNavOpen(true) };
   // Every app opens the way its old sidebar row did. Terminals and Mission
   // Control also leave the grid paradigm, as their rows always had.
   const openApp = (key: AppKey) => {
@@ -4236,6 +4288,8 @@ function AppContent() {
     return chat ? chatName(chat) : undefined;
   };
   const searchAllChats = (query: string) => {
+    // The search lives in the chat sidebar, which an app's view hides.
+    if (appView) goHome();
     setSidebarCollapsed(false);
     setNavOpen(true);
     setSidebarSearch(current => ({ query, nonce: (current?.nonce ?? 0) + 1 }));
@@ -4255,6 +4309,8 @@ function AppContent() {
       pullRequests={sidebarPrs}
       trails={trailSummaries}
       onOpenTrail={openTrail}
+      activeReviews={activeReviews}
+      onOpenReview={openReviewJob}
       workspaces={state.workspaces}
       activeSessionId={session?.id}
       settingsActive={view === "settings"}
@@ -4286,6 +4342,9 @@ function AppContent() {
       onMentionChat={session ? mentionChat : undefined}
       onForkChat={chat => void forkChatFromSidebar(chat)}
       onSaveChatAsWorkflow={chat => void saveChatAsWorkflow(chat)}
+      pinnedChatIds={chatLayout.pinned}
+      chatOrder={chatLayout.order}
+      onArrangeChats={arrangeSidebarChats}
       collapsed={sidebarCollapsed}
       onCollapsedChange={setSidebarCollapsed}
       showWindowNav
@@ -4303,16 +4362,19 @@ function AppContent() {
   return <div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
     {/* Hidden rather than unmounted, so its search and scroll survive a visit
         to Settings. */}
-    <div className={settingsView ? "hidden" : "contents"}>{sidebar}</div>
+    <div className={settingsView || appView ? "hidden" : "contents"}>{sidebar}</div>
     <div data-look={pinsClassicLook({ view, paradigm, hasSession: !!session, settingsView, personalAppId }) ? "classic" : undefined} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
     {!isSessionChrome && !settingsView && !OWN_TOOLBAR_VIEWS.has(view) && <AppTitleBar
       flush
       hideBrand
       title={chromeTitle}
       navOpen={navOpen}
-      onOpenNav={() => setNavOpen(true)}
-      leading={sidebarNav}
-      sidebarHidden={sidebarCollapsed}
+      onOpenNav={appView ? undefined : () => setNavOpen(true)}
+      leading={appView ? <>
+        <WindowHomeButton onHome={goHome} />
+        <WindowHistoryChevrons canBack={canBack} canForward={canForward} onBack={goBack} onForward={goForward} />
+      </> : sidebarNav}
+      sidebarHidden={appView || sidebarCollapsed}
     />}
     <AppChromeContext.Provider value={appChrome}><main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
       {!adaptersReady && !settingsView && <Alert variant="warning" className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl"><AlertTitle>No model adapters available</AlertTitle><AlertDescription>Bridge remains accessible, but chats and orchestrators are disabled until Codex, Claude, or OpenCode is installed and signed in.</AlertDescription></Alert>}
@@ -4376,7 +4438,7 @@ function AppContent() {
           else setView("workspace");
         }}
         onError={setError}
-      /> : view === "workflows" ? <Suspense fallback={<PanelLoading label="Loading workflows"/>}><WorkflowsScreen projects={state.projects} onContinueInChat={result => { setState(result.state); openSession(result.sessionId); }} initialDraft={workflowDraft} onDraftOpened={clearWorkflowDraft} focusRun={focusWorkflowRun} onRunFocused={clearFocusWorkflowRun} /></Suspense> : view === "marketplace" ? <Suspense fallback={<PanelLoading label="Loading the Store"/>}><MarketplaceScreen onOpenApp={openApp} /></Suspense> : view === "personal-app" && personalAppId ? <PersonalAppSurface key={personalAppId} appId={personalAppId} onOpenSettings={() => { setSettingsSection("permissions"); setView("settings"); }} /> : view === "usage" ? <Suspense fallback={<PanelLoading label="Loading usage"/>}><UsageScreen onError={setError} onOpenMeter={openMeter} /></Suspense> : view === "reviews" ? <Suspense fallback={<PanelLoading label="Loading reviews"/>}><ReviewsScreen onOpenChat={sessionId => openSession(sessionId)} /></Suspense> : view === "pulls" ? <PullsScreen
+      /> : view === "workflows" ? <Suspense fallback={<PanelLoading label="Loading workflows"/>}><WorkflowsScreen projects={state.projects} onContinueInChat={result => { setState(result.state); openSession(result.sessionId); }} initialDraft={workflowDraft} onDraftOpened={clearWorkflowDraft} focusRun={focusWorkflowRun} onRunFocused={clearFocusWorkflowRun} /></Suspense> : view === "marketplace" ? <Suspense fallback={<PanelLoading label="Loading the Store"/>}><MarketplaceScreen onOpenApp={openApp} /></Suspense> : view === "personal-app" && personalAppId ? <PersonalAppSurface key={personalAppId} appId={personalAppId} onOpenSettings={() => { setSettingsSection("permissions"); setView("settings"); }} /> : view === "usage" ? <Suspense fallback={<PanelLoading label="Loading usage"/>}><UsageScreen onError={setError} onOpenMeter={openMeter} /></Suspense> : view === "reviews" ? <Suspense fallback={<PanelLoading label="Loading reviews"/>}><ReviewsScreen focusJob={reviewFocus} onJobFocused={clearReviewFocus} onOpenChat={sessionId => openSession(sessionId)} /></Suspense> : view === "pulls" ? <PullsScreen
         workspaces={state.workspaces}
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
@@ -4386,6 +4448,7 @@ function AppContent() {
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
         focus={fleetFocus}
         chatTitle={terminalChatTitle}
+        historyToggleRequest={fleetHistoryToggle}
         onOpenChat={openSession}
         onOpenProjects={() => setView("projects")}
         onError={setError}
@@ -4906,6 +4969,7 @@ function AppContent() {
         autoMode={newChatDraft?.autoMode ?? false}
         onSelectAutoMode={setDraftAutoMode}
         incognito={newChatDraft?.incognito ?? false}
+        onLeaveIncognito={leaveIncognito}
         branches={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranches : []}
         currentBranch={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranchCurrent : welcomeWorkspace?.branch ?? null}
         branchBusy={branchWorkspaceId === welcomeWorkspace?.id && branchBusy}
@@ -5139,7 +5203,7 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 
 const NEW_CHAT_VOICE_OWNER = "new-chat";
 
-function Welcome({ defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+function Welcome({ defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
   /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
   onOpenAgents: () => void;
@@ -5187,6 +5251,8 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
   onSelectAutoMode: (autoMode: boolean) => void;
   /** Whether the new chat starts incognito: erased when it ends. */
   incognito: boolean;
+  /** Turns the incognito draft back into an ordinary new chat. */
+  onLeaveIncognito: () => void;
   branches: string[];
   currentBranch: string | null;
   branchBusy: boolean;
@@ -5306,13 +5372,14 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
   const failure = composerError ?? harnessShortcutFailure;
   const modeToggle = !!workspace && !agent;
   return <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 animate-page-enter">
-    <div className="flex shrink-0 justify-center">
-      <AutoModeToggle
+    {/* An incognito chat is a plain direct chat, so Auto mode is not offered. */}
+    <div className="flex min-h-8 shrink-0 justify-center">
+      {!incognito && <AutoModeToggle
         value={autoMode ? "auto" : "normal"}
         onChange={next => onSelectAutoMode(next === "auto")}
         disabled={busy || !canStartChat}
         describedBy={autoModeHintId}
-      />
+      />}
     </div>
     <div className="mx-auto my-auto w-full max-w-3xl pb-viewport-lg pt-8">
     {!adapters.some(adapter => adapter.available && adapter.id !== "bridge") && <div className="mb-10 rounded-xl border border-border bg-card p-4">
@@ -5320,12 +5387,12 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       <p className="mt-1 mb-3 text-ui text-muted-foreground">Install an agent and sign in here. Bridge handles the setup commands.</p>
       <ManagedAgentsPanel adapters={adapters} onChanged={onHealthChange} />
     </div>}
-    <h1 className="mb-7 text-balance text-center font-display text-2xl font-medium leading-tight tracking-tight text-foreground sm:text-3xl">
+    {incognito ? <IncognitoIntro harness={harness} onLeave={onLeaveIncognito} disabled={busy} /> : <h1 className="mb-7 text-balance text-center font-display text-2xl font-medium leading-tight tracking-tight text-foreground sm:text-3xl">
       {heroLines.length
         ? <StreamingGreeting key={heroProject} lines={heroLines} projectClassName="font-semibold" />
         : greeting.headline}
-    </h1>
-    {firstRun && <FirstRunGuide
+    </h1>}
+    {firstRun && !incognito && <FirstRunGuide
       {...firstRun}
       // With no folder yet, the screen's one "Add project" is the guide's first step.
       showAddProject={guideAddProject}
@@ -5394,7 +5461,9 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       accessControl={accessControl}
       // `pl-1` starts the strip's icons on the project list's column below;
       // the mode toggle stays flush with the composer's right edge.
-      footer={workspaces.length > 0 ? <div className="flex min-w-0 items-center gap-2 pl-1">
+      // An incognito chat runs outside any project, so there is no project,
+      // branch, worktree or agent to pick.
+      footer={workspaces.length > 0 && !incognito ? <div className="flex min-w-0 items-center gap-2 pl-1">
         <div className="min-w-0 flex-1"><ComposerContextStrip
         workspaces={workspaces}
         workspace={workspace}
@@ -5424,9 +5493,9 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
     </div>
     </div>
-    <span id={autoModeHintId} className="sr-only">{chatRunModeDescription(autoMode ? "auto" : "normal")}</span>
+    {!incognito && <span id={autoModeHintId} className="sr-only">{chatRunModeDescription(autoMode ? "auto" : "normal")}</span>}
     {modeToggle && <span id={sessionModeHintId} className="sr-only">{sessionModeDescription(sessionKind)}</span>}
-    {workspaces.length === 0 ? !firstRun && <div className="mt-6 flex justify-center">
+    {incognito ? null : workspaces.length === 0 ? !firstRun && <div className="mt-6 flex justify-center">
       <Button variant="outline" size="sm" onClick={onNewWorkspace}><Plus size={13} aria-hidden="true" />Add project</Button>
     </div> : <section aria-label="Choose a project" className="mt-10">
       <div className="mb-1 flex items-center justify-between pl-2.5">

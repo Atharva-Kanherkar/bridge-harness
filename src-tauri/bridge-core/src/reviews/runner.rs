@@ -753,13 +753,12 @@ enum SlotEnd {
     Failed(String, String, StepError),
 }
 
+/// A reviewer's display name: the harness's own label (`Claude`, `Grok
+/// Build`), or the id a registry agent was installed by.
 fn harness_name(harness: &str) -> String {
-    match harness {
-        "claude" => "Claude".into(),
-        "codex" => "Codex".into(),
-        "opencode" => "OpenCode".into(),
-        other => other.to_owned(),
-    }
+    crate::model::Harness::parse(harness)
+        .map(|parsed| parsed.label().into_owned())
+        .unwrap_or_else(|_| harness.to_owned())
 }
 
 /// A draft's summary twice: `anonymous` names no reviewer and is what posts

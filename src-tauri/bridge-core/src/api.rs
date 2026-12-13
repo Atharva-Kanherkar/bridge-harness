@@ -1021,6 +1021,22 @@ pub fn set_app_pinned(core: &Arc<BridgeCore>, params: &wire::SetAppPinnedParams)
     list_apps(core)
 }
 
+/// The chat list's layout: the pinned chats and the manual order.
+pub fn get_chat_layout(core: &Arc<BridgeCore>) -> Result<wire::ChatLayout, BridgeError> {
+    core.with_read(crate::chat_layout::layout)
+}
+
+/// Pin, unpin or move chats in the chat list. Every client rereads the layout
+/// on the hint, so the sidebars agree.
+pub fn arrange_chats(core: &Arc<BridgeCore>, params: &wire::ArrangeChatsParams) -> Result<wire::ChatLayout, BridgeError> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let (layout, changed) = crate::chat_layout::arrange(&*core.try_db()?, params.pinned.as_deref(), params.order.as_deref(), &now)?;
+    if changed {
+        core.events.publish(CoreEvent::ChatLayoutChanged);
+    }
+    Ok(layout)
+}
+
 /// Every personal app's latest version, most recently locked first.
 pub fn list_personal_apps(core: &Arc<BridgeCore>) -> Result<wire::ListPersonalAppsResult, BridgeError> {
     Ok(wire::ListPersonalAppsResult { apps: crate::apps::personal::list(&*core.try_db()?)? })
@@ -12300,55 +12316,60 @@ pub fn query_database(core: &Arc<BridgeCore>, params: &wire::QueryDatabaseParams
 
 // ---- artifacts: shared pages (epic #1455) ----
 //
-// Contracted end to end; each answers `artifact_not_available` until the
-// slice that owns it lands (see `docs/artifacts.md`, wire contract table).
+// Contracted end to end. Publishing and versions are A2's, sharing A3's
+// (`cloud_sync::artifacts`); the rest answer `artifact_not_available` until
+// the slice that owns it lands (see `docs/artifacts.md`, wire contract table).
 
-pub fn publish_artifact(_core: &Arc<BridgeCore>, _params: &wire::PublishArtifactParams) -> crate::artifacts::Result<wire::PublishArtifactResult> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::PublishArtifact)
+pub fn publish_artifact(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams) -> crate::artifacts::Result<wire::PublishArtifactResult> {
+    crate::cloud_sync::artifacts::publish(core, params)
 }
 
-pub fn share_artifact(_core: &Arc<BridgeCore>, _params: &wire::ShareArtifactParams) -> crate::artifacts::Result<wire::Artifact> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::ShareArtifact)
+pub fn share_artifact(core: &Arc<BridgeCore>, params: &wire::ShareArtifactParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::cloud_sync::artifacts::share(core, params)
 }
 
-pub fn unpublish_artifact(_core: &Arc<BridgeCore>, _params: &wire::UnpublishArtifactParams) -> crate::artifacts::Result<wire::Artifact> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::UnpublishArtifact)
+pub fn unpublish_artifact(core: &Arc<BridgeCore>, params: &wire::UnpublishArtifactParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::cloud_sync::artifacts::unpublish(core, params)
 }
 
-pub fn delete_artifact(_core: &Arc<BridgeCore>, _params: &wire::DeleteArtifactParams) -> crate::artifacts::Result<wire::UnitResult> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::DeleteArtifact)
+pub fn delete_artifact(core: &Arc<BridgeCore>, params: &wire::DeleteArtifactParams) -> crate::artifacts::Result<wire::UnitResult> {
+    crate::cloud_sync::artifacts::delete(core, params)
 }
 
-pub fn get_artifact(_core: &Arc<BridgeCore>, _params: &wire::GetArtifactParams) -> crate::artifacts::Result<wire::Artifact> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::GetArtifact)
+pub fn get_artifact(core: &Arc<BridgeCore>, params: &wire::GetArtifactParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::cloud_sync::artifacts::get(core, params)
 }
 
-pub fn list_artifacts(_core: &Arc<BridgeCore>, _params: &wire::ListArtifactsParams) -> crate::artifacts::Result<wire::ArtifactList> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::ListArtifacts)
+pub fn list_artifacts(core: &Arc<BridgeCore>, params: &wire::ListArtifactsParams) -> crate::artifacts::Result<wire::ArtifactList> {
+    crate::cloud_sync::artifacts::list(core, params)
 }
 
-pub fn list_artifact_versions(_core: &Arc<BridgeCore>, _params: &wire::ListArtifactVersionsParams) -> crate::artifacts::Result<wire::ArtifactVersionList> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::ListArtifactVersions)
+pub fn list_artifact_versions(core: &Arc<BridgeCore>, params: &wire::ListArtifactVersionsParams) -> crate::artifacts::Result<wire::ArtifactVersionList> {
+    crate::cloud_sync::artifacts::list_versions(core, params)
 }
 
-pub fn name_artifact_version(_core: &Arc<BridgeCore>, _params: &wire::NameArtifactVersionParams) -> crate::artifacts::Result<wire::ArtifactVersion> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::NameArtifactVersion)
+pub fn name_artifact_version(core: &Arc<BridgeCore>, params: &wire::NameArtifactVersionParams) -> crate::artifacts::Result<wire::ArtifactVersion> {
+    crate::cloud_sync::artifacts::name_version(core, params)
 }
 
-pub fn delete_artifact_version(_core: &Arc<BridgeCore>, _params: &wire::DeleteArtifactVersionParams) -> crate::artifacts::Result<wire::UnitResult> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::DeleteArtifactVersion)
+pub fn delete_artifact_version(core: &Arc<BridgeCore>, params: &wire::DeleteArtifactVersionParams) -> crate::artifacts::Result<wire::UnitResult> {
+    crate::cloud_sync::artifacts::delete_version(core, params)
 }
 
-pub fn restore_artifact_version(_core: &Arc<BridgeCore>, _params: &wire::RestoreArtifactVersionParams) -> crate::artifacts::Result<wire::Artifact> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::RestoreArtifactVersion)
+pub fn restore_artifact_version(core: &Arc<BridgeCore>, params: &wire::RestoreArtifactVersionParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::cloud_sync::artifacts::restore_version(core, params)
 }
 
-pub fn reset_artifact_link(_core: &Arc<BridgeCore>, _params: &wire::ResetArtifactLinkParams) -> crate::artifacts::Result<wire::Artifact> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::ResetArtifactLink)
+pub fn reset_artifact_link(core: &Arc<BridgeCore>, params: &wire::ResetArtifactLinkParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::cloud_sync::artifacts::reset_link(core, params)
 }
 
-pub fn revoke_artifact_invite(_core: &Arc<BridgeCore>, _params: &wire::RevokeArtifactInviteParams) -> crate::artifacts::Result<wire::Artifact> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::RevokeArtifactInvite)
+pub fn revoke_artifact_invite(core: &Arc<BridgeCore>, params: &wire::RevokeArtifactInviteParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::cloud_sync::artifacts::revoke_invite(core, params)
+}
+
+pub fn decide_artifact_access_request(core: &Arc<BridgeCore>, params: &wire::DecideArtifactAccessRequestParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::cloud_sync::artifacts::decide_access_request(core, params)
 }
 
 pub fn open_artifact_link(_core: &Arc<BridgeCore>, _params: &wire::OpenArtifactLinkParams) -> crate::artifacts::Result<wire::OpenArtifactLinkResult> {

@@ -12,7 +12,7 @@ declare global {
     }
     interface GlobalProps {
       mainModule: typeof import("../src/index");
-      durableNamespaces: "OwnerStore" | "CompanionHub" | "OrgTelemetry";
+      durableNamespaces: "OwnerStore" | "CompanionHub" | "OrgTelemetry" | "PageRoom" | "OwnerCatalog";
     }
   }
 }

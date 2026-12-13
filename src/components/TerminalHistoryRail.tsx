@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronRight, Search, TerminalSquare } from "lucide-react";
 import type { Workspace } from "../types";
 import type { TerminalRecord, TerminalSearchHit } from "../terminal/types";
@@ -11,17 +11,33 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/in
 import { RowButton } from "@/components/ui/row";
 import { Tip } from "@/components/ui/tooltip";
 
+const WIDTH_KEY = "bridge.agent-fleet.history.width";
+export const RAIL_MIN_WIDTH = 200;
+export const RAIL_MAX_WIDTH = 480;
+export const RAIL_DEFAULT_WIDTH = 256;
+/** Dragging the edge this far in folds the rail away, as the toggle does. */
+const RAIL_FOLD_WIDTH = 140;
+const clampWidth = (value: number) => Math.min(RAIL_MAX_WIDTH, Math.max(RAIL_MIN_WIDTH, value));
+
+function readWidth(): number {
+  const value = Number(localStorage.getItem(WIDTH_KEY) ?? RAIL_DEFAULT_WIDTH);
+  return Number.isFinite(value) ? clampWidth(value) : RAIL_DEFAULT_WIDTH;
+}
+
 /** Agent Fleet's history of coding-agent sessions (Claude, Codex, ...),
  *  grouped by project, the shown project first and open. Plain shells are not
  *  listed. Closed sessions stay, dimmed, until their history is deleted;
  *  opening one reopens it with its saved output. Search looks through saved
  *  output. */
-export function TerminalHistoryRail({ workspaces, currentWorkspaceId, chatTitle, onOpen }: {
+export function TerminalHistoryRail({ workspaces, currentWorkspaceId, chatTitle, onOpen, onHide }: {
   workspaces: Workspace[];
   currentWorkspaceId?: string;
   chatTitle?: (chatId: string) => string | undefined;
   onOpen: (record: TerminalRecord) => void;
+  /** Folds the rail away: a drag of its edge past the narrowest width. */
+  onHide?: () => void;
 }) {
+  const { width, resizing, handleProps } = useRailWidth(onHide);
   const history = useTerminalHistory();
   const now = useNow(60_000);
   const [query, setQuery] = useState("");
@@ -43,7 +59,8 @@ export function TerminalHistoryRail({ workspaces, currentWorkspaceId, chatTitle,
     if (!next.delete(id)) next.add(id);
     return next;
   });
-  return <aside aria-label="Agent history" className="flex w-64 shrink-0 flex-col border-r border-border bg-sidebar">
+  return <aside aria-label="Agent history" className="relative flex w-(--rail-w) shrink-0 flex-col border-r border-border bg-sidebar"
+    style={{ "--rail-w": `${width}px` } as CSSProperties}>
     <div className="flex shrink-0 items-center gap-2 px-3 pt-3 pb-2">
       <InputGroup className="flex-1">
         <InputGroupAddon><Search strokeWidth={1.6} aria-hidden="true" /></InputGroupAddon>
@@ -70,7 +87,73 @@ export function TerminalHistoryRail({ workspaces, currentWorkspaceId, chatTitle,
           })
           : <p className="px-2 py-1 text-caption leading-relaxed text-muted-foreground">No coding agent sessions yet. Closed ones stay here with their output.</p>}
     </div>
+    <div {...handleProps} role="separator" aria-orientation="vertical" aria-label="Resize agent history" tabIndex={0}
+      aria-valuemin={RAIL_MIN_WIDTH} aria-valuemax={RAIL_MAX_WIDTH} aria-valuenow={width}
+      className={cn(
+        "absolute inset-y-0 -right-1.5 z-20 w-3 cursor-col-resize touch-none select-none focus-visible:outline-none",
+        "after:absolute after:inset-y-0 after:left-1/2 after:w-px after:transition-colors",
+        resizing ? "after:bg-ring/60" : "after:bg-transparent hover:after:bg-border focus-visible:after:bg-ring",
+      )} />
   </aside>;
+}
+
+/** The rail's width: dragged by its edge or stepped with the arrow keys,
+ *  remembered across visits. A double click goes back to the default, and a
+ *  drag far enough in folds the rail away. */
+function useRailWidth(onHide?: () => void) {
+  const [width, setWidth] = useState(readWidth);
+  const [resizing, setResizing] = useState(false);
+  const cleanup = useRef<(() => void) | null>(null);
+  useEffect(() => { localStorage.setItem(WIDTH_KEY, String(width)); }, [width]);
+  useEffect(() => () => cleanup.current?.(), []);
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const handle = event.currentTarget;
+    const { pointerId, clientX: startX } = event;
+    const startWidth = width;
+    handle.setPointerCapture?.(pointerId);
+    setResizing(true);
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    const stop = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", end);
+      handle.removeEventListener("pointercancel", end);
+      if (handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      cleanup.current = null;
+      setResizing(false);
+    };
+    const move = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      const next = startWidth + (moveEvent.clientX - startX);
+      if (onHide && next < RAIL_FOLD_WIDTH) {
+        // Fold at the width the drag started from, so reopening looks the same.
+        stop();
+        setWidth(startWidth);
+        onHide();
+        return;
+      }
+      setWidth(clampWidth(next));
+    };
+    const end = (endEvent: PointerEvent) => { if (endEvent.pointerId === pointerId) stop(); };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", end);
+    handle.addEventListener("pointercancel", end);
+    cleanup.current = stop;
+  };
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 64 : 16;
+    const next = event.key === "ArrowLeft" ? width - step : event.key === "ArrowRight" ? width + step
+      : event.key === "Home" ? RAIL_MIN_WIDTH : event.key === "End" ? RAIL_MAX_WIDTH : null;
+    if (next === null) return;
+    event.preventDefault();
+    setWidth(clampWidth(next));
+  };
+  const onDoubleClick = () => setWidth(RAIL_DEFAULT_WIDTH);
+  return { width, resizing, handleProps: { onPointerDown, onKeyDown, onDoubleClick } };
 }
 
 function SearchResults({ hits, now, projectTitle, onOpen }: {

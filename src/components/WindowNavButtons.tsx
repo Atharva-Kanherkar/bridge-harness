@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ChevronLeft, ChevronRight, PanelLeft } from "lucide-react";
+import { ChevronLeft, ChevronRight, Home, PanelLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 export type WindowNavButtonsProps = {
@@ -35,6 +35,15 @@ export function WindowPanelButton({ collapsed, onToggleCollapsed }: Pick<WindowN
   return (
     <NavButton label={collapsed ? "Show sidebar" : "Hide sidebar"} onClick={onToggleCollapsed}>
       <PanelLeft size={15} strokeWidth={1.5} aria-hidden="true" />
+    </NavButton>
+  );
+}
+
+/** An app's full-screen view has no sidebar; this is its way back to chats. */
+export function WindowHomeButton({ onHome }: { onHome: () => void }) {
+  return (
+    <NavButton label="Back to chats" onClick={onHome}>
+      <Home size={15} strokeWidth={1.5} aria-hidden="true" />
     </NavButton>
   );
 }

@@ -9,7 +9,7 @@ import { SelectField } from "@/components/ui/select";
 import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import type { Policy, PolicyPatch, TelemetryLevel } from "../api";
+import type { ArtifactAudience, Policy, PolicyPatch, TelemetryLevel } from "../api";
 import type { ScreenProps } from "../Console";
 import {
   levelName,
@@ -21,6 +21,7 @@ import {
   VISIBILITY_OPTIONS,
 } from "../telemetry";
 import { ConfirmDialog, Heading, Notice } from "../ui";
+import { TelemetryData } from "./TelemetryData";
 
 /** The collections a policy can name, in the order they appear. */
 export const COLLECTIONS: { name: string; label: string }[] = [
@@ -29,6 +30,34 @@ export const COLLECTIONS: { name: string; label: string }[] = [
   { name: "memory", label: "Memories about you" },
   { name: "workflow", label: "Workflows" },
 ];
+
+/** Who an artifact may be shared with, in the order they appear. */
+export const AUDIENCES: { value: ArtifactAudience; label: string }[] = [
+  { value: "people", label: "People" },
+  { value: "team", label: "Teams" },
+  { value: "organization", label: "The whole organization" },
+  { value: "public_link", label: "Anyone with a public link" },
+];
+
+const AGENT_PUBLISH: { value: Policy["artifact_agent_publish"]; label: string }[] = [
+  { value: "ask", label: "Ask the first time" },
+  { value: "always_ask", label: "Ask every time" },
+  { value: "allowed", label: "Allowed" },
+  { value: "off", label: "Never" },
+];
+
+const AGENT_COMMENTS: { value: Policy["artifact_agent_comments"]; label: string }[] = [
+  { value: "off", label: "Never" },
+  { value: "owner_approve", label: "After the owner approves" },
+  { value: "page_only", label: "Only on the page itself" },
+];
+
+function audienceWords(audiences: ArtifactAudience[]): string {
+  const labels = AUDIENCES.filter((item) => audiences.includes(item.value)).map((item) => item.label.toLowerCase());
+  if (labels.length === 0) return "no one";
+  if (labels.length === 1) return labels[0] ?? "";
+  return `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`;
+}
 
 const labelOf = (name: string) => COLLECTIONS.find((item) => item.name === name)?.label ?? name;
 
@@ -61,6 +90,18 @@ export function policyChanges(before: Policy, after: Policy): PolicyPatch {
   }
   if (before.telemetry_retention_days !== after.telemetry_retention_days) {
     patch.telemetry_retention_days = after.telemetry_retention_days;
+  }
+  if (before.telemetry_self_delete !== after.telemetry_self_delete) patch.telemetry_self_delete = after.telemetry_self_delete;
+  if (before.artifacts !== after.artifacts) patch.artifacts = after.artifacts;
+  if (JSON.stringify(before.artifact_audiences) !== JSON.stringify(after.artifact_audiences)) {
+    patch.artifact_audiences = after.artifact_audiences;
+  }
+  if (before.artifact_people_outside_org !== after.artifact_people_outside_org) {
+    patch.artifact_people_outside_org = after.artifact_people_outside_org;
+  }
+  if (before.artifact_agent_publish !== after.artifact_agent_publish) patch.artifact_agent_publish = after.artifact_agent_publish;
+  if (before.artifact_agent_comments !== after.artifact_agent_comments) {
+    patch.artifact_agent_comments = after.artifact_agent_comments;
   }
   return patch;
 }
@@ -97,6 +138,11 @@ function telemetrySentences(patch: PolicyPatch): string[] {
   if (patch.telemetry_retention_days !== undefined) {
     out.push(`Recorded agent telemetry is kept for ${patch.telemetry_retention_days} days.`);
   }
+  if (patch.telemetry_self_delete === true) {
+    out.push("Each person can delete their own recorded events, prompts and transcripts from My usage. Their daily spend totals, seats and plan decisions stay.");
+  } else if (patch.telemetry_self_delete === false) {
+    out.push("Only org owners can delete a person's recorded agent work.");
+  }
   return out;
 }
 
@@ -125,7 +171,35 @@ export function changeSentences(patch: PolicyPatch): string[] {
   } else if (patch.share_needs_team_admin === false) {
     out.push("Members may share into their teams without a team admin, for teams without their own setting.");
   }
-  return [...out, ...telemetrySentences(patch)];
+  return [...out, ...artifactSentences(patch), ...telemetrySentences(patch)];
+}
+
+/** What a change to artifacts means, one sentence per key. */
+function artifactSentences(patch: PolicyPatch): string[] {
+  const out: string[] = [];
+  if (patch.artifacts === "off") {
+    out.push("Members stop publishing and sharing pages. Pages already shared stay readable until their owners unshare them.");
+  } else if (patch.artifacts === "on") {
+    out.push("Members may publish and share pages again.");
+  }
+  if (patch.artifact_audiences) {
+    out.push(`Pages may be shared with ${audienceWords(patch.artifact_audiences)}.`);
+    if (!patch.artifact_audiences.includes("public_link")) out.push("No page may have a public link.");
+  }
+  if (patch.artifact_people_outside_org === true) {
+    out.push("Members may invite people outside the organization to a single page by email.");
+  } else if (patch.artifact_people_outside_org === false) {
+    out.push("Members may no longer invite people outside the organization.");
+  }
+  if (patch.artifact_agent_publish) {
+    const label = AGENT_PUBLISH.find((item) => item.value === patch.artifact_agent_publish)?.label ?? "";
+    out.push(`Agents publishing a page: ${label.toLowerCase()}.`);
+  }
+  if (patch.artifact_agent_comments) {
+    const label = AGENT_COMMENTS.find((item) => item.value === patch.artifact_agent_comments)?.label ?? "";
+    out.push(`Agents answering comments: ${label.toLowerCase()}.`);
+  }
+  return out;
 }
 
 const RETENTION = { min: 30, max: 730 };
@@ -180,6 +254,9 @@ export function PolicyScreen({ api, org }: ScreenProps) {
   const limited = draft?.collections_allowed ?? null;
   const scoped = draft?.telemetry_scope.repositories ?? null;
   const retentionOk = draft ? retentionValid(draft.telemetry_retention_days) : true;
+  // Shortening retention, and who may delete their own data, are the org owner's to change.
+  const isOwner = org.role === "org_owner";
+  const ownerNeeded = !isOwner && saved !== null && draft !== null && draft.telemetry_retention_days < saved.telemetry_retention_days;
   const mustType = saved && draft ? typedConfirmation(saved.telemetry_level, draft.telemetry_level) : null;
 
   const save = async () => {
@@ -310,6 +387,71 @@ export function PolicyScreen({ api, org }: ScreenProps) {
               />
             </Row>
           </div>
+          <h2 id="artifacts-title" className="mt-6 mb-1 text-ui font-semibold">
+            Published pages
+          </h2>
+          <p className="mb-3 text-meta text-muted-foreground">
+            Who members may share pages with. Bridge Cloud refuses anything wider. Narrowing pauses access it no longer allows on the next request, without deleting it, so allowing it again restores it.
+          </p>
+          <div className="divide-y divide-border rounded-card border border-border" aria-labelledby="artifacts-title" role="group">
+            <Row title="Publishing" sentence="Off stops publishing and sharing, and pauses every share. Removing access is always allowed.">
+              <Switch
+                aria-label="Members may publish and share pages"
+                checked={draft.artifacts === "on"}
+                onCheckedChange={(on) => setDraft({ ...draft, artifacts: on ? "on" : "off" })}
+              />
+            </Row>
+            <Row title="Who pages may be shared with" sentence="A public link needs no sign-in, so it is off unless chosen here.">
+              <div className="flex flex-col gap-2" role="group" aria-label="Who pages may be shared with">
+                {AUDIENCES.map((item) => (
+                  <label key={item.value} className="flex items-center gap-2 text-ui">
+                    <Checkbox
+                      checked={draft.artifact_audiences.includes(item.value)}
+                      disabled={draft.artifacts === "off"}
+                      onCheckedChange={(checked) =>
+                        setDraft({
+                          ...draft,
+                          artifact_audiences: AUDIENCES.map((entry) => entry.value).filter((value) =>
+                            value === item.value ? checked === true : draft.artifact_audiences.includes(value),
+                          ),
+                        })
+                      }
+                    />
+                    {item.label}
+                  </label>
+                ))}
+              </div>
+            </Row>
+            <Row
+              title="People outside the organization"
+              sentence="On, members may invite someone by email to one page. They never join the organization."
+            >
+              <Switch
+                aria-label="Members may invite people outside the organization"
+                checked={draft.artifact_people_outside_org}
+                disabled={draft.artifacts === "off" || !draft.artifact_audiences.includes("people")}
+                onCheckedChange={(on) => setDraft({ ...draft, artifact_people_outside_org: on })}
+              />
+            </Row>
+            <Row title="Agents publishing" sentence="Whether an agent may publish a page for a member.">
+              <SelectField
+                label="Agents publishing"
+                className="w-72"
+                value={draft.artifact_agent_publish}
+                onChange={(value) => setDraft({ ...draft, artifact_agent_publish: value as Policy["artifact_agent_publish"] })}
+                options={AGENT_PUBLISH}
+              />
+            </Row>
+            <Row title="Agents answering comments" sentence="Whether a comment on a shared page may start an agent.">
+              <SelectField
+                label="Agents answering comments"
+                className="w-72"
+                value={draft.artifact_agent_comments}
+                onChange={(value) => setDraft({ ...draft, artifact_agent_comments: value as Policy["artifact_agent_comments"] })}
+                options={AGENT_COMMENTS}
+              />
+            </Row>
+          </div>
           <h2 id="telemetry-title" className="mt-6 mb-1 text-ui font-semibold">
             Agent telemetry
           </h2>
@@ -421,8 +563,8 @@ export function PolicyScreen({ api, org }: ScreenProps) {
               <div className="flex items-center gap-2">
                 <Input
                   aria-label="Days to keep recorded data"
-                  aria-invalid={retentionOk ? undefined : true}
-                  aria-describedby={retentionOk ? undefined : "telemetry-retention-hint"}
+                  aria-invalid={retentionOk && !ownerNeeded ? undefined : true}
+                  aria-describedby={retentionOk && !ownerNeeded ? undefined : "telemetry-retention-hint"}
                   className="w-24"
                   inputMode="numeric"
                   value={Number.isNaN(draft.telemetry_retention_days) ? "" : String(draft.telemetry_retention_days)}
@@ -434,14 +576,30 @@ export function PolicyScreen({ api, org }: ScreenProps) {
                 <span className="text-ui text-muted-foreground">days</span>
               </div>
             </Row>
+            <Row
+              title="People can delete their own agent data"
+              sentence={`On, each person can delete the events, prompts and transcripts recorded of their agent work from My usage; their daily spend totals stay. Org owners can always delete everything.${isOwner ? "" : " Only org owners can change this."}`}
+            >
+              <Switch
+                aria-label="People can delete their own agent data"
+                disabled={!isOwner}
+                checked={draft.telemetry_self_delete}
+                onCheckedChange={(on) => setDraft({ ...draft, telemetry_self_delete: on })}
+              />
+            </Row>
           </div>
           {retentionOk ? null : (
             <p id="telemetry-retention-hint" className="mt-2 text-meta text-destructive">
               Keep recorded data between {RETENTION.min} and {RETENTION.max} days.
             </p>
           )}
+          {retentionOk && ownerNeeded ? (
+            <p id="telemetry-retention-hint" className="mt-2 text-meta text-destructive">
+              Only org owners can keep recorded data for fewer days. You can keep it longer.
+            </p>
+          ) : null}
           <div className="mt-4 flex flex-wrap gap-2">
-            <Button disabled={!changed || !retentionOk} onClick={() => setConfirming(true)}>
+            <Button disabled={!changed || !retentionOk || ownerNeeded} onClick={() => setConfirming(true)}>
               Review changes
             </Button>
             <Button variant="ghost" disabled={!changed} onClick={() => saved && showPolicy(saved)}>
@@ -463,6 +621,7 @@ export function PolicyScreen({ api, org }: ScreenProps) {
               Save or discard your changes before removing records.
             </p>
           ) : null}
+          {org.role === "org_owner" ? <TelemetryData api={api} org={org} /> : null}
         </>
       ) : null}
       <ConfirmDialog

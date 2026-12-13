@@ -1542,7 +1542,7 @@ fn a_batch_carries_at_most_64_long_texts_as_the_server_takes() {
     }
     mac.tick(Some(&cloud), t(3));
     let state = cloud.state.lock().unwrap();
-    assert_eq!(state.arrived.len(), state.batches.len(), "no batch was refused");
+    assert_eq!(state.arrived.iter().filter(|line| *line == "POST /v1/telemetry:ingest").count(), state.batches.len(), "no batch was refused");
     let long = |batch: &Value| batch["events"].as_array().unwrap().iter().filter(|event| event["text"].as_str().is_some_and(|text| text.len() > 2048)).count();
     assert_eq!(state.batches.iter().map(long).collect::<Vec<_>>(), [64, 6]);
     assert_eq!(state.stored.len(), 71, "every reply and the session start");
@@ -1850,3 +1850,109 @@ fn telemetry_attributes_quotas_per_account() {
     );
 }
 
+
+// Budgets (#1434).
+
+fn budget_answer(budgets: Value) -> Value {
+    json!({ "month": "2026-12", "budgets": budgets })
+}
+
+fn budget_item(kind: &str, name: &str, percent: u32, state: &str) -> Value {
+    json!({ "target_kind": kind, "name": name, "percent": percent, "state": state, "month_microusd": 50_000_000, "spent_microusd": 41_000_000 })
+}
+
+#[test]
+fn the_budget_is_read_with_an_upload_and_shown_from_80_percent() {
+    let cloud = FakeIngest::start();
+    let mac = Mac::managed(2);
+    mac.tick(None, t(0));
+    assert_eq!(cloud.budget_reads(), 0, "no cloud, no read");
+    cloud.budget(budget_answer(json!([budget_item("org", "Acme", 50, "ok"), budget_item("team", "Platform", 82, "warning"), budget_item("person", "Ada", 104, "over")])));
+    mac.tick(Some(&cloud), t(1));
+    assert_eq!(cloud.budget_reads(), 1);
+    let budget = super::telemetry_status(&mac.core).unwrap().budget.expect("a notice");
+    assert_eq!(
+        budget,
+        bridge_protocol::messages::TeamBudget {
+            target_kind: bridge_protocol::messages::TeamBudgetTarget::Person,
+            name: "Ada".into(),
+            percent: 104,
+            state: bridge_protocol::messages::TeamBudgetState::Over,
+            month_microusd: Some(50_000_000),
+            spent_microusd: Some(41_000_000),
+            month: "2026-12".into(),
+        },
+        "the budget closest to its limit"
+    );
+    // Below 80% there is nothing to say.
+    cloud.budget(budget_answer(json!([budget_item("org", "Acme", 79, "ok")])));
+    mac.tick(Some(&cloud), t(20));
+    assert_eq!(cloud.budget_reads(), 2);
+    assert_eq!(super::telemetry_status(&mac.core).unwrap().budget, None);
+}
+
+#[test]
+fn the_budget_is_read_at_most_every_15_minutes_and_a_failed_read_keeps_the_last() {
+    let cloud = FakeIngest::start();
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    cloud.budget(budget_answer(json!([budget_item("team", "Platform", 85, "warning")])));
+    mac.tick(Some(&cloud), t(1));
+    mac.tick(Some(&cloud), t(10));
+    assert_eq!(cloud.budget_reads(), 1, "read once in 15 minutes");
+    cloud.state.lock().unwrap().budget = None;
+    mac.tick(Some(&cloud), t(16));
+    assert_eq!(cloud.budget_reads(), 2);
+    let budget = super::telemetry_status(&mac.core).unwrap().budget.expect("the last answer stays");
+    assert_eq!((budget.name.as_str(), budget.percent), ("Platform", 85));
+    mac.tick(Some(&cloud), t(20));
+    assert_eq!(cloud.budget_reads(), 2, "a failed read waits 15 minutes too");
+    // A body that does not read as an answer is not stored.
+    cloud.budget(json!({ "budgets": "no" }));
+    mac.tick(Some(&cloud), t(32));
+    assert_eq!(cloud.budget_reads(), 3);
+    assert!(super::telemetry_status(&mac.core).unwrap().budget.is_some());
+}
+
+#[test]
+fn a_percent_past_u32_still_loads_the_other_budgets() {
+    let cloud = FakeIngest::start();
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    // A $0.000001 budget with $51 spent, and a fractional percent.
+    let mut over = budget_item("person", "Ada", 0, "over");
+    over["percent"] = json!(5_100_000_000_u64);
+    let mut warning = budget_item("team", "Platform", 0, "warning");
+    warning["percent"] = json!(85.5);
+    cloud.budget(budget_answer(json!([warning.clone(), over])));
+    mac.tick(Some(&cloud), t(1));
+    assert_eq!(cloud.budget_reads(), 1);
+    let budget = super::telemetry_status(&mac.core).unwrap().budget.expect("the answer loads");
+    assert_eq!((budget.name.as_str(), budget.percent), ("Ada", u32::MAX));
+    cloud.budget(budget_answer(json!([warning])));
+    mac.tick(Some(&cloud), t(16));
+    assert_eq!(cloud.budget_reads(), 2);
+    let budget = super::telemetry_status(&mac.core).unwrap().budget.expect("a fresh answer replaces it");
+    assert_eq!((budget.name.as_str(), budget.percent), ("Platform", 85));
+}
+
+#[test]
+fn turning_capture_off_or_another_person_signing_in_forgets_the_budget() {
+    let cloud = FakeIngest::start();
+    let mac = Mac::managed(2);
+    mac.tick(None, t(0));
+    cloud.budget(budget_answer(json!([budget_item("org", "Acme", 90, "warning")])));
+    mac.tick(Some(&cloud), t(1));
+    assert_eq!(mac.count("team_telemetry_budget"), 1);
+    mac.policy(PERSON, 0, None, "read-2");
+    assert_eq!(super::telemetry_status(&mac.core).unwrap().budget, None, "nothing shown once capture is off");
+    mac.tick(Some(&cloud), t(2));
+    assert_eq!(mac.count("team_telemetry_budget"), 0);
+
+    mac.policy(PERSON, 2, None, "read-3");
+    mac.tick(Some(&cloud), t(3));
+    assert_eq!(mac.count("team_telemetry_budget"), 1);
+    mac.sign_in("user_ben");
+    mac.tick(Some(&cloud), t(4));
+    assert_eq!(mac.count("team_telemetry_budget"), 0, "Ada's budget never shows for Ben");
+}

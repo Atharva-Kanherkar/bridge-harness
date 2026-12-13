@@ -3,6 +3,8 @@ import { createAppStateReader } from "./appStateDelta";
 import { mockDefaultsView, mockSaveDefaults, mockResolveSettings, mockSessionSettings } from "./chatDefaultsMock";
 import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./chatToolsMock";
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
+import type { ArrangeChatsParams, ChatLayout } from "./protocol/generated/protocol";
+import { mockArrangeChats, mockChatLayout, onMockChatLayoutChanged } from "./chatLayoutMock";
 import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, PrewarmChatParams, PrewarmChatResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
@@ -39,6 +41,8 @@ import { asWireKind, readWireKind } from "./transcript/wire";
 import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { AutoPlanProposal, AutoRunActionResult } from "./types";
+import type { Artifact, ArtifactList, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, DecideArtifactAccessRequestParams, PublishArtifactResult, ShareArtifactParams } from "./types";
+import { mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockUnpublishArtifact } from "./artifactsMock";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
 import type { ApiKeysSnapshot, ChatApiKey, SaveApiKeyParams, SavedApiKey } from "./types";
@@ -759,30 +763,40 @@ function agentEvent(id: number, sessionId: string, kind: string, fields: Partial
 function forestEntry(id: string, sessionId: string, sequence: number, kind: string, payload: Record<string, unknown>, parentEntryId: string | null): SessionEntry {
   return { id, sessionId, parentEntryId, sequence, semanticSchemaVersion: 2, kind, payload, providerEventId: null, contextVisibility: "eligible", tokenEstimate: null, createdAt: now };
 }
-const MOCK_VISUAL_DAYS = ["2026-09-25", "2026-09-26", "2026-09-27", "2026-09-28", "2026-09-29", "2026-09-30", "2026-10-01"];
-const MOCK_VISUAL_SPEND: Record<string, number[]> = {
-  Claude: [0.12, 0.15, 0.08, 0.1, 0.18, 0.48, 0.14],
-  Codex: [0.07, 0.09, 0.06, 0.1, 0.08, 0.21, 0.09],
-  OpenCode: [0.02, 0.01, 0.03, 0.02, 0.01, 0.05, 0.02],
-};
-const MOCK_VISUAL = {
-  version: 1,
-  title: "Daily spend by harness",
-  subtitle: "Sep 25 to Oct 1, at API rates",
-  sources: [{ id: "ledger", kind: "tool", ref: "usage_summary, 7 days", title: "Bridge usage ledger" }],
-  blocks: [{
-    family: "chart",
-    form: "stacked-bar",
-    sourceIds: ["ledger"],
-    colors: { Claude: "claude", Codex: "codex", OpenCode: "opencode" },
-    vegaLite: {
-      mark: "bar",
-      data: { values: MOCK_VISUAL_DAYS.flatMap((day, at) => Object.entries(MOCK_VISUAL_SPEND).map(([harness, usd]) => ({ day, harness, usd: usd[at] }))) },
-      encoding: { x: { field: "day", type: "temporal" }, y: { field: "usd", type: "quantitative", axis: { format: "$.2f" } }, color: { field: "harness" } },
-    },
-  }],
-  followUps: ["Split Sep 30 by model", "Show tokens instead"],
-};
+const MOCK_SPEND_DAYS = ["Sep 25", "Sep 26", "Sep 27", "Sep 28", "Sep 29", "Sep 30", "Oct 1"];
+const MOCK_SPEND: [string, string, number[]][] = [
+  ["Claude", "--chart-4", [0.12, 0.15, 0.08, 0.1, 0.18, 0.48, 0.14]],
+  ["Codex", "--chart-2", [0.07, 0.09, 0.06, 0.1, 0.08, 0.21, 0.09]],
+  ["OpenCode", "--chart-3", [0.02, 0.01, 0.03, 0.02, 0.01, 0.05, 0.02]],
+];
+/** A page the way an agent writes one for `html_render`: inline SVG, theme
+ *  variables only, no background of its own. */
+function mockSpendPage(): string {
+  const width = 640, height = 220, left = 40, bottom = 24, top = 8, max = 0.8;
+  const step = (width - left) / MOCK_SPEND_DAYS.length, bar = step * 0.56;
+  const y = (usd: number) => top + (height - top - bottom) * (1 - usd / max);
+  const bars = MOCK_SPEND_DAYS.map((day, at) => {
+    let base = 0;
+    const x = left + at * step + (step - bar) / 2;
+    const rects = MOCK_SPEND.map(([name, color, usd]) => {
+      const rect = `<rect x="${x.toFixed(1)}" y="${y(base + usd[at]).toFixed(1)}" width="${bar.toFixed(1)}" height="${(y(base) - y(base + usd[at])).toFixed(1)}" fill="var(${color})"><title>${name}, ${day}: $${usd[at].toFixed(2)}</title></rect>`;
+      base += usd[at];
+      return rect;
+    }).join("");
+    return `${rects}<text x="${(x + bar / 2).toFixed(1)}" y="${height - 6}" text-anchor="middle">${day}</text>`;
+  }).join("");
+  const grid = [0, 0.2, 0.4, 0.6, 0.8].map(usd => `<line x1="${left}" x2="${width}" y1="${y(usd).toFixed(1)}" y2="${y(usd).toFixed(1)}" class="grid"/><text x="${left - 6}" y="${(y(usd) + 4).toFixed(1)}" text-anchor="end">$${usd.toFixed(1)}</text>`).join("");
+  const legend = MOCK_SPEND.map(([name, color]) => `<span><i style="background:var(${color})"></i>${name}</span>`).join("");
+  return `<!doctype html><html><head><style>
+p{margin:10px 0 0;color:var(--muted-foreground);font-size:12px}
+svg{display:block;width:100%;height:auto}svg text{fill:var(--muted-foreground);font-size:11px;font-family:var(--font-sans)}
+.grid{stroke:var(--border);stroke-width:1}.legend{display:flex;gap:16px;margin-top:8px;font-size:12px;color:var(--muted-foreground)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+</style></head><body>
+<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Stacked bars of daily spend by harness">${grid}${bars}</svg>
+<div class="legend">${legend}</div><p>Sep 25 to Oct 1, at API rates, from the usage ledger.</p></body></html>`;
+}
+const MOCK_HTML_RENDER = { html: mockSpendPage(), title: "Daily spend by harness", height: 290 };
 /** One timed turn of the session-1 demo, between the drafted reply and the app turns. */
 const retryTurnAt = (entry: SessionEntry, seconds: number): SessionEntry => ({ ...entry, createdAt: new Date(Date.parse(now) + seconds * 1000).toISOString() });
 const RETRY_PATCHES = {
@@ -903,10 +917,10 @@ const demoEntries: SessionEntry[] = [
   // different facts on purpose: this one is the provider's context actually
   // shrinking, that one is Bridge saving a summary for a later cold start.
   forestEntry("entry-14b", "session-1", 18, "context.compacted", { status: "completed", title: "Context compacted", data: { harness: "codex", trigger: "auto", preTokens: 184000, postTokens: 22500 } }, "entry-13d"),
-  // A visual drawn by Bridge's own `visualize` tool, so `bun run dev` shows the
-  // MCP Apps card the way a Claude chat delivers it.
+  // A page shown by Bridge's own `html_render` tool, so `bun run dev` shows a
+  // visual reply the way a Claude chat delivers it.
   forestEntry("entry-15b", "session-1", 19, "user.message", { text: "Chart what this week cost, by harness. Where did the spike come from?", itemId: "user-visual" }, "entry-14b"),
-  forestEntry("entry-16b", "session-1", 20, "tool.completed", { status: "completed", title: "mcp__bridge__visualize", data: { type: "tool_use", name: "mcp__bridge__visualize", input: MOCK_VISUAL, aggregatedOutput: "Shown to the user inline: \"Daily spend by harness\" (stacked-bar, 21 rows). Do not restate its values in prose; say what matters and why." } }, "entry-15b"),
+  forestEntry("entry-16b", "session-1", 20, "tool.completed", { status: "completed", title: "mcp__bridge__html_render", data: { type: "tool_use", name: "mcp__bridge__html_render", input: MOCK_HTML_RENDER, aggregatedOutput: "Shown to the reader above your reply as \"Daily spend by harness\" (290px tall). Do not mention or describe the page; reply with only what it does not already say." } }, "entry-15b"),
   forestEntry("entry-17b", "session-1", 21, "assistant.message", { text: "The spike is Sep 30, at roughly three times the daily average, and most of it is Claude: one long refactor that compacted twice." }, "entry-16b"),
   // A message drafted by Bridge's own `outgoing_draft` tool, so `bun run dev`
   // shows the Outgoing card the way a Claude chat delivers it.
@@ -1743,10 +1757,10 @@ function appendAgent(sessionId: string, kind: string, fields: Partial<AgentEvent
 const mockHealth: Health = {
   ok: true, version: "0.1.0-demo", harnesses: { claude: true, codex: true, cursor: true, opencode: true, shell: true }, database: "demo", snapshot_directory: "demo-snapshots", snapshot_count: 3, snapshot_total_bytes: 12_288, telemetry_database: "demo-telemetry", warnings: [],
   adapters: [
-    { id: "codex", label: "Codex", available: true, authState: "signed_in", version: "mock", capabilities: ["messages", "streaming", "reasoning", "plans", "steering", "tools", "commands", "file_changes", "approvals", "usage", "history", "interrupt"], unavailableReason: null, models: [{ id: "gpt-5.6-luna", label: "GPT Luna", tier: "fast", defaultForTier: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }, { id: "gpt-5.6-terra", label: "GPT Terra", tier: "standard", defaultForTier: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }, { id: "gpt-6.1-sol", label: "GPT-6.1 Sol", tier: "strong", defaultForTier: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }, { id: "gpt-5.6-sol", label: "GPT Sol", tier: "strong", defaultForTier: false, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }, { id: "gpt-5.3-codex", label: "GPT-5.3 Codex", tier: "standard", defaultForTier: false, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }], defaultModel: "gpt-5.6-luna" },
-    { id: "claude", label: "Claude Code", available: true, authState: "signed_in", version: "mock", capabilities: ["messages", "streaming", "reasoning", "tools", "commands", "file_changes", "approvals", "usage", "interrupt", "steering"], unavailableReason: null, models: [{ id: "sonnet", label: "Claude Sonnet", tier: "standard", defaultForTier: true }, { id: "opus", label: "Claude Opus", tier: "strong", defaultForTier: false, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] }, { id: "haiku", label: "Claude Haiku", tier: "fast", defaultForTier: true }, { id: "fable", label: "Claude Fable", tier: "strong", defaultForTier: true }], defaultModel: "sonnet" },
-    { id: "cursor", label: "Cursor", available: true, authState: "signed_in", version: "mock", capabilities: ["messages", "streaming", "reasoning", "plans", "tools", "commands", "file_changes", "approvals", "usage", "history", "interrupt"], unavailableReason: null, models: [{ id: "auto", label: "Auto", tier: "standard", defaultForTier: true }, { id: "composer-2.5", label: "Composer 2.5", tier: "fast", defaultForTier: true }, { id: "gpt-5.3-codex", label: "Codex 5.3", tier: "standard", defaultForTier: false }, { id: "claude-opus-5-thinking-high", label: "Claude Opus 5 1M Thinking", tier: "strong", defaultForTier: true }], defaultModel: "auto" },
-    { id: "opencode", label: "OpenCode", available: true, authState: "signed_in", version: "mock", capabilities: ["messages", "streaming", "reasoning", "plans", "tools", "commands", "file_changes", "approvals", "usage", "history", "interrupt"], unavailableReason: null, models: [{ id: "opencode/deepseek-v4-flash-free", label: "DeepSeek V4 Flash", tier: "fast", defaultForTier: true }, { id: "opencode/north-mini-code-free", label: "North Mini Code", tier: "standard", defaultForTier: true }, { id: "opencode/big-pickle", label: "Big Pickle", tier: "strong", defaultForTier: true }], defaultModel: "opencode/north-mini-code-free" }
+    { id: "codex", label: "Codex", available: true, authState: "signed_in", version: "mock", capabilities: ["messages", "streaming", "reasoning", "plans", "steering", "tools", "commands", "file_changes", "approvals", "usage", "history", "interrupt", "reviews"], unavailableReason: null, models: [{ id: "gpt-5.6-luna", label: "GPT Luna", tier: "fast", defaultForTier: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }, { id: "gpt-5.6-terra", label: "GPT Terra", tier: "standard", defaultForTier: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }, { id: "gpt-6.1-sol", label: "GPT-6.1 Sol", tier: "strong", defaultForTier: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }, { id: "gpt-5.6-sol", label: "GPT Sol", tier: "strong", defaultForTier: false, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }, { id: "gpt-5.3-codex", label: "GPT-5.3 Codex", tier: "standard", defaultForTier: false, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"] }], defaultModel: "gpt-5.6-luna" },
+    { id: "claude", label: "Claude Code", available: true, authState: "signed_in", version: "mock", capabilities: ["messages", "streaming", "reasoning", "tools", "commands", "file_changes", "approvals", "usage", "interrupt", "steering", "reviews"], unavailableReason: null, models: [{ id: "sonnet", label: "Claude Sonnet", tier: "standard", defaultForTier: true }, { id: "opus", label: "Claude Opus", tier: "strong", defaultForTier: false, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] }, { id: "haiku", label: "Claude Haiku", tier: "fast", defaultForTier: true }, { id: "fable", label: "Claude Fable", tier: "strong", defaultForTier: true }], defaultModel: "sonnet" },
+    { id: "cursor", label: "Cursor", available: true, authState: "signed_in", version: "mock", capabilities: ["messages", "streaming", "reasoning", "plans", "tools", "commands", "file_changes", "approvals", "usage", "history", "interrupt", "reviews"], unavailableReason: null, models: [{ id: "auto", label: "Auto", tier: "standard", defaultForTier: true }, { id: "composer-2.5", label: "Composer 2.5", tier: "fast", defaultForTier: true }, { id: "gpt-5.3-codex", label: "Codex 5.3", tier: "standard", defaultForTier: false }, { id: "claude-opus-5-thinking-high", label: "Claude Opus 5 1M Thinking", tier: "strong", defaultForTier: true }], defaultModel: "auto" },
+    { id: "opencode", label: "OpenCode", available: true, authState: "signed_in", version: "mock", capabilities: ["messages", "streaming", "reasoning", "plans", "tools", "commands", "file_changes", "approvals", "usage", "history", "interrupt", "reviews"], unavailableReason: null, models: [{ id: "opencode/deepseek-v4-flash-free", label: "DeepSeek V4 Flash", tier: "fast", defaultForTier: true }, { id: "opencode/north-mini-code-free", label: "North Mini Code", tier: "standard", defaultForTier: true }, { id: "opencode/big-pickle", label: "Big Pickle", tier: "strong", defaultForTier: true }], defaultModel: "opencode/north-mini-code-free" }
   ]
 };
 
@@ -4022,6 +4036,21 @@ export const bridgeApi = {
     mockChatSearchSettings = { deepSearch: settings.deepSearch !== false, model };
     return structuredClone(mockChatSearchSettings);
   },
+  /** The chat list's pinned chats and manual order. */
+  getChatLayout: async (): Promise<ChatLayout> =>
+    hasBackend() ? call("sessions/get_chat_layout") : mockChatLayout(),
+  /** Pin, unpin or move chats; answers with the layout core kept. */
+  arrangeChats: async (params: ArrangeChatsParams): Promise<ChatLayout> => {
+    if (hasBackend()) return call("sessions/arrange_chats", params);
+    // Core's rule: only top-level chats a person can see hold a place.
+    const chats = new Map(mockState.sessions.map(session => [session.id, session]));
+    return mockArrangeChats(params, id => { const chat = chats.get(id); return !!chat && !chat.parentSessionId; });
+  },
+  /** Refetch hint: a chat was pinned, unpinned or moved, in any window. */
+  onChatLayoutChanged: async (handler: () => void): Promise<UnlistenFn> => {
+    if (hasBackend()) return subscribe("sessions/chat_layout_changed", () => handler());
+    return onMockChatLayoutChanged(handler);
+  },
   unarchiveChat: async (sessionId: string): Promise<void> => {
     if (hasBackend()) { await call("sessions/unarchive_chat", { sessionId }); return; }
     throw new Error("Unarchiving a chat needs the desktop app");
@@ -4162,6 +4191,61 @@ export const bridgeApi = {
   saveNotesSettings: async (params: SaveNotesSettingsParams): Promise<NotesSettings> => {
     if (hasBackend()) return call("notes/save_notes_settings", params);
     return mockSaveNotesSettings(params);
+  },
+  // Published pages (docs/artifacts.md A2). Signed out or without Bridge
+  // Cloud, these answer a plain-words error; the page list answers none.
+  publishArtifact: async (params: { pageId: string; name?: string | null }): Promise<PublishArtifactResult> => {
+    if (hasBackend()) return call("artifacts/publish_artifact", { pageId: params.pageId, name: params.name ?? null });
+    const page = mockReadPage(params.pageId);
+    return mockPublishArtifact(params, page.markdown, page.note.title ?? "");
+  },
+  pageArtifact: async (pageId: string): Promise<Artifact | null> => {
+    const list: ArtifactList = hasBackend() ? await call("artifacts/list_artifacts", { filter: "page", pageId }) : mockListPageArtifacts(pageId);
+    return list.artifacts[0] ?? null;
+  },
+  listArtifactVersions: async (artifactId: string): Promise<ArtifactVersionList> => {
+    if (hasBackend()) return call("artifacts/list_artifact_versions", { artifactId });
+    return mockListArtifactVersions(artifactId);
+  },
+  nameArtifactVersion: async (artifactId: string, hash: string, name: string | null): Promise<ArtifactVersion> => {
+    if (hasBackend()) return call("artifacts/name_artifact_version", { artifactId, hash, name });
+    return mockNameArtifactVersion(artifactId, hash, name);
+  },
+  deleteArtifactVersion: async (artifactId: string, hash: string): Promise<void> => {
+    if (hasBackend()) { await call("artifacts/delete_artifact_version", { artifactId, hash }); return; }
+    mockDeleteArtifactVersion(artifactId, hash);
+  },
+  restoreArtifactVersion: async (artifactId: string, hash: string): Promise<Artifact> => {
+    if (hasBackend()) return call("artifacts/restore_artifact_version", { artifactId, hash });
+    const { artifact, words } = mockRestoreArtifactVersion(artifactId, hash);
+    mockEditPage({ id: artifact.pageId, text: words });
+    return artifact;
+  },
+  unpublishArtifact: async (artifactId: string): Promise<Artifact> => {
+    if (hasBackend()) return call("artifacts/unpublish_artifact", { artifactId });
+    return mockUnpublishArtifact(artifactId);
+  },
+  // Sharing (A3). A change that widens access asks the person first (D8):
+  // these run only from the share dialog, on the person's own click.
+  shareArtifact: async (params: ShareArtifactParams): Promise<Artifact> => {
+    if (hasBackend()) return call("artifacts/share_artifact", params);
+    return mockShareArtifact(params);
+  },
+  resetArtifactLink: async (artifactId: string): Promise<Artifact> => {
+    if (hasBackend()) return call("artifacts/reset_artifact_link", { artifactId });
+    return mockResetArtifactLink(artifactId);
+  },
+  revokeArtifactInvite: async (artifactId: string, inviteId: string): Promise<Artifact> => {
+    if (hasBackend()) return call("artifacts/revoke_artifact_invite", { artifactId, inviteId });
+    return mockRevokeArtifactInvite(artifactId, inviteId);
+  },
+  decideArtifactAccessRequest: async (params: DecideArtifactAccessRequestParams): Promise<Artifact> => {
+    if (hasBackend()) return call("artifacts/decide_artifact_access_request", params);
+    return mockDecideArtifactAccessRequest(params);
+  },
+  onArtifactsChanged: async (handler: (payload: ArtifactsChangedPayload) => void): Promise<UnlistenFn> => {
+    if (hasBackend()) return subscribe<ArtifactsChangedPayload>("artifacts/changed", handler);
+    return () => {};
   },
   onNotesPageChanged: async (handler: (payload: NotePageChangedPayload) => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe<NotePageChangedPayload>("notes/page_changed", handler);

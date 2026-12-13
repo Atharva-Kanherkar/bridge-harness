@@ -1692,6 +1692,22 @@ async fn archive_chat(
 }
 
 #[tauri::command]
+async fn get_chat_layout(state: State<'_, Arc<BridgeCore>>) -> Result<wire::ChatLayout, BridgeError> {
+    let core = state.inner().clone();
+    blocking("read the chat layout", move || api::get_chat_layout(&core)).await
+}
+
+#[tauri::command]
+async fn arrange_chats(
+    pinned: Option<Vec<String>>,
+    order: Option<Vec<String>>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::ChatLayout, BridgeError> {
+    let core = state.inner().clone();
+    blocking("arrange chats", move || api::arrange_chats(&core, &wire::ArrangeChatsParams { pinned, order })).await
+}
+
+#[tauri::command]
 async fn list_archived_chats(
     query: Option<String>,
     offset: Option<u32>,
@@ -2064,67 +2080,96 @@ async fn query_database(database_id: String, view_id: Option<String>, filter: Op
     blocking("query database", move || api::query_database(&core, &bridge_protocol::messages::QueryDatabaseParams { database_id, view_id, filter, sorts, group_by, group_limit, query, today, limit, cursor, notes_only: notes_only.unwrap_or(false) })).await
 }
 
-// Artifacts: shared pages. Each answers `artifact_not_available` until its
-// slice of the epic lands, so none of them blocks or touches the network yet.
+// Artifacts: shared pages. Publishing and versions call Bridge Cloud, so
+// they run off the async runtime; the rest answer `artifact_not_available`
+// until their slice of the epic lands.
+async fn artifact_blocking<T, F>(work: F) -> Result<T, bridge_core::artifacts::ArtifactError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, bridge_core::artifacts::ArtifactError> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| bridge_core::artifacts::ArtifactError::Runtime(BridgeError::Invalid(format!("Shared page task failed: {error}"))))?
+}
+
 #[tauri::command]
 async fn publish_artifact(page_id: String, name: Option<String>, base_room_seq: Option<u64>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PublishArtifactResult, bridge_core::artifacts::ArtifactError> {
-    api::publish_artifact(core.inner(), &bridge_protocol::messages::PublishArtifactParams { page_id, name, base_room_seq })
+    let core = core.inner().clone();
+    artifact_blocking(move || api::publish_artifact(&core, &bridge_protocol::messages::PublishArtifactParams { page_id, name, base_room_seq })).await
 }
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-async fn share_artifact(artifact_id: String, grants: Option<Vec<bridge_protocol::messages::ArtifactGrantChange>>, remove_grants: Option<Vec<bridge_protocol::messages::ArtifactPrincipalRef>>, public_link: Option<bridge_protocol::messages::ArtifactPublicLinkSetting>, invites: Option<Vec<bridge_protocol::messages::ArtifactInviteChange>>, share_latest: Option<bool>, allow_viewer_history: Option<bool>, allow_viewer_shared_storage: Option<bool>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
-    api::share_artifact(core.inner(), &bridge_protocol::messages::ShareArtifactParams { artifact_id, grants, remove_grants, public_link, invites, share_latest, allow_viewer_history, allow_viewer_shared_storage })
+async fn share_artifact(artifact_id: String, grants: Option<Vec<bridge_protocol::messages::ArtifactGrantChange>>, remove_grants: Option<Vec<bridge_protocol::messages::ArtifactPrincipalRef>>, public_link: Option<bridge_protocol::messages::ArtifactPublicLinkSetting>, invites: Option<Vec<bridge_protocol::messages::ArtifactInviteChange>>, revoke_invites: Option<Vec<String>>, share_latest: Option<bool>, allow_viewer_history: Option<bool>, allow_viewer_shared_storage: Option<bool>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::share_artifact(&core, &bridge_protocol::messages::ShareArtifactParams { artifact_id, grants, remove_grants, public_link, invites, revoke_invites, share_latest, allow_viewer_history, allow_viewer_shared_storage })).await
 }
 
 #[tauri::command]
 async fn unpublish_artifact(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
-    api::unpublish_artifact(core.inner(), &bridge_protocol::messages::UnpublishArtifactParams { artifact_id })
+    let core = core.inner().clone();
+    artifact_blocking(move || api::unpublish_artifact(&core, &bridge_protocol::messages::UnpublishArtifactParams { artifact_id })).await
 }
 
 #[tauri::command]
 async fn delete_artifact(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::UnitResult, bridge_core::artifacts::ArtifactError> {
-    api::delete_artifact(core.inner(), &bridge_protocol::messages::DeleteArtifactParams { artifact_id })
+    let core = core.inner().clone();
+    artifact_blocking(move || api::delete_artifact(&core, &bridge_protocol::messages::DeleteArtifactParams { artifact_id })).await
 }
 
 #[tauri::command]
 async fn get_artifact(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
-    api::get_artifact(core.inner(), &bridge_protocol::messages::GetArtifactParams { artifact_id })
+    let core = core.inner().clone();
+    artifact_blocking(move || api::get_artifact(&core, &bridge_protocol::messages::GetArtifactParams { artifact_id })).await
 }
 
 #[tauri::command]
 async fn list_artifacts(filter: bridge_protocol::messages::ArtifactListFilter, page_id: Option<String>, cursor: Option<String>, limit: Option<u32>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactList, bridge_core::artifacts::ArtifactError> {
-    api::list_artifacts(core.inner(), &bridge_protocol::messages::ListArtifactsParams { filter, page_id, cursor, limit })
+    let core = core.inner().clone();
+    artifact_blocking(move || api::list_artifacts(&core, &bridge_protocol::messages::ListArtifactsParams { filter, page_id, cursor, limit })).await
 }
 
 #[tauri::command]
 async fn list_artifact_versions(artifact_id: String, cursor: Option<String>, limit: Option<u32>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactVersionList, bridge_core::artifacts::ArtifactError> {
-    api::list_artifact_versions(core.inner(), &bridge_protocol::messages::ListArtifactVersionsParams { artifact_id, cursor, limit })
+    let core = core.inner().clone();
+    artifact_blocking(move || api::list_artifact_versions(&core, &bridge_protocol::messages::ListArtifactVersionsParams { artifact_id, cursor, limit })).await
 }
 
 #[tauri::command]
 async fn name_artifact_version(artifact_id: String, hash: String, name: Option<String>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactVersion, bridge_core::artifacts::ArtifactError> {
-    api::name_artifact_version(core.inner(), &bridge_protocol::messages::NameArtifactVersionParams { artifact_id, hash, name })
+    let core = core.inner().clone();
+    artifact_blocking(move || api::name_artifact_version(&core, &bridge_protocol::messages::NameArtifactVersionParams { artifact_id, hash, name })).await
 }
 
 #[tauri::command]
 async fn delete_artifact_version(artifact_id: String, hash: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::UnitResult, bridge_core::artifacts::ArtifactError> {
-    api::delete_artifact_version(core.inner(), &bridge_protocol::messages::DeleteArtifactVersionParams { artifact_id, hash })
+    let core = core.inner().clone();
+    artifact_blocking(move || api::delete_artifact_version(&core, &bridge_protocol::messages::DeleteArtifactVersionParams { artifact_id, hash })).await
 }
 
 #[tauri::command]
 async fn restore_artifact_version(artifact_id: String, hash: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
-    api::restore_artifact_version(core.inner(), &bridge_protocol::messages::RestoreArtifactVersionParams { artifact_id, hash })
+    let core = core.inner().clone();
+    artifact_blocking(move || api::restore_artifact_version(&core, &bridge_protocol::messages::RestoreArtifactVersionParams { artifact_id, hash })).await
 }
 
 #[tauri::command]
 async fn reset_artifact_link(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
-    api::reset_artifact_link(core.inner(), &bridge_protocol::messages::ResetArtifactLinkParams { artifact_id })
+    let core = core.inner().clone();
+    artifact_blocking(move || api::reset_artifact_link(&core, &bridge_protocol::messages::ResetArtifactLinkParams { artifact_id })).await
 }
 
 #[tauri::command]
 async fn revoke_artifact_invite(artifact_id: String, invite_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
-    api::revoke_artifact_invite(core.inner(), &bridge_protocol::messages::RevokeArtifactInviteParams { artifact_id, invite_id })
+    let core = core.inner().clone();
+    artifact_blocking(move || api::revoke_artifact_invite(&core, &bridge_protocol::messages::RevokeArtifactInviteParams { artifact_id, invite_id })).await
+}
+
+#[tauri::command]
+async fn decide_artifact_access_request(artifact_id: String, request_id: String, decision: bridge_protocol::messages::ArtifactAccessDecision, role: Option<bridge_protocol::messages::ArtifactGrantRole>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::decide_artifact_access_request(&core, &bridge_protocol::messages::DecideArtifactAccessRequestParams { artifact_id, request_id, decision, role })).await
 }
 
 #[tauri::command]
@@ -5122,6 +5167,8 @@ pub fn run() -> i32 {
             list_worktrees,
             worktree_usage,
             archive_chat,
+            get_chat_layout,
+            arrange_chats,
             list_archived_chats,
             unarchive_chat,
             get_worker_settings,
@@ -5205,6 +5252,7 @@ pub fn run() -> i32 {
             restore_artifact_version,
             reset_artifact_link,
             revoke_artifact_invite,
+            decide_artifact_access_request,
             open_artifact_link,
             duplicate_artifact,
             create_database,

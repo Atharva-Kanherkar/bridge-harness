@@ -70,78 +70,144 @@ Cloud:
 Docs:
 
 - [x] `docs/artifacts.md` records D1 to D12, with D4, D6, D7 and D8 marked as
-  proposed defaults awaiting confirmation before A1 merges.
+  proposed defaults awaiting confirmation before A1 merges (confirmed in A1).
 - [x] `docs/notes-storage.md` specifies `notes.db` v7.
 
 ## A1: sync transport (#1457)
 
-- Same person, two Macs: an edit on Mac A appears on Mac B within 5 s while
+- [ ] Same person, two Macs: an edit on Mac A appears on Mac B within 5 s while
   Notes is focused; concurrent offline edits converge with zero lost
-  characters.
-- A team space made on Mac A syncs its pages to a second member's Mac, and both
-  edit through the UI.
-- Idle spaces with 500 synced pages generate **zero** `PageRoom` requests
+  characters. *Convergence holds (`two_installs_converge`, and live on two
+  daemons against staging R2); the background poll is 15 s, so the 5 s
+  focused bound waits for a focused fast poll.*
+- [ ] A team space made on Mac A syncs its pages to a second member's Mac, and both
+  edit through the UI. *Team and org spaces are bound (`targets`); the live
+  run covered one person on two Macs only.*
+- [x] Idle spaces with 500 synced pages generate **zero** `PageRoom` requests
   while polling when no page was edited (counter test on the binding).
-- A push to a `page_id` registered to another owner answers `404` and writes
+- [x] A push to a `page_id` registered to another owner answers `404` and writes
   nothing to `PageRoom`.
-- A pre-v6 fixture with `workspaceId` and `sessionIds` in raw historical
+- [x] A pre-v6 fixture with `workspaceId` and `sessionIds` in raw historical
   `page_updates` uploads a scrubbed baseline whose bytes contain neither
   string; a synced `actor` has no local session id.
-- PNG, JPEG, GIF, WebP and sanitized SVG render on the second Mac; wrong bytes
+- [x] PNG, JPEG, GIF, WebP and sanitized SVG render on the second Mac; wrong bytes
   for a declared `Content-Type`, or an SVG with `<script>`, are refused at
-  `:commit` and the R2 object is deleted.
-- A room fed 10,000 small updates compacts into one R2 snapshot plus a tail
+  `:commit` and the R2 object is deleted. *Live against staging R2: all five
+  types arrive byte for byte on the second install; text declared as PNG
+  answers `422 asset_type_mismatch` and an SVG with a script
+  `422 asset_svg_refused`, and neither object is left in the bucket.*
+- [x] An image that misses a pass (its page arrived first, or Cloud refused
+  the upload) follows later with no edit; a refused Cloud is asked once per
+  pass (`images_that_missed_a_pass_follow_without_an_edit`).
+- [x] A room fed 10,000 small updates compacts into one R2 snapshot plus a tail
   under 500 rows; a corrupt update stops retrying after 5 failures and clears
-  its alarm.
-- An organization that excludes `notes` from `collections_allowed` shows the
+  its alarm. *Also live: 520 pushes into staging R2 left one snapshot whose
+  hash matched and a 270-row tail.*
+- [x] An organization that excludes `notes` from `collections_allowed` shows the
   toggle off, disabled, with the policy reason.
-- After compaction and the last request, `getAlarm() === null`.
-- The wrangler `v4` migration adds `PageRoom` and `OwnerCatalog` with their
+- [x] After compaction and the last request, `getAlarm() === null`.
+- [x] The wrangler `v4` migration adds `PageRoom` and `OwnerCatalog` with their
   bindings, and both classes still hash to their A0 pins (or the pins move in
   the same PR with an additive-only diff).
+- [x] A Yjs (JavaScript) update and a yrs (Rust) update read each other.
 
 ## A2: publish and versions (#1458)
 
-- A page with text, an Excalidraw drawing holding a pasted image, a `diagram`
+- [ ] A page with text, an Excalidraw drawing holding a pasted image, a `diagram`
   fence, a Mermaid fence, math, a filtered database view, an unshared
   `bridge://p/<id>` link and two inline images gives the **same SHA-256** on two
-  publishes at least 2 s apart, and on every platform.
-- Hidden database columns, filtered-out rows, `workspaceId`, `sessionIds` and
+  publishes at least 2 s apart, and on every platform. *Same hash across a
+  1.1 s gap in `deterministic` and live across republish; the cross-platform
+  half needs A14's Linux run.*
+- [x] Hidden database columns, filtered-out rows, `workspaceId`, `sessionIds` and
   unshared internal page ids are absent from the uploaded bundle.
-- With share latest on, 10 minutes of typing produce at most 10 versions,
+- [ ] With share latest on, 10 minutes of typing produce at most 10 versions,
   matching the page 30 to 35 s after typing stops; a lagging Mac with an older
   `baseRoomSeq` gets `skipped_stale` and cannot roll `current_version` back.
-- Pinning holds the link while edits continue; pruning never deletes the
+  *`skipped_stale` and the forward-only pointer are tested; the share latest
+  toggle is A3's.*
+- [x] Pinning holds the link while edits continue; pruning never deletes the
   current, pinned or a named version.
-- Restore updates the live page (attributed Yjs history) and `current_version`.
-- Deleting a historical version removes it from the list, decrements
+- [x] Restore updates the live page (attributed Yjs history) and `current_version`.
+- [x] Deleting a historical version removes it from the list, decrements
   `artifact_assets`, queues `r2_gc_queue`, enqueues the `a:<artifact_id>`
-  purge, and writes `artifact.version_delete`.
-- An agent publishes headlessly through `bridged` with no window open.
+  purge, and writes `artifact.version_delete`. *The purge is logged and
+  skipped until A4 binds `PAGES_PURGE`.*
+- [x] An agent publishes headlessly through `bridged` with no window open.
 
 ## A3: share dialog and permissions (#1459)
 
-- One artifact holds a team `editor` grant, an organization `viewer` grant and
+- [x] One artifact holds a team `editor` grant, an organization `viewer` grant and
   a public link at once; turning the link off leaves both grants unchanged.
-- Reopening Share on a second Mac shows the working public URL via
+- [x] Reopening Share on a second Mac shows the working public URL via
   `public_token_ciphertext`; D1 holds no plaintext token and no log line
-  contains one.
-- Highest role wins across overlapping grants; a nested child team's member
+  contains one. *Live on staging R2 with two Macs; audit rows checked for
+  tokens.*
+- [ ] Highest role wins across overlapping grants; a nested child team's member
   does not inherit a parent-team grant without direct membership.
-- Plain team-space members get `editor`, team admins `owner`.
-- An external email invite (only when `artifact_people_outside_org` is on)
+  *Resolution for readers lands with the A4 viewer; A3 writes the grants.*
+- [ ] Plain team-space members get `editor`, team admins `owner`.
+  *Same: team-space artifacts are not reachable from `notes/*` yet, so Mac
+  pages are personal.*
+- [x] An external email invite (only when `artifact_people_outside_org` is on)
   writes `artifact_email_invites` and **no** WorkOS invitation or membership;
   redemption refuses an unverified or different email.
-- Removing a team member bumps `persons.authz_epoch` in the same batch and the
+- [x] Removing a team member bumps `persons.authz_epoch` in the same batch and the
   next API request is refused.
-- Unknown or cross-organization `art_` ids get identical generic `404`s; a
+- [x] Unknown or cross-organization `art_` ids get identical generic `404`s; a
   same-organization non-grantee can hold one pending request.
-- Organization defaults keep public links and outside people off; disabled
+- [x] Organization defaults keep public links and outside people off; disabled
   options show their reason; the API refuses widening; turning public links
-  off bumps `policy_epoch` and enqueues `org:<orgId>`.
-- Every mutation writes one `audit_events` row in the same D1 batch with
+  off bumps `policy_epoch` and enqueues `org:<orgId>`. *The purge is logged
+  and skipped until A4 binds `PAGES_PURGE`.*
+- [x] Every mutation writes one `audit_events` row in the same D1 batch with
   before and after.
-- Widening access through an agent asks in every permission mode (with A6).
+- [ ] Widening access through an agent asks in every permission mode (with A6).
+  *A6.*
+
+### A3 review fixes (PR #1492 review)
+
+- [x] Sharing by email resolves the address only through WorkOS (one user,
+  `email_verified`, member of the governing organization). A self-declared
+  `persons.email` never earns a grant; the grant row shows the verified address.
+- [x] Approving an access request rechecks that the requester is still a member,
+  grants `viewer` unless the owner picks a role, and requests from people who
+  left are not listed.
+- [x] Accepting an invite rechecks the `people` audience, outside sharing and
+  takedown; WorkOS is asked before the token is looked up, so a WorkOS failure
+  answers the same for a real and a made-up token; acceptance does not bump
+  `grant_epoch`.
+- [x] A narrowed policy takes effect on the next read, with no sweep: grants of
+  an audience no longer allowed, person grants to non-members when outside
+  sharing is off, and every grant while artifacts are off stop counting for
+  `GET /v1/artifacts/*`, versions, uploads and the live page. The dialog shows
+  them as paused; allowing the audience again restores them (issue #1459:
+  "cleanly reversible"). A public link outside the allowed audiences is paused
+  the same way.
+- [x] A person id is shareable only when the sharer already shares an owner with
+  that person or that person holds a grant on this artifact; anyone else gets
+  the generic 404, and no grant shows a self-declared address.
+- [x] At most 50 open invites and 200 grants per artifact, and 30 invites per
+  person per hour, each refused with a typed error.
+- [x] Invite tokens are stored only hashed. A pending invite whose link the
+  dialog no longer holds offers "New link", which mints a new link; the old one
+  stops working.
+- [x] The token envelope names its key by fingerprint; opening picks that key,
+  and an envelope under the previous key is re-sealed under the current one on
+  read. The additional data separates public link tokens by kind.
+- [x] One `POST /v1/artifacts/:id/share` applies removals, grants, invites,
+  invite revocations, settings and the link in one D1 batch, guarded in SQL by
+  the takedown, `grant_epoch` and `policy_epoch` it was checked against; a
+  concurrent change answers `409 artifact_changed` and writes nothing. The Mac
+  makes one call per share and announces `artifacts/changed` on success and
+  on failure.
+- [x] Access requests and denials are audited; a denied person waits 7 days
+  before asking again; decided requests older than 30 days are deleted; notes
+  lose bidi and zero-width characters.
+- [x] One share click reads the governing organization and its policy once and
+  imports the token key at most once per isolate.
+- [x] The dialog shows each requester's verified address and a role picker
+  beside Approve that starts at "Can view".
 
 ## A4: web viewer (#1460)
 
@@ -181,6 +247,170 @@ Then:
   Excalidraw or Mermaid chunk.
 - Dark and light parity screenshots of the A2 fixture page, with no CSP
   violations.
+
+### A4 test plan (locked before code)
+
+Functional behaviour, beyond the list above:
+
+- Routes. `/p/:token`, `/p/:token/pointer` (`no-store` since the second review), `/p/:token/bundle/:hash.json` and
+  `/p/:token/assets/:sha256` serve anonymously. They ignore `Cookie` and
+  `Authorization`, never set a cookie, and answer one uniform `404` for a bad,
+  off, unpublished, policy-off or taken-down link (`s-maxage=5`). `/a/:id`,
+  `/a/:id/v/:hash`, `/a/:id/bundle/:hash.json` and `/a/:id/assets/:sha256` are
+  `private, no-store`. Signed out, they serve a shell titled "Bridge Page" with
+  no title, summary or existence signal.
+- Sign-in is WorkOS AuthKit with PKCE: `/auth/start?next=`, `/auth/callback`,
+  `POST /auth/logout`. `next` must match the `/a/` or `/i/` pattern, or
+  sign-in falls back to `/`.
+- `GET /i/:token` (the invite link A3 already hands out) signs in if needed
+  and asks the reader to open the page; their same-origin `POST` accepts
+  through A3's rules and redirects to `/a/<art_id>` (see the review fixes
+  below). A refused invite gets the generic not-found page.
+- `bridge-cloud` calls `PAGES_PURGE.enqueueTags` only on the revocations A3
+  already tags. A publish enqueues nothing.
+- The viewer renders the bundle with Bridge's own note renderer, read-only,
+  in light and dark. Drawing, diagram, Mermaid and math load only when
+  `features[]` names them. `html` and `app` blocks show a read-only notice.
+
+Unit and integration tests (Vitest on the Workers pool, with D1 migrated and
+R2 seeded):
+
+- `cloud/pages/test/public-cache.test.ts`:
+  - headers: `Cache-Control`, `ETag`, `Cache-Tag`, `Referrer-Policy`,
+    `X-Robots-Tag`, `X-Frame-Options`, CSP;
+  - `If-None-Match` gives `304` and keeps `Cache-Tag`;
+  - a query string gives `301`;
+  - only the current version is served, and an old hash is `404`;
+  - the `artifact_assets` gate; SVG headers;
+  - a uniform `404` for each refusal;
+  - no cookie on the response, and no raw token in logs;
+  - the title is escaped (`</script><img onerror>`).
+- `cloud/pages/test/private-auth.test.ts`:
+  - PKCE start and callback against a fake WorkOS; an open `next` is rejected;
+  - session and ticket signing, with `kid` and `_PREV` rotation;
+  - the ticket cookie is scoped to `Path=/a/<id>`;
+  - a repeat hit does zero D1 reads (counted on a wrapped `DB`);
+  - a `grant_epoch`, `authz_epoch` or `policy_epoch` change, a takedown or a
+    delete each force a D1 recheck and refuse;
+  - history is gated by role and `allow_viewer_history`;
+  - the signed-out shell leaks nothing;
+  - `/api/a/:id/*` refuses a cross-origin non-GET.
+- `cloud/pages/test/purge-queue.test.ts`:
+  - duplicates are dropped;
+  - at most 100 tags per flush, at least 12 s apart;
+  - a `429` re-queues, and retries stop after 60 s;
+  - the alarm clears once the queue is empty;
+  - 250 tags make 3 flushes.
+- `cloud/test`: the `PAGES_PURGE` stub sees tags for unpublish, link reset
+  and off, unshare, takedown, version delete and org public links off, and
+  none for a publish.
+- `cloud/viewer`:
+  - every block kind renders;
+  - the error states: not found, signed out, no access (with Request access
+    only for a member of the same org), policy off, taken down;
+  - a build check that a Markdown-only page's chunks contain no Excalidraw,
+    Mermaid or KaTeX.
+
+Smoke (staging):
+
+- `bridge-pages-staging.agentclash.dev/health` answers `200`.
+- The viewer's static files are served with `immutable`.
+- `bridge-cloud-staging` has `PAGES_PURGE` bound.
+
+Spikes R1 and R2 (staging, recorded in the PR):
+
+- R1: `cf-cache-status` and the billed request count for cached `/p/` hits
+  and for `/assets/*`.
+- R2: after a warm request, `?utm_source=a` and `?utm_source=b` either `HIT`
+  or `301`.
+
+Spike outcomes (run on staging on 2026-12-12; they change the design as
+planned):
+
+- R2: a warm `/p/t1` then `?utm_source=a` and `?utm_source=b` were both
+  `MISS`, so the query string splits the cache. The Worker answers a `/p/*`
+  request with a query string with a `301` to the bare path, and a test
+  covers it.
+- R1: cached `/p/` hits did not run the Worker: the cached body kept the
+  miss's timestamp, and invocations did not grow over 80 more requests. Cached
+  hits and `/assets/*` requests still show in the account's Workers request
+  count, and the docs say static assets become billed with Workers Cache on.
+  So the viewer's `/assets/*` files move to `bridge-viewer-<env>`, an
+  assets-only Worker with caching off. It is bound by a zone route
+  `<pages-host>/assets/*`, which was verified to override the pages custom
+  domain, so the files stay on the same origin. Smoke: `/assets/*` is served
+  by `bridge-viewer` with `immutable`.
+
+End to end (staging; two WorkOS accounts; scratch Macs; Playwright with a fresh
+profile):
+
+- Ada publishes and turns the link on. A signed-out browser opens `/p/` and
+  the page renders. A second request is `HIT`.
+- Cy is invited, signs in through AuthKit, lands on `/a/` and the page
+  renders.
+- Revoking (unshare, link reset, unpublish) cuts access within the purge
+  flush, and within 30 s at worst.
+- Dark and light screenshots of the A2 fixture page match Bridge, with no CSP
+  violations in the console.
+
+cURL:
+
+- `curl -sI $PAGES/p/$TOKEN` twice: the second answer is `cf-cache-status: HIT`.
+- `curl -sI "$PAGES/p/$TOKEN?utm_source=x"`: `301` or `HIT`.
+- `curl -s $PAGES/a/$ART`: the generic shell; grepping it for the title
+  finds nothing.
+- `curl -sI $PAGES/p/$TOKEN/assets/$SVG`: `content-security-policy:
+  default-src 'none'; sandbox`.
+
+### A4 review fixes (PR #1500 review)
+
+- [x] A public reader, and a private viewer without history, gets an image only
+  when the current version's bundle lists it. An image only an unpublished or
+  older version lists is `404`; readers with history keep any listed version's
+  images. Test: V1 and V2 list disjoint images, V2 is recorded but V1 stays
+  current, and V2's image is `404` publicly and to a viewer without history.
+- [x] A private request that a cached marker refuses because the marker names
+  an older version rechecks the primary once before refusing, for the page,
+  the bundle and images. Test: warm the artifact marker on V1, publish V2, open
+  the page as a viewer without a ticket (boot names V2), then fetch V2's bundle
+  with the new ticket: `200`.
+- [x] A public bundle request for any well-formed hash other than the current
+  version answers a `302` to the current version's bundle (`no-store`, see the
+  second review), so a stale cached shell still opens the current page. Only the
+  current version's bytes are ever served. Test: fetch the shell on V1, publish
+  V2, request V1's bundle: `302` to V2's, which serves V2.
+- [x] `/i/:token` is side-effect free on `GET` and refuses `HEAD` (`405`):
+  `GET` signed in shows a confirmation page, and only a same-origin `POST`
+  accepts. Test: `HEAD` and `GET` leave the invite unused and write no grant; a
+  cross-site `POST` is `403`; a same-origin `POST` accepts and answers `303` to
+  `/a/<id>`.
+- [x] A tag enqueued again while its purge is in flight survives that purge's
+  success and is purged again: each tag carries a generation, and a flush
+  deletes only the generation it sent. The 60 s give-up counts from the latest
+  enqueue. Test: hold the purger, enqueue the same tag, resolve success, and the
+  tag is still pending with an alarm armed.
+- [x] Private images are `private, no-store`, like the private bundle, so a
+  revocation or a sign-out reaches them at once. D9 says so.
+- [x] Found while verifying the invite fix on staging: under
+  `Referrer-Policy: no-referrer` Chrome sends `Origin: null` on a same-site
+  `POST`, so the CSRF check refused the invite form, sign-out and Request
+  access. Pages use `same-origin` (still nothing to other sites), and the walk
+  signs out with a `POST` from the viewer.
+
+### A4 follow-up review fixes (PR #1500, second review)
+
+- [x] The public version-mismatch `302` is `no-store`, so no cache ever holds
+  a redirect and a publish followed by a restore cannot loop. Test: through a
+  simulated shared cache that keeps every cacheable answer, cache a V1 shell,
+  publish V2, request V1's bundle, restore V1, request V2's bundle: it ends on
+  `200` with V1's bytes within two hops.
+- [x] The public pointer is `no-store`, a fresh answer for the viewer to check.
+  On the first image that fails to load, the viewer reads the pointer once
+  (public or private); when the current version moved, it loads that version's
+  bundle. Unchanged, it does nothing more, and a second miss asks nothing.
+  A reader on an older version (history) never switches. Tests: warm V1 shell
+  and bundle with a cold image V2 dropped, the image miss loads V2's bundle; the
+  unchanged-version case fetches the pointer once and no bundle again.
 
 ## A5: artifacts in Bridge (#1461)
 

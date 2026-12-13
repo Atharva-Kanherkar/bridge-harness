@@ -147,3 +147,56 @@ it("App keeps terminals out of the main sidebar and routes Archived chats to Age
   expect(app).toMatch(/focus=\{fleetFocus\}/);
   expect(app).toMatch(/onOpenTerminal=\{openTerminal\}/);
 });
+
+// feat-immersive-apps: the history rail resizes and folds like the main sidebar.
+const rail = () => host.querySelector<HTMLElement>('aside[aria-label="Agent history"]');
+const handle = () => host.querySelector<HTMLElement>('[role="separator"][aria-label="Resize agent history"]')!;
+const pointer = (target: HTMLElement, type: string, clientX: number) => {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, button: 0 });
+  Object.defineProperty(event, "pointerId", { value: 1 });
+  act(() => { target.dispatchEvent(event); });
+};
+it("resizes the history rail by keyboard within bounds and remembers the width", async () => {
+  await mountFleet();
+  expect(handle().getAttribute("aria-valuenow")).toBe("256");
+  expect(rail()!.style.getPropertyValue("--rail-w")).toBe("256px");
+  act(() => { handle().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+  expect(handle().getAttribute("aria-valuenow")).toBe("272");
+  act(() => { handle().dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })); });
+  expect(handle().getAttribute("aria-valuenow")).toBe("480");
+  act(() => { handle().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+  expect(handle().getAttribute("aria-valuenow")).toBe("480");
+  act(() => { handle().dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })); });
+  expect(handle().getAttribute("aria-valuenow")).toBe("200");
+  expect(localStorage.getItem("bridge.agent-fleet.history.width")).toBe("200");
+  act(() => root.unmount());
+  root = createRoot(host);
+  await mountFleet();
+  expect(handle().getAttribute("aria-valuenow")).toBe("200");
+});
+it("drags the rail edge, resets on double click, and folds when dragged past its narrowest", async () => {
+  await mountFleet();
+  pointer(handle(), "pointerdown", 256);
+  pointer(handle(), "pointermove", 356);
+  expect(handle().getAttribute("aria-valuenow")).toBe("356");
+  pointer(handle(), "pointerup", 356);
+  expect(document.body.style.cursor).toBe("");
+  act(() => { handle().dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  expect(handle().getAttribute("aria-valuenow")).toBe("256");
+  pointer(handle(), "pointerdown", 256);
+  pointer(handle(), "pointermove", 100);
+  expect(rail()).toBeNull();
+  expect(localStorage.getItem("bridge.agent-fleet.history")).toBe("hidden");
+  // Reopening lands at the width the fold started from.
+  act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Agent history"]')!.click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(handle().getAttribute("aria-valuenow")).toBe("256");
+});
+it("folds and unfolds the history rail on each toggle request (⌘B)", async () => {
+  await mountFleet({ historyToggleRequest: 0 });
+  expect(rail()).not.toBeNull();
+  await mountFleet({ historyToggleRequest: 1 });
+  expect(rail()).toBeNull();
+  await mountFleet({ historyToggleRequest: 2 });
+  expect(rail()).not.toBeNull();
+});

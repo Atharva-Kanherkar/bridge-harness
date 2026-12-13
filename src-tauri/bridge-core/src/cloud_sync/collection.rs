@@ -67,6 +67,11 @@ pub trait Collection: Send + Sync {
     /// Matches `^[a-z][a-z0-9_]{1,31}$`, the cloud's rule.
     fn name(&self) -> &'static str;
     fn schema_version(&self) -> u32;
+    /// Whether this collection travels as records through the outbox. Notes
+    /// do not: their pages go through their own rooms (`cloud_sync::notes`).
+    fn records(&self) -> bool {
+        true
+    }
     /// Every change made on this device after `watermark` (`None`: every
     /// record there is). Changes the engine itself applied may be included:
     /// the engine drops a change that equals what it last synced.

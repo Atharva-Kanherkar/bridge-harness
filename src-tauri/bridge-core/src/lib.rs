@@ -80,6 +80,7 @@ pub mod capability_projection;
 pub mod chat_changes;
 pub mod chat_search;
 pub mod chat_defaults;
+pub mod chat_layout;
 pub mod chat_prewarm;
 pub mod check_runner;
 pub mod claude_adapter;
@@ -155,6 +156,8 @@ pub mod agent_updates;
 pub mod managed_payload;
 pub mod managed_runtime;
 pub mod marketplace;
+/// HTML visual replies: `html_preview` and `html_render` on the `bridge` server.
+pub mod html_render;
 pub mod mcp_apps;
 pub mod notes;
 pub mod outgoing;

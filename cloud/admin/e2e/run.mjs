@@ -365,6 +365,11 @@ const SCREENS = [
   ['people', 'People'],
   ['members', 'Members'],
   ['seats', 'Seats'],
+  ['decisions', 'Plan decisions'],
+  ['sessions', 'Sessions'],
+  ['teams-usage', 'Team usage'],
+  ['repositories', 'Repositories'],
+  ['budgets', 'Budgets'],
   ['sign-in', 'Sign-in and directory'],
   ['policy', 'Policy'],
   ['rules', 'Rules'],
@@ -1201,6 +1206,777 @@ async function main() {
         }, `/${orgId}/seats`);
         await page.waitForURL(`${CONSOLE}/${orgId}/overview`);
         check(seatReads.length === 0, `a team admin never reads seats (${seatReads.join(', ')})`);
+        await context.close();
+      }
+    }
+
+    // Budgets (#1434): Ada sets a $1 budget on Hana, whose seat already costs more today, with an
+    // email alert. The store's alarm runs in wrangler dev a minute later: every threshold fires, the
+    // highest is queued, and with no EMAIL binding the row says email is not set up and nothing says
+    // sent. With its channel removed the thresholds still read reached.
+    {
+      const shot = async (page, name, fullPage = true) => {
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(OUT, name), fullPage });
+      };
+      const pick = async (page, field, option) => {
+        await page.getByRole('dialog').getByRole('combobox', { name: field }).click();
+        await page.getByRole('option', { name: option, exact: true }).click();
+      };
+      const budgetRow = (page, text) => page.getByRole('table', { name: 'Budgets' }).locator('tbody tr', { hasText: text });
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Ada');
+        await visit(page, 'budgets', 'Budgets');
+        check((await page.locator('main').textContent()).includes('No budgets yet.'), 'Budgets starts empty');
+        // Before any Select opens: base-ui's Select adds a style tag the console CSP blocks.
+        await csp(page, 'Budgets (light)');
+        await page.getByRole('button', { name: 'New budget', exact: true }).click();
+        await page.getByRole('dialog').waitFor();
+        await pick(page, 'For', 'A person');
+        await pick(page, 'Person', 'Hana Okafor');
+        await page.locator('#budget-amount').fill('1');
+        await pick(page, 'Email someone', 'Ada Lovelace');
+        await page.getByRole('dialog').getByRole('button', { name: 'Add email' }).click();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'new budget dialog (light)');
+        await shot(page, 'budgets-dialog-light.png', false);
+        const answer = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/budgets'));
+        await page.getByRole('dialog').getByRole('button', { name: 'Set budget' }).click();
+        const created = await answer;
+        check(created.status() === 201, 'setting a budget answered 201');
+        const body = await created.json();
+        check(JSON.stringify(body).includes('"kind":"email"') && !JSON.stringify(body).includes('acme.test'), 'the saved budget names its email channel by person, not address');
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+
+        // The first check runs within a minute of the save.
+        let budget = null;
+        const deadline = Date.now() + 150_000;
+        while (Date.now() < deadline) {
+          budget = (await apiCall('GET', `/v1/organizations/${orgId}/budgets`, ada)).budgets.find((row) => row.target_id === 'user_e2e_hana');
+          if (budget?.fired.length && budget.last_failure) break;
+          await new Promise((done) => setTimeout(done, 5_000));
+        }
+        check(
+          JSON.stringify(budget?.fired) === '[50,80,100]' && budget.last_failure?.error === 'Email is not set up.',
+          `the alarm fired every crossed threshold and recorded the email failure (${JSON.stringify({ fired: budget?.fired, failure: budget?.last_failure })})`,
+        );
+        // In-app navigation: a full load would sign in again.
+        await visit(page, 'overview', 'Overview');
+        await visit(page, 'budgets', 'Budgets');
+        const row = await budgetRow(page, 'Hana Okafor').textContent();
+        check(
+          row.includes('100% reached') && !row.includes(' sent') && row.includes('Email is not set up'),
+          `a failed email leaves the threshold reached, not sent, beside the failure (${row})`,
+        );
+        await axe(page, 'Budgets (light)');
+        await shot(page, 'budgets-light.png');
+
+        await visit(page, 'audit', 'Audit log');
+        check((await page.locator('main').textContent()).includes('Set a budget'), 'the audit log labels the budget write');
+        await context.close();
+      }
+      {
+        const { context, page } = await open('dark');
+        await signIn(page, 'Ada');
+        await visit(page, 'budgets', 'Budgets');
+        await axe(page, 'Budgets (dark)');
+        await csp(page, 'Budgets (dark)');
+        await shot(page, 'budgets-dark.png');
+        await page.getByRole('button', { name: 'Edit the budget for Hana Okafor' }).click();
+        await page.getByRole('dialog').waitFor();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'edit budget dialog (dark)');
+        await shot(page, 'budgets-dialog-dark.png', false);
+        await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+
+        // No channel: the fired thresholds still read reached, never sent.
+        const hana = (await apiCall('GET', `/v1/organizations/${orgId}/budgets`, ada)).budgets.find((row) => row.target_id === 'user_e2e_hana');
+        await apiCall('PATCH', `/v1/organizations/${orgId}/budgets/${hana.budget_id}`, ada, { channels: [] });
+        await visit(page, 'overview', 'Overview');
+        await visit(page, 'budgets', 'Budgets');
+        const row = await budgetRow(page, 'Hana Okafor').textContent();
+        check(
+          row.includes('Only here and in Bridge') && row.includes('50% reached') && row.includes('100% reached') && !row.includes(' sent'),
+          `a budget with no channel shows its thresholds reached, not sent (${row})`,
+        );
+        await context.close();
+      }
+    }
+
+    // Plan decisions (#1435): Bea, a member, asks for a Claude seat from My usage. Ada previews a
+    // run of the rules, runs them, approves Bea's request with a price, and the seat is in Seats.
+    {
+      const shot = async (page, name, fullPage = true) => {
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(OUT, name), fullPage });
+      };
+      const pick = async (page, field, option) => {
+        await page.getByRole('dialog').getByRole('combobox', { name: field }).click();
+        await page.getByRole('option', { name: option, exact: true }).click();
+      };
+      const write = (page, pattern) => page.waitForResponse((r) => r.request().method() !== 'GET' && pattern.test(new URL(r.url()).pathname));
+      const requests = (page) => page.locator('section[aria-labelledby="seat-requests"]');
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Bea');
+        await visit(page, 'me', 'My usage');
+        await page.locator('#seat-requests').waitFor();
+        await settled(page);
+        await csp(page, 'My usage with seat requests (light)');
+        const before = await requests(page).textContent();
+        check(before.includes('Codex ChatGPT Plus') && !before.includes('Claude'), `Bea's own seats show, a Codex seat and no Claude seat (${before})`);
+        await page.getByRole('button', { name: 'Request a change', exact: true }).click();
+        await page.getByRole('dialog').waitFor();
+        await pick(page, 'Harness', 'Claude');
+        await pick(page, 'Plan', 'Pro');
+        await page.locator('#request-reason').fill('Starting on the billing agent work next week');
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'seat request dialog (light)');
+        await shot(page, 'seat-request-dialog-light.png', false);
+        let answer = write(page, /\/decisions\/requests$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'Send request' }).click();
+        check((await answer).status() === 201, 'a member request answered 201');
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+        const mine = await requests(page).textContent();
+        check(mine.includes('A Claude seat on Pro') && mine.includes('Waiting'), `the request shows as waiting (${mine})`);
+        await axe(page, 'My usage with a seat request (light)');
+        await requests(page).screenshot({ path: join(OUT, 'seat-requests-light.png') });
+        // A second request for the same harness is refused, and the dialog says why.
+        await page.getByRole('button', { name: 'Request a change', exact: true }).click();
+        await page.getByRole('dialog').waitFor();
+        await pick(page, 'Harness', 'Claude');
+        await page.locator('#request-reason').fill('Again');
+        answer = write(page, /\/decisions\/requests$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'Send request' }).click();
+        check((await answer).status() === 409, 'a second open request for one harness answered 409');
+        check((await page.getByRole('dialog').textContent()).includes('Withdraw it first'), 'the dialog says to withdraw the open request first');
+        await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+        await context.close();
+      }
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Ada');
+        await visit(page, 'decisions', 'Plan decisions');
+        await csp(page, 'Plan decisions (light)');
+        const row = page.getByRole('table', { name: 'Open decisions' }).locator('tbody tr', { hasText: 'Bea Quinn' });
+        check((await row.textContent()).includes('Starting on the billing agent work'), "Ada sees Bea's request and its reason");
+
+        await page.getByRole('button', { name: 'Check now', exact: true }).click();
+        await page.locator('[data-run="preview"]').waitFor();
+        const preview = await page.getByRole('dialog').textContent();
+        check(/Would judge \d+ seats?:/.test(preview), `the preview says how many seats it judged (${preview.slice(0, 200)})`);
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'rules preview dialog (light)');
+        await shot(page, 'decisions-preview-light.png', false);
+        let answer = write(page, /\/decisions:run$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'Run rules' }).click();
+        check((await answer).status() === 200, 'running the rules answered 200');
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+        check((await page.locator('[data-run="last"]').textContent()).startsWith('Last run'), 'the last run shows after running the rules');
+        await axe(page, 'Plan decisions (light)');
+        await shot(page, 'decisions-light.png');
+
+        await row.getByRole('button', { name: /^Approve: Bea Quinn/ }).click();
+        await page.getByRole('dialog').waitFor();
+        await page.locator('#decision-price').fill('20');
+        await pick(page, 'Paid by', 'Company card');
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'approve dialog (light)');
+        await shot(page, 'decisions-approve-light.png', false);
+        answer = write(page, /:approve$/);
+        await page.getByRole('dialog').getByRole('button', { name: 'Approve', exact: true }).click();
+        check((await answer).status() === 200, 'approving the request answered 200');
+        await page.getByRole('dialog').waitFor({ state: 'detached' });
+        await settled(page);
+        check((await page.locator('main').textContent()).includes('Approved: Bea Quinn has a Pro seat'), 'the screen says the seat was approved');
+
+        await visit(page, 'seats', 'Seats');
+        const seat = await page.getByRole('table', { name: 'Open seats' }).locator('tbody tr', { hasText: 'Bea Quinn' }).filter({ hasText: 'Claude' }).textContent();
+        check(seat.includes('Pro') && seat.includes('$20.00') && seat.includes('Company card'), `the approved seat is in Seats (${seat})`);
+        await visit(page, 'audit', 'Audit log');
+        const audit = await page.locator('main').textContent();
+        check(audit.includes('Asked for a seat change') && audit.includes('Ran the plan rules') && audit.includes('Approved a plan decision'), 'the audit log labels the request, the run and the approval');
+        await context.close();
+      }
+      {
+        const { context, page } = await open('dark');
+        await signIn(page, 'Ada');
+        await visit(page, 'decisions', 'Plan decisions');
+        await axe(page, 'Plan decisions (dark)');
+        await csp(page, 'Plan decisions (dark)');
+        await page.getByRole('tab', { name: /^History/ }).click();
+        await page.waitForTimeout(400);
+        check((await page.getByRole('table', { name: 'Decided' }).textContent()).includes('Approved'), 'History shows the approved request');
+        await axe(page, 'Plan decisions history (dark)');
+        await shot(page, 'decisions-dark.png');
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        await page.locator('#setting-time_zone').waitFor();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'rules settings dialog (dark)');
+        await shot(page, 'decisions-settings-dark.png', false);
+        await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+        await context.close();
+      }
+      {
+        const { context, page } = await open('dark');
+        await signIn(page, 'Bea');
+        await visit(page, 'me', 'My usage');
+        await page.locator('#seat-requests').waitFor();
+        await settled(page);
+        const mine = await requests(page).textContent();
+        check(mine.includes('Claude Pro, $20.00 a month') && mine.includes('Approved'), `Bea sees the seat and the approved request (${mine})`);
+        await axe(page, 'My usage seat requests (dark)');
+        await csp(page, 'My usage seat requests (dark)');
+        await requests(page).screenshot({ path: join(OUT, 'seat-requests-dark.png') });
+        await context.close();
+      }
+    }
+
+    // Sessions (#1432): the explorer, one session's timeline, audited text and search, a team admin
+    // without content rights, a 2,100-event session, and what Usage leaves out.
+    {
+      const shot = async (page, name, fullPage = true) => {
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(OUT, name), fullPage });
+      };
+      const device = (person, id, key) => ({
+        token: fake.token(person.id),
+        device: id,
+        profile: b64url(JSON.stringify({ email: person.email, name: key })),
+      });
+      const cy = device(PEOPLE.cy, 'dev_e2e_cy_seed', 'Cy Young');
+      const bea = device({ id: 'user_e2e_bea', email: 'bea@acme.test' }, 'dev_e2e_quiet', 'Bea Quinn');
+      const lee = device({ id: 'user_e2e_lee', email: 'lee@acme.test' }, 'dev_e2e_late', 'Lee Park');
+      const status = async (path, who) =>
+        (await fetch(`${API}${path}`, { headers: { authorization: `Bearer ${who.token}`, 'x-bridge-device': who.device } })).status;
+      const ingest = async (who, events) => {
+        for (let from = 0; from < events.length; from += 500) {
+          await apiCall('POST', '/v1/telemetry:ingest', who, { schema: 1, events: events.slice(from, from + 500) });
+        }
+      };
+      await apiCall('PATCH', `/v1/organizations/${orgId}/policy`, ada, { telemetry_level: 4 });
+      // The newest two sessions of the run, so they head the list.
+      const start = Date.now() - 60_000;
+      const iso = (ms) => new Date(start + ms).toISOString();
+      const base = { session_id: 'e2e_cy_billing', harness: 'claude', repo: 'acme/api', origin: 'bridge' };
+      const event = (kind, ms, extra = {}) => ({ event_id: crypto.randomUUID(), kind, at: iso(ms), ...base, ...extra });
+      await ingest(cy, [
+        event('session.started', 0),
+        event('prompt', 1000, { turn_id: 't1', text: 'Fix the flaky billing worker test and explain why it failed.' }),
+        event('tool.completed', 4000, { turn_id: 't1', tool: { name: 'Bash', kind: 'builtin', success: false, duration_ms: 2400, error_class: 'exit_code' } }),
+        event('tool.completed', 9000, { turn_id: 't1', tool: { name: 'search_issues', kind: 'mcp', mcp_server: 'linear', success: true, duration_ms: 800 } }),
+        event('approval.decided', 12_000, { turn_id: 't1', approval: { decision: 'deny', tool: 'Bash' } }),
+        event('reply', 30_000, { turn_id: 't1', text: 'The test waited on a fixed sleep. It now waits for the queue to drain.' }),
+        event('tool.io', 31_000, { turn_id: 't1', text: 'PASS billing/worker.test.ts (4 tests)' }),
+        event('turn.usage', 40_000, { turn_id: 't1', model: 'claude-opus-5-5', billing_mode: 'subscription', tokens: { uncached_input: 3000, cache_read: 40_000, output: 1200 }, cost: { estimated_microusd: 410_000 } }),
+        event('pr.linked', 45_000, { turn_id: 't1', pr: { repo: 'acme/api', number: 482, state: 'open' } }),
+        event('prompt', 60_000, { turn_id: 't2', text: 'Now add a regression test for the drain wait.' }),
+        event('turn.usage', 90_000, { turn_id: 't2', model: 'claude-sonnet-5-5', billing_mode: 'subscription', tokens: { uncached_input: 800, output: 600 }, cost: { estimated_microusd: 52_000 } }),
+        event('session.ended', 120_000),
+      ]);
+      const longStart = Date.now() - 90_000;
+      await ingest(bea, [
+        { event_id: crypto.randomUUID(), kind: 'session.started', at: new Date(longStart).toISOString(), session_id: 'e2e_bea_long', harness: 'codex', repo: 'acme/web' },
+        ...Array.from({ length: 2099 }, (_, n) => ({
+          event_id: crypto.randomUUID(),
+          kind: 'turn.usage',
+          at: new Date(longStart + (n + 1) * 200).toISOString(),
+          session_id: 'e2e_bea_long',
+          turn_id: `b${n}`,
+          harness: 'codex',
+          repo: 'acme/web',
+          model: 'gpt-5.5',
+          billing_mode: 'api_key',
+          tokens: { output: 20 },
+          cost: { reported_microusd: 300 },
+        })),
+      ]);
+      const timeline = await apiCall('GET', `/v1/organizations/${orgId}/telemetry/sessions/e2e_cy_billing/events?person_id=${PEOPLE.cy.id}`, ada);
+      const promptId = timeline.events.find((row) => row.kind === 'prompt').event_id;
+      const textPath = `/v1/organizations/${orgId}/telemetry/sessions/e2e_cy_billing/text?event_id=${promptId}&person_id=${PEOPLE.cy.id}`;
+      const auditCount = async (action) => (await apiCall('GET', `/v1/organizations/${orgId}/audit?action=${action}&limit=200`, ada)).events.length;
+      const openSession = async (page, sessionId, personId) => {
+        // In-app navigation: a full load would sign in again.
+        await page.evaluate((path) => {
+          window.history.pushState(null, '', path);
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        }, `/${orgId}/sessions/${sessionId}?person=${personId}`);
+        await page.locator('dl[aria-label="Session figures"]').waitFor();
+        await settled(page);
+      };
+      const turnHeaders = (page) => page.locator('ol[aria-label="Timeline"] > li > section > header').allTextContents();
+
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Ada');
+        await visit(page, 'sessions', 'Sessions');
+        // Before any Select opens: base-ui's Select adds a style tag the console CSP blocks.
+        await csp(page, 'Sessions (light)');
+        await axe(page, 'Sessions (light)');
+        const firstRows = await page.locator('table[aria-label="Sessions"] tbody tr').evaluateAll((rows) => rows.slice(0, 2).map((row) => row.getAttribute('data-session')));
+        check(JSON.stringify(firstRows) === JSON.stringify(['e2e_cy_billing', 'e2e_bea_long']), `Sessions lists the newest first (${firstRows})`);
+        const cyCells = await page.locator('tr[data-session="e2e_cy_billing"] td').allTextContents();
+        check(
+          cyCells.includes('Cy YoungStore 12') && cyCells.some((cell) => cell.endsWith('Claude, acme/api')) && cyCells.includes('2 (1 failed)') && cyCells.includes('Captured') && cyCells.includes('$0.46'),
+          `a session row reads where it ran, person, team, tool failures, text and cost (${cyCells.join(' | ')})`,
+        );
+        await shot(page, 'sessions-light.png');
+
+        const searched = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/telemetry/search'));
+        await page.locator('#prompt-search').fill('flaky billing');
+        await page.getByRole('button', { name: 'Search', exact: true }).click();
+        const searchResponse = await searched;
+        check(searchResponse.headers()['cache-control'] === 'no-store', 'a search answer is never cached');
+        await page.getByRole('list', { name: 'Matching prompts' }).waitFor();
+        const marks = await page.getByRole('list', { name: 'Matching prompts' }).locator('mark').allTextContents();
+        check(JSON.stringify(marks) === JSON.stringify(['flaky', 'billing']), `search marks the matched words (${marks})`);
+        await axe(page, 'Sessions search (light)');
+        await shot(page, 'sessions-search-light.png');
+
+        const sorted = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/telemetry/sessions') && new URL(r.url()).searchParams.get('sort') === 'duration');
+        await page.getByRole('combobox', { name: 'Sort' }).click();
+        await page.getByRole('option', { name: 'Longest first', exact: true }).click();
+        check((await sorted).status() === 200, 'sorting by duration asks the server');
+        await settled(page);
+        const filtered = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/telemetry/sessions') && new URL(r.url()).searchParams.get('harness') === 'codex');
+        await page.getByRole('combobox', { name: 'Harness' }).click();
+        await page.getByRole('option', { name: 'Codex', exact: true }).click();
+        await filtered;
+        await settled(page);
+        // The first cell's second line names where the session ran: "Codex, acme/web".
+        const harnesses = await page.locator('table[aria-label="Sessions"] tbody tr td:nth-child(1) > span').evaluateAll((lines) => lines.map((line) => line.textContent.split(',')[0]));
+        check(harnesses.length > 0 && harnesses.every((name) => name === 'Codex'), `the harness filter keeps Codex sessions only (${[...new Set(harnesses)].join(', ')})`);
+
+        await openSession(page, 'e2e_cy_billing', PEOPLE.cy.id);
+        check((await page.locator('h1').textContent()) === 'Claude session', 'the timeline opens with its harness');
+        const headers = await turnHeaders(page);
+        check(
+          headers.length === 2 && headers[0].includes('claude-opus-5-5') && headers[0].includes('44,200 tokens') && headers[0].includes('API-equivalent $0.41'),
+          `turn headers carry model, tokens and cost by how it is paid (${headers.join(' / ')})`,
+        );
+        const firstTurn = await page.locator('section[aria-label="Turn 1"]').textContent();
+        check(firstTurn.includes('Bash') && firstTurn.includes('Failed') && firstTurn.includes('exit_code') && firstTurn.includes('linear'), 'tool rows show name, server, outcome and error class');
+        check(firstTurn.includes('Denied') && firstTurn.includes('acme/api#482, open'), 'the denial and the pull request are on the timeline');
+        check((await page.locator('pre').count()) === 0, 'text is collapsed until asked');
+        await axe(page, 'session timeline (light)');
+        await shot(page, 'timeline-light.png');
+        const viewedBefore = await auditCount('telemetry.content_viewed');
+        const read = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/text'));
+        await page.locator('section[aria-label="Turn 1"]').getByRole('button', { name: 'Show text' }).first().click();
+        const readResponse = await read;
+        check(readResponse.status() === 200 && readResponse.headers()['cache-control'] === 'no-store', 'opening text answers 200, not cached');
+        await page.locator('pre').first().waitFor();
+        check((await page.locator('pre').first().textContent()).startsWith('Fix the flaky billing worker test'), 'the prompt text shows once opened');
+        check((await auditCount('telemetry.content_viewed')) === viewedBefore + 1, 'opening one prompt writes exactly one audit row');
+        await page.locator('section[aria-label="Turn 1"]').getByRole('button', { name: 'Hide text' }).click();
+        await page.locator('section[aria-label="Turn 1"]').getByRole('button', { name: 'Show text' }).first().click();
+        check((await auditCount('telemetry.content_viewed')) === viewedBefore + 1, 'showing the same text again reads nothing more');
+        await axe(page, 'session timeline with text (light)');
+        await shot(page, 'timeline-text-light.png');
+
+        // Bea's 2,100 events come in pages of 500.
+        await openSession(page, 'e2e_bea_long', 'user_e2e_bea');
+        let pages = 1;
+        while ((await page.getByRole('button', { name: 'Load more events' }).count()) > 0) {
+          const next = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/events') && new URL(r.url()).searchParams.has('cursor'));
+          await page.getByRole('button', { name: 'Load more events' }).click();
+          await next;
+          await settled(page);
+          pages += 1;
+        }
+        const turns = await page.locator('ol[aria-label="Timeline"] > li > section').count();
+        check(pages === 5 && turns === 2099, `a 2,100-event session pages to the end (${pages} pages, ${turns} turns)`);
+
+        await visit(page, 'audit', 'Audit log');
+        const auditText = await page.locator('main').textContent();
+        check(auditText.includes('Opened agent text') && auditText.includes('Searched prompts'), 'the audit log names text opened and prompts searched');
+        await context.close();
+      }
+
+      {
+        const { context, page } = await open('dark');
+        await signIn(page, 'Ada');
+        await visit(page, 'sessions', 'Sessions');
+        await csp(page, 'Sessions (dark)');
+        await axe(page, 'Sessions (dark)');
+        await shot(page, 'sessions-dark.png');
+        await openSession(page, 'e2e_cy_billing', PEOPLE.cy.id);
+        await page.locator('section[aria-label="Turn 1"]').getByRole('button', { name: 'Show text' }).first().click();
+        await page.locator('pre').first().waitFor();
+        await axe(page, 'session timeline with text (dark)');
+        await csp(page, 'session timeline (dark)');
+        await shot(page, 'timeline-text-dark.png');
+        await context.close();
+      }
+
+      // Lee runs Store 12, where Cy is: the timeline without any text, and the text route refuses.
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Lee');
+        const nav = await page.getByRole('navigation', { name: 'Console' }).textContent();
+        check(nav.includes('Sessions'), 'a team admin has Sessions in the nav');
+        await openSession(page, 'e2e_cy_billing', PEOPLE.cy.id);
+        check((await page.getByRole('button', { name: 'Show text' }).count()) === 0, 'a team admin without content rights gets no text controls');
+        const timelineText = await page.locator('ol[aria-label="Timeline"]').textContent();
+        check(!/Prompt|Reply|Tool output/.test(timelineText) && timelineText.includes('Bash'), 'their timeline has tools but no text rows');
+        check((await status(textPath, lee)) === 404, 'the text route refuses a team admin without content rights');
+        await axe(page, 'session timeline, team admin (light)');
+        await shot(page, 'timeline-team-admin-light.png');
+        await context.close();
+      }
+
+      // At Usage: turns and usage only, and the text route answers 404.
+      await apiCall('PATCH', `/v1/organizations/${orgId}/policy`, ada, { telemetry_level: 1 });
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Ada');
+        await openSession(page, 'e2e_cy_billing', PEOPLE.cy.id);
+        const timelineText = await page.locator('ol[aria-label="Timeline"]').textContent();
+        check(!timelineText.includes('Bash') && !timelineText.includes('Prompt') && (await turnHeaders(page)).length === 2, 'at Usage the timeline holds turns and usage only');
+        check((await page.locator('main').textContent()).includes('Tools, approvals and prompts are not recorded at this level.'), 'the timeline says what Usage leaves out');
+        check((await status(textPath, ada)) === 404, 'at Usage the text route answers 404');
+        await shot(page, 'timeline-usage-light.png');
+        await context.close();
+      }
+    }
+
+    // Team usage and Repositories (#1433): nested teams, a double member, both attributions,
+    // a team's and a repository's page, and a team admin's subtree.
+    {
+      const shot = async (page, name) => {
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(OUT, name), fullPage: true });
+      };
+      const today = Date.now() - (Date.now() % DAY_MS);
+      const range = { from: new Date(today - 29 * DAY_MS).toISOString().slice(0, 10), to: new Date(today).toISOString().slice(0, 10) };
+      const window30 = `from=${range.from}&to=${range.to}`;
+      await apiCall('PATCH', `/v1/organizations/${orgId}/policy`, ada, { telemetry_level: 2 });
+      // Person 1 works in Marketing; from today they are in Store 12 as well.
+      sql(
+        persist,
+        `INSERT INTO memberships (owner_id, person_id, role, source, created_at) VALUES ('${teams.store}', 'user_e2e_p001', 'member', 'manual', '${new Date().toISOString()}')`,
+      );
+      const teamRead = async (attribution) =>
+        Object.fromEntries((await apiCall('GET', `/v1/organizations/${orgId}/telemetry/team-usage?${window30}&attribution=${attribution}`, ada)).teams.map((row) => [row.team_id, row]));
+      const recorded = await teamRead('recorded');
+      const current = await teamRead('current');
+      check(
+        current[teams.store].people === recorded[teams.store].people + 1 && current[teams.region].people === recorded[teams.region].people + 1,
+        `today's teams count the double member where their work was not recorded (Store 12 ${recorded[teams.store].people} then ${current[teams.store].people})`,
+      );
+      check(
+        recorded[teams.marketing].people === current[teams.marketing].people && recorded[teams.region].sessions >= recorded[teams.store].sessions,
+        'Marketing keeps the double member either way, and Region East counts at least Store 12',
+      );
+      const overviewRegion = await apiCall('GET', `/v1/organizations/${orgId}/telemetry/overview?${window30}&tz=UTC&team=${teams.region}`, ada);
+      check(
+        current[teams.region].tokens === overviewRegion.kpis.tokens,
+        `Region East by today's teams matches the Overview's team filter (${current[teams.region].tokens} and ${overviewRegion.kpis.tokens} tokens)`,
+      );
+      const repos = await apiCall('GET', `/v1/organizations/${orgId}/telemetry/repository-usage?${window30}&sort=name`, ada);
+      const api = repos.repositories.find((row) => row.repo === 'acme/api');
+      check(api && api.tool_calls >= 2 && api.tool_failures >= 1 && api.prs >= 1, `acme/api carries tool failures and linked pull requests (${JSON.stringify(api)})`);
+      const rate = api ? `${Math.round((api.tool_failures / api.tool_calls) * 100)}% (${api.tool_failures} of ${api.tool_calls})` : '';
+
+      for (const scheme of ['light', 'dark']) {
+        const { context, page } = await open(scheme);
+        await signIn(page, 'Ada');
+        await visit(page, 'teams-usage', 'Team usage');
+        const order = await page.locator('table[aria-label="Team usage"] tbody tr').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-team')));
+        check(order.indexOf(teams.store) === order.indexOf(teams.region) + 1, `Store 12 sits under Region East (${order})`);
+        check((await page.locator(`tr[data-team="${teams.store}"] td`).first().getAttribute('class')).includes('pl-7'), 'the child team is indented');
+        const peopleCell = async () => (await page.locator(`tr[data-team="${teams.store}"] td`).nth(1).textContent()) ?? '';
+        check((await peopleCell()).startsWith(String(recorded[teams.store].people)), `the list counts recorded teams first (${await peopleCell()})`);
+        await axe(page, `Team usage (${scheme})`);
+        await csp(page, `Team usage (${scheme})`);
+        await shot(page, `teams-usage-${scheme}.png`);
+        if (scheme === 'light') {
+          const switched = page.waitForResponse((r) => r.url().includes('/telemetry/team-usage?') && r.url().includes('attribution=current'));
+          await page.getByRole('switch', { name: 'Attribute by current teams' }).click();
+          await switched;
+          await settled(page);
+          check(page.url().endsWith('?by=current'), 'the attribution is kept in the address');
+          check((await peopleCell()).startsWith(String(current[teams.store].people)), `today's teams move the double member in (${await peopleCell()})`);
+          await shot(page, 'teams-usage-current-light.png');
+        }
+        await page.locator(`tr[data-team="${teams.region}"] a`).first().click();
+        await page.getByRole('heading', { level: 1, name: 'Region East' }).waitFor();
+        await settled(page);
+        check((await page.locator(`table[aria-label="Teams inside it"] tr[data-team="${teams.store}"]`).count()) === 1, "the team page lists the team inside it");
+        check((await page.locator('table[aria-label="Members"] tbody tr').count()) > 0, 'the team page lists members');
+        await axe(page, `a team's page (${scheme})`);
+        await csp(page, `a team's page (${scheme})`);
+        await shot(page, `team-usage-page-${scheme}.png`);
+
+        await visit(page, 'repositories', 'Repositories');
+        const apiCells = await page.locator('tr[data-repo="acme/api"] td').allTextContents();
+        check(apiCells.includes(rate) && apiCells.at(-1) === String(api?.prs), `a repository row reads tool failures and linked pull requests (${apiCells.join(' | ')})`);
+        await axe(page, `Repositories (${scheme})`);
+        await csp(page, `Repositories (${scheme})`);
+        await shot(page, `repositories-${scheme}.png`);
+        await page.getByRole('link', { name: 'acme/api', exact: true }).click();
+        await page.getByRole('heading', { level: 1, name: 'acme/api' }).waitFor();
+        await page.locator('tr[data-session="e2e_cy_billing"]').waitFor();
+        await settled(page);
+        await axe(page, `a repository's page (${scheme})`);
+        await csp(page, `a repository's page (${scheme})`);
+        await shot(page, `repository-page-${scheme}.png`);
+        if (scheme === 'light') {
+          await page.locator('tr[data-session="e2e_cy_billing"] a').click();
+          await page.getByRole('heading', { level: 1, name: 'Claude session' }).waitFor();
+          check(page.url().includes('/sessions/e2e_cy_billing'), "a repository's session opens its timeline");
+        }
+        await context.close();
+      }
+
+      // Lee runs Store 12: only that team, no seats, and only its people's repositories.
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Lee');
+        const nav = await page.getByRole('navigation', { name: 'Console' }).textContent();
+        check(nav.includes('Team usage') && nav.includes('Repositories'), 'a team admin has Team usage and Repositories');
+        await visit(page, 'teams-usage', 'Team usage');
+        const order = await page.locator('table[aria-label="Team usage"] tbody tr').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-team')));
+        check(JSON.stringify(order) === JSON.stringify([teams.store]), `a team admin sees their team only (${order})`);
+        const heads = await page.locator('table[aria-label="Team usage"] thead th').allTextContents();
+        check(!heads.some((head) => head.startsWith('Seats')), 'a team admin sees no seats');
+        await visit(page, 'repositories', 'Repositories');
+        const listed = await page.locator('table[aria-label="Repositories"] tbody tr').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-repo')));
+        check(listed.includes('acme/api') && !listed.includes('acme/web'), `a team admin sees their people's repositories only (${listed})`);
+        await axe(page, 'Repositories, team admin (light)');
+        await shot(page, 'repositories-team-admin-light.png');
+        await context.close();
+      }
+    }
+
+    // Retention, export and deletion (#1436), last because it erases everything: Ada exports events
+    // (once straight to a picked file) and daily totals and turns on self-delete; Bea deletes her own
+    // content from My usage, keeping her totals and seats; Ada deletes Cy's from his page and the rest
+    // of Bea's, then erases all agent data after typing the organization's name.
+    {
+      const shot = async (page, name, fullPage = true) => {
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(OUT, name), fullPage });
+      };
+      const write = (page, pattern) => page.waitForResponse((r) => r.request().method() !== 'GET' && pattern.test(new URL(r.url()).pathname));
+      const dataCard = (page) => page.locator('[aria-labelledby="telemetry-data-title"]');
+      const requests = (page) => page.locator('section[aria-labelledby="seat-requests"]');
+      const dialog = (page) => page.getByRole('dialog');
+      const exportFile = async (page) => {
+        // The save dialog cannot be driven here: the plain download path, as in Safari and Firefox.
+        await page.evaluate(() => {
+          window.showSaveFilePicker = undefined;
+        });
+        const download = page.waitForEvent('download');
+        await dataCard(page).getByRole('button', { name: 'Export', exact: true }).click();
+        const file = await download;
+        const path = join(OUT, file.suggestedFilename());
+        await file.saveAs(path);
+        await settled(page);
+        return { name: file.suggestedFilename(), text: readFileSync(path, 'utf8') };
+      };
+      const openPath = async (page, path) => {
+        // In-app navigation: a full load would sign in again.
+        await page.evaluate((to) => {
+          window.history.pushState(null, '', to);
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        }, path);
+        await settled(page);
+      };
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Ada');
+        await visit(page, 'policy', 'Policy');
+        await dataCard(page).scrollIntoViewIfNeeded();
+        // Before any Select opens: base-ui's Select adds a style tag the console CSP blocks.
+        await csp(page, 'Policy with the Data card (light)');
+        await axe(page, 'Policy with the Data card (light)');
+        await dataCard(page).screenshot({ path: join(OUT, 'data-card-light.png') });
+
+        let file = await exportFile(page);
+        let lines = file.text.trim().split('\n');
+        check(/^bridge-telemetry-events-\d{4}-\d{2}-\d{2}-\d{4}-\d{2}-\d{2}\.jsonl$/.test(file.name), `the events export is named by the API (${file.name})`);
+        check(lines.length > 0 && lines.every((line) => typeof JSON.parse(line).event_id === 'string'), `the events export holds JSON lines (${lines.length})`);
+        check(!file.text.includes('Fix the flaky billing worker'), 'an events export without text holds no prompt');
+        await dataCard(page).getByRole('checkbox', { name: 'Include prompts, replies and tool output' }).click();
+        // Text comes only for what the current level records: none at Activity, prompts from Prompts.
+        file = await exportFile(page);
+        check(!file.text.includes('Fix the flaky billing worker'), 'at Activity, an events export with text holds no prompt');
+        await apiCall('PATCH', `/v1/organizations/${orgId}/policy`, ada, { telemetry_level: 3 });
+        file = await exportFile(page);
+        check(file.text.includes('Fix the flaky billing worker test'), 'at Prompts, an events export with text holds the prompt');
+        await apiCall('PATCH', `/v1/organizations/${orgId}/policy`, ada, { telemetry_level: 2 });
+        await dataCard(page).getByRole('combobox', { name: 'What to export' }).click();
+        await page.getByRole('option', { name: 'Daily totals (CSV)', exact: true }).click();
+        file = await exportFile(page);
+        lines = file.text.trim().split('\r\n');
+        check(file.name.endsWith('.csv') && lines[0].startsWith('day,person_id,harness,model,repo,billing_mode') && lines.length > 1, `the daily totals export is a CSV with rows (${lines.length - 1})`);
+        check((await page.locator('main').textContent()).includes('The export is in the audit log.'), 'the Data card says the export is in the audit log');
+        // Where the browser can, the export goes straight into the file picked, as it arrives.
+        await dataCard(page).getByRole('combobox', { name: 'What to export' }).click();
+        await page.getByRole('option', { name: 'Events (JSON lines)', exact: true }).click();
+        await page.evaluate(() => {
+          window.__picked = { name: null, text: '' };
+          window.showSaveFilePicker = async ({ suggestedName }) => {
+            window.__picked.name = suggestedName;
+            return {
+              name: 'picked.jsonl',
+              createWritable: async () =>
+                new WritableStream({
+                  write(chunk) {
+                    window.__picked.text += new TextDecoder().decode(chunk);
+                  },
+                }),
+            };
+          };
+        });
+        await dataCard(page).getByRole('button', { name: 'Export', exact: true }).click();
+        await page.getByText('Exported picked.jsonl. The export is in the audit log.').waitFor();
+        const picked = await page.evaluate(() => window.__picked);
+        const pickedLines = picked.text.trim().split('\n');
+        check(
+          /^bridge-telemetry-events-\d{4}-\d{2}-\d{2}-\d{4}-\d{2}-\d{2}\.jsonl$/.test(picked.name) && pickedLines.every((line) => typeof JSON.parse(line).event_id === 'string'),
+          `an export streamed into a picked file holds JSON lines (${picked.name}, ${pickedLines.length})`,
+        );
+
+        await page.getByRole('switch', { name: 'People can delete their own agent data' }).click();
+        await page.getByRole('button', { name: 'Review changes', exact: true }).click();
+        await dialog(page).waitFor();
+        check(
+          (await dialog(page).textContent()).includes('Each person can delete their own recorded events, prompts and transcripts from My usage.'),
+          'the confirm dialog says people can delete their own data',
+        );
+        const saved = write(page, /\/policy$/);
+        await dialog(page).getByRole('button', { name: 'Save policy' }).click();
+        check((await saved).status() === 200, 'turning on self-delete answered 200');
+        await dialog(page).waitFor({ state: 'detached' });
+        await context.close();
+      }
+      for (const scheme of ['light', 'dark']) {
+        const { context, page } = await open(scheme);
+        await signIn(page, 'Bea');
+        await visit(page, 'me', 'My usage');
+        await page.getByRole('button', { name: 'Delete my agent data' }).waitFor();
+        if (scheme === 'light') {
+          check((await page.locator('[aria-label="Key figures"]').count()) === 1, 'Bea sees her usage before deleting it');
+          await page.getByRole('button', { name: 'Delete my agent data' }).click();
+          await dialog(page).waitFor();
+          await page.mouse.move(0, 0);
+          await page.waitForTimeout(300);
+          await axe(page, 'delete my agent data dialog (light)');
+          await shot(page, 'my-usage-delete-dialog-light.png', false);
+          const deleted = write(page, /\/telemetry\/people\/[^/]+$/);
+          await dialog(page).getByRole('button', { name: 'Delete agent data' }).click();
+          const answer = await deleted;
+          const body = await answer.json();
+          check(
+            answer.status() === 200 && body.deleted.events > 0 && body.scope === 'content' && body.tombstone === null && body.pending === false,
+            `Bea's own delete answered 200 with her events, content only (${JSON.stringify(body)})`,
+          );
+          await dialog(page).waitFor({ state: 'detached' });
+          await settled(page);
+          check((await page.locator('main').textContent()).includes('recorded events with their prompts and transcripts.'), 'My usage says what was deleted');
+          check((await requests(page).textContent()).includes('Claude Pro'), 'My usage reads her seats again after the delete, and they stay hers');
+        }
+        // Her own delete keeps the daily totals budgets and seats rest on.
+        check((await page.locator('[aria-label="Key figures"]').count()) === 1, `My usage keeps Bea's totals after she deleted her content (${scheme})`);
+        await axe(page, `My usage after deletion (${scheme})`);
+        await csp(page, `My usage after deletion (${scheme})`);
+        await shot(page, `my-usage-deleted-${scheme}.png`);
+        await context.close();
+      }
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Ada');
+        await openPath(page, `/${orgId}/people/${PEOPLE.cy.id}`);
+        await page.getByRole('heading', { level: 1, name: 'Cy Young' }).waitFor();
+        await page.getByRole('button', { name: 'Delete agent data' }).click();
+        await dialog(page).waitFor();
+        check((await dialog(page).textContent()).includes("Delete Cy Young's agent data?"), "the dialog names Cy");
+        const deleted = write(page, /\/telemetry\/people\/[^/]+$/);
+        await dialog(page).getByRole('button', { name: 'Delete agent data' }).click();
+        check((await deleted).status() === 200, "deleting Cy's data from his page answered 200");
+        await dialog(page).waitFor({ state: 'detached' });
+        await settled(page);
+        check((await page.locator('main').textContent()).includes('Nothing recorded for this person in this range.'), "Cy's page is empty after the delete");
+        await axe(page, 'person page after deletion (light)');
+        await shot(page, 'person-deleted-light.png');
+        const again = await apiCall('DELETE', `/v1/organizations/${orgId}/telemetry/people/${PEOPLE.cy.id}`, ada);
+        check(again.deleted.events === 0 && again.deleted.rollup_rows === 0, `a second delete answers zeros (${JSON.stringify(again)})`);
+        // The org owner's delete of Bea removes what her own kept and moves her seats to a tombstone.
+        const rest = await apiCall('DELETE', `/v1/organizations/${orgId}/telemetry/people/user_e2e_bea`, ada);
+        check(
+          rest.scope === 'all' && rest.deleted.rollup_rows > 0 && /^deleted_[0-9a-f]{16}$/.test(rest.tombstone ?? ''),
+          `the org owner's delete of Bea removes her totals and tombstones her seats (${JSON.stringify(rest)})`,
+        );
+
+        await visit(page, 'seats', 'Seats');
+        const openSeats = await page.getByRole('table', { name: 'Open seats' }).textContent();
+        check(openSeats.includes('Deleted person') && !openSeats.includes('Bea Quinn') && !openSeats.includes('deleted_'), "Bea's seats stay open, shown as Deleted person");
+
+        await visit(page, 'policy', 'Policy');
+        await dataCard(page).getByRole('button', { name: 'Erase all agent data' }).click();
+        await dialog(page).waitFor();
+        const name = (await dialog(page).locator('label[for="telemetry-erase-confirm"]').textContent()).replace(/^Type (.*) to confirm$/, '$1');
+        const confirm = dialog(page).getByRole('button', { name: 'Erase agent data' });
+        await page.locator('#telemetry-erase-confirm').fill(name.toLowerCase());
+        check(await confirm.isDisabled(), 'Erase stays off for the name in the wrong case');
+        await page.locator('#telemetry-erase-confirm').fill(name);
+        check(await confirm.isEnabled(), "Erase turns on for the organization's exact name");
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'erase dialog (light)');
+        await shot(page, 'erase-dialog-light.png', false);
+        const erased = write(page, /\/telemetry:erase$/);
+        await confirm.click();
+        const answer = await erased;
+        const body = await answer.json();
+        check(answer.status() === 200 && body.erased.events > 0, `the erase answered 200 with every event (${JSON.stringify(body.erased)})`);
+        await dialog(page).waitFor({ state: 'detached' });
+        await settled(page);
+        check((await page.locator('main').textContent()).includes('every total built from them.'), 'the Data card says what was erased');
+        const overview = await apiCall('GET', `/v1/organizations/${orgId}/telemetry/overview`, ada);
+        check(overview.kpis.sessions === 0 && overview.kpis.active_people === 0, `the overview shows no usage after the erase (${JSON.stringify(overview.kpis)})`);
+        const left = await apiCall('GET', `/v1/organizations/${orgId}/telemetry/export?data=events`, ada);
+        check(left === null, 'an events export after the erase is empty');
+
+        await visit(page, 'audit', 'Audit log');
+        const audit = await page.locator('main').textContent();
+        for (const label of ['Exported agent data', "Deleted a person's agent data", 'Erased all agent data']) {
+          check(audit.includes(label), `the audit log shows "${label}"`);
+        }
+        await context.close();
+      }
+      {
+        const { context, page } = await open('dark');
+        await signIn(page, 'Ada');
+        await visit(page, 'policy', 'Policy');
+        await dataCard(page).scrollIntoViewIfNeeded();
+        await axe(page, 'Policy with the Data card (dark)');
+        await csp(page, 'Policy with the Data card (dark)');
+        await dataCard(page).screenshot({ path: join(OUT, 'data-card-dark.png') });
+        await dataCard(page).getByRole('button', { name: 'Erase all agent data' }).click();
+        await dialog(page).waitFor();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'erase dialog (dark)');
+        await shot(page, 'erase-dialog-dark.png', false);
+        await dialog(page).getByRole('button', { name: 'Cancel' }).click();
         await context.close();
       }
     }

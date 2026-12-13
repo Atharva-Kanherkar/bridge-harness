@@ -1,6 +1,6 @@
 //! The notes tools, core side: tokens, access, and the tools themselves.
 //!
-//! Bridge's `bridge` tool server (the one that gives chats `visualize`) runs
+//! Bridge's `bridge` tool server (the one that gives chats `html_render`) runs
 //! as a separate stdio process per chat. When the core launches a chat it puts
 //! `BRIDGE_NOTES_URL` (this host's notes-tool listener, on an ephemeral loopback port, for that session) and
 //! `BRIDGE_NOTES_TOKEN` in the server's environment. The token is an HMAC of

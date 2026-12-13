@@ -26,6 +26,7 @@ function markPending(setter: React.Dispatch<React.SetStateAction<Set<string>>>, 
 
 const COLLECTION_COPY: Record<string, { label: string; description: string }> = {
   memory: { label: "About me memory", description: "Approved memories about you and your preferences. Proposals waiting for review stay on this Mac." },
+  notes: { label: "Notes", description: "Your pages and images, and your teams' pages. The project and chats a page is linked to stay on this Mac." },
   settings: { label: "Settings", description: "Appearance and chat defaults. Provider logins and tokens stay on this Mac." },
   taste_rule: { label: "Taste rules", description: "The rules Bridge learned from your reviews. The findings behind them stay on this Mac." },
   workflow: { label: "Workflows", description: "Workflow definitions and triggers. Runs, outputs, and workflows tied to a local project or path stay on this Mac." },

@@ -19,6 +19,9 @@ use zeroize::Zeroizing;
 /// devices' changes, and the managing organization's policy, arrive within
 /// this.
 const STEADY: Duration = Duration::from_secs(5 * 60);
+/// Notes poll their owners' change feeds between full passes: one small
+/// request per space when nothing moved.
+const NOTES_POLL: Duration = Duration::from_secs(15);
 /// Nothing to do (signed out, nothing on, or sign-in refused): a wake from
 /// the account or a switch is what starts the next pass.
 const IDLE: Duration = Duration::from_secs(60 * 60);
@@ -225,6 +228,7 @@ pub fn start_cloud_sync(core: Arc<BridgeCore>) {
 pub(crate) fn builtin_collections() -> Vec<Arc<dyn Collection>> {
     vec![
         Arc::new(super::memory::Memory::default()),
+        Arc::new(super::notes::NotesCollection),
         Arc::new(super::settings::Settings::default()),
         Arc::new(super::taste_rules::TasteRules::default()),
         Arc::new(super::workflows::Workflows::default()),
@@ -237,6 +241,7 @@ pub(crate) fn start_with(core: Arc<BridgeCore>, config: ConfigSource, auth: Arc<
     if core.sync.started.swap(true, Ordering::SeqCst) {
         return;
     }
+    let (notes_core, notes_config, notes_auth) = (core.clone(), config.clone(), auth.clone());
     let spawned = std::thread::Builder::new().name("bridge-cloud-sync".into()).spawn(move || loop {
         let wait = core.sync.next_wait();
         core.sync.wait(wait);
@@ -248,6 +253,23 @@ pub(crate) fn start_with(core: Arc<BridgeCore>, config: ConfigSource, auth: Arc<
     });
     if spawned.is_err() {
         eprintln!("bridge cloud sync: could not start its worker thread");
+    }
+    let notes = std::thread::Builder::new().name("bridge-notes-sync".into()).spawn(move || loop {
+        std::thread::sleep(NOTES_POLL);
+        if notes_core.is_retired() {
+            return;
+        }
+        let _exclusive = notes_core.sync.exclusive();
+        let collections = notes_core.sync.collections();
+        match engine::notes_pass(&notes_core, notes_config().as_ref(), notes_auth.as_ref(), &collections) {
+            Ok(true) => super::announce(&notes_core),
+            Ok(false) => {}
+            // The next full pass records it for the Notes switch.
+            Err(error) => eprintln!("bridge notes sync: {}", error.message()),
+        }
+    });
+    if notes.is_err() {
+        eprintln!("bridge cloud sync: could not start the notes thread");
     }
 }
 

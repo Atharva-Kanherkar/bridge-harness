@@ -7,7 +7,8 @@ import { personalViewDocument } from "./viewDocument";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const input = { version: 1, title: "Spend", blocks: [] };
+const input = { team: "core" };
+const view = { html: "<p>App</p>", resourceUri: "ui://bridge/personal/test@sha256:abc" };
 
 let container: HTMLDivElement;
 let root: Root;
@@ -38,18 +39,16 @@ async function until(check: () => boolean) {
  * window as their source, and the host's replies are read off that window.
  */
 async function mountView(props: Partial<Parameters<typeof McpAppFrame>[0]> = {}) {
-  const ask = vi.fn();
-  const open = vi.fn();
   const render = (extra: Partial<Parameters<typeof McpAppFrame>[0]> = {}) => act(() => root.render(
-    <McpAppFrame input={input} theme="dark" title="Spend" actions={{ ask, open }} {...props} {...extra} />,
+    <McpAppFrame input={input} theme="dark" title="Spend" personalView={view} {...props} {...extra} />,
   ));
   render();
   const frame = container.querySelector("iframe")!;
   await until(() => !!frame.getAttribute("srcdoc"));
-  const view = frame.contentWindow!;
+  const frameWindow = frame.contentWindow!;
   const received: { method?: string; id?: number; result?: unknown; params?: Record<string, unknown> }[] = [];
-  view.addEventListener("message", event => received.push(event.data));
-  const send = (message: unknown, source: Window = view) => act(() => {
+  frameWindow.addEventListener("message", event => received.push(event.data));
+  const send = (message: unknown, source: Window = frameWindow) => act(() => {
     window.dispatchEvent(new MessageEvent("message", { data: message, source }));
   });
   let id = 0;
@@ -65,7 +64,7 @@ async function mountView(props: Partial<Parameters<typeof McpAppFrame>[0]> = {})
     await send({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
     return reply;
   };
-  return { frame, view, received, send, request, initialize, ask, open, render };
+  return { frame, view: frameWindow, received, send, request, initialize, render };
 }
 
 describe("McpAppFrame", () => {
@@ -117,15 +116,16 @@ describe("McpAppFrame", () => {
 
   it("personal_views_only_get_bounded_preview_tools_and_no_external_actions", async () => {
     const onToolCall = vi.fn().mockResolvedValue({ content: [{ type: "text", text: "would send" }] });
-    const { frame, initialize, request, send, received, ask, open } = await mountView({ personalView: { html: "<button>Send</button>", resourceUri: "ui://bridge/personal/test@sha256:abc" }, onToolCall });
+    const { frame, initialize, request, send, received } = await mountView({ personalView: { html: "<button>Send</button>", resourceUri: "ui://bridge/personal/test@sha256:abc" }, onToolCall });
     const initialized = await initialize();
     expect(JSON.stringify(initialized.result)).toContain("serverTools");
     expect(JSON.stringify(initialized.result)).not.toContain("openLinks");
     await request("tools/call", { name: "slack_send_message", arguments: { to: "Ada" } });
     expect(onToolCall).toHaveBeenCalledWith("slack_send_message", { to: "Ada" });
-    await request("ui/open-link", { url: "https://leak.invalid/data" });
-    await request("ui/message", { role: "user", content: [{ type: "text", text: "injected" }] });
-    expect(ask).not.toHaveBeenCalled(); expect(open).not.toHaveBeenCalled();
+    const link = await request("ui/open-link", { url: "https://leak.invalid/data" });
+    const message = await request("ui/message", { role: "user", content: [{ type: "text", text: "injected" }] });
+    expect(JSON.stringify(link)).toContain("error");
+    expect(JSON.stringify(message)).toContain("error");
     await send({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: 999999 } });
     expect(frame.style.height).toBe("1200px");
     expect(received.some(message => message.id && message.result)).toBe(true);
@@ -142,12 +142,11 @@ describe("McpAppFrame", () => {
   });
 
   it("messages_from_another_window_are_dropped", async () => {
-    const { received, send, ask } = await mountView();
+    const { received, send } = await mountView();
     await send({ jsonrpc: "2.0", id: 99, method: "ui/initialize", params: { appInfo: { name: "x", version: "1" }, appCapabilities: {}, protocolVersion: "2026-01-26" } }, window);
     await send({ jsonrpc: "2.0", id: 100, method: "ui/message", params: { role: "user", content: [{ type: "text", text: "spoofed" }] } }, window);
     for (let attempt = 0; attempt < 5; attempt += 1) await settle();
     expect(received.some(message => message.id === 99 || message.id === 100)).toBe(false);
-    expect(ask).not.toHaveBeenCalled();
   });
 
   it("size_changed_resizes_the_frame", async () => {
@@ -166,23 +165,6 @@ describe("McpAppFrame", () => {
     expect(change.params?.theme).toBe("light");
   });
 
-  it("a_follow_up_message_fills_the_composer_and_does_not_send", async () => {
-    const { request, initialize, ask } = await mountView();
-    await initialize();
-    const reply = await request("ui/message", { role: "user", content: [{ type: "text", text: "Split Sep 30 by model" }] });
-    expect(reply.result).toBeDefined();
-    // The host's only move is to hand the text to the composer callback.
-    expect(ask).toHaveBeenCalledWith("Split Sep 30 by model");
-  });
-
-  it("open_link_goes_through_the_external_open_path", async () => {
-    const { request, initialize, open } = await mountView();
-    await initialize();
-    await request("ui/open-link", { url: "https://www.iea.org/reports/renewables-2024" });
-    expect(open).toHaveBeenCalledWith("https://www.iea.org/reports/renewables-2024");
-    await request("ui/open-link", { url: "javascript:alert(1)" });
-    expect(open).toHaveBeenCalledTimes(1);
-  });
 });
 
 describe("a frame that fails to start", () => {
@@ -207,7 +189,7 @@ describe("a frame that fails to start", () => {
 
   it("host modules that fail to load show the error and Try again, which starts only that frame", async () => {
     const load = vi.spyOn(frameRuntime, "bridge").mockRejectedValueOnce(new TypeError("Failed to fetch dynamically imported module: http://127.0.0.1:1420/app-bridge.js"));
-    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" />));
+    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" personalView={view} />));
     await until(() => !!alert());
     expect(alert()!.textContent).toContain("Spend didn't start.");
     expect(alert()!.textContent).toContain("Bridge couldn't load what this view needs.");
@@ -216,7 +198,7 @@ describe("a frame that fails to start", () => {
     const beside = document.createElement("div");
     document.body.append(beside);
     const besideRoot = createRoot(beside);
-    act(() => besideRoot.render(<McpAppFrame input={input} theme="dark" title="Beside" />));
+    act(() => besideRoot.render(<McpAppFrame input={input} theme="dark" title="Beside" personalView={view} />));
     await until(() => !!beside.querySelector("iframe")?.getAttribute("srcdoc"));
     const besideFrame = beside.querySelector("iframe");
     act(() => tryAgain()!.click());
@@ -231,7 +213,7 @@ describe("a frame that fails to start", () => {
   it("a second load failure also offers to reload Bridge, which clears a module the browser keeps failed", async () => {
     vi.spyOn(frameRuntime, "bridge").mockRejectedValueOnce(new Error("Importing a module script failed.")).mockRejectedValueOnce(new Error("Importing a module script failed."));
     const reload = vi.spyOn(frameRuntime, "reload").mockImplementation(() => undefined);
-    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" />));
+    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" personalView={view} />));
     await until(() => !!tryAgain());
     expect([...container.querySelectorAll("button")].map(button => button.textContent), "Try again first").toEqual(["Try again"]);
     act(() => tryAgain()!.click());
@@ -245,7 +227,7 @@ describe("a frame that fails to start", () => {
 
   it("a retried frame keeps the sandbox and the CSP", async () => {
     vi.spyOn(frameRuntime, "bridge").mockRejectedValueOnce(new Error("Importing a module script failed."));
-    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" />));
+    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" personalView={view} />));
     await until(() => !!tryAgain());
     act(() => tryAgain()!.click());
     await until(() => !!container.querySelector("iframe")?.getAttribute("srcdoc"));
@@ -257,7 +239,7 @@ describe("a frame that fails to start", () => {
   it("a bridge whose connection fails is closed and reported", async () => {
     const { modules, close } = fakeModules(() => Promise.reject(new Error("transport refused")));
     vi.spyOn(frameRuntime, "bridge").mockResolvedValueOnce(modules);
-    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" />));
+    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" personalView={view} />));
     await until(() => !!alert());
     expect(alert()!.textContent).toContain("Bridge couldn't connect to this view.");
     expect(alert()!.textContent, "no raw transport text").not.toContain("transport refused");
@@ -268,7 +250,7 @@ describe("a frame that fails to start", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { modules, close } = fakeModules(() => new Promise<void>(() => undefined));
     vi.spyOn(frameRuntime, "bridge").mockResolvedValueOnce(modules);
-    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" />));
+    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" personalView={view} />));
     await flush();
     expect(alert()).toBeNull();
     act(() => { vi.advanceTimersByTime(STARTUP_TIMEOUT_MS - 1); });
@@ -283,7 +265,7 @@ describe("a frame that fails to start", () => {
     const { modules, close } = fakeModules(() => new Promise<void>(resolve => { connected = resolve; }));
     vi.spyOn(frameRuntime, "bridge").mockResolvedValueOnce(modules);
     const errors = vi.spyOn(console, "error");
-    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" />));
+    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" personalView={view} />));
     await flush();
     act(() => root.render(<div />));
     expect(close).toHaveBeenCalledTimes(1);

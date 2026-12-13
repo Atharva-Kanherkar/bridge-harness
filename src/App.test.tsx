@@ -1242,6 +1242,47 @@ describe("the dock in the session view", () => {
     expect(container.querySelector('button[aria-label="Toggle dock"]')).toBeNull();
   });
 
+  it("opens every app full screen without the chat sidebar, with Home back to chats", async () => {
+    await mountApp();
+    const sidebarHidden = () => container.querySelector('nav[aria-label="Main navigation"]')?.closest(".hidden") != null;
+    const home = () => appTitleBar()?.querySelector<HTMLButtonElement>('button[aria-label="Back to chats"]') ?? null;
+    expect(sidebarHidden()).toBe(false);
+    expect(home()).toBeNull();
+    for (const app of ["Terminals", "Usage", "Mission Control"]) {
+      await click(container.querySelector<HTMLButtonElement>('nav[aria-label="Main navigation"] button[aria-label^="Apps"]')!);
+      await click(launcherOption(app)!);
+      await settle(2);
+      expect(sidebarHidden(), app).toBe(true);
+      // No drawer to open either: Home is the way out at every width.
+      expect(appTitleBar()?.querySelector('button[aria-label="Open navigation"]'), app).toBeNull();
+      expect(home(), app).not.toBeNull();
+      await click(home()!);
+      await settle(2);
+      expect(sidebarHidden(), `${app} home`).toBe(false);
+    }
+  });
+
+  it("gives Workflows' own toolbar the Home and history controls the title bar carried", async () => {
+    await mountApp();
+    const sidebarHidden = () => container.querySelector('nav[aria-label="Main navigation"]')?.closest(".hidden") != null;
+    await click(container.querySelector<HTMLButtonElement>('nav[aria-label="Main navigation"] button[aria-label^="Apps"]')!);
+    await click(launcherOption("Workflows")!);
+    let toolbar: Element | null = null;
+    for (let round = 0; round < 100 && !(toolbar = container.querySelector('header[data-slot="app-toolbar"]')); round++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    }
+    expect(toolbar).not.toBeNull();
+    expect(sidebarHidden()).toBe(true);
+    // One chrome row: the toolbar replaces the title bar instead of stacking under it.
+    expect(container.querySelectorAll('header[data-tauri-drag-region="deep"]')).toHaveLength(1);
+    expect(toolbar!.querySelector('button[aria-label="Open navigation"]')).toBeNull();
+    const home = toolbar!.querySelector<HTMLButtonElement>('button[aria-label="Back to chats"]');
+    expect(home).not.toBeNull();
+    await click(home!);
+    await settle(2);
+    expect(sidebarHidden()).toBe(false);
+  });
+
   it("gives Settings the sidebar's place and returns from its Back row", async () => {
     await mountApp();
     await click(container.querySelector<HTMLButtonElement>('button[aria-label^="Open settings"]')!);

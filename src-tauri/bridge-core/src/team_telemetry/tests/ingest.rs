@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 
 use crate::cloud_sync::Config;
 
+const BUDGET: &str = "GET /v1/me/telemetry/budget";
+
 /// What the next request gets instead of a normal answer.
 #[derive(Debug, Clone)]
 pub(super) enum Reply {
@@ -33,6 +35,8 @@ pub(super) struct State {
     pub hold: Option<Duration>,
     /// The level `/v1/me` says the organization sets; `None` answers 404.
     pub me_level: Option<u8>,
+    /// What `/v1/me/telemetry/budget` answers; `None` answers 404.
+    pub budget: Option<Value>,
 }
 
 pub(super) struct FakeIngest {
@@ -59,6 +63,7 @@ impl FakeIngest {
                     let (status, answer) = match (line.as_str(), state.me_level) {
                         ("POST /v1/telemetry:ingest", _) => answer(&mut state, parsed),
                         ("GET /v1/me", Some(level)) => (200, me(level)),
+                        ("GET /v1/me/telemetry/budget", _) if state.budget.is_some() => (200, state.budget.clone().unwrap_or_default()),
                         _ => (404, json!({ "error": "not_found" })),
                     };
                     (status, answer, hold)
@@ -95,8 +100,19 @@ impl FakeIngest {
             .collect()
     }
 
+    /// Requests other than budget reads.
     pub fn requests(&self) -> usize {
-        self.state.lock().unwrap().arrived.len()
+        self.state.lock().unwrap().arrived.iter().filter(|line| *line != BUDGET).count()
+    }
+
+    /// `/v1/me/telemetry/budget` answers `body` from now on.
+    pub fn budget(&self, body: Value) {
+        self.state.lock().unwrap().budget = Some(body);
+    }
+
+    /// How many times the budget was read.
+    pub fn budget_reads(&self) -> usize {
+        self.state.lock().unwrap().arrived.iter().filter(|line| *line == BUDGET).count()
     }
 
     /// `/v1/me` answers with `level` from now on.
