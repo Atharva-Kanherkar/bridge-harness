@@ -1764,8 +1764,9 @@ async function main() {
     }
 
     // Retention, export and deletion (#1436), last because it erases everything: Ada exports events
-    // and daily totals and turns on self-delete; Bea deletes her own data from My usage; Ada deletes
-    // Cy's from his page, then erases all agent data after typing the organization's name.
+    // (once straight to a picked file) and daily totals and turns on self-delete; Bea deletes her own
+    // content from My usage, keeping her totals and seats; Ada deletes Cy's from his page and the rest
+    // of Bea's, then erases all agent data after typing the organization's name.
     {
       const shot = async (page, name, fullPage = true) => {
         await page.mouse.move(0, 0);
@@ -1777,6 +1778,10 @@ async function main() {
       const requests = (page) => page.locator('section[aria-labelledby="seat-requests"]');
       const dialog = (page) => page.getByRole('dialog');
       const exportFile = async (page) => {
+        // The save dialog cannot be driven here: the plain download path, as in Safari and Firefox.
+        await page.evaluate(() => {
+          window.showSaveFilePicker = undefined;
+        });
         const download = page.waitForEvent('download');
         await dataCard(page).getByRole('button', { name: 'Export', exact: true }).click();
         const file = await download;
@@ -1809,19 +1814,53 @@ async function main() {
         check(lines.length > 0 && lines.every((line) => typeof JSON.parse(line).event_id === 'string'), `the events export holds JSON lines (${lines.length})`);
         check(!file.text.includes('Fix the flaky billing worker'), 'an events export without text holds no prompt');
         await dataCard(page).getByRole('checkbox', { name: 'Include prompts, replies and tool output' }).click();
+        // Text comes only for what the current level records: none at Activity, prompts from Prompts.
         file = await exportFile(page);
-        check(file.text.includes('Fix the flaky billing worker test'), 'an events export with text holds the prompt');
+        check(!file.text.includes('Fix the flaky billing worker'), 'at Activity, an events export with text holds no prompt');
+        await apiCall('PATCH', `/v1/organizations/${orgId}/policy`, ada, { telemetry_level: 3 });
+        file = await exportFile(page);
+        check(file.text.includes('Fix the flaky billing worker test'), 'at Prompts, an events export with text holds the prompt');
+        await apiCall('PATCH', `/v1/organizations/${orgId}/policy`, ada, { telemetry_level: 2 });
         await dataCard(page).getByRole('combobox', { name: 'What to export' }).click();
         await page.getByRole('option', { name: 'Daily totals (CSV)', exact: true }).click();
         file = await exportFile(page);
         lines = file.text.trim().split('\r\n');
         check(file.name.endsWith('.csv') && lines[0].startsWith('day,person_id,harness,model,repo,billing_mode') && lines.length > 1, `the daily totals export is a CSV with rows (${lines.length - 1})`);
         check((await page.locator('main').textContent()).includes('The export is in the audit log.'), 'the Data card says the export is in the audit log');
+        // Where the browser can, the export goes straight into the file picked, as it arrives.
+        await dataCard(page).getByRole('combobox', { name: 'What to export' }).click();
+        await page.getByRole('option', { name: 'Events (JSON lines)', exact: true }).click();
+        await page.evaluate(() => {
+          window.__picked = { name: null, text: '' };
+          window.showSaveFilePicker = async ({ suggestedName }) => {
+            window.__picked.name = suggestedName;
+            return {
+              name: 'picked.jsonl',
+              createWritable: async () =>
+                new WritableStream({
+                  write(chunk) {
+                    window.__picked.text += new TextDecoder().decode(chunk);
+                  },
+                }),
+            };
+          };
+        });
+        await dataCard(page).getByRole('button', { name: 'Export', exact: true }).click();
+        await page.getByText('Exported picked.jsonl. The export is in the audit log.').waitFor();
+        const picked = await page.evaluate(() => window.__picked);
+        const pickedLines = picked.text.trim().split('\n');
+        check(
+          /^bridge-telemetry-events-\d{4}-\d{2}-\d{2}-\d{4}-\d{2}-\d{2}\.jsonl$/.test(picked.name) && pickedLines.every((line) => typeof JSON.parse(line).event_id === 'string'),
+          `an export streamed into a picked file holds JSON lines (${picked.name}, ${pickedLines.length})`,
+        );
 
         await page.getByRole('switch', { name: 'People can delete their own agent data' }).click();
         await page.getByRole('button', { name: 'Review changes', exact: true }).click();
         await dialog(page).waitFor();
-        check((await dialog(page).textContent()).includes('Each person can delete their own recorded agent work from My usage.'), 'the confirm dialog says people can delete their own data');
+        check(
+          (await dialog(page).textContent()).includes('Each person can delete their own recorded events, prompts and transcripts from My usage.'),
+          'the confirm dialog says people can delete their own data',
+        );
         const saved = write(page, /\/policy$/);
         await dialog(page).getByRole('button', { name: 'Save policy' }).click();
         check((await saved).status() === 200, 'turning on self-delete answered 200');
@@ -1845,13 +1884,17 @@ async function main() {
           await dialog(page).getByRole('button', { name: 'Delete agent data' }).click();
           const answer = await deleted;
           const body = await answer.json();
-          check(answer.status() === 200 && body.deleted.events > 0, `Bea's own delete answered 200 with her events (${JSON.stringify(body.deleted)})`);
+          check(
+            answer.status() === 200 && body.deleted.events > 0 && body.scope === 'content' && body.tombstone === null && body.pending === false,
+            `Bea's own delete answered 200 with her events, content only (${JSON.stringify(body)})`,
+          );
           await dialog(page).waitFor({ state: 'detached' });
           await settled(page);
-          check((await page.locator('main').textContent()).includes('recorded events and every total built from them.'), 'My usage says what was deleted');
-          check(!(await requests(page).textContent()).includes('Claude Pro'), 'My usage reads her seats again after the delete');
+          check((await page.locator('main').textContent()).includes('recorded events with their prompts and transcripts.'), 'My usage says what was deleted');
+          check((await requests(page).textContent()).includes('Claude Pro'), 'My usage reads her seats again after the delete, and they stay hers');
         }
-        check((await page.locator('main').textContent()).includes('Nothing reported yet.'), `My usage is empty after Bea deleted her data (${scheme})`);
+        // Her own delete keeps the daily totals budgets and seats rest on.
+        check((await page.locator('[aria-label="Key figures"]').count()) === 1, `My usage keeps Bea's totals after she deleted her content (${scheme})`);
         await axe(page, `My usage after deletion (${scheme})`);
         await csp(page, `My usage after deletion (${scheme})`);
         await shot(page, `my-usage-deleted-${scheme}.png`);
@@ -1875,6 +1918,12 @@ async function main() {
         await shot(page, 'person-deleted-light.png');
         const again = await apiCall('DELETE', `/v1/organizations/${orgId}/telemetry/people/${PEOPLE.cy.id}`, ada);
         check(again.deleted.events === 0 && again.deleted.rollup_rows === 0, `a second delete answers zeros (${JSON.stringify(again)})`);
+        // The org owner's delete of Bea removes what her own kept and moves her seats to a tombstone.
+        const rest = await apiCall('DELETE', `/v1/organizations/${orgId}/telemetry/people/user_e2e_bea`, ada);
+        check(
+          rest.scope === 'all' && rest.deleted.rollup_rows > 0 && /^deleted_[0-9a-f]{16}$/.test(rest.tombstone ?? ''),
+          `the org owner's delete of Bea removes her totals and tombstones her seats (${JSON.stringify(rest)})`,
+        );
 
         await visit(page, 'seats', 'Seats');
         const openSeats = await page.getByRole('table', { name: 'Open seats' }).textContent();
