@@ -428,6 +428,113 @@ cURL:
   edits as a copy.
 - Screenshots: dark, light, read-only, offline or revoked banner.
 
+### A5 split
+
+A5 ships in two pull requests. The first (A5a, the read side) lands the Cloud
+list and link routes, opening any artifact link in Notes, a read-only reader,
+**Duplicate to my space**, and the **Shared** section. The second (A5b) lands
+editable mirrors in the `shared` space with on-demand room sync, **Pin
+offline** (25 pages), the offline chip, and revocation wipe or lock of a
+mirror. Until A5b, an editor who opens a page that is in none of their synced
+spaces reads it in the reader, with **Duplicate to my space**.
+
+### A5a test plan (locked before code)
+
+Functional behaviour:
+
+- Cloud `GET /v1/artifacts?filter=mine|shared_with_me&cursor=&limit=`:
+  - `mine` is every live artifact whose owner gives the caller `owner`
+    (their own, a team they administer, an organization they administer),
+    published or not; `shared_with_me` is every live, published artifact the
+    caller reaches through a grant that still counts under policy, minus
+    `mine`;
+  - newest `updated_at` first, ties by id; `limit` 1 to 200, default 50; an
+    opaque `next_cursor`; a bad filter, limit or cursor is `400`;
+  - each row is the same view `GET /v1/artifacts/:id` gives that caller, so
+    a non-owner sees no grants, invites or requests;
+  - reads use `withSession("first-unconstrained")`, or the caller's
+    `x-d1-bookmark`;
+  - taken-down and deleted artifacts are never listed in `shared_with_me`.
+- Cloud `POST /v1/artifacts:resolve {public_token}` (a body, so the token is
+  never in a URL or log): the artifact as the caller sees it, with
+  `viewer_role` at least `viewer`. A bad, reset, off, suspended, taken-down,
+  deleted or unpublished link is one uniform `404`.
+- Core:
+  - `artifacts/list_artifacts` answers `mine` and `shared_with_me` through
+    those routes. It never touches a page room.
+  - `artifacts/open_artifact_link {url}` accepts only
+    `https://<pages-origin>/a/art_<24 base62>` (optional `/v/<64 hex>`,
+    optional `#<slug>`), `https://<pages-origin>/p/pub_<43 base64url>`
+    (optional `#<slug>`) and `bridge://a/art_<24 base62>`. Any other host,
+    shape, query string or trailing punctuation is `invalid`. It answers
+    the artifact at the caller's role, and `localPageId` when the page
+    already lives in one of this install's own (not `shared`) spaces. The
+    raw public token never reaches a log line or an error message.
+  - New `artifacts/read_artifact {artifactId}` answers the current version's
+    title, Markdown, databases and image list, read through Cloud for a
+    grantee, or the pages host for a public-link reader opened this run. It
+    writes nothing to `notes.db`.
+  - New `artifacts/read_artifact_image {artifactId, sha256}` answers one
+    listed image's bytes after checking the full SHA-256; at most 64 MiB are
+    held in memory per run, oldest dropped first.
+  - `artifacts/duplicate_artifact {artifactId}` makes a new page in the
+    personal space from the current version: Markdown, drawings and
+    diagrams inline, each image fetched, checked against its SHA-256 and
+    stored as a personal asset. A 16-hex prefix already used by other bytes
+    in the personal space gets a new name, and the Markdown is rewritten to
+    match. Embedded databases become Markdown tables. The new page has no
+    `page_sync` row and no `artifact_id`, and gets the text property
+    "Duplicated from" set to the title (and the owner's name when Cloud
+    gives one, never an email address).
+  - `AccountStatus.pagesOrigin` names the pages host of this build's Cloud
+    (`BRIDGE_PAGES_URL`, else the known staging and production hosts).
+  - A `404` from Cloud for an artifact the caller listed emits
+    `artifacts/changed` with `access_revoked`.
+- UI:
+  - Notes sidebar **Shared** section with **Published by me** and **Shared
+    with me**, each listing title, owner, role chip and last published time.
+    It refreshes on open, on `artifacts/changed`, on window focus at most
+    every 30 s, every 60 s while Notes is open, and on **Refresh**.
+  - A page of mine that has a live artifact shows a **Shared** badge.
+  - Opening an artifact goes to `localPageId` when there is one, otherwise
+    to a read-only reader: title, owner, role chip (`Viewer`, `Commenter`,
+    `Editor`, `Owner`, or `Public link`), last published, **Duplicate to my
+    space**, **Open in browser**, and an "Access removed" state on `404`.
+  - Links in chat, notes and the browser pane that match the configured
+    pages origin or `bridge://a/` open in Notes; other hosts stay external
+    links.
+
+Unit and integration tests:
+
+- `cloud/test/artifact-list.test.ts`: `mine` and `shared_with_me` for person,
+  team and organization grants, a policy-suspended grant, a takedown, a
+  delete, an unpublished artifact, pagination across ties, bad params, and
+  the per-row view hiding grants from non-owners.
+- `cloud/test/artifact-resolve.test.ts`: every refusal is the same `404`; a
+  grantee gets their higher role; the token never appears in a log line.
+- `bridge-core` `cloud_sync::artifacts` tests against the fake cloud:
+  list filters pass through with cursor and limit; `open_artifact_link` link
+  parsing table (good, wrong host, extra path, query, trailing punctuation,
+  short id); canonical `localPageId`; zero room requests on list.
+- `bridge-core` duplicate tests: images verified (a wrong SHA-256 refuses
+  and creates nothing), a 16-hex collision is remapped and the Markdown
+  rewritten, the copy has no `page_sync` row, editing it never pushes.
+- `src/artifactLinks.test.ts`: the same link table in TypeScript.
+- `NotesScreen` and reader tests: Shared tabs, role chips, badge, reader
+  read-only, Duplicate, Access removed, refresh cadence with fake timers.
+- `Markdown.test.tsx`: artifact links render as in-app links; other hosts
+  stay external; existing `bridge://p/` cases still pass.
+
+Staging (Cloudflare `bridge-cloud-staging`, two test accounts):
+
+- Account B shares a page with account A; it shows in A's **Shared with me**
+  within 60 s with no page room request in the Worker logs.
+- A opens a `/a/`, a `/p/` and a `bridge://a/` link from a chat and reads
+  each; A duplicates one with images, goes offline, and the copy renders.
+- B removes A's grant; A's open reader shows "Access removed".
+- Screenshots in light and dark of the Shared list, the reader and the
+  Access removed state.
+
 ## A6: agents (#1462)
 
 - In a Full access Claude chat, "share this page with Team Eng" raises an
