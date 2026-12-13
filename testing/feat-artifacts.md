@@ -448,12 +448,15 @@ Functional behaviour:
     published or not; `shared_with_me` is every live, published artifact the
     caller reaches through a grant that still counts under policy, minus
     `mine`;
-  - newest `updated_at` first, ties by id; `limit` 1 to 200, default 50; an
-    opaque `next_cursor`; a bad filter, limit or cursor is `400`;
-  - each row is the same view `GET /v1/artifacts/:id` gives that caller, so
-    a non-owner sees no grants, invites or requests;
-  - reads use `withSession("first-unconstrained")`, or the caller's
-    `x-d1-bookmark`;
+  - newest `updated_at` first, ties by id; `limit` 1 to 200, default 50,
+    and at most 50 rows per page (each row's view costs about six D1
+    queries, and a Worker may run 1000); a page can come back short with a
+    `next_cursor` when rows fail the access check; a bad filter, limit or
+    cursor is `400`;
+  - each row is the same view `GET /v1/artifacts/:id` gives that caller,
+    with the same access check on the primary, so a non-owner sees no
+    grants, invites or requests;
+  - the candidate scan reads with `withSession("first-unconstrained")`;
   - taken-down and deleted artifacts are never listed in `shared_with_me`.
 - Cloud `POST /v1/artifacts:resolve {public_token}` (a body, so the token is
   never in a URL or log): the artifact as the caller sees it, with
