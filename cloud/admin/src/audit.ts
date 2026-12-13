@@ -60,6 +60,9 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "seat.end": "Ended a seat",
   "seat.change": "Changed a seat's plan or price",
   "seat.import": "Imported seats from a CSV",
+  "budget.create": "Set a budget",
+  "budget.update": "Changed a budget",
+  "budget.archive": "Archived a budget",
   "telemetry.content_viewed": "Opened agent text",
   "telemetry.content_searched": "Searched prompts",
 };

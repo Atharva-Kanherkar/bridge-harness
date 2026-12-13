@@ -158,7 +158,7 @@ pub(crate) fn stop_capture(db: &Connection, person_id: &str) -> Result<bool, Bri
 
 fn forget_person(transaction: &Transaction<'_>, person_id: &str) -> Result<bool, BridgeError> {
     let mut removed = 0;
-    for table in ["telemetry_outbox", "team_telemetry_cursors", "team_telemetry_state"] {
+    for table in ["telemetry_outbox", "team_telemetry_cursors", "team_telemetry_state", "team_telemetry_budget"] {
         removed += transaction.execute(&format!("DELETE FROM {table} WHERE person_id = ?1"), [person_id])?;
     }
     // Only one person captures at a time, so the log is theirs.
@@ -171,7 +171,7 @@ fn forget_person(transaction: &Transaction<'_>, person_id: &str) -> Result<bool,
 pub(crate) fn forget_everyone(db: &Connection) -> Result<bool, BridgeError> {
     let transaction = db.unchecked_transaction()?;
     let mut removed = 0;
-    for table in ["telemetry_outbox", "team_telemetry_cursors", "team_telemetry_state", "team_telemetry_entry_log"] {
+    for table in ["telemetry_outbox", "team_telemetry_cursors", "team_telemetry_state", "team_telemetry_budget", "team_telemetry_entry_log"] {
         removed += transaction.execute(&format!("DELETE FROM {table}"), [])?;
     }
     transaction.commit()?;
@@ -184,6 +184,7 @@ pub(crate) fn anyone_else(db: &Connection, person_id: Option<&str>) -> Result<bo
         "SELECT EXISTS(SELECT 1 FROM team_telemetry_state WHERE person_id IS NOT ?1)
              OR EXISTS(SELECT 1 FROM team_telemetry_cursors WHERE person_id IS NOT ?1)
              OR EXISTS(SELECT 1 FROM telemetry_outbox WHERE person_id IS NOT ?1)
+             OR EXISTS(SELECT 1 FROM team_telemetry_budget WHERE person_id IS NOT ?1)
              OR (?1 IS NULL AND EXISTS(SELECT 1 FROM team_telemetry_entry_log))",
         [person_id],
         |row| row.get(0),
@@ -195,7 +196,7 @@ pub(crate) fn anyone_else(db: &Connection, person_id: Option<&str>) -> Result<bo
 pub(crate) fn forget_others(db: &Connection, person_id: &str) -> Result<bool, BridgeError> {
     let transaction = db.unchecked_transaction()?;
     let mut removed = 0;
-    for table in ["telemetry_outbox", "team_telemetry_cursors", "team_telemetry_state"] {
+    for table in ["telemetry_outbox", "team_telemetry_cursors", "team_telemetry_state", "team_telemetry_budget"] {
         removed += transaction.execute(&format!("DELETE FROM {table} WHERE person_id <> ?1"), [person_id])?;
     }
     transaction.commit()?;
@@ -424,6 +425,7 @@ pub(crate) fn pause(db: &Connection, person_id: &str, capture_id: &str, policy_a
     transaction.execute("DELETE FROM telemetry_outbox WHERE person_id = ?1", [person_id])?;
     transaction.execute("DELETE FROM team_telemetry_cursors WHERE person_id = ?1", [person_id])?;
     transaction.execute("DELETE FROM team_telemetry_entry_log", [])?;
+    transaction.execute("DELETE FROM team_telemetry_budget WHERE person_id = ?1", [person_id])?;
     record(&transaction, person_id, capture_id, Uploaded::Paused { policy_at, at })?;
     transaction.commit()?;
     Ok(true)

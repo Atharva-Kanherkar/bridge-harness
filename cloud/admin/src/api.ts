@@ -618,6 +618,79 @@ export interface SeatImportPreview {
   valid: boolean;
 }
 
+/** Budgets (#1434): a monthly limit on billed spend for the organization, a team or a person. */
+export type BudgetTarget = "org" | "team" | "person";
+
+/** A channel as the API shows it: Slack and webhook URLs only as a hint. */
+export type BudgetChannel =
+  | { channel_id: string; kind: "email"; people: string[] }
+  | { channel_id: string; kind: "slack" | "webhook"; hint: string };
+
+/** A channel to save: a new one, or `{channel_id}` to keep a stored one with its secrets. */
+export type BudgetChannelInput = { kind: "email"; people: string[] } | { kind: "slack" | "webhook"; url: string } | { channel_id: string };
+
+export interface BudgetSpend {
+  api_key_microusd: number;
+  seats_microusd: number;
+  total_microusd: number;
+  unpriced_turns: number;
+}
+
+export interface Budget {
+  budget_id: string;
+  target_kind: BudgetTarget;
+  target_id: string;
+  target_name: string;
+  month_microusd: number;
+  thresholds: number[];
+  channels: BudgetChannel[];
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  archived_at: string | null;
+  last_failure: { at: string; channel_id: string; kind: BudgetChannel["kind"] | null; error: string } | null;
+  can_edit: boolean;
+}
+
+export interface BudgetStatus extends Budget {
+  month: string;
+  spent: BudgetSpend;
+  percent: number;
+  forecast_microusd: number;
+  /** Thresholds reached this month, each recorded once. */
+  fired: number[];
+  /** Thresholds with an alert delivered on some channel this month. */
+  sent: number[];
+  /** Cumulative billed spend at the end of each day of the month so far. */
+  days: { day: string; total_microusd: number }[];
+}
+
+export interface BudgetList {
+  month: string;
+  today: string;
+  level: TelemetryLevel;
+  may_create: Record<BudgetTarget, boolean>;
+  budgets: BudgetStatus[];
+  /** Names for targets and email people. */
+  people: Record<string, { name: string | null; email: string | null }>;
+  /** Who and what the caller may budget or email. */
+  choices: { people: { person_id: string; name: string | null; email: string | null }[]; teams: { id: string; name: string }[] };
+}
+
+export interface BudgetInput {
+  target_kind: BudgetTarget;
+  target_id: string;
+  month_microusd: number;
+  thresholds: number[];
+  channels: BudgetChannelInput[];
+}
+
+/** A saved budget, and each new webhook's signing secret, shown this once. */
+export interface BudgetSaved {
+  budget: Budget;
+  signing_secrets: { channel_id: string; secret: string }[];
+}
+
 export interface PersonRow {
   person_id: string;
   email: string | null;
@@ -941,6 +1014,24 @@ export class Api {
 
   async detectedSeats(orgId: string): Promise<DetectedSeat[]> {
     return (await this.request<{ detected: DetectedSeat[] }>("GET", `/v1/organizations/${enc(orgId)}/seats/detected`)).detected;
+  }
+
+  /** This month's budgets the caller may read, where each stands, and what they may budget. */
+  budgets(orgId: string): Promise<BudgetList> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/budgets`);
+  }
+
+  createBudget(orgId: string, input: BudgetInput): Promise<BudgetSaved> {
+    return this.request("POST", `/v1/organizations/${enc(orgId)}/budgets`, input);
+  }
+
+  /** Change the amount, thresholds or channels; `channels` replaces the list. */
+  updateBudget(orgId: string, budgetId: string, patch: Partial<Omit<BudgetInput, "target_kind" | "target_id">>): Promise<BudgetSaved> {
+    return this.request("PATCH", `/v1/organizations/${enc(orgId)}/budgets/${enc(budgetId)}`, patch);
+  }
+
+  async archiveBudget(orgId: string, budgetId: string): Promise<Budget> {
+    return (await this.request<{ budget: Budget }>("POST", `/v1/organizations/${enc(orgId)}/budgets/${enc(budgetId)}:archive`)).budget;
   }
 
   async people(orgId: string): Promise<PersonRow[]> {

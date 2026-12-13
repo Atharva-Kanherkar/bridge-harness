@@ -5051,6 +5051,20 @@ export interface TasteSignal {
   weight: number;
 }
 
+export interface TeamBudget {
+  month: string;
+  monthMicrousd?: number | null;
+  name: string;
+  percent: number;
+  spentMicrousd?: number | null;
+  state: TeamBudgetState;
+  targetKind: TeamBudgetTarget;
+}
+
+export type TeamBudgetState = "warning" | "over";
+
+export type TeamBudgetTarget = "org" | "team" | "person";
+
 export interface TeamTelemetryScope {
   repositories?: string[] | null;
 }
@@ -8324,6 +8338,7 @@ export interface BeginAccountSignIn {
 }
 
 export interface TeamTelemetryStatus {
+  budget?: TeamBudget | null;
   lastError?: string | null;
   lastUploadAt?: string | null;
   level: number;
