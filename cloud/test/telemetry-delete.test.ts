@@ -445,11 +445,12 @@ describe("a person's own deletion, search rows and what the store forgets", () =
   });
 
   it("schedules the audit retry alarm when D1 fails after erase or person delete, and flushes in-flight retention audits and prompt backfill cursors", async () => {
+    const now = Date.now();
     const orgId = newOrg();
     const store = storeOf(orgId);
     await ingest(orgId, "user_ada", workOf("user_ada"));
     const result = await runInDurableObject(store, async (instance: OrgTelemetry, state) => {
-      state.storage.kv.put("retention_run", { due: NOW - 1000, retention_days: 30, cutoff: at(-30 * 86_400_000), events: 42, bodies: 2 });
+      state.storage.kv.put("retention_run", { due: now - 1000, retention_days: 30, cutoff: new Date(now - 30 * 86_400_000).toISOString(), events: 42, bodies: 2 });
       state.storage.kv.put("prompt_fts_after", "evt_old_cursor");
       state.storage.kv.delete("prompt_fts_v1");
       Reflect.set(instance, "env", {
@@ -460,7 +461,7 @@ describe("a person's own deletion, search rows and what the store forgets", () =
           },
         },
       });
-      await instance.eraseTelemetry(orgId, OWNER, NOW);
+      await instance.eraseTelemetry(orgId, OWNER, now);
       Reflect.set(instance, "env", env);
       const audits = [...state.storage.kv.list<{ action?: string; detail: string }>({ prefix: "store_audit:" })].map(([, v]) => ({
         action: v.action,
@@ -474,8 +475,8 @@ describe("a person's own deletion, search rows and what the store forgets", () =
         audits,
       };
     });
-    expect(result.retry).toBe(NOW + 30_000);
-    expect(result.alarm).toBe(NOW + 30_000);
+    expect(result.retry).toBe(now + 30_000);
+    expect(result.alarm).toBe(now + 30_000);
     expect(result.promptBackfillAfter).toBeNull();
     expect(result.promptsIndexed).toBe(1);
     expect(result.audits).toEqual(
@@ -496,26 +497,28 @@ describe("a person's own deletion, search rows and what the store forgets", () =
           },
         },
       });
-      await instance.deletePersonTelemetry(org2, "user_ada", "all", OWNER, false, NOW);
+      await instance.deletePersonTelemetry(org2, "user_ada", "all", OWNER, false, now);
       Reflect.set(instance, "env", env);
       return await state.storage.getAlarm();
     });
-    expect(delAlarm).toBe(NOW + 30_000);
+    expect(delAlarm).toBe(now + 30_000);
   });
 
   it("preserves a pending self-delete audit when an owner upgrades it, and never leaks an owner's delete to a member", async () => {
+    const now = Date.now();
     const orgId = newOrg();
     const store = storeOf(orgId);
     await ingest(orgId, "user_ada", workOf("user_ada"));
     RETENTION.batch = 2;
     PERSON_DELETE.batchesPerCall = 1;
+    PERSON_DELETE.againMs = 60_000;
     const self: Actor = { personId: "user_ada", deviceId: "device_ada_01" };
     // Member starts content self-delete: 2 events deleted, 5 pending.
-    const selfStart = await store.deletePersonTelemetry(orgId, "user_ada", "content", self, true, NOW);
+    const selfStart = await store.deletePersonTelemetry(orgId, "user_ada", "content", self, true, now);
     expect(selfStart).toMatchObject({ events: 2, scope: "content", pending: true });
     // Owner upgrades to full deletion: member's partial self-delete is audited separately, owner gets a fresh audit.
     PERSON_DELETE.batchesPerCall = 10;
-    const ownerUpgrade = await store.deletePersonTelemetry(orgId, "user_ada", "all", OWNER, false, NOW + 1000);
+    const ownerUpgrade = await store.deletePersonTelemetry(orgId, "user_ada", "all", OWNER, false, now + 1000);
     expect(ownerUpgrade).toMatchObject({ events: 5, scope: "all", pending: false });
     const queued = await runInDurableObject(store, (_instance: OrgTelemetry, state) =>
       [...state.storage.kv.list<{ actor_person_id?: string; detail: string }>({ prefix: "store_audit:" })].map(([, v]) => ({
@@ -545,16 +548,16 @@ describe("a person's own deletion, search rows and what the store forgets", () =
           },
         },
       });
-      await instance.deletePersonTelemetry(org2, "user_ada", "content", self, true, NOW);
-      const ownerStart = await instance.deletePersonTelemetry(org2, "user_ada", "all", OWNER, false, NOW + 500);
+      await instance.deletePersonTelemetry(org2, "user_ada", "content", self, true, now);
+      const ownerStart = await instance.deletePersonTelemetry(org2, "user_ada", "all", OWNER, false, now + 500);
       expect(ownerStart).toMatchObject({ events: 2, scope: "all", pending: true });
       expect((ownerStart as { tombstone: string }).tombstone).toMatch(/^deleted_[0-9a-f]{16}$/);
       // Member calls self-delete while owner's deletion is pending: no tombstone or owner scope leaked.
-      const memberDuring = await instance.deletePersonTelemetry(org2, "user_ada", "content", self, true, NOW + 600);
+      const memberDuring = await instance.deletePersonTelemetry(org2, "user_ada", "content", self, true, now + 600);
       expect(memberDuring).toEqual({ events: 0, bodies: 0, rollup_rows: 0, tombstone: null, scope: "content", pending: true });
       // Finish owner deletion.
       PERSON_DELETE.batchesPerCall = 10;
-      await instance.deletePersonTelemetry(org2, "user_ada", "all", OWNER, false, NOW + 700);
+      await instance.deletePersonTelemetry(org2, "user_ada", "all", OWNER, false, now + 700);
       Reflect.set(instance, "env", env);
       return [...state.storage.kv.list<{ actor_person_id?: string; detail: string }>({ prefix: "store_audit:" })].map(([, v]) => ({
         actor: v.actor_person_id,
@@ -570,14 +573,16 @@ describe("a person's own deletion, search rows and what the store forgets", () =
   });
 
   it("backs off a throwing person deletion in alarm() and still finishes other queued deletions", async () => {
+    const now = Date.now();
     const orgId = newOrg();
     const store = storeOf(orgId);
     await ingest(orgId, "user_ada", workOf("user_ada"));
     await ingest(orgId, "user_bo", workOf("user_bo"));
     RETENTION.batch = 2;
     PERSON_DELETE.batchesPerCall = 1;
-    await deleteAll(orgId, "user_ada");
-    await deleteAll(orgId, "user_bo");
+    PERSON_DELETE.againMs = 60_000;
+    await store.deletePersonTelemetry(orgId, "user_ada", "all", OWNER, false, now);
+    await store.deletePersonTelemetry(orgId, "user_bo", "all", OWNER, false, now);
     PERSON_DELETE.batchesPerCall = 10;
     const logged = vi.spyOn(console, "log");
     const stateAfter = await runInDurableObject(store, async (instance: OrgTelemetry, state) => {
@@ -599,7 +604,7 @@ describe("a person's own deletion, search rows and what the store forgets", () =
     expect(stateAfter.boJob).toBeNull();
     expect(await count(orgId, "events", "person_id = ?", "user_bo")).toBe(0);
     expect(stateAfter.adaJob).not.toBeNull();
-    expect(stateAfter.adaJob?.next_at).toBeGreaterThan(Date.now() + 9 * 60_000);
-    expect(stateAfter.alarm).toBeGreaterThan(Date.now() + 5 * 60_000);
+    expect(stateAfter.adaJob?.next_at).toBeGreaterThan(now + 9 * 60_000);
+    expect(stateAfter.alarm).toBeGreaterThan(now + 5 * 60_000);
   });
 });

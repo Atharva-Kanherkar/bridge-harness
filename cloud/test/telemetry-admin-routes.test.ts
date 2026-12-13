@@ -260,9 +260,9 @@ describe("telemetry export", () => {
 
   it("answers 500 rather than a broken 200 stream when page 1 fails in the store", async () => {
     const { org } = await world();
-    const stub = stubOf(org);
-    await runInDurableObject(stub, (instance: OrgTelemetry) => {
-      Reflect.set(instance, "exportEvents", () => Promise.reject(new Error("store boom")));
+    await runInDurableObject(stubOf(org), (_instance: OrgTelemetry, state) => {
+      // Corrupt a stored JSON column so exportCount succeeds and exportEvents fails on page 1.
+      state.storage.sql.exec("UPDATE events SET team_ids = '{bad' WHERE rowid = (SELECT MIN(rowid) FROM events)");
     });
     const res = await exportOf(org, org.owner, "data=events");
     expect(res.status).toBe(500);
