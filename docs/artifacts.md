@@ -428,7 +428,12 @@ image first, then makes a page in my personal space whose first line is
 longer shared answers "This shared page does not exist, or you can no longer
 open it.", and once per listed page an `artifacts/changed` with
 `access_revoked`. `AccountStatus.pagesOrigin` names the pages host, so the app
-knows which web links to open in Notes.
+knows which web links to open in Notes. It opens them there only while someone
+is signed in; signed out they stay web links, so a public link still opens in
+the browser. The **Shared** section follows each list's `next_cursor` for up to
+four pages per refresh, since `mine` counts unpublished artifacts and a page
+can come back short. The reader's "Access removed" state offers the page's
+`/a/` address in the browser, where a colleague can ask the owner for access.
 
 Protocol 1.100 adds, all optional so a 1.99 reader still parses an `Artifact`:
 `ArtifactEmailInvite.inviteUrl` (present only in the answer of the share that
