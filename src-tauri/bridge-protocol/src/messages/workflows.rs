@@ -10,7 +10,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{HarnessId, WorkBriefLimits, WorkBriefingModel};
+use super::{HarnessId, OrgInsightScope, WorkBriefLimits, WorkBriefingModel};
 
 /// What starts a workflow.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -161,6 +161,20 @@ pub struct WorkflowStep {
     /// workflow's own `files`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<WorkflowFiles>,
+    /// What this step does instead of an agent turn. A step with an action
+    /// has empty `instructions` and runs on its harness without tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<WorkflowStepAction>,
+}
+
+/// A step Bridge runs itself rather than as an agent turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum WorkflowStepAction {
+    /// Write an organization insight, as `usage/run_org_insight` does, for
+    /// the step's harness and model.
+    #[serde(rename_all = "camelCase")]
+    OrgInsight { org_id: String, scope: OrgInsightScope },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]

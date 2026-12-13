@@ -828,7 +828,7 @@ fn run(core: &Arc<BridgeCore>, claimed: ClaimedRun) -> Result<(), BridgeError> {
     let mut events = workflow_trigger::run_events(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &run.id)?;
     // `gh` runs with the store unlocked.
     crate::workflow_events::enrich_github(&mut events, &crate::workflow_events::SystemGh);
-    let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default() };
+    let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), actions: &CoreActions };
     for index in 0..definition.steps.len() {
         match run_step(core, &run, &lease_owner, &events, &mut steps, index, quota_unknown)? {
             StepFlow::Next => {}
@@ -845,6 +845,40 @@ struct Steps<'a> {
     worktree: Option<PathBuf>,
     earlier: Vec<crate::workflow_steps::Handoff>,
     spent: crate::workflow_steps::Spent,
+    /// Runs a step that has an action instead of an agent turn.
+    actions: &'a dyn StepActions,
+}
+
+/// What an action step does (W1). The core writes the org insight; tests
+/// script it.
+trait StepActions {
+    /// Run `action` for `step`, recording its hidden turns' usage on
+    /// `session_id`, the step's own session.
+    fn run(&self, core: &Arc<BridgeCore>, step: &wire::WorkflowStep, action: &wire::WorkflowStepAction, session_id: &str) -> wire::UsageRunOrgInsightResult;
+}
+
+struct CoreActions;
+
+impl StepActions for CoreActions {
+    fn run(&self, core: &Arc<BridgeCore>, step: &wire::WorkflowStep, action: &wire::WorkflowStepAction, session_id: &str) -> wire::UsageRunOrgInsightResult {
+        let wire::WorkflowStepAction::OrgInsight { org_id, scope } = action;
+        crate::org_insights::run_for_step(core, step, org_id, scope, session_id)
+    }
+}
+
+/// An action step's status and record: the report's headline when the
+/// insight was written, the reason when it was not.
+fn action_outcome(result: wire::UsageRunOrgInsightResult) -> (wire::WorkflowRunStatus, Outcome) {
+    match (result.status, result.insight) {
+        (wire::OrgInsightRunStatus::Ready, Some(insight)) => {
+            (wire::WorkflowRunStatus::Succeeded, Outcome { summary: Some(insight.report.headline), ..Outcome::default() })
+        }
+        (status, _) => {
+            let code = if status == wire::OrgInsightRunStatus::Unavailable { "org_insight_unavailable" } else { "org_insight_failed" };
+            let summary = result.detail.filter(|detail| !detail.trim().is_empty()).unwrap_or_else(|| "The insight was not written.".into());
+            (wire::WorkflowRunStatus::Failed, Outcome { failure_code: Some(code.into()), summary: Some(summary), ..Outcome::default() })
+        }
+    }
 }
 
 enum StepFlow {
@@ -925,31 +959,50 @@ fn run_step(
     if !workflow_trigger::holds(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &run.id, lease_owner)? {
         return Ok(StepFlow::Done);
     }
-    let baseline = max_sequence(&core.db.lock().unwrap(), &session_id)?;
-    let mut turn = trigger_turn(run, events);
-    let handoff = crate::workflow_steps::handoff_text(&steps.earlier);
-    if !handoff.is_empty() {
-        turn = format!("{turn}\n\n{handoff}");
-    }
-    if let Err(error) = crate::live_turn::submit_workflow_turn(core, session_id.clone(), turn) {
-        settle(core, run, lease_owner, &session_id, wire::WorkflowRunStatus::Failed, Outcome {
-            failure_code: Some("provider_failed".into()),
-            summary: step_summary(index, count, Some(error.to_string())),
-            quota_unknown,
-            ..Outcome::default()
-        })?;
-        return Ok(StepFlow::Done);
-    }
-
     let mut worked = StdDuration::ZERO;
-    let end = wait_for_step(core, run, lease_owner, &session_id, baseline, &budget, approval_wait(run.trigger_kind), &mut worked)?;
-    crate::marketplace::with_connector_cache(|cache| record_connector_findings(cache, &end, &view, Instant::now()));
-    let Some((status, outcome)) = turn_outcome(core, end, &session_id, baseline)? else {
-        // Cancelled or reclaimed: someone else settled the run.
-        stop(core, &session_id);
-        return Ok(StepFlow::Done);
+    let mut baseline = 0;
+    let (status, outcome) = match &step.action {
+        // No agent turn: the step's harness writes the insight in hidden,
+        // tool-less turns whose usage lands on this step's session.
+        Some(action) => {
+            let started = Instant::now();
+            let result = steps.actions.run(core, &step, action, &session_id);
+            worked = started.elapsed();
+            stop_process(core, &session_id);
+            // Stopped while the insight was written: someone else settled the run.
+            if !workflow_trigger::holds(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &run.id, lease_owner)? {
+                return Ok(StepFlow::Done);
+            }
+            action_outcome(result)
+        }
+        None => {
+            baseline = max_sequence(&core.db.lock().unwrap(), &session_id)?;
+            let mut turn = trigger_turn(run, events);
+            let handoff = crate::workflow_steps::handoff_text(&steps.earlier);
+            if !handoff.is_empty() {
+                turn = format!("{turn}\n\n{handoff}");
+            }
+            if let Err(error) = crate::live_turn::submit_workflow_turn(core, session_id.clone(), turn) {
+                settle(core, run, lease_owner, &session_id, wire::WorkflowRunStatus::Failed, Outcome {
+                    failure_code: Some("provider_failed".into()),
+                    summary: step_summary(index, count, Some(error.to_string())),
+                    quota_unknown,
+                    ..Outcome::default()
+                })?;
+                return Ok(StepFlow::Done);
+            }
+
+            let end = wait_for_step(core, run, lease_owner, &session_id, baseline, &budget, approval_wait(run.trigger_kind), &mut worked)?;
+            crate::marketplace::with_connector_cache(|cache| record_connector_findings(cache, &end, &view, Instant::now()));
+            let Some((status, outcome)) = turn_outcome(core, end, &session_id, baseline)? else {
+                // Cancelled or reclaimed: someone else settled the run.
+                stop(core, &session_id);
+                return Ok(StepFlow::Done);
+            };
+            stop(core, &session_id);
+            (status, outcome)
+        }
     };
-    stop(core, &session_id);
 
     // The step's own record, and what it spent of the run's budget.
     {
@@ -2609,6 +2662,7 @@ mod tests {
             worktree: None,
             earlier: Vec::new(),
             spent: crate::workflow_steps::Spent { turns: definition.budget.max_turns, ..Default::default() },
+            actions: &CoreActions,
         };
         let sessions_before: i64 = core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0)).unwrap();
         assert!(matches!(run_step(&core, &run.run, &run.lease_owner, &[], &mut steps, 1, false).unwrap(), StepFlow::Done));
@@ -2633,7 +2687,7 @@ mod tests {
             "UPDATE workflow_runs SET lease_expires_at=?2 WHERE id=?1",
             params![run.run.id, workflow_trigger::stamp(Utc::now() - chrono::Duration::minutes(1))],
         ).unwrap();
-        let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default() };
+        let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), actions: &CoreActions };
         assert!(matches!(run_step(&core, &run.run, &run.lease_owner, &[], &mut steps, 0, false).unwrap(), StepFlow::Done));
         let db = core.db.lock().unwrap();
         assert!(crate::workflow_steps::list(&db, &run.run.id).unwrap().is_empty(), "no step row for a step the run never moved to");
@@ -2662,4 +2716,91 @@ mod tests {
         assert_eq!(step_harnesses(&test_support::three_steps()), ["claude", "codex"]);
     }
 
+
+    struct ScriptedActions {
+        result: wire::UsageRunOrgInsightResult,
+        calls: std::cell::RefCell<Vec<(wire::WorkflowStepAction, String, String)>>,
+    }
+
+    impl StepActions for ScriptedActions {
+        fn run(&self, core: &Arc<BridgeCore>, step: &wire::WorkflowStep, action: &wire::WorkflowStepAction, session_id: &str) -> wire::UsageRunOrgInsightResult {
+            self.calls.borrow_mut().push((action.clone(), step.model.clone(), session_id.to_owned()));
+            // What a hidden Claude turn's `result` frame records.
+            crate::usage_insights::record_result_usage(
+                core,
+                session_id,
+                "org-insight-1",
+                r#"{"type":"result","subtype":"success","usage":{"input_tokens":100,"output_tokens":20},"total_cost_usd":0.01}"#,
+            );
+            self.result.clone()
+        }
+    }
+
+    fn insight(headline: &str) -> wire::OrgInsight {
+        wire::OrgInsight {
+            insight_id: "ins_1".into(),
+            scope: "org".into(),
+            scope_name: "Acme".into(),
+            period: wire::OrgInsightPeriod { from: "2026-12-07".into(), to: "2026-12-13".into() },
+            harness: "claude".into(),
+            model: "haiku".into(),
+            report: wire::OrgInsightReport { headline: headline.into(), summary: "s".into(), highlights: vec![], risks: vec![], recommendations: vec![] },
+            names: Default::default(),
+            created_by: wire::OrgInsightPerson { person_id: "p_1".into(), name: None },
+            created_at: "2026-12-14T09:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn an_action_step_runs_the_org_insight_without_an_agent_turn() {
+        let cases = [
+            (
+                wire::UsageRunOrgInsightResult { status: wire::OrgInsightRunStatus::Ready, insight: Some(insight("Spend rose 12% on Claude")), detail: None },
+                wire::WorkflowRunStatus::Succeeded,
+                None,
+                "Spend rose 12% on Claude",
+            ),
+            (
+                wire::UsageRunOrgInsightResult { status: wire::OrgInsightRunStatus::Failed, insight: None, detail: Some("The model's report was refused twice. x".into()) },
+                wire::WorkflowRunStatus::Failed,
+                Some("org_insight_failed"),
+                "The model's report was refused twice. x",
+            ),
+            (
+                wire::UsageRunOrgInsightResult { status: wire::OrgInsightRunStatus::Unavailable, insight: None, detail: None },
+                wire::WorkflowRunStatus::Failed,
+                Some("org_insight_unavailable"),
+                "The insight was not written.",
+            ),
+        ];
+        for (result, status, code, summary) in cases {
+            let (dir, core) = test_support::core();
+            let definition = test_support::org_digest("org_a");
+            let run = bound_run(&core, dir.path(), &definition, false);
+            let actions = ScriptedActions { result, calls: Default::default() };
+            let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), actions: &actions };
+            assert!(matches!(run_step(&core, &run.run, &run.lease_owner, &[], &mut steps, 0, false).unwrap(), StepFlow::Done));
+
+            let calls = actions.calls.borrow();
+            assert_eq!(calls.len(), 1, "{summary}");
+            assert_eq!(calls[0].0, wire::WorkflowStepAction::OrgInsight { org_id: "org_a".into(), scope: wire::OrgInsightScope::Org });
+            assert_eq!(calls[0].1, "haiku", "the step's own model");
+            let session = calls[0].2.clone();
+            assert!(core.adapters.lock().unwrap().is_empty(), "no agent was started");
+            let db = core.db.lock().unwrap();
+            let events: i64 = db.query_row("SELECT COUNT(*) FROM session_entries WHERE session_id=?1", [&session], |row| row.get(0)).unwrap();
+            assert_eq!(events, 0, "no turn was sent to the step's session");
+            let session_status: String = db.query_row("SELECT status FROM sessions WHERE id=?1", [&session], |row| row.get(0)).unwrap();
+            assert_eq!(session_status, "stopped");
+
+            let settled = workflow_trigger::require_run(&db, &run.run.id).unwrap();
+            assert_eq!((settled.status, settled.failure_code.as_deref(), settled.summary.as_deref()), (status, code, Some(summary)));
+            assert_eq!(settled.steps.len(), 1);
+            let step = &settled.steps[0];
+            assert_eq!((step.status, step.session_id.as_str(), step.summary.as_deref()), (status, session.as_str(), Some(summary)));
+            assert_eq!(step.cost_microusd, Some(10_000), "the hidden turn's spend is the step's");
+            assert!(step.tokens.is_some_and(|tokens| tokens >= 120), "{:?}", step.tokens);
+            assert_eq!(settled.cost_microusd, Some(10_000), "and the run's");
+        }
+    }
 }

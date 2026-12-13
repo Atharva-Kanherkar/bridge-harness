@@ -487,7 +487,7 @@ impl Backend for CoreBackend<'_> {
     }
 
     fn turn(&mut self, harness: &str, model: &str, effort: Option<&str>, instructions: &str, task: &str) -> Result<String, String> {
-        usage_insights::run_headless_turn(self.core, harness, model, effort, "Org insight", "Org insight", instructions, task)
+        usage_insights::run_headless_turn(self.core, harness, model, effort, "Org insight", "Org insight", instructions, task, None)
     }
 
     fn post(&mut self, org_id: &str, body: &Value) -> Result<wire::OrgInsight, String> {
@@ -505,6 +505,54 @@ pub fn run(core: &Arc<BridgeCore>, params: &wire::RunOrgInsightParams) -> Result
         return Err(BridgeError::Invalid("from and to are days written YYYY-MM-DD".into()));
     }
     Ok(run_with(&mut CoreBackend { core }, params))
+}
+
+/// A workflow step's org insight (W1): the step's own harness and model,
+/// which must be one Bridge certifies for briefings, with each hidden turn's
+/// usage recorded on the step's session.
+pub(crate) fn run_for_step(
+    core: &Arc<BridgeCore>,
+    step: &wire::WorkflowStep,
+    org_id: &str,
+    scope: &wire::OrgInsightScope,
+    session_id: &str,
+) -> wire::UsageRunOrgInsightResult {
+    if org_segment(org_id).is_err() {
+        return ended(wire::OrgInsightRunStatus::Failed, "That is not an organization id.".into());
+    }
+    let params = wire::RunOrgInsightParams { org_id: org_id.to_owned(), scope: scope.clone(), from: None, to: None };
+    run_with(&mut StepBackend { inner: CoreBackend { core }, step, session_id, turns: 0 }, &params)
+}
+
+/// The real backend, held to a workflow step's harness and model.
+struct StepBackend<'a> {
+    inner: CoreBackend<'a>,
+    step: &'a wire::WorkflowStep,
+    session_id: &'a str,
+    turns: usize,
+}
+
+impl Backend for StepBackend<'_> {
+    fn context(&mut self, params: &wire::RunOrgInsightParams) -> Result<Context, String> {
+        self.inner.context(params)
+    }
+
+    fn harness(&mut self) -> Result<(String, String, Option<String>), String> {
+        let harness = self.step.harness.as_str();
+        let version = self.inner.core.adapter_registry.descriptors().into_iter().find(|descriptor| descriptor.id == harness).and_then(|descriptor| descriptor.version);
+        crate::briefing_policy::certify_briefing(harness, version.as_deref()).map_err(|refused| format!("This step cannot write insights: {}.", refused.reason()))?;
+        Ok((harness.to_owned(), self.step.model.trim().to_owned(), self.step.effort.clone()))
+    }
+
+    fn turn(&mut self, harness: &str, model: &str, effort: Option<&str>, instructions: &str, task: &str) -> Result<String, String> {
+        self.turns += 1;
+        let turn = format!("org-insight-{}", self.turns);
+        usage_insights::run_headless_turn(self.inner.core, harness, model, effort, "Org insight", "Org insight", instructions, task, Some((self.session_id, &turn)))
+    }
+
+    fn post(&mut self, org_id: &str, body: &Value) -> Result<wire::OrgInsight, String> {
+        self.inner.post(org_id, body)
+    }
 }
 
 /// `usage/list_org_insights`: the first page of reports the person may read.
@@ -528,6 +576,37 @@ pub fn list(core: &Arc<BridgeCore>, params: &wire::ListOrgInsightsParams) -> Res
         Err(refusal) if refusal.status == 404 => Err(BridgeError::Invalid("You cannot read insights in this organization.".into())),
         Err(refusal) => Err(BridgeError::Invalid(format!("Bridge Cloud refused the insights (error {}, {}).", refusal.status, refusal.code))),
     }
+}
+
+/// The organizations the signed-in person owns or administers, for the
+/// weekly digest template (W3), each with its decision-settings time zone
+/// when Bridge Cloud answers with one. Reads the cached owner list; asks the
+/// cloud, over one session, only about those organizations.
+pub(crate) fn digest_orgs(core: &Arc<BridgeCore>) -> Vec<crate::workflow_templates::DigestOrg> {
+    let owners = core
+        .with_read(|db| match crate::bridge_account::stored_user(db)? {
+            Some(user) => crate::cloud_sync::store::list_owners(db, &user.id),
+            None => Ok(Vec::new()),
+        })
+        .unwrap_or_default();
+    let mut orgs: Vec<crate::workflow_templates::DigestOrg> = owners
+        .into_iter()
+        .filter(|owner| owner.kind == "org" && crate::workflow_templates::offers_digest(&owner.role))
+        .map(|owner| crate::workflow_templates::DigestOrg { org_id: owner.owner_id, name: owner.name, role: owner.role, timezone: None })
+        .collect();
+    if orgs.is_empty() {
+        return orgs;
+    }
+    let _ = cloud::with_cloud(core, |session| {
+        for org in &mut orgs {
+            let Some(segment) = cloud::segment(&org.org_id) else { continue };
+            let path = format!("/v1/organizations/{segment}/decisions/settings");
+            if let Ok(Ok(answer)) = session.json(Method::GET, &path, None) {
+                org.timezone = answer.pointer("/settings/time_zone").and_then(Value::as_str).map(str::to_owned);
+            }
+        }
+    });
+    orgs
 }
 
 #[cfg(test)]

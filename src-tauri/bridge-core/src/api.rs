@@ -9498,6 +9498,13 @@ fn workflow_validation_context(core: &Arc<BridgeCore>, with_servers: bool) -> cr
         // workflow whose Slack needs signing in again can still be edited.
         servers: connectors.as_ref().map(|configuration| configuration.connector_health.keys().cloned().collect()).unwrap_or_default(),
         servers_unknown: connectors.as_ref().and_then(crate::marketplace::connector_answer_problem),
+        // From the cached owner list: no network call to save a workflow.
+        org_admin: core
+            .with_read(|db| match crate::bridge_account::stored_user(db)? {
+                Some(user) => crate::workflows::org_admin_of(db, &user.id),
+                None => Ok(Default::default()),
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -9664,7 +9671,9 @@ pub fn preview_workflow_trigger(core: &Arc<BridgeCore>, params: &wire::PreviewWo
 pub fn list_workflow_templates(core: &Arc<BridgeCore>) -> Result<wire::WorkflowTemplateList, BridgeError> {
     let options = workflow_options(core);
     let context = workflow_draft_context(core, options.servers);
-    Ok(wire::WorkflowTemplateList { templates: crate::workflow_templates::templates(&context) })
+    let orgs = crate::org_insights::digest_orgs(core);
+    let writer = if orgs.is_empty() { None } else { crate::usage_insights::selection(core).ok() };
+    Ok(wire::WorkflowTemplateList { templates: crate::workflow_templates::templates(&context, &orgs, writer.as_ref()) })
 }
 
 /// The model a workflow on `harness` starts on: the fast tier's resolution,

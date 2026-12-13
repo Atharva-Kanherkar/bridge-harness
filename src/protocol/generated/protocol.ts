@@ -5936,6 +5936,7 @@ export interface WorkflowSettings {
 }
 
 export interface WorkflowStep {
+  action?: WorkflowStepAction | null;
   effort?: string | null;
   files?: WorkflowFiles | null;
   harness: HarnessId;
@@ -5943,6 +5944,8 @@ export interface WorkflowStep {
   model: string;
   servers?: string[] | null;
 }
+
+export type WorkflowStepAction = { kind: "orgInsight"; orgId: string; scope: OrgInsightScope };
 
 export interface WorkflowSummary {
   approved: boolean;

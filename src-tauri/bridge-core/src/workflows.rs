@@ -23,7 +23,7 @@
 //!   `<data_dir>/workflows/<id>/`, a folder Bridge owns. `projects.path` is a
 //!   real repository and stays one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use bridge_protocol::messages as wire;
@@ -430,6 +430,41 @@ pub struct ValidationContext {
     pub servers: BTreeSet<String>,
     /// Why `servers` cannot be trusted right now (the probe failed), if so.
     pub servers_unknown: Option<String>,
+    /// The organizations the signed-in person administers, from the cached
+    /// owner list: what an action step may write insights for.
+    pub org_admin: BTreeMap<String, OrgAdmin>,
+}
+
+/// What a person administers in one organization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OrgAdmin {
+    /// An org owner or org admin: the organization and everything in it.
+    Org,
+    /// A team admin of these teams (owner ids) only.
+    Teams(BTreeSet<String>),
+}
+
+/// The organizations `person_id` administers, from the cached owner list.
+pub fn org_admin_of(db: &Connection, person_id: &str) -> Result<BTreeMap<String, OrgAdmin>, BridgeError> {
+    let mut admin = BTreeMap::new();
+    for owner in crate::cloud_sync::store::list_owners(db, person_id)? {
+        match (owner.kind.as_str(), owner.role.as_str()) {
+            ("org", "org_owner" | "org_admin") => {
+                admin.insert(owner.owner_id, OrgAdmin::Org);
+            }
+            ("team", "team_admin") => {
+                let Some(org_id) = owner.org_id else { continue };
+                match admin.entry(org_id).or_insert_with(|| OrgAdmin::Teams(BTreeSet::new())) {
+                    OrgAdmin::Teams(teams) => {
+                        teams.insert(owner.owner_id);
+                    }
+                    OrgAdmin::Org => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(admin)
 }
 
 /// Does this definition need an adapter that enforces exact tool identities?
@@ -484,6 +519,13 @@ fn validate_step(step: &wire::WorkflowStep, label: &str, context: &ValidationCon
     if step.effort.as_deref().is_some_and(|effort| effort.trim().is_empty()) {
         return Err(format!("{label}An effort, when set, cannot be empty"));
     }
+    if let Some(action) = &step.action {
+        // Empty, so an older build that ignores the action refuses the step.
+        if !step.instructions.is_empty() {
+            return Err(format!("{label}A step that writes an organization insight takes no instructions"));
+        }
+        return validate_action(action, label, context);
+    }
     let instructions = step.instructions.trim();
     if instructions.is_empty() {
         return Err(format!("{label}Tell the workflow what to do"));
@@ -492,6 +534,23 @@ fn validate_step(step: &wire::WorkflowStep, label: &str, context: &ValidationCon
         return Err(format!("{label}Instructions are at most {MAX_INSTRUCTIONS_CHARS} characters"));
     }
     Ok(())
+}
+
+/// An action step writes only what its person administers (W2). Bridge
+/// Cloud checks again when the step runs.
+fn validate_action(action: &wire::WorkflowStepAction, label: &str, context: &ValidationContext) -> Result<(), String> {
+    let wire::WorkflowStepAction::OrgInsight { org_id, scope } = action;
+    let Some(admin) = context.org_admin.get(org_id) else {
+        return Err(format!("{label}You do not administer that organization, so this step cannot write its insights"));
+    };
+    match (scope, admin) {
+        (_, OrgAdmin::Org) | (wire::OrgInsightScope::Person { .. }, OrgAdmin::Teams(_)) => Ok(()),
+        (wire::OrgInsightScope::Team { team_id }, OrgAdmin::Teams(teams)) if teams.contains(team_id) => Ok(()),
+        (wire::OrgInsightScope::Team { .. }, OrgAdmin::Teams(_)) => Err(format!("{label}You do not administer that team")),
+        (wire::OrgInsightScope::Org, OrgAdmin::Teams(_)) => {
+            Err(format!("{label}Only the organization's owners and admins can write its organization insight"))
+        }
+    }
 }
 
 /// What each step may touch: its servers are grants, a worktree step has no
@@ -518,6 +577,14 @@ fn validate_step_authority(definition: &wire::WorkflowDefinition) -> Result<(), 
         let servers = step_servers(definition, index);
         used.extend(servers.clone());
         let files = step_files(definition, index);
+        if step.action.is_some() {
+            if !definition.grants.is_empty() {
+                return Err("A workflow that writes an organization insight grants no connectors".into());
+            }
+            if files == wire::WorkflowFiles::Worktree {
+                return Err(format!("{label}a step that writes an organization insight uses no files"));
+            }
+        }
         if files == wire::WorkflowFiles::Worktree {
             any_worktree = true;
             if !servers.is_empty() {
@@ -1648,6 +1715,7 @@ pub(crate) mod test_support {
                 instructions: "Summarise my Slack mentions.".into(),
                 servers: None,
                 files: None,
+                action: None,
             }],
             trigger: wire::WorkflowTrigger::Schedule { cron: "0 9 * * 1-5".into(), timezone: "UTC".into() },
             grants: vec![wire::WorkflowGrant { server: "claude_ai_Slack".into(), read: true, write: wire::WorkflowWriteAccess::Never }],
@@ -1665,6 +1733,17 @@ pub(crate) mod test_support {
         }
     }
 
+    /// The weekly org digest: one action step, no connectors, no files.
+    pub(crate) fn org_digest(org_id: &str) -> bridge_protocol::messages::WorkflowDefinition {
+        use bridge_protocol::messages as wire;
+        let mut definition = definition();
+        definition.name = "Weekly org digest".into();
+        definition.grants.clear();
+        definition.steps[0].instructions = String::new();
+        definition.steps[0].action = Some(wire::WorkflowStepAction::OrgInsight { org_id: org_id.into(), scope: wire::OrgInsightScope::Org });
+        definition
+    }
+
     /// Three steps on a project: Claude reads Slack, Codex works in the
     /// worktree with no connectors, Claude sends through Gmail.
     pub(crate) fn three_steps() -> bridge_protocol::messages::WorkflowDefinition {
@@ -1676,6 +1755,7 @@ pub(crate) mod test_support {
             instructions: instructions.into(),
             servers: Some(servers.iter().map(|server| (*server).to_owned()).collect()),
             files: Some(files),
+            action: None,
         };
         wire::WorkflowDefinition {
             name: "Fix what Slack asks".into(),
@@ -1754,6 +1834,7 @@ mod tests {
                 instructions: "Summarise my Slack mentions.".into(),
                 servers: None,
                 files: None,
+                action: None,
             }],
             trigger: wire::WorkflowTrigger::Schedule { cron: "0 9 * * 1-5".into(), timezone: "Asia/Kolkata".into() },
             grants: vec![wire::WorkflowGrant {
@@ -1778,6 +1859,7 @@ mod tests {
             ],
             servers: BTreeSet::from(["claude_ai_Slack".to_owned(), "claude_ai_Linear".to_owned()]),
             servers_unknown: None,
+            org_admin: BTreeMap::new(),
         }
     }
 
@@ -2653,7 +2735,7 @@ mod tests {
         for harness in &options {
             job.steps[0].harness = wire::HarnessId::parse(&harness.id).unwrap();
             job.steps[0].model = harness.models.first().map(|model| model.id.clone()).unwrap_or_else(|| "m".into());
-            let context = ValidationContext { adapters: vec![AdapterFacts { id: harness.id.clone(), models: vec![] }], servers: BTreeSet::new(), servers_unknown: None };
+            let context = ValidationContext { adapters: vec![AdapterFacts { id: harness.id.clone(), models: vec![] }], servers: BTreeSet::new(), servers_unknown: None, org_admin: BTreeMap::new() };
             assert_eq!(validate(&job, &context).is_ok(), harness.worktree_allowed, "{}", harness.id);
         }
     }
@@ -2981,5 +3063,76 @@ mod tests {
         let broken = save(&db, dir.path(), Some(&saved.id), &def, CreatedBy::User).unwrap().workflow;
         assert_eq!(broken.repo_file_path.as_deref(), Some(".bridge/workflows/morning-brief.toml"));
         assert!(broken.repo_file_error.is_some());
+    }
+
+    #[test]
+    fn action_step_validation() {
+        use test_support::org_digest;
+        let mut context = context();
+        let digest = org_digest("org_a");
+        assert_eq!(
+            validate(&digest, &context).unwrap_err(),
+            "You do not administer that organization, so this step cannot write its insights"
+        );
+        context.org_admin.insert("org_a".into(), OrgAdmin::Org);
+        assert_eq!(validate(&digest, &context), Ok(()), "an org admin's digest, with empty instructions");
+
+        let mut worded = digest.clone();
+        worded.steps[0].instructions = "Also email me.".into();
+        assert_eq!(validate(&worded, &context).unwrap_err(), "A step that writes an organization insight takes no instructions");
+        let mut granted = digest.clone();
+        granted.grants.push(wire::WorkflowGrant { server: "claude_ai_Slack".into(), read: true, write: wire::WorkflowWriteAccess::Never });
+        assert_eq!(validate(&granted, &context).unwrap_err(), "A workflow that writes an organization insight grants no connectors");
+        let mut filed = digest.clone();
+        filed.project_id = Some("p".into());
+        filed.files = wire::WorkflowFiles::Worktree;
+        assert_eq!(validate(&filed, &context).unwrap_err(), "a step that writes an organization insight uses no files");
+
+        // A team admin writes their teams' and people's insights, never the org's.
+        context.org_admin.insert("org_a".into(), OrgAdmin::Teams(BTreeSet::from(["team_1".to_owned()])));
+        assert_eq!(validate(&digest, &context).unwrap_err(), "Only the organization's owners and admins can write its organization insight");
+        let scoped = |scope: wire::OrgInsightScope| {
+            let mut definition = digest.clone();
+            definition.steps[0].action = Some(wire::WorkflowStepAction::OrgInsight { org_id: "org_a".into(), scope });
+            definition
+        };
+        assert_eq!(validate(&scoped(wire::OrgInsightScope::Team { team_id: "team_1".into() }), &context), Ok(()));
+        assert_eq!(validate(&scoped(wire::OrgInsightScope::Team { team_id: "team_2".into() }), &context).unwrap_err(), "You do not administer that team");
+        assert_eq!(validate(&scoped(wire::OrgInsightScope::Person { person_id: Some("p_1".into()) }), &context), Ok(()));
+
+        // An agent step keeps every existing rule.
+        let mut agent = definition();
+        agent.steps[0].instructions = " ".into();
+        assert_eq!(validate(&agent, &context).unwrap_err(), "Tell the workflow what to do");
+    }
+
+    #[test]
+    fn org_admin_comes_from_the_cached_owner_list() {
+        let (_dir, core) = test_support::core();
+        let db = core.db.lock().unwrap();
+        let row = |id: &str, kind: &str, org: Option<&str>, role: &str| crate::cloud_sync::store::CloudOwnerRow {
+            owner_id: id.into(),
+            kind: kind.into(),
+            name: id.into(),
+            org_id: org.map(str::to_owned),
+            parent_owner_id: None,
+            role: role.into(),
+            workos_organization_id: None,
+        };
+        let tx = db.unchecked_transaction().unwrap();
+        crate::cloud_sync::store::replace_owners(&tx, "ana", &[
+            row("org_a", "org", Some("org_a"), "org_admin"),
+            row("org_b", "org", Some("org_b"), "member"),
+            row("team_1", "team", Some("org_b"), "team_admin"),
+            row("team_2", "team", Some("org_b"), "member"),
+            row("org_c", "org", Some("org_c"), "member"),
+            row("team_3", "team", Some("org_a"), "team_admin"),
+        ], Utc::now()).unwrap();
+        tx.commit().unwrap();
+        let admin = org_admin_of(&db, "ana").unwrap();
+        assert_eq!(admin.get("org_a"), Some(&OrgAdmin::Org), "an org admin who is also a team admin administers the org");
+        assert_eq!(admin.get("org_b"), Some(&OrgAdmin::Teams(BTreeSet::from(["team_1".to_owned()]))));
+        assert_eq!(admin.get("org_c"), None, "a member administers nothing");
+        assert!(org_admin_of(&db, "bea").unwrap().is_empty());
     }
 }

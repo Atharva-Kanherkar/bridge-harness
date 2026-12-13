@@ -300,14 +300,34 @@ fn portability_refusal_with(definition: &wire::WorkflowDefinition, local: Option
 // --- wire format -------------------------------------------------------------
 
 fn step_payload(step: &wire::WorkflowStep) -> Value {
-    json!({
+    let mut payload = json!({
         "harness": step.harness.as_str(),
         "model": step.model.trim(),
         "effort": step.effort.as_deref().map(str::trim),
         "instructions": step.instructions,
         "servers": step.servers,
         "files": step.files.map(|_| "none"),
-    })
+    });
+    // Only an action step carries the key, so every other workflow's payload
+    // is byte-for-byte what older builds wrote.
+    if let Some(action) = &step.action {
+        payload["action"] = action_payload(action);
+    }
+    payload
+}
+
+fn action_payload(action: &wire::WorkflowStepAction) -> Value {
+    match action {
+        wire::WorkflowStepAction::OrgInsight { org_id, scope } => json!({
+            "kind": "org_insight",
+            "org_id": org_id,
+            "scope": match scope {
+                wire::OrgInsightScope::Org => json!({ "kind": "org" }),
+                wire::OrgInsightScope::Team { team_id } => json!({ "kind": "team", "team_id": team_id }),
+                wire::OrgInsightScope::Person { person_id } => json!({ "kind": "person", "person_id": person_id }),
+            },
+        }),
+    }
 }
 
 fn trigger_payload(trigger: &wire::WorkflowTrigger) -> Value {
@@ -400,6 +420,48 @@ struct WireStep {
     servers: Option<Vec<String>>,
     #[serde(default)]
     files: Option<wire::WorkflowFiles>,
+    /// An action kind this build does not know fails the whole record, which
+    /// is then refused (skipped) rather than run as something else.
+    #[serde(default)]
+    action: Option<WireAction>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum WireAction {
+    OrgInsight { org_id: String, scope: WireScope },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum WireScope {
+    Org,
+    Team { team_id: String },
+    Person {
+        #[serde(default)]
+        person_id: Option<String>,
+    },
+}
+
+const MAX_ACTION_ID_CHARS: usize = 128;
+
+fn parse_action(raw: WireAction) -> Option<wire::WorkflowStepAction> {
+    let id = |text: &str| printable(text, MAX_ACTION_ID_CHARS) && text.trim() == text;
+    match raw {
+        WireAction::OrgInsight { org_id, scope } => {
+            let scope = match scope {
+                WireScope::Org => wire::OrgInsightScope::Org,
+                WireScope::Team { team_id } => id(&team_id).then_some(wire::OrgInsightScope::Team { team_id })?,
+                WireScope::Person { person_id } => {
+                    if person_id.as_deref().is_some_and(|person| !id(person)) {
+                        return None;
+                    }
+                    wire::OrgInsightScope::Person { person_id }
+                }
+            };
+            id(&org_id).then_some(wire::WorkflowStepAction::OrgInsight { org_id, scope })
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -478,8 +540,18 @@ fn parse_steps(raw_steps: Vec<WireStep>) -> Option<Vec<wire::WorkflowStep>> {
             }
             None => None,
         };
+        let action = match raw.action {
+            Some(action) => Some(parse_action(action)?),
+            None => None,
+        };
+        // An action step has no instructions, which is what makes an older
+        // build (that ignores `action`) refuse it instead of running it.
         let instructions_trimmed = raw.instructions.trim();
-        if instructions_trimmed.is_empty() || instructions_trimmed.chars().count() > workflows::MAX_INSTRUCTIONS_CHARS {
+        if action.is_some() {
+            if !raw.instructions.is_empty() || raw.servers.as_ref().is_some_and(|servers| !servers.is_empty()) {
+                return None;
+            }
+        } else if instructions_trimmed.is_empty() || instructions_trimmed.chars().count() > workflows::MAX_INSTRUCTIONS_CHARS {
             return None;
         }
         if raw.files.is_some_and(|files| files != wire::WorkflowFiles::None) {
@@ -492,6 +564,7 @@ fn parse_steps(raw_steps: Vec<WireStep>) -> Option<Vec<wire::WorkflowStep>> {
             instructions: raw.instructions,
             servers: raw.servers,
             files: raw.files,
+            action,
         });
     }
     Some(steps)
@@ -502,6 +575,9 @@ fn validate_grants_and_steps(
     always_allow: &[String],
     steps: &[wire::WorkflowStep],
 ) -> bool {
+    if !grants.is_empty() && steps.iter().any(|step| step.action.is_some()) {
+        return false;
+    }
     let mut servers = BTreeSet::new();
     let mut wire_names = BTreeSet::new();
     for grant in grants {

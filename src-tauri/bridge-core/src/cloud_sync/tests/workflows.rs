@@ -149,6 +149,7 @@ fn portable_schedule_workflow(name: &str) -> wire::WorkflowDefinition {
             instructions: "Read unread triage threads on https://status.example.com/health and summarize blockers.".into(),
             servers: None,
             files: None,
+            action: None,
         }],
         trigger: wire::WorkflowTrigger::Schedule {
             cron: "*/15 * * * *".into(),
@@ -178,6 +179,7 @@ fn portable_manual_workflow(name: &str, instructions: &str) -> wire::WorkflowDef
             instructions: instructions.into(),
             servers: None,
             files: None,
+            action: None,
         }],
         trigger: wire::WorkflowTrigger::Manual,
         grants: Vec::new(),
@@ -931,6 +933,7 @@ fn multi_step_and_event_trigger_workflows_round_trip_cleanly() {
                 instructions: "Fetch open pull requests and classify risk.".into(),
                 servers: Some(vec!["claude.ai Slack".into()]),
                 files: Some(wire::WorkflowFiles::None),
+                action: None,
             },
             wire::WorkflowStep {
                 harness: wire::HarnessId::parse("codex").unwrap(),
@@ -939,6 +942,7 @@ fn multi_step_and_event_trigger_workflows_round_trip_cleanly() {
                 instructions: "Draft a concise summary message for the team.".into(),
                 servers: Some(vec!["claude.ai Linear".into()]),
                 files: None,
+                action: None,
             },
         ],
         trigger: wire::WorkflowTrigger::Event {
@@ -1164,6 +1168,58 @@ fn taking_write_away_drops_grants_and_the_other_mac_applies_the_edit() {
     b.sync(&cloud);
     assert_eq!(b.get(&id).unwrap().definition.name, "Triage, renamed");
     assert!(b.error("ana").is_none());
+}
+
+/// W4: a weekly org digest reaches the person's other Mac intact, and an
+/// older build, which ignores the unknown `action` field, refuses that one
+/// record (its step has no instructions) instead of running it as an agent.
+#[test]
+fn older_payload_decoder_skips_an_action_step() {
+    let (cloud, a, b) = two_macs();
+    let digest = crate::workflows::test_support::org_digest("org_a");
+    let saved = a.save(None, &digest);
+    let id = saved.workflow.id.clone();
+    a.sync(&cloud);
+    assert!(a.error("ana").is_none());
+    let payload = payload_of(&cloud, &id);
+    assert_eq!(
+        payload["steps"][0]["action"],
+        json!({ "kind": "org_insight", "org_id": "org_a", "scope": { "kind": "org" } })
+    );
+    assert_eq!(payload["steps"][0]["instructions"], json!(""));
+    b.sync(&cloud);
+    assert_eq!(b.get(&id).expect("pulled").definition, digest, "intact on the other Mac");
+
+    // An agent step's payload has no `action` key, as older builds wrote it.
+    let plain = crate::cloud_sync::workflows::fuzz_payload(&portable_manual_workflow("Plain", "Do the thing."));
+    assert!(plain["steps"][0].get("action").is_none());
+
+    // The older decoder: the same payload without the field it does not know.
+    let mut older = payload.clone();
+    older["steps"][0].as_object_mut().unwrap().remove("action");
+    assert_eq!(parse_workflow("account", &older), None, "an action step read as an agent step is refused");
+
+    // This build refuses, rather than misreads, an action it does not know,
+    // and an action step with instructions or connectors.
+    let mut unknown = payload.clone();
+    unknown["steps"][0]["action"] = json!({ "kind": "send_report", "org_id": "org_a" });
+    assert_eq!(parse_workflow("account", &unknown), None);
+    let mut worded = payload.clone();
+    worded["steps"][0]["instructions"] = json!("Also email me.");
+    assert_eq!(parse_workflow("account", &worded), None);
+    let mut granted = payload.clone();
+    granted["grants"] = json!([{ "server": "claude.ai Slack", "read": true, "write": "never" }]);
+    granted["steps"][0]["servers"] = json!(["claude.ai Slack"]);
+    assert_eq!(parse_workflow("account", &granted), None);
+    let team = {
+        let mut team = payload.clone();
+        team["steps"][0]["action"]["scope"] = json!({ "kind": "team", "team_id": "team_1" });
+        team
+    };
+    assert!(matches!(
+        &parse_workflow("account", &team).expect("a team scope decodes").steps[0].action,
+        Some(wire::WorkflowStepAction::OrgInsight { scope: wire::OrgInsightScope::Team { team_id }, .. }) if team_id == "team_1"
+    ));
 }
 
 /// A record from an older build whose `always_allow` names a tool without

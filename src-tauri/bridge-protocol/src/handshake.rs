@@ -488,9 +488,11 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `sessions/arrange_chats` (pinned chats and the manual order) and the
 /// `sessions/chat_layout_changed` hint. Additive: a 1.100 client still pairs
 /// and never calls them; a 1.100 daemon refuses a 1.101 client.
-/// **1.102 writes org insights**: `usage/run_org_insight` and
-/// `usage/list_org_insights`. Additive: a 1.101 client still pairs and never
-/// calls them; a 1.101 daemon refuses a 1.102 client.
+/// **1.102 writes org insights**: `usage/run_org_insight`,
+/// `usage/list_org_insights`, and an optional `action` on a workflow step
+/// (`orgInsight`, the weekly org digest). Additive: a 1.101 client still
+/// pairs, never calls them and never sends an action; a 1.101 daemon refuses
+/// a 1.102 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: ORG_INSIGHTS_MINOR,
