@@ -199,7 +199,10 @@ Terms:
   `instructions` must be empty: the step runs no agent, and an older build
   that ignores `action` then refuses the step instead of running it as an
   agent step. The step's harness must be one Bridge certifies for briefings,
-  checked when it runs.
+  checked when it runs. A dry run of an action step writes and sends
+  nothing: no hidden turn, no context fetch, no post. It records the insight
+  it would write as a previewed effect and succeeds with a summary that says
+  so.
 - **W2.** Workflow validation requires an action step's `orgId` to be an
   organization the person administers (org or team admin), and keeps every
   existing rule for agent steps. Scope `org` needs an org owner or admin; a
@@ -208,7 +211,8 @@ Terms:
 - **W3.** Template `weekly-org-digest`, "Weekly org digest": every Monday at
   09:00, scope `org`, offered only to org owners and org admins. Its
   timezone is the org's decision-settings time zone when readable, else the
-  person's.
+  person's. Its step names a model the harness lists: the briefing writer's,
+  or the catalog's briefing default when the writer is an unlisted alias.
 - **W4.** Sync: a synced workflow with an `action` step reaches another
   device of the same person intact. Older builds skip it rather than
   failing the pull: they ignore the unknown `action` field and refuse the
@@ -247,6 +251,8 @@ Device (`cargo test -p bridge-core org_insights::`):
 Workflows (`cargo test -p bridge-core workflow`):
 
 - `an_action_step_runs_the_org_insight_without_an_agent_turn`.
+- `a_dry_run_action_step_writes_and_sends_nothing`.
+- `the_digest_writer_names_a_model_its_harness_lists`.
 - `action_step_validation`.
 - `weekly_org_digest_template_only_for_org_admins`.
 - `older_payload_decoder_skips_an_action_step` (W4).
