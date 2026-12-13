@@ -10,7 +10,7 @@ use std::{
 };
 use tauri::{
     webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder},
-    Manager, Webview, WebviewUrl,
+    Emitter, Manager, Webview, WebviewUrl,
 };
 
 const PAGE_SCRIPT: &str = include_str!("browser_page.js");
@@ -135,6 +135,20 @@ fn parse_url(value: &str) -> Result<tauri::Url> {
     }
     Ok(url)
 }
+/// Sent to the main window with a `bridge://a/` link clicked in a tab: a
+/// page shared with this person opens in Notes, not in the tab
+/// (artifacts A5b). Notes checks the link's exact shape before opening it.
+pub(crate) const OPEN_ARTIFACT_EVENT: &str = "bridge-open-artifact";
+
+/// A Bridge link to a shared page: `bridge://a/<artifact id>`.
+fn artifact_app_link(url: &tauri::Url) -> bool {
+    url.scheme() == "bridge"
+        && url.host_str() == Some("a")
+        && url.as_str().len() <= 64
+        && url.query().is_none()
+        && url.path().strip_prefix("/art_").is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+}
+
 fn allowed_url(url: &tauri::Url) -> bool {
     ((matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
         || url.as_str() == "about:blank")
@@ -260,7 +274,16 @@ async fn create(caller: Webview, session_id: String, tab_id: String, url: String
         let popup = state.clone();
         let builder = WebviewBuilder::new(&label, WebviewUrl::External(url))
             .initialization_script(PAGE_SCRIPT)
-            .on_navigation(allowed_url)
+            .on_navigation({
+                let app = app.clone();
+                move |url| {
+                    if artifact_app_link(url) {
+                        let _ = app.emit_to("main", OPEN_ARTIFACT_EVENT, url.as_str());
+                        return false;
+                    }
+                    allowed_url(url)
+                }
+            })
             .on_document_title_changed(move |_, title| {
                 if let Ok(mut state) = titled.lock() {
                     if state.snapshot.error.is_none() {
@@ -819,6 +842,26 @@ pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_shared_page_link_leaves_the_tab_for_notes() {
+        let url = |text: &str| tauri::Url::parse(text).unwrap();
+        assert!(artifact_app_link(&url("bridge://a/art_0123456789abcdefABCDEFgh")));
+        assert!(artifact_app_link(&url("bridge://a/art_0123456789abcdefABCDEFgh#intro")));
+        for other in [
+            "bridge://p/01938a3c-0000-7000-8000-000000000001",
+            "bridge://a/art_0123456789abcdefABCDEFgh?x=1",
+            "bridge://a/art_0123/extra",
+            "bridge://a/",
+            "https://pages.example/a/art_0123456789abcdefABCDEFgh",
+            "javascript:alert(1)",
+        ] {
+            assert!(!artifact_app_link(&url(other)), "{other}");
+        }
+        // Everything else stays as it was: web pages load, Bridge links do not.
+        assert!(allowed_url(&url("https://example.com/")));
+        assert!(!allowed_url(&url("bridge://a/art_0123456789abcdefABCDEFgh")));
+    }
+
     #[test]
     fn layout_bounds_clip_overflow_without_moving_the_page_over_chrome() {
         let cases = [
