@@ -39,6 +39,13 @@ export const buttonVariants = cva(
         lg: "h-10 px-[calc(--spacing(3.5)-1px)] sm:h-9",
         sm: "h-8 gap-1.5 px-[calc(--spacing(2.5)-1px)] sm:h-8",
         xl: "h-11 px-[calc(--spacing(4)-1px)] text-lg sm:h-10 sm:text-base [&_svg:not([class*='size-'])]:size-5 sm:[&_svg:not([class*='size-'])]:size-4.5",
+        // An app toolbar's or app row's control: 29px tall, 4px corners, 14px
+        // icons drawn at full ink. The 1px border is part of the padding, so
+        // a filled toolbar button keeps 12px of side space like an outlined one.
+        toolbar:
+          "h-[29px] gap-2 rounded-app px-[calc(--spacing(3)-1px)] text-ui before:rounded-[calc(var(--radius-app)-1px)] sm:h-[29px] sm:text-ui [&_svg]:mx-0 [&_svg:not([class*='opacity-'])]:opacity-100 [&_svg:not([class*='size-'])]:size-3.5 sm:[&_svg:not([class*='size-'])]:size-3.5",
+        "icon-toolbar":
+          "h-[29px] w-8 rounded-app before:rounded-[calc(var(--radius-app)-1px)] sm:h-[29px] [&_svg]:mx-0 [&_svg:not([class*='opacity-'])]:opacity-100 [&_svg:not([class*='size-'])]:size-4 sm:[&_svg:not([class*='size-'])]:size-4",
         xs: "h-7 gap-1 rounded-chip px-[calc(--spacing(2)-1px)] text-sm before:rounded-[calc(var(--radius-chip)-1px)] sm:h-7 sm:text-xs [&_svg:not([class*='size-'])]:size-4 sm:[&_svg:not([class*='size-'])]:size-3.5",
       },
       variant: {
@@ -70,6 +77,19 @@ export const buttonVariants = cva(
         link: "border-transparent text-foreground underline-offset-4 hover:underline data-pressed:underline",
         outline:
           "border-input bg-popover not-dark:bg-clip-padding text-foreground shadow-xs/5 not-disabled:not-active:not-data-pressed:before:shadow-[0_1px_--theme(--color-black/4%)] hover:bg-accent/50 data-pressed:bg-accent/50 dark:bg-input/32 dark:data-pressed:bg-input/64 dark:hover:bg-input/64 dark:not-disabled:before:shadow-[0_-1px_--theme(--color-white/2%)] dark:not-disabled:not-active:not-data-pressed:before:shadow-[0_-1px_--theme(--color-white/6%)] [:disabled,:active,[data-pressed]]:shadow-none",
+        // The app toolbar family. Pair with size="toolbar" or "icon-toolbar".
+        // Plain recedes until hovered and fills while its menu is open.
+        toolbar:
+          "border-transparent text-foreground/75 transition-[color,background-color,box-shadow,opacity] duration-150 hover:bg-foreground/6 hover:text-foreground aria-expanded:bg-foreground/7 aria-expanded:text-foreground data-pressed:bg-foreground/7 disabled:opacity-40",
+        "toolbar-primary":
+          "border-transparent bg-foreground text-background shadow-sm transition-[color,background-color,box-shadow,opacity] duration-150 hover:bg-foreground/88 data-pressed:bg-foreground/80 disabled:opacity-40",
+        "toolbar-tinted":
+          "border-transparent bg-foreground/7 text-foreground transition-[color,background-color,box-shadow,opacity] duration-150 hover:bg-foreground/10 data-pressed:bg-foreground/12 disabled:opacity-40",
+        "toolbar-outline":
+          "border-foreground/14 text-foreground transition-[color,background-color,box-shadow,opacity] duration-150 hover:bg-foreground/5 data-pressed:bg-foreground/8 aria-expanded:bg-foreground/5 disabled:opacity-40",
+        // Takes its row's ink: a mark inside a tile or row that is also a control.
+        inherit:
+          "border-transparent text-inherit transition-[color,background-color,opacity] hover:bg-foreground/8 data-pressed:bg-foreground/8",
         secondary:
           "border-transparent bg-secondary text-secondary-foreground hover:bg-secondary/90 data-pressed:bg-secondary/90 [:active,[data-pressed]]:bg-secondary/80",
       },
@@ -79,6 +99,10 @@ export const buttonVariants = cva(
         round: "rounded-full before:rounded-full",
       },
     },
+    compoundVariants: [
+      // An outlined toolbar button's border is visible, so it keeps the full 12px.
+      { size: "toolbar", variant: "toolbar-outline", class: "px-3" },
+    ],
   },
 );
 

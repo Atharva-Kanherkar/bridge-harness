@@ -6,6 +6,7 @@ import { bridgeApi } from "../../api";
 import type { Project, Workflow, WorkflowSummary } from "../../protocol/generated/protocol";
 import { WorkflowsScreen } from "../WorkflowsScreen";
 import { WorkflowDetail } from "./WorkflowDetail";
+import { needsYou } from "./WorkflowLibrary";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -122,6 +123,7 @@ describe("WorkflowsScreen repo file error notice", () => {
     await settle();
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("Repo file export failed: project folder is unavailable");
-    expect(container.querySelector('[aria-label="Needs you"]')).not.toBeNull();
+    // It counts as needing the person: the Needs you filter keeps it.
+    expect(needsYou(summary)).toBe(true);
   });
 });

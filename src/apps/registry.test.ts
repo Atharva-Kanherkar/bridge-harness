@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { APP_VIEWS } from "../navigationHistory";
-import { appForView, appMatches, appsBadge, appById, badgeText, BUILTIN_APPS, CARD_APPS, isAppId, NON_APP_VIEWS } from "./registry";
+import { AppWindow, Blocks, ChartLine, ChartNoAxesColumn, Cpu, FileCheck2, FilePenLine, Folders, GitPullRequestArrow, Grid2X2, Layers3, Package, PanelsTopLeft, Spline, Terminal, Waypoints, Workflow } from "lucide-react";
+import { APP_GLYPHS, APPS_GLYPH, appForView, appMatches, appsBadge, appById, badgeText, builtinEntry, BUILTIN_APPS, CARD_APPS, glyphFor, isAppId, NON_APP_VIEWS, personalEntry } from "./registry";
 
 describe("built-in apps", () => {
   // The launcher is the only way into these screens now. A new screen that
@@ -74,5 +75,30 @@ describe("the mock and the frontend agree on the apps (core is pinned to both by
     const { MOCK_APP_IDS } = await import("../appsMock");
     const drawn = [...BUILTIN_APPS.map(app => app.id as string), ...CARD_APPS.map(app => app.id)];
     expect([...MOCK_APP_IDS].sort()).toEqual([...drawn].sort());
+  });
+});
+
+describe("app glyphs", () => {
+  it("maps every app id to the line mark issue #1490 names", () => {
+    expect(APP_GLYPHS).toEqual({
+      notes: FilePenLine, trails: Spline, pulls: GitPullRequestArrow, reviews: FileCheck2,
+      workflows: Waypoints, memory: Layers3, "mission-control": PanelsTopLeft, terminals: Terminal,
+      usage: ChartLine, projects: Folders, agents: Cpu, store: Package,
+    });
+    expect(APPS_GLYPH).toBe(Grid2X2);
+    expect(Object.keys(APP_GLYPHS).sort()).toEqual(BUILTIN_APPS.map(app => app.id).sort());
+  });
+
+  it("leaves each app's own icon for chat", () => {
+    expect(appById("workflows").icon).toBe(Workflow);
+    expect(appById("usage").icon).toBe(ChartNoAxesColumn);
+    expect(builtinEntry(appById("workflows")).icon).toBe(Workflow);
+    expect(Blocks).not.toBe(APPS_GLYPH);
+  });
+
+  it("resolves the glyph by id at render time, and a personal app keeps its own", () => {
+    expect(glyphFor(builtinEntry(appById("memory")))).toBe(Layers3);
+    const mine = personalEntry({ id: "dm", name: "Slack DM", intent: "Message a teammate", server: "Slack" });
+    expect(glyphFor(mine)).toBe(AppWindow);
   });
 });

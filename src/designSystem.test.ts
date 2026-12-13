@@ -317,6 +317,10 @@ describe("theme tokens", () => {
     // Floating layers were rounded-xl or rounded-2xl.
     "--radius-float": "calc(var(--radius) * 1.4)",
     "--radius-float-card": "calc(var(--radius) * 1.8)",
+    // The app chrome steps (4px, 5px and 8px) keep their ratio to the base.
+    "--radius-app": "calc(var(--radius) * 0.5)",
+    "--radius-app-field": "calc(var(--radius) * 0.625)",
+    "--radius-launcher": "var(--radius)",
   };
 
   it("pins every retuned dark token back to its pre-pass value in the classic scope", () => {

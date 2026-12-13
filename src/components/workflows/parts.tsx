@@ -58,7 +58,7 @@ export function ownerLabel(owner: WorkflowOwner | null | undefined): string | nu
 export function OwnerBadge({ owner }: { owner: WorkflowOwner | null | undefined }) {
   const label = ownerLabel(owner);
   if (!label) return null;
-  return <span className="shrink-0 rounded-sm border border-border bg-background px-1.5 text-caption font-medium text-foreground">{label}</span>;
+  return <span className="max-w-full shrink-0 rounded-sm border border-border bg-background px-1.5 text-caption wrap-anywhere font-medium text-foreground">{label}</span>;
 }
 
 /** What a run stopped by the membership check says, instead of its failure code. */

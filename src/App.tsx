@@ -200,6 +200,7 @@ import { createCoalescedRefresh, startSerialPoll } from "./polling";
 import { withWorkspace } from "./workspaceStats";
 import { reviewBadge, useChatChanges } from "./chatChanges";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AppChromeContext, type AppChrome } from "@/components/ui/app-toolbar";
 import { TRANSIENT_ALERT_TTL_MS, TransientAlert } from "./components/TransientAlert";
 import { archiveProjectNotice, archiveProjectPrompt, projectFamily, unarchiveProjectNote } from "./projectArchive";
 import { Button } from "@/components/ui/button";
@@ -225,6 +226,9 @@ import { useLatest } from "./useLatest";
 const STATE_RELOAD_MAX_PAUSE_MS = 750;
 /** Views drawn by SettingsScreen, which replaces the sidebar while open. */
 const SETTINGS_VIEWS: ReadonlySet<AppView> = new Set<AppView>(["settings", "archives", "saved-setups", "briefing-settings"]);
+/** App screens that draw their own AppToolbar in place of the title bar. The
+ *  rest move over one by one (issue #1490). */
+const OWN_TOOLBAR_VIEWS: ReadonlySet<AppView> = new Set<AppView>(["workflows"]);
 /** Any full-screen view other than a chat: every app, the Work board, a
  *  personal app, and the grid of chats. Settings pages are checked first. */
 function isAppView(view: AppView, paradigm: "single" | "grid"): boolean {
@@ -4253,6 +4257,13 @@ function AppContent() {
       <WindowHistoryChevrons canBack={canBack} canForward={canForward} onBack={goBack} onForward={goForward} />
     </>
   ) : undefined;
+  // An app screen that draws its own toolbar takes over the title bar's
+  // duties through this context.
+  // An app's own toolbar takes over the title bar's leading cluster, so it
+  // carries the same Home and history controls while the sidebar steps aside.
+  const appChrome: AppChrome = appView
+    ? { leading: <><WindowHomeButton onHome={goHome} /><WindowHistoryChevrons canBack={canBack} canForward={canForward} onBack={goBack} onForward={goForward} /></>, sidebarHidden: true, navOpen }
+    : { leading: sidebarNav, sidebarHidden: sidebarCollapsed, navOpen, onOpenNav: () => setNavOpen(true) };
   // Every app opens the way its old sidebar row did. Terminals and Mission
   // Control also leave the grid paradigm, as their rows always had.
   const openApp = (key: AppKey) => {
@@ -4314,6 +4325,7 @@ function AppContent() {
       onOpenApps={() => setLauncherOpen(true)}
       appsBadge={appsBadge(appBadges)}
       pinnedApps={pinEntries.map(app => ({ app, badge: isAppId(app.key) ? badgeText(appBadges[app.key]) : undefined }))}
+      appChrome={!(view === "workspace" && paradigm !== "grid")}
       activeApp={activeApp}
       onOpenApp={openApp}
       onUnpinApp={id => void setPinned(id, false).then(result => { if (!result.ok) setError(result.message); })}
@@ -4352,7 +4364,7 @@ function AppContent() {
         to Settings. */}
     <div className={settingsView || appView ? "hidden" : "contents"}>{sidebar}</div>
     <div data-look={pinsClassicLook({ view, paradigm, hasSession: !!session, settingsView, personalAppId }) ? "classic" : undefined} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-    {!isSessionChrome && !settingsView && <AppTitleBar
+    {!isSessionChrome && !settingsView && !OWN_TOOLBAR_VIEWS.has(view) && <AppTitleBar
       flush
       hideBrand
       title={chromeTitle}
@@ -4364,7 +4376,7 @@ function AppContent() {
       </> : sidebarNav}
       sidebarHidden={appView || sidebarCollapsed}
     />}
-    <main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
+    <AppChromeContext.Provider value={appChrome}><main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
       {!adaptersReady && !settingsView && <Alert variant="warning" className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl"><AlertTitle>No model adapters available</AlertTitle><AlertDescription>Bridge remains accessible, but chats and orchestrators are disabled until Codex, Claude, or OpenCode is installed and signed in.</AlertDescription></Alert>}
       <DaemonConnectionBanner className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl" />
       {!settingsView && <HealthWarnings warnings={health.warnings ?? []} className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl" />}
@@ -4998,7 +5010,7 @@ function AppContent() {
           onClose: () => closeFirstRun("done"),
         } : undefined}
       />}
-    </main>
+    </main></AppChromeContext.Provider>
     </div>
     {error && (() => {
       const described = describeError(error, {
