@@ -138,7 +138,7 @@ import { overviewUsage } from "./usageOverview";
 import { SteerComposer } from "./components/SteerComposer";
 import { ComposerPill } from "./components/ComposerPill";
 import { AutoModeToggle, AutoRunStatePill, SessionModeToggle, chatRunModeDescription, sessionModeDescription } from "./components/SessionModeToggle";
-import { IncognitoBadge, IncognitoNotice } from "./components/IncognitoChat";
+import { IncognitoBadge, IncognitoIntro, IncognitoNotice } from "./components/IncognitoChat";
 import { useActiveTurnInput } from "./activeTurnSettings";
 import { activeTurnAction, queuedFollowUps } from "./sessionInput";
 import { OrchestratorCreateDialog } from "./components/OrchestratorCreateDialog";
@@ -1855,11 +1855,18 @@ function AppContent() {
   // carried in and no harness warmed for it.
   function openIncognitoChat() {
     if (newChatPendingRef.current) return;
+    // Pressed again on its own draft, the button goes back to an ordinary chat.
+    if (!session && newChatDraft?.incognito) { leaveIncognito(); return; }
     if (!adaptersReady) { setError("No model adapter is available. Install or sign in to Codex, Claude, or OpenCode, then retry model setup."); return; }
     setView("workspace"); setParadigm("single");
     draftSettings.reload();
     setNewChatDraft({ workspaceId: null, incognito: true, overrides: { target: { kind: "direct" } } });
     setSelectedSessionId(undefined);
+  }
+  // Back to an ordinary new chat on the person's usual project and defaults.
+  function leaveIncognito() {
+    draftSettings.reload();
+    setNewChatDraft(null);
   }
   const [autoRevisionTarget, setAutoRevisionTarget] = useState<{ sessionId: string; planId: string; revision: number } | null>(null);
   const currentSessionId = session?.id ?? null;
@@ -4950,6 +4957,7 @@ function AppContent() {
         autoMode={newChatDraft?.autoMode ?? false}
         onSelectAutoMode={setDraftAutoMode}
         incognito={newChatDraft?.incognito ?? false}
+        onLeaveIncognito={leaveIncognito}
         branches={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranches : []}
         currentBranch={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranchCurrent : welcomeWorkspace?.branch ?? null}
         branchBusy={branchWorkspaceId === welcomeWorkspace?.id && branchBusy}
@@ -5183,7 +5191,7 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 
 const NEW_CHAT_VOICE_OWNER = "new-chat";
 
-function Welcome({ defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+function Welcome({ defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
   /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
   onOpenAgents: () => void;
@@ -5231,6 +5239,8 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
   onSelectAutoMode: (autoMode: boolean) => void;
   /** Whether the new chat starts incognito: erased when it ends. */
   incognito: boolean;
+  /** Turns the incognito draft back into an ordinary new chat. */
+  onLeaveIncognito: () => void;
   branches: string[];
   currentBranch: string | null;
   branchBusy: boolean;
@@ -5350,13 +5360,14 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
   const failure = composerError ?? harnessShortcutFailure;
   const modeToggle = !!workspace && !agent;
   return <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 animate-page-enter">
-    <div className="flex shrink-0 justify-center">
-      <AutoModeToggle
+    {/* An incognito chat is a plain direct chat, so Auto mode is not offered. */}
+    <div className="flex min-h-8 shrink-0 justify-center">
+      {!incognito && <AutoModeToggle
         value={autoMode ? "auto" : "normal"}
         onChange={next => onSelectAutoMode(next === "auto")}
         disabled={busy || !canStartChat}
         describedBy={autoModeHintId}
-      />
+      />}
     </div>
     <div className="mx-auto my-auto w-full max-w-3xl pb-viewport-lg pt-8">
     {!adapters.some(adapter => adapter.available && adapter.id !== "bridge") && <div className="mb-10 rounded-xl border border-border bg-card p-4">
@@ -5364,12 +5375,12 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       <p className="mt-1 mb-3 text-ui text-muted-foreground">Install an agent and sign in here. Bridge handles the setup commands.</p>
       <ManagedAgentsPanel adapters={adapters} onChanged={onHealthChange} />
     </div>}
-    <h1 className="mb-7 text-balance text-center font-display text-2xl font-medium leading-tight tracking-tight text-foreground sm:text-3xl">
+    {incognito ? <IncognitoIntro harness={harness} onLeave={onLeaveIncognito} disabled={busy} /> : <h1 className="mb-7 text-balance text-center font-display text-2xl font-medium leading-tight tracking-tight text-foreground sm:text-3xl">
       {heroLines.length
         ? <StreamingGreeting key={heroProject} lines={heroLines} projectClassName="font-semibold" />
         : greeting.headline}
-    </h1>
-    {firstRun && <FirstRunGuide
+    </h1>}
+    {firstRun && !incognito && <FirstRunGuide
       {...firstRun}
       // With no folder yet, the screen's one "Add project" is the guide's first step.
       showAddProject={guideAddProject}
@@ -5438,7 +5449,9 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       accessControl={accessControl}
       // `pl-1` starts the strip's icons on the project list's column below;
       // the mode toggle stays flush with the composer's right edge.
-      footer={workspaces.length > 0 ? <div className="flex min-w-0 items-center gap-2 pl-1">
+      // An incognito chat runs outside any project, so there is no project,
+      // branch, worktree or agent to pick.
+      footer={workspaces.length > 0 && !incognito ? <div className="flex min-w-0 items-center gap-2 pl-1">
         <div className="min-w-0 flex-1"><ComposerContextStrip
         workspaces={workspaces}
         workspace={workspace}
@@ -5468,9 +5481,9 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
     </div>
     </div>
-    <span id={autoModeHintId} className="sr-only">{chatRunModeDescription(autoMode ? "auto" : "normal")}</span>
+    {!incognito && <span id={autoModeHintId} className="sr-only">{chatRunModeDescription(autoMode ? "auto" : "normal")}</span>}
     {modeToggle && <span id={sessionModeHintId} className="sr-only">{sessionModeDescription(sessionKind)}</span>}
-    {workspaces.length === 0 ? !firstRun && <div className="mt-6 flex justify-center">
+    {incognito ? null : workspaces.length === 0 ? !firstRun && <div className="mt-6 flex justify-center">
       <Button variant="outline" size="sm" onClick={onNewWorkspace}><Plus size={13} aria-hidden="true" />Add project</Button>
     </div> : <section aria-label="Choose a project" className="mt-10">
       <div className="mb-1 flex items-center justify-between pl-2.5">

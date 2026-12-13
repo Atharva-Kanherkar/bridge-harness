@@ -732,7 +732,8 @@ export type BridgeSidebarProps = {
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
   onOpenNewChat: () => void;
-  /** Opens a new incognito chat draft: erased when the chat ends. */
+  /** Opens a new incognito chat draft (erased when the chat ends), or leaves
+   *  the one already open. */
   onOpenIncognitoChat?: () => void;
   /** The open draft is incognito, so its button shows pressed. */
   incognitoDraftOpen?: boolean;
@@ -1361,7 +1362,7 @@ export function BridgeSidebar({
               disabled={newChatBusy}
               aria-label="New incognito chat"
               aria-pressed={incognitoDraftOpen}
-              tooltip="New incognito chat"
+              tooltip={incognitoDraftOpen ? "Leave incognito" : "New incognito chat"}
               className="size-8 sm:size-8"
             >
               <VenetianMask strokeWidth={1.6} aria-hidden="true" />
