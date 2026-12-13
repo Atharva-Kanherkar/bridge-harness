@@ -183,9 +183,11 @@ Terms:
   
   A managed member sees **My insight** (scope `person`) instead. Anyone
   else sees nothing new.
-- **D6.** `bridge://insights/<org_id>?scope=org|team:<id>|person` opens
-  Usage on that panel with that scope chosen. It never starts a run on its
-  own.
+- **D6.** `bridge://insights/<org_id>?scope=org|team:<id>|person`, clicked
+  inside Bridge (a chat, a note, a workflow run), opens Usage on that panel
+  with that scope chosen. It never starts a run on its own. Bridge
+  registers no URL scheme with macOS, so a browser cannot open it: the
+  console never links to it and says where in Bridge to generate instead.
 
 ### Weekly digest (decision A in the plan note)
 
@@ -254,7 +256,8 @@ Frontend (vitest, jsdom):
   failed and unavailable states; the deep link picking the scope.
 - `cloud/admin/src/screens/InsightsScreen.test.tsx`: the list by period, the
   scope filter, report sections, channels editing (org admins only), and the
-  "Generate in Bridge" link. AuditScreen labels the new actions.
+  "Generate one in Bridge" guidance for those who may generate (no
+  `bridge://` link). AuditScreen labels the new actions.
 
 ## Integration / Functional Tests
 
