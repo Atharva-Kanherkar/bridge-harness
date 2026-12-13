@@ -436,6 +436,49 @@ fn dropping_a_space_removes_it_whole() {
 }
 
 #[test]
+fn one_shared_copy_goes_with_its_file_and_only_the_images_no_other_copy_shows() {
+    let (_a, teammate) = install();
+    let (_dir, notes) = install();
+    let mine = page(&notes, "Mine", "my words");
+    let first = page(&teammate, "First", "![a](assets/aaaaaaaaaaaaaaaa.png) and ![b](assets/bbbbbbbbbbbbbbbb.png)");
+    let second = page(&teammate, "Second", "![b](assets/bbbbbbbbbbbbbbbb.png)");
+    let shared = notes.shared_space().unwrap();
+    assert_eq!(notes.apply_remote(&shared, &everything(&teammate)).unwrap().pages.len(), 2);
+    notes
+        .with_db(|db| {
+            for hash in ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"] {
+                db.execute("INSERT INTO assets(space_id, hash, mime, ext, size, bytes, created_at) VALUES(?1, ?2, 'image/png', 'png', 1, X'01', 't')", params![shared, hash])?;
+            }
+            db.execute("INSERT INTO page_sync(page_id, owner_id, artifact_id) VALUES(?1, 'own_bo', 'art_1')", params![first])?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(notes.list(&ListFilter::default()).unwrap().iter().all(|listed| listed.id == mine), "copies stay out of the personal list");
+    let file: Option<String> = notes.with_db(|db| Ok(db.query_row("SELECT path FROM pages WHERE id=?1", params![first], |row| row.get(0))?)).unwrap();
+
+    assert!(notes.remove_mirror(&first).unwrap());
+    for (table, column) in [("pages", "id"), ("page_updates", "page_id"), ("page_sync", "page_id"), ("pages_fts_map", "page_id"), ("page_links", "from_page_id")] {
+        assert_eq!(count(&notes, &format!("SELECT COUNT(*) FROM {table} WHERE {column}=?1"), &first), 0, "{table}");
+    }
+    let assets: Vec<String> = notes
+        .with_db(|db| {
+            let mut statement = db.prepare("SELECT hash FROM assets WHERE space_id=?1 ORDER BY hash")?;
+            let rows = statement.query_map(params![shared], |row| row.get(0))?.collect::<Result<_, _>>()?;
+            Ok(rows)
+        })
+        .unwrap();
+    assert_eq!(assets, ["bbbbbbbbbbbbbbbb"], "the second copy still shows b");
+    if let Some(file) = file {
+        assert!(!std::path::Path::new(&file).exists());
+    }
+    assert!(notes.read(&second).is_ok());
+    assert!(!notes.remove_mirror(&first).unwrap(), "already gone");
+    let refused = notes.remove_mirror(&mine).unwrap_err().to_string();
+    assert!(refused.contains("only a shared page's copy"), "{refused}");
+    assert_eq!(notes.read(&mine).unwrap().markdown, "my words");
+}
+
+#[test]
 fn the_personal_space_cannot_be_dropped() {
     let (_dir, notes) = install();
     let mine = page(&notes, "Mine", "my words");

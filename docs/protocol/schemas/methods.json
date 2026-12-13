@@ -2151,6 +2151,34 @@
       "resultSchema": "artifact-image.json"
     },
     {
+      "command": "sync_shared_page",
+      "domain": "artifacts",
+      "method": "artifacts/sync_shared_page",
+      "paramsSchema": "sync-shared-page-params.json",
+      "resultSchema": "shared-page.json"
+    },
+    {
+      "command": "pin_shared_page",
+      "domain": "artifacts",
+      "method": "artifacts/pin_shared_page",
+      "paramsSchema": "pin-shared-page-params.json",
+      "resultSchema": "shared-page.json"
+    },
+    {
+      "command": "remove_shared_page",
+      "domain": "artifacts",
+      "method": "artifacts/remove_shared_page",
+      "paramsSchema": "remove-shared-page-params.json",
+      "resultSchema": "remove-shared-page-result.json"
+    },
+    {
+      "command": "copy_shared_page",
+      "domain": "artifacts",
+      "method": "artifacts/copy_shared_page",
+      "paramsSchema": "copy-shared-page-params.json",
+      "resultSchema": "copy-shared-page-result.json"
+    },
+    {
       "command": "summary",
       "domain": "usage",
       "method": "usage/summary",
@@ -3420,7 +3448,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 102
+    "minor": 103
   },
   "reserved": {
     "cancel": "$/cancel",

@@ -391,6 +391,90 @@ impl NotesService {
         })
     }
 
+    /// The one space that holds editable mirrors of pages shared with this
+    /// person (artifacts A5b), made the first time one is opened. It has no
+    /// owner, so no sync pass ever lists it as a target, and the personal
+    /// list and search never read it.
+    pub fn shared_space(&self) -> Result<String, BridgeError> {
+        self.with_db(|db| {
+            if let Some(id) = db.query_row("SELECT id FROM spaces WHERE kind='shared' ORDER BY created_at, id LIMIT 1", [], |row| row.get(0)).optional()? {
+                return Ok(id);
+            }
+            let id = new_id();
+            db.execute("INSERT INTO spaces(id, name, kind, created_at) VALUES(?1, 'Shared', 'shared', ?2)", params![id, now()])?;
+            Ok(id)
+        })
+    }
+
+    /// Remove one mirrored page from the `shared` space: its history,
+    /// indexes, sync row, Markdown file, and the images no other mirror
+    /// names. For access that ended, or a person removing it. A page in any
+    /// other space is refused. Answers whether a page went.
+    pub fn remove_mirror(&self, page_id: &str) -> Result<bool, BridgeError> {
+        let _projection = self.projection_guard();
+        let files: Option<Vec<String>> = self.with_db(|db| {
+            let space: Option<String> = db
+                .query_row(
+                    "SELECT s.id FROM spaces s WHERE s.kind='shared' AND (
+                       s.id IN (SELECT space_id FROM pages WHERE id=?1) OR s.id IN (SELECT space_id FROM page_updates WHERE page_id=?1))",
+                    params![page_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(space) = space else {
+                let elsewhere: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pages WHERE id=?1) OR EXISTS(SELECT 1 FROM page_updates WHERE page_id=?1)",
+                    params![page_id],
+                    |row| row.get(0),
+                )?;
+                if elsewhere {
+                    return Err(invalid("only a shared page's copy on this Mac can be removed this way"));
+                }
+                db.execute("DELETE FROM page_sync WHERE page_id=?1", params![page_id])?;
+                return Ok(None);
+            };
+            let transaction = db.unchecked_transaction()?;
+            let files: Vec<String> = {
+                let mut statement = transaction.prepare("SELECT path FROM pages WHERE id=?1 AND path IS NOT NULL")?;
+                let rows = statement.query_map(params![page_id], |row| row.get(0))?.collect::<Result<_, _>>()?;
+                rows
+            };
+            transaction.execute("DELETE FROM pages_fts WHERE rowid IN (SELECT fts_rowid FROM pages_fts_map WHERE page_id=?1)", params![page_id])?;
+            for (table, column) in [
+                ("pages_fts_map", "page_id"),
+                ("page_snapshots", "page_id"),
+                ("structured_views", "page_id"),
+                ("page_updates", "page_id"),
+                ("page_sync", "page_id"),
+                ("page_values", "page_id"),
+                ("page_notices", "page_id"),
+                ("model_jobs", "page_id"),
+                ("page_links", "from_page_id"),
+                ("database_props", "database_id"),
+                ("pages", "id"),
+            ] {
+                transaction.execute(&format!("DELETE FROM {table} WHERE {column}=?1"), params![page_id])?;
+            }
+            // Images live per space; keep the ones another mirror still shows.
+            transaction.execute(
+                "DELETE FROM assets WHERE space_id=?1 AND NOT EXISTS (
+                   SELECT 1 FROM pages p WHERE p.space_id=?1 AND instr(coalesce(p.body, ''), 'assets/' || assets.hash) > 0)",
+                params![space],
+            )?;
+            transaction.commit()?;
+            Ok(Some(files))
+        })?;
+        let Some(files) = files else { return Ok(false) };
+        for file in files {
+            match std::fs::remove_file(&file) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => eprintln!("[notes] could not remove {file} with its shared copy: {error}"),
+            }
+        }
+        Ok(true)
+    }
+
     /// Remove a space and everything in it from this install: pages, their
     /// history, indexes, images, queued passes and Markdown files. For a
     /// membership that ended. The personal space is never dropped. Returns

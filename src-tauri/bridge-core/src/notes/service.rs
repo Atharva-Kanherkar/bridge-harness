@@ -803,6 +803,7 @@ impl NotesService {
 
     pub fn edit(&self, edit: EditPage, actor: &str) -> Result<NoteEditResult, BridgeError> {
         self.check_live(&edit.id)?;
+        self.check_not_revoked(&edit.id)?;
         self.check_not_system(&edit.id)?;
         let modes = [edit.text.is_some(), !edit.edits.is_empty(), edit.append.is_some()];
         if modes.iter().filter(|mode| **mode).count() != 1 {
@@ -867,6 +868,7 @@ impl NotesService {
 
     pub fn update(&self, mut update: UpdateNote, actor: &str) -> Result<Note, BridgeError> {
         self.check_live(&update.id)?;
+        self.check_not_revoked(&update.id)?;
         self.check_not_system(&update.id)?;
         if let Some(kind) = &update.kind {
             check_kind(kind)?;
@@ -1746,6 +1748,24 @@ impl NotesService {
             Ok(())
         } else {
             Err(invalid("note not found"))
+        }
+    }
+
+    /// A shared page whose owner ended this person's access stays on this
+    /// Mac read only (artifacts A5b) until it is copied or removed.
+    fn check_not_revoked(&self, id: &str) -> Result<(), BridgeError> {
+        let revoked: bool = self.with_db(|db| {
+            Ok(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM page_sync ps JOIN pages p ON p.id=ps.page_id JOIN spaces s ON s.id=p.space_id
+                 WHERE ps.page_id=?1 AND s.kind='shared' AND ps.access_revoked_at IS NOT NULL)",
+                params![id],
+                |row| row.get(0),
+            )?)
+        })?;
+        if revoked {
+            Err(invalid("Your access to this shared page ended, so it can't be edited. Save a personal copy to keep working on it."))
+        } else {
+            Ok(())
         }
     }
 

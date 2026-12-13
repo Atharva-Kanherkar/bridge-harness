@@ -234,6 +234,33 @@ fn two_installs_meet_through_the_cloud_and_merge_offline_edits() {
 }
 
 #[test]
+fn a_shared_copy_moves_into_its_owners_space_once_that_space_syncs_here() {
+    let ((_a_dir, a), (_b_dir, b)) = (service(), service());
+    let mut cloud = FakeCloud::default();
+    let page = create(&a, "Plan", "alpha");
+    sync(&a, &mut cloud);
+    // B edits the page as a shared page's copy (A5b) before its owner's
+    // space syncs there.
+    let shared = b.shared_space().unwrap();
+    assert_eq!(b.shared_space().unwrap(), shared, "one shared space");
+    let mirror = SpaceTarget { space: shared.clone(), owner_id: OWNER.into() };
+    let pulled = pull_one(&b, &mut cloud, &mirror, &page).unwrap();
+    assert_eq!(pulled.pulled_pages, 1);
+    assert!(b.list(&Default::default()).unwrap().iter().all(|note| note.id != page), "a copy is not in the personal list");
+    write(&b, &page, "alpha\n\nfrom b's copy", "person");
+
+    let report = sync(&b, &mut cloud);
+    assert!(report.page_errors.is_empty(), "{:?}", report.page_errors);
+    let space: String = b.with_db(|db| Ok(db.query_row("SELECT space_id FROM pages WHERE id=?1", params![page], |row| row.get(0))?)).unwrap();
+    assert_eq!(space, b.space(), "the page lives in its owner's space now");
+    let copies: i64 = b.with_db(|db| Ok(db.query_row("SELECT count(*) FROM pages WHERE space_id=?1", params![shared], |row| row.get(0))?)).unwrap();
+    assert_eq!(copies, 0, "no second copy");
+    assert!(body(&b, &page).contains("from b's copy"), "the copy's edit was kept");
+    sync(&a, &mut cloud);
+    assert!(body(&a, &page).contains("from b's copy"), "and reached the room");
+}
+
+#[test]
 fn an_idle_space_costs_one_feed_read_and_own_pushes_are_not_pulled_back() {
     let (_dir, a) = service();
     let mut cloud = FakeCloud::default();

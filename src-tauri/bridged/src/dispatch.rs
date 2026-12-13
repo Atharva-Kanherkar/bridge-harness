@@ -1079,6 +1079,22 @@ pub fn dispatch(
             let p: wire::ReadArtifactImageParams = decode(method, params)?;
             reply_artifact(api::read_artifact_image(core, &p))
         }
+        MethodName::SyncSharedPage => {
+            let p: wire::SyncSharedPageParams = decode(method, params)?;
+            reply_artifact(api::sync_shared_page(core, &p))
+        }
+        MethodName::PinSharedPage => {
+            let p: wire::PinSharedPageParams = decode(method, params)?;
+            reply_artifact(api::pin_shared_page(core, &p))
+        }
+        MethodName::RemoveSharedPage => {
+            let p: wire::RemoveSharedPageParams = decode(method, params)?;
+            reply_artifact(api::remove_shared_page(core, &p))
+        }
+        MethodName::CopySharedPage => {
+            let p: wire::CopySharedPageParams = decode(method, params)?;
+            reply_artifact(api::copy_shared_page(core, &p))
+        }
         MethodName::StructureNote => {
             let p: wire::StructureNoteParams = decode(method, params)?;
             reply(api::structure_note(core, &p))

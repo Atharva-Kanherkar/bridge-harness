@@ -101,6 +101,10 @@ pub struct State {
     pub bundles: HashMap<String, Vec<u8>>,
     /// Images by full SHA-256: mime and bytes.
     pub images: HashMap<String, (String, Vec<u8>)>,
+    /// Page rooms (A5b), by page id: the owner and each update in the
+    /// cloud's keys, in seq order. Only someone an artifact on that page
+    /// gives `editor` or `owner` pushes or pulls.
+    pub rooms: BTreeMap<String, (String, Vec<Value>)>,
 }
 
 impl State {
@@ -464,6 +468,31 @@ fn shared_route(state: &mut State, call: &Call, person: &str, device: Option<&(S
                     _ => (404, json!({ "error": "not_found" })),
                 }
             }
+            ("POST", _) if path.starts_with("/v1/pages/") && path.ends_with("/updates:push") => {
+                let page = path.trim_start_matches("/v1/pages/").trim_end_matches("/updates:push").to_owned();
+                if !edits(state, &person, &page) || state.rooms.get(&page).is_some_and(|(owner, _)| call.body["owner_id"] != json!(owner)) {
+                    return Some((404, json!({ "error": "not_found" })));
+                }
+                let owner = call.body["owner_id"].as_str().unwrap_or_default().to_owned();
+                let room = state.rooms.entry(page).or_insert_with(|| (owner, Vec::new()));
+                let mut results = Vec::new();
+                for update in call.body["updates"].as_array().cloned().unwrap_or_default() {
+                    let seq = room.1.len() as u64 + 1;
+                    room.1.push(json!({ "seq": seq, "update_id": update["update_id"], "bytes": update["bytes"], "hlc": update["hlc"], "actor": update["actor"], "person_id": person }));
+                    results.push(json!({ "seq": seq }));
+                }
+                (200, json!({ "results": results, "head_seq": room.1.len() }))
+            }
+            ("GET", _) if path.starts_with("/v1/pages/") && path.ends_with("/updates") => {
+                let page = path.trim_start_matches("/v1/pages/").trim_end_matches("/updates").to_owned();
+                if !edits(state, &person, &page) {
+                    return Some((404, json!({ "error": "not_found" })));
+                }
+                let after: u64 = query.split('&').find_map(|pair| pair.strip_prefix("after=")).and_then(|n| n.parse().ok()).unwrap_or(0);
+                let rows = state.rooms.get(&page).map(|(_, rows)| rows.clone()).unwrap_or_default();
+                let updates: Vec<Value> = rows.iter().filter(|row| row["seq"].as_u64().unwrap_or(0) > after).cloned().collect();
+                (200, json!({ "compacted": false, "head_seq": rows.len(), "has_more": false, "updates": updates }))
+            }
             ("GET", _) if path.starts_with("/v1/pages/") && path.contains("/assets/") && device.is_some() => {
                 let page = path.trim_start_matches("/v1/pages/").split('/').next().unwrap_or_default();
                 let sha = path.rsplit('/').next().unwrap_or_default();
@@ -474,6 +503,13 @@ fn shared_route(state: &mut State, call: &Call, person: &str, device: Option<&(S
                 }
             }
         _ => return None,
+    })
+}
+
+/// Whether an artifact on the page gives the person `editor` or `owner`.
+fn edits(state: &State, person: &str, page: &str) -> bool {
+    state.artifacts.iter().any(|(id, artifact)| {
+        artifact["page_id"] == page && matches!(artifact["viewer_role"].as_str(), Some("editor" | "owner")) && state.readers.contains(&(person.to_owned(), id.clone()))
     })
 }
 

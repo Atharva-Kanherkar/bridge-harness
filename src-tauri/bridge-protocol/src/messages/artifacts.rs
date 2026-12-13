@@ -645,6 +645,88 @@ pub struct ArtifactImage {
     pub data: String,
 }
 
+/// Where an editable copy of a shared page stands on this Mac (A5b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SharedPageState {
+    /// In step with Bridge Cloud as of the last sync.
+    Live,
+    /// Bridge Cloud did not answer: this is the copy from `lastSyncedAt`,
+    /// and edits wait on this Mac.
+    Offline,
+    /// The owner ended this person's access. The copy is read only until it
+    /// is saved as a personal page or removed.
+    Revoked,
+}
+
+/// A page shared with this person, opened for editing (A5b). An organization's
+/// page is wiped from this Mac when access ends; a person's page is locked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedPage {
+    pub artifact_id: String,
+    /// The page to open: the copy in the `shared` space, or the page itself
+    /// when it lives in one of this install's own spaces.
+    pub page_id: String,
+    pub role: ArtifactRole,
+    /// False when `pageId` is in one of this install's own spaces, so there
+    /// is no copy to pin, save or remove.
+    pub mirrored: bool,
+    /// An organization governs the page, so ending access wipes the copy.
+    pub org_owned: bool,
+    pub pinned: bool,
+    pub state: SharedPageState,
+    pub last_synced_at: Option<String>,
+}
+
+/// Open a shared page for editing: make or reuse its copy in the `shared`
+/// space, send this Mac's unsent edits, and bring in the room's. Only for an
+/// `editor` or `owner`; a page already in one of this install's own spaces
+/// answers that page and syncs nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncSharedPageParams {
+    pub artifact_id: String,
+}
+
+/// Keep a shared page's copy in step in the background, for offline use. At
+/// most 25 pages per Mac.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PinSharedPageParams {
+    pub page_id: String,
+    pub pinned: bool,
+}
+
+/// Remove a shared page's copy from this Mac. Pages in other spaces are refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoveSharedPageParams {
+    pub page_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveSharedPageResult {
+    /// False when there was no copy to remove.
+    pub removed: bool,
+}
+
+/// Save a shared page's copy, unsent edits included, as a new personal page
+/// with no link back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CopySharedPageParams {
+    pub page_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CopySharedPageResult {
+    /// The new personal page.
+    pub page_id: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
