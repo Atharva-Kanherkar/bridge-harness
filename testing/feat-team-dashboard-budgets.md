@@ -316,3 +316,21 @@ These change B2, B4, B6 and the console's threshold badges. Each has a test.
   says "sent" only when a delivery of it this month was delivered. The list
   carries `sent: number[]` beside `fired`. The browser run checks the
   failed email case and a budget with no channels.
+
+### Second review
+
+- **R6. The first budget's month still closes.** A run that finds no
+  remembered month, or one older than this month, first judges the month
+  before through its last day. A store's first budget, made at 23:59:30 on
+  the last day and over 80% at 23:59:45, alerts at 00:00:30 under that
+  month, once, with no earlier run.
+- **R7. Sent belongs to the crossing that stands.** A threshold says "sent"
+  only when a delivery queued at or after its current `fired_at` was
+  delivered. After the amount goes up, the reset threshold says neither;
+  when it fires again and that webhook fails, it says "reached". The old
+  delivery row stays.
+- **R8. An edit during a run keeps its one-minute check.** A new or changed
+  budget sets a check deadline a minute out, kept in storage until a budget
+  run starts. The run takes the deadline before it reads anything and puts
+  it back if it throws, so a change made while the run reads the directory
+  sets a fresh one and the next alarm is within a minute, not the next hour.
