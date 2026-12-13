@@ -862,6 +862,9 @@ struct Steps<'a> {
 
 /// What an action step does (W1). The core writes the org insight; tests
 /// script it.
+/// The effect an org insight step records: what a dry run previews.
+const ORG_INSIGHT_EFFECT: &str = "bridge_org_insight";
+
 pub(crate) trait StepActions {
     /// Run `action` for `step`, recording its hidden turns' usage on
     /// `session_id`, the step's own session.
@@ -973,6 +976,23 @@ fn run_step(
     let mut worked = StdDuration::ZERO;
     let mut baseline = 0;
     let (status, outcome) = match &step.action {
+        // A dry run sends nothing. The insight would be stored in Bridge
+        // Cloud and delivered to the organization's digest channels, so it is
+        // recorded as a preview and no turn runs.
+        Some(action) if run.dry_run => {
+            stop_process(core, &session_id);
+            let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let person = workflows::current_person(&db)?;
+            let input = serde_json::to_value(action).map_err(|error| BridgeError::Invalid(error.to_string()))?;
+            record_effect(&db, &run.id, ORG_INSIGHT_EFFECT, &input, "previewed", "workflow", &person)?;
+            let wire::WorkflowStepAction::OrgInsight { scope, .. } = action;
+            let summary = if matches!(scope, wire::OrgInsightScope::Org) {
+                "Dry run: nothing was written or sent. A real run writes the insight from last week's figures and sends it to the organization's digest channels."
+            } else {
+                "Dry run: nothing was written. A real run writes the insight from last week's figures."
+            };
+            (wire::WorkflowRunStatus::Succeeded, Outcome { summary: Some(summary.into()), ..Outcome::default() })
+        }
         // No agent turn: the step's harness writes the insight in hidden,
         // tool-less turns whose usage lands on this step's session.
         Some(action) => {
@@ -2760,6 +2780,29 @@ mod tests {
             created_by: wire::OrgInsightPerson { person_id: "p_1".into(), name: None },
             created_at: "2026-12-14T09:00:00Z".into(),
         }
+    }
+
+    #[test]
+    fn a_dry_run_action_step_writes_and_sends_nothing() {
+        let (dir, core) = test_support::core();
+        let definition = test_support::org_digest("org_a");
+        let run = bound_run(&core, dir.path(), &definition, true);
+        let ready = wire::UsageRunOrgInsightResult { status: wire::OrgInsightRunStatus::Ready, insight: Some(insight("Spend rose 12% on Claude")), detail: None };
+        let actions = ScriptedActions { result: ready, calls: Default::default() };
+        let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), actions: &actions };
+        assert!(matches!(run_step(&core, &run.run, &run.lease_owner, &[], &mut steps, 0, false).unwrap(), StepFlow::Done));
+
+        assert!(actions.calls.borrow().is_empty(), "a dry run neither writes the insight nor posts it");
+        assert!(core.adapters.lock().unwrap().is_empty(), "no agent was started");
+        let db = core.db.lock().unwrap();
+        let settled = workflow_trigger::require_run(&db, &run.run.id).unwrap();
+        assert_eq!(settled.status, wire::WorkflowRunStatus::Succeeded);
+        assert!(settled.summary.as_deref().is_some_and(|summary| summary.starts_with("Dry run:")), "{:?}", settled.summary);
+        let recorded = effects(&db, &run.run.id).unwrap();
+        assert_eq!(recorded.len(), 1);
+        let (_, decision, preview) = &recorded[0];
+        assert_eq!(decision, "previewed");
+        assert!(preview.as_deref().is_some_and(|text| text.contains("org_a")), "{preview:?}");
     }
 
     #[test]
