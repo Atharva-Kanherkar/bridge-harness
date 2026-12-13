@@ -278,7 +278,11 @@ async fn create(caller: Webview, session_id: String, tab_id: String, url: String
                 let app = app.clone();
                 move |url| {
                     if artifact_app_link(url) {
-                        let _ = app.emit_to("main", OPEN_ARTIFACT_EVENT, url.as_str());
+                        // The tab stays put either way; a closed main window
+                        // has no Notes to open the link in.
+                        if let Err(error) = app.emit_to("main", OPEN_ARTIFACT_EVENT, url.as_str()) {
+                            eprintln!("bridge: could not hand a shared page link to Notes: {error}");
+                        }
                         return false;
                     }
                     allowed_url(url)
