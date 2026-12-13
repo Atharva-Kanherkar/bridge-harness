@@ -41,6 +41,7 @@ const MESSAGES: Record<string, string> = {
   decision_pending: "You already have an open request for this harness. Withdraw it first.",
   person_left: "This person is no longer in the organization, so no seat can open for them.",
   budget_secrets_unavailable: "Slack and webhook alerts are not set up on this Bridge Cloud yet. Use email for now.",
+  insight_secrets_unavailable: "Slack and webhook digests are not set up on this Bridge Cloud yet. Use email for now.",
 };
 
 export const GENERIC_MESSAGE = "That did not work. Try again, or reload the page.";

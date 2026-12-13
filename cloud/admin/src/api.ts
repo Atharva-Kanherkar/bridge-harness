@@ -732,6 +732,54 @@ export interface BudgetSaved {
   signing_secrets: { channel_id: string; secret: string }[];
 }
 
+/** Org insights (#1437): a model's report on a scope's usage, checked against the figures it read. */
+export type InsightTone = "neutral" | "good" | "watch";
+
+export interface InsightReport {
+  headline: string;
+  summary: string;
+  highlights: { title: string; detail: string; tone: InsightTone }[];
+  risks: { title: string; detail: string }[];
+  recommendations: { title: string; why: string; action: string; target: string }[];
+}
+
+export interface Insight {
+  insight_id: string;
+  /** `org`, `team:<owner id>` or `person:<person id>`. */
+  scope: string;
+  scope_name: string;
+  period: { from: string; to: string };
+  harness: string;
+  model: string;
+  /** People appear in the text as `Person N`. */
+  report: InsightReport;
+  /** The `Person N` labels this reader may see a name for. */
+  names: Record<string, { person_id: string; name: string | null }>;
+  created_by: { person_id: string; name: string | null };
+  created_at: string;
+}
+
+export interface InsightList {
+  level: TelemetryLevel;
+  /** `teams` is null when the caller may generate for any team. */
+  may_generate: { org: boolean; teams: string[] | null };
+  insights: Insight[];
+  next_cursor: string | null;
+}
+
+export interface InsightSettings {
+  channels: BudgetChannel[];
+  last_failure: Budget["last_failure"];
+}
+
+export interface InsightSettingsView extends InsightSettings {
+  choices: { people: { person_id: string; name: string | null; email: string | null }[] };
+}
+
+export interface InsightSettingsSaved extends InsightSettings {
+  signing_secrets: { channel_id: string; secret: string }[];
+}
+
 /** Plan decisions (#1435): rule suggestions and members' seat requests, for admins to decide. */
 export type DecisionKind = "upgrade" | "downgrade" | "cancel" | "budget_warning" | "new_seat" | "change";
 export type DecisionStatus = "pending" | "held" | "approved" | "dismissed" | "withdrawn" | "expired";
@@ -1204,6 +1252,25 @@ export class Api {
 
   async archiveBudget(orgId: string, budgetId: string): Promise<Budget> {
     return (await this.request<{ budget: Budget }>("POST", `/v1/organizations/${enc(orgId)}/budgets/${enc(budgetId)}:archive`)).budget;
+  }
+
+  /** Insights the caller may read, newest period first; `scope` narrows to one. */
+  insights(orgId: string, query: { scope?: string; cursor?: string } = {}): Promise<InsightList> {
+    const params = new URLSearchParams();
+    if (query.scope) params.set("scope", query.scope);
+    if (query.cursor) params.set("cursor", query.cursor);
+    const text = params.toString();
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/insights${text ? `?${text}` : ""}`);
+  }
+
+  /** Where the weekly org digest goes. Org owners and admins only. */
+  insightSettings(orgId: string): Promise<InsightSettingsView> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/insights/settings`);
+  }
+
+  /** Replace the digest channels; `{channel_id}` keeps a stored one with its secrets. */
+  updateInsightSettings(orgId: string, channels: BudgetChannelInput[]): Promise<InsightSettingsSaved> {
+    return this.request("PUT", `/v1/organizations/${enc(orgId)}/insights/settings`, { channels });
   }
 
   async people(orgId: string): Promise<PersonRow[]> {
