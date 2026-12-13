@@ -127,3 +127,10 @@ describe("the bootstrap", () => {
     sheet.remove();
   });
 });
+
+it("a doctype ends at its first angle bracket, as the HTML tokenizer ends it", () => {
+  const html = "<!DOCTYPE ha{heiyle=\"minht:37s`</script><p>after</p>";
+  const document = pageDocument(html, theme);
+  expect(document.startsWith("<!DOCTYPE ha{heiyle=\"minht:37s`</script><meta charset=\"utf-8\">")).toBe(true);
+  expect(document.endsWith("<p>after</p>")).toBe(true);
+});

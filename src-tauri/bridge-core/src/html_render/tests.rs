@@ -222,3 +222,15 @@ fn a_real_browser_previews_the_page_with_its_height_console_and_png() {
     let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, reply["content"][1]["data"].as_str().unwrap()).unwrap();
     assert!(png.starts_with(b"\x89PNG"));
 }
+
+/// Found by the `html_render_page` fuzz target: a doctype ends at its first
+/// `>`, as the HTML tokenizer ends it, even when that `>` closes something
+/// that looks like a tag. Nothing else of the page goes before the head.
+#[test]
+fn a_doctype_that_swallows_a_tag_still_ends_at_its_first_angle_bracket() {
+    let html = "<!DOCTYPE ha{heiyle=\"minht:37s`</script><p>after</p>";
+    let document = page_document(html, Appearance::Dark);
+    let head = page_head(&theme_rule(Appearance::Dark));
+    assert!(document.starts_with(&format!("<!DOCTYPE ha{{heiyle=\"minht:37s`</script>{head}")), "{document}");
+    assert!(document.ends_with("<p>after</p>"));
+}

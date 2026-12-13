@@ -5,7 +5,7 @@
 //! exactly the pages the checks find a problem with.
 #![no_main]
 
-use bridge_core::html_render::{local_image_paths, page_document, page_problems, render, viewport_height_unit, Appearance};
+use bridge_core::html_render::{local_image_paths, page_document, page_head, page_problems, render, theme_rule, viewport_height_unit, Appearance};
 use libfuzzer_sys::fuzz_target;
 use serde_json::json;
 
@@ -26,14 +26,18 @@ fuzz_target!(|data: &[u8]| {
         assert!(html.contains(path.as_str()));
     }
 
+    // Before the head there is one doctype token, which ends at its first `>`
+    // as the HTML tokenizer ends it, and after the head the page unchanged.
     for appearance in [Appearance::Dark, Appearance::Light] {
         let document = page_document(html, appearance);
-        let head_end = document.find("</script>").expect("the bootstrap closes") + "</script>".len();
-        let head_start = document.find("<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\"").expect("the head is present");
+        let head = page_head(&theme_rule(appearance));
+        let head_start = document.find(&head).expect("the head is present");
         let doctype = &document[..head_start];
         assert!(doctype.to_ascii_lowercase().starts_with("<!doctype"), "{doctype:?}");
-        let rest = &document[head_end..];
+        assert_eq!(doctype.find('>'), Some(doctype.len() - 1), "{doctype:?}");
+        let rest = &document[head_start + head.len()..];
         assert!(html.ends_with(rest), "the page follows the head unchanged");
+        assert_eq!(doctype.len() + rest.len() <= html.len() + "<!doctype html>".len(), true);
     }
 
     let problems = page_problems(html, true);
