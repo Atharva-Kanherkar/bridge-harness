@@ -289,3 +289,19 @@ describe("the delivered message", () => {
     expect(message.text.endsWith("https://admin.test/org_1/insights")).toBe(true);
   });
 });
+
+describe("the org insights eval's contexts", () => {
+  const { contexts } = JSON.parse(env.INSIGHT_EVAL_CONTEXTS) as {
+    contexts: { name: string; labels: string[]; person_ids: string[]; figures: InsightFigures; digest: string }[];
+  };
+
+  it("are the digests renderDigest writes today (bun cloud/scripts/insight-eval-contexts.ts rewrites them)", () => {
+    expect(contexts).toHaveLength(12);
+    for (const context of contexts) {
+      expect(context.digest, context.name).toBe(renderDigest(context.figures));
+      expect([...new Set(labelsIn(context.digest))].toSorted(), context.name).toEqual([...context.labels].toSorted());
+      expect(digestHasEmail(context.digest), context.name).toBe(false);
+      for (const id of context.person_ids) expect(context.digest, context.name).not.toContain(id);
+    }
+  });
+});

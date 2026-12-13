@@ -299,10 +299,14 @@ pub fn instructions() -> String {
 You will be given a digest of the coding-agent usage of an organization, a team or one person over a period, \
 with the period before it for comparison. Write for the admins who run it: plainly, specifically, in a few \
 short sentences. No emoji, no exclamation marks, no marketing tone. People appear only as labels such as \
-Person 1: refer to them only by those labels and never guess who they are. Quote only figures that appear in \
-the digest, written as they appear there; do not compute new ones. Billed spend and API-equivalent value are \
-different things: never add them together or call value spend. Say what deserves attention and what to do \
-about it. Respond with exactly one fenced ```json block and nothing else."
+Person 1: refer to them only by those labels and never guess who they are. \
+Every number you write must appear in the digest exactly as written there, including its percent sign or \
+dollar sign. Never work out a figure of your own: no differences, totals, shares, ratios, counts or \
+percentages that the digest does not state. When a point needs a figure the digest does not give, make it \
+in words without a number. Billed spend and API-equivalent value are different things: never add them \
+together or call value spend. A figure written unknown is unknown: never guess it. \
+Say what deserves attention and what to do about it. Respond with exactly one fenced ```json block and \
+nothing else."
         .to_owned()
 }
 
@@ -312,12 +316,20 @@ pub fn task_prompt(digest: &str, labels: &[String], refused: Option<&str>) -> St
     let people = if labels.is_empty() { "none".to_owned() } else { labels.join(", ") };
     let mut task = format!(
         "{digest}\n\nPeople in this digest: {people}.\n\n\
-Return one fenced ```json object with exactly these keys:\n\
-{{\n  \"headline\": string (at most {headline} characters, the one thing worth knowing),\n  \
-\"summary\": string (two or three sentences, at most {summary} characters),\n  \
-\"highlights\": [{{ \"title\": string (at most {title} characters), \"detail\": string (one sentence, at most {detail} characters), \"tone\": \"neutral\" | \"good\" | \"watch\" }}] (1 to {highlights} items),\n  \
-\"risks\": [{{ \"title\": string (at most {title} characters), \"detail\": string (one sentence, at most {detail} characters) }}] (0 to {risks} items),\n  \
-\"recommendations\": [{{ \"title\": string (at most {rtitle} characters), \"why\": string (at most {why} characters), \"action\": string (at most {action} characters), \"target\": \"org\", a team name or a person label exactly as written in the digest }}] (0 to {recommendations} items)\n}}\n",
+Answer with one fenced ```json block holding an object of exactly this shape, with no other keys anywhere:\n\
+```json\n\
+{{\n  \"headline\": \"...\",\n  \"summary\": \"...\",\n  \
+\"highlights\": [{{ \"title\": \"...\", \"detail\": \"...\", \"tone\": \"neutral\" }}],\n  \
+\"risks\": [{{ \"title\": \"...\", \"detail\": \"...\" }}],\n  \
+\"recommendations\": [{{ \"title\": \"...\", \"why\": \"...\", \"action\": \"...\", \"target\": \"org\" }}]\n}}\n\
+```\n\
+- headline: the one thing worth knowing in at most 10 words (the limit is {headline} characters).\n\
+- summary: two or three sentences, at most 80 words (the limit is {summary} characters).\n\
+- highlights: 1 to {highlights} items; title at most 6 words ({title} characters), detail one sentence of at most 30 words ({detail} characters), tone exactly \"neutral\", \"good\" or \"watch\".\n\
+- risks: 0 to {risks} items with only a title (at most 6 words, {title} characters) and a detail (one sentence of at most 30 words, {detail} characters); a risk has no tone.\n\
+- recommendations: 0 to {recommendations} items; title at most 8 words ({rtitle} characters), why and action one sentence of at most 30 words each ({why} and {action} characters), and target exactly \"org\", a team name or a person label as written in the digest.\n\
+- Every number must be one the digest writes; no number of your own.\n\
+- Stay well inside every limit: an answer over any limit is refused.\n",
         headline = limits::HEADLINE,
         summary = limits::SUMMARY,
         title = limits::TITLE,
@@ -609,6 +621,10 @@ pub(crate) fn digest_orgs(core: &Arc<BridgeCore>) -> Vec<crate::workflow_templat
     });
     orgs
 }
+
+#[cfg(test)]
+#[path = "org_insights_eval.rs"]
+mod org_insights_eval;
 
 #[cfg(test)]
 mod tests {

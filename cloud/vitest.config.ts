@@ -8,6 +8,8 @@ const migrationsDir = path.join(import.meta.dirname, "migrations");
 
 /** The org insight check's cases, shared with bridge-core so the Mac and the cloud agree (#1437). */
 const insightCases = readFileSync(path.join(import.meta.dirname, "../testing/fixtures/org-insights/validator-cases.json"), "utf8");
+/** The org insights eval's contexts, whose digests must match `renderDigest`. */
+const insightEvalContexts = readFileSync(path.join(import.meta.dirname, "../testing/fixtures/org-insights/eval-contexts.json"), "utf8");
 
 /** Each migration file's name and the SHA-256 of its bytes, for the schema pin. */
 const migrationDigests = readdirSync(migrationsDir)
@@ -33,6 +35,7 @@ export default defineConfig({
           TEST_MIGRATIONS: await readD1Migrations(migrationsDir),
           MIGRATION_DIGESTS: JSON.stringify(migrationDigests),
           INSIGHT_VALIDATOR_CASES: insightCases,
+          INSIGHT_EVAL_CONTEXTS: insightEvalContexts,
           APNS_TEAM_ID: "TEAMID1234",
           APNS_KEY_ID: "KEYID12345",
           APNS_TOPIC: "dev.bridge.companion",

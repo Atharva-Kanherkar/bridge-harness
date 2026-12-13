@@ -9,6 +9,7 @@ declare global {
       MIGRATION_DIGESTS: string;
       /** JSON: `testing/fixtures/org-insights/validator-cases.json`, read by both test suites. */
       INSIGHT_VALIDATOR_CASES: string;
+      INSIGHT_EVAL_CONTEXTS: string;
       /** SPKI PEM of the per-run APNs key, to verify provider tokens. */
       TEST_APNS_PUBLIC_KEY: string;
     }
