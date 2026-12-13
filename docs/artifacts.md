@@ -495,6 +495,13 @@ bidirectional and zero-width characters.
 Migration `0003_artifact_sharing.sql` adds `persons.verified_email` (written
 only from WorkOS answers) and the two indexes the rate limits read.
 
+## Cloud routes added by A5
+
+| Route | Purpose |
+| --- | --- |
+| `GET /v1/artifacts?filter=mine\|shared_with_me&cursor=&limit=` | Notes' **Shared** section. `mine` is every live artifact whose owner the caller administers (their own, a team they lead, anything in an organization they run), published or not; `shared_with_me` is every live, published, not taken-down artifact a counting grant reaches, minus `mine`. Newest `updated_at` first, ties by id. `limit` 1 to 200 (default 50), but a page builds at most 50 rows: each row is the view `GET /v1/artifacts/:id` gives, behind the same access check on the primary, about six D1 queries. The candidate scan reads `first-unconstrained`. A page can come back short with a `next_cursor` when candidates fail the check |
+| `POST /v1/artifacts:resolve` | `{public_token}` in the body, never the URL: the artifact a pasted `/p/` link opens, as the caller sees it, at least `viewer`. A bad, reset, off, suspended, taken-down, deleted or unpublished link is one uniform `404` |
+
 ## Secrets, bindings and Cloudflare prerequisites
 
 | Resource | Where | Purpose, and behavior when absent |

@@ -26,6 +26,7 @@ import {
 } from "./artifact-share";
 import { commitAssetHandler, getAssetHandler, presignAssetHandler } from "./assets-presign";
 import { purgePeople } from "./artifact-tokens";
+import { listArtifactsHandler, resolveLinkHandler } from "./artifact-list";
 import { auditExportHandler, auditListHandler } from "./audit";
 import type { Caller } from "./auth";
 import {
@@ -908,6 +909,20 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/pages/:page_id/artifact",
     device: "registered",
     handle: pageArtifactHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/artifacts$/,
+    name: "/v1/artifacts",
+    device: "registered",
+    handle: listArtifactsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/artifacts:resolve$/,
+    name: "/v1/artifacts:resolve",
+    device: "registered",
+    handle: resolveLinkHandler,
   },
   {
     method: "GET",
