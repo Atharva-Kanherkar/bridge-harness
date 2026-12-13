@@ -40,14 +40,16 @@ export function DeleteAgentData({
     setBusy(true);
     setError(null);
     try {
-      const { deleted, scope, pending } = await api.deletePersonTelemetry(orgId, personId);
+      const { deleted, tombstone, scope, pending } = await api.deletePersonTelemetry(orgId, personId);
       setOpen(false);
       const what = scope === "all" ? "and every total built from them" : "with their prompts and transcripts";
       setNotice(
         pending
           ? `Deleted ${formatCount(deleted.events)} recorded events so far. The rest are being deleted and will be gone in a few minutes.`
           : deleted.events === 0 && deleted.rollup_rows === 0
-            ? "Nothing was recorded to delete."
+            ? tombstone
+              ? `Moved ${own ? "your" : "their"} seats, budgets and plan decisions to Deleted person.`
+              : "Nothing was recorded to delete."
             : `Deleted ${formatCount(deleted.events)} recorded events ${what}.`,
       );
       onDeleted();

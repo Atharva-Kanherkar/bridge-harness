@@ -411,9 +411,44 @@ describe("agent data", () => {
     }
   });
 
+  it("cancels the response stream if opening the picked file for writing fails", async () => {
+    const cancelled = vi.fn();
+    const fake = cloudWith(OPEN).on(
+      "GET /v1/organizations/org_1/telemetry/export",
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("line 1\n"));
+            },
+            cancel() {
+              cancelled();
+            },
+          }),
+          { headers: { "content-disposition": 'attachment; filename="bridge-telemetry-events-a-b.jsonl"' } },
+        ),
+    );
+    Object.assign(window, {
+      showSaveFilePicker: vi.fn(() =>
+        Promise.resolve({
+          name: "mine.jsonl",
+          createWritable: () => Promise.reject(new Error("disk full")),
+        }),
+      ),
+    });
+    try {
+      const host = await show(fake);
+      await click(byText("Export"));
+      expect(cancelled).toHaveBeenCalledTimes(1);
+      expect(host.querySelector('[role="alert"]')).not.toBeNull();
+    } finally {
+      Reflect.deleteProperty(window, "showSaveFilePicker");
+    }
+  });
+
   it("says when a range holds too much to export", async () => {
     expect(exportTooLarge(new ApiError(400, "bad_request", "query.from: this range holds more than 200000 events; export a shorter one"))).toBe(
-      "This range holds more than 200,000 events. Choose fewer days, fewer kinds or no text.",
+      "This range holds more than 200,000 events. Choose fewer days or turn off text.",
     );
     expect(exportTooLarge(new ApiError(400, "bad_request", "query.from: this range holds more than 400000 rows; export a shorter one"))).toBe(
       "This range holds more than 400,000 rows. Choose fewer days.",
@@ -426,7 +461,7 @@ describe("agent data", () => {
     );
     const host = await show(fake);
     await click(byText("Export"));
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe("This range holds more than 200,000 events. Choose fewer days, fewer kinds or no text.");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("This range holds more than 200,000 events. Choose fewer days or turn off text.");
   });
 
   it("erases only once the organization's name is typed exactly", async () => {

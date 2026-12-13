@@ -27,7 +27,7 @@ export function exportTooLarge(failure: unknown): string | null {
   if (!(failure instanceof ApiError) || failure.status !== 400) return null;
   const found = /more than (\d+) (events|rows)/.exec(failure.detail ?? "");
   if (!found) return null;
-  return `This range holds more than ${formatCount(Number(found[1]))} ${found[2]}. Choose fewer days${found[2] === "events" ? ", fewer kinds or no text" : ""}.`;
+  return `This range holds more than ${formatCount(Number(found[1]))} ${found[2]}. Choose fewer days${found[2] === "events" ? " or turn off text" : ""}.`;
 }
 
 /** Why the range cannot be exported, or null when it can. */
@@ -72,7 +72,14 @@ export function TelemetryData({ api, org }: { api: Api; org: OrgView }) {
           throw failure;
         }
         const { body } = await api.exportTelemetryStream(org.id, query);
-        await body.pipeTo(await file.createWritable());
+        let writable: WritableStream<Uint8Array>;
+        try {
+          writable = await file.createWritable();
+        } catch (failure) {
+          await body.cancel().catch(() => undefined);
+          throw failure;
+        }
+        await body.pipeTo(writable);
         setNotice(`Exported ${file.name}. The export is in the audit log.`);
       } else {
         const { blob, filename } = await api.exportTelemetry(org.id, query);

@@ -77,13 +77,15 @@ describe("audit log", () => {
         events: [
           { ...event("aud_1", "decision.run", "owner", "own_org1"), actor_person_id: null, actor_device_id: null },
           { ...event("aud_3", "telemetry.retention_run", "owner", "own_org1"), actor_person_id: null, actor_device_id: null },
+          { ...event("aud_4", "telemetry.erased", "owner", "own_org1"), actor_person_id: null, actor_device_id: null },
           { ...event("aud_2", "directory.event"), actor_person_id: null },
         ],
         next_after: null,
       });
     const host = await render(<AuditScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
-    expect([...host.querySelectorAll("tbody tr")].map((row) => row.querySelectorAll("td")[1]?.textContent)).toEqual(["Bridge", "Bridge", "Directory"]);
+    expect([...host.querySelectorAll("tbody tr")].map((row) => row.querySelectorAll("td")[1]?.textContent)).toEqual(["Bridge", "Bridge", "Bridge", "Directory"]);
     expect(host.querySelectorAll("tbody tr")[1]?.textContent).toContain("Removed agent data past retention");
+    expect(host.querySelectorAll("tbody tr")[2]?.textContent).toContain("Erased all agent data");
   });
 
   it("shows only the latest filter's answer, and drops Load more until it arrives", async () => {

@@ -72,8 +72,10 @@ export function AuditScreen({ api, org }: ScreenProps) {
   }, [loadFirst]);
 
   const nameOf = (personId: string | null, action?: string) => {
-    // No person: the nightly plan rules, or the identity provider's directory.
-    if (!personId) return action === "decision.run" || action === "telemetry.retention_run" ? "Bridge" : "Directory";
+    // No person: the nightly plan rules, retention/erase jobs, or the identity provider's directory.
+    if (!personId) {
+      return action === "decision.run" || action === "telemetry.retention_run" || action === "telemetry.erased" ? "Bridge" : "Directory";
+    }
     const person = people.find((row) => row.person_id === personId);
     return person?.name || person?.email || personId;
   };

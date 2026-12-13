@@ -243,6 +243,20 @@ describe("person page", () => {
     expect(host.textContent).toContain("Nothing recorded for this person in this range.");
   });
 
+  it("says when seats, budgets or decisions were tombstoned with zero events or rollups", async () => {
+    const fake = cloud(personUsage({ person: BO }))
+      .on("DELETE /v1/organizations/org_1/telemetry/people/p_bo", () => ({
+        deleted: { events: 0, bodies: 0, rollup_rows: 0 },
+        tombstone: "deleted_00ff",
+        scope: "all",
+        pending: false,
+      }));
+    const host = await render(<PersonUsageScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} personId="p_bo" />);
+    await click(byText("Delete agent data"));
+    await click(inDialog("Delete agent data"));
+    expect(host.textContent).toContain("Moved their seats, budgets and plan decisions to Deleted person.");
+  });
+
   it("offers deletion to org owners only", async () => {
     for (const role of ["org_admin", "member"] as const) {
       const host = await render(<PersonUsageScreen api={apiFor(cloud())} org={{ ...ORG, role }} selfId="p_self" reload={noReload} personId="p_bo" />);
