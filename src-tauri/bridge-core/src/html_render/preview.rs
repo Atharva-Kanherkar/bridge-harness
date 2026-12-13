@@ -176,10 +176,14 @@ mod mac {
         fs::write(&page, document).map_err(|error| format!("could not write the page: {error}"))?;
         let (mut child, pipe) = browser_clone::launch(&binary, &launch_args(&profile)).map_err(|error| error.to_string())?;
         let result = drive(&pipe, &page, width, appearance);
-        // The browser runs in its own process group (pgid = its pid).
+        // The browser runs in its own process group (pgid = its pid). The
+        // group kill ends it; kill and wait then reap the child.
         browser_clone::kill_group_now(child.id());
-        let _ = child.kill();
-        let _ = child.wait();
+        let killed = child.kill();
+        let reaped = child.wait();
+        if let Err(error) = killed.and(reaped) {
+            crate::diagnostics::record(&format!("html_preview: reaping the preview browser: {error}"));
+        }
         drop(dir);
         result
     }

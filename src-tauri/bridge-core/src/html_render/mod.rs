@@ -84,7 +84,9 @@ fn token_block(css: &str, selector: &str) -> Vec<(String, String)> {
 }
 
 fn theme_map() -> Vec<(String, String)> {
-    let map: Map<String, Value> = serde_json::from_str(THEME_MAP).expect("theme-map.json is a JSON object");
+    // A map that fails to parse leaves the page on the base sheet's fallbacks;
+    // the theme tests fail first.
+    let map: Map<String, Value> = serde_json::from_str(THEME_MAP).unwrap_or_default();
     map.into_iter()
         .filter_map(|(name, source)| source.as_str().map(|source| (name, source.to_owned())))
         .collect()
@@ -140,9 +142,9 @@ pub fn theme_rule(appearance: Appearance) -> String {
 
 // ---------------------------------------------------------------- page head
 
-fn leading_doctype() -> &'static Regex {
-    static PATTERN: OnceLock<Regex> = OnceLock::new();
-    PATTERN.get_or_init(|| Regex::new(r"(?i)^\s*<!doctype[^>]*>").expect("doctype pattern"))
+fn leading_doctype() -> Option<&'static Regex> {
+    static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
+    PATTERN.get_or_init(|| Regex::new(r"(?i)^\s*<!doctype[^>]*>").ok()).as_ref()
 }
 
 /// The head every page gets, ahead of all model markup: charset, the CSP, the
@@ -162,7 +164,7 @@ pub fn page_head(theme_rule: &str) -> String {
 /// model's markup.
 pub fn page_document(html: &str, appearance: Appearance) -> String {
     let head = page_head(&theme_rule(appearance));
-    match leading_doctype().find(html) {
+    match leading_doctype().and_then(|pattern| pattern.find(html)) {
         Some(doctype) => format!("{}{head}{}", doctype.as_str().trim_start(), &html[doctype.end()..]),
         None => format!("<!doctype html>{head}{html}"),
     }
@@ -352,10 +354,10 @@ fn tag_named(lower: &str, at: usize, name: &str) -> bool {
 /// Style blocks and style attributes a script spells out, scanned as CSS. A
 /// script's other strings are not CSS, and an inlined library must not fail.
 fn script_viewport_height(script: &str) -> Option<String> {
-    static PATTERN: OnceLock<Regex> = OnceLock::new();
-    let pattern = PATTERN.get_or_init(|| {
-        Regex::new(r#"(?is)<style[^>]*>(.*?)(?:</style|$)|\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')"#).expect("script style pattern")
-    });
+    static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
+    let pattern = PATTERN
+        .get_or_init(|| Regex::new(r#"(?is)<style[^>]*>(.*?)(?:</style|$)|\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')"#).ok())
+        .as_ref()?;
     pattern.captures_iter(script).find_map(|captures| {
         (1..=3).filter_map(|group| captures.get(group)).find_map(|css| css_viewport_height(css.as_str()))
     })
@@ -401,16 +403,21 @@ pub fn viewport_height_unit(html: &str) -> Option<String> {
 /// Absolute local image paths the page names. A sandboxed frame cannot read
 /// files, so these would draw as broken images.
 pub fn local_image_paths(html: &str) -> Vec<String> {
-    static PATTERN: OnceLock<Regex> = OnceLock::new();
-    let pattern = PATTERN.get_or_init(|| {
-        Regex::new(
-            r#"(?i)(?:\b(?:src|href|poster)\s*=\s*["']?|\burl\(\s*["']?)((?:file://)?/[^/"'\s>)][^"'\s>)]*\.(?:png|jpe?g|gif|webp|avif|svg|bmp|ico))\b"#,
-        )
-        .expect("local image pattern")
-    });
+    static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
+    let Some(pattern) = PATTERN
+        .get_or_init(|| {
+            Regex::new(
+                r#"(?i)(?:\b(?:src|href|poster)\s*=\s*["']?|\burl\(\s*["']?)((?:file://)?/[^/"'\s>)][^"'\s>)]*\.(?:png|jpe?g|gif|webp|avif|svg|bmp|ico))\b"#,
+            )
+            .ok()
+        })
+        .as_ref()
+    else {
+        return Vec::new();
+    };
     let mut paths: Vec<String> = Vec::new();
-    for captures in pattern.captures_iter(html) {
-        let path = captures[1].to_owned();
+    for path in pattern.captures_iter(html).filter_map(|captures| captures.get(1)) {
+        let path = path.as_str().to_owned();
         if !paths.contains(&path) {
             paths.push(path);
         }
