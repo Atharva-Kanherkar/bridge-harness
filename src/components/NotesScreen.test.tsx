@@ -7,6 +7,7 @@ import { mockCreateDatabase, mockCreatePage, mockDeleteNote, mockListNotes, mock
 import type { AdapterDescriptor, Session, Workspace } from "../types";
 import type { Editor } from "@tiptap/core";
 import { NotesScreen, type NotesScreenProps } from "./NotesScreen";
+import { mockPublishArtifact, mockRevokeShared, resetArtifactsMock } from "../artifactsMock";
 import { chooseOption } from "@/testing/select";
 
 let host: HTMLDivElement;
@@ -330,6 +331,146 @@ describe("loading and failure", () => {
     await act(async () => { root.render(<NotesScreen {...props({ openRequest: request, onOpenRequestHandled })} />); });
     await settle();
     expect(onOpenRequestHandled).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("shared pages", () => {
+  it("opens a shared link in the reader, and my own published page as the page", async () => {
+    resetArtifactsMock();
+    const onArtifactOpenRequestHandled = vi.fn();
+    await render({ artifactOpenRequest: { url: "bridge://a/art_mockshared00000000000001", nonce: 1 }, onArtifactOpenRequestHandled });
+    expect(onArtifactOpenRequestHandled).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("main article h1")?.textContent).toBe("Q4 roadmap");
+    expect(host.querySelector("main")?.textContent).toContain("Read only");
+
+    const page = mockCreatePage({ title: "Launch plan", content: "Ship it." });
+    const published = mockPublishArtifact({ pageId: page.id }, "Ship it.", "Launch plan");
+    await act(async () => { root.render(<NotesScreen {...props({ artifactOpenRequest: { url: published.artifact.links.appUrl, nonce: 2 } })} />); });
+    await settle(30);
+    expect(host.querySelector("main")?.textContent).not.toContain("Read only");
+    expect(host.querySelector("main article")?.getAttribute("aria-label")).toBe("Launch plan");
+    // The page of mine that is published carries the Shared badge in the list.
+    await click(button("Refresh shared pages"));
+    const row = [...host.querySelectorAll('ul[aria-label="Notes"] li')].find(item => item.textContent?.includes("Launch plan"));
+    expect(row?.textContent).toContain("Shared");
+  });
+
+  it("says Access removed for a link to a page no longer shared with me", async () => {
+    resetArtifactsMock();
+    mockRevokeShared("art_mockshared00000000000002");
+    const given = await render({ artifactOpenRequest: { url: "bridge://a/art_mockshared00000000000002", nonce: 1 } });
+    await settle();
+    expect(host.querySelector('main [role="alert"] h2')?.textContent).toBe("Access removed");
+    expect(given.onError).not.toHaveBeenCalled();
+  });
+
+  it("opens a page from the Shared section and duplicates it into my notes", async () => {
+    resetArtifactsMock();
+    await render();
+    const shared = [...host.querySelectorAll('section[aria-label="Shared pages"] ul[aria-label="Shared with me"] button')];
+    expect(shared.map(node => node.textContent)).toEqual([expect.stringContaining("Q4 roadmap"), expect.stringContaining("Onboarding notes")]);
+    await click(shared[1]);
+    expect(host.querySelector("main article h1")?.textContent).toBe("Onboarding notes");
+    await click(button("Duplicate to my space"));
+    await settle(30);
+    expect(host.querySelector("main")?.textContent).not.toContain("Read only");
+    expect(mockListNotes().notes.some(note => note.title === "Onboarding notes")).toBe(true);
+  });
+
+  it("revalidates an open shared page when the sidebar refreshes after remote revocation", async () => {
+    resetArtifactsMock();
+    const roadmap = "art_mockshared00000000000001";
+    await render({ artifactOpenRequest: { url: `bridge://a/${roadmap}`, nonce: 1 } });
+    expect(host.querySelector("main article h1")?.textContent).toBe("Q4 roadmap");
+
+    mockRevokeShared(roadmap);
+    await click(button("Refresh shared pages"));
+    expect(host.querySelector('main [role="alert"] h2')?.textContent).toBe("Access removed");
+    expect(host.querySelector('section[aria-label="Shared pages"]')?.textContent).not.toContain("Q4 roadmap");
+  });
+
+  it("reloads the same artifact when reopened after a republish or revocation", async () => {
+    resetArtifactsMock();
+    const roadmap = "art_mockshared00000000000001";
+    const original = await bridgeApi.readArtifact(roadmap);
+    let version = 1;
+    const readSpy = vi.spyOn(bridgeApi, "readArtifact").mockImplementation(async id => {
+      if (id !== roadmap) return original;
+      if (version === 0) throw new Error("This shared page does not exist, or you can no longer open it.");
+      return { ...original, version: `v${version}`, markdown: `Version ${version} body.` };
+    });
+
+    await render({ artifactOpenRequest: { url: `bridge://a/${roadmap}`, nonce: 1 } });
+    expect(host.querySelector("main article")?.textContent).toContain("Version 1 body.");
+    expect(readSpy).toHaveBeenCalledTimes(1);
+
+    version = 2;
+    await act(async () => { root.render(<NotesScreen {...props({ artifactOpenRequest: { url: `bridge://a/${roadmap}`, nonce: 2 } })} />); });
+    await settle(30);
+    expect(host.querySelector("main article")?.textContent).toContain("Version 2 body.");
+    expect(readSpy).toHaveBeenCalledTimes(2);
+
+    version = 0;
+    mockRevokeShared(roadmap);
+    await act(async () => { root.render(<NotesScreen {...props({ artifactOpenRequest: { url: `bridge://a/${roadmap}`, nonce: 3 } })} />); });
+    await settle(30);
+    expect(host.querySelector('main [role="alert"] h2')?.textContent).toBe("Access removed");
+    expect(host.querySelector("main article")).toBeNull();
+  });
+
+  it("discards stale artifact resolutions when another artifact or a local note is chosen first", async () => {
+    resetArtifactsMock();
+    const first = "art_mockshared00000000000001";
+    const second = "art_mockshared00000000000002";
+    const firstResult = await bridgeApi.openArtifactLink(`bridge://a/${first}`);
+    const secondResult = await bridgeApi.openArtifactLink(`bridge://a/${second}`);
+    const pending = new Map<string, (value: typeof firstResult) => void>();
+    vi.spyOn(bridgeApi, "openArtifactLink").mockImplementation(url => new Promise(resolve => { pending.set(url, resolve); }));
+
+    await render();
+    // Click A, then click B; B resolves first and A arrives late.
+    const sharedButtons = [...host.querySelectorAll<HTMLButtonElement>('section[aria-label="Shared pages"] ul[aria-label="Shared with me"] button')];
+    await act(async () => { sharedButtons[0].click(); });
+    await act(async () => { sharedButtons[1].click(); });
+    await act(async () => { pending.get(`bridge://a/${second}`)!(secondResult); });
+    await settle(30);
+    expect(host.querySelector("main article h1")?.textContent).toBe("Onboarding notes");
+
+    await act(async () => { pending.get(`bridge://a/${first}`)!(firstResult); });
+    await settle(30);
+    expect(host.querySelector("main article h1")?.textContent).toBe("Onboarding notes");
+
+    // Start resolving A again, then select a local note before A answers.
+    pending.clear();
+    await act(async () => { sharedButtons[0].click(); });
+    await openNote(ONBOARDING);
+    expect(host.querySelector("main")?.textContent).not.toContain("Read only");
+    expect(host.querySelector("main article")?.getAttribute("aria-label")).toContain(ONBOARDING);
+
+    await act(async () => { pending.get(`bridge://a/${first}`)!(firstResult); });
+    await settle(30);
+    expect(host.querySelector("main")?.textContent).not.toContain("Read only");
+    expect(host.querySelector("main article")?.getAttribute("aria-label")).toContain(ONBOARDING);
+  });
+
+  it("navigates to a child shared page when clicking a published <page> link inside the reader", async () => {
+    resetArtifactsMock();
+    const parent = "art_mockshared00000000000001";
+    const child = "art_mockshared00000000000002";
+    const original = await bridgeApi.readArtifact(parent);
+    const readOrig = bridgeApi.readArtifact.bind(bridgeApi);
+    vi.spyOn(bridgeApi, "readArtifact").mockImplementation(async id => (
+      id === parent
+        ? { ...original, markdown: `See also:\n\n<page url="bridge://a/${child}">Onboarding notes</page>` }
+        : readOrig(id)
+    ));
+    await render({ artifactOpenRequest: { url: `bridge://a/${parent}`, nonce: 1 } });
+    expect(host.querySelector("main article h1")?.textContent).toBe("Q4 roadmap");
+    const childLink = host.querySelector<HTMLAnchorElement>(`main a[href="bridge://a/${child}"]`);
+    expect(childLink?.textContent).toBe("Onboarding notes");
+    await act(async () => { childLink!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); });
+    await settle(30);
+    expect(host.querySelector("main article h1")?.textContent).toBe("Onboarding notes");
   });
 });
 

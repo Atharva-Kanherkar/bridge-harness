@@ -2174,12 +2174,26 @@ async fn decide_artifact_access_request(artifact_id: String, request_id: String,
 
 #[tauri::command]
 async fn open_artifact_link(url: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::OpenArtifactLinkResult, bridge_core::artifacts::ArtifactError> {
-    api::open_artifact_link(core.inner(), &bridge_protocol::messages::OpenArtifactLinkParams { url })
+    let core = core.inner().clone();
+    artifact_blocking(move || api::open_artifact_link(&core, &bridge_protocol::messages::OpenArtifactLinkParams { url })).await
 }
 
 #[tauri::command]
 async fn duplicate_artifact(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DuplicateArtifactResult, bridge_core::artifacts::ArtifactError> {
-    api::duplicate_artifact(core.inner(), &bridge_protocol::messages::DuplicateArtifactParams { artifact_id })
+    let core = core.inner().clone();
+    artifact_blocking(move || api::duplicate_artifact(&core, &bridge_protocol::messages::DuplicateArtifactParams { artifact_id })).await
+}
+
+#[tauri::command]
+async fn read_artifact(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactReading, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::read_artifact(&core, &bridge_protocol::messages::ReadArtifactParams { artifact_id })).await
+}
+
+#[tauri::command]
+async fn read_artifact_image(artifact_id: String, sha256: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactImage, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::read_artifact_image(&core, &bridge_protocol::messages::ReadArtifactImageParams { artifact_id, sha256 })).await
 }
 
 #[tauri::command]
@@ -5284,6 +5298,8 @@ pub fn run() -> i32 {
             decide_artifact_access_request,
             open_artifact_link,
             duplicate_artifact,
+            read_artifact,
+            read_artifact_image,
             create_database,
             update_schema,
             save_view,

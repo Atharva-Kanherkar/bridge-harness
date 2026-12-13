@@ -36,10 +36,11 @@ pub use builtin::{builtin, builtins, BadgeSource, BuiltinApp};
 
 /// `bridge` server tools that belong to Bridge itself, not to an app. They
 /// cannot be turned off. `(name, asks_first)`.
-pub const CORE_TOOLS: [(&str, bool); 9] = [
+pub const CORE_TOOLS: [(&str, bool); 10] = [
     ("apps_draft", false),
     ("apps_open", false),
-    ("visualize", false),
+    ("html_preview", false),
+    ("html_render", false),
     ("settings_read", false),
     ("settings_change", false),
     ("notify_user", true),

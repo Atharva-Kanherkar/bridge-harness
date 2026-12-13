@@ -89,6 +89,47 @@ impl NotesService {
         Ok(NoteAsset { path, mime: mime.to_owned(), size })
     }
 
+    /// Store `bytes` in this space and answer the page path naming them:
+    /// the first 16 hex of their SHA-256, or the next 16 (up to the fourth)
+    /// when other bytes already have that name here. Bytes already stored
+    /// keep the name they have.
+    pub(crate) fn store_asset(&self, mime: &str, bytes: &[u8]) -> Result<String, BridgeError> {
+        let ext = TYPES.iter().find(|(known, _)| *known == mime).map(|(_, ext)| *ext).ok_or_else(|| invalid(format!("{mime} is not an image Bridge stores (PNG, JPEG, GIF, WebP or SVG)")))?;
+        if bytes.is_empty() || bytes.len() > MAX_BYTES {
+            return Err(invalid("an image must hold between 1 byte and 20 MB"));
+        }
+        let sha256 = format!("{:x}", Sha256::digest(bytes));
+        let space = self.space().to_owned();
+        let path = self.with_db(|db| {
+            let named: Option<(String, String)> =
+                db.query_row("SELECT hash, ext FROM assets WHERE space_id=?1 AND sha256=?2", params![space, sha256], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+            if let Some((hash, ext)) = named {
+                return Ok(Some(format!("{DIR}/{hash}.{ext}")));
+            }
+            for start in (0..64).step_by(16) {
+                let hash = &sha256[start..start + 16];
+                let held: Option<(Option<String>, Vec<u8>, String)> =
+                    db.query_row("SELECT sha256, bytes, ext FROM assets WHERE space_id=?1 AND hash=?2", params![space, hash], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
+                match held {
+                    None => {
+                        db.execute(
+                            "INSERT INTO assets(space_id, hash, mime, ext, size, bytes, created_at, sha256) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                            params![space, hash, mime, ext, bytes.len() as i64, bytes, Utc::now().to_rfc3339(), sha256],
+                        )?;
+                        return Ok(Some(format!("{DIR}/{hash}.{ext}")));
+                    }
+                    // An older row with no SHA-256 recorded: the same bytes are the same image.
+                    Some((None, stored, ext)) if stored == bytes => return Ok(Some(format!("{DIR}/{hash}.{ext}"))),
+                    Some(_) => {}
+                }
+            }
+            Ok(None)
+        })?;
+        let path = path.ok_or_else(|| invalid("this image's name is taken by other images in this space"))?;
+        write_file(&self.root(), &path, bytes);
+        Ok(path)
+    }
+
     pub fn read_asset(&self, path: &str) -> Result<NoteAssetData, BridgeError> {
         let (mime, bytes) = self.asset_bytes(path)?.ok_or_else(|| invalid(format!("no asset at {path}")))?;
         Ok(NoteAssetData { path: path.to_owned(), mime, data: base64::engine::general_purpose::STANDARD.encode(bytes) })

@@ -2137,6 +2137,20 @@
       "resultSchema": "duplicate-artifact-result.json"
     },
     {
+      "command": "read_artifact",
+      "domain": "artifacts",
+      "method": "artifacts/read_artifact",
+      "paramsSchema": "read-artifact-params.json",
+      "resultSchema": "artifact-reading.json"
+    },
+    {
+      "command": "read_artifact_image",
+      "domain": "artifacts",
+      "method": "artifacts/read_artifact_image",
+      "paramsSchema": "read-artifact-image-params.json",
+      "resultSchema": "artifact-image.json"
+    },
+    {
       "command": "summary",
       "domain": "usage",
       "method": "usage/summary",
@@ -3420,7 +3434,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 102
+    "minor": 103
   },
   "reserved": {
     "cancel": "$/cancel",

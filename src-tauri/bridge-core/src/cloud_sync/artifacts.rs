@@ -32,11 +32,11 @@ const SIGN_IN: &str = "Sign in to Bridge to publish and share pages.";
 const NO_IMAGES: &str = "This Bridge Cloud cannot store images yet, so a page with images cannot be published.";
 const IN_USE: &str = "The version the link shows, or a pinned one, cannot be deleted. Publish or restore another version first.";
 
-fn invalid(message: impl Into<String>) -> ArtifactError {
+pub(super) fn invalid(message: impl Into<String>) -> ArtifactError {
     ArtifactError::Runtime(BridgeError::Invalid(message.into()))
 }
 
-fn call_error(error: CallError) -> ArtifactError {
+pub(super) fn call_error(error: CallError) -> ArtifactError {
     match PassError::from(error) {
         PassError::PersonChanged => invalid("Someone else signed in to Bridge, so nothing was changed."),
         other => invalid(other.message()),
@@ -92,7 +92,7 @@ pub(crate) fn camel_keys(value: Value) -> Value {
     }
 }
 
-fn parse<T: serde::de::DeserializeOwned>(value: Option<&Value>) -> Result<T> {
+pub(super) fn parse<T: serde::de::DeserializeOwned>(value: Option<&Value>) -> Result<T> {
     let value = value.cloned().ok_or_else(|| call_error(CallError::Malformed))?;
     serde_json::from_value(camel_keys(value)).map_err(|_| call_error(CallError::Malformed))
 }
@@ -110,12 +110,12 @@ pub(crate) fn header_value(text: &str) -> String {
     out.replace(' ', "%20")
 }
 
-struct Cloud<'a> {
-    session: Session<'a>,
+pub(super) struct Cloud<'a> {
+    pub(super) session: Session<'a>,
 }
 
 impl Cloud<'_> {
-    fn json(&mut self, method: Method, path: &str, body: Option<Value>) -> Result<std::result::Result<Value, Refusal>> {
+    pub(super) fn json(&mut self, method: Method, path: &str, body: Option<Value>) -> Result<std::result::Result<Value, Refusal>> {
         let answer = self.send(&method, path, body.as_ref())?;
         // A Mac that never synced opens shared pages too: register it as the
         // person's device once, then ask again.
@@ -149,12 +149,12 @@ fn segment(id: &str) -> Result<&str> {
     }
 }
 
-fn open(core: &Arc<BridgeCore>) -> Result<(Config, AccountAuth)> {
+pub(super) fn open(core: &Arc<BridgeCore>) -> Result<(Config, AccountAuth)> {
     let config = Config::resolve().ok_or_else(|| invalid(NOT_SET_UP))?;
     Ok((config, AccountAuth(core.clone())))
 }
 
-fn session<'a>(core: &'a BridgeCore, config: &Config, auth: &'a dyn super::engine::Auth) -> Result<Cloud<'a>> {
+pub(super) fn session<'a>(core: &'a BridgeCore, config: &Config, auth: &'a dyn super::engine::Auth) -> Result<Cloud<'a>> {
     match Session::open(core, config, auth) {
         Ok(session) => Ok(Cloud { session }),
         Err(PassError::PersonChanged) => Err(invalid(SIGN_IN)),
@@ -307,7 +307,7 @@ pub(crate) fn get_with(core: &BridgeCore, config: &Config, auth: &dyn super::eng
 /// shared and what was shared with them come with sharing (A3).
 pub fn list(core: &Arc<BridgeCore>, params: &wire::ListArtifactsParams) -> Result<wire::ArtifactList> {
     if params.filter != wire::ArtifactListFilter::Page {
-        return crate::artifacts::not_available(bridge_protocol::MethodName::ListArtifacts);
+        return super::shared::list(core, params);
     }
     let page_id = segment(params.page_id.as_deref().ok_or_else(|| invalid("A page list needs a pageId."))?)?;
     // A page that never reached the cloud has no artifact: no request.

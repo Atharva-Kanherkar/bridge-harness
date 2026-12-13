@@ -488,18 +488,25 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `sessions/arrange_chats` (pinned chats and the manual order) and the
 /// `sessions/chat_layout_changed` hint. Additive: a 1.100 client still pairs
 /// and never calls them; a 1.100 daemon refuses a 1.101 client.
-/// **1.102 writes org insights**: `usage/run_org_insight`,
+/// **1.102 reads artifacts in Bridge**: `artifacts/read_artifact` and
+/// `artifacts/read_artifact_image`, and `pagesOrigin` on `AccountStatus`.
+/// Additive: a 1.101 client still pairs and never calls them; a 1.101 daemon
+/// refuses a 1.102 client.
+/// **1.103 writes org insights**: `usage/run_org_insight`,
 /// `usage/list_org_insights`, and an optional `action` on a workflow step
-/// (`orgInsight`, the weekly org digest). Additive: a 1.101 client still
-/// pairs, never calls them and never sends an action; a 1.101 daemon refuses
-/// a 1.102 client.
+/// (`orgInsight`, the weekly org digest). Additive: a 1.102 client still
+/// pairs, never calls them and never sends an action; a 1.102 daemon refuses
+/// a 1.103 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: ORG_INSIGHTS_MINOR,
 };
 
 /// The first minor with the org insight methods.
-pub const ORG_INSIGHTS_MINOR: u32 = 102;
+pub const ORG_INSIGHTS_MINOR: u32 = 103;
+
+/// The first minor where Notes reads shared pages it does not hold.
+pub const ARTIFACT_READING_MINOR: u32 = 102;
 
 /// The first minor with the chat layout methods.
 pub const CHAT_LAYOUT_MINOR: u32 = 101;
@@ -1739,13 +1746,25 @@ mod tests {
     }
 
     #[test]
-    fn org_insights_are_additive_over_1_101() {
+    fn artifact_reading_is_additive_over_1_101() {
         let before = ProtocolVersion { major: 1, minor: CHAT_LAYOUT_MINOR };
+        let reading = ProtocolVersion { major: 1, minor: ARTIFACT_READING_MINOR };
+        assert_eq!(ARTIFACT_READING_MINOR, CHAT_LAYOUT_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(reading));
+        assert!(reading.accepts(before), "a 1.101 client never calls artifacts/read_artifact");
+        assert!(!before.accepts(reading), "a 1.102 client reads artifacts/read_artifact");
+        assert!(MethodName::parse("artifacts/read_artifact").is_some());
+        assert!(MethodName::parse("artifacts/read_artifact_image").is_some());
+    }
+
+    #[test]
+    fn org_insights_are_additive_over_1_102() {
+        let before = ProtocolVersion { major: 1, minor: ARTIFACT_READING_MINOR };
         let insights = ProtocolVersion { major: 1, minor: ORG_INSIGHTS_MINOR };
-        assert_eq!(ORG_INSIGHTS_MINOR, CHAT_LAYOUT_MINOR + 1);
+        assert_eq!(ORG_INSIGHTS_MINOR, ARTIFACT_READING_MINOR + 1);
         assert_eq!(PROTOCOL_VERSION, insights);
-        assert!(insights.accepts(before), "a 1.101 client never calls the org insight methods");
-        assert!(!before.accepts(insights), "a 1.102 client calls usage/run_org_insight");
+        assert!(insights.accepts(before), "a 1.102 client never calls the org insight methods");
+        assert!(!before.accepts(insights), "a 1.103 client calls usage/run_org_insight");
         assert!(MethodName::parse("usage/run_org_insight").is_some());
         assert!(MethodName::parse("usage/list_org_insights").is_some());
     }

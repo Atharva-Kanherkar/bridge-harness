@@ -31,6 +31,9 @@ import { viewInputOf } from "./notes/database/formatValue";
 import { useViewOverride } from "./notes/database/useViewOverride";
 import { ViewToolbar } from "./notes/database/ViewToolbar";
 import { chatName } from "./sidebarChats";
+import { isAccessRemoved, SharedBadge, SharedPagesContext, SharedReader, SharedSection } from "./notes/SharedPages";
+import { parseArtifactLink } from "../artifactLinks";
+import type { Artifact } from "../types";
 import { NotePageView } from "./notes/NotePageView";
 import { NoteListSkeleton, NotePageSkeleton, NoteTabsSkeleton, readListOpen, writeListOpen } from "./notes/NotesSkeleton";
 import type { StartChoice } from "./notes/NotePickers";
@@ -74,6 +77,9 @@ export interface NotesScreenProps {
   openRequest?: { id: string; nonce: number };
   /** The open request was acted on: drop it, so a later visit does not replay it. */
   onOpenRequestHandled?: () => void;
+  /** A new nonce opens that shared page link (`bridge://a/` or the pages host). */
+  artifactOpenRequest?: { url: string; nonce: number };
+  onArtifactOpenRequestHandled?: () => void;
   /** Start a Bridge chat with `message` as its first turn; resolves to its id. */
   onStartChat: (request: NoteChatRequest) => Promise<string | undefined>;
   onOpenChat: (sessionId: string) => void;
@@ -92,7 +98,7 @@ const allTab = (notes: Note[]) => notes.filter(note => note.state !== "archived"
 /** The harness that wrote a page, when an agent did. */
 const agentHarness = (note: Note) => /^agent:([^:]+):/.exec(note.lastActor)?.[1] ?? /^agent:([^:]+):/.exec(note.createdBy)?.[1];
 
-export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, captureRequest, listToggleRequest, openRequest, onOpenRequestHandled, onStartChat, onOpenChat, onAddToTrail, onError, copilot, pollMs = JOB_POLL_MS }: NotesScreenProps) {
+export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, captureRequest, listToggleRequest, openRequest, onOpenRequestHandled, artifactOpenRequest, onArtifactOpenRequestHandled, onStartChat, onOpenChat, onAddToTrail, onError, copilot, pollMs = JOB_POLL_MS }: NotesScreenProps) {
   const [list, setList] = useState<NotesList | null>(null);
   // Every note, search or not: links, moves and breadcrumbs resolve against
   // all pages, never just the ones a search shows.
@@ -111,6 +117,12 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
   const viewDirty = activeView ? override.dirty(activeView) : false;
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // A shared page this Mac does not have, open in the reader instead of a page.
+  const [reading, setReading] = useState<{ artifactId: string; publicLink: boolean; webUrl?: string; nonce: number } | null>(null);
+  const [sharedPageIds, setSharedPageIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [sharedRefreshTick, setSharedRefreshTick] = useState(0);
+  const readingNonce = useRef(0);
+  const navigation = useRef(0);
   const [page, setPage] = useState<NotePage | null>(null);
   // Why the selected page did not open. Shown in its place, so a failed read
   // never leaves the pane waiting on nothing.
@@ -151,8 +163,10 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
   // The ref moves with the click, not the next render: a read that resolves
   // first must still know which page it is for.
   const select = useCallback((id: string | null) => {
+    navigation.current += 1;
     selected.current = id;
     setSelectedId(id);
+    setReading(null);
     setOpenFailure(null);
     if (!id) setPage(null);
   }, []);
@@ -253,10 +267,15 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
     try {
       showPage(await bridgeApi.readNotePage(id), ticket);
     } catch {
-      // Deleted elsewhere: close it.
-      if (selected.current === id && ticket === pageRequest.current) select(null);
+      // Deleted elsewhere: close it without superseding an in-flight navigation.
+      if (selected.current === id && ticket === pageRequest.current) {
+        selected.current = null;
+        setSelectedId(null);
+        setOpenFailure(null);
+        setPage(null);
+      }
     }
-  }, [select, showPage]);
+  }, [showPage]);
   const refreshAll = useCallback(async () => { await Promise.all([refreshList(), refreshPage()]); }, [refreshList, refreshPage]);
 
   useEffect(() => {
@@ -307,6 +326,36 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
     void open(openRequest.id);
     onOpenRequestHandled?.();
   }, [openRequest]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A shared page opens as the page itself when this Mac has it, and in the
+  // reader otherwise. One the owner stopped sharing opens the reader too,
+  // which says so.
+  const openArtifactUrl = useCallback(async (url: string) => {
+    const nav = ++navigation.current;
+    const link = parseArtifactLink(url);
+    const webUrl = /^https:/i.test(url) ? url : undefined;
+    const read = (artifactId: string) => {
+      select(null);
+      setReading({ artifactId, publicLink: link?.kind === "public", webUrl, nonce: ++readingNonce.current });
+    };
+    try {
+      const opened = await bridgeApi.openArtifactLink(url);
+      if (nav !== navigation.current) return;
+      if (opened.localPageId) void open(opened.localPageId);
+      else read(opened.artifact.id);
+    } catch (error) {
+      if (nav !== navigation.current) return;
+      const detail = errorMessage(error);
+      if (link?.kind === "artifact" && isAccessRemoved(detail)) read(link.id);
+      else onError(friendlyError(detail, "Bridge couldn't open this shared page."));
+    }
+  }, [open, select, onError]);
+  const openArtifact = useCallback((artifact: Artifact) => void openArtifactUrl(artifact.links.appUrl), [openArtifactUrl]);
+  useEffect(() => {
+    if (!artifactOpenRequest) return;
+    void openArtifactUrl(artifactOpenRequest.url);
+    onArtifactOpenRequestHandled?.();
+  }, [artifactOpenRequest]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const send = async (key: string, body: string) => {
     try {
@@ -494,8 +543,9 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
     } catch (error) { fail(error, "Couldn't reset the tabs."); }
   };
 
-  return <div className="flex h-full min-h-0 bg-background">
-    <aside aria-label="Notes list" className={clsx("min-h-0 w-full shrink-0 flex-col border-r border-border md:w-[18.5rem]", selectedId ? "hidden" : "flex", listOpen ? "md:flex" : "md:hidden")}>
+  const showing = selectedId ?? reading?.artifactId ?? null;
+  return <SharedPagesContext.Provider value={sharedPageIds}><div className="flex h-full min-h-0 bg-background">
+    <aside aria-label="Notes list" className={clsx("min-h-0 w-full shrink-0 flex-col border-r border-border md:w-[18.5rem]", showing ? "hidden" : "flex", listOpen ? "md:flex" : "md:hidden")}>
       <div className="flex h-12 shrink-0 items-center gap-1 pl-4 pr-2">
         <h2 className="m-0 flex-1 text-ui font-semibold text-foreground">Notes</h2>
         <Button variant="quiet" size="icon-xs" aria-label="Hide the notes list" tooltip={`Hide the notes list (${chordLabel("toggle-notes-list")})`} onClick={toggleList} className="hidden md:inline-flex"><PanelLeft size={15} aria-hidden="true" /></Button>
@@ -562,11 +612,25 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
           {query ? "No notes match." : (kind && EMPTY[kind]) ?? "Nothing matches this view."}
         </li>}
       </ul>
+      <SharedSection activeArtifactId={reading?.artifactId ?? null} onOpen={openArtifact} onMine={setSharedPageIds} onRefreshed={() => setSharedRefreshTick(value => value + 1)} />
       <NotesFooter root={list?.root} onNewPage={() => void createPage()} onNewDatabase={() => void createDatabase()} onResetTabs={system ? () => void resetTabs() : undefined} onError={fail} />
     </aside>
 
-    <main className={clsx("min-h-0 min-w-0 flex-1 overflow-y-auto", selectedId ? "block" : "hidden md:block")}>
-      {page ? <NotePageView
+    <main className={clsx("min-h-0 min-w-0 flex-1 overflow-y-auto", showing ? "block" : "hidden md:block")}>
+      {reading ? <div className="flex h-full flex-col">
+        <PaneHeader crumb="Shared page" chatOpen={chatOpen} onShowList={listOpen ? undefined : toggleList} onBack={() => select(null)} />
+        <SharedReader
+          key={`${reading.artifactId}:${reading.nonce}`}
+          artifactId={reading.artifactId}
+          publicLink={reading.publicLink}
+          webUrl={reading.webUrl}
+          revalidateToken={sharedRefreshTick}
+          onOpenArtifact={url => void openArtifactUrl(url)}
+          onDuplicated={pageId => { void open(pageId); void refreshList(); }}
+          onBack={() => select(null)}
+          onError={onError}
+        />
+      </div> : page ? <NotePageView
         key={page.note.id}
         page={page}
         jobs={list?.jobs.filter(job => job.pageId === page.note.id) ?? []}
@@ -613,7 +677,7 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
     </main>
 
     {copilot && chatOpen && <aside aria-label="Notes agent panel" className="hidden min-h-0 w-[24rem] shrink-0 flex-col border-l border-border lg:flex">{copilot.render(page, toggleChat)}</aside>}
-  </div>;
+  </div></SharedPagesContext.Provider>;
 }
 
 function NotesCapture({ focusRequest, onCapture }: { focusRequest?: number; onCapture: (body: string) => void }) {
@@ -667,6 +731,7 @@ function NoteRow({ note, active, parent, project, onOpen }: { note: Note; active
       {note.kind === "database" && <Table2 size={13} aria-label="Database" className="shrink-0 text-muted-foreground" />}
       <span className={clsx("min-w-0 flex-1 truncate text-ui font-medium", note.state === "done" ? "text-muted-foreground line-through" : "text-foreground")}>{title}</span>
       {harness && <Tip label={`Written by ${harness}`}><span className="shrink-0"><HarnessMark harness={harness} size={12} /></span></Tip>}
+      <SharedBadge pageId={note.id} />
       <span className="shrink-0 text-caption tabular-nums text-faint">{relativeTime(note.updatedAt)}</span>
     </span>
     {firstLine && <span className="mt-0.5 block truncate text-meta text-muted-foreground">{firstLine}</span>}

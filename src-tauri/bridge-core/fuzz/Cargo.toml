@@ -17,6 +17,7 @@
 #   cargo +nightly fuzz run everywhere_reply corpus/everywhere_reply seeds/everywhere_reply -- -max_total_time=300
 #   cargo +nightly fuzz run everywhere_policy corpus/everywhere_policy seeds/everywhere_policy -- -max_total_time=300
 #   cargo +nightly fuzz run auto_turn_outcome corpus/auto_turn_outcome seeds/auto_turn_outcome -- -max_total_time=300
+#   cargo +nightly fuzz run html_render_page corpus/html_render_page seeds/html_render_page -- -max_total_time=300
 #   cargo +nightly fuzz run org_insight_check corpus/org_insight_check seeds/org_insight_check -- -max_total_time=300
 #
 # Its own workspace so the main build never compiles libfuzzer.
@@ -186,6 +187,13 @@ bench = false
 [[bin]]
 name = "auto_turn_outcome"
 path = "fuzz_targets/auto_turn_outcome.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "html_render_page"
+path = "fuzz_targets/html_render_page.rs"
 test = false
 doc = false
 bench = false

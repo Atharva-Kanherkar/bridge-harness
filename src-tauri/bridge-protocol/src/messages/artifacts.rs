@@ -596,6 +596,55 @@ pub struct DuplicateArtifactResult {
     pub page_id: String,
 }
 
+/// Read an artifact's current version, read-only (A5). Nothing is written to
+/// `notes.db`: a grantee reads through Bridge Cloud, a public-link reader
+/// through the pages host, for a link opened this run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadArtifactParams {
+    pub artifact_id: String,
+}
+
+/// One image a version shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactReadingImage {
+    /// The full SHA-256 that `artifacts/read_artifact_image` takes.
+    pub sha256: String,
+    /// The 16 hex the Markdown names it by, as `assets/<shortHash>.<ext>`.
+    pub short_hash: String,
+    pub mime: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactReading {
+    pub artifact: Artifact,
+    /// The version read, a 64-hex hash.
+    pub version: String,
+    pub title: String,
+    /// The version's Markdown, each embedded database as a Markdown table.
+    pub markdown: String,
+    pub images: Vec<ArtifactReadingImage>,
+}
+
+/// One image of the version `artifacts/read_artifact` last read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadArtifactImageParams {
+    pub artifact_id: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactImage {
+    pub sha256: String,
+    pub mime: String,
+    /// Base64 bytes, checked against `sha256`.
+    pub data: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -603,16 +603,16 @@ pub(crate) fn prepare_command(
     // reaches them — the discovered/connected server map below is the only way
     // they ever see a connector. A non-networked read-only sandbox has no route
     // to reach any MCP server anyway, so it gets none.
-    // An interactive chat also gets Bridge's own `visualize` server. It is a
+    // An interactive chat also gets Bridge's own `bridge` server. It is a
     // local stdio process with no sign-in, so it carries none of the
     // connector handshake cost described on `sidecar_mcp_servers`.
-    let visualize = crate::mcp_apps::attaches_to(interactive, write_mode, read_only_sandbox, briefing)
+    let bridge_server = crate::mcp_apps::attaches_to(interactive, write_mode, read_only_sandbox, briefing)
         .then(|| crate::mcp_apps::ServerLaunch::for_session(bridge_session_id.filter(|_| interactive)))
         .flatten();
     let launch_mcp_servers = sidecar_mcp_servers(
         briefing_config.is_some() || (read_only_sandbox.is_some() && network_allowed),
         &sdk_configuration.mcp_servers,
-        visualize.as_ref(),
+        bridge_server.as_ref(),
     );
     let launch_configuration = crate::marketplace::ClaudeSdkConfiguration {
         plugins: launch_plugins.clone(),
@@ -1373,17 +1373,17 @@ impl AdapterRuntime for ClaudeRuntime {
 /// runs under `strictMcpConfig`, so the declared servers are the only ones it
 /// can reach at all.
 ///
-/// `visualize` is Bridge's own server, passed only for interactive chats; it
+/// `bridge_server` is Bridge's own server, passed only for interactive chats; it
 /// never joins a briefing's list.
 fn sidecar_mcp_servers(
     briefing: bool,
     discovered: &std::collections::BTreeMap<String, Value>,
-    visualize: Option<&crate::mcp_apps::ServerLaunch>,
+    bridge_server: Option<&crate::mcp_apps::ServerLaunch>,
 ) -> std::collections::BTreeMap<String, Value> {
     if briefing {
         return discovered.clone();
     }
-    visualize
+    bridge_server
         .map(|launch| {
             std::collections::BTreeMap::from([(
                 crate::mcp_apps::tool::SERVER_NAME.to_owned(),
@@ -1762,7 +1762,7 @@ mod tests {
         assert_eq!(sidecar_mcp_servers(true, &discovered, None), discovered);
     }
 
-    fn visualize_launch() -> crate::mcp_apps::ServerLaunch {
+    fn bridge_server_launch() -> crate::mcp_apps::ServerLaunch {
         crate::mcp_apps::ServerLaunch {
             command: std::path::PathBuf::from("/Applications/Bridge.app/Contents/MacOS/bridged"),
             args: vec![crate::mcp_apps::HELPER_FLAG.to_owned()],
@@ -1776,7 +1776,7 @@ mod tests {
             "claude.ai Notion".to_string(),
             json!({"type": "http", "url": "https://mcp.example/notion"}),
         )]);
-        let servers = sidecar_mcp_servers(false, &discovered, Some(&visualize_launch()));
+        let servers = sidecar_mcp_servers(false, &discovered, Some(&bridge_server_launch()));
         assert_eq!(servers.keys().collect::<Vec<_>>(), vec!["bridge"]);
         assert_eq!(servers["bridge"]["type"], "stdio");
         assert_eq!(servers["bridge"]["args"][0], crate::mcp_apps::HELPER_FLAG);
@@ -1789,7 +1789,7 @@ mod tests {
             json!({"type": "http", "url": "https://mcp.example/notion"}),
         )]);
         // A briefing's list is exactly its discovered connectors.
-        assert_eq!(sidecar_mcp_servers(true, &discovered, Some(&visualize_launch())), discovered);
+        assert_eq!(sidecar_mcp_servers(true, &discovered, Some(&bridge_server_launch())), discovered);
         // Workers never resolve a launch: the attach rule refuses them first.
         assert!(!crate::mcp_apps::attaches_to(false, Some(WriteMode::Isolated), None, None));
         assert!(!crate::mcp_apps::attaches_to(false, Some(WriteMode::Shared), None, None));

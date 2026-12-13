@@ -230,7 +230,7 @@ describe("connectors, queue and cost on the page", () => {
     const write = vi.spyOn(bridgeApi, "writeWorkflowSettings");
     await act(async () => root.render(<WorkflowsScreen projects={[]} onContinueInChat={() => {}}/>));
     await settle();
-    await act(async () => button("Settings")!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Workflow settings"]')!.click());
     change(field<HTMLInputElement>("Workflows at once"), "3");
     await act(async () => button("Save")!.click());
     await settle();

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { LockKeyhole } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Skeleton, SkeletonText } from "@/components/ui/skeleton";
 import { followsLatest, movedTo, routesFor, type Boot, type Reading, type Refusal } from "./boot";
 import { isBundle, type Bundle } from "./bundle";
 import { Page } from "./Page";
@@ -23,6 +24,25 @@ function Notice({ title, detail, children }: { title: string; detail: string; ch
       <p className="text-ui text-muted-foreground">{detail}</p>
       {children}
     </main>
+  );
+}
+
+/**
+ * The page's shape while its bundle is on the way: the title the page already
+ * knows, then prose bars and a block, in the article's own spacing so nothing
+ * jumps when the page lands. It takes over from the same shape in
+ * `index.html`, which shows before this script runs, so it appears at once
+ * rather than fading in a second time.
+ */
+function PageSkeleton({ title }: { title: string }) {
+  return (
+    <article role="status" aria-busy="true" aria-label="Opening the page" className="flex flex-col gap-4 text-message">
+      <span className="sr-only">Opening the page</span>
+      {title ? <h1 className="text-title font-semibold">{title}</h1> : <Skeleton className="h-8 w-3/5 rounded-md" />}
+      <SkeletonText lines={4} />
+      <Skeleton index={1} className="h-40 w-full rounded-lg" />
+      <SkeletonText lines={3} index={2} />
+    </article>
   );
 }
 
@@ -121,7 +141,7 @@ function Reader({ boot: opened }: { boot: Reading }) {
           </a>
         </p>
       )}
-      {bundle === null ? <p className="text-ui text-muted-foreground">Loading…</p> : <Page bundle={bundle} asset={routes.asset} />}
+      {bundle === null ? <PageSkeleton title={boot.title} /> : <Page bundle={bundle} asset={routes.asset} />}
       <footer className="mt-auto border-t border-border pt-4 text-meta text-muted-foreground">Shared from Bridge</footer>
     </div>
   );

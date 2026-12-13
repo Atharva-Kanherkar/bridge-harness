@@ -381,6 +381,8 @@ fn signing_out_removes_the_keychain_item_and_the_row_and_asks_workos_to_end_the_
     let (config, seen) = fake_workos(|seen| if seen.path.starts_with("/user_management/authenticate") { (200, session_body(REFRESH_2)) } else { (302, serde_json::Value::Null) });
     refresh_with(&core, &config);
     seen.recv_timeout(Duration::from_secs(5)).unwrap();
+    core.sync.readings.seed_for_test("user_1", "art_0123456789abcdefABCDEFgh");
+    assert!(!core.sync.readings.is_empty());
 
     let after = sign_out_with(&core, Some(config)).unwrap();
 
@@ -389,6 +391,7 @@ fn signing_out_removes_the_keychain_item_and_the_row_and_asks_workos_to_end_the_
     assert!(keychain::read().is_none());
     assert!(access_token(&core).is_none());
     assert!(stored_user(&core.db.lock().unwrap()).unwrap().is_none());
+    assert!(core.sync.readings.is_empty());
     let logout = seen.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(logout.path, "/user_management/sessions/logout?session_id=session_1");
 }
@@ -431,7 +434,7 @@ fn without_a_client_id_bridge_is_simply_signed_out() {
     let _keychain = keychain_guard();
     let (_scratch, core) = core();
     let status = status_with(&core, None).unwrap();
-    assert_eq!(status, AccountStatus { state: AccountState::SignedOut, user: None, error: None, available: false });
+    assert_eq!(status, AccountStatus { state: AccountState::SignedOut, user: None, error: None, available: false, pages_origin: status.pages_origin.clone() });
     refresh(&core);
     assert_eq!(status_with(&core, None).unwrap().state, AccountState::SignedOut);
 }

@@ -33,6 +33,7 @@ import { ComposerDrafts, EMPTY_DRAFT, mergeFailedAttachments, mergeFailedReply, 
 import { formatReplyPrompt, parseReplyPrompt, replyTargetFor, withReplyEntry, type ReplyTarget } from "./replyTo";
 import { openExternalUrl, openInSystemBrowser, setInternalLinkRouter } from "./externalLinks";
 import { parseNoteLink } from "./noteLinks";
+import { parseArtifactLink, setPagesOrigin } from "./artifactLinks";
 import { parseInsightLink } from "./insightLinks";
 import { appendAgentEventBatch } from "./agentEvents";
 import { createDisplayScheduler } from "./displayScheduler";
@@ -139,7 +140,7 @@ import { overviewUsage } from "./usageOverview";
 import { SteerComposer } from "./components/SteerComposer";
 import { ComposerPill } from "./components/ComposerPill";
 import { AutoModeToggle, AutoRunStatePill, SessionModeToggle, chatRunModeDescription, sessionModeDescription } from "./components/SessionModeToggle";
-import { IncognitoBadge, IncognitoNotice } from "./components/IncognitoChat";
+import { IncognitoBadge, IncognitoIntro, IncognitoNotice } from "./components/IncognitoChat";
 import { useActiveTurnInput } from "./activeTurnSettings";
 import { activeTurnAction, queuedFollowUps } from "./sessionInput";
 import { OrchestratorCreateDialog } from "./components/OrchestratorCreateDialog";
@@ -201,6 +202,7 @@ import { createCoalescedRefresh, startSerialPoll } from "./polling";
 import { withWorkspace } from "./workspaceStats";
 import { reviewBadge, useChatChanges } from "./chatChanges";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AppChromeContext, type AppChrome } from "@/components/ui/app-toolbar";
 import { TRANSIENT_ALERT_TTL_MS, TransientAlert } from "./components/TransientAlert";
 import { archiveProjectNotice, archiveProjectPrompt, projectFamily, unarchiveProjectNote } from "./projectArchive";
 import { Button } from "@/components/ui/button";
@@ -226,6 +228,9 @@ import { useLatest } from "./useLatest";
 const STATE_RELOAD_MAX_PAUSE_MS = 750;
 /** Views drawn by SettingsScreen, which replaces the sidebar while open. */
 const SETTINGS_VIEWS: ReadonlySet<AppView> = new Set<AppView>(["settings", "archives", "saved-setups", "briefing-settings"]);
+/** App screens that draw their own AppToolbar in place of the title bar. The
+ *  rest move over one by one (issue #1490). */
+const OWN_TOOLBAR_VIEWS: ReadonlySet<AppView> = new Set<AppView>(["workflows"]);
 /** Any full-screen view other than a chat: every app, the Work board, a
  *  personal app, and the grid of chats. Settings pages are checked first. */
 function isAppView(view: AppView, paradigm: "single" | "grid"): boolean {
@@ -349,8 +354,10 @@ function AppContent() {
   const [noteCaptureRequest, setNoteCaptureRequest] = useState(0);
   // A `bridge://p/<id>` link clicked anywhere: Notes opens on that page.
   const [noteOpenRequest, setNoteOpenRequest] = useState<{ id: string; nonce: number } | undefined>();
+  const [artifactOpenRequest, setArtifactOpenRequest] = useState<{ url: string; nonce: number } | undefined>();
   // Notes acts on a link's request once; a later visit to Notes must not replay it.
   const consumeNoteOpenRequest = useCallback(() => setNoteOpenRequest(undefined), []);
+  const consumeArtifactOpenRequest = useCallback(() => setArtifactOpenRequest(undefined), []);
   // A `bridge://insights/<org>?scope=` link clicked anywhere: Usage opens on
   // the Organization insights panel with that scope chosen. Never a run.
   const [insightRequest, setInsightRequest] = useState<import("./components/OrgInsights").InsightRequest | undefined>();
@@ -1487,6 +1494,13 @@ function AppContent() {
   }, [githubLinkChoice, openGithubPane, resolveGithubRepository]);
 
   const routeInternalLink = useCallback((url: string): boolean | Promise<boolean> => {
+    // A shared Bridge page opens in Notes: the page itself when this Mac
+    // has it, otherwise the reader.
+    if (parseArtifactLink(url)) {
+      setView("notes");
+      setArtifactOpenRequest(current => ({ url: url.trim(), nonce: (current?.nonce ?? 0) + 1 }));
+      return true;
+    }
     const insight = parseInsightLink(url);
     if (insight) {
       setView("usage");
@@ -1504,6 +1518,18 @@ function AppContent() {
     setInternalLinkRouter(routeInternalLink);
     return () => setInternalLinkRouter(undefined);
   }, [routeInternalLink]);
+
+  // Which web links are shared Bridge pages depends on this build's pages
+  // host, which the account status names. Notes reads them only for someone
+  // signed in, so signed out they stay web links: a public link still opens
+  // in the browser instead of failing in Notes.
+  useEffect(() => {
+    let live = true;
+    const read = () => { void bridgeApi.accountStatus().then(status => { if (live) setPagesOrigin(status.state === "signed_in" ? status.pagesOrigin : null); }, () => {}); };
+    read();
+    const unlisten = bridgeApi.onAccountChanged(read);
+    return () => { live = false; void unlisten.then(stop => stop()); };
+  }, []);
 
   /** Open a PR of any workspace in the GitHub pane: land in one of that
    *  workspace's chats first so the pane reads the right repo. */
@@ -1867,11 +1893,18 @@ function AppContent() {
   // carried in and no harness warmed for it.
   function openIncognitoChat() {
     if (newChatPendingRef.current) return;
+    // Pressed again on its own draft, the button goes back to an ordinary chat.
+    if (!session && newChatDraft?.incognito) { leaveIncognito(); return; }
     if (!adaptersReady) { setError("No model adapter is available. Install or sign in to Codex, Claude, or OpenCode, then retry model setup."); return; }
     setView("workspace"); setParadigm("single");
     draftSettings.reload();
     setNewChatDraft({ workspaceId: null, incognito: true, overrides: { target: { kind: "direct" } } });
     setSelectedSessionId(undefined);
+  }
+  // Back to an ordinary new chat on the person's usual project and defaults.
+  function leaveIncognito() {
+    draftSettings.reload();
+    setNewChatDraft(null);
   }
   const [autoRevisionTarget, setAutoRevisionTarget] = useState<{ sessionId: string; planId: string; revision: number } | null>(null);
   const currentSessionId = session?.id ?? null;
@@ -4258,6 +4291,13 @@ function AppContent() {
       <WindowHistoryChevrons canBack={canBack} canForward={canForward} onBack={goBack} onForward={goForward} />
     </>
   ) : undefined;
+  // An app screen that draws its own toolbar takes over the title bar's
+  // duties through this context.
+  // An app's own toolbar takes over the title bar's leading cluster, so it
+  // carries the same Home and history controls while the sidebar steps aside.
+  const appChrome: AppChrome = appView
+    ? { leading: <><WindowHomeButton onHome={goHome} /><WindowHistoryChevrons canBack={canBack} canForward={canForward} onBack={goBack} onForward={goForward} /></>, sidebarHidden: true, navOpen }
+    : { leading: sidebarNav, sidebarHidden: sidebarCollapsed, navOpen, onOpenNav: () => setNavOpen(true) };
   // Every app opens the way its old sidebar row did. Terminals and Mission
   // Control also leave the grid paradigm, as their rows always had.
   const openApp = (key: AppKey) => {
@@ -4319,6 +4359,7 @@ function AppContent() {
       onOpenApps={() => setLauncherOpen(true)}
       appsBadge={appsBadge(appBadges)}
       pinnedApps={pinEntries.map(app => ({ app, badge: isAppId(app.key) ? badgeText(appBadges[app.key]) : undefined }))}
+      appChrome={!(view === "workspace" && paradigm !== "grid")}
       activeApp={activeApp}
       onOpenApp={openApp}
       onUnpinApp={id => void setPinned(id, false).then(result => { if (!result.ok) setError(result.message); })}
@@ -4357,7 +4398,7 @@ function AppContent() {
         to Settings. */}
     <div className={settingsView || appView ? "hidden" : "contents"}>{sidebar}</div>
     <div data-look={pinsClassicLook({ view, paradigm, hasSession: !!session, settingsView, personalAppId }) ? "classic" : undefined} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-    {!isSessionChrome && !settingsView && <AppTitleBar
+    {!isSessionChrome && !settingsView && !OWN_TOOLBAR_VIEWS.has(view) && <AppTitleBar
       flush
       hideBrand
       title={chromeTitle}
@@ -4369,7 +4410,7 @@ function AppContent() {
       </> : sidebarNav}
       sidebarHidden={appView || sidebarCollapsed}
     />}
-    <main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
+    <AppChromeContext.Provider value={appChrome}><main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
       {!adaptersReady && !settingsView && <Alert variant="warning" className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl"><AlertTitle>No model adapters available</AlertTitle><AlertDescription>Bridge remains accessible, but chats and orchestrators are disabled until Codex, Claude, or OpenCode is installed and signed in.</AlertDescription></Alert>}
       <DaemonConnectionBanner className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl" />
       {!settingsView && <HealthWarnings warnings={health.warnings ?? []} className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl" />}
@@ -4415,6 +4456,8 @@ function AppContent() {
         captureRequest={noteCaptureRequest}
         openRequest={noteOpenRequest}
         onOpenRequestHandled={consumeNoteOpenRequest}
+        artifactOpenRequest={artifactOpenRequest}
+        onArtifactOpenRequestHandled={consumeArtifactOpenRequest}
         listToggleRequest={notesListToggle}
         onStartChat={startChatFromNote}
         onOpenChat={openSession}
@@ -4962,6 +5005,7 @@ function AppContent() {
         autoMode={newChatDraft?.autoMode ?? false}
         onSelectAutoMode={setDraftAutoMode}
         incognito={newChatDraft?.incognito ?? false}
+        onLeaveIncognito={leaveIncognito}
         branches={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranches : []}
         currentBranch={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranchCurrent : welcomeWorkspace?.branch ?? null}
         branchBusy={branchWorkspaceId === welcomeWorkspace?.id && branchBusy}
@@ -5002,7 +5046,7 @@ function AppContent() {
           onClose: () => closeFirstRun("done"),
         } : undefined}
       />}
-    </main>
+    </main></AppChromeContext.Provider>
     </div>
     {error && (() => {
       const described = describeError(error, {
@@ -5195,7 +5239,7 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 
 const NEW_CHAT_VOICE_OWNER = "new-chat";
 
-function Welcome({ defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+function Welcome({ defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
   /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
   onOpenAgents: () => void;
@@ -5243,6 +5287,8 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
   onSelectAutoMode: (autoMode: boolean) => void;
   /** Whether the new chat starts incognito: erased when it ends. */
   incognito: boolean;
+  /** Turns the incognito draft back into an ordinary new chat. */
+  onLeaveIncognito: () => void;
   branches: string[];
   currentBranch: string | null;
   branchBusy: boolean;
@@ -5362,13 +5408,14 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
   const failure = composerError ?? harnessShortcutFailure;
   const modeToggle = !!workspace && !agent;
   return <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 animate-page-enter">
-    <div className="flex shrink-0 justify-center">
-      <AutoModeToggle
+    {/* An incognito chat is a plain direct chat, so Auto mode is not offered. */}
+    <div className="flex min-h-8 shrink-0 justify-center">
+      {!incognito && <AutoModeToggle
         value={autoMode ? "auto" : "normal"}
         onChange={next => onSelectAutoMode(next === "auto")}
         disabled={busy || !canStartChat}
         describedBy={autoModeHintId}
-      />
+      />}
     </div>
     <div className="mx-auto my-auto w-full max-w-3xl pb-viewport-lg pt-8">
     {!adapters.some(adapter => adapter.available && adapter.id !== "bridge") && <div className="mb-10 rounded-xl border border-border bg-card p-4">
@@ -5376,12 +5423,12 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       <p className="mt-1 mb-3 text-ui text-muted-foreground">Install an agent and sign in here. Bridge handles the setup commands.</p>
       <ManagedAgentsPanel adapters={adapters} onChanged={onHealthChange} />
     </div>}
-    <h1 className="mb-7 text-balance text-center font-display text-2xl font-medium leading-tight tracking-tight text-foreground sm:text-3xl">
+    {incognito ? <IncognitoIntro harness={harness} onLeave={onLeaveIncognito} disabled={busy} /> : <h1 className="mb-7 text-balance text-center font-display text-2xl font-medium leading-tight tracking-tight text-foreground sm:text-3xl">
       {heroLines.length
         ? <StreamingGreeting key={heroProject} lines={heroLines} projectClassName="font-semibold" />
         : greeting.headline}
-    </h1>
-    {firstRun && <FirstRunGuide
+    </h1>}
+    {firstRun && !incognito && <FirstRunGuide
       {...firstRun}
       // With no folder yet, the screen's one "Add project" is the guide's first step.
       showAddProject={guideAddProject}
@@ -5450,7 +5497,9 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       accessControl={accessControl}
       // `pl-1` starts the strip's icons on the project list's column below;
       // the mode toggle stays flush with the composer's right edge.
-      footer={workspaces.length > 0 ? <div className="flex min-w-0 items-center gap-2 pl-1">
+      // An incognito chat runs outside any project, so there is no project,
+      // branch, worktree or agent to pick.
+      footer={workspaces.length > 0 && !incognito ? <div className="flex min-w-0 items-center gap-2 pl-1">
         <div className="min-w-0 flex-1"><ComposerContextStrip
         workspaces={workspaces}
         workspace={workspace}
@@ -5480,9 +5529,9 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
     </div>
     </div>
-    <span id={autoModeHintId} className="sr-only">{chatRunModeDescription(autoMode ? "auto" : "normal")}</span>
+    {!incognito && <span id={autoModeHintId} className="sr-only">{chatRunModeDescription(autoMode ? "auto" : "normal")}</span>}
     {modeToggle && <span id={sessionModeHintId} className="sr-only">{sessionModeDescription(sessionKind)}</span>}
-    {workspaces.length === 0 ? !firstRun && <div className="mt-6 flex justify-center">
+    {incognito ? null : workspaces.length === 0 ? !firstRun && <div className="mt-6 flex justify-center">
       <Button variant="outline" size="sm" onClick={onNewWorkspace}><Plus size={13} aria-hidden="true" />Add project</Button>
     </div> : <section aria-label="Choose a project" className="mt-10">
       <div className="mb-1 flex items-center justify-between pl-2.5">

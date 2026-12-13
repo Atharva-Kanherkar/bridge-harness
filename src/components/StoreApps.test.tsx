@@ -51,6 +51,15 @@ describe("the Store's Apps tab", () => {
     expect(button("Turn Outgoing off")).not.toBeNull();
   });
 
+  it("draws each built-in app with its line glyph, not chat's icon", async () => {
+    await render(<MarketplaceScreen />);
+    const glyph = (id: string) => host.querySelector(`[data-app="${id}"] svg`)?.getAttribute("class") ?? "";
+    expect(glyph("workflows")).toContain("lucide-waypoints");
+    expect(glyph("notes")).toContain("lucide-file-pen-line");
+    expect(glyph("usage")).toContain("lucide-chart-line");
+    expect(host.querySelector('[data-app="workflows"] svg')?.getAttribute("stroke-width")).toBe("1.6");
+  });
+
   it("pins and unpins through core, and shows core's refusal of a fourth pin", async () => {
     await render(<MarketplaceScreen />);
     await click(button("Pin Notes"));

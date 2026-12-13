@@ -115,13 +115,45 @@ describe("incognito chat", () => {
     expect(container.querySelector("[data-incognito-badge]")).toBeNull();
   });
 
-  it("choosing Auto mode, or a plain New Chat, turns incognito off", async () => {
+  it("the incognito draft says what it is and hides the controls it cannot use", async () => {
+    // An ordinary draft: the greeting, Auto mode, the project strip and list.
+    expect(container.querySelector("[data-incognito-intro]")).toBeNull();
+    expect(container.querySelector('[data-auto-mode="auto"]')).toBeTruthy();
+    expect(container.querySelector('[aria-label="Choose a project"]')).toBeTruthy();
+    const workMode = () => container.querySelector('[aria-label^="Work mode:"]');
+    expect(workMode()).toBeTruthy();
+
+    await openIncognito();
+    const intro = container.querySelector("[data-incognito-intro]");
+    expect(intro?.querySelector("h1")?.textContent).toBe("Incognito chat");
+    expect(intro?.textContent).toMatch(/erases this chat when you end it or quit Bridge/);
+    expect(intro?.textContent).toMatch(/Search, memory and your other chats never see it/);
+    expect(intro?.textContent).toMatch(/runs with no saved session either|may keep its own transcript/);
+    expect(container.querySelectorAll("h1")).toHaveLength(1);
+    expect(container.querySelector('[data-auto-mode="auto"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Choose a project"]')).toBeNull();
+    expect(workMode()).toBeNull();
+  });
+
+  it("Leave incognito, pressing the mask again, or a plain New Chat turn incognito off", async () => {
+    await openIncognito();
+    const leave = [...container.querySelectorAll<HTMLButtonElement>("[data-incognito-intro] button")]
+      .find(button => button.textContent === "Leave incognito");
+    expect(leave).toBeTruthy();
+    await act(async () => leave!.click());
+    await settle(20);
+    expect(incognitoButton()?.getAttribute("aria-pressed")).toBe("false");
+    expect(container.querySelector("[data-incognito-intro]")).toBeNull();
+    expect(container.querySelector('[data-auto-mode="auto"]')).toBeTruthy();
+    expect(container.querySelector('[aria-label="Choose a project"]')).toBeTruthy();
+    expect(composer()?.placeholder).not.toMatch(/keeps nothing/);
+
     await openIncognito();
     expect(incognitoButton()?.getAttribute("aria-pressed")).toBe("true");
-    const auto = container.querySelector<HTMLElement>('[data-auto-mode="auto"]');
-    expect(auto).toBeTruthy();
-    await act(async () => auto!.click());
+    await openIncognito();
+    await settle(20);
     expect(incognitoButton()?.getAttribute("aria-pressed")).toBe("false");
+    expect(container.querySelector("[data-incognito-intro]")).toBeNull();
 
     await openIncognito();
     expect(incognitoButton()?.getAttribute("aria-pressed")).toBe("true");

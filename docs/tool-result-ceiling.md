@@ -2,7 +2,7 @@
 
 Each reply of a Bridge tool goes through one limiter, `bridge_core::tool_limit`,
 before the bridge MCP server sends it to the harness. The `tools/call` arm of
-`VisualServer::handle` calls `bound_reply` one time for each reply. The loopback
+`BridgeServer::handle` calls `bound_reply` one time for each reply. The loopback
 route and `notes::tool::serve_for` return the full result.
 
 ## Classes and ceilings
@@ -14,7 +14,7 @@ ceiling:
   The unit of `offset` is one item.
 - `Document`, 32 KiB: `notes_read` (`markdown`). The unit of `offset` is one
   character (a Unicode scalar value).
-- `Bounded`, 32 KiB: `chats_search`, `chats_read`, `chats_history` (which pages itself under 24 KiB), `settings_read`, `visualize`.
+- `Bounded`, 32 KiB: `chats_search`, `chats_read`, `chats_history` (which pages itself under 24 KiB), `settings_read`, `html_render`, `html_preview` (whose PNG is the second content block and is never cut).
 - `Write`, 32 KiB: each tool that changes data, and each tool with no entry.
 - An error reply of each tool: 8 KiB.
 

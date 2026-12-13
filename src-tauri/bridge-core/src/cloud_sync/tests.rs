@@ -52,6 +52,16 @@ fn the_console_is_the_override_or_the_known_api_s_own() {
 }
 
 #[test]
+fn shared_pages_open_on_the_override_or_the_known_api_s_pages_host() {
+    let pages = |api: &str, env: Option<&str>| Config::parse(api).unwrap().pages_from(env);
+    assert_eq!(pages("https://bridge-cloud.agentclash.dev", None), Some("https://bridge-pages.agentclash.dev".into()));
+    assert_eq!(pages("https://bridge-cloud-staging.agentclash.dev", None), Some("https://bridge-pages-staging.agentclash.dev".into()));
+    assert_eq!(pages("https://cloud.example", None), None, "an unknown API has no known pages host");
+    assert_eq!(pages("https://cloud.example", Some("https://pages.example/")), Some("https://pages.example".into()));
+    assert_eq!(pages("https://bridge-cloud.agentclash.dev", Some("http://pages.example")), None, "a bad override is no pages host");
+}
+
+#[test]
 fn migration_114_creates_the_sync_tables_with_no_token_columns() {
     let db = db();
     let columns = |table: &str| -> Vec<String> {
@@ -181,6 +191,7 @@ mod fake;
 mod memory;
 mod workflows;
 mod org;
+mod shared;
 
 use crate::runtime::BridgeCore;
 use engine::{Auth, Idle, Outcome, PassError};

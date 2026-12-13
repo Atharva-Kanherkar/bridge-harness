@@ -8,7 +8,7 @@ import { McpAppFrame, useRetainedFrame } from "../mcp-apps/McpAppFrame";
 import { ConnectorApprovalSheet } from "./ConnectorApprovalSheet";
 import { useDarkTheme } from "./Markdown";
 import { accountName, connectionExtras, connectionLabel, connectionNote, connectionPhrase, LIVE_READS_UNAVAILABLE, projectName } from "./personalAppShared";
-import { VisualActionsContext } from "./VisualCall";
+import { FrameActionsContext } from "../mcp-apps/frameActions";
 import { Button } from "./ui/button";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 
@@ -75,7 +75,7 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }
   const [pending, setPending] = useState<Offer>();
   const [busy, setBusy] = useState(false);
   const slot = useRef<Slot | null>(null);
-  const actions = useContext(VisualActionsContext);
+  const actions = useContext(FrameActionsContext);
   const dark = useDarkTheme();
   // Every call the view waits on, a write in the sheet included, holds the
   // frame: it stays mounted wherever the card scrolls until the call settles.

@@ -519,6 +519,8 @@ typed_methods![
     (DecideArtifactAccessRequest, DecideArtifactAccessRequestParams, Artifact),
     (OpenArtifactLink, OpenArtifactLinkParams, OpenArtifactLinkResult),
     (DuplicateArtifact, DuplicateArtifactParams, DuplicateArtifactResult),
+    (ReadArtifact, ReadArtifactParams, ArtifactReading),
+    (ReadArtifactImage, ReadArtifactImageParams, ArtifactImage),
     (ArchiveChat, ArchiveChatParams, ArchiveChatResult),
     (GetChatLayout, _, ChatLayout),
     (ArrangeChats, ArrangeChatsParams, ChatLayout),

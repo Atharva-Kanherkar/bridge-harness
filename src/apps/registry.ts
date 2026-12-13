@@ -4,7 +4,7 @@
 // cannot be reachable from one and missing from another. Later slices load
 // this from core as manifests; until then it is the frontend's own list.
 
-import { AppWindow, Bot, ChartNoAxesColumn, FolderGit2, GitPullRequest, LayoutGrid, Library, ListChecks, NotebookPen, Route, Send, Store, TerminalSquare, Workflow, type LucideIcon } from "lucide-react";
+import { AppWindow, Bot, ChartLine, ChartNoAxesColumn, Cpu, FileCheck2, FilePenLine, FolderGit2, Folders, GitPullRequest, GitPullRequestArrow, Grid2X2, Layers3, LayoutGrid, Library, ListChecks, NotebookPen, Package, PanelsTopLeft, Route, Send, Spline, Store, Terminal, TerminalSquare, Waypoints, Workflow, type LucideIcon } from "lucide-react";
 import type { AppView } from "../navigationHistory";
 import type { PersonalAppSummary } from "../protocol/generated/protocol";
 
@@ -50,6 +50,32 @@ export const BUILTIN_APPS: readonly BuiltinApp[] = [
   { id: "agents", name: "Agents", description: "Your own agents and Bridge's built-in ones", icon: Bot, view: "saved-setups", slots: ["screen"], keywords: ["setups", "orchestrator", "presets"] },
   { id: "store", name: "Store", description: "Apps, plugins and skills", icon: Store, view: "marketplace", slots: ["screen"], keywords: ["marketplace", "plugins", "skills", "install"] },
 ];
+
+/** The thin line marks app screens use: the launcher, each app's toolbar, the
+ *  Store, and the sidebar's pins outside a chat. Looked up by app id when a
+ *  row is drawn, so the registry's `icon` stays what a chat shows. */
+export const APP_GLYPHS: Readonly<Record<AppId, LucideIcon>> = {
+  notes: FilePenLine,
+  trails: Spline,
+  pulls: GitPullRequestArrow,
+  reviews: FileCheck2,
+  workflows: Waypoints,
+  memory: Layers3,
+  "mission-control": PanelsTopLeft,
+  terminals: Terminal,
+  usage: ChartLine,
+  projects: Folders,
+  agents: Cpu,
+  store: Package,
+};
+
+/** The Apps row and the launcher's own mark, outside a chat. */
+export const APPS_GLYPH: LucideIcon = Grid2X2;
+
+/** An app's line mark: the glyph for a built-in, its own icon otherwise. */
+export function glyphFor(app: { key: AppKey | string; icon: LucideIcon }): LucideIcon {
+  return isAppId(app.key) ? APP_GLYPHS[app.key] : app.icon;
+}
 
 /** Apps core lists that have no screen of their own: they show up only as
  *  cards in a chat, so the launcher has nothing to open. The Store still

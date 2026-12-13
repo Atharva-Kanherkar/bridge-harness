@@ -12418,12 +12418,20 @@ pub fn decide_artifact_access_request(core: &Arc<BridgeCore>, params: &wire::Dec
     crate::cloud_sync::artifacts::decide_access_request(core, params)
 }
 
-pub fn open_artifact_link(_core: &Arc<BridgeCore>, _params: &wire::OpenArtifactLinkParams) -> crate::artifacts::Result<wire::OpenArtifactLinkResult> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::OpenArtifactLink)
+pub fn open_artifact_link(core: &Arc<BridgeCore>, params: &wire::OpenArtifactLinkParams) -> crate::artifacts::Result<wire::OpenArtifactLinkResult> {
+    crate::cloud_sync::shared::open_link(core, params)
 }
 
-pub fn duplicate_artifact(_core: &Arc<BridgeCore>, _params: &wire::DuplicateArtifactParams) -> crate::artifacts::Result<wire::DuplicateArtifactResult> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::DuplicateArtifact)
+pub fn duplicate_artifact(core: &Arc<BridgeCore>, params: &wire::DuplicateArtifactParams) -> crate::artifacts::Result<wire::DuplicateArtifactResult> {
+    crate::cloud_sync::shared::duplicate(core, params)
+}
+
+pub fn read_artifact(core: &Arc<BridgeCore>, params: &wire::ReadArtifactParams) -> crate::artifacts::Result<wire::ArtifactReading> {
+    crate::cloud_sync::shared::read(core, params)
+}
+
+pub fn read_artifact_image(core: &Arc<BridgeCore>, params: &wire::ReadArtifactImageParams) -> crate::artifacts::Result<wire::ArtifactImage> {
+    crate::cloud_sync::shared::read_image(core, params)
 }
 
 pub fn delete_note(core: &Arc<BridgeCore>, params: &wire::DeleteNoteParams) -> Result<wire::UnitResult, BridgeError> {

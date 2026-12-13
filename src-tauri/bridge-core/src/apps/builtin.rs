@@ -157,7 +157,8 @@ mod tests {
             .iter()
             .map(|definition| definition["name"].as_str().unwrap().to_owned())
             .collect();
-        listed.push(crate::mcp_apps::tool::TOOL_NAME.to_owned());
+        listed.push(crate::html_render::RENDER_TOOL.to_owned());
+        listed.push(crate::html_render::PREVIEW_TOOL.to_owned());
         for tool in &listed {
             let core = super::super::CORE_TOOLS.iter().any(|(name, _)| name == tool);
             let owners = builtins().iter().filter(|app| app.manifest.tools.iter().any(|owned| &owned.name == tool)).count();

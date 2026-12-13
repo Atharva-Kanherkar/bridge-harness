@@ -19,11 +19,12 @@ import { PatchView } from "./DiffView";
 import { CopyButton, FileLinkContext, Markdown, MentionText, parseFileRef, useCopy, type FileLinks } from "./Markdown";
 import { ReplyQuoteCard } from "./ReplyContext";
 import { parseReplyPrompt, replyCopyText } from "../replyTo";
-import { VisualActionsContext, VisualCall } from "./VisualCall";
+import { HtmlRenderCall } from "./HtmlRenderCall";
+import { FrameActionsContext } from "../mcp-apps/frameActions";
 import { RunInTerminalContext, type RunInTerminal } from "./RunInTerminal";
 import { PersonalAppDraftCall } from "./PersonalAppDraftCall";
 import { isPersonalAppItem } from "../transcript/personalApp";
-import { isVisualItem } from "../transcript/visual";
+import { isHtmlRenderItem } from "../transcript/htmlRender";
 import { OutgoingCard } from "./OutgoingCard";
 import { isOutgoingItem } from "../transcript/outgoing";
 import { openExternalUrl } from "../externalLinks";
@@ -1013,9 +1014,9 @@ export const AgentConversation = memo(function AgentConversation({ session, even
 
   // Every file name in the transcript resolves against this one set; without
   // an opener the transcript renders exactly as before.
-  // What a visual in this transcript may do. A read-only history can open a
-  // source but cannot propose a follow-up into a composer it does not have.
-  const visualActions = useMemo(() => ({
+  // What a frame in this transcript may do. A read-only history can open a
+  // link but cannot propose a follow-up into a composer it does not have.
+  const frameActions = useMemo(() => ({
     ask: readOnly ? undefined : onFollowUp,
     open: (url: string) => void openExternalUrl(url),
   }), [readOnly, onFollowUp]);
@@ -1258,7 +1259,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   heldPlacement.current = cut.placed;
   const blocks = keepStableBlocks(heldBlocks, cut.blocks);
   /* oxlint-enable react/refs */
-  return <MarkedReview.Provider value={markedReview}><FanOutContext.Provider value={fanOutView}><TranscriptHarness.Provider value={session?.harness}><ShowThinking.Provider value={showThinking}><RuntimeActive.Provider value={runtimeActive}><FileLinkContext.Provider value={fileLinks}><ChatRunInTerminal.Provider value={onRunInTerminal ?? null}><VisualActionsContext.Provider value={visualActions}><ScrollFollow sessionKey={transcriptKey} populated={populated} signature={scrollSignature} windowStart={windowStart} total={shownItems.length} headKey={shownItems[0]?.key} compensate={!fullTranscript} onNearTop={nearTop} className={cn("absolute inset-0 overflow-y-auto overscroll-y-none scroll-smooth [overflow-anchor:none]",
+  return <MarkedReview.Provider value={markedReview}><FanOutContext.Provider value={fanOutView}><TranscriptHarness.Provider value={session?.harness}><ShowThinking.Provider value={showThinking}><RuntimeActive.Provider value={runtimeActive}><FileLinkContext.Provider value={fileLinks}><ChatRunInTerminal.Provider value={onRunInTerminal ?? null}><FrameActionsContext.Provider value={frameActions}><ScrollFollow sessionKey={transcriptKey} populated={populated} signature={scrollSignature} windowStart={windowStart} total={shownItems.length} headKey={shownItems[0]?.key} compensate={!fullTranscript} onNearTop={nearTop} className={cn("absolute inset-0 overflow-y-auto overscroll-y-none scroll-smooth [overflow-anchor:none]",
     // a tile is narrow at any viewport width, so compact padding cannot key off `sm:`.
     density === "compact" ? "overflow-x-hidden px-3 pb-6 pt-3" : "px-4 py-5 pb-16 sm:px-8 sm:py-6", besideOverview && OVERVIEW_INSET)}>
     <div data-conversation-content className="mx-auto flex w-full min-w-0 max-w-conversation flex-col gap-5">
@@ -1322,7 +1323,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       {trailing}
       </div>
       {!readOnly && onAskAside && <AskAsideChip onAsk={onAskAside}/>}
-  </ScrollFollow></VisualActionsContext.Provider></ChatRunInTerminal.Provider></FileLinkContext.Provider></RuntimeActive.Provider></ShowThinking.Provider></TranscriptHarness.Provider></FanOutContext.Provider></MarkedReview.Provider>;
+  </ScrollFollow></FrameActionsContext.Provider></ChatRunInTerminal.Provider></FileLinkContext.Provider></RuntimeActive.Provider></ShowThinking.Provider></TranscriptHarness.Provider></FanOutContext.Provider></MarkedReview.Provider>;
 });
 
 /// Whether the current document selection holds selectable prose worth asking
@@ -1959,7 +1960,7 @@ const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, rea
   if (item.type === "raw") return <RawEvent item={item}/>;
   if (item.type === "error" && item.status === "retrying") return <RetryingRow item={item}/>;
   if (item.type === "error") return <ErrorCard item={item} errorContext={errorContext} retryPrompt={retryPrompt} onRetryTurn={onRetryTurn} onEditTurn={onEditTurn}/>;
-  if (isVisualItem(item)) return <VisualCall item={item} turnActive={turnActive}/>;
+  if (isHtmlRenderItem(item)) return <HtmlRenderCall item={item} turnActive={turnActive}/>;
   if (isPersonalAppItem(item)) return <PersonalAppDraftCall item={item} sessionId={sessionId} readOnly={readOnly}/>;
   if (isOutgoingItem(item)) return <OutgoingCard item={item} sessionId={sessionId} readOnly={readOnly}/>;
   return <ActivityGroup items={[item]} turnActive={turnActive} autoExpandEditActivity={autoExpandEditActivity}/>;
@@ -2048,7 +2049,7 @@ const TranscriptEntry = memo(function TranscriptEntry({ entry, instant, highligh
   if (entry.kind === "raw-group") return <TranscriptRow instant={instant}><RawEventGroup items={entry.items}/></TranscriptRow>;
   return <TranscriptRow
     instant={instant}
-    tone={(entry.item.type === "error" && entry.item.status !== "retrying") || (entry.item.status === "failed" && !isVisualItem(entry.item) && !isOutgoingItem(entry.item) && !isPersonalAppItem(entry.item)) ? "alert" : "quiet"}
+    tone={(entry.item.type === "error" && entry.item.status !== "retrying") || (entry.item.status === "failed" && !isHtmlRenderItem(entry.item) && !isOutgoingItem(entry.item) && !isPersonalAppItem(entry.item)) ? "alert" : "quiet"}
     id={entry.item.entryId ? `forest-entry-${entry.item.entryId}` : undefined}
     entryId={entry.item.entryId}
     className={highlighted ? "rounded-panel bg-accent/60 ring-1 ring-ring/70" : undefined}

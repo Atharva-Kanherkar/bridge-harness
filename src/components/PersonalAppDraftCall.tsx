@@ -10,7 +10,7 @@ import { accountName, connectionChanges, connectionExtras, connectionLabel, conn
 import { PersonalAppOpenCard } from "./PersonalAppOpenCall";
 import { McpAppFrame, useRetainedFrame } from "../mcp-apps/McpAppFrame";
 import { useDarkTheme } from "./Markdown";
-import { VisualActionsContext } from "./VisualCall";
+import { FrameActionsContext } from "../mcp-apps/frameActions";
 import { Button } from "./ui/button";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 
@@ -20,7 +20,7 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [wider, setWider] = useState<Extract<LockPersonalAppResult, { kind: "widens" }>>();
-  const actions = useContext(VisualActionsContext);
+  const actions = useContext(FrameActionsContext);
   const dark = useDarkTheme();
   // Every preview call the view waits on holds the frame: it stays mounted
   // wherever the card scrolls until the call answers.

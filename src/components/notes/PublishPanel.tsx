@@ -11,7 +11,7 @@ import type { Artifact, ArtifactVersion } from "../../types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MenuDivider, Pill, Popover, PrimaryButton } from "./NotesUi";
-import { audienceSentence, ShareDialog } from "./ShareDialog";
+import { audienceSentence, ShareDialog, shareLink } from "./ShareDialog";
 
 /** "Published just now", "Published 5m ago", "Published Oct 3". */
 export function publishedLabel(iso: string | null | undefined, now?: Date): string {
@@ -168,8 +168,8 @@ function PublishPanelInner({ pageId, flush, onChanged }: PublishPanelProps) {
           </p>
         </div>
         {live && artifact && <div className="flex items-center gap-2 rounded-md bg-muted px-2 py-1.5">
-          <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">{artifact.links.webUrl}</span>
-          <Button variant="quiet" size="xs" onClick={() => copyLink(artifact.links.webUrl)}>Copy link</Button>
+          <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">{shareLink(artifact).url}</span>
+          <Button variant="quiet" size="xs" onClick={() => copyLink(shareLink(artifact).url)}>Copy link</Button>
           {artifact.viewerRole === "owner" && <Button variant="quiet" size="xs" onClick={() => { close(); setSharing(true); }}>Share</Button>}
         </div>}
         <div className="flex items-center gap-2">

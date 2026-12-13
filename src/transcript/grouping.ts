@@ -17,7 +17,7 @@
  */
 
 import type { ConversationItem, ConversationItemType } from "./item";
-import { isVisualItem } from "./visual";
+import { isHtmlRenderItem } from "./htmlRender";
 import { isOutgoingItem } from "./outgoing";
 import { isPersonalAppItem } from "./personalApp";
 
@@ -204,9 +204,9 @@ export function groupItems(items: ConversationItem[]): Rendered[] {
       continue;
     }
 
-    // A visual or a drafted message is something to read, like prose: it
-    // closes the run and stands on its own, whatever state it is in.
-    if (isVisualItem(item) || isOutgoingItem(item) || isPersonalAppItem(item)) {
+    // A visual reply or a drafted message is something to read, like prose:
+    // it closes the run and stands on its own, whatever state it is in.
+    if (isHtmlRenderItem(item) || isOutgoingItem(item) || isPersonalAppItem(item)) {
       closeGroup();
       pushItem(item);
       continue;

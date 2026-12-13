@@ -26,6 +26,12 @@ export const rowVariants = cva(
         card: "min-h-14 gap-3 px-4 py-3.5 text-ui",
         // The caller sets the padding: cards and multi-line rows.
         bare: "gap-2 text-ui",
+        // A table row whose cells sit on the table's grid: no gap of its own,
+        // so its columns line up with the header's.
+        cells: "gap-0 text-ui",
+        // Put the button in a single table cell. Its hit area and focus ring
+        // cover the nearest positioned ancestor, leaving sibling actions free.
+        stretched: "static block w-auto truncate text-ui font-medium after:absolute after:inset-0 after:rounded-[inherit] focus-visible:ring-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset",
       },
       tone: {
         default:
@@ -55,6 +61,8 @@ export const rowVariants = cva(
         card: "rounded-lg",
         panel: "rounded-card",
         flush: "rounded-none",
+        // App screens' rows and the sidebar's rows beside them.
+        app: "rounded-app",
       },
     },
   },
