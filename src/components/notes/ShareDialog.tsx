@@ -38,6 +38,18 @@ export function audienceSentence(artifact: Artifact): string {
   }
 }
 
+/**
+ * The one link to send. While the public link is on (and not paused) that is
+ * the public link; otherwise the signed-in one. Both show the same published
+ * version, so the person never has to choose between two links.
+ */
+export function shareLink(artifact: Artifact): { url: string; isPublic: boolean } {
+  const publicUrl = artifact.links.publicUrl;
+  return artifact.publicLinkRole && publicUrl && !artifact.publicLinkSuspended
+    ? { url: publicUrl, isPublic: true }
+    : { url: artifact.links.webUrl, isPublic: false };
+}
+
 interface ShareDialogProps {
   artifact: Artifact;
   onClose: () => void;
@@ -132,6 +144,7 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
   };
 
   const people = artifact.grants.filter(grant => grant.principalKind !== "organization");
+  const link = shareLink(artifact);
 
   // Removing access is always allowed, including during a takedown.
   // One change: every grant, invite and the public link go, or nothing does.
@@ -243,11 +256,12 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
               onCheckedChange={on => void share("link", { publicLink: on ? "viewer" : "off" }, "Couldn't change the public link.")}
             />
           </label>
-          {artifact.links.publicUrl && <div className="flex items-center gap-2 rounded-md bg-muted px-2 py-1.5">
-            <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">{artifact.links.publicUrl}</span>
-            <Button variant="quiet" size="xs" onClick={() => copy(artifact.links.publicUrl ?? "", "public link")}>Copy</Button>
-            <Button variant="quiet" size="xs" loading={busy === "reset"} disabled={!!busy || blocked || !!refused("public_link")} onClick={() => void run("reset", () => bridgeApi.resetArtifactLink(artifact.id), "Couldn't reset the link.", "New link made. The old one no longer works.")}>Reset</Button>
-          </div>}
+          <div className="flex items-center gap-2 rounded-md bg-muted px-2 py-1.5">
+            <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">{link.url}</span>
+            <Button variant="quiet" size="xs" onClick={() => copy(link.url, "link")}>Copy link</Button>
+            {link.isPublic && <Button variant="quiet" size="xs" loading={busy === "reset"} disabled={!!busy || blocked || !!refused("public_link")} onClick={() => void run("reset", () => bridgeApi.resetArtifactLink(artifact.id), "Couldn't reset the link.", "New link made. The old one no longer works.")}>Reset</Button>}
+          </div>
+          {!link.isPublic && <p className="m-0 -mt-1 text-caption text-muted-foreground">Only people with access can open this link. They sign in first.</p>}
           <label className="flex items-center justify-between gap-3 text-ui text-foreground">
             <span>Always share the latest version<span className="block text-caption text-muted-foreground">Off, people see the version you choose in Publish.</span></span>
             <Switch

@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bridgeApi } from "../../api";
-import { resetArtifactsMock } from "../../artifactsMock";
+import { mockShareArtifact, resetArtifactsMock } from "../../artifactsMock";
 import { mockCreatePage, mockEditPage, mockReadPage, resetMockNotes } from "../../notesMock";
 import { PublishPanel, publishedLabel } from "./PublishPanel";
 
@@ -59,6 +59,25 @@ it("publishes a page once, names a version, and says when nothing changed", asyn
   // The header pill shows the page is live.
   expect(document.body.querySelector('button[aria-haspopup="dialog"]')?.textContent).toBe("Published");
   expect(mockReadPage(id).markdown).toBe("Ship it.");
+});
+
+it("offers one link: the public one while it is on, the signed-in one otherwise", async () => {
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  const { id } = await mount();
+  await click("Publish");
+  await click("Publish");
+  const artifact = (await bridgeApi.pageArtifact(id))!;
+  await click("Copy link");
+  expect(writeText).toHaveBeenLastCalledWith(artifact.links.webUrl);
+  // The owner turns the public link on in Share; reopening shows only that link.
+  const shared = mockShareArtifact({ artifactId: artifact.id, publicLink: "viewer" });
+  await click("Published");
+  await click("Published");
+  expect(document.body.textContent).toContain(shared.links.publicUrl!);
+  expect(document.body.textContent).not.toContain(artifact.links.webUrl);
+  await click("Copy link");
+  expect(writeText).toHaveBeenLastCalledWith(shared.links.publicUrl);
 });
 
 it("restores an older version into the page and the link, and deletes one only after asking", async () => {
