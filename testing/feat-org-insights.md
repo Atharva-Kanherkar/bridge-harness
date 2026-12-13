@@ -276,7 +276,10 @@ Frontend (vitest, jsdom):
 ## E2E Tests
 
 - `bun run admin:e2e` step: an org admin opens Insights, sees a seeded
-  report, adds a Slack channel, and the CSP and axe checks pass.
+  report with names in place of labels, and a report with an invented
+  figure is refused. The run has no content key, so adding a Slack channel
+  is refused in words; saving an email channel works. The CSP and axe
+  checks pass in light and dark.
 - A live run on the local cloud rig (wrangler dev, fake WorkOS, a scratch
   daemon): seed telemetry, then Generate now with real Claude (Haiku). The
   report is stored, shows on the Mac and in the console, and the fake Slack
