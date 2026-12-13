@@ -24,7 +24,6 @@ import {
   DELIVERY_ATTEMPTS,
   DELIVERY_TIMEOUT_MS,
   dayOfMs,
-  monthEnd,
   monthOf,
   newChannelId,
   newlyCrossed,
@@ -812,6 +811,8 @@ export interface EmailSender {
 export type BudgetRefusal = "budget_exists" | "not_found" | "unknown_channel" | "secrets_unavailable";
 /** A new or changed budget is first checked within this long. */
 const FIRST_CHECK_MS = 60_000;
+/** When a new or changed budget must be checked by (epoch ms), until a budget run starts. */
+const BUDGET_CHECK_KEY = "budget_check_at";
 
 const textBytes = (text: string) => new TextEncoder().encode(text).byteLength;
 
@@ -3492,20 +3493,36 @@ export class OrgTelemetry extends DurableObject<Env> {
     return person?.name ?? "A person";
   }
 
-  /** Run the alarm within `ms` of `nowMs`, unless it is already due sooner. */
-  private async wakeWithin(ms: number, nowMs: number): Promise<void> {
-    const at = nowMs + ms;
+  /** Keep `at` as the budget check deadline unless one sooner is kept. */
+  private keepBudgetCheck(at: number): void {
+    const kv = this.ctx.storage.kv;
+    const kept = kv.get<number>(BUDGET_CHECK_KEY);
+    if (kept === undefined || kept > at) kv.put(BUDGET_CHECK_KEY, at);
+  }
+
+  /**
+   * Check every budget by `at`, unless a check is due sooner. The deadline is
+   * kept until a budget run starts, so a run already going, which sets the
+   * next hour when it ends, never moves the alarm past it.
+   */
+  private async checkBudgetsBy(at: number): Promise<void> {
+    this.keepBudgetCheck(at);
     const current = await this.ctx.storage.getAlarm();
     if (current === null || current > at) await this.ctx.storage.setAlarm(at);
   }
 
-  /** The next alarm: the next hour while a budget is active, or the earliest delivery waiting. None: no alarm. */
+  /**
+   * The next alarm: the earliest of the next hour while a budget is active, a
+   * new or changed budget's check and the earliest delivery waiting. None: no alarm.
+   */
   private async scheduleJobs(nowMs: number): Promise<void> {
     const sql = this.ctx.storage.sql;
     const due: number[] = [];
     if (sql.exec("SELECT 1 FROM budgets WHERE archived_at IS NULL LIMIT 1").toArray().length > 0) due.push(nextHour(nowMs));
     const pending = sql.exec<{ at: number | null }>("SELECT MIN(next_at) AS at FROM budget_deliveries WHERE status = 'pending'").one().at;
     if (pending !== null) due.push(pending);
+    const check = this.ctx.storage.kv.get<number>(BUDGET_CHECK_KEY);
+    if (check !== undefined) due.push(check);
     if (due.length === 0) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(Math.min(...due));
   }
@@ -3551,7 +3568,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       return budgetRow(sql, budgetId);
     });
     if (!made) return "budget_exists";
-    await this.wakeWithin(FIRST_CHECK_MS, nowMs);
+    await this.checkBudgetsBy(nowMs + FIRST_CHECK_MS);
     return { budget: recordOf(made), signing_secrets: sealed.secrets };
   }
 
@@ -3610,7 +3627,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       return budgetRow(sql, budgetId);
     });
     if (!updated) return "not_found";
-    await this.wakeWithin(FIRST_CHECK_MS, nowMs);
+    await this.checkBudgetsBy(nowMs + FIRST_CHECK_MS);
     return { budget: recordOf(updated), signing_secrets: sealed?.secrets ?? [] };
   }
 
@@ -3681,7 +3698,18 @@ export class OrgTelemetry extends DurableObject<Env> {
    */
   async runBudgets(orgId: string, nowMs: number): Promise<{ queued: number; sent: number; failed: number } | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
-    const queued = await this.evaluateBudgets(orgId, nowMs);
+    // Taken before anything is read: a budget changed while this run reads
+    // sets a fresh deadline, which the next alarm keeps. Put back on a throw.
+    const kv = this.ctx.storage.kv;
+    const check = kv.get<number>(BUDGET_CHECK_KEY);
+    kv.delete(BUDGET_CHECK_KEY);
+    let queued: number;
+    try {
+      queued = await this.evaluateBudgets(orgId, nowMs);
+    } catch (error) {
+      if (check !== undefined) this.keepBudgetCheck(check);
+      throw error;
+    }
     const { sent, failed } = await this.sendDeliveries(orgId, nowMs);
     await this.scheduleJobs(nowMs);
     return { queued, sent, failed };
@@ -3695,16 +3723,17 @@ export class OrgTelemetry extends DurableObject<Env> {
 
   /**
    * Record newly crossed thresholds and queue one delivery per channel for the
-   * highest. A month that ended since the last run is judged first, through
-   * its last day, so spend in its final hour still alerts; its thresholds are
-   * keyed by that month, so a retry fires nothing twice. Returns deliveries queued.
+   * highest. The first run in a month, or the store's first run, judges the
+   * month before first, through its last day, so spend in its final hour
+   * still alerts, even on a budget made that hour; its thresholds are keyed
+   * by that month, so a retry fires nothing twice. Returns deliveries queued.
    */
   private async evaluateBudgets(orgId: string, nowMs: number): Promise<number> {
     const kv = this.ctx.storage.kv;
     const month = monthOf(dayOfMs(nowMs));
     const last = kv.get<string>(BUDGET_MONTH);
     let queued = 0;
-    if (last !== undefined && last < month) queued += await this.evaluateBudgetsOn(orgId, monthEnd(`${last}-01`), nowMs);
+    if (last === undefined || last < month) queued += await this.evaluateBudgetsOn(orgId, dayOfMs(Date.parse(`${month}-01T00:00:00Z`) - 1), nowMs);
     queued += await this.evaluateBudgetsOn(orgId, dayOfMs(nowMs), nowMs);
     kv.put(BUDGET_MONTH, month);
     return queued;

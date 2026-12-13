@@ -555,11 +555,14 @@ for each day left, plus the rest of the month for seats open today.
 
 Budgets live in the organization's telemetry store (`budgets`,
 `budget_alerts`, `budget_deliveries`). The store's alarm checks every active
-budget each hour (a new or changed budget within a minute). Every newly
-crossed threshold is recorded once per budget and month; only the highest of
-them is sent. The first run in a new month first judges the month that ended,
-through its last day, so spend in its final hour still alerts. Raising the
-amount re-arms the thresholds it moves above. Each channel gets one delivery,
+budget each hour. A new or changed budget is checked within a minute: that
+deadline is kept until a run starts, so a change made during a run still
+gets its own check. Every newly crossed threshold is recorded once per
+budget and month; only the highest of them is sent. The first run in a new
+month, or a store's first run, first judges the month before through its
+last day, so spend in its final hour still alerts, even on a budget made
+that hour. Raising the amount re-arms the thresholds it moves above; such a
+threshold says `sent` again only once its new alert is delivered. Each channel gets one delivery,
 retried after 1 minute, then 4, 16 and so on (at most 6 hours apart, 6
 attempts). Each delivery is checked and claimed just before it is sent, so
 archiving a budget or removing a channel stops every one not yet sent. The
@@ -583,7 +586,7 @@ Every write is an audit row, never with a URL or secret.
 
 | Route | Does |
 | --- | --- |
-| `GET /v1/organizations/{org_id}/budgets` | This month's active budgets the caller may read, each with spend, percent, forecast, the thresholds reached (`fired`) and those an alert was delivered for (`sent`), daily spend, channels (a URL hint only) and `can_edit`, plus the people and teams the caller may target |
+| `GET /v1/organizations/{org_id}/budgets` | This month's active budgets the caller may read, each with spend, percent, forecast, the thresholds reached (`fired`) and those whose current crossing had an alert delivered (`sent`), daily spend, channels (a URL hint only) and `can_edit`, plus the people and teams the caller may target |
 | `POST /v1/organizations/{org_id}/budgets` | `target_kind` (`org`, `team`, `person`), `target_id`, `month_microusd`, optional `thresholds` and `channels`. A second active budget on a target is `409 budget_exists`; a team admin targeting the org or a team is `403 budget_target_forbidden`. Returns the budget and each new webhook's `signing_secrets` once |
 | `PATCH /v1/organizations/{org_id}/budgets/{budget_id}` | Changes the amount, thresholds or channels. A channel sent back as `{ "channel_id" }` keeps its URL and secret |
 | `POST /v1/organizations/{org_id}/budgets/{budget_id}:archive` | Stops the budget; its pending deliveries are dropped |

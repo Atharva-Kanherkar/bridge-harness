@@ -118,7 +118,7 @@ export interface BudgetStatus extends BudgetRecord {
   forecast_microusd: number;
   /** Thresholds reached this month, each recorded once. */
   fired: number[];
-  /** Thresholds with an alert delivered on some channel this month. */
+  /** Thresholds in `fired` whose current crossing has an alert delivered on some channel. */
   sent: number[];
   /** Cumulative billed spend at the end of each day from the 1st to today. */
   days: { day: string; total_microusd: number }[];
@@ -238,9 +238,14 @@ export function statusOf(sql: SqlStorage, row: BudgetRow, people: string[] | nul
     .exec<{ threshold: number }>("SELECT threshold FROM budget_alerts WHERE budget_id = ? AND month = ? ORDER BY threshold", row.budget_id, month)
     .toArray()
     .map((alert) => alert.threshold);
+  // A delivery counts for the crossing that stands: one queued before its
+  // threshold was reset and fired again belongs to the old crossing.
   const sent = sql
     .exec<{ threshold: number }>(
-      "SELECT DISTINCT threshold FROM budget_deliveries WHERE budget_id = ? AND month = ? AND status = 'delivered' ORDER BY threshold",
+      `SELECT DISTINCT d.threshold FROM budget_deliveries d
+       JOIN budget_alerts a ON a.budget_id = d.budget_id AND a.month = d.month AND a.threshold = d.threshold
+       WHERE d.budget_id = ? AND d.month = ? AND d.status = 'delivered' AND d.created_at >= a.fired_at
+       ORDER BY d.threshold`,
       row.budget_id,
       month,
     )
