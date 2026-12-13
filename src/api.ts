@@ -2419,7 +2419,7 @@ function mockTemplates(): WorkflowTemplate[] {
     definition: { ...structuredClone(mockWorkflowDefinition), name: "Weekly org digest", trigger: { kind: "schedule", cron: "0 9 * * 1", timezone: "Asia/Kolkata" }, grants: [], files: "none",
       notify: { onSuccess: true }, budget: { maxWallSeconds: 600, maxTurns: 2, maxToolCalls: 1, maxOutputTokens: null, costCeilingMicrousd: null },
       expectedResult: "This week's insight on the organization's agent usage, saved in Bridge Cloud and sent to its digest channels.",
-      steps: [{ harness: "claude", model: "sonnet", instructions: "", action: { kind: "orgInsight", orgId: "org_acme", scope: { kind: "org" } } }] },
+      steps: [{ harness: "claude", model: "claude-haiku-5-5", instructions: "", action: { kind: "orgInsight", orgId: "org_acme", scope: { kind: "org" } } }] },
   };
   return [
     make("slack-morning-digest", "Morning Slack catch-up", "Every weekday at 9:00, what needs you in Slack, most urgent first.", "slack", { kind: "schedule", cron: "0 9 * * 1-5", timezone: "Asia/Kolkata" }, "Find the Slack messages from the last 24 hours that need me."),

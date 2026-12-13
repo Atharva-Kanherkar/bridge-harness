@@ -9673,7 +9673,25 @@ pub fn list_workflow_templates(core: &Arc<BridgeCore>) -> Result<wire::WorkflowT
     let context = workflow_draft_context(core, options.servers);
     let orgs = crate::org_insights::digest_orgs(core);
     let writer = if orgs.is_empty() { None } else { crate::usage_insights::selection(core).ok() };
+    let writer = writer.map(|writer| {
+        let descriptors = core.adapter_registry.descriptors();
+        let models = descriptors.iter().find(|descriptor| descriptor.id == writer.0).map(|descriptor| descriptor.models.as_slice()).unwrap_or_default();
+        listed_writer(writer, models)
+    });
     Ok(wire::WorkflowTemplateList { templates: crate::workflow_templates::templates(&context, &orgs, writer.as_ref()) })
+}
+
+/// The digest step's writer, on a model its harness lists. With no briefing
+/// profile the writer is Claude's `sonnet` alias, which a saved workflow step
+/// may not name, so an unlisted model becomes the catalog's briefing default.
+fn listed_writer(writer: crate::workflow_templates::InsightWriter, models: &[crate::model::ModelOption]) -> crate::workflow_templates::InsightWriter {
+    let (harness, model, effort) = writer;
+    if models.is_empty() || models.iter().any(|listed| listed.id == model) {
+        return (harness, model, effort);
+    }
+    let model = workflow_default_model(Some(model.clone()), models).unwrap_or(model);
+    // An effort chosen for another model may not apply to this one.
+    (harness, model, None)
 }
 
 /// The model a workflow on `harness` starts on: the fast tier's resolution,
@@ -12531,6 +12549,15 @@ mod workflow_default_model_tests {
         assert_eq!(workflow_default_model(None, &catalog[..2]).as_deref(), Some("claude-haiku-4-5"), "else any fast model");
         assert_eq!(workflow_default_model(None, &catalog[..1]).as_deref(), Some("claude-sonnet-5-5"), "else any model");
         assert_eq!(workflow_default_model(Some("haiku".into()), &[]).as_deref(), Some("haiku"), "no catalog to check against");
+    }
+
+    #[test]
+    fn the_digest_writer_names_a_model_its_harness_lists() {
+        let catalog = [model("claude-sonnet-5-5", CapabilityTier::Standard, true), model("claude-haiku-5-5", CapabilityTier::Fast, true)];
+        let writer = |model: &str, effort: Option<&str>| ("claude".to_owned(), model.to_owned(), effort.map(str::to_owned));
+        assert_eq!(listed_writer(writer("claude-sonnet-5-5", Some("high")), &catalog), writer("claude-sonnet-5-5", Some("high")), "a configured writer is kept");
+        assert_eq!(listed_writer(writer("sonnet", Some("high")), &catalog), writer("claude-haiku-5-5", None), "an alias becomes the briefing default");
+        assert_eq!(listed_writer(writer("sonnet", None), &[]), writer("sonnet", None), "no catalog to check against");
     }
 }
 
