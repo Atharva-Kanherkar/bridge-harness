@@ -447,6 +447,7 @@ pub struct BridgeCore {
     pub telemetry_db: Mutex<rusqlite::Connection>,
     pub runtimes: Mutex<HashMap<String, RuntimeSession>>,
     pub(crate) terminal_state: Mutex<Option<crate::terminal_workspace::StateSidecar>>,
+    pub(crate) terminal_captures: Mutex<HashMap<String, crate::terminal_workspace::CommandCapture>>,
     pub adapters: Mutex<HashMap<String, Box<dyn adapters::AdapterRuntime>>>,
     /// Live composer-dictation leases; transient by design.
     pub voice: crate::voice::VoiceService,
@@ -878,6 +879,7 @@ impl BridgeCore {
             ),
             runtimes: Mutex::new(HashMap::new()),
             terminal_state: Mutex::new(None),
+            terminal_captures: Mutex::new(HashMap::new()),
             adapters: Mutex::new(HashMap::new()),
             voice: crate::voice::VoiceService::default(),
             input_activity: std::sync::RwLock::new(()),
@@ -1105,6 +1107,7 @@ impl BridgeCore {
             telemetry_db: Mutex::new(telemetry_connection),
             runtimes: Mutex::new(HashMap::new()),
             terminal_state: Mutex::new(None),
+            terminal_captures: Mutex::new(HashMap::new()),
             adapters: Mutex::new(HashMap::new()),
             voice: crate::voice::VoiceService::for_data_dir(&config.data_dir),
             input_activity: std::sync::RwLock::new(()),
