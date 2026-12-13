@@ -1482,10 +1482,12 @@ function AppContent() {
   }, [routeInternalLink]);
 
   // Which web links are shared Bridge pages depends on this build's pages
-  // host, which the account status names.
+  // host, which the account status names. Notes reads them only for someone
+  // signed in, so signed out they stay web links: a public link still opens
+  // in the browser instead of failing in Notes.
   useEffect(() => {
     let live = true;
-    const read = () => { void bridgeApi.accountStatus().then(status => { if (live) setPagesOrigin(status.pagesOrigin); }, () => {}); };
+    const read = () => { void bridgeApi.accountStatus().then(status => { if (live) setPagesOrigin(status.state === "signed_in" ? status.pagesOrigin : null); }, () => {}); };
     read();
     const unlisten = bridgeApi.onAccountChanged(read);
     return () => { live = false; void unlisten.then(stop => stop()); };

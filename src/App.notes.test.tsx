@@ -6,6 +6,7 @@ import { App } from "./App";
 import { bridgeApi } from "./api";
 import { mockCreatePage, resetMockNotes, setMockNotesPassDelay } from "./notesMock";
 import { installExternalLinkHandler } from "./externalLinks";
+import { setPagesOrigin } from "./artifactLinks";
 
 // Notes inside the real App: what a Start from a note hands to the chat path,
 // and which defaults the pickers start from.
@@ -128,6 +129,8 @@ describe("Notes in the App", () => {
 
   it("a shared page link in a chat opens it in Notes, on the pages host too", { timeout: 15_000 }, async () => {
     installExternalLinkHandler();
+    const signedOut = await bridgeApi.accountStatus();
+    vi.spyOn(bridgeApi, "accountStatus").mockResolvedValue({ ...signedOut, state: "signed_in", user: { id: "user_demo", email: "ada@example.com", name: "Ada Lovelace" } });
     await mountApp();
     const link = document.createElement("a");
     link.setAttribute("href", "https://pages.bridge.test/a/art_mockshared00000000000002");
@@ -142,6 +145,22 @@ describe("Notes in the App", () => {
     }
     expect(container.querySelector("main article h1")?.textContent).toBe("Onboarding notes");
     expect(windowOpen).not.toHaveBeenCalledWith(expect.stringContaining("pages.bridge.test"), expect.anything(), expect.anything());
+  });
+
+  it("signed out, a pages host link stays a web link and opens in the browser", { timeout: 15_000 }, async () => {
+    installExternalLinkHandler();
+    setPagesOrigin(null);
+    await mountApp();
+    const link = document.createElement("a");
+    const url = "https://pages.bridge.test/p/pub_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG";
+    link.setAttribute("href", url);
+    link.textContent = "Public page";
+    container.append(link);
+    const windowOpen = vi.spyOn(window, "open").mockReturnValue(null);
+    await act(async () => { link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })); });
+    for (let tries = 0; tries < 40 && !windowOpen.mock.calls.length; tries += 1) await wait(50);
+    expect(windowOpen).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
+    expect(container.querySelector("aside[aria-label='Notes list']")).toBeNull();
   });
 
   it("preselects the saved application chat default in every picker", async () => {
