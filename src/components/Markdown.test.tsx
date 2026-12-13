@@ -305,6 +305,21 @@ describe("math loading", () => {
     await fresh.loadMath();
     expect(fresh.renderMathToHtml("x^2", false)).toContain("katex");
   });
+
+  it("holds math's place with a skeleton, not its source, until KaTeX loads", async () => {
+    vi.resetModules();
+    const fresh = await import("./Markdown");
+    // No effects run in a static render, so KaTeX is still unloaded here.
+    const inline = renderToStaticMarkup(<fresh.Markdown text={"Growth is $r = p \\cdot q$ a quarter."} />);
+    expect(inline).toContain("data-math-pending");
+    expect(inline).toMatch(/<span class="sr-only">r = p \\cdot q<\/span>/);
+    expect(inline).not.toContain("<code>");
+    const block = renderToStaticMarkup(<fresh.Markdown text={"$$\\int_0^1 x\\,dx$$"} />);
+    expect(block).toContain('aria-label="Rendering math"');
+    expect(block).toContain('aria-busy="true"');
+    expect(block).not.toContain("<pre");
+    expect(block).not.toContain("\\int_0^1");
+  });
 });
 
 describe("renderMathToHtml fallback", () => {

@@ -15,6 +15,7 @@ import "@excalidraw/excalidraw/index.css";
 import { Check } from "lucide-react";
 import { completeScene, keptAppState, keptFiles, mergeScenes, parseScene, serializeScene, type ConvertSkeletons, type SceneFile, type StoredElement } from "./drawingScene";
 import { Button } from "@/components/ui/button";
+import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { useResetOnChange } from "../../../useResetOnChange";
 
 const convert: ConvertSkeletons = (skeletons, opts) => convertToExcalidrawElements(skeletons as never, opts) as unknown as StoredElement[];
@@ -23,6 +24,10 @@ const SAVE_MS = 800;
 export function DrawingPreview({ scene, dark }: { scene: SceneFile; dark: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
+  // Exporting the SVG takes a moment after the chunk loads (fonts, images).
+  // Until the first one lands the drawing's place shimmers; a later scene or
+  // theme keeps the last drawing up until its own SVG replaces it.
+  const [drawn, setDrawn] = useState(false);
   useResetOnChange([scene, dark], () => setFailed(false));
   useEffect(() => {
     let current = true;
@@ -40,11 +45,16 @@ export function DrawingPreview({ scene, dark }: { scene: SceneFile; dark: boolea
       svg.setAttribute("class", "block h-auto max-h-[28rem] w-full");
       svg.setAttribute("role", "img");
       host.current.replaceChildren(svg);
+      setDrawn(true);
     }, () => { if (current) setFailed(true); });
     return () => { current = false; };
   }, [scene, dark]);
   if (failed) return <p className="m-0 p-4 text-ui text-muted-foreground">This drawing could not be drawn.</p>;
-  return <div ref={host} className="min-h-24" />;
+  return <>
+    {!drawn && <SkeletonRegion label="Opening the drawing"><Skeleton className="h-40 w-full rounded-none" /></SkeletonRegion>}
+    {/* The SVG goes straight into this node, outside React's children. */}
+    <div ref={host} data-drawing-host="" className={drawn ? "min-h-24" : "hidden"} />
+  </>;
 }
 
 export function DrawingEditor({ body, dark, title, onSave, onClose }: {
