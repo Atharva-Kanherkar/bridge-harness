@@ -123,7 +123,7 @@ import { usePinnedAgents } from "./pinnedAgents";
 import { useAgentSpawns } from "./agentSpawns";
 import { workerStatus } from "./components/workerStatus";
 import type { HunkRange } from "./components/DiffView";
-import { DOCK_PANES, DOCK_SHEET_THRESHOLD, useDockLayout } from "./dockLayout";
+import { DOCK_PANES, DOCK_SHEET_THRESHOLD, OVERVIEW_CARD_MIN_WIDTH, useDockLayout } from "./dockLayout";
 import { SessionRecallSearch } from "./components/SessionRecallSearch";
 import { AppTitleBar } from "./components/AppTitleBar";
 import { WindowHistoryChevrons, WindowHomeButton, WindowPanelButton } from "./components/WindowNavButtons";
@@ -1275,6 +1275,9 @@ function AppContent() {
   const dockExpandedVisible = dock.open && dock.expanded && !fullscreen;
   // The overview card floats over the conversation, whose scroll runs under it.
   const overviewShown = overviewPreferred && !dock.open && !dockSheet && !fullscreen;
+  // Too narrow for the card to fit beside the centred chat: it folds to a rail,
+  // and the chat keeps an equal inset on both sides so it stays centred.
+  const overviewRail = overviewShown && dockSectionWidth < OVERVIEW_CARD_MIN_WIDTH;
 
   // Cross-pane intents. Quoting names what a message is about instead of
   // describing it; revealing hands a file from the diff to the editor. The
@@ -4632,9 +4635,9 @@ function AppContent() {
               {/* A mask, not a painted fade: the canvas can be translucent, and
                   no opaque color matches it. */}
               {/* oxlint-disable-next-line shadcn/no-arbitrary-values -- the fade is the last 2rem at any height, which no percentage token expresses */}
-              <div className={cn("flex-1 min-h-0 relative mask-b-from-[calc(100%-2rem)]", overviewShown && "-mr-75")}>
+              <div className="flex-1 min-h-0 relative mask-b-from-[calc(100%-2rem)]">
                 <AgentConversation
-                  besideOverview={overviewShown}
+                  besideOverview={overviewRail}
                   session={session}
                   projectName={projectName}
                   onOpenSession={conversationOpenSession}
@@ -4694,7 +4697,7 @@ function AppContent() {
                   onBackgroundWork={backgroundWork.publish}
                 />
               </div>
-              <div className="relative z-10 flex-none safe-bottom">
+              <div className={cn("relative z-10 flex-none safe-bottom", overviewRail && "px-14")}>
                 {/* A follow-up the provider cannot take mid-turn is held, not
                     dropped. Saying so is the difference between a considered
                     queue and an agent that ignored you. */}
@@ -4851,7 +4854,8 @@ function AppContent() {
                     leading={contextRing}
                     modelControl={composerHasModelPicker
                       ? <ChatModelControl adapters={adapters} accounts={providerAccounts} account={session.account ?? null} harness={session.harness} model={session.model ?? null} disabled={busy || turnActive} disabledReason={turnActive ? "Wait for the current response before switching models" : undefined} onChange={(harness, model, account) => void changeChatModel(harness, model, account)} compact roleLabel={session.kind === "orchestrator" ? "Orchestrator" : "Chat"} effort={session.effort} onEffortChange={effort => void changeChatEffort(effort)} speed={session.speed ?? null} onSpeedChange={speed => void changeChatSpeed(speed)} onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); await invalidateHealth(); }} accessControl={accessModeControl} />
-                      : <span className="inline-flex items-center gap-1 h-8 px-2.5 text-foreground/75 text-ui rounded-full">{harnessLabel(session.harness)}</span>}
+                      // Truncates rather than spilling under the access control in a narrow composer.
+                      : <span className="block h-8 min-w-0 truncate px-2.5 leading-8 text-ui text-foreground/75">{harnessLabel(session.harness)}</span>}
                     accessControl={accessControl}
                     footer={<ComposerContextStrip
                       workspaces={state.workspaces}
@@ -4887,6 +4891,7 @@ function AppContent() {
             concealed={fullscreen}
             onAction={dispatchDock}
             overview={overviewPreferred}
+            overviewCompact={overviewRail}
             onHideOverview={() => setOverviewPreferred(false)}
             pullRequests={chatPrs.prs}
             onOpenPullRequest={showWorkInDock}

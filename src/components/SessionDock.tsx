@@ -64,6 +64,8 @@ export type SessionDockProps = {
   /** Show the Overview card while the dock is shut. It never shows over a
    *  narrow window, where the dock is a sheet. */
   overview?: boolean;
+  /** Fold the Overview card to its icon rail (see `OVERVIEW_CARD_MIN_WIDTH`). */
+  overviewCompact?: boolean;
   onHideOverview?: () => void;
   /** This chat's pull requests, listed on the Overview card. */
   pullRequests?: SessionPullRequest[];
@@ -92,7 +94,7 @@ export const DOCK_TAB_LABEL_MIN_WIDTH = 400;
 // without importing this module back.
 export { DOCK_BADGE_MAX, dockBadgeText } from "../dockLayout";
 
-export function SessionDock({ state, panes, availableWidth, sheet, concealed = false, onAction, onConnectFolder, hiddenPanes = [], onAddPane, overview = false, onHideOverview, pullRequests, onOpenPullRequest, children }: SessionDockProps) {
+export function SessionDock({ state, panes, availableWidth, sheet, concealed = false, onAction, onConnectFolder, hiddenPanes = [], onAddPane, overview = false, overviewCompact = false, onHideOverview, pullRequests, onOpenPullRequest, children }: SessionDockProps) {
   // `panes` is every pane, so a body never unmounts because its tab was
   // hidden; the strip draws only the ones this chat shows.
   const hiddenIds = new Set(hiddenPanes.map(pane => pane.id));
@@ -167,10 +169,11 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
       )}
 
       {overviewShown && (
-        // Floats over the conversation's scroll area, which runs beneath it to
-        // the window edge; the wider right pad leaves the scrollbar its lane.
-        <div className="pointer-events-none relative z-10 flex shrink-0 items-start py-2 pr-3 *:pointer-events-auto">
+        // Floats over the conversation, taking no width from it: the chat
+        // stays centred in the window. The right pad leaves the scrollbar its lane.
+        <div className="pointer-events-none absolute inset-y-0 right-0 z-10 flex items-start py-2 pr-3 *:pointer-events-auto">
           <DockOverview
+            compact={overviewCompact}
             panes={panes}
             onOpenPane={pane => onAction({ type: "open-pane", pane })}
             pullRequests={pullRequests}
