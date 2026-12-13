@@ -31,6 +31,27 @@ bun install
 
 Run **`bun run build`**, **`bun run lint`** and **`bun run test`** before opening a PR. All three must be green.
 
+### Without a Mac
+
+You can contribute from Linux. Everything except the native macOS pieces builds and tests there, and CI runs the same Linux checks on every push.
+
+| Works on Linux | Skipped or Mac-only |
+| --- | --- |
+| `bun run dev`, `bun run build`, `bun run lint` | Building and running the Swift helpers (`src-tauri/bridge-menu-bar`, Everywhere) |
+| `bun run check` and `bun run test` (Vitest, sidecar and Cargo tests) | The native menu bar and Everywhere checks in `bun run test`, which print "require macOS; skipped" and exit cleanly |
+| A full Linux desktop build (`bun run tauri build --config src-tauri/tauri.linux.conf.json`) | Signing, notarizing and packaging the macOS DMG |
+
+On Ubuntu 24.04 or later, install the same system packages CI uses before running the Rust commands:
+
+```bash
+sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+mkdir -p dist   # only if you run cargo before `bun run build`; tauri's codegen reads ../dist
+```
+
+The read-only worker sandbox tests need Linux 6.2 or later (Landlock). [`docs/linux-release.md`](docs/linux-release.md) has the full Linux build and packaging steps.
+
+There is no Windows build.
+
 ### Working on the interface
 
 Bridge's UI has three layers: tokens in `src/index.css`, primitives in `src/components/ui/`, and feature code that composes them. Feature code passes primitives layout classes only; it does not style controls. [`docs/design/ui-rules.md`](docs/design/ui-rules.md) has the rules and a table of what to reach for, and [`docs/design/graphite-paper.md`](docs/design/graphite-paper.md) has the palette and type scale.
