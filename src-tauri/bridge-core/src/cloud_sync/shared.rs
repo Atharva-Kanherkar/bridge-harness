@@ -403,7 +403,7 @@ pub(crate) fn with_tables(bundle: &Value) -> String {
             let rows = database.get("rows").and_then(Value::as_array).cloned().unwrap_or_default();
             let mut out = format!("**{}**\n\n", cell_text(&Value::String(title.to_owned())));
             if rows.is_empty() {
-                out.push_str("_No rows._");
+                out.push_str("*No rows.*");
                 return out;
             }
             out.push_str("| Name |");
@@ -420,7 +420,7 @@ pub(crate) fn with_tables(bundle: &Value) -> String {
             }
             if database.get("truncated").and_then(Value::as_bool) == Some(true) {
                 let total = database.get("totalRows").and_then(Value::as_u64).unwrap_or(rows.len() as u64);
-                out.push_str(&format!("\n\n_Showing {} of {total} rows._", rows.len()));
+                out.push_str(&format!("\n\n*Showing {} of {total} rows.*", rows.len()));
             }
             out
         })

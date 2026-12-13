@@ -614,9 +614,9 @@ fn database_blocks_without_rows_or_cut_short_say_so() {
         ],
     });
     let markdown = with_tables(&bundle);
-    assert!(markdown.contains("**Empty**\n\n_No rows._"), "{markdown}");
+    assert!(markdown.contains("**Empty**\n\n*No rows.*"), "{markdown}");
     assert!(
-        markdown.contains("| a | 1 |\n\n_Showing 1 of 1500 rows._"),
+        markdown.contains("| a | 1 |\n\n*Showing 1 of 1500 rows.*"),
         "{markdown}"
     );
     assert!(markdown.contains("**Gone**"), "{markdown}");
