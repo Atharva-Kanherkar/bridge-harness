@@ -197,7 +197,7 @@ const revokedShared = new Set<string>();
 
 function sharedArtifact(id: string, title: string, ownerKind: Artifact["ownerKind"], role: Artifact["viewerRole"], publishedAt: string): Artifact {
   return {
-    id, pageId: `page_${id}`, ownerId: ownerKind === "person" ? "own_grace" : "own_team_eng", ownerKind, orgId: "org_acme", title, summary: "", visibility: "org",
+    id, pageId: `page_${id}`, ownerId: ownerKind === "person" ? "own_grace" : "own_team_eng", ownerKind, orgId: "org_acme", title, summary: "", visibility: "organization",
     grants: [], pendingInvites: [], accessRequests: [], inheritedRole: null, publicLinkRole: null, publicLinkSuspended: false,
     links: { webUrl: `${MOCK_PAGES_ORIGIN}/a/${id}`, appUrl: `bridge://a/${id}`, publicUrl: null, embedUrl: null },
     currentVersion: hashOf(title), currentVersionRoomSeq: 3, pinnedVersion: null, shareLatest: true, allowViewerHistory: false,

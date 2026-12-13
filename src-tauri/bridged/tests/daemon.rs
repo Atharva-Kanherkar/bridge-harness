@@ -1151,7 +1151,7 @@ fn a_daemon_nobody_signed_in_to_answers_signed_out_and_never_a_token() {
         assert_eq!(status["state"], json!("signed_out"), "{method}");
         assert!(status.get("user").is_none(), "{method}");
         let keys: Vec<&str> = status.as_object().unwrap().keys().map(String::as_str).collect();
-        assert!(keys.iter().all(|key| ["state", "error", "available"].contains(key)), "{method} answered {keys:?}");
+        assert!(keys.iter().all(|key| ["state", "error", "available", "pagesOrigin"].contains(key)), "{method} answered {keys:?}");
     }
     let (bad, _) = client.call(9, "account/account_status", Some(json!({"token": "x"})));
     assert_eq!(bad["error"]["code"], -32602, "the account methods take no parameters, a token least of all");

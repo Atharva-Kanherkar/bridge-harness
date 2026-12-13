@@ -124,10 +124,11 @@ describe("reader", () => {
   });
 
   it("copies the page to my space with a line saying where it came from", async () => {
-    const given = await read();
+    const onDuplicated = vi.fn<(pageId: string) => void>();
+    await read(ROADMAP, { onDuplicated });
     await click("Duplicate to my space");
-    expect(given.onDuplicated).toHaveBeenCalledTimes(1);
-    const copy = mockReadPage(given.onDuplicated.mock.calls[0][0] as string);
+    expect(onDuplicated).toHaveBeenCalledTimes(1);
+    const copy = mockReadPage(onDuplicated.mock.calls[0][0]);
     expect(copy.note.title).toBe("Q4 roadmap");
     expect(copy.markdown.startsWith("> Duplicated from Q4 roadmap\n\n")).toBe(true);
   });
