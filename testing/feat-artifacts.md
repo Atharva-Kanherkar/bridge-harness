@@ -248,6 +248,170 @@ Then:
 - Dark and light parity screenshots of the A2 fixture page, with no CSP
   violations.
 
+### A4 test plan (locked before code)
+
+Functional behaviour, beyond the list above:
+
+- Routes. `/p/:token`, `/p/:token/pointer` (`no-store` since the second review), `/p/:token/bundle/:hash.json` and
+  `/p/:token/assets/:sha256` serve anonymously. They ignore `Cookie` and
+  `Authorization`, never set a cookie, and answer one uniform `404` for a bad,
+  off, unpublished, policy-off or taken-down link (`s-maxage=5`). `/a/:id`,
+  `/a/:id/v/:hash`, `/a/:id/bundle/:hash.json` and `/a/:id/assets/:sha256` are
+  `private, no-store`. Signed out, they serve a shell titled "Bridge Page" with
+  no title, summary or existence signal.
+- Sign-in is WorkOS AuthKit with PKCE: `/auth/start?next=`, `/auth/callback`,
+  `POST /auth/logout`. `next` must match the `/a/` or `/i/` pattern, or
+  sign-in falls back to `/`.
+- `GET /i/:token` (the invite link A3 already hands out) signs in if needed
+  and asks the reader to open the page; their same-origin `POST` accepts
+  through A3's rules and redirects to `/a/<art_id>` (see the review fixes
+  below). A refused invite gets the generic not-found page.
+- `bridge-cloud` calls `PAGES_PURGE.enqueueTags` only on the revocations A3
+  already tags. A publish enqueues nothing.
+- The viewer renders the bundle with Bridge's own note renderer, read-only,
+  in light and dark. Drawing, diagram, Mermaid and math load only when
+  `features[]` names them. `html` and `app` blocks show a read-only notice.
+
+Unit and integration tests (Vitest on the Workers pool, with D1 migrated and
+R2 seeded):
+
+- `cloud/pages/test/public-cache.test.ts`:
+  - headers: `Cache-Control`, `ETag`, `Cache-Tag`, `Referrer-Policy`,
+    `X-Robots-Tag`, `X-Frame-Options`, CSP;
+  - `If-None-Match` gives `304` and keeps `Cache-Tag`;
+  - a query string gives `301`;
+  - only the current version is served, and an old hash is `404`;
+  - the `artifact_assets` gate; SVG headers;
+  - a uniform `404` for each refusal;
+  - no cookie on the response, and no raw token in logs;
+  - the title is escaped (`</script><img onerror>`).
+- `cloud/pages/test/private-auth.test.ts`:
+  - PKCE start and callback against a fake WorkOS; an open `next` is rejected;
+  - session and ticket signing, with `kid` and `_PREV` rotation;
+  - the ticket cookie is scoped to `Path=/a/<id>`;
+  - a repeat hit does zero D1 reads (counted on a wrapped `DB`);
+  - a `grant_epoch`, `authz_epoch` or `policy_epoch` change, a takedown or a
+    delete each force a D1 recheck and refuse;
+  - history is gated by role and `allow_viewer_history`;
+  - the signed-out shell leaks nothing;
+  - `/api/a/:id/*` refuses a cross-origin non-GET.
+- `cloud/pages/test/purge-queue.test.ts`:
+  - duplicates are dropped;
+  - at most 100 tags per flush, at least 12 s apart;
+  - a `429` re-queues, and retries stop after 60 s;
+  - the alarm clears once the queue is empty;
+  - 250 tags make 3 flushes.
+- `cloud/test`: the `PAGES_PURGE` stub sees tags for unpublish, link reset
+  and off, unshare, takedown, version delete and org public links off, and
+  none for a publish.
+- `cloud/viewer`:
+  - every block kind renders;
+  - the error states: not found, signed out, no access (with Request access
+    only for a member of the same org), policy off, taken down;
+  - a build check that a Markdown-only page's chunks contain no Excalidraw,
+    Mermaid or KaTeX.
+
+Smoke (staging):
+
+- `bridge-pages-staging.agentclash.dev/health` answers `200`.
+- The viewer's static files are served with `immutable`.
+- `bridge-cloud-staging` has `PAGES_PURGE` bound.
+
+Spikes R1 and R2 (staging, recorded in the PR):
+
+- R1: `cf-cache-status` and the billed request count for cached `/p/` hits
+  and for `/assets/*`.
+- R2: after a warm request, `?utm_source=a` and `?utm_source=b` either `HIT`
+  or `301`.
+
+Spike outcomes (run on staging on 2026-12-12; they change the design as
+planned):
+
+- R2: a warm `/p/t1` then `?utm_source=a` and `?utm_source=b` were both
+  `MISS`, so the query string splits the cache. The Worker answers a `/p/*`
+  request with a query string with a `301` to the bare path, and a test
+  covers it.
+- R1: cached `/p/` hits did not run the Worker: the cached body kept the
+  miss's timestamp, and invocations did not grow over 80 more requests. Cached
+  hits and `/assets/*` requests still show in the account's Workers request
+  count, and the docs say static assets become billed with Workers Cache on.
+  So the viewer's `/assets/*` files move to `bridge-viewer-<env>`, an
+  assets-only Worker with caching off. It is bound by a zone route
+  `<pages-host>/assets/*`, which was verified to override the pages custom
+  domain, so the files stay on the same origin. Smoke: `/assets/*` is served
+  by `bridge-viewer` with `immutable`.
+
+End to end (staging; two WorkOS accounts; scratch Macs; Playwright with a fresh
+profile):
+
+- Ada publishes and turns the link on. A signed-out browser opens `/p/` and
+  the page renders. A second request is `HIT`.
+- Cy is invited, signs in through AuthKit, lands on `/a/` and the page
+  renders.
+- Revoking (unshare, link reset, unpublish) cuts access within the purge
+  flush, and within 30 s at worst.
+- Dark and light screenshots of the A2 fixture page match Bridge, with no CSP
+  violations in the console.
+
+cURL:
+
+- `curl -sI $PAGES/p/$TOKEN` twice: the second answer is `cf-cache-status: HIT`.
+- `curl -sI "$PAGES/p/$TOKEN?utm_source=x"`: `301` or `HIT`.
+- `curl -s $PAGES/a/$ART`: the generic shell; grepping it for the title
+  finds nothing.
+- `curl -sI $PAGES/p/$TOKEN/assets/$SVG`: `content-security-policy:
+  default-src 'none'; sandbox`.
+
+### A4 review fixes (PR #1500 review)
+
+- [x] A public reader, and a private viewer without history, gets an image only
+  when the current version's bundle lists it. An image only an unpublished or
+  older version lists is `404`; readers with history keep any listed version's
+  images. Test: V1 and V2 list disjoint images, V2 is recorded but V1 stays
+  current, and V2's image is `404` publicly and to a viewer without history.
+- [x] A private request that a cached marker refuses because the marker names
+  an older version rechecks the primary once before refusing, for the page,
+  the bundle and images. Test: warm the artifact marker on V1, publish V2, open
+  the page as a viewer without a ticket (boot names V2), then fetch V2's bundle
+  with the new ticket: `200`.
+- [x] A public bundle request for any well-formed hash other than the current
+  version answers a `302` to the current version's bundle (`no-store`, see the
+  second review), so a stale cached shell still opens the current page. Only the
+  current version's bytes are ever served. Test: fetch the shell on V1, publish
+  V2, request V1's bundle: `302` to V2's, which serves V2.
+- [x] `/i/:token` is side-effect free on `GET` and refuses `HEAD` (`405`):
+  `GET` signed in shows a confirmation page, and only a same-origin `POST`
+  accepts. Test: `HEAD` and `GET` leave the invite unused and write no grant; a
+  cross-site `POST` is `403`; a same-origin `POST` accepts and answers `303` to
+  `/a/<id>`.
+- [x] A tag enqueued again while its purge is in flight survives that purge's
+  success and is purged again: each tag carries a generation, and a flush
+  deletes only the generation it sent. The 60 s give-up counts from the latest
+  enqueue. Test: hold the purger, enqueue the same tag, resolve success, and the
+  tag is still pending with an alarm armed.
+- [x] Private images are `private, no-store`, like the private bundle, so a
+  revocation or a sign-out reaches them at once. D9 says so.
+- [x] Found while verifying the invite fix on staging: under
+  `Referrer-Policy: no-referrer` Chrome sends `Origin: null` on a same-site
+  `POST`, so the CSRF check refused the invite form, sign-out and Request
+  access. Pages use `same-origin` (still nothing to other sites), and the walk
+  signs out with a `POST` from the viewer.
+
+### A4 follow-up review fixes (PR #1500, second review)
+
+- [x] The public version-mismatch `302` is `no-store`, so no cache ever holds
+  a redirect and a publish followed by a restore cannot loop. Test: through a
+  simulated shared cache that keeps every cacheable answer, cache a V1 shell,
+  publish V2, request V1's bundle, restore V1, request V2's bundle: it ends on
+  `200` with V1's bytes within two hops.
+- [x] The public pointer is `no-store`, a fresh answer for the viewer to check.
+  On the first image that fails to load, the viewer reads the pointer once
+  (public or private); when the current version moved, it loads that version's
+  bundle. Unchanged, it does nothing more, and a second miss asks nothing.
+  A reader on an older version (history) never switches. Tests: warm V1 shell
+  and bundle with a cold image V2 dropped, the image miss loads V2's bundle; the
+  unchanged-version case fetches the pointer once and no bundle again.
+
 ## A5: artifacts in Bridge (#1461)
 
 - A page shared with a team or person appears under **Shared with me** within

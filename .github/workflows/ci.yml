@@ -55,6 +55,11 @@ jobs:
       - name: Admin console (typecheck, tests, build)
         run: bun run admin:build && bun run admin:test
 
+      # The web viewer (cloud/viewer) renders pages with the app's Markdown
+      # renderer, so a change to it is checked against the viewer too.
+      - name: Web viewer (typecheck, tests, build)
+        run: bun run viewer:build && bun run viewer:test
+
       - name: Release scripts and crash report tests
         run: npm run test:release
 

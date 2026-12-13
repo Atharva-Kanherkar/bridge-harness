@@ -52,7 +52,7 @@ import {
   artifactPart,
 } from "./policy";
 import { badRequest, HttpError, json, notFound } from "./http";
-import { enqueuePurge } from "./artifact-tokens";
+import { enqueuePurge, purgePeople } from "./artifact-tokens";
 import type { Context } from "./routes";
 import {
   INVITATION_ID,
@@ -350,10 +350,12 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
     if (updated?.meta.changes === 1) {
       // Cached public pages of a switched-off organization go at once, not
       // when their 30 s run out.
-      const killed =
+      // Private viewers' tickets recheck on any narrowing, not only on a switch-off.
+      const narrowed =
         (before.artifacts === "on" && after.artifacts === "off") ||
-        (before.artifact_audiences.includes("public_link") && !after.artifact_audiences.includes("public_link"));
-      if (killed) await enqueuePurge(ctx.env, [`org:${access.org.id}`]);
+        before.artifact_audiences.some((audience) => !after.artifact_audiences.includes(audience)) ||
+        (before.artifact_people_outside_org && !after.artifact_people_outside_org);
+      if (narrowed) await enqueuePurge(ctx.env, [`org:${access.org.id}`]);
       return json(200, { policy: after });
     }
   }
@@ -544,6 +546,11 @@ export async function deleteTeamHandler(ctx: Context): Promise<Response> {
 
   const now = iso(ctx.now);
   const allTeamIds = [teamOwnerId, ...childTeams];
+  // Read before the delete empties them: these people's viewer tickets recheck.
+  const members = await ctx.env.DB
+    .prepare(`SELECT DISTINCT person_id FROM memberships WHERE owner_id IN (SELECT value FROM json_each(?1))`)
+    .bind(JSON.stringify(allTeamIds))
+    .all<{ person_id: string }>();
   if (cascade) {
     const writer = { personId: ctx.caller.personId, deviceId: ctx.deviceId, audit: null };
     for (const id of allTeamIds) {
@@ -561,6 +568,7 @@ export async function deleteTeamHandler(ctx: Context): Promise<Response> {
     actorOf(ctx),
     now,
   );
+  await purgePeople(ctx.env, members.results.map((row) => row.person_id));
   return json(200, { deleted: true, deleted_owner_ids: allTeamIds });
 }
 
@@ -678,6 +686,7 @@ export async function changeRoleHandler(ctx: Context): Promise<Response> {
       iso(ctx.now),
     );
     if (!changed) await handleMembershipConflict(ctx, access, targetPersonId);
+    await purgePeople(ctx.env, [targetPersonId]);
   }
   return json(200, { member: { owner_id: access.owner.id, person_id: targetPersonId, role: nextRole } });
 }
@@ -711,6 +720,7 @@ export async function removeMemberHandler(ctx: Context): Promise<Response> {
     iso(ctx.now),
   );
   if (!removed) await handleMembershipConflict(ctx, access, targetPersonId);
+  await purgePeople(ctx.env, [targetPersonId]);
   if (access.owner.kind === "org") {
     await removeWorkosOrgMembershipIfConfigured(ctx.env, access.owner.org_id, targetPersonId);
   }
@@ -744,6 +754,7 @@ export async function leaveOwnerHandler(ctx: Context): Promise<Response> {
     iso(ctx.now),
   );
   if (!left) await handleMembershipConflict(ctx, access, ctx.caller.personId);
+  await purgePeople(ctx.env, [ctx.caller.personId]);
   if (access.owner.kind === "org") {
     await removeWorkosOrgMembershipIfConfigured(ctx.env, access.owner.org_id, ctx.caller.personId);
   }

@@ -262,6 +262,16 @@ describe("GFM table rendering", () => {
     expect(html).not.toMatch(/<p>[^<]*\|/);
   });
 
+  it("renders task items as read-only checkboxes without the brackets", () => {
+    const html = renderToStaticMarkup(<Markdown text={"- [x] Publish from Bridge\n- [ ] Read it in a browser\n- [link] stays text"} />);
+    expect(html).toMatch(/role="checkbox"[^>]*aria-checked="true" aria-readonly="true"[^>]*aria-label="Done"/);
+    expect(html).toMatch(/role="checkbox"[^>]*aria-checked="false" aria-readonly="true"[^>]*aria-label="Not done"/);
+    expect(html).not.toContain("[x]");
+    expect(html).not.toContain("[ ]");
+    expect(html).toContain("Read it in a browser");
+    expect(html).toContain("[link] stays text");
+  });
+
   it("renders ~~text~~ as <del> strikethrough inline", () => {
     const html = renderToStaticMarkup(<Markdown text="this is ~~wrong~~ but this is right" />);
     expect(html).toMatch(/<del>.*wrong.*<\/del>/);

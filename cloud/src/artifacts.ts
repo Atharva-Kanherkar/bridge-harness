@@ -148,11 +148,18 @@ export function room(env: Env, pageId: string) {
   return env.PAGE_ROOM.get(env.PAGE_ROOM.idFromName(pageId));
 }
 
+/** Who acts, as an audit row records it. A web viewer has no device. */
+export interface Acting {
+  caller: { personId: string };
+  deviceId: string | null;
+  now: number;
+}
+
 export function auditArtifact(
   db: D1Database,
   artifact: Pick<ArtifactRow, "id" | "org_id">,
   action: AuditAction,
-  ctx: Context,
+  ctx: Acting,
   detail: Record<string, unknown>,
   /** In a batch: write the row only if the statement before it changed a row. */
   onlyIfChanged = false,
@@ -737,9 +744,9 @@ export async function deleteVersionHandler(ctx: Context): Promise<Response> {
     ...releaseStatements(db, artifact, [removed], ctx.now),
     auditArtifact(db, artifact, "artifact.version_delete", ctx, { hash }),
   ]);
-  // The `a:<artifact_id>` revocation purge goes through bridge-pages'
-  // PurgeQueue, which arrives with the web viewer (A4). Until then nothing
-  // caches a bundle, so there is nothing to purge.
+  // Viewers' cached access markers carry `a:<artifact_id>`; purging it makes
+  // the epoch bump above reach open tickets at once rather than within 30 s.
+  await enqueuePurge(ctx.env, [`a:${artifactId}`]);
   return json(200, { ok: true });
 }
 

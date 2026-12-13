@@ -21,6 +21,7 @@ import {
   artifactPurgeTags,
   artifactView,
   auditArtifact,
+  type Acting,
   loadGoverned,
   pagesOrigin,
   parseArtifactId,
@@ -35,8 +36,9 @@ import { newAuditId, ownerAccess } from "./directory";
 import { badRequest, HttpError, json, notFound } from "./http";
 import { atLeast, grantRole, highest, inheritedRole, primary } from "./page-access";
 import type { ArtifactAudience, PublicPolicy } from "./policy";
+import type { Env } from "./env";
 import type { Context } from "./routes";
-import { findVerifiedWorkosUser, getWorkosUser, workosConfigured } from "./workos";
+import { findVerifiedWorkosUser, getWorkosUser, workosConfigured, type WorkosEnv } from "./workos";
 import { readJson, strictObject } from "./validate";
 
 export type GrantRole = "viewer" | "commenter" | "editor";
@@ -709,7 +711,23 @@ export async function revokeInviteHandler(ctx: Context): Promise<Response> {
  */
 export async function acceptInviteHandler(ctx: Context): Promise<Response> {
   const body = strictObject(await readJson(ctx.request), ["token"], "body");
-  if (typeof body.token !== "string" || !INVITE_TOKEN.test(body.token)) throw notFound();
+  return json(200, await acceptInvite(ctx, body.token));
+}
+
+/** What `bridge-cloud` and `bridge-pages` both need to act on an artifact. */
+export interface ActingWith extends Acting {
+  env: WorkosEnv & Pick<Env, "DB">;
+}
+
+/**
+ * Redeem an invite for the acting person (A3's rules; `bridge-pages` calls
+ * this from `/invite/:token`). Every refusal is the same 404.
+ */
+export async function acceptInvite(
+  ctx: ActingWith,
+  token: unknown,
+): Promise<{ artifact_id: string; page_id: string; role: GrantRole }> {
+  if (typeof token !== "string" || !INVITE_TOKEN.test(token)) throw notFound();
   const user = await getWorkosUser(ctx.env, ctx.caller.personId);
   const db = primary(ctx.env);
   const invite = await db
@@ -717,7 +735,7 @@ export async function acceptInviteHandler(ctx: Context): Promise<Response> {
       `SELECT i.id, i.artifact_id, i.email_lower, i.role FROM artifact_email_invites i
        WHERE i.token_hash = ?1 AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ?2`,
     )
-    .bind(await tokenHash(body.token), iso(ctx.now))
+    .bind(await tokenHash(token), iso(ctx.now))
     .first<{ id: string; artifact_id: string; email_lower: string; role: GrantRole }>();
   if (!invite || !user || !user.email_verified || user.email.toLowerCase() !== invite.email_lower) throw notFound();
   const loaded = await loadGoverned(db, invite.artifact_id);
@@ -759,7 +777,7 @@ export async function acceptInviteHandler(ctx: Context): Promise<Response> {
     throw error;
   });
   if ((stamped?.meta.changes ?? 0) === 0) throw notFound();
-  return json(200, { artifact_id: artifact.id, page_id: artifact.page_id, role: invite.role });
+  return { artifact_id: artifact.id, page_id: artifact.page_id, role: invite.role };
 }
 
 // ---------------------------------------------------------------- access requests
@@ -773,7 +791,19 @@ export async function acceptInviteHandler(ctx: Context): Promise<Response> {
  */
 export async function requestAccessHandler(ctx: Context): Promise<Response> {
   const artifactId = parseArtifactId(ctx.params[0]);
-  const body = strictObject(await readJson(ctx.request), ["role", "note"], "body");
+  return json(202, await requestAccess(ctx, artifactId, await readJson(ctx.request)));
+}
+
+/**
+ * File an access request for the acting person (A3's rules; `bridge-pages`
+ * calls this from the viewer's Request access button).
+ */
+export async function requestAccess(
+  ctx: ActingWith,
+  artifactId: string,
+  raw: unknown,
+): Promise<{ request: { id: string; role: GrantRole; status: "pending" } }> {
+  const body = strictObject(raw, ["role", "note"], "body");
   const role = body.role === undefined ? "viewer" : grantRoleOf(body.role, "body.role");
   if (body.note !== undefined && (typeof body.note !== "string" || body.note.length > NOTE_MAX)) {
     throw badRequest(`body.note: at most ${NOTE_MAX} characters`);
@@ -830,7 +860,7 @@ export async function requestAccessHandler(ctx: Context): Promise<Response> {
     .prepare("SELECT id, requested_role FROM artifact_access_requests WHERE artifact_id = ?1 AND requester_person_id = ?2 AND status = 'pending'")
     .bind(artifactId, ctx.caller.personId)
     .first<{ id: string; requested_role: GrantRole }>();
-  return json(202, { request: { id: pending?.id ?? id, role: pending?.requested_role ?? role, status: "pending" } });
+  return { request: { id: pending?.id ?? id, role: pending?.requested_role ?? role, status: "pending" } };
 }
 
 /** GET /v1/artifacts/:id/access-requests: owner only. */

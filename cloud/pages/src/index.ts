@@ -1,0 +1,90 @@
+import { WorkerEntrypoint } from "cloudflare:workers";
+import type { PagesEnv } from "./env";
+import { DATA_CSP, SECURITY_HEADERS, logRequest } from "./http";
+import { authRoute } from "./auth";
+import { apiRoute, inviteRoute, markerResponse, privateRoute } from "./private";
+import { publicRoute } from "./public";
+import { validTag, type PurgeResult } from "./purge-queue";
+
+export { PurgeQueue } from "./purge-queue";
+
+function notFound(): Response {
+  return new Response("Not found", { status: 404, headers: { ...SECURITY_HEADERS, "cache-control": "no-store", "content-security-policy": DATA_CSP } });
+}
+
+/** A path word safe to log: lowercase letters only. */
+function word(value: string | undefined): string {
+  return value && /^[a-z]{1,16}$/.test(value) ? value : "x";
+}
+
+/** The route name for logs: never a raw token or id. */
+function routeName(parts: string[]): string {
+  const [head, second, kind] = parts;
+  if (head === "p") return kind ? `/p/:token/${word(kind)}` : "/p/:token";
+  if (head === "a") return kind ? `/a/:id/${word(kind)}` : "/a/:id";
+  if (head === "i") return "/i/:token";
+  if (head === "api") return parts[3] ? `/api/:id/${word(parts[3].replace(/-/g, ""))}` : "/api/:id";
+  if (head === "auth" || head === "m") return second ? `/${head}/${word(second)}` : `/${head}`;
+  return `/${word(head)}`;
+}
+
+/**
+ * `bridge-pages`: the web viewer's dynamic routes (`docs/artifacts.md`, A4).
+ * The viewer's static files are served by `bridge-viewer` on `/assets/*` with
+ * caching off; this Worker runs with Workers Cache on.
+ */
+export class PublicPages extends WorkerEntrypoint<PagesEnv> {
+  override async fetch(request: Request): Promise<Response> {
+    const started = Date.now();
+    const url = new URL(request.url);
+    const parts = url.pathname.split("/").slice(1);
+    let response: Response;
+    try {
+      response = await this.route(request, url, parts);
+    } catch (error) {
+      console.log(JSON.stringify({ event: "error", route: routeName(parts), error: error instanceof Error ? error.name : typeof error }));
+      response = new Response("Something went wrong", { status: 500, headers: { ...SECURITY_HEADERS, "cache-control": "no-store", "content-security-policy": DATA_CSP } });
+    }
+    logRequest({ method: request.method, route: routeName(parts), status: response.status, ms: Date.now() - started });
+    return response;
+  }
+
+  private async route(request: Request, url: URL, parts: string[]): Promise<Response> {
+    const [head] = parts;
+    // Markers answer only this Worker's own binding, whose props mark it internal.
+    if (head === "m") {
+      const internal = (this.ctx as unknown as { props?: { internal?: boolean } }).props?.internal === true;
+      return internal && request.method === "GET" ? markerResponse(this.env, parts.slice(1)) : notFound();
+    }
+    if (head === "auth") return authRoute(request, this.env, url, parts[1]);
+    if (head === "api") return apiRoute(request, this.env, url, parts.slice(1));
+    // An invite is accepted by POST only, so it takes its own methods.
+    if (head === "i") return parts.length === 2 ? inviteRoute(request, this.env, url, parts[1]) : notFound();
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return new Response("Method not allowed", { status: 405, headers: { ...SECURITY_HEADERS, allow: "GET, HEAD", "cache-control": "no-store" } });
+    }
+    if (url.pathname === "/health") return new Response("ok", { headers: { "cache-control": "no-store", ...SECURITY_HEADERS } });
+    if (head === "p") return publicRoute(request, this.env, url, parts.slice(1));
+    if (head === "a") return privateRoute(request, this.env, url, parts.slice(1));
+    return notFound();
+  }
+
+  /** `bridge-cloud` calls this (`PAGES_PURGE`) when access is cut. */
+  async enqueueTags(tags: string[]): Promise<void> {
+    const clean = tags.filter((tag) => typeof tag === "string" && validTag(tag));
+    if (clean.length === 0) return;
+    await this.env.PURGE_QUEUE.get(this.env.PURGE_QUEUE.idFromName("global")).enqueue(clean);
+  }
+
+  /** The queue's flush: the purge must run in this entrypoint to reach its cache. */
+  async purgeNow(tags: string[]): Promise<PurgeResult> {
+    const cache = this.ctx.cache;
+    if (!cache) {
+      console.log(JSON.stringify({ event: "purge_skipped", reason: "no_cache", tags: tags.length }));
+      return { success: true, errors: [] };
+    }
+    return cache.purge({ tags });
+  }
+}
+
+export default PublicPages;

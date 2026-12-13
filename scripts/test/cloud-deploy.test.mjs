@@ -42,6 +42,12 @@ const CONSOLES = {
   staging: 'bridge-admin-staging.agentclash.dev',
   production: 'bridge-admin.agentclash.dev',
 };
+/** The web viewer's hostname in each environment (cloud/pages/wrangler.jsonc). */
+const PAGES = {
+  staging: 'bridge-pages-staging.agentclash.dev',
+  production: 'bridge-pages.agentclash.dev',
+};
+const pagesWrangler = parseJsonc(readFileSync(join(root, 'cloud', 'pages', 'wrangler.jsonc'), 'utf8'));
 const PLACEHOLDER = /^0{8}-0{4}-0{4}-0{4}-0{11}\d$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -275,6 +281,7 @@ test('a push deploys staging; production only from a manual run on main', () => 
       github_environment: 'cloud-staging',
       url: 'https://bridge-cloud-staging.agentclash.dev',
       console_url: 'https://bridge-admin-staging.agentclash.dev',
+      pages_url: 'https://bridge-pages-staging.agentclash.dev',
     },
   });
   // A push never reaches production, even if an input were somehow set.
@@ -287,6 +294,7 @@ test('a push deploys staging; production only from a manual run on main', () => 
     github_environment: 'cloud-production',
     url: 'https://bridge-cloud.agentclash.dev',
     console_url: 'https://bridge-admin.agentclash.dev',
+    pages_url: 'https://bridge-pages.agentclash.dev',
   });
   assert.equal(
     pickTarget({ EVENT: 'workflow_dispatch', REF: 'refs/heads/feature', CHOSEN: 'staging' }).outputs.environment,
@@ -319,10 +327,15 @@ test('gate before migrations before deploy before smoke', () => {
     'run: bun install --frozen-lockfile',
     'run: bun run admin:build',
     'run: bun run admin:test',
+    'run: bun run viewer:build',
+    'run: bun run viewer:test',
     'run: npx wrangler d1 migrations apply DB --env "$TARGET" --remote',
-    'run: npx wrangler deploy --env "$TARGET"',
+    'run: npx wrangler deploy --config viewer/wrangler.jsonc --env "$TARGET"',
+    'run: npx wrangler deploy --config pages/wrangler.jsonc --env "$TARGET"',
+    'run: npx wrangler deploy --env "$TARGET"\n',
     'run: node scripts/smoke.mjs "$URL"',
     'run: node scripts/console-smoke.mjs "$CONSOLE_URL" "$URL"',
+    'run: node scripts/pages-smoke.mjs "$PAGES_URL"',
   ];
   const at = order.map((line) => workflow.indexOf(line));
   for (const [i, index] of at.entries()) assert.ok(index > 0, `step present: ${order[i]}`);
@@ -332,12 +345,12 @@ test('gate before migrations before deploy before smoke', () => {
 
 test('the token comes from secrets only, inside step env, and only where wrangler needs it', () => {
   const secretLines = workflow.split('\n').filter((line) => line.includes('secrets.'));
-  assert.equal(secretLines.length, 2, 'migrations and deploy only');
+  assert.equal(secretLines.length, 4, 'migrations and the three deploys only');
   for (const line of secretLines) {
     assert.match(line, /^ {10}CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_API_TOKEN \}\}$/);
   }
   const accountLines = workflow.split('\n').filter((line) => line.includes('CLOUDFLARE_ACCOUNT_ID'));
-  assert.equal(accountLines.length, 2);
+  assert.equal(accountLines.length, 4);
   for (const line of accountLines) {
     assert.match(line, /^ {10}CLOUDFLARE_ACCOUNT_ID: \$\{\{ vars\.CLOUDFLARE_ACCOUNT_ID \}\}$/);
   }
@@ -359,7 +372,18 @@ test('the smoke check targets the hostnames wrangler.jsonc routes', () => {
 
 test('the console smoke check targets the console hostnames wrangler.jsonc routes', () => {
   for (const [envName, host] of Object.entries(CONSOLES)) {
-    assert.ok(workflow.includes(`console_url=https://${host} ;;`), `${envName} console_url`);
+    assert.ok(workflow.includes(`console_url=https://${host}\n`), `${envName} console_url`);
+  }
+});
+
+test('the viewer smoke check targets the hostnames cloud/pages/wrangler.jsonc routes', () => {
+  for (const [envName, host] of Object.entries(PAGES)) {
+    assert.ok(workflow.includes(`pages_url=https://${host} ;;`), `${envName} pages_url`);
+    assert.deepEqual(
+      pagesWrangler.env?.[envName]?.routes,
+      [{ pattern: host, custom_domain: true }],
+      `${envName} pages route`,
+    );
   }
 });
 
