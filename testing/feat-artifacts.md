@@ -434,8 +434,8 @@ A5 ships in two pull requests. The first (A5a, the read side) lands the Cloud
 list and link routes, opening any artifact link in Notes, a read-only reader,
 **Duplicate to my space**, and the **Shared** section. The second (A5b) lands
 editable mirrors in the `shared` space with on-demand room sync, **Pin
-offline** (25 pages), the offline chip, and revocation wipe or lock of a
-mirror. Until A5b, an editor who opens a page that is in none of their synced
+offline** (25 pages), the offline chip, revocation wipe or lock of a
+mirror, and `bridge://a/` links clicked inside the browser pane. Until A5b, an editor who opens a page that is in none of their synced
 spaces reads it in the reader, with **Duplicate to my space**.
 
 ### A5a test plan (locked before code)
@@ -503,9 +503,13 @@ Functional behaviour:
     to a read-only reader: title, owner, role chip (`Viewer`, `Commenter`,
     `Editor`, `Owner`, or `Public link`), last published, **Duplicate to my
     space**, **Open in browser**, and an "Access removed" state on `404`.
-  - Links in chat, notes and the browser pane that match the configured
-    pages origin or `bridge://a/` open in Notes; other hosts stay external
-    links.
+  - Links in chat and notes that match the configured pages origin or
+    `bridge://a/` open in Notes; other hosts stay external links. The
+    browser pane keeps loading pages-origin links itself, where the A4 web
+    viewer shows them; handing its `bridge://a/` links to Notes needs an
+    event path out of the native pane and moves to A5b.
+  - The reader names the owner by kind (a person, a team, an organization):
+    the artifact view carries no owner display name.
 
 Unit and integration tests:
 
