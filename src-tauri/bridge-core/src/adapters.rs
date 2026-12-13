@@ -703,7 +703,7 @@ pub struct StartRequest<'a> {
     /// briefing with a coding agent's tools.
     pub briefing: Option<&'a BriefingRuntimePolicy>,
     /// A top-level chat a person reads, as opposed to a worker or a background
-    /// job. Decides attachments such as `visualize`. A separate axis from
+    /// job. Decides attachments such as the `bridge` server. A separate axis from
     /// `write_mode`: configured chats carry an explicit write authority too.
     pub interactive: bool,
     /// The extra account this chat signs in with: the variables to set and to

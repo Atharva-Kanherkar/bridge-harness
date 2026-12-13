@@ -423,9 +423,9 @@ fn validate_launch_args(args: &[String]) -> Result<(), CloneError> {
 /// One CDP connection over the browser's debugging pipe. The browser reads
 /// requests from its fd 3 and writes replies and events to its fd 4; each
 /// message is JSON followed by a NUL byte.
-type EventHandler = Arc<dyn Fn(&Value) + Send + Sync>;
+pub(crate) type EventHandler = Arc<dyn Fn(&Value) + Send + Sync>;
 
-struct CdpPipe {
+pub(crate) struct CdpPipe {
     writer: Mutex<File>,
     pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>,
     on_event: Arc<Mutex<Option<EventHandler>>>,
@@ -484,11 +484,11 @@ impl CdpPipe {
         })
     }
 
-    fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, CloneError> {
+    pub(crate) fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, CloneError> {
         self.request(None, method, params, timeout)
     }
 
-    fn request(
+    pub(crate) fn request(
         &self,
         session_id: Option<&str>,
         method: &str,
@@ -558,7 +558,7 @@ impl CdpPipe {
     /// Call `handler` for every event (a message with a `method` and no `id`).
     /// The handler runs on the reader thread and must not block on a reply; it
     /// may only `send_no_wait`. Replaces any previous handler.
-    fn set_event_handler(&self, handler: EventHandler) {
+    pub(crate) fn set_event_handler(&self, handler: EventHandler) {
         *lock(&self.on_event) = Some(handler);
     }
 
@@ -619,7 +619,7 @@ fn lift_fd(fd: &OwnedFd) -> io::Result<OwnedFd> {
 
 /// Start the browser in its own process group with the debugging pipe on fd 3
 /// (its input) and fd 4 (its output), and connect to it.
-fn launch(binary: &Path, args: &[String]) -> Result<(Child, Arc<CdpPipe>), CloneError> {
+pub(crate) fn launch(binary: &Path, args: &[String]) -> Result<(Child, Arc<CdpPipe>), CloneError> {
     validate_launch_args(args)?;
     let launch_error = |error: io::Error| CloneError::Launch(error.to_string());
     let (browser_reads, we_write) = os_pipe().map_err(launch_error)?;
@@ -1397,7 +1397,7 @@ impl Drop for CloneSupervisor {
 /// member to be gone. There is deliberately no SIGTERM first: a clone holds
 /// nothing worth a graceful shutdown, and a graceful shutdown is exactly when
 /// Chromium flushes session cookies into the profile's `Cookies` database.
-fn kill_group_now(pgid: u32) -> bool {
+pub(crate) fn kill_group_now(pgid: u32) -> bool {
     // SAFETY: killpg only delivers a signal. Callers pass a pgid that is either
     // their own unreaped child (so it cannot have been recycled) or one the
     // sweep has just matched against the clone's mount path.

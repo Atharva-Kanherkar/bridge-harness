@@ -501,7 +501,8 @@ mod tests {
         for name in &defined {
             assert!(super::super::server::forwards_to_core(name), "the server would refuse {name}");
         }
-        assert!(!super::super::server::forwards_to_core("visualize"), "visualize runs in the server");
+        assert!(!super::super::server::forwards_to_core("html_render"), "html_render runs in the server");
+        assert!(!super::super::server::forwards_to_core("html_preview"), "html_preview runs in the server");
         assert!(!super::super::server::forwards_to_core("sql_query"));
     }
 

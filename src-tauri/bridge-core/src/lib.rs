@@ -156,6 +156,8 @@ pub mod agent_updates;
 pub mod managed_payload;
 pub mod managed_runtime;
 pub mod marketplace;
+/// HTML visual replies: `html_preview` and `html_render` on the `bridge` server.
+pub mod html_render;
 pub mod mcp_apps;
 pub mod notes;
 pub mod outgoing;

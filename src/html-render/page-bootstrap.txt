@@ -1,0 +1,113 @@
+(function () {
+  "use strict";
+  var THEME_ID = "bridge-render-theme";
+  var NAME = /^--[a-z0-9-]+$/;
+  var UNSAFE = /[;{}<>\\]/;
+
+  // The host re-themes a live page instead of reloading it.
+  function applyTheme(appearance, variables) {
+    var sheet = document.getElementById(THEME_ID);
+    if (!sheet || !variables || typeof variables !== "object") return;
+    var rule = ":root{color-scheme:" + (appearance === "light" ? "light" : "dark") + ";";
+    for (var name in variables) {
+      if (!Object.prototype.hasOwnProperty.call(variables, name) || !NAME.test(name)) continue;
+      var value = String(variables[name]);
+      if (!UNSAFE.test(value)) rule += name + ":" + value + ";";
+    }
+    sheet.textContent = rule + "}";
+  }
+
+  window.addEventListener("message", function (event) {
+    var data = event.data;
+    var params = data && data.params;
+    if (event.source !== window.parent || !data || data.jsonrpc !== "2.0") return;
+    if (data.method === "ui/notifications/host-context-changed" && params && params.styles) {
+      applyTheme(params.theme, params.styles.variables);
+    }
+  });
+
+  if (window.parent === window) return;
+
+  function post(message) {
+    window.parent.postMessage(message, "*");
+  }
+
+  // The frame fits the page, so the page reports its own height.
+  var reported = -1;
+  function report() {
+    var root = document.documentElement;
+    var height = Math.ceil(root.scrollHeight > root.clientHeight ? root.scrollHeight : root.getBoundingClientRect().height);
+    if (height === reported) return;
+    reported = height;
+    post({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: height } });
+  }
+  var observer = typeof ResizeObserver === "function" ? new ResizeObserver(report) : null;
+  if (observer) observer.observe(document.documentElement);
+  document.addEventListener("DOMContentLoaded", function () {
+    if (observer && document.body) observer.observe(document.body);
+    report();
+  });
+  window.addEventListener("load", report);
+
+  // Runs after every handler the page added for the same event, so the page
+  // can still claim it with preventDefault.
+  function afterPage(type, event, then) {
+    var after = function (bubbled) {
+      window.removeEventListener(type, after);
+      if (bubbled === event && !event.defaultPrevented) then();
+    };
+    window.addEventListener(type, after);
+    setTimeout(function () {
+      window.removeEventListener(type, after);
+    });
+  }
+
+  // Web links leave through the host, which opens them outside Bridge.
+  var linkCount = 0;
+  document.addEventListener("click", function (event) {
+    if (!event.isTrusted) return;
+    var path = event.composedPath();
+    var link = null;
+    for (var i = 0; i < path.length; i += 1) {
+      if (path[i] && path[i].matches && path[i].matches("a[href]")) {
+        link = path[i];
+        break;
+      }
+    }
+    if (!link) return;
+    var url;
+    try {
+      url = new URL(link.getAttribute("href"), document.baseURI);
+    } catch (error) {
+      return;
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return;
+    event.preventDefault();
+    linkCount += 1;
+    post({ jsonrpc: "2.0", id: "bridge-link-" + linkCount, method: "ui/open-link", params: { url: url.href } });
+  }, true);
+
+  // A plain click on an image asks the host to show it large.
+  window.addEventListener("click", function (event) {
+    var target = event.composedPath()[0];
+    if (!event.isTrusted || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (!target || target.tagName !== "IMG" || target.closest("a[href],button")) return;
+    afterPage("click", event, function () {
+      var src = target.currentSrc || target.src;
+      if (src) post({ jsonrpc: "2.0", method: "bridge/notifications/open-image", params: { src: src, name: target.alt || target.title || "" } });
+    });
+  }, true);
+
+  // Escape the page did not use closes the host's full-screen view.
+  window.addEventListener("keydown", function (event) {
+    if (!event.isTrusted || event.key !== "Escape" || event.isComposing || event.repeat || document.fullscreenElement) return;
+    try {
+      if (document.querySelector(":modal")) return;
+    } catch (error) {
+      // An engine without :modal has no modal to close.
+    }
+    afterPage("keydown", event, function () {
+      post({ jsonrpc: "2.0", method: "bridge/notifications/keydown", params: { key: "Escape" } });
+    });
+  }, true);
+})();

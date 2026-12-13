@@ -1,23 +1,17 @@
-//! `bridge.visualize`: Bridge's own MCP Apps server.
+//! `bridge`: Bridge's own MCP server for chats.
 //!
-//! Chat agents get one tool, `visualize`, that takes a `VisualSpec` (data,
-//! never code) and draws it inline in the transcript through the MCP Apps
-//! view `ui://bridge/visual`. This module is the server half: the form
-//! catalog, the validator, the form-fit lint, the repeat guard, the tool
-//! definition the model reads, the stdio JSON-RPC loop, and the rules for
-//! which sessions get it. The view and the host frame live in
-//! `src/mcp-apps/`.
+//! Chat agents get Bridge's tools here: HTML visual replies
+//! ([`crate::html_render`]), served in this process, and the notes, memory,
+//! outgoing, settings, history and personal-app tools, forwarded to the core.
+//! This module holds the stdio JSON-RPC loop and the rules for which sessions
+//! get the server.
 //!
 //! The server runs as a helper mode of the bundled `bridged` binary, the
 //! same way the keychain helper does, so a release build reaches it without
 //! shipping another executable.
 
-pub mod catalog;
-pub mod guard;
-pub mod lint;
 pub mod notes_tools;
 pub mod server;
-pub mod spec;
 pub mod tool;
 
 use std::path::PathBuf;
@@ -64,7 +58,7 @@ pub fn canonical_json(value: &Value) -> String {
     }
 }
 
-/// Only an interactive chat draws visuals. Workers report to an orchestrator,
+/// Only an interactive chat gets the server. Workers report to an orchestrator,
 /// not a reader; read-only workers and briefings run under strict scopes that
 /// a new tool must not widen. A configured top-level chat states its write
 /// authority explicitly, so `interactive` carries purpose and `write_mode`
@@ -204,7 +198,7 @@ pub fn merge_opencode_config(existing: Option<&str>, launch: &ServerLaunch) -> S
 pub fn serve_stdio() -> std::io::Result<()> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    server::VisualServer::with_notes(notes_tools::NotesLink::from_env()).serve(stdin.lock(), stdout.lock())
+    server::BridgeServer::with_notes(notes_tools::NotesLink::from_env()).serve(stdin.lock(), stdout.lock())
 }
 
 #[cfg(test)]
