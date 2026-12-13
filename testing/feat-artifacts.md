@@ -486,9 +486,9 @@ Functional behaviour:
     stored as a personal asset. A 16-hex prefix already used by other bytes
     in the personal space gets a new name, and the Markdown is rewritten to
     match. Embedded databases become Markdown tables. The new page has no
-    `page_sync` row and no `artifact_id`, and gets the text property
-    "Duplicated from" set to the title (and the owner's name when Cloud
-    gives one, never an email address).
+    `page_sync` row and no `artifact_id`. Its first line is a quote,
+    "Duplicated from <title>", since only database rows carry properties;
+    no email address or owner id goes in it.
   - `AccountStatus.pagesOrigin` names the pages host of this build's Cloud
     (`BRIDGE_PAGES_URL`, else the known staging and production hosts).
   - A `404` from Cloud for an artifact the caller listed emits
