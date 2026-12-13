@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
-import { ApiError, type Api, type DetectedSeat, type PersonRow, type SeatFieldsInput, type SeatRow, type SeatSummary } from "../api";
+import { ApiError, DELETED_PERSON, isDeletedPerson, type Api, type DetectedSeat, type PersonRow, type SeatFieldsInput, type SeatRow, type SeatSummary } from "../api";
 import type { ScreenProps } from "../Console";
 import { downloadCsv } from "../csv";
 import {
@@ -35,7 +35,8 @@ const defaultSeatDay = (startedOn?: string) => {
   const today = todayUtc();
   return startedOn && startedOn > today ? startedOn : today;
 };
-const personOf = (row: { name: string | null; email: string | null; person_id: string }) => row.name || row.email || row.person_id;
+const personOf = (row: { name: string | null; email: string | null; person_id: string }) =>
+  isDeletedPerson(row.person_id) ? DELETED_PERSON : row.name || row.email || row.person_id;
 const paidBy = (source: string) => BILLING_SOURCE_LABELS[source] ?? source;
 const seatHarnessLabel = (value: string) => (value === "other" ? "Other" : harnessName(value));
 const MAX_CSV_BYTES = 1024 * 1024;

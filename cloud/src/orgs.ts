@@ -261,8 +261,10 @@ export async function getPolicyHandler(ctx: Context): Promise<Response> {
 }
 
 /**
- * PATCH /v1/organizations/:org_id/policy: org owner or org admin. Writes only
- * the public keys, and only when one changes. A change to the sync keys
+ * PATCH /v1/organizations/:org_id/policy: org owner or org admin. Turning
+ * `telemetry_self_delete` on or off, or shortening `telemetry_retention_days`,
+ * is the org owner's alone (403 `role_required`). Writes only the public
+ * keys, and only when one changes. A change to the sync keys
  * writes one `policy.update` row and a change to the telemetry keys one
  * `policy.telemetry_changed` row, each holding only its own keys' before and
  * after. The write is conditional on the stored policy being the one read, so
@@ -283,6 +285,10 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
     const before = publicPolicy(parsePolicy(stored.policy));
     const after = { ...before, ...patch };
     if (samePolicy(before, after)) return json(200, { policy: before });
+    // Who may delete telemetry, and how soon it goes, are the org owner's to widen (#1436).
+    const ownerOnly =
+      after.telemetry_self_delete !== before.telemetry_self_delete || after.telemetry_retention_days < before.telemetry_retention_days;
+    if (ownerOnly && access.role !== "org_owner") throw new HttpError(403, "role_required");
     const audits: { action: "policy.update" | "policy.telemetry_changed"; before: object; after: object }[] = [];
     const [syncBefore, syncAfter] = [nonTelemetryPart(before), nonTelemetryPart(after)];
     if (JSON.stringify(syncBefore) !== JSON.stringify(syncAfter)) {
@@ -312,7 +318,8 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
              '$.artifact_audiences', json(?13),
              '$.artifact_people_outside_org', json(?14),
              '$.artifact_agent_publish', ?15,
-             '$.artifact_agent_comments', ?16),
+             '$.artifact_agent_comments', ?16,
+             '$.telemetry_self_delete', json(?18)),
              policy_epoch = policy_epoch + ?17
            WHERE id = ?1 AND deleted_at IS NULL AND policy = ?2`,
         )
@@ -334,6 +341,7 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
           after.artifact_agent_publish,
           after.artifact_agent_comments,
           artifactsChanged ? 1 : 0,
+          JSON.stringify(after.telemetry_self_delete),
         ),
       // Each row is written only if the statement before it wrote: the
       // update, then the first row.

@@ -55,14 +55,14 @@ function parseDay(raw: string, name: string): string {
 }
 
 /** `from` and `to`, inclusive UTC days. By default the 30 days ending today. */
-export function parseRange(query: Map<string, string>, now: number): DayRange {
+export function parseRange(query: Map<string, string>, now: number, maxDays: number = READ_LIMITS.maxDays): DayRange {
   const toRaw = query.get("to");
   const fromRaw = query.get("from");
   const to = toRaw === undefined ? dayOf(now) : parseDay(toRaw, "to");
   const from = fromRaw === undefined ? dayOf(dayMs(to) - (READ_LIMITS.defaultDays - 1) * DAY_MS) : parseDay(fromRaw, "from");
   if (from > to) throw badRequest("query.from: on or before to");
-  if ((dayMs(to) - dayMs(from)) / DAY_MS + 1 > READ_LIMITS.maxDays) {
-    throw badRequest(`query.from: at most ${READ_LIMITS.maxDays} days up to to`);
+  if ((dayMs(to) - dayMs(from)) / DAY_MS + 1 > maxDays) {
+    throw badRequest(`query.from: at most ${maxDays} days up to to`);
   }
   return { from, to };
 }
@@ -161,6 +161,10 @@ async function orgStore(ctx: Context) {
 
 /** The level each kind's text needs (#1424): prompts at Prompts, replies and tool output at Transcripts. */
 const TEXT_LEVEL: Partial<Record<EventKind, TelemetryLevel>> = { prompt: 3, reply: 4, "tool.io": 4 };
+
+/** The kinds whose text `level` shows; none below Prompts. */
+export const textKindsAt = (level: TelemetryLevel): EventKind[] =>
+  Object.entries(TEXT_LEVEL).flatMap(([kind, needs]) => (needs <= level ? [kind as EventKind] : []));
 
 /** Whether the caller may read `personId`'s text at all at the organization's current level. */
 const readsText = (access: TelemetryAccess, personId: string) => access.level >= 3 && mayReadContent(access, personId);

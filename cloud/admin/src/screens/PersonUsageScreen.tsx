@@ -22,6 +22,7 @@ import {
   type Range,
   rangeOf,
 } from "../usage";
+import { DeleteAgentData } from "./DeleteAgentData";
 import { TRACK, TrendChart } from "./OverviewScreen";
 
 /**
@@ -491,6 +492,8 @@ export function PersonUsageView({
   description,
   back,
   nothingYet,
+  version = 0,
+  footer,
 }: {
   api: ScreenProps["api"];
   org: ScreenProps["org"];
@@ -501,6 +504,10 @@ export function PersonUsageView({
   description?: (usage: PersonUsage | null) => string;
   back?: ReactNode;
   nothingYet: string;
+  /** Changed to read the person again, after their data was deleted. */
+  version?: number;
+  /** Below everything, whatever was read. */
+  footer?: (usage: PersonUsage | null) => ReactNode;
 }) {
   const [ownDays, setOwnDays] = useState<Range>(30);
   const days = controlledDays ?? ownDays;
@@ -508,7 +515,7 @@ export function PersonUsageView({
   const [metric, setMetric] = useState<PersonMetric>("sessions");
   const range = useMemo(() => rangeOf(days, Date.now()), [days]);
   const subject = `${org.id}:${personId}`;
-  const key = `${subject}:${range.from}:${range.to}`;
+  const key = `${subject}:${range.from}:${range.to}:${version}`;
   const [state, setState] = useState<{ subject: string; key: string; usage: PersonUsage | null; error: unknown } | null>(null);
 
   useEffect(() => {
@@ -572,16 +579,18 @@ export function PersonUsageView({
           <Tools usage={usage} orgName={org.name} />
           <Pressure usage={usage} />
           <Accounts usage={usage} />
-          <Sessions api={api} orgId={org.id} personId={personId} range={range} />
+          <Sessions key={version} api={api} orgId={org.id} personId={personId} range={range} />
         </>
       )}
+      {footer?.(usage)}
     </section>
   );
 }
 
 /** `/{org_id}/people/{person_id}`: someone in the caller's scope, opened from the People list. */
-export function PersonUsageScreen({ api, org, personId }: ScreenProps & { personId: string }) {
+export function PersonUsageScreen({ api, org, personId, selfId }: ScreenProps & { personId: string }) {
   const admin = org.role === "org_owner" || org.role === "org_admin";
+  const [version, setVersion] = useState(0);
   const back = (
     <span className="flex flex-wrap gap-4">
       <AppLink href={`/${org.id}/people`}>All people</AppLink>
@@ -599,6 +608,20 @@ export function PersonUsageScreen({ api, org, personId }: ScreenProps & { person
         `${usage?.person.name && usage.person.email && usage.person.email !== usage.person.name ? `${usage.person.email}. ` : ""}Agent work in ${org.name}.`
       }
       nothingYet="Nothing recorded for this person in this range."
+      version={version}
+      footer={(usage) =>
+        org.role === "org_owner" ? (
+          <DeleteAgentData
+            api={api}
+            orgId={org.id}
+            personId={personId}
+            own={personId === selfId}
+            owner
+            name={usage?.person.name || usage?.person.email || "this person"}
+            onDeleted={() => setVersion((value) => value + 1)}
+          />
+        ) : null
+      }
     />
   );
 }

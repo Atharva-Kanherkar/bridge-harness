@@ -4,6 +4,10 @@
 //   GET  <console>/v1/me       -> 404: the console hostname never serves the API
 //   OPTIONS <api>/v1/me from the console's origin -> 204 allowing that origin
 //   OPTIONS <api>/v1/me from another origin       -> no CORS header
+//   OPTIONS each telemetry data route (export, person delete, erase) the same way
+//   GET a telemetry export from the console's origin, no token -> 401 that
+//     allows that origin and exposes content-disposition, so the console can
+//     name the file
 // It writes nothing and retries, because a new custom domain's certificate can
 // take a minute to come up after the first deploy.
 //
@@ -11,6 +15,13 @@
 import { pathToFileURL } from 'node:url';
 
 const OTHER_ORIGIN = 'https://smoke-check.invalid';
+const ORG = `org_${'0'.repeat(32)}`;
+/** The telemetry data routes (#1436), each with the method the console sends. */
+const DATA_ROUTES = [
+  ['GET', `/v1/organizations/${ORG}/telemetry/export?data=events`],
+  ['DELETE', `/v1/organizations/${ORG}/telemetry/people/user_smoke`],
+  ['POST', `/v1/organizations/${ORG}/telemetry:erase`],
+];
 
 async function call(fetchImpl, url, init = {}) {
   return fetchImpl(url, { redirect: 'manual', signal: AbortSignal.timeout(10_000), ...init });
@@ -28,17 +39,28 @@ export async function checkConsoleOnce(consoleOrigin, apiOrigin, fetchImpl = glo
     if (!(await page.text()).includes('name="bridge-console"')) return 'console / is not the console page';
     const api = await call(fetchImpl, `${consoleOrigin}/v1/me`);
     if (api.status !== 404) return `console /v1/me answered ${api.status}, expected 404`;
-    const preflight = (origin) =>
-      call(fetchImpl, `${apiOrigin}/v1/me`, {
+    const preflight = (origin, path = '/v1/me', method = 'GET') =>
+      call(fetchImpl, `${apiOrigin}${path}`, {
         method: 'OPTIONS',
-        headers: { origin, 'access-control-request-method': 'GET' },
+        headers: { origin, 'access-control-request-method': method },
       });
-    const allowed = await preflight(consoleOrigin);
-    if (allowed.status !== 204 || allowed.headers.get('access-control-allow-origin') !== consoleOrigin) {
-      return `the API's preflight from the console answered ${allowed.status} without allowing it`;
+    for (const [method, path] of [['GET', '/v1/me'], ...DATA_ROUTES]) {
+      const where = path.split('?')[0];
+      const allowed = await preflight(consoleOrigin, path, method);
+      if (allowed.status !== 204 || allowed.headers.get('access-control-allow-origin') !== consoleOrigin) {
+        return `the API's preflight of ${method} ${where} from the console answered ${allowed.status} without allowing it`;
+      }
+      const other = await preflight(OTHER_ORIGIN, path, method);
+      if (other.headers.get('access-control-allow-origin') !== null) return `the API allows another origin on ${where}`;
     }
-    const other = await preflight(OTHER_ORIGIN);
-    if (other.headers.get('access-control-allow-origin') !== null) return 'the API allows another origin';
+    const exported = await call(fetchImpl, `${apiOrigin}${DATA_ROUTES[0][1]}`, {
+      headers: { origin: consoleOrigin, 'x-bridge-device': 'dev_smoke_check_01' },
+    });
+    if (exported.status !== 401) return `an export with no token answered ${exported.status}, expected 401`;
+    if (!(exported.headers.get('cache-control') ?? '').includes('no-store')) return 'an export with no token is missing cache-control: no-store';
+    if (exported.headers.get('access-control-allow-origin') !== consoleOrigin) return 'an export answer does not allow the console';
+    const exposed = (exported.headers.get('access-control-expose-headers') ?? '').toLowerCase().split(/\s*,\s*/);
+    if (!exposed.includes('content-disposition')) return 'an export answer does not expose content-disposition';
     return null;
   } catch (error) {
     return `request failed (${error?.name ?? 'Error'})`;

@@ -134,6 +134,11 @@ describe("plan decisions", () => {
     expect(byText<HTMLButtonElement>("Open (3)", '[role="tab"]')).toBeTruthy();
   });
 
+  it("names a person whose agent data was deleted as Deleted person", async () => {
+    const host = await show(cloudWith(() => [decision("dec_gone", { person_id: "deleted_0123456789abcdef" })]));
+    expect(row(host, "dec_gone")[0]).toBe("Deleted person");
+  });
+
   it("says when the rules have not run and nothing waits", async () => {
     const host = await show(cloudWith(() => [], () => [], null));
     expect(host.textContent).toContain("The rules have not run yet.");

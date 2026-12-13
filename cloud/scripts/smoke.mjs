@@ -1,22 +1,33 @@
 #!/usr/bin/env node
 // Checks a live Bridge Cloud deployment without credentials:
 //   GET /v1/me with no token        -> 401 {"error":"unauthorized"}, cache-control: no-store
+//   GET a telemetry export, DELETE a person's telemetry, POST an erase, each
+//     with no token -> 401 {"error":"unauthorized"}, cache-control: no-store
 //   GET /v1/smoke-unknown-path      -> 404 {"error":"not_found"}
-// It writes nothing. It retries, because a new custom domain's certificate can
+// It writes nothing: a call with no token is refused before any handler. It retries, because a new custom domain's certificate can
 // take a minute to come up after the first deploy.
 //
 //   node cloud/scripts/smoke.mjs https://bridge-cloud-staging.agentclash.dev
 import { pathToFileURL } from 'node:url';
 
 const DEVICE = 'dev_smoke_check_01';
+/** An organization id of the right shape that no one holds: each route is matched, then refused before any read. */
+const SMOKE_ORG = `org_${'0'.repeat(32)}`;
+/** The telemetry data routes (#1436), each with its method. */
+export const SMOKE_DATA_ROUTES = [
+  ['GET', `/v1/organizations/${SMOKE_ORG}/telemetry/export?data=events`],
+  ['DELETE', `/v1/organizations/${SMOKE_ORG}/telemetry/people/user_smoke`],
+  ['POST', `/v1/organizations/${SMOKE_ORG}/telemetry:erase`],
+];
 
-async function expectJson(fetchImpl, url, status, body, { noStore = false } = {}) {
+async function expectJson(fetchImpl, url, status, body, { noStore = false, method = 'GET' } = {}) {
   const response = await fetchImpl(url, {
+    method,
     headers: { 'x-bridge-device': DEVICE },
     redirect: 'manual',
     signal: AbortSignal.timeout(10_000),
   });
-  const path = new URL(url).pathname;
+  const path = `${method} ${new URL(url).pathname}`;
   if (response.status !== status) return `${path} answered ${response.status}, expected ${status}`;
   if (noStore && !(response.headers.get('cache-control') ?? '').includes('no-store')) {
     return `${path} is missing cache-control: no-store`;
@@ -36,10 +47,13 @@ async function expectJson(fetchImpl, url, status, body, { noStore = false } = {}
 /** One pass of both checks: null when the deployment looks right, else what failed. */
 export async function checkOnce(base, fetchImpl = globalThis.fetch) {
   try {
-    return (
-      (await expectJson(fetchImpl, `${base}/v1/me`, 401, { error: 'unauthorized' }, { noStore: true })) ??
-      (await expectJson(fetchImpl, `${base}/v1/smoke-unknown-path`, 404, { error: 'not_found' }))
-    );
+    const me = await expectJson(fetchImpl, `${base}/v1/me`, 401, { error: 'unauthorized' }, { noStore: true });
+    if (me) return me;
+    for (const [method, path] of SMOKE_DATA_ROUTES) {
+      const problem = await expectJson(fetchImpl, `${base}${path}`, 401, { error: 'unauthorized' }, { noStore: true, method });
+      if (problem) return problem;
+    }
+    return await expectJson(fetchImpl, `${base}/v1/smoke-unknown-path`, 404, { error: 'not_found' });
   } catch (error) {
     return `request failed (${error?.name ?? 'Error'})`;
   }

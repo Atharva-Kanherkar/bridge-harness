@@ -117,6 +117,14 @@ describe("seats", () => {
     expect(rowOf("Open seats", "Bea").textContent).toContain("Never seen");
   });
 
+  it("names a person whose agent data was deleted as Deleted person, keeping the seat open", async () => {
+    const gone = seat("seat_gone", "Zed", { person_id: "deleted_0123456789abcdef", name: null, email: null });
+    await screen(cloud({ open: [gone], ended: [], detected: [], summary: { ...SUMMARY, open: 1 } }).fake);
+    const tr = rowOf("Open seats", "Deleted person");
+    expect(tr.textContent).toContain("Max 20x");
+    expect(tr.textContent).not.toContain("deleted_");
+  });
+
   it("keeps ended seats in History and detected plans in Detected", async () => {
     await screen(cloud().fake);
     expect(tab("History").textContent).toBe("History (1)");

@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonUsage, TelemetryAccess, UsageTotals } from "../api";
 import { personUsage } from "../test/boards";
-import { apiFor, cleanup, FakeCloud, noReload, refusal, render } from "../test/harness";
+import { apiFor, byText, cleanup, click, FakeCloud, inDialog, noReload, refusal, render } from "../test/harness";
 import { formatCost, MyUsageScreen, NOT_MEASURED, tokenTotal } from "./MyUsageScreen";
 
 const MEMBER = { id: "org_1", ownerId: "own_org1", name: "Acme", role: "member" as const };
@@ -60,8 +60,9 @@ function usage(overrides: Partial<PersonUsage> = {}): PersonUsage {
   });
 }
 
-function cloud(visibility: TelemetryAccess["totals"], own = usage()) {
+function cloud(visibility: TelemetryAccess["totals"], own = usage(), selfDelete = false) {
   return new FakeCloud()
+    .on("GET /v1/organizations/org_1/policy", { policy: { telemetry_self_delete: selfDelete } })
     .on("GET /v1/organizations/org_1/telemetry/access", access(visibility))
     .on("GET /v1/organizations/org_1/telemetry/people/p_ada", own)
     .on("GET /v1/organizations/org_1/telemetry/sessions", { sessions: [], next_cursor: null })
@@ -92,6 +93,7 @@ describe("my usage", () => {
     expect(host.textContent).not.toContain("Acme totals");
     expect([...asked(fake)].sort()).toEqual([
       "/v1/organizations/org_1/decisions/mine",
+      "/v1/organizations/org_1/policy",
       "/v1/organizations/org_1/telemetry/access",
       "/v1/organizations/org_1/telemetry/people/p_ada",
       "/v1/organizations/org_1/telemetry/sessions",
@@ -193,5 +195,35 @@ describe("my usage", () => {
     expect(limits).toHaveLength(2);
     expect(limits[0]?.textContent).toContain("Claude · Your own login (work@acme.test), 5h: 25% used, resets 2026-12-09 15:00 UTC");
     expect(limits[1]?.textContent).toContain("Claude · Personal (me@home.test), 5h: 60% used");
+  });
+
+  it("offers to delete their own agent data only when the policy allows, then reads it again", async () => {
+    let host = await render(<MyUsageScreen api={apiFor(cloud("own"))} org={MEMBER} selfId="p_ada" reload={noReload} />);
+    expect(host.textContent).not.toContain("Delete my agent data");
+    await cleanup();
+
+    let deleted = false;
+    const fake = cloud("own", usage(), true)
+      .on("DELETE /v1/organizations/org_1/telemetry/people/p_ada", () => {
+        deleted = true;
+        return { deleted: { events: 12, bodies: 2, rollup_rows: 1 }, tombstone: null, scope: "content", pending: false };
+      })
+      .on("GET /v1/organizations/org_1/telemetry/people/p_ada", () => (deleted ? personUsage() : usage()));
+    host = await render(<MyUsageScreen api={apiFor(fake)} org={MEMBER} selfId="p_ada" reload={noReload} />);
+    await click(byText("Delete my agent data"));
+    expect(document.body.textContent).toContain("Your daily spend totals, seats and budgets stay, so plans and budgets still add up.");
+    await click(inDialog("Delete agent data"));
+    expect(fake.count("DELETE /v1/organizations/org_1/telemetry/people/p_ada")).toBe(1);
+    expect(host.textContent).toContain("Deleted 12 recorded events with their prompts and transcripts.");
+    expect(host.textContent).toContain("Nothing reported yet.");
+    expect(fake.count("GET /v1/organizations/org_1/telemetry/people/p_ada")).toBe(2);
+    expect(fake.count("GET /v1/organizations/org_1/decisions/mine")).toBe(2);
+  });
+
+  it("always offers it to an org owner, without reading the policy", async () => {
+    const fake = cloud("org_totals");
+    const host = await render(<MyUsageScreen api={apiFor(fake)} org={{ ...MEMBER, role: "org_owner" }} selfId="p_ada" reload={noReload} />);
+    expect(host.textContent).toContain("Delete my agent data");
+    expect(fake.count("GET /v1/organizations/org_1/policy")).toBe(0);
   });
 });

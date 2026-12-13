@@ -174,7 +174,8 @@ sync and record no agent telemetry.
 | `telemetry_scope` | `{repositories}`: `owner/name` globs (`acme/*`, at most 50, saved lowercased) that levels 2 to 4 apply in, or `null` for every repository. Level 1 is never scoped, so spend is always complete. `*` stays within one side and matching ignores case | `{"repositories": null}` |
 | `telemetry_member_visibility` | `own`, `team_totals` or `org_totals`: what a member sees beyond their own usage | `own` |
 | `telemetry_content_readers` | `org_admins`, or `org_and_team_admins` to let team admins read prompts and transcripts in their own teams | `org_admins` |
-| `telemetry_retention_days` | Days recorded telemetry is kept, 30 to 730 | `180` |
+| `telemetry_retention_days` | Days recorded telemetry is kept, 30 to 730. Only an org owner may shorten it (403 `role_required`) | `180` |
+| `telemetry_self_delete` | A person may delete their own recorded events, prompts and transcripts; their daily totals stay. Only an org owner may turn it on or off (403 `role_required`) | `false` |
 | `artifacts` | `on` or `off`: `off` stops members publishing and widening sharing; narrowing still works | `on` |
 | `artifact_audiences` | Which of `people`, `team`, `organization`, `public` members may share published pages with | `["people","team","organization"]` |
 | `artifact_people_outside_org` | Members may invite email addresses outside the organization | `false` |
@@ -277,6 +278,10 @@ fails when code writes one that is not here):
 | `decision.run`, `decision.settings` | An admin applied a rules run, or the nightly run applied one with no actor (`nightly`, `scheduled_at`): how many items it created, updated and expired, and its skip counts. Or an admin changed the rules' settings |
 | `telemetry.content_viewed` | Someone opened the text of one agent event (a prompt, reply or tool output); the target is the person whose work it is, the detail the session, event and kind |
 | `telemetry.content_searched` | Someone searched prompt text; the words, how many prompts matched, and the days searched |
+| `telemetry.exported` | An org owner exported agent data: which data (`events` or `rollups`), the days, the kinds, and whether text was included. Written before the first byte |
+| `telemetry.person_deleted` | An org owner, or the person themself when `telemetry_self_delete` allows, deleted one person's agent data: the person, `scope` (`content` for their own, `all` for an owner's), how many events and bodies went, and whether it was their own. Written by the store with the deletion's last batch, with the actor's person and device |
+| `telemetry.retention_run` | The daily retention run removed events past the organization's window, with no actor: the window, the cutoff, how many events and bodies went. One row per finished run that removed anything |
+| `telemetry.erased` | An org owner erased all of the organization's agent data, or the retention run erased a deleted organization's (`organization_deleted`, no actor): how many events went. Written by the store in the same step as the erase |
 
 ## Artifacts (shared pages)
 
@@ -342,7 +347,7 @@ text fields are printable and not blank.
 
 | Answer | When |
 | --- | --- |
-| `202 {accepted, duplicates, dropped_fields}` | Stored. An `event_id` already stored is a duplicate whatever its body, and changes nothing |
+| `202 {accepted, duplicates, dropped_fields, expired}` | Stored. An `event_id` already stored is a duplicate whatever its body, and changes nothing. An event already older than the organization's `telemetry_retention_days` is not kept and counts in `expired` |
 | `400 bad_request` | The batch is out of shape; `detail` names the first field. Or more than 64 texts over 2 KB survived the filter: split the batch. Nothing is stored |
 | `403 not_managed` | No live organization manages the caller, or they left it |
 | `409 telemetry_off` | The caller's effective level is Off: the device stops sending |
@@ -635,8 +640,9 @@ seats predate the queue sets its nightly run when it starts or its alarm
 runs, and the nightly run never delays a new budget's first check. The
 nightly run's audit row is stored with the run it describes and sent to D1
 after; one D1 refuses waits in the store and is retried every 30 seconds
-until D1 takes it, once. A failure logs only `{"event":"decisions","code":
-"run_failed"}` or `"audit_failed"`.
+until D1 takes it, once. A failed run logs only `{"event":"decisions","code":
+"run_failed"}`; a refused audit row, from any of the store's jobs, logs only
+`{"event":"org_store","code":"audit_failed"}`.
 
 Org owners and admins reach the queue; anyone else gets 404. Every member may
 request and withdraw their own. Every write is an audit row. In the console,
@@ -656,6 +662,89 @@ agent work.
 | `GET /v1/organizations/{org_id}/decisions/mine` | The caller's open seats, their requests newest first (every open one and the 50 newest closed), and the plans per harness |
 | `POST /v1/organizations/{org_id}/decisions/requests` | `{ kind: "new_seat", harness, plan, plan_label? }`, `{ kind: "change", seat_id, plan }` or `{ kind: "cancel", seat_id }`, with a `reason` (1 to 500 characters). `409 decision_pending` while they have another open request for that harness, `409 seat_open` for a new seat beside an open one; someone else's seat is 404 |
 | `POST /v1/organizations/{org_id}/decisions/{decision_id}:withdraw` | The caller's own open request to `withdrawn`; anyone else's is 404 |
+
+### Retention, export and deletion
+
+Recorded telemetry is kept for the organization's `telemetry_retention_days`
+(30 to 730, default 180). Nothing is deleted for retention until the
+`TELEMETRY_RETENTION` var is `on`; it is unset in staging and production, so
+a due run deletes nothing and waits a day. Turn
+it on per environment with `wrangler deploy --var TELEMETRY_RETENTION:on` or
+in `wrangler.jsonc`, after checking a staging run.
+
+Each org store that holds events runs retention
+once a day at 03:00 UTC, between ingests: it reads the window from the organization's policy
+in D1 and deletes every event recorded before now minus that many days, 500
+at a time, with its R2 body and its prompt search row, and clears a
+session's `has_text` once none of its text is left. Rollups, session
+summaries, plan readings, seats, budgets and decisions stay, so the
+dashboard's totals never change; text never outlives the window. A body is
+deleted before its row, so a failed R2 delete leaves the row for a retry ten
+minutes on. A run with more left goes on a minute later; one that cannot
+read the policy deletes nothing and waits for the next day. A finished run
+that deleted anything writes one `telemetry.retention_run` row, with no
+actor, through the store's audit outbox. A deleted organization's run erases
+its telemetry, as below, with a `telemetry.erased` row marked
+`organization_deleted`. Its logs are only
+`{"event":"retention","code":...}` with `policy_unavailable`,
+`bodies_failed` or `run_failed`.
+
+An hourly cron (`0 * * * *`) wakes each organization's store once a day, in
+the UTC hour its id hashes to, so a store no request has opened since a
+deploy still sets its run and alarm; a store never used writes nothing. A
+failed wake logs only `{"event":"telemetry_wake","code":"wake_failed"}`.
+
+An org owner can also export it, delete one person's, or erase it all; an
+org admin cannot, and gets 404 like anyone outside. Each is one audit row,
+and an export's is written before its first byte.
+In the console, Policy holds the self-delete toggle and, for org owners, a
+Data card with Export and "Erase all agent data" (type the organization's
+name). An org owner deletes a person's from their page with "Delete agent
+data"; My usage shows "Delete my agent data" to an org owner, and to anyone
+when `telemetry_self_delete` is on.
+
+A person's own deletion (`scope: "content"`) removes their events, R2 bodies,
+search rows and session summaries. Their daily totals, seats, budgets and
+channels stay under their id, so budgets and plan decisions still add up.
+
+An org owner's deletion (`scope: "all"`) also removes every rollup and
+summary row of theirs, and sets each team total to what the others left; a
+team with no one left loses its rows. Their seats and plan decisions keep
+their amounts and history under one tombstone id, `deleted_<hex>`, which the
+console shows as "Deleted person"; an open seat stays open. A budget on them
+is archived under that id with its alert payloads cleared, they leave every
+email channel, and the last decisions run names the tombstone instead.
+
+Either deletes up to 5,000 events per call and answers `pending: true` when
+more are left; the store's alarm deletes the rest every few seconds, between
+ingests. The audit row is written with the last batch, so no deletion
+finishes without one. Asking again deletes nothing and answers zeros. A
+failed R2 delete logs only `{"event":"person_delete","code":"bodies_failed"}`
+and is retried ten minutes on.
+
+Erasing deletes the organization's content key first, so no body opens again
+even before R2 is swept, then every event, search row, rollup and summary,
+the last decisions run and any deletion under way, in one transaction with
+its audit row. Seats, budgets, decisions and the policy stay. The store then
+deletes the bodies 1000 keys at a time, a few pages now and the rest from the
+alarm, keeping any a new event points to; a failure logs only
+`{"event":"erase","code":"bodies_failed"}` and is retried ten minutes on.
+
+An export is refused with 400 (`query.from`) before its audit row when the
+range holds more than 200,000 events, 100,000 with text, or 400,000 rollup
+rows. Text comes only for the kinds the organization's current level shows
+(prompts from Prompts, replies and tool output from Transcripts), whatever
+was recorded under an earlier level. Pages are 1,000 events, 250 with text
+and at most 4 MB of it, or 2,000 rollup rows. A CSV cell a spreadsheet would
+run as a formula starts with `'`. Answers carry `x-content-type-options:
+nosniff`. The console writes the file to disk as it arrives where the
+browser can (`showSaveFilePicker`), else saves it whole.
+
+| Route | Does |
+| --- | --- |
+| `GET /v1/organizations/{org_id}/telemetry/export?data=events\|rollups` | `from`, `to` (days, at most 400, the last 30 by default). `events`: JSON lines in time order, with `kinds` (comma separated) and `text=true` to add each event's text the current level shows (`text_unavailable` when its body no longer opens). `rollups`: CSV of the daily rollups. Streamed page by page as `bridge-telemetry-<data>-<from>-<to>.<jsonl\|csv>`. Audit `telemetry.exported` |
+| `DELETE /v1/organizations/{org_id}/telemetry/people/{person_id}` | `200 {deleted: {events, bodies, rollup_rows}, tombstone, scope, pending}`, `tombstone` null when nothing was renamed. The org owner (`all`), or the person themself when `telemetry_self_delete` is on (`content`). Audit `telemetry.person_deleted` with `scope` and `by_self` |
+| `POST /v1/organizations/{org_id}/telemetry:erase` | `{ "confirm": "<organization name>" }`, exactly, or 400; a body over 4 KB is 413. `200 {erased: {events, bodies}}`, `bodies` the ones swept so far. Audit `telemetry.erased` |
 
 ## Enterprise sign-in
 

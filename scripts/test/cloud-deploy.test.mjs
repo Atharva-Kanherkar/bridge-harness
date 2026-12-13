@@ -147,12 +147,17 @@ function jsonResponse(status, body, headers = { 'cache-control': 'no-store' }) {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 }
 
-/** A stub deployment: answers /v1/me and the unknown path as given. */
-function stubFetch({ me = () => jsonResponse(401, { error: 'unauthorized' }), unknown = () => jsonResponse(404, { error: 'not_found' }) } = {}) {
+/** A stub deployment: answers /v1/me, the export and the unknown path as given. */
+function stubFetch({
+  me = () => jsonResponse(401, { error: 'unauthorized' }),
+  exported = () => jsonResponse(401, { error: 'unauthorized' }),
+  unknown = () => jsonResponse(404, { error: 'not_found' }),
+} = {}) {
   const calls = [];
   const fetch = async (url, init) => {
     calls.push({ url, init });
-    return new URL(url).pathname === '/v1/me' ? me() : unknown();
+    const { pathname } = new URL(url);
+    return pathname === '/v1/me' ? me() : pathname.includes('/telemetry') ? exported(pathname) : unknown();
   };
   return { fetch, calls };
 }
@@ -169,14 +174,21 @@ test('smoke passes on a 401 for /v1/me and a 404 for an unknown path', async () 
     calls.map((c) => c.url),
     [
       'https://bridge-cloud-staging.agentclash.dev/v1/me',
+      `https://bridge-cloud-staging.agentclash.dev/v1/organizations/org_${'0'.repeat(32)}/telemetry/export?data=events`,
+      `https://bridge-cloud-staging.agentclash.dev/v1/organizations/org_${'0'.repeat(32)}/telemetry/people/user_smoke`,
+      `https://bridge-cloud-staging.agentclash.dev/v1/organizations/org_${'0'.repeat(32)}/telemetry:erase`,
       'https://bridge-cloud-staging.agentclash.dev/v1/smoke-unknown-path',
     ],
   );
   for (const { init } of calls) {
     const headers = new Headers(init.headers);
     assert.equal(headers.get('authorization'), null, 'sends no credentials');
-    assert.equal(init.method ?? 'GET', 'GET', 'writes nothing');
+    assert.equal(init.body, undefined, 'sends no body');
   }
+  assert.deepEqual(
+    calls.map(({ init }) => init.method ?? 'GET'),
+    ['GET', 'GET', 'DELETE', 'POST', 'GET'],
+  );
 });
 
 test('smoke fails on a 200, a wrong body, a missing no-store, a wrong 404 and a network error', async () => {
@@ -185,6 +197,9 @@ test('smoke fails on a 200, a wrong body, a missing no-store, a wrong 404 and a 
     'a wrong body': { me: () => jsonResponse(401, { error: 'nope' }) },
     'not JSON': { me: () => new Response('<html>', { status: 401, headers: { 'cache-control': 'no-store' } }) },
     'no no-store': { me: () => jsonResponse(401, { error: 'unauthorized' }, {}) },
+    'an open export': { exported: () => jsonResponse(200, {}) },
+    'an open erase': { exported: (pathname) => (pathname.endsWith(':erase') ? jsonResponse(200, {}) : jsonResponse(401, { error: 'unauthorized' })) },
+    'an export without no-store': { exported: () => jsonResponse(401, { error: 'unauthorized' }, {}) },
     'a wrong unknown path': { unknown: () => jsonResponse(200, { hello: 1 }) },
     'a network error': {
       me: () => {
@@ -398,9 +413,21 @@ function consoleStub(overrides = {}) {
   const fetch = async (url, init = {}) => {
     calls.push({ url, init });
     const origin = new Headers(init.headers).get('origin');
+    const { pathname } = new URL(url);
     if (init.method === 'OPTIONS') {
-      const allow = overrides.allowAny || origin === CONSOLE ? { 'access-control-allow-origin': origin } : {};
+      const open = overrides.allowAny || origin === CONSOLE || (overrides.allowAnyOn && pathname.includes(overrides.allowAnyOn));
+      const allow = open ? { 'access-control-allow-origin': origin } : {};
       return new Response(null, { status: origin === CONSOLE ? 204 : 405, headers: allow });
+    }
+    if (url.startsWith(API) && pathname.endsWith('/telemetry/export')) {
+      return new Response(JSON.stringify({ error: 'unauthorized' }), {
+        status: overrides.exportStatus ?? 401,
+        headers: {
+          'cache-control': 'no-store',
+          ...(origin === CONSOLE ? { 'access-control-allow-origin': origin } : {}),
+          ...(overrides.noExpose ? {} : { 'access-control-expose-headers': 'content-disposition' }),
+        },
+      });
     }
     if (url === `${CONSOLE}/`) {
       return new Response(overrides.page ?? '<meta name="bridge-console" content="{}">', {
@@ -424,6 +451,8 @@ test('console smoke passes on the console page, a 404 for the API there, and COR
     assert.equal(new Headers(init.headers).get('authorization'), null, 'sends no credentials');
     assert.ok(['GET', 'OPTIONS'].includes(init.method ?? 'GET'), 'writes nothing');
   }
+  const preflights = calls.filter(({ init }) => init.method === 'OPTIONS').map(({ init }) => new Headers(init.headers).get('access-control-request-method'));
+  assert.deepEqual(preflights, ['GET', 'GET', 'GET', 'GET', 'DELETE', 'DELETE', 'POST', 'POST']);
 });
 
 test('console smoke fails on a missing CSP, the API on the console host, or CORS for any origin', async () => {
@@ -432,6 +461,9 @@ test('console smoke fails on a missing CSP, the API on the console host, or CORS
     page: { page: '<html></html>' },
     api: { apiStatus: 401 },
     cors: { allowAny: true },
+    'cors on erase': { allowAnyOn: 'telemetry:erase' },
+    'an open export': { exportStatus: 200 },
+    'no exposed file name': { noExpose: true },
   })) {
     const result = await consoleSmokeCheck(CONSOLE, API, { fetch: consoleStub(overrides).fetch, ...fast });
     assert.equal(result.ok, false, name);

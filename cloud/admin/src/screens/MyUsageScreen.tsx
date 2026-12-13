@@ -5,6 +5,7 @@ import type { ScreenProps } from "../Console";
 import { Heading, Notice } from "../ui";
 import { formatCost, formatTokens, type Range, rangeOf, tokenTotal } from "../usage";
 import { PersonUsageView } from "./PersonUsageScreen";
+import { DeleteAgentData } from "./DeleteAgentData";
 import { SeatRequests } from "./SeatRequests";
 
 export { formatAccount, formatCost, formatTokens, NOT_MEASURED, tokenTotal } from "../usage";
@@ -95,6 +96,9 @@ export function MyUsageScreen({ api, org, selfId }: ScreenProps) {
   const range = useMemo(() => rangeOf(days, Date.now()), [days]);
   const [accessState, setAccessState] = useState<{ orgId: string; value: TelemetryAccess | null; error: unknown } | null>(null);
   const [totalsState, setTotalsState] = useState<{ orgId: string; value: TotalsState; error: unknown } | null>(null);
+  const [version, setVersion] = useState(0);
+  // Whether the policy lets them delete their own data; an org owner always may.
+  const [selfDelete, setSelfDelete] = useState<{ orgId: string; on: boolean } | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -123,7 +127,20 @@ export function MyUsageScreen({ api, org, selfId }: ScreenProps) {
     return () => {
       live = false;
     };
-  }, [api, org.id, access, range]);
+  }, [api, org.id, access, range, version]);
+
+  const owner = org.role === "org_owner";
+  useEffect(() => {
+    if (!access || owner) return;
+    let live = true;
+    api.policy(org.id).then(
+      (policy) => live && setSelfDelete({ orgId: org.id, on: policy.telemetry_self_delete }),
+      () => live && setSelfDelete({ orgId: org.id, on: false }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, org.id, access, owner]);
 
   const totals = totalsState?.orgId === org.id ? totalsState : null;
   const heading = <Heading id="my-usage" title="My usage" description="Your agent work in this organization." />;
@@ -168,6 +185,7 @@ export function MyUsageScreen({ api, org, selfId }: ScreenProps) {
         title={() => "My usage"}
         description={() => `Your agent work in ${org.name}.`}
         nothingYet={`Nothing reported yet. Bridge sends your agent work here once ${org.name} records it and you use an agent.`}
+        version={version}
       />
       <Notice error={totals?.error ?? null} />
       {loaded.teams.length > 0 ? (
@@ -180,7 +198,11 @@ export function MyUsageScreen({ api, org, selfId }: ScreenProps) {
           <TotalsFigures totals={loaded.org} label={`${org.name} totals`} />
         </Section>
       ) : null}
-      <SeatRequests api={api} orgId={org.id} />
+      {/* Read again after a delete: their seats now carry the deleted person's id. */}
+      <SeatRequests key={version} api={api} orgId={org.id} />
+      {owner || (selfDelete?.orgId === org.id && selfDelete.on) ? (
+        <DeleteAgentData api={api} orgId={org.id} personId={selfId} own owner={owner} name="" onDeleted={() => setVersion((value) => value + 1)} />
+      ) : null}
     </div>
   );
 }

@@ -30,6 +30,8 @@ export interface PublicPolicy {
   telemetry_content_readers: "org_admins" | "org_and_team_admins";
   /** Days recorded telemetry is kept. */
   telemetry_retention_days: number;
+  /** Whether a person may delete their own recorded agent work (#1436). Off by default. */
+  telemetry_self_delete: boolean;
   /** `off` refuses creating, sharing, publishing and web reads of artifacts. */
   artifacts: "on" | "off";
   /** Who an artifact may be shared with beyond its own space. */
@@ -85,6 +87,7 @@ export const POLICY_KEYS = [
   "telemetry_member_visibility",
   "telemetry_content_readers",
   "telemetry_retention_days",
+  "telemetry_self_delete",
   ...ARTIFACT_KEYS,
 ] as const;
 
@@ -95,6 +98,7 @@ export const TELEMETRY_KEYS = [
   "telemetry_member_visibility",
   "telemetry_content_readers",
   "telemetry_retention_days",
+  "telemetry_self_delete",
 ] as const satisfies readonly (typeof POLICY_KEYS)[number][];
 
 export type TelemetryKey = (typeof TELEMETRY_KEYS)[number];
@@ -174,6 +178,7 @@ export function publicPolicy(stored: OrgPolicy): PublicPolicy {
       (stored.telemetry_retention_days as number) <= TELEMETRY_RETENTION.max
         ? (stored.telemetry_retention_days as number)
         : TELEMETRY_RETENTION.default,
+    telemetry_self_delete: stored.telemetry_self_delete === true,
     artifacts: storedChoice(stored.artifacts, ["on", "off"], "on", "off"),
     artifact_audiences: storedAudiences(stored.artifact_audiences),
     artifact_people_outside_org: stored.artifact_people_outside_org === true,
