@@ -1,0 +1,324 @@
+# feat/org-insights: Test Contract
+
+Team Dashboard 13 (issue #1437, epic #1424): an insights agent and a weekly
+org digest. Builds on TD2 (#1426, the org store), TD4 (#1428, who may read
+what), TD5 and TD6 (#1429, #1430, the Overview and People numbers), TD10
+(#1434, budgets and their delivery channels) and TD12 (#1436, erase and
+person deletion). Plan note: "Plan: TD13 org insights and weekly digest
+(#1437)".
+
+Terms:
+
+- **Scope**: `org`; `team:<team id>` is that team and every team inside it;
+  `person:<person id>` is one person.
+- **Period**: inclusive UTC days `from` to `to`, 1 to 31 days long. The
+  default is the 7 days ending yesterday. The **previous period** has the
+  same length and ends the day before `from`.
+- **Label**: `Person N` (N from 1). Labels are numbered within one context,
+  in descending order of that person's tokens in the period, with ties broken
+  by person id. A label is the only way a person appears in anything a model
+  reads.
+- **Digest**: the text the model reads. The server renders it from the
+  computed figures. Every figure in it is written exactly as it may be
+  quoted.
+- **Report**: what the model writes: `{headline, summary, highlights[],
+  risks[], recommendations[]}`.
+
+## Functional Behavior
+
+### Validator (one rule set, Rust and TypeScript)
+
+- **V1.** Numbers. A number in the report is any match of
+  `\d[\d,]*(\.\d+)?` in any of its strings, with commas removed. Every
+  number must equal a number that appears in the digest, read the same way
+  (`$1,234.50` in the report matches `1234.50` in the digest; `38%` matches
+  `38`). `12.0` and `12` are the same number; `12.5` and `13` are not.
+- **V2.** People. Every `Person <digits>` in the report must be one of the
+  context's labels.
+- **V3.** No email address (`\S+@\S+\.\S+`) anywhere in the report.
+- **V4.** Shape and bounds:
+  - `headline` is 1 to 80 characters and `summary` is 1 to 600.
+  - `highlights` has 1 to 5 items of `{title ≤ 48, detail ≤ 240, tone:
+    neutral|good|watch}`.
+  - `risks` has 0 to 5 items of `{title ≤ 48, detail ≤ 240}`.
+  - `recommendations` has 0 to 4 items of `{title ≤ 60, why ≤ 240, action ≤
+    240, target ≤ 60}`, where `target` is a team name, a label, `org` or
+    `person`.
+  - Strings are trimmed. Unknown keys are refused.
+- **V5.** The device and the cloud give the same verdict on every case in
+  `testing/fixtures/org-insights/validator-cases.json`. Each case is
+  `{digest, labels, report, ok, numbers, people}`. Both test suites read the
+  file.
+
+### Cloud: context (`cloud/src/insights.ts`, `cloud/src/insight-routes.ts`)
+
+- **C1.** `GET /v1/organizations/:org_id/telemetry/insights_context?scope&from&to`
+  answers 200 with `{context_id, scope, period, previous, level, digest,
+  labels}`. The digest covers:
+  - totals for the period and the previous one: sessions, turns, tokens,
+    billed spend in USD, API-equivalent value in USD, active people and
+    unpriced turns;
+  - each harness: sessions, tokens, billed spend and API-equivalent value,
+    this period against the previous one;
+  - for `org` and `team` scopes, each team in scope by name: people,
+    sessions, tokens, billed spend, API-equivalent value, 5-hour limit hits,
+    and people whose 7-day reading peaked at 90% or more;
+  - people as labels: sessions, tokens, billed spend, 7-day peak, 5-hour
+    hits, and status (`active`, `quiet`, `not reporting`, `never
+    reported`);
+  - coverage: people managed, signed in, reporting, and never reported;
+  - budgets covering the scope this month: the name (a label for a person's
+    budget), percent used and state.
+  
+  Billed spend and API-equivalent value are always separate lines and are
+  never added together. A figure nobody reported is written `unknown`, never
+  `0`.
+- **C2.** No person id, name or email appears in the digest, the labels or
+  the context id, even when the directory holds names and emails for
+  everyone in scope. Prompt text is never read at any capture level.
+- **C3.** The store keeps the context as `insight_contexts (context_id,
+  scope, period_from, period_to, digest, labels, created_by, created_at,
+  expires_at)`, where `labels` maps each label to a person id. A context
+  lives 24 hours. Expired rows are deleted when a new context is made.
+- **C4.** Access uses the same rules as other telemetry reads (TD4):
+  - org owners and org admins may use any scope;
+  - a team admin may use `team:<t>` for a team in their subtree, and
+    `person:<p>` for someone in their people;
+  - a managed member may use only `person:<self>`;
+  - anything else answers 404, as an unknown organization does. That covers
+    a team admin asking for `org` or for a team outside their subtree, a
+    guest, another organization and a malformed scope (400 for malformed).
+- **C5.** At capture level 0 the answer is 409 `insight_telemetry_off`. A
+  period longer than 31 days, or one that ends after today, answers 400.
+
+### Cloud: insights
+
+- **C6.** `POST /v1/organizations/:org_id/insights` takes `{context_id,
+  harness, model, report}`.
+  - `harness` must match `^[a-z0-9._-]{1,64}$` and `model` is 1 to 128
+    printable characters.
+  - The context must exist, be unexpired and have been created by the
+    caller. Otherwise the answer is 404 `insight_context_not_found`.
+  - The report is checked with V1 to V4 against the stored digest and
+    labels. A failure answers 422 `insight_unsupported` with `{numbers:
+    [...], people: [...], reason}` and stores nothing.
+  - On success it stores `insights (insight_id, scope, period_from,
+    period_to, harness, model, report, labels, created_by, created_at)`. A
+    newer report for the same scope and period replaces the older one.
+  - The context row is deleted (it is single use), an audit row
+    `insight.generate` is written with `{insight_id, scope, period, harness,
+    model}` (never report text), and the answer is 201 `{insight}`.
+- **C7.** `GET /v1/organizations/:org_id/insights?scope&cursor&limit` lists
+  what the caller may read, newest period first, at most 50 per page.
+  `scope` filters to one scope, and omitting it lists every scope the caller
+  may read. `GET .../insights/:insight_id` returns one, or 404 when it is
+  missing or not the caller's to read. Each insight carries `names: {label:
+  {person_id, name}}` only for labels whose person the reader may name
+  (`inScope`). Other labels stay as `Person N`.
+- **C8.** Who reads: the same matrix as C4. An org insight is for org
+  owners and admins only. A team insight is for org admins and team admins
+  whose subtree contains the team. A person insight is for that person and
+  anyone in C4 who may use that person scope.
+- **C9.** Digest channels: `GET` and `PUT
+  /v1/organizations/:org_id/insights/settings {channels}`, org owners and
+  admins only (everyone else gets 404).
+  - Channels follow the budget rules: email people, Slack or webhook URLs,
+    at most 5, sealed under the same org secrets key, shown only as hints.
+    A new webhook's signing secret is returned once.
+  - A change writes the audit row `insight.settings` with the channel kinds
+    only.
+- **C10.** Saving an `org` insight queues one delivery per digest channel.
+  Delivery, retry, backoff, `failed` after 6 attempts, and dropping a
+  delivery whose channel was removed all behave exactly as budget
+  deliveries do (TD10 B6).
+  - Slack gets `{text}`: the headline, the period, the summary, the
+    highlights, the recommendations and a console link.
+  - Email gets the subject `Bridge digest: <headline>` with the same body.
+  - A webhook gets the event `insight.generated` with `{insight_id, scope,
+    period, headline, summary}`.
+  - People are named only as labels in anything sent. Team and person
+    insights are not delivered.
+- **C11.** Erasing telemetry (TD12) deletes every insight and context. A
+  person deletion (TD12) deletes that person's person-scope insights and
+  removes their entry from every stored `labels`, so they show as `Person
+  N` forever after.
+
+### Device (`bridge-core/src/org_insights.rs`)
+
+- **D1.** `usage/run_org_insight {orgId, scope, from?, to?}` answers
+  `RunOrgInsightResult {status: ready|failed|unavailable, insight?, detail?}`.
+  `scope` is `{kind: org} | {kind: team, teamId} | {kind: person, personId?}`,
+  and a person scope with no id means the caller.
+- **D2.** The run:
+  1. Fetch the context. A 404 or 409 answers `unavailable` with the
+     server's reason. Signed out, or with no Bridge Cloud configured, also
+     answers `unavailable`.
+  2. Refuse to run when the digest contains an email address (defense in
+     depth).
+  3. Pick the harness and model with the same rule as Usage insights
+     (`usage_insights::selection`).
+  4. Run one tool-less hidden briefing turn whose task is the rubric plus
+     the digest, and parse the fenced JSON.
+  5. Validate it (V1 to V4).
+  6. On a failure, run once more with the reason appended ("These figures
+     are not in the digest: 37, 90."). A second failure answers `failed`
+     with the reason, and nothing is posted.
+  7. Post the report. A 422 from the server answers `failed`.
+- **D3.** The prompt is the instructions plus the task, and nothing else.
+  Its only data is the digest and the labels the server sent. A test
+  inspects the exact text handed to the harness.
+- **D4.** `usage/list_org_insights {orgId, scope?}` returns the cloud's list
+  (C7) for the desktop panel. Both methods are additive: the protocol minor
+  is bumped with its own `*_MINOR` const and an `is_additive_over` test.
+- **D5.** Desktop: the Usage screen shows an **Organization insights** panel
+  only to someone who is an org owner, org admin or team admin of an
+  organization (`sync/list_cloud_owners`). The panel has:
+  - a scope picker: the org for org admins, and the teams the person may
+    use;
+  - **Generate now**, with a running state, and the failed or unavailable
+    detail when there is one;
+  - the latest report for the chosen scope: headline, summary, highlights,
+    risks and recommendations;
+  - "Open in console".
+  
+  A managed member sees **My insight** (scope `person`) instead. Anyone
+  else sees nothing new.
+- **D6.** `bridge://insights/<org_id>?scope=org|team:<id>|person` opens
+  Usage on that panel with that scope chosen. It never starts a run on its
+  own.
+
+### Weekly digest (decision A in the plan note)
+
+- **W1.** `WorkflowStep` gains an optional `action`. Its first variant is
+  `{kind: orgInsight, orgId, scope}`. A step with an action runs
+  `org_insights::run` with the step's harness and model instead of an agent
+  turn. It is recorded as a step like any other: status, summary (the
+  headline or the failure reason), and spend from the hidden turn. Its
+  `instructions` may be empty.
+- **W2.** Workflow validation requires an action step's `orgId` to be an
+  organization the person administers (org or team admin), and keeps every
+  existing rule for agent steps. A workflow with an action step grants no
+  servers.
+- **W3.** Template `weekly-org-digest`, "Weekly org digest": every Monday at
+  09:00, scope `org`, offered only to org owners and org admins. Its
+  timezone is the org's decision-settings time zone when readable, else the
+  person's.
+- **W4.** Sync: a synced workflow with an `action` step reaches another
+  device of the same person intact. Older builds skip it rather than
+  failing the pull; this is pinned by a decode test on an unknown-field
+  payload.
+
+## Unit Tests
+
+Cloud (`cloud/src/*.test.ts`, vitest):
+
+- `insights.test.ts`: `numbersIn`, `validateReport` on every fixture case
+  (V5), label numbering and ties, the digest rendering `unknown` and
+  separate billed and API-equivalent lines, and a period that is too long or
+  ends in the future.
+- `insight-routes.test.ts`: the access matrix for context, post, list and
+  get (C4, C8); level 0 (C5); post validation, 404 and 422 bodies; replace on
+  the same scope and period; single-use contexts; audit rows carrying no
+  report text; names only for in-scope labels.
+- `insight-delivery.test.ts`: an org insight queues one delivery per channel;
+  team and person insights queue none; the Slack and webhook bodies; retry
+  and drop as for budgets.
+- `org-telemetry.test.ts` additions: erase and person deletion (C11), the
+  schema pin, and expired contexts being swept.
+
+Device (`cargo test -p bridge-core org_insights::`):
+
+- `validator_agrees_with_the_shared_fixtures` (V5).
+- `prompt_holds_only_the_digest_and_labels` (D3).
+- `an_invented_figure_is_retried_once_then_failed` (D2, using a scripted
+  harness).
+- `a_digest_with_an_email_is_refused_before_any_turn` (D2.2).
+- `unavailable_when_signed_out_or_off` (D2.1).
+- `scope_wire_round_trips`.
+
+Workflows (`cargo test -p bridge-core workflow`):
+
+- `an_action_step_runs_the_org_insight_without_an_agent_turn`.
+- `action_step_validation`.
+- `weekly_org_digest_template_only_for_org_admins`.
+- `older_payload_decoder_skips_an_action_step` (W4).
+
+Protocol:
+
+- `cargo test -p bridge-protocol` (drift, params naming, additive minor).
+
+Frontend (vitest, jsdom):
+
+- `OrgInsights.test.tsx`: the panel is hidden for non-admins; My insight for
+  a managed member; the scope picker; Generate now with running, ready,
+  failed and unavailable states; the deep link picking the scope.
+- `cloud/admin/src/screens/InsightsScreen.test.tsx`: the list by period, the
+  scope filter, report sections, channels editing (org admins only), and the
+  "Generate in Bridge" link. AuditScreen labels the new actions.
+
+## Integration / Functional Tests
+
+- The device runs against a fake cloud server: context to hidden turn
+  (scripted) to post to stored. Then the weekly workflow fires on a fake
+  clock, and exactly one insight is stored and exactly one Slack delivery is
+  sent to the fake Slack (issue acceptance 4).
+- Worker plus Durable Object (`wrangler` vitest pool): a full round trip
+  with a seeded org, a team admin and a member, covering every row of the
+  access matrix.
+
+## Smoke Tests
+
+- `bun run build`, `bun run lint`, `bun run test`, `cargo test
+  --workspace`, and `cd cloud && npm test` all green.
+- The console builds (`bun run admin:build`), and the Insights nav entry
+  shows for admins only.
+
+## E2E Tests
+
+- `bun run admin:e2e` step: an org admin opens Insights, sees a seeded
+  report, adds a Slack channel, and the CSP and axe checks pass.
+- A live run on the local cloud rig (wrangler dev, fake WorkOS, a scratch
+  daemon): seed telemetry, then Generate now with real Claude (Haiku). The
+  report is stored, shows on the Mac and in the console, and the fake Slack
+  receives one message. A team admin daemon gets 404 for `org`.
+
+## Evals
+
+- `BRIDGE_ORG_INSIGHTS_EVAL=1 cargo test -p bridge-core org_insights_eval
+  -- --ignored`: 12 fixture contexts (a busy week, a quiet week, plan-limit
+  pressure, not reporting, a spend jump, a team scope, a person scope, unknown
+  figures), each run once on the real harness. Gates:
+  - at least 11 of 12 validate on the first answer;
+  - every invented-figure probe (a context and a reply with a planted
+    figure) is rejected;
+  - 0 prompts contain an `@` or a person id;
+  - the quiet-week case says the week was quiet and does not invent a trend.
+  
+  Results are pasted unedited in the PR.
+
+## Manual / cURL Tests
+
+```sh
+# context (org admin token), then post an invented figure: 422
+curl -s -H "authorization: Bearer $T" -H "bridge-device: $D" \
+  "$CLOUD/v1/organizations/$ORG/telemetry/insights_context?scope=org" | jq .
+curl -s -X POST -H "authorization: Bearer $T" -H "bridge-device: $D" -H 'content-type: application/json' \
+  -d '{"context_id":"'$CTX'","harness":"claude","model":"haiku","report":{"headline":"Spend up 999%","summary":"s","highlights":[{"title":"t","detail":"d","tone":"watch"}],"risks":[],"recommendations":[]}}' \
+  "$CLOUD/v1/organizations/$ORG/insights" | jq .   # 422 insight_unsupported, numbers ["999"]
+# team admin asking for org scope: 404
+curl -s -o /dev/null -w '%{http_code}\n' -H "authorization: Bearer $TA" -H "bridge-device: $DA" \
+  "$CLOUD/v1/organizations/$ORG/telemetry/insights_context?scope=org"
+```
+
+## Edge Cases and Error States
+
+- A context fetched by one admin cannot be posted by another (404).
+- Two admins generating the same scope and period: the later post replaces
+  the earlier one, and both deliveries go out (each save is a new digest).
+- A model answer with no JSON, or JSON of the wrong shape, counts as a
+  validation failure (retried once).
+- A harness that is unavailable answers `unavailable` without fetching a
+  context.
+- A wall time over 180 s answers `failed` and posts nothing.
+- A person who leaves the org: their label keeps rendering as `Person N`
+  for readers who may no longer name them.
