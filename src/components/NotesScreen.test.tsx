@@ -7,6 +7,7 @@ import { mockCreateDatabase, mockCreatePage, mockDeleteNote, mockListNotes, mock
 import type { AdapterDescriptor, Session, Workspace } from "../types";
 import type { Editor } from "@tiptap/core";
 import { NotesScreen, type NotesScreenProps } from "./NotesScreen";
+import { mockPublishArtifact, mockRevokeShared, resetArtifactsMock } from "../artifactsMock";
 import { chooseOption } from "@/testing/select";
 
 let host: HTMLDivElement;
@@ -330,6 +331,50 @@ describe("loading and failure", () => {
     await act(async () => { root.render(<NotesScreen {...props({ openRequest: request, onOpenRequestHandled })} />); });
     await settle();
     expect(onOpenRequestHandled).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("shared pages", () => {
+  it("opens a shared link in the reader, and my own published page as the page", async () => {
+    resetArtifactsMock();
+    const onArtifactOpenRequestHandled = vi.fn();
+    await render({ artifactOpenRequest: { url: "bridge://a/art_mockshared00000000000001", nonce: 1 }, onArtifactOpenRequestHandled });
+    expect(onArtifactOpenRequestHandled).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("main article h1")?.textContent).toBe("Q4 roadmap");
+    expect(host.querySelector("main")?.textContent).toContain("Read only");
+
+    const page = mockCreatePage({ title: "Launch plan", content: "Ship it." });
+    const published = mockPublishArtifact({ pageId: page.id }, "Ship it.", "Launch plan");
+    await act(async () => { root.render(<NotesScreen {...props({ artifactOpenRequest: { url: published.artifact.links.appUrl, nonce: 2 } })} />); });
+    await settle(30);
+    expect(host.querySelector("main")?.textContent).not.toContain("Read only");
+    expect(host.querySelector("main article")?.getAttribute("aria-label")).toBe("Launch plan");
+    // The page of mine that is published carries the Shared badge in the list.
+    await click(button("Refresh shared pages"));
+    const row = [...host.querySelectorAll('ul[aria-label="Notes"] li')].find(item => item.textContent?.includes("Launch plan"));
+    expect(row?.textContent).toContain("Shared");
+  });
+
+  it("says Access removed for a link to a page no longer shared with me", async () => {
+    resetArtifactsMock();
+    mockRevokeShared("art_mockshared00000000000002");
+    const given = await render({ artifactOpenRequest: { url: "bridge://a/art_mockshared00000000000002", nonce: 1 } });
+    await settle();
+    expect(host.querySelector('main [role="alert"] h2')?.textContent).toBe("Access removed");
+    expect(given.onError).not.toHaveBeenCalled();
+  });
+
+  it("opens a page from the Shared section and duplicates it into my notes", async () => {
+    resetArtifactsMock();
+    await render();
+    const shared = [...host.querySelectorAll('section[aria-label="Shared pages"] ul[aria-label="Shared with me"] button')];
+    expect(shared.map(node => node.textContent)).toEqual([expect.stringContaining("Q4 roadmap"), expect.stringContaining("Onboarding notes")]);
+    await click(shared[1]);
+    expect(host.querySelector("main article h1")?.textContent).toBe("Onboarding notes");
+    await click(button("Duplicate to my space"));
+    await settle(30);
+    expect(host.querySelector("main")?.textContent).not.toContain("Read only");
+    expect(mockListNotes().notes.some(note => note.title === "Onboarding notes")).toBe(true);
   });
 });
 

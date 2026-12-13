@@ -103,6 +103,19 @@ describe("the internal link router", () => {
     expect(router).toHaveBeenCalledTimes(1);
   });
 
+  it("routes a shared page's app link inside the app and never opens a browser", async () => {
+    installExternalLinkHandler();
+    const url = "bridge://a/art_0123456789abcdefABCDEFgh";
+    const router = vi.fn().mockReturnValue(true);
+    setInternalLinkRouter(router);
+    expect(clickAnchor(url)).toBe(true);
+    expect(router).toHaveBeenCalledWith(url);
+    setInternalLinkRouter(undefined);
+    expect(clickAnchor(url)).toBe(true);
+    await Promise.resolve();
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it("keeps a URL it takes inside the app", async () => {
     const router = vi.fn().mockReturnValue(true);
     setInternalLinkRouter(router);

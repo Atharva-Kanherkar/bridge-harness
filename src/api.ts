@@ -41,8 +41,8 @@ import { asWireKind, readWireKind } from "./transcript/wire";
 import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { AutoPlanProposal, AutoRunActionResult } from "./types";
-import type { Artifact, ArtifactList, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, DecideArtifactAccessRequestParams, PublishArtifactResult, ShareArtifactParams } from "./types";
-import { mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockUnpublishArtifact } from "./artifactsMock";
+import type { Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, ShareArtifactParams } from "./types";
+import { mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockUnpublishArtifact } from "./artifactsMock";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
 import type { ApiKeysSnapshot, ChatApiKey, SaveApiKeyParams, SavedApiKey } from "./types";
@@ -4232,6 +4232,30 @@ export const bridgeApi = {
   decideArtifactAccessRequest: async (params: DecideArtifactAccessRequestParams): Promise<Artifact> => {
     if (hasBackend()) return call("artifacts/decide_artifact_access_request", params);
     return mockDecideArtifactAccessRequest(params);
+  },
+  // Shared with me (A5): lists and readings come from Bridge Cloud and are
+  // never stored; a duplicate is a new page in my own space.
+  listArtifacts: async (filter: "mine" | "shared_with_me", cursor?: string | null): Promise<ArtifactList> => {
+    if (hasBackend()) return call("artifacts/list_artifacts", { filter, cursor: cursor ?? null, limit: 50 });
+    return mockListArtifacts(filter);
+  },
+  openArtifactLink: async (url: string): Promise<OpenArtifactLinkResult> => {
+    if (hasBackend()) return call("artifacts/open_artifact_link", { url });
+    return mockOpenArtifactLink(url);
+  },
+  readArtifact: async (artifactId: string): Promise<ArtifactReading> => {
+    if (hasBackend()) return call("artifacts/read_artifact", { artifactId });
+    return mockReadArtifact(artifactId);
+  },
+  readArtifactImage: async (artifactId: string, sha256: string): Promise<ArtifactImage> => {
+    if (hasBackend()) return call("artifacts/read_artifact_image", { artifactId, sha256 });
+    return mockReadArtifactImage(artifactId, sha256);
+  },
+  duplicateArtifact: async (artifactId: string): Promise<DuplicateArtifactResult> => {
+    if (hasBackend()) return call("artifacts/duplicate_artifact", { artifactId });
+    const reading = mockReadArtifact(artifactId);
+    const content = `> Duplicated from ${reading.title.replace(/[\r\n]+/g, " ").trim()}\n\n${reading.markdown}`;
+    return { pageId: mockCreatePage({ title: reading.title.trim() || null, content }).id };
   },
   onArtifactsChanged: async (handler: (payload: ArtifactsChangedPayload) => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe<ArtifactsChangedPayload>("artifacts/changed", handler);

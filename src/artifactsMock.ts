@@ -1,7 +1,8 @@
 // Published pages outside the desktop app (the dev server, component tests):
 // one artifact per page, versions that hash their words, and a link that
 // moves the way Bridge Cloud moves it. Nothing leaves the browser.
-import type { Artifact, ArtifactGrant, ArtifactList, ArtifactVersion, ArtifactVersionList, DecideArtifactAccessRequestParams, PublishArtifactParams, PublishArtifactResult, ShareArtifactParams } from "./protocol/generated/protocol";
+import type { Artifact, ArtifactGrant, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, DecideArtifactAccessRequestParams, OpenArtifactLinkResult, PublishArtifactParams, PublishArtifactResult, ShareArtifactParams } from "./protocol/generated/protocol";
+import { parseArtifactLink } from "./artifactLinks";
 
 interface Stored { artifact: Artifact; versions: ArtifactVersion[]; words: Map<string, string> }
 const byPage = new Map<string, Stored>();
@@ -181,5 +182,81 @@ export function mockPatchArtifact(artifactId: string, change: Partial<Artifact>)
 
 export function resetArtifactsMock() {
   byPage.clear();
+  revokedShared.clear();
   counter = 0;
+}
+
+// ---- Shared with me (A5): two pages someone else shared, readable here.
+
+interface SharedFixture { artifact: Artifact; markdown: string; images: { sha256: string; shortHash: string; mime: string; data: string }[] }
+
+const MOCK_PAGES_ORIGIN = "https://pages.bridge.test";
+const DOT_SVG = btoa('<svg xmlns="http://www.w3.org/2000/svg" width="240" height="80"><rect width="240" height="80" rx="12" fill="slateblue"/></svg>');
+const DOT_SHA = "5d1c3a7f0b9e2468ac13579bdf02468ace13579bdf02468ace13579bdf024680";
+const revokedShared = new Set<string>();
+
+function sharedArtifact(id: string, title: string, ownerKind: Artifact["ownerKind"], role: Artifact["viewerRole"], publishedAt: string): Artifact {
+  return {
+    id, pageId: `page_${id}`, ownerId: ownerKind === "person" ? "own_grace" : "own_team_eng", ownerKind, orgId: "org_acme", title, summary: "", visibility: "org",
+    grants: [], pendingInvites: [], accessRequests: [], inheritedRole: null, publicLinkRole: null, publicLinkSuspended: false,
+    links: { webUrl: `${MOCK_PAGES_ORIGIN}/a/${id}`, appUrl: `bridge://a/${id}`, publicUrl: null, embedUrl: null },
+    currentVersion: hashOf(title), currentVersionRoomSeq: 3, pinnedVersion: null, shareLatest: true, allowViewerHistory: false,
+    allowViewerSharedStorage: false, grantEpoch: 1, takedown: null, lastPublishedAt: publishedAt, createdAt: publishedAt, updatedAt: publishedAt, viewerRole: role,
+  };
+}
+
+const SHARED: SharedFixture[] = [
+  {
+    artifact: sharedArtifact("art_mockshared00000000000001", "Q4 roadmap", "team", "editor", "2026-12-10T09:30:00.000Z"),
+    markdown: `Where Engineering is headed this quarter.\n\n![Timeline](assets/${DOT_SHA.slice(0, 16)}.svg)\n\n**Milestones**\n\n| Name | Owner | Status |\n| --- | --- | --- |\n| Sync v2 | Grace | In progress |\n| Shared pages | Ada | Done |\n\n*Showing 2 of 2 rows.*`,
+    images: [{ sha256: DOT_SHA, shortHash: DOT_SHA.slice(0, 16), mime: "image/svg+xml", data: DOT_SVG }],
+  },
+  {
+    artifact: sharedArtifact("art_mockshared00000000000002", "Onboarding notes", "person", "viewer", "2026-12-08T15:00:00.000Z"),
+    markdown: "Start here on your first week.\n\n- Read the handbook\n- Pair with a buddy\n- Ship something small",
+    images: [],
+  },
+];
+
+const GONE = "This shared page does not exist, or you can no longer open it.";
+
+function sharedFixture(artifactId: string): SharedFixture {
+  const found = SHARED.find(item => item.artifact.id === artifactId);
+  if (!found || revokedShared.has(artifactId)) throw new Error(GONE);
+  return found;
+}
+
+export function mockListArtifacts(filter: "mine" | "shared_with_me"): ArtifactList {
+  if (filter === "mine") return { artifacts: [...byPage.values()].map(stored => stored.artifact).filter(artifact => artifact.currentVersion), nextCursor: null };
+  return { artifacts: SHARED.filter(item => !revokedShared.has(item.artifact.id)).map(item => item.artifact), nextCursor: null };
+}
+
+export function mockOpenArtifactLink(url: string): OpenArtifactLinkResult {
+  const link = parseArtifactLink(url, MOCK_PAGES_ORIGIN);
+  if (!link) throw new Error("This is not a link to a shared Bridge page.");
+  if (link.kind === "public") throw new Error(GONE);
+  for (const stored of byPage.values()) if (stored.artifact.id === link.id) return { artifact: stored.artifact, localPageId: stored.artifact.pageId };
+  return { artifact: sharedFixture(link.id).artifact, localPageId: null };
+}
+
+export function mockReadArtifact(artifactId: string): ArtifactReading {
+  for (const stored of byPage.values()) {
+    if (stored.artifact.id !== artifactId) continue;
+    const version = stored.artifact.currentVersion;
+    if (!version) throw new Error("This page is not published right now.");
+    return { artifact: stored.artifact, version, title: stored.artifact.title, markdown: stored.words.get(version) ?? "", images: [] };
+  }
+  const fixture = sharedFixture(artifactId);
+  return { artifact: fixture.artifact, version: fixture.artifact.currentVersion ?? "", title: fixture.artifact.title, markdown: fixture.markdown, images: fixture.images.map(({ sha256, shortHash, mime }) => ({ sha256, shortHash, mime })) };
+}
+
+export function mockReadArtifactImage(artifactId: string, sha256: string): ArtifactImage {
+  const image = sharedFixture(artifactId).images.find(candidate => candidate.sha256 === sha256);
+  if (!image) throw new Error("Open this shared page again to see its images.");
+  return { sha256, mime: image.mime, data: image.data };
+}
+
+/** For tests and the dev server: the owner stops sharing a page with me. */
+export function mockRevokeShared(artifactId: string) {
+  revokedShared.add(artifactId);
 }

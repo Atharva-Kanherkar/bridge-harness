@@ -580,6 +580,14 @@ describe("link scheme allowlist", () => {
     expect(html).not.toContain("target=");
   });
 
+  it("renders a shared page's app link as an in-app link and keeps web links external", () => {
+    const art = "art_0123456789abcdefABCDEFgh";
+    const html = renderToStaticMarkup(<Markdown text={`Read [the plan](bridge://a/${art}) or [on the web](https://pages.example/a/${art}).`} />);
+    expect(html).toContain(`<a href="bridge://a/${art}" data-note-link="">the plan</a>`);
+    expect(html).toContain(`<a href="https://pages.example/a/${art}" target="_blank" rel="noreferrer">on the web</a>`);
+    expect(renderToStaticMarkup(<Markdown text={`[short](bridge://a/art_short)`} />)).not.toContain("<a ");
+  });
+
   it("keeps a bridge link that is not a page as text", () => {
     for (const url of ["bridge://p/a.b", "bridge://x/01a1bc34-8f0f-7013-a72c-51e46d404d3c", "bridge://p/01a1bc34-8f0f-7013-a72c-51e46d404d3c/x"]) {
       const html = renderToStaticMarkup(<Markdown text={`[page](${url})`} />);

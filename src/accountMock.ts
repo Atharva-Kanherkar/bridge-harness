@@ -15,7 +15,8 @@ function move(next: AccountStatus) {
 }
 
 export function mockAccountStatus(): AccountStatus {
-  return { ...status };
+  // The artifacts mock's pages host, so its web links open in Notes.
+  return { ...status, pagesOrigin: "https://pages.bridge.test" };
 }
 
 export function mockBeginAccountSignIn(): BeginAccountSignIn {

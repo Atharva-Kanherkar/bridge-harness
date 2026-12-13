@@ -1,0 +1,157 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bridgeApi } from "../../api";
+import { mockPublishArtifact, mockRevokeShared, resetArtifactsMock } from "../../artifactsMock";
+import { mockCreatePage, mockReadPage, resetMockNotes } from "../../notesMock";
+import type { ArtifactsChangedPayload } from "../../types";
+import { readingParts, SharedBadge, SharedPagesContext, SharedReader, SharedSection } from "./SharedPages";
+
+const ROADMAP = "art_mockshared00000000000001";
+const ONBOARDING = "art_mockshared00000000000002";
+
+let host: HTMLDivElement;
+let root: Root;
+beforeEach(() => {
+  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); }, removeItem: (key: string) => { store.delete(key); } } });
+  resetMockNotes();
+  resetArtifactsMock();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.useRealTimers(); });
+
+const settle = async () => { for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); }); };
+const button = (label: string) => [...host.querySelectorAll("button")].find(node => node.textContent?.trim() === label || node.getAttribute("aria-label") === label);
+const click = async (label: string) => {
+  const target = button(label);
+  if (!target) throw new Error(`no button ${label}: ${host.textContent}`);
+  await act(async () => { target.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+  await settle();
+};
+const rows = (list: string) => [...host.querySelectorAll(`ul[aria-label="${list}"] li`)].map(item => item.textContent ?? "");
+
+/** Captures the `artifacts/changed` handlers, as the daemon would call them. */
+function changes() {
+  const handlers: ((payload: ArtifactsChangedPayload) => void)[] = [];
+  vi.spyOn(bridgeApi, "onArtifactsChanged").mockImplementation(async handler => { handlers.push(handler); return () => {}; });
+  return (payload: ArtifactsChangedPayload) => act(async () => { handlers.forEach(handler => handler(payload)); });
+}
+
+describe("Shared section", () => {
+  it("lists pages shared with me with their role, and my published pages", async () => {
+    const page = mockCreatePage({ title: "Launch plan", content: "Ship it." });
+    mockPublishArtifact({ pageId: page.id }, "Ship it.", "Launch plan");
+    const onOpen = vi.fn();
+    const onMine = vi.fn();
+    act(() => root.render(<SharedSection activeArtifactId={null} onOpen={onOpen} onMine={onMine} />));
+    await settle();
+    expect(rows("Shared with me")).toEqual([
+      expect.stringMatching(/^Q4 roadmapEditorA team's page · Published /),
+      expect.stringMatching(/^Onboarding notesViewerA person's page · Published /),
+    ]);
+    expect(onMine).toHaveBeenLastCalledWith(new Set([page.id]));
+    await click("Published by me");
+    expect(rows("Published by me")).toEqual([expect.stringMatching(/^Launch planOwnerPublished /)]);
+    await click("Shared with me");
+    await act(async () => { host.querySelector<HTMLButtonElement>('ul[aria-label="Shared with me"] button')!.click(); });
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: ROADMAP }));
+  });
+
+  it("re-reads every minute, on focus at most every 30 seconds, and on every change", async () => {
+    vi.useFakeTimers();
+    const change = changes();
+    const list = vi.spyOn(bridgeApi, "listArtifacts");
+    act(() => root.render(<SharedSection activeArtifactId={null} onOpen={() => {}} onMine={() => {}} />));
+    await settle();
+    expect(list).toHaveBeenCalledTimes(2);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(list).toHaveBeenCalledTimes(2);
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(list).toHaveBeenCalledTimes(4);
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    expect(list).toHaveBeenCalledTimes(6);
+    await change({ artifactId: ROADMAP, pageId: "", reason: "access_revoked" });
+    expect(list).toHaveBeenCalledTimes(8);
+    await click("Refresh shared pages");
+    expect(list).toHaveBeenCalledTimes(10);
+    expect(list.mock.calls.every(([filter]) => filter === "mine" || filter === "shared_with_me")).toBe(true);
+  });
+
+  it("says why when the lists do not load, without a toast", async () => {
+    vi.spyOn(bridgeApi, "listArtifacts").mockRejectedValue(new Error("Sign in to Bridge to share pages."));
+    act(() => root.render(<SharedSection activeArtifactId={null} onOpen={() => {}} onMine={() => {}} />));
+    await settle();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Sign in to Bridge");
+  });
+
+  it("badges only my published pages", () => {
+    act(() => root.render(<SharedPagesContext.Provider value={new Set(["page-1"])}><SharedBadge pageId="page-1" /><SharedBadge pageId="page-2" /></SharedPagesContext.Provider>));
+    expect(host.textContent).toBe("Shared");
+  });
+});
+
+describe("reader", () => {
+  const read = async (artifactId = ROADMAP, extra: Partial<Parameters<typeof SharedReader>[0]> = {}) => {
+    const given = { onDuplicated: vi.fn(), onBack: vi.fn(), onError: vi.fn(), ...extra };
+    act(() => root.render(<SharedReader artifactId={artifactId} {...given} />));
+    await settle();
+    return given;
+  };
+
+  it("shows the page read-only with its role, tables and images", async () => {
+    await read();
+    const article = host.querySelector("article")!;
+    expect(article.querySelector("h1")?.textContent).toBe("Q4 roadmap");
+    expect(article.textContent).toContain("Read only");
+    expect(article.textContent).toContain("Editor");
+    expect(article.querySelector("table")?.textContent).toContain("Shared pages");
+    expect(article.querySelector("img")?.getAttribute("src")).toMatch(/^data:image\/svg\+xml;base64,/);
+    expect(article.querySelector("[contenteditable]")).toBeNull();
+    expect(button("Duplicate to my space")).toBeDefined();
+    expect(button("Open in browser")).toBeDefined();
+  });
+
+  it("names a public link reader's role as a public link", async () => {
+    await read(ONBOARDING, { publicLink: true });
+    expect(host.textContent).toContain("Public link");
+    expect(host.textContent).not.toContain("Viewer");
+  });
+
+  it("copies the page to my space with a line saying where it came from", async () => {
+    const given = await read();
+    await click("Duplicate to my space");
+    expect(given.onDuplicated).toHaveBeenCalledTimes(1);
+    const copy = mockReadPage(given.onDuplicated.mock.calls[0][0] as string);
+    expect(copy.note.title).toBe("Q4 roadmap");
+    expect(copy.markdown.startsWith("> Duplicated from Q4 roadmap\n\n")).toBe(true);
+  });
+
+  it("says Access removed when the page is no longer shared, on open or while open", async () => {
+    mockRevokeShared(ONBOARDING);
+    await read(ONBOARDING);
+    expect(host.querySelector('[role="alert"] h2')?.textContent).toBe("Access removed");
+
+    act(() => root.unmount());
+    root = createRoot(host);
+    const change = changes();
+    await read(ROADMAP);
+    expect(host.querySelector("h1")?.textContent).toBe("Q4 roadmap");
+    await change({ artifactId: ROADMAP, pageId: "", reason: "access_revoked" });
+    expect(host.querySelector('[role="alert"] h2')?.textContent).toBe("Access removed");
+    expect(host.querySelector("article")).toBeNull();
+  });
+
+  it("splits a reading into Markdown runs and image lines", () => {
+    expect(readingParts("Intro\n\n![Chart](assets/0123456789abcdef.png)\n\nAfter ![inline](assets/0123456789abcdef.png)")).toEqual([
+      { kind: "text", text: "Intro\n" },
+      { kind: "image", alt: "Chart", shortHash: "0123456789abcdef" },
+      { kind: "text", text: "\nAfter ![inline](assets/0123456789abcdef.png)" },
+    ]);
+  });
+});

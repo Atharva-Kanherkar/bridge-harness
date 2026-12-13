@@ -126,6 +126,24 @@ describe("Notes in the App", () => {
     expect(container.querySelector<HTMLTextAreaElement>("textarea[aria-label='Title']")?.value).toBe("Linked from chat");
   });
 
+  it("a shared page link in a chat opens it in Notes, on the pages host too", { timeout: 15_000 }, async () => {
+    installExternalLinkHandler();
+    await mountApp();
+    const link = document.createElement("a");
+    link.setAttribute("href", "https://pages.bridge.test/a/art_mockshared00000000000002");
+    link.textContent = "Onboarding";
+    container.append(link);
+    const windowOpen = vi.spyOn(window, "open").mockReturnValue(null);
+    // The pages host comes from the account status, read once the app mounts.
+    for (let tries = 0; tries < 40; tries += 1) {
+      await act(async () => { link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })); });
+      await wait(50);
+      if (container.querySelector("main article h1")?.textContent === "Onboarding notes") break;
+    }
+    expect(container.querySelector("main article h1")?.textContent).toBe("Onboarding notes");
+    expect(windowOpen).not.toHaveBeenCalledWith(expect.stringContaining("pages.bridge.test"), expect.anything(), expect.anything());
+  });
+
   it("preselects the saved application chat default in every picker", async () => {
     const view = await bridgeApi.getChatDefaults();
     await bridgeApi.saveChatDefaults({ defaults: { ...view.application.defaults, model: { harness: "claude", model: "claude-opus-5-5" } }, expectedRevision: view.application.revision });
