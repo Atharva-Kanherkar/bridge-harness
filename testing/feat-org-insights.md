@@ -196,19 +196,25 @@ Terms:
   `org_insights::run` with the step's harness and model instead of an agent
   turn. It is recorded as a step like any other: status, summary (the
   headline or the failure reason), and spend from the hidden turn. Its
-  `instructions` may be empty.
+  `instructions` must be empty: the step runs no agent, and an older build
+  that ignores `action` then refuses the step instead of running it as an
+  agent step. The step's harness must be one Bridge certifies for briefings,
+  checked when it runs.
 - **W2.** Workflow validation requires an action step's `orgId` to be an
   organization the person administers (org or team admin), and keeps every
-  existing rule for agent steps. A workflow with an action step grants no
-  servers.
+  existing rule for agent steps. Scope `org` needs an org owner or admin; a
+  team scope needs an org admin or that team's admin. A workflow with an
+  action step grants no servers and uses no worktree.
 - **W3.** Template `weekly-org-digest`, "Weekly org digest": every Monday at
   09:00, scope `org`, offered only to org owners and org admins. Its
   timezone is the org's decision-settings time zone when readable, else the
   person's.
 - **W4.** Sync: a synced workflow with an `action` step reaches another
   device of the same person intact. Older builds skip it rather than
-  failing the pull; this is pinned by a decode test on an unknown-field
-  payload.
+  failing the pull: they ignore the unknown `action` field and refuse the
+  step's empty instructions, which refuses that one record. Pinned by a
+  decode test that strips `action` from the payload, as an older decoder
+  does.
 
 ## Unit Tests
 
@@ -254,6 +260,8 @@ Frontend (vitest, jsdom):
 - `OrgInsights.test.tsx`: the panel is hidden for non-admins; My insight for
   a managed member; the scope picker; Generate now with running, ready,
   failed and unavailable states; the deep link picking the scope.
+- `WorkflowEditor.test.tsx`: an action step shows what it writes instead of
+  an instructions box, and the workflow can still be saved.
 - `cloud/admin/src/screens/InsightsScreen.test.tsx`: the list by period, the
   scope filter, report sections, channels editing (org admins only), and the
   "Generate one in Bridge" guidance for those who may generate (no
