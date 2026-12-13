@@ -344,10 +344,12 @@ function FindingsTable({ findings, query, severity, onOpenJob }: {
 
 type DetailTab = "findings" | "activity";
 
+const openingTab = (job: ReviewJob): DetailTab => tone(job) === "running" ? "activity" : "findings";
+
 function JobDetail({ jobId, fallback, now, onClose, onOpenChat }: { jobId: string; fallback?: ReviewJob; now: number; onClose: () => void; onOpenChat?: (sessionId: string) => void }) {
   const [detail, setDetail] = useState<ReviewJobDetail>();
   // A review still working opens on what it is doing; a finished one on what it found.
-  const [view, setView] = useState<DetailTab>(() => fallback && tone(fallback) === "running" ? "activity" : "findings");
+  const [picked, setView] = useState<DetailTab | undefined>(() => fallback && openingTab(fallback));
   const [error, setError] = useState<string>();
   const closeRef = useRef<HTMLButtonElement>(null);
   const load = useCallback(() => {
@@ -357,6 +359,10 @@ function JobDetail({ jobId, fallback, now, onClose, onOpenChat }: { jobId: strin
   useEffect(() => { load(); }, [load]);
   // The fresh job from the overview (live) wins over the detail's snapshot.
   const job = fallback ?? detail?.job;
+  // Opened from the sidebar's Active group before the overview arrived: the
+  // tab is chosen once the job is known, not from the empty first render.
+  useResetOnChange([job === undefined], () => { if (job) setView(current => current ?? openingTab(job)); });
+  const view = picked ?? "findings";
   useEffect(() => { closeRef.current?.focus(); }, [jobId]);
   useEffect(() => {
     if (fallback && detail && (fallback.status !== detail.job.status || fallback.harnesses.join() !== detail.job.harnesses.join() || fallback.handoffAt !== detail.job.handoffAt)) load();
@@ -447,7 +453,14 @@ function JobDetail({ jobId, fallback, now, onClose, onOpenChat }: { jobId: strin
 
 type Mode = "overview" | "settings";
 
-export function ReviewsScreen({ onOpenChat }: { onOpenChat?: (sessionId: string) => void } = {}) {
+export function ReviewsScreen({ onOpenChat, focusJob, onJobFocused }: {
+  onOpenChat?: (sessionId: string) => void;
+  /** Open on this job's detail: a review row in the sidebar's Active group. */
+  focusJob?: string;
+  /** The focus was taken: the host clears it, so coming back to Reviews later
+   *  does not reopen the job. */
+  onJobFocused?: () => void;
+} = {}) {
   const [mode, setMode] = useState<Mode>("overview");
   const [adapters, setAdapters] = useState<AdapterDescriptor[]>();
   const [period, setPeriod] = useState<Period>(30);
@@ -459,7 +472,13 @@ export function ReviewsScreen({ onOpenChat }: { onOpenChat?: (sessionId: string)
   const [jobFilter, setJobFilter] = useState<JobFilter>("all");
   const [findingQuery, setFindingQuery] = useState("");
   const [findingSeverity, setFindingSeverity] = useState<ReviewSeverity | "all">("all");
-  const [openJob, setOpenJob] = useState<string>();
+  const [openJob, setOpenJob] = useState<string | undefined>(focusJob);
+  useResetOnChange([focusJob], () => {
+    if (!focusJob) return;
+    setMode("overview");
+    setOpenJob(focusJob);
+  });
+  useEffect(() => { if (focusJob) onJobFocused?.(); }, [focusJob, onJobFocused]);
   const [now, setNow] = useState(() => Date.now());
   const query = useLatest({ period, repository });
 

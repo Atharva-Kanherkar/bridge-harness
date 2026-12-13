@@ -6,7 +6,7 @@ import type { AppKey, BadgeText, LaunchEntry } from "../apps/registry";
 import { HarnessMark } from "./harnessMarks";
 import { FittedTitle } from "./FittedTitle";
 import type { AgentEvent, AttentionKind, Session, SessionStatus, Workspace } from "../types";
-import type { ArrangeChatsParams, SessionPullRequest, TrailSummary } from "../protocol/generated/protocol";
+import type { ArrangeChatsParams, ReviewJob, SessionPullRequest, TrailSummary } from "../protocol/generated/protocol";
 import { SidebarTrailButton } from "./trails/SidebarTrailButton";
 import { trailsBySession } from "../trails";
 import { PullRequestGlyph, type SidebarPullRequests } from "./ChatPullRequests";
@@ -681,6 +681,7 @@ function ActionRow({
 
 
 const NO_IDS: readonly string[] = [];
+const NO_REVIEWS: readonly ReviewJob[] = [];
 /** The section key of the Pinned list; group keys are never this. */
 const PINNED_SECTION = "__pinned__";
 
@@ -716,6 +717,10 @@ export type BridgeSidebarProps = {
   /** Trails, for the trail button and card on a chat's row. */
   trails?: readonly TrailSummary[];
   onOpenTrail?: (trailId: string) => void;
+  /** PR reviews at work (`useActiveReviews`): the Active group lists them
+   * beside the running chats, since a review has no chat of its own. */
+  activeReviews?: readonly ReviewJob[];
+  onOpenReview?: (job: ReviewJob) => void;
   /** Only for `Group by → Project` labels; the tree itself lives on the projects
    * screen now. */
   workspaces: Workspace[];
@@ -801,6 +806,8 @@ export function BridgeSidebar({
   pullRequests,
   trails,
   onOpenTrail,
+  activeReviews = NO_REVIEWS,
+  onOpenReview,
   workspaces,
   activeSessionId,
   settingsActive,
@@ -1168,7 +1175,7 @@ export function BridgeSidebar({
     return rows;
   }, [chats, liveAgents, sessions, sendingChatIds, liveEvents]);
   /* oxlint-enable react/refs, react/purity */
-  const showRunning = running.length > 0 && !searching;
+  const showRunning = (running.length > 0 || activeReviews.length > 0) && !searching;
 
   /** One chat in a section: its row, its imported subagents, and the drop
    *  line a drag over it would land on. */
@@ -1403,8 +1410,10 @@ export function BridgeSidebar({
         {showRunning && (
           <SidebarRunning
             rows={running}
+            reviews={activeReviews}
             activeSessionId={activeSessionId}
             onOpenSession={onOpenSession}
+            onOpenReview={onOpenReview}
             trailBySession={trailBySession}
             onOpenTrail={onOpenTrail}
             onOpenMissionControl={() => onOpenApp("mission-control")}

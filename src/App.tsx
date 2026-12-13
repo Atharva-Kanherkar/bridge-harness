@@ -84,6 +84,7 @@ import { PullsScreen } from "./components/PullsScreen";
 import { pullsJumpStep, type PullsJump } from "./pullsJump";
 import { GithubToasts, type CiToast, type ReviewToast } from "./components/GithubToasts";
 import { reviewNotice } from "./reviewAttention";
+import { useActiveReviews } from "./useActiveReviews";
 import { ImportToast } from "./components/ImportToast";
 import { importNotice } from "./moveToBridge";
 import { TrailToasts, trailToastKey, type TrailToast } from "./components/trails/TrailToasts";
@@ -622,6 +623,12 @@ function AppContent() {
   const [workflowRuns, setWorkflowRuns] = useState<WorkflowRun[]>([]);
   const [workflowNames, setWorkflowNames] = useState<Map<string, string>>(() => new Map());
   const [focusWorkflowRun, setFocusWorkflowRun] = useState<{ workflowId: string; runId: string } | null>(null);
+  // A review row in the sidebar's Active group names the job the Reviews
+  // screen opens on. The screen clears it once taken, so a later visit to
+  // Reviews opens on the overview.
+  const [reviewFocus, setReviewFocus] = useState<string>();
+  const clearReviewFocus = useCallback(() => setReviewFocus(undefined), []);
+  const activeReviews = useActiveReviews();
   const clearFocusWorkflowRun = useCallback(() => setFocusWorkflowRun(null), []);
   const notifiedWorkflowRuns = useRef(new Set<string>());
   const workflowNamesRef = useRef(workflowNames);
@@ -1508,6 +1515,11 @@ function AppContent() {
   function openReviewToast(toast: ReviewToast) {
     setReviewToasts(current => current.filter(item => item.key !== toast.key));
     openWorkspacePullRequest(toast.job.workspaceId, toast.job.number, `${toast.headline}, but its workspace has no open chat to show it in.`);
+  }
+
+  function openReviewJob(job: ReviewJob) {
+    setReviewFocus(job.id);
+    setView("reviews");
   }
 
   // A review job drafted, posted or failed: say so wherever the person is in
@@ -4279,6 +4291,8 @@ function AppContent() {
       pullRequests={sidebarPrs}
       trails={trailSummaries}
       onOpenTrail={openTrail}
+      activeReviews={activeReviews}
+      onOpenReview={openReviewJob}
       workspaces={state.workspaces}
       activeSessionId={session?.id}
       settingsActive={view === "settings"}
@@ -4405,7 +4419,7 @@ function AppContent() {
           else setView("workspace");
         }}
         onError={setError}
-      /> : view === "workflows" ? <Suspense fallback={<PanelLoading label="Loading workflows"/>}><WorkflowsScreen projects={state.projects} onContinueInChat={result => { setState(result.state); openSession(result.sessionId); }} initialDraft={workflowDraft} onDraftOpened={clearWorkflowDraft} focusRun={focusWorkflowRun} onRunFocused={clearFocusWorkflowRun} /></Suspense> : view === "marketplace" ? <Suspense fallback={<PanelLoading label="Loading the Store"/>}><MarketplaceScreen onOpenApp={openApp} /></Suspense> : view === "personal-app" && personalAppId ? <PersonalAppSurface key={personalAppId} appId={personalAppId} onOpenSettings={() => { setSettingsSection("permissions"); setView("settings"); }} /> : view === "usage" ? <Suspense fallback={<PanelLoading label="Loading usage"/>}><UsageScreen onError={setError} onOpenMeter={openMeter} /></Suspense> : view === "reviews" ? <Suspense fallback={<PanelLoading label="Loading reviews"/>}><ReviewsScreen onOpenChat={sessionId => openSession(sessionId)} /></Suspense> : view === "pulls" ? <PullsScreen
+      /> : view === "workflows" ? <Suspense fallback={<PanelLoading label="Loading workflows"/>}><WorkflowsScreen projects={state.projects} onContinueInChat={result => { setState(result.state); openSession(result.sessionId); }} initialDraft={workflowDraft} onDraftOpened={clearWorkflowDraft} focusRun={focusWorkflowRun} onRunFocused={clearFocusWorkflowRun} /></Suspense> : view === "marketplace" ? <Suspense fallback={<PanelLoading label="Loading the Store"/>}><MarketplaceScreen onOpenApp={openApp} /></Suspense> : view === "personal-app" && personalAppId ? <PersonalAppSurface key={personalAppId} appId={personalAppId} onOpenSettings={() => { setSettingsSection("permissions"); setView("settings"); }} /> : view === "usage" ? <Suspense fallback={<PanelLoading label="Loading usage"/>}><UsageScreen onError={setError} onOpenMeter={openMeter} /></Suspense> : view === "reviews" ? <Suspense fallback={<PanelLoading label="Loading reviews"/>}><ReviewsScreen focusJob={reviewFocus} onJobFocused={clearReviewFocus} onOpenChat={sessionId => openSession(sessionId)} /></Suspense> : view === "pulls" ? <PullsScreen
         workspaces={state.workspaces}
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
