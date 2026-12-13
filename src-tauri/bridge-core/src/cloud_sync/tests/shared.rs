@@ -621,3 +621,71 @@ fn database_blocks_without_rows_or_cut_short_say_so() {
     );
     assert!(markdown.contains("**Gone**"), "{markdown}");
 }
+
+#[test]
+fn cached_images_and_reading_metadata_stay_scoped_to_the_signed_in_account() {
+    let cloud = cloud_with(&[("ana", "tok_ana"), ("ben", "tok_ben")]);
+    let mac = Install::new(Some("ana"), "tok_ana");
+    let (_, image) = publish(&cloud, "ana", "viewer");
+    let at = reach(&mac, &cloud);
+
+    // Ana reads a private shared page and caches its image.
+    shared::read_with(&at, &wire::ReadArtifactParams { artifact_id: ART.into() }).unwrap();
+    let shown = shared::read_image_with(
+        &at,
+        &wire::ReadArtifactImageParams { artifact_id: ART.into(), sha256: image.clone() },
+    )
+    .unwrap();
+    assert_eq!(base64::engine::general_purpose::STANDARD.decode(shown.data).unwrap(), PNG);
+    assert_eq!(cloud.requests_matching(&format!("/assets/{image}")), 1);
+
+    // Signing out refuses cached private bytes and clears remembered readings.
+    mac.sign_out();
+    let signed_out = shared::read_image_with(
+        &at,
+        &wire::ReadArtifactImageParams { artifact_id: ART.into(), sha256: image.clone() },
+    )
+    .unwrap_err();
+    assert!(signed_out.to_string().contains("Sign in"), "{signed_out}");
+    assert!(mac.core.sync.readings.is_empty());
+
+    // Even signing back in as Ana requires re-opening the page before serving images.
+    mac.sign_in("ana");
+    let after_relogin = shared::read_image_with(
+        &at,
+        &wire::ReadArtifactImageParams { artifact_id: ART.into(), sha256: image.clone() },
+    )
+    .unwrap_err();
+    assert!(after_relogin.to_string().contains("Open this shared page again"), "{after_relogin}");
+
+    // Ana re-reads and caches the image, then account B (no grant) signs in.
+    shared::read_with(&at, &wire::ReadArtifactParams { artifact_id: ART.into() }).unwrap();
+    shared::read_image_with(
+        &at,
+        &wire::ReadArtifactImageParams { artifact_id: ART.into(), sha256: image.clone() },
+    )
+    .unwrap();
+    assert_eq!(cloud.requests_matching(&format!("/assets/{image}")), 2);
+
+    mac.sign_in("ben");
+    *mac.auth.token.lock().unwrap() = Some("tok_ben".into());
+    *mac.auth.refreshed.lock().unwrap() = Some("tok_ben".into());
+    let as_ben = shared::read_image_with(
+        &at,
+        &wire::ReadArtifactImageParams { artifact_id: ART.into(), sha256: image.clone() },
+    )
+    .unwrap_err();
+    assert!(as_ben.to_string().contains("Open this shared page again"), "{as_ben}");
+    assert_eq!(cloud.requests_matching(&format!("/assets/{image}")), 2, "no asset fetch for Ben");
+
+    // Switching back to Ana does not resurrect bytes cached before Ben signed in.
+    mac.sign_in("ana");
+    *mac.auth.token.lock().unwrap() = Some("tok_ana".into());
+    *mac.auth.refreshed.lock().unwrap() = Some("tok_ana".into());
+    let back_to_ana = shared::read_image_with(
+        &at,
+        &wire::ReadArtifactImageParams { artifact_id: ART.into(), sha256: image },
+    )
+    .unwrap_err();
+    assert!(back_to_ana.to_string().contains("Open this shared page again"), "{back_to_ana}");
+}

@@ -3,10 +3,15 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../../api";
-import { mockPublishArtifact, mockRevokeShared, resetArtifactsMock } from "../../artifactsMock";
+import { mockPublishArtifact, mockRevokeShared, mockUnpublishArtifact, resetArtifactsMock } from "../../artifactsMock";
 import { mockCreatePage, mockReadPage, resetMockNotes } from "../../notesMock";
-import type { ArtifactsChangedPayload } from "../../types";
-import { readingParts, SharedBadge, SharedPagesContext, SharedReader, SharedSection } from "./SharedPages";
+import type { ArtifactReading, ArtifactsChangedPayload } from "../../types";
+import { readingParts, SHARED_FOCUS_MIN_MS, SHARED_REFRESH_MS, SharedBadge, SharedPagesContext, SharedReader, SharedSection } from "./SharedPages";
+
+// Excalidraw needs a real canvas; mirror NoteEditor.test.tsx to test the block around it.
+vi.mock("./editor/drawingCanvas", () => ({
+  DrawingPreview: ({ scene }: { scene: { elements: unknown[] } }) => <p data-drawing-preview="">{scene.elements.length} elements</p>,
+}));
 
 const ROADMAP = "art_mockshared00000000000001";
 const ONBOARDING = "art_mockshared00000000000002";
@@ -94,6 +99,26 @@ describe("Shared section", () => {
     act(() => root.render(<SharedPagesContext.Provider value={new Set(["page-1"])}><SharedBadge pageId="page-1" /><SharedBadge pageId="page-2" /></SharedPagesContext.Provider>));
     expect(host.textContent).toBe("Shared");
   });
+
+  it("excludes unpublished artifacts whose currentVersion is null from Published by me and badges", async () => {
+    const page = mockCreatePage({ title: "Draft spec", content: "Details." });
+    const published = mockPublishArtifact({ pageId: page.id }, "Details.", "Draft spec");
+    const onMine = vi.fn();
+    act(() => root.render(<SharedSection activeArtifactId={null} onOpen={() => {}} onMine={onMine} />));
+    await settle();
+    expect(onMine).toHaveBeenLastCalledWith(new Set([page.id]));
+    await click("Published by me");
+    expect(rows("Published by me")).toEqual([expect.stringMatching(/^Draft specOwnerPublished /)]);
+
+    // Real Cloud `mine` still returns the artifact with currentVersion: null after unpublish.
+    mockUnpublishArtifact(published.artifact.id);
+    const raw = await bridgeApi.listArtifacts("mine");
+    expect(raw.artifacts.some(artifact => artifact.id === published.artifact.id && artifact.currentVersion === null)).toBe(true);
+
+    await click("Refresh shared pages");
+    expect(onMine).toHaveBeenLastCalledWith(new Set());
+    expect(rows("Published by me")).toEqual([expect.stringContaining("Nothing published yet.")]);
+  });
 });
 
 describe("reader", () => {
@@ -148,11 +173,107 @@ describe("reader", () => {
     expect(host.querySelector("article")).toBeNull();
   });
 
-  it("splits a reading into Markdown runs and image lines", () => {
-    expect(readingParts("Intro\n\n![Chart](assets/0123456789abcdef.png)\n\nAfter ![inline](assets/0123456789abcdef.png)")).toEqual([
-      { kind: "text", text: "Intro\n" },
+  it("revalidates remotely revoked access on periodic refresh and focus without a synthetic notification", async () => {
+    vi.useFakeTimers();
+    await read(ROADMAP);
+    expect(host.querySelector("h1")?.textContent).toBe("Q4 roadmap");
+
+    mockRevokeShared(ROADMAP);
+    await act(async () => { vi.advanceTimersByTime(SHARED_REFRESH_MS); });
+    await settle();
+    expect(host.querySelector('[role="alert"] h2')?.textContent).toBe("Access removed");
+    expect(host.querySelector("article")).toBeNull();
+
+    // Window focus after focusMinMs also catches remote revocation.
+    act(() => root.unmount());
+    root = createRoot(host);
+    resetArtifactsMock();
+    await read(ONBOARDING);
+    expect(host.querySelector("h1")?.textContent).toBe("Onboarding notes");
+
+    mockRevokeShared(ONBOARDING);
+    await act(async () => { vi.advanceTimersByTime(SHARED_FOCUS_MIN_MS); });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await settle();
+    expect(host.querySelector('[role="alert"] h2')?.textContent).toBe("Access removed");
+  });
+
+  it("renders published child-page links, drawings, toggles and escaped-pipe database tables", async () => {
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    const scene = '{"type":"excalidraw","version":2,"source":"bridge","elements":[{"id":"r1","type":"rectangle","x":0,"y":0,"width":10,"height":10,"version":1}],"appState":{},"files":{}}';
+    const reading: ArtifactReading = {
+      ...base,
+      title: "Plan",
+      markdown: [
+        "Intro.",
+        "",
+        `<page url="bridge://a/${ONBOARDING}">Onboarding &amp; setup</page>`,
+        "",
+        "```excalidraw",
+        scene,
+        "```",
+        "",
+        "<details><summary>Details</summary>",
+        "Inside toggle.",
+        "</details>",
+        "",
+        "**Tasks**",
+        "",
+        "| Name | Status |",
+        "| --- | --- |",
+        "| Ship \\| it | Done |",
+      ].join("\n"),
+    };
+    vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue(reading);
+    const onOpenArtifact = vi.fn();
+    await read(ROADMAP, { onOpenArtifact });
+    // Let lazy DrawingPreview resolve.
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    await settle();
+
+    const article = host.querySelector("article")!;
+    // Child page link is navigable rather than literal <page> tag text.
+    expect(article.textContent).not.toContain("<page");
+    const childLink = article.querySelector<HTMLAnchorElement>(`a[href="bridge://a/${ONBOARDING}"]`);
+    expect(childLink?.textContent).toBe("Onboarding & setup");
+    await act(async () => { childLink!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); });
+    expect(onOpenArtifact).toHaveBeenCalledWith(`bridge://a/${ONBOARDING}`);
+
+    // Drawing renders through DrawingPreview rather than a raw code fence.
+    expect(article.querySelector("[data-drawing]")?.textContent).toContain("1 elements");
+    expect(article.querySelector("pre code")).toBeNull();
+
+    // Toggle renders as a disclosure block.
+    expect(article.querySelector("details summary")?.textContent).toBe("Details");
+    expect(article.querySelector("details")?.textContent).toContain("Inside toggle.");
+
+    // Escaped pipe stays inside the first cell under the two Name/Status headers.
+    const headers = [...article.querySelectorAll("table th")].map(node => node.textContent);
+    const cells = [...article.querySelectorAll("table td")].map(node => node.textContent);
+    expect(headers).toEqual(["Name", "Status"]);
+    expect(cells).toEqual(["Ship | it", "Done"]);
+  });
+
+  it("splits a reading into Markdown runs and published Notes blocks", () => {
+    expect(readingParts([
+      "Intro",
+      "",
+      "![Chart](assets/0123456789abcdef.png)",
+      `<page url="bridge://a/${ONBOARDING}">Next &amp; after</page>`,
+      "```excalidraw",
+      '{"elements":[]}',
+      "```",
+      "```md",
+      "![Not extracted](assets/0123456789abcdef.png)",
+      "```",
+      "",
+      "After ![inline](assets/0123456789abcdef.png)",
+    ].join("\n"))).toEqual([
+      { kind: "markdown", text: "Intro\n" },
       { kind: "image", alt: "Chart", shortHash: "0123456789abcdef" },
-      { kind: "text", text: "\nAfter ![inline](assets/0123456789abcdef.png)" },
+      { kind: "page", artifactId: ONBOARDING, title: "Next & after" },
+      { kind: "drawing", body: '{"elements":[]}' },
+      { kind: "markdown", text: "```md\n![Not extracted](assets/0123456789abcdef.png)\n```\n\nAfter ![inline](assets/0123456789abcdef.png)" },
     ]);
   });
 });

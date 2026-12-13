@@ -86,6 +86,15 @@ describe("splitBlocks rich content detection", () => {
     }]);
   });
 
+  it("keeps escaped pipes and escaped backslashes inside their table cells", () => {
+    const blocks = splitBlocks("| Name | Status |\n| --- | --- |\n| Ship \\| it | Done |\n| path\\\\ | a\\\\\\|b |");
+    expect(blocks).toEqual([{
+      kind: "table",
+      header: ["Name", "Status"],
+      rows: [["Ship | it", "Done"], ["path\\", "a\\|b"]],
+    }]);
+  });
+
   it("does not treat pipe-containing lines as a table without a header-separator row", () => {
     const blocks = splitBlocks("a | b\nc | d");
     expect(blocks.every(block => block.kind !== "table")).toBe(true);
@@ -260,6 +269,12 @@ describe("GFM table rendering", () => {
     expect(html).toMatch(/<th[^>]*>.*Name.*<\/th>/);
     expect(html).toMatch(/<td[^>]*>.*Ann.*<\/td>/);
     expect(html).not.toMatch(/<p>[^<]*\|/);
+  });
+
+  it("renders escaped pipes in generated database tables without shifting columns", () => {
+    const html = renderToStaticMarkup(<Markdown text={"| Name | Status |\n| --- | --- |\n| Ship \\| it | Done |"} />);
+    const cells = [...html.matchAll(/<td[^>]*>(.*?)<\/td>/g)].map(match => match[1]);
+    expect(cells).toEqual(["Ship | it", "Done"]);
   });
 
   it("renders task items as read-only checkboxes without the brackets", () => {

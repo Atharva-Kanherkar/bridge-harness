@@ -101,10 +101,52 @@ function parseList(lines: string[], start: number): { block: Block; next: number
   return { block: { kind: "list", ordered, start: ordered ? Number.parseInt(first[2], 10) : 1, items }, next: index };
 }
 
-/** Split a `| a | b |` row into trimmed cells, dropping the leading/trailing pipe. */
+/** Split a `| a | b |` row into trimmed cells, honoring escaped pipes (`\|`)
+ *  and escaped backslashes (`\\`) outside code spans. */
 function splitTableRow(line: string): string[] {
-  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
-  return trimmed.split("|").map(cell => cell.trim());
+  const trimmed = line.trim();
+  const cells: string[] = [];
+  let current = "";
+  let index = trimmed.startsWith("|") ? 1 : 0;
+  let endedWithPipe = false;
+  let inCode = false;
+  while (index < trimmed.length) {
+    const ch = trimmed[index];
+    if (ch === "`") {
+      inCode = !inCode;
+      current += ch;
+      index += 1;
+      endedWithPipe = false;
+      continue;
+    }
+    if (ch === "\\") {
+      const next = trimmed[index + 1];
+      if (next === "|") {
+        current += "|";
+        index += 2;
+        endedWithPipe = false;
+        continue;
+      }
+      if (next === "\\") {
+        current += inCode ? "\\\\" : "\\";
+        index += 2;
+        endedWithPipe = false;
+        continue;
+      }
+    }
+    if (ch === "|") {
+      cells.push(current.trim());
+      current = "";
+      index += 1;
+      endedWithPipe = true;
+      continue;
+    }
+    current += ch;
+    index += 1;
+    endedWithPipe = false;
+  }
+  if (!endedWithPipe) cells.push(current.trim());
+  return cells;
 }
 
 // A GFM header-separator row: cells of only dashes, with optional `:` alignment markers.

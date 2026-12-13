@@ -2,10 +2,12 @@
 // the role chip, and the read-only reader for a page this Mac does not have.
 // Everything here comes from Bridge Cloud on demand; nothing is stored, and a
 // page someone else shared is never joined as a room here.
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { ChevronRight, Copy, ExternalLink, Lock, RotateCw } from "lucide-react";
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronRight, Copy, ExternalLink, FileText, Lock, RotateCw } from "lucide-react";
 import { clsx } from "clsx";
 import { bridgeApi } from "../../api";
+import { splitBundlePieces, type BundlePiece } from "../../artifactBundle";
+import { isAppArtifactLink } from "../../artifactLinks";
 import { errorMessage, friendlyError } from "../../errors";
 import { relativeTime } from "../../connectorSurface";
 import { openInSystemBrowser } from "../../externalLinks";
@@ -16,8 +18,11 @@ import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 import { Segmented } from "@/components/ui/segmented";
 import { Skeleton, SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
-import { Markdown } from "../Markdown";
+import { Markdown, useDarkTheme } from "../Markdown";
+import { parseScene } from "./editor/drawingScene";
 import { Pill, PrimaryButton } from "./NotesUi";
+
+const DrawingPreview = lazy(() => import("./editor/drawingCanvas").then(module => ({ default: module.DrawingPreview })));
 
 /** How often the Shared list re-reads while Notes is open. */
 export const SHARED_REFRESH_MS = 60_000;
@@ -52,10 +57,12 @@ const readOpen = () => { try { return localStorage.getItem(OPEN_KEY) !== "0"; } 
  * focus at most every 30 seconds, on every `artifacts/changed`, and on
  * Refresh. `onMine` hears which of my pages are published, for their badge.
  */
-export function SharedSection({ activeArtifactId, onOpen, onMine, refreshMs = SHARED_REFRESH_MS, focusMinMs = SHARED_FOCUS_MIN_MS }: {
+export function SharedSection({ activeArtifactId, onOpen, onMine, onRefreshed, refreshMs = SHARED_REFRESH_MS, focusMinMs = SHARED_FOCUS_MIN_MS }: {
   activeArtifactId: string | null;
   onOpen: (artifact: Artifact) => void;
   onMine: (pageIds: ReadonlySet<string>) => void;
+  /** Called after a periodic, focus or manual list refresh lands. */
+  onRefreshed?: () => void;
   refreshMs?: number;
   focusMinMs?: number;
 }) {
@@ -67,30 +74,35 @@ export function SharedSection({ activeArtifactId, onOpen, onMine, refreshMs = SH
   const lastRead = useRef(0);
   const ticket = useRef(0);
   const onMineRef = useLatest(onMine);
+  const onRefreshedRef = useLatest(onRefreshed);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (notify = false) => {
     const mine = ++ticket.current;
     lastRead.current = Date.now();
     try {
       const [shared, published] = await Promise.all([bridgeApi.listArtifacts("shared_with_me"), bridgeApi.listArtifacts("mine")]);
       if (mine !== ticket.current) return;
-      setLists({ shared_with_me: shared.artifacts, mine: published.artifacts });
+      // Cloud's `mine` endpoint returns unpublished artifacts too; only live
+      // published ones belong under Published by me and carry the Shared badge.
+      const livePublished = published.artifacts.filter(artifact => Boolean(artifact.currentVersion));
+      setLists({ shared_with_me: shared.artifacts, mine: livePublished });
       setFailure(null);
-      onMineRef.current(new Set(published.artifacts.map(artifact => artifact.pageId)));
+      onMineRef.current(new Set(livePublished.map(artifact => artifact.pageId)));
+      if (notify) onRefreshedRef.current?.();
     } catch (error) {
       if (mine === ticket.current) setFailure(errorMessage(error));
     } finally {
       if (mine === ticket.current) setLoading(false);
     }
-  }, [onMineRef]);
+  }, [onMineRef, onRefreshedRef]);
 
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- refresh sets the lists only from Bridge Cloud's answer
-    void refresh();
-    const every = setInterval(() => void refresh(), refreshMs);
-    const onFocus = () => { if (Date.now() - lastRead.current >= focusMinMs) void refresh(); };
+    void refresh(false);
+    const every = setInterval(() => void refresh(true), refreshMs);
+    const onFocus = () => { if (Date.now() - lastRead.current >= focusMinMs) void refresh(true); };
     window.addEventListener("focus", onFocus);
-    const unlisten = bridgeApi.onArtifactsChanged(() => void refresh());
+    const unlisten = bridgeApi.onArtifactsChanged(() => void refresh(false));
     return () => {
       clearInterval(every);
       window.removeEventListener("focus", onFocus);
@@ -109,7 +121,7 @@ export function SharedSection({ activeArtifactId, onOpen, onMine, refreshMs = SH
       <Button variant="text" size="xs" aria-expanded={open} onClick={toggle} className="flex-1 justify-start">
         <ChevronRight aria-hidden="true" className={clsx("transition-transform", open && "rotate-90")} />Shared
       </Button>
-      {open && <Button variant="quiet" size="icon-2xs" aria-label="Refresh shared pages" tooltip="Refresh" loading={loading} onClick={() => { setLoading(true); void refresh(); }}><RotateCw aria-hidden="true" /></Button>}
+      {open && <Button variant="quiet" size="icon-2xs" aria-label="Refresh shared pages" tooltip="Refresh" loading={loading} onClick={() => { setLoading(true); void refresh(true); }}><RotateCw aria-hidden="true" /></Button>}
     </div>
     {open && <div className="pb-2">
       <Segmented
@@ -149,21 +161,9 @@ function SharedRow({ artifact, mine, active, onOpen }: { artifact: Artifact; min
 
 // ---------------------------------------------------------------- reader
 
-const IMAGE_LINE = /^!\[([^\]]*)\]\(assets\/([0-9a-f]{16})\.(?:png|jpg|gif|webp|svg)\)\s*$/;
-
-/** The reading split into runs of Markdown and the image lines between them. */
-export function readingParts(markdown: string): ({ kind: "text"; text: string } | { kind: "image"; alt: string; shortHash: string })[] {
-  const parts: ({ kind: "text"; text: string } | { kind: "image"; alt: string; shortHash: string })[] = [];
-  let run: string[] = [];
-  const flush = () => { if (run.join("").trim()) parts.push({ kind: "text", text: run.join("\n") }); run = []; };
-  for (const line of markdown.split("\n")) {
-    const image = IMAGE_LINE.exec(line.trim());
-    if (!image) { run.push(line); continue; }
-    flush();
-    parts.push({ kind: "image", alt: image[1], shortHash: image[2] });
-  }
-  flush();
-  return parts;
+/** The reading split into Markdown runs and the Notes blocks between them. */
+export function readingParts(markdown: string): BundlePiece[] {
+  return splitBundlePieces(markdown, { notices: false });
 }
 
 type ReaderState =
@@ -177,35 +177,70 @@ type ReaderState =
  * Bridge Cloud, with **Duplicate to my space** and **Open in browser**. When
  * the owner stops sharing it, it says so in place.
  */
-export function SharedReader({ artifactId, publicLink = false, webUrl, onDuplicated, onBack, onError }: {
+export function SharedReader({ artifactId, publicLink = false, webUrl, revalidateToken, refreshMs = SHARED_REFRESH_MS, focusMinMs = SHARED_FOCUS_MIN_MS, onOpenArtifact, onDuplicated, onBack, onError }: {
   artifactId: string;
   /** Opened through a public link rather than a grant. */
   publicLink?: boolean;
   /** The link it was opened from, when that was a web link. */
   webUrl?: string;
+  /** Bumped when the sidebar list refreshes, so an open reader rechecks access. */
+  revalidateToken?: number;
+  refreshMs?: number;
+  focusMinMs?: number;
+  onOpenArtifact?: (url: string) => void;
   onDuplicated: (pageId: string) => void;
   onBack: () => void;
   onError: (message: string) => void;
 }) {
   const [state, setState] = useState<ReaderState>({ kind: "loading" });
+  const stateKind = useLatest(state.kind);
   const [copying, setCopying] = useState(false);
   const ticket = useRef(0);
+  const lastRead = useRef(0);
+  const seenRevalidate = useRef(revalidateToken);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (background = false) => {
     const mine = ++ticket.current;
+    lastRead.current = Date.now();
     try {
       const reading = await bridgeApi.readArtifact(artifactId);
       if (mine === ticket.current) setState({ kind: "ready", reading });
     } catch (error) {
       if (mine !== ticket.current) return;
       const detail = errorMessage(error);
-      setState(isAccessRemoved(detail) ? { kind: "removed" } : { kind: "failed", detail });
+      if (isAccessRemoved(detail) || /took this page down/i.test(detail)) {
+        setState({ kind: "removed" });
+      } else if (!background || stateKind.current !== "ready" || /not published right now/i.test(detail)) {
+        setState({ kind: "failed", detail });
+      }
     }
-  }, [artifactId]);
+  }, [artifactId, stateKind]);
 
   // A new page remounts the reader (its key), so it starts out loading.
-  // oxlint-disable-next-line react/set-state-in-effect -- load sets the reading only from Bridge Cloud's answer
-  useEffect(() => { void load(); }, [load]);
+  // Periodic and focus revalidation catches remote revocations and republishes.
+  useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- load sets the reading only from Bridge Cloud's answer
+    void load(false);
+    const every = setInterval(() => {
+      if (stateKind.current === "ready" && Date.now() - lastRead.current >= refreshMs) void load(true);
+    }, refreshMs);
+    const onFocus = () => {
+      if (stateKind.current === "ready" && Date.now() - lastRead.current >= focusMinMs) void load(true);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      clearInterval(every);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [load, refreshMs, focusMinMs, stateKind]);
+
+  useEffect(() => {
+    if (revalidateToken === seenRevalidate.current) return;
+    seenRevalidate.current = revalidateToken;
+    // oxlint-disable-next-line react/set-state-in-effect -- load sets the reading only from Bridge Cloud's answer
+    if (stateKind.current === "ready") void load(true);
+  }, [revalidateToken, load, stateKind]);
+
   useEffect(() => {
     const unlisten = bridgeApi.onArtifactsChanged(payload => {
       if (payload.artifactId !== artifactId) return;
@@ -214,7 +249,7 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, onDuplica
         setState({ kind: "removed" });
         return;
       }
-      void load();
+      void load(true);
     });
     return () => { void unlisten.then(stop => stop()); };
   }, [artifactId, load]);
@@ -234,7 +269,7 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, onDuplica
   };
 
   if (state.kind === "removed") return <ReaderNotice title="Access removed" detail="The owner stopped sharing this page with you, or deleted it." onBack={onBack} />;
-  if (state.kind === "failed") return <ReaderNotice title="This page didn't open" detail={friendlyError(state.detail, "Bridge couldn't read it.")} onRetry={() => { setState({ kind: "loading" }); void load(); }} onBack={onBack} />;
+  if (state.kind === "failed") return <ReaderNotice title="This page didn't open" detail={friendlyError(state.detail, "Bridge couldn't read it.")} onRetry={() => { setState({ kind: "loading" }); void load(false); }} onBack={onBack} />;
   if (state.kind === "loading") {
     return <div className="mx-auto w-full max-w-[44rem] px-4 pt-10 @min-[540px]/main:px-6 @min-[760px]/main:px-8">
       <SkeletonRegion label="Opening the shared page" className="space-y-4"><Skeleton className="h-7 w-64" /><SkeletonText lines={6} /></SkeletonRegion>
@@ -243,6 +278,7 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, onDuplica
   const { reading } = state;
   const artifact = reading.artifact;
   const browserUrl = webUrl ?? artifact.links.webUrl;
+  const parts = readingParts(reading.markdown);
   return <article aria-label={reading.title || "Shared page"} className="mx-auto w-full max-w-[44rem] flex-1 px-4 pb-24 pt-6 @min-[540px]/main:px-6 @min-[760px]/main:px-8 @min-[760px]/main:pt-10">
     <header>
       <div className="flex flex-wrap items-center gap-1.5 text-meta text-muted-foreground">
@@ -259,12 +295,73 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, onDuplica
         <Pill onClick={() => void openInSystemBrowser(browserUrl)}><ExternalLink aria-hidden="true" />Open in browser</Pill>
       </div>
     </header>
-    <div className="note-md mt-6">
-      {readingParts(reading.markdown).map((part, index) => part.kind === "text"
-        ? <Markdown key={index} text={part.text} />
-        : <SharedImage key={index} artifactId={artifact.id} alt={part.alt} sha256={reading.images.find(image => image.shortHash === part.shortHash)?.sha256} />)}
+    <div
+      className="note-md mt-6"
+      onClick={onOpenArtifact ? event => {
+        if (event.defaultPrevented || event.button !== 0) return;
+        const anchor = (event.target as HTMLElement | null)?.closest?.("a[href]");
+        const href = anchor?.getAttribute("href");
+        if (href && isAppArtifactLink(href)) {
+          event.preventDefault();
+          onOpenArtifact(href);
+        }
+      } : undefined}
+    >
+      <ReadingBody pieces={parts} reading={reading} />
     </div>
   </article>;
+}
+
+function ReadingBody({ pieces, reading }: { pieces: BundlePiece[]; reading: ArtifactReading }) {
+  return <>
+    {pieces.map((piece, index) => {
+      const key = `${piece.kind}-${index}`;
+      switch (piece.kind) {
+        case "markdown":
+          return <Markdown key={key} text={piece.text} />;
+        case "image":
+          return <SharedImage key={key} artifactId={reading.artifact.id} alt={piece.alt} sha256={reading.images.find(image => image.shortHash === piece.shortHash)?.sha256} />;
+        case "drawing":
+          return <SharedDrawing key={key} body={piece.body} />;
+        case "page":
+          return <div key={key} className="my-1.5">
+            <a
+              href={`bridge://a/${piece.artifactId}`}
+              data-note-link=""
+              className="inline-flex max-w-full items-center gap-2 rounded-card border border-border px-3 py-2 text-ui text-foreground no-underline hover:bg-accent"
+            >
+              <FileText size={15} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-muted-foreground" />
+              <span className="min-w-0 truncate">{piece.title || "Untitled"}</span>
+            </a>
+          </div>;
+        case "toggle":
+          return <details key={key} className="group/toggle my-3">
+            <summary className="flex cursor-default list-none items-center gap-1.5 text-ui font-medium text-foreground marker:hidden">
+              <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-muted-foreground transition-transform group-open/toggle:rotate-90" />
+              {piece.summary || "Toggle"}
+            </summary>
+            <div className="mt-2 pl-5">
+              <ReadingBody pieces={piece.pieces} reading={reading} />
+            </div>
+          </details>;
+        case "database":
+          return <Markdown key={key} text={`**${piece.title || "Database"}**`} />;
+        case "notice":
+          return null;
+      }
+    })}
+  </>;
+}
+
+function SharedDrawing({ body }: { body: string }) {
+  const scene = useMemo(() => parseScene(body), [body]);
+  const dark = useDarkTheme();
+  if (!scene) return <Markdown text={`\`\`\`\n${body}\n\`\`\``} />;
+  return <figure data-drawing="" className="my-3 overflow-hidden rounded-card border border-border bg-card">
+    <Suspense fallback={<SkeletonRegion label="Opening the drawing"><Skeleton className="h-40 w-full" /></SkeletonRegion>}>
+      <DrawingPreview scene={scene} dark={dark} />
+    </Suspense>
+  </figure>;
 }
 
 function SharedImage({ artifactId, alt, sha256 }: { artifactId: string; alt: string; sha256?: string }) {

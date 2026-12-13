@@ -651,7 +651,10 @@ fn finish_sign_in(core: &BridgeCore, epoch: u64, outcome: Result<Session, &'stat
         inner.pending = None;
         match outcome {
             Ok(session) => match adopt(core, &mut inner, session) {
-                Ok(()) => inner.error = None,
+                Ok(()) => {
+                    core.sync.readings.clear();
+                    inner.error = None;
+                }
                 Err(error) => inner.error = Some(error.to_string()),
             },
             Err(reason) => inner.error = (!reason.is_empty()).then(|| reason.to_owned()),
@@ -679,6 +682,7 @@ fn adopt(core: &BridgeCore, inner: &mut Inner, session: Session) -> Result<(), B
     }
     // Notes records which account made each change from here on.
     core.notes.set_person(Some(session.user.id.clone()));
+    core.sync.readings.retain_person(&session.user.id);
     inner.epoch += 1;
     inner.access_token = Some(session.access_token);
     Ok(())
@@ -721,6 +725,7 @@ fn sign_out_with(core: &BridgeCore, config: Option<Config>) -> Result<AccountSta
     let removed = keychain::delete();
     clear_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))?;
     core.notes.set_person(None);
+    core.sync.readings.clear();
     announce(core);
     if let (Some(config), Some(session_id)) = (config.clone(), access_token.as_deref().and_then(|token| session_id(token))) {
         std::thread::Builder::new()
@@ -843,6 +848,7 @@ fn end_session(core: &BridgeCore, inner: &mut Inner, message: &str) {
     keychain::delete().ok();
     clear_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())).ok();
     core.notes.set_person(None);
+    core.sync.readings.clear();
 }
 
 /// What scoping the session to an organization came to.

@@ -227,7 +227,8 @@ function sharedFixture(artifactId: string): SharedFixture {
 }
 
 export function mockListArtifacts(filter: "mine" | "shared_with_me"): ArtifactList {
-  if (filter === "mine") return { artifacts: [...byPage.values()].map(stored => stored.artifact).filter(artifact => artifact.currentVersion), nextCursor: null };
+  // Real Cloud `mine` returns live artifacts published or not; callers filter.
+  if (filter === "mine") return { artifacts: [...byPage.values()].map(stored => stored.artifact), nextCursor: null };
   return { artifacts: SHARED.filter(item => !revokedShared.has(item.artifact.id)).map(item => item.artifact), nextCursor: null };
 }
 

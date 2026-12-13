@@ -45,6 +45,9 @@ pub struct Readings(Mutex<ReadingState>);
 
 #[derive(Default)]
 struct ReadingState {
+    /// Who owns every entry below. Any sign-out or switch to another account
+    /// drops the whole state before anything is read or kept.
+    person_id: Option<String>,
     /// Public tokens of links opened this run, by artifact id.
     tokens: HashMap<String, String>,
     /// Artifacts whose last reading went through the pages host.
@@ -61,8 +64,47 @@ struct ReadingState {
 }
 
 impl Readings {
-    fn with<T>(&self, f: impl FnOnce(&mut ReadingState) -> T) -> T {
-        f(&mut self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    /// Drop every remembered link, reading and cached image (sign-out or
+    /// account switch).
+    pub(crate) fn clear(&self) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = ReadingState::default();
+    }
+
+    /// Keep remembered readings only when they belong to `person_id`.
+    pub(crate) fn retain_person(&self, person_id: &str) {
+        let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.person_id.as_deref() != Some(person_id) {
+            *state = ReadingState::default();
+        }
+    }
+
+    fn for_person<T>(&self, person_id: &str, f: impl FnOnce(&mut ReadingState) -> T) -> T {
+        let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.person_id.as_deref() != Some(person_id) {
+            *state = ReadingState { person_id: Some(person_id.to_owned()), ..ReadingState::default() };
+        }
+        f(&mut state)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        let state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.person_id.is_none()
+            && state.tokens.is_empty()
+            && state.public.is_empty()
+            && state.pages.is_empty()
+            && state.images.is_empty()
+            && state.cache.is_empty()
+            && state.cached_bytes == 0
+            && state.listed.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_for_test(&self, person_id: &str, artifact_id: &str) {
+        self.for_person(person_id, |state| {
+            state.listed.insert(artifact_id.to_owned());
+            state.keep(artifact_id, &"a".repeat(64), "image/png", Arc::new(vec![1, 2, 3]));
+        });
     }
 }
 
@@ -161,6 +203,32 @@ fn readings(core: &BridgeCore) -> &Readings {
     &core.sync.readings
 }
 
+/// Active signed-in session, keeping `readings` scoped to whoever is signed in
+/// now and dropping prior accounts' state on sign-out or switch.
+fn active_session<'a>(at: &Reach<'a>) -> Result<Cloud<'a>> {
+    match session(at.core, at.config, at.auth) {
+        Ok(cloud) => {
+            readings(at.core).retain_person(cloud.session.person_id());
+            Ok(cloud)
+        }
+        Err(error) => {
+            let signed_in = at.core.try_db().ok().and_then(|db| crate::bridge_account::stored_user(&db).ok().flatten());
+            match signed_in {
+                Some(user) => readings(at.core).retain_person(&user.id),
+                None => readings(at.core).clear(),
+            }
+            Err(error)
+        }
+    }
+}
+
+fn still_signed_in(cloud: &Cloud<'_>) -> Result<()> {
+    cloud.session.same_person().map_err(|error| match error {
+        super::engine::PassError::PersonChanged => call_error(CallError::PersonChanged),
+        other => invalid(other.message()),
+    })
+}
+
 /// The page the artifact is published from, when it lives in one of this
 /// install's own spaces (personal, team or organization): it opens there,
 /// never as a second copy.
@@ -177,8 +245,8 @@ fn canonical_page(notes: &NotesService, page_id: &str) -> Result<Option<String>>
 }
 
 /// A 404 for an artifact: say its access ended when a list had named it.
-fn gone(core: &BridgeCore, artifact_id: &str) -> ArtifactError {
-    let (listed, page_id) = readings(core).with(|state| {
+fn gone(core: &BridgeCore, person_id: &str, artifact_id: &str) -> ArtifactError {
+    let (listed, page_id) = readings(core).for_person(person_id, |state| {
         state.images.remove(artifact_id);
         state.public.remove(artifact_id);
         (state.listed.remove(artifact_id), state.pages.get(artifact_id).cloned())
@@ -194,10 +262,12 @@ fn gone(core: &BridgeCore, artifact_id: &str) -> ArtifactError {
 }
 
 fn resolve(core: &BridgeCore, cloud: &mut Cloud<'_>, token: &str) -> Result<Option<wire::Artifact>> {
+    let person_id = cloud.session.person_id().to_owned();
     match cloud.json(Method::POST, "/v1/artifacts:resolve", Some(json!({ "public_token": token })))? {
         Ok(answer) => {
+            still_signed_in(cloud)?;
             let artifact: wire::Artifact = parse(answer.get("artifact"))?;
-            readings(core).with(|state| {
+            readings(core).for_person(&person_id, |state| {
                 state.tokens.insert(artifact.id.clone(), token.to_owned());
                 state.pages.insert(artifact.id.clone(), artifact.page_id.clone());
             });
@@ -212,20 +282,23 @@ fn resolve(core: &BridgeCore, cloud: &mut Cloud<'_>, token: &str) -> Result<Opti
 /// else through a public link opened this run. `true` when it came by the
 /// public link.
 fn artifact_now(core: &BridgeCore, cloud: &mut Cloud<'_>, id: &str) -> Result<(wire::Artifact, bool)> {
+    let person_id = cloud.session.person_id().to_owned();
     match cloud.json(Method::GET, &format!("/v1/artifacts/{id}"), None)? {
         Ok(answer) => {
+            still_signed_in(cloud)?;
             let artifact: wire::Artifact = parse(answer.get("artifact"))?;
-            readings(core).with(|state| state.pages.insert(artifact.id.clone(), artifact.page_id.clone()));
+            readings(core).for_person(&person_id, |state| state.pages.insert(artifact.id.clone(), artifact.page_id.clone()));
             Ok((artifact, false))
         }
         Err(refusal) if refusal.status == 404 => {
-            let token = readings(core).with(|state| state.tokens.get(id).cloned());
+            still_signed_in(cloud)?;
+            let token = readings(core).for_person(&person_id, |state| state.tokens.get(id).cloned());
             match token {
                 Some(token) => match resolve(core, cloud, &token)? {
                     Some(artifact) if artifact.id == id => Ok((artifact, true)),
-                    _ => Err(gone(core, id)),
+                    _ => Err(gone(core, &person_id, id)),
                 },
-                None => Err(gone(core, id)),
+                None => Err(gone(core, &person_id, id)),
             }
         }
         Err(refusal) => Err(refused(&refusal, 0)),
@@ -259,11 +332,13 @@ pub(crate) fn list_with(at: &Reach<'_>, params: &wire::ListArtifactsParams) -> R
         }
         path.push_str(&format!("&cursor={}", query_value(cursor)));
     }
-    let mut cloud = session(at.core, at.config, at.auth)?;
+    let mut cloud = active_session(at)?;
+    let person_id = cloud.session.person_id().to_owned();
     let answer = cloud.json(Method::GET, &path, None)?.map_err(|refusal| refused(&refusal, 0))?;
+    still_signed_in(&cloud)?;
     let artifacts: Vec<wire::Artifact> = parse(answer.get("artifacts"))?;
     let next_cursor = answer.get("next_cursor").and_then(Value::as_str).map(str::to_owned);
-    readings(at.core).with(|state| {
+    readings(at.core).for_person(&person_id, |state| {
         for artifact in &artifacts {
             state.listed.insert(artifact.id.clone());
             state.pages.insert(artifact.id.clone(), artifact.page_id.clone());
@@ -281,7 +356,7 @@ pub fn open_link(core: &Arc<BridgeCore>, params: &wire::OpenArtifactLinkParams) 
 
 pub(crate) fn open_link_with(at: &Reach<'_>, params: &wire::OpenArtifactLinkParams) -> Result<wire::OpenArtifactLinkResult> {
     let link = parse_link(&params.url, at.pages.as_deref()).ok_or_else(|| invalid(NOT_A_LINK))?;
-    let mut cloud = session(at.core, at.config, at.auth)?;
+    let mut cloud = active_session(at)?;
     let artifact = match &link {
         Link::Artifact(id) => artifact_now(at.core, &mut cloud, id)?.0,
         Link::Public(token) => resolve(at.core, &mut cloud, token)?.ok_or_else(|| invalid(GONE))?,
@@ -300,17 +375,18 @@ pub fn read(core: &Arc<BridgeCore>, params: &wire::ReadArtifactParams) -> Result
 /// The current version, read-only, with the bundle it came from.
 pub(crate) fn read_with(at: &Reach<'_>, params: &wire::ReadArtifactParams) -> Result<(wire::ArtifactReading, Value)> {
     let id = artifact_id(&params.artifact_id)?;
-    let mut cloud = session(at.core, at.config, at.auth)?;
+    let mut cloud = active_session(at)?;
+    let person_id = cloud.session.person_id().to_owned();
     let (artifact, public) = artifact_now(at.core, &mut cloud, id)?;
     if let Some(takedown) = &artifact.takedown {
         return Err(ArtifactError::TakedownActive { reason: takedown.reason.clone() });
     }
     let version = artifact.current_version.clone().ok_or_else(|| invalid(NOT_PUBLISHED))?;
     let bytes = if public {
-        let (origin, token) = public_route(at, id)?;
+        let (origin, token) = public_route(at, &person_id, id)?;
         match Client::new(at.config).map_err(call_error)?.pages_get(&origin, &format!("/p/{token}/bundle/{version}.json")) {
             Ok(download) => download.bytes,
-            Err(CallError::NotFound) => return Err(gone(at.core, id)),
+            Err(CallError::NotFound) => return Err(gone(at.core, &person_id, id)),
             // The link moved to a newer version since it was resolved.
             Err(CallError::Rejected(302)) => return Err(invalid(CHANGED)),
             Err(error) => return Err(call_error(error)),
@@ -324,9 +400,10 @@ pub(crate) fn read_with(at: &Reach<'_>, params: &wire::ReadArtifactParams) -> Re
     if format!("{:x}", Sha256::digest(&bytes)) != version {
         return Err(invalid(CHANGED));
     }
+    still_signed_in(&cloud)?;
     let bundle: Value = serde_json::from_slice(&bytes).map_err(|_| call_error(CallError::Malformed))?;
     let images = bundle_images(&bundle);
-    readings(at.core).with(|state| {
+    readings(at.core).for_person(&person_id, |state| {
         if public {
             state.public.insert(id.to_owned());
         } else {
@@ -339,9 +416,9 @@ pub(crate) fn read_with(at: &Reach<'_>, params: &wire::ReadArtifactParams) -> Re
     Ok((wire::ArtifactReading { artifact, version, title, markdown, images }, bundle))
 }
 
-fn public_route(at: &Reach<'_>, id: &str) -> Result<(String, String)> {
+fn public_route(at: &Reach<'_>, person_id: &str, id: &str) -> Result<(String, String)> {
     let origin = at.pages.clone().ok_or_else(|| invalid(GONE))?;
-    let token = readings(at.core).with(|state| state.tokens.get(id).cloned()).ok_or_else(|| invalid(OPEN_FIRST))?;
+    let token = readings(at.core).for_person(person_id, |state| state.tokens.get(id).cloned()).ok_or_else(|| invalid(OPEN_FIRST))?;
     Ok((origin, token))
 }
 
@@ -444,7 +521,9 @@ pub(crate) fn read_image_with(at: &Reach<'_>, params: &wire::ReadArtifactImagePa
 fn image_bytes(at: &Reach<'_>, artifact: &str, sha256: &str) -> Result<(String, Arc<Vec<u8>>)> {
     let id = artifact_id(artifact)?;
     let sha256 = content_hash(sha256)?;
-    let (listed, cached, public, page) = readings(at.core).with(|state| {
+    let mut cloud = active_session(at)?;
+    let person_id = cloud.session.person_id().to_owned();
+    let (listed, cached, public, page) = readings(at.core).for_person(&person_id, |state| {
         (
             state.images.get(id).and_then(|images| images.get(sha256).cloned()),
             state.cached(id, sha256),
@@ -457,11 +536,10 @@ fn image_bytes(at: &Reach<'_>, artifact: &str, sha256: &str) -> Result<(String, 
         return Ok(found);
     }
     let download = if public {
-        let (origin, token) = public_route(at, id)?;
+        let (origin, token) = public_route(at, &person_id, id)?;
         Client::new(at.config).map_err(call_error)?.pages_get(&origin, &format!("/p/{token}/assets/{sha256}"))
     } else {
         let page = page.ok_or_else(|| invalid(OPEN_FIRST))?;
-        let mut cloud = session(at.core, at.config, at.auth)?;
         cloud.session.call(|client, token, device| client.asset_get(token, device, &page, sha256))
     };
     let AssetDownload { bytes, .. } = download.map_err(|error| match error {
@@ -471,8 +549,9 @@ fn image_bytes(at: &Reach<'_>, artifact: &str, sha256: &str) -> Result<(String, 
     if format!("{:x}", Sha256::digest(&bytes)) != sha256 {
         return Err(invalid("This image did not arrive intact. Try again."));
     }
+    still_signed_in(&cloud)?;
     let bytes = Arc::new(bytes);
-    readings(at.core).with(|state| state.keep(id, sha256, &listed, bytes.clone()));
+    readings(at.core).for_person(&person_id, |state| state.keep(id, sha256, &listed, bytes.clone()));
     Ok((listed, bytes))
 }
 

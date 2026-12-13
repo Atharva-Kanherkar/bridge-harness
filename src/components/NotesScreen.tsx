@@ -120,6 +120,9 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
   // A shared page this Mac does not have, open in the reader instead of a page.
   const [reading, setReading] = useState<{ artifactId: string; publicLink: boolean; webUrl?: string; nonce: number } | null>(null);
   const [sharedPageIds, setSharedPageIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [sharedRefreshTick, setSharedRefreshTick] = useState(0);
+  const readingNonce = useRef(0);
+  const navigation = useRef(0);
   const [page, setPage] = useState<NotePage | null>(null);
   // Why the selected page did not open. Shown in its place, so a failed read
   // never leaves the pane waiting on nothing.
@@ -160,6 +163,7 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
   // The ref moves with the click, not the next render: a read that resolves
   // first must still know which page it is for.
   const select = useCallback((id: string | null) => {
+    navigation.current += 1;
     selected.current = id;
     setSelectedId(id);
     setReading(null);
@@ -263,10 +267,15 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
     try {
       showPage(await bridgeApi.readNotePage(id), ticket);
     } catch {
-      // Deleted elsewhere: close it.
-      if (selected.current === id && ticket === pageRequest.current) select(null);
+      // Deleted elsewhere: close it without superseding an in-flight navigation.
+      if (selected.current === id && ticket === pageRequest.current) {
+        selected.current = null;
+        setSelectedId(null);
+        setOpenFailure(null);
+        setPage(null);
+      }
     }
-  }, [select, showPage]);
+  }, [showPage]);
   const refreshAll = useCallback(async () => { await Promise.all([refreshList(), refreshPage()]); }, [refreshList, refreshPage]);
 
   useEffect(() => {
@@ -322,17 +331,20 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
   // reader otherwise. One the owner stopped sharing opens the reader too,
   // which says so.
   const openArtifactUrl = useCallback(async (url: string) => {
+    const nav = ++navigation.current;
     const link = parseArtifactLink(url);
     const webUrl = /^https:/i.test(url) ? url : undefined;
     const read = (artifactId: string) => {
       select(null);
-      setReading(current => ({ artifactId, publicLink: link?.kind === "public", webUrl, nonce: (current?.nonce ?? 0) + 1 }));
+      setReading({ artifactId, publicLink: link?.kind === "public", webUrl, nonce: ++readingNonce.current });
     };
     try {
       const opened = await bridgeApi.openArtifactLink(url);
+      if (nav !== navigation.current) return;
       if (opened.localPageId) void open(opened.localPageId);
       else read(opened.artifact.id);
     } catch (error) {
+      if (nav !== navigation.current) return;
       const detail = errorMessage(error);
       if (link?.kind === "artifact" && isAccessRemoved(detail)) read(link.id);
       else onError(friendlyError(detail, "Bridge couldn't open this shared page."));
@@ -600,7 +612,7 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
           {query ? "No notes match." : (kind && EMPTY[kind]) ?? "Nothing matches this view."}
         </li>}
       </ul>
-      <SharedSection activeArtifactId={reading?.artifactId ?? null} onOpen={openArtifact} onMine={setSharedPageIds} />
+      <SharedSection activeArtifactId={reading?.artifactId ?? null} onOpen={openArtifact} onMine={setSharedPageIds} onRefreshed={() => setSharedRefreshTick(value => value + 1)} />
       <NotesFooter root={list?.root} onNewPage={() => void createPage()} onNewDatabase={() => void createDatabase()} onResetTabs={system ? () => void resetTabs() : undefined} onError={fail} />
     </aside>
 
@@ -612,6 +624,8 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
           artifactId={reading.artifactId}
           publicLink={reading.publicLink}
           webUrl={reading.webUrl}
+          revalidateToken={sharedRefreshTick}
+          onOpenArtifact={url => void openArtifactUrl(url)}
           onDuplicated={pageId => { void open(pageId); void refreshList(); }}
           onBack={() => select(null)}
           onError={onError}
