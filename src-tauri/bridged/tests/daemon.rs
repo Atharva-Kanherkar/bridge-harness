@@ -1714,10 +1714,12 @@ fn artifact_methods_are_live_signed_out_and_refuse_unknown_fields() {
     // A page nobody published lists nothing, with no request.
     let (answer, _) = client.call(50, "artifacts/list_artifacts", Some(json!({"filter": "page", "pageId": "01938a3c-0000-7000-8000-000000000001"})));
     assert_eq!(answer["result"], json!({"artifacts": [], "nextCursor": null}), "{answer}");
-    // An image is read only for a page read this run, and a link only to a shared page.
+    // An image is served only to the person signed in now, so signed out it asks for that
+    // first; a link opens only a shared page.
     let (answer, _) = client.call(60, "artifacts/read_artifact_image", Some(json!({"artifactId": artifact, "sha256": hash})));
     assert_ne!(answer["error"]["code"], 3100, "{answer}");
-    assert!(answer["error"]["message"].as_str().unwrap_or_default().contains("Open this shared page again"), "{answer}");
+    let message = answer["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("Sign in") || message.contains("not set up"), "{answer}");
     let (answer, _) = client.call(61, "artifacts/open_artifact_link", Some(json!({"url": "https://example.com/a/art_0123456789abcdefABCDEFgh"})));
     assert!(answer["error"]["message"].as_str().unwrap_or_default().contains("not a link to a shared Bridge page"), "{answer}");
     for (offset, (method, params)) in [
