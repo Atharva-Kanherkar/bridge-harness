@@ -397,6 +397,21 @@ cURL:
   access. Pages use `same-origin` (still nothing to other sites), and the walk
   signs out with a `POST` from the viewer.
 
+### A4 follow-up review fixes (PR #1500, second review)
+
+- [ ] The public version-mismatch `302` is `no-store`, so no cache ever holds
+  a redirect and a publish followed by a restore cannot loop. Test: through a
+  simulated shared cache that keeps every cacheable answer, cache a V1 shell,
+  publish V2, request V1's bundle, restore V1, request V2's bundle: it ends on
+  `200` with V1's bytes within two hops.
+- [ ] The public pointer is `no-store`, a fresh answer for the viewer to check.
+  On the first image that fails to load, the viewer reads the pointer once
+  (public or private); when the current version moved, it loads that version's
+  bundle. Unchanged, it does nothing more, and a second miss asks nothing.
+  A reader on an older version (history) never switches. Tests: warm V1 shell
+  and bundle with a cold image V2 dropped, the image miss loads V2's bundle; the
+  unchanged-version case fetches the pointer once and no bundle again.
+
 ## A5: artifacts in Bridge (#1461)
 
 - A page shared with a team or person appears under **Shared with me** within
