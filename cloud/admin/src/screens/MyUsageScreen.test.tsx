@@ -217,6 +217,7 @@ describe("my usage", () => {
     expect(host.textContent).toContain("Deleted 12 recorded events and every total built from them.");
     expect(host.textContent).toContain("Nothing reported yet.");
     expect(fake.count("GET /v1/organizations/org_1/telemetry/people/p_ada")).toBe(2);
+    expect(fake.count("GET /v1/organizations/org_1/decisions/mine")).toBe(2);
   });
 
   it("always offers it to an org owner, without reading the policy", async () => {

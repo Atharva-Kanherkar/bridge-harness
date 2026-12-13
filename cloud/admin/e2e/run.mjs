@@ -1763,6 +1763,175 @@ async function main() {
       }
     }
 
+    // Retention, export and deletion (#1436), last because it erases everything: Ada exports events
+    // and daily totals and turns on self-delete; Bea deletes her own data from My usage; Ada deletes
+    // Cy's from his page, then erases all agent data after typing the organization's name.
+    {
+      const shot = async (page, name, fullPage = true) => {
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(OUT, name), fullPage });
+      };
+      const write = (page, pattern) => page.waitForResponse((r) => r.request().method() !== 'GET' && pattern.test(new URL(r.url()).pathname));
+      const dataCard = (page) => page.locator('[aria-labelledby="telemetry-data-title"]');
+      const requests = (page) => page.locator('section[aria-labelledby="seat-requests"]');
+      const dialog = (page) => page.getByRole('dialog');
+      const exportFile = async (page) => {
+        const download = page.waitForEvent('download');
+        await dataCard(page).getByRole('button', { name: 'Export', exact: true }).click();
+        const file = await download;
+        const path = join(OUT, file.suggestedFilename());
+        await file.saveAs(path);
+        await settled(page);
+        return { name: file.suggestedFilename(), text: readFileSync(path, 'utf8') };
+      };
+      const openPath = async (page, path) => {
+        // In-app navigation: a full load would sign in again.
+        await page.evaluate((to) => {
+          window.history.pushState(null, '', to);
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        }, path);
+        await settled(page);
+      };
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Ada');
+        await visit(page, 'policy', 'Policy');
+        await dataCard(page).scrollIntoViewIfNeeded();
+        // Before any Select opens: base-ui's Select adds a style tag the console CSP blocks.
+        await csp(page, 'Policy with the Data card (light)');
+        await axe(page, 'Policy with the Data card (light)');
+        await dataCard(page).screenshot({ path: join(OUT, 'data-card-light.png') });
+
+        let file = await exportFile(page);
+        let lines = file.text.trim().split('\n');
+        check(/^bridge-telemetry-events-\d{4}-\d{2}-\d{2}-\d{4}-\d{2}-\d{2}\.jsonl$/.test(file.name), `the events export is named by the API (${file.name})`);
+        check(lines.length > 0 && lines.every((line) => typeof JSON.parse(line).event_id === 'string'), `the events export holds JSON lines (${lines.length})`);
+        check(!file.text.includes('Fix the flaky billing worker'), 'an events export without text holds no prompt');
+        await dataCard(page).getByRole('checkbox', { name: 'Include prompts, replies and tool output' }).click();
+        file = await exportFile(page);
+        check(file.text.includes('Fix the flaky billing worker test'), 'an events export with text holds the prompt');
+        await dataCard(page).getByRole('combobox', { name: 'What to export' }).click();
+        await page.getByRole('option', { name: 'Daily totals (CSV)', exact: true }).click();
+        file = await exportFile(page);
+        lines = file.text.trim().split('\r\n');
+        check(file.name.endsWith('.csv') && lines[0].startsWith('day,person_id,harness,model,repo,billing_mode') && lines.length > 1, `the daily totals export is a CSV with rows (${lines.length - 1})`);
+        check((await page.locator('main').textContent()).includes('The export is in the audit log.'), 'the Data card says the export is in the audit log');
+
+        await page.getByRole('switch', { name: 'People can delete their own agent data' }).click();
+        await page.getByRole('button', { name: 'Review changes', exact: true }).click();
+        await dialog(page).waitFor();
+        check((await dialog(page).textContent()).includes('Each person can delete their own recorded agent work from My usage.'), 'the confirm dialog says people can delete their own data');
+        const saved = write(page, /\/policy$/);
+        await dialog(page).getByRole('button', { name: 'Save policy' }).click();
+        check((await saved).status() === 200, 'turning on self-delete answered 200');
+        await dialog(page).waitFor({ state: 'detached' });
+        await context.close();
+      }
+      for (const scheme of ['light', 'dark']) {
+        const { context, page } = await open(scheme);
+        await signIn(page, 'Bea');
+        await visit(page, 'me', 'My usage');
+        await page.getByRole('button', { name: 'Delete my agent data' }).waitFor();
+        if (scheme === 'light') {
+          check((await page.locator('[aria-label="Key figures"]').count()) === 1, 'Bea sees her usage before deleting it');
+          await page.getByRole('button', { name: 'Delete my agent data' }).click();
+          await dialog(page).waitFor();
+          await page.mouse.move(0, 0);
+          await page.waitForTimeout(300);
+          await axe(page, 'delete my agent data dialog (light)');
+          await shot(page, 'my-usage-delete-dialog-light.png', false);
+          const deleted = write(page, /\/telemetry\/people\/[^/]+$/);
+          await dialog(page).getByRole('button', { name: 'Delete agent data' }).click();
+          const answer = await deleted;
+          const body = await answer.json();
+          check(answer.status() === 200 && body.deleted.events > 0, `Bea's own delete answered 200 with her events (${JSON.stringify(body.deleted)})`);
+          await dialog(page).waitFor({ state: 'detached' });
+          await settled(page);
+          check((await page.locator('main').textContent()).includes('recorded events and every total built from them.'), 'My usage says what was deleted');
+          check(!(await requests(page).textContent()).includes('Claude Pro'), 'My usage reads her seats again after the delete');
+        }
+        check((await page.locator('main').textContent()).includes('Nothing reported yet.'), `My usage is empty after Bea deleted her data (${scheme})`);
+        await axe(page, `My usage after deletion (${scheme})`);
+        await csp(page, `My usage after deletion (${scheme})`);
+        await shot(page, `my-usage-deleted-${scheme}.png`);
+        await context.close();
+      }
+      {
+        const { context, page } = await open('light');
+        await signIn(page, 'Ada');
+        await openPath(page, `/${orgId}/people/${PEOPLE.cy.id}`);
+        await page.getByRole('heading', { level: 1, name: 'Cy Young' }).waitFor();
+        await page.getByRole('button', { name: 'Delete agent data' }).click();
+        await dialog(page).waitFor();
+        check((await dialog(page).textContent()).includes("Delete Cy Young's agent data?"), "the dialog names Cy");
+        const deleted = write(page, /\/telemetry\/people\/[^/]+$/);
+        await dialog(page).getByRole('button', { name: 'Delete agent data' }).click();
+        check((await deleted).status() === 200, "deleting Cy's data from his page answered 200");
+        await dialog(page).waitFor({ state: 'detached' });
+        await settled(page);
+        check((await page.locator('main').textContent()).includes('Nothing recorded for this person in this range.'), "Cy's page is empty after the delete");
+        await axe(page, 'person page after deletion (light)');
+        await shot(page, 'person-deleted-light.png');
+        const again = await apiCall('DELETE', `/v1/organizations/${orgId}/telemetry/people/${PEOPLE.cy.id}`, ada);
+        check(again.deleted.events === 0 && again.deleted.rollup_rows === 0, `a second delete answers zeros (${JSON.stringify(again)})`);
+
+        await visit(page, 'seats', 'Seats');
+        const openSeats = await page.getByRole('table', { name: 'Open seats' }).textContent();
+        check(openSeats.includes('Deleted person') && !openSeats.includes('Bea Quinn') && !openSeats.includes('deleted_'), "Bea's seats stay open, shown as Deleted person");
+
+        await visit(page, 'policy', 'Policy');
+        await dataCard(page).getByRole('button', { name: 'Erase all agent data' }).click();
+        await dialog(page).waitFor();
+        const name = (await dialog(page).locator('label[for="telemetry-erase-confirm"]').textContent()).replace(/^Type (.*) to confirm$/, '$1');
+        const confirm = dialog(page).getByRole('button', { name: 'Erase agent data' });
+        await page.locator('#telemetry-erase-confirm').fill(name.toLowerCase());
+        check(await confirm.isDisabled(), 'Erase stays off for the name in the wrong case');
+        await page.locator('#telemetry-erase-confirm').fill(name);
+        check(await confirm.isEnabled(), "Erase turns on for the organization's exact name");
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'erase dialog (light)');
+        await shot(page, 'erase-dialog-light.png', false);
+        const erased = write(page, /\/telemetry:erase$/);
+        await confirm.click();
+        const answer = await erased;
+        const body = await answer.json();
+        check(answer.status() === 200 && body.erased.events > 0, `the erase answered 200 with every event (${JSON.stringify(body.erased)})`);
+        await dialog(page).waitFor({ state: 'detached' });
+        await settled(page);
+        check((await page.locator('main').textContent()).includes('every total built from them.'), 'the Data card says what was erased');
+        const overview = await apiCall('GET', `/v1/organizations/${orgId}/telemetry/overview`, ada);
+        check(overview.kpis.sessions === 0 && overview.kpis.active_people === 0, `the overview shows no usage after the erase (${JSON.stringify(overview.kpis)})`);
+        const left = await apiCall('GET', `/v1/organizations/${orgId}/telemetry/export?data=events`, ada);
+        check(left === null, 'an events export after the erase is empty');
+
+        await visit(page, 'audit', 'Audit log');
+        const audit = await page.locator('main').textContent();
+        for (const label of ['Exported agent data', "Deleted a person's agent data", 'Erased all agent data']) {
+          check(audit.includes(label), `the audit log shows "${label}"`);
+        }
+        await context.close();
+      }
+      {
+        const { context, page } = await open('dark');
+        await signIn(page, 'Ada');
+        await visit(page, 'policy', 'Policy');
+        await dataCard(page).scrollIntoViewIfNeeded();
+        await axe(page, 'Policy with the Data card (dark)');
+        await csp(page, 'Policy with the Data card (dark)');
+        await dataCard(page).screenshot({ path: join(OUT, 'data-card-dark.png') });
+        await dataCard(page).getByRole('button', { name: 'Erase all agent data' }).click();
+        await dialog(page).waitFor();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await axe(page, 'erase dialog (dark)');
+        await shot(page, 'erase-dialog-dark.png', false);
+        await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+        await context.close();
+      }
+    }
+
     const offOrigin = [...new Set(tokenRequests)].filter((origin) => origin !== API);
     check(tokenRequests.length > 0 && offOrigin.length === 0, `every request with a token went to the API (${tokenRequests.length} requests${offOrigin.length ? `, also ${offOrigin.join(', ')}` : ''})`);
   } finally {

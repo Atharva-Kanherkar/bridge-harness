@@ -198,7 +198,8 @@ export function MyUsageScreen({ api, org, selfId }: ScreenProps) {
           <TotalsFigures totals={loaded.org} label={`${org.name} totals`} />
         </Section>
       ) : null}
-      <SeatRequests api={api} orgId={org.id} />
+      {/* Read again after a delete: their seats now carry the deleted person's id. */}
+      <SeatRequests key={version} api={api} orgId={org.id} />
       {owner || (selfDelete?.orgId === org.id && selfDelete.on) ? (
         <DeleteAgentData api={api} orgId={org.id} personId={selfId} own name="" onDeleted={() => setVersion((value) => value + 1)} />
       ) : null}
