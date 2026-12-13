@@ -48,14 +48,11 @@ const TONE: Record<InsightTone, { label: string; variant: "muted" | "outline" | 
   watch: { label: "Watch", variant: "warning" },
 };
 
-/** Where "Generate in Bridge" opens the insight panel, on the scope shown when the caller may generate it. */
-export function generateHref(orgId: string, list: InsightList, filter: string): string | null {
-  const teams = list.may_generate.teams;
-  const may = (scope: string) =>
-    scope === "org" ? list.may_generate.org : scope.startsWith("team:") ? teams === null || teams.includes(scope.slice(5)) : false;
-  const scope = filter !== ALL && may(filter) ? filter : list.may_generate.org ? "org" : teams && teams.length > 0 ? `team:${teams[0]}` : null;
-  return scope === null ? null : `bridge://insights/${encodeURIComponent(orgId)}?scope=${encodeURIComponent(scope)}`;
-}
+/** Whether the caller may generate any scope: the org, any team, or some of theirs. */
+export const mayGenerate = (list: InsightList) => list.may_generate.org || list.may_generate.teams === null || list.may_generate.teams.length > 0;
+
+/** Where a new report is written. Bridge registers no URL scheme, so a browser cannot open it: this is said, not linked. */
+export const GENERATE_HINT = "To write a new one, open Bridge on your Mac: Usage, then Insights, then Organization insights.";
 
 function Part({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -423,7 +420,7 @@ export function InsightsScreen({ api, org }: ScreenProps) {
     return groups;
   }, [list]);
 
-  const href = list ? generateHref(org.id, list, filter) : null;
+  const generates = list !== null && mayGenerate(list);
   const scopeOptions = [{ value: ALL, label: "All scopes" }, ...[...scopes].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => ({ value, label }))];
 
   return (
@@ -432,13 +429,6 @@ export function InsightsScreen({ api, org }: ScreenProps) {
         id="insights-title"
         title="Insights"
         description="Short reports on agent usage, written by a model on your own Bridge from each period's figures. Bridge Cloud keeps a report only when every figure and person in it is in those figures."
-        action={
-          href ? (
-            <Button render={<a href={href} />} variant="outline">
-              Generate in Bridge
-            </Button>
-          ) : null
-        }
       />
       <div className="flex flex-col gap-5">
         {message ? <Notice tone="success" error={message} /> : null}
@@ -456,7 +446,14 @@ export function InsightsScreen({ api, org }: ScreenProps) {
           )
         ) : null}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-ui font-semibold">Reports</h2>
+          <div className="min-w-0">
+            <h2 className="text-ui font-semibold">Reports</h2>
+            {generates ? (
+              <p className="text-meta text-muted-foreground" data-generate>
+                {GENERATE_HINT}
+              </p>
+            ) : null}
+          </div>
           <SelectField label="Scope" value={filter} onChange={setFilter} options={scopeOptions} />
         </div>
         <Notice error={error} />
@@ -476,7 +473,7 @@ export function InsightsScreen({ api, org }: ScreenProps) {
             ) : null}
             {periods.length === 0 ? (
               <p className="rounded-card border border-dashed border-border px-4 py-6 text-center text-ui text-muted-foreground">
-                No insights yet. {href ? "Generate one in Bridge, under Usage." : "An admin generates them in Bridge."}
+                No insights yet. {generates ? "Generate one in Bridge, under Usage." : "An admin generates them in Bridge."}
               </p>
             ) : (
               periods.map((group) => (

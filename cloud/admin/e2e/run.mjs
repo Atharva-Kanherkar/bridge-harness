@@ -1346,7 +1346,10 @@ async function main() {
         await article.waitFor();
         const text = await article.textContent();
         check(text.includes(report.headline) && !text.includes('Person 1'), `the console shows the report with names, not labels (${scheme})`);
-        check((await page.getByRole('link', { name: 'Generate in Bridge' }).getAttribute('href')) === `bridge://insights/${orgId}?scope=org`, `Generate in Bridge opens the org insight in Bridge (${scheme})`);
+        check(
+          (await page.locator('main').textContent()).includes('open Bridge on your Mac: Usage, then Insights') && (await page.locator('a[href^="bridge:"]').count()) === 0,
+          `the console says where to generate in Bridge and links nothing a browser cannot open (${scheme})`,
+        );
         await csp(page, `Insights (${scheme})`);
         await axe(page, `Insights (${scheme})`);
         await shot(page, `insights-${scheme}.png`);

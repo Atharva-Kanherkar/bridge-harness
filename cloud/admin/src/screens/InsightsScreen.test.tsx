@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Insight, InsightList, InsightSettingsView } from "../api";
 import type { OrgView } from "../Console";
 import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, refusal, render, type, type Sent } from "../test/harness";
-import { generateHref, InsightsScreen, periodText, withNames } from "./InsightsScreen";
+import { GENERATE_HINT, InsightsScreen, mayGenerate, periodText, withNames } from "./InsightsScreen";
 
 const BASE = "/v1/organizations/org_1/insights";
 const SETTINGS = `${BASE}/settings`;
@@ -66,7 +66,7 @@ const show = (fake: FakeCloud, org: OrgView = ORG) => render(<InsightsScreen api
 const articles = (host: HTMLElement) => [...host.querySelectorAll<HTMLElement>("article[data-insight]")];
 const writes = (fake: FakeCloud) => fake.writes().map((sent: Sent) => ({ method: sent.method, path: sent.path, body: sent.body }));
 const slackInput = () => document.getElementById("digest-slack") as HTMLInputElement;
-const generate = (host: HTMLElement) => [...host.querySelectorAll<HTMLAnchorElement>("a")].find((link) => link.textContent === "Generate in Bridge") ?? null;
+const hint = (host: HTMLElement) => host.querySelector("[data-generate]")?.textContent ?? null;
 
 beforeEach(() => {
   window.history.replaceState(null, "", "/org_1/insights");
@@ -88,14 +88,10 @@ describe("insights helpers", () => {
     expect(withNames("Person 1 and Person 2 and Person 3; Person 10", names)).toBe("Ada and Person 2 and Person 3; Person 10");
   });
 
-  it("links Generate in Bridge to the filtered scope only when the caller may generate it", () => {
-    expect(generateHref("org_1", listOf([]), "all")).toBe("bridge://insights/org_1?scope=org");
-    expect(generateHref("org_1", listOf([]), "team:own_platform")).toBe("bridge://insights/org_1?scope=team%3Aown_platform");
-    const teamAdmin = listOf([], { may_generate: { org: false, teams: ["own_platform", "own_web"] } });
-    expect(generateHref("org_1", teamAdmin, "org")).toBe("bridge://insights/org_1?scope=team%3Aown_platform");
-    expect(generateHref("org_1", teamAdmin, "team:own_web")).toBe("bridge://insights/org_1?scope=team%3Aown_web");
-    expect(generateHref("org_1", teamAdmin, "person:p_ada")).toBe("bridge://insights/org_1?scope=team%3Aown_platform");
-    expect(generateHref("org_1", listOf([], { may_generate: { org: false, teams: [] } }), "all")).toBeNull();
+  it("knows who may generate: the org, any team, or some of theirs", () => {
+    expect(mayGenerate(listOf([]))).toBe(true);
+    expect(mayGenerate(listOf([], { may_generate: { org: false, teams: ["own_platform"] } }))).toBe(true);
+    expect(mayGenerate(listOf([], { may_generate: { org: false, teams: [] } }))).toBe(false);
   });
 });
 
@@ -122,7 +118,9 @@ describe("insights screen", () => {
     // A report with nothing to highlight shows no empty sections.
     expect(articles(host)[1].querySelector('[aria-label="Highlights"]')).toBeNull();
     expect(articles(host)[1].textContent).toContain("Team: Platform");
-    expect(generate(host)?.getAttribute("href")).toBe("bridge://insights/org_1?scope=org");
+    expect(hint(host)).toBe(GENERATE_HINT);
+    // A browser cannot open Bridge, so nothing links to it.
+    expect(host.querySelector('a[href^="bridge:"]')).toBeNull();
   });
 
   it("filters by scope through the API and keeps the other scopes on offer", async () => {
@@ -133,7 +131,6 @@ describe("insights screen", () => {
     await choose("Scope", "Platform (Team)");
     expect(fake.sent.filter((sent) => sent.path === BASE).map((sent) => new URL(sent.url).search)).toEqual(["", "?scope=team%3Aown_platform"]);
     expect(articles(host).map((node) => node.dataset.insight)).toEqual(["ins_team"]);
-    expect(generate(host)?.getAttribute("href")).toBe("bridge://insights/org_1?scope=team%3Aown_platform");
     await choose("Scope", "Acme (Organization)");
     expect(new URL(fake.sent.at(-1)?.url ?? "").searchParams.get("scope")).toBe("org");
   });
@@ -160,13 +157,13 @@ describe("insights screen", () => {
     const host = await show(fake, TEAM_ADMIN);
     expect(fake.count(`GET ${SETTINGS}`)).toBe(0);
     expect(host.querySelector('section[aria-label="Weekly digest"]')).toBeNull();
-    expect(generate(host)?.getAttribute("href")).toBe("bridge://insights/org_1?scope=team%3Aown_platform");
+    expect(hint(host)).toBe(GENERATE_HINT);
   });
 
-  it("hides Generate in Bridge from a reader who may generate nothing", async () => {
+  it("says nothing about generating to a reader who may generate nothing", async () => {
     const fake = new FakeCloud().on(`GET ${BASE}`, listOf([], { may_generate: { org: false, teams: [] } }));
     const host = await show(fake, { ...ORG, role: "member" });
-    expect(generate(host)).toBeNull();
+    expect(hint(host)).toBeNull();
     expect(host.textContent).toContain("No insights yet. An admin generates them in Bridge.");
   });
 
