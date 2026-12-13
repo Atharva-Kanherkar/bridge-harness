@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -193,6 +195,46 @@ describe("reading a page", () => {
     expect(fetch).toHaveBeenCalledWith(`/a/${ART}/bundle/${"c".repeat(64)}.json`, expect.anything());
     expect(host.textContent).toContain("You're reading an earlier version.");
     expect(host.querySelector(`a[href="/a/${ART}"]`)).not.toBeNull();
+  });
+
+  it("shows the page's shape with its title while the bundle is on the way, then the page", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    let answer: (response: Response) => void = () => {};
+    vi.spyOn(globalThis, "fetch").mockReturnValue(new Promise<Response>((resolve) => { answer = resolve; }));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+    const waiting = host.querySelector('[role="status"][aria-busy="true"]');
+    expect(waiting?.getAttribute("aria-label")).toBe("Opening the page");
+    expect(waiting?.querySelector("h1")?.textContent).toBe("Launch plan");
+    expect(waiting?.querySelectorAll(".skeleton-shimmer").length).toBeGreaterThanOrEqual(5);
+    expect(host.textContent).not.toMatch(/Loading/);
+
+    await act(async () => answer(Response.json(bundle("Ready to ship."))));
+    for (let i = 0; i < 5; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(host.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(host.querySelectorAll("h1")).toHaveLength(1);
+    expect(host.querySelector("h1")?.textContent).toBe("Launch plan");
+    expect(host.textContent).toContain("Ready to ship.");
+  });
+
+  it("holds an image's place with a shimmer until its bytes arrive", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(bundle("![Chart](assets/0123456789abcdef.png)")));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+    const image = host.querySelector("img")!;
+    expect(image.classList.contains("skeleton-shimmer")).toBe(true);
+    expect(image.getAttribute("aria-busy")).toBe("true");
+    await act(async () => { image.dispatchEvent(new Event("load")); });
+    expect(image.classList.contains("skeleton-shimmer")).toBe(false);
+    expect(image.hasAttribute("aria-busy")).toBe(false);
+  });
+
+  it("draws the page's shape in the shell before the script runs, with no loading copy", () => {
+    const html = readFileSync(fileURLToPath(new URL("../index.html", import.meta.url).href), "utf8");
+    const shell = /<div id="root">([\s\S]*)<\/div>\s*<\/body>/.exec(html)?.[1] ?? "";
+    expect(shell).toContain('role="status"');
+    expect(shell).toContain('aria-label="Opening the page"');
+    expect(shell.match(/skeleton-shimmer/g)?.length ?? 0).toBeGreaterThanOrEqual(5);
+    expect(shell).not.toMatch(/Loading/);
   });
 
   it("offers a retry when the bundle does not load", async () => {

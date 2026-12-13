@@ -2,9 +2,11 @@
 // renderer, so a page looks the way it does in Bridge; drawings use the notes
 // editor's Excalidraw preview, loaded only when the page has one.
 
-import { lazy, Suspense, useEffect, useMemo } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { ChevronRight, Code2, FileText, Table2 } from "lucide-react";
 import { Markdown, loadMath, useDarkTheme } from "@/components/Markdown";
+import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
 import { parseScene } from "@/components/notes/editor/drawingScene";
 import { splitPieces, type Bundle, type BundleDatabase, type Piece } from "./bundle";
 
@@ -16,10 +18,33 @@ function Drawing({ body }: { body: string }) {
   if (!scene) return <Markdown text={`\`\`\`\n${body}\n\`\`\``} />;
   return (
     <figure data-drawing="" className="m-0 overflow-hidden rounded-lg border border-border bg-card">
-      <Suspense fallback={<div className="h-40" aria-label="Loading the drawing" />}>
+      <Suspense fallback={<SkeletonRegion label="Opening the drawing"><Skeleton className="h-40 w-full rounded-none" /></SkeletonRegion>}>
         <DrawingPreview scene={scene} dark={dark} />
       </Suspense>
     </figure>
+  );
+}
+
+/**
+ * An image of the page. Until its bytes arrive it is a shimmering block of its
+ * own size (or a fixed height when the bundle has none), so the text around it
+ * does not jump. A failed image drops the shimmer and shows its alt text.
+ */
+function PageImage({ src, alt, width, height }: { src: string; alt: string; width?: number; height?: number }) {
+  const [settled, setSettled] = useState(false);
+  const sized = Boolean(width && height);
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      width={width}
+      height={height}
+      aria-busy={settled ? undefined : true}
+      onLoad={() => setSettled(true)}
+      onError={() => setSettled(true)}
+      className={cn("h-auto max-w-full rounded-lg border border-border", !settled && "skeleton-shimmer", !settled && !sized && "min-h-40 w-full")}
+    />
   );
 }
 
@@ -95,15 +120,7 @@ function Pieces({ pieces, bundle, asset }: { pieces: Piece[]; bundle: Bundle; as
             const image = bundle.images.find((candidate) => candidate.shortHash === piece.shortHash);
             if (!image) return null;
             return (
-              <img
-                key={key}
-                src={asset(image.sha256)}
-                alt={piece.alt}
-                loading="lazy"
-                width={image.width ?? undefined}
-                height={image.height ?? undefined}
-                className="h-auto max-w-full rounded-lg border border-border"
-              />
+              <PageImage key={key} src={asset(image.sha256)} alt={piece.alt} width={image.width ?? undefined} height={image.height ?? undefined} />
             );
           }
           case "toggle":
