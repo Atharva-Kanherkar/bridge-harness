@@ -19,6 +19,7 @@ const DEFAULTS = {
   telemetry_member_visibility: "own",
   telemetry_content_readers: "org_admins",
   telemetry_retention_days: 180,
+  telemetry_self_delete: false,
 };
 
 function detailOf(run: () => unknown): string {
@@ -69,6 +70,7 @@ describe("PATCH validation", () => {
     }
     expect(parsePolicyPatch({ telemetry_scope: { repositories: null } })).toEqual({ telemetry_scope: { repositories: null } });
     expect(parsePolicyPatch({ telemetry_scope: { repositories: [] } })).toEqual({ telemetry_scope: { repositories: [] } });
+    for (const value of [true, false]) expect(parsePolicyPatch({ telemetry_self_delete: value })).toEqual({ telemetry_self_delete: value });
   });
 
   it("lowercases repository globs and drops duplicates, keeping order", () => {
@@ -92,6 +94,7 @@ describe("PATCH validation", () => {
     expect(refused({ telemetry_content_readers: "team_admins" })).toBe(
       "body.telemetry_content_readers: org_admins or org_and_team_admins",
     );
+    for (const value of ["true", 1, null]) expect(refused({ telemetry_self_delete: value })).toBe("body.telemetry_self_delete: expected a boolean");
   });
 
   it("refuses a malformed scope", () => {

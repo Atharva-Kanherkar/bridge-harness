@@ -289,6 +289,7 @@ interface PolicyView {
   telemetry_member_visibility: string;
   telemetry_content_readers: string;
   telemetry_retention_days: number;
+  telemetry_self_delete: boolean;
   artifacts: "on" | "off";
   artifact_audiences: string[];
   artifact_people_outside_org: boolean;
@@ -307,6 +308,7 @@ const DEFAULT_POLICY: PolicyView = {
   telemetry_member_visibility: "own",
   telemetry_content_readers: "org_admins",
   telemetry_retention_days: 180,
+  telemetry_self_delete: false,
   artifacts: "on",
   artifact_audiences: ["people", "team", "organization"],
   artifact_people_outside_org: false,

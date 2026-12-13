@@ -312,7 +312,8 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
              '$.artifact_audiences', json(?13),
              '$.artifact_people_outside_org', json(?14),
              '$.artifact_agent_publish', ?15,
-             '$.artifact_agent_comments', ?16),
+             '$.artifact_agent_comments', ?16,
+             '$.telemetry_self_delete', json(?18)),
              policy_epoch = policy_epoch + ?17
            WHERE id = ?1 AND deleted_at IS NULL AND policy = ?2`,
         )
@@ -334,6 +335,7 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
           after.artifact_agent_publish,
           after.artifact_agent_comments,
           artifactsChanged ? 1 : 0,
+          JSON.stringify(after.telemetry_self_delete),
         ),
       // Each row is written only if the statement before it wrote: the
       // update, then the first row.

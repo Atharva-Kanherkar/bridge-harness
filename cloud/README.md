@@ -175,6 +175,7 @@ sync and record no agent telemetry.
 | `telemetry_member_visibility` | `own`, `team_totals` or `org_totals`: what a member sees beyond their own usage | `own` |
 | `telemetry_content_readers` | `org_admins`, or `org_and_team_admins` to let team admins read prompts and transcripts in their own teams | `org_admins` |
 | `telemetry_retention_days` | Days recorded telemetry is kept, 30 to 730 | `180` |
+| `telemetry_self_delete` | A person may delete their own recorded agent work | `false` |
 | `artifacts` | `on` or `off`: `off` stops members publishing and widening sharing; narrowing still works | `on` |
 | `artifact_audiences` | Which of `people`, `team`, `organization`, `public` members may share published pages with | `["people","team","organization"]` |
 | `artifact_people_outside_org` | Members may invite email addresses outside the organization | `false` |
@@ -679,6 +680,31 @@ that deleted anything writes one `telemetry.retention_run` row, with no
 actor, through the store's audit outbox. Its logs are only
 `{"event":"retention","code":...}` with `policy_unavailable`,
 `bodies_failed` or `run_failed`.
+
+An org owner can also export it, delete one person's, or erase it all; an
+org admin cannot, and gets 404 like anyone outside. Each is one audit row,
+and an export's is written before its first byte.
+
+Deleting a person removes their events, R2 bodies, search rows and every
+rollup and summary row of theirs, and sets each team total to what the others
+left; a team with no one left loses its rows. Their seats and plan decisions
+keep their amounts and history under one tombstone id, `deleted_<hex>`, which
+the console shows as "Deleted person"; an open seat stays open. A budget on
+them is archived under that id with its alert payloads cleared, and they
+leave every email channel. Asking again deletes nothing and answers zeros.
+
+Erasing deletes the organization's content key first, so no body opens again
+even before R2 is swept, then every event, search row, rollup and summary in
+one transaction. Seats, budgets, decisions and the policy stay. The store
+then deletes the bodies 1000 keys at a time, keeping any a new event points
+to; a failure logs only `{"event":"erase","code":"bodies_failed"}` and is
+retried ten minutes on.
+
+| Route | Does |
+| --- | --- |
+| `GET /v1/organizations/{org_id}/telemetry/export?data=events\|rollups` | `from`, `to` (days, at most 400, the last 30 by default). `events`: JSON lines in time order, with `kinds` (comma separated) and `text=true` to add each event's text (`text_unavailable` when its body no longer opens). `rollups`: CSV of the daily rollups. Streamed 500 rows at a time as `bridge-telemetry-<data>-<from>-<to>.<jsonl\|csv>`. Audit `telemetry.exported` |
+| `DELETE /v1/organizations/{org_id}/telemetry/people/{person_id}` | `200 {deleted: {events, bodies, rollup_rows}, tombstone}`, `tombstone` null when nothing was renamed. The org owner, or the person themself when `telemetry_self_delete` is on. Audit `telemetry.person_deleted` with `by_self` |
+| `POST /v1/organizations/{org_id}/telemetry:erase` | `{ "confirm": "<organization name>" }`, exactly, or 400. `200 {erased: {events, bodies}}`. Audit `telemetry.erased` |
 
 ## Enterprise sign-in
 

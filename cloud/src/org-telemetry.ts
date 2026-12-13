@@ -68,6 +68,7 @@ import {
   type SkippedSeat,
 } from "./decision-store";
 import {
+  addDays,
   flagOf,
   seatCostIn,
   type DetectedSeat,
@@ -887,6 +888,48 @@ interface ContentSweep {
 }
 /** R2 list pages an erase sweeps before it answers, and each alarm after. */
 const SWEEP_PAGES = 5;
+
+/** An event as an export gives it: the row as recorded, objects parsed, never its R2 key or an account email (#1436). */
+export interface ExportedEvent {
+  event_id: string;
+  kind: EventKind;
+  at: string;
+  person_id: string;
+  device_id: string;
+  team_ids: string[];
+  session_id: string | null;
+  turn_id: string | null;
+  origin: string | null;
+  harness: string | null;
+  harness_version: string | null;
+  model: string | null;
+  serving_model: string | null;
+  billing_mode: string | null;
+  repo: string | null;
+  tokens: unknown;
+  cost: unknown;
+  quota: unknown;
+  tool: unknown;
+  approval: unknown;
+  pr: unknown;
+  level: number;
+  /** With text asked for: the event's text, or null when its body no longer opens. */
+  text?: string | null;
+  text_unavailable?: true;
+}
+
+/** A stored JSON column, parsed. */
+const parsedColumn = (value: string | null): unknown => (value === null ? null : JSON.parse(value));
+
+/** Where an events export page ends, for the next. */
+export interface EventCursor {
+  at: string;
+  event_id: string;
+}
+
+/** The columns of a daily rollups export, in order: the key, then every measure. */
+export const ROLLUP_EXPORT_COLUMNS = ["day", "person_id", "harness", "model", "repo", "billing_mode", ...COUNTERS, ...SUMS, "cost_microusd"] as const;
+const ROLLUP_KEY_COLUMNS = ROLLUP_EXPORT_COLUMNS.slice(0, 6);
 
 /** What deleting one person's telemetry removed, and the id that stands in for them on records that stay. */
 export interface PersonDeletion {
@@ -4194,6 +4237,92 @@ export class OrgTelemetry extends DurableObject<Env> {
       kv.delete(key);
     }
     kv.delete(STORE_AUDIT_RETRY_KEY);
+  }
+
+  // ---------------------------------------------------------- export (#1436)
+
+  /**
+   * One page of events recorded from `from` through `to` (days, inclusive),
+   * oldest first, after `after`. With `text`, each event that has text carries
+   * it, a long body opened from R2. The Worker decides who may ask.
+   */
+  async exportEvents(
+    orgId: string,
+    query: { from: string; to: string; kinds: string[] | null; text: boolean },
+    after: EventCursor | null,
+    limit: number,
+  ): Promise<{ events: ExportedEvent[]; next: EventCursor | null } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const kinds = query.kinds === null ? null : JSON.stringify(query.kinds);
+    type Row = Omit<ExportedEvent, "team_ids" | "tokens" | "cost" | "quota" | "tool" | "approval" | "pr" | "text" | "text_unavailable"> &
+      Record<"team_ids", string> &
+      Record<"tokens" | "cost" | "quota" | "tool" | "approval" | "pr" | "text_inline" | "text_ref", string | null>;
+    const rows = this.ctx.storage.sql
+      .exec<Row>(
+        `SELECT event_id, kind, at, person_id, device_id, team_ids, session_id, turn_id, origin, harness, harness_version,
+           model, serving_model, billing_mode, repo, tokens, cost, quota, tool, approval, pr, level,
+           text_inline, text_ref
+         FROM events
+         WHERE at >= ? AND at < ? AND (? IS NULL OR kind IN (SELECT value FROM json_each(?)))
+           AND (? IS NULL OR (at, event_id) > (?, ?))
+         ORDER BY at, event_id LIMIT ?`,
+        `${query.from}T00:00:00.000Z`,
+        `${addDays(query.to, 1)}T00:00:00.000Z`,
+        kinds,
+        kinds,
+        after === null ? null : 1,
+        after?.at ?? null,
+        after?.event_id ?? null,
+        limit,
+      )
+      .toArray();
+    const events: ExportedEvent[] = [];
+    for (const { text_inline, text_ref, team_ids, tokens, cost, quota, tool, approval, pr, ...row } of rows) {
+      const event: ExportedEvent = {
+        ...row,
+        team_ids: JSON.parse(team_ids) as string[],
+        tokens: parsedColumn(tokens),
+        cost: parsedColumn(cost),
+        quota: parsedColumn(quota),
+        tool: parsedColumn(tool),
+        approval: parsedColumn(approval),
+        pr: parsedColumn(pr),
+      };
+      if (query.text && (text_inline !== null || text_ref !== null)) {
+        const text = await this.textOf(orgId, { text_inline, text_ref });
+        event.text = text;
+        if (text === null) event.text_unavailable = true;
+      }
+      events.push(event);
+    }
+    const last = events.at(-1);
+    return { events, next: rows.length === limit && last ? { at: last.at, event_id: last.event_id } : null };
+  }
+
+  /** One page of `rollup_daily` rows from `from` through `to`, by day then key, after the key `after`. */
+  async exportRollups(
+    orgId: string,
+    query: { from: string; to: string },
+    after: string[] | null,
+    limit: number,
+  ): Promise<{ rows: (string | number | null)[][]; next: string[] | null } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const keys = ROLLUP_KEY_COLUMNS.join(", ");
+    const rows = this.ctx.storage.sql
+      .exec<Record<(typeof ROLLUP_EXPORT_COLUMNS)[number], string | number | null>>(
+        `SELECT ${ROLLUP_EXPORT_COLUMNS.join(", ")} FROM rollup_daily
+         WHERE day >= ? AND day <= ? AND (? IS NULL OR (${keys}) > (${ROLLUP_KEY_COLUMNS.map(() => "?").join(", ")}))
+         ORDER BY ${keys} LIMIT ?`,
+        query.from,
+        query.to,
+        after === null ? null : 1,
+        ...ROLLUP_KEY_COLUMNS.map((_, at) => after?.[at] ?? null),
+        limit,
+      )
+      .toArray()
+      .map((row) => ROLLUP_EXPORT_COLUMNS.map((column) => row[column] ?? null));
+    const last = rows.at(-1);
+    return { rows, next: rows.length === limit && last ? last.slice(0, ROLLUP_KEY_COLUMNS.length).map(String) : null };
   }
 
   // --------------------------------------------- deletion and erase (#1436)

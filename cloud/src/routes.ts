@@ -107,6 +107,7 @@ import {
   updateDecisionSettingsHandler,
   withdrawDecisionHandler,
 } from "./decision-routes";
+import { telemetryEraseHandler, telemetryExportHandler, telemetryPersonDeleteHandler } from "./telemetry-admin";
 import { ingestTelemetryHandler } from "./telemetry-ingest";
 import {
   telemetryAccessHandler,
@@ -507,6 +508,27 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/telemetry/people/:person_id",
     device: "registered",
     handle: telemetryPersonHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/people\/([^/]+)$/,
+    name: "/v1/organizations/:org_id/telemetry/people/:person_id",
+    device: "registered",
+    handle: telemetryPersonDeleteHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/export$/,
+    name: "/v1/organizations/:org_id/telemetry/export",
+    device: "registered",
+    handle: telemetryExportHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry:erase$/,
+    name: "/v1/organizations/:org_id/telemetry:erase",
+    device: "registered",
+    handle: telemetryEraseHandler,
   },
   {
     method: "GET",
