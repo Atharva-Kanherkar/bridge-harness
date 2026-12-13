@@ -7,6 +7,8 @@ declare global {
       TEST_MIGRATIONS: D1Migration[];
       /** JSON: every file in `migrations/`, sorted, with the SHA-256 of its bytes. */
       MIGRATION_DIGESTS: string;
+      /** JSON: `testing/fixtures/org-insights/validator-cases.json`, read by both test suites. */
+      INSIGHT_VALIDATOR_CASES: string;
       /** SPKI PEM of the per-run APNs key, to verify provider tokens. */
       TEST_APNS_PUBLIC_KEY: string;
     }
