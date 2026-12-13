@@ -6,13 +6,16 @@ every slice of epic #1455 builds against. Slice A0 (#1456) wrote it, together
 with the wire types, the D1 migration, the Durable Object schemas and the test
 contract in [`testing/feat-artifacts.md`](../testing/feat-artifacts.md).
 
-Status: **sync, publish, versions and sharing shipped** (A1 #1457, A2 #1458,
-A3 #1459). Pages and their images sync through Bridge Cloud, and a page can be
-published, named, restored, unpublished and shared from its page header: with
-people by email, teams, the whole organization, or a public link, within what
-the organization's policy allows. Invites and public links resolve in the web
-viewer (A4); the remaining slices still answer `artifact_not_available`
-(code 3100).
+Status: **sync, publish, versions, sharing, the web viewer and reading shared
+pages in Notes shipped** (A1 #1457, A2 #1458, A3 #1459, A4 #1460, the read
+side of A5 #1461). Pages and their images sync through Bridge Cloud, and a page
+can be published, named, restored, unpublished and shared from its page
+header: with people by email, teams, the whole organization, or a public link,
+within what the organization's policy allows. Invites and public links resolve
+in the web viewer (A4). In Notes, the **Shared** section lists pages shared
+with me and pages I published; a shared link opens the page itself when this
+Mac has it and a read-only reader otherwise, with **Duplicate to my space**.
+The remaining slices still answer `artifact_not_available` (code 3100).
 
 ## The shape in one picture
 
@@ -379,12 +382,13 @@ Every timestamp is UTC ISO-8601 with milliseconds (`toISOString()`), like
 | Mint or revoke a scoped `page_tok` | No | No | No | Yes, if policy allows | Yes | Revoke only |
 | Grants, invites, public link, `share_latest`, delete | No | No | No | No | Yes | Unpublish, takedown, delete, disable link |
 
-## The wire contract (protocol 1.97, sharing additions in 1.100)
+## The wire contract (protocol 1.97, sharing additions in 1.100, reading in 1.102)
 
-All fifteen methods live in the `artifacts` domain. Until their slice lands,
+All seventeen methods live in the `artifacts` domain. Until their slice lands,
 each one answers `artifact_not_available`. Since A2, `list_artifacts` answers
-the `page` filter (the page's own artifact, or an empty list); the other
-filters land in A5.
+the `page` filter (the page's own artifact, or an empty list); since A5 it
+answers `mine` and `shared_with_me` too, with one Cloud request and no page
+room.
 
 | Method | Params | Result | Lands in |
 | --- | --- | --- | --- |
@@ -403,8 +407,33 @@ filters land in A5.
 | `artifacts/decide_artifact_access_request` | `artifactId`, `requestId`, `decision` (`approve`, `deny`), `role?` | `Artifact` | A3 (1.100) |
 | `artifacts/open_artifact_link` | `url` | `OpenArtifactLinkResult` | A5 |
 | `artifacts/duplicate_artifact` | `artifactId` | `DuplicateArtifactResult` | A5 |
+| `artifacts/read_artifact` | `artifactId` | `ArtifactReading` | A5 (1.102) |
+| `artifacts/read_artifact_image` | `artifactId`, `sha256` | `ArtifactImage` | A5 (1.102) |
 
 Event `artifacts/changed` carries `{ artifactId, pageId, reason }`.
+
+Protocol 1.102 adds reading a shared page this Mac does not have.
+`open_artifact_link` takes `bridge://a/<id>` or a link on this build's pages
+host (`/a/<id>`, `/a/<id>/v/<hash>`, `/p/<token>`, each with an optional
+`#slug`; nothing else) and answers the artifact with `localPageId` when a page
+in my personal, team or organization space is that page. `read_artifact`
+answers the current version: `title`, `markdown` with each database block as a
+Markdown table (cut to the rows the bundle carried, and saying so), and the
+images it shows (`sha256`, `shortHash`, `mime`). A public-link reading goes
+through the pages host, so the token never reaches a `/v1/` URL.
+`read_artifact_image` answers one of those images (base64 `data`, its SHA-256
+checked), only for a page read this run. `duplicate_artifact` stores every
+image first, then makes a page in my personal space whose first line is
+`> Duplicated from <title>`, with no link back. A page that is gone or no
+longer shared answers "This shared page does not exist, or you can no longer
+open it.", and once per listed page an `artifacts/changed` with
+`access_revoked`. `AccountStatus.pagesOrigin` names the pages host, so the app
+knows which web links to open in Notes. It opens them there only while someone
+is signed in; signed out they stay web links, so a public link still opens in
+the browser. The **Shared** section follows each list's `next_cursor` for up to
+four pages per refresh, since `mine` counts unpublished artifacts and a page
+can come back short. The reader's "Access removed" state offers the page's
+`/a/` address in the browser, where a colleague can ask the owner for access.
 
 Protocol 1.100 adds, all optional so a 1.99 reader still parses an `Artifact`:
 `ArtifactEmailInvite.inviteUrl` (present only in the answer of the share that
@@ -494,6 +523,13 @@ bidirectional and zero-width characters.
 
 Migration `0003_artifact_sharing.sql` adds `persons.verified_email` (written
 only from WorkOS answers) and the two indexes the rate limits read.
+
+## Cloud routes added by A5
+
+| Route | Purpose |
+| --- | --- |
+| `GET /v1/artifacts?filter=mine\|shared_with_me&cursor=&limit=` | Notes' **Shared** section. `mine` is every live artifact whose owner the caller administers (their own, a team they lead, anything in an organization they run), published or not; `shared_with_me` is every live, published, not taken-down artifact a counting grant reaches, minus `mine`. Newest `updated_at` first, ties by id. `limit` 1 to 200 (default 50), but a page builds at most 50 rows: each row is the view `GET /v1/artifacts/:id` gives, behind the same access check on the primary, about six D1 queries. The candidate scan reads `first-unconstrained`. A page can come back short with a `next_cursor` when candidates fail the check |
+| `POST /v1/artifacts:resolve` | `{public_token}` in the body, never the URL: the artifact a pasted `/p/` link opens, as the caller sees it, at least `viewer`. A bad, reset, off, suspended, taken-down, deleted or unpublished link is one uniform `404` |
 
 ## Secrets, bindings and Cloudflare prerequisites
 

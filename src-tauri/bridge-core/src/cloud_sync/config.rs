@@ -14,6 +14,14 @@ const KNOWN_CONSOLES: [(&str, &str); 2] = [
     ("https://bridge-cloud-staging.agentclash.dev", "https://bridge-admin-staging.agentclash.dev"),
 ];
 
+/// Overrides where shared pages open, for a build pointed at a test server.
+pub const PAGES_URL_ENV: &str = "BRIDGE_PAGES_URL";
+/// Each known API's pages host, its `PAGES_ORIGIN` in `cloud/wrangler.jsonc`.
+const KNOWN_PAGES: [(&str, &str); 2] = [
+    ("https://bridge-cloud.agentclash.dev", "https://bridge-pages.agentclash.dev"),
+    ("https://bridge-cloud-staging.agentclash.dev", "https://bridge-pages-staging.agentclash.dev"),
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     /// An origin with no trailing slash, such as `https://host`.
@@ -68,5 +76,19 @@ impl Config {
             return Self::parse(raw).map(|console| console.base_url);
         }
         KNOWN_CONSOLES.iter().find(|(api, _)| *api == self.base_url).map(|(_, console)| (*console).to_owned())
+    }
+
+    /// Where this API's shared pages open: `BRIDGE_PAGES_URL`, else the
+    /// pages host of a known API. `None` for any other API, so no pasted
+    /// link is taken for a shared page.
+    pub fn pages_origin(&self) -> Option<String> {
+        self.pages_from(std::env::var(PAGES_URL_ENV).ok().as_deref())
+    }
+
+    pub(crate) fn pages_from(&self, env: Option<&str>) -> Option<String> {
+        if let Some(raw) = env.map(str::trim).filter(|value| !value.is_empty()) {
+            return Self::parse(raw).map(|pages| pages.base_url);
+        }
+        KNOWN_PAGES.iter().find(|(api, _)| *api == self.base_url).map(|(_, pages)| (*pages).to_owned())
     }
 }

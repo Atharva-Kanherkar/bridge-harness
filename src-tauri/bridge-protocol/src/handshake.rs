@@ -488,10 +488,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `sessions/arrange_chats` (pinned chats and the manual order) and the
 /// `sessions/chat_layout_changed` hint. Additive: a 1.100 client still pairs
 /// and never calls them; a 1.100 daemon refuses a 1.101 client.
+/// **1.102 reads artifacts in Bridge**: `artifacts/read_artifact` and
+/// `artifacts/read_artifact_image`, and `pagesOrigin` on `AccountStatus`.
+/// Additive: a 1.101 client still pairs and never calls them; a 1.101 daemon
+/// refuses a 1.102 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: CHAT_LAYOUT_MINOR,
+    minor: ARTIFACT_READING_MINOR,
 };
+
+/// The first minor where Notes reads shared pages it does not hold.
+pub const ARTIFACT_READING_MINOR: u32 = 102;
 
 /// The first minor with the chat layout methods.
 pub const CHAT_LAYOUT_MINOR: u32 = 101;
@@ -1725,8 +1732,20 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: ARTIFACT_SHARING_MINOR };
         let layout = ProtocolVersion { major: 1, minor: CHAT_LAYOUT_MINOR };
         assert_eq!(CHAT_LAYOUT_MINOR, ARTIFACT_SHARING_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, layout);
+        assert!(PROTOCOL_VERSION.accepts(layout));
         assert!(layout.accepts(before), "a 1.100 client never calls the chat layout methods");
         assert!(!before.accepts(layout), "a 1.101 client reads sessions/get_chat_layout");
+    }
+
+    #[test]
+    fn artifact_reading_is_additive_over_1_101() {
+        let before = ProtocolVersion { major: 1, minor: CHAT_LAYOUT_MINOR };
+        let reading = ProtocolVersion { major: 1, minor: ARTIFACT_READING_MINOR };
+        assert_eq!(ARTIFACT_READING_MINOR, CHAT_LAYOUT_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, reading);
+        assert!(reading.accepts(before), "a 1.101 client never calls artifacts/read_artifact");
+        assert!(!before.accepts(reading), "a 1.102 client reads artifacts/read_artifact");
+        assert!(MethodName::parse("artifacts/read_artifact").is_some());
+        assert!(MethodName::parse("artifacts/read_artifact_image").is_some());
     }
 }

@@ -33,6 +33,7 @@ import { ComposerDrafts, EMPTY_DRAFT, mergeFailedAttachments, mergeFailedReply, 
 import { formatReplyPrompt, parseReplyPrompt, replyTargetFor, withReplyEntry, type ReplyTarget } from "./replyTo";
 import { openExternalUrl, openInSystemBrowser, setInternalLinkRouter } from "./externalLinks";
 import { parseNoteLink } from "./noteLinks";
+import { parseArtifactLink, setPagesOrigin } from "./artifactLinks";
 import { appendAgentEventBatch } from "./agentEvents";
 import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
@@ -352,8 +353,10 @@ function AppContent() {
   const [noteCaptureRequest, setNoteCaptureRequest] = useState(0);
   // A `bridge://p/<id>` link clicked anywhere: Notes opens on that page.
   const [noteOpenRequest, setNoteOpenRequest] = useState<{ id: string; nonce: number } | undefined>();
+  const [artifactOpenRequest, setArtifactOpenRequest] = useState<{ url: string; nonce: number } | undefined>();
   // Notes acts on a link's request once; a later visit to Notes must not replay it.
   const consumeNoteOpenRequest = useCallback(() => setNoteOpenRequest(undefined), []);
+  const consumeArtifactOpenRequest = useCallback(() => setArtifactOpenRequest(undefined), []);
   const [notesChatDefault, setNotesChatDefault] = useState<string | null>(null);
   // Each harness's saved defaults (Settings, Coding agents), for chats started
   // on a harness other than the composer's.
@@ -1485,6 +1488,13 @@ function AppContent() {
   }, [githubLinkChoice, openGithubPane, resolveGithubRepository]);
 
   const routeInternalLink = useCallback((url: string): boolean | Promise<boolean> => {
+    // A shared Bridge page opens in Notes: the page itself when this Mac
+    // has it, otherwise the reader.
+    if (parseArtifactLink(url)) {
+      setView("notes");
+      setArtifactOpenRequest(current => ({ url: url.trim(), nonce: (current?.nonce ?? 0) + 1 }));
+      return true;
+    }
     const noteId = parseNoteLink(url);
     if (!noteId) return routeGithubLink(url);
     setView("notes");
@@ -1496,6 +1506,18 @@ function AppContent() {
     setInternalLinkRouter(routeInternalLink);
     return () => setInternalLinkRouter(undefined);
   }, [routeInternalLink]);
+
+  // Which web links are shared Bridge pages depends on this build's pages
+  // host, which the account status names. Notes reads them only for someone
+  // signed in, so signed out they stay web links: a public link still opens
+  // in the browser instead of failing in Notes.
+  useEffect(() => {
+    let live = true;
+    const read = () => { void bridgeApi.accountStatus().then(status => { if (live) setPagesOrigin(status.state === "signed_in" ? status.pagesOrigin : null); }, () => {}); };
+    read();
+    const unlisten = bridgeApi.onAccountChanged(read);
+    return () => { live = false; void unlisten.then(stop => stop()); };
+  }, []);
 
   /** Open a PR of any workspace in the GitHub pane: land in one of that
    *  workspace's chats first so the pane reads the right repo. */
@@ -4422,6 +4444,8 @@ function AppContent() {
         captureRequest={noteCaptureRequest}
         openRequest={noteOpenRequest}
         onOpenRequestHandled={consumeNoteOpenRequest}
+        artifactOpenRequest={artifactOpenRequest}
+        onArtifactOpenRequestHandled={consumeArtifactOpenRequest}
         listToggleRequest={notesListToggle}
         onStartChat={startChatFromNote}
         onOpenChat={openSession}

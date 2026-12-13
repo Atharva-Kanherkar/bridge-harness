@@ -86,6 +86,15 @@ describe("splitBlocks rich content detection", () => {
     }]);
   });
 
+  it("keeps escaped pipes and escaped backslashes inside their table cells", () => {
+    const blocks = splitBlocks("| Name | Status |\n| --- | --- |\n| Ship \\| it | Done |\n| path\\\\ | a\\\\\\|b |");
+    expect(blocks).toEqual([{
+      kind: "table",
+      header: ["Name", "Status"],
+      rows: [["Ship | it", "Done"], ["path\\", "a\\|b"]],
+    }]);
+  });
+
   it("does not treat pipe-containing lines as a table without a header-separator row", () => {
     const blocks = splitBlocks("a | b\nc | d");
     expect(blocks.every(block => block.kind !== "table")).toBe(true);
@@ -260,6 +269,12 @@ describe("GFM table rendering", () => {
     expect(html).toMatch(/<th[^>]*>.*Name.*<\/th>/);
     expect(html).toMatch(/<td[^>]*>.*Ann.*<\/td>/);
     expect(html).not.toMatch(/<p>[^<]*\|/);
+  });
+
+  it("renders escaped pipes in generated database tables without shifting columns", () => {
+    const html = renderToStaticMarkup(<Markdown text={"| Name | Status |\n| --- | --- |\n| Ship \\| it | Done |"} />);
+    const cells = [...html.matchAll(/<td[^>]*>(.*?)<\/td>/g)].map(match => match[1]);
+    expect(cells).toEqual(["Ship | it", "Done"]);
   });
 
   it("renders task items as read-only checkboxes without the brackets", () => {
@@ -578,6 +593,14 @@ describe("link scheme allowlist", () => {
     const html = renderToStaticMarkup(<Markdown text={"Saved as [Reading list](bridge://p/01a1bc34-8f0f-7013-a72c-51e46d404d3c)."} />);
     expect(html).toContain('<a href="bridge://p/01a1bc34-8f0f-7013-a72c-51e46d404d3c" data-note-link="">Reading list</a>');
     expect(html).not.toContain("target=");
+  });
+
+  it("renders a shared page's app link as an in-app link and keeps web links external", () => {
+    const art = "art_0123456789abcdefABCDEFgh";
+    const html = renderToStaticMarkup(<Markdown text={`Read [the plan](bridge://a/${art}) or [on the web](https://pages.example/a/${art}).`} />);
+    expect(html).toContain(`<a href="bridge://a/${art}" data-note-link="">the plan</a>`);
+    expect(html).toContain(`<a href="https://pages.example/a/${art}" target="_blank" rel="noreferrer">on the web</a>`);
+    expect(renderToStaticMarkup(<Markdown text={`[short](bridge://a/art_short)`} />)).not.toContain("<a ");
   });
 
   it("keeps a bridge link that is not a page as text", () => {

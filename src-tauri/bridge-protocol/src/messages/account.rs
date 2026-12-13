@@ -45,6 +45,11 @@ pub struct AccountStatus {
     /// to keep the session in. False leaves Bridge working as it does signed
     /// out.
     pub available: bool,
+    /// The origin shared pages open on (`https://<pages-host>`), so a pasted
+    /// `/a/` or `/p/` link to it opens in Notes. None when this build's
+    /// Bridge Cloud has no known pages host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages_origin: Option<String>,
 }
 
 /// What the organization that manages the signed-in person records of their
@@ -150,6 +155,7 @@ mod tests {
             }),
             error: None,
             available: true,
+            pages_origin: Some("https://bridge-pages.agentclash.dev".into()),
         };
         assert_eq!(
             serde_json::to_value(&status).unwrap(),
@@ -157,6 +163,7 @@ mod tests {
                 "state": "signed_in",
                 "user": { "id": "user_1", "email": "ada@example.com", "name": "Ada Lovelace", "avatarUrl": "https://example.com/a.png" },
                 "available": true,
+                "pagesOrigin": "https://bridge-pages.agentclash.dev",
             })
         );
     }

@@ -90,6 +90,17 @@ pub struct State {
     /// How many times each person's personal owner was deleted. The next
     /// `/v1/me` gives them a fresh owner with a new id, as the cloud does.
     deleted_owners: HashMap<String, u32>,
+    /// Shared pages (A5), by artifact id, in the cloud's keys. Only a
+    /// person in `readers` reads one through `/v1/artifacts/:id`.
+    pub artifacts: BTreeMap<String, Value>,
+    /// `(person, artifact id)`: a grant or ownership that reaches it.
+    pub readers: HashSet<(String, String)>,
+    /// Public link tokens, to the artifact each opens.
+    pub public_tokens: HashMap<String, String>,
+    /// Version bundles by hash.
+    pub bundles: HashMap<String, Vec<u8>>,
+    /// Images by full SHA-256: mime and bytes.
+    pub images: HashMap<String, (String, Vec<u8>)>,
 }
 
 impl State {
@@ -148,11 +159,16 @@ impl FakeCloud {
                 std::thread::sleep(delay);
                 let (status, answer) = handle(&mut shared.lock().unwrap(), &call);
                 let respond = move || {
+                    // A raw body (a bundle or an image), base64 in `__raw`.
+                    let (body, mime) = match (answer.get("__raw").and_then(Value::as_str), answer.get("__mime").and_then(Value::as_str)) {
+                        (Some(raw), Some(mime)) => (base64::Engine::decode(&base64::engine::general_purpose::STANDARD, raw).unwrap(), mime.to_owned()),
+                        _ => (answer.to_string().into_bytes(), "application/json".to_owned()),
+                    };
                     request
                         .respond(
-                            tiny_http::Response::from_string(answer.to_string())
+                            tiny_http::Response::from_data(body)
                                 .with_status_code(status)
-                                .with_header("Content-Type: application/json".parse::<tiny_http::Header>().unwrap()),
+                                .with_header(format!("Content-Type: {mime}").parse::<tiny_http::Header>().unwrap()),
                         )
                         .ok();
                 };
@@ -309,6 +325,8 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
             return (*status, json!({ "error": "fake_failure" }));
         }
     }
+    // The pages host on the same server: anonymous, as `bridge-pages` is.
+    if let Some(rest) = call.url.strip_prefix("/p/") { return pages_route(state, rest) }
     let Some((person, session)) = call.token.as_ref().and_then(|token| state.tokens.get(token)).cloned() else {
         return (401, json!({ "error": "unauthorized" }));
     };
@@ -328,6 +346,7 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
         }
     }
     let (path, query) = call.url.split_once('?').unwrap_or((call.url.as_str(), ""));
+    if let Some(answer) = shared_route(state, call, &person, device.as_ref(), path, query) { return answer }
     match (call.method.as_str(), path) {
         ("GET", "/v1/me") => {
             let devices: Vec<Value> = state
@@ -399,6 +418,94 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
         }
         _ => owner_route(state, call, &person, &device, path, query),
     }
+}
+
+/// Shared with me, public links, readings and images (A5), or `None` for
+/// every other route.
+fn shared_route(state: &mut State, call: &Call, person: &str, device: Option<&(String, bool)>, path: &str, query: &str) -> Option<(u16, Value)> {
+    let person = person.to_owned();
+    Some(match (call.method.as_str(), path) {
+            (_, _) if path.starts_with("/v1/artifacts") && device.is_none() => (403, json!({ "error": "device_not_registered" })),
+            ("GET", "/v1/artifacts") => {
+                let mine = query.split('&').any(|pair| pair == "filter=mine");
+                let artifacts: Vec<Value> = state
+                    .artifacts
+                    .iter()
+                    .filter(|(id, _)| state.readers.contains(&(person.clone(), (*id).clone())))
+                    .filter(|(_, artifact)| (artifact["viewer_role"] == "owner") == mine)
+                    .map(|(_, artifact)| artifact.clone())
+                    .collect();
+                (200, json!({ "artifacts": artifacts, "next_cursor": null }))
+            }
+            ("POST", "/v1/artifacts:resolve") => {
+                let token = call.body["public_token"].as_str().unwrap_or_default();
+                match state.public_tokens.get(token).and_then(|id| state.artifacts.get(id).map(|artifact| (id.clone(), artifact.clone()))) {
+                    Some((id, mut artifact)) => {
+                        if !state.readers.contains(&(person.clone(), id)) {
+                            artifact["viewer_role"] = json!("viewer");
+                        }
+                        (200, json!({ "artifact": artifact }))
+                    }
+                    None => (404, json!({ "error": "not_found" })),
+                }
+            }
+            ("GET", _) if path.starts_with("/v1/artifacts/") && state.artifacts.contains_key(path.trim_start_matches("/v1/artifacts/").split('/').next().unwrap_or_default()) => {
+                let mut parts = path.trim_start_matches("/v1/artifacts/").split('/');
+                let id = parts.next().unwrap_or_default().to_owned();
+                if !state.readers.contains(&(person.clone(), id.clone())) {
+                    return Some((404, json!({ "error": "not_found" })));
+                }
+                match (parts.next(), parts.next()) {
+                    (None, _) => (200, json!({ "artifact": state.artifacts[&id] })),
+                    (Some("versions"), Some(hash)) => match state.bundles.get(hash) {
+                        Some(bytes) => raw("application/json", bytes),
+                        None => (404, json!({ "error": "not_found" })),
+                    },
+                    _ => (404, json!({ "error": "not_found" })),
+                }
+            }
+            ("GET", _) if path.starts_with("/v1/pages/") && path.contains("/assets/") && device.is_some() => {
+                let page = path.trim_start_matches("/v1/pages/").split('/').next().unwrap_or_default();
+                let sha = path.rsplit('/').next().unwrap_or_default();
+                let reads = state.artifacts.iter().any(|(id, artifact)| artifact["page_id"] == page && state.readers.contains(&(person.clone(), id.clone())));
+                match state.images.get(sha) {
+                    Some((mime, bytes)) if reads => raw(mime, bytes),
+                    _ => (404, json!({ "error": "not_found" })),
+                }
+            }
+        _ => return None,
+    })
+}
+
+fn raw(mime: &str, bytes: &[u8]) -> (u16, Value) {
+    (200, json!({ "__raw": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes), "__mime": mime }))
+}
+
+/// `/p/<token>/bundle/<hash>.json` and `/p/<token>/assets/<sha256>`: only the
+/// current version and its images, as `bridge-pages` serves them.
+fn pages_route(state: &mut State, rest: &str) -> (u16, Value) {
+    let mut parts = rest.split('/');
+    let (Some(token), Some(kind), Some(file), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return (404, json!({ "error": "not_found" })) };
+    let Some(artifact) = state.public_tokens.get(token).and_then(|id| state.artifacts.get(id)) else { return (404, json!({ "error": "not_found" })) };
+    let current = artifact["current_version"].as_str().unwrap_or_default().to_owned();
+    match kind {
+        "bundle" if file == format!("{current}.json") => raw("application/json", &state.bundles[&current]),
+        "bundle" => (302, json!({})),
+        "assets" => match state.images.get(file) {
+            Some((mime, bytes)) => raw(mime, bytes),
+            None => (404, json!({ "error": "not_found" })),
+        },
+        _ => (404, json!({ "error": "not_found" })),
+    }
+}
+
+/// A shared page as Bridge Cloud answers it, in its keys.
+pub fn artifact_json(id: &str, page_id: &str, role: &str, version: Option<&str>) -> Value {
+    let mut artifact = shared_artifact(id);
+    artifact["page_id"] = json!(page_id);
+    artifact["viewer_role"] = json!(role);
+    artifact["current_version"] = json!(version);
+    artifact
 }
 
 fn shared_artifact(id: &str) -> Value {

@@ -133,14 +133,24 @@ export function parseArtifactId(raw: string | undefined): string {
  * artifact and one the caller may not see.
  */
 export async function artifactAccess(env: Env, personId: string, artifactId: string, needed: PageRole): Promise<ArtifactAccess> {
+  const access = await accessOf(env, personId, artifactId);
+  if (!access || access.role === null || !atLeast(access.role, needed)) throw notFound();
+  return { ...access, role: access.role };
+}
+
+/** A live artifact with what governs it and the caller's role on it, null when they have none. Null when it is gone. */
+export async function accessOf(
+  env: Env,
+  personId: string,
+  artifactId: string,
+): Promise<(Omit<ArtifactAccess, "role"> & { role: PageRole | null }) | null> {
   const db = primary(env);
   const loaded = await loadGoverned(db, artifactId);
-  if (!loaded) throw notFound();
+  if (!loaded) return null;
   const owner = await ownerAccess(db, personId, loaded.artifact.owner_id);
   const inherited = inheritedRole(owner);
   // Grants count only as far as the governing policy allows them now.
   const role = highest(inherited, await grantRole(db, artifactId, personId));
-  if (role === null || !atLeast(role, needed)) throw notFound();
   return { ...loaded, role, inherited };
 }
 

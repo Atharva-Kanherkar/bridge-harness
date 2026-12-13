@@ -1,4 +1,5 @@
 import { open } from "@tauri-apps/plugin-shell";
+import { isAppArtifactLink } from "./artifactLinks";
 import { parseNoteLink } from "./noteLinks";
 
 // Anchors and window.open() targets a bare WKWebView/WebView2 has no browser
@@ -119,9 +120,9 @@ export function installExternalLinkHandler(): void {
     const anchor = (event.target as HTMLElement | null)?.closest?.("a[href]");
     if (!anchor) return;
     const href = anchor.getAttribute("href") ?? "";
-    // A notes page link only ever opens inside Bridge: with no router to take
-    // it, the click does nothing rather than reach a browser.
-    if (parseNoteLink(href)) {
+    // A notes page or `bridge://a/` link only ever opens inside Bridge: with
+    // no router to take it, the click does nothing rather than reach a browser.
+    if (parseNoteLink(href) || isAppArtifactLink(href)) {
       event.preventDefault();
       const router = internalRouter;
       if (router) void routeSafely(router, href);

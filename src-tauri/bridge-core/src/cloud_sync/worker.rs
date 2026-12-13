@@ -43,6 +43,8 @@ pub struct SyncRuntime {
     /// "Sync now" asked: the next pass asks `/v1/me` even with nothing on
     /// and its daily check done.
     check_requested: AtomicBool,
+    /// What reading shared pages learned this run (artifacts A5). In memory only.
+    pub(crate) readings: super::shared::Readings,
     /// The cloud a shared workflow's run confirms membership with, in place
     /// of the configured address and the Bridge account. Tests only.
     #[cfg(test)]

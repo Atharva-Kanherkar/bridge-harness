@@ -377,6 +377,8 @@ methods![
     (DecideArtifactAccessRequest, "artifacts", "decide_artifact_access_request"),
     (OpenArtifactLink, "artifacts", "open_artifact_link"),
     (DuplicateArtifact, "artifacts", "duplicate_artifact"),
+    (ReadArtifact, "artifacts", "read_artifact"),
+    (ReadArtifactImage, "artifacts", "read_artifact_image"),
     // token and cost usage
     (UsageSummary, "usage", "summary"),
     (ListUsagePriceOverrides, "usage", "list_price_overrides"),
