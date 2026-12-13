@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
-import { ApiError, type Api, type Decision, type DecisionList, type DecisionPeople, type DecisionRunReport, type DecisionSettings, type SkipReason } from "../api";
+import { ApiError, DELETED_PERSON, isDeletedPerson, type Api, type Decision, type DecisionList, type DecisionPeople, type DecisionRunReport, type DecisionSettings, type SkipReason } from "../api";
 import type { ScreenProps } from "../Console";
 import { BILLING_SOURCE_LABELS, dollarsToMicro, microToDollars, OTHER_PLAN, planName, planOptions } from "../seatPlans";
 import { Heading, Notice } from "../ui";
@@ -74,7 +74,8 @@ function evidenceValue(key: string, value: unknown): string {
   return String(value);
 }
 
-const nameOf = (people: DecisionPeople, id: string | null) => (id === null ? "The organization" : people[id]?.name || people[id]?.email || id);
+const nameOf = (people: DecisionPeople, id: string | null) =>
+  id === null ? "The organization" : isDeletedPerson(id) ? DELETED_PERSON : people[id]?.name || people[id]?.email || id;
 const planText = (harness: string | null, plan: string | null, label: string | null) => (plan === null ? null : planName({ harness: harness ?? "other", plan, plan_label: label }));
 
 /** What the decision proposes, in words. */

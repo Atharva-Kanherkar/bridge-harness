@@ -21,6 +21,7 @@ import {
   VISIBILITY_OPTIONS,
 } from "../telemetry";
 import { ConfirmDialog, Heading, Notice } from "../ui";
+import { TelemetryData } from "./TelemetryData";
 
 /** The collections a policy can name, in the order they appear. */
 export const COLLECTIONS: { name: string; label: string }[] = [
@@ -90,6 +91,7 @@ export function policyChanges(before: Policy, after: Policy): PolicyPatch {
   if (before.telemetry_retention_days !== after.telemetry_retention_days) {
     patch.telemetry_retention_days = after.telemetry_retention_days;
   }
+  if (before.telemetry_self_delete !== after.telemetry_self_delete) patch.telemetry_self_delete = after.telemetry_self_delete;
   if (before.artifacts !== after.artifacts) patch.artifacts = after.artifacts;
   if (JSON.stringify(before.artifact_audiences) !== JSON.stringify(after.artifact_audiences)) {
     patch.artifact_audiences = after.artifact_audiences;
@@ -135,6 +137,11 @@ function telemetrySentences(patch: PolicyPatch): string[] {
   }
   if (patch.telemetry_retention_days !== undefined) {
     out.push(`Recorded agent telemetry is kept for ${patch.telemetry_retention_days} days.`);
+  }
+  if (patch.telemetry_self_delete === true) {
+    out.push("Each person can delete their own recorded agent work from My usage. Their seats and plan decisions stay.");
+  } else if (patch.telemetry_self_delete === false) {
+    out.push("Only org owners can delete a person's recorded agent work.");
   }
   return out;
 }
@@ -566,6 +573,16 @@ export function PolicyScreen({ api, org }: ScreenProps) {
                 <span className="text-ui text-muted-foreground">days</span>
               </div>
             </Row>
+            <Row
+              title="People can delete their own agent data"
+              sentence="On, each person can delete everything recorded of their agent work from My usage. Org owners always can."
+            >
+              <Switch
+                aria-label="People can delete their own agent data"
+                checked={draft.telemetry_self_delete}
+                onCheckedChange={(on) => setDraft({ ...draft, telemetry_self_delete: on })}
+              />
+            </Row>
           </div>
           {retentionOk ? null : (
             <p id="telemetry-retention-hint" className="mt-2 text-meta text-destructive">
@@ -595,6 +612,7 @@ export function PolicyScreen({ api, org }: ScreenProps) {
               Save or discard your changes before removing records.
             </p>
           ) : null}
+          {org.role === "org_owner" ? <TelemetryData api={api} org={org} /> : null}
         </>
       ) : null}
       <ConfirmDialog

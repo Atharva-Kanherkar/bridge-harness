@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { act } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Policy } from "../api";
+import type { OrgView } from "../Console";
 import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, render, type } from "../test/harness";
 import { TELEMETRY_LEVELS } from "../telemetry";
 import { changeSentences, PolicyScreen, policyChanges } from "./PolicyScreen";
+import { EXPORT_MAX_DAYS, exportRangeProblem } from "./TelemetryData";
 
 const OPEN: Policy = {
   version: 1,
@@ -17,6 +19,7 @@ const OPEN: Policy = {
   telemetry_member_visibility: "own",
   telemetry_content_readers: "org_admins",
   telemetry_retention_days: 180,
+  telemetry_self_delete: false,
   artifacts: "on",
   artifact_audiences: ["people", "team", "organization"],
   artifact_people_outside_org: false,
@@ -270,5 +273,100 @@ describe("agent telemetry", () => {
       "Activity, Prompts and Transcripts are recorded in every repository.",
       "Only org owners and admins can read prompts and transcripts.",
     ]);
+  });
+});
+
+describe("agent data", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const field = (id: string) => document.getElementById(id) as HTMLInputElement;
+  const show = (fake: FakeCloud, org: OrgView = ORG) => render(<PolicyScreen api={apiFor(fake)} org={org} selfId="p_self" reload={noReload} />);
+
+  it("saves the self-delete toggle with its line in the confirm dialog", async () => {
+    expect(changeSentences({ telemetry_self_delete: true })).toEqual([
+      "Each person can delete their own recorded agent work from My usage. Their seats and plan decisions stay.",
+    ]);
+    expect(changeSentences({ telemetry_self_delete: false })).toEqual(["Only org owners can delete a person's recorded agent work."]);
+    const fake = cloudWith(OPEN);
+    await show(fake);
+    await click(document.querySelector<HTMLElement>('[aria-label="People can delete their own agent data"]')!);
+    await click(byText("Review changes"));
+    expect([...document.querySelectorAll('[aria-label="What changes"] li')].map((li) => li.textContent)).toEqual([
+      "Each person can delete their own recorded agent work from My usage. Their seats and plan decisions stay.",
+    ]);
+    await click(saveButton());
+    expect(fake.writes().map((sent) => sent.body)).toEqual([{ telemetry_self_delete: true }]);
+  });
+
+  it("shows the Data card to org owners only", async () => {
+    let host = await show(cloudWith(OPEN));
+    expect(host.querySelector("#telemetry-data-title")?.textContent).toBe("Data");
+    await cleanup();
+    host = await show(cloudWith(OPEN), { ...ORG, role: "org_admin" });
+    expect(host.querySelector("#telemetry-data-title")).toBeNull();
+    expect(host.textContent).not.toContain("Erase all agent data");
+  });
+
+  it("refuses a range it cannot export", () => {
+    expect(exportRangeProblem("2026-12-01", "2026-12-13")).toBeNull();
+    expect(exportRangeProblem("2026-12-13", "2026-12-01")).toBe("The first day comes after the last.");
+    expect(exportRangeProblem("", "2026-12-01")).toBe("Choose both days.");
+    expect(exportRangeProblem("2026-01-01", "2027-02-04")).toBeNull();
+    expect(exportRangeProblem("2026-01-01", "2027-02-05")).toBe(`Export at most ${EXPORT_MAX_DAYS} days at a time.`);
+  });
+
+  it("exports events, with text when asked, and the daily totals, as files named by the API", async () => {
+    const fake = cloudWith(OPEN).on(
+      "GET /v1/organizations/org_1/telemetry/export",
+      (sent) =>
+        new Response("x\n", {
+          headers: { "content-disposition": `attachment; filename="bridge-telemetry-${new URL(sent.url).searchParams.get("data")}-a-b.x"` },
+        }),
+    );
+    Object.assign(URL, { createObjectURL: vi.fn(() => "blob:telemetry"), revokeObjectURL: vi.fn() });
+    const saved: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      saved.push(this.download);
+    });
+    const host = await show(fake);
+    await type(field("telemetry-export-from"), "2026-12-01");
+    await type(field("telemetry-export-to"), "2026-12-13");
+    await click(byText("Export"));
+    await click(document.querySelector<HTMLElement>('[aria-label="Include prompts, replies and tool output"]')!);
+    await click(byText("Export"));
+    await choose("What to export", "Daily totals (CSV)");
+    expect(host.textContent).not.toContain("Include prompts, replies and tool output");
+    await click(byText("Export"));
+    const asked = fake.sent.filter((sent) => sent.path.endsWith("/telemetry/export")).map((sent) => Object.fromEntries(new URL(sent.url).searchParams));
+    expect(asked).toEqual([
+      { data: "events", from: "2026-12-01", to: "2026-12-13" },
+      { data: "events", from: "2026-12-01", to: "2026-12-13", text: "true" },
+      { data: "rollups", from: "2026-12-01", to: "2026-12-13" },
+    ]);
+    expect(saved).toEqual(["bridge-telemetry-events-a-b.x", "bridge-telemetry-events-a-b.x", "bridge-telemetry-rollups-a-b.x"]);
+    expect(host.textContent).toContain("The export is in the audit log.");
+
+    await type(field("telemetry-export-from"), "2026-12-20");
+    expect(byText<HTMLButtonElement>("Export").disabled).toBe(true);
+    expect(host.querySelector("#telemetry-export-hint")?.textContent).toBe("The first day comes after the last.");
+  });
+
+  it("erases only once the organization's name is typed exactly", async () => {
+    const fake = cloudWith(OPEN).on("POST /v1/organizations/org_1/telemetry:erase", { erased: { events: 1234, bodies: 9 } });
+    const host = await show(fake);
+    await click(byText("Erase all agent data"));
+    const erase = () => inDialog("Erase agent data");
+    expect(erase().disabled).toBe(true);
+    await type(field("telemetry-erase-confirm"), "acme");
+    expect(erase().disabled).toBe(true);
+    await type(field("telemetry-erase-confirm"), "Acme");
+    expect(erase().disabled).toBe(false);
+    await click(erase());
+    expect(fake.writes().map((sent) => ({ method: sent.method, path: sent.path, body: sent.body }))).toEqual([
+      { method: "POST", path: "/v1/organizations/org_1/telemetry:erase", body: { confirm: "Acme" } },
+    ]);
+    expect(host.textContent).toContain("Erased 1,234 recorded events and every total built from them.");
   });
 });

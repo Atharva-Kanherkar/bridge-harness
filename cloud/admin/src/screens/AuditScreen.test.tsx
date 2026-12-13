@@ -69,16 +69,21 @@ describe("audit log", () => {
     expect(on).toEqual(["Acme", "Acme", "Region East", "Cy", "owner own_gone"]);
   });
 
-  it("names Bridge for the nightly plan rules and the directory for other events with no person", async () => {
+  it("names Bridge for the nightly plan rules and retention, and the directory for other events with no person", async () => {
     const fake = new FakeCloud()
       .on("GET /v1/organizations/org_1/people", { people: [] })
       .on("GET /v1/organizations/org_1/teams", { teams: [] })
       .on("GET /v1/organizations/org_1/audit", {
-        events: [{ ...event("aud_1", "decision.run", "owner", "own_org1"), actor_person_id: null, actor_device_id: null }, { ...event("aud_2", "directory.event"), actor_person_id: null }],
+        events: [
+          { ...event("aud_1", "decision.run", "owner", "own_org1"), actor_person_id: null, actor_device_id: null },
+          { ...event("aud_3", "telemetry.retention_run", "owner", "own_org1"), actor_person_id: null, actor_device_id: null },
+          { ...event("aud_2", "directory.event"), actor_person_id: null },
+        ],
         next_after: null,
       });
     const host = await render(<AuditScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
-    expect([...host.querySelectorAll("tbody tr")].map((row) => row.querySelectorAll("td")[1]?.textContent)).toEqual(["Bridge", "Directory"]);
+    expect([...host.querySelectorAll("tbody tr")].map((row) => row.querySelectorAll("td")[1]?.textContent)).toEqual(["Bridge", "Bridge", "Directory"]);
+    expect(host.querySelectorAll("tbody tr")[1]?.textContent).toContain("Removed agent data past retention");
   });
 
   it("shows only the latest filter's answer, and drops Load more until it arrives", async () => {

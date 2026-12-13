@@ -7,6 +7,7 @@ import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skel
 import type { AuditEvent, AuditFilters, PersonRow, Team } from "../api";
 import { AUDIT_ACTION_LABELS, AUDIT_ACTIONS, dayBound } from "../audit";
 import type { ScreenProps } from "../Console";
+import { saveFile } from "../download";
 import { Heading, Notice } from "../ui";
 
 const ANY = "";
@@ -32,22 +33,6 @@ export function filtersFor(chosen: Chosen): AuditFilters {
 }
 
 const when = (at: string) => `${at.slice(0, 10)} ${at.slice(11, 16)} UTC`;
-
-/** How long the file's URL outlives the click: WebKit starts the download later. */
-const RELEASE_AFTER_MS = 1_000;
-
-/** Save a file the browser already holds, then let it go once the download has started. */
-function saveFile(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.rel = "noopener";
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), RELEASE_AFTER_MS);
-}
 
 export function AuditScreen({ api, org }: ScreenProps) {
   const [chosen, setChosen] = useState<Chosen>({ actor: ANY, action: ANY, from: "", to: "" });
@@ -88,7 +73,7 @@ export function AuditScreen({ api, org }: ScreenProps) {
 
   const nameOf = (personId: string | null, action?: string) => {
     // No person: the nightly plan rules, or the identity provider's directory.
-    if (!personId) return action === "decision.run" ? "Bridge" : "Directory";
+    if (!personId) return action === "decision.run" || action === "telemetry.retention_run" ? "Bridge" : "Directory";
     const person = people.find((row) => row.person_id === personId);
     return person?.name || person?.email || personId;
   };

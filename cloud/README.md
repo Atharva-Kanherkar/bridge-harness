@@ -684,6 +684,11 @@ actor, through the store's audit outbox. Its logs are only
 An org owner can also export it, delete one person's, or erase it all; an
 org admin cannot, and gets 404 like anyone outside. Each is one audit row,
 and an export's is written before its first byte.
+In the console, Policy holds the self-delete toggle and, for org owners, a
+Data card with Export and "Erase all agent data" (type the organization's
+name). An org owner deletes a person's from their page with "Delete agent
+data"; My usage shows "Delete my agent data" to an org owner, and to anyone
+when `telemetry_self_delete` is on.
 
 Deleting a person removes their events, R2 bodies, search rows and every
 rollup and summary row of theirs, and sets each team total to what the others

@@ -23,6 +23,8 @@ export interface Policy {
   telemetry_member_visibility: "own" | "team_totals" | "org_totals";
   telemetry_content_readers: "org_admins" | "org_and_team_admins";
   telemetry_retention_days: number;
+  /** Whether a person may delete their own recorded agent work. */
+  telemetry_self_delete: boolean;
   /** Published artifacts (docs/artifacts.md): off stops new publishing and sharing. */
   artifacts: "on" | "off";
   artifact_audiences: ArtifactAudience[];
@@ -34,6 +36,34 @@ export interface Policy {
 export type ArtifactAudience = "people" | "team" | "organization" | "public_link";
 
 export type PolicyPatch = Partial<Omit<Policy, "version">>;
+
+/** What an export of recorded agent work covers (#1436). */
+export interface TelemetryExportQuery {
+  data: "events" | "rollups";
+  from: string;
+  to: string;
+  /** Events only: include each event's text. */
+  text?: boolean;
+}
+
+/** The export's path, as the API takes it. */
+export function telemetryExportPath(orgId: string, query: TelemetryExportQuery): string {
+  const params = new URLSearchParams({ data: query.data, from: query.from, to: query.to });
+  if (query.data === "events" && query.text) params.set("text", "true");
+  return `/v1/organizations/${encodeURIComponent(orgId)}/telemetry/export?${params.toString()}`;
+}
+
+/** What deleting a person's agent data removed, and the id their seats and decisions now carry. */
+export interface PersonDeletion {
+  deleted: { events: number; bodies: number; rollup_rows: number };
+  tombstone: string | null;
+}
+
+/** A person whose agent data was deleted: their seats and decisions keep this id in place of theirs. */
+export const isDeletedPerson = (personId: string | null | undefined) => typeof personId === "string" && personId.startsWith("deleted_");
+
+/** How the console names a deleted person. */
+export const DELETED_PERSON = "Deleted person";
 
 export interface Owner {
   id: string;
@@ -1379,6 +1409,26 @@ export class Api {
     const extra: Record<string, string> = { limit: "50" };
     if (after) extra.after = after;
     return this.request("GET", `/v1/organizations/${enc(orgId)}/audit${filterQuery(filters, extra)}`);
+  }
+
+  /** Recorded agent work as the file the API names: events as JSON lines, or the daily rollups as CSV. */
+  async exportTelemetry(orgId: string, query: TelemetryExportQuery): Promise<{ blob: Blob; filename: string }> {
+    const response = await this.#send("GET", telemetryExportPath(orgId, query));
+    const disposition = response.headers.get("content-disposition") ?? "";
+    const extension = query.data === "events" ? "jsonl" : "csv";
+    const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? `bridge-telemetry-${query.data}.${extension}`;
+    return { blob: await response.blob(), filename };
+  }
+
+  /** Delete one person's recorded agent work: an org owner's call, or the person's own when the policy allows. */
+  deletePersonTelemetry(orgId: string, personId: string): Promise<PersonDeletion> {
+    return this.request("DELETE", `/v1/organizations/${enc(orgId)}/telemetry/people/${enc(personId)}`);
+  }
+
+  /** Erase all of the organization's recorded agent work; `confirm` is its name, exactly. */
+  async eraseTelemetry(orgId: string, confirm: string): Promise<{ events: number; bodies: number }> {
+    return (await this.request<{ erased: { events: number; bodies: number } }>("POST", `/v1/organizations/${enc(orgId)}/telemetry:erase`, { confirm }))
+      .erased;
   }
 
   /** The whole log for these filters, as the file the API names. */

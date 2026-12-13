@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonUsage, SessionRow } from "../api";
 import { personUsage } from "../test/boards";
-import { apiFor, byText, choose, cleanup, click, FakeCloud, noReload, ORG, render } from "../test/harness";
+import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, render } from "../test/harness";
 import { PersonUsageScreen, toolGroups } from "./PersonUsageScreen";
 
 const BO = { id: "p_bo", name: "Bo", email: "bo@acme.test" };
@@ -222,5 +222,32 @@ describe("person page", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(host.querySelectorAll('[aria-label="Sessions"] tbody tr')).toHaveLength(1);
     expect(host.querySelector('[aria-label="Reading sessions"]')).toBeNull();
+  });
+
+  it("lets an org owner delete the person's agent data after confirming, then shows the empty page", async () => {
+    let deleted = false;
+    const fake = cloud()
+      .on("GET /v1/organizations/org_1/telemetry/people/p_bo", () => (deleted ? personUsage({ person: BO }) : bo()))
+      .on("DELETE /v1/organizations/org_1/telemetry/people/p_bo", () => {
+        deleted = true;
+        return { deleted: { events: 40, bodies: 5, rollup_rows: 9 }, tombstone: "deleted_00ff" };
+      });
+    const host = await render(<PersonUsageScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} personId="p_bo" />);
+    await click(byText("Delete agent data"));
+    expect(document.body.textContent).toContain("Delete Bo's agent data?");
+    expect(document.body.textContent).toContain("Their seats and plan decisions stay, shown as Deleted person.");
+    expect(fake.writes()).toHaveLength(0);
+    await click(inDialog("Delete agent data"));
+    expect(fake.writes().map((sent) => `${sent.method} ${sent.path}`)).toEqual(["DELETE /v1/organizations/org_1/telemetry/people/p_bo"]);
+    expect(host.textContent).toContain("Deleted 40 recorded events and every total built from them.");
+    expect(host.textContent).toContain("Nothing recorded for this person in this range.");
+  });
+
+  it("offers deletion to org owners only", async () => {
+    for (const role of ["org_admin", "member"] as const) {
+      const host = await render(<PersonUsageScreen api={apiFor(cloud())} org={{ ...ORG, role }} selfId="p_self" reload={noReload} personId="p_bo" />);
+      expect(host.textContent).not.toContain("Delete agent data");
+      await cleanup();
+    }
   });
 });
