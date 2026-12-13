@@ -431,7 +431,7 @@ fn without_a_client_id_bridge_is_simply_signed_out() {
     let _keychain = keychain_guard();
     let (_scratch, core) = core();
     let status = status_with(&core, None).unwrap();
-    assert_eq!(status, AccountStatus { state: AccountState::SignedOut, user: None, error: None, available: false });
+    assert_eq!(status, AccountStatus { state: AccountState::SignedOut, user: None, error: None, available: false, pages_origin: status.pages_origin.clone() });
     refresh(&core);
     assert_eq!(status_with(&core, None).unwrap().state, AccountState::SignedOut);
 }

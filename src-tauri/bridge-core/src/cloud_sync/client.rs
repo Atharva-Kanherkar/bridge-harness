@@ -478,6 +478,28 @@ impl Client {
         Ok(AssetDownload { mime, bytes })
     }
 
+    /// An anonymous GET on the pages host (`origin`, which the caller takes
+    /// from its configuration): a public link's bundle or image. No token or
+    /// device id goes with it. A redirect is a refusal, not followed.
+    pub fn pages_get(&self, origin: &str, path: &str) -> Result<AssetDownload, CallError> {
+        let response = self.http.get(format!("{origin}{path}")).send().map_err(|_| CallError::Unreachable)?;
+        match response.status().as_u16() {
+            200..=299 => {}
+            404 => return Err(CallError::NotFound),
+            status @ (429 | 500..=599) => return Err(CallError::Server(status)),
+            status => return Err(CallError::Rejected(status)),
+        }
+        let mime = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .map(|value| value.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let bytes = response.bytes().map_err(|_| CallError::Unreachable)?.to_vec();
+        Ok(AssetDownload { mime, bytes })
+    }
+
     /// PUT to a presigned R2 URL. No token: the signature is the credential.
     /// Only `https://*.r2.cloudflarestorage.com` is accepted, so a bad answer
     /// cannot send this Mac's bytes elsewhere.

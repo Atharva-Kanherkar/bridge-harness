@@ -549,6 +549,7 @@ fn status_with(core: &BridgeCore, config: Option<&Config>) -> Result<AccountStat
         user: (state == AccountState::SignedIn).then_some(user).flatten(),
         error: (state == AccountState::SignedOut).then_some(error).flatten(),
         available: available(config),
+        pages_origin: crate::cloud_sync::Config::resolve().and_then(|cloud| cloud.pages_origin()),
     })
 }
 

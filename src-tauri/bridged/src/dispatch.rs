@@ -1071,6 +1071,14 @@ pub fn dispatch(
             let p: wire::DuplicateArtifactParams = decode(method, params)?;
             reply_artifact(api::duplicate_artifact(core, &p))
         }
+        MethodName::ReadArtifact => {
+            let p: wire::ReadArtifactParams = decode(method, params)?;
+            reply_artifact(api::read_artifact(core, &p))
+        }
+        MethodName::ReadArtifactImage => {
+            let p: wire::ReadArtifactImageParams = decode(method, params)?;
+            reply_artifact(api::read_artifact_image(core, &p))
+        }
         MethodName::StructureNote => {
             let p: wire::StructureNoteParams = decode(method, params)?;
             reply(api::structure_note(core, &p))
