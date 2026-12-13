@@ -449,8 +449,10 @@ pub fn org_admin_of(db: &Connection, person_id: &str) -> Result<BTreeMap<String,
     let mut admin = BTreeMap::new();
     for owner in crate::cloud_sync::store::list_owners(db, person_id)? {
         match (owner.kind.as_str(), owner.role.as_str()) {
+            // An organization's owner id is not its organization id.
             ("org", "org_owner" | "org_admin") => {
-                admin.insert(owner.owner_id, OrgAdmin::Org);
+                let Some(org_id) = owner.org_id else { continue };
+                admin.insert(org_id, OrgAdmin::Org);
             }
             ("team", "team_admin") => {
                 let Some(org_id) = owner.org_id else { continue };
@@ -3121,16 +3123,17 @@ mod tests {
         };
         let tx = db.unchecked_transaction().unwrap();
         crate::cloud_sync::store::replace_owners(&tx, "ana", &[
-            row("org_a", "org", Some("org_a"), "org_admin"),
-            row("org_b", "org", Some("org_b"), "member"),
+            row("own_org_a", "org", Some("org_a"), "org_admin"),
+            row("own_org_b", "org", Some("org_b"), "member"),
             row("team_1", "team", Some("org_b"), "team_admin"),
             row("team_2", "team", Some("org_b"), "member"),
-            row("org_c", "org", Some("org_c"), "member"),
+            row("own_org_c", "org", Some("org_c"), "member"),
             row("team_3", "team", Some("org_a"), "team_admin"),
         ], Utc::now()).unwrap();
         tx.commit().unwrap();
         let admin = org_admin_of(&db, "ana").unwrap();
         assert_eq!(admin.get("org_a"), Some(&OrgAdmin::Org), "an org admin who is also a team admin administers the org");
+        assert_eq!(admin.get("own_org_a"), None, "keyed by organization id, not owner id");
         assert_eq!(admin.get("org_b"), Some(&OrgAdmin::Teams(BTreeSet::from(["team_1".to_owned()]))));
         assert_eq!(admin.get("org_c"), None, "a member administers nothing");
         assert!(org_admin_of(&db, "bea").unwrap().is_empty());

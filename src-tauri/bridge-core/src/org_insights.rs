@@ -592,7 +592,8 @@ pub(crate) fn digest_orgs(core: &Arc<BridgeCore>) -> Vec<crate::workflow_templat
     let mut orgs: Vec<crate::workflow_templates::DigestOrg> = owners
         .into_iter()
         .filter(|owner| owner.kind == "org" && crate::workflow_templates::offers_digest(&owner.role))
-        .map(|owner| crate::workflow_templates::DigestOrg { org_id: owner.owner_id, name: owner.name, role: owner.role, timezone: None })
+        // An organization's owner id is not its organization id.
+        .filter_map(|owner| Some(crate::workflow_templates::DigestOrg { org_id: owner.org_id?, name: owner.name, role: owner.role, timezone: None }))
         .collect();
     if orgs.is_empty() {
         return orgs;
