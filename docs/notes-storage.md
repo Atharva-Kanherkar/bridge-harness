@@ -104,6 +104,15 @@ What crosses to Cloud is still only shared rows, with two more rules: an
 `actor` loses its local session id (`agent:claude:s1` becomes `agent:claude`),
 and a page is never uploaded with `scrubbed_v6 = 0` if its log predates v6.
 
+## Schema v8: who governs a shared copy
+
+Shipped with editing shared pages (A5). One additive column:
+**`page_sync.org_id`** `TEXT`, the organization that governs a copy in the
+`shared` space, recorded when the copy is made. When access ends, a copy with
+an `org_id` is wiped and one without is locked, and a later `404` carries no
+artifact to ask, so the answer has to be on disk already. No copies existed
+before v8, so older rows (pages in owner spaces) keep `NULL`.
+
 ## Reads
 
 `notes/query_database` answers from SQL for the filter, sort, group and page,

@@ -6,16 +6,17 @@ every slice of epic #1455 builds against. Slice A0 (#1456) wrote it, together
 with the wire types, the D1 migration, the Durable Object schemas and the test
 contract in [`testing/feat-artifacts.md`](../testing/feat-artifacts.md).
 
-Status: **sync, publish, versions, sharing, the web viewer and reading shared
-pages in Notes shipped** (A1 #1457, A2 #1458, A3 #1459, A4 #1460, the read
-side of A5 #1461). Pages and their images sync through Bridge Cloud, and a page
+Status: **sync, publish, versions, sharing, the web viewer, and reading and
+editing shared pages in Notes shipped** (A1 #1457, A2 #1458, A3 #1459, A4
+#1460, A5 #1461). Pages and their images sync through Bridge Cloud, and a page
 can be published, named, restored, unpublished and shared from its page
 header: with people by email, teams, the whole organization, or a public link,
 within what the organization's policy allows. Invites and public links resolve
 in the web viewer (A4). In Notes, the **Shared** section lists pages shared
 with me and pages I published; a shared link opens the page itself when this
 Mac has it and a read-only reader otherwise, with **Duplicate to my space**.
-The remaining slices still answer `artifact_not_available` (code 3100).
+An editor opens an editable copy instead, kept in step with the owner's page
+(below). The remaining slices still answer `artifact_not_available` (code 3100).
 
 ## The shape in one picture
 
@@ -382,9 +383,9 @@ Every timestamp is UTC ISO-8601 with milliseconds (`toISOString()`), like
 | Mint or revoke a scoped `page_tok` | No | No | No | Yes, if policy allows | Yes | Revoke only |
 | Grants, invites, public link, `share_latest`, delete | No | No | No | No | Yes | Unpublish, takedown, delete, disable link |
 
-## The wire contract (protocol 1.97, sharing additions in 1.100, reading in 1.102)
+## The wire contract (protocol 1.97, sharing additions in 1.100, reading in 1.102, editing in 1.103)
 
-All seventeen methods live in the `artifacts` domain. Until their slice lands,
+All twenty-one methods live in the `artifacts` domain. Until their slice lands,
 each one answers `artifact_not_available`. Since A2, `list_artifacts` answers
 the `page` filter (the page's own artifact, or an empty list); since A5 it
 answers `mine` and `shared_with_me` too, with one Cloud request and no page
@@ -409,6 +410,10 @@ room.
 | `artifacts/duplicate_artifact` | `artifactId` | `DuplicateArtifactResult` | A5 |
 | `artifacts/read_artifact` | `artifactId` | `ArtifactReading` | A5 (1.102) |
 | `artifacts/read_artifact_image` | `artifactId`, `sha256` | `ArtifactImage` | A5 (1.102) |
+| `artifacts/sync_shared_page` | `artifactId` | `SharedPage` | A5 (1.103) |
+| `artifacts/pin_shared_page` | `pageId`, `pinned` | `SharedPage` | A5 (1.103) |
+| `artifacts/remove_shared_page` | `pageId` | `RemoveSharedPageResult` | A5 (1.103) |
+| `artifacts/copy_shared_page` | `pageId` | `CopySharedPageResult` | A5 (1.103) |
 
 Event `artifacts/changed` carries `{ artifactId, pageId, reason }`.
 
@@ -434,6 +439,36 @@ the browser. The **Shared** section follows each list's `next_cursor` for up to
 four pages per refresh, since `mine` counts unpublished artifacts and a page
 can come back short. The reader's "Access removed" state offers the page's
 `/a/` address in the browser, where a colleague can ask the owner for access.
+
+Protocol 1.103 adds editing a page shared with me. An `editor` or `owner`
+opening a page that is in none of this install's own spaces gets a copy of it
+in a local `shared` space (one per install, no owner, never listed, searched
+or pushed as an owner target). `sync_shared_page` makes or reuses that copy,
+records `page_sync(page_id, owner_id, artifact_id, org_id)`, pushes this
+install's unsent rows under the owner, then pulls that one room: two room
+requests at most. A page in one of my own spaces answers that page with
+`mirrored: false` and syncs nothing; a `viewer` or `commenter` is refused,
+since the reader is theirs. It answers `SharedPage { artifactId, pageId, role,
+mirrored, orgOwned, pinned, state, lastSyncedAt }`, `state` being `live`,
+`offline` (no answer from Cloud, with a copy on disk) or `revoked`. Notes calls
+it on open and every 15 s while the copy is open and Bridge has focus.
+
+A sync pass pushes every copy with unsent rows and pulls pinned copies not
+pulled in the last 5 minutes; it never pulls an unpinned copy. **Pin offline**
+(`pin_shared_page`) allows 25 pins. Once the page shows up in an owner space's
+feed (the person joined that team), the copy's unsent rows are pushed and the
+copy goes; the page arrives in the owner space with no second copy.
+
+Access ends on a `404` or `403` for the artifact or its room, or on a role
+below `editor`. A copy of an organization's page (`org_id` set) is then wiped:
+its rows in every page table, its images no other copy names, and its `.md`
+file. A copy of a person's page is locked instead (`access_revoked_at`): it
+stops syncing, refuses edits, and opens read only with **Save a personal
+copy** (`copy_shared_page`, a new personal page with the copy's text, unsent
+edits and images, first line `> Copied from <title>`) and **Remove from
+Shared** (`remove_shared_page`). Both send `artifacts/changed` with
+`access_revoked`. A `bridge://a/` link clicked inside a browser tab stays out
+of the tab; the shell hands it to Notes (`bridge-open-artifact`).
 
 Protocol 1.100 adds, all optional so a 1.99 reader still parses an `Artifact`:
 `ArtifactEmailInvite.inviteUrl` (present only in the answer of the share that
@@ -483,10 +518,10 @@ JSON-RPC error's `data` (`ArtifactErrorDetail`, tagged by `kind`):
 `artifact.delete`, `artifact.expire`, `artifact.token_mint`,
 `artifact.token_revoke`, `artifact.report`, `artifact.access_request`, `artifact.access_deny`.
 
-## Local `notes.db` v7
+## Local `notes.db` v7 and v8
 
 Specified in [`notes-storage.md`](notes-storage.md#schema-v7-shared-pages);
-the migration shipped in A1.
+the v7 migration shipped in A1, and v8 (`page_sync.org_id`) in A5.
 
 ## Cloud routes added by A1 and A2
 
