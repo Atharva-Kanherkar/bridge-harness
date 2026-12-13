@@ -264,6 +264,27 @@ describe("the store's schema", () => {
   });
 });
 
+const contextInput = (scope: string) => ({ scope, period: { from: "2026-12-07", to: "2026-12-13" }, digest: "Scope: the organization.", labels: {}, created_by: "user_a" });
+
+describe("org insight contexts (#1437)", () => {
+  it("are swept once expired, when the next context is saved", async () => {
+    const orgId = newOrg();
+    const store = storeOf(orgId);
+    const at = Date.parse("2026-12-14T09:00:00Z");
+    const day = 24 * 60 * 60 * 1000;
+    const first = (await store.saveInsightContext(orgId, contextInput("org"), at, day)) as { context_id: string };
+    const second = (await store.saveInsightContext(orgId, contextInput("team:team_a"), at + day / 2, day)) as { context_id: string };
+    const kept = () =>
+      runInDurableObject(store, (_instance: OrgTelemetry, state) =>
+        state.storage.sql.exec<{ context_id: string }>("SELECT context_id FROM insight_contexts ORDER BY created_at").toArray().map((row) => row.context_id),
+      );
+    expect(await kept()).toEqual([first.context_id, second.context_id]);
+    // A day after the first: it has expired, the second has not.
+    const third = (await store.saveInsightContext(orgId, contextInput("org"), at + day, day)) as { context_id: string };
+    expect(await kept()).toEqual([second.context_id, third.context_id]);
+  });
+});
+
 const reading = (n: number, at: string, used: number): TelemetryEvent => ({
   event_id: eventId(n),
   kind: "quota.reading",
