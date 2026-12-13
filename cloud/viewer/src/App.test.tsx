@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Boot } from "./boot";
+import shellHtml from "../index.html?raw";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -229,8 +228,7 @@ describe("reading a page", () => {
   });
 
   it("draws the page's shape in the shell before the script runs, with no loading copy", () => {
-    const html = readFileSync(fileURLToPath(new URL("../index.html", import.meta.url).href), "utf8");
-    const shell = /<div id="root">([\s\S]*)<\/div>\s*<\/body>/.exec(html)?.[1] ?? "";
+    const shell = /<div id="root">([\s\S]*)<\/div>\s*<\/body>/.exec(shellHtml)?.[1] ?? "";
     expect(shell).toContain('role="status"');
     expect(shell).toContain('aria-label="Opening the page"');
     expect(shell.match(/skeleton-shimmer/g)?.length ?? 0).toBeGreaterThanOrEqual(5);
