@@ -29,8 +29,10 @@ describe("the api boundary consumes the generated contract", () => {
     // hand-typed wire shape.
     const targets = [...source.matchAll(/\blisten(?:<[^>]*>)?\(([^,]+),/g)].map(match => match[1].trim());
     // Shell-owned usage presentation carries a generated snapshot; navigation
-    // belongs to the native host, like the main menu channel.
-    expect(targets).toEqual(["notification", "name", '"bridge-menu-bar-connection"', '"bridge-menu-bar-settings"', '"bridge-meter-tray"', "MENU_COMMAND_EVENT", "LAUNCH_EVENT", "AGENT_EVENT_BATCH"]);
+    // belongs to the native host, like the main menu channel, and so does a
+    // shared page link the browser pane hands back
+    // (`src-tauri/src/embedded_browser.rs`).
+    expect(targets).toEqual(["notification", "name", '"bridge-menu-bar-connection"', '"bridge-menu-bar-settings"', '"bridge-meter-tray"', '"bridge-open-artifact"', "MENU_COMMAND_EVENT", "LAUNCH_EVENT", "AGENT_EVENT_BATCH"]);
   });
 
   it("relays only the shell's presentation hints through shellListen()", () => {

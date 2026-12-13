@@ -1510,6 +1510,16 @@ function AppContent() {
     return () => setInternalLinkRouter(undefined);
   }, [routeInternalLink]);
 
+  // A `bridge://a/` link clicked inside a browser tab: the shell keeps the
+  // tab where it was and hands the link here, to open in Notes.
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    void bridgeApi.onBrowserArtifactLink(url => { if (parseArtifactLink(url)) routeInternalLink(url); })
+      .then(stop => { if (alive) unlisten = stop; else stop(); });
+    return () => { alive = false; unlisten?.(); };
+  }, [routeInternalLink]);
+
   // Which web links are shared Bridge pages depends on this build's pages
   // host, which the account status names. Notes reads them only for someone
   // signed in, so signed out they stay web links: a public link still opens

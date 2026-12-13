@@ -1,9 +1,10 @@
 // Shared pages in Notes (docs/artifacts.md A5): the sidebar's Shared section,
 // the role chip, and the read-only reader for a page this Mac does not have.
-// Everything here comes from Bridge Cloud on demand; nothing is stored, and a
-// page someone else shared is never joined as a room here.
+// The reader comes from Bridge Cloud on demand and stores nothing. An editor's
+// page is a copy on this Mac instead (A5b): the bar above it says so, and a
+// copy whose access ended is shown locked, to save or remove.
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, Copy, ExternalLink, FileText, Lock, RotateCw } from "lucide-react";
+import { ChevronRight, CloudOff, Copy, ExternalLink, FileText, Lock, Pin, RotateCw, Trash2 } from "lucide-react";
 import { clsx } from "clsx";
 import { bridgeApi } from "../../api";
 import { splitBundlePieces, type BundlePiece } from "../../artifactBundle";
@@ -12,7 +13,7 @@ import { errorMessage, friendlyError } from "../../errors";
 import { relativeTime } from "../../connectorSurface";
 import { openInSystemBrowser } from "../../externalLinks";
 import { useLatest } from "../../useLatest";
-import type { Artifact, ArtifactReading } from "../../types";
+import type { Artifact, ArtifactReading, NotePage, SharedPage } from "../../types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
@@ -45,6 +46,20 @@ async function listEvery(filter: "mine" | "shared_with_me"): Promise<Artifact[]>
     if (!cursor) break;
   }
   return rows;
+}
+
+/** How often an open copy of a shared page syncs while the window is focused (A5b). */
+export const SHARED_SYNC_MS = 15_000;
+
+/** The core's words when access ended and the copy on this Mac went (`mirror::WIPED`). */
+export const isCopyWiped = (detail: string) => /its copy on this Mac was removed/i.test(detail);
+
+/** "just now", "5m ago", "Oct 3". */
+function sinceLabel(iso: string | null | undefined): string {
+  if (!iso) return "never";
+  const age = relativeTime(iso);
+  if (!age || age === "now") return "just now";
+  return /^\d+[mhd]$/.test(age) ? `${age} ago` : age;
 }
 
 /** The core's words for a page that is gone or no longer shared with me
@@ -419,4 +434,98 @@ function ReaderNotice({ title, detail, onRetry, onOpenInBrowser, onBack }: { tit
       </div>
     </div>
   </div>;
+}
+
+/**
+ * Above a shared page's copy (A5b): whose page it is, my role, whether it is
+ * offline, and **Pin offline** to keep it in step in the background.
+ */
+export function SharedCopyBar({ shared, ownerKind, pinning = false, notice, onPin }: {
+  shared: SharedPage;
+  ownerKind?: Artifact["ownerKind"];
+  pinning?: boolean;
+  notice?: string | null;
+  onPin: (pinned: boolean) => void;
+}) {
+  return <div role="region" aria-label="Shared page" className="mx-auto flex w-full max-w-[44rem] flex-wrap items-center gap-1.5 px-4 pt-3 text-meta text-muted-foreground @min-[540px]/main:px-6 @min-[760px]/main:px-8">
+    <Badge variant="muted" size="sm" className="shrink-0">Shared</Badge>
+    <RoleChip role={shared.role} />
+    {ownerKind && <span>{OWNER_LABEL[ownerKind]}</span>}
+    {shared.state === "offline" && <span role="status" className="inline-flex items-center gap-1 text-foreground">
+      <CloudOff size={12} aria-hidden="true" />Offline, last synced {sinceLabel(shared.lastSyncedAt)}
+    </span>}
+    <span className="flex-1" />
+    <Pill aria-pressed={shared.pinned} disabled={pinning} onClick={() => onPin(!shared.pinned)}>
+      <Pin aria-hidden="true" />{shared.pinned ? "Pinned offline" : "Pin offline"}
+    </Pill>
+    {notice && <p role="alert" className="m-0 basis-full text-meta text-destructive">{notice}</p>}
+  </div>;
+}
+
+/**
+ * A shared page's copy whose owner ended my access (A5b): read only, with its
+ * edits kept so they can be saved as a personal page, or removed.
+ */
+export function SharedCopyLocked({ page, ownerKind, busy, onCopy, onRemove, onBack }: {
+  page: NotePage;
+  ownerKind?: Artifact["ownerKind"];
+  busy: "copy" | "remove" | null;
+  onCopy: () => void;
+  onRemove: () => void;
+  onBack: () => void;
+}) {
+  const parts = useMemo(() => readingParts(page.markdown), [page.markdown]);
+  // Images on a copy live on this Mac, under the names its Markdown uses.
+  const paths = useMemo(() => {
+    const found = new Map<string, string>();
+    for (const match of page.markdown.matchAll(/assets\/([0-9a-f]{16})\.(png|jpg|gif|webp|svg)/g)) found.set(match[1] ?? "", match[0]);
+    return found;
+  }, [page.markdown]);
+  return <article aria-label={page.note.title || "Shared page"} className="mx-auto w-full max-w-[44rem] flex-1 px-4 pb-24 pt-6 @min-[540px]/main:px-6 @min-[760px]/main:px-8 @min-[760px]/main:pt-10">
+    <header>
+      <div className="flex flex-wrap items-center gap-1.5 text-meta text-muted-foreground">
+        <Lock size={12} aria-hidden="true" />
+        <span>Read only</span>
+        {ownerKind && <><span aria-hidden="true">·</span><span>{OWNER_LABEL[ownerKind]}</span></>}
+      </div>
+      <h1 className="m-0 mt-2 text-2xl font-semibold tracking-tight text-foreground">{page.note.title?.trim() || "Untitled"}</h1>
+      <div role="alert" className="mt-4 rounded-card border border-border bg-muted px-4 py-3">
+        <p className="m-0 text-ui font-medium text-foreground">Your access to this page ended.</p>
+        <p className="m-0 mt-1 text-meta text-muted-foreground">Save a personal copy to keep it, edits made here included, or remove it from this Mac.</p>
+        <div className="mt-3 flex flex-wrap items-center gap-1">
+          <PrimaryButton busy={busy === "copy"} disabled={busy !== null} onClick={onCopy}><Copy aria-hidden="true" />Save a personal copy</PrimaryButton>
+          <Pill disabled={busy !== null} onClick={onRemove}><Trash2 aria-hidden="true" />Remove from Shared</Pill>
+          <Pill disabled={busy !== null} onClick={onBack}>Back to Notes</Pill>
+        </div>
+      </div>
+    </header>
+    <div className="note-md mt-6">
+      {parts.map((piece, index) => {
+        const key = `${piece.kind}-${index}`;
+        if (piece.kind === "markdown") return <Markdown key={key} text={piece.text} />;
+        if (piece.kind === "drawing") return <SharedDrawing key={key} body={piece.body} />;
+        if (piece.kind === "image") return <LocalImage key={key} path={paths.get(piece.shortHash)} alt={piece.alt} />;
+        if (piece.kind === "toggle") return <Markdown key={key} text={`**${piece.summary || "Toggle"}**`} />;
+        if (piece.kind === "database") return <Markdown key={key} text={`**${piece.title || "Database"}**`} />;
+        return null;
+      })}
+    </div>
+  </article>;
+}
+
+function LocalImage({ path, alt }: { path?: string; alt: string }) {
+  const [source, setSource] = useState<string | null>(null);
+  const [failed, setFailed] = useState(!path);
+  useEffect(() => {
+    if (!path) return;
+    let live = true;
+    bridgeApi.readNoteAsset(path).then(
+      asset => { if (live) setSource(`data:${asset.mime};base64,${asset.data}`); },
+      () => { if (live) setFailed(true); },
+    );
+    return () => { live = false; };
+  }, [path]);
+  if (failed) return <p className="my-3 text-meta text-muted-foreground">[Image unavailable{alt ? `: ${alt}` : ""}]</p>;
+  if (!source) return <Skeleton className="my-3 h-32 w-full" />;
+  return <img src={source} alt={alt} className="my-3 max-w-full rounded-card" />;
 }
