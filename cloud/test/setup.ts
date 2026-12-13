@@ -30,6 +30,8 @@ const STORE_JOB_CODES: Record<string, string[]> = {
   org_store: ["audit_failed"],
   retention: ["policy_unavailable", "bodies_failed", "run_failed"],
   erase: ["bodies_failed"],
+  person_delete: ["bodies_failed", "run_failed"],
+  telemetry_wake: ["wake_failed"],
 };
 
 afterAll(() => {

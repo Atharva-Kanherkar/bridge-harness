@@ -1,12 +1,14 @@
 // Retention (#1436) in the org store, driven with a fake clock: events past
 // the organization's window go with their R2 bodies and search rows, in
 // batches; rollups and session summaries stay; each finished run is audited
-// once.
+// once; nothing goes until the switch is on; a deleted organization's run
+// erases it; the hourly cron wakes each store once a day.
 
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { contentObjectKey, INLINE_TEXT_BYTES, type IngestSource, type OrgTelemetry, type TelemetryEvent } from "../src/org-telemetry";
+import { wakeHourOf, wakeTelemetryStores } from "../src/telemetry-cron";
 import { nextRetentionAt, RETENTION } from "../src/telemetry-lifecycle";
 
 const DAY_MS = 86_400_000;
@@ -222,7 +224,7 @@ describe("the daily run", () => {
     await flushAudits(orgId);
     // The same run's row queued again, as a retried alarm would: still one.
     await runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => {
-      state.storage.kv.put(`nightly_audit:retention_${due}`, {
+      state.storage.kv.put(`store_audit:retention_${due}`, {
         id: `aud_retention_${orgId}_${due}`,
         org_id: orgId,
         action: "telemetry.retention_run",
@@ -278,5 +280,98 @@ describe("the daily run", () => {
       return state.storage.kv.get<number>("retention_next_at");
     });
     expect(due).toBe(nextRetentionAt(Date.now()));
+  });
+
+  it("deletes nothing until TELEMETRY_RETENTION is on, and waits a day", async () => {
+    const orgId = await organization(30);
+    await ingest(orgId, [turn(Date.now())]);
+    const due = await dueOf(orgId);
+    await ingest(orgId, [turn(due - 90 * DAY_MS)]);
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry) => {
+      Reflect.set(instance, "env", { ...env, TELEMETRY_RETENTION: undefined });
+    });
+    expect(await storeOf(orgId).runRetention(orgId, due)).toEqual({ events: 0, bodies: 0, done: true });
+    expect(await rows(orgId, "SELECT COUNT(*) AS n FROM events")).toEqual([{ n: 2 }]);
+    expect(await kvOf(orgId, "retention_next_at")).toBe(due + DAY_MS);
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry) => {
+      Reflect.set(instance, "env", env);
+    });
+    expect(await storeOf(orgId).runRetention(orgId, due + DAY_MS)).toEqual({ events: 1, bodies: 0, done: true });
+  });
+
+  it("erases a deleted organization's telemetry at its run, with an audit row", async () => {
+    const orgId = await organization(30);
+    const long = prompt(Date.now(), "y".repeat(INLINE_TEXT_BYTES + 10));
+    await ingest(orgId, [turn(Date.now()), long]);
+    const due = await dueOf(orgId);
+    await env.DB.prepare("UPDATE organizations SET deleted_at = ?1 WHERE id = ?2").bind(new Date().toISOString(), orgId).run();
+    expect(await storeOf(orgId).runRetention(orgId, due)).toEqual({ events: 2, bodies: 1, done: true });
+    expect(await rows(orgId, "SELECT COUNT(*) AS n FROM rollup_daily")).toEqual([{ n: 0 }]);
+    expect(await objectExists(contentObjectKey(orgId, long))).toBe(false);
+    expect(await kvOf(orgId, "content_key")).toBeNull();
+    expect(await kvOf(orgId, "retention_next_at")).toBeNull();
+    const { results } = await env.DB.prepare("SELECT actor_person_id, detail FROM audit_events WHERE org_id = ?1 AND action = 'telemetry.erased'")
+      .bind(orgId)
+      .all<{ actor_person_id: string | null; detail: string }>();
+    expect(results.map((row) => ({ ...row, detail: JSON.parse(row.detail) as unknown }))).toEqual([
+      { actor_person_id: null, detail: { events: 2, organization_deleted: true } },
+    ]);
+  });
+
+  it("runs between ingests: a run and an ingest that overlap leave nothing past the window", async () => {
+    const orgId = await organization(30);
+    await ingest(orgId, [turn(Date.now())]);
+    const due = await dueOf(orgId);
+    await ingest(orgId, Array.from({ length: 50 }, (_, n) => turn(due - 40 * DAY_MS + n * 1000)));
+    const late = Array.from({ length: 20 }, (_, n) => turn(due - 35 * DAY_MS + n * 1000));
+    const [run] = await Promise.all([storeOf(orgId).runRetention(orgId, due), storeOf(orgId).ingest(source(orgId), late)]);
+    expect(run).toMatchObject({ done: true });
+    const left = await rows(orgId, "SELECT COUNT(*) AS n FROM events WHERE at < ?", new Date(due - 30 * DAY_MS).toISOString());
+    // The ingest ran wholly before the run or wholly after it.
+    expect([0, 20]).toContain(left[0]?.n);
+  });
+});
+
+describe("the hourly cron", () => {
+  it("wakes a store from before into setting its run, and writes nothing to a store never used", async () => {
+    const orgId = await organization(30);
+    await ingest(orgId, [turn(Date.now())]);
+    await runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => {
+      state.storage.kv.delete("retention_next_at");
+    });
+    const now = Date.now();
+    expect(await storeOf(orgId).wake(orgId, now)).toBeUndefined();
+    expect(await kvOf(orgId, "retention_next_at")).toBe(nextRetentionAt(now));
+    const unused = newOrgId();
+    await storeOf(unused).wake(unused, now);
+    // Only the store's own start-up markers: no organization claimed, no job, no alarm.
+    const untouched = await runInDurableObject(storeOf(unused), async (_instance: OrgTelemetry, state) => ({
+      claimed: state.storage.kv.get("org_id") ?? null,
+      retention: state.storage.kv.get("retention_next_at") ?? null,
+      alarm: await state.storage.getAlarm(),
+    }));
+    expect(untouched).toEqual({ claimed: null, retention: null, alarm: null });
+  });
+
+  it("wakes each organization in the one UTC hour its id hashes to", async () => {
+    const ids = Array.from({ length: 200 }, (_, n) => `org_${n.toString(16).padStart(32, "0")}`);
+    const hours = ids.map(wakeHourOf);
+    expect(hours.every((hour) => Number.isInteger(hour) && hour >= 0 && hour < 24)).toBe(true);
+    expect(new Set(hours).size).toBe(24);
+    expect(ids.map(wakeHourOf)).toEqual(hours);
+
+    const orgId = await organization(30);
+    await ingest(orgId, [turn(Date.now())]);
+    await runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) => {
+      state.storage.kv.delete("retention_next_at");
+    });
+    const hour = wakeHourOf(orgId);
+    const day = Date.UTC(2026, 11, 13);
+    await wakeTelemetryStores(env, day + ((hour + 1) % 24) * 3_600_000);
+    expect(await kvOf(orgId, "retention_next_at")).toBeNull();
+    const woken = await wakeTelemetryStores(env, day + hour * 3_600_000);
+    expect(woken.failed).toBe(0);
+    expect(woken.woken).toBeGreaterThan(0);
+    expect(await kvOf(orgId, "retention_next_at")).toBe(nextRetentionAt(day + hour * 3_600_000));
   });
 });

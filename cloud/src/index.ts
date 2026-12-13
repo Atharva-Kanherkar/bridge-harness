@@ -5,6 +5,7 @@ import type { Env } from "./env";
 import { errorResponse, HttpError, notFound, unauthorized } from "./http";
 import { logRequest } from "./log";
 import { ROUTES, type Context, type PublicRoute, type Route } from "./routes";
+import { wakeTelemetryStores } from "./telemetry-cron";
 import { parseDeviceHeader } from "./validate";
 import { workosApiBase } from "./workos-base";
 
@@ -123,5 +124,10 @@ export default {
       ms: Date.now() - started,
     });
     return response;
+  },
+
+  /** The hourly cron: wake this hour's organizations' telemetry stores (#1436). */
+  async scheduled(controller, env, ctx): Promise<void> {
+    ctx.waitUntil(wakeTelemetryStores(env, controller.scheduledTime));
   },
 } satisfies ExportedHandler<Env>;

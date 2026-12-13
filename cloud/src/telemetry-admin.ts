@@ -1,13 +1,15 @@
 // What an organization does with its recorded agent work beyond reading it
 // (#1436): export it, delete one person's, or erase it all. Org owners only,
-// except that a person may delete their own when the policy allows. Each is
-// one audit row.
+// except that a person may delete their own content when the policy allows.
+// Each is one audit row: an export's written here before its first byte, a
+// deletion's and an erase's by the store in the same step as the deletion.
 
-import type { AuditAction } from "./audit";
+import { csvCell } from "./audit";
 import { auditStatement, getOrgAccess, type OrgAccess } from "./directory";
 import { badRequest, HttpError, json, notFound } from "./http";
 import {
   EVENT_KINDS,
+  EXPORT_LIMITS,
   ROLLUP_EXPORT_COLUMNS,
   type EventCursor,
   type OrgTelemetry,
@@ -15,13 +17,13 @@ import {
 } from "./org-telemetry";
 import { publicPolicy } from "./policy";
 import type { Context } from "./routes";
-import { parseRange } from "./telemetry-read";
+import { parseRange, textKindsAt } from "./telemetry-read";
 import { ORG_ID, readJson, strictObject, strictQuery } from "./validate";
 
-/** Rows the Worker asks the store for at a time while it streams an export. */
-export const EXPORT_PAGE = 500;
 /** The longest range one export covers, in days. */
 export const EXPORT_MAX_DAYS = 400;
+/** The largest body an erase reads: its confirmation, the organization's name. */
+const ERASE_BODY_BYTES = 4096;
 const PERSON_ID = /^[A-Za-z0-9_.:|-]{1,255}$/;
 
 type Answer<K extends keyof OrgTelemetry> = OrgTelemetry[K] extends (...args: never[]) => Promise<infer R> ? Exclude<R, OtherOrganization> : never;
@@ -52,22 +54,8 @@ async function ownerAccess(ctx: Context): Promise<OrgAccess> {
   return access;
 }
 
-function audit(ctx: Context, access: OrgAccess, action: AuditAction, detail: Record<string, unknown>) {
-  return auditStatement(
-    ctx.env.DB,
-    { action, targetId: access.orgOwnerId, detail },
-    { personId: ctx.caller.personId, deviceId: ctx.deviceId },
-    new Date(ctx.now).toISOString(),
-    "1 = 1",
-  ).run();
-}
-
-/** A CSV field: quoted when it holds a comma, a quote or a line break. */
-function csvField(value: string | number | null): string {
-  if (value === null) return "";
-  const text = String(value);
-  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-}
+/** A rollup cell: numbers as they are, text as an audit export writes it, so opening the file in a spreadsheet runs nothing. */
+const rollupCell = (value: string | number | null) => (typeof value === "number" ? String(value) : csvCell(value));
 
 /**
  * `GET /v1/organizations/{org_id}/telemetry/export?data=events|rollups`: the
@@ -90,15 +78,24 @@ export async function telemetryExportHandler(ctx: Context): Promise<Response> {
   let kinds: string[] | null = null;
   if (kindsRaw !== undefined) {
     kinds = [...new Set(kindsRaw.split(","))];
-    const unknown = kinds.find((kind) => !(EVENT_KINDS as readonly string[]).includes(kind));
-    if (unknown !== undefined) throw badRequest(`query.kinds: ${unknown} is not an event kind`);
+    if (kinds.some((kind) => !(EVENT_KINDS as readonly string[]).includes(kind))) throw badRequest("query.kinds: event kinds, comma-separated");
   }
   if (textRaw !== undefined && textRaw !== "true" && textRaw !== "false") throw badRequest("query.text: true or false");
-  const text = textRaw === "true";
+  // Text only of the kinds the organization's level shows today, whatever was recorded under an earlier one.
+  const textKinds = textRaw === "true" ? textKindsAt(publicPolicy(access.org.policy).telemetry_level) : [];
   const orgId = access.org.id;
-  await audit(ctx, access, "telemetry.exported", { data, ...range, kinds, text });
-
   const store = storeOf(ctx, orgId);
+  const count = await answered<"exportCount">(store.exportCount(orgId, { ...range, kinds, of: data }));
+  const limit = data === "rollups" ? EXPORT_LIMITS.maxRollups : textKinds.length > 0 ? EXPORT_LIMITS.maxEventsWithText : EXPORT_LIMITS.maxEvents;
+  if (count > limit) throw badRequest(`query.from: this range holds more than ${limit} ${data === "rollups" ? "rows" : "events"}; export a shorter one`);
+  await auditStatement(
+    ctx.env.DB,
+    { action: "telemetry.exported", targetId: access.orgOwnerId, detail: { data, ...range, kinds, text: textKinds.length > 0 } },
+    { personId: ctx.caller.personId, deviceId: ctx.deviceId },
+    new Date(ctx.now).toISOString(),
+    "1 = 1",
+  ).run();
+
   const encoder = new TextEncoder();
   let body: ReadableStream<Uint8Array>;
   if (data === "events") {
@@ -110,7 +107,7 @@ export async function telemetryExportHandler(ctx: Context): Promise<Response> {
           controller.close();
           return;
         }
-        const page = await answered<"exportEvents">(store.exportEvents(orgId, { ...range, kinds, text }, after, EXPORT_PAGE));
+        const page = await answered<"exportEvents">(store.exportEvents(orgId, { ...range, kinds, textKinds }, after));
         const chunk = page.events.map((event) => `${JSON.stringify(event)}\n`).join("");
         if (chunk) controller.enqueue(encoder.encode(chunk));
         after = page.next;
@@ -130,8 +127,8 @@ export async function telemetryExportHandler(ctx: Context): Promise<Response> {
         }
         let chunk = started ? "" : `${ROLLUP_EXPORT_COLUMNS.join(",")}\r\n`;
         started = true;
-        const page = await answered<"exportRollups">(store.exportRollups(orgId, range, after, EXPORT_PAGE));
-        for (const row of page.rows) chunk += `${row.map(csvField).join(",")}\r\n`;
+        const page = await answered<"exportRollups">(store.exportRollups(orgId, range, after));
+        for (const row of page.rows) chunk += `${row.map(rollupCell).join(",")}\r\n`;
         controller.enqueue(encoder.encode(chunk));
         after = page.next;
         done = page.next === null;
@@ -146,14 +143,17 @@ export async function telemetryExportHandler(ctx: Context): Promise<Response> {
       "content-type": data === "events" ? "application/x-ndjson; charset=utf-8" : "text/csv; charset=utf-8",
       "content-disposition": `attachment; filename="bridge-telemetry-${data}-${range.from}-${range.to}.${extension}"`,
       "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
     },
   });
 }
 
 /**
  * `DELETE /v1/organizations/{org_id}/telemetry/people/{person_id}`: delete one
- * person's recorded agent work. Org owners may delete anyone's; a person their
- * own, when `telemetry_self_delete` is on. Anyone else gets 404.
+ * person's recorded agent work. Org owners may delete anyone's, everything;
+ * a person their own content, when `telemetry_self_delete` is on, keeping
+ * the daily totals budgets and seats rest on. Anyone else gets 404. A large
+ * deletion answers `pending` and finishes in the background.
  */
 export async function telemetryPersonDeleteHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
@@ -168,10 +168,18 @@ export async function telemetryPersonDeleteHandler(ctx: Context): Promise<Respon
   const own = personId === ctx.caller.personId;
   const owner = access.role === "org_owner";
   if (!owner && !(own && publicPolicy(access.org.policy).telemetry_self_delete)) throw notFound();
-  const deleted = await answered<"deletePersonTelemetry">(storeOf(ctx, access.org.id).deletePersonTelemetry(access.org.id, personId, ctx.now));
-  await audit(ctx, access, "telemetry.person_deleted", { person_id: personId, events: deleted.events, bodies: deleted.bodies, by_self: own });
-  const { tombstone, ...counts } = deleted;
-  return json(200, { deleted: counts, tombstone });
+  const deleted = await answered<"deletePersonTelemetry">(
+    storeOf(ctx, access.org.id).deletePersonTelemetry(
+      access.org.id,
+      personId,
+      owner ? "all" : "content",
+      { personId: ctx.caller.personId, deviceId: ctx.deviceId },
+      own,
+      ctx.now,
+    ),
+  );
+  const { tombstone, scope, pending, ...counts } = deleted;
+  return json(200, { deleted: counts, tombstone, scope, pending });
 }
 
 /**
@@ -182,11 +190,12 @@ export async function telemetryPersonDeleteHandler(ctx: Context): Promise<Respon
 export async function telemetryEraseHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const access = await ownerAccess(ctx);
-  const body = strictObject(await readJson(ctx.request), ["confirm"], "body");
+  const body = strictObject(await readJson(ctx.request, ERASE_BODY_BYTES), ["confirm"], "body");
   if (body.confirm !== access.org.name) {
     throw new HttpError(400, "bad_request", "body.confirm: the organization's name, exactly");
   }
-  const erased = await answered<"eraseTelemetry">(storeOf(ctx, access.org.id).eraseTelemetry(access.org.id, ctx.now));
-  await audit(ctx, access, "telemetry.erased", { events: erased.events, bodies: erased.bodies });
+  const erased = await answered<"eraseTelemetry">(
+    storeOf(ctx, access.org.id).eraseTelemetry(access.org.id, { personId: ctx.caller.personId, deviceId: ctx.deviceId }, ctx.now),
+  );
   return json(200, { erased });
 }

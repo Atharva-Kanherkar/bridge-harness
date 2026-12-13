@@ -36,6 +36,8 @@ export default defineConfig({
           TEST_APNS_PUBLIC_KEY: apnsKey.publicKey.export({ type: "spki", format: "pem" }).toString(),
           ADMIN_ORIGIN: "https://admin.test",
           API_ORIGIN: "https://cloud.test",
+          // Retention deletes in tests; one test turns it off on its store.
+          TELEMETRY_RETENTION: "on",
           // Wraps each organization's telemetry data key; made per run.
           TELEMETRY_CONTENT_KEY: randomBytes(32).toString("base64"),
           // Presigned image uploads (assets-presign.ts): a stand-in R2 S3 token.

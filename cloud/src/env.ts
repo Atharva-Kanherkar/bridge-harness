@@ -26,6 +26,12 @@ export interface Env {
    */
   TELEMETRY_CONTENT_KEY?: string;
   /**
+   * `on` lets the daily telemetry retention run delete events past each
+   * organization's window (#1436). Anything else, or unset, keeps every
+   * event: a due run deletes nothing and waits a day.
+   */
+  TELEMETRY_RETENTION?: string;
+  /**
    * Base64 of 32 random bytes (`wrangler secret put ARTIFACT_TOKEN_KEY`). It
    * encrypts each artifact's public link token so its owner can copy the link
    * again from any Mac. `_PREV` is read too while a key rotates. Unset,

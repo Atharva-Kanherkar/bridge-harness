@@ -1,12 +1,13 @@
 // Export, person deletion and erase (#1436), through the Worker: who may call
-// each, what each answers, the audit row behind each, and an export streamed
-// across pages.
+// each, what each answers, the audit row behind each, an export streamed
+// across pages and held to its limits, and the policy keys only an org owner
+// may change.
 
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { EXPORT_PAGE } from "../src/telemetry-admin";
-import { INLINE_TEXT_BYTES, ROLLUP_EXPORT_COLUMNS, type OrgTelemetry } from "../src/org-telemetry";
+import { EXPORT_LIMITS, INLINE_TEXT_BYTES, PERSON_DELETE, ROLLUP_EXPORT_COLUMNS, type OrgTelemetry } from "../src/org-telemetry";
+import { RETENTION } from "../src/telemetry-lifecycle";
 import { call, callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
 import { join, manage, orgFixture, type Org, type Person } from "./org-fixture";
 import { WorkosDirectoryFake } from "./workos-fake";
@@ -25,16 +26,22 @@ beforeEach(() => {
   new WorkosDirectoryFake().install(workos);
 });
 
+const LIMITS = { ...EXPORT_LIMITS };
+const DELETION = { ...PERSON_DELETE };
+
 afterEach(() => {
   vi.restoreAllMocks();
+  Object.assign(EXPORT_LIMITS, LIMITS);
+  Object.assign(PERSON_DELETE, DELETION);
+  RETENTION.batch = 500;
 });
 
 const DAY_MS = 86_400_000;
 const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const enc = encodeURIComponent;
 
-async function patchPolicy(org: Org, body: Record<string, unknown>) {
-  const response = await call(`/v1/organizations/${org.id}/policy`, { method: "PATCH", token: org.owner.token, device: org.owner.device, body });
+async function patchPolicy(org: Org, body: Record<string, unknown>, who: Person = org.owner) {
+  const response = await call(`/v1/organizations/${org.id}/policy`, { method: "PATCH", token: who.token, device: who.device, body });
   expect(response.status).toBe(200);
 }
 
@@ -86,22 +93,28 @@ async function world(): Promise<World> {
 
 interface AuditRow {
   actor_person_id: string;
+  actor_device_id: string | null;
   target_id: string;
   detail: Record<string, unknown>;
   at: string;
 }
 
 async function auditRows(org: Org, action: string): Promise<AuditRow[]> {
-  const { results } = await env.DB.prepare("SELECT actor_person_id, target_id, detail, at FROM audit_events WHERE org_id = ?1 AND action = ?2 ORDER BY at, id")
+  const { results } = await env.DB.prepare(
+    "SELECT actor_person_id, actor_device_id, target_id, detail, at FROM audit_events WHERE org_id = ?1 AND action = ?2 ORDER BY at, id",
+  )
     .bind(org.id, action)
-    .all<{ actor_person_id: string; target_id: string; detail: string; at: string }>();
+    .all<{ actor_person_id: string; actor_device_id: string | null; target_id: string; detail: string; at: string }>();
   return results.map((row) => ({ ...row, detail: JSON.parse(row.detail) as Record<string, unknown> }));
 }
 
+const stubOf = (org: Org) => env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName(org.id));
+
 /** Rows of a table in the organization's store. */
-async function storeCount(org: Org, table: string): Promise<number> {
-  const stub = env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName(org.id));
-  return runInDurableObject(stub, (_instance: OrgTelemetry, state) => state.storage.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`).one().n);
+async function storeCount(org: Org, table: string, where = "1 = 1", ...binds: unknown[]): Promise<number> {
+  return runInDurableObject(stubOf(org), (_instance: OrgTelemetry, state) =>
+    state.storage.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`, ...binds).one().n,
+  );
 }
 
 function exportOf(org: Org, who: Person, query: string) {
@@ -117,7 +130,13 @@ async function lines(response: Response): Promise<Record<string, unknown>[]> {
 }
 
 function deletePerson(org: Org, who: Person, personId: string) {
-  return callJson<{ deleted?: { events: number; bodies: number; rollup_rows: number }; tombstone?: string | null; error?: string }>(
+  return callJson<{
+    deleted?: { events: number; bodies: number; rollup_rows: number };
+    tombstone?: string | null;
+    scope?: "content" | "all";
+    pending?: boolean;
+    error?: string;
+  }>(
     `/v1/organizations/${org.id}/telemetry/people/${enc(personId)}`,
     { method: "DELETE", token: who.token, device: who.device },
   );
@@ -140,6 +159,7 @@ describe("telemetry export", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe("application/x-ndjson; charset=utf-8");
     expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     const from = dayOf(Date.now() - 29 * DAY_MS);
     expect(response.headers.get("content-disposition")).toBe(`attachment; filename="bridge-telemetry-events-${from}-${today}.jsonl"`);
     // The audit row is written before the body is read.
@@ -147,6 +167,7 @@ describe("telemetry export", () => {
     expect(audits).toEqual([
       {
         actor_person_id: org.owner.sub,
+        actor_device_id: org.owner.device,
         target_id: org.ownerId,
         detail: { data: "events", from, to: today, kinds: null, text: false },
         at: expect.any(String) as string,
@@ -181,6 +202,20 @@ describe("telemetry export", () => {
     expect(audit?.detail).toMatchObject({ kinds: ["prompt", "reply"], text: true });
   });
 
+  it("carries only the text the organization's level shows today", async () => {
+    const { org } = await world();
+    await patchPolicy(org, { telemetry_level: 3 });
+    let events = await lines(await exportOf(org, org.owner, "data=events&kinds=prompt,reply&text=true"));
+    expect(events.filter((event) => event.kind === "prompt").every((event) => typeof event.text === "string")).toBe(true);
+    expect(events.filter((event) => event.kind === "reply").some((event) => "text" in event)).toBe(false);
+    await patchPolicy(org, { telemetry_level: 2 });
+    events = await lines(await exportOf(org, org.owner, "data=events&kinds=prompt,reply&text=true"));
+    expect(events).toHaveLength(4);
+    expect(events.some((event) => "text" in event)).toBe(false);
+    const audits = await auditRows(org, "telemetry.exported");
+    expect(audits.map((row) => row.detail.text)).toEqual([true, false]);
+  });
+
   it("decrypts a body kept in R2, and marks one that no longer opens", async () => {
     const { org } = await world();
     const long = "x".repeat(INLINE_TEXT_BYTES + 10);
@@ -198,8 +233,9 @@ describe("telemetry export", () => {
 
   it("pages a long export without losing or repeating an event", async () => {
     const { org } = await world();
+    EXPORT_LIMITS.eventPage = 50;
     const start = Date.now() - 3 * 60 * 60_000;
-    const many = Array.from({ length: EXPORT_PAGE + 20 }, (_, index) => ({
+    const many = Array.from({ length: 120 }, (_, index) => ({
       kind: "turn.usage",
       at: new Date(start + index * 1000).toISOString(),
       session_id: "s_long",
@@ -211,8 +247,65 @@ describe("telemetry export", () => {
     }));
     await send(org.member, many);
     const events = await lines(await exportOf(org, org.owner, "data=events&kinds=turn.usage"));
-    expect(events).toHaveLength(EXPORT_PAGE + 22);
-    expect(new Set(events.map((event) => event.event_id)).size).toBe(EXPORT_PAGE + 22);
+    expect(events).toHaveLength(122);
+    expect(new Set(events.map((event) => event.event_id)).size).toBe(122);
+  });
+
+  it("ends a page with text early once its text passes the byte cap, losing nothing", async () => {
+    const { org } = await world();
+    EXPORT_LIMITS.textPage = 4;
+    EXPORT_LIMITS.pageTextBytes = 30;
+    const start = Date.now() - 60 * 60_000;
+    await send(
+      org.member,
+      Array.from({ length: 9 }, (_, index) => ({
+        kind: "prompt",
+        at: new Date(start + index * 1000).toISOString(),
+        session_id: "s_many",
+        turn_id: `t_${index}`,
+        harness: "claude",
+        text: `prompt number ${index} with words`,
+      })),
+    );
+    const events = await lines(await exportOf(org, org.owner, "data=events&kinds=prompt&text=true"));
+    expect(events).toHaveLength(11);
+    expect(new Set(events.map((event) => event.event_id)).size).toBe(11);
+    expect(events.filter((event) => event.session_id === "s_many").map((event) => event.text)).toEqual(
+      Array.from({ length: 9 }, (_, index) => `prompt number ${index} with words`),
+    );
+  });
+
+  it("refuses an export past its limits before writing an audit row", async () => {
+    const { org } = await world();
+    EXPORT_LIMITS.maxEvents = 7;
+    EXPORT_LIMITS.maxEventsWithText = 3;
+    EXPORT_LIMITS.maxRollups = 1;
+    const refusals: [string, string][] = [
+      ["data=events", "query.from: this range holds more than 7 events; export a shorter one"],
+      ["data=events&kinds=prompt,reply&text=true", "query.from: this range holds more than 3 events; export a shorter one"],
+      ["data=rollups", "query.from: this range holds more than 1 rows; export a shorter one"],
+    ];
+    for (const [query, detail] of refusals) {
+      const response = await exportOf(org, org.owner, query);
+      expect(response.status, query).toBe(400);
+      expect(((await response.json()) as { detail?: string }).detail, query).toBe(detail);
+    }
+    expect(await auditRows(org, "telemetry.exported")).toEqual([]);
+    expect((await exportOf(org, org.owner, "data=events&kinds=prompt,reply")).status).toBe(200);
+  });
+
+  it("writes a rollup cell a spreadsheet would run as a formula as text", async () => {
+    const { org } = await world();
+    await runInDurableObject(stubOf(org), (_instance: OrgTelemetry, state) => {
+      state.storage.sql.exec(
+        "UPDATE rollup_daily SET model = '=HYPERLINK(\"https://evil.test\",\"x\")', repo = '@SUM(A1)' WHERE person_id = ?",
+        org.member.sub,
+      );
+    });
+    const text = await bodyText(await exportOf(org, org.owner, "data=rollups"));
+    expect(text).toContain(`"'=HYPERLINK(""https://evil.test"",""x"")"`);
+    expect(text).toContain("'@SUM(A1)");
+    expect(text).not.toMatch(/(^|,)[=@]/m);
   });
 
   it("streams the daily rollups as CSV with a header", async () => {
@@ -248,7 +341,7 @@ describe("telemetry export", () => {
     const refusals: [string, string][] = [
       ["", "query.data: events or rollups"],
       ["data=sessions", "query.data: events or rollups"],
-      ["data=events&kinds=prompt,login", "query.kinds: login is not an event kind"],
+      ["data=events&kinds=prompt,login", "query.kinds: event kinds, comma-separated"],
       ["data=events&text=yes", "query.text: true or false"],
       ["data=rollups&kinds=prompt", "query.kinds: only for data=events"],
       ["data=rollups&text=true", "query.text: only for data=events"],
@@ -270,22 +363,44 @@ describe("person deletion", () => {
     const { org, bo } = await world();
     const deleted = await deletePerson(org, org.owner, bo.sub);
     expect(deleted.status).toBe(200);
-    expect(deleted.body.deleted).toMatchObject({ events: 4 });
+    expect(deleted.body).toMatchObject({ deleted: { events: 4 }, tombstone: null, scope: "all", pending: false });
     expect(deleted.body.deleted?.rollup_rows).toBeGreaterThan(0);
-    expect(deleted.body.tombstone).toBeNull();
+    expect(await storeCount(org, "rollup_daily", "person_id = ?", bo.sub)).toBe(0);
     const events = await lines(await exportOf(org, org.owner, "data=events"));
     expect(events.some((event) => event.person_id === bo.sub)).toBe(false);
     expect(events).toHaveLength(4);
 
     const again = await deletePerson(org, org.owner, bo.sub);
     expect(again.status).toBe(200);
-    expect(again.body).toEqual({ deleted: { events: 0, bodies: 0, rollup_rows: 0 }, tombstone: null });
+    expect(again.body).toEqual({ deleted: { events: 0, bodies: 0, rollup_rows: 0 }, tombstone: null, scope: "all", pending: false });
     const audits = await auditRows(org, "telemetry.person_deleted");
-    expect(audits.map((row) => row.detail)).toEqual([
-      { person_id: bo.sub, events: 4, bodies: deleted.body.deleted?.bodies, by_self: false },
-      { person_id: bo.sub, events: 0, bodies: 0, by_self: false },
+    expect(audits.map((row) => row.detail).toSorted((a, b) => Number(b.events) - Number(a.events))).toEqual([
+      { person_id: bo.sub, scope: "all", events: 4, bodies: deleted.body.deleted?.bodies, by_self: false },
+      { person_id: bo.sub, scope: "all", events: 0, bodies: 0, by_self: false },
     ]);
-    expect(audits.every((row) => row.actor_person_id === org.owner.sub && row.target_id === org.ownerId)).toBe(true);
+    expect(
+      audits.every((row) => row.actor_person_id === org.owner.sub && row.actor_device_id === org.owner.device && row.target_id === org.ownerId),
+    ).toBe(true);
+  });
+
+  it("deletes a large share in batches, answers pending, and audits it once the alarm finishes", async () => {
+    const { org, bo } = await world();
+    RETENTION.batch = 2;
+    PERSON_DELETE.batchesPerCall = 1;
+    const first = await deletePerson(org, org.owner, bo.sub);
+    expect(first.body).toMatchObject({ deleted: { events: 2 }, scope: "all", pending: true });
+    expect(await auditRows(org, "telemetry.person_deleted")).toEqual([]);
+    const alarm = await runInDurableObject(stubOf(org), (_instance: OrgTelemetry, state) => state.storage.getAlarm());
+    expect(alarm).toBeLessThanOrEqual(Date.now() + PERSON_DELETE.againMs);
+    PERSON_DELETE.batchesPerCall = 10;
+    await runInDurableObject(stubOf(org), async (instance: OrgTelemetry, state) => {
+      for (const [jobKey, job] of state.storage.kv.list<Record<string, unknown>>({ prefix: "person_delete:" })) state.storage.kv.put(jobKey, { ...job, next_at: 0 });
+      await instance.alarm();
+    });
+    expect(await storeCount(org, "events", "person_id = ?", bo.sub)).toBe(0);
+    const audits = await auditRows(org, "telemetry.person_deleted");
+    expect(audits.map((row) => row.detail)).toEqual([{ person_id: bo.sub, scope: "all", events: 4, bodies: 0, by_self: false }]);
+    expect(await runInDurableObject(stubOf(org), (_instance: OrgTelemetry, state) => [...state.storage.kv.list({ prefix: "person_delete:" })])).toEqual([]);
   });
 
   it("lets a person delete their own only when the policy allows, and no one else's", async () => {
@@ -295,11 +410,38 @@ describe("person deletion", () => {
     const [change] = await auditRows(org, "policy.telemetry_changed").then((rows) => rows.slice(-1));
     expect(change?.detail).toMatchObject({ before: { telemetry_self_delete: false }, after: { telemetry_self_delete: true } });
     expect((await deletePerson(org, org.member, bo.sub)).status).toBe(404);
+    const spendBefore = await storeCount(org, "rollup_daily", "person_id = ?", org.member.sub);
     const own = await deletePerson(org, org.member, org.member.sub);
     expect(own.status).toBe(200);
-    expect(own.body.deleted?.events).toBe(4);
+    expect(own.body).toMatchObject({ deleted: { events: 4 }, tombstone: null, scope: "content", pending: false });
+    // Content only: their events, search rows and sessions go; the daily totals budgets and seats rest on stay.
+    expect(await storeCount(org, "events", "person_id = ?", org.member.sub)).toBe(0);
+    expect(await storeCount(org, "sessions", "person_id = ?", org.member.sub)).toBe(0);
+    expect(await storeCount(org, "events_fts", "body LIKE '%deploy the billing worker%'")).toBe(0);
+    expect(spendBefore).toBeGreaterThan(0);
+    expect(await storeCount(org, "rollup_daily", "person_id = ?", org.member.sub)).toBe(spendBefore);
     const [audit] = await auditRows(org, "telemetry.person_deleted");
-    expect(audit).toMatchObject({ actor_person_id: org.member.sub, detail: { person_id: org.member.sub, by_self: true } });
+    expect(audit).toMatchObject({
+      actor_person_id: org.member.sub,
+      actor_device_id: org.member.device,
+      detail: { person_id: org.member.sub, scope: "content", events: 4, by_self: true },
+    });
+  });
+
+  it("leaves turning self-delete on or off, and shortening retention, to the org owner", async () => {
+    const { org } = await world();
+    const patch = (body: Record<string, unknown>, who: Person) =>
+      callJson<{ error?: string }>(`/v1/organizations/${org.id}/policy`, { method: "PATCH", token: who.token, device: who.device, body });
+    for (const body of [{ telemetry_self_delete: true }, { telemetry_retention_days: 90 }]) {
+      const refused = await patch(body, org.admin);
+      expect(refused.status, JSON.stringify(body)).toBe(403);
+      expect(refused.body.error).toBe("role_required");
+    }
+    expect((await patch({ telemetry_retention_days: 365 }, org.admin)).status).toBe(200);
+    await patchPolicy(org, { telemetry_retention_days: 30, telemetry_self_delete: true });
+    // Turning it off is the owner's too; leaving it as it is is not a change.
+    expect((await patch({ telemetry_self_delete: false }, org.admin)).status).toBe(403);
+    expect((await patch({ telemetry_self_delete: true, telemetry_retention_days: 30 }, org.admin)).status).toBe(200);
   });
 
   it("answers 404 to an org admin, a team admin, an outsider and a malformed id", async () => {
@@ -309,6 +451,37 @@ describe("person deletion", () => {
     expect((await deletePerson(org, org.owner, "%E0%A4%A")).status).toBe(404);
     expect(await auditRows(org, "telemetry.person_deleted")).toEqual([]);
     expect(await lines(await exportOf(org, org.owner, "data=events"))).toHaveLength(8);
+  });
+});
+
+describe("ingest past the retention window", () => {
+  it("keeps no event already older than the window, and counts it as expired", async () => {
+    const { org } = await world();
+    await patchPolicy(org, { telemetry_retention_days: 30 });
+    const old = new Date(Date.now() - 40 * DAY_MS).toISOString();
+    const recent = new Date(Date.now() - 20 * DAY_MS).toISOString();
+    const base = { session_id: "s_back", harness: "claude", model: "opus", billing_mode: "subscription", tokens: { output: 1 } };
+    const sent = await callJson("/v1/telemetry:ingest", {
+      method: "POST",
+      token: org.member.token,
+      device: org.member.device,
+      body: {
+        schema: 1,
+        events: [
+          { event_id: crypto.randomUUID(), kind: "turn.usage", at: old, turn_id: "t_old", ...base },
+          { event_id: crypto.randomUUID(), kind: "turn.usage", at: recent, turn_id: "t_recent", ...base },
+        ],
+      },
+    });
+    expect(sent).toEqual({ status: 202, body: { accepted: 1, duplicates: 0, dropped_fields: 0, expired: 1 } });
+    const onlyOld = await callJson("/v1/telemetry:ingest", {
+      method: "POST",
+      token: org.member.token,
+      device: org.member.device,
+      body: { schema: 1, events: [{ event_id: crypto.randomUUID(), kind: "turn.usage", at: old, turn_id: "t_old_2", ...base }] },
+    });
+    expect(onlyOld).toEqual({ status: 202, body: { accepted: 0, duplicates: 0, dropped_fields: 0, expired: 1 } });
+    expect(await storeCount(org, "events", "session_id = 's_back'")).toBe(1);
   });
 });
 
@@ -322,7 +495,7 @@ describe("erase", () => {
     const rollups = (await bodyText(await exportOf(org, org.owner, "data=rollups"))).trimEnd().split("\r\n");
     expect(rollups).toEqual([ROLLUP_EXPORT_COLUMNS.join(",")]);
     const [audit] = await auditRows(org, "telemetry.erased");
-    expect(audit).toMatchObject({ actor_person_id: org.owner.sub, target_id: org.ownerId, detail: { events: 8 } });
+    expect(audit).toMatchObject({ actor_person_id: org.owner.sub, actor_device_id: org.owner.device, target_id: org.ownerId, detail: { events: 8 } });
     const overview = await callJson<{ kpis: { sessions: number } }>(`/v1/organizations/${org.id}/telemetry/overview`, {
       token: org.owner.token,
       device: org.owner.device,
@@ -336,6 +509,7 @@ describe("erase", () => {
     for (const body of [{ confirm: "acme" }, { confirm: "" }, {}, { confirm: "Acme", now: true }]) {
       expect((await erase(org, org.owner, body)).status).toBe(400);
     }
+    expect((await erase(org, org.owner, { confirm: "A".repeat(5000) })).status).toBe(413);
     for (const who of [org.admin, org.member, outsider]) expect((await erase(org, who, { confirm: "Acme" })).status).toBe(404);
     expect(await auditRows(org, "telemetry.erased")).toEqual([]);
     expect(await lines(await exportOf(org, org.owner, "data=events"))).toHaveLength(8);

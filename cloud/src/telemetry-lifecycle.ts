@@ -42,18 +42,37 @@ export const PERSON_TABLES = [
 ] as const;
 
 /** Every table an erase empties. Seats, budgets and decisions are records, not telemetry, and stay. */
-export const TELEMETRY_TABLES = ["events", "events_fts", "rollup_team_daily", ...PERSON_TABLES] as const;
+export const TELEMETRY_TABLES = ["events", "events_fts", "events_fts_ids", "rollup_team_daily", ...PERSON_TABLES] as const;
+
+/** The per-person tables a person's own deletion empties: content, not the totals budgets and seats rest on. */
+export const CONTENT_TABLES = ["sessions"] as const;
+
+/** Team keys one statement binds, so no bound JSON grows past what the store takes. */
+const TEAM_KEYS_PER_STATEMENT = 500;
 
 /** The key columns `rollup_team_daily` and `rollup_team_person_daily` share. */
 const TEAM_KEYS = ["day", "team_id", "harness", "model", "repo", "billing_mode"] as const;
 
 /**
  * Delete these events and their `events_fts` rows, and clear `has_text` on
- * each of their sessions left with no text. Returns the events deleted.
+ * each of their sessions left with no text. A search row is found through
+ * `events_fts_ids`; until every older row is mapped (`ftsMapped` false), a
+ * prompt with no map row is found by a scan. Returns the events deleted.
  */
-export function deleteEvents(sql: SqlStorage, eventIds: string[]): number {
+export function deleteEvents(sql: SqlStorage, eventIds: string[], ftsMapped: boolean): number {
   if (eventIds.length === 0) return 0;
   const ids = JSON.stringify(eventIds);
+  if (!ftsMapped) {
+    const unmapped = sql
+      .exec<{ event_id: string }>(
+        `SELECT event_id FROM events WHERE event_id IN (SELECT value FROM json_each(?)) AND kind = 'prompt'
+           AND event_id NOT IN (SELECT event_id FROM events_fts_ids)`,
+        ids,
+      )
+      .toArray()
+      .map((row) => row.event_id);
+    if (unmapped.length > 0) sql.exec("DELETE FROM events_fts WHERE event_id IN (SELECT value FROM json_each(?))", JSON.stringify(unmapped));
+  }
   const sessions = sql
     .exec<{ person_id: string; session_id: string }>(
       "SELECT DISTINCT person_id, session_id FROM events WHERE event_id IN (SELECT value FROM json_each(?)) AND session_id IS NOT NULL",
@@ -61,7 +80,11 @@ export function deleteEvents(sql: SqlStorage, eventIds: string[]): number {
     )
     .toArray()
     .map((row) => [row.person_id, row.session_id]);
-  sql.exec("DELETE FROM events_fts WHERE event_id IN (SELECT value FROM json_each(?))", ids);
+  sql.exec(
+    "DELETE FROM events_fts WHERE rowid IN (SELECT fts_rowid FROM events_fts_ids WHERE event_id IN (SELECT value FROM json_each(?)))",
+    ids,
+  );
+  sql.exec("DELETE FROM events_fts_ids WHERE event_id IN (SELECT value FROM json_each(?))", ids);
   const deleted = sql.exec("DELETE FROM events WHERE event_id IN (SELECT value FROM json_each(?))", ids).rowsWritten;
   if (sessions.length > 0) {
     sql.exec(
@@ -86,15 +109,10 @@ export function deleteEvents(sql: SqlStorage, eventIds: string[]): number {
  */
 export function deletePersonRows(sql: SqlStorage, personId: string): number {
   const keyList = TEAM_KEYS.join(", ");
-  const touched = JSON.stringify(
-    sql
-      .exec<Record<(typeof TEAM_KEYS)[number], string>>(
-        `SELECT DISTINCT ${keyList} FROM rollup_team_person_daily WHERE person_id = ?`,
-        personId,
-      )
-      .toArray()
-      .map((row) => TEAM_KEYS.map((key) => row[key])),
-  );
+  const touchedKeys = sql
+    .exec<Record<(typeof TEAM_KEYS)[number], string>>(`SELECT DISTINCT ${keyList} FROM rollup_team_person_daily WHERE person_id = ?`, personId)
+    .toArray()
+    .map((row) => TEAM_KEYS.map((key) => row[key]));
   let deleted = 0;
   for (const table of PERSON_TABLES) deleted += sql.exec(`DELETE FROM ${table} WHERE person_id = ?`, personId).rowsWritten;
   const measures = sql
@@ -104,19 +122,21 @@ export function deletePersonRows(sql: SqlStorage, personId: string): number {
     .filter((name) => !(TEAM_KEYS as readonly string[]).includes(name));
   const inTouched = `(${keyList}) IN (SELECT ${TEAM_KEYS.map((_, at) => `json_extract(value, '$[${at}]')`).join(", ")} FROM json_each(?))`;
   const match = TEAM_KEYS.map((key) => `rollup_team_daily.${key} = remaining.${key}`).join(" AND ");
-  sql.exec(
-    `UPDATE rollup_team_daily SET ${measures.map((column) => `${column} = remaining.${column}`).join(", ")}
-     FROM (
-       SELECT ${keyList}, ${measures.map((column) => `SUM(${column}) AS ${column}`).join(", ")}
-       FROM rollup_team_person_daily WHERE ${inTouched} GROUP BY ${keyList}
-     ) AS remaining
-     WHERE ${match}`,
-    touched,
-  );
-  sql.exec(
-    `DELETE FROM rollup_team_daily WHERE ${inTouched}
-       AND NOT EXISTS (SELECT 1 FROM rollup_team_person_daily tp WHERE ${TEAM_KEYS.map((key) => `tp.${key} = rollup_team_daily.${key}`).join(" AND ")})`,
-    touched,
-  );
+  // As ingest sums them: NULL while no row knows the figure, else an integer. TOTAL() never overflows as SUM() can.
+  const sums = measures.map((column) => `CASE WHEN COUNT(${column}) = 0 THEN NULL ELSE CAST(TOTAL(${column}) AS INTEGER) END AS ${column}`).join(", ");
+  for (let start = 0; start < touchedKeys.length; start += TEAM_KEYS_PER_STATEMENT) {
+    const touched = JSON.stringify(touchedKeys.slice(start, start + TEAM_KEYS_PER_STATEMENT));
+    sql.exec(
+      `UPDATE rollup_team_daily SET ${measures.map((column) => `${column} = remaining.${column}`).join(", ")}
+       FROM (SELECT ${keyList}, ${sums} FROM rollup_team_person_daily WHERE ${inTouched} GROUP BY ${keyList}) AS remaining
+       WHERE ${match}`,
+      touched,
+    );
+    sql.exec(
+      `DELETE FROM rollup_team_daily WHERE ${inTouched}
+         AND NOT EXISTS (SELECT 1 FROM rollup_team_person_daily tp WHERE ${TEAM_KEYS.map((key) => `tp.${key} = rollup_team_daily.${key}`).join(" AND ")})`,
+      touched,
+    );
+  }
   return deleted;
 }

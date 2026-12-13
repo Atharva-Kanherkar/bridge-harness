@@ -162,6 +162,10 @@ async function orgStore(ctx: Context) {
 /** The level each kind's text needs (#1424): prompts at Prompts, replies and tool output at Transcripts. */
 const TEXT_LEVEL: Partial<Record<EventKind, TelemetryLevel>> = { prompt: 3, reply: 4, "tool.io": 4 };
 
+/** The kinds whose text `level` shows; none below Prompts. */
+export const textKindsAt = (level: TelemetryLevel): EventKind[] =>
+  Object.entries(TEXT_LEVEL).flatMap(([kind, needs]) => (needs <= level ? [kind as EventKind] : []));
+
 /** Whether the caller may read `personId`'s text at all at the organization's current level. */
 const readsText = (access: TelemetryAccess, personId: string) => access.level >= 3 && mayReadContent(access, personId);
 
