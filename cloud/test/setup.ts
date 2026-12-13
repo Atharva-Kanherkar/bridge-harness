@@ -34,6 +34,12 @@ afterAll(() => {
       expect(parsed.code, line).toMatch(/^[a-z_]+$/);
       continue;
     }
+    // The decisions job's line: one of its failure codes, nothing else.
+    if (parsed.event === "decisions") {
+      expect(Object.keys(parsed).toSorted(), line).toEqual(["code", "event"]);
+      expect(["run_failed", "audit_failed"], line).toContain(parsed.code);
+      continue;
+    }
     expect(Object.keys(parsed).every((key) => KEYS.has(key)), line).toBe(true);
     expect(parsed.event, line).toBe("request");
     expect(METHODS.has(String(parsed.method)), line).toBe(true);

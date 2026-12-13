@@ -632,7 +632,11 @@ organization's latest price on it, with the old seat's payer. A plan other
 than the proposal's takes its own latest price, or needs one. Nothing opens a
 seat for someone who has left; ending their seat still works. A store whose
 seats predate the queue sets its nightly run when it starts or its alarm
-runs, and the nightly run never delays a new budget's first check.
+runs, and the nightly run never delays a new budget's first check. The
+nightly run's audit row is stored with the run it describes and sent to D1
+after; one D1 refuses waits in the store and is retried every 30 seconds
+until D1 takes it, once. A failure logs only `{"event":"decisions","code":
+"run_failed"}` or `"audit_failed"`.
 
 Org owners and admins reach the queue; anyone else gets 404. Every member may
 request and withdraw their own. Every write is an audit row. In the console,

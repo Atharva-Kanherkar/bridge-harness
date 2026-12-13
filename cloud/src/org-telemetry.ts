@@ -847,6 +847,34 @@ const BUDGET_CHECK_KEY = "budget_check_at";
 const DECISION_SETTINGS_KEY = "decision_settings";
 const DECISIONS_NEXT_KEY = "decisions_next_at";
 const DECISIONS_LAST_RUN_KEY = "decisions_last_run";
+/** Nightly runs' audit rows D1 has not taken yet, by scheduled time, and when the alarm next tries them (epoch ms). */
+const NIGHTLY_AUDIT_PREFIX = "nightly_audit:";
+const NIGHTLY_AUDIT_RETRY_KEY = "nightly_audit_retry_at";
+/** How long a refused nightly audit row waits before the alarm tries again. */
+const NIGHTLY_AUDIT_RETRY_MS = 30_000;
+
+/** A nightly run's `decision.run` audit row, kept in the store until D1 takes it. */
+interface NightlyAudit {
+  id: string;
+  org_id: string;
+  detail: string;
+  at: string;
+}
+
+/** The audit row of the nightly run set for `due`: no actor, the counts it applied. Its id comes from `due`, so it is written once. */
+const nightlyAuditOf = (orgId: string, due: number, report: RunReport): NightlyAudit => ({
+  id: `aud_nightly_${orgId}_${due}`,
+  org_id: orgId,
+  detail: JSON.stringify({
+    nightly: true,
+    scheduled_at: iso(due),
+    created: report.created,
+    updated: report.updated,
+    expired: report.expired,
+    skipped: report.skipped_counts,
+  }),
+  at: report.at,
+});
 
 /** Why the store refused a decision or a request. */
 export type DecisionRefusal = "not_found" | "decision_closed" | "seat_ended" | "seat_open" | "before_start" | "decision_pending";
@@ -3581,6 +3609,8 @@ export class OrgTelemetry extends DurableObject<Env> {
     if (check !== undefined) due.push(check);
     const nightly = this.ctx.storage.kv.get<number>(DECISIONS_NEXT_KEY);
     if (nightly !== undefined) due.push(nightly);
+    const auditRetry = this.ctx.storage.kv.get<number>(NIGHTLY_AUDIT_RETRY_KEY);
+    if (auditRetry !== undefined) due.push(auditRetry);
     if (due.length === 0) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(Math.min(...due));
   }
@@ -3779,6 +3809,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     const now = Date.now();
     await this.ensureNightly(now);
     await this.runNightly(orgId, now);
+    await this.sendNightlyAudits(now);
     await this.runBudgets(orgId, now);
   }
 
@@ -4046,47 +4077,52 @@ export class OrgTelemetry extends DurableObject<Env> {
     await this.scheduleNightly(nowMs, false);
   }
 
-  /** The nightly run when it is due, audited, then the next one. A failed run never stops the budget job. */
+  /**
+   * The nightly run when it is due, then the next one. The applied run, its
+   * audit row and the next run time are stored together, with nothing awaited
+   * between, so a failure after never applies the run twice or loses its row.
+   * A failed run never stops the budget job.
+   */
   private async runNightly(orgId: string, nowMs: number): Promise<void> {
-    const due = this.ctx.storage.kv.get<number>(DECISIONS_NEXT_KEY);
+    const kv = this.ctx.storage.kv;
+    const due = kv.get<number>(DECISIONS_NEXT_KEY);
     if (due === undefined || due > nowMs) return;
-    let report: RunReport | null = null;
     try {
-      report = this.applyRun(nowMs, false);
-    } catch (error) {
-      console.log(JSON.stringify({ event: "decisions.run_failed", org_id: orgId, error: error instanceof Error ? error.message : String(error) }));
+      const report = this.applyRun(nowMs, false);
+      const audit = nightlyAuditOf(orgId, due, report);
+      kv.put(`${NIGHTLY_AUDIT_PREFIX}${due}`, audit);
+    } catch {
+      console.log(JSON.stringify({ event: "decisions", code: "run_failed" }));
     }
-    if (report) {
-      try {
-        await this.auditNightly(orgId, due, report);
-      } catch (error) {
-        console.log(JSON.stringify({ event: "decisions.audit_failed", org_id: orgId, error: error instanceof Error ? error.message : String(error) }));
-      }
-    }
-    this.ctx.storage.kv.delete(DECISIONS_NEXT_KEY);
+    kv.delete(DECISIONS_NEXT_KEY);
     await this.scheduleNightly(nowMs, true);
   }
 
   /**
-   * One `decision.run` audit row for a nightly run, with no actor. Its id
-   * comes from the time the run was set for, so a retried alarm writes it once.
+   * Write the nightly audit rows D1 has not taken, each idempotent on its id,
+   * and drop each once D1 has it. On a failure the rest wait for the alarm,
+   * 30 seconds on, until D1 takes them all.
    */
-  private async auditNightly(orgId: string, due: number, report: RunReport): Promise<void> {
-    const detail = {
-      nightly: true,
-      scheduled_at: iso(due),
-      created: report.created,
-      updated: report.updated,
-      expired: report.expired,
-      skipped: report.skipped_counts,
-    };
-    await this.env.DB.prepare(
-      `INSERT OR IGNORE INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
-       SELECT ?1, o.org_id, NULL, NULL, 'decision.run', 'owner', o.id, ?2, ?3
-       FROM owners o WHERE o.org_id = ?4 AND o.kind = 'org' AND o.deleted_at IS NULL`,
-    )
-      .bind(`aud_nightly_${orgId}_${due}`, JSON.stringify(detail), report.at, orgId)
-      .run();
+  private async sendNightlyAudits(nowMs: number): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    const pending = [...kv.list<NightlyAudit>({ prefix: NIGHTLY_AUDIT_PREFIX })];
+    for (const [key, audit] of pending) {
+      try {
+        await this.env.DB.prepare(
+          `INSERT OR IGNORE INTO audit_events (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
+           SELECT ?1, o.org_id, NULL, NULL, 'decision.run', 'owner', o.id, ?2, ?3
+           FROM owners o WHERE o.org_id = ?4 AND o.kind = 'org' AND o.deleted_at IS NULL`,
+        )
+          .bind(audit.id, audit.detail, audit.at, audit.org_id)
+          .run();
+      } catch {
+        console.log(JSON.stringify({ event: "decisions", code: "audit_failed" }));
+        kv.put(NIGHTLY_AUDIT_RETRY_KEY, nowMs + NIGHTLY_AUDIT_RETRY_MS);
+        return;
+      }
+      kv.delete(key);
+    }
+    kv.delete(NIGHTLY_AUDIT_RETRY_KEY);
   }
 
   /** The rules over every open seat; `dryRun` writes nothing. An applied run is kept as the last run. */

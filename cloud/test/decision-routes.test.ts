@@ -3,7 +3,8 @@
 
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Env } from "../src/env";
 import type { OrgTelemetry } from "../src/org-telemetry";
 import { plansFor } from "../src/plans";
 import { call, callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
@@ -22,6 +23,10 @@ beforeEach(() => {
   workos.publish("client_test_primary", key);
   workos.install();
   new WorkosDirectoryFake().install(workos);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 const USD = 1_000_000;
@@ -447,6 +452,76 @@ describe("runs and settings", () => {
       },
     ]);
     expect((await queue(org)).last_run).toMatchObject({ dry_run: false, seats: 1 });
+  });
+
+  it("keeps a nightly audit row D1 refused and writes it once, with its first counts, when D1 is back", async () => {
+    const { org, ada } = await world();
+    await openSeat(org, ada, { started_on: dayAgo(60) });
+    const store = env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName(org.id));
+    const logged = vi.spyOn(console, "log");
+    const due = Date.now() - 1000;
+    const before = Date.now();
+    // D1 refuses the store's writes while the run is applied.
+    const held = await runInDurableObject(store, async (instance: OrgTelemetry, state) => {
+      const target = instance as unknown as { env: Env };
+      target.env = { ...target.env, DB: { prepare: () => { throw new Error("D1 unavailable: id org_x, row aud_y"); } } as unknown as D1Database };
+      state.storage.kv.put("decisions_next_at", due);
+      await instance.alarm();
+      target.env = env;
+      return {
+        queued: [...state.storage.kv.list({ prefix: "nightly_audit:" })].length,
+        next: state.storage.kv.get<number>("decisions_next_at"),
+        alarm: await state.storage.getAlarm(),
+      };
+    });
+    expect(await audits(org)).toEqual([]);
+    expect(held.queued).toBe(1);
+    expect(held.next).toBeGreaterThan(due);
+    expect(held.alarm).toBeLessThanOrEqual(Date.now() + 30_000);
+    expect(held.alarm).toBeGreaterThanOrEqual(before + 30_000);
+    expect(logged.mock.calls.map((args) => args[0])).toContain(JSON.stringify({ event: "decisions", code: "audit_failed" }));
+    const lastRun = (await queue(org)).last_run;
+    // The alarm again: the row goes, the run is not applied again.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await runInDurableObject(store, async (instance: OrgTelemetry) => {
+        await instance.alarm();
+      });
+    }
+    expect(await audits(org)).toEqual([
+      {
+        action: "decision.run",
+        actor_person_id: null,
+        detail: { nightly: true, scheduled_at: new Date(due).toISOString(), created: 0, updated: 0, expired: 0, skipped: { not_seen: 1, stalled: 0, cooldown: 0 } },
+      },
+    ]);
+    expect((await queue(org)).last_run).toEqual(lastRun);
+    expect(
+      await runInDurableObject(store, (_instance: OrgTelemetry, state) => ({
+        queued: [...state.storage.kv.list({ prefix: "nightly_audit:" })].length,
+        retry: state.storage.kv.get("nightly_audit_retry_at") ?? null,
+      })),
+    ).toEqual({ queued: 0, retry: null });
+  });
+
+  it("logs a failed nightly run by its code alone and still sets the next one", async () => {
+    const { org, ada } = await world();
+    await openSeat(org, ada, { started_on: dayAgo(60) });
+    const store = env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName(org.id));
+    const logged = vi.spyOn(console, "log");
+    const due = Date.now() - 1000;
+    const next = await runInDurableObject(store, async (instance: OrgTelemetry, state) => {
+      (instance as unknown as { applyRun: () => never }).applyRun = () => {
+        throw new Error(`no such table: decisions (org ${org.id})`);
+      };
+      state.storage.kv.put("decisions_next_at", due);
+      await instance.alarm();
+      return state.storage.kv.get<number>("decisions_next_at");
+    });
+    expect(next).toBeGreaterThan(Date.now());
+    expect(await audits(org)).toEqual([]);
+    const lines = logged.mock.calls.map((args) => String(args[0]));
+    expect(lines).toContain(JSON.stringify({ event: "decisions", code: "run_failed" }));
+    expect(lines.filter((line) => line.includes(org.id) || line.includes("no such table"))).toEqual([]);
   });
 
   it("reads and changes settings, naming a bad field", async () => {
