@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import { parsePolicy } from "./directory";
 import { publicPolicy, type TelemetryLevel } from "./policy";
-import { deleteEvents, nextRetentionAt, RETENTION, retentionCutoff } from "./telemetry-lifecycle";
+import { deleteEvents, deletePersonRows, nextRetentionAt, RETENTION, retentionCutoff, TELEMETRY_TABLES } from "./telemetry-lifecycle";
 import { newWrappedKey, openBody, sealBody, unwrapKey, wrappingKeyBytes, type WrappedKey } from "./telemetry-content";
 import {
   activeBudgets,
@@ -874,6 +874,27 @@ const RETENTION_RUN_KEY = "retention_run";
 /** How soon a run with more to delete, or one R2 refused, goes on. */
 const RETENTION_AGAIN_MS = 60_000;
 const RETENTION_RETRY_MS = 10 * 60_000;
+
+/**
+ * An erase's sweep of the organization's R2 prefix, page by page, and when the
+ * alarm next goes on with it (epoch ms). An object no live event refers to is
+ * deleted; one written since the erase is kept.
+ */
+const CONTENT_SWEEP_KEY = "content_sweep";
+interface ContentSweep {
+  cursor?: string;
+  next_at: number;
+}
+/** R2 list pages an erase sweeps before it answers, and each alarm after. */
+const SWEEP_PAGES = 5;
+
+/** What deleting one person's telemetry removed, and the id that stands in for them on records that stay. */
+export interface PersonDeletion {
+  events: number;
+  bodies: number;
+  rollup_rows: number;
+  tombstone: string | null;
+}
 
 /** A retention run: set for `due`, removing events before `cutoff`, with what it removed so far. */
 interface RetentionRun {
@@ -3650,6 +3671,8 @@ export class OrgTelemetry extends DurableObject<Env> {
     if (auditRetry !== undefined) due.push(auditRetry);
     const retention = this.ctx.storage.kv.get<number>(RETENTION_NEXT_KEY);
     if (retention !== undefined) due.push(retention);
+    const sweep = this.ctx.storage.kv.get<ContentSweep>(CONTENT_SWEEP_KEY);
+    if (sweep !== undefined) due.push(sweep.next_at);
     if (due.length === 0) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(Math.min(...due));
   }
@@ -3857,6 +3880,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       this.ctx.storage.kv.put(RETENTION_NEXT_KEY, now + RETENTION_RETRY_MS);
     }
     await this.sendStoreAudits(now);
+    if (this.ctx.storage.kv.get<ContentSweep>(CONTENT_SWEEP_KEY) !== undefined) await this.serial(() => this.sweepContent(orgId, now));
     await this.runBudgets(orgId, now);
   }
 
@@ -4170,6 +4194,137 @@ export class OrgTelemetry extends DurableObject<Env> {
       kv.delete(key);
     }
     kv.delete(STORE_AUDIT_RETRY_KEY);
+  }
+
+  // --------------------------------------------- deletion and erase (#1436)
+
+  /**
+   * Delete one person's telemetry: their events with their R2 bodies and
+   * search rows, then their rows in every rollup and summary, with the team
+   * totals set to what the others left. Seats and decisions keep their
+   * amounts and history under one tombstone id; budgets on the person are
+   * archived under it, their alert payloads (the name and spend) cleared, and
+   * the person leaves every email channel. Runs between ingests, so nothing of
+   * theirs lands halfway. A second call finds nothing.
+   */
+  async deletePersonTelemetry(orgId: string, personId: string, nowMs: number): Promise<PersonDeletion | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return this.serial(async () => {
+      const sql = this.ctx.storage.sql;
+      let events = 0;
+      let bodies = 0;
+      for (;;) {
+        const rows = sql
+          .exec<{ event_id: string; text_ref: string | null }>("SELECT event_id, text_ref FROM events WHERE person_id = ? LIMIT ?", personId, RETENTION.batch)
+          .toArray();
+        if (rows.length === 0) break;
+        const refs = rows.flatMap((row) => (row.text_ref === null ? [] : [row.text_ref]));
+        // The bodies first: a failed delete leaves the rows for the next call.
+        if (refs.length > 0) await this.env.TELEMETRY_CONTENT.delete(refs);
+        events += this.ctx.storage.transactionSync(() => deleteEvents(sql, rows.map((row) => row.event_id)));
+        bodies += refs.length;
+      }
+      const tombstone = `deleted_${toHex(crypto.getRandomValues(new Uint8Array(8)))}`;
+      const at = iso(nowMs);
+      const { rollupRows, tombstoned } = this.ctx.storage.transactionSync(() => {
+        const removed = deletePersonRows(sql, personId);
+        let renamed = sql.exec("UPDATE seats SET person_id = ?, updated_at = ? WHERE person_id = ?", tombstone, at, personId).rowsWritten;
+        renamed += sql.exec("UPDATE decisions SET person_id = ?, updated_at = ? WHERE person_id = ?", tombstone, at, personId).rowsWritten;
+        const theirs = JSON.stringify(
+          sql
+            .exec<{ budget_id: string }>("SELECT budget_id FROM budgets WHERE target_kind = 'person' AND target_id = ?", personId)
+            .toArray()
+            .map((row) => row.budget_id),
+        );
+        renamed += sql.exec(
+          "UPDATE budgets SET target_id = ?, archived_at = COALESCE(archived_at, ?), updated_at = ? WHERE budget_id IN (SELECT value FROM json_each(?))",
+          tombstone,
+          at,
+          at,
+          theirs,
+        ).rowsWritten;
+        sql.exec(
+          `UPDATE budget_deliveries SET payload = '{}', status = CASE WHEN status = 'pending' THEN 'dropped' ELSE status END
+           WHERE budget_id IN (SELECT value FROM json_each(?))`,
+          theirs,
+        );
+        for (const row of sql.exec<{ budget_id: string; channels: string }>("SELECT budget_id, channels FROM budgets").toArray()) {
+          const channels = JSON.parse(row.channels) as StoredChannel[];
+          if (!channels.some((channel) => channel.kind === "email" && channel.people.includes(personId))) continue;
+          const kept = channels.map((channel) =>
+            channel.kind === "email" ? { ...channel, people: channel.people.filter((id) => id !== personId) } : channel,
+          );
+          sql.exec("UPDATE budgets SET channels = ?, updated_at = ? WHERE budget_id = ?", JSON.stringify(kept), at, row.budget_id);
+        }
+        return { rollupRows: removed, tombstoned: renamed };
+      });
+      return { events, bodies, rollup_rows: rollupRows, tombstone: tombstoned > 0 ? tombstone : null };
+    });
+  }
+
+  /**
+   * Erase all of the organization's telemetry: its content key first, so every
+   * body sealed under it is unreadable wherever a copy is, then every
+   * telemetry table, then its R2 bodies, a few pages now and the rest from
+   * the alarm. Seats, budgets, decisions, their settings and the secrets key
+   * stay. The next long text makes a new key. What a deletion of the whole
+   * organization calls.
+   */
+  async eraseTelemetry(orgId: string, nowMs: number): Promise<{ events: number; bodies: number } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return this.serial(async () => {
+      const sql = this.ctx.storage.sql;
+      const kv = this.ctx.storage.kv;
+      const events = this.ctx.storage.transactionSync(() => {
+        kv.delete(DATA_KEY);
+        const count = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM events").one().n;
+        for (const table of TELEMETRY_TABLES) sql.exec(`DELETE FROM ${table}`);
+        kv.delete(RETENTION_RUN_KEY);
+        kv.delete(RETENTION_NEXT_KEY);
+        kv.put(CONTENT_SWEEP_KEY, { next_at: nowMs } satisfies ContentSweep);
+        return count;
+      });
+      this.dataKey = null;
+      const bodies = await this.sweepContent(orgId, nowMs);
+      await this.scheduleJobs(nowMs);
+      return { events, bodies };
+    });
+  }
+
+  /**
+   * Delete up to a few list pages of the organization's R2 bodies that no live
+   * event refers to, going on from the sweep's cursor; the rest wait a minute
+   * for the alarm. Run between ingests, which write a body before its row.
+   * Returns the objects deleted.
+   */
+  private async sweepContent(orgId: string, nowMs: number): Promise<number> {
+    const kv = this.ctx.storage.kv;
+    const sql = this.ctx.storage.sql;
+    let deleted = 0;
+    for (let page = 0; page < SWEEP_PAGES; page += 1) {
+      const sweep = kv.get<ContentSweep>(CONTENT_SWEEP_KEY);
+      if (sweep === undefined) return deleted;
+      try {
+        const listed = await this.env.TELEMETRY_CONTENT.list({ prefix: `org/${orgId}/`, limit: 1000, ...(sweep.cursor ? { cursor: sweep.cursor } : {}) });
+        const keys = listed.objects.map((object) => object.key);
+        const live = new Set(
+          sql
+            .exec<{ text_ref: string }>("SELECT text_ref FROM events WHERE text_ref IN (SELECT value FROM json_each(?))", JSON.stringify(keys))
+            .toArray()
+            .map((row) => row.text_ref),
+        );
+        const gone = keys.filter((key) => !live.has(key));
+        if (gone.length > 0) await this.env.TELEMETRY_CONTENT.delete(gone);
+        deleted += gone.length;
+        if (listed.truncated) kv.put(CONTENT_SWEEP_KEY, { cursor: listed.cursor, next_at: nowMs + RETENTION_AGAIN_MS } satisfies ContentSweep);
+        else kv.delete(CONTENT_SWEEP_KEY);
+      } catch {
+        console.log(JSON.stringify({ event: "erase", code: "bodies_failed" }));
+        kv.put(CONTENT_SWEEP_KEY, { ...sweep, next_at: nowMs + RETENTION_RETRY_MS } satisfies ContentSweep);
+        return deleted;
+      }
+    }
+    return deleted;
   }
 
   // ------------------------------------------------------ retention (#1436)
