@@ -375,8 +375,8 @@ cURL:
   the page as a viewer without a ticket (boot names V2), then fetch V2's bundle
   with the new ticket: `200`.
 - [x] A public bundle request for any well-formed hash other than the current
-  version answers a cacheable `302` to the current version's bundle, tagged like
-  the page, so a stale cached shell still opens the current page. Only the
+  version answers a `302` to the current version's bundle (`no-store`, see the
+  second review), so a stale cached shell still opens the current page. Only the
   current version's bytes are ever served. Test: fetch the shell on V1, publish
   V2, request V1's bundle: `302` to V2's, which serves V2.
 - [x] `/i/:token` is side-effect free on `GET` and refuses `HEAD` (`405`):
@@ -399,7 +399,7 @@ cURL:
 
 ### A4 follow-up review fixes (PR #1500, second review)
 
-- [ ] The public version-mismatch `302` is `no-store`, so no cache ever holds
+- [x] The public version-mismatch `302` is `no-store`, so no cache ever holds
   a redirect and a publish followed by a restore cannot loop. Test: through a
   simulated shared cache that keeps every cacheable answer, cache a V1 shell,
   publish V2, request V1's bundle, restore V1, request V2's bundle: it ends on

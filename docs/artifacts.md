@@ -244,8 +244,8 @@ private page must never carry.
 - **Routine publishes purge nothing.** A new version reaches every location
   within 30 s through the cache lifetime. Meanwhile a cached shell can still
   name the version before, so a public bundle request for any other version
-  answers a cacheable `302` to the current one: only current bytes are served,
-  and the page still opens. A private reader whose cached marker predates the
+  answers a `302` to the current one, never cached (a kept redirect plus a
+  restore would loop): only current bytes are served, and the page still opens. A private reader whose cached marker predates the
   publish gets one primary recheck before a refusal stands.
 - **Revocations purge.** Unpublish, link reset, takedown, unshare and turning
   org public links off call `PAGES_PURGE.enqueueTags(...)` on `bridge-pages`.

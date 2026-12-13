@@ -89,12 +89,50 @@ describe("public links", () => {
     // The stale shell asks for V1's bundle and is sent to V2's.
     const stale = await get(`/p/${seeded.token}/bundle/${boot.currentVersion}.json`, { redirect: "manual" });
     expect(stale.status).toBe(302);
-    expect(stale.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=30, must-revalidate, no-transform");
-    expect(stale.headers.get("cache-tag")).toContain(`a:${seeded.artifactId}`);
+    expect(stale.headers.get("cache-control")).toBe("no-store");
     const followed = await get(stale.headers.get("location") ?? "");
     expect(followed.status).toBe(200);
     expect(await followed.text()).toContain("# V2");
     expect(stale.headers.get("location")).toBe(`/p/${seeded.token}/bundle/${v2}.json`);
+  });
+
+  it("never loops between versions after a publish and a restore, through a shared cache", async () => {
+    // A shared cache that keeps every answer it may (s-maxage, no no-store) for the whole test.
+    const kept = new Map<string, { status: number; headers: Headers; body: string }>();
+    const edge = async (path: string) => {
+      const hit = kept.get(path);
+      if (hit) return hit;
+      const response = await get(path, { redirect: "manual" });
+      const entry = { status: response.status, headers: response.headers, body: await response.text() };
+      const control = response.headers.get("cache-control") ?? "";
+      if (/s-maxage=[1-9]/.test(control) && !control.includes("no-store")) kept.set(path, entry);
+      return entry;
+    };
+    const open = async (path: string) => {
+      const hops: string[] = [path];
+      let entry = await edge(path);
+      while (entry.status === 302 && hops.length <= 5) {
+        hops.push(entry.headers.get("location") ?? "");
+        entry = await edge(hops.at(-1) ?? "");
+      }
+      return { ...entry, hops };
+    };
+    const seeded = await seedArtifact();
+    const v1 = seeded.version;
+    // The V1 shell is cached; nobody fetched its bundle.
+    await edge(`/p/${seeded.token}`);
+    const v2 = await seedVersion(seeded, { current: true, markdown: "# V2" });
+    const toV2 = await open(`/p/${seeded.token}/bundle/${v1}.json`);
+    expect(toV2.status).toBe(200);
+    expect(toV2.body).toContain("# V2");
+    // Restore V1 before anyone asked for V2's bundle again.
+    await env.DB.prepare("UPDATE artifacts SET current_version = ?1 WHERE id = ?2").bind(v1, seeded.artifactId).run();
+    // In the reported case V2's bundle is cold at the edge: only the redirect to it is kept.
+    kept.delete(`/p/${seeded.token}/bundle/${v2}.json`);
+    const back = await open(`/p/${seeded.token}/bundle/${v2}.json`);
+    expect(back.status).toBe(200);
+    expect(back.body).toBe(seeded.bundle);
+    expect(back.hops).toHaveLength(2);
   });
 
   it("serves only listed, committed images, sandboxed", async () => {
