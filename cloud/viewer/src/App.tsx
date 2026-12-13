@@ -1,9 +1,9 @@
 // The viewer: one shared page, or the reason it does not open.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LockKeyhole } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { routesFor, type Boot, type Refusal } from "./boot";
+import { followsLatest, movedTo, routesFor, type Boot, type Reading, type Refusal } from "./boot";
 import { isBundle, type Bundle } from "./bundle";
 import { Page } from "./Page";
 
@@ -57,9 +57,12 @@ function RequestAccess({ artifactId }: { artifactId: string }) {
   );
 }
 
-function Reader({ boot }: { boot: Extract<Boot, { mode: "public" | "private" }> }) {
+function Reader({ boot: opened }: { boot: Reading }) {
+  const [boot, setBoot] = useState(opened);
   const routes = routesFor(boot, window.location.pathname);
   const [bundle, setBundle] = useState<Bundle | "failed" | null>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const checked = useRef(false);
   useEffect(() => {
     let current = true;
     const load = async () => {
@@ -76,6 +79,28 @@ function Reader({ boot }: { boot: Extract<Boot, { mode: "public" | "private" }> 
       current = false;
     };
   }, [routes.bundle]);
+  // A cached page can outlive a republish: the first image that fails to load
+  // asks a fresh pointer, once, and a newer version takes over.
+  useEffect(() => {
+    const node = content.current;
+    if (!node) return;
+    const missed = (event: Event) => {
+      if (!(event.target instanceof HTMLImageElement) || checked.current || !followsLatest(boot)) return;
+      checked.current = true;
+      const check = async () => {
+        try {
+          const response = await fetch(routes.pointer, { cache: "no-store", credentials: "same-origin" });
+          const next = movedTo(boot, response.ok ? await response.json() : null);
+          if (next) setBoot(next);
+        } catch {
+          // Nothing newer to find; the image stays missing.
+        }
+      };
+      void check();
+    };
+    node.addEventListener("error", missed, true);
+    return () => node.removeEventListener("error", missed, true);
+  }, [boot, routes.pointer]);
   if (bundle === "failed") {
     return (
       <Notice title="This page didn't load" detail="It may have changed while it was opening.">
@@ -87,7 +112,7 @@ function Reader({ boot }: { boot: Extract<Boot, { mode: "public" | "private" }> 
   }
   const older = boot.mode === "private" && boot.version !== boot.currentVersion;
   return (
-    <div className="mx-auto flex min-h-dvh max-w-3xl flex-col gap-6 px-6 py-10">
+    <div ref={content} className="mx-auto flex min-h-dvh max-w-3xl flex-col gap-6 px-6 py-10">
       {older && (
         <p role="status" className="rounded-lg border border-border px-3 py-2 text-ui text-muted-foreground">
           You're reading an earlier version.{" "}

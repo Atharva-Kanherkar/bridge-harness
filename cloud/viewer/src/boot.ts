@@ -49,9 +49,27 @@ export function readBoot(doc: Document = document): Boot | null {
   }
 }
 
-/** Where this page's bundle and images are, relative to the page's own route. */
-export function routesFor(boot: Extract<Boot, { mode: "public" | "private" }>, pathname: string): { bundle: string; asset: (sha256: string) => string } {
+export type Reading = Extract<Boot, { mode: "public" | "private" }>;
+
+/** Where this page's bundle, images and pointer are, relative to the page's own route. */
+export function routesFor(boot: Reading, pathname: string): { bundle: string; asset: (sha256: string) => string; pointer: string } {
   const base = boot.mode === "private" ? `/a/${boot.artifactId}` : (/^\/p\/[^/]+/.exec(pathname)?.[0] ?? pathname.replace(/\/$/, ""));
   const version = boot.mode === "private" ? boot.version : boot.currentVersion;
-  return { bundle: `${base}/bundle/${version}.json`, asset: (sha256) => `${base}/assets/${sha256}` };
+  return { bundle: `${base}/bundle/${version}.json`, asset: (sha256) => `${base}/assets/${sha256}`, pointer: `${base}/pointer` };
+}
+
+/** Whether the reader is on the latest version, rather than reading history. */
+export function followsLatest(boot: Reading): boolean {
+  return boot.mode === "public" || boot.version === boot.currentVersion;
+}
+
+/**
+ * The same page moved to the version a fresh pointer names, or null when it
+ * names nothing new. A reader on an older version (history) stays there.
+ */
+export function movedTo(boot: Reading, pointer: unknown): Reading | null {
+  if (!followsLatest(boot)) return null;
+  const next = (pointer as { current_version?: unknown } | null)?.current_version;
+  if (typeof next !== "string" || !HASH.test(next) || next === boot.currentVersion) return null;
+  return boot.mode === "private" ? { ...boot, currentVersion: next, version: next } : { ...boot, currentVersion: next };
 }

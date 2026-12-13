@@ -252,7 +252,7 @@ Then:
 
 Functional behaviour, beyond the list above:
 
-- Routes. `/p/:token`, `/p/:token/pointer`, `/p/:token/bundle/:hash.json` and
+- Routes. `/p/:token`, `/p/:token/pointer` (`no-store` since the second review), `/p/:token/bundle/:hash.json` and
   `/p/:token/assets/:sha256` serve anonymously. They ignore `Cookie` and
   `Authorization`, never set a cookie, and answer one uniform `404` for a bad,
   off, unpublished, policy-off or taken-down link (`s-maxage=5`). `/a/:id`,
@@ -404,7 +404,7 @@ cURL:
   simulated shared cache that keeps every cacheable answer, cache a V1 shell,
   publish V2, request V1's bundle, restore V1, request V2's bundle: it ends on
   `200` with V1's bytes within two hops.
-- [ ] The public pointer is `no-store`, a fresh answer for the viewer to check.
+- [x] The public pointer is `no-store`, a fresh answer for the viewer to check.
   On the first image that fails to load, the viewer reads the pointer once
   (public or private); when the current version moved, it loads that version's
   bundle. Unchanged, it does nothing more, and a second miss asks nothing.

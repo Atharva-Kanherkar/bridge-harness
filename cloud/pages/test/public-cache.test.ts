@@ -42,9 +42,9 @@ describe("public links", () => {
 
   it("answers 304 to a matching ETag and keeps the tags", async () => {
     const seeded = await seedArtifact();
-    const first = await get(`/p/${seeded.token}/pointer`);
+    const first = await get(`/p/${seeded.token}/bundle/${seeded.version}.json`);
     const etag = first.headers.get("etag") ?? "";
-    const again = await get(`/p/${seeded.token}/pointer`, { headers: { "if-none-match": etag } });
+    const again = await get(`/p/${seeded.token}/bundle/${seeded.version}.json`, { headers: { "if-none-match": etag } });
     expect(again.status).toBe(304);
     expect(again.headers.get("cache-tag")).toBe(first.headers.get("cache-tag"));
     expect(again.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=30, must-revalidate, no-transform");
@@ -59,7 +59,11 @@ describe("public links", () => {
 
   it("gives an opaque pointer with no artifact id", async () => {
     const seeded = await seedArtifact({ title: "T", summary: "S" });
-    const pointer = await (await get(`/p/${seeded.token}/pointer`)).json<Record<string, unknown>>();
+    const response = await get(`/p/${seeded.token}/pointer`);
+    // Never cached: the viewer reads it to find a newer version.
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("cache-tag")).toBeNull();
+    const pointer = await response.json<Record<string, unknown>>();
     expect(pointer).toMatchObject({ artifact_id: null, mode: "public", role: "viewer", title: "T", summary: "S", current_version: seeded.version });
     expect(JSON.stringify(pointer)).not.toContain(seeded.artifactId);
   });

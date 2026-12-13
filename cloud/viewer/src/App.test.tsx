@@ -105,6 +105,57 @@ describe("reading a page", () => {
     expect(document.title).toBe("Launch plan");
   });
 
+  it("moves to a newer version once when an image misses after a republish", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    const v2 = "c".repeat(64);
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === `/p/pub_token/bundle/${HASH}.json`) return Response.json(bundle("First\n\n![Chart](assets/0123456789abcdef.png)"));
+      if (url === "/p/pub_token/pointer") return Response.json({ current_version: v2 });
+      if (url === `/p/pub_token/bundle/${v2}.json`) return Response.json(bundle("Second", { images: [] }));
+      return new Response(null, { status: 404 });
+    });
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+    expect(host.textContent).toContain("First");
+    await act(async () => {
+      host.querySelector("img")?.dispatchEvent(new Event("error"));
+    });
+    for (let i = 0; i < 5; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(fetch).toHaveBeenCalledWith("/p/pub_token/pointer", expect.objectContaining({ cache: "no-store" }));
+    expect(fetch).toHaveBeenCalledWith(`/p/pub_token/bundle/${v2}.json`, expect.anything());
+    expect(host.textContent).toContain("Second");
+  });
+
+  it("asks the pointer only once when the version has not moved", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/p/pub_token/pointer") return Response.json({ current_version: HASH });
+      return Response.json(bundle("First\n\n![Chart](assets/0123456789abcdef.png)"));
+    });
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+    for (const _ of [1, 2]) {
+      await act(async () => {
+        host.querySelector("img")?.dispatchEvent(new Event("error"));
+      });
+      for (let i = 0; i < 5; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    }
+    const urls = fetch.mock.calls.map(([input]) => String(input));
+    expect(urls.filter((url) => url === "/p/pub_token/pointer")).toHaveLength(1);
+    expect(urls.filter((url) => url.includes("/bundle/"))).toHaveLength(1);
+  });
+
+  it("keeps a reader on an older version there when an image misses", async () => {
+    window.history.replaceState(null, "", `/a/${ART}/v/${HASH}`);
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(bundle("Old\n\n![Chart](assets/0123456789abcdef.png)")));
+    await render({ mode: "private", artifactId: ART, role: "viewer", title: "T", currentVersion: "c".repeat(64), version: HASH, history: true });
+    await act(async () => {
+      host.querySelector("img")?.dispatchEvent(new Event("error"));
+    });
+    for (let i = 0; i < 5; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(fetch.mock.calls.map(([input]) => String(input))).toEqual([`/a/${ART}/bundle/${HASH}.json`]);
+  });
+
   it("renders a hostile title and Markdown as text", async () => {
     window.history.replaceState(null, "", "/p/pub_token");
     const hostile = `</script><img src=x onerror="window.pwned=1">`;

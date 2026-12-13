@@ -93,9 +93,9 @@ export async function publicRoute(request: Request, env: PagesEnv, url: URL, par
     return new Response(request.method === "HEAD" ? null : html, { headers });
   }
   if (kind === "pointer" && file === undefined) {
-    const headers = { ...cacheHeaders(artifact, `m-${version}`), "content-type": "application/json", "content-security-policy": DATA_CSP };
-    const same = notModified(request, headers);
-    if (same) return same;
+    // Fresh every time: the viewer reads it to find a version published after
+    // its cached page (an image the new version dropped fails to load).
+    const headers = { ...SECURITY_HEADERS, "cache-control": "no-store", "content-type": "application/json", "content-security-policy": DATA_CSP };
     const pointer = {
       artifact_id: null,
       mode: "public",
