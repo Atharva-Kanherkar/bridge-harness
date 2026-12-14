@@ -174,7 +174,8 @@ async function gather(
     answered(await store.board(orgId, period, { ...filter, coverage: managed === null ? null : managedIds })),
     answered(await store.board(orgId, previous, { ...filter, coverage: null })),
   ];
-  const roster = answered(await store.roster(orgId, period, people, scope.kind === "org" ? managedIds : (people ?? [])));
+  // As the People list: everyone with usage, plus the managed people who should report.
+  const roster = answered(await store.roster(orgId, period, people, scope.kind === "person" ? [scope.person_id] : managedIds));
 
   const statuses: Record<InsightPersonStatus, number> = { active: 0, quiet: 0, not_reporting: 0, never_reported: 0 };
   const rows = roster.map((row) => {

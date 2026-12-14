@@ -7,9 +7,12 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { call, callJson } from "./helpers";
 import { as, context, insightWorld, list, patchPolicy, post, report, SLACK, storeOf, today, type InsightView } from "./insight-world";
-import type { Person } from "./org-fixture";
+import { join, type Person } from "./org-fixture";
 
 const { world } = insightWorld();
+
+/** A digest's line counting people by status. */
+const statuses = (digest: string) => digest.split("\n").find((line) => line.startsWith("People by status:"));
 
 describe("who may fetch a context (C4, C5)", () => {
   it("follows telemetry access: org admins any scope, a team admin their subtree, a member themselves", async () => {
@@ -66,6 +69,16 @@ describe("what a digest holds (C1, C2)", () => {
     expect(digest).toContain("- A: 2 members;");
     // Ada spent the most, so Ada is Person 1.
     expect(digest).toMatch(/- Person 1 \(active\): 1 sessions; 1,000 tokens; billed \$2\.50;/);
+  });
+
+  it("counts a team's managed people and anyone with usage, not unmanaged members who never report", async () => {
+    const { org } = await world();
+    const before = await context(org, org.owner, `team:${org.teamA}`);
+    await env.DB.prepare("INSERT INTO persons (id, created_at) VALUES ('user_guest', ?1)").bind(new Date().toISOString()).run();
+    await join(org, { sub: "user_guest" } as Person, org.teamA);
+    const after = await context(org, org.owner, `team:${org.teamA}`);
+    expect(after.body.labels).toEqual(before.body.labels);
+    expect(statuses(after.body.digest)).toEqual(statuses(before.body.digest));
   });
 
   it("keeps a person scope to that person", async () => {
