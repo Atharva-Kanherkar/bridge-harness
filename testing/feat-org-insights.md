@@ -72,7 +72,18 @@ Terms:
   
   Billed spend and API-equivalent value are always separate lines and are
   never added together. A figure nobody reported is written `unknown`, never
-  `0`.
+  `0`. A negative amount is written with its sign first: `-$0.50`, never
+  `$0.50` or `$-1.50`.
+
+  The people of a scope are everyone in it with usage in the period, plus the
+  managed people in it (as the People list counts them). An unmanaged team
+  member who never reports is not counted in a team digest's people or
+  statuses.
+
+  `labels` holds only the labels the digest prints: the people listed (at
+  most 15), the person of a person scope, and the person of each budget
+  listed. Someone past the list has no label, so a report naming `Person 20`
+  is refused even when `20` appears elsewhere in the digest.
 - **C2.** No person id, name or email appears in the digest, the labels or
   the context id, even when the directory holds names and emails for
   everyone in scope. Prompt text is never read at any capture level.
@@ -99,6 +110,11 @@ Terms:
     printable characters.
   - The context must exist, be unexpired and have been created by the
     caller. Otherwise the answer is 404 `insight_context_not_found`.
+  - Checks run in this order: the body's `context_id`, `harness` and
+    `model` (400 or 404), the context and the caller's access to its scope
+    (404), capture level 0 (409 `insight_telemetry_off`), then the report
+    (422). So a malformed report against someone else's context is 404, and
+    a post after telemetry was turned off stores and sends nothing.
   - The report is checked with V1 to V4 against the stored digest and
     labels. A failure answers 422 `insight_unsupported` with `{numbers:
     [...], people: [...], reason}` and stores nothing.
@@ -138,10 +154,15 @@ Terms:
     period, headline, summary}`.
   - People are named only as labels in anything sent. Team and person
     insights are not delivered.
+  - A delivered message clears the digest's last failure only when that
+    failure was on the same channel, and only when the delivery was still
+    pending when it settled (a channel removed mid-send changes nothing).
 - **C11.** Erasing telemetry (TD12) deletes every insight and context. A
   person deletion (TD12) deletes that person's person-scope insights and
   removes their entry from every stored `labels`, so they show as `Person
-  N` forever after.
+  N` forever after. It also deletes the contexts they fetched, and moves
+  `created_by` on the reports they generated to the deletion's tombstone, so
+  no reader sees their name as a report's author.
 
 ### Device (`bridge-core/src/org_insights.rs`)
 
@@ -150,13 +171,14 @@ Terms:
   `scope` is `{kind: org} | {kind: team, teamId} | {kind: person, personId?}`,
   and a person scope with no id means the caller.
 - **D2.** The run:
-  1. Fetch the context. A 404 or 409 answers `unavailable` with the
+  1. Pick the harness and model with the same rule as Usage insights
+     (`usage_insights::selection`). None answers `unavailable` before any
+     context is fetched.
+  2. Fetch the context. A 404 or 409 answers `unavailable` with the
      server's reason. Signed out, or with no Bridge Cloud configured, also
      answers `unavailable`.
-  2. Refuse to run when the digest contains an email address (defense in
+  3. Refuse to run when the digest contains an email address (defense in
      depth).
-  3. Pick the harness and model with the same rule as Usage insights
-     (`usage_insights::selection`).
   4. Run one tool-less hidden briefing turn whose task is the rubric plus
      the digest, and parse the fenced JSON.
   5. Validate it (V1 to V4).
@@ -164,6 +186,10 @@ Terms:
      are not in the digest: 37, 90."). A second failure answers `failed`
      with the reason, and nothing is posted.
   7. Post the report. A 422 from the server answers `failed`.
+
+  The whole run, both turns included, is bounded by one 180 s wall time:
+  the retry gets what is left, no turn starts after it, and a report checked
+  after it is not posted.
 - **D3.** The prompt is the instructions plus the task, and nothing else.
   Its only data is the digest and the labels the server sent. A test
   inspects the exact text handed to the harness.
@@ -178,11 +204,16 @@ Terms:
   - **Generate now**, with a running state, and the failed or unavailable
     detail when there is one;
   - the latest report for the chosen scope: headline, summary, highlights,
-    risks and recommendations;
+    risks and recommendations. A report just generated shows even when the
+    list failed or has not loaded, and replaces the one for the same scope
+    and period;
   - "Open in console".
   
   A managed member sees **My insight** (scope `person`) instead. Anyone
-  else sees nothing new.
+  else sees nothing new. A run's running state shows only under the scope
+  it is writing for. A team admin's scopes include every team under one
+  they administer. Labels become names in any form the validator accepts
+  (`person 1`, `Person 01`, `PERSON  1`), here and in the console.
 - **D6.** `bridge://insights/<org_id>?scope=org|team:<id>|person`, clicked
   inside Bridge (a chat, a note, a workflow run), opens Usage on that panel
   with that scope chosen. It never starts a run on its own. Bridge
@@ -202,12 +233,18 @@ Terms:
   checked when it runs. A dry run of an action step writes and sends
   nothing: no hidden turn, no context fetch, no post. It records the insight
   it would write as a previewed effect and succeeds with a summary that says
-  so.
+  so. A run stopped while an action step runs fetches, writes and posts
+  nothing more: the step checks the run is still the runner's before the
+  context, before each turn and before the post.
 - **W2.** Workflow validation requires an action step's `orgId` to be an
   organization the person administers (org or team admin), and keeps every
   existing rule for agent steps. Scope `org` needs an org owner or admin; a
-  team scope needs an org admin or that team's admin. A workflow with an
-  action step grants no servers and uses no worktree.
+  team scope needs an org admin or that team's admin. A team admin's teams
+  include every team under one they administer, as far as the cached owner
+  list shows. An action's `teamId` and `personId` are checked as Bridge
+  Cloud checks them, whatever the role. A workflow with an action step
+  grants no servers and uses no worktree: not on the workflow and not on any
+  other step.
 - **W3.** Template `weekly-org-digest`, "Weekly org digest": every Monday at
   09:00, scope `org`, offered only to org owners and org admins. Its
   timezone is the org's decision-settings time zone when readable, else the
@@ -218,7 +255,9 @@ Terms:
   failing the pull: they ignore the unknown `action` field and refuse the
   step's empty instructions, which refuses that one record. Pinned by a
   decode test that strips `action` from the payload, as an older decoder
-  does.
+  does. A pulled action's ids are read as the validator reads them:
+  organization and team ids as path segments, a person id up to 255
+  characters.
 
 ## Unit Tests
 
@@ -271,7 +310,10 @@ Frontend (vitest, jsdom):
 - `cloud/admin/src/screens/InsightsScreen.test.tsx`: the list by period, the
   scope filter, report sections, channels editing (org admins only), and the
   "Generate one in Bridge" guidance for those who may generate (no
-  `bridge://` link). AuditScreen labels the new actions.
+  `bridge://` link). AuditScreen labels the new actions. Periods group
+  once however the list interleaves them; changing the filter while older
+  insights load leaves Load older usable; unchanged email recipients keep
+  their channel id on save; removing a draft channel removes only that one.
 
 ## Integration / Functional Tests
 
@@ -339,6 +381,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "authorization: Bearer $TA" -H "x-br
   validation failure (retried once).
 - A harness that is unavailable answers `unavailable` without fetching a
   context.
-- A wall time over 180 s answers `failed` and posts nothing.
+- A wall time over 180 s, across both turns, answers `failed` and posts
+  nothing.
 - A person who leaves the org: their label keeps rendering as `Person N`
   for readers who may no longer name them.
