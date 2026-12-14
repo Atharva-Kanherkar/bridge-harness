@@ -1753,9 +1753,9 @@ const SKELETON_ROWS: readonly { kind: "user" | "prose" | "tool"; bars: readonly 
   { kind: "prose", bars: ["w-full", "w-3/4"] },
 ];
 
-/// The overview rail's lane (SessionDock: w-11 and its pr-3) plus the scroll's
-/// own side padding, on both sides so the rows stay centred beside the rail.
-const OVERVIEW_INSET = "px-18 sm:px-22";
+/// The overview card's column (SessionDock: w-72 and its pr-3) plus the
+/// scroll's own side padding: the rows stay where they sat beside the card.
+const OVERVIEW_INSET = "pr-79 sm:pr-83";
 
 /// Transcript-shaped placeholder rows. Decorative: the region around them names the wait.
 function TranscriptSkeletonRows({ rows }: { rows: readonly { kind: "user" | "prose" | "tool"; bars: readonly string[] }[] }) {
