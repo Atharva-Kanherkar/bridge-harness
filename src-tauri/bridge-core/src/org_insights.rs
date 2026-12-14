@@ -448,7 +448,7 @@ fn run_until(backend: &mut dyn Backend, params: &wire::RunOrgInsightParams, unti
     ended(Failed, format!("The model's report was refused twice. {}", refused.unwrap_or_default()))
 }
 
-fn valid_person_id(id: &str) -> bool {
+pub(crate) fn valid_person_id(id: &str) -> bool {
     (1..=255).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:|-".contains(&b))
 }
 

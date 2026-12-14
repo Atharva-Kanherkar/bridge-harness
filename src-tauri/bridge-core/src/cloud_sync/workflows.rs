@@ -443,23 +443,27 @@ enum WireScope {
     },
 }
 
-const MAX_ACTION_ID_CHARS: usize = 128;
-
+/// An action as Bridge Cloud and the validator read its ids: organization
+/// and team ids are path segments, a person id is a WorkOS user id.
 fn parse_action(raw: WireAction) -> Option<wire::WorkflowStepAction> {
-    let id = |text: &str| printable(text, MAX_ACTION_ID_CHARS) && text.trim() == text;
+    use crate::cloud_sync::insights::segment;
     match raw {
         WireAction::OrgInsight { org_id, scope } => {
+            segment(&org_id)?;
             let scope = match scope {
                 WireScope::Org => wire::OrgInsightScope::Org,
-                WireScope::Team { team_id } => id(&team_id).then_some(wire::OrgInsightScope::Team { team_id })?,
+                WireScope::Team { team_id } => {
+                    segment(&team_id)?;
+                    wire::OrgInsightScope::Team { team_id }
+                }
                 WireScope::Person { person_id } => {
-                    if person_id.as_deref().is_some_and(|person| !id(person)) {
+                    if person_id.as_deref().is_some_and(|person| !crate::org_insights::valid_person_id(person)) {
                         return None;
                     }
                     wire::OrgInsightScope::Person { person_id }
                 }
             };
-            id(&org_id).then_some(wire::WorkflowStepAction::OrgInsight { org_id, scope })
+            Some(wire::WorkflowStepAction::OrgInsight { org_id, scope })
         }
     }
 }
@@ -958,5 +962,19 @@ mod regex_tests {
         assert!(CREDENTIAL_REF_RE.is_some());
         assert!(CONNECTOR_ACCOUNT_REF_RE.is_some());
         assert!(UUID_TOKEN_RE.is_some());
+    }
+
+    #[test]
+    fn synced_action_ids_are_read_as_the_validator_reads_them() {
+        let insight = |org: &str, scope: WireScope| parse_action(WireAction::OrgInsight { org_id: org.into(), scope });
+        let person = |id: &str| WireScope::Person { person_id: Some(id.into()) };
+        assert!(insight("org_a", WireScope::Team { team_id: "own_team-1".into() }).is_some());
+        assert!(insight("org_a", person(&"u".repeat(255))).is_some(), "a person id up to 255 characters");
+        assert!(insight("org_a", person(&"u".repeat(256))).is_none());
+        assert!(insight("org a", WireScope::Org).is_none());
+        assert!(insight("../org", WireScope::Org).is_none());
+        assert!(insight("org_a", WireScope::Team { team_id: "../x".into() }).is_none());
+        assert!(insight("org_a", WireScope::Team { team_id: "a b".into() }).is_none());
+        assert!(insight("org_a", person("a/b")).is_none());
     }
 }
