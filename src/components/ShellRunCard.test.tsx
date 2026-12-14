@@ -37,7 +37,7 @@ describe("ShellRunCard", () => {
     act(() => root.render(<ShellRunCard item={run({ text: "On branch main\n" })} onStop={onStop}/>));
     expect(card().dataset.shellRun).toBe("running");
     expect(card().textContent).toContain("$ git status");
-    expect(card().textContent).toContain("Running");
+    expect(card().querySelector('[role="status"][aria-label="Command running"]')).not.toBeNull();
     expect(card().querySelector("[data-shell-output]")?.textContent).toBe("On branch main");
     expect(card().querySelector("[data-shell-exit]")).toBeNull();
     await act(async () => { stopButton()!.click(); });

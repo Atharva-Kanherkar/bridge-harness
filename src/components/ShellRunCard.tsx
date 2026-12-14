@@ -2,6 +2,7 @@ import { memo, useState } from "react";
 import { Square, SquareTerminal } from "lucide-react";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
+import { SkeletonDot } from "./ui/skeleton";
 import { cn } from "@/lib/utils";
 import { shellDuration, shellRunView } from "../transcript/shellRun";
 import type { ConversationItem } from "../transcript/item";
@@ -40,7 +41,7 @@ export const ShellRunCard = memo(function ShellRunCard({ item, onStop }: {
       <SquareTerminal aria-hidden className="size-4 shrink-0 text-muted-foreground"/>
       <code className="min-w-0 flex-1 truncate font-mono text-ui text-foreground"><span aria-hidden className="text-muted-foreground">$ </span>{run.command}</code>
       {running ? <>
-        <span role="status" className="shrink-0 animate-pulse text-meta text-muted-foreground">Running…</span>
+        <SkeletonDot label="Command running"/>
         {onStop && run.itemId && <Button variant="outline" size="xs" onClick={() => void stop()} disabled={stopping} aria-label="Stop command">
           <Square aria-hidden className="size-3"/>Stop
         </Button>}
