@@ -4356,10 +4356,15 @@ function AppContent() {
       </> : sidebarNav}
       sidebarHidden={appView || sidebarCollapsed}
     />}
+    {/* Notices float on glass instead of pushing the screen down: in the
+        title row's empty middle, or under a view's own toolbar. */}
+    <div className={cn("pointer-events-none absolute inset-x-0 top-1.5 z-30 mx-auto flex w-full max-w-[min(36rem,calc(100%-18rem))] flex-col gap-1.5 *:pointer-events-auto", (isSessionChrome || OWN_TOOLBAR_VIEWS.has(view)) && "top-13 max-w-[min(36rem,calc(100%-2rem))]")}>
+      {!adaptersReady && !settingsView && <Alert variant="warning" glass size="sm"><AlertTitle>No model adapters available</AlertTitle><AlertDescription>Bridge remains accessible, but chats and orchestrators are disabled until Codex, Claude, or OpenCode is installed and signed in.</AlertDescription></Alert>}
+      {!settingsView && <HealthWarnings warnings={health.warnings ?? []} />}
+      {/* Last: its always-mounted status region must not add a gap above the rest. */}
+      <DaemonConnectionBanner glass />
+    </div>
     <AppChromeContext.Provider value={appChrome}><main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
-      {!adaptersReady && !settingsView && <Alert variant="warning" className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl"><AlertTitle>No model adapters available</AlertTitle><AlertDescription>Bridge remains accessible, but chats and orchestrators are disabled until Codex, Claude, or OpenCode is installed and signed in.</AlertDescription></Alert>}
-      <DaemonConnectionBanner className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl" />
-      {!settingsView && <HealthWarnings warnings={health.warnings ?? []} className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl" />}
       {view === "work" ? <Suspense fallback={<PanelLoading label="Loading work"/>}><WorkView
         board={workBoard}
         error={workError}

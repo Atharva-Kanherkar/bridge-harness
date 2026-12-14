@@ -53,16 +53,32 @@ describe("HealthWarnings", () => {
     expect(renderToStaticMarkup(<HealthWarnings warnings={[]} />)).toBe("");
   });
 
-  it("renders each warning's title, guidance, and offending paths", () => {
+  it("shows each warning as one line, with the guidance folded away", () => {
     const html = renderToStaticMarkup(<HealthWarnings warnings={[tccWarning, signatureWarning]} />);
     expect(html).toContain("Project folders sit inside macOS-protected locations");
-    expect(html).toContain("macOS file access prompts");
-    expect(html).toContain("/Users/dev/Documents/app");
-    expect(html).toContain("/Users/dev/Desktop/demo");
     expect(html).toContain("file-access grants reset on every rebuild");
-    expect(html).toContain("Sign development builds with a stable identity.");
+    expect(html).toContain("2 folders");
+    expect(html).not.toContain("macOS file access prompts");
+    expect(html).not.toContain("/Users/dev/Documents/app");
+  });
+
+  it("opens one warning's guidance and paths at a time", async () => {
+    const { container, unmount } = await mount(<HealthWarnings warnings={[tccWarning, signatureWarning]} />);
+    const toggles = () => [...container.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")];
+    await act(async () => toggles()[0]!.click());
+    expect(container.textContent).toContain("macOS file access prompts");
+    expect(container.textContent).toContain("/Users/dev/Desktop/demo");
+    expect(toggles()[0]!.getAttribute("aria-expanded")).toBe("true");
+
+    await act(async () => toggles()[1]!.click());
+    expect(container.textContent).not.toContain("/Users/dev/Desktop/demo");
+    expect(container.textContent).toContain("Sign development builds with a stable identity.");
     // The paths list only exists on the warning that has paths.
-    expect(html.match(/<ul/g)).toHaveLength(1);
+    expect(container.querySelectorAll("ul")).toHaveLength(0);
+
+    await act(async () => toggles()[1]!.click());
+    expect(container.textContent).not.toContain("Sign development builds");
+    await unmount();
   });
 
   it("closes only the warning that was dismissed", async () => {
