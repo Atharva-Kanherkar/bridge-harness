@@ -16,6 +16,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bridge_protocol::messages as wire;
 use reqwest::Method;
@@ -380,8 +381,9 @@ pub(crate) trait Backend {
     fn context(&mut self, params: &wire::RunOrgInsightParams) -> Result<Context, String>;
     /// The harness, model and effort that write the report, or why none can.
     fn harness(&mut self) -> Result<(String, String, Option<String>), String>;
-    /// One tool-less hidden turn: the answer text, or why there is none.
-    fn turn(&mut self, harness: &str, model: &str, effort: Option<&str>, instructions: &str, task: &str) -> Result<String, String>;
+    /// One tool-less hidden turn, ended by `until` at the latest: the answer
+    /// text, or why there is none.
+    fn turn(&mut self, harness: &str, model: &str, effort: Option<&str>, instructions: &str, task: &str, until: Instant) -> Result<String, String>;
     /// Post the report: the kept insight, or why it was not kept.
     fn post(&mut self, org_id: &str, body: &Value) -> Result<wire::OrgInsight, String>;
 }
@@ -390,9 +392,26 @@ fn ended(status: wire::OrgInsightRunStatus, detail: String) -> wire::UsageRunOrg
     wire::UsageRunOrgInsightResult { status, insight: None, detail: Some(detail) }
 }
 
-/// The run (D2): context, harness, at most two turns, post.
+/// The wall time of a whole run, both turns included.
+pub(crate) const RUN_WALL: Duration = Duration::from_secs(180);
+
+fn out_of_time() -> String {
+    format!("The insight was not written within {} seconds, so nothing was posted.", RUN_WALL.as_secs())
+}
+
+/// The run (D2): harness, context, at most two turns, post, within [`RUN_WALL`].
 pub(crate) fn run_with(backend: &mut dyn Backend, params: &wire::RunOrgInsightParams) -> wire::UsageRunOrgInsightResult {
+    run_until(backend, params, Instant::now() + RUN_WALL)
+}
+
+/// [`run_with`], ended at `until`: no turn starts and nothing is posted after it.
+fn run_until(backend: &mut dyn Backend, params: &wire::RunOrgInsightParams, until: Instant) -> wire::UsageRunOrgInsightResult {
     use wire::OrgInsightRunStatus::{Failed, Unavailable};
+    // The harness first: a run that cannot write leaves no context behind.
+    let (harness, model, effort) = match backend.harness() {
+        Ok(selection) => selection,
+        Err(detail) => return ended(Unavailable, detail),
+    };
     let context = match backend.context(params) {
         Ok(context) => context,
         Err(detail) => return ended(Unavailable, detail),
@@ -401,20 +420,22 @@ pub(crate) fn run_with(backend: &mut dyn Backend, params: &wire::RunOrgInsightPa
     if has_email(&context.digest) || context.labels.iter().any(|label| has_email(label)) {
         return ended(Failed, "The digest from Bridge Cloud held an email address, so it was not sent to a model.".into());
     }
-    let (harness, model, effort) = match backend.harness() {
-        Ok(selection) => selection,
-        Err(detail) => return ended(Unavailable, detail),
-    };
     let instructions = instructions();
     let mut refused: Option<String> = None;
     for _ in 0..2 {
+        if Instant::now() >= until {
+            return ended(Failed, out_of_time());
+        }
         let task = task_prompt(&context.digest, &context.labels, refused.as_deref());
-        let answer = match backend.turn(&harness, &model, effort.as_deref(), &instructions, &task) {
+        let answer = match backend.turn(&harness, &model, effort.as_deref(), &instructions, &task, until) {
             Ok(answer) => answer,
             Err(detail) => return ended(Failed, detail),
         };
         match accept(&answer, &context) {
             Ok(report) => {
+                if Instant::now() >= until {
+                    return ended(Failed, out_of_time());
+                }
                 let body = json!({ "context_id": context.context_id, "harness": harness, "model": model, "report": report });
                 return match backend.post(&params.org_id, &body) {
                     Ok(insight) => wire::UsageRunOrgInsightResult { status: wire::OrgInsightRunStatus::Ready, insight: Some(insight), detail: None },
@@ -498,8 +519,8 @@ impl Backend for CoreBackend<'_> {
         usage_insights::selection(self.core).map_err(|result| result.detail.unwrap_or_else(|| "No harness can write the insight.".into()))
     }
 
-    fn turn(&mut self, harness: &str, model: &str, effort: Option<&str>, instructions: &str, task: &str) -> Result<String, String> {
-        usage_insights::run_headless_turn(self.core, harness, model, effort, "Org insight", "Org insight", instructions, task, None)
+    fn turn(&mut self, harness: &str, model: &str, effort: Option<&str>, instructions: &str, task: &str, until: Instant) -> Result<String, String> {
+        usage_insights::run_headless_turn(self.core, harness, model, effort, "Org insight", "Org insight", instructions, task, None, Some(until))
     }
 
     fn post(&mut self, org_id: &str, body: &Value) -> Result<wire::OrgInsight, String> {
@@ -556,10 +577,10 @@ impl Backend for StepBackend<'_> {
         Ok((harness.to_owned(), self.step.model.trim().to_owned(), self.step.effort.clone()))
     }
 
-    fn turn(&mut self, harness: &str, model: &str, effort: Option<&str>, instructions: &str, task: &str) -> Result<String, String> {
+    fn turn(&mut self, harness: &str, model: &str, effort: Option<&str>, instructions: &str, task: &str, until: Instant) -> Result<String, String> {
         self.turns += 1;
         let turn = format!("org-insight-{}", self.turns);
-        usage_insights::run_headless_turn(self.inner.core, harness, model, effort, "Org insight", "Org insight", instructions, task, Some((self.session_id, &turn)))
+        usage_insights::run_headless_turn(self.inner.core, harness, model, effort, "Org insight", "Org insight", instructions, task, Some((self.session_id, &turn)), Some(until))
     }
 
     fn post(&mut self, org_id: &str, body: &Value) -> Result<wire::OrgInsight, String> {
@@ -589,7 +610,7 @@ pub(crate) fn run_for_step_with(
         fn harness(&mut self) -> Result<(String, String, Option<String>), String> {
             Ok((self.step.harness.as_str().to_owned(), self.step.model.clone(), self.step.effort.clone()))
         }
-        fn turn(&mut self, _: &str, _: &str, _: Option<&str>, _: &str, task: &str) -> Result<String, String> {
+        fn turn(&mut self, _: &str, _: &str, _: Option<&str>, _: &str, task: &str, _: Instant) -> Result<String, String> {
             (self.script)(task)
         }
         fn post(&mut self, org_id: &str, body: &Value) -> Result<wire::OrgInsight, String> {
@@ -766,6 +787,11 @@ mod tests {
         post: Result<wire::OrgInsight, String>,
         turns: Vec<(String, String)>,
         posts: Vec<Value>,
+        contexts: usize,
+        /// Each turn's deadline.
+        until: Vec<Instant>,
+        /// How long each turn takes.
+        takes: Duration,
     }
 
     fn insight() -> wire::OrgInsight {
@@ -787,19 +813,25 @@ mod tests {
                 post: Ok(insight()),
                 turns: Vec::new(),
                 posts: Vec::new(),
+                contexts: 0,
+                until: Vec::new(),
+                takes: Duration::ZERO,
             }
         }
     }
 
     impl Backend for Script {
         fn context(&mut self, _: &wire::RunOrgInsightParams) -> Result<Context, String> {
+            self.contexts += 1;
             self.context.clone()
         }
         fn harness(&mut self) -> Result<(String, String, Option<String>), String> {
             self.harness.clone()
         }
-        fn turn(&mut self, _: &str, _: &str, _: Option<&str>, instructions: &str, task: &str) -> Result<String, String> {
+        fn turn(&mut self, _: &str, _: &str, _: Option<&str>, instructions: &str, task: &str, until: Instant) -> Result<String, String> {
             self.turns.push((instructions.to_owned(), task.to_owned()));
+            self.until.push(until);
+            std::thread::sleep(self.takes);
             if self.answers.is_empty() {
                 return Err("no answer scripted".into());
             }
@@ -911,6 +943,35 @@ mod tests {
         let result = run_with(&mut script, &params());
         assert_eq!(result.status, wire::OrgInsightRunStatus::Unavailable);
         assert!(script.turns.is_empty());
+        assert_eq!(script.contexts, 0, "no context is fetched for a run that cannot write");
+    }
+
+    #[test]
+    fn both_turns_share_one_wall_time() {
+        let mut script = Script::new(vec![Ok("not json at all".into()), Ok(fenced(&good()))]);
+        let before = Instant::now();
+        let result = run_with(&mut script, &params());
+        assert_eq!(result.status, wire::OrgInsightRunStatus::Ready);
+        assert_eq!(script.until.len(), 2);
+        assert_eq!(script.until[0], script.until[1], "the retry gets what is left, not a fresh bound");
+        assert!(script.until[0] <= before + RUN_WALL + Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_run_past_its_wall_time_posts_nothing() {
+        // The first answer is refused and took the whole run: no retry.
+        let mut script = Script::new(vec![Ok("not json at all".into()), Ok(fenced(&good()))]);
+        script.takes = Duration::from_millis(60);
+        let result = run_until(&mut script, &params(), Instant::now() + Duration::from_millis(30));
+        assert_eq!((result.status, result.detail), (wire::OrgInsightRunStatus::Failed, Some(out_of_time())));
+        assert_eq!(script.turns.len(), 1);
+        assert!(script.posts.is_empty());
+        // A good answer that came too late is not posted either.
+        let mut script = Script::new(vec![Ok(fenced(&good()))]);
+        script.takes = Duration::from_millis(60);
+        let result = run_until(&mut script, &params(), Instant::now() + Duration::from_millis(30));
+        assert_eq!((result.status, result.detail), (wire::OrgInsightRunStatus::Failed, Some(out_of_time())));
+        assert!(script.posts.is_empty());
     }
 
     #[test]

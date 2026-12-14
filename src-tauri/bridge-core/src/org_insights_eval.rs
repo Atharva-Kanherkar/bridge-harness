@@ -54,9 +54,9 @@ impl Backend for Live<'_> {
         Ok(("claude".into(), self.model.clone(), None))
     }
 
-    fn turn(&mut self, harness: &str, model: &str, effort: Option<&str>, instructions: &str, task: &str) -> Result<String, String> {
+    fn turn(&mut self, harness: &str, model: &str, effort: Option<&str>, instructions: &str, task: &str, until: std::time::Instant) -> Result<String, String> {
         self.prompts.push(format!("{instructions}\n{task}"));
-        let answer = usage_insights::run_headless_turn(self.core, harness, model, effort, "Org insight eval", "Org insight eval", instructions, task, None)?;
+        let answer = usage_insights::run_headless_turn(self.core, harness, model, effort, "Org insight eval", "Org insight eval", instructions, task, None, Some(until))?;
         self.answers.push(answer.clone());
         Ok(answer)
     }

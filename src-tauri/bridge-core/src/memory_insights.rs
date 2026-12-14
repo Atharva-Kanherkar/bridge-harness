@@ -255,7 +255,7 @@ fn run(core: &Arc<BridgeCore>, input: Input) -> Result<wire::MemoryInsightsResul
         report: None,
         detail: Some(detail),
     };
-    let text = run_headless_turn(core, &harness, &model, effort.as_deref(), "Memory insights", "Memory insights", &instructions(), &task_prompt(&input), None)
+    let text = run_headless_turn(core, &harness, &model, effort.as_deref(), "Memory insights", "Memory insights", &instructions(), &task_prompt(&input), None, None)
         .map_err(&failed)?;
     let prose = parse_prose(&text).map_err(&failed)?;
     Ok(wire::MemoryInsightsResult {
