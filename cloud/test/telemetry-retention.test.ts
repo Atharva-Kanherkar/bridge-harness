@@ -476,7 +476,8 @@ describe("the hourly cron", () => {
       state.storage.kv.delete("retention_next_at");
     });
     const hour = wakeHourOf(orgId);
-    const day = Date.UTC(2026, 11, 13);
+    // A day ahead of the real clock: a past one fires the store's alarm at once and moves the run.
+    const day = Math.floor(Date.now() / 86_400_000) * 86_400_000 + 7 * 86_400_000;
     await wakeTelemetryStores(env, day + ((hour + 1) % 24) * 3_600_000);
     expect(await kvOf(orgId, "retention_next_at")).toBeNull();
     const woken = await wakeTelemetryStores(env, day + hour * 3_600_000);

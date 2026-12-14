@@ -463,31 +463,12 @@ fn prepare_into(
 
             // `npm ci` installs exactly the lockfile, verifying each tarball
             // against its recorded integrity. That is the supply-chain check for
-            // this source kind; the tree digest below is drift detection.
-            let mut command = Command::new("npm");
-            crate::binary::hydrate_command_path(&mut command);
-            command
-                .args([
-                    "ci",
-                    "--omit=dev",
-                    "--ignore-scripts",
-                    "--no-audit",
-                    "--no-fund",
-                ])
-                .current_dir(&tree);
-            // `--ignore-scripts` stops package lifecycle scripts, but it does not
-            // stop Node from preloading code named by the *ambient* environment.
-            // Anything that can inject into the install has to be cleared here.
-            for variable in [
-                "NODE_OPTIONS",
-                "NODE_REPL_EXTERNAL_MODULE",
-                "npm_config_node_options",
-                "npm_config_ignore_scripts",
-                "npm_config_script_shell",
-            ] {
-                command.env_remove(variable);
-            }
-            let output = command.output().map_err(|error| {
+            // this source kind; the tree digest below is drift detection. The
+            // cache sits beside the tree, not in it, so the digest is unchanged.
+            let cache = staging.join("npm-cache");
+            let output = npm_ci_command(&tree, &cache).output();
+            drop(fs::remove_dir_all(&cache));
+            let output = output.map_err(|error| {
                 (
                     PrepareStage::Install,
                     BridgeError::Invalid(format!(
@@ -520,6 +501,37 @@ fn prepare_into(
             })
         }
     }
+}
+
+/// The `npm ci` that installs a closure's lockfile into `tree`, using `cache`
+/// as its npm cache.
+fn npm_ci_command(tree: &Path, cache: &Path) -> Command {
+    let mut command = Command::new("npm");
+    crate::binary::hydrate_command_path(&mut command);
+    command
+        .args(["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"])
+        .current_dir(tree);
+    use_private_npm_cache(&mut command, cache);
+    // `--ignore-scripts` stops package lifecycle scripts, but it does not
+    // stop Node from preloading code named by the *ambient* environment.
+    // Anything that can inject into the install has to be cleared here.
+    for variable in [
+        "NODE_OPTIONS",
+        "NODE_REPL_EXTERNAL_MODULE",
+        "npm_config_node_options",
+        "npm_config_ignore_scripts",
+        "npm_config_script_shell",
+    ] {
+        command.env_remove(variable);
+    }
+    command
+}
+
+/// Points npm at a cache of Bridge's own instead of `~/.npm`. One root-owned
+/// file there, left by an earlier `sudo npm`, fails every install with EACCES,
+/// and the agents Bridge runs would silently stay on an old release.
+pub(crate) fn use_private_npm_cache(command: &mut Command, cache: &Path) {
+    command.arg("--cache").arg(cache);
 }
 
 fn ensure_entrypoint_present(root: &Path, entrypoint: &Path) -> Result<(), BridgeError> {
@@ -1080,6 +1092,16 @@ mod tests {
     const LOCKFILE: &str =
         r#"{"lockfileVersion":3,"packages":{"node_modules/x":{"integrity":"sha512-aaa"}}}"#;
     const MANIFEST: &str = r#"{"dependencies":{"x":"1.0.0"}}"#;
+
+    #[test]
+    fn npm_ci_runs_with_a_cache_of_its_own_not_the_home_one() {
+        let staging = Path::new("/staging");
+        let command = npm_ci_command(&staging.join("closure"), &staging.join("npm-cache"));
+        let args: Vec<_> = command.get_args().collect();
+        let at = args.iter().position(|arg| *arg == "--cache").expect("npm ci passes --cache");
+        assert_eq!(Path::new(args[at + 1]), staging.join("npm-cache"));
+        assert_eq!(command.get_current_dir(), Some(staging.join("closure").as_path()));
+    }
 
     fn release(url: &str, sha256: &str, kind: ArtifactKind) -> RuntimeSource {
         RuntimeSource::ReleaseArtifact {
