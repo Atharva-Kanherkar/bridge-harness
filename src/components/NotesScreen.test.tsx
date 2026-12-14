@@ -7,7 +7,8 @@ import { mockCreateDatabase, mockCreatePage, mockDeleteNote, mockListNotes, mock
 import type { AdapterDescriptor, Session, Workspace } from "../types";
 import type { Editor } from "@tiptap/core";
 import { NotesScreen, type NotesScreenProps } from "./NotesScreen";
-import { mockPublishArtifact, mockRevokeShared, resetArtifactsMock } from "../artifactsMock";
+import { SHARED_SYNC_MS } from "./notes/SharedPages";
+import { mockPinOthers, mockPublishArtifact, mockRevokeShared, mockSharedOffline, resetArtifactsMock } from "../artifactsMock";
 import { chooseOption } from "@/testing/select";
 
 let host: HTMLDivElement;
@@ -335,12 +336,12 @@ describe("loading and failure", () => {
 });
 
 describe("shared pages", () => {
-  it("opens a shared link in the reader, and my own published page as the page", async () => {
+  it("opens a viewer's shared link in the reader, and my own published page as the page", async () => {
     resetArtifactsMock();
     const onArtifactOpenRequestHandled = vi.fn();
-    await render({ artifactOpenRequest: { url: "bridge://a/art_mockshared00000000000001", nonce: 1 }, onArtifactOpenRequestHandled });
+    await render({ artifactOpenRequest: { url: "bridge://a/art_mockshared00000000000002", nonce: 1 }, onArtifactOpenRequestHandled });
     expect(onArtifactOpenRequestHandled).toHaveBeenCalledTimes(1);
-    expect(host.querySelector("main article h1")?.textContent).toBe("Q4 roadmap");
+    expect(host.querySelector("main article h1")?.textContent).toBe("Onboarding notes");
     expect(host.querySelector("main")?.textContent).toContain("Read only");
 
     const page = mockCreatePage({ title: "Launch plan", content: "Ship it." });
@@ -379,19 +380,20 @@ describe("shared pages", () => {
 
   it("revalidates an open shared page when the sidebar refreshes after remote revocation", async () => {
     resetArtifactsMock();
-    const roadmap = "art_mockshared00000000000001";
-    await render({ artifactOpenRequest: { url: `bridge://a/${roadmap}`, nonce: 1 } });
-    expect(host.querySelector("main article h1")?.textContent).toBe("Q4 roadmap");
+    const onboarding = "art_mockshared00000000000002";
+    await render({ artifactOpenRequest: { url: `bridge://a/${onboarding}`, nonce: 1 } });
+    expect(host.querySelector("main article h1")?.textContent).toBe("Onboarding notes");
 
-    mockRevokeShared(roadmap);
+    mockRevokeShared(onboarding);
     await click(button("Refresh shared pages"));
     expect(host.querySelector('main [role="alert"] h2')?.textContent).toBe("Access removed");
-    expect(host.querySelector('section[aria-label="Shared pages"]')?.textContent).not.toContain("Q4 roadmap");
+    expect(host.querySelector('section[aria-label="Shared pages"]')?.textContent).not.toContain("Onboarding notes");
   });
 
   it("reloads the same artifact when reopened after a republish or revocation", async () => {
     resetArtifactsMock();
-    const roadmap = "art_mockshared00000000000001";
+    // A viewer's page: the reader reads it again on every open.
+    const roadmap = "art_mockshared00000000000002";
     const original = await bridgeApi.readArtifact(roadmap);
     let version = 1;
     const readSpy = vi.spyOn(bridgeApi, "readArtifact").mockImplementation(async id => {
@@ -455,22 +457,135 @@ describe("shared pages", () => {
 
   it("navigates to a child shared page when clicking a published <page> link inside the reader", async () => {
     resetArtifactsMock();
-    const parent = "art_mockshared00000000000001";
-    const child = "art_mockshared00000000000002";
+    const parent = "art_mockshared00000000000002";
+    const child = "art_mockshared00000000000001";
     const original = await bridgeApi.readArtifact(parent);
     const readOrig = bridgeApi.readArtifact.bind(bridgeApi);
     vi.spyOn(bridgeApi, "readArtifact").mockImplementation(async id => (
       id === parent
-        ? { ...original, markdown: `See also:\n\n<page url="bridge://a/${child}">Onboarding notes</page>` }
+        ? { ...original, markdown: `See also:\n\n<page url="bridge://a/${child}">Q4 roadmap</page>` }
         : readOrig(id)
     ));
     await render({ artifactOpenRequest: { url: `bridge://a/${parent}`, nonce: 1 } });
-    expect(host.querySelector("main article h1")?.textContent).toBe("Q4 roadmap");
+    expect(host.querySelector("main article h1")?.textContent).toBe("Onboarding notes");
     const childLink = host.querySelector<HTMLAnchorElement>(`main a[href="bridge://a/${child}"]`);
-    expect(childLink?.textContent).toBe("Onboarding notes");
+    expect(childLink?.textContent).toBe("Q4 roadmap");
     await act(async () => { childLink!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); });
     await settle(30);
-    expect(host.querySelector("main article h1")?.textContent).toBe("Onboarding notes");
+    // I edit that one, so it opens as its copy on this Mac.
+    expect(host.querySelector("main article")?.getAttribute("aria-label")).toBe("Q4 roadmap");
+    expect(host.querySelector('main [role="region"][aria-label="Shared page"]')).not.toBeNull();
+  });
+});
+
+describe("shared page copies", () => {
+  const ROADMAP = "art_mockshared00000000000001";
+  const bar = () => host.querySelector('main [role="region"][aria-label="Shared page"]');
+  const openRoadmap = (nonce = 1) => render({ artifactOpenRequest: { url: `bridge://a/${ROADMAP}`, nonce } });
+  beforeEach(() => { resetArtifactsMock(); });
+  afterEach(() => { vi.useRealTimers(); });
+  // One poll tick, then real timers again: the copy closing or locking runs
+  // its teardown on real timers, as it would in the app.
+  const tick = async () => {
+    await act(async () => { vi.advanceTimersByTime(SHARED_SYNC_MS); vi.useRealTimers(); });
+    await settle(30);
+  };
+
+  it("opens an editor's shared page as an editable copy under the Shared bar, not in the reader", async () => {
+    await openRoadmap();
+    expect(host.querySelector("main article")?.getAttribute("aria-label")).toBe("Q4 roadmap");
+    expect(host.querySelector("main")?.textContent).not.toContain("Read only");
+    expect(host.querySelector("main .note-editor")).not.toBeNull();
+    expect(bar()?.textContent).toContain("Shared");
+    expect(bar()?.textContent).toContain("Editor");
+    expect(bar()?.textContent).toContain("A team's page");
+    expect(button("Pin offline", bar()!)?.getAttribute("aria-pressed")).toBe("false");
+    // The copy lives in the Shared space: never in my list, never shared again from here.
+    expect(rowTitles().some(title => title.includes("Q4 roadmap"))).toBe(false);
+    expect(button("Share")).toBeUndefined();
+    expect(button("More")).toBeUndefined();
+  });
+
+  it("pins the copy offline, and refuses a 26th pin in the bar", async () => {
+    await openRoadmap();
+    await click(button("Pin offline", bar()!));
+    expect(button("Pinned offline", bar()!)?.getAttribute("aria-pressed")).toBe("true");
+    await click(button("Pinned offline", bar()!));
+    expect(button("Pin offline", bar()!)?.getAttribute("aria-pressed")).toBe("false");
+
+    mockPinOthers(25);
+    await click(button("Pin offline", bar()!));
+    expect(bar()?.querySelector('[role="alert"]')?.textContent).toBe("You can keep up to 25 shared pages offline. Unpin one first.");
+    expect(button("Pin offline", bar()!)?.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("shows the offline chip when Bridge Cloud can't be reached, and keeps the copy editable", async () => {
+    await openRoadmap();
+    mockSharedOffline(true);
+    await act(async () => { root.render(<NotesScreen {...props({ artifactOpenRequest: { url: `bridge://a/${ROADMAP}`, nonce: 2 } })} />); });
+    await settle(30);
+    expect(bar()?.querySelector('[role="status"]')?.textContent).toMatch(/^Offline, last synced /);
+    expect(host.querySelector("main .note-editor")).not.toBeNull();
+  });
+
+  it("syncs the open copy every 15 s only while Bridge has focus", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let focused = false;
+    vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+    await openRoadmap();
+    const sync = vi.spyOn(bridgeApi, "syncSharedPage");
+    await act(async () => { vi.advanceTimersByTime(15_000); });
+    expect(sync).not.toHaveBeenCalled();
+    focused = true;
+    await act(async () => { vi.advanceTimersByTime(14_999); });
+    expect(sync).not.toHaveBeenCalled();
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(sync).toHaveBeenCalledWith(ROADMAP);
+    // Another page open: the copy stops syncing.
+    await openNote(ONBOARDING);
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    expect(sync).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes an organization's copy when access ends and says it was removed", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const given = await openRoadmap();
+    mockRevokeShared(ROADMAP);
+    await tick();
+    expect(given.onError).toHaveBeenCalledWith('Your access to "Q4 roadmap" ended, so its copy on this Mac was removed.');
+    expect(host.querySelector("main article")).toBeNull();
+    expect(bar()).toBeNull();
+  });
+
+  it("locks a person's copy when access ends, then saves it as a personal page or removes it", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    await openRoadmap();
+    const real = bridgeApi.syncSharedPage.bind(bridgeApi);
+    vi.spyOn(bridgeApi, "syncSharedPage").mockImplementation(async id => ({ ...(await real(id)), role: "viewer", orgOwned: false, state: "revoked" }));
+    await tick();
+    const main = host.querySelector("main")!;
+    expect(main.querySelector('[role="alert"]')?.textContent).toContain("Your access to this page ended.");
+    expect(main.textContent).toContain("Read only");
+    expect(main.querySelector(".note-editor")).toBeNull();
+    expect(buttons(main).map(node => node.textContent?.trim())).toEqual(expect.arrayContaining(["Save a personal copy", "Remove from Shared", "Back to Notes"]));
+
+    await click(button("Save a personal copy", main));
+    await settle(30);
+    expect(host.querySelector("main article")?.getAttribute("aria-label")).toBe("Q4 roadmap");
+    expect(bar()).toBeNull();
+    expect(host.querySelector("main .note-editor")).not.toBeNull();
+    expect(rowTitles().some(title => title.includes("Q4 roadmap"))).toBe(true);
+    expect(mockListNotes().notes.find(note => note.title === "Q4 roadmap")?.preview).toContain("Copied from Q4 roadmap");
+
+    // Back on the locked copy, Remove takes it off this Mac.
+    await act(async () => { root.render(<NotesScreen {...props({ artifactOpenRequest: { url: `bridge://a/${ROADMAP}`, nonce: 2 } })} />); });
+    await settle(30);
+    await click(button("Remove from Shared", host.querySelector("main")!));
+    expect(host.querySelector("main article")).toBeNull();
+    expect(mockListNotes().notes.filter(note => note.title === "Q4 roadmap")).toHaveLength(1);
   });
 });
 

@@ -41,8 +41,8 @@ import { asWireKind, readWireKind } from "./transcript/wire";
 import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { AutoPlanProposal, AutoRunActionResult } from "./types";
-import type { Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, ShareArtifactParams } from "./types";
-import { mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockUnpublishArtifact } from "./artifactsMock";
+import type { Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
+import { mockCopySharedPage, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockUnpublishArtifact } from "./artifactsMock";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
 import type { ApiKeysSnapshot, ChatApiKey, SaveApiKeyParams, SavedApiKey } from "./types";
@@ -4266,6 +4266,29 @@ export const bridgeApi = {
     const reading = mockReadArtifact(artifactId);
     const content = `> Duplicated from ${reading.title.replace(/[\r\n]+/g, " ").trim()}\n\n${reading.markdown}`;
     return { pageId: mockCreatePage({ title: reading.title.trim() || null, content }).id };
+  },
+  // A page shared with me that I can edit (A5b) gets a copy on this Mac,
+  // synced one room at a time while it is open.
+  syncSharedPage: async (artifactId: string): Promise<SharedPage> => {
+    if (hasBackend()) return call("artifacts/sync_shared_page", { artifactId });
+    return mockSyncSharedPage(artifactId);
+  },
+  pinSharedPage: async (pageId: string, pinned: boolean): Promise<SharedPage> => {
+    if (hasBackend()) return call("artifacts/pin_shared_page", { pageId, pinned });
+    return mockPinSharedPage(pageId, pinned);
+  },
+  removeSharedPage: async (pageId: string): Promise<RemoveSharedPageResult> => {
+    if (hasBackend()) return call("artifacts/remove_shared_page", { pageId });
+    return mockRemoveSharedPage(pageId);
+  },
+  copySharedPage: async (pageId: string): Promise<CopySharedPageResult> => {
+    if (hasBackend()) return call("artifacts/copy_shared_page", { pageId });
+    return mockCopySharedPage(pageId);
+  },
+  /** A `bridge://a/` link clicked inside a browser tab, sent by the shell. */
+  onBrowserArtifactLink: async (handler: (url: string) => void): Promise<UnlistenFn> => {
+    if (isTauri()) return listen<string>("bridge-open-artifact", event => handler(event.payload));
+    return () => {};
   },
   onArtifactsChanged: async (handler: (payload: ArtifactsChangedPayload) => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe<ArtifactsChangedPayload>("artifacts/changed", handler);

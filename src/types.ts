@@ -315,6 +315,10 @@ export type {
   PublishArtifactResult,
   OpenArtifactLinkResult,
   DuplicateArtifactResult,
+  SharedPage,
+  SharedPageState,
+  RemoveSharedPageResult,
+  CopySharedPageResult,
   ShareArtifactParams,
   DecideArtifactAccessRequestParams,
 } from "./protocol/generated/protocol";

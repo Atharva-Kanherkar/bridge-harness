@@ -542,6 +542,119 @@ Staging (Cloudflare `bridge-cloud-staging`, two test accounts):
 - Screenshots in light and dark of the Shared list, the reader and the
   Access removed state.
 
+### A5b test plan (locked before code)
+
+Functional behaviour:
+
+- Core, the `shared` space:
+  - One local space with `kind = 'shared'` and no owner holds every editable
+    mirror. It is made the first time an editor opens a page that is in none
+    of this install's own spaces, and never shows in the personal list,
+    search or the personal Cloud push.
+  - `notes.db` v8 adds `page_sync.org_id`, the governing organization of a
+    mirrored artifact, recorded when the mirror is made, so a later `404`
+    still knows whether to wipe or lock.
+- Core, new `artifacts/sync_shared_page {artifactId}`:
+  - Reads the artifact as the caller sees it. A page in one of this install's
+    own spaces answers that page and syncs nothing. A `viewer` or `commenter`
+    is refused, since the A5a reader is theirs.
+  - For an `editor` or `owner`, it makes or reuses the mirror: it records
+    `page_sync(page_id, owner_id, artifact_id, org_id)`, pushes this install's
+    unsent rows, then pulls that one room (snapshot plus tail, images
+    included). That is two room requests at most, and only for this page.
+  - Answers `SharedPage {artifactId, pageId, role, orgOwned, pinned, state,
+    lastSyncedAt}` with `state` one of `live`, `offline` or `revoked`.
+  - No answer from Cloud (`Unreachable` or `5xx`) with a mirror on disk
+    answers `offline` and the last sync time; without a mirror it is an
+    error.
+  - Called on open and every 15 s while that page is open and the window
+    is focused.
+- Core, background:
+  - A sync pass (full or quick) pushes every mirror with unsent rows that is
+    not revoked, and pulls pinned mirrors not pulled in the last 5 minutes.
+    It never pulls an unpinned mirror and never lists the `shared` space as
+    an owner target.
+  - A mirror's page that shows up in an owner space's feed (the person
+    joined that team) has its unsent rows pushed, then the mirror goes, and
+    the page is pulled into the owner space with no second copy.
+- Core, revocation:
+  - A `404` on the artifact, or on a mirror's pull or push followed by a
+    `404` on the artifact, counts as access ended.
+  - An organization-owned mirror (`org_id` set) is wiped in one transaction:
+    `pages`, `page_updates`, `page_snapshots`, `pages_fts`, `page_links`,
+    `page_sync`, the page's assets no other mirror names, and its `.md`
+    file. `artifacts/changed` goes out with `access_revoked`.
+  - A personally owned mirror gets `page_sync.access_revoked_at`, stops
+    pushing and pulling, answers `revoked`, and refuses edits through
+    `notes/edit`. `artifacts/changed` goes out with `access_revoked`.
+  - A role that drops to `viewer` or `commenter` is treated the same way.
+- Core, new `artifacts/pin_shared_page {pageId, pinned}`: a 26th pin is
+  refused with "You can keep up to 25 shared pages offline. Unpin one
+  first." It answers the `SharedPage`.
+- Core, new `artifacts/remove_shared_page {pageId}`: wipes one mirror, the
+  same as an organization revocation. A page outside the `shared` space is
+  refused.
+- Core, new `artifacts/copy_shared_page {pageId}`: makes a new personal page
+  from the mirror's local text, unsent edits included, with its images
+  copied and checked by SHA-256. A 16-hex prefix collision is remapped as in
+  `duplicate_artifact`. The copy has no `page_sync` row. Its first line
+  quotes "Copied from <title>".
+- Shell: a `bridge://a/art_<24 base62>` link clicked inside the browser pane
+  does not load there. The shell emits `bridge-open-artifact` with the URL
+  to the main window, and Notes opens it. Other `bridge://` links stay
+  blocked as before.
+- UI:
+  - Opening an artifact as an `editor` or `owner` that has no `localPageId`
+    opens the mirror in the normal editor, under a bar with the role chip,
+    **Shared**, the owner kind, **Pin offline**, and
+    "Offline, last synced <relative time>" while offline.
+  - A revoked personal mirror shows read only, with "Your access to this
+    page ended." plus **Save a personal copy** and **Remove from Shared**.
+  - An organization wipe of the open page closes it and says "Your access
+    to <title> ended, so its copy on this Mac was removed."
+  - The 25-pin refusal shows in the bar.
+  - Viewers, commenters and public links keep the A5a reader.
+
+Unit and integration tests:
+
+- `notes` store: v7 to v8 migration keeps rows and adds `org_id`.
+- `notes` service: a `shared` page stays out of `list` and search for the
+  personal space; `remove_mirror` wipes every table named above and the
+  file, keeps a shared asset another mirror names, and refuses a personal
+  page; `notes/edit` on a revoked mirror is refused.
+- `cloud_sync` against the fake cloud:
+  - first sync makes the mirror and its `page_sync` row with `org_id`, and
+    pulls only that page's room;
+  - a local edit is pushed on the next sync;
+  - an unreachable cloud answers `offline` with the last sync time;
+  - a background pass with 100 unpinned mirrors and no local edits makes
+    zero room requests; a pinned mirror is pulled once per 5 minutes; a
+    dirty unpinned mirror is pushed;
+  - an org `404` wipes the mirror, a personal one locks it, and both emit
+    `access_revoked`; a role drop to `viewer` does the same;
+  - a page in an owned space answers that page and syncs nothing;
+  - joining the owner's team moves the page out of the mirror with no
+    second copy and no lost edit;
+  - the 26th pin is refused;
+  - a copy carries unsent edits and images, and has no `page_sync` row.
+- Shell: the browser navigation filter sends `bridge://a/art_...` to Notes
+  and drops other `bridge://` links.
+- `NotesScreen` and bar tests: an editor opens the mirror, not the reader;
+  role chip; Pin offline and its cap message; offline chip; the revoked
+  view's buttons; the wipe notice; the 15 s poll runs only while focused,
+  with fake timers.
+
+Staging (two test accounts):
+
+- B shares a page with A as an editor. A opens it from **Shared with me**,
+  edits, and B sees the edit in Bridge.
+- A pins it and goes offline; the page opens with the offline chip; an edit
+  made offline reaches B after reconnecting.
+- B removes A's grant on an org-owned page and the mirror is wiped; on a
+  personal page it is locked with Save a personal copy.
+- Screenshots in light and dark of the mirror bar, the offline chip and the
+  revoked view.
+
 ## A6: agents (#1462)
 
 - In a Full access Claude chat, "share this page with Team Eng" raises an

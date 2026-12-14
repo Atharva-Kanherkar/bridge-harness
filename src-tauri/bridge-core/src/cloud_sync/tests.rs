@@ -191,6 +191,7 @@ mod fake;
 mod memory;
 mod workflows;
 mod org;
+mod mirror;
 mod shared;
 
 use crate::runtime::BridgeCore;

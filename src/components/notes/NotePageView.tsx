@@ -90,6 +90,9 @@ export interface NotePageViewProps {
   onAddToTrail?: (note: Note) => void;
   onDeleted: () => void;
   onError: (message: string) => void;
+  /** Set on a shared page's copy (A5b): drawn under the header. A copy is
+   *  shared, moved and deleted by its owner, so those actions hide. */
+  sharedCopy?: ReactNode;
 }
 
 /** Where a page can be moved: every page besides tasks, itself and its
@@ -109,7 +112,7 @@ function moveTargetsOf(notes: Note[] | undefined, self: string): Note[] {
 }
 
 export function NotePageView(props: NotePageViewProps) {
-  const { page, jobs, adapters, workspaces, sessions, defaultHarness, chatTitle, childPages = [], ancestors = [], startingId, chatOpen, onToggleChat, listOpen, onToggleList, pageTitle, notes, onOpenByTitle, onCreatePage, onBack, onOpenPage, onChanged, onSaved, onStart, onOpenChat, onAddToTrail, onDeleted, onError } = props;
+  const { page, jobs, adapters, workspaces, sessions, defaultHarness, chatTitle, childPages = [], ancestors = [], startingId, chatOpen, onToggleChat, listOpen, onToggleList, pageTitle, notes, onOpenByTitle, onCreatePage, onBack, onOpenPage, onChanged, onSaved, onStart, onOpenChat, onAddToTrail, onDeleted, onError, sharedCopy } = props;
   const { note } = page;
   const draft = useNoteDraft(page, onSaved, onError);
   const editor = useRef<NoteEditorHandle>(null);
@@ -207,8 +210,8 @@ export function NotePageView(props: NotePageViewProps) {
       </nav>
       <span role="status" aria-label="Save status" className="shrink-0 px-2 text-meta text-muted-foreground">{draft.status === "saved" ? editedLabel(note.updatedAt) : STATUS_COPY[draft.status]}</span>
       {onToggleChat && <Pill aria-pressed={!!chatOpen} active={!!chatOpen} onClick={onToggleChat}>Ask AI</Pill>}
-      {!page.database && <PublishPanel pageId={note.id} flush={flush} onChanged={onChanged} />}
-      <MoreMenu
+      {!page.database && !sharedCopy && <PublishPanel pageId={note.id} flush={flush} onChanged={onChanged} />}
+      {!sharedCopy && <MoreMenu
         note={note}
         taskCount={page.tasks.length}
         moveTargets={moveTargets}
@@ -217,8 +220,9 @@ export function NotePageView(props: NotePageViewProps) {
         onHistory={() => setHistoryOpen(true)}
         onAddToTrail={onAddToTrail ? () => onAddToTrail(note) : undefined}
         onDelete={() => void remove()}
-      />
+      />}
     </header>
+    {sharedCopy}
 
     <NoteHistoryDialog page={page} open={historyOpen} chatTitle={chatTitle} onClose={() => setHistoryOpen(false)} onRestore={restore} />
 

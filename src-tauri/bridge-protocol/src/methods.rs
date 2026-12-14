@@ -379,6 +379,10 @@ methods![
     (DuplicateArtifact, "artifacts", "duplicate_artifact"),
     (ReadArtifact, "artifacts", "read_artifact"),
     (ReadArtifactImage, "artifacts", "read_artifact_image"),
+    (SyncSharedPage, "artifacts", "sync_shared_page"),
+    (PinSharedPage, "artifacts", "pin_shared_page"),
+    (RemoveSharedPage, "artifacts", "remove_shared_page"),
+    (CopySharedPage, "artifacts", "copy_shared_page"),
     // token and cost usage
     (UsageSummary, "usage", "summary"),
     (ListUsagePriceOverrides, "usage", "list_price_overrides"),
