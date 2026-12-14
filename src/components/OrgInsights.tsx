@@ -43,10 +43,21 @@ export function insightTargets(owners: readonly CloudOwner[], managedOrgId: stri
     const orgId = org.orgId as string;
     const teams = owners.filter(owner => owner.kind === "team" && owner.orgId === orgId).sort((a, b) => a.name.localeCompare(b.name));
     const team = (owner: CloudOwner) => ({ value: `team:${owner.id}`, label: owner.name });
+    // A team admin may use every team under theirs too, as Bridge Cloud reads a subtree.
+    const parent = new Map(teams.map(owner => [owner.id, owner.parentOwnerId ?? null]));
+    const administered = new Set(teams.filter(owner => owner.role === "team_admin").map(owner => owner.id));
+    const underAdmin = (owner: CloudOwner) => {
+      let at: string | null = owner.id;
+      for (let hops = 0; at !== null && hops <= teams.length; hops += 1) {
+        if (administered.has(at)) return true;
+        at = parent.get(at) ?? null;
+      }
+      return false;
+    };
     if (isOrgAdmin(org.role)) {
       targets.push({ orgId, name: org.name, mode: "admin", scopes: [{ value: "org", label: "Organization" }, ...teams.map(team)] });
-    } else if (teams.some(owner => owner.role === "team_admin")) {
-      targets.push({ orgId, name: org.name, mode: "admin", scopes: teams.filter(owner => owner.role === "team_admin").map(team) });
+    } else if (administered.size > 0) {
+      targets.push({ orgId, name: org.name, mode: "admin", scopes: teams.filter(underAdmin).map(team) });
     } else if (orgId === managedOrgId) {
       targets.push({ orgId, name: org.name, mode: "member", scopes: [{ value: "person", label: "Me" }] });
     }
@@ -56,7 +67,7 @@ export function insightTargets(owners: readonly CloudOwner[], managedOrgId: stri
 
 /** The organization a managed person's My usage page is in, from its address. */
 export function managedOrgOf(myUsageUrl: string | null): string | null {
-  return myUsageUrl?.match(/\/(org_[A-Za-z0-9]+)\/me$/)?.[1] ?? null;
+  return myUsageUrl?.match(/\/(org_[A-Za-z0-9_-]+)\/me$/)?.[1] ?? null;
 }
 
 export function scopeOf(value: string): OrgInsightScope {
@@ -64,9 +75,12 @@ export function scopeOf(value: string): OrgInsightScope {
   return value === "person" ? { kind: "person" } : { kind: "org" };
 }
 
-/** `Person N` as the name the reader may see, else left as the label. */
+/**
+ * `Person N` as the name the reader may see, else left as written. Read as
+ * the check reads labels: any case, any spacing, leading zeros dropped.
+ */
 export function withNames(text: string, names: OrgInsight["names"]): string {
-  return text.replace(/\bPerson (\d+)\b/g, label => names[label]?.name ?? label);
+  return text.replace(/\bperson\s+(\d+)\b/gi, (label, digits: string) => names[`Person ${digits.replace(/^0+(?=\d)/, "")}`]?.name ?? label);
 }
 
 function OrgReport({ insight }: { insight: OrgInsight }) {
@@ -131,7 +145,8 @@ export function OrgInsights({ managedOrgId, request, onError }: { managedOrgId: 
   // Each read and run is kept with the selection it was for, so switching never shows another scope's answer.
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [outcome, setOutcome] = useState<{ key: string; result: UsageRunOrgInsightResult } | null>(null);
-  const [running, setRunning] = useState(false);
+  // The selection a run is writing for, so switching scope never shows it under another.
+  const [running, setRunning] = useState<string | null>(null);
   const panel = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -170,26 +185,32 @@ export function OrgInsights({ managedOrgId, request, onError }: { managedOrgId: 
   const list = current?.list ?? null;
   const listError = current?.error ?? null;
   const shownOutcome = outcome?.key === key ? outcome.result : null;
-  const latest = list?.insights[0] ?? null;
+  // A report just written shows even when the list failed or is still loading.
+  const generated = shownOutcome?.status === "ready" ? (shownOutcome.insight ?? null) : null;
+  const latest = generated ?? list?.insights[0] ?? null;
+  const writing = running === key;
   const choose = (next: { orgId: string; scope: string }) => setPicked({ ...next, nonce: request?.nonce });
 
   const generate = async () => {
-    if (running) return;
+    if (running !== null) return;
     const asked = key;
-    setRunning(true);
+    setRunning(asked);
     setOutcome(null);
     try {
       const result = await bridgeApi.runOrgInsight({ orgId, scope: scopeOf(scope) });
       setOutcome({ key: asked, result });
       const insight = result.insight;
       if (result.status === "ready" && insight) {
-        setLoaded(was => was?.key === asked && was.list ? { ...was, list: { ...was.list, insights: [insight, ...was.list.insights.filter(item => item.insightId !== insight.insightId)] } } : was);
+        // It replaces the report for the same scope and period, as Bridge Cloud does.
+        const replaced = (item: OrgInsight) =>
+          item.insightId === insight.insightId || (item.scope === insight.scope && item.period.from === insight.period.from && item.period.to === insight.period.to);
+        setLoaded(was => was?.key === asked && was.list ? { ...was, list: { ...was.list, insights: [insight, ...was.list.insights.filter(item => !replaced(item))] } } : was);
       }
     } catch (error) {
       setOutcome({ key: asked, result: { status: "failed", detail: errorMessage(error) } });
       onError(friendlyError(error, "Couldn't write the insight."));
     } finally {
-      setRunning(false);
+      setRunning(null);
     }
   };
 
@@ -204,17 +225,18 @@ export function OrgInsights({ managedOrgId, request, onError }: { managedOrgId: 
       <span className="inline-flex flex-wrap items-center gap-2">
         {targets.length > 1 && <SelectField label="Organization" size="sm" className="w-40" value={orgId} onChange={next => choose({ orgId: next, scope: targets.find(item => item.orgId === next)?.scopes[0]?.value ?? "org" })} options={targets.map(item => ({ value: item.orgId, label: item.name }))} />}
         {!member && target.scopes.length > 1 && <SelectField label="Scope" size="sm" className="w-44" value={scope} onChange={next => choose({ orgId, scope: next })} options={target.scopes} />}
-        <Button variant="outline" size="sm" onClick={() => void generate()} disabled={running || list?.level === 0} loading={running}><Sparkles size={13} aria-hidden="true" />Generate now</Button>
+        <Button variant="outline" size="sm" onClick={() => void generate()} disabled={running !== null || list?.level === 0} loading={writing}><Sparkles size={13} aria-hidden="true" />Generate now</Button>
         {list?.consoleUrl && <Button variant="quiet" size="sm" onClick={() => { void openInSystemBrowser(list.consoleUrl as string); }}>Open in console</Button>}
       </span>
     </div>
-    {running && <p role="status" aria-live="polite" className="text-caption text-muted-foreground">Writing the report: Bridge Cloud's figures, then one turn on your harness. This takes a minute or two.</p>}
+    {writing && <p role="status" aria-live="polite" className="text-caption text-muted-foreground">Writing the report: Bridge Cloud's figures, then one turn on your harness. This takes a minute or two.</p>}
     {shownOutcome && shownOutcome.status !== "ready" && <Alert variant={shownOutcome.status === "failed" ? "error" : "default"} data-outcome={shownOutcome.status}>
       <AlertDescription>{OUTCOME_TITLE[shownOutcome.status]}. {shownOutcome.detail ?? ""}</AlertDescription>
     </Alert>}
-    {listError ? <Alert variant="error"><AlertDescription>{listError}</AlertDescription></Alert>
+    {listError && <Alert variant="error"><AlertDescription>{listError}</AlertDescription></Alert>}
+    {latest ? <OrgReport insight={latest} />
+      : listError ? null
       : list === null ? <SkeletonRows label="Loading insights" rows={3} />
-      : latest ? <OrgReport insight={latest} />
       : <p className="text-caption text-muted-foreground">{list.level === 0 ? "Agent telemetry is off for this organization, so there are no figures to report on." : "No report for this scope yet. Generate now writes one from last week's figures."}</p>}
   </section>;
 }

@@ -81,8 +81,16 @@ describe("who may generate what", () => {
     expect(insightTargets([{ id: "own_person", kind: "person", name: "Me", role: "owner" }], null)).toEqual([]);
   });
 
+  it("gives a team admin every team under theirs, and nothing beside it", () => {
+    const sub: CloudOwner = { id: "own_team_api", kind: "team", name: "API", orgId: "org_acme", parentOwnerId: ENG.id, role: "member" };
+    const deeper: CloudOwner = { id: "own_team_auth", kind: "team", name: "Auth", orgId: "org_acme", parentOwnerId: sub.id, role: "member" };
+    const beside: CloudOwner = { id: "own_team_css", kind: "team", name: "CSS", orgId: "org_acme", parentOwnerId: WEB.id, role: "member" };
+    expect(insightTargets([MEMBER, ENG, WEB, sub, deeper, beside], null)[0]?.scopes.map(item => item.label)).toEqual(["API", "Auth", "Engineering"]);
+  });
+
   it("reads the managed organization from the My usage address, and scopes from their values", () => {
     expect(managedOrgOf("https://console.test/org_acme/me")).toBe("org_acme");
+    expect(managedOrgOf("https://console.test/org_01H_acme-2/me")).toBe("org_01H_acme-2");
     expect(managedOrgOf("https://console.test/org_acme/people")).toBeNull();
     expect(managedOrgOf(null)).toBeNull();
     expect(scopeOf("org")).toEqual({ kind: "org" });
@@ -111,6 +119,11 @@ describe("who may generate what", () => {
 
   it("names only the labels it was given a name for", () => {
     expect(withNames("Person 1 and Person 2; Person 10", { "Person 1": { personId: "user_ada", name: "Ada" } })).toBe("Ada and Person 2; Person 10");
+  });
+
+  it("names a label however the check accepts it: any case, spacing or leading zeros", () => {
+    const names = { "Person 1": { personId: "user_ada", name: "Ada" } };
+    expect(withNames("person 1, Person 01, PERSON  1, Person 10, Personnel 1", names)).toBe("Ada, Ada, Ada, Person 10, Personnel 1");
   });
 });
 
@@ -160,6 +173,31 @@ describe("OrgInsights", () => {
     await settle();
     expect(container.querySelector("h3")?.textContent).toBe("Fresh report");
     expect(container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it("shows a report it just wrote even when the list could not be read", async () => {
+    vi.spyOn(bridgeApi, "listOrgInsights").mockRejectedValue(new Error("offline"));
+    vi.spyOn(bridgeApi, "runOrgInsight").mockResolvedValue({ status: "ready", insight: insight("org", "Fresh report") });
+    await show([ORG]);
+    expect(container.querySelector("h3")).toBeNull();
+    await act(async () => { button("Generate now")?.click(); });
+    await settle();
+    expect(container.querySelector("h3")?.textContent).toBe("Fresh report");
+  });
+
+  it("shows a run only under the scope it is writing for", async () => {
+    vi.spyOn(bridgeApi, "listOrgInsights").mockResolvedValue(listOf([]));
+    vi.spyOn(bridgeApi, "runOrgInsight").mockReturnValue(new Promise(() => undefined));
+    await show([ORG, ENG]);
+    await act(async () => { button("Generate now")?.click(); });
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("Writing the report");
+    await chooseOption(trigger("Scope") as HTMLElement, "team:own_team_eng");
+    await settle();
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    expect(button("Generate now")?.disabled, "one run at a time").toBe(true);
+    await chooseOption(trigger("Scope") as HTMLElement, "org");
+    await settle();
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("Writing the report");
   });
 
   it("says why when a run fails or cannot start", async () => {
