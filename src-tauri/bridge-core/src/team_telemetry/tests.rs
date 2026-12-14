@@ -1015,6 +1015,64 @@ fn a_server_failure_keeps_the_rows_and_backs_off() {
 }
 
 #[test]
+fn a_busy_cloud_holds_the_batch_for_its_retry_after_and_says_it_is_busy() {
+    // Retry-After as given, none (30 s), and one past the cap (10 min).
+    for (retry_after, waits) in [(Some(42), 42), (None, 30), (Some(3600), 600)] {
+        let cloud = FakeIngest::start();
+        let mac = Mac::managed(1);
+        mac.tick(None, t(0));
+        queued(&mac, 2);
+        cloud.reply_next(Reply::Busy(retry_after));
+        let before = Utc::now();
+        let ended = mac.tick(Some(&cloud), t(5));
+        assert!(matches!(ended, Tick::Capturing { uploaded: Some(upload::Ended::Backoff), .. }), "{retry_after:?}: {ended:?}");
+        assert_eq!(mac.count("telemetry_outbox"), 3, "{retry_after:?}: kept");
+        assert!(cloud.state.lock().unwrap().stored.is_empty(), "{retry_after:?}: nothing stored");
+        let state = mac.state();
+        assert_eq!(state.last_error.as_deref(), Some(upload::BUSY), "{retry_after:?}");
+        let next = state.next_upload_at.unwrap();
+        let waited = (next - before).num_seconds();
+        assert!((waits - 1..=waits + 1).contains(&waited), "{retry_after:?}: waits {waited} s");
+        assert_eq!(cloud.uploads(), 1, "{retry_after:?}: one try, no halving");
+    }
+}
+
+#[test]
+fn a_batch_cloud_does_not_answer_in_time_goes_again_at_half_the_size() {
+    let cloud = FakeIngest::start();
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    queued(&mac, 3);
+    // Stored, but answered after the Mac's timeout.
+    cloud.reply_next(Reply::Slow(Duration::from_secs(5)));
+    let ended = mac.tick(Some(&cloud), t(5));
+    assert!(matches!(ended, Tick::Capturing { uploaded: Some(upload::Ended::Done { sent: 4 }), .. }), "{ended:?}");
+    assert_eq!(mac.count("telemetry_outbox"), 0);
+    let sizes = cloud.state.lock().unwrap().batches.iter().map(|batch| batch["events"].as_array().unwrap().len()).collect::<Vec<_>>();
+    assert_eq!(sizes, [4, 2, 2], "the timed-out batch of 4, then halves");
+    assert_eq!(cloud.state.lock().unwrap().stored.len(), 4, "each event stored once");
+    assert_eq!(mac.state().last_error, None);
+}
+
+#[test]
+fn a_second_timeout_waits_and_says_cloud_is_busy_not_unreachable() {
+    let cloud = FakeIngest::start();
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    queued(&mac, 3);
+    cloud.reply_next(Reply::Slow(Duration::from_secs(5)));
+    cloud.reply_next(Reply::Slow(Duration::from_secs(5)));
+    let ended = mac.tick(Some(&cloud), t(5));
+    assert!(matches!(ended, Tick::Capturing { uploaded: Some(upload::Ended::Backoff), .. }), "{ended:?}");
+    assert_eq!(cloud.uploads(), 2, "4, then 2, then it waits");
+    let state = mac.state();
+    assert_eq!(state.last_error.as_deref(), Some(upload::BUSY));
+    assert!(!state.last_error.unwrap().contains("could not reach"));
+    assert_eq!(state.failures, 1);
+    assert_eq!(mac.count("telemetry_outbox"), 4, "kept; resending is harmless");
+}
+
+#[test]
 fn a_lost_answer_resends_after_a_restart_and_nothing_is_stored_twice() {
     let cloud = FakeIngest::start();
     let mac = Mac::managed(1);

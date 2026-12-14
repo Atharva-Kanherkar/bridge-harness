@@ -174,7 +174,7 @@ fn fetch(cloud: &mut Cloud<'_>, id: &str) -> Result<Fetched> {
     if matches!(&answer, Ok(Err(refusal)) if refusal.status == 403 && refusal.code == "device_not_registered") {
         match cloud.session.me() {
             Ok(_) => answer = call(&mut cloud.session),
-            Err(PassError::Unreachable | PassError::Server(_)) => return Ok(Fetched::Offline),
+            Err(PassError::Unreachable | PassError::TimedOut | PassError::Server(_)) => return Ok(Fetched::Offline),
             Err(error) => return Err(invalid(error.message())),
         }
     }
@@ -187,7 +187,7 @@ fn fetch(cloud: &mut Cloud<'_>, id: &str) -> Result<Fetched> {
         // The cloud's own trouble (5xx, or 429): keep working on the copy.
         Ok(Err(refusal)) if refusal.status >= 500 || refusal.status == 429 => Ok(Fetched::Offline),
         Ok(Err(refusal)) => Err(refused(&refusal, 0)),
-        Err(CallError::Unreachable | CallError::Server(_)) => Ok(Fetched::Offline),
+        Err(CallError::Unreachable | CallError::TimedOut | CallError::Server(_)) => Ok(Fetched::Offline),
         Err(error) => Err(call_error(error)),
     }
 }
@@ -219,7 +219,7 @@ pub(crate) fn sync_with(at: &Reach<'_>, params: &wire::SyncSharedPageParams) -> 
     };
     let mut cloud = match Session::open(at.core, at.config, at.auth) {
         Ok(session) => Cloud { session },
-        Err(PassError::Unreachable | PassError::Server(_)) => return offline(&mirror),
+        Err(PassError::Unreachable | PassError::TimedOut | PassError::Server(_)) => return offline(&mirror),
         Err(PassError::PersonChanged) => return Err(invalid(SIGN_IN)),
         Err(error) => return Err(invalid(error.message())),
     };
@@ -277,7 +277,7 @@ pub(crate) fn sync_with(at: &Reach<'_>, params: &wire::SyncSharedPageParams) -> 
                 eprintln!("[shared pages] {}: {error}", artifact.page_id);
             }
         }
-        Err(CallError::Unreachable | CallError::Server(_)) => {
+        Err(CallError::Unreachable | CallError::TimedOut | CallError::Server(_)) => {
             let mirror = current(notes)?;
             if mirror.is_none() {
                 forget_empty(notes, &artifact.page_id)?;

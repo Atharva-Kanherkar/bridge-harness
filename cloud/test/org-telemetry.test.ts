@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   contentObjectKey,
   EVENT_KINDS,
+  INGEST_QUEUE,
   INLINE_TEXT_BYTES,
   PROMPT_BACKFILL,
   SCHEMA,
@@ -326,7 +327,7 @@ describe("rollups", () => {
         const person = rng.pick(people);
         const memberOf = teams.filter(() => rng.chance(0.5));
         const result = await storeOf(orgId).ingest(source(orgId, person, memberOf), rng.shuffled(events));
-        if ("refused" in result) throw new Error("refused");
+        if ("refused" in result || "busy" in result) throw new Error("refused");
         expect(result.accepted + result.duplicates, `seed ${seed}`).toBe(events.length);
         sent.push(...events.filter((event) => !sent.some((other) => other.event_id === event.event_id)));
       }
@@ -479,6 +480,25 @@ describe("long bodies", () => {
       return { text, key: state.storage.kv.get("content_key") ?? null };
     });
     expect(shredded).toEqual({ text: null, key: null });
+  });
+
+  it("an erase while a body is being written: the body is sealed again under the new key, so it still reads", async () => {
+    const orgId = newOrg();
+    const event: TelemetryEvent = { event_id: eventId(1), kind: "prompt", at: "2026-12-03T09:00:00.000Z", text: "e".repeat(4000) };
+    const read = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry) => {
+      // Make the data key first, so the erase has one to delete.
+      await instance.ingest(source(orgId), [{ event_id: eventId(9), kind: "prompt", at: event.at, text: "k".repeat(3000) }]);
+      const r2 = gatedBucket();
+      Reflect.set(instance, "env", { ...env, TELEMETRY_CONTENT: r2.bucket });
+      const writing = instance.ingest(source(orgId), [event]);
+      await r2.waitForPut();
+      await instance.eraseTelemetry(orgId, { personId: "user_admin", deviceId: "device_admin" }, Date.now());
+      r2.open();
+      expect(await writing).toEqual({ accepted: 1, duplicates: 0 });
+      Reflect.set(instance, "env", env);
+      return instance.readText(orgId, eventId(1));
+    });
+    expect(read).toBe(event.text);
   });
 
   it(`stay in the row up to ${INLINE_TEXT_BYTES} bytes`, async () => {
@@ -1491,6 +1511,165 @@ describe("the people list and person page", () => {
     expect(roster[0]?.by_harness[0]?.turns).toBe(50_000);
     expect(Math.max(...timings), timings.map((ms) => Math.round(ms)).join(", ")).toBeLessThan(1000);
   }, 120_000);
+});
+
+/**
+ * The R2 bucket with `put` held at a gate until `open()`, counting puts. A
+ * `failNext` put throws instead.
+ */
+function gatedBucket() {
+  const gate = latch();
+  const arrived = latch();
+  const state = { puts: 0, failNext: false };
+  const bucket = {
+    put: async (...args: Parameters<R2Bucket["put"]>) => {
+      state.puts += 1;
+      arrived.open();
+      await gate.opened;
+      if (state.failNext) {
+        state.failNext = false;
+        throw new Error("r2 down");
+      }
+      return env.TELEMETRY_CONTENT.put(...args);
+    },
+    get: (...args: Parameters<R2Bucket["get"]>) => env.TELEMETRY_CONTENT.get(...args),
+    delete: (...args: Parameters<R2Bucket["delete"]>) => env.TELEMETRY_CONTENT.delete(...args),
+    list: (...args: Parameters<R2Bucket["list"]>) => env.TELEMETRY_CONTENT.list(...args),
+  };
+  return { bucket, state, open: gate.open, waitForPut: () => arrived.opened };
+}
+
+/** A promise that settles when `open` is called. */
+function latch(): { opened: Promise<void>; open: () => void } {
+  const handle = { open: () => undefined as void };
+  const opened = new Promise<void>((resolve) => {
+    handle.open = resolve;
+  });
+  return { opened, open: () => handle.open() };
+}
+
+/** Whichever comes first: the promise, or `"still waiting"` after `ms`. */
+const within = <T>(promise: Promise<T>, ms: number): Promise<T | "still waiting"> =>
+  Promise.race([promise, new Promise<"still waiting">((resolve) => setTimeout(() => resolve("still waiting"), ms))]);
+
+const long = (n: number, text = "p".repeat(3000)): TelemetryEvent => ({ event_id: eventId(n), kind: "prompt", at: "2026-12-03T09:00:00.000Z", text });
+const turn = (n: number): TelemetryEvent => ({
+  event_id: eventId(n),
+  kind: "turn.usage",
+  at: "2026-12-03T09:00:00.000Z",
+  harness: "claude",
+  model: "claude-sonnet-4-5",
+  tokens: { output: 10 },
+});
+
+describe("a burst of batches (#1541)", () => {
+
+  it("a batch without long text is stored while another batch's R2 writes are slow", async () => {
+    const orgId = newOrg();
+    const outcome = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry) => {
+      const r2 = gatedBucket();
+      Reflect.set(instance, "env", { ...env, TELEMETRY_CONTENT: r2.bucket });
+      const slow = instance.ingest(source(orgId), [long(1)]);
+      await r2.waitForPut();
+      const quick = await within(instance.ingest(source(orgId, "user_b"), [turn(2)]), 2000);
+      r2.open();
+      const slowDone = await slow;
+      Reflect.set(instance, "env", env);
+      return { quick, slowDone, text: await instance.readText(orgId, eventId(1)) };
+    });
+    expect(outcome).toEqual({ quick: { accepted: 1, duplicates: 0 }, slowDone: { accepted: 1, duplicates: 0 }, text: long(1).text });
+  });
+
+  it("turns a batch away, storing nothing, when more events wait than the store can take in time", async () => {
+    const orgId = newOrg();
+    const before = INGEST_QUEUE.maxWaitingEvents;
+    INGEST_QUEUE.maxWaitingEvents = 3;
+    try {
+      const outcome = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry, state) => {
+        const r2 = gatedBucket();
+        Reflect.set(instance, "env", { ...env, TELEMETRY_CONTENT: r2.bucket });
+        const waiting = instance.ingest(source(orgId), [long(1), turn(2)]);
+        await r2.waitForPut();
+        const turnedAway = await instance.ingest(source(orgId), [turn(3), turn(4)]);
+        const small = await within(instance.ingest(source(orgId), [turn(5)]), 2000);
+        r2.open();
+        const first = await waiting;
+        Reflect.set(instance, "env", env);
+        const stored = state.storage.sql.exec<{ event_id: string }>("SELECT event_id FROM events ORDER BY event_id").toArray();
+        return { turnedAway, small, first, stored: stored.map((row) => row.event_id) };
+      });
+      expect(outcome).toEqual({
+        turnedAway: { busy: true, retry_after_s: 5 },
+        small: { accepted: 1, duplicates: 0 },
+        first: { accepted: 2, duplicates: 0 },
+        stored: [eventId(1), eventId(2), eventId(5)],
+      });
+    } finally {
+      INGEST_QUEUE.maxWaitingEvents = before;
+    }
+  });
+
+  it("writes a body two batches both carry once, and stores the event once", async () => {
+    const orgId = newOrg();
+    const outcome = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry) => {
+      const r2 = gatedBucket();
+      Reflect.set(instance, "env", { ...env, TELEMETRY_CONTENT: r2.bucket });
+      const first = instance.ingest(source(orgId), [long(1)]);
+      await r2.waitForPut();
+      const second = instance.ingest(source(orgId), [long(1), turn(2)]);
+      r2.open();
+      const results = await Promise.all([first, second]);
+      Reflect.set(instance, "env", env);
+      // Either batch may reach the queue first; between them, 2 events stored and 1 duplicate.
+      const sum = (field: "accepted" | "duplicates") => results.reduce((total, result) => total + ("accepted" in result ? result[field] : 0), 0);
+      return { stored: sum("accepted"), duplicates: sum("duplicates"), puts: r2.state.puts, text: await instance.readText(orgId, eventId(1)) };
+    });
+    expect(outcome).toEqual({
+      stored: 2,
+      duplicates: 1,
+      puts: 1,
+      text: long(1).text,
+    });
+  });
+
+  it("fails every batch waiting on a body R2 would not take, stores none of them, and takes the next try", async () => {
+    const orgId = newOrg();
+    const outcome = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry, state) => {
+      const r2 = gatedBucket();
+      r2.state.failNext = true;
+      Reflect.set(instance, "env", { ...env, TELEMETRY_CONTENT: r2.bucket });
+      const first = instance.ingest(source(orgId), [long(1)]).then(() => "stored", (error: Error) => error.message);
+      await r2.waitForPut();
+      const second = instance.ingest(source(orgId), [long(1), turn(2)]).then(() => "stored", (error: Error) => error.message);
+      r2.open();
+      const failed = await Promise.all([first, second]);
+      const rowsAfterFailure = state.storage.sql.exec("SELECT event_id FROM events").toArray().length;
+      const retried = await instance.ingest(source(orgId), [long(1), turn(2)]);
+      Reflect.set(instance, "env", env);
+      return { failed, rowsAfterFailure, retried, inFlight: (Reflect.get(instance, "bodies") as Map<string, unknown>).size };
+    });
+    expect(outcome).toEqual({ failed: ["r2 down", "r2 down"], rowsAfterFailure: 0, retried: { accepted: 2, duplicates: 0 }, inFlight: 0 });
+  });
+
+  it("a content sweep leaves a body whose batch has not stored its row yet", async () => {
+    const orgId = newOrg();
+    const survivors = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry, state) => {
+      await instance.ingest(source(orgId), [turn(1)]);
+      const key = contentObjectKey(orgId, long(2));
+      await env.TELEMETRY_CONTENT.put(key, new Uint8Array([1, 2, 3]));
+      const bodies = Reflect.get(instance, "bodies") as Map<string, Promise<void>>;
+      const sweep = Reflect.get(instance, "sweepContent") as (orgId: string, nowMs: number) => Promise<number>;
+      bodies.set(key, Promise.resolve());
+      state.storage.kv.put("content_sweep", { next_at: 0 });
+      await sweep.call(instance, orgId, Date.now());
+      const whileWriting = (await env.TELEMETRY_CONTENT.get(key)) !== null;
+      bodies.delete(key);
+      state.storage.kv.put("content_sweep", { next_at: 0 });
+      await sweep.call(instance, orgId, Date.now());
+      return { whileWriting, after: (await env.TELEMETRY_CONTENT.get(key)) !== null };
+    });
+    expect(survivors).toEqual({ whileWriting: true, after: false });
+  });
 });
 
 describe("two cost ledgers: Bridge, and all agents with those run outside Bridge (#1540)", () => {

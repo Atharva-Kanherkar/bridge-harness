@@ -1051,7 +1051,7 @@ mod tests {
     #[test]
     fn cloud_answers_map_to_results() {
         use crate::cloud_sync::client::Refusal;
-        let refusal = |status, code: &str| Err(Refusal { status, code: code.into() });
+        let refusal = |status, code: &str| Err(Refusal::new(status, code));
         assert_eq!(context_from(refusal(404, "not_found")).unwrap_err(), "You cannot generate an insight for that scope in this organization.");
         assert!(context_from(refusal(409, "insight_telemetry_off")).unwrap_err().starts_with("Agent telemetry is off"));
         assert!(context_from(Ok(json!({ "context_id": "ictx_1" }))).is_err());

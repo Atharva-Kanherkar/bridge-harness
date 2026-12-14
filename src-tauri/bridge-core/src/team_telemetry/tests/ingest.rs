@@ -20,6 +20,10 @@ pub(super) enum Reply {
     Refuse(u16, &'static str),
     /// Store the batch, then fail with 503 as if the answer were lost.
     StoreThenFail,
+    /// Store the batch and answer, but only after this long.
+    Slow(Duration),
+    /// `503 telemetry_busy`, with this `Retry-After` when given; nothing is stored.
+    Busy(Option<u64>),
 }
 
 #[derive(Default)]
@@ -55,10 +59,18 @@ impl FakeIngest {
                 let mut body = String::new();
                 request.as_reader().read_to_string(&mut body).ok();
                 let line = format!("{} {}", request.method().as_str(), request.url());
-                let (status, answer, hold) = {
+                let (status, answer, hold, retry_after) = {
                     let mut state = shared.lock().unwrap();
                     state.arrived.push(line.clone());
-                    let hold = state.hold;
+                    let mut hold = state.hold;
+                    let mut retry_after = None;
+                    if line == "POST /v1/telemetry:ingest" {
+                        match state.replies.front() {
+                            Some(Reply::Slow(wait)) => hold = Some(*wait),
+                            Some(Reply::Busy(after)) => retry_after = Some(*after),
+                            _ => {}
+                        }
+                    }
                     let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
                     let (status, answer) = match (line.as_str(), state.me_level) {
                         ("POST /v1/telemetry:ingest", _) => answer(&mut state, parsed),
@@ -66,19 +78,19 @@ impl FakeIngest {
                         ("GET /v1/me/telemetry/budget", _) if state.budget.is_some() => (200, state.budget.clone().unwrap_or_default()),
                         _ => (404, json!({ "error": "not_found" })),
                     };
-                    (status, answer, hold)
+                    (status, answer, hold, retry_after)
                 };
                 std::thread::spawn(move || {
                     if let Some(hold) = hold {
                         std::thread::sleep(hold);
                     }
-                    request
-                        .respond(
-                            tiny_http::Response::from_string(answer.to_string())
-                                .with_status_code(status)
-                                .with_header("Content-Type: application/json".parse::<tiny_http::Header>().unwrap()),
-                        )
-                        .ok();
+                    let mut response = tiny_http::Response::from_string(answer.to_string())
+                        .with_status_code(status)
+                        .with_header("Content-Type: application/json".parse::<tiny_http::Header>().unwrap());
+                    if let Some(Some(seconds)) = retry_after {
+                        response = response.with_header(format!("Retry-After: {seconds}").parse::<tiny_http::Header>().unwrap());
+                    }
+                    request.respond(response).ok();
                 });
             }
         });
@@ -149,6 +161,9 @@ fn answer(state: &mut State, body: Value) -> (u16, Value) {
     let reply = state.replies.pop_front();
     if let Some(Reply::Refuse(status, code)) = reply {
         return (status, json!({ "error": code }));
+    }
+    if let Some(Reply::Busy(_)) = reply {
+        return (503, json!({ "error": "telemetry_busy" }));
     }
     // As the Worker does: at most 64 texts over 2048 bytes in one batch.
     let long_texts = body["events"]

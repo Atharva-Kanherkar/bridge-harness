@@ -24,8 +24,10 @@ pub(crate) enum CallError {
     DeviceRevoked,
     /// 404 on an owner: not a member any more, or the owner is gone.
     NotFound,
-    /// No answer: offline, a timeout, a refused connection.
+    /// No answer: offline, a refused connection, a connection that would not open in time.
     Unreachable,
+    /// Connected, but no answer in time: the cloud is busy, not out of reach.
+    TimedOut,
     /// 5xx or 429: the cloud's problem; try again later.
     Server(u16),
     /// Any other 4xx: this build sent something the cloud does not take.
@@ -168,6 +170,30 @@ struct PushAnswer {
 pub(crate) struct Refusal {
     pub status: u16,
     pub code: String,
+    /// The answer's `Retry-After`, in whole seconds, when it gave one.
+    pub retry_after: Option<Duration>,
+}
+
+impl Refusal {
+    pub fn new(status: u16, code: impl Into<String>) -> Self {
+        Self { status, code: code.into(), retry_after: None }
+    }
+}
+
+/// Why a request got no answer. A request that connected and then ran out of
+/// time is `TimedOut`, so a busy cloud is not worded as an offline Mac.
+fn no_answer(error: reqwest::Error) -> CallError {
+    if error.is_timeout() && !error.is_connect() {
+        CallError::TimedOut
+    } else {
+        CallError::Unreachable
+    }
+}
+
+/// `Retry-After` given in seconds; an HTTP date is not read.
+fn retry_after(response: &reqwest::blocking::Response) -> Option<Duration> {
+    let value = response.headers().get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    value.trim().parse::<u64>().ok().map(Duration::from_secs)
 }
 
 pub(crate) struct Client {
@@ -196,7 +222,7 @@ impl Client {
             .bearer_auth(token)
             .header("x-bridge-device", device_id)
             .send()
-            .map_err(|_| CallError::Unreachable)?;
+            .map_err(no_answer)?;
         let status = response.status().as_u16();
         match status {
             200..=299 => Ok(response),
@@ -223,19 +249,20 @@ impl Client {
         if let Some(body) = body {
             request = request.json(body);
         }
-        let response = request.send().map_err(|_| CallError::Unreachable)?;
+        let response = request.send().map_err(no_answer)?;
         let status = response.status().as_u16();
         match status {
             200..=299 => response.json().map(Ok).map_err(|_| CallError::Malformed),
             401 => Err(unauthorized(response)),
             _ => {
+                let retry_after = retry_after(&response);
                 let code = response
                     .json::<serde_json::Value>()
                     .ok()
                     .and_then(|body| body.get("error")?.as_str().map(str::to_owned))
                     .filter(|code| code.len() <= 64 && code.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_'))
                     .unwrap_or_default();
-                Ok(Err(Refusal { status, code }))
+                Ok(Err(Refusal { status, code, retry_after }))
             }
         }
     }
@@ -482,7 +509,7 @@ impl Client {
     /// from its configuration): a public link's bundle or image. No token or
     /// device id goes with it. A redirect is a refusal, not followed.
     pub fn pages_get(&self, origin: &str, path: &str) -> Result<AssetDownload, CallError> {
-        let response = self.http.get(format!("{origin}{path}")).send().map_err(|_| CallError::Unreachable)?;
+        let response = self.http.get(format!("{origin}{path}")).send().map_err(no_answer)?;
         match response.status().as_u16() {
             200..=299 => {}
             404 => return Err(CallError::NotFound),
@@ -516,7 +543,7 @@ impl Client {
             }
             request = request.header(name.as_str(), value.as_str());
         }
-        let response = request.send().map_err(|_| CallError::Unreachable)?;
+        let response = request.send().map_err(no_answer)?;
         match response.status().as_u16() {
             // 412: an earlier try already put these exact bytes.
             200..=299 | 412 => Ok(()),
@@ -545,19 +572,20 @@ impl Client {
         for (name, value) in headers {
             request = request.header(*name, value.as_str());
         }
-        let response = request.send().map_err(|_| CallError::Unreachable)?;
+        let response = request.send().map_err(no_answer)?;
         let status = response.status().as_u16();
         match status {
             200..=299 => response.json().map(Ok).map_err(|_| CallError::Malformed),
             401 => Err(unauthorized(response)),
             _ => {
+                let retry_after = retry_after(&response);
                 let code = response
                     .json::<serde_json::Value>()
                     .ok()
                     .and_then(|body| body.get("error")?.as_str().map(str::to_owned))
                     .filter(|code| code.len() <= 64 && code.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_'))
                     .unwrap_or_default();
-                Ok(Err(Refusal { status, code }))
+                Ok(Err(Refusal { status, code, retry_after }))
             }
         }
     }
