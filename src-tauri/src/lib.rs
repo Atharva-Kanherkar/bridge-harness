@@ -2365,6 +2365,35 @@ async fn insights(
 }
 
 #[tauri::command]
+async fn run_org_insight(
+    org_id: String,
+    scope: bridge_protocol::messages::OrgInsightScope,
+    from: Option<String>,
+    to: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::UsageRunOrgInsightResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::RunOrgInsightParams { org_id, scope, from, to };
+    // One or two harness turns and Bridge Cloud calls: off the async runtime.
+    tauri::async_runtime::spawn_blocking(move || api::usage_run_org_insight(&core, &params))
+        .await
+        .map_err(|error| BridgeError::Invalid(error.to_string()))?
+}
+
+#[tauri::command]
+async fn list_org_insights(
+    org_id: String,
+    scope: Option<bridge_protocol::messages::OrgInsightScope>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::UsageListOrgInsightsResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::ListOrgInsightsParams { org_id, scope };
+    tauri::async_runtime::spawn_blocking(move || api::usage_list_org_insights(&core, &params))
+        .await
+        .map_err(|error| BridgeError::Invalid(error.to_string()))?
+}
+
+#[tauri::command]
 async fn record_presence(
     minutes: Vec<i64>,
     chats: Option<Vec<bridge_protocol::messages::PresenceChat>>,
@@ -5326,6 +5355,8 @@ pub fn run() -> i32 {
             list_history_sources,
             scan_history,
             insights,
+            run_org_insight,
+            list_org_insights,
             record_presence,
             screen_time,
             get_meter_snapshot,

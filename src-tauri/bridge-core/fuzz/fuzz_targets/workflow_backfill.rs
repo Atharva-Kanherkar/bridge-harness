@@ -38,6 +38,7 @@ fn definition() -> wire::WorkflowDefinition {
             instructions: "Summarise my Slack mentions.".into(),
             servers: None,
             files: None,
+            action: None,
         }],
         trigger: wire::WorkflowTrigger::Schedule { cron: "0 9 * * 1-5".into(), timezone: "UTC".into() },
         grants: vec![wire::WorkflowGrant { server: "claude_ai_Slack".into(), read: true, write: wire::WorkflowWriteAccess::Ask }],

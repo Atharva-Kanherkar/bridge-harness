@@ -293,7 +293,7 @@ async function liveTeamIds(db: D1Database, orgId: string): Promise<string[]> {
 }
 
 /** The organization's active managed members among `people`, and whether each has a device that still syncs. */
-async function managedPeople(db: D1Database, orgId: string, people: string[] | null) {
+export async function managedPeople(db: D1Database, orgId: string, people: string[] | null) {
   const allowed = people === null ? null : JSON.stringify(people);
   const { results } = await db
     .prepare(
@@ -902,7 +902,7 @@ export async function runnerStore(ctx: Context) {
   return opened;
 }
 
-interface LiveTeam {
+export interface LiveTeam {
   id: string;
   name: string;
   /** The team it sits in, when that is a live team. */
@@ -910,7 +910,7 @@ interface LiveTeam {
 }
 
 /** The organization's live teams, each with its parent team. */
-async function liveTeams(db: D1Database, orgId: string): Promise<LiveTeam[]> {
+export async function liveTeams(db: D1Database, orgId: string): Promise<LiveTeam[]> {
   const { results } = await db
     .prepare(
       `SELECT t.id, t.name,
@@ -924,7 +924,7 @@ async function liveTeams(db: D1Database, orgId: string): Promise<LiveTeam[]> {
 }
 
 /** Each live team's direct members who are still members of the organization. */
-async function directMembers(db: D1Database, orgId: string): Promise<Map<string, string[]>> {
+export async function directMembers(db: D1Database, orgId: string): Promise<Map<string, string[]>> {
   const { results } = await db
     .prepare(
       `SELECT m.owner_id AS team_id, m.person_id
@@ -942,7 +942,7 @@ async function directMembers(db: D1Database, orgId: string): Promise<Map<string,
 }
 
 /** Today's people in a team and every team inside it, each once. */
-function subtreePeople(teamId: string, teams: LiveTeam[], members: Map<string, string[]>): string[] {
+export function subtreePeople(teamId: string, teams: LiveTeam[], members: Map<string, string[]>): string[] {
   const people = new Set<string>();
   const seen = new Set<string>();
   const walk = (id: string) => {

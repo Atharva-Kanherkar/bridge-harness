@@ -224,6 +224,7 @@ fn build(spec: &Spec, context: &DraftContext, harness: &wire::HarnessId) -> wire
             instructions: spec.instructions.to_owned(),
             servers: None,
             files: None,
+            action: None,
         }],
         trigger,
         grants,
@@ -245,11 +246,83 @@ fn build(spec: &Spec, context: &DraftContext, harness: &wire::HarnessId) -> wire
     }
 }
 
-/// Every template, ready ones first, in the order they are listed.
-pub fn templates(context: &DraftContext) -> Vec<wire::WorkflowTemplate> {
+/// The id of the weekly org digest template (W3).
+pub const ORG_DIGEST_ID: &str = "weekly-org-digest";
+
+/// An organization the signed-in person belongs to, as the weekly digest
+/// template needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DigestOrg {
+    pub org_id: String,
+    pub name: String,
+    /// `org_owner`, `org_admin`, `team_admin` or `member`.
+    pub role: String,
+    /// The org's decision-settings time zone, when Bridge Cloud answered.
+    pub timezone: Option<String>,
+}
+
+/// Only org owners and org admins are offered the weekly org digest.
+pub fn offers_digest(role: &str) -> bool {
+    matches!(role, "org_owner" | "org_admin")
+}
+
+/// The harness, model and effort that write insights (the briefing choice).
+pub type InsightWriter = (String, String, Option<String>);
+
+/// The weekly org digest for one organization: every Monday at 09:00 in its
+/// decision-settings time zone (else the person's), one action step that
+/// writes the organization insight, no connectors and no files.
+fn org_digest(org: &DigestOrg, several: bool, context: &DraftContext, writer: &InsightWriter) -> Option<wire::WorkflowTemplate> {
+    let harness = wire::HarnessId::parse(&writer.0).ok()?;
+    let timezone = org
+        .timezone
+        .clone()
+        .filter(|zone| crate::workflow_schedule::Schedule::parse("0 9 * * 1", zone).is_ok())
+        .unwrap_or_else(|| context.timezone.clone());
+    let definition = wire::WorkflowDefinition {
+        name: "Weekly org digest".into(),
+        project_id: None,
+        steps: vec![wire::WorkflowStep {
+            harness,
+            model: writer.1.clone(),
+            effort: writer.2.clone(),
+            instructions: String::new(),
+            servers: None,
+            files: None,
+            action: Some(wire::WorkflowStepAction::OrgInsight { org_id: org.org_id.clone(), scope: wire::OrgInsightScope::Org }),
+        }],
+        trigger: wire::WorkflowTrigger::Schedule { cron: "0 9 * * 1".into(), timezone },
+        grants: Vec::new(),
+        always_allow: Vec::new(),
+        files: wire::WorkflowFiles::None,
+        // Two tool-less turns at most, each bounded by the insight runner.
+        budget: wire::WorkBriefLimits { max_wall_seconds: 600, max_turns: 2, max_tool_calls: 1, max_output_tokens: None, cost_ceiling_microusd: None },
+        expected_result: "This week's insight on the organization's agent usage, saved in Bridge Cloud and sent to its digest channels.".into(),
+        notify: wire::WorkflowNotify { on_success: true },
+    };
+    Some(wire::WorkflowTemplate {
+        id: if several { format!("{ORG_DIGEST_ID}:{}", org.org_id) } else { ORG_DIGEST_ID.to_owned() },
+        name: "Weekly org digest".into(),
+        description: format!("Every Monday at 9:00, a written insight on {}'s agent usage, sent to its digest channels.", org.name.trim()),
+        needs: Vec::new(),
+        missing: Vec::new(),
+        ready: true,
+        needs_project: false,
+        definition,
+    })
+}
+
+/// Every template, ready ones first, in the order they are listed. `orgs`
+/// and `writer` offer the weekly org digest; without a writer it is not
+/// offered.
+pub fn templates(context: &DraftContext, orgs: &[DigestOrg], writer: Option<&InsightWriter>) -> Vec<wire::WorkflowTemplate> {
     // Bridge names the harness itself; one it cannot parse offers nothing.
     let Ok(harness) = wire::HarnessId::parse(&context.harness) else { return Vec::new() };
-    let mut built: Vec<wire::WorkflowTemplate> = SPECS.iter().map(|spec| build(spec, context, &harness)).collect();
+    let admin: Vec<&DigestOrg> = orgs.iter().filter(|org| offers_digest(&org.role)).collect();
+    let mut built: Vec<wire::WorkflowTemplate> = writer
+        .map(|writer| admin.iter().filter_map(|org| org_digest(org, admin.len() > 1, context, writer)).collect())
+        .unwrap_or_default();
+    built.extend(SPECS.iter().map(|spec| build(spec, context, &harness)));
     built.sort_by_key(|template| !template.ready);
     built
 }
@@ -262,13 +335,17 @@ mod tests {
         wire::WorkflowServerOption { id: id.into(), family: "unknown".into(), connected }
     }
 
+    fn templates_for(context: &DraftContext) -> Vec<wire::WorkflowTemplate> {
+        templates(context, &[], None)
+    }
+
     fn context(servers: Vec<wire::WorkflowServerOption>) -> DraftContext {
         DraftContext { servers, timezone: "Asia/Tokyo".into(), harness: "claude".into(), model: "claude-haiku-5-5".into() }
     }
 
     #[test]
     fn a_template_is_ready_only_with_every_connector_signed_in_and_no_project_to_choose() {
-        let templates = templates(&context(vec![
+        let templates = templates_for(&context(vec![
             server("claude.ai Slack", Some(true)),
             server("claude.ai Gmail", Some(false)),
             server("claude.ai Google Calendar", Some(true)),
@@ -291,7 +368,7 @@ mod tests {
 
     #[test]
     fn templates_use_the_persons_timezone_and_model_and_grant_reads_only() {
-        for template in templates(&context(vec![server("claude.ai Slack", Some(true)), server("Slack (work)", Some(true))])) {
+        for template in templates_for(&context(vec![server("claude.ai Slack", Some(true)), server("Slack (work)", Some(true))])) {
             assert_eq!(template.definition.steps[0].model, "claude-haiku-5-5");
             if let wire::WorkflowTrigger::Schedule { timezone, .. } = &template.definition.trigger {
                 assert_eq!(timezone, "Asia/Tokyo");
@@ -304,10 +381,10 @@ mod tests {
     #[test]
     fn a_template_uses_the_connected_server_when_two_match() {
         let servers = vec![server("Slack (old)", Some(false)), server("claude.ai Slack", Some(true)), server("Slack (spare)", None)];
-        let digest = templates(&context(servers)).into_iter().find(|template| template.id == "slack-morning-digest").unwrap();
+        let digest = templates_for(&context(servers)).into_iter().find(|template| template.id == "slack-morning-digest").unwrap();
         assert_eq!(digest.definition.grants.iter().map(|grant| grant.server.as_str()).collect::<Vec<_>>(), ["claude.ai Slack"]);
         // With none connected, the first that matches.
-        let unknown = templates(&context(vec![server("Slack (old)", Some(false)), server("Slack (spare)", None)]));
+        let unknown = templates_for(&context(vec![server("Slack (old)", Some(false)), server("Slack (spare)", None)]));
         let digest = unknown.into_iter().find(|template| template.id == "slack-morning-digest").unwrap();
         assert_eq!(digest.definition.grants[0].server, "Slack (old)");
     }
@@ -320,8 +397,9 @@ mod tests {
             adapters: vec![crate::workflows::AdapterFacts { id: "claude".into(), models: vec![] }],
             servers: servers.iter().map(|id| (*id).to_owned()).collect(),
             servers_unknown: None,
+            org_admin: Default::default(),
         };
-        for template in templates(&context) {
+        for template in templates_for(&context) {
             let mut definition = template.definition.clone();
             if template.needs_project {
                 definition.project_id = Some("p".into());
@@ -331,6 +409,56 @@ mod tests {
             }
             assert_eq!(crate::workflows::validate(&definition, &validation), Ok(()), "{}", template.id);
         }
+    }
+
+    fn org(id: &str, role: &str, timezone: Option<&str>) -> DigestOrg {
+        DigestOrg { org_id: id.into(), name: format!("Org {id}"), role: role.into(), timezone: timezone.map(str::to_owned) }
+    }
+
+    fn writer() -> InsightWriter {
+        ("claude".into(), "claude-sonnet-5-5".into(), None)
+    }
+
+    #[test]
+    fn weekly_org_digest_template_only_for_org_admins() {
+        let digests = |orgs: &[DigestOrg], writer: Option<&InsightWriter>| -> Vec<wire::WorkflowTemplate> {
+            templates(&context(vec![]), orgs, writer).into_iter().filter(|template| template.id.starts_with(ORG_DIGEST_ID)).collect()
+        };
+        let members = [org("org_a", "member", None), org("org_b", "team_admin", None)];
+        assert!(digests(&members, Some(&writer())).is_empty(), "team admins and members are not offered it");
+
+        let one = digests(&[org("org_a", "org_admin", Some("Europe/Berlin")), org("org_b", "member", None)], Some(&writer()));
+        assert_eq!(one.len(), 1);
+        let digest = &one[0];
+        assert_eq!((digest.id.as_str(), digest.name.as_str(), digest.ready), (ORG_DIGEST_ID, "Weekly org digest", true));
+        assert_eq!(
+            digest.definition.trigger,
+            wire::WorkflowTrigger::Schedule { cron: "0 9 * * 1".into(), timezone: "Europe/Berlin".into() },
+            "Monday 09:00 in the org's decision-settings time zone"
+        );
+        let step = &digest.definition.steps[0];
+        assert_eq!(step.action, Some(wire::WorkflowStepAction::OrgInsight { org_id: "org_a".into(), scope: wire::OrgInsightScope::Org }));
+        assert_eq!((step.harness.as_str(), step.model.as_str(), step.instructions.as_str()), ("claude", "claude-sonnet-5-5", ""));
+        assert!(digest.definition.grants.is_empty() && digest.definition.files == wire::WorkflowFiles::None);
+
+        let owners = digests(&[org("org_a", "org_owner", None), org("org_c", "org_admin", Some("Not/AZone"))], Some(&writer()));
+        assert_eq!(owners.iter().map(|template| template.id.as_str()).collect::<Vec<_>>(), ["weekly-org-digest:org_a", "weekly-org-digest:org_c"]);
+        for template in &owners {
+            assert!(
+                matches!(&template.definition.trigger, wire::WorkflowTrigger::Schedule { timezone, .. } if timezone == "Asia/Tokyo"),
+                "no or an unreadable org time zone falls back to the person's"
+            );
+        }
+        assert!(digests(&[org("org_a", "org_owner", None)], None).is_empty(), "no harness can write it, so it is not offered");
+
+        // It passes validation for its admin, and only for its admin.
+        let mut validation = crate::workflows::ValidationContext {
+            adapters: vec![crate::workflows::AdapterFacts { id: "claude".into(), models: vec![] }],
+            ..Default::default()
+        };
+        assert!(crate::workflows::validate(&digest.definition, &validation).is_err());
+        validation.org_admin.insert("org_a".into(), crate::workflows::OrgAdmin::Org);
+        assert_eq!(crate::workflows::validate(&digest.definition, &validation), Ok(()));
     }
 
     #[test]

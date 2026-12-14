@@ -496,10 +496,18 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `artifacts/pin_shared_page`, `artifacts/remove_shared_page` and
 /// `artifacts/copy_shared_page`. Additive: a 1.102 client still pairs and
 /// never calls them; a 1.102 daemon refuses a 1.103 client.
+/// **1.104 writes org insights**: `usage/run_org_insight`,
+/// `usage/list_org_insights`, and an optional `action` on a workflow step
+/// (`orgInsight`, the weekly org digest). Additive: a 1.103 client still
+/// pairs, never calls them and never sends an action; a 1.103 daemon refuses
+/// a 1.104 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: SHARED_EDITING_MINOR,
+    minor: ORG_INSIGHTS_MINOR,
 };
+
+/// The first minor with the org insight methods.
+pub const ORG_INSIGHTS_MINOR: u32 = 104;
 
 /// The first minor where Notes edits pages shared with this person.
 pub const SHARED_EDITING_MINOR: u32 = 103;
@@ -1761,11 +1769,22 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: ARTIFACT_READING_MINOR };
         let editing = ProtocolVersion { major: 1, minor: SHARED_EDITING_MINOR };
         assert_eq!(SHARED_EDITING_MINOR, ARTIFACT_READING_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, editing);
         assert!(editing.accepts(before), "a 1.102 client never calls artifacts/sync_shared_page");
         assert!(!before.accepts(editing), "a 1.103 client edits shared pages");
         for method in ["sync_shared_page", "pin_shared_page", "remove_shared_page", "copy_shared_page"] {
             assert!(MethodName::parse(&format!("artifacts/{method}")).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn org_insights_are_additive_over_1_103() {
+        let before = ProtocolVersion { major: 1, minor: SHARED_EDITING_MINOR };
+        let insights = ProtocolVersion { major: 1, minor: ORG_INSIGHTS_MINOR };
+        assert_eq!(ORG_INSIGHTS_MINOR, SHARED_EDITING_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, insights);
+        assert!(insights.accepts(before), "a 1.103 client never calls the org insight methods");
+        assert!(!before.accepts(insights), "a 1.104 client calls usage/run_org_insight");
+        assert!(MethodName::parse("usage/run_org_insight").is_some());
+        assert!(MethodName::parse("usage/list_org_insights").is_some());
     }
 }

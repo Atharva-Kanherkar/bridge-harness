@@ -70,6 +70,8 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "decision.dismiss": "Dismissed a plan decision",
   "decision.run": "Ran the plan rules",
   "decision.settings": "Changed the plan rules",
+  "insight.generate": "Generated an insight",
+  "insight.settings": "Changed the digest channels",
   "telemetry.content_viewed": "Opened agent text",
   "telemetry.content_searched": "Searched prompts",
   "telemetry.exported": "Exported agent data",

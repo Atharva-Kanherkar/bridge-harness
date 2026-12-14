@@ -259,6 +259,7 @@ pub fn parse(text: &str, project_id: &str) -> Result<wire::WorkflowDefinition, B
                 instructions: step.instructions,
                 servers: step.servers,
                 files: step.files,
+                action: None,
             })
             .collect(),
         trigger: wire::WorkflowTrigger::from(file.trigger),
@@ -576,6 +577,7 @@ mod tests {
                     instructions: "Read open PRs.\nSummarise blockers.".into(),
                     servers: Some(vec!["claude_ai_Slack".into()]),
                     files: Some(wire::WorkflowFiles::None),
+                    action: None,
                 },
                 wire::WorkflowStep {
                     harness: wire::HarnessId::parse("codex").unwrap(),
@@ -584,6 +586,7 @@ mod tests {
                     instructions: "Run tests in the worktree.".into(),
                     servers: Some(vec![]),
                     files: Some(wire::WorkflowFiles::Worktree),
+                    action: None,
                 },
             ],
             trigger: wire::WorkflowTrigger::Event {
@@ -647,6 +650,7 @@ mod tests {
                 instructions: "Single line.".into(),
                 servers: None,
                 files: None,
+                action: None,
             },
             wire::WorkflowStep {
                 harness: wire::HarnessId::parse("codex").unwrap(),
@@ -655,6 +659,7 @@ mod tests {
                 instructions: "Worktree step.".into(),
                 servers: Some(vec![]),
                 files: Some(wire::WorkflowFiles::Worktree),
+                action: None,
             },
         ];
         let toml = render(&definition).unwrap();
@@ -914,6 +919,7 @@ mod tests {
                     instructions,
                     servers: step_servers,
                     files: step_files,
+                    action: None,
                 }],
                 trigger,
                 grants: vec![wire::WorkflowGrant {

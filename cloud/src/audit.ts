@@ -81,6 +81,8 @@ export const AUDIT_ACTIONS = [
   "decision.dismiss",
   "decision.run",
   "decision.settings",
+  "insight.generate",
+  "insight.settings",
   "telemetry.content_viewed",
   "telemetry.content_searched",
   "telemetry.exported",

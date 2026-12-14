@@ -276,6 +276,8 @@ fails when code writes one that is not here):
 | `decision.request`, `decision.withdraw` | A member asked for a new seat, a plan change or a cancel, or took the request back; the decision id, kind, harness, seat and plan, never the reason they typed |
 | `decision.approve`, `decision.hold`, `decision.dismiss` | An admin decided a queue item; the decision, the comment, and for an approval the seat it ended and the seat it opened |
 | `decision.run`, `decision.settings` | An admin applied a rules run, or the nightly run applied one with no actor (`nightly`, `scheduled_at`): how many items it created, updated and expired, and its skip counts. Or an admin changed the rules' settings |
+| `insight.generate` | Someone stored an insight report: the insight id, scope, period, harness and model, never the report's text |
+| `insight.settings` | An org admin changed the digest channels: their kinds, never a URL or signing secret |
 | `telemetry.content_viewed` | Someone opened the text of one agent event (a prompt, reply or tool output); the target is the person whose work it is, the detail the session, event and kind |
 | `telemetry.content_searched` | Someone searched prompt text; the words, how many prompts matched, and the days searched |
 | `telemetry.exported` | An org owner exported agent data: which data (`events` or `rollups`), the days, the kinds, and whether text was included. Written before the first byte |
@@ -713,7 +715,9 @@ team with no one left loses its rows. Their seats and plan decisions keep
 their amounts and history under one tombstone id, `deleted_<hex>`, which the
 console shows as "Deleted person"; an open seat stays open. A budget on them
 is archived under that id with its alert payloads cleared, they leave every
-email channel, and the last decisions run names the tombstone instead.
+email channel, and the last decisions run names the tombstone instead. Their
+own insight reports go, and every `Person N` label that stood for them in a
+kept report or an unused context stands for no one.
 
 Either deletes up to 5,000 events per call and answers `pending: true` when
 more are left; the store's alarm deletes the rest every few seconds, between
@@ -725,7 +729,8 @@ and is retried ten minutes on.
 Erasing deletes the organization's content key first, so no body opens again
 even before R2 is swept, then every event, search row, rollup and summary,
 the last decisions run and any deletion under way, in one transaction with
-its audit row. Seats, budgets, decisions and the policy stay. The store then
+its audit row, and every insight report, context and digest delivery with it.
+Seats, budgets, decisions and the policy stay. The store then
 deletes the bodies 1000 keys at a time, a few pages now and the rest from the
 alarm, keeping any a new event points to; a failure logs only
 `{"event":"erase","code":"bodies_failed"}` and is retried ten minutes on.
@@ -745,6 +750,54 @@ browser can (`showSaveFilePicker`), else saves it whole.
 | `GET /v1/organizations/{org_id}/telemetry/export?data=events\|rollups` | `from`, `to` (days, at most 400, the last 30 by default). `events`: JSON lines in time order, with `kinds` (comma separated) and `text=true` to add each event's text the current level shows (`text_unavailable` when its body no longer opens). `rollups`: CSV of the daily rollups. Streamed page by page as `bridge-telemetry-<data>-<from>-<to>.<jsonl\|csv>`. Audit `telemetry.exported` |
 | `DELETE /v1/organizations/{org_id}/telemetry/people/{person_id}` | `200 {deleted: {events, bodies, rollup_rows}, tombstone, scope, pending}`, `tombstone` null when nothing was renamed. The org owner (`all`), or the person themself when `telemetry_self_delete` is on (`content`). Audit `telemetry.person_deleted` with `scope` and `by_self` |
 | `POST /v1/organizations/{org_id}/telemetry:erase` | `{ "confirm": "<organization name>" }`, exactly, or 400; a body over 4 KB is 413. `200 {erased: {events, bodies}}`, `bodies` the ones swept so far. Audit `telemetry.erased` |
+
+### Insights and the weekly digest
+
+An insights agent for the organization (#1437). The store computes every
+figure; a model on a person's own Bridge writes the story; the store checks
+the story against the figures before it keeps it. No model runs in Bridge
+Cloud and Bridge Cloud pays for none.
+
+A person fetches a context: the digest a model reads for one scope (`org`,
+`team:<team id>` for a team and every team inside it, or `person:<person
+id>`) over a period of 1 to 31 days, by default the 7 days ending yesterday,
+against the period before it. The digest has totals, harnesses, teams by name,
+people, reporting coverage and budgets. Billed spend and API-equivalent value
+are separate lines; a figure nobody reported is `unknown`. People appear only
+as `Person N`, numbered by tokens within the context: no id, name or email,
+and no prompt text at any level. The store keeps the context, with which
+person each label stands for, for 24 hours, for its author to post once.
+
+A posted report is `{headline, summary, highlights, risks, recommendations}`
+within fixed bounds. Every number in it must appear in the digest (`$1,234.50`
+matches `1234.5`), every `Person N` must be a label of the context, no email
+address may appear, and each recommendation's `target` is `org` or text from
+the digest. The Mac runs the same check first; both read the cases in
+`testing/fixtures/org-insights/validator-cases.json`. A newer report for the
+same scope and period replaces the older one. Readers see a label's name only
+for people their telemetry access already shows them.
+
+Who may use and read a scope follows the telemetry access above: org owners
+and admins any scope, a team admin their subtree and its people, a managed
+member only themselves. Anything else is 404, as an unknown organization is.
+At capture level 0 a context is `409 insight_telemetry_off`.
+
+An org report goes to the digest channels, set by org owners and admins: email,
+Slack or webhook, at most 5, kept and masked as budget channels are. Each is
+sent once and retried as a budget alert is. Slack gets the headline, the
+period, the summary, the highlights, risks and recommendations and a console
+link; email the subject `Bridge digest: <headline>`; a webhook `Bridge-Event:
+insight.generated` with `{type, insight_id, scope, period, headline,
+summary}`. Team and person reports are not sent.
+
+| Route | Does |
+| --- | --- |
+| `GET /v1/organizations/{org_id}/telemetry/insights_context?scope&from&to` | `{context_id, scope, period, previous, level, digest, labels}`. 404 for a scope the caller may not use, 409 at level 0, 400 for a malformed scope or a period over 31 days or past today |
+| `POST /v1/organizations/{org_id}/insights` | `{context_id, harness, model, report}`. `201 {insight, delivering}`. `404 insight_context_not_found` for a context that is not the caller's, expired, used, or whose scope the caller lost; `422 insight_unsupported` with `numbers`, `people` and `reason` when the check fails. Audit `insight.generate` |
+| `GET /v1/organizations/{org_id}/insights?scope&cursor&limit` | The reports the caller may read, newest period first, 20 a page by default and at most 50, each with `names` for the labels the caller may see |
+| `GET /v1/organizations/{org_id}/insights/{insight_id}` | One report, or 404 |
+| `GET /v1/organizations/{org_id}/insights/settings` | Org owners and admins: the digest channels (hints only), the last failed delivery, and the people an email channel may name |
+| `PUT /v1/organizations/{org_id}/insights/settings` | `{channels}` replaces the list; `{ "channel_id" }` keeps a channel. Returns each new webhook's `signing_secrets` once. Audit `insight.settings` |
 
 ## Enterprise sign-in
 

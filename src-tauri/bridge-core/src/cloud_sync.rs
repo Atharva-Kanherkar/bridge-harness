@@ -20,6 +20,7 @@ mod config;
 mod devices;
 pub mod effective;
 pub(crate) mod engine;
+pub(crate) mod insights;
 pub(crate) mod memory;
 pub(crate) mod notes;
 pub(crate) mod orgs;
