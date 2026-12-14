@@ -118,8 +118,8 @@ describe("incognito chat", () => {
   it("the incognito draft says what it is and hides the controls it cannot use", async () => {
     // An ordinary draft: the greeting, Auto mode, the project strip and list.
     expect(container.querySelector("[data-incognito-intro]")).toBeNull();
-    expect(container.querySelector('[data-auto-mode="auto"]')).toBeTruthy();
-    expect(container.querySelector('[aria-label="Choose a project"]')).toBeTruthy();
+    expect(container.querySelector('button[data-auto-mode]')).toBeTruthy();
+    expect(container.querySelector('[aria-label="Chat context"]')).toBeTruthy();
     const workMode = () => container.querySelector('[aria-label^="Work mode:"]');
     expect(workMode()).toBeTruthy();
 
@@ -130,8 +130,8 @@ describe("incognito chat", () => {
     expect(intro?.textContent).toMatch(/Search, memory and your other chats never see it/);
     expect(intro?.textContent).toMatch(/runs with no saved session either|may keep its own transcript/);
     expect(container.querySelectorAll("h1")).toHaveLength(1);
-    expect(container.querySelector('[data-auto-mode="auto"]')).toBeNull();
-    expect(container.querySelector('[aria-label="Choose a project"]')).toBeNull();
+    expect(container.querySelector('button[data-auto-mode]')).toBeNull();
+    expect(container.querySelector('[aria-label="Chat context"]')).toBeNull();
     expect(workMode()).toBeNull();
   });
 
@@ -144,8 +144,8 @@ describe("incognito chat", () => {
     await settle(20);
     expect(incognitoButton()?.getAttribute("aria-pressed")).toBe("false");
     expect(container.querySelector("[data-incognito-intro]")).toBeNull();
-    expect(container.querySelector('[data-auto-mode="auto"]')).toBeTruthy();
-    expect(container.querySelector('[aria-label="Choose a project"]')).toBeTruthy();
+    expect(container.querySelector('button[data-auto-mode]')).toBeTruthy();
+    expect(container.querySelector('[aria-label="Chat context"]')).toBeTruthy();
     expect(composer()?.placeholder).not.toMatch(/keeps nothing/);
 
     await openIncognito();

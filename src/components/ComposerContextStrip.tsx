@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
-import { Bot, ChevronDown, FolderGit2, GitBranch, GitFork, Plus } from "lucide-react";
+import { Bot, Check, ChevronDown, FolderGit2, GitBranch, GitFork, Plus, Sparkles } from "lucide-react";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
+import { RowButton } from "@/components/ui/row";
 import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
-import type { AgentDefinition, Workspace } from "../types";
+import type { AgentDefinition, Workspace, WorkspaceSessionKind } from "../types";
+import { SESSION_MODES, chatRunModeDescription } from "./SessionModeToggle";
 
 export type ComposerContextStripProps = {
   workspaces: Workspace[];
@@ -20,15 +21,26 @@ export type ComposerContextStripProps = {
   branchBusy?: boolean;
   branchError?: string | null;
   onSelectWorkspace: (workspaceId: string) => void;
+  /** Adds a folder from the repository menu, once the hero's project list is gone. */
+  onAddProject?: () => void;
   onRequestBranches: () => void;
   onSelectBranch: (branch: string) => void;
   onToggleWorktree: () => void;
+  /** Who runs a new chat: Orchestrator or Direct. With `onSelectAgent`, one
+   *  "runs as" chip offers both modes and the agents. */
+  sessionKind?: WorkspaceSessionKind;
+  onSelectSessionKind?: (kind: WorkspaceSessionKind) => void;
+  /** Blocks the mode choices (Orchestrator, Direct, Auto), e.g. with no agent installed. */
+  runModeDisabled?: boolean;
   /** Enabled worker agents a new chat can start with. */
   agents?: AgentDefinition[];
   agent?: AgentDefinition | null;
   onSelectAgent?: (agent: AgentDefinition | null) => void;
   /** Opens the Agents page to create one. */
   onCreateAgent?: () => void;
+  /** Auto mode, a toggle chip after "runs as". Absent where Auto is not offered. */
+  autoMode?: boolean;
+  onToggleAutoMode?: () => void;
   /** Drawn at the strip's right end, from a medium width up: the composer's key hints. */
   trailing?: ReactNode;
 };
@@ -55,28 +67,38 @@ export function ComposerContextStrip({
   branchBusy = false,
   branchError,
   onSelectWorkspace,
+  onAddProject,
   onRequestBranches,
   onSelectBranch,
   onToggleWorktree,
   agents = [],
   agent = null,
+  sessionKind = "orchestrator",
+  onSelectSessionKind,
+  runModeDisabled = false,
   onSelectAgent,
   onCreateAgent,
+  autoMode = false,
+  onToggleAutoMode,
   trailing,
 }: ComposerContextStripProps) {
   const repoMenu = useMenuPanel<HTMLButtonElement>({ width: 280, height: 260 });
   const branchMenu = useMenuPanel<HTMLButtonElement>({ width: 280, height: 260 });
-  const agentMenu = useMenuPanel<HTMLButtonElement>({ width: 280, height: 260 });
+  const runsAsMenu = useMenuPanel<HTMLButtonElement>({ width: 300, height: 320 });
   const worktreeMenu = useMenuPanel<HTMLButtonElement>({ width: 280, height: 260 });
   const worktreeAvailable = !!workspace?.projectId;
   const branchAvailable = worktreeAvailable && !worktree;
   const displayedBranch = currentBranch || workspace?.branch || "No branch";
+  const runsAsMode = SESSION_MODES.find(mode => mode.id === sessionKind) ?? SESSION_MODES[0];
+  const runsAsLabel = agent?.name ?? runsAsMode.label;
+  const RunsAsIcon = agent ? Bot : runsAsMode.icon;
+  const checkMark = <Check className="size-3.5 shrink-0" aria-hidden="true" />;
 
   return (
     // Buttons do not shrink by default, so in a narrow column (the dock open
     // beside the chat) the chips ran past the composer and drew over the
     // pane next to it. The named chips shrink and truncate instead.
-    <div className="@container/composer-context flex min-h-7 min-w-0 items-center gap-0.5 text-muted-foreground" aria-label="Chat context">
+    <div className="@container/composer-context flex min-h-7 min-w-0 items-center gap-1.5 text-muted-foreground" aria-label="Chat context">
       <Button
         variant="quiet"
         size="xs"
@@ -87,9 +109,9 @@ export function ComposerContextStrip({
         onClick={repoMenu.toggle}
         className="min-w-0 max-w-[16rem] shrink"
       >
-        <FolderGit2 size={13} strokeWidth={1.7} className="shrink-0" aria-hidden="true" />
+        <FolderGit2 aria-hidden="true" />
         <span className="min-w-0 truncate">{workspace?.title ?? "No project"}</span>
-        <ChevronDown size={10} className="shrink-0 opacity-60" aria-hidden="true" />
+        <ChevronDown aria-hidden="true" />
       </Button>
       <MenuPanel controller={repoMenu} label="Repository">
         {(locked ? workspace ? [workspace] : [] : workspaces).map(item => (
@@ -105,8 +127,14 @@ export function ComposerContextStrip({
         ))}
         {locked && <ContextHelp text={lockReason} onNewChat={onNewChat ? () => { repoMenu.close(); onNewChat(); } : undefined} />}
         {!locked && workspaces.length === 0 && <ContextHelp text="Add a project to choose a repository for this chat." />}
+        {!locked && onAddProject && <>
+          <MenuSeparator />
+          <MenuItem label="Add project…" leading={<Plus size={13} aria-hidden="true" />} onClick={() => { repoMenu.close(); onAddProject(); }} />
+        </>}
       </MenuPanel>
 
+      {/* A folder that is not a Git repository has no branch to show. */}
+      {worktreeAvailable && <>
       <Button
         variant="quiet"
         size="xs"
@@ -121,15 +149,15 @@ export function ComposerContextStrip({
         }}
         className="min-w-0 max-w-[16rem] shrink"
       >
-        <GitBranch size={13} strokeWidth={1.7} className="shrink-0" aria-hidden="true" />
+        <GitBranch aria-hidden="true" />
         <span className="min-w-0 truncate">{displayedBranch}</span>
-        <ChevronDown size={10} className="shrink-0 opacity-60" aria-hidden="true" />
+        <ChevronDown aria-hidden="true" />
       </Button>
       <MenuPanel controller={branchMenu} label="Branch">
         {locked || !branchAvailable ? <>
           <MenuItem label={displayedBranch} role="menuitemradio" checked disabled onClick={() => {}} leading={<GitBranch size={13} aria-hidden="true" />} />
           <ContextHelp
-            text={locked ? "This chat keeps its current checkout. Branch switching requires the chats and terminal using that checkout to be stopped." : worktree ? "This chat uses its own isolated worktree. The project checkout is unchanged." : "Connect a Git repository to choose a branch."}
+            text={locked ? "This chat keeps its current checkout. Branch switching requires the chats and terminal using that checkout to be stopped." : "This chat uses its own isolated worktree. The project checkout is unchanged."}
             onNewChat={locked && onNewChat ? () => { branchMenu.close(); onNewChat(); } : undefined}
           />
         </> : <>
@@ -153,6 +181,7 @@ export function ComposerContextStrip({
           )}
         </>}
       </MenuPanel>
+      </>}
 
       <Button
         variant="quiet"
@@ -164,9 +193,11 @@ export function ComposerContextStrip({
         tooltip={worktreeMenu.open ? undefined : worktree ? "Isolated worktree" : "Work on branch"}
         onClick={worktreeMenu.toggle}
       >
-        <GitFork size={13} strokeWidth={1.7} aria-hidden="true" />
+        <GitFork aria-hidden="true" />
+        {/* A narrow strip keeps a short label rather than a bare icon. */}
+        <span className="@xl/composer-context:hidden">{worktree ? "Worktree" : "On branch"}</span>
         <span className="hidden @xl/composer-context:inline">{worktree ? "Isolated worktree" : "Work on branch"}</span>
-        <ChevronDown size={10} className="shrink-0 opacity-60" aria-hidden="true" />
+        <ChevronDown aria-hidden="true" />
       </Button>
       <MenuPanel controller={worktreeMenu} label="Work mode">
         {[false, true].map(isolated => <MenuItem
@@ -191,44 +222,79 @@ export function ComposerContextStrip({
         <Button
           variant="quiet"
           size="xs"
-          ref={agentMenu.triggerRef}
-          aria-label={`Agent: ${agent?.name ?? "None"}`}
+          ref={runsAsMenu.triggerRef}
+          aria-label={`Runs as: ${runsAsLabel}`}
           aria-haspopup="menu"
-          aria-expanded={agentMenu.open}
-          tooltip={agentMenu.open ? undefined : agent?.name ?? "No agent"}
-          onClick={agentMenu.toggle}
-          className="ml-auto min-w-0 max-w-[12rem] shrink"
+          aria-expanded={runsAsMenu.open}
+          tooltip={runsAsMenu.open ? undefined : agent ? `Runs as ${agent.name}` : runsAsMode.description}
+          onClick={runsAsMenu.toggle}
+          className="min-w-0 max-w-[12rem] shrink"
         >
-          <Bot size={13} strokeWidth={1.7} className="shrink-0" aria-hidden="true" />
-          {/* "No agent" is the default; spelling it out only crowded the row. */}
-          {agent && <span className="hidden min-w-0 truncate @xl/composer-context:inline">{agent.name}</span>}
-          <ChevronDown size={10} className="shrink-0 opacity-60" aria-hidden="true" />
+          <RunsAsIcon aria-hidden="true" />
+          <span className="min-w-0 truncate">{runsAsLabel}</span>
+          <ChevronDown aria-hidden="true" />
         </Button>
-        <MenuPanel controller={agentMenu} label="Agent">
-          <MenuItem
-            label="No agent"
-            role="menuitemradio"
-            checked={!agent}
-            leading={<Bot size={13} aria-hidden="true" />}
-            onClick={() => { onSelectAgent(null); agentMenu.close(); }}
-          />
+        <MenuPanel controller={runsAsMenu} label="Runs as">
+          {onSelectSessionKind && <>
+            {SESSION_MODES.map(mode => {
+              const Icon = mode.icon;
+              const checked = !agent && sessionKind === mode.id;
+              return <RowButton
+                key={mode.id}
+                size="bare"
+                role="menuitemradio"
+                aria-checked={checked}
+                tabIndex={-1}
+                disabled={locked || runModeDisabled}
+                onClick={() => { onSelectSessionKind(mode.id); runsAsMenu.close(); }}
+              >
+                <span className="flex min-w-0 flex-1 items-start gap-2 px-2 py-1.5">
+                  <Icon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span>{mode.label}</span>
+                    <span className="text-caption text-muted-foreground">{mode.description}</span>
+                  </span>
+                  {checked && checkMark}
+                </span>
+              </RowButton>;
+            })}
+            <MenuSeparator />
+          </>}
           {agents.map(item => <MenuItem
             key={item.id ?? item.name}
             label={item.name}
             role="menuitemradio"
             checked={item.id === agent?.id}
             disabled={locked}
-            leading={<Bot size={13} aria-hidden="true" />}
-            onClick={() => { onSelectAgent(item); agentMenu.close(); }}
+            leading={<Bot className="size-3.5" aria-hidden="true" />}
+            trailing={item.id === agent?.id ? checkMark : undefined}
+            onClick={() => { onSelectAgent(item); runsAsMenu.close(); }}
           />)}
-          {onCreateAgent && <>
-            <MenuSeparator />
-            <MenuItem label="New agent…" leading={<Plus size={13} aria-hidden="true" />} onClick={() => { agentMenu.close(); onCreateAgent(); }} />
-          </>}
-          <ContextHelp text={agents.length === 0 ? "No agents are enabled. Create one in Settings." : "Start this chat with one of your agents instead of the orchestrator."} />
+          {/* Without the mode choices, "No agent" is the way back from an agent. */}
+          {!onSelectSessionKind && <MenuItem
+            label="No agent"
+            role="menuitemradio"
+            checked={!agent}
+            leading={<Bot className="size-3.5" aria-hidden="true" />}
+            onClick={() => { onSelectAgent(null); runsAsMenu.close(); }}
+          />}
+          {agents.length === 0 && <p className="px-2 py-1.5 text-caption text-muted-foreground">No agents are enabled yet.</p>}
+          {onCreateAgent && <MenuItem label="New agent…" leading={<Plus className="size-3.5" aria-hidden="true" />} onClick={() => { runsAsMenu.close(); onCreateAgent(); }} />}
         </MenuPanel>
       </>}
-      {trailing && <div className={cn("hidden shrink-0 items-center pl-2 @xl/composer-context:flex", !onSelectAgent && "ml-auto")}>{trailing}</div>}
+      {onToggleAutoMode && <Button
+        variant="quiet"
+        size="xs"
+        aria-pressed={autoMode}
+        disabled={locked || runModeDisabled}
+        tooltip={chatRunModeDescription("auto")}
+        onClick={onToggleAutoMode}
+        data-auto-mode={autoMode ? "auto" : "normal"}
+      >
+        <Sparkles aria-hidden="true" />
+        Auto
+      </Button>}
+      {trailing && <div className="ml-auto hidden shrink-0 items-center pl-2 @xl/composer-context:flex">{trailing}</div>}
     </div>
   );
 }

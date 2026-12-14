@@ -317,10 +317,11 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   // The account leads, so a narrow pill truncates the model rather than
   // hiding which subscription the chat bills.
   const compactLabel = activeAccountLabel ? `${activeAccountLabel} · ${modelWithHarness}` : modelWithHarness;
-  // The same words for the pill, with the harness word set apart: the mark
-  // beside it already names the harness, so a narrow composer drops the word
-  // and spends the room on the model.
-  const harnessWord = modelWithHarness === modelLabel ? null : `${baseHarnessName} · `;
+  // The pill's mark already names the harness, so the word only joins it when
+  // another harness lists a model of the same name (OpenCode running a
+  // Claude or GPT model), and even then a narrow composer drops it.
+  const ambiguous = chatAdapters.some(adapter => adapter.id !== activeHarness && adapter.models.some(option => cleanModelLabel(option.label) === modelLabel));
+  const harnessWord = modelWithHarness === modelLabel || !ambiguous ? null : `${baseHarnessName} · `;
   const pillLabel = <>
     {activeAccountLabel && `${activeAccountLabel} · `}
     {harnessWord && <span className="@max-md/composer:hidden">{harnessWord}</span>}
@@ -631,20 +632,20 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   };
 
   return <div ref={wrapper} className={cn("relative min-w-0", maxWidthClassName)}>
-    <Button variant={compact ? "quiet" : "ghost"} size={compact ? "sm" : "xs"} className="max-w-full" disabled={disabled} onClick={() => setOpen(value => !value)} tooltip={open ? undefined : showAwaiting ? "Loading models" : disabled ? disabledReason ?? "Model selection is temporarily unavailable" : pillTitle} aria-expanded={open} aria-haspopup="dialog" aria-busy={showAwaiting || undefined} aria-label={showAwaiting ? `${roleLabel} model: loading` : `${roleLabel} model: ${harnessName} ${modelLabel}${pillEffort ? `, ${pillEffort} thinking` : ""}`}>
+    <Button variant={compact ? "quiet" : "ghost"} size="xs" className="max-w-full" disabled={disabled} onClick={() => setOpen(value => !value)} tooltip={open ? undefined : showAwaiting ? "Loading models" : disabled ? disabledReason ?? "Model selection is temporarily unavailable" : pillTitle} aria-expanded={open} aria-haspopup="dialog" aria-busy={showAwaiting || undefined} aria-label={showAwaiting ? `${roleLabel} model: loading` : `${roleLabel} model: ${harnessName} ${modelLabel}${pillEffort ? `, ${pillEffort} thinking` : ""}`}>
       {showAwaiting
         ? <><Skeleton className="size-3.5 shrink-0 rounded-full" /><Skeleton className="h-2.5 w-20" /></>
         // The effort sits outside the truncating label, so a narrow pill
         // shortens the model name and still says how hard it thinks.
         : <><HarnessMark harness={activeHarness} size={14} /><span className="flex min-w-0 items-baseline"><span className="whitespace-nowrap overflow-hidden text-ellipsis">{pillLabel}</span>{pillEffort && <span data-pill-effort="" className="shrink-0 whitespace-pre">{` · ${pillEffort}`}</span>}</span></>}
-      <ChevronDown size={compact ? 14 : 12} className={cn("shrink-0 text-muted-foreground transition-transform", open && "rotate-180", disabled && "opacity-40")} aria-hidden="true" />
+      <ChevronDown className={cn("text-muted-foreground transition-transform", open && "rotate-180")} aria-hidden="true" />
     </Button>
     {open && <>
       <div className="fixed inset-0 z-30" onClick={closePicker} />
       <div
         ref={dialogRef}
         role="dialog" aria-label="Choose a model"
-        className={cn("u-glass-popover absolute left-0 z-40 flex max-h-[520px] w-[380px] max-w-[calc(100vw-1.5rem)] flex-col overflow-y-auto overflow-x-hidden overscroll-contain rounded-float border border-border bg-popover", side === "down" ? "top-full mt-2" : "bottom-full mb-2")}
+        className={cn("u-glass-popover absolute left-0 z-40 flex max-h-[520px] w-[380px] max-w-[calc(100vw-1.5rem)] flex-col overflow-y-auto overflow-x-hidden overscroll-contain rounded-float border border-border bg-popover transition-[opacity,scale] duration-180 ease-out-bridge starting:scale-96 starting:opacity-0", side === "down" ? "top-full mt-2 origin-top-left" : "bottom-full mb-2 origin-bottom-left")}
         style={fit ? { maxHeight: fit.maxHeight, left: fit.leftOffset } : undefined}
         onKeyDown={onPickerKeyDown}
       >

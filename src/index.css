@@ -51,8 +51,7 @@
     --animate-thinking-pulse: thinking-pulse 1.6s ease-in-out infinite;
     /* App chrome: a toolbar menu drops in from its trigger; list rows rise once
        on first load, staggered by an inline delay. */
-    --animate-menu-in: menu-in 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
-    --animate-row-rise: row-rise 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    --animate-row-rise: row-rise 360ms var(--ease-out-bridge) both;
     /* Shared desktop hierarchy: reading, controls, metadata, and page titles. */
     --container-conversation: 50rem;
     --container-conversation-frame: 54rem;
@@ -1013,7 +1012,7 @@ html[data-native-fullscreen] .u-traffic-inset {
 }
 
 .animate-home-rise {
-  animation: home-rise 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: home-rise 0.5s var(--ease-out-bridge) both;
 }
 
 /* A chat title rewording itself to fit the rail (`FittedTitle`). Only the words
@@ -1028,7 +1027,7 @@ html[data-native-fullscreen] .u-traffic-inset {
 
 .title-word-in {
   display: inline-block;
-  animation: title-word-in 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: title-word-in 0.3s var(--ease-out-bridge) both;
   animation-delay: var(--title-word-delay, 0ms);
 }
 
@@ -1117,7 +1116,7 @@ html[data-native-fullscreen] .u-traffic-inset {
 }
 
 .boot-splash-mark {
-  animation: boot-splash-in 900ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: boot-splash-in 900ms var(--ease-out-bridge) both;
 }
 
 .boot-splash-hide {
@@ -1131,12 +1130,7 @@ html[data-native-fullscreen] .u-traffic-inset {
 }
 
 .animate-page-mount {
-  animation: page-mount 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-@keyframes menu-in {
-  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
-  to { opacity: 1; transform: none; }
+  animation: page-mount 0.32s var(--ease-out-bridge) both;
 }
 
 @keyframes row-rise {
@@ -1150,7 +1144,7 @@ html[data-native-fullscreen] .u-traffic-inset {
 }
 
 .animate-page-enter {
-  animation: page-enter 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: page-enter 0.36s var(--ease-out-bridge) both;
 }
 
 /* ── Skeletons ──────────────────────────────────────────────────────────────
@@ -1376,7 +1370,7 @@ html[data-native-fullscreen] .u-traffic-inset {
 }
 
 .github-row-enter {
-  animation: github-row-enter 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: github-row-enter 0.28s var(--ease-out-bridge) both;
   animation-delay: var(--github-row-delay, 0ms);
 }
 
@@ -1818,7 +1812,7 @@ html[data-native-fullscreen] .u-traffic-inset {
 }
 
 .connector-toast-in {
-  animation: connector-toast-in 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: connector-toast-in 0.34s var(--ease-out-bridge) both;
   animation-delay: var(--connector-toast-delay, 0ms);
 }
 
@@ -1832,7 +1826,7 @@ html[data-native-fullscreen] .u-traffic-inset {
 }
 
 .connector-settle {
-  animation: connector-settle 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: connector-settle 0.42s var(--ease-out-bridge) both;
 }
 
 /* The unread dot. Slow enough to notice without pulling the eye off the text. */
@@ -1853,7 +1847,7 @@ html[data-native-fullscreen] .u-traffic-inset {
 }
 
 .connector-row-enter {
-  animation: connector-row-enter 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: connector-row-enter 0.3s var(--ease-out-bridge) both;
   animation-delay: var(--connector-row-delay, 0ms);
 }
 
@@ -1881,7 +1875,7 @@ html[data-native-fullscreen] .u-traffic-inset {
 }
 
 .connector-approval-in {
-  animation: connector-approval-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: connector-approval-in 0.24s var(--ease-out-bridge) both;
 }
 
 /* Provider sign-in progress. A vendor CLI can sit silent for seconds while it
@@ -1895,7 +1889,7 @@ html[data-native-fullscreen] .u-traffic-inset {
 }
 
 .signin-halo {
-  animation: signin-halo 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  animation: signin-halo 2.4s var(--ease-out-bridge) infinite;
 }
 
 @keyframes signin-rail {

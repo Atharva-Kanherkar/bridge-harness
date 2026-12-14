@@ -99,8 +99,9 @@ async function pickModel(label: string) {
   await act(async () => option!.click());
 }
 
+// The Auto chip toggles, so the mode not in force is one press away.
 const runMode = (mode: "normal" | "auto") =>
-  container!.querySelector<HTMLButtonElement>(`[role="radiogroup"][aria-label="Run mode"] [data-auto-mode="${mode}"]`)!;
+  container!.querySelector<HTMLButtonElement>(`button[data-auto-mode="${mode === "auto" ? "normal" : "auto"}"]`)!;
 
 /** The mock host's defaults pick Codex; these drafts resolve to Claude unless they pick a model. */
 function claudeByDefault() {
@@ -310,9 +311,9 @@ describe("new-chat draft prewarm", () => {
     await mount("demo-1");
     const { prewarm } = warmingHost();
     await act(async () => byLabel("New Chat")!.click());
-    await act(async () => container!.querySelector<HTMLButtonElement>('[aria-label="Agent: None"]')!.click());
-    const specialist = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Agent"] [role="menuitemradio"]')]
-      .find(item => item.textContent !== "No agent")!;
+    await act(async () => container!.querySelector<HTMLButtonElement>('[aria-label^="Runs as:"]')!.click());
+    const specialist = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Runs as"] [role="menuitemradio"]')]
+      .find(item => !/^(Orchestrator|Direct)/.test(item.textContent ?? ""))!;
     await act(async () => specialist.click());
     await settle(700);
     expect(prewarm).not.toHaveBeenCalled();

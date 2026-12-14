@@ -9,7 +9,7 @@ import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { FIRST_PAGE_ENTRIES, ForestCache, isPartialForest, markPartialForest, pageIsComplete } from "./forestCache";
 import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
-import { type ClipboardEvent, type ComponentProps, lazy, startTransition, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { type ClipboardEvent, type ComponentProps, lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { appendFileMention, applyFileMention as insertFileMention, fileMentionQuery } from "./fileMentions";
 import { useChatChangedFiles } from "./chatChangedFiles";
@@ -19,7 +19,7 @@ import type { ImportContinuation, ImportJob, ResolveReferenceResult, WorkflowDra
 import { workflowNotification } from "./components/workflows/notify";
 import { agentMentionQuery, agentShortcutCandidates, configuredAgentMention, type AgentShortcutCandidate } from "./agentMention";
 import { closestHarnessShortcut, harnessShortcutQuery, parseHarnessShortcut } from "./harnessShortcut";
-import { Activity, Bot, Braces, Check, Clock3, Code2, History, FileCode2, FileDiff, FolderGit2, GitPullRequest, Inbox, ListChecks, Monitor, Plus, SquarePen, TerminalSquare, X } from "lucide-react";
+import { Activity, Bot, Braces, Clock3, Code2, History, FileCode2, FileDiff, FolderGit2, GitPullRequest, Inbox, ListChecks, Monitor, Plus, SquarePen, TerminalSquare, X } from "lucide-react";
 import { BUILT_IN_HARNESSES } from "./acpRegistry";
 import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, watchDaemonConnection } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
@@ -139,7 +139,7 @@ import type { Section as SettingsSection } from "./components/SettingsScreen";
 import { overviewUsage } from "./usageOverview";
 import { SteerComposer } from "./components/SteerComposer";
 import { ComposerPill } from "./components/ComposerPill";
-import { AutoModeToggle, AutoRunStatePill, SessionModeToggle, chatRunModeDescription, sessionModeDescription } from "./components/SessionModeToggle";
+import { AutoModeToggle, AutoRunStatePill } from "./components/SessionModeToggle";
 import { IncognitoBadge, IncognitoIntro, IncognitoNotice } from "./components/IncognitoChat";
 import { useActiveTurnInput } from "./activeTurnSettings";
 import { activeTurnAction, queuedFollowUps } from "./sessionInput";
@@ -216,6 +216,7 @@ import { TRANSIENT_ALERT_TTL_MS, TransientAlert } from "./components/TransientAl
 import { archiveProjectNotice, archiveProjectPrompt, projectFamily, unarchiveProjectNote } from "./projectArchive";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
+import { Card, CardPanel } from "@/components/ui/card";
 import { Tip } from "@/components/ui/tooltip";
 import { createBridgeQueryClient } from "./queryClient";
 import { useUiStore } from "./uiStore";
@@ -4914,7 +4915,7 @@ function AppContent() {
                     onVoiceSetup={() => { setSettingsSection("voice"); setView("settings"); }}
                     inputRef={composerRef}
                     header={<ChatWorkShelf sessionId={session.id} harness={session.harness} prs={chatPrs.prs} onOpen={showWorkInDock} onFix={draftPullRequestFix} />}
-                    leading={contextRing}
+                    trailing={contextRing}
                     modelControl={composerHasModelPicker
                       ? <ChatModelControl adapters={adapters} accounts={providerAccounts} account={session.account ?? null} harness={session.harness} model={session.model ?? null} disabled={busy || turnActive} disabledReason={turnActive ? "Wait for the current response before switching models" : undefined} onChange={(harness, model, account) => void changeChatModel(harness, model, account)} compact roleLabel={session.kind === "orchestrator" ? "Orchestrator" : "Chat"} effort={session.effort} onEffortChange={effort => void changeChatEffort(effort)} speed={session.speed ?? null} onSpeedChange={speed => void changeChatSpeed(speed)} onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); await invalidateHealth(); }} accessControl={accessModeControl} />
                       : <span className="inline-flex items-center gap-1 h-8 px-2.5 text-foreground/75 text-ui rounded-full">{harnessLabel(session.harness)}</span>}
@@ -5365,8 +5366,6 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
   const heroProject = projectName ?? workspace?.title;
   const greeting = welcomeHeadline(heroProject);
   const heroLines = useMemo(() => projectGreetingLines(heroProject), [heroProject]);
-  const sessionModeHintId = useId();
-  const autoModeHintId = useId();
   const [draft, setDraftValue] = useState("");
   // Same revisioned draft as the chat composer: dictation must see edits that
   // land between its start and its transcript.
@@ -5464,23 +5463,15 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       .catch(error => setComposerError(friendlyError(error, "Couldn't attach the image.")));
   };
   const failure = composerError ?? harnessShortcutFailure;
-  const modeToggle = !!workspace && !agent;
   return <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 animate-page-enter">
-    {/* An incognito chat is a plain direct chat, so Auto mode is not offered. */}
-    <div className="flex min-h-8 shrink-0 justify-center">
-      {!incognito && <AutoModeToggle
-        value={autoMode ? "auto" : "normal"}
-        onChange={next => onSelectAutoMode(next === "auto")}
-        disabled={busy || !canStartChat}
-        describedBy={autoModeHintId}
-      />}
-    </div>
     <div className="mx-auto my-auto w-full max-w-3xl pb-viewport-lg pt-8">
-    {!adapters.some(adapter => adapter.available && adapter.id !== "bridge") && <div className="mb-10 rounded-xl border border-border bg-card p-4">
-      <h2 className="text-sm font-medium">Connect your first agent</h2>
-      <p className="mt-1 mb-3 text-ui text-muted-foreground">Install an agent and sign in here. Bridge handles the setup commands.</p>
-      <ManagedAgentsPanel adapters={adapters} onChanged={onHealthChange} />
-    </div>}
+    {!adapters.some(adapter => adapter.available && adapter.id !== "bridge") && <Card className="mb-10">
+      <CardPanel>
+        <h2 className="text-sm font-medium">Connect your first agent</h2>
+        <p className="mt-1 mb-3 text-ui text-muted-foreground">Install an agent and sign in here. Bridge handles the setup commands.</p>
+        <ManagedAgentsPanel adapters={adapters} onChanged={onHealthChange} />
+      </CardPanel>
+    </Card>}
     {incognito ? <IncognitoIntro harness={harness} onLeave={onLeaveIncognito} disabled={busy} /> : <h1 className="mb-7 text-balance text-center font-display text-2xl font-medium leading-tight tracking-tight text-foreground sm:text-3xl">
       {heroLines.length
         ? <StreamingGreeting key={heroProject} lines={heroLines} projectClassName="font-semibold" />
@@ -5553,12 +5544,11 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       // before the first message, the same picker the session composer uses.
       modelControl={<ChatModelControl adapters={adapters} accounts={agent ? undefined : accounts} account={account} harness={harness} model={model} knownLabel={knownLabel} loading={loading} disabled={busy || !canStartChat} onChange={onSelectModel} effort={effort} allowedEfforts={agent ? WORKER_EFFORTS : undefined} onEffortChange={onSelectEffort} speed={speed} onSpeedChange={agent ? undefined : onSelectSpeed} compact roleLabel="Chat" onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); }} accessControl={modelAccessControl} />}
       accessControl={accessControl}
-      // `pl-1` starts the strip's icons on the project list's column below;
-      // the mode toggle stays flush with the composer's right edge.
+      // `pl-1` starts the strip's icons on the project list's column below.
       // An incognito chat runs outside any project, so there is no project,
-      // branch, worktree or agent to pick.
-      footer={workspaces.length > 0 && !incognito ? <div className="flex min-w-0 items-center gap-2 pl-1">
-        <div className="min-w-0 flex-1"><ComposerContextStrip
+      // branch, worktree, agent or Auto to pick. With no projects the strip
+      // still shows: Auto runs without one, as it did before.
+      footer={!incognito ? <div className="min-w-0 pl-1"><ComposerContextStrip
         workspaces={workspaces}
         workspace={workspace}
         worktree={worktree}
@@ -5568,6 +5558,7 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
         branchBusy={branchBusy}
         branchError={branchError}
         onSelectWorkspace={onSelectWorkspace}
+        onAddProject={onNewWorkspace}
         onRequestBranches={onRequestBranches}
         onSelectBranch={onSelectBranch}
         onToggleWorktree={() => onToggleWorktree(draft.trim() || undefined)}
@@ -5575,9 +5566,13 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
         agent={agent}
         onCreateAgent={onOpenAgents}
         onSelectAgent={onSelectAgent}
-        /></div>
-        {modeToggle && <SessionModeToggle value={sessionKind} onChange={onSelectSessionKind} disabled={busy || !canStartChat} describedBy={sessionModeHintId} />}
-      </div> : undefined}
+        sessionKind={sessionKind}
+        // Without a project a chat is always Direct, so only agents are offered.
+        onSelectSessionKind={workspace ? onSelectSessionKind : undefined}
+        runModeDisabled={!canStartChat}
+        autoMode={autoMode}
+        onToggleAutoMode={() => onSelectAutoMode(!autoMode)}
+        /></div> : undefined}
     />
     {/* One reserved line for status, so a notice that comes and goes on
         first load does not shift the centered hero. */}
@@ -5587,24 +5582,20 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
       <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
     </div>
     </div>
-    {!incognito && <span id={autoModeHintId} className="sr-only">{chatRunModeDescription(autoMode ? "auto" : "normal")}</span>}
-    {modeToggle && <span id={sessionModeHintId} className="sr-only">{sessionModeDescription(sessionKind)}</span>}
+    {/* The project chip and the sidebar already name the chosen project, so
+        the list only helps before one is picked. */}
     {incognito ? null : workspaces.length === 0 ? !firstRun && <div className="mt-6 flex justify-center">
       <Button variant="outline" size="sm" onClick={onNewWorkspace}><Plus size={13} aria-hidden="true" />Add project</Button>
-    </div> : <section aria-label="Choose a project" className="mt-10">
+    </div> : !workspace && <section aria-label="Choose a project" className="mt-10">
       <div className="mb-1 flex items-center justify-between pl-2.5">
-        <h2 className="text-caption font-medium text-faint">Projects</h2>
+        <h2 className="text-caption font-medium text-muted-foreground">Projects</h2>
         <Button variant="quiet" size="xs" onClick={onNewWorkspace}><Plus size={12} aria-hidden="true" />Add project</Button>
       </div>
-      <ul className="flex flex-col">{workspaces.slice(0, 4).map(item => {
-        const selected = workspace?.id === item.id;
-        return <li key={item.id}><RowButton size="lg" shape="card" disabled={busy} onClick={() => onSelectWorkspace(item.id)} aria-pressed={selected}>
+      <ul className="flex flex-col">{workspaces.slice(0, 4).map(item => <li key={item.id}><RowButton size="lg" shape="card" disabled={busy} onClick={() => onSelectWorkspace(item.id)} aria-pressed={false}>
           <FolderGit2 size={14} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />
           <span className="min-w-0 shrink truncate text-ui text-foreground">{item.title}</span>
-          {item.branch && <span className="min-w-0 flex-1 truncate text-caption text-faint">{item.branch}</span>}
-          {selected && <Check size={14} className="ml-auto shrink-0 text-muted-foreground" aria-hidden="true" />}
-        </RowButton></li>;
-      })}</ul>
+          {item.branch && <span className="min-w-0 flex-1 truncate text-caption text-muted-foreground">{item.branch}</span>}
+        </RowButton></li>)}</ul>
     </section>}
     </div>
   </div>;

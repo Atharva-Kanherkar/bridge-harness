@@ -79,7 +79,7 @@ describe("ChatModelControl", () => {
     await act(async () => root.render(<ChatModelControl adapters={adapters} harness="codex" model="gpt-balanced" roleLabel="Orchestrator" compact onChange={onChange} />));
 
     const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Orchestrator model: Codex GPT Balanced"]')!;
-    expect(trigger.textContent).toContain("Codex · GPT Balanced");
+    expect(trigger.textContent).toBe("GPT Balanced");
     await act(async () => trigger.click());
     expect(container.textContent).toContain("Switching restarts the provider session. History stays.");
 

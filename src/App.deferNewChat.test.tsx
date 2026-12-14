@@ -55,6 +55,10 @@ const byLabel = (label: string) => [...container.querySelectorAll<HTMLButtonElem
   .find(button => button.getAttribute("aria-label") === label);
 const composerField = () => [...container.querySelectorAll<HTMLTextAreaElement>("textarea")]
   .find(field => field.placeholder.startsWith("Ask Bridge"));
+// The runs-as chip names the choice: a mode, or an agent.
+const runsAs = () => container.querySelector<HTMLButtonElement>('[aria-label^="Runs as:"]');
+const runsAsRows = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Runs as"] [role="menuitemradio"]')];
+const agentRow = () => runsAsRows().find(item => !/^(Orchestrator|Direct)/.test(item.textContent ?? "") && item.textContent !== "No agent")!;
 const workModeMenu = () => container.querySelector<HTMLButtonElement>('[aria-label^="Work mode:"]');
 
 async function type(field: HTMLTextAreaElement, text: string) {
@@ -106,7 +110,7 @@ describe("deferred new-chat creation (#350)", () => {
 
     expect(totalCreates(creates)).toBe(0);
     // One draft surface, one composer — not two.
-    expect(Array.from(container.querySelectorAll("button")).filter(button => button.textContent?.trim() === "Add project").length).toBe(1);
+    expect(Array.from(container.querySelectorAll("[data-composer-frame]")).length).toBe(1);
   });
 
   it("the first submitted message creates exactly one session and leaves the draft", async () => {
@@ -161,8 +165,8 @@ describe("deferred new-chat creation (#350)", () => {
   it("sends a leading issue number as the selected specialist's objective", async () => {
     await act(async () => byLabel("New Chat")!.click());
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Agent: None"]')!.click());
-    const specialist = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Agent"] [role="menuitemradio"]')].find(item => item.textContent !== "No agent")!;
+    await act(async () => runsAs()!.click());
+    const specialist = agentRow();
     await act(async () => specialist.click());
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
     const creates = spyCreates();
@@ -272,19 +276,19 @@ describe("deferred new-chat creation (#350)", () => {
     expect(creates.configured.mock.calls[0][0].overrides.createWorktree).toBe(true);
   });
 
-  const modeRadio = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Chat mode"] [role="radio"]')]
-    .find(option => option.textContent === label);
+  const chooseMode = async (label: string) => {
+    await act(async () => runsAs()!.click());
+    const row = runsAsRows().find(option => option.textContent?.startsWith(label))!;
+    await act(async () => row.click());
+  };
 
   it("a workspace draft starts as an orchestrator unless Direct is chosen", async () => {
     await act(async () => byLabel("New Chat")!.click());
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
 
-    const orchestrator = modeRadio("Orchestrator");
-    expect(orchestrator, "the draft composer offers the chat mode toggle").toBeTruthy();
-    expect(orchestrator!.getAttribute("aria-checked")).toBe("true");
-    const group = container.querySelector('[role="radiogroup"][aria-label="Chat mode"]')!;
-    const hint = document.getElementById(group.getAttribute("aria-describedby")!);
-    expect(hint?.textContent).toContain("delegates to workers");
+    expect(runsAs(), "the draft composer offers the runs-as chip").toBeTruthy();
+    expect(runsAs()!.getAttribute("aria-label")).toBe("Runs as: Orchestrator");
+    expect(runsAs()!.dataset.tip).toContain("delegates to workers");
 
     const creates = spyCreates();
     const composer = composerField();
@@ -301,9 +305,9 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
 
     const creates = spyCreates();
-    await act(async () => modeRadio("Direct")!.click());
-    expect(modeRadio("Direct")!.getAttribute("aria-checked")).toBe("true");
-    expect(container.textContent).toContain("with no Bridge orchestration");
+    await chooseMode("Direct");
+    expect(runsAs()!.getAttribute("aria-label")).toBe("Runs as: Direct");
+    expect(runsAs()!.dataset.tip).toContain("with no Bridge orchestration");
     // Choosing a mode records the decision; it does not start a session.
     expect(totalCreates(creates)).toBe(0);
 
@@ -360,8 +364,8 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
     expect(picker().getAttribute("aria-label")).toContain("Personal");
 
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Agent: None"]')!.click());
-    const specialist = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Agent"] [role="menuitemradio"]')].find(item => item.textContent !== "No agent")!;
+    await act(async () => runsAs()!.click());
+    const specialist = agentRow();
     await act(async () => specialist.click());
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
     expect(picker().getAttribute("aria-label")).not.toContain("Personal");
@@ -381,7 +385,7 @@ describe("deferred new-chat creation (#350)", () => {
     const view=await bridgeApi.getChatDefaults(projectId);
     await bridgeApi.saveChatDefaults({projectId,expectedRevision:view.project?.revision??0,defaults:{target:{kind:"direct"},access:"ask",activeTurnInput:"queue"}});
     await act(async()=>byLabel("New Chat")!.click());
-    expect(modeRadio("Direct")?.getAttribute("aria-checked")).toBe("true");
+    expect(runsAs()?.getAttribute("aria-label")).toBe("Runs as: Direct");
     const saveGlobal=vi.spyOn(bridgeApi,"savePermissionPolicy");
     // Access lives in the model picker's footer, not in the composer row.
     expect(container.querySelector('[data-composer-frame] [aria-label="Access: User approval"]:not([role="dialog"] *)')).toBeNull();
@@ -404,7 +408,7 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async()=>repo.click());
     const option=[...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Repository"] [role="menuitemradio"]')].find(b=>b.textContent===other.title)!;
     await act(async()=>option.click());
-    expect(composerField()!.value).toBe("keep these words");expect(modeRadio("Direct")?.getAttribute("aria-checked")).toBe("true");
+    expect(composerField()!.value).toBe("keep these words");expect(runsAs()?.getAttribute("aria-label")).toBe("Runs as: Direct");
     const creates=spyCreates();await act(async()=>pressEnter(composerField()!));expect(creates.configured.mock.calls[0][0].workspaceId).toBe(other.id);
   });
   it("refreshes stale defaults after rejecting the send and retains the message",async()=>{
@@ -412,7 +416,7 @@ describe("deferred new-chat creation (#350)", () => {
     const state=await bridgeApi.state();const projectId=state.workspaces.find(w=>w.id==="demo-1")!.projectId!;const view=await bridgeApi.getChatDefaults(projectId);
     await bridgeApi.saveChatDefaults({projectId,expectedRevision:view.project?.revision??0,defaults:{target:{kind:"direct"}}});
     const creates=spyCreates();await act(async()=>pressEnter(composerField()!));
-    expect(totalCreates(creates)).toBe(0);expect(composerField()!.value).toBe("retain on conflict");expect(modeRadio("Direct")?.getAttribute("aria-checked")).toBe("true");
+    expect(totalCreates(creates)).toBe(0);expect(composerField()!.value).toBe("retain on conflict");expect(runsAs()?.getAttribute("aria-label")).toBe("Runs as: Direct");
   });
 
 });

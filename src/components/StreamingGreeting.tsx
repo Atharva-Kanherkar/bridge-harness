@@ -1,11 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useReducedMotion } from "framer-motion";
-import { cn } from "@/lib/utils";
 import type { GreetingPart } from "../greetings";
 
 const START_MS = 280;
-const HOLD_MS = 3400;
-const FADE_MS = 320;
 
 /** Character offsets where each LLM-sized token ends: short words land whole,
  *  long ones arrive in three-to-four character pieces, as a model streams them. */
@@ -31,44 +28,25 @@ export function tokenDelay(text: string, end: number, index: number): number {
   return /[,.?!]$/.test(text.slice(0, end)) ? base + 90 : base;
 }
 
-type Phase = "streaming" | "fading";
-
 /**
- * A headline that streams in token by token like a model reply, holds, fades,
- * and streams the next line. Every character is laid out from the start and
- * only revealed, so wrapping never shifts as tokens land; a hidden copy of the
- * longest line keeps the height still between lines. Reduced motion shows the
- * first line whole and never rotates.
+ * A headline that streams in token by token like a model reply, once, and then
+ * stays put: a greeting that keeps rewriting itself pulls the eye off the
+ * composer. Every character is laid out from the start and only revealed, so
+ * wrapping never shifts as tokens land. Only the first line is shown; reduced
+ * motion shows it whole.
  */
 export function StreamingGreeting({ lines, projectClassName }: { lines: GreetingPart[][]; projectClassName?: string }) {
   const reduced = useReducedMotion() ?? false;
-  const [index, setIndex] = useState(0);
   const [token, setToken] = useState(0);
-  const [phase, setPhase] = useState<Phase>("streaming");
-  const line = lines[index % lines.length] ?? [];
+  const line = lines[0] ?? [];
   const text = line.map(part => part.text).join("");
   const ends = useMemo(() => tokenBoundaries(text), [text]);
-  const longest = useMemo(() => lines.reduce<GreetingPart[]>((best, next) => (
-    next.reduce((sum, part) => sum + part.text.length, 0) > best.reduce((sum, part) => sum + part.text.length, 0) ? next : best
-  ), []), [lines]);
 
   useEffect(() => {
-    if (reduced) return;
-    let timer: ReturnType<typeof setTimeout>;
-    if (phase === "streaming" && token < ends.length) {
-      timer = setTimeout(() => setToken(token + 1), token === 0 ? START_MS : tokenDelay(text, ends[token - 1], token));
-    } else if (phase === "streaming") {
-      if (lines.length <= 1) return;
-      timer = setTimeout(() => setPhase("fading"), HOLD_MS);
-    } else {
-      timer = setTimeout(() => {
-        setIndex(current => (current + 1) % lines.length);
-        setToken(0);
-        setPhase("streaming");
-      }, FADE_MS);
-    }
+    if (reduced || token >= ends.length) return;
+    const timer = setTimeout(() => setToken(token + 1), token === 0 ? START_MS : tokenDelay(text, ends[token - 1], token));
     return () => clearTimeout(timer);
-  }, [reduced, phase, token, ends, text, lines.length]);
+  }, [reduced, token, ends, text]);
 
   const shown = reduced ? text.length : token === 0 ? 0 : ends[Math.min(token, ends.length) - 1] ?? text.length;
   const streaming = !reduced && shown < text.length;
@@ -95,8 +73,7 @@ export function StreamingGreeting({ lines, projectClassName }: { lines: Greeting
 
   return <span className="grid">
     <span className="sr-only">{text}</span>
-    <span aria-hidden="true" className="invisible col-start-1 row-start-1">{longest.map(part => part.text).join("")}</span>
-    <span aria-hidden="true" className={cn("col-start-1 row-start-1 transition-opacity duration-300", phase === "fading" && "opacity-0")}>
+    <span aria-hidden="true" className="col-start-1 row-start-1">
       {rendered}
     </span>
   </span>;

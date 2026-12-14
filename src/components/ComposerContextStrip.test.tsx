@@ -76,36 +76,98 @@ describe("ComposerContextStrip", () => {
     expect(text).toContain("bridge-harness");
     expect(text).toContain("feat/cursor-sidebar-dev");
     expect(text).toContain("Work on branch");
-    // No agent is the default, so the chip is an icon with an accessible name.
+    // Without the mode choices, no agent means the orchestrator runs the chat.
     expect(text).not.toContain("No agent");
-    expect(container.querySelector('[aria-label="Agent: None"]')).toBeTruthy();
+    expect(container.querySelector('[aria-label="Runs as: Orchestrator"]')?.textContent).toBe("Orchestrator");
     expect(text).not.toContain("This computer");
     expect(container.querySelector('[aria-label="Chat context"]')).toBeTruthy();
   });
 
-  it("uses the same type size on every context chip", () => {
-    mount({ onSelectAgent: vi.fn() });
-    const buttons = [...container.querySelector('[aria-label="Chat context"]')!.querySelectorAll("button")];
-    expect(buttons).toHaveLength(4);
-    expect(buttons.every(button => button.dataset.slot === "button" && button.className.includes("sm:text-xs"))).toBe(true);
+  it("uses the same size on every context chip, a little apart", () => {
+    mount({ onSelectAgent: vi.fn(), onToggleAutoMode: vi.fn() });
+    const strip = container.querySelector('[aria-label="Chat context"]')!;
+    expect(strip.className).toContain("gap-1.5");
+    const buttons = [...strip.querySelectorAll("button")];
+    expect(buttons).toHaveLength(5);
+    expect(buttons.every(button => button.dataset.slot === "button" && button.className.includes("h-7") && button.className.includes("sm:text-xs"))).toBe(true);
   });
 
-  it("lists agents and reports the pick, or None to go back to the orchestrator", () => {
+  it("hides the branch chip without a Git project", () => {
+    mount({ workspace: workspace({ projectId: undefined }) });
+    expect(container.textContent).not.toContain("feat/cursor-sidebar-dev");
+    act(() => root.unmount());
+    root = createRoot(container);
+    mount({ workspace: undefined });
+    expect(container.textContent).not.toContain("feat/cursor-sidebar-dev");
+  });
+
+  it("lists agents and reports the pick, or No agent without the mode choices", () => {
     const researcher = { id: "a1", name: "Researcher", role: "research", enabled: true } as AgentDefinition;
     const onSelectAgent = vi.fn();
     const onCreateAgent = vi.fn();
     mount({ agents: [researcher], onSelectAgent, onCreateAgent });
-    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Agent: None"]')!.click());
-    const menu = document.querySelector('[role="menu"][aria-label="Agent"]')!;
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Runs as: Orchestrator"]')!.click());
+    const menu = document.querySelector('[role="menu"][aria-label="Runs as"]')!;
     const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
-    expect(options.map(option => option.textContent)).toEqual(["No agent", "Researcher"]);
-    act(() => options[1].click());
+    expect(options.map(option => option.textContent)).toEqual(["Researcher", "No agent"]);
+    act(() => options[0].click());
     expect(onSelectAgent).toHaveBeenCalledWith(researcher);
-    expect(document.querySelector('[role="menu"][aria-label="Agent"]')).toBeNull();
-    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Agent: None"]')!.click());
-    const create = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Agent"] button')].find(item => item.textContent === "New agent…")!;
+    expect(document.querySelector('[role="menu"][aria-label="Runs as"]')).toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Runs as: Orchestrator"]')!.click());
+    const create = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Runs as"] button')].find(item => item.textContent === "New agent…")!;
     act(() => create.click());
     expect(onCreateAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it("chooses Orchestrator, Direct or an agent from one runs-as menu", () => {
+    const researcher = { id: "a1", name: "Researcher", role: "research", enabled: true } as AgentDefinition;
+    const onSelectAgent = vi.fn();
+    const onSelectSessionKind = vi.fn();
+    mount({ agents: [researcher], onSelectAgent, onSelectSessionKind, sessionKind: "orchestrator" });
+    const trigger = () => container.querySelector<HTMLButtonElement>('[aria-label^="Runs as:"]')!;
+    expect(trigger().getAttribute("aria-label")).toBe("Runs as: Orchestrator");
+    act(() => trigger().click());
+    const menu = document.querySelector('[role="menu"][aria-label="Runs as"]')!;
+    const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+    expect(options.map(option => option.textContent?.startsWith("Orchestrator") ? "Orchestrator" : option.textContent?.startsWith("Direct") ? "Direct" : option.textContent)).toEqual(["Orchestrator", "Direct", "Researcher"]);
+    expect(options.map(option => option.getAttribute("aria-checked"))).toEqual(["true", "false", "false"]);
+    act(() => options[1].click());
+    expect(onSelectSessionKind).toHaveBeenCalledWith("direct");
+    expect(onSelectAgent).not.toHaveBeenCalled();
+
+    mount({ agents: [researcher], onSelectAgent, onSelectSessionKind, sessionKind: "direct" });
+    expect(trigger().getAttribute("aria-label")).toBe("Runs as: Direct");
+    act(() => trigger().click());
+    const researcherRow = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Runs as"] [role="menuitemradio"]')].find(option => option.textContent === "Researcher")!;
+    act(() => researcherRow.click());
+    expect(onSelectAgent).toHaveBeenCalledWith(researcher);
+
+    mount({ agents: [researcher], agent: researcher, onSelectAgent, onSelectSessionKind, sessionKind: "orchestrator" });
+    expect(trigger().getAttribute("aria-label")).toBe("Runs as: Researcher");
+  });
+
+  it("keeps the mode choices shut while the chat is locked", () => {
+    const onSelectSessionKind = vi.fn();
+    mount({ locked: true, onSelectAgent: vi.fn(), onSelectSessionKind });
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Runs as: Orchestrator"]')!.click());
+    const modes = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Runs as"] [role="menuitemradio"]')];
+    expect(modes.every(mode => mode.disabled)).toBe(true);
+    act(() => modes[1].click());
+    expect(onSelectSessionKind).not.toHaveBeenCalled();
+  });
+
+  it("toggles Auto as a pressed chip", () => {
+    const onToggleAutoMode = vi.fn();
+    mount({ autoMode: false, onToggleAutoMode });
+    const auto = () => [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Auto")!;
+    expect(auto().getAttribute("aria-pressed")).toBe("false");
+    expect(auto().dataset.tip).toBeTruthy();
+    act(() => auto().click());
+    expect(onToggleAutoMode).toHaveBeenCalledOnce();
+    mount({ autoMode: true, onToggleAutoMode });
+    expect(auto().getAttribute("aria-pressed")).toBe("true");
+    mount({ autoMode: true, onToggleAutoMode, locked: true });
+    expect(auto().disabled).toBe(true);
   });
 
   it("opens locked context menus and offers new settings without retargeting the chat", () => {

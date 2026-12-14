@@ -83,7 +83,8 @@ const guide = () => container!.querySelector<HTMLElement>("[data-first-run-guide
 const composerField = () => [...container!.querySelectorAll<HTMLTextAreaElement>("textarea")].find(field => field.placeholder.startsWith("Ask Bridge"));
 const chatField = () => [...container!.querySelectorAll<HTMLTextAreaElement>("textarea")].find(field => field.placeholder.startsWith("Message Bridge") || field.placeholder.startsWith("Send a follow-up"));
 const workMode = () => container!.querySelector<HTMLButtonElement>('[aria-label^="Work mode:"]')?.getAttribute("aria-label");
-const projectRow = (title: string) => [...container!.querySelectorAll<HTMLButtonElement>('section[aria-label="Choose a project"] li button')].find(row => row.textContent?.includes(title));
+const repoChip = () => container!.querySelector<HTMLButtonElement>('[aria-label="Chat context"] button');
+const repoMenuItem = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Repository"] button')].find(item => item.textContent === label);
 
 async function click(target: HTMLElement | undefined, ms = 40) {
   expect(target).toBeTruthy();
@@ -114,8 +115,15 @@ async function chooseWorkMode(label: string) {
 const armed = { [ONBOARDING]: "complete", [FIRST_RUN]: "armed" };
 
 /** The guide's own "Add project", or the Projects list's once a folder exists. */
+/** The hero's Add project while no folder is picked, then the repository menu's. */
 async function addProject() {
-  await click(button("Add project"), 80);
+  if (button("Add project")) return click(button("Add project"), 80);
+  await click(repoChip() ?? undefined);
+  await click(repoMenuItem("Add project…"), 80);
+}
+async function chooseProject(title: string) {
+  await click(repoChip() ?? undefined);
+  await click(repoMenuItem(title), 80);
 }
 const newChat = () => click(byLabel("New Chat"), 80);
 const settingsButton = () => [...container!.querySelectorAll<HTMLButtonElement>("button")].find(item => item.getAttribute("aria-label")?.startsWith("Open settings for"));
@@ -183,8 +191,8 @@ describe("the guide's first step", () => {
     expect(notice?.firstElementChild?.textContent).toBe("The folder project is not a Git repository. Bridge opened it, but an isolated worktree needs a Git repository.");
     const name = [...guide()!.querySelectorAll("span")].find(span => span.textContent === "project");
     expect(name?.className).toContain("text-foreground");
-    // The guide's own button is gone; the Projects list keeps the screen's one.
-    expect(buttons("Add project")).toHaveLength(1);
+    // The guide's own button is gone; another folder is added from the repository menu.
+    expect(buttons("Add project")).toHaveLength(0);
     expect(document.activeElement, "focus goes to the composer once the guide's button is gone").toBe(composerField());
 
     (document.activeElement as HTMLElement | null)?.blur();
@@ -204,7 +212,7 @@ describe("the guide's first step", () => {
     await click(button("Choose another folder"), 80);
     expect(guide()?.dataset.firstRunGuide).toBe("task");
 
-    await click(projectRow("project"), 80);
+    await chooseProject("project");
     expect(guide()?.dataset.firstRunGuide).toBe("project");
     expect(guide()?.textContent).toContain("The folder project is not a Git repository.");
     expect(guide()?.textContent).not.toContain("Added another-project.");
@@ -281,7 +289,7 @@ describe("the first chat's work mode", () => {
     await settle();
     await type(composerField()!, "keep these words");
 
-    // The Projects list's Add project; the default demo folder is plain here.
+    // The repository menu's Add project; the default demo folder is plain here.
     await addProject();
     expect(guide()?.dataset.firstRunGuide).toBe("project");
     expect(guide()?.textContent).toContain("The folder project is not a Git repository.");

@@ -74,20 +74,16 @@ export type ComposerPillProps = {
   /// own — opening the file picker is useless if the user then has to click
   /// into the box to filter it.
   inputRef?: MutableRefObject<HTMLTextAreaElement | null>;
-  /// Optional control immediately after the attachment button.
-  leading?: ReactNode;
+  /// Optional control in the trailing group, right after the attachment button.
   trailing?: ReactNode;
   /// The model chip (ChatModelControl) that leads the controls row, below the
-  /// input. Restyle target 2a: the chip sits at the composer's leading edge with
-  /// the access control beside it, rather than riding the far-right `trailing`
-  /// slot. Optional so surfaces that keep the model picker on the right still work.
+  /// input. Optional so surfaces without a model picker still work.
   modelControl?: ReactNode;
-  /// The chat's controls after `modelControl`, behind a hairline divider:
-  /// tools and chat options. The access mode lives in the model picker's
+  /// The chat's controls after `modelControl`: tools and chat options. The access mode lives in the model picker's
   /// footer and only joins this row for a chat drawn without the picker.
   accessControl?: ReactNode;
   /// The context strip, a row just below the composer frame. The hero leaves
-  /// more room above it, since the new-chat row carries the boxed mode toggle.
+  /// more room above it.
   footer?: ReactNode;
   /// A line attached to the top of the frame, above the input, behind a
   /// hairline: the work shelf. Absent by default; it never reserves height.
@@ -159,7 +155,6 @@ export function ComposerPill(props: ComposerPillProps) {
   agentsWorking = false,
   stopping = false,
   inputRef,
-  leading,
   trailing,
   modelControl,
   accessControl,
@@ -293,7 +288,7 @@ export function ComposerPill(props: ComposerPillProps) {
             // Resting surface: its own fill a step above the canvas, no blur,
             // with the input tone as its hairline.
             "border border-composer-border bg-composer shadow-control",
-            "transition-colors duration-200",
+            "transition-[border-color,box-shadow] duration-150 ease-out-bridge",
             "focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20",
           )}
           onSubmit={event => {
@@ -467,19 +462,17 @@ export function ComposerPill(props: ComposerPillProps) {
 
           <div className={cn("flex min-h-8 items-center gap-2", isInline ? "shrink-0" : "justify-between")}>
             {/* Leading edge of the controls row: the model chip, then the chat's
-                controls behind a hairline divider. Pulled in by the field's own
+                controls. Pulled in by the field's own
                 inset so the chip's icon starts on the text column. It is the
                 side that gives way in a narrow composer: the model name
                 truncates so attach, mic and Send never wrap to a row of their
                 own. */}
             {(!isInline || modelControl || accessControl) && <div className={cn("flex min-w-0 items-center gap-1.5", !isInline && "-ml-1 flex-1")}>
               {modelControl && <div className="flex min-w-0">{modelControl}</div>}
-              {modelControl && accessControl ? <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border" /> : null}
               {accessControl && <div className="flex shrink-0 items-center gap-1.5">{accessControl}</div>}
             </div>}
 
             <div className="ml-auto flex shrink-0 items-center justify-end gap-1">
-              {trailing}
               {onAttachFiles && <>
                 <input ref={attachmentInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple className="hidden" aria-label="Choose images" onChange={event => {
                   const files = Array.from(event.currentTarget.files ?? []);
@@ -488,7 +481,7 @@ export function ComposerPill(props: ComposerPillProps) {
                 }} />
                 <Button variant="quiet" size="icon-sm" disabled={locked || voiceBusy} aria-label="Attach images" tooltip="Attach images" onClick={() => attachmentInput.current?.click()}><Paperclip aria-hidden="true" /></Button>
               </>}
-              {leading}
+              {trailing}
               {onVoiceStart && onVoiceStop && <VoiceControls state={voiceState} available={voiceAvailable} disabled={locked}
                 unavailableReason={voiceUnavailableReason} providerLabel={voiceProviderLabel} error={voiceError} recovery={voiceRecovery}
                 onStart={onVoiceStart} onStop={onVoiceStop} onCancel={onVoiceCancel} onRetry={onVoiceRetry} onSetup={onVoiceSetup} />}

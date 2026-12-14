@@ -98,11 +98,11 @@ describe("ChatModelControl accounts", () => {
     expect(onChange).toHaveBeenCalledWith("claude", "sonnet", null);
   });
 
-  it("never hides the account in a narrow composer, only the harness word", async () => {
+  it("never hides the account, and leaves the harness to the mark", async () => {
     await act(async () => root.render(<ChatModelControl adapters={[...claudeAdapters, adapters[0]]} accounts={accounts} account="work" harness="codex" model="gpt-balanced" onChange={vi.fn()} />));
-    expect(trigger().textContent).toBe("Work · Codex · GPT Balanced");
+    expect(trigger().textContent).toBe("Work · GPT Balanced");
     const hidden = [...trigger().querySelectorAll("span")].filter(span => span.className.split(/\s+/).includes("@max-md/composer:hidden"));
-    expect(hidden.map(span => span.textContent)).toEqual(["Codex · "]);
+    expect(hidden).toEqual([]);
   });
 
   it("treats the harness id as the user's own login", async () => {
@@ -182,17 +182,28 @@ describe("ChatModelControl", () => {
     expect(label.className).toContain("text-ellipsis");
   });
 
-  // The mark beside the label already names the harness, so a narrow composer
-  // spends its room on the model: "GPT Balanced", not "Codex · GPT…".
-  it("drops the harness word in a narrow composer and keeps the model", async () => {
+  // The mark beside the label already names the harness, so the pill spends
+  // its room on the model: "GPT Balanced", not "Codex · GPT…".
+  it("leaves the harness word to the mark and the accessible name", async () => {
     await act(async () => root.render(
       <ChatModelControl adapters={adapters} harness="codex" model="gpt-balanced" compact onChange={vi.fn()} />,
     ));
     const label = trigger().querySelector<HTMLElement>(".text-ellipsis")!;
-    expect(label.textContent).toBe("Codex · GPT Balanced");
-    const prefix = [...label.querySelectorAll("span")].find(span => span.textContent === "Codex · ")!;
-    expect(prefix.className.split(/\s+/)).toContain("@max-md/composer:hidden");
+    expect(label.textContent).toBe("GPT Balanced");
     expect(trigger().getAttribute("aria-label")).toBe("Chat model: Codex GPT Balanced");
+  });
+
+  // Another harness lists a model of the same name, so the word comes back,
+  // though a narrow composer still drops it.
+  it("names the harness when another harness lists the same model", async () => {
+    const shared = [claudeAdapters[0], { ...adapters[2], models: [{ id: "cursor/sonnet", label: "Claude Sonnet", tier: "standard", defaultForTier: true }] }] as AdapterDescriptor[];
+    await act(async () => root.render(
+      <ChatModelControl adapters={shared} harness="cursor" model="cursor/sonnet" compact onChange={vi.fn()} />,
+    ));
+    const label = trigger().querySelector<HTMLElement>(".text-ellipsis")!;
+    expect(label.textContent).toBe("Cursor · Claude Sonnet");
+    const prefix = [...label.querySelectorAll("span")].find(span => span.textContent === "Cursor · ")!;
+    expect(prefix.className.split(/\s+/)).toContain("@max-md/composer:hidden");
   });
 
   it("exposes the full, unpolluted label via title even while ellipsized", async () => {
@@ -217,8 +228,7 @@ describe("ChatModelControl", () => {
     await act(async () => root.render(
       <ChatModelControl adapters={adapters} harness="cursor" model="cursor/default" compact onChange={vi.fn()} />,
     ));
-    expect(trigger().textContent).toContain("Cursor · default");
-    expect(trigger().textContent).not.toContain("[");
+    expect(trigger().textContent).toBe("default");
     expect(trigger().dataset.tip).toBe("Cursor · default");
     expect(trigger().getAttribute("aria-label")).toBe("Chat model: Cursor default");
   });
@@ -1063,7 +1073,7 @@ describe("ChatModelControl while the host resolves the model", () => {
   it("TestChatModelControl_ShowsKnownLabelInsteadOfLoading", async () => {
     await act(async () => root.render(<ChatModelControl adapters={discovering} harness="opencode" model="opencode-go/kimi" knownLabel="Kimi K2.5" loading onChange={vi.fn()} />));
     await act(async () => { vi.advanceTimersByTime(1_000); });
-    expect(trigger().textContent).toBe("OpenCode · Kimi K2.5");
+    expect(trigger().textContent).toBe("Kimi K2.5");
     expect(trigger().textContent).not.toContain("Loading models");
     expect(trigger().getAttribute("aria-busy")).toBeNull();
   });

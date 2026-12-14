@@ -13,28 +13,6 @@ export function sessionModeDescription(mode: WorkspaceSessionKind): string {
   return SESSION_MODES.find(item => item.id === mode)!.description;
 }
 
-/** How a new workspace chat runs. Chosen once, before the first message: the
- *  session keeps its kind for every later turn. */
-export function SessionModeToggle({ value, onChange, disabled, describedBy }: {
-  value: WorkspaceSessionKind;
-  onChange: (mode: WorkspaceSessionKind) => void;
-  disabled?: boolean;
-  /** Id of the visible explanation of the active mode. */
-  describedBy?: string;
-}) {
-  return <SegmentedRadio
-    label="Chat mode"
-    describedBy={describedBy}
-    value={value}
-    options={SESSION_MODES.map(mode => {
-      const Icon = mode.icon;
-      return { value: mode.id, label: <><Icon className="size-3" strokeWidth={1.75} aria-hidden="true" />{mode.label}</>, hint: mode.description };
-    })}
-    onChange={onChange}
-    disabled={disabled}
-  />;
-}
-
 export type ChatRunMode = "normal" | "auto";
 
 export const CHAT_RUN_MODES: ReadonlyArray<{ id: ChatRunMode; label: string; description: string; icon: typeof MessageSquare }> = [
@@ -46,8 +24,8 @@ export function chatRunModeDescription(mode: ChatRunMode): string {
   return CHAT_RUN_MODES.find(item => item.id === mode)!.description;
 }
 
-/** Top-centered `Normal | Auto` switch inside the regular chat pane.
- *  Pairs with either `Direct` or `Orchestrator` and locks after the first message. */
+/** The locked `Normal | Auto` switch in an Auto chat's header. A new chat
+ *  turns Auto on with the context strip's toggle chip. */
 export function AutoModeToggle({ value, onChange, disabled, describedBy, className }: {
   value: ChatRunMode;
   onChange?: (mode: ChatRunMode) => void;

@@ -38,10 +38,14 @@ it("opens at the pointer and keeps the panel on screen", async () => {
   await act(async () => controller.openAt({ x: 120, y: 90 }));
   expect(panel()?.style.left).toBe("120px");
   expect(panel()?.style.top).toBe("90px");
+  // It grows from the corner at the pointer.
+  expect(panel()?.classList.contains("origin-top-left")).toBe(true);
   await act(async () => controller.close());
   await act(async () => controller.openAt({ x: 790, y: 590 }));
   expect(panel()?.style.left).toBe(`${800 - 200 - 8}px`);
   expect(panel()?.style.top).toBe(`${600 - 120 - 8}px`);
+  // Pushed up and left to stay on screen, so the pointer is at its bottom right.
+  expect(panel()?.classList.contains("origin-bottom-right")).toBe(true);
   await act(async () => controller.close());
   await act(async () => controller.openAt({ x: -40, y: -10 }));
   expect(panel()?.style.left).toBe("8px");

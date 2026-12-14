@@ -75,7 +75,7 @@ describe("ChatToolsControl", () => {
     act(() => { root.render(<ChatToolsControl sessionId="s-1" harness="codex" />); });
     expect(chip()!.getAttribute("aria-busy")).toBe("true");
     expect(chip()!.getAttribute("aria-label")).toBe("Tools: loading");
-    expect(chip()!.querySelector(".skeleton-shimmer")).not.toBeNull();
+    expect(chip()!.textContent).toBe("");
 
     act(() => { chip()!.click(); });
     const region = document.querySelector<HTMLElement>('[role="status"][aria-label="Loading tools"]');
@@ -90,15 +90,23 @@ describe("ChatToolsControl", () => {
     expect(switchOf("github")?.getAttribute("aria-checked")).toBe("true");
   });
 
-  it("drops the word Tools in a narrow composer but keeps its name for assistive tech", async () => {
+  it("is a bare wrench while everything is on, and keeps its name for assistive tech", async () => {
+    vi.spyOn(bridgeApi, "chatTools").mockResolvedValue(codexTools());
+    act(() => { root.render(<ChatToolsControl sessionId="s-1" harness="codex" />); });
+    await settle();
+    expect(chip()!.textContent).toBe("");
+    expect(chip()!.className).toContain("w-8");
+    expect(chip()!.getAttribute("aria-label")).toBe("Tools: all on");
+    expect(chip()!.dataset.tip).toBe("Tools");
+  });
+
+  it("grows the off badge once something is left out", async () => {
     vi.spyOn(bridgeApi, "chatTools").mockResolvedValue(codexTools(["github"]));
     act(() => { root.render(<ChatToolsControl sessionId="s-1" harness="codex" />); });
     await settle();
-    const word = [...chip()!.querySelectorAll("span")].find(span => span.textContent === "Tools")!;
-    expect(word.className.split(/\s+/)).toContain("@max-md/composer:hidden");
     expect(chip()!.getAttribute("aria-label")).toBe("Tools: 1 left out");
-    // What the chip has to say stays visible at any width.
-    expect(chip()!.textContent).toContain("1 off");
+    expect(chip()!.textContent).toBe("1 off");
+    expect(chip()!.className).toContain("px-3");
   });
 
   it("shows the count of left-out items on the chip", async () => {

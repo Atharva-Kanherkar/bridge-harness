@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, Lock, RotateCw, ToggleRight, Wrench, X } from "lucide-react";
+import { Lock, RotateCw, ToggleRight, Wrench, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
-import { Skeleton, SkeletonRows, pendingClass } from "@/components/ui/skeleton";
+import { SkeletonRows, pendingClass } from "@/components/ui/skeleton";
 import { Tip } from "@/components/ui/tooltip";
 import { bridgeApi } from "../api";
 import { allOn, baseChoice, fits, leavesOut, overlay, removed, switched, type Choice } from "../chatToolChoice";
@@ -242,28 +242,26 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
     menu.toggle();
   };
 
+  // All on is the usual case, so the chip is a bare wrench until something is left out.
+  const badge = loading ? null : choiceNotApplied
+    ? <span className="whitespace-nowrap text-warning">not applied</span>
+    : offCount > 0 && <span className="whitespace-nowrap rounded-full bg-accent px-1.5 tabular-nums text-foreground">{offCount} off</span>;
   return <>
     <Button
       ref={menu.triggerRef}
       variant="quiet"
-      size="sm"
+      size={badge ? "xs" : "icon-sm"}
       disabled={disabled}
       onClick={toggle}
       aria-haspopup="menu"
       aria-expanded={menu.open}
       aria-busy={loading || undefined}
       aria-label={chipLabel}
-      tooltip={notApplied ?? (offCount ? `${offCount} left out of this chat` : "The connectors and skills of this chat")}
+      tooltip={notApplied ?? (offCount ? `Tools: ${offCount} left out of this chat` : "Tools")}
       className="min-w-0"
     >
-      <Wrench size={13} aria-hidden="true" className="shrink-0" />
-      <span className="whitespace-nowrap @max-md/composer:hidden">Tools</span>
-      {loading
-        ? <Skeleton className="h-2.5 w-8" />
-        : choiceNotApplied
-        ? <span className="whitespace-nowrap text-warning">not applied</span>
-        : offCount > 0 && <span className="whitespace-nowrap rounded-full bg-accent px-1.5 tabular-nums text-foreground">{offCount} off</span>}
-      <ChevronDown size={14} className={cn("shrink-0 transition-transform", menu.open && "rotate-180")} aria-hidden="true" />
+      <Wrench aria-hidden="true" />
+      {badge}
     </Button>
     <MenuPanel controller={menu} label="Tools of this chat">
       <div className="px-2 pb-1.5 pt-1">

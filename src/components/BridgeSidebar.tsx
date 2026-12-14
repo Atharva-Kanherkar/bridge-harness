@@ -306,7 +306,8 @@ const ChatRow = memo(function ChatRow({
       onMarkRead={unread ? onMarkRead : undefined}
       onMarkUnread={unread ? undefined : onMarkUnread}
     />
-    <HarnessMark harness={chat.harness} size={13} className={cn("mr-2 shrink-0", !active && "text-muted-foreground")} />
+    {/* Every row tends to carry the same mark, so it stays quiet until the row is in play. */}
+    <HarnessMark harness={chat.harness} size={13} className={cn("mr-2 shrink-0 transition-opacity duration-150", active ? "opacity-100" : "text-muted-foreground opacity-40 group-hover/row:opacity-100 group-focus-within/row:opacity-100")} />
     </span>
   );
 });
@@ -1441,7 +1442,7 @@ export function BridgeSidebar({
           </Tip>
           {!searchOpen && onOpenIncognitoChat && (
             <Button
-              variant={incognitoDraftOpen ? "secondary" : "outline"}
+              variant={incognitoDraftOpen ? "secondary" : "quiet"}
               size="icon-sm"
               onClick={onOpenIncognitoChat}
               disabled={newChatBusy}
@@ -1454,7 +1455,7 @@ export function BridgeSidebar({
             </Button>
           )}
           {!searchOpen && (
-            <Button variant="outline" size="icon-sm" onClick={openSearch} aria-label="Search" tooltip="Search" className="size-8 sm:size-8">
+            <Button variant="quiet" size="icon-sm" onClick={openSearch} aria-label="Search" tooltip="Search" className="size-8 sm:size-8">
               <Search strokeWidth={1.6} aria-hidden="true" />
             </Button>
           )}

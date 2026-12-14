@@ -81,11 +81,11 @@ describe("ComposerContextStrip trailing", () => {
     expect(slot.className).toContain("@xl/composer-context:flex");
   });
 
-  it("leaves the right edge to the agent menu when there is one", () => {
+  it("keeps the right edge for the hints beside the runs-as chip", () => {
     render(strip({ trailing: <ComposerKeyHints state="idle" />, onSelectAgent: () => {} }));
     const slot = container.querySelector('[aria-label="Chat context"]')!.lastElementChild!;
     expect(slot.contains(hints())).toBe(true);
-    expect(slot.className).not.toContain("ml-auto");
+    expect(slot.className).toContain("ml-auto");
   });
 
   it("draws nothing extra without hints", () => {

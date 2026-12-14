@@ -11,10 +11,21 @@ import { Tip } from "@/components/ui/tooltip";
 // `openAt` opens the same panel at a pointer position, for a context menu; focus
 // then returns to the element that was focused when it opened.
 
+/** The corner the panel grows from: the one nearest what opened it. */
+export type MenuOrigin = "top-left" | "top-right" | "bottom-left" | "bottom-right";
+
+const ORIGIN_CLASS: Record<MenuOrigin, string> = {
+  "top-left": "origin-top-left",
+  "top-right": "origin-top-right",
+  "bottom-left": "origin-bottom-left",
+  "bottom-right": "origin-bottom-right",
+};
+
 export type MenuPanelController<T extends HTMLElement> = {
   open: boolean;
   openSeq: number;
   anchor: { left: number; top: number };
+  origin: MenuOrigin;
   triggerRef: RefObject<T>;
   panelRef: RefObject<HTMLDivElement>;
   width: number;
@@ -35,6 +46,7 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6 }: 
   const [open, setOpen] = useState(false);
   const [openSeq, setOpenSeq] = useState(0);
   const [anchor, setAnchor] = useState({ left: 0, top: 0 });
+  const [placement, setPlacement] = useState<MenuOrigin>("top-right");
   const triggerRef = useRef<T>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const origin = useRef<HTMLElement | null>(null);
@@ -59,10 +71,11 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6 }: 
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     openedFrom.current = active;
     origin.current = returnFocus ?? (active && active !== document.body ? active : null);
-    setAnchor({
-      left: Math.max(8, Math.min(point.x, window.innerWidth - clampedWidth - 8)),
-      top: Math.max(8, Math.min(point.y, window.innerHeight - height - 8)),
-    });
+    const left = Math.max(8, Math.min(point.x, window.innerWidth - clampedWidth - 8));
+    const top = Math.max(8, Math.min(point.y, window.innerHeight - height - 8));
+    setAnchor({ left, top });
+    // Pushed back on screen means the panel now sits above or left of the point.
+    setPlacement(`${top < point.y ? "bottom" : "top"}-${left < point.x ? "right" : "left"}`);
     setOpen(true);
     setOpenSeq(n => n + 1);
   }, [width, height]);
@@ -75,10 +88,13 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6 }: 
       const rect = triggerRef.current?.getBoundingClientRect();
       if (rect) {
         const clampedWidth = Math.min(width, Math.max(0, window.innerWidth - 16));
+        const top = Math.max(8, Math.min(rect.bottom + gap, window.innerHeight - height - 8));
         setAnchor({
           left: Math.max(8, Math.min(rect.right - clampedWidth, window.innerWidth - clampedWidth - 8)),
-          top: Math.max(8, Math.min(rect.bottom + gap, window.innerHeight - height - 8)),
+          top,
         });
+        // Right-aligned to the trigger; clamped up past it near the bottom edge.
+        setPlacement(top < rect.bottom ? "bottom-right" : "top-right");
       }
       return true;
     });
@@ -114,7 +130,7 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6 }: 
     };
   }, [open, close, restoreFocus]);
 
-  return { open, openSeq, anchor, triggerRef, panelRef, width, height, toggle, openAt, close, restoreFocus, isOrigin };
+  return { open, openSeq, anchor, origin: placement, triggerRef, panelRef, width, height, toggle, openAt, close, restoreFocus, isOrigin };
 }
 
 /**
@@ -207,8 +223,9 @@ export function MenuPanel<T extends HTMLElement>({
         maxHeight: app ? "min(26rem, calc(100dvh - 1rem))" : `min(${controller.height}px, calc(100dvh - ${anchor.top + 8}px))`,
       }}
       className={cn(
-        "fixed z-50 max-w-[calc(100vw-1rem)] overflow-y-auto p-1.5 text-popover-foreground",
-        app ? "animate-menu-in rounded-float border border-foreground/12 bg-menu text-ui font-normal shadow-xl" : "u-glass-popover rounded-float",
+        "fixed z-50 max-w-[calc(100vw-1rem)] overflow-y-auto p-1.5 text-popover-foreground transition-[opacity,scale] duration-150 ease-out-bridge starting:scale-96 starting:opacity-0",
+        ORIGIN_CLASS[controller.origin],
+        app ? "rounded-float border border-foreground/12 bg-menu text-ui font-normal shadow-xl" : "u-glass-popover rounded-float",
         className,
       )}
     >

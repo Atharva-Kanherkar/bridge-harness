@@ -5,6 +5,7 @@ import "@xterm/xterm/css/xterm.css";
 import "katex/dist/katex.min.css";
 import "./index.css";
 import { App } from "./App";
+import { TooltipProvider } from "./components/ui/tooltip";
 import { dismissBootSplash } from "./bootSplash";
 import { installExternalLinkHandler } from "./externalLinks";
 import { startOmarchyThemeSync } from "./omarchy";
@@ -56,6 +57,7 @@ if (import.meta.env.DEV && preview === "harness-subagents") {
     dismissBootSplash();
   });
 } else {
-  root.render(<App />);
+  // One provider so that once a tooltip has shown, its neighbours open at once.
+  root.render(<TooltipProvider delay={500} closeDelay={0}><App /></TooltipProvider>);
   dismissBootSplash();
 }

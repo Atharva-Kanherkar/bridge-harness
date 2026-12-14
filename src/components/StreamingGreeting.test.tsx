@@ -48,27 +48,23 @@ describe("StreamingGreeting", () => {
   };
   const spoken = () => container.querySelector(".sr-only")?.textContent;
 
-  it("streams a line token by token, then rotates to the next", () => {
+  it("streams the first line token by token once, then stops without rotating", () => {
     act(() => root.render(<StreamingGreeting lines={[line("What should we build in "), line("Where are the sharp edges in ")]} projectClassName="font-medium" />));
     expect(visible()).toBe("");
     expect(spoken()).toBe("What should we build in harness?");
     advance(300);
     expect(visible()).toBe("What");
     expect(container.querySelector(".animate-caret-blink")).not.toBeNull();
-    // Stream to the end, then hold the finished line before fading it.
     for (let step = 0; step < 400 && visible() !== "What should we build in harness?"; step += 1) advance(10);
     expect(visible()).toBe("What should we build in harness?");
     expect(container.querySelector(".font-medium")?.textContent).toBe("harness");
+    // Finished: the caret goes and the line stays, long past the old rotation.
     expect(container.querySelector(".animate-caret-blink")).toBeNull();
-    advance(3380);
-    expect(container.querySelector(".opacity-0")).toBeNull();
-    advance(30);
-    expect(container.querySelector(".opacity-0")).not.toBeNull();
-    advance(320);
-    expect(spoken()).toBe("Where are the sharp edges in harness?");
-    expect(visible()).toBe("");
-    advance(2500);
-    expect(visible()).toBe("Where are the sharp edges in harness?");
+    advance(20000);
+    expect(spoken()).toBe("What should we build in harness?");
+    expect(visible()).toBe("What should we build in harness?");
+    expect(container.textContent).not.toContain("sharp edges");
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("keeps a single line on screen once streamed", () => {

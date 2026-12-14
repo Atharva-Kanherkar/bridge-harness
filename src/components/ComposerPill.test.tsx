@@ -101,10 +101,10 @@ describe("ComposerPill", () => {
     expect(attach()!.disabled).toBe(true);
   });
 
-  it("renders a leading control beside the attach button", () => {
+  it("renders a trailing control right after the attach button", () => {
     render({
       onAttachFiles: () => {},
-      leading: <button type="button" aria-label="Open usage health details">ring</button>,
+      trailing: <button type="button" aria-label="Open usage health details">ring</button>,
     });
     expect(attach()!.nextElementSibling?.getAttribute("aria-label")).toBe("Open usage health details");
   });
@@ -221,28 +221,47 @@ describe("ComposerPill", () => {
     expect(event.defaultPrevented).toBe(false);
   });
 
-  it("keeps an unavailable mic discoverable with its actual reason", () => {
+  it("keeps an unavailable mic focusable with its actual reason", () => {
     const onVoiceStart = vi.fn();
     render({ voiceAvailable: false, voiceUnavailableReason: "Start the Codex chat before dictating", onVoiceStart, onVoiceStop: vi.fn() });
     const mic = container.querySelector<HTMLButtonElement>('button[aria-label="Hold to dictate"]')!;
     expect(mic).not.toBeNull();
-    expect(mic.disabled).toBe(true);
+    // aria-disabled, not disabled: a disabled button can't take focus, so its tooltip would never show.
+    expect(mic.disabled).toBe(false);
+    expect(mic.getAttribute("aria-disabled")).toBe("true");
     expect(mic.dataset.tip).toBe("Start the Codex chat before dictating");
     act(() => mic.click());
+    act(() => { mic.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })); });
     expect(onVoiceStart).not.toHaveBeenCalled();
   });
 
-  it("offers voice setup only when the provider needs it", () => {
+  it("routes the mic to voice setup when the provider needs it", () => {
     const onVoiceSetup = vi.fn();
-    const recoveryButton = () => [...container.querySelectorAll("button")].find(button => /voice/.test(button.textContent ?? ""));
-    render({ voiceAvailable: false, voiceUnavailableReason: "Checking dictation availability…", onVoiceStart: vi.fn(), onVoiceStop: vi.fn(), onVoiceSetup, onVoiceRetry: vi.fn() });
-    expect(recoveryButton()).toBeUndefined();
-    render({ voiceAvailable: false, voiceRecovery: "setup", onVoiceStart: vi.fn(), onVoiceStop: vi.fn(), onVoiceSetup, onVoiceRetry: vi.fn() });
-    expect(recoveryButton()?.textContent).toBe("Set up voice");
-    act(() => recoveryButton()!.click());
+    const onVoiceStart = vi.fn();
+    const textButton = () => [...container.querySelectorAll("button")].find(button => /voice/.test(button.textContent ?? ""));
+    const mic = () => container.querySelector<HTMLButtonElement>("button[data-voice-control]")!;
+    render({ voiceAvailable: false, voiceUnavailableReason: "Checking dictation availability…", onVoiceStart, onVoiceStop: vi.fn(), onVoiceSetup, onVoiceRetry: vi.fn() });
+    expect(mic().getAttribute("aria-label")).toBe("Hold to dictate");
+    render({ voiceAvailable: false, voiceRecovery: "setup", voiceUnavailableReason: "Download a speech model first", onVoiceStart, onVoiceStop: vi.fn(), onVoiceSetup, onVoiceRetry: vi.fn() });
+    // No separate text button: the mic itself carries the fix.
+    expect(textButton()).toBeUndefined();
+    expect(mic().getAttribute("aria-label")).toBe("Set up voice");
+    expect(mic().disabled).toBe(false);
+    expect(mic().hasAttribute("aria-disabled")).toBe(false);
+    expect(mic().dataset.tip).toBe("Set up voice. Download a speech model first");
+    act(() => { mic().dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })); });
+    act(() => mic().click());
     expect(onVoiceSetup).toHaveBeenCalledTimes(1);
-    render({ voiceAvailable: true, voiceError: "Microphone access was denied", onVoiceStart: vi.fn(), onVoiceStop: vi.fn(), onVoiceSetup, onVoiceRetry: vi.fn() });
-    expect(recoveryButton()?.textContent).toBe("Retry voice");
+    expect(onVoiceStart).not.toHaveBeenCalled();
+  });
+
+  it("routes an unavailable mic to a retry after an error", () => {
+    const onVoiceRetry = vi.fn();
+    render({ voiceAvailable: false, voiceError: "The speech service stopped", onVoiceStart: vi.fn(), onVoiceStop: vi.fn(), onVoiceSetup: vi.fn(), onVoiceRetry });
+    const mic = container.querySelector<HTMLButtonElement>("button[data-voice-control]")!;
+    expect(mic.getAttribute("aria-label")).toBe("Retry voice");
+    act(() => mic.click());
+    expect(onVoiceRetry).toHaveBeenCalledTimes(1);
   });
 
   it.each(["starting", "recording", "stopping"] as const)("protects the draft and blocks Send while %s", voiceState => {
