@@ -45,11 +45,6 @@ export const DEFAULT_DOCK_WIDTH = 440;
 /** Below this section width a split starves one side or the other, so an
  * open dock renders as an overlay sheet instead. */
 export const DOCK_SHEET_THRESHOLD = MIN_DOCK_WIDTH + MIN_CONVERSATION_WIDTH;
-/** The full Overview card floats in the conversation's right margin only when
- * that margin holds it: the 54rem conversation frame plus the card's 300px
- * lane (w-72 and pr-3) on both sides, so the centred chat never sits under it.
- * Narrower, the card folds to an icon rail. */
-export const OVERVIEW_CARD_MIN_WIDTH = 864 + 2 * 300;
 
 const DEFAULT_PANE: DockPaneId = "changes";
 
