@@ -55,4 +55,4 @@ TMPDIR="$shim" cargo mutants --package bridge-core "${options[@]}" --timeout 600
   --output "$out" ${list[@]+"${list[@]}"} --in-diff "$diff" \
   -- --lib -- orca_import::tests orca_import::fuzz::random_sidebars import_worktrees::tests::open \
   import_worktrees::tests::worktrees_adopted_after import_placement::tests import_job::tests::orca:: \
-  import_job::tests::conductor::sessions_are_listed
+  import_job::tests::t3code::sessions_are_listed
