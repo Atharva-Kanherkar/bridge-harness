@@ -197,6 +197,10 @@ recovery.
 
 </details>
 
+## Credits
+
+Huge thanks to [Excalidraw](https://github.com/excalidraw/excalidraw). Every drawing in Bridge Notes and on shared note pages is drawn with it. It is a wonderful open source project, and Bridge would look a lot plainer without it. If you like the hand-drawn look, go give them a star.
+
 ## License
 
 Bridge is open source under the [MIT License](LICENSE). Use it, fork it, ship it.
