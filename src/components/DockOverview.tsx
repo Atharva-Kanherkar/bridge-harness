@@ -24,6 +24,9 @@ export type DockOverviewProps = {
   /** Open the Work pane on one pull request. */
   onOpenPullRequest?: (number: number) => void;
   onHide: () => void;
+  /** Fold the card to an icon rail: the window is too narrow for the full
+   *  card to sit in the conversation's margin. Pull requests stay in Work. */
+  compact?: boolean;
 };
 
 type Entry =
@@ -38,10 +41,10 @@ type Entry =
  * counts. Every entry is one stop in a single roving focus order: the arrow
  * keys, Home and End move it, and Enter or a click opens the entry.
  */
-export function DockOverview({ panes, onOpenPane, pullRequests = [], onOpenPullRequest, onHide }: DockOverviewProps) {
+export function DockOverview({ panes, onOpenPane, pullRequests = [], onOpenPullRequest, onHide, compact = false }: DockOverviewProps) {
   const tools = panes.filter(pane => !OVERVIEW_ACTIVITY_PANES.includes(pane.id));
   const activity = panes.filter(pane => OVERVIEW_ACTIVITY_PANES.includes(pane.id));
-  const shownPrs = onOpenPullRequest ? pullRequests.slice(0, OVERVIEW_PR_LIMIT) : [];
+  const shownPrs = onOpenPullRequest && !compact ? pullRequests.slice(0, OVERVIEW_PR_LIMIT) : [];
   const workPane = panes.find(pane => pane.id === "work");
   const entries: Entry[] = [
     ...tools.map(pane => ({ kind: "pane" as const, pane })),
@@ -71,6 +74,20 @@ export function DockOverview({ panes, onOpenPane, pullRequests = [], onOpenPullR
     tabIndex: index === current ? 0 : -1,
     onFocus: () => setFocused(index),
   });
+
+  if (compact) return (
+    <nav aria-label="Overview" className="flex max-h-full w-11 flex-col items-center overflow-hidden rounded-lg border border-border bg-card py-1 shadow-float">
+      <div role="toolbar" aria-orientation="vertical" aria-label="Panes and activity" onKeyDown={onKeyDown} className="flex min-h-0 flex-col items-center gap-0.5 overflow-y-auto">
+        {tools.map((pane, index) => <PaneIcon key={pane.id} pane={pane} stop={stop(index)} onOpen={onOpenPane} />)}
+        {activity.length > 0 && <span aria-hidden="true" className="my-1 h-px w-5 shrink-0 bg-border" />}
+        {activity.map((pane, offset) => <PaneIcon key={pane.id} pane={pane} stop={stop(tools.length + offset)} onOpen={onOpenPane} />)}
+      </div>
+      <span aria-hidden="true" className="my-1 h-px w-5 shrink-0 bg-border" />
+      <Button variant="quiet" size="icon-2xs" onClick={onHide} aria-label="Hide overview" tooltip="Hide overview" tooltipSide="left">
+        <X strokeWidth={1.8} aria-hidden="true" />
+      </Button>
+    </nav>
+  );
 
   return (
     <nav aria-label="Overview" className="flex max-h-full w-72 flex-col overflow-hidden rounded-lg border border-border bg-card shadow-float">
@@ -141,6 +158,25 @@ function PaneRow({ pane, stop, onOpen, chevron = false }: {
         {chevron && <ChevronRight size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
       </RowButton>
     </Tip>
+  );
+}
+
+/** A pane on the folded rail: its icon, with the label in the tooltip. */
+function PaneIcon({ pane, stop, onOpen }: {
+  pane: DockPaneDescriptor;
+  stop: { ref: (node: HTMLButtonElement | null) => void; tabIndex: number; onFocus: () => void };
+  onOpen: (pane: DockPaneId) => void;
+}) {
+  const Icon = pane.icon;
+  const badge = pane.available && pane.badge ? pane.badge : 0;
+  const tip = pane.available ? `${pane.label}${badge ? ` (${badge})` : ""}` : `${pane.label} — ${pane.unavailableReason ?? "unavailable here"}`;
+  return (
+    <Button {...stop} variant="quiet" size="icon-sm" onClick={() => onOpen(pane.id)} aria-label={pane.label} tooltip={tip} tooltipSide="left" className="relative">
+      {/* Unavailable panes stay reachable (they explain why) but recede. */}
+      <Icon size={15} strokeWidth={1.7} aria-hidden="true" className={cn(!pane.available && "opacity-40")} />
+      {!!badge && <span className="absolute -right-0.5 -top-0.5 min-w-3.5 rounded-full bg-muted px-0.5 text-center font-mono text-micro leading-3.5 tabular-nums text-muted-foreground">{dockBadgeText(badge)}</span>}
+      {pane.alert && pane.available && <span data-testid={`overview-alert-${pane.id}`} className="mission-live-accent absolute right-1 top-1 size-1.5 rounded-full bg-warning" />}
+    </Button>
   );
 }
 

@@ -81,6 +81,10 @@ export type ComposerPillProps = {
   /// the access control beside it, rather than riding the far-right `trailing`
   /// slot. Optional so surfaces that keep the model picker on the right still work.
   modelControl?: ReactNode;
+  /// `modelControl` is a plain label rather than a picker: it keeps its width
+  /// instead of truncating, so it neither collapses nor runs under the controls
+  /// beside it.
+  modelControlFixed?: boolean;
   /// The chat's controls after `modelControl`, behind a hairline divider:
   /// tools and chat options. The access mode lives in the model picker's
   /// footer and only joins this row for a chat drawn without the picker.
@@ -158,6 +162,7 @@ export function ComposerPill(props: ComposerPillProps) {
   leading,
   trailing,
   modelControl,
+  modelControlFixed = false,
   accessControl,
   footer,
   header,
@@ -454,7 +459,7 @@ export function ComposerPill(props: ComposerPillProps) {
                 truncates so attach, mic and Send never wrap to a row of their
                 own. */}
             {(!isInline || modelControl || accessControl) && <div className={cn("flex min-w-0 items-center gap-1.5", !isInline && "-ml-1 flex-1")}>
-              {modelControl && <div className="flex min-w-0">{modelControl}</div>}
+              {modelControl && <div className={cn("flex", modelControlFixed ? "shrink-0" : "min-w-0")}>{modelControl}</div>}
               {modelControl && accessControl ? <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border" /> : null}
               {accessControl && <div className="flex shrink-0 items-center gap-1.5">{accessControl}</div>}
             </div>}
