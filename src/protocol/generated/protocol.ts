@@ -118,6 +118,8 @@ export type BridgeMethod =
   | "sessions/archive_chat"
   | "sessions/get_chat_layout"
   | "sessions/arrange_chats"
+  | "sessions/run_shell_command"
+  | "sessions/stop_shell_command"
   | "config/get_worker_settings"
   | "config/save_worker_settings"
   | "config/get_chat_defaults"
@@ -612,6 +614,8 @@ export const BRIDGE_METHODS = [
   { method: "sessions/archive_chat", domain: "sessions", command: "archive_chat" },
   { method: "sessions/get_chat_layout", domain: "sessions", command: "get_chat_layout" },
   { method: "sessions/arrange_chats", domain: "sessions", command: "arrange_chats" },
+  { method: "sessions/run_shell_command", domain: "sessions", command: "run_shell_command" },
+  { method: "sessions/stop_shell_command", domain: "sessions", command: "stop_shell_command" },
   { method: "config/get_worker_settings", domain: "config", command: "get_worker_settings" },
   { method: "config/save_worker_settings", domain: "config", command: "save_worker_settings" },
   { method: "config/get_chat_defaults", domain: "config", command: "get_chat_defaults" },
@@ -1403,6 +1407,8 @@ export interface BridgeMethodParams {
   "sessions/archive_chat": ArchiveChatParams;
   "sessions/get_chat_layout": undefined;
   "sessions/arrange_chats": ArrangeChatsParams;
+  "sessions/run_shell_command": RunShellCommandParams;
+  "sessions/stop_shell_command": StopShellCommandParams;
   "config/get_worker_settings": GetWorkerSettingsParams;
   "config/save_worker_settings": SaveWorkerSettingsParams;
   "config/get_chat_defaults": GetChatDefaultsParams;
@@ -1731,6 +1737,8 @@ export interface BridgeMethodResults {
   "sessions/archive_chat": ArchiveChatResult;
   "sessions/get_chat_layout": ChatLayout;
   "sessions/arrange_chats": ChatLayout;
+  "sessions/run_shell_command": RunShellCommandResult;
+  "sessions/stop_shell_command": StopShellCommandResult;
   "config/get_worker_settings": WorkerSettings;
   "config/save_worker_settings": WorkerSettings;
   "config/get_chat_defaults": ChatDefaultsView;
@@ -8391,6 +8399,24 @@ export interface ChatLayout {
 export interface ArrangeChatsParams {
   order?: string[] | null;
   pinned?: string[] | null;
+}
+
+export interface RunShellCommandParams {
+  command: string;
+  sessionId: string;
+}
+
+export interface RunShellCommandResult {
+  itemId: string;
+}
+
+export interface StopShellCommandParams {
+  itemId: string;
+  sessionId: string;
+}
+
+export interface StopShellCommandResult {
+  stopped: boolean;
 }
 
 export interface GetWorkerSettingsParams {

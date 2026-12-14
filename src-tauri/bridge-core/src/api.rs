@@ -5730,6 +5730,9 @@ pub use crate::terminal_workspace::{
     workspace as get_terminal_workspace,
 };
 
+// A person's `!` command from the chat composer. See `shell_command`.
+pub use crate::shell_command::{run as run_shell_command, stop as stop_shell_command};
+
 pub fn open_terminal(core: &Arc<BridgeCore>, workspace_id: &str, terminal_id: &str) -> Result<(), BridgeError> {
     crate::terminal_workspace::create(core, &wire::CreateTerminalParams {
         workspace_id: workspace_id.into(), terminal_id: terminal_id.into(), agent_id: None, cwd: None, restart: true, chat_id: None,

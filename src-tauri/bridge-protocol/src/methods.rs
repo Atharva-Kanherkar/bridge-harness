@@ -156,6 +156,8 @@ methods![
     (ArchiveChat, "sessions", "archive_chat"),
     (GetChatLayout, "sessions", "get_chat_layout"),
     (ArrangeChats, "sessions", "arrange_chats"),
+    (RunShellCommand, "sessions", "run_shell_command"),
+    (StopShellCommand, "sessions", "stop_shell_command"),
     (GetWorkerSettings, "config", "get_worker_settings"),
     (SaveWorkerSettings, "config", "save_worker_settings"),
     (GetChatDefaults, "config", "get_chat_defaults"),

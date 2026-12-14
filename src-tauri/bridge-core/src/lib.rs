@@ -221,6 +221,7 @@ pub mod routing_policy;
 pub mod read_pool;
 mod runtime;
 pub mod secret_interception;
+pub mod shell_command;
 pub mod harness_subagents;
 pub mod session_context;
 pub mod session_forest;

@@ -528,6 +528,8 @@ typed_methods![
     (ArchiveChat, ArchiveChatParams, ArchiveChatResult),
     (GetChatLayout, _, ChatLayout),
     (ArrangeChats, ArrangeChatsParams, ChatLayout),
+    (RunShellCommand, RunShellCommandParams, RunShellCommandResult),
+    (StopShellCommand, StopShellCommandParams, StopShellCommandResult),
     (GetWorkerSettings, GetWorkerSettingsParams, WorkerSettings),
     (SaveWorkerSettings, SaveWorkerSettingsParams, WorkerSettings),
     (GetChatDefaults, GetChatDefaultsParams, ChatDefaultsView),

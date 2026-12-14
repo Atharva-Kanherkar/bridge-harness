@@ -4238,6 +4238,34 @@ async fn interrupt_turn(session_id: String, state: State<'_, Arc<BridgeCore>>) -
     blocking("Interrupt turn", move || api::interrupt_turn(&core, &session_id)).await
 }
 
+/// A person's `!` command from the chat composer: spawns a process, so off
+/// the async runtime.
+#[tauri::command]
+async fn run_shell_command(
+    session_id: String,
+    command: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::RunShellCommandResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Run shell command", move || {
+        api::run_shell_command(&core, &wire::RunShellCommandParams { session_id, command })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn stop_shell_command(
+    session_id: String,
+    item_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::StopShellCommandResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Stop shell command", move || {
+        api::stop_shell_command(&core, &wire::StopShellCommandParams { session_id, item_id })
+    })
+    .await
+}
+
 /// Refresh subscription usage for every provider, independent of which session
 /// is on screen. Claude is queried out-of-band via its headless `/usage`
 /// command; Codex is asked on a live session and answers on its event stream.
@@ -5207,6 +5235,8 @@ pub fn run() -> i32 {
             archive_chat,
             get_chat_layout,
             arrange_chats,
+            run_shell_command,
+            stop_shell_command,
             list_archived_chats,
             unarchive_chat,
             get_worker_settings,

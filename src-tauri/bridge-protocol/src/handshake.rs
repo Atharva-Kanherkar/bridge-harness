@@ -496,13 +496,19 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `artifacts/pin_shared_page`, `artifacts/remove_shared_page` and
 /// `artifacts/copy_shared_page`. Additive: a 1.102 client still pairs and
 /// never calls them; a 1.102 daemon refuses a 1.103 client.
+/// **1.104 runs the person's `!` commands**: `sessions/run_shell_command` and
+/// `sessions/stop_shell_command`. Additive: a 1.103 client still pairs and
+/// never calls them; a 1.103 daemon refuses a 1.104 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: SHARED_EDITING_MINOR,
+    minor: SHELL_COMMAND_MINOR,
 };
 
 /// The first minor where Notes edits pages shared with this person.
 pub const SHARED_EDITING_MINOR: u32 = 103;
+
+/// The first minor with the composer's `!` shell commands.
+pub const SHELL_COMMAND_MINOR: u32 = 104;
 
 /// The first minor where Notes reads shared pages it does not hold.
 pub const ARTIFACT_READING_MINOR: u32 = 102;
@@ -1761,11 +1767,23 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: ARTIFACT_READING_MINOR };
         let editing = ProtocolVersion { major: 1, minor: SHARED_EDITING_MINOR };
         assert_eq!(SHARED_EDITING_MINOR, ARTIFACT_READING_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, editing);
+        assert!(PROTOCOL_VERSION.accepts(editing));
         assert!(editing.accepts(before), "a 1.102 client never calls artifacts/sync_shared_page");
         assert!(!before.accepts(editing), "a 1.103 client edits shared pages");
         for method in ["sync_shared_page", "pin_shared_page", "remove_shared_page", "copy_shared_page"] {
             assert!(MethodName::parse(&format!("artifacts/{method}")).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn shell_commands_are_additive_over_1_103() {
+        let before = ProtocolVersion { major: 1, minor: SHARED_EDITING_MINOR };
+        let shell = ProtocolVersion { major: 1, minor: SHELL_COMMAND_MINOR };
+        assert_eq!(SHELL_COMMAND_MINOR, SHARED_EDITING_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, shell);
+        assert!(shell.accepts(before), "a 1.103 client never calls sessions/run_shell_command");
+        assert!(!before.accepts(shell), "a 1.104 client runs sessions/run_shell_command");
+        assert!(MethodName::parse("sessions/run_shell_command").is_some());
+        assert!(MethodName::parse("sessions/stop_shell_command").is_some());
     }
 }
