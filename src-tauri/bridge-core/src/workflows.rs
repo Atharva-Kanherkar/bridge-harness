@@ -444,10 +444,13 @@ pub enum OrgAdmin {
     Teams(BTreeSet<String>),
 }
 
-/// The organizations `person_id` administers, from the cached owner list.
+/// The organizations `person_id` administers, from the cached owner list. A
+/// team admin administers every team under theirs too, as Bridge Cloud reads
+/// a subtree.
 pub fn org_admin_of(db: &Connection, person_id: &str) -> Result<BTreeMap<String, OrgAdmin>, BridgeError> {
+    let owners = crate::cloud_sync::store::list_owners(db, person_id)?;
     let mut admin = BTreeMap::new();
-    for owner in crate::cloud_sync::store::list_owners(db, person_id)? {
+    for owner in owners.iter().cloned() {
         match (owner.kind.as_str(), owner.role.as_str()) {
             // An organization's owner id is not its organization id.
             ("org", "org_owner" | "org_admin") => {
@@ -465,6 +468,25 @@ pub fn org_admin_of(db: &Connection, person_id: &str) -> Result<BTreeMap<String,
             }
             _ => {}
         }
+    }
+    let parent: BTreeMap<&str, &str> =
+        owners.iter().filter(|owner| owner.kind == "team").filter_map(|owner| Some((owner.owner_id.as_str(), owner.parent_owner_id.as_deref()?))).collect();
+    for teams in admin.values_mut() {
+        let OrgAdmin::Teams(teams) = teams else { continue };
+        let under: Vec<String> = parent
+            .keys()
+            .filter(|team| {
+                // Up the cached tree, bounded so a cycle cannot loop.
+                let mut at = **team;
+                (0..=parent.len()).any(|_| {
+                    let found = teams.contains(at);
+                    at = parent.get(at).copied().unwrap_or(at);
+                    found
+                })
+            })
+            .map(|team| (*team).to_owned())
+            .collect();
+        teams.extend(under);
     }
     Ok(admin)
 }
@@ -542,6 +564,8 @@ fn validate_step(step: &wire::WorkflowStep, label: &str, context: &ValidationCon
 /// Cloud checks again when the step runs.
 fn validate_action(action: &wire::WorkflowStepAction, label: &str, context: &ValidationContext) -> Result<(), String> {
     let wire::WorkflowStepAction::OrgInsight { org_id, scope } = action;
+    // Every role: an id Bridge Cloud would refuse is refused here.
+    crate::org_insights::scope_key(scope, String::new).map_err(|reason| format!("{label}{reason}"))?;
     let Some(admin) = context.org_admin.get(org_id) else {
         return Err(format!("{label}You do not administer that organization, so this step cannot write its insights"));
     };
@@ -585,6 +609,10 @@ fn validate_step_authority(definition: &wire::WorkflowDefinition) -> Result<(), 
             }
             if files == wire::WorkflowFiles::Worktree {
                 return Err(format!("{label}a step that writes an organization insight uses no files"));
+            }
+            // Nor does any other step: the workflow keeps no worktree at all.
+            if definition.files == wire::WorkflowFiles::Worktree || definition.steps.iter().any(|other| other.files == Some(wire::WorkflowFiles::Worktree)) {
+                return Err("A workflow that writes an organization insight uses no worktree".into());
             }
         }
         if files == wire::WorkflowFiles::Worktree {
@@ -3089,6 +3117,29 @@ mod tests {
         filed.project_id = Some("p".into());
         filed.files = wire::WorkflowFiles::Worktree;
         assert_eq!(validate(&filed, &context).unwrap_err(), "a step that writes an organization insight uses no files");
+        // Nor may another step keep a worktree for the workflow.
+        let mut mixed = digest.clone();
+        mixed.project_id = Some("p".into());
+        mixed.files = wire::WorkflowFiles::Worktree;
+        mixed.steps[0].files = Some(wire::WorkflowFiles::None);
+        let mut worker = definition().steps[0].clone();
+        worker.files = Some(wire::WorkflowFiles::Worktree);
+        mixed.steps.push(worker);
+        assert_eq!(validate(&mixed, &context).unwrap_err(), "A workflow that writes an organization insight uses no worktree");
+        // Ids Bridge Cloud would refuse, for an org admin too.
+        let with_scope = |scope: wire::OrgInsightScope| {
+            let mut definition = digest.clone();
+            definition.steps[0].action = Some(wire::WorkflowStepAction::OrgInsight { org_id: "org_a".into(), scope });
+            definition
+        };
+        for scope in [
+            wire::OrgInsightScope::Team { team_id: "../x".into() },
+            wire::OrgInsightScope::Team { team_id: "a b".into() },
+            wire::OrgInsightScope::Person { person_id: Some("a b".into()) },
+            wire::OrgInsightScope::Person { person_id: Some("u".repeat(256)) },
+        ] {
+            assert_eq!(validate(&with_scope(scope.clone()), &context).unwrap_err(), "That is not a team or person id.", "{scope:?}");
+        }
 
         // A team admin writes their teams' and people's insights, never the org's.
         context.org_admin.insert("org_a".into(), OrgAdmin::Teams(BTreeSet::from(["team_1".to_owned()])));
@@ -3101,6 +3152,7 @@ mod tests {
         assert_eq!(validate(&scoped(wire::OrgInsightScope::Team { team_id: "team_1".into() }), &context), Ok(()));
         assert_eq!(validate(&scoped(wire::OrgInsightScope::Team { team_id: "team_2".into() }), &context).unwrap_err(), "You do not administer that team");
         assert_eq!(validate(&scoped(wire::OrgInsightScope::Person { person_id: Some("p_1".into()) }), &context), Ok(()));
+        assert_eq!(validate(&scoped(wire::OrgInsightScope::Person { person_id: Some("a/b".into()) }), &context).unwrap_err(), "That is not a team or person id.");
 
         // An agent step keeps every existing rule.
         let mut agent = definition();
@@ -3129,12 +3181,20 @@ mod tests {
             row("team_2", "team", Some("org_b"), "member"),
             row("own_org_c", "org", Some("org_c"), "member"),
             row("team_3", "team", Some("org_a"), "team_admin"),
+            // Under team_1, two deep, and under a team ana only belongs to.
+            crate::cloud_sync::store::CloudOwnerRow { parent_owner_id: Some("team_1".into()), ..row("team_4", "team", Some("org_b"), "member") },
+            crate::cloud_sync::store::CloudOwnerRow { parent_owner_id: Some("team_4".into()), ..row("team_5", "team", Some("org_b"), "member") },
+            crate::cloud_sync::store::CloudOwnerRow { parent_owner_id: Some("team_2".into()), ..row("team_6", "team", Some("org_b"), "member") },
         ], Utc::now()).unwrap();
         tx.commit().unwrap();
         let admin = org_admin_of(&db, "ana").unwrap();
         assert_eq!(admin.get("org_a"), Some(&OrgAdmin::Org), "an org admin who is also a team admin administers the org");
         assert_eq!(admin.get("own_org_a"), None, "keyed by organization id, not owner id");
-        assert_eq!(admin.get("org_b"), Some(&OrgAdmin::Teams(BTreeSet::from(["team_1".to_owned()]))));
+        assert_eq!(
+            admin.get("org_b"),
+            Some(&OrgAdmin::Teams(BTreeSet::from(["team_1".to_owned(), "team_4".to_owned(), "team_5".to_owned()]))),
+            "a team admin's subtree, and nothing beside it"
+        );
         assert_eq!(admin.get("org_c"), None, "a member administers nothing");
         assert!(org_admin_of(&db, "bea").unwrap().is_empty());
     }
