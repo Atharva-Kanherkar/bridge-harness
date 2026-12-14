@@ -98,6 +98,43 @@ fn a_group_needs_a_short_name_a_known_parent_and_a_plain_colour() {
 }
 
 #[test]
+fn names_and_colours_are_taken_up_to_their_limits() {
+    let db = database();
+    let longest = "x".repeat(MAX_PROJECT_GROUP_NAME);
+    let (id, layout) = create_group(&db, &longest, None, None, None, "now").unwrap();
+    assert_eq!(layout.groups[0].name, longest, "a name of exactly the limit is kept");
+    for colour in ["#3b82f6", "accent-blue", "Blue2"] {
+        let (layout, _) = update_group(&db, &id, None, Some(colour), "later").unwrap();
+        assert_eq!(layout.groups[0].color.as_deref(), Some(colour));
+    }
+    let widest = "a".repeat(32);
+    let (layout, _) = update_group(&db, &id, None, Some(&widest), "later").unwrap();
+    assert_eq!(layout.groups[0].color.as_deref(), Some(widest.as_str()), "a colour of exactly the limit is kept");
+    refused(update_group(&db, &id, None, Some(&"a".repeat(33)), "later"), "colour");
+    refused(update_group(&db, &id, None, Some("blue!"), "later"), "colour");
+}
+
+#[test]
+fn arrange_takes_exactly_the_most_items_it_allows() {
+    let db = database();
+    let most = vec![project("p1"); MAX_ARRANGED_PROJECT_ITEMS];
+    let (_, changed) = arrange(&db, &ProjectContainer::Root, &most, "now").unwrap();
+    assert!(changed);
+    assert_eq!(order(&db, Holder::Root), vec!["p:p1"]);
+}
+
+#[test]
+fn a_folder_that_joins_a_project_reports_no_group() {
+    let db = database();
+    let work = new_group(&db, "Work", None);
+    arrange(&db, &in_group(&work), &[workspace("f1")], "now").unwrap();
+    assert_eq!(layout_place(&db, &workspace("f1")).group_id.as_deref(), Some(work.as_str()));
+    // The folder is now a checkout of p1: it sits under its project, not in the group.
+    db.execute("UPDATE workspaces SET project_id='p1' WHERE id='f1'", []).unwrap();
+    assert_eq!(layout_place(&db, &workspace("f1")).group_id, None);
+}
+
+#[test]
 fn update_renames_and_recolours_and_reports_no_change_when_nothing_moved() {
     let db = database();
     let id = new_group(&db, "Work", None);

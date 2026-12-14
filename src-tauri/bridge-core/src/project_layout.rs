@@ -469,10 +469,9 @@ pub(crate) fn delete_group_in(db: &Connection, id: &str, now: &str) -> Result<()
     let inside = children(db, &Holder::Group(id.to_owned()))?;
     let me = item(ProjectItemKind::Group, id);
     let mut siblings = children(db, &holder)?;
+    // The contents go in just before the group. The group's own entry is
+    // deleted below, and the renumber closes its gap.
     let at = siblings.iter().position(|sibling| sibling == &me).unwrap_or(siblings.len());
-    if at < siblings.len() {
-        siblings.remove(at);
-    }
     siblings.splice(at..at, inside);
     // Folded-only places and any group the order missed follow the rest.
     db.execute("UPDATE project_places SET group_id=?1 WHERE group_id=?2", params![parent, id])?;
