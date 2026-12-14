@@ -1463,6 +1463,49 @@ pub fn job_work_for_sessions(roots: &[PathBuf], sessions: &HashSet<&str>) -> Res
     Ok(JobWork { roots: roots.to_vec(), artifacts, left_out: 0 })
 }
 
+/// [`job_work_for_sessions`] for every transcript whose chat ran in a folder
+/// `wanted` accepts, instead of by id. Only project folders named after a
+/// folder under one of `prefixes` (Claude Code's slug for it) are opened, and
+/// only their transcripts' first few KiB are read to learn the folder.
+/// `wanted` decides alone which folders count: temporary ones included.
+pub fn job_work_in_folders(roots: &[PathBuf], prefixes: &[PathBuf], wanted: &dyn Fn(&str) -> bool) -> Result<JobWork, BridgeError> {
+    let slugs: Vec<String> = prefixes.iter().map(|prefix| crate::import_placement::claude_slug(prefix)).collect();
+    // Claude Code shortens a long folder's name, so those are read anyway.
+    let maybe = |name: &str| name.len() > 180 || slugs.iter().any(|slug| name == slug || name.strip_prefix(slug.as_str()).is_some_and(|rest| rest.starts_with('-')));
+    let mut artifacts = Vec::new();
+    for root in roots {
+        let Ok(projects) = fs::read_dir(root.join("projects")) else { continue };
+        for project in projects.flatten() {
+            let folder = project.path();
+            let named = folder.file_name().and_then(|name| name.to_str()).is_some_and(maybe);
+            if !named || !project.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let Ok(files) = fs::read_dir(&folder) else { continue };
+            for file in files.flatten() {
+                let path = file.path();
+                if path.extension().is_none_or(|extension| extension != "jsonl") || !file.file_type().is_ok_and(|kind| kind.is_file()) {
+                    continue;
+                }
+                if transcript_folder(&path).is_some_and(|cwd| wanted(&cwd)) {
+                    push_artifact(
+                        &path,
+                        roots,
+                        CandidateKind::Conversation,
+                        SourceClassification::VersionGatedPrivate,
+                        Stability::VersionGated,
+                        Some(TRANSCRIPT_GATE),
+                        &mut artifacts,
+                    )?;
+                }
+            }
+        }
+    }
+    artifacts.sort_by_cached_key(job_key);
+    artifacts.dedup_by(|left, right| left.canonical_source_ref == right.canonical_source_ref);
+    Ok(JobWork { roots: roots.to_vec(), artifacts, left_out: 0 })
+}
+
 /// A discovery holding one batch of a job's work, for preview and commit.
 pub fn job_discovery(roots: &[PathBuf], artifacts: Vec<DiscoveredArtifact>) -> DiscoveryResult {
     DiscoveryResult {

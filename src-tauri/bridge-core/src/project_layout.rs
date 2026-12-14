@@ -278,7 +278,7 @@ fn clean_name(name: &str) -> Result<String, BridgeError> {
 }
 
 /// A colour token, trimmed; empty clears it.
-fn clean_color(color: &str) -> Result<Option<String>, BridgeError> {
+pub(crate) fn clean_color(color: &str) -> Result<Option<String>, BridgeError> {
     let color = color.trim();
     if color.is_empty() {
         return Ok(None);

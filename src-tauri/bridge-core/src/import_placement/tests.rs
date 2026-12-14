@@ -561,3 +561,32 @@ fn removal_stays_fast_on_a_large_history() {
     let kept: i64 = core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM session_entries WHERE session_id='big'", [], |row| row.get(0)).unwrap();
     assert_eq!(kept, 400_000);
 }
+
+#[test]
+fn only_archived_chats_never_make_a_project_but_join_one_bridge_has() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().canonicalize().unwrap();
+    let core = core(&home.join("data"));
+    let rules = Rules::for_core(&core);
+    let removed = repo(&home.join("code"), "legacy");
+    let known = repo(&home.join("code"), "api");
+    let live = repo(&home.join("code"), "web-app");
+    // Bridge knows api as a project (its worktree was adopted) but has no workspace at its folder.
+    core.db.lock().unwrap().execute("INSERT INTO projects(id,name,path,created_at) VALUES('p-api','api',?1,'2026-01-01')", params![known.to_string_lossy()]).unwrap();
+    for (id, folder) in [("old", &removed), ("old-api", &known), ("old-web", &live), ("new-web", &live)] {
+        imported(&core, id, &folder.to_string_lossy(), None);
+    }
+    // A live worker of the archived chat, in the same folder, makes nothing either.
+    imported(&core, "worker", &removed.to_string_lossy(), Some("old"));
+    core.db.lock().unwrap().execute("UPDATE sessions SET archived_at='2026-12-01' WHERE id LIKE 'old%'", []).unwrap();
+
+    let placement = place(&core.db, &rules).unwrap();
+
+    assert_eq!(placement.created, vec![known.clone(), live.clone()], "none for the folder only archived chats ran in");
+    assert_eq!(workspace_of(&core, "old"), None);
+    assert_eq!(workspace_of(&core, "worker"), None);
+    assert_eq!(workspace_of(&core, "old-api"), Some(known.to_string_lossy().into_owned()));
+    assert_eq!(workspace_of(&core, "old-web"), Some(live.to_string_lossy().into_owned()), "beside a live chat it goes with it");
+    let projects: i64 = core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM projects WHERE path=?1", params![removed.to_string_lossy()], |row| row.get(0)).unwrap();
+    assert_eq!(projects, 0);
+}

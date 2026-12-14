@@ -341,7 +341,7 @@ fn t3code(paths: &crate::t3code_import::Paths) -> wire::DetectedImportSource {
 fn orca(paths: &crate::orca_import::Paths) -> wire::DetectedImportSource {
     let installed = paths.installed();
     let mut counts = wire::ImportSourceCounts::default();
-    let mut note = "Chats come over with their full Claude Code, Codex or OpenCode history, or Orca's own copy when that is gone. Multi-agent runs keep their workers under the chat that led them. Worktrees come over as Bridge workspaces, left where they are, so Orca keeps working with them.".to_owned();
+    let mut note = "Chats come over with their full Claude Code, Codex or OpenCode history, or Orca's own copy when that is gone. Multi-agent runs keep their workers under the chat that led them. Orca's groups, repositories, folders and worktrees come over in Orca's order as Bridge projects and workspaces, left where they are, so Orca keeps working with them. Claude Code and Codex sessions run in a terminal there come too.".to_owned();
     if installed {
         match crate::orca_import::read(paths) {
             Ok((store, _)) => {

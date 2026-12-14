@@ -1403,6 +1403,40 @@ mod t3code {
     }
 
     #[test]
+    fn sessions_are_listed_by_the_folder_they_ran_in_only_from_project_folders_named_after_it() {
+        let root = tempfile::tempdir().unwrap();
+        let claude = root.path().canonicalize().unwrap().join(".claude");
+        let transcript = |slug: &str, id: &str, cwd: &str| write(&claude.join(format!("projects/{slug}/{id}.jsonl")), &session(id, cwd, "hi"));
+        transcript("-work-shop", "in-shop", "/work/shop");
+        transcript("-work-shop-src", "in-src", "/work/shop/src");
+        // Named like a folder under the place but run elsewhere: peeked, left out.
+        transcript("-work-shop-v2", "sibling", "/work/shop-v2");
+        // Outside every place: never opened, whatever it says.
+        transcript("-work-api", "elsewhere", "/work/shop");
+        write(&claude.join("projects/-work-shop/notes.txt"), "{}");
+        let long = format!("-{}", "x".repeat(190));
+        transcript(&long, "long", "/work/shop/deep");
+        let wanted = |cwd: &str| Path::new(cwd).starts_with("/work/shop");
+        let work = claude_import::job_work_in_folders(&[claude.clone()], &[PathBuf::from("/work/shop")], &wanted).unwrap();
+        let mut found: Vec<String> = work.artifacts.iter().map(|artifact| artifact.canonical_source_ref.rsplit('/').next().unwrap().to_owned()).collect();
+        found.sort();
+        assert_eq!(found, vec!["in-shop.jsonl", "in-src.jsonl", "long.jsonl"], "a shortened long name is read anyway");
+
+        let codex = root.path().canonicalize().unwrap().join(".codex");
+        let id = |n: u8| format!("01a1f9f8-cbdc-7a20-a62a-3e214132a14{n}");
+        let rollout = |n: u8, cwd: &str| {
+            write(&codex.join(format!("sessions/2026/11/20/rollout-2026-11-20T17-19-5{n}-{}.jsonl", id(n))), &[meta(&id(n), cwd, None), said("u", "hi")].join("\n"));
+        };
+        rollout(1, "/work/shop/src");
+        rollout(2, "/work/api");
+        rollout(3, "/work/shop");
+        let work = codex_import::job_work_in_folders(&[codex.clone()], &wanted).unwrap();
+        let found: Vec<bool> = (1..=3).map(|n| work.artifacts.iter().any(|artifact| artifact.canonical_source_ref.ends_with(&format!("{}.jsonl", id(n))))).collect();
+        assert_eq!(found, [true, false, true]);
+        assert_eq!(work.left_out, 0);
+    }
+
+    #[test]
     fn rollout_and_transcript_names_give_their_session_ids() {
         let uuid = "01a1f9f8-cbdc-7a20-a62a-3e214132a143";
         assert_eq!(codex_import::rollout_thread_id(Path::new(&format!("/s/rollout-2026-11-20T17-19-54-{uuid}.jsonl"))).as_deref(), Some(uuid));
@@ -1838,6 +1872,240 @@ mod orca {
         assert!(work.artifacts.is_empty());
         let artifact = super::artifact("/d/agent-session-domain.db#c", 1);
         assert_eq!(Source::Orca.key(&artifact), "/d/agent-session-domain.db#c");
+    }
+
+    /// A Claude Code session run in a terminal in an imported repository.
+    const TERMINAL: &str = "77777777-7777-4777-8777-777777777777";
+    /// One run in a folder Orca never had.
+    const OUTSIDE: &str = "88888888-8888-4888-8888-888888888888";
+
+    struct SidebarHome {
+        _root: tempfile::TempDir,
+        home: PathBuf,
+        orca: PathBuf,
+        claude: Vec<PathBuf>,
+    }
+
+    /// `sidebar.json`'s Orca on real repositories: groups Work > Web,
+    /// Work > Services, Personal and Bots; web-app with three worktrees, api,
+    /// blog, cli and docs; a gone repository and one over SSH; a plain folder
+    /// and a bot folder under `~/.orca/bots`; a worktree of a repository Orca
+    /// no longer lists, still with a chat. Claude Code ran in a terminal in
+    /// api, and somewhere Orca never was.
+    fn sidebar_home() -> SidebarHome {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let code = home.join("Code");
+        let web = repo(&code, "web-app");
+        for name in ["login", "search", "billing"] {
+            worktree(&web, &home.join("orca/workspaces/web-app").join(name), name);
+        }
+        let api = repo(&code, "api");
+        for name in ["blog", "cli", "docs"] {
+            repo(&code, name);
+        }
+        let legacy = repo(&code, "legacy");
+        let fix = worktree(&legacy, &home.join("orca/workspaces/legacy/fix"), "fix");
+        fs::create_dir_all(home.join("Notes")).unwrap();
+        let helper = home.join(".orca/bots/helper");
+        fs::create_dir_all(&helper).unwrap();
+        fs::create_dir_all(api.join("src")).unwrap();
+        let orca = home.join("Library/Application Support/orca");
+        let fixture = Fixture::at(&orca);
+        fixture.sidebar("local-default", &home);
+        let said = |id: &str, text: &str| fixture.items(id, "e1", &[message(&format!("{id}-u"), "user", text, 1_795_419_348_138), message(&format!("{id}-a"), "assistant", "Done.", 1_795_419_350_000)]);
+        fixture.chat(&ChatRow { id: "legacy-chat", workspace: worktree_id("r-legacy", &fix), title: Some("Fix the build"), ..ChatRow::default() });
+        said("legacy-chat", "fix the build");
+        fixture.chat(&ChatRow { id: "bot-chat", workspace: "folder:f-helper".into(), title: Some("Daily digest"), ..ChatRow::default() });
+        said("bot-chat", "post the digest");
+        let search = home.join("orca/workspaces/web-app/search");
+        fixture.chat(&ChatRow { id: "search-chat", workspace: worktree_id("r-web", &search), title: Some("Search box"), ..ChatRow::default() });
+        said("search-chat", "add a search box");
+        let projects = home.join(".claude/projects");
+        let inside = api.join("src");
+        write(&projects.join(crate::import_placement::claude_slug(&inside)).join(format!("{TERMINAL}.jsonl")), &crate::orca_import::fixture::terminal_session(TERMINAL, &inside));
+        let elsewhere = home.join("Elsewhere/tool");
+        write(&projects.join(crate::import_placement::claude_slug(&elsewhere)).join(format!("{OUTSIDE}.jsonl")), &crate::orca_import::fixture::terminal_session(OUTSIDE, &elsewhere));
+        SidebarHome { claude: claude_import::config_roots(&home, None, &[]), home, orca, _root: root }
+    }
+
+    fn run_sidebar(core: &Arc<BridgeCore>, home: &SidebarHome) -> wire::ImportJob {
+        let mut job = new_job();
+        job.tool = orca_import::PROVIDER.into();
+        save(core, &job, None).unwrap();
+        core.import_job_running.store(true, Ordering::SeqCst);
+        let claude = home.claude.clone();
+        run_with(core, job, std::slice::from_ref(&home.orca), None, &move |source| match source {
+            Source::Claude => claude.clone(),
+            _ => Vec::new(),
+        });
+        status(core).unwrap().unwrap()
+    }
+
+    /// Bridge's project layout as indented lines: groups (folded, colour),
+    /// projects with their checkouts' titles, folders.
+    fn layout_tree(core: &BridgeCore) -> Vec<String> {
+        fn walk(db: &Connection, group: Option<&str>, depth: usize, out: &mut Vec<String>) {
+            let pad = "  ".repeat(depth);
+            let mut rows: Vec<(i64, String, String)> = Vec::new();
+            let mut statement = db.prepare("SELECT position, 'group', id FROM project_groups WHERE parent_id IS ?1").unwrap();
+            rows.extend(statement.query_map([group], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().map(Result::unwrap));
+            let mut statement = db
+                .prepare(
+                    "SELECT position, CASE WHEN project_id IS NOT NULL THEN 'project' ELSE 'folder' END, coalesce(project_id, workspace_id)
+                     FROM project_places WHERE group_id IS ?1 AND position IS NOT NULL
+                       AND (project_id IS NOT NULL OR workspace_id IN (SELECT id FROM workspaces WHERE project_id IS NULL AND archived_at IS NULL))",
+                )
+                .unwrap();
+            rows.extend(statement.query_map([group], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().map(Result::unwrap));
+            rows.sort();
+            for (_, kind, id) in rows {
+                match kind.as_str() {
+                    "group" => {
+                        let (name, collapsed, color): (String, bool, Option<String>) =
+                            db.query_row("SELECT name, collapsed, color FROM project_groups WHERE id=?1", [&id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
+                        out.push(format!("{pad}{name}{}{}", if collapsed { " (folded)" } else { "" }, color.map(|color| format!(" {color}")).unwrap_or_default()));
+                        walk(db, Some(&id), depth + 1, out);
+                    }
+                    "project" => {
+                        let live: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM workspaces WHERE project_id=?1 AND archived_at IS NULL)", [&id], |row| row.get(0)).unwrap();
+                        if !live {
+                            continue;
+                        }
+                        out.push(format!("{pad}project {}", db.query_row("SELECT name FROM projects WHERE id=?1", [&id], |row| row.get::<_, String>(0)).unwrap()));
+                        let mut statement = db
+                            .prepare(
+                                "SELECT w.title FROM workspaces w LEFT JOIN project_places p ON p.workspace_id=w.id
+                                 WHERE w.project_id=?1 AND w.archived_at IS NULL ORDER BY p.position IS NULL, p.position, w.created_at",
+                            )
+                            .unwrap();
+                        for title in statement.query_map([&id], |row| row.get::<_, String>(0)).unwrap() {
+                            out.push(format!("{pad}  {}", title.unwrap()));
+                        }
+                    }
+                    _ => out.push(format!("{pad}folder {}", db.query_row("SELECT title FROM workspaces WHERE id=?1", [&id], |row| row.get::<_, String>(0)).unwrap())),
+                }
+            }
+        }
+        let db = core.db.lock().unwrap();
+        let mut out = Vec::new();
+        walk(&db, None, 0, &mut out);
+        out
+    }
+
+    /// Every imported chat: title, archived, workspace path.
+    fn filed(core: &BridgeCore) -> Vec<(String, bool, Option<String>)> {
+        let db = core.db.lock().unwrap();
+        let mut statement = db
+            .prepare(
+                "SELECT s.title, s.archived_at IS NOT NULL, w.path FROM sessions s LEFT JOIN workspaces w ON w.id=s.workspace_id
+                 WHERE s.kind='imported' ORDER BY s.title",
+            )
+            .unwrap();
+        statement.query_map([], |row| Ok((row.get::<_, Option<String>>(0)?.unwrap_or_default(), row.get(1)?, row.get(2)?))).unwrap().map(Result::unwrap).collect()
+    }
+
+    #[test]
+    fn orcas_sidebar_comes_over_as_bridges_project_layout_and_a_second_import_changes_nothing() {
+        let home = sidebar_home();
+        let scratch = tempfile::tempdir().unwrap();
+        let core = core(scratch.path());
+        let (store, _) = orca_import::read(&orca_import::Paths::at(&home.orca)).unwrap();
+        let detected = orca_import::counts(&store);
+
+        let job = run_sidebar(&core, &home);
+
+        assert_eq!(job.status, "done", "{job:?}");
+        // Three of Orca's copies and the terminal session; not the one run elsewhere.
+        assert_eq!((job.total, job.imported, job.failed), (4, 4, 0), "{job:?}");
+        let projects: i64 = core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0)).unwrap();
+        assert_eq!(detected, orca_import::Counts { chats: 3, projects: 5, workspaces: 5 });
+        assert_eq!((projects as u64, job.workspaces), (detected.projects, detected.workspaces), "what detection promised");
+        let expected = vec![
+            "Personal",
+            "  project blog",
+            "    blog",
+            "project cli",
+            "  cli",
+            "Work",
+            "  Web",
+            "    folder Notes",
+            "    project web-app",
+            // The main checkout first, then Orca's order: newest first.
+            "      web-app",
+            "      search",
+            "      billing",
+            "      Login page",
+            "  Services (folded) #3b82f6",
+            "    project API",
+            "      api",
+            "Bots",
+            "  folder Helper bot",
+            "project docs",
+            "  docs",
+        ];
+        assert_eq!(layout_tree(&core), expected);
+        let path = |path: PathBuf| Some(path.to_string_lossy().into_owned());
+        let code = home.home.join("Code");
+        assert_eq!(
+            filed(&core),
+            vec![
+                ("Daily digest".into(), false, path(home.home.join(".orca/bots/helper"))),
+                // Its repository is no longer in Orca: archived, and no project made for it.
+                ("Fix the build".into(), true, None),
+                ("Search box".into(), false, path(home.home.join("orca/workspaces/web-app/search"))),
+                // A terminal session in a subfolder of api: under its main checkout.
+                ("add a health check endpoint".into(), false, path(code.join("api"))),
+            ]
+        );
+        {
+            let db = core.db.lock().unwrap();
+            let legacy: i64 = db.query_row("SELECT COUNT(*) FROM workspaces WHERE path LIKE '%legacy%'", [], |row| row.get(0)).unwrap();
+            assert_eq!(legacy, 0, "the removed repository's worktree is not adopted");
+            let mut statement = db.prepare("SELECT path FROM adopted_worktrees ORDER BY path").unwrap();
+            let external: Vec<String> = statement.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+            assert_eq!(external.len(), 3, "only worktrees are another tool's: {external:?}");
+            assert!(external.iter().all(|path| path.contains("orca/workspaces/web-app/")), "{external:?}");
+        }
+        let texts: Vec<(&str, u64)> = job.not_carried.iter().map(|item| (item.text.as_str(), item.count)).collect();
+        for expected in [
+            ("worktrees of repositories no longer in Orca", 1),
+            ("repositories whose folder is gone", 1),
+            ("repositories and folders on another machine (SSH)", 1),
+            ("folders archived in Orca", 1),
+        ] {
+            assert!(texts.contains(&expected), "{expected:?} in {texts:?}");
+        }
+        assert!(home.home.join("Code/web-app/README.md").is_file() && !home.home.join("Code/old-site").exists(), "nothing on disk is made or moved");
+
+        // Again: nothing new, nothing moved, no one told.
+        let mut events = core.events.subscribe();
+        let again = run_sidebar(&core, &home);
+        assert_eq!((again.imported, again.already_in_bridge, again.workspaces, again.failed), (0, 4, 0, 0), "{again:?}");
+        assert_eq!(layout_tree(&core), expected);
+        let mut layout_events = false;
+        let mut state_events = false;
+        while let Ok(event) = events.try_next() {
+            layout_events |= matches!(event, CoreEvent::ProjectLayoutChanged);
+            state_events |= matches!(event, CoreEvent::StateChanged);
+        }
+        assert!(!layout_events && !state_events, "a run that changed nothing tells no one it did");
+
+        // A group and a project deleted in Bridge stay deleted; what the group
+        // held takes its place.
+        {
+            let db = core.db.lock().unwrap();
+            let services: String = db.query_row("SELECT id FROM project_groups WHERE name='Services'", [], |row| row.get(0)).unwrap();
+            crate::project_layout::delete_group(&db, &services, &Utc::now().to_rfc3339()).unwrap();
+            db.execute("UPDATE workspaces SET archived_at='2026-12-01T00:00:00Z' WHERE path=?1", [code.join("cli").to_string_lossy()]).unwrap();
+        }
+        let third = run_sidebar(&core, &home);
+        assert_eq!(third.status, "done", "{third:?}");
+        let tree = layout_tree(&core);
+        assert!(!tree.iter().any(|line| line.contains("Services") || line.contains("project cli")), "{tree:?}");
+        assert!(tree.contains(&"  project API".to_owned()), "API sits in Work where Services was: {tree:?}");
+        let texts: Vec<(&str, u64)> = third.not_carried.iter().map(|item| (item.text.as_str(), item.count)).collect();
+        assert!(texts.contains(&("groups, projects and folders you deleted in Bridge", 2)), "{texts:?}");
     }
 }
 

@@ -21,6 +21,58 @@ pub struct RefreshedWorkspace {
     pub workspace: Option<Workspace>,
 }
 
+/// A folder's repository root and branch when the folder is the root of a
+/// Git repository. Runs Git: call it without Bridge's database held.
+pub(crate) fn probe_folder(folder: &Path) -> Option<(String, Option<String>)> {
+    git::validate_repo(folder).ok().map(|root| (root, git::current_branch(folder)))
+}
+
+/// Insert a repo-less workspace named `title`, as "New project" does, and
+/// return its id.
+pub(crate) fn insert_workspace(db: &Connection, title: &str) -> Result<String, BridgeError> {
+    let name = title.trim();
+    if name.is_empty() {
+        return Err(BridgeError::Invalid("Workspace name is required".into()));
+    }
+    let id = Uuid::new_v4().to_string();
+    db.execute(
+        "INSERT INTO workspaces(id,title,status,created_at) VALUES(?1,?2,'idle',?3)",
+        params![id, name, Utc::now().to_rfc3339()],
+    )?;
+    store::event(db, "supervisor", "workspace.created", &id, &format!("Created workspace {name}"))?;
+    Ok(id)
+}
+
+/// Connect a workspace to `folder`, as opening a folder does: a repository
+/// root (from [`probe_folder`]) makes or joins its project, any other folder
+/// is connected as it is.
+pub(crate) fn connect_folder(
+    db: &Connection,
+    workspace_id: &str,
+    folder: &Path,
+    repo_info: Option<(String, Option<String>)>,
+) -> Result<(), BridgeError> {
+    let (resolved_path, project_id, branch) = match repo_info {
+        Some((root, branch)) => {
+            let name = Path::new(&root).file_name().and_then(|value| value.to_str()).unwrap_or("Repository").to_string();
+            db.execute(
+                "INSERT OR IGNORE INTO projects(id,name,path,created_at) VALUES(?1,?2,?3,?4)",
+                params![Uuid::new_v4().to_string(), name, root, Utc::now().to_rfc3339()],
+            )?;
+            let project_id: Option<String> = db.query_row("SELECT id FROM projects WHERE path=?1", params![root], |r| r.get(0)).ok();
+            (root, project_id, branch)
+        }
+        None => (folder.to_string_lossy().to_string(), None, None),
+    };
+    crate::project_archive::refuse_folder_of_archived(db, workspace_id, &resolved_path)?;
+    db.execute(
+        "UPDATE workspaces SET path=?2,project_id=?3,branch=?4 WHERE id=?1",
+        params![workspace_id, resolved_path, project_id, branch],
+    )?;
+    store::event(db, "supervisor", "workspace.connected", workspace_id, &format!("Connected {resolved_path}"))?;
+    Ok(())
+}
+
 impl BridgeCore {
     /// Clone a GitHub repository, then deliberately reuse the normal folder
     /// connection path so all downstream workspace/session semantics stay identical.
@@ -60,23 +112,8 @@ impl BridgeCore {
 
     /// Create a repo-less workspace. A folder/git repo can be connected later.
     pub fn create_workspace(&self, title: &str) -> Result<BridgeState, BridgeError> {
-        let name = title.trim();
-        if name.is_empty() {
-            return Err(BridgeError::Invalid("Workspace name is required".into()));
-        }
-        let id = Uuid::new_v4().to_string();
         let db = self.db.lock().unwrap();
-        db.execute(
-            "INSERT INTO workspaces(id,title,status,created_at) VALUES(?1,?2,'idle',?3)",
-            params![id, name, Utc::now().to_rfc3339()],
-        )?;
-        store::event(
-            &db,
-            "supervisor",
-            "workspace.created",
-            &id,
-            &format!("Created workspace {name}"),
-        )?;
+        insert_workspace(&db, title)?;
         store::state(&db)
     }
 
@@ -91,49 +128,9 @@ impl BridgeCore {
         }
         // Probe Git before taking the database lock so subprocess I/O never
         // blocks the send path.
-        let repo_info = git::validate_repo(folder)
-            .ok()
-            .map(|root| (root, git::current_branch(folder)));
+        let repo_info = probe_folder(folder);
         let db = self.db.lock().unwrap();
-        let (resolved_path, project_id, branch) = match repo_info {
-            Some((root, branch)) => {
-                let name = Path::new(&root)
-                    .file_name()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or("Repository")
-                    .to_string();
-                db.execute(
-                    "INSERT OR IGNORE INTO projects(id,name,path,created_at) VALUES(?1,?2,?3,?4)",
-                    params![
-                        Uuid::new_v4().to_string(),
-                        name,
-                        root,
-                        Utc::now().to_rfc3339()
-                    ],
-                )?;
-                let project_id: Option<String> = db
-                    .query_row(
-                        "SELECT id FROM projects WHERE path=?1",
-                        params![root],
-                        |r| r.get(0),
-                    )
-                    .ok();
-                (root, project_id, branch)
-            }
-            None => (folder.to_string_lossy().to_string(), None, None),
-        };
-        crate::project_archive::refuse_folder_of_archived(&db, workspace_id, &resolved_path)?;
-        db.execute(
-            "UPDATE workspaces SET path=?2,project_id=?3,branch=?4 WHERE id=?1",
-            params![workspace_id, resolved_path, project_id, branch],
-        )?;
-        store::event(
-            &db,
-            "supervisor",
-            "workspace.connected",
-            workspace_id,
-            &format!("Connected {resolved_path}"),
-        )?;
+        connect_folder(&db, workspace_id, folder, repo_info)?;
         store::state(&db)
     }
 

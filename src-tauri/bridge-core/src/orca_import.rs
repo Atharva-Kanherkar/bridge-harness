@@ -15,7 +15,9 @@
 //! databases are opened, read-only, and only named columns of the allowed
 //! tables and named profile documents; never [`store::DENIED_FILES`].
 
+pub mod layout;
 pub mod store;
+pub mod tree;
 
 #[cfg(test)]
 pub(crate) mod fixture;
@@ -78,6 +80,23 @@ impl Paths {
         [store::CHAT_DB, store::OLD_CHAT_DB, store::PROFILE_INDEX].iter().any(|file| self.base.join(file).is_file())
     }
 
+    /// The name the profile index gives each profile, by id. Only `id` and
+    /// `name` are read.
+    pub fn profile_names(&self) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        let Some(index) = std::fs::read_to_string(self.base.join(store::PROFILE_INDEX)).ok().and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else {
+            return out;
+        };
+        for profile in index.get("profiles").and_then(Value::as_array).into_iter().flatten() {
+            let id = profile.get("id").and_then(Value::as_str).and_then(store::plain_id);
+            let name = profile.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty());
+            if let (Some(id), Some(name)) = (id, name) {
+                out.entry(id).or_insert_with(|| name.chars().take(200).collect());
+            }
+        }
+        out
+    }
+
     /// Every profile: those the index lists and those with a folder.
     pub fn profiles(&self) -> Vec<String> {
         let mut out = BTreeSet::new();
@@ -118,12 +137,15 @@ pub fn read(paths: &Paths) -> Result<(Store, PathBuf), String> {
     };
     let mut notes = Vec::new();
     let mut profiles = Vec::new();
+    let names = paths.profile_names();
     for id in paths.profiles() {
         let folder = paths.base.join("profiles").join(&id);
         let database = folder.join(store::PROFILE_DB);
         if database.is_file() {
             let conn = crate::import_sqlite::open(&database).map_err(|error| format!("Bridge could not open Orca's profile '{id}': {error}"))?;
-            profiles.push(store::read_profile(&conn, &id)?);
+            let mut profile = store::read_profile(&conn, &id)?;
+            profile.name = names.get(&id).cloned();
+            profiles.push(profile);
         }
     }
     if profiles.is_empty() && paths.base.join("profiles").is_dir() {
@@ -154,7 +176,7 @@ pub fn chats(store: &Store) -> impl Iterator<Item = &Chat> {
 }
 
 /// Every repository, by id, across profiles.
-fn repos(store: &Store) -> HashMap<&str, &store::Repo> {
+pub(crate) fn repos(store: &Store) -> HashMap<&str, &store::Repo> {
     store.profiles.iter().flat_map(|profile| &profile.repos).map(|repo| (repo.id.as_str(), repo)).collect()
 }
 
@@ -163,63 +185,53 @@ fn repos(store: &Store) -> HashMap<&str, &store::Repo> {
 pub fn folder(store: &Store, chat: &Chat) -> Option<PathBuf> {
     match &chat.place {
         Place::Worktree { path, .. } => Some(path.clone()),
-        Place::Folder(id) => store.profiles.iter().find_map(|profile| profile.folders.get(id).cloned()),
+        Place::Folder(id) => store.profiles.iter().find_map(|profile| profile.folders.get(id)).map(|folder| folder.path.clone()),
         Place::None => None,
     }
     .or_else(|| chat.launch_directory.clone())
     .filter(|path| path.is_absolute())
 }
 
-/// Archived in Orca: the chat's worktree is.
+/// Archived in Orca, or no longer shown there: the chat's worktree is
+/// archived or its repository is in no profile's `repos`, or its folder
+/// workspace is archived or gone.
 pub fn is_archived(store: &Store, chat: &Chat) -> bool {
-    let Place::Worktree { path, .. } = &chat.place else { return false };
-    store.profiles.iter().flat_map(|profile| &profile.worktrees).any(|worktree| &worktree.path == path && worktree.archived)
+    match &chat.place {
+        Place::Worktree { repo, path } => {
+            !repos(store).contains_key(repo.as_str())
+                || store.profiles.iter().flat_map(|profile| &profile.worktrees).any(|worktree| &worktree.path == path && worktree.archived)
+        }
+        Place::Folder(id) => store.profiles.iter().find_map(|profile| profile.folders.get(id)).is_none_or(|folder| folder.archived),
+        Place::None => false,
+    }
 }
 
 /// Setup and archive scripts from the repository's `orca.yaml`.
-fn scripts_of(repo: Option<&&store::Repo>) -> Option<crate::import_worktrees::Scripts> {
+pub(crate) fn scripts_of(repo: Option<&&store::Repo>) -> Option<crate::import_worktrees::Scripts> {
     let raw = std::fs::read_to_string(repo?.path.join("orca.yaml")).ok()?;
     (raw.len() <= 256 * 1024).then(|| store::yaml_scripts(&raw)).flatten()
 }
 
 /// Every worktree a profile lists or a live chat ran in, once each, named
-/// by Orca's display name. Main checkouts and SSH repositories' worktrees
-/// are left out; a worktree is archived when Orca archived it.
+/// by Orca's display name. Main checkouts, SSH repositories' worktrees and
+/// worktrees of repositories no profile lists are left out; a worktree is
+/// archived when Orca archived it.
 pub fn worktree_candidates(store: &Store) -> Vec<Candidate> {
-    let repos = repos(store);
-    let mut by_path: BTreeMap<PathBuf, (String, Option<String>, bool, String)> = BTreeMap::new();
-    let mut add = |repo: &str, path: &Path, name: Option<String>, archived: bool, source: String| {
-        let repo_entry = repos.get(repo);
-        if repo_entry.is_some_and(|known| known.remote || known.path == path) {
-            return;
+    tree::worktrees(store).0.into_iter().map(|listed| listed.candidate).collect()
+}
+
+/// Orca's tree as this Mac has it: a folder that is gone is left out, and a
+/// temporary folder or one of Bridge's own is never a place.
+pub fn tree_on_disk(store: &Store, rules: &crate::import_placement::Rules) -> tree::Tree {
+    tree::build(store, &|path: &Path| {
+        if rules.temp_dirs.iter().any(|dir| path.starts_with(dir)) || rules.is_bridge_folder(&path.to_string_lossy()) {
+            tree::Usable::Refused
+        } else if path.is_dir() {
+            tree::Usable::Yes
+        } else {
+            tree::Usable::Gone
         }
-        let entry = by_path.entry(path.to_path_buf()).or_insert_with(|| (repo.to_owned(), None, true, source));
-        if entry.1.is_none() {
-            entry.1 = name.filter(|name| !name.trim().is_empty());
-        }
-        entry.2 &= archived;
-    };
-    for worktree in store.profiles.iter().flat_map(|profile| &profile.worktrees) {
-        add(&worktree.repo, &worktree.path, worktree.name.clone(), worktree.archived, format!("orca:{}", worktree.id));
-    }
-    for chat in chats(store) {
-        if let Place::Worktree { repo, path } = &chat.place {
-            let archived = is_archived(store, chat);
-            add(repo, path, None, archived, format!("orca:{repo}::{}", path.to_string_lossy()));
-        }
-    }
-    by_path
-        .into_iter()
-        .map(|(path, (repo, title, archived, source_ref))| Candidate {
-            tool: PROVIDER,
-            name: path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
-            title,
-            archived,
-            source_ref,
-            scripts: scripts_of(repos.get(repo.as_str())),
-            path,
-        })
-        .collect()
+    })
 }
 
 /// What detection shows for Orca.
@@ -230,25 +242,18 @@ pub struct Counts {
     pub workspaces: u64,
 }
 
+/// What the import makes: a project per repository in the tree, and a
+/// workspace per worktree there whose folder exists and Orca did not
+/// archive, and per folder.
+pub fn counts_of(store: &Store, tree: &tree::Tree) -> Counts {
+    Counts { chats: chats(store).count() as u64, projects: tree.projects.len() as u64, workspaces: tree.live_worktrees + tree.folders.len() as u64 }
+}
+
+/// [`counts_of`] the tree on disk, without a Bridge to name its own folders.
 pub fn counts(store: &Store) -> Counts {
-    let projects: HashSet<&Path> = store
-        .profiles
-        .iter()
-        .flat_map(|profile| &profile.repos)
-        .filter(|repo| !repo.remote)
-        .map(|repo| repo.path.as_path())
-        .collect();
-    let repos = repos(store);
-    let workspaces = store
-        .profiles
-        .iter()
-        .flat_map(|profile| &profile.worktrees)
-        .filter(|worktree| !worktree.archived)
-        .filter(|worktree| repos.get(worktree.repo.as_str()).is_none_or(|repo| !repo.remote && repo.path != worktree.path))
-        .map(|worktree| worktree.path.as_path())
-        .collect::<HashSet<_>>()
-        .len();
-    Counts { chats: chats(store).count() as u64, projects: projects.len() as u64, workspaces: workspaces as u64 }
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let rules = crate::import_placement::Rules { bridge_dirs: Vec::new(), home, temp_dirs: crate::import_placement::default_temp_dirs() };
+    counts_of(store, &tree_on_disk(store, &rules))
 }
 
 /// How each live chat comes over.

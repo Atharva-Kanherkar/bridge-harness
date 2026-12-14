@@ -755,6 +755,91 @@ pub fn adopt(db: &crate::runtime::DbLock, candidates: Vec<Candidate>) -> Result<
     write_with_script_sources(&db, &candidates, &outcomes, &roots, &discovered_scripts)
 }
 
+/// A folder another tool shows as a place of its own, opened in Bridge as
+/// opening a folder does: a repository's main checkout becomes a workspace of
+/// its project, any other folder a workspace with no project. Never
+/// `external`: Bridge did not adopt someone else's worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opening {
+    pub path: PathBuf,
+    /// The new workspace's title.
+    pub title: String,
+}
+
+/// What opening one folder came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opened {
+    /// A workspace made now, with its project for a repository.
+    Made { workspace: String, project: Option<String> },
+    /// Bridge already had the folder.
+    Existing { workspace: String, project: Option<String> },
+    /// Bridge has the folder in an archived project: left as it is.
+    Archived { workspace: String },
+    /// No folder there.
+    Missing,
+}
+
+impl Opened {
+    /// The workspace and project the folder is now, unless archived or gone.
+    pub fn place(&self) -> Option<(&str, Option<&str>)> {
+        match self {
+            Self::Made { workspace, project } | Self::Existing { workspace, project } => Some((workspace, project.as_deref())),
+            Self::Archived { .. } | Self::Missing => None,
+        }
+    }
+}
+
+/// Open each folder: Git is asked what it is without the database held,
+/// then a folder Bridge already has (archived or not) is kept as it is, and
+/// the rest made in one transaction, each exactly as
+/// [`BridgeCore::create_workspace`](crate::runtime::BridgeCore::create_workspace)
+/// then `connect_workspace_folder` would.
+pub fn open_folders(db: &crate::runtime::DbLock, folders: &[Opening]) -> Result<Vec<Opened>, BridgeError> {
+    let probed: Vec<Option<(PathBuf, Option<(String, Option<String>)>)>> = folders
+        .iter()
+        .map(|folder| {
+            folder.path.is_dir().then(|| {
+                let repo = crate::workspaces::probe_folder(&folder.path);
+                let resolved = repo.as_ref().map_or_else(|| real_path(&folder.path), |(root, _)| PathBuf::from(root));
+                (resolved, repo)
+            })
+        })
+        .collect();
+    let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let transaction = db.unchecked_transaction()?;
+    let mut held: BTreeMap<PathBuf, (String, Option<String>, bool)> = BTreeMap::new();
+    {
+        let mut statement = transaction.prepare("SELECT id, project_id, path, archived_at IS NOT NULL FROM workspaces WHERE path IS NOT NULL ORDER BY created_at, id")?;
+        let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, String>(2)?, row.get::<_, bool>(3)?)))?;
+        for row in rows {
+            let (id, project, path, archived) = row?;
+            held.entry(real_path(Path::new(&path))).or_insert((id, project, archived));
+        }
+    }
+    let mut out = Vec::with_capacity(folders.len());
+    for (folder, probe) in folders.iter().zip(probed) {
+        let Some((resolved, repo)) = probe else {
+            out.push(Opened::Missing);
+            continue;
+        };
+        if let Some((workspace, project, archived)) = held.get(&resolved) {
+            out.push(if *archived {
+                Opened::Archived { workspace: workspace.clone() }
+            } else {
+                Opened::Existing { workspace: workspace.clone(), project: project.clone() }
+            });
+            continue;
+        }
+        let workspace = crate::workspaces::insert_workspace(&transaction, &folder.title)?;
+        crate::workspaces::connect_folder(&transaction, &workspace, &folder.path, repo)?;
+        let project: Option<String> = transaction.query_row("SELECT project_id FROM workspaces WHERE id=?1", [&workspace], |row| row.get(0))?;
+        held.insert(resolved, (workspace.clone(), project.clone(), false));
+        out.push(Opened::Made { workspace, project });
+    }
+    transaction.commit()?;
+    Ok(out)
+}
+
 /// `ExternalHarnessImporter` for external ADE project script files (Conductor
 /// `conductor.json` / `.conductor/settings.toml`, T3 `t3.json`, Orca
 /// `orca.yaml`, Superset `.paradev/config.json` / `.paradev/config.local.json`
