@@ -398,5 +398,7 @@ export async function ingestTelemetryHandler(ctx: Context): Promise<Response> {
     events,
   );
   if ("refused" in result) throw new Error("an organization's telemetry store refused its own organization");
+  // Nothing was stored: the device sends the same batch again after the wait (#1541).
+  if ("busy" in result) throw new HttpError(503, "telemetry_busy", undefined, { "retry-after": String(result.retry_after_s) });
   return json(202, { accepted: result.accepted, duplicates: result.duplicates, dropped_fields: dropped, expired });
 }

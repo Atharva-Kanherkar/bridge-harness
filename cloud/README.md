@@ -354,6 +354,7 @@ text fields are printable and not blank.
 | `403 not_managed` | No live organization manages the caller, or they left it |
 | `409 telemetry_off` | The caller's effective level is Off: the device stops sending |
 | `503 telemetry_content_unavailable` | A body over 2 KB survived the filter and `TELEMETRY_CONTENT_KEY` is not set. Nothing is stored; the device retries later |
+| `503 telemetry_busy` + `Retry-After` | The organization's store has more events waiting than it can take before the Mac's 30 s timeout (10,000). Nothing is stored; the device sends the same batch after `Retry-After` seconds (5 to 60) |
 
 **Store.** Tables `events`, `rollup_daily`, `rollup_team_daily`,
 `rollup_hourly`, `rollup_hourly_presence`, `rollup_tool_daily`,

@@ -5,6 +5,8 @@ export class HttpError extends Error {
     readonly code: string,
     /** Names a field or rule for the client. Never a client-supplied value. */
     readonly detail?: string,
+    /** Headers the answer carries, such as `retry-after`. */
+    readonly headers?: Record<string, string>,
   ) {
     super(code);
   }
@@ -35,5 +37,5 @@ export function json(
 export function errorResponse(error: HttpError, headers?: Record<string, string>): Response {
   const body: Record<string, string> = { error: error.code };
   if (error.detail) body.detail = error.detail;
-  return json(error.status, body, undefined, headers);
+  return json(error.status, body, undefined, { ...error.headers, ...headers });
 }

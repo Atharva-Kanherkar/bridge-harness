@@ -1973,7 +1973,7 @@ fn every_workflow_share_refusal_has_its_own_words() {
         ("anything_else", "Could not share this workflow with the team."),
     ];
     for (code, words) in cases {
-        let refusal = crate::cloud_sync::client::Refusal { status: 403, code: code.into() };
+        let refusal = crate::cloud_sync::client::Refusal::new(403, code);
         assert_eq!(crate::cloud_sync::orgs::map_workflow_share_refusal(&refusal).to_string(), words, "{code}");
     }
 }

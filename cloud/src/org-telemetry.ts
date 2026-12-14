@@ -210,6 +210,12 @@ export interface IngestResult {
   duplicates: number;
 }
 
+/** The store had more waiting than it could take in time: nothing was stored, try after `retry_after_s`. */
+export interface IngestBusy {
+  busy: true;
+  retry_after_s: number;
+}
+
 /**
  * Answers from a store asked about an organization it does not belong to.
  * The Worker addresses each store by its organization id, so this is a bug,
@@ -580,8 +586,17 @@ export const MATCH_CLOSE = "\u0003";
 
 /** Text longer than this many UTF-8 bytes goes to R2; shorter stays in the row. */
 export const INLINE_TEXT_BYTES = 2048;
-/** R2 writes in flight at once while a batch holds the store. */
+/** R2 writes in flight at once for one batch. */
 const R2_PUTS_AT_ONCE = 8;
+/**
+ * Events waiting for the ingest queue past which a new batch is turned away
+ * with `503 telemetry_busy` instead of waiting past the Mac's 30 s timeout
+ * (#1541). At the roughly 1,200 events a second one store takes, this is
+ * under 10 s of queue. Mutable for tests.
+ */
+export const INGEST_QUEUE = { maxWaitingEvents: 10_000 };
+/** How long a turned-away batch waits: a second per thousand events queued, 5 to 60 s. */
+const retryAfterSeconds = (waiting: number) => Math.min(60, Math.max(5, Math.ceil(waiting / 1000)));
 
 const COUNTERS = ["sessions", "turns", "unpriced_turns", "active_minutes"] as const;
 /** Sums that stay NULL (unknown) until some event reports them: never a made-up 0. */
@@ -1118,6 +1133,24 @@ const FTS_IDS_AFTER = "fts_ids_after";
 /** Search rows one step maps, and steps a start or an alarm takes. Mutable for tests. */
 export const FTS_IDS = { perStep: 2000, steps: 10 };
 
+/**
+ * A promise with its resolve and reject, for a write other batches may wait
+ * on. A failure nobody waits for is not an unhandled rejection: the batch
+ * that settles it throws it itself.
+ */
+function settleable(): { promise: Promise<void>; resolve: () => void; reject: (error: unknown) => void } {
+  const handles: { resolve: () => void; reject: (error: unknown) => void } = { resolve: () => undefined, reject: () => undefined };
+  const promise = new Promise<void>((resolve, reject) => {
+    handles.resolve = resolve;
+    handles.reject = reject;
+  });
+  promise.catch(() => undefined);
+  return { promise, ...handles };
+}
+
+/** Text long enough to live in R2 rather than in its row. */
+const isLong = (event: TelemetryEvent): boolean => event.text !== undefined && textBytes(event.text) > INLINE_TEXT_BYTES;
+
 /** Where a long body lives: one prefix per organization, then month, then event. */
 export const contentObjectKey = (orgId: string, event: Pick<TelemetryEvent, "event_id" | "at">) =>
   `org/${orgId}/${event.at.slice(0, 7)}/${event.event_id}`;
@@ -1540,8 +1573,16 @@ const EVENT_TOKENS = `CASE WHEN ${TOKEN_FIELDS.map((field) => `json_extract(toke
   THEN NULL ELSE ${TOKEN_FIELDS.map((field) => `COALESCE(json_extract(tokens, '$.${field}'), 0)`).join(" + ")} END`;
 
 export class OrgTelemetry extends DurableObject<Env> {
-  /** Ingests run one at a time, so the duplicate check, R2 write and insert act as one step. */
+  /** Ingests insert one at a time, so the duplicate check and insert act as one step. */
   private queue: Promise<unknown> = Promise.resolve();
+  /** Events of ingests between arriving and leaving the queue. */
+  private waitingEvents = 0;
+  /**
+   * Long bodies being written to R2 before their batch reaches the queue, by
+   * object key. A content sweep leaves these alone, and a second batch with
+   * the same event waits for the first write instead of writing again.
+   */
+  private bodies = new Map<string, Promise<void>>();
   /** The unwrapped data key, with the stored wrapped key it came from, so a deleted or replaced key is never served. */
   private dataKey: { wrapped: string; key: CryptoKey } | null = null;
   private channelKey: CryptoKey | null = null;
@@ -1843,45 +1884,132 @@ export class OrgTelemetry extends DurableObject<Env> {
    * Store a batch. An event id already stored is a duplicate whatever its body
    * and changes nothing. Rollups move in the same transaction as the rows
    * they come from, so they always equal a recount of `events`.
+   *
+   * Long bodies go to R2 before the batch joins the queue, so one batch's R2
+   * writes never hold up another's insert (#1541). In the queue, a fresh long
+   * body that was not written first, or was sealed with a data key an erase
+   * has since replaced, is written there, as before. When more events wait
+   * than the queue can take in time, the batch is turned away untouched.
    */
-  async ingest(source: IngestSource, events: TelemetryEvent[]): Promise<IngestResult | OtherOrganization> {
-    return this.serial(async () => {
-      if (!this.claim(source.orgId)) return otherOrganization;
-      const from = { ...source, teamIds: [...new Set(source.teamIds)].toSorted() };
-      const seen = new Set<string>();
-      const fresh = events.filter((event) => {
-        if (seen.has(event.event_id)) return false;
-        seen.add(event.event_id);
-        return !this.stored(event.event_id);
-      });
-      const refs = new Map<string, string>();
-      const long = fresh.flatMap((event) =>
-        event.text !== undefined && textBytes(event.text) > INLINE_TEXT_BYTES ? [{ event, text: event.text }] : [],
-      );
-      if (long.length > 0) {
-        const dataKey = await this.contentKey(source.orgId);
-        for (let start = 0; start < long.length; start += R2_PUTS_AT_ONCE) {
-          await Promise.all(
-            long.slice(start, start + R2_PUTS_AT_ONCE).map(async ({ event, text }) => {
-              const key = contentObjectKey(source.orgId, event);
-              await this.env.TELEMETRY_CONTENT.put(key, await sealBody(dataKey, key, text));
-              refs.set(event.event_id, key);
-            }),
-          );
+  async ingest(source: IngestSource, events: TelemetryEvent[]): Promise<IngestResult | IngestBusy | OtherOrganization> {
+    if (!this.claim(source.orgId)) return otherOrganization;
+    if (this.waitingEvents > 0 && this.waitingEvents + events.length > INGEST_QUEUE.maxWaitingEvents) {
+      return { busy: true, retry_after_s: retryAfterSeconds(this.waitingEvents) };
+    }
+    this.waitingEvents += events.length;
+    const owned: string[] = [];
+    try {
+      const staged = await this.stageBodies(source.orgId, events, owned);
+      return await this.serial(async () => {
+        const from = { ...source, teamIds: [...new Set(source.teamIds)].toSorted() };
+        const seen = new Set<string>();
+        const fresh = events.filter((event) => {
+          if (seen.has(event.event_id)) return false;
+          seen.add(event.event_id);
+          return !this.stored(event.event_id);
+        });
+        const keyChanged = staged.sealedWith !== null && this.sealingKeyNow() !== staged.sealedWith;
+        const refs = new Map(keyChanged ? [] : staged.refs);
+        const unwritten = fresh.flatMap((event) =>
+          isLong(event) && !refs.has(event.event_id) ? [{ event, text: event.text as string }] : [],
+        );
+        if (unwritten.length > 0) {
+          const dataKey = await this.contentKey(source.orgId);
+          await this.putBodies(source.orgId, dataKey, unwritten, refs);
         }
-      }
-      let accepted = 0;
-      this.ctx.storage.transactionSync(() => {
-        for (const event of fresh) {
-          if (this.insert(from, event, refs.get(event.event_id) ?? null)) {
-            accepted += 1;
-            this.rollUp(from, event);
+        let accepted = 0;
+        this.ctx.storage.transactionSync(() => {
+          for (const event of fresh) {
+            if (this.insert(from, event, refs.get(event.event_id) ?? null)) {
+              accepted += 1;
+              this.rollUp(from, event);
+            }
           }
-        }
+        });
+        if (accepted > 0) await this.ensureRetention(Date.now());
+        return { accepted, duplicates: events.length - accepted };
       });
-      if (accepted > 0) await this.ensureRetention(Date.now());
-      return { accepted, duplicates: events.length - accepted };
+    } finally {
+      this.waitingEvents -= events.length;
+      for (const key of owned) this.bodies.delete(key);
+    }
+  }
+
+  /** The stored wrapped data key, as text, or null when there is none. */
+  private sealingKeyNow(): string | null {
+    const stored = this.ctx.storage.kv.get<WrappedKey>(DATA_KEY);
+    return stored === undefined ? null : JSON.stringify(stored);
+  }
+
+  /**
+   * Write the batch's long bodies not yet stored to R2, outside the queue.
+   * A body another batch is already writing is waited for, not written
+   * twice. `owned` collects the keys this batch registered in `bodies`, for
+   * the caller to release once its rows are in.
+   */
+  private async stageBodies(
+    orgId: string,
+    events: TelemetryEvent[],
+    owned: string[],
+  ): Promise<{ sealedWith: string | null; refs: Map<string, string> }> {
+    const refs = new Map<string, string>();
+    const seen = new Set<string>();
+    const long = events.filter((event) => {
+      if (seen.has(event.event_id)) return false;
+      seen.add(event.event_id);
+      return isLong(event) && !this.stored(event.event_id);
     });
+    if (long.length === 0) return { sealedWith: null, refs };
+    const dataKey = await this.contentKey(orgId);
+    const sealedWith = this.sealingKeyNow();
+    const waits: Promise<void>[] = [];
+    const mine: { event: TelemetryEvent; text: string; key: string; done: () => void; failed: (error: unknown) => void }[] = [];
+    for (const event of long) {
+      const key = contentObjectKey(orgId, event);
+      refs.set(event.event_id, key);
+      const writing = this.bodies.get(key);
+      if (writing) {
+        waits.push(writing);
+        continue;
+      }
+      const written = settleable();
+      this.bodies.set(key, written.promise);
+      owned.push(key);
+      mine.push({ event, text: event.text as string, key, done: written.resolve, failed: written.reject });
+    }
+    try {
+      for (let start = 0; start < mine.length; start += R2_PUTS_AT_ONCE) {
+        await Promise.all(
+          mine.slice(start, start + R2_PUTS_AT_ONCE).map(async (item) => {
+            await this.env.TELEMETRY_CONTENT.put(item.key, await sealBody(dataKey, item.key, item.text));
+            item.done();
+          }),
+        );
+      }
+    } catch (error) {
+      for (const item of mine) item.failed(error);
+      throw error;
+    }
+    await Promise.all(waits);
+    return { sealedWith, refs };
+  }
+
+  /** Write bodies to R2, a few at a time, and note each one's key in `refs`. */
+  private async putBodies(
+    orgId: string,
+    dataKey: CryptoKey,
+    long: { event: TelemetryEvent; text: string }[],
+    refs: Map<string, string>,
+  ): Promise<void> {
+    for (let start = 0; start < long.length; start += R2_PUTS_AT_ONCE) {
+      await Promise.all(
+        long.slice(start, start + R2_PUTS_AT_ONCE).map(async ({ event, text }) => {
+          const key = contentObjectKey(orgId, event);
+          await this.env.TELEMETRY_CONTENT.put(key, await sealBody(dataKey, key, text));
+          refs.set(event.event_id, key);
+        }),
+      );
+    }
   }
 
   private insert(source: IngestSource, event: TelemetryEvent, textRef: string | null): boolean {
@@ -5143,8 +5271,8 @@ export class OrgTelemetry extends DurableObject<Env> {
   /**
    * Delete up to a few list pages of the organization's R2 bodies that no live
    * event refers to, going on after the last key swept; the rest wait for the
-   * alarm. Run in `serial`: an ingest writes a body before its row. Returns
-   * the objects deleted.
+   * alarm. Run in `serial`. An ingest writes a body before its row, so a key
+   * still in `bodies` is left for a later sweep. Returns the objects deleted.
    */
   private async sweepContent(orgId: string, nowMs: number): Promise<number> {
     const kv = this.ctx.storage.kv;
@@ -5166,7 +5294,8 @@ export class OrgTelemetry extends DurableObject<Env> {
             .toArray()
             .map((row) => row.text_ref),
         );
-        const gone = keys.filter((key) => !live.has(key));
+        // A body still being written belongs to a batch whose row is not in yet.
+        const gone = keys.filter((key) => !live.has(key) && !this.bodies.has(key));
         if (gone.length > 0) await this.env.TELEMETRY_CONTENT.delete(gone);
         deleted += gone.length;
         const lastKey = keys.at(-1);

@@ -529,7 +529,7 @@ const MEMBERSHIP_RETRY_AFTER: std::time::Duration =
 /// answer, or the cloud's own trouble. A refused sign-in or someone else
 /// signed in is not.
 pub(crate) fn membership_retryable(error: &PassError) -> bool {
-    matches!(error, PassError::Unreachable | PassError::Server(_))
+    matches!(error, PassError::Unreachable | PassError::TimedOut | PassError::Server(_))
 }
 
 /// Asks `/v1/me` while the caller waits, never with the database lock or the

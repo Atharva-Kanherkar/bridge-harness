@@ -326,6 +326,31 @@ describe("POST /v1/telemetry:ingest", () => {
     expect(unregistered).toEqual({ status: 403, body: { error: "device_not_registered" } });
   });
 
+  it("answers 503 telemetry_busy with Retry-After, storing nothing, when the store has too much waiting (#1541)", async () => {
+    const org = await organization();
+    await manage(org.member, org.id);
+    await setLevel(org, 2);
+    expect((await ingest(org.member, [fresh("session.started")])).status).toBe(202);
+    await runInDurableObject(storeOf(org.id), (instance: OrgTelemetry) => {
+      Reflect.set(instance, "waitingEvents", 1_000_000);
+    });
+    try {
+      const response = await call("/v1/telemetry:ingest", {
+        method: "POST",
+        token: org.member.token,
+        device: org.member.device,
+        body: { schema: 1, events: [fresh("session.started", { session_id: "session_busy" })] },
+      });
+      expect([response.status, response.headers.get("retry-after"), await response.json()]).toEqual([503, "60", { error: "telemetry_busy" }]);
+      expect(await rows(org.id, "SELECT session_id FROM events WHERE session_id = 'session_busy'")).toEqual([]);
+    } finally {
+      await runInDurableObject(storeOf(org.id), (instance: OrgTelemetry) => {
+        Reflect.set(instance, "waitingEvents", 0);
+      });
+    }
+    expect((await ingest(org.member, [fresh("session.started", { session_id: "session_busy" })])).status).toBe(202);
+  });
+
   it("refuses a person no organization manages, and stores nothing", async () => {
     const org = await organization();
     await setLevel(org, 4);

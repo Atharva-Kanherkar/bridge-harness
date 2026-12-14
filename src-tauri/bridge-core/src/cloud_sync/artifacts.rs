@@ -730,7 +730,7 @@ mod tests {
 
     #[test]
     fn refusals_keep_their_protocol_codes() {
-        let refusal = |status, code: &str| Refusal { status, code: code.into() };
+        let refusal = |status, code: &str| Refusal::new(status, code);
         assert!(matches!(refused(&refusal(403, "takedown_active"), 0), ArtifactError::TakedownActive { .. }));
         assert!(matches!(refused(&refusal(403, "policy_collections_allowed"), 0), ArtifactError::PolicyRefused { reason } if reason == "policy_collections_allowed"));
         assert!(matches!(refused(&refusal(409, "version_conflict"), 7), ArtifactError::Stale { current_rev: 7 }));
