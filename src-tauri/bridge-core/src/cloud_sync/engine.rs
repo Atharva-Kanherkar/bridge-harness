@@ -396,6 +396,15 @@ impl Pass<'_> {
                 Err(error) => return Err(error.into()),
             }
         }
+        // Copies of pages shared with this person (A5b): unsent edits and
+        // pinned copies. Never an unpinned copy nobody edited.
+        self.same_person()?;
+        let core = self.core;
+        match super::mirror::sync_due(core, self, Utc::now()) {
+            Ok(moved) => self.changed |= moved,
+            Err(CallError::NotFound | CallError::Rejected(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
         if let Some(line) = super::notes::error_line(&errors) {
             let db = self.core.try_db()?;
             store::mark_error(&db, &self.person.id, name, &line)?;
@@ -419,7 +428,7 @@ pub(crate) fn notes_pass(core: &BridgeCore, config: Option<&Config>, auth: &dyn 
     }
     let notes = core.notes.clone();
     let targets = super::notes::bound_targets(&notes)?;
-    if targets.is_empty() {
+    if targets.is_empty() && !super::mirror::has_work(&notes, Utc::now())? {
         return Ok(false);
     }
     let mut pass = Pass::open(core, config, auth, person, on, Vec::new(), Utc::now())?;
@@ -431,6 +440,12 @@ pub(crate) fn notes_pass(core: &BridgeCore, config: Option<&Config>, auth: &dyn 
             Err(CallError::NotFound | CallError::Rejected(_)) => {}
             Err(error) => return Err(error.into()),
         }
+    }
+    pass.same_person()?;
+    match super::mirror::sync_due(core, &mut pass, Utc::now()) {
+        Ok(changed) => moved |= changed,
+        Err(CallError::NotFound | CallError::Rejected(_)) => {}
+        Err(error) => return Err(error.into()),
     }
     Ok(moved)
 }

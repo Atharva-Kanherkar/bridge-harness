@@ -26,6 +26,7 @@ pub(crate) mod notes;
 pub(crate) mod orgs;
 pub(crate) mod policy;
 pub(crate) mod settings;
+pub(crate) mod mirror;
 pub(crate) mod shared;
 mod status;
 pub(crate) mod store;

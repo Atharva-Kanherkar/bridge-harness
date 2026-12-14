@@ -31,9 +31,9 @@ import { viewInputOf } from "./notes/database/formatValue";
 import { useViewOverride } from "./notes/database/useViewOverride";
 import { ViewToolbar } from "./notes/database/ViewToolbar";
 import { chatName } from "./sidebarChats";
-import { isAccessRemoved, SharedBadge, SharedPagesContext, SharedReader, SharedSection } from "./notes/SharedPages";
+import { isAccessRemoved, isCopyWiped, SHARED_SYNC_MS, SharedBadge, SharedCopyBar, SharedCopyLocked, SharedPagesContext, SharedReader, SharedSection } from "./notes/SharedPages";
 import { parseArtifactLink } from "../artifactLinks";
-import type { Artifact } from "../types";
+import type { Artifact, SharedPage } from "../types";
 import { NotePageView } from "./notes/NotePageView";
 import { NoteListSkeleton, NotePageSkeleton, NoteTabsSkeleton, readListOpen, writeListOpen } from "./notes/NotesSkeleton";
 import type { StartChoice } from "./notes/NotePickers";
@@ -41,6 +41,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 
 export const JOB_POLL_MS = 1500;
+
+const wipedMessage = (title: string) => `Your access to ${title.trim() ? `"${title.trim()}"` : "a shared page"} ended, so its copy on this Mac was removed.`;
 
 /** The empty-state sentence for a seeded tab. */
 const EMPTY: Partial<Record<SeededKind, string>> = {
@@ -123,6 +125,14 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
   const [sharedRefreshTick, setSharedRefreshTick] = useState(0);
   const readingNonce = useRef(0);
   const navigation = useRef(0);
+  // The open page when it is a copy of a page shared with me (A5b). The ref
+  // moves with the click, like `selected`.
+  const [copy, setCopyState] = useState<{ shared: SharedPage; ownerKind?: Artifact["ownerKind"]; title: string } | null>(null);
+  const copyRef = useRef(copy);
+  const setCopy = useCallback((next: typeof copy) => { copyRef.current = next; setCopyState(next); }, []);
+  const [copyBusy, setCopyBusy] = useState<"copy" | "remove" | null>(null);
+  const [pinning, setPinning] = useState(false);
+  const [copyNotice, setCopyNotice] = useState<string | null>(null);
   const [page, setPage] = useState<NotePage | null>(null);
   // Why the selected page did not open. Shown in its place, so a failed read
   // never leaves the pane waiting on nothing.
@@ -169,6 +179,7 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
     setReading(null);
     setOpenFailure(null);
     if (!id) setPage(null);
+    if (copyRef.current && copyRef.current.shared.pageId !== id) { copyRef.current = null; setCopyState(null); setCopyNotice(null); }
   }, []);
   // List reads overlap too (a search typed while a refresh is out); only the
   // newest one may replace what is shown.
@@ -338,18 +349,127 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
       select(null);
       setReading({ artifactId, publicLink: link?.kind === "public", webUrl, nonce: ++readingNonce.current });
     };
+    // An editor's copy on this Mac: synced now, then opened as a page.
+    const edit = async (artifactId: string, ownerKind: Artifact["ownerKind"] | undefined, title: string) => {
+      const shared = await bridgeApi.syncSharedPage(artifactId);
+      if (nav !== navigation.current) return true;
+      if (!shared.mirrored) { void open(shared.pageId); return true; }
+      setCopyNotice(null);
+      setCopy({ shared, ownerKind, title });
+      void open(shared.pageId);
+      return true;
+    };
     try {
       const opened = await bridgeApi.openArtifactLink(url);
       if (nav !== navigation.current) return;
-      if (opened.localPageId) void open(opened.localPageId);
-      else read(opened.artifact.id);
+      if (opened.localPageId) { void open(opened.localPageId); return; }
+      const role = opened.artifact.viewerRole;
+      if (link?.kind === "public" || (role !== "editor" && role !== "owner")) { read(opened.artifact.id); return; }
+      try {
+        await edit(opened.artifact.id, opened.artifact.ownerKind, opened.artifact.title);
+      } catch (error) {
+        if (nav !== navigation.current) return;
+        const detail = errorMessage(error);
+        if (isCopyWiped(detail)) onError(wipedMessage(opened.artifact.title));
+        // Signed out, or the role changed under me: the reader still shows it.
+        read(opened.artifact.id);
+      }
     } catch (error) {
       if (nav !== navigation.current) return;
       const detail = errorMessage(error);
-      if (link?.kind === "artifact" && isAccessRemoved(detail)) read(link.id);
-      else onError(friendlyError(detail, "Bridge couldn't open this shared page."));
+      if (link?.kind === "artifact" && isAccessRemoved(detail)) {
+        // A copy kept on this Mac opens locked; any other page, the reader.
+        const shared = await bridgeApi.syncSharedPage(link.id).catch((reason: unknown) => {
+          if (isCopyWiped(errorMessage(reason))) onError(wipedMessage(""));
+          return null;
+        });
+        if (nav !== navigation.current) return;
+        if (shared?.mirrored && shared.state === "revoked") { setCopy({ shared, title: "" }); void open(shared.pageId); }
+        else read(link.id);
+      } else onError(friendlyError(detail, "Bridge couldn't open this shared page."));
     }
-  }, [open, select, onError]);
+  }, [open, select, setCopy, onError]);
+
+  // The open copy keeps in step every 15 s while Bridge has focus. A copy
+  // whose access ended locks; an org's copy is gone, so the page closes.
+  const copyOpen = copy && page?.note.id === copy.shared.pageId && copy.shared.state !== "revoked" ? copy.shared.artifactId : null;
+  const syncCopy = useCallback(async () => {
+    const current = copyRef.current;
+    if (!current) return;
+    try {
+      const shared = await bridgeApi.syncSharedPage(current.shared.artifactId);
+      if (copyRef.current?.shared.artifactId !== current.shared.artifactId) return;
+      setCopy({ ...current, shared });
+    } catch (error) {
+      if (copyRef.current?.shared.artifactId !== current.shared.artifactId) return;
+      // A background pass may have removed the copy first; then it is gone.
+      const detail = errorMessage(error);
+      if (isCopyWiped(detail) || isAccessRemoved(detail)) {
+        select(null);
+        void refreshList();
+        onError(wipedMessage(current.title));
+      }
+    }
+  }, [select, setCopy, refreshList, onError]);
+  useEffect(() => {
+    if (!copyOpen) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible" && document.hasFocus()) void syncCopy();
+    }, SHARED_SYNC_MS);
+    return () => clearInterval(timer);
+  }, [copyOpen, syncCopy]);
+  // The owner ending my access reaches here as an event: act on it now.
+  useEffect(() => {
+    if (!copyOpen) return;
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    void bridgeApi.onArtifactsChanged(payload => {
+      if (payload.artifactId === copyOpen && payload.reason === "access_revoked") void syncCopy();
+    }).then(stop => { if (alive) unlisten = stop; else stop(); });
+    return () => { alive = false; unlisten?.(); };
+  }, [copyOpen, syncCopy]);
+  const pinCopy = async (pinned: boolean) => {
+    const current = copyRef.current;
+    if (!current) return;
+    setPinning(true);
+    setCopyNotice(null);
+    try {
+      const shared = await bridgeApi.pinSharedPage(current.shared.pageId, pinned);
+      if (copyRef.current?.shared.pageId === current.shared.pageId) setCopy({ ...current, shared });
+    } catch (error) {
+      setCopyNotice(friendlyError(error, "Couldn't change Pin offline."));
+    } finally {
+      setPinning(false);
+    }
+  };
+  const keepCopy = async () => {
+    const current = copyRef.current;
+    if (!current) return;
+    setCopyBusy("copy");
+    try {
+      const made = await bridgeApi.copySharedPage(current.shared.pageId);
+      void refreshList();
+      void open(made.pageId);
+    } catch (error) {
+      fail(error, "Couldn't save a personal copy.");
+    } finally {
+      setCopyBusy(null);
+    }
+  };
+  const removeCopy = async () => {
+    const current = copyRef.current;
+    if (!current) return;
+    setCopyBusy("remove");
+    try {
+      await bridgeApi.removeSharedPage(current.shared.pageId);
+      select(null);
+      void refreshList();
+    } catch (error) {
+      fail(error, "Couldn't remove the shared page.");
+    } finally {
+      setCopyBusy(null);
+    }
+  };
   const openArtifact = useCallback((artifact: Artifact) => void openArtifactUrl(artifact.links.appUrl), [openArtifactUrl]);
   useEffect(() => {
     if (!artifactOpenRequest) return;
@@ -612,7 +732,7 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
           {query ? "No notes match." : (kind && EMPTY[kind]) ?? "Nothing matches this view."}
         </li>}
       </ul>
-      <SharedSection activeArtifactId={reading?.artifactId ?? null} onOpen={openArtifact} onMine={setSharedPageIds} onRefreshed={() => setSharedRefreshTick(value => value + 1)} />
+      <SharedSection activeArtifactId={reading?.artifactId ?? copy?.shared.artifactId ?? null} onOpen={openArtifact} onMine={setSharedPageIds} onRefreshed={() => setSharedRefreshTick(value => value + 1)} />
       <NotesFooter root={list?.root} onNewPage={() => void createPage()} onNewDatabase={() => void createDatabase()} onResetTabs={system ? () => void resetTabs() : undefined} onError={fail} />
     </aside>
 
@@ -630,8 +750,14 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
           onBack={() => select(null)}
           onError={onError}
         />
+      </div> : page && copy?.shared.pageId === page.note.id && copy.shared.state === "revoked" ? <div className="flex h-full flex-col">
+        <PaneHeader crumb="Shared page" chatOpen={chatOpen} onShowList={listOpen ? undefined : toggleList} onBack={() => select(null)} />
+        <SharedCopyLocked page={page} ownerKind={copy.ownerKind} busy={copyBusy} onCopy={() => void keepCopy()} onRemove={() => void removeCopy()} onBack={() => select(null)} />
       </div> : page ? <NotePageView
         key={page.note.id}
+        sharedCopy={copy?.shared.pageId === page.note.id
+          ? <SharedCopyBar shared={copy.shared} ownerKind={copy.ownerKind} pinning={pinning} notice={copyNotice} onPin={pinned => void pinCopy(pinned)} />
+          : undefined}
         page={page}
         jobs={list?.jobs.filter(job => job.pageId === page.note.id) ?? []}
         adapters={adapters}

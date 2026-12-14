@@ -194,8 +194,9 @@ import { ShortcutsSheet } from "./components/ShortcutsSheet";
 import { cn } from "@/lib/utils";
 import { extractUsageSnapshot, type UsageProvider, type UsageSnapshot } from "./usage";
 import { describeError, errorMessage, friendlyError, unavailableHarnessText } from "./errors";
-import { isCodexVersionError, isOlderCodexVersion, latestCodexVersion, withCodexRefreshDeadline } from "./codexUpdate";
-import { CodexUpdateDialog, type CodexUpdatePhase } from "./components/CodexUpdateDialog";
+import { isCodexVersionError } from "./codexUpdate";
+import { useCodexUpdate } from "./useCodexUpdate";
+import { CodexUpdateDialog } from "./components/CodexUpdateDialog";
 import { mergeForestSnapshot } from "./forest";
 import { useShallowStableArray, useStableCallback } from "./useStableProps";
 import { createCoalescedRefresh, startSerialPoll } from "./polling";
@@ -415,60 +416,7 @@ function AppContent() {
   useEffect(() => startPresenceTracking(presence => bridgeApi.recordPresence(presence), window, () => presenceChatRef.current), []);
 
   const codexVersion = health?.adapters.find(adapter => adapter.id === "codex")?.version ?? undefined;
-  const [latestCodex, setLatestCodex] = useState<string>();
-  const [codexUpdateNotice, setCodexUpdateNotice] = useState(false);
-  const [codexUpdatePrompt, setCodexUpdatePrompt] = useState(false);
-  const [codexUpdatePhase, setCodexUpdatePhase] = useState<CodexUpdatePhase>(null);
-  const [codexUpdateSuccess, setCodexUpdateSuccess] = useState(false);
-
-  useEffect(() => {
-    if (!codexVersion || !/\d+\.\d+\.\d+/.test(codexVersion)) return;
-    const controller = new AbortController();
-    void latestCodexVersion(controller.signal).then(latest => {
-      if (controller.signal.aborted) return;
-      setLatestCodex(latest);
-      setCodexUpdateNotice(Boolean(latest && isOlderCodexVersion(codexVersion, latest)));
-    });
-    return () => controller.abort();
-  }, [codexVersion]);
-
-  const startCodexUpdate = () => {
-    setError(undefined);
-    setCodexUpdateNotice(false);
-    setCodexUpdateSuccess(false);
-    setCodexUpdatePrompt(true);
-  };
-
-  const confirmCodexUpdate = async () => {
-    if (codexUpdatePhase) return;
-    setCodexUpdatePhase("installing");
-    try {
-      await bridgeApi.installCodexUpdate();
-    } catch (cause) {
-      const message = errorMessage(cause);
-      setError(message.startsWith("Codex update") ? message : `Codex update failed: ${message}`);
-      setCodexUpdatePrompt(false);
-      setCodexUpdatePhase(null);
-      return;
-    }
-    try {
-      setCodexUpdatePhase("refreshing");
-      const refreshed = await withCodexRefreshDeadline(bridgeApi.refreshModelCatalogs());
-      invalidateHealth();
-      const refreshedVersion = refreshed.adapters.find(adapter => adapter.id === "codex")?.version;
-      if (codexVersion && refreshedVersion === codexVersion) {
-        setError(`The Codex installer finished, but Bridge still uses ${codexVersion}. Restart Bridge or check the Codex runtime in Agent Fleet.`);
-      } else {
-        setCodexUpdateSuccess(true);
-      }
-    } catch (cause) {
-      console.warn("[codex-update] runtime refresh failed", cause);
-      setError("The Codex installer finished, but Bridge could not refresh its runtime. Restart Bridge to check the new version.");
-    } finally {
-      setCodexUpdatePrompt(false);
-      setCodexUpdatePhase(null);
-    }
-  };
+  const codexUpdate = useCodexUpdate({ installed: codexVersion, setError, invalidateHealth });
   const [forkDraft, setForkDraft] = useState<{ sessionId: string; entryId: string } | null>(null);
   const [forkBusy, setForkBusy] = useState(false);
   const [forkError, setForkError] = useState<string | null>(null);
@@ -1517,6 +1465,16 @@ function AppContent() {
   useEffect(() => {
     setInternalLinkRouter(routeInternalLink);
     return () => setInternalLinkRouter(undefined);
+  }, [routeInternalLink]);
+
+  // A `bridge://a/` link clicked inside a browser tab: the shell keeps the
+  // tab where it was and hands the link here, to open in Notes.
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    void bridgeApi.onBrowserArtifactLink(url => { if (parseArtifactLink(url)) routeInternalLink(url); })
+      .then(stop => { if (alive) unlisten = stop; else stop(); });
+    return () => { alive = false; unlisten?.(); };
   }, [routeInternalLink]);
 
   // Which web links are shared Bridge pages depends on this build's pages
@@ -4203,16 +4161,16 @@ function AppContent() {
   const chromeFullscreen = fullscreen || flushWindow;
   const startupError = error ?? (healthError ? errorMessage(healthError) : modelSetupError ? errorMessage(modelSetupError) : undefined);
   const codexUpdateOverlays = <>
-    {!error && codexUpdateSuccess && <TransientAlert title="Codex updated" message="Bridge refreshed the Codex runtime." variant="success" onDismiss={() => setCodexUpdateSuccess(false)} />}
-    {!error && !codexUpdateSuccess && codexUpdateNotice && latestCodex && codexVersion && <TransientAlert
+    {!error && codexUpdate.success && <TransientAlert title="Codex updated" message="Bridge refreshed the Codex runtime." variant="success" onDismiss={codexUpdate.dismissSuccess} />}
+    {!error && !codexUpdate.success && codexUpdate.notice && codexUpdate.latest && codexVersion && <TransientAlert
       title="Codex update available"
-      message={`Bridge uses ${codexVersion}. Latest stable release: ${latestCodex}.`}
+      message={`Bridge uses ${codexVersion}. Latest stable release: ${codexUpdate.latest}.`}
       variant="warning"
-      action={{ label: "Update Codex", onClick: startCodexUpdate }}
-      onDismiss={() => setCodexUpdateNotice(false)}
+      action={{ label: "Update Codex", onClick: codexUpdate.start }}
+      onDismiss={codexUpdate.dismissNotice}
     />}
-    <CodexUpdateDialog open={codexUpdatePrompt} phase={codexUpdatePhase}
-      onOpenChange={setCodexUpdatePrompt} onConfirm={() => void confirmCodexUpdate()} />
+    <CodexUpdateDialog open={codexUpdate.prompt} phase={codexUpdate.phase}
+      onOpenChange={codexUpdate.setPrompt} onConfirm={() => void codexUpdate.confirm()} />
   </>;
   // The loading and startup-error screens have no column to put it in, so it floats at the top,
   // out of the layout. The outer wrapper takes no clicks; the inner box takes them and is opaque,
@@ -4230,8 +4188,8 @@ function AppContent() {
     onComplete={finishAgentOnboarding}
     onError={setError}
     notice={<DaemonConnectionBanner className="mb-4" />}
-    onUpdateCodex={startCodexUpdate}
-  />{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: startCodexUpdate } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
+    onUpdateCodex={codexUpdate.start}
+  />{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: codexUpdate.start } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
   const chromeTitle = view === "workflows" ? "Workflows" : view === "archives" ? "Archived chats" : view === "saved-setups" ? "Agents" : view === "briefing-settings" ? "Daily briefing" : view === "agent-fleet" ? "Agent Fleet" : view === "mission-control" ? "Mission Control" : view === "work" ? "Work" : view === "projects" ? "Projects" : view === "memory" ? "Memory" : view === "notes" ? "Notes" : view === "trails" ? "Trails" : view === "marketplace" ? "Store" : view === "personal-app" ? (personalApps.find(entry => entry.app.id === personalAppId)?.app.name ?? "App") : view === "usage" ? "Usage" : view === "pulls" ? "Pulls" : view === "reviews" ? "Reviews" : view === "settings" ? "Settings" : paradigm === "grid" ? "Mission Control" : session ? chatName(session) : "New Chat";
   // A session view mounts SessionToolbar as its one chrome row instead of
   // AppTitleBar; every other view (including the pre-session Welcome screen)
@@ -4410,10 +4368,15 @@ function AppContent() {
       </> : sidebarNav}
       sidebarHidden={appView || sidebarCollapsed}
     />}
+    {/* Notices float on glass instead of pushing the screen down: in the
+        title row's empty middle, or under a view's own toolbar. */}
+    <div className={cn("pointer-events-none absolute inset-x-0 top-1.5 z-30 mx-auto flex w-full max-w-[min(36rem,calc(100%-18rem))] flex-col gap-1.5 *:pointer-events-auto", (isSessionChrome || OWN_TOOLBAR_VIEWS.has(view)) && "top-13 max-w-[min(36rem,calc(100%-2rem))]")}>
+      {!adaptersReady && !settingsView && <Alert variant="warning" glass size="sm"><AlertTitle>No model adapters available</AlertTitle><AlertDescription>Bridge remains accessible, but chats and orchestrators are disabled until Codex, Claude, or OpenCode is installed and signed in.</AlertDescription></Alert>}
+      {!settingsView && <HealthWarnings warnings={health.warnings ?? []} />}
+      {/* Last: its always-mounted status region must not add a gap above the rest. */}
+      <DaemonConnectionBanner glass />
+    </div>
     <AppChromeContext.Provider value={appChrome}><main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
-      {!adaptersReady && !settingsView && <Alert variant="warning" className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl"><AlertTitle>No model adapters available</AlertTitle><AlertDescription>Bridge remains accessible, but chats and orchestrators are disabled until Codex, Claude, or OpenCode is installed and signed in.</AlertDescription></Alert>}
-      <DaemonConnectionBanner className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl" />
-      {!settingsView && <HealthWarnings warnings={health.warnings ?? []} className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl" />}
       {view === "work" ? <Suspense fallback={<PanelLoading label="Loading work"/>}><WorkView
         board={workBoard}
         error={workError}
@@ -5057,7 +5020,7 @@ function AppContent() {
         title={described.title}
         message={described.message}
         variant={described.tone === "wait" ? "warning" : "error"}
-        action={isCodexVersionError(error) || error.startsWith("Codex update failed:") ? { label: "Update Codex", onClick: startCodexUpdate } : undefined}
+        action={isCodexVersionError(error) || error.startsWith("Codex update failed:") ? { label: "Update Codex", onClick: codexUpdate.start } : undefined}
         onDismiss={() => setError(undefined)}
       />;
     })()}

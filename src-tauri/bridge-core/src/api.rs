@@ -12434,6 +12434,22 @@ pub fn read_artifact_image(core: &Arc<BridgeCore>, params: &wire::ReadArtifactIm
     crate::cloud_sync::shared::read_image(core, params)
 }
 
+pub fn sync_shared_page(core: &Arc<BridgeCore>, params: &wire::SyncSharedPageParams) -> crate::artifacts::Result<wire::SharedPage> {
+    crate::cloud_sync::mirror::sync(core, params)
+}
+
+pub fn pin_shared_page(core: &Arc<BridgeCore>, params: &wire::PinSharedPageParams) -> crate::artifacts::Result<wire::SharedPage> {
+    crate::cloud_sync::mirror::pin(core, params)
+}
+
+pub fn remove_shared_page(core: &Arc<BridgeCore>, params: &wire::RemoveSharedPageParams) -> crate::artifacts::Result<wire::RemoveSharedPageResult> {
+    crate::cloud_sync::mirror::remove(core, params)
+}
+
+pub fn copy_shared_page(core: &Arc<BridgeCore>, params: &wire::CopySharedPageParams) -> crate::artifacts::Result<wire::CopySharedPageResult> {
+    crate::cloud_sync::mirror::copy(core, params)
+}
+
 pub fn delete_note(core: &Arc<BridgeCore>, params: &wire::DeleteNoteParams) -> Result<wire::UnitResult, BridgeError> {
     core.notes.delete(&params.id, crate::notes::service::PERSON)?;
     Ok(wire::UnitResult(()))

@@ -2197,6 +2197,30 @@ async fn read_artifact_image(artifact_id: String, sha256: String, core: State<'_
 }
 
 #[tauri::command]
+async fn sync_shared_page(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SharedPage, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::sync_shared_page(&core, &bridge_protocol::messages::SyncSharedPageParams { artifact_id })).await
+}
+
+#[tauri::command]
+async fn pin_shared_page(page_id: String, pinned: bool, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SharedPage, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::pin_shared_page(&core, &bridge_protocol::messages::PinSharedPageParams { page_id, pinned })).await
+}
+
+#[tauri::command]
+async fn remove_shared_page(page_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::RemoveSharedPageResult, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::remove_shared_page(&core, &bridge_protocol::messages::RemoveSharedPageParams { page_id })).await
+}
+
+#[tauri::command]
+async fn copy_shared_page(page_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CopySharedPageResult, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::copy_shared_page(&core, &bridge_protocol::messages::CopySharedPageParams { page_id })).await
+}
+
+#[tauri::command]
 async fn delete_note(id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::UnitResult, BridgeError> {
     let core = core.inner().clone();
     blocking("delete note", move || api::delete_note(&core, &bridge_protocol::messages::DeleteNoteParams { id })).await
@@ -5300,6 +5324,10 @@ pub fn run() -> i32 {
             duplicate_artifact,
             read_artifact,
             read_artifact_image,
+            sync_shared_page,
+            pin_shared_page,
+            remove_shared_page,
+            copy_shared_page,
             create_database,
             update_schema,
             save_view,

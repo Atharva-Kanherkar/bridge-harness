@@ -137,7 +137,7 @@ pub(crate) enum Link {
 
 /// A pattern compiled once. Every pattern here is a literal, so `None` only
 /// guards against a typo slipping past the tests.
-fn regex(cell: &'static OnceLock<Option<Regex>>, pattern: &str) -> Option<&'static Regex> {
+pub(super) fn regex(cell: &'static OnceLock<Option<Regex>>, pattern: &str) -> Option<&'static Regex> {
     cell.get_or_init(|| Regex::new(pattern).ok()).as_ref()
 }
 
@@ -165,7 +165,7 @@ pub(crate) fn parse_link(url: &str, pages_origin: Option<&str>) -> Option<Link> 
     }
 }
 
-fn artifact_id(id: &str) -> Result<&str> {
+pub(super) fn artifact_id(id: &str) -> Result<&str> {
     static ID: OnceLock<Option<Regex>> = OnceLock::new();
     if regex(&ID, wire::ARTIFACT_ID_PATTERN).is_some_and(|pattern| pattern.is_match(id)) {
         Ok(id)
@@ -195,7 +195,7 @@ pub(crate) struct Reach<'a> {
     pub pages: Option<String>,
 }
 
-fn reach<'a>(core: &'a Arc<BridgeCore>, config: &'a Config, auth: &'a dyn Auth) -> Reach<'a> {
+pub(super) fn reach<'a>(core: &'a Arc<BridgeCore>, config: &'a Config, auth: &'a dyn Auth) -> Reach<'a> {
     Reach { core, config, auth, pages: config.pages_origin() }
 }
 
@@ -222,7 +222,7 @@ fn active_session<'a>(at: &Reach<'a>) -> Result<Cloud<'a>> {
     }
 }
 
-fn still_signed_in(cloud: &Cloud<'_>) -> Result<()> {
+pub(super) fn still_signed_in(cloud: &Cloud<'_>) -> Result<()> {
     cloud.session.same_person().map_err(|error| match error {
         super::engine::PassError::PersonChanged => call_error(CallError::PersonChanged),
         other => invalid(other.message()),
@@ -232,7 +232,7 @@ fn still_signed_in(cloud: &Cloud<'_>) -> Result<()> {
 /// The page the artifact is published from, when it lives in one of this
 /// install's own spaces (personal, team or organization): it opens there,
 /// never as a second copy.
-fn canonical_page(notes: &NotesService, page_id: &str) -> Result<Option<String>> {
+pub(super) fn canonical_page(notes: &NotesService, page_id: &str) -> Result<Option<String>> {
     Ok(notes.with_db(|db| {
         Ok(db
             .query_row(
@@ -344,6 +344,11 @@ pub(crate) fn list_with(at: &Reach<'_>, params: &wire::ListArtifactsParams) -> R
             state.pages.insert(artifact.id.clone(), artifact.page_id.clone());
         }
     });
+    // The whole list in one answer: a copy it leaves out may have lost access.
+    if params.filter == wire::ArtifactListFilter::SharedWithMe && params.cursor.is_none() && next_cursor.is_none() {
+        let listed: Vec<&str> = artifacts.iter().map(|artifact| artifact.id.as_str()).collect();
+        super::mirror::check_unlisted(at.core, &mut cloud, &listed);
+    }
     Ok(wire::ArtifactList { artifacts, next_cursor })
 }
 
