@@ -37,8 +37,8 @@ export function writeDismissedWarnings(ids: Set<string>): void {
  * shared symptom is file-access prompts that keep coming back. The backend
  * owns detection and the guidance text; this renders nothing when clean or
  * when every warning it reports has already been dismissed. Each warning is one
- * line until opened: the guidance is long and permanent, and it sat above the
- * composer on every empty chat. */
+ * line until opened, on glass, because it floats over whatever screen is open
+ * rather than pushing it down. */
 export function HealthWarnings({ warnings, className }: { warnings: HealthWarning[]; className?: string }) {
   const [dismissed, setDismissed] = useState(readDismissedWarnings);
   const [open, setOpen] = useState<string | null>(null);
@@ -53,7 +53,7 @@ export function HealthWarnings({ warnings, className }: { warnings: HealthWarnin
   return <>{visible.map(warning => {
     const expanded = open === warning.id;
     const detailId = `health-warning-${warning.id}`;
-    return <Alert key={warning.id} variant="warning" className={className}>
+    return <Alert key={warning.id} variant="warning" glass size="sm" className={className}>
       <TriangleAlert size={16} aria-hidden="true" />
       <AlertTitle><span className="block truncate">{warning.title}</span></AlertTitle>
       {expanded && <AlertDescription id={detailId}>
