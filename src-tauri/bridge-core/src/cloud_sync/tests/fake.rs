@@ -468,6 +468,45 @@ fn shared_route(state: &mut State, call: &Call, person: &str, device: Option<&(S
                     _ => (404, json!({ "error": "not_found" })),
                 }
             }
+            // Publishing (A2): store a version bundle, then move the link the
+            // way the cloud does, a person's publish at once and an automatic
+            // one only forward and only while it shares the latest version.
+            ("PUT", _) if path.starts_with("/v1/artifacts/") && path.contains("/versions/") => {
+                let mut parts = path.trim_start_matches("/v1/artifacts/").split('/');
+                let (id, hash) = (parts.next().unwrap_or_default().to_owned(), parts.nth(1).unwrap_or_default().to_owned());
+                if !state.readers.contains(&(person.clone(), id)) {
+                    return Some((404, json!({ "error": "not_found" })));
+                }
+                state.bundles.insert(hash.clone(), call.body.to_string().into_bytes());
+                let version = json!({
+                    "hash": hash, "room_seq": 0, "size_bytes": 1, "og_image_hash": null, "name": null, "author_person_id": person,
+                    "actor": "person", "created_at": "2026-12-14T00:00:00.000Z", "is_current": false, "is_pinned": false,
+                });
+                (200, json!({ "created": true, "version": version }))
+            }
+            ("POST", _) if path.starts_with("/v1/artifacts/") && path.ends_with("/current") => {
+                let id = path.trim_start_matches("/v1/artifacts/").trim_end_matches("/current").to_owned();
+                if !state.readers.contains(&(person.clone(), id.clone())) {
+                    return Some((404, json!({ "error": "not_found" })));
+                }
+                let Some(artifact) = state.artifacts.get_mut(&id) else { return Some((404, json!({ "error": "not_found" }))) };
+                let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                let status = if call.body["mode"] == "auto" {
+                    let base = call.body["base_room_seq"].as_u64().unwrap_or_default();
+                    let moves = artifact["share_latest"] == true && artifact["pinned_version"].is_null() && base > artifact["current_version_room_seq"].as_u64().unwrap_or_default();
+                    if moves {
+                        artifact["current_version_room_seq"] = json!(base);
+                    }
+                    if moves { "published" } else { "skipped_stale" }
+                } else {
+                    "published"
+                };
+                if status == "published" {
+                    artifact["current_version"] = call.body["hash"].clone();
+                    artifact["last_published_at"] = json!(now);
+                }
+                (200, json!({ "status": status, "artifact": artifact.clone() }))
+            }
             ("POST", _) if path.starts_with("/v1/pages/") && path.ends_with("/updates:push") => {
                 let page = path.trim_start_matches("/v1/pages/").trim_end_matches("/updates:push").to_owned();
                 if !edits(state, &person, &page) || state.rooms.get(&page).is_some_and(|(owner, _)| call.body["owner_id"] != json!(owner)) {

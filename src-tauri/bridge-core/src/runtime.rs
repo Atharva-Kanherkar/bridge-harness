@@ -1082,9 +1082,14 @@ impl BridgeCore {
         // Whoever was signed in when Bridge last ran is still the author of
         // what this install writes.
         notes.set_person(crate::bridge_account::stored_user(&connection).ok().flatten().map(|user| user.id));
+        let sync = crate::cloud_sync::SyncRuntime::default();
         {
             let events = events.clone();
+            // A published page that shares its latest version moves its link
+            // once its edits stop (`cloud_sync::share_latest`).
+            let share_latest = sync.share_latest().clone();
             notes.set_listener(Arc::new(move |change: &bridge_protocol::messages::NotePageChanged| {
+                share_latest.touch(&change.page_id);
                 events.publish(crate::events::CoreEvent::NotesPageChanged(change.clone()));
             }));
         }
@@ -1141,7 +1146,7 @@ impl BridgeCore {
             connector_poller: crate::connector_runs_live::ConnectorPoller::default(),
             attention_presence: crate::attention_presence::PresenceRegistry::default(),
             account: Default::default(),
-            sync: Default::default(),
+            sync,
             team_telemetry: Default::default(),
             companion: Default::default(),
             session_context: Mutex::new(Default::default()),
