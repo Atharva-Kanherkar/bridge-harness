@@ -125,4 +125,28 @@ describe("the org digest's deliveries", () => {
     expect((await deliveries(org.id)).map((row) => row.status)).toEqual(["dropped"]);
     expect(sent).toHaveLength(0);
   });
+
+  it("clear a channel's last failure only by a delivery on that channel", async () => {
+    const { org } = await world();
+    await channels(org, [{ kind: "slack", url: SLACK }, { kind: "webhook", url: HOOK }]);
+    await orgReport(org, "First");
+    outbound((url) => (url === HOOK ? 500 : 200));
+    expect(await storeOf(org.id).runInsightDeliveries(org.id, Date.now())).toEqual({ sent: 1, failed: 1 });
+    const failing = await storeOf(org.id).insightSettings(org.id);
+    expect(failing).toMatchObject({ last_failure: { kind: "webhook" } });
+    // A later Slack delivery goes out while the webhook still waits to retry.
+    await orgReport(org, "Second");
+    await runInDurableObject(storeOf(org.id), (_instance: OrgTelemetry, state) => {
+      state.storage.sql.exec("UPDATE insight_deliveries SET next_at = next_at + 86400000 WHERE kind = 'webhook'");
+    });
+    // The store's own alarm may send it first; either way it goes out.
+    await storeOf(org.id).runInsightDeliveries(org.id, Date.now());
+    expect((await deliveries(org.id)).map((row) => [row.kind, row.status])).toEqual([
+      ["slack", "delivered"],
+      ["slack", "delivered"],
+      ["webhook", "pending"],
+      ["webhook", "pending"],
+    ]);
+    expect(await storeOf(org.id).insightSettings(org.id)).toMatchObject({ last_failure: { kind: "webhook" } });
+  });
 });

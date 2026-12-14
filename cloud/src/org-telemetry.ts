@@ -4567,14 +4567,18 @@ export class OrgTelemetry extends DurableObject<Env> {
       const at = iso(nowMs);
       if (error === null) {
         sent += 1;
-        sql.exec(
+        const kept = sql.exec(
           "UPDATE insight_deliveries SET status = 'delivered', delivered_at = ?, last_error = NULL WHERE delivery_id = ? AND attempts = ? AND status = 'pending'",
           at,
           delivery.delivery_id,
           delivery.attempts,
-        );
+        ).rowsWritten;
+        // Only this channel's own failure is cleared, and only by a delivery
+        // still its to settle (not one whose channel was removed meanwhile).
         const settings = this.insightSettingsNow();
-        if (settings.last_failure !== null) this.ctx.storage.kv.put(INSIGHT_SETTINGS_KEY, { ...settings, last_failure: null });
+        if (kept > 0 && settings.last_failure?.channel_id === delivery.channel_id) {
+          this.ctx.storage.kv.put(INSIGHT_SETTINGS_KEY, { ...settings, last_failure: null } satisfies InsightSettings);
+        }
       } else {
         failed += 1;
         const held = sql.exec(
