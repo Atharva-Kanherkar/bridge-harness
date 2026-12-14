@@ -284,9 +284,13 @@ private page must never carry.
   Analytics Engine never sees it. Zone GraphQL Analytics or Logpush counts
   cached public views; Analytics Engine counts private and uncached requests.
 - **Edit cadence.** Edits push at most every 2 s per page (A1). Live editing
-  sends 100 to 150 ms debounced deltas (A7). `share_latest` publishes 30 s after
-  the author stops typing (45 s for a peer), at most once a minute per page,
-  guarded by a monotonic `base_room_seq` compare-and-set.
+  sends 100 to 150 ms debounced deltas (A7). A new link shares the latest
+  version (`share_latest = 1`): the Mac that made the newest edit publishes the
+  page 30 s after edits stop, at most once a minute per page, guarded by a
+  monotonic `base_room_seq` compare-and-set (`cloud_sync/share_latest.rs`).
+  Pinning a version or turning share latest off freezes the link. A Mac that
+  only received the edit does not publish it; the 45 s peer fallback is not
+  built yet.
 
 #### Platform risks found in research (December 2026)
 

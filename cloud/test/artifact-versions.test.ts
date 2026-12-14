@@ -177,7 +177,9 @@ describe("versions", () => {
     const v5 = await putRaw(alice, artifact.id, bundle("five"), 5);
     const v3 = await putRaw(alice, artifact.id, bundle("three"), 3);
     const v9 = await putRaw(alice, artifact.id, bundle("nine"), 9);
-    // Off by default: an auto publish changes nothing.
+    // On for a new link; turned off, an auto publish changes nothing.
+    expect(artifact.share_latest).toBe(true);
+    await callJson(`/v1/artifacts/${artifact.id}`, { method: "PATCH", token: alice.token, device: alice.device, body: { share_latest: false } });
     expect((await setCurrent(alice, artifact.id, { hash: v5.hash, mode: "auto", base_room_seq: 5 })).body.status).toBe("skipped_stale");
     await callJson(`/v1/artifacts/${artifact.id}`, { method: "PATCH", token: alice.token, device: alice.device, body: { share_latest: true } });
     expect((await setCurrent(alice, artifact.id, { hash: v5.hash, mode: "auto", base_room_seq: 5 })).body.status).toBe("published");

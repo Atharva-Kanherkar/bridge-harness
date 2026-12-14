@@ -443,11 +443,13 @@ export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
   const at = iso(ctx.now);
   const created = { id, org_id: page.org_id };
   // The unique live-per-page index settles a race: the loser's insert is skipped.
+  // A new link shares the latest version: an edit reaches it without another
+  // Publish. Pinning a version, or turning it off, freezes the link.
   const results = await db.batch([
     db
       .prepare(
-        `INSERT INTO artifacts (id, page_id, owner_id, org_id, created_by, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6) ON CONFLICT DO NOTHING`,
+        `INSERT INTO artifacts (id, page_id, owner_id, org_id, created_by, created_at, updated_at, share_latest)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1) ON CONFLICT DO NOTHING`,
       )
       .bind(id, pageId, page.owner_id, page.org_id, ctx.caller.personId, at),
     db
