@@ -3,8 +3,10 @@
 // post (C6), the digest channels and deliveries (C9, C10), and what an erase or
 // a person's deletion leaves (C11).
 
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
+import type { OrgTelemetry } from "../src/org-telemetry";
 import { call, callJson } from "./helpers";
 import { as, context, insightWorld, list, patchPolicy, post, report, SLACK, storeOf, today, type InsightView } from "./insight-world";
 import { join, type Person } from "./org-fixture";
@@ -270,5 +272,21 @@ describe("erase and person deletion (C11)", () => {
     const left = (await list(org, org.owner)).body.insights;
     expect(left.map((item) => item.scope)).toEqual(["org"]);
     expect(Object.values(left[0]?.names ?? {}).map((row) => row.person_id)).not.toContain(ada.sub);
+  });
+
+  it("a person's deletion takes their name off reports they generated and drops contexts they fetched", async () => {
+    const { org } = await world();
+    const theirs = await context(org, org.admin, "org");
+    expect((await post(org, org.admin, theirs.body.context_id)).status).toBe(201);
+    const pending = await context(org, org.admin, `team:${org.teamA}`);
+    const deleted = await call(`/v1/organizations/${org.id}/telemetry/people/${encodeURIComponent(org.admin.sub)}`, { method: "DELETE", ...as(org.owner) });
+    expect(deleted.status).toBe(200);
+    const [kept] = (await list(org, org.owner)).body.insights;
+    expect(kept?.created_by.person_id).toMatch(/^deleted_[0-9a-f]{16}$/);
+    expect(kept?.created_by.name).toBeNull();
+    const left = await runInDurableObject(storeOf(org.id), (_instance: OrgTelemetry, state) =>
+      state.storage.sql.exec("SELECT context_id FROM insight_contexts WHERE context_id = ?", pending.body.context_id).toArray(),
+    );
+    expect(left).toEqual([]);
   });
 });

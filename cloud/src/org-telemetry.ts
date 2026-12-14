@@ -4602,12 +4602,15 @@ export class OrgTelemetry extends DurableObject<Env> {
   /**
    * A person's full deletion (#1436), for insights: their own reports go, and
    * every label that stood for them stands for no one, in kept reports and in
-   * contexts not yet used. They leave every digest email channel.
+   * contexts not yet used. Contexts they fetched go; reports they generated
+   * stay, credited to `tombstone`. They leave every digest email channel.
+   * Returns the reports moved to the tombstone.
    */
-  private forgetInsightPerson(personId: string): void {
+  private forgetInsightPerson(personId: string, tombstone: string): number {
     const sql = this.ctx.storage.sql;
     sql.exec("DELETE FROM insights WHERE scope = ?", `person:${personId}`);
-    sql.exec("DELETE FROM insight_contexts WHERE scope = ?", `person:${personId}`);
+    sql.exec("DELETE FROM insight_contexts WHERE scope = ? OR created_by = ?", `person:${personId}`, personId);
+    const renamed = sql.exec("UPDATE insights SET created_by = ? WHERE created_by = ?", tombstone, personId).rowsWritten;
     for (const table of ["insights", "insight_contexts"] as const) {
       const key = table === "insights" ? "insight_id" : "context_id";
       for (const row of sql.exec<{ id: string; labels: string }>(`SELECT ${key} AS id, labels FROM ${table}`).toArray()) {
@@ -4617,7 +4620,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       }
     }
     const settings = this.insightSettingsNow();
-    if (!settings.channels.some((channel) => channel.kind === "email" && channel.people.includes(personId))) return;
+    if (!settings.channels.some((channel) => channel.kind === "email" && channel.people.includes(personId))) return renamed;
     const channels: StoredChannel[] = [];
     for (const channel of settings.channels) {
       if (channel.kind !== "email") channels.push(channel);
@@ -4632,6 +4635,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       "UPDATE insight_deliveries SET status = 'dropped' WHERE status = 'pending' AND channel_id NOT IN (SELECT value FROM json_each(?))",
       JSON.stringify([...kept]),
     );
+    return renamed;
   }
 
   // --------------------------------------------------- plan decisions (#1435)
@@ -4990,7 +4994,7 @@ export class OrgTelemetry extends DurableObject<Env> {
         );
       }
     }
-    this.forgetInsightPerson(personId);
+    renamed += this.forgetInsightPerson(personId, tombstone);
     const lastRun = kv.get<RunReport>(DECISIONS_LAST_RUN_KEY);
     if (lastRun && [...lastRun.proposed, ...lastRun.skipped].some((item) => item.person_id === personId)) {
       renamed += 1;
