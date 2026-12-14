@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonUsage, SessionRow } from "../api";
-import { personUsage } from "../test/boards";
+import { noLedgers, personUsage } from "../test/boards";
 import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, render } from "../test/harness";
 import { PersonUsageScreen, toolGroups } from "./PersonUsageScreen";
 
@@ -21,6 +21,7 @@ function bo(overrides: Partial<PersonUsage> = {}): PersonUsage {
       active_minutes: 95,
       unpriced_turns: 0,
       active_days: 3,
+      ledgers: noLedgers({ bridge_microusd: 7_500_000, all_microusd: 7_500_000 }),
     },
     trend: [
       { day: "2026-12-08", harness: "claude", sessions: 2, turns: 12, tokens: 6000, billed_microusd: null, api_equivalent_microusd: 6_000_000, active_minutes: 60 },
@@ -102,6 +103,7 @@ describe("person page", () => {
     expect(harness[0]).toBe("Claude2126,000None$6.0060");
     expect(harness[1]).toBe("Codex283,000$1.50None35");
     expect(section(host, "Models")).toContain("opus");
+    expect(section(host, "Cost ledgers")).toBe("Bridge ledger$7.50Agents run in BridgeAll agents ledger$7.50Nothing ran outside Bridge");
   });
 
   it("switches the daily trend between figures", async () => {
@@ -143,6 +145,13 @@ describe("person page", () => {
     const codex = section(host, "Codex plan pressure");
     expect(codex).toContain("Not measured. Codex sent no plan readings in this range.");
     expect(codex).not.toContain("0%");
+  });
+
+  it("labels a session not run in Bridge beside its harness (#1540)", async () => {
+    const fake = cloud().on("GET /v1/organizations/org_1/telemetry/sessions", { sessions: [{ ...session("s_1"), outside: true }, session("s_2")], next_cursor: null });
+    const host = await render(<PersonUsageScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} personId="p_bo" />);
+    const harness = [...host.querySelectorAll('[aria-label="Sessions"] tbody tr')].map((row) => row.querySelectorAll("td")[1]?.textContent);
+    expect(harness).toEqual(["Claude, Not run in Bridge", "Claude"]);
   });
 
   it("lists sessions that called a model, a page at a time", async () => {

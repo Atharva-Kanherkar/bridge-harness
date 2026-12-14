@@ -68,6 +68,14 @@ describe("sessions explorer", () => {
     expect(host.querySelector('tr[data-session="s_2"] a')?.getAttribute("href")).toBe("/org_1/sessions/s_2?person=p_bo");
   });
 
+  it("labels a session not run in Bridge, read from its transcript (#1540)", async () => {
+    const fake = cloud(() => page(3, [row("s_in"), row("s_out", { outside: true, repo: null })]));
+    const host = await render(<SessionsScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
+    const first = (id: string) => host.querySelector(`tr[data-session="${id}"] td`)?.textContent;
+    expect(first("s_in")).toBe("2026-12-10 09:30 UTCClaude, acme/api");
+    expect(first("s_out")).toBe("2026-12-10 09:30 UTCClaude, no repository, Not run in Bridge");
+  });
+
   it("sends every filter and the sort to the server, and pages with its cursor", async () => {
     const fake = cloud((sent) => (params(sent).cursor ? page(3, [row("s_3")]) : page(3, [row("s_1")], "cursor_2")));
     const host = await render(<SessionsScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);

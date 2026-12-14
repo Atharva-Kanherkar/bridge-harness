@@ -1,4 +1,4 @@
-import type { Board, BoardMetric, PeopleList, PeopleRow, PersonUsage, UsageTotals } from "../api";
+import type { Board, BoardMetric, CostLedgers, PeopleList, PeopleRow, PersonUsage, UsageTotals } from "../api";
 
 export const zeroTotals = (overrides: Partial<UsageTotals> = {}): UsageTotals => ({
   sessions: 0,
@@ -7,6 +7,15 @@ export const zeroTotals = (overrides: Partial<UsageTotals> = {}): UsageTotals =>
   cost: { reported_microusd: null, estimated_microusd: null },
   unpriced_turns: 0,
   active_minutes: 0,
+  ...overrides,
+});
+
+/** Cost ledgers with nothing priced, run in Bridge or not. */
+export const noLedgers = (overrides: Partial<CostLedgers> = {}): CostLedgers => ({
+  bridge_microusd: null,
+  all_microusd: null,
+  outside_microusd: null,
+  outside_turns: 0,
   ...overrides,
 });
 
@@ -27,7 +36,7 @@ export function emptyBoard(level: Board["level"] = 1, overrides: Partial<Board> 
     totals: zeroTotals(),
     by_harness: [],
     people_reporting: 0,
-    kpis: { sessions: 0, tokens: null, billed_microusd: 0, api_equivalent_microusd: null, active_people: 0, unpriced_turns: 0 },
+    kpis: { sessions: 0, tokens: null, billed_microusd: 0, api_equivalent_microusd: null, active_people: 0, unpriced_turns: 0, ledgers: noLedgers() },
     trend: [],
     heatmap: { tz: "UTC", cells: [] },
     pressure: { people: [], not_measured: [] },
@@ -63,6 +72,7 @@ export function fullBoard(overrides: Partial<Board> = {}): Board {
       api_equivalent_microusd: 2_500_000,
       active_people: 2,
       unpriced_turns: 2,
+      ledgers: noLedgers({ bridge_microusd: 4_000_000, all_microusd: 4_600_000, outside_microusd: 600_000, outside_turns: 3 }),
     },
     trend: [
       { day: "2026-12-09", harness: "claude", sessions: 2, tokens: 10_000, billed_microusd: 0, api_equivalent_microusd: 2_500_000 },
@@ -143,6 +153,7 @@ export function personUsage(overrides: Partial<PersonUsage> = {}): PersonUsage {
       active_minutes: 0,
       unpriced_turns: 0,
       active_days: 0,
+      ledgers: noLedgers(),
     },
     trend: [],
     models: [],

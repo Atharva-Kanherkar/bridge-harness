@@ -7,6 +7,7 @@ import type { HarnessPressure, PersonFigures, PersonUsage, PlanReading, SessionR
 import type { ScreenProps } from "../Console";
 import { sessionHref } from "../sessions";
 import { levelName } from "../telemetry";
+import { CostLedgerCards, OutsideMark } from "../ledgers";
 import { AppLink, Heading, Notice } from "../ui";
 import {
   compareNullable,
@@ -449,7 +450,10 @@ function Sessions({ api, orgId, personId, range }: { api: ScreenProps["api"]; or
               <td className={`${FIRST} tabular-nums`}>
                 <AppLink href={sessionHref(orgId, row.session_id, personId)}>{row.started_at.slice(0, 16).replace("T", " ")}</AppLink>
               </td>
-              <td className="py-1.5 pl-3 text-right">{harnessName(row.harness)}</td>
+              <td className="py-1.5 pl-3 text-right">
+                {harnessName(row.harness)}
+                <OutsideMark outside={row.outside} />
+              </td>
               <td className="py-1.5 pl-3 text-right">{row.repo ?? "No repository"}</td>
               <td className={CELL}>{formatCount(row.turns)}</td>
               <td className={CELL}>{formatTokens(row.tokens_total)}</td>
@@ -565,6 +569,7 @@ export function PersonUsageView({
       ) : (
         <>
           <Kpis usage={usage} />
+          <CostLedgerCards ledgers={usage.kpis.ledgers} />
           <Section title="Daily trend" action={<Segmented<PersonMetric> label="Trend metric" className={TRACK} value={metric} options={METRICS} onChange={setMetric} />}>
             <TrendChart
               from={usage.from}

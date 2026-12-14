@@ -11,6 +11,7 @@ import type { ScreenProps } from "../Console";
 import { usePath } from "../router";
 import { durationLabel, sessionHref, startedLabel } from "../sessions";
 import { levelName } from "../telemetry";
+import { OutsideMark } from "../ledgers";
 import { AppLink, Heading, Notice } from "../ui";
 import { formatCost, formatCount, formatTokens, harnessName, RANGES, type Range, rangeOf } from "../usage";
 import { SessionTimelineScreen } from "./SessionTimelineScreen";
@@ -323,6 +324,7 @@ function SessionsTable({ rows, orgId, names, level }: { rows: SessionListRow[]; 
               </AppLink>
               <span className="block text-meta text-muted-foreground">
                 {harnessName(row.harness)}, {row.repo ?? "no repository"}
+                <OutsideMark outside={row.outside} />
               </span>
             </td>
             {names ? (

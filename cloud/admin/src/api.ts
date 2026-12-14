@@ -126,6 +126,19 @@ export interface HeatCell {
   top?: Record<HeatMetric, { person_id: string; value: number }[]>;
 }
 
+/**
+ * Cost two ways (#1540): `bridge_microusd` is agents run in Bridge;
+ * `all_microusd` adds agents not run in Bridge (Claude Code or Codex in a
+ * terminal, read from their transcripts at list price), which are
+ * `outside_microusd` over `outside_turns`. Null when nothing in it was priced.
+ */
+export interface CostLedgers {
+  bridge_microusd: number | null;
+  all_microusd: number | null;
+  outside_microusd: number | null;
+  outside_turns: number;
+}
+
 /** `GET .../telemetry/overview`: the Overview screen's numbers. Who-fields are null for members. */
 export interface Board {
   from: string;
@@ -135,7 +148,7 @@ export interface Board {
   totals: UsageTotals;
   by_harness: (UsageTotals & { harness: string | null })[];
   people_reporting: number;
-  kpis: BoardFigures & { active_people: number; unpriced_turns: number };
+  kpis: BoardFigures & { active_people: number; unpriced_turns: number; ledgers: CostLedgers };
   trend: (BoardFigures & { day: string; harness: string | null })[];
   heatmap: { tz: string; cells: HeatCell[] };
   pressure: {
@@ -238,7 +251,7 @@ export interface PersonUsage {
   by_harness: (UsageTotals & { harness: string | null })[];
   by_account?: AccountUsageRow[];
   quota: PlanReading[];
-  kpis: PersonFigures & { unpriced_turns: number; active_days: number };
+  kpis: PersonFigures & { unpriced_turns: number; active_days: number; ledgers: CostLedgers };
   trend: (PersonFigures & { day: string; harness: string | null })[];
   models: {
     model: string | null;
@@ -325,6 +338,8 @@ export interface SessionRow {
   has_text?: boolean;
   /** From start to end; null until the session ends. */
   duration_ms?: number | null;
+  /** An agent not run in Bridge, read from its transcript (#1540). */
+  outside?: boolean;
 }
 
 /** A row of the sessions explorer (#1432): a session with its person's name and teams. */

@@ -97,6 +97,12 @@ describe("session timeline", () => {
     expect(host.textContent).toContain("Session ended");
   });
 
+  it("says in its header when the session was not run in Bridge (#1540)", async () => {
+    const fake = cloud(() => head(4, true, events())).on(`GET ${SESSION}`, { level: 4, session: { ...session, outside: true } });
+    const host = await render(<SessionsScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
+    expect(host.textContent).toContain("Ada, acme/api, started 2026-12-10 09:30 UTC. Not run in Bridge: read from its transcript.");
+  });
+
   it("keeps text collapsed until asked, reads it with one request, and hides it without another", async () => {
     const fake = cloud(() => head(4, true, events()));
     const host = await render(<SessionsScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);

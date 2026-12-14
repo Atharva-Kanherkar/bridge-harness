@@ -170,6 +170,16 @@ describe("a repository's page", () => {
     window.history.replaceState(null, "", "/org_1/repositories/Acme/API");
   });
 
+  it("labels a repository session not run in Bridge (#1540)", async () => {
+    const fake = new FakeCloud()
+      .on(`GET ${BASE}/Acme/API`, repoPage())
+      .on(`GET ${SESSIONS}`, { level: 2, sort: "started", sessions: [{ ...session("s_1", "p_ada"), outside: true }, session("s_2", "p_bo")], next_cursor: null });
+    const host = await show(fake);
+    const first = (id: string) => host.querySelector(`tr[data-session="${id}"] td span`)?.textContent;
+    expect(first("s_1")).toBe("Claude, Not run in Bridge");
+    expect(first("s_2")).toBe("Claude");
+  });
+
   it("shows figures, harnesses, people linked to their pages and the repository's sessions", async () => {
     const fake = new FakeCloud()
       .on(`GET ${BASE}/Acme/API`, repoPage())
