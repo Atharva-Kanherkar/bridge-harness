@@ -475,6 +475,8 @@ fn prepare_into(
                     "--no-fund",
                 ])
                 .current_dir(&tree);
+            let cache = staging.join("npm-cache");
+            use_private_npm_cache(&mut command, &cache);
             // `--ignore-scripts` stops package lifecycle scripts, but it does not
             // stop Node from preloading code named by the *ambient* environment.
             // Anything that can inject into the install has to be cleared here.
@@ -487,7 +489,9 @@ fn prepare_into(
             ] {
                 command.env_remove(variable);
             }
-            let output = command.output().map_err(|error| {
+            let output = command.output();
+            drop(fs::remove_dir_all(&cache));
+            let output = output.map_err(|error| {
                 (
                     PrepareStage::Install,
                     BridgeError::Invalid(format!(
@@ -520,6 +524,13 @@ fn prepare_into(
             })
         }
     }
+}
+
+/// Points npm at a cache of Bridge's own instead of `~/.npm`. One root-owned
+/// file there, left by an earlier `sudo npm`, fails every install with EACCES,
+/// and the agents Bridge runs would silently stay on an old release.
+pub(crate) fn use_private_npm_cache(command: &mut Command, cache: &Path) {
+    command.arg("--cache").arg(cache);
 }
 
 fn ensure_entrypoint_present(root: &Path, entrypoint: &Path) -> Result<(), BridgeError> {
@@ -1080,6 +1091,15 @@ mod tests {
     const LOCKFILE: &str =
         r#"{"lockfileVersion":3,"packages":{"node_modules/x":{"integrity":"sha512-aaa"}}}"#;
     const MANIFEST: &str = r#"{"dependencies":{"x":"1.0.0"}}"#;
+
+    #[test]
+    fn npm_runs_with_a_cache_of_its_own_not_the_home_one() {
+        let mut command = Command::new("npm");
+        command.args(["ci", "--ignore-scripts"]);
+        use_private_npm_cache(&mut command, Path::new("/staging/npm-cache"));
+        let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["ci", "--ignore-scripts", "--cache", "/staging/npm-cache"]);
+    }
 
     fn release(url: &str, sha256: &str, kind: ArtifactKind) -> RuntimeSource {
         RuntimeSource::ReleaseArtifact {

@@ -328,6 +328,7 @@ fn generate_lockfile(manifest: &str, seed_lockfile: &str) -> Result<String, Brid
             "--registry=https://registry.npmjs.org/",
         ])
         .current_dir(directory.path());
+    crate::managed_runtime::use_private_npm_cache(&mut command, &directory.path().join("npm-cache"));
     // Strip every case variant of env vars that could preload code, re-enable
     // scripts, disable lockfiles, or redirect the registry.
     for (key, _) in std::env::vars_os() {
