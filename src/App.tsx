@@ -4853,7 +4853,7 @@ function AppContent() {
                       onRequestBranches={() => { if (workspace) void requestWorkspaceBranches(workspace.id); }}
                       onSelectBranch={branch => { if (workspace) void switchWorkspaceBranch(workspace.id, branch); }}
                       onToggleWorktree={() => { if (!workspace) return; void retargetWorkspace(workspace.id, !worktreeOn); }}
-                      trailing={<ComposerKeyHints state={turnActive ? activeAction : "idle"} />}
+                      trailing={<ComposerKeyHints state={shellFolder && shellCommand(composer) !== null ? "shell" : turnActive ? activeAction : "idle"} />}
                     />}
                   />
                   <div className="mx-4 sm:mx-6"><ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} /></div>
