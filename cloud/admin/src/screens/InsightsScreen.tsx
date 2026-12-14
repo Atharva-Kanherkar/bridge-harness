@@ -35,9 +35,24 @@ export function periodText(period: { from: string; to: string }): string {
   return from.year === to.year ? `${from.month} ${from.date} to ${to.month} ${to.date}, ${to.year}` : `${from.month} ${from.date}, ${from.year} to ${to.month} ${to.date}, ${to.year}`;
 }
 
-/** `Person N` as the name the reader may see, else left as the label. */
+/**
+ * `Person N` as the name the reader may see, else left as written. Read as
+ * the check reads labels: any case, any spacing, leading zeros dropped.
+ */
 export function withNames(text: string, names: Insight["names"]): string {
-  return text.replace(/\bPerson (\d+)\b/g, (label) => names[label]?.name ?? label);
+  return text.replace(/\bperson\s+(\d+)\b/gi, (label, digits: string) => names[`Person ${digits.replace(/^0+(?=\d)/, "")}`]?.name ?? label);
+}
+
+/** Reports grouped by period in first-seen order, one group per period however the list interleaves them. */
+export function groupByPeriod(insights: readonly Insight[]): { key: string; period: Insight["period"]; insights: Insight[] }[] {
+  const groups = new Map<string, { key: string; period: Insight["period"]; insights: Insight[] }>();
+  for (const insight of insights) {
+    const key = `${insight.period.from}..${insight.period.to}`;
+    const group = groups.get(key);
+    if (group) group.insights.push(insight);
+    else groups.set(key, { key, period: insight.period, insights: [insight] });
+  }
+  return [...groups.values()];
 }
 
 const KIND_LABEL = (scope: string) => (scope === "org" ? "Organization" : scope.startsWith("team:") ? "Team" : "Person");
@@ -161,6 +176,7 @@ function DigestDialog({
   const [hookUrl, setHookUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const draftSeq = useRef(0);
   const channelCount = kept.length + drafts.length + (emailPeople.length > 0 ? 1 : 0);
   const emailChoices = settings.choices.people.filter((row) => !emailPeople.includes(row.person_id));
   const emailTarget = emailChoices.some((row) => row.person_id === emailPick) ? emailPick : (emailChoices[0]?.person_id ?? "");
@@ -171,18 +187,25 @@ function DigestDialog({
     const trimmed = url.trim();
     if (!trimmed) return;
     if (channelCount >= MAX_CHANNELS) return setError(full);
-    setDrafts((current) => [...current, { key: `${kind}:${current.length}:${trimmed}`, channel: { kind, url: trimmed }, text: `${kind === "slack" ? "Slack" : "Webhook"} ${trimmed}` }]);
+    draftSeq.current += 1;
+    const key = `${kind}:${draftSeq.current}`;
+    setDrafts((current) => [...current, { key, channel: { kind, url: trimmed }, text: `${kind === "slack" ? "Slack" : "Webhook"} ${trimmed}` }]);
     clear();
     setError(null);
   };
 
   const submit = async () => {
     if (busy) return;
-    const channels: BudgetChannelInput[] = [
-      ...kept.map((channel) => ({ channel_id: channel.channel_id })),
-      ...drafts.map((draft) => draft.channel),
-      ...(emailPeople.length > 0 ? [{ kind: "email" as const, people: emailPeople }] : []),
-    ];
+    // Unchanged email recipients keep their channel, and with it any delivery still pending on it.
+    const storedEmail = settings.channels.filter((channel) => channel.kind === "email");
+    const storedPeople = new Set(storedEmail.flatMap((channel) => (channel.kind === "email" ? channel.people : [])));
+    const emailSame = storedEmail.length > 0 && emailPeople.length === storedPeople.size && emailPeople.every((id) => storedPeople.has(id));
+    const email: BudgetChannelInput[] = emailSame
+      ? storedEmail.map((channel) => ({ channel_id: channel.channel_id }))
+      : emailPeople.length > 0
+        ? [{ kind: "email", people: emailPeople }]
+        : [];
+    const channels: BudgetChannelInput[] = [...kept.map((channel) => ({ channel_id: channel.channel_id })), ...drafts.map((draft) => draft.channel), ...email];
     setBusy(true);
     setError(null);
     try {
@@ -366,6 +389,8 @@ export function InsightsScreen({ api, org }: ScreenProps) {
     const mine = seq.current;
     setList(null);
     setError(null);
+    // A page still loading for the old filter is dropped with it.
+    setMore({ busy: false, error: null });
     try {
       const next = await api.insights(org.id, filter === ALL ? {} : { scope: filter });
       if (mine !== seq.current) return;
@@ -409,16 +434,7 @@ export function InsightsScreen({ api, org }: ScreenProps) {
     }
   };
 
-  const periods = useMemo(() => {
-    const groups: { key: string; period: Insight["period"]; insights: Insight[] }[] = [];
-    for (const insight of list?.insights ?? []) {
-      const key = `${insight.period.from}..${insight.period.to}`;
-      const last = groups.at(-1);
-      if (last?.key === key) last.insights.push(insight);
-      else groups.push({ key, period: insight.period, insights: [insight] });
-    }
-    return groups;
-  }, [list]);
+  const periods = useMemo(() => groupByPeriod(list?.insights ?? []), [list]);
 
   const generates = list !== null && mayGenerate(list);
   const scopeOptions = [{ value: ALL, label: "All scopes" }, ...[...scopes].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => ({ value, label }))];

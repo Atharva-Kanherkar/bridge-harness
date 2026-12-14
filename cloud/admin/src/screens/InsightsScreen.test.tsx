@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Insight, InsightList, InsightSettingsView } from "../api";
 import type { OrgView } from "../Console";
 import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, refusal, render, type, type Sent } from "../test/harness";
-import { GENERATE_HINT, InsightsScreen, mayGenerate, periodText, withNames } from "./InsightsScreen";
+import { GENERATE_HINT, groupByPeriod, InsightsScreen, mayGenerate, periodText, withNames } from "./InsightsScreen";
 
 const BASE = "/v1/organizations/org_1/insights";
 const SETTINGS = `${BASE}/settings`;
@@ -86,6 +86,17 @@ describe("insights helpers", () => {
   it("names only the labels the reader may see, whole words only", () => {
     const names = { "Person 1": { person_id: "p_ada", name: "Ada" }, "Person 2": { person_id: "p_ben", name: null } };
     expect(withNames("Person 1 and Person 2 and Person 3; Person 10", names)).toBe("Ada and Person 2 and Person 3; Person 10");
+    // However the check accepts a label: any case, spacing or leading zeros.
+    expect(withNames("person 1, Person 01, PERSON  1, Personnel 1", names)).toBe("Ada, Ada, Ada, Personnel 1");
+  });
+
+  it("groups reports by period once, however the list interleaves them", () => {
+    const custom = insight("ins_custom", { period: { from: "2026-12-01", to: "2026-12-13" } });
+    const groups = groupByPeriod([insight("ins_org"), custom, TEAM]);
+    expect(groups.map((group) => [group.key, group.insights.map((item) => item.insight_id)])).toEqual([
+      ["2026-12-07..2026-12-13", ["ins_org", "ins_team"]],
+      ["2026-12-01..2026-12-13", ["ins_custom"]],
+    ]);
   });
 
   it("knows who may generate: the org, any team, or some of theirs", () => {
@@ -143,6 +154,21 @@ describe("insights screen", () => {
     await click(byText("Load older insights"));
     expect(articles(host).map((node) => node.dataset.insight)).toEqual(["ins_org", "ins_old"]);
     expect(host.textContent).not.toContain("Load older insights");
+  });
+
+  it("lets older insights load again after the filter changed mid-page", async () => {
+    let answer!: (list: InsightList) => void;
+    const fake = new FakeCloud()
+      .on(`GET ${BASE}`, (sent: Sent) =>
+        new URL(sent.url).searchParams.get("cursor") === "c_next" ? new Promise<InsightList>((resolve) => { answer = resolve; }) : listOf([insight("ins_org"), TEAM], { next_cursor: "c_next" }),
+      )
+      .on(`GET ${SETTINGS}`, settingsOf());
+    await show(fake);
+    await click(byText("Load older insights"));
+    expect(byText<HTMLButtonElement>("Load older insights").disabled).toBe(true);
+    await choose("Scope", "Platform (Team)");
+    answer(listOf([OLDER]));
+    expect(byText<HTMLButtonElement>("Load older insights").disabled).toBe(false);
   });
 
   it("says when there is nothing yet, and when telemetry is off", async () => {
@@ -215,6 +241,36 @@ describe("insights screen", () => {
     await click(byText("Done"));
     expect(host.textContent).toContain("Saved where the weekly digest goes.");
     expect(fake.count(`GET ${SETTINGS}`)).toBe(2);
+  });
+
+  it("keeps unchanged email recipients on their channel, so pending deliveries survive an edit", async () => {
+    const fake = new FakeCloud()
+      .on(`GET ${BASE}`, listOf([]))
+      .on(`GET ${SETTINGS}`, settingsOf({ channels: [{ channel_id: "ch_bbbbbbbbbbbb", kind: "email", people: ["p_ada"] }] }))
+      .on(`PUT ${SETTINGS}`, () => ({ channels: [], last_failure: null, signing_secrets: [] }));
+    await show(fake);
+    await click(byText("Edit channels"));
+    await type(slackInput(), "https://hooks.slack.com/services/T/B/C");
+    await click(inDialog("Add Slack"));
+    await click(inDialog("Save channels"));
+    expect(writes(fake)[0]?.body).toEqual({ channels: [{ kind: "slack", url: "https://hooks.slack.com/services/T/B/C" }, { channel_id: "ch_bbbbbbbbbbbb" }] });
+  });
+
+  it("removes only the draft asked, even after an earlier one went", async () => {
+    const fake = new FakeCloud().on(`GET ${BASE}`, listOf([])).on(`GET ${SETTINGS}`, settingsOf());
+    await show(fake);
+    await click(byText("Edit channels"));
+    for (const url of ["https://hooks.slack.com/services/T/B/X", "https://hooks.slack.com/services/T/B/Y"]) {
+      await type(slackInput(), url);
+      await click(inDialog("Add Slack"));
+    }
+    await click(inDialog("Remove"));
+    await type(slackInput(), "https://hooks.slack.com/services/T/B/Y");
+    await click(inDialog("Add Slack"));
+    const drafts = () => [...document.querySelectorAll('[aria-label="Digest channels"] [data-channel="slack"]')].map((node) => node.textContent);
+    expect(drafts()).toHaveLength(2);
+    await click(inDialog("Remove"));
+    expect(drafts()).toHaveLength(1);
   });
 
   it("keeps the dialog open with the reason when saving is refused", async () => {
