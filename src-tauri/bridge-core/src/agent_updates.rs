@@ -315,6 +315,21 @@ fn generate_lockfile(manifest: &str, seed_lockfile: &str) -> Result<String, Brid
     let directory = tempfile::tempdir()?;
     std::fs::write(directory.path().join("package.json"), manifest)?;
     std::fs::write(directory.path().join("package-lock.json"), seed_lockfile)?;
+    let mut command = lockfile_command(directory.path());
+    let output = crate::git::command_output_deadline(&mut command, Duration::from_secs(180))
+        .map_err(|error| BridgeError::Invalid(format!("npm could not resolve the update: {error}")))?;
+    if !output.status.success() {
+        return Err(BridgeError::Invalid(format!(
+            "npm could not resolve the update: {}",
+            crate::secret_interception::sanitize(&String::from_utf8_lossy(&output.stderr)).text
+        )));
+    }
+    Ok(std::fs::read_to_string(directory.path().join("package-lock.json"))?)
+}
+
+/// The `npm install --package-lock-only` that resolves a lockfile in
+/// `directory`, with an npm cache inside it rather than `~/.npm`.
+fn lockfile_command(directory: &Path) -> Command {
     let mut command = Command::new("npm");
     crate::binary::hydrate_command_path(&mut command);
     command
@@ -327,8 +342,8 @@ fn generate_lockfile(manifest: &str, seed_lockfile: &str) -> Result<String, Brid
             "--omit=dev",
             "--registry=https://registry.npmjs.org/",
         ])
-        .current_dir(directory.path());
-    crate::managed_runtime::use_private_npm_cache(&mut command, &directory.path().join("npm-cache"));
+        .current_dir(directory);
+    managed_runtime::use_private_npm_cache(&mut command, &directory.join("npm-cache"));
     // Strip every case variant of env vars that could preload code, re-enable
     // scripts, disable lockfiles, or redirect the registry.
     for (key, _) in std::env::vars_os() {
@@ -346,15 +361,7 @@ fn generate_lockfile(manifest: &str, seed_lockfile: &str) -> Result<String, Brid
             command.env_remove(key);
         }
     }
-    let output = crate::git::command_output_deadline(&mut command, Duration::from_secs(180))
-        .map_err(|error| BridgeError::Invalid(format!("npm could not resolve the update: {error}")))?;
-    if !output.status.success() {
-        return Err(BridgeError::Invalid(format!(
-            "npm could not resolve the update: {}",
-            crate::secret_interception::sanitize(&String::from_utf8_lossy(&output.stderr)).text
-        )));
-    }
-    Ok(std::fs::read_to_string(directory.path().join("package-lock.json"))?)
+    command
 }
 
 /// The source to install `agent_id` at `version`: the compiled recipe at the
@@ -803,6 +810,15 @@ mod tests {
 
     fn release(text: &str) -> Version {
         parse_release(text).unwrap()
+    }
+
+    #[test]
+    fn the_lockfile_resolve_uses_a_cache_inside_its_own_directory() {
+        let directory = Path::new("/resolve");
+        let command = lockfile_command(directory);
+        let args: Vec<_> = command.get_args().collect();
+        let at = args.iter().position(|arg| *arg == "--cache").expect("the resolve passes --cache");
+        assert_eq!(Path::new(args[at + 1]), directory.join("npm-cache"));
     }
 
     #[test]
