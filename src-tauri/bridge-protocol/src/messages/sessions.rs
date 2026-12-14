@@ -943,6 +943,45 @@ pub struct InterruptTurnParams {
     pub session_id: String,
 }
 
+/// `sessions/run_shell_command` — run what the person typed after `!` in the
+/// chat composer, in the chat's folder.
+///
+/// The person's own command, the way Claude Code's CLI runs `!git status`: it
+/// never starts or steers a turn. The run is recorded in the chat as
+/// `command.started` / `command.completed` with `data.origin = "person"`,
+/// streams live-only `command.output_delta` frames, and its output rides in
+/// front of the next message the provider receives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunShellCommandParams {
+    pub session_id: String,
+    /// The command line, without the leading `!`.
+    pub command: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunShellCommandResult {
+    /// The item id the run's command events carry.
+    pub item_id: String,
+}
+
+/// `sessions/stop_shell_command` — stop a running `!` command and everything
+/// it started.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StopShellCommandParams {
+    pub session_id: String,
+    pub item_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StopShellCommandResult {
+    /// False when no run of that id was going: it had already ended.
+    pub stopped: bool,
+}
+
 /// `sessions/retry_worker_task` — re-dispatch a finished worker's objective
 /// because the user asked for it.
 ///

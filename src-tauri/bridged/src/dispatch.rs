@@ -754,6 +754,14 @@ pub fn dispatch(
             let p: wire::InterruptTurnParams = decode(method, params)?;
             reply(api::interrupt_turn(core, &p.session_id))
         }
+        MethodName::RunShellCommand => {
+            let p: wire::RunShellCommandParams = decode(method, params)?;
+            reply(api::run_shell_command(core, &p))
+        }
+        MethodName::StopShellCommand => {
+            let p: wire::StopShellCommandParams = decode(method, params)?;
+            reply(api::stop_shell_command(core, &p))
+        }
         MethodName::RefreshAccountUsage => reply(api::refresh_account_usage(core)),
         MethodName::StopSession => {
             let p: wire::StopSessionParams = decode(method, params)?;

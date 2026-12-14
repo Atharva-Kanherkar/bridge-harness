@@ -13,6 +13,7 @@
 
 import { isToolItem, itemSignature, toolCallDisplay, type ConversationItem, type Rendered } from "./conversation";
 import { modelLabel } from "./utils";
+import { isShellRunItem } from "./transcript/shellRun";
 
 /** Added, modified, deleted: the letter a file wears in the card. */
 export type ChangeMark = "A" | "M" | "D";
@@ -525,13 +526,14 @@ function entryTurn(entry: Rendered): number | undefined {
 
 /**
  * Where each turn ends on screen: the key of its last drawn row that is the
- * agent's (not the person's message, not bookkeeping), keyed by turn.
+ * agent's (not the person's message or `!` command, not bookkeeping), keyed
+ * by turn.
  */
 export function turnEndKeys(entries: readonly Rendered[]): Map<number, string> {
   const out = new Map<number, string>();
   for (const entry of entries) {
     if (entry.kind === "raw-group") continue;
-    if (entry.kind === "item" && (isBookkeeping(entry.item) || (entry.item.type === "message" && entry.item.role === "user"))) continue;
+    if (entry.kind === "item" && (isBookkeeping(entry.item) || (entry.item.type === "message" && entry.item.role === "user") || isShellRunItem(entry.item))) continue;
     const turn = entryTurn(entry);
     if (turn !== undefined) out.set(turn, entry.key);
   }
@@ -555,6 +557,8 @@ export function describeTurnEnds(entries: readonly Rendered[], items: readonly C
   const models = turnModels(items, options.sessionModel);
   const byTurn = new Map<number, ConversationItem[]>();
   for (const item of items) {
+    // A `!` command the person ran after the turn is not the agent's time.
+    if (isShellRunItem(item)) continue;
     const rows = byTurn.get(item.turn);
     if (rows) rows.push(item);
     else byTurn.set(item.turn, [item]);

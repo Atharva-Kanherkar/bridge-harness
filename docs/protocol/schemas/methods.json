@@ -779,6 +779,20 @@
       "resultSchema": "chat-layout.json"
     },
     {
+      "command": "run_shell_command",
+      "domain": "sessions",
+      "method": "sessions/run_shell_command",
+      "paramsSchema": "run-shell-command-params.json",
+      "resultSchema": "run-shell-command-result.json"
+    },
+    {
+      "command": "stop_shell_command",
+      "domain": "sessions",
+      "method": "sessions/stop_shell_command",
+      "paramsSchema": "stop-shell-command-params.json",
+      "resultSchema": "stop-shell-command-result.json"
+    },
+    {
       "command": "get_worker_settings",
       "domain": "config",
       "method": "config/get_worker_settings",
@@ -3462,7 +3476,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 104
+    "minor": 105
   },
   "reserved": {
     "cancel": "$/cancel",

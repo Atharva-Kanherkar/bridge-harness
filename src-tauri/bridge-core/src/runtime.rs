@@ -504,6 +504,10 @@ pub struct BridgeCore {
     /// process cannot inherit a claim that a dead token was delivered.
     /// See `session_context`.
     pub session_context: Mutex<crate::session_context::SessionContextLedger>,
+    /// Each chat's running `!` command and the finished runs its agent has
+    /// not been handed yet. In memory, like the frame above. See
+    /// `shell_command`.
+    pub shell_runs: crate::shell_command::ShellRuns,
     pub browser_bridge: Arc<browser_bridge::BrowserBridgeSupervisor>,
     /// Throwaway browser processes on RAM disks. Separate from the bridge above,
     /// which attaches to the user's own browser; boot sweeps any clone a
@@ -923,6 +927,7 @@ impl BridgeCore {
             team_telemetry: Default::default(),
             companion: Default::default(),
             session_context: Mutex::new(Default::default()),
+            shell_runs: Default::default(),
             worker_activity: Mutex::new(HashMap::new()),
             chat_activity: Mutex::new(HashMap::new()),
             worker_activity_persisted: Mutex::new(HashMap::new()),
@@ -1150,6 +1155,7 @@ impl BridgeCore {
             team_telemetry: Default::default(),
             companion: Default::default(),
             session_context: Mutex::new(Default::default()),
+            shell_runs: Default::default(),
             worker_activity: Mutex::new(HashMap::new()),
             chat_activity: Mutex::new(HashMap::new()),
             worker_activity_persisted: Mutex::new(HashMap::new()),

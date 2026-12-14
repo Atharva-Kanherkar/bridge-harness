@@ -4,6 +4,7 @@ import { mockDefaultsView, mockSaveDefaults, mockResolveSettings, mockSessionSet
 import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./chatToolsMock";
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
 import type { ArrangeChatsParams, ChatLayout } from "./protocol/generated/protocol";
+import type { RunShellCommandResult, StopShellCommandResult } from "./protocol/generated/protocol";
 import { mockArrangeChats, mockChatLayout, onMockChatLayoutChanged } from "./chatLayoutMock";
 import type { ListOrgInsightsParams, RunOrgInsightParams, UsageListOrgInsightsResult, UsageRunOrgInsightResult } from "./protocol/generated/protocol";
 import { mockListOrgInsights, mockRunOrgInsight } from "./orgInsightsMock";
@@ -1754,6 +1755,41 @@ function appendAgent(sessionId: string, kind: string, fields: Partial<AgentEvent
   // Cloned per listener so no subscriber can mutate the stored row or another
   // subscriber's copy — the same isolation a wire round-trip gives.
   agentListeners.forEach(listener => listener(structuredClone(event)));
+}
+
+/** Mock `!` runs: one at a time per chat, settled after a short beat. */
+const mockShellRuns = new Map<string, { itemId: string; command: string; timer: ReturnType<typeof setTimeout> }>();
+
+function mockRunShellCommand(sessionId: string, typed: string): RunShellCommandResult {
+  const command = typed.trim();
+  if (!command) throw new Error("Type a command after !");
+  if (!mockState.sessions.some(item => item.id === sessionId)) throw new Error("Session not found");
+  if (mockShellRuns.has(sessionId)) throw new Error("A ! command is still running in this chat. Stop it first, or wait for it to finish.");
+  const itemId = `shell-${crypto.randomUUID()}`;
+  const base = { type: "commandExecution", command, cwd: "~/projects/demo", origin: "person" };
+  appendAgent(sessionId, "command.started", { itemId, status: "inProgress", title: command, data: { ...base, phase: "running" } });
+  const output = `(demo) ${command}\nOn branch main\nnothing to commit, working tree clean\n`;
+  const timer = setTimeout(() => {
+    mockShellRuns.delete(sessionId);
+    appendAgent(sessionId, "command.completed", {
+      itemId, status: "completed", title: command,
+      data: { ...base, phase: "completed", exitCode: 0, durationMs: 420, aggregatedOutput: output, truncated: false },
+    });
+  }, /\bsleep\b/.test(command) ? 30_000 : 400);
+  mockShellRuns.set(sessionId, { itemId, command, timer });
+  return { itemId };
+}
+
+function mockStopShellCommand(sessionId: string, itemId: string): boolean {
+  const run = mockShellRuns.get(sessionId);
+  if (!run || run.itemId !== itemId) return false;
+  clearTimeout(run.timer);
+  mockShellRuns.delete(sessionId);
+  appendAgent(sessionId, "command.completed", {
+    itemId, status: "failed", title: run.command,
+    data: { type: "commandExecution", command: run.command, cwd: "~/projects/demo", origin: "person", phase: "completed", exitCode: null, durationMs: 1200, aggregatedOutput: "", truncated: false, stopped: true },
+  });
+  return true;
 }
 
 const mockHealth: Health = {
@@ -5318,6 +5354,16 @@ export const bridgeApi = {
       role: selected.role,
       interceptions: [],
     };
+  },
+  /** Run what the person typed after `!` in the chat's folder. Never a turn:
+   *  the run arrives as `command.*` events with `origin: "person"`. */
+  runShellCommand: async (sessionId: string, command: string): Promise<RunShellCommandResult> => {
+    if (hasBackend()) return call("sessions/run_shell_command", { sessionId, command });
+    return mockRunShellCommand(sessionId, command);
+  },
+  stopShellCommand: async (sessionId: string, itemId: string): Promise<StopShellCommandResult> => {
+    if (hasBackend()) return call("sessions/stop_shell_command", { sessionId, itemId });
+    return { stopped: mockStopShellCommand(sessionId, itemId) };
   },
   interruptTurn: async (sessionId: string): Promise<void> => {
     if (hasBackend()) return unit(call("sessions/interrupt_turn", { sessionId }));
