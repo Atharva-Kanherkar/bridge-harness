@@ -361,6 +361,33 @@ fn insight_route(state: &mut State, call: &Call, person: &str, path: &str) -> (u
     }
 }
 
+/// `GET /v1/me`: the person, every owner they belong to and their devices.
+fn me_route(state: &State, person: &str) -> (u16, Value) {
+    let devices: Vec<Value> = state
+        .devices
+        .iter()
+        .filter(|(_, device)| device.person == person)
+        .map(|(id, device)| json!({ "id": id, "revoked_at": device.revoked.then_some("2026-11-29T00:00:00.000Z") }))
+        .collect();
+    (
+        200,
+        json!({
+            "person": { "id": person, "managed_org_id": state.managed_org },
+            "owners": state.org_owners.iter()
+                .map(|org| json!({ "id": org, "kind": "org", "name": "Org", "org_id": "org_1",
+                    "role": if state.org_admin_owners.contains(org) { "org_admin" } else { "member" },
+                    "workos_organization_id": "org_workos_1", "policy": state.org_policy,
+                    "telemetry": state.org_telemetry }))
+                .chain(state.team_owners.iter()
+                    .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1",
+                        "role": if state.team_admin_owners.contains(team) || state.team_admins.contains(&(person.to_owned(), team.clone())) { "team_admin" } else { "member" } })))
+                .chain([json!({ "id": state.personal_owner(person), "kind": "person", "name": "Personal", "org_id": null, "role": "member" })])
+                .collect::<Vec<_>>(),
+            "devices": devices,
+        }),
+    )
+}
+
 fn handle(state: &mut State, call: &Call) -> (u16, Value) {
     state.requests.push(format!("{} {}", call.method, call.url));
     state.credentials.push((call.token.clone(), call.device.clone(), call.url.clone()));
@@ -396,31 +423,7 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
     let (path, query) = call.url.split_once('?').unwrap_or((call.url.as_str(), ""));
     if let Some(answer) = shared_route(state, call, &person, device.as_ref(), path, query) { return answer }
     match (call.method.as_str(), path) {
-        ("GET", "/v1/me") => {
-            let devices: Vec<Value> = state
-                .devices
-                .iter()
-                .filter(|(_, device)| device.person == person)
-                .map(|(id, device)| json!({ "id": id, "revoked_at": device.revoked.then_some("2026-11-29T00:00:00.000Z") }))
-                .collect();
-            (
-                200,
-                json!({
-                    "person": { "id": person, "managed_org_id": state.managed_org },
-                    "owners": state.org_owners.iter()
-                        .map(|org| json!({ "id": org, "kind": "org", "name": "Org", "org_id": "org_1",
-                            "role": if state.org_admin_owners.contains(org) { "org_admin" } else { "member" },
-                            "workos_organization_id": "org_workos_1", "policy": state.org_policy,
-                            "telemetry": state.org_telemetry }))
-                        .chain(state.team_owners.iter()
-                            .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1",
-                                "role": if state.team_admin_owners.contains(team) || state.team_admins.contains(&(person.clone(), team.clone())) { "team_admin" } else { "member" } })))
-                        .chain([json!({ "id": state.personal_owner(&person), "kind": "person", "name": "Personal", "org_id": null, "role": "member" })])
-                        .collect::<Vec<_>>(),
-                    "devices": devices,
-                }),
-            )
-        }
+        ("GET", "/v1/me") => me_route(state, &person),
         (_, "/v1/organizations/org_1/decisions/settings" | "/v1/organizations/org_1/telemetry/insights_context" | "/v1/organizations/org_1/insights") => {
             insight_route(state, call, &person, path)
         }
