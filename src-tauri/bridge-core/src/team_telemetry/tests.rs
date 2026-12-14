@@ -173,9 +173,8 @@ impl Mac {
         );
         self.sql(
             "INSERT INTO agent_usage_observations (id, source_id, session_id, native_record_id, occurred_at, model, input_semantics,
-               output_semantics, uncached_input_tokens, output_tokens, calculated_cost_microusd, cost_source, exact_total_formula,
-               importer_version, created_at)
-             VALUES (?1, 'src', ?2, ?1, ?3, 'claude-sonnet-5-5', 'x', 'x', 40, ?4, 900, 'model_priced', 'none', '1', 'now')",
+               output_semantics, uncached_input_tokens, output_tokens, exact_total_formula, importer_version, created_at)
+             VALUES (?1, 'src', ?2, ?1, ?3, 'claude-sonnet-5-5', 'x', 'x', 40, ?4, 'none', '1', 'now')",
             params![format!("obs-{native}"), native, (at + chrono::Duration::minutes(1)).to_rfc3339(), output],
         );
     }
@@ -410,7 +409,8 @@ fn usage_sends_sessions_and_turns_on_every_harness_and_nothing_more() {
     assert_eq!(kinds(&terminal.iter().map(|event| (*event).clone()).collect::<Vec<_>>()), ["session.started", "turn.usage", "session.ended"]);
     assert_eq!(terminal[1]["session_id"], "terminal-1");
     assert_eq!(terminal[1]["tokens"], json!({ "uncached_input": 40, "output": 77 }));
-    assert_eq!(terminal[1]["cost"], json!({ "estimated_microusd": 900, "price_source": "model_priced" }));
+    // The importer stores no price: list price, 40 input at $2/M and 77 output at $10/M (#1540).
+    assert_eq!(terminal[1]["cost"], json!({ "estimated_microusd": 850, "price_source": "model_priced" }));
     assert!(terminal.iter().all(|event| event.get("repo").is_none()));
 
     let turn = of_kind(&events, "turn.usage").into_iter().find(|event| event["harness"] == "claude").unwrap();
@@ -1293,6 +1293,58 @@ fn deleting_the_newest_entries_never_hides_the_next_ones() {
     let prompts: Vec<Value> = of_kind(&mac.outbox(), "prompt").into_iter().map(|event| event["text"].clone()).collect();
     assert_eq!(prompts[5..], [json!("next 0"), json!("next 1"), json!("next 2")]);
     assert_eq!(mac.count("team_telemetry_entry_log"), 0, "read log rows go");
+}
+
+/// A Claude Code transcript with one turn on each model, written where the
+/// importer looks, after the capture started.
+fn transcript_turns(dir: &Path, models: &[&str]) -> crate::usage_import::SourceEnv {
+    let project = dir.join("claude/projects/proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let lines: Vec<String> = models
+        .iter()
+        .enumerate()
+        .map(|(index, model)| {
+            crate::usage_import::claude::fixtures::assistant_line(
+                "terminal-sess",
+                &format!("msg_{index}"),
+                &format!("req_{index}"),
+                model,
+                &t(10 + i64::try_from(index).unwrap()).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                10,
+                100,
+                1000,
+                50,
+                "",
+            )
+        })
+        .collect();
+    std::fs::write(project.join("terminal-sess.jsonl"), lines.join("\n") + "\n").unwrap();
+    crate::usage_import::SourceEnv {
+        home: dir.join("home"),
+        claude_config_dir: Some(dir.join("claude")),
+        codex_home: Some(dir.join("codex")),
+        xdg_data_home: Some(dir.join("xdg")),
+    }
+}
+
+#[test]
+fn a_turn_from_a_transcript_goes_at_list_price_whatever_the_persons_own_rates() {
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    // The person priced this model themselves; their organization still sees list price.
+    crate::usage_pricing::set_price_override(&mac.core.db.lock().unwrap(), "claude-sonnet-5", 1, 1, Some(1), Some(1)).unwrap();
+    let transcripts = tempfile::tempdir().unwrap();
+    let env = transcript_turns(transcripts.path(), &["claude-sonnet-5", "claude-not-a-real-model"]);
+    assert_eq!(super::scan_in_chunks(&mac.core, &env), 2, "imported through the importer, not by hand");
+    mac.tick(None, t(60));
+    let turns: Vec<Value> = mac.outbox().into_iter().filter(|event| event["kind"] == "turn.usage" && event["origin"] == "import").collect();
+    assert_eq!(turns.len(), 2);
+    let priced = turns.iter().find(|event| event["model"] == "claude-sonnet-5").unwrap();
+    // 10 input at $2/M, 100 cache writes at $2.50/M, 1,000 cache reads at $0.20/M, 50 output at $10/M.
+    assert_eq!(priced["cost"], json!({ "estimated_microusd": 970, "price_source": "model_priced" }));
+    let unknown = turns.iter().find(|event| event["model"] == "claude-not-a-real-model").unwrap();
+    assert!(unknown.get("cost").is_none(), "no rate, no price: {unknown}");
+    assert!(unknown.get("tokens").is_some(), "its tokens still go");
 }
 
 #[test]

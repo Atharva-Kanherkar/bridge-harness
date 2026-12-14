@@ -395,6 +395,20 @@ impl Pricing {
     /// cache when one exists and parses, backed by the bundled snapshot for
     /// models the cache predates; otherwise the bundled snapshot alone.
     pub fn load(db: &Connection) -> Result<Self, BridgeError> {
+        let mut pricing = Self::load_list_prices(db)?;
+        let overrides = list_price_overrides(db)?;
+        pricing.status.overrides = overrides.len() as i64;
+        pricing.overrides = overrides
+            .into_iter()
+            .map(|override_| (override_.model.trim().to_owned(), override_.rate()))
+            .collect();
+        Ok(pricing)
+    }
+
+    /// The same table without this person's own rate overrides: list prices,
+    /// as an organization's figures use, so one person's override never
+    /// changes what their organization sees.
+    pub fn load_list_prices(db: &Connection) -> Result<Self, BridgeError> {
         let mut pricing = Self::bundled_only();
         if let Some(cached) = rate_cache(db)? {
             match parse_snapshot(&cached.body) {
@@ -412,12 +426,6 @@ impl Pricing {
                 _ => {}
             }
         }
-        let overrides = list_price_overrides(db)?;
-        pricing.status.overrides = overrides.len() as i64;
-        pricing.overrides = overrides
-            .into_iter()
-            .map(|override_| (override_.model.trim().to_owned(), override_.rate()))
-            .collect();
         Ok(pricing)
     }
 

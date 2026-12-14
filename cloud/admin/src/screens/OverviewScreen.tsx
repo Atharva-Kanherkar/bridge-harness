@@ -6,6 +6,7 @@ import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { Board, BoardFigures, BoardMetric, HeatCell, HeatMetric, TokenField } from "../api";
 import type { ScreenProps } from "../Console";
+import { CostLedgerCards } from "../ledgers";
 import { navigate } from "../router";
 import { AppLink, Heading, Notice } from "../ui";
 import {
@@ -102,6 +103,7 @@ function Kpis({ board }: { board: Board }) {
     </dl>
   );
 }
+
 
 /**
  * Bars by UTC day, stacked by harness, for any figure: the Overview's trend
@@ -611,6 +613,7 @@ export function OverviewScreen({ api, org }: ScreenProps) {
           {hasData(board) ? (
             <>
               <Kpis board={board} />
+              <CostLedgerCards ledgers={board.kpis.ledgers} />
               <Section
                 title="Daily trend"
                 action={<Segmented<BoardMetric> label="Trend metric" className={TRACK} value={metric} options={METRICS} onChange={setMetric} />}

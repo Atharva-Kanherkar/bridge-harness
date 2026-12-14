@@ -270,8 +270,22 @@ export interface HeatCell {
   top?: Record<"sessions" | "active_minutes" | "tokens", { person_id: string; value: number }[]>;
 }
 
+/**
+ * Cost two ways (#1540). `bridge_microusd` is turns Bridge ran;
+ * `all_microusd` adds agents run outside Bridge (Claude Code or Codex in a
+ * terminal, read from their transcripts at list price), which are
+ * `outside_microusd` over `outside_turns`. Each is a turn's reported cost,
+ * else Bridge's estimate; null when no turn in it was priced.
+ */
+export interface Ledgers {
+  bridge_microusd: number | null;
+  all_microusd: number | null;
+  outside_microusd: number | null;
+  outside_turns: number;
+}
+
 export interface Board extends Overview {
-  kpis: Figures & { active_people: number; unpriced_turns: number };
+  kpis: Figures & { active_people: number; unpriced_turns: number; ledgers: Ledgers };
   trend: (Figures & { day: string; harness: string | null })[];
   heatmap: { tz: string; cells: HeatCell[] };
   /** Null for callers who may not see names. */
@@ -327,7 +341,7 @@ export interface PersonView {
     plan: string | null;
     at: string;
   }[];
-  kpis: PersonFigures & { unpriced_turns: number; active_days: number };
+  kpis: PersonFigures & { unpriced_turns: number; active_days: number; ledgers: Ledgers };
   trend: (PersonFigures & { day: string; harness: string | null })[];
   models: { model: string | null; harness: string | null; turns: number; tokens: number | null; billed_microusd: number | null; api_equivalent_microusd: number | null }[];
   tools: ToolRow[];
@@ -420,6 +434,8 @@ export interface SessionView {
   has_text: boolean;
   /** From start to end; null until the session ends. */
   duration_ms: number | null;
+  /** An agent run outside Bridge (Claude Code or Codex in a terminal), read from its transcript (#1540). */
+  outside: boolean;
 }
 
 /** One page of a list, and the key of its last row when there is more. */
@@ -1163,7 +1179,11 @@ function rollupUpsert(table: string, keys: readonly string[], extra: readonly st
 const turnCost = (event: TelemetryEvent): number | null =>
   event.kind === "turn.usage" ? (event.cost?.reported_microusd ?? event.cost?.estimated_microusd ?? null) : null;
 
-const DAILY_UPSERT = rollupUpsert("rollup_daily", ["day", "person_id", "harness", "model", "repo", "billing_mode"], ["cost_microusd"]);
+const DAILY_UPSERT = rollupUpsert(
+  "rollup_daily",
+  ["day", "person_id", "harness", "model", "repo", "billing_mode"],
+  ["cost_microusd", "outside_turns", "outside_microusd"],
+);
 const TEAM_UPSERT = rollupUpsert("rollup_team_daily", ["day", "team_id", "harness", "model", "repo", "billing_mode"]);
 const TEAM_PERSON_UPSERT = rollupUpsert("rollup_team_person_daily", ["day", "team_id", "person_id", "harness", "model", "repo", "billing_mode"]);
 const ACCOUNT_DAILY_COLUMNS = ["day", "person_id", "harness", "account_id", "account_email", "account_label", ...COUNTERS, ...SUMS];
@@ -1173,8 +1193,8 @@ const ACCOUNT_DAILY_UPSERT = `INSERT INTO rollup_account_daily (${ACCOUNT_DAILY_
     ${[...COUNTERS.map((column) => `${column} = ${column} + excluded.${column}`), ...SUMS.map(addSum)].join(",\n    ")}`;
 
 const SESSION_UPSERT = `INSERT INTO sessions (person_id, session_id, harness, repo, started_at, first_at, ended_at,
-    turns, tokens_total, estimated_microusd, tool_calls, tool_failures, denials, has_text)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    turns, tokens_total, estimated_microusd, tool_calls, tool_failures, denials, has_text, outside)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT (person_id, session_id) DO UPDATE SET
     harness = COALESCE(harness, excluded.harness),
     repo = COALESCE(repo, excluded.repo),
@@ -1189,7 +1209,8 @@ const SESSION_UPSERT = `INSERT INTO sessions (person_id, session_id, harness, re
     tool_calls = tool_calls + excluded.tool_calls,
     tool_failures = tool_failures + excluded.tool_failures,
     denials = denials + excluded.denials,
-    has_text = MAX(has_text, excluded.has_text)`;
+    has_text = MAX(has_text, excluded.has_text),
+    outside = MAX(outside, excluded.outside)`;
 
 const QUOTA_UPSERT = `INSERT INTO quota_latest (person_id, harness, "window", used_percent, resets_at, plan, at, event_id)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -1257,7 +1278,7 @@ const keyOrNull = (value: unknown): string | null => (typeof value === "string" 
 
 const SESSION_STARTED = "COALESCE(started_at, first_at)";
 
-type SessionRow = Omit<SessionView, "has_text" | "started_at"> & { started: string; has_text: number };
+type SessionRow = Omit<SessionView, "has_text" | "started_at" | "outside"> & { started: string; has_text: number; outside: number };
 
 /** Milliseconds from start to end, never below 0; null until the session ends. */
 const SESSION_DURATION = `CASE WHEN ended_at IS NULL THEN NULL
@@ -1286,11 +1307,12 @@ function sessionView(row: SessionRow): SessionView {
     denials: row.denials,
     has_text: row.has_text === 1,
     duration_ms: row.duration_ms,
+    outside: row.outside === 1,
   };
 }
 
 const SESSION_COLUMNS = `person_id, session_id, harness, repo, ${SESSION_STARTED} AS started, ended_at, turns,
-  tokens_total, estimated_microusd, tool_calls, tool_failures, denials, has_text, ${SESSION_DURATION} AS duration_ms`;
+  tokens_total, estimated_microusd, tool_calls, tool_failures, denials, has_text, ${SESSION_DURATION} AS duration_ms, outside`;
 
 /** One bind pair: every harness when null, else that one. */
 const HARNESS_IS = "(? IS NULL OR harness = ?)";
@@ -1306,6 +1328,27 @@ const FIGURES = `TOTAL(sessions) AS f_sessions,
   CASE WHEN COUNT(${SUBSCRIPTION_COST}) > 0 THEN TOTAL(${SUBSCRIPTION_COST}) END AS f_api_equivalent`;
 
 type FiguresRow = { f_sessions: number; f_tokens: number | null; f_billed: number; f_api_equivalent: number | null };
+
+/**
+ * The two cost ledgers over `rollup_daily` rows (#1540): every turn's cost
+ * (reported, else estimated), and the part from agents run outside Bridge.
+ */
+const LEDGERS = `CASE WHEN COUNT(cost_microusd) > 0 THEN TOTAL(cost_microusd) END AS l_all,
+  CASE WHEN COUNT(outside_microusd) > 0 THEN TOTAL(outside_microusd) END AS l_outside,
+  TOTAL(outside_turns) AS l_outside_turns`;
+
+type LedgersRow = { l_all: number | null; l_outside: number | null; l_outside_turns: number };
+
+const ledgersOf = (row: Partial<LedgersRow> | undefined): Ledgers => {
+  const all = orNull(row?.l_all);
+  const outside = orNull(row?.l_outside);
+  return {
+    bridge_microusd: all === null ? null : all - (outside ?? 0),
+    all_microusd: all,
+    outside_microusd: outside,
+    outside_turns: orNull(row?.l_outside_turns) ?? 0,
+  };
+};
 
 const figuresOf = (row: Partial<FiguresRow> | undefined): Figures => ({
   sessions: orNull(row?.f_sessions) ?? 0,
@@ -1535,6 +1578,8 @@ const DELIVERIES_PER_RUN = 50;
 const BUDGET_MONTH = "budget_month";
 /** Whether `rollup_daily` has `cost_microusd` filled for every event stored before it existed. */
 const COST_FILLED = "rollup_cost_v1";
+/** Whether `rollup_daily.outside_*` and `sessions.outside` are filled for every event stored before they existed (#1540). */
+const OUTSIDE_FILLED = "rollup_outside_v1";
 
 const EVENT_TOKENS = `CASE WHEN ${TOKEN_FIELDS.map((field) => `json_extract(tokens, '$.${field}') IS NULL`).join(" AND ")}
   THEN NULL ELSE ${TOKEN_FIELDS.map((field) => `COALESCE(json_extract(tokens, '$.${field}'), 0)`).join(" + ")} END`;
@@ -1554,6 +1599,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     this.fillPeopleRollups();
     this.fillTeamPeople();
     this.fillRollupCost();
+    this.fillOutside();
     this.mapFtsRows();
     void ctx.blockConcurrencyWhile(async () => {
       const now = Date.now();
@@ -1590,6 +1636,45 @@ export class OrgTelemetry extends DurableObject<Env> {
       );
       sql.exec("UPDATE rollup_daily SET cost_microusd = COALESCE(reported_microusd, estimated_microusd) WHERE cost_microusd IS NULL");
       kv.put(COST_FILLED, 1);
+    });
+  }
+
+  /**
+   * Add `rollup_daily.outside_turns` and `outside_microusd`, and
+   * `sessions.outside`, and fill them once from the events of a store that
+   * predates them: turns from agents run outside Bridge (`origin` `import`),
+   * their cost (reported, else estimated), and the sessions they belong to
+   * (#1540). One transaction, so a restart starts again.
+   */
+  private fillOutside(): void {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(OUTSIDE_FILLED) !== undefined) return;
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const columns = (table: string) =>
+        new Set(sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray().map((row) => row.name));
+      const daily = columns("rollup_daily");
+      if (!daily.has("outside_turns")) sql.exec("ALTER TABLE rollup_daily ADD COLUMN outside_turns INTEGER NOT NULL DEFAULT 0");
+      if (!daily.has("outside_microusd")) sql.exec("ALTER TABLE rollup_daily ADD COLUMN outside_microusd INTEGER");
+      if (!columns("sessions").has("outside")) sql.exec("ALTER TABLE sessions ADD COLUMN outside INTEGER NOT NULL DEFAULT 0");
+      sql.exec(
+        `UPDATE rollup_daily SET outside_turns = outside.turns, outside_microusd = outside.cost
+         FROM (
+           SELECT substr(at, 1, 10) AS day, person_id, COALESCE(harness, '') AS harness, COALESCE(model, '') AS model,
+             COALESCE(repo, '') AS repo, COALESCE(billing_mode, '') AS billing_mode, COUNT(*) AS turns,
+             SUM(COALESCE(json_extract(cost, '$.reported_microusd'), json_extract(cost, '$.estimated_microusd'))) AS cost
+           FROM events WHERE kind = 'turn.usage' AND origin = 'import' GROUP BY 1, 2, 3, 4, 5, 6
+         ) AS outside
+         WHERE rollup_daily.day = outside.day AND rollup_daily.person_id = outside.person_id
+           AND rollup_daily.harness = outside.harness AND rollup_daily.model = outside.model
+           AND rollup_daily.repo = outside.repo AND rollup_daily.billing_mode = outside.billing_mode`,
+      );
+      sql.exec(
+        `UPDATE sessions SET outside = 1 WHERE EXISTS (
+           SELECT 1 FROM events WHERE events.person_id = sessions.person_id AND events.session_id = sessions.session_id
+             AND events.origin = 'import')`,
+      );
+      kv.put(OUTSIDE_FILLED, 1);
     });
   }
 
@@ -1933,7 +2018,9 @@ export class OrgTelemetry extends DurableObject<Env> {
       const values = [...COUNTERS.map((column) => measures[column]), ...SUMS.map((column) => measures[column])];
       const dims = [event.harness ?? "", event.model ?? "", event.repo ?? "", event.billing_mode ?? ""];
       const day = event.at.slice(0, 10);
-      sql.exec(DAILY_UPSERT, day, source.personId, ...dims, ...values, turnCost(event));
+      // A turn from an agent run outside Bridge also counts in the outside ledger (#1540).
+      const outside = event.kind === "turn.usage" && event.origin === "import";
+      sql.exec(DAILY_UPSERT, day, source.personId, ...dims, ...values, turnCost(event), outside ? 1 : 0, outside ? turnCost(event) : null);
       sql.exec(ACCOUNT_DAILY_UPSERT, day, source.personId, harness, accountId, accountEmail, accountLabel, ...values);
       for (const teamId of source.teamIds) {
         sql.exec(TEAM_UPSERT, day, teamId, ...dims, ...values);
@@ -2023,6 +2110,7 @@ export class OrgTelemetry extends DurableObject<Env> {
         event.kind === "tool.completed" && event.tool?.success === false ? 1 : 0,
         event.kind === "approval.decided" && event.approval?.decision === "deny" ? 1 : 0,
         event.text !== undefined && event.text.length > 0 ? 1 : 0,
+        event.origin === "import" ? 1 : 0,
       );
     }
     // The level filter removes `text` where prompts are not allowed.
@@ -2136,8 +2224,8 @@ export class OrgTelemetry extends DurableObject<Env> {
     const overview = this.overviewOf(range, filter.people, filter.harness);
 
     const head = sql
-      .exec<FiguresRow & { active_people: number }>(
-        `SELECT COUNT(DISTINCT CASE WHEN sessions > 0 THEN person_id END) AS active_people, ${FIGURES} ${within}`,
+      .exec<FiguresRow & LedgersRow & { active_people: number }>(
+        `SELECT COUNT(DISTINCT CASE WHEN sessions > 0 THEN person_id END) AS active_people, ${FIGURES}, ${LEDGERS} ${within}`,
         ...binds,
       )
       .one();
@@ -2206,7 +2294,12 @@ export class OrgTelemetry extends DurableObject<Env> {
 
     return {
       ...overview,
-      kpis: { active_people: orNull(head.active_people) ?? 0, ...figuresOf(head), unpriced_turns: overview.totals.unpriced_turns },
+      kpis: {
+        active_people: orNull(head.active_people) ?? 0,
+        ...figuresOf(head),
+        unpriced_turns: overview.totals.unpriced_turns,
+        ledgers: ledgersOf(head),
+      },
       trend,
       heatmap,
       pressure,
@@ -2625,8 +2718,8 @@ export class OrgTelemetry extends DurableObject<Env> {
     const sessionsWhere = `FROM sessions WHERE person_id = ? AND ${SESSION_STARTED} BETWEEN ? AND ? AND turns > 0`;
 
     const head = sql
-      .exec<SpendRow & { unpriced: number; active_days: number }>(
-        `SELECT ${SPEND}, TOTAL(unpriced_turns) AS unpriced, COUNT(DISTINCT CASE WHEN turns > 0 THEN day END) AS active_days ${within}`,
+      .exec<SpendRow & LedgersRow & { unpriced: number; active_days: number }>(
+        `SELECT ${SPEND}, ${LEDGERS}, TOTAL(unpriced_turns) AS unpriced, COUNT(DISTINCT CASE WHEN turns > 0 THEN day END) AS active_days ${within}`,
         ...binds,
       )
       .one();
@@ -2777,7 +2870,13 @@ export class OrgTelemetry extends DurableObject<Env> {
     }
 
     return {
-      kpis: { ...headSpend, sessions, unpriced_turns: orNull(head.unpriced) ?? 0, active_days: orNull(head.active_days) ?? 0 },
+      kpis: {
+        ...headSpend,
+        sessions,
+        unpriced_turns: orNull(head.unpriced) ?? 0,
+        active_days: orNull(head.active_days) ?? 0,
+        ledgers: ledgersOf(head),
+      },
       trend: [...trend.values()].toSorted((a, b) => a.day.localeCompare(b.day) || (a.harness ?? "").localeCompare(b.harness ?? "")),
       models,
       tools,

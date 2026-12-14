@@ -522,6 +522,12 @@ fn cost_of(ledger_cost: Option<i64>, calculated: Option<i64>, source: Option<Str
 
 /// `turn.usage` from transcripts of agents run outside Bridge. A turn whose
 /// session Bridge ran is left to the ledger, so no turn counts twice.
+///
+/// The importer stores tokens but no price, so each turn is priced here as
+/// the usage screen prices it (#1540): a cost the transcript reported, else
+/// the model's list price from the bundled or refreshed table. A person's own
+/// rate overrides are not applied to what their organization sees. A model
+/// with no rate stays unpriced.
 pub(crate) fn imports(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>) -> Result<Batch, BridgeError> {
     let Some(after) = integer_position(cursor) else {
         let end: i64 = reader.query_row("SELECT COALESCE(MAX(rowid), 0) FROM agent_usage_observations", [], |row| row.get(0))?;
@@ -529,7 +535,7 @@ pub(crate) fn imports(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>
     };
     let mut statement = reader.prepare_cached(
         "SELECT o.rowid, o.id, o.occurred_at, o.model, o.uncached_input_tokens, o.cache_read_tokens, o.cache_write_tokens,
-                o.output_tokens, o.reasoning_tokens, o.reported_cost_microusd, o.calculated_cost_microusd, o.cost_source,
+                o.output_tokens, o.reasoning_tokens, o.reported_cost_microusd,
                 s.native_session_id, COALESCE(s.agent, src.agent),
                 COALESCE(s.native_session_id IN (SELECT provider_session_id FROM sessions WHERE provider_session_id IS NOT NULL), 0)
          FROM agent_usage_observations o
@@ -537,7 +543,7 @@ pub(crate) fn imports(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>
          LEFT JOIN agent_usage_sessions s ON s.id = o.session_id
          WHERE o.rowid > ?1 ORDER BY o.rowid LIMIT ?2",
     )?;
-    type Row = (i64, String, String, Option<String>, [Option<i64>; 5], Option<i64>, Option<i64>, Option<String>, Option<String>, String, bool);
+    type Row = (i64, String, String, Option<String>, [Option<i64>; 5], Option<i64>, Option<String>, String, bool);
     let rows: Vec<Row> = statement
         .query_map(params![after, BATCH_ROWS], |row| {
             Ok((
@@ -550,14 +556,13 @@ pub(crate) fn imports(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>
                 row.get(10)?,
                 row.get(11)?,
                 row.get(12)?,
-                row.get(13)?,
-                row.get(14)?,
             ))
         })?
         .collect::<Result<_, _>>()?;
     let more = i64::try_from(rows.len()).unwrap_or(0) >= BATCH_ROWS;
     let mut batch = Batch { position: after.to_string(), events: Vec::new(), more };
-    for (rowid, id, occurred_at, model, tokens, reported, calculated, cost_source, native_session, agent, ran_in_bridge) in rows {
+    let pricing = if rows.is_empty() { None } else { Some(crate::usage_pricing::Pricing::load_list_prices(reader)?) };
+    for (rowid, id, occurred_at, model, tokens, reported, native_session, agent, ran_in_bridge) in rows {
         batch.position = rowid.to_string();
         let Some(at) = after_since(pass, parse_time(&occurred_at)) else { continue };
         if ran_in_bridge {
@@ -571,19 +576,35 @@ pub(crate) fn imports(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>
         event.harness = Some(harness);
         event.model = model;
         event.billing_mode = Some(BillingMode::Unknown);
+        event.cost = pricing.as_ref().and_then(|pricing| import_cost(pricing, event.model.as_deref(), tokens, reported));
         event.tokens = Some(tokens_of(tokens)).filter(|tokens| !tokens.is_empty());
-        let mut cost = Cost {
-            reported_microusd: reported.filter(|cost| *cost >= 0),
-            estimated_microusd: calculated.filter(|cost| *cost >= 0),
-            price_source: cost_source.filter(|source| !source.is_empty()),
-        };
-        if cost.reported_microusd.is_none() && cost.estimated_microusd.is_none() {
-            cost.price_source = None;
-        }
-        event.cost = Some(cost).filter(|cost| cost.price_source.is_some() || cost.reported_microusd.is_some() || cost.estimated_microusd.is_some());
         batch.events.push(built);
     }
     Ok(batch)
+}
+
+/// An imported turn's cost: what the transcript reported, else its list
+/// price; none for a model with no rate.
+fn import_cost(pricing: &crate::usage_pricing::Pricing, model: Option<&str>, tokens: [Option<i64>; 5], reported: Option<i64>) -> Option<Cost> {
+    use crate::usage_pricing::CostSource;
+    let [uncached, cache_read, cache_write, output, reasoning] = tokens;
+    let usage = crate::analytics::TokenUsage {
+        uncached_input_tokens: uncached,
+        cache_read_tokens: cache_read,
+        cache_write_tokens: cache_write,
+        output_tokens: output,
+        reasoning_tokens: reasoning,
+        ..Default::default()
+    };
+    let priced = pricing.price(model, &usage, reported.filter(|cost| *cost >= 0));
+    let amount = priced.cost_microusd.filter(|cost| *cost >= 0)?;
+    let mut cost = Cost { price_source: Some(priced.cost_source.as_str().to_owned()), ..Cost::default() };
+    match priced.cost_source {
+        CostSource::ProviderReported => cost.reported_microusd = Some(amount),
+        CostSource::ModelPriced => cost.estimated_microusd = Some(amount),
+        CostSource::Unpriced => return None,
+    }
+    Some(cost)
 }
 
 /// Which session time a source follows.

@@ -129,6 +129,19 @@ const ROLLED_KINDS = "kind IN ('turn.usage', 'session.started', 'presence.minute
 
 /** Each derived table next to the same table recounted from `events`. */
 const PAIRS: [string, string][] = [
+  // Turns from agents run outside Bridge, their cost, and their sessions (#1540).
+  [
+    `SELECT day, person_id, harness, model, repo, billing_mode, outside_turns, outside_microusd
+     FROM rollup_daily WHERE outside_turns > 0 ORDER BY 1, 2, 3, 4, 5, 6`,
+    `SELECT substr(at, 1, 10) AS day, person_id, COALESCE(harness, '') AS harness, COALESCE(model, '') AS model,
+       COALESCE(repo, '') AS repo, COALESCE(billing_mode, '') AS billing_mode, COUNT(*) AS outside_turns,
+       SUM(COALESCE(json_extract(cost, '$.reported_microusd'), json_extract(cost, '$.estimated_microusd'))) AS outside_microusd
+     FROM events WHERE kind = 'turn.usage' AND origin = 'import' GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 1, 2, 3, 4, 5, 6`,
+  ],
+  [
+    "SELECT person_id, session_id FROM sessions WHERE outside = 1 ORDER BY 1, 2",
+    "SELECT DISTINCT person_id, session_id FROM events WHERE origin = 'import' AND session_id IS NOT NULL ORDER BY 1, 2",
+  ],
   // The search index holds exactly the prompts with text (#1432).
   [
     "SELECT event_id, body FROM events_fts ORDER BY 1",
@@ -1331,6 +1344,7 @@ describe("the people list and person page", () => {
       unpriced_turns: 0,
       active_minutes: 0,
       active_days: 2,
+      ledgers: { bridge_microusd: 4000, all_microusd: 4000, outside_microusd: null, outside_turns: 0 },
     });
     expect(view.trend.map((row) => [row.day, row.harness, row.sessions, row.turns, row.tokens, row.api_equivalent_microusd])).toEqual([
       ["2026-12-20", "claude", 1, 1, 500, 3000],
@@ -1478,3 +1492,108 @@ describe("the people list and person page", () => {
     expect(Math.max(...timings), timings.map((ms) => Math.round(ms)).join(", ")).toBeLessThan(1000);
   }, 120_000);
 });
+
+describe("two cost ledgers: Bridge, and all agents with those run outside Bridge (#1540)", () => {
+  const day = "2026-12-03";
+  const minuteOf = (minute: number) => `${day}T09:${String(minute).padStart(2, "0")}:00.000Z`;
+  const range = { from: "2026-12-01", to: "2026-12-04" };
+  const boardOf = (orgId: string) =>
+    storeOf(orgId).board(orgId, range, { people: null, teams: null, harness: null, tz: "UTC", names: true, coverage: null });
+
+  it("splits cost by where the agent ran, and labels sessions from outside Bridge", async () => {
+    const orgId = newOrg();
+    const events: TelemetryEvent[] = [
+      { event_id: eventId(1), kind: "session.started", at: minuteOf(0), session_id: "in_bridge", origin: "bridge", harness: "claude" },
+      { event_id: eventId(2), kind: "turn.usage", at: minuteOf(1), session_id: "in_bridge", origin: "bridge", harness: "claude",
+        model: "claude-sonnet-5", billing_mode: "api_key", tokens: { output: 10 }, cost: { estimated_microusd: 100 } },
+      { event_id: eventId(3), kind: "session.started", at: minuteOf(2), session_id: "terminal", origin: "import", harness: "claude" },
+      { event_id: eventId(4), kind: "turn.usage", at: minuteOf(3), session_id: "terminal", origin: "import", harness: "claude",
+        model: "claude-sonnet-5", billing_mode: "unknown", tokens: { output: 4 }, cost: { estimated_microusd: 40, price_source: "model_priced" } },
+      // A model with no rate: counted as a turn from outside Bridge, priced nowhere.
+      { event_id: eventId(5), kind: "turn.usage", at: minuteOf(4), session_id: "terminal", origin: "import", harness: "claude",
+        model: "mystery", billing_mode: "unknown", tokens: { output: 2 } },
+    ];
+    await storeOf(orgId).ingest(source(orgId), events);
+
+    const board = await boardOf(orgId);
+    if ("refused" in board) throw new Error("refused");
+    expect(board.kpis.ledgers).toEqual({ bridge_microusd: 100, all_microusd: 140, outside_microusd: 40, outside_turns: 2 });
+    // The billed figure is unchanged: it never counted turns of unknown billing.
+    expect(board.kpis.billed_microusd).toBe(100);
+    expect(board.kpis.unpriced_turns).toBe(1);
+
+    const person = await storeOf(orgId).person(orgId, range, "user_a");
+    if ("refused" in person) throw new Error("refused");
+    expect(person.kpis.ledgers).toEqual(board.kpis.ledgers);
+
+    const page = await storeOf(orgId).sessions(orgId, range, { people: null }, null, 10);
+    if ("refused" in page) throw new Error("refused");
+    expect(Object.fromEntries(page.rows.map((row) => [row.session_id, row.outside]))).toEqual({ in_bridge: false, terminal: true });
+    await expectRollupsMatchEvents(orgId);
+  });
+
+  it("leaves the ledgers empty, not zero, when nothing was priced", async () => {
+    const orgId = newOrg();
+    await storeOf(orgId).ingest(source(orgId), [
+      { event_id: eventId(1), kind: "turn.usage", at: minuteOf(1), origin: "bridge", harness: "codex", tokens: { output: 1 } },
+    ]);
+    const board = await boardOf(orgId);
+    if ("refused" in board) throw new Error("refused");
+    expect(board.kpis.ledgers).toEqual({ bridge_microusd: null, all_microusd: null, outside_microusd: null, outside_turns: 0 });
+  });
+
+  it("adds up for random usage: Bridge plus outside is all, and each equals a recount", async () => {
+    const orgId = newOrg();
+    const rng = random(1540);
+    const events = Array.from({ length: 400 }, (_, index) => {
+      const event = randomEvent(rng, 1_540_000 + index);
+      return { ...event, origin: index % 3 === 0 ? ("import" as const) : ("bridge" as const) };
+    });
+    await storeOf(orgId).ingest(source(orgId), events);
+    await expectRollupsMatchEvents(orgId);
+    const board = await boardOf(orgId);
+    if ("refused" in board) throw new Error("refused");
+    const recount = await runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) =>
+      state.storage.sql
+        .exec<{ all: number; outside: number; outside_turns: number }>(
+          `SELECT SUM(${EVENT_COST}) AS "all",
+             SUM(CASE WHEN origin = 'import' THEN ${EVENT_COST} END) AS outside,
+             SUM(origin = 'import') AS outside_turns
+           FROM events WHERE kind = 'turn.usage' AND substr(at, 1, 10) BETWEEN ? AND ?`,
+          range.from,
+          range.to,
+        )
+        .one(),
+    );
+    expect(board.kpis.ledgers).toEqual({
+      bridge_microusd: recount.all - recount.outside,
+      all_microusd: recount.all,
+      outside_microusd: recount.outside,
+      outside_turns: recount.outside_turns,
+    });
+  });
+
+  it("fills once from the events of a store that predates the outside columns", async () => {
+    const orgId = newOrg();
+    const rng = random(1541);
+    const events = Array.from({ length: 300 }, (_, index) => ({ ...randomEvent(rng, 1_541_000 + index), origin: index % 2 ? ("import" as const) : undefined }));
+    await storeOf(orgId).ingest(source(orgId), events);
+    const before = await boardOf(orgId);
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry, state) => {
+      // As a store from before the columns: none of them, and no mark.
+      const sql = state.storage.sql;
+      sql.exec("ALTER TABLE rollup_daily DROP COLUMN outside_turns");
+      sql.exec("ALTER TABLE rollup_daily DROP COLUMN outside_microusd");
+      sql.exec("ALTER TABLE sessions DROP COLUMN outside");
+      state.storage.kv.delete("rollup_outside_v1");
+      const fill = () => (instance as unknown as { fillOutside(): void }).fillOutside();
+      fill();
+      // A second start adds nothing.
+      fill();
+    });
+    await expectRollupsMatchEvents(orgId);
+    expect(await boardOf(orgId)).toEqual(before);
+  });
+});
+
+const EVENT_COST = "COALESCE(json_extract(cost, '$.reported_microusd'), json_extract(cost, '$.estimated_microusd'))";

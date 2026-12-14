@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonUsage, TelemetryAccess, UsageTotals } from "../api";
-import { personUsage } from "../test/boards";
+import { noLedgers, personUsage } from "../test/boards";
 import { apiFor, byText, cleanup, click, FakeCloud, inDialog, noReload, refusal, render } from "../test/harness";
 import { formatCost, MyUsageScreen, NOT_MEASURED, tokenTotal } from "./MyUsageScreen";
 
@@ -41,6 +41,7 @@ function usage(overrides: Partial<PersonUsage> = {}): PersonUsage {
       api_equivalent_microusd: 2_500_000,
       active_minutes: 40,
       unpriced_turns: 0,
+      ledgers: noLedgers(),
       active_days: 1,
     },
     trend: [
