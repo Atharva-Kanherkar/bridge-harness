@@ -62,7 +62,7 @@ used for access.
 
 | Route | Does |
 | --- | --- |
-| `GET /v1/me` | Person, their owners (a personal owner is created on the first call), their devices |
+| `GET /v1/me` | Person, their owners (a personal owner is created on the first call), their devices. Applies invitations sent to the caller's WorkOS-verified address that WorkOS says they accepted; a caller nobody invited makes no WorkOS call |
 | `POST /v1/devices` | Register `{id, name, platform}`; idempotent on `id` |
 | `GET /v1/devices` | List; revoked devices carry `revoked_at` |
 | `DELETE /v1/devices/{id}` | Revoke; the device gets 401 from then on |
