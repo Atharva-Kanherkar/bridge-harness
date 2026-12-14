@@ -943,8 +943,14 @@ fn several_profiles_each_go_under_a_group_named_after_it() {
         profile("p2", "Work", &[], &[("r3", "/c/cli", None), ("r4", "/c/web-app", None)]),
         profile("p3", "Empty", &[("lonely", None)], &[]),
     ]);
+    let mut store = store;
+    store.profiles[1].worktrees.push(store::Worktree { id: "r4::/w/web-app/login".into(), repo: "r4".into(), path: PathBuf::from("/w/web-app/login"), name: None, archived: false, sort: None });
     let tree = tree::build(&store, &|_| tree::Usable::Yes);
-    assert_eq!(render(&tree), vec!["Personal", "  G0", "    project web-app", "  project api", "Work", "  project cli"], "a folder twice is the first profile's");
+    assert_eq!(
+        render(&tree),
+        vec!["Personal", "  G0", "    project web-app", "      worktree login", "  project api", "Work", "  project cli"],
+        "a folder twice is the first profile's, with the other's worktrees"
+    );
     let wrappers: Vec<(&str, &str)> = tree.groups.iter().filter(|group| group.kind == "profile").map(|group| (group.orca_id.as_str(), group.name.as_str())).collect();
     assert_eq!(wrappers, [("p1", "Personal"), ("p2", "Work")], "a profile with nothing gets no group");
 }

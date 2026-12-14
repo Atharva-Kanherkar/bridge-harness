@@ -1413,9 +1413,12 @@ mod t3code {
         transcript("-work-shop-v2", "sibling", "/work/shop-v2");
         // Outside every place: never opened, whatever it says.
         transcript("-work-api", "elsewhere", "/work/shop");
-        write(&claude.join("projects/-work-shop/notes.txt"), "{}");
-        let long = format!("-{}", "x".repeat(190));
-        transcript(&long, "long", "/work/shop/deep");
+        // Not a transcript, though it reads like one.
+        write(&claude.join("projects/-work-shop/notes.txt"), &session("notes", "/work/shop", "hi"));
+        // Claude Code shortens a long folder's name: read anyway. One no
+        // longer than 180 characters is read only when named after a place.
+        transcript(&format!("-{}", "x".repeat(190)), "long", "/work/shop/deep");
+        transcript(&format!("-{}", "y".repeat(179)), "short", "/work/shop/deep");
         let wanted = |cwd: &str| Path::new(cwd).starts_with("/work/shop");
         let work = claude_import::job_work_in_folders(&[claude.clone()], &[PathBuf::from("/work/shop")], &wanted).unwrap();
         let mut found: Vec<String> = work.artifacts.iter().map(|artifact| artifact.canonical_source_ref.rsplit('/').next().unwrap().to_owned()).collect();

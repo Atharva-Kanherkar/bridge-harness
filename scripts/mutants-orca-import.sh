@@ -3,9 +3,9 @@
 #
 # Mutates only the lines this branch changed in the Orca reader and tree
 # (orca_import.rs, store.rs, tree.rs), the layout writer (layout.rs), opening
-# folders as projects (import_worktrees.rs), placement (import_placement.rs),
-# the Orca job (import_job.rs) and the folder listings of Claude Code and
-# Codex sessions, against the tests that own them. A surviving mutant is a
+# folders as projects (import_worktrees.rs), placement (import_placement.rs)
+# and the folder listings of Claude Code and Codex sessions, against the
+# tests that own them. A surviving mutant is a
 # line no test notices changing: kill it with a test, or say in the PR why it
 # is equivalent.
 #
@@ -15,8 +15,11 @@
 #   MUTANTS_JOBS=4 scripts/mutants-orca-import.sh       # parallel copies (default 1)
 #   MUTANTS_SHARD=0/2 scripts/mutants-orca-import.sh    # one shard
 #
-# The fuzzers other than the sidebar's are not run per mutant: they own the
-# chat reader, which this branch does not change.
+# Not mutated: the Orca job's wiring (import_job.rs) and the workspace
+# helpers it shares with opening a folder (workspaces.rs), which the end-to-end
+# tests in import_job/tests.rs cover. The fuzzers other than the sidebar's
+# are not run per mutant: they own the chat reader, which this branch does not
+# change.
 set -euo pipefail
 
 base="${1:-origin/main}"
@@ -44,8 +47,7 @@ out="${MUTANTS_OUT:-${TMPDIR:-/tmp}/mutants-orca-import}"
 
 src=src-tauri/bridge-core/src
 files=("$src/orca_import.rs" "$src/orca_import/store.rs" "$src/orca_import/tree.rs" "$src/orca_import/layout.rs"
-  "$src/import_worktrees.rs" "$src/import_placement.rs" "$src/import_job.rs" "$src/workspaces.rs"
-  "$src/claude_import.rs" "$src/codex_import.rs")
+  "$src/import_worktrees.rs" "$src/import_placement.rs" "$src/claude_import.rs" "$src/codex_import.rs")
 diff="$diffs/bridge-core.diff"
 git -C "$root" diff "$base" --relative=src-tauri -- "${files[@]}" >"$diff"
 mkdir -p "$out"
@@ -53,4 +55,4 @@ TMPDIR="$shim" cargo mutants --package bridge-core "${options[@]}" --timeout 600
   --output "$out" ${list[@]+"${list[@]}"} --in-diff "$diff" \
   -- --lib -- orca_import::tests orca_import::fuzz::random_sidebars import_worktrees::tests::open \
   import_worktrees::tests::worktrees_adopted_after import_placement::tests import_job::tests::orca:: \
-  import_job::tests::sessions_are_listed import_job::tests::only_the_named
+  import_job::tests::conductor::sessions_are_listed

@@ -368,6 +368,10 @@ fn profile_tree(
             }
         }
         if !taken.insert(repo.path.clone()) {
+            // Another profile's entry for the same folder: its worktrees join that project.
+            if let Some(project) = tree.projects.iter().position(|project| project.path == repo.path) {
+                project_of_repo.entry(repo.id.clone()).or_insert(project);
+            }
             continue;
         }
         let project = tree.projects.len();
