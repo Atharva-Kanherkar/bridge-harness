@@ -867,16 +867,17 @@ const ORG_INSIGHT_EFFECT: &str = "bridge_org_insight";
 
 pub(crate) trait StepActions {
     /// Run `action` for `step`, recording its hidden turns' usage on
-    /// `session_id`, the step's own session.
-    fn run(&self, core: &Arc<BridgeCore>, step: &wire::WorkflowStep, action: &wire::WorkflowStepAction, session_id: &str) -> wire::UsageRunOrgInsightResult;
+    /// `session_id`, the step's own session. `held` is false once the run
+    /// was stopped: the action then sends and posts nothing more.
+    fn run(&self, core: &Arc<BridgeCore>, step: &wire::WorkflowStep, action: &wire::WorkflowStepAction, session_id: &str, held: &dyn Fn() -> bool) -> wire::UsageRunOrgInsightResult;
 }
 
 struct CoreActions;
 
 impl StepActions for CoreActions {
-    fn run(&self, core: &Arc<BridgeCore>, step: &wire::WorkflowStep, action: &wire::WorkflowStepAction, session_id: &str) -> wire::UsageRunOrgInsightResult {
+    fn run(&self, core: &Arc<BridgeCore>, step: &wire::WorkflowStep, action: &wire::WorkflowStepAction, session_id: &str, held: &dyn Fn() -> bool) -> wire::UsageRunOrgInsightResult {
         let wire::WorkflowStepAction::OrgInsight { org_id, scope } = action;
-        crate::org_insights::run_for_step(core, step, org_id, scope, session_id)
+        crate::org_insights::run_for_step(core, step, org_id, scope, session_id, held)
     }
 }
 
@@ -1086,7 +1087,10 @@ fn action_step(
     // No agent turn: the step's harness writes the insight in hidden,
     // tool-less turns whose usage lands on this step's session.
     let started = Instant::now();
-    let result = steps.actions.run(core, step, action, session_id);
+    // Checked before the context, each turn and the post, so a run stopped
+    // meanwhile neither stores the insight nor sends the digest.
+    let held = || workflow_trigger::holds(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &run.id, lease_owner).unwrap_or(false);
+    let result = steps.actions.run(core, step, action, session_id, &held);
     *worked = started.elapsed();
     stop_process(core, session_id);
     // Stopped while the insight was written: someone else settled the run.
@@ -2778,11 +2782,25 @@ mod tests {
     struct ScriptedActions {
         result: wire::UsageRunOrgInsightResult,
         calls: std::cell::RefCell<Vec<(wire::WorkflowStepAction, String, String)>>,
+        /// Stop the run while the action runs, and what `held` said after.
+        stop: Option<String>,
+        held_after_stop: std::cell::Cell<Option<bool>>,
+    }
+
+    impl ScriptedActions {
+        fn new(result: wire::UsageRunOrgInsightResult) -> Self {
+            Self { result, calls: Default::default(), stop: None, held_after_stop: Default::default() }
+        }
     }
 
     impl StepActions for ScriptedActions {
-        fn run(&self, core: &Arc<BridgeCore>, step: &wire::WorkflowStep, action: &wire::WorkflowStepAction, session_id: &str) -> wire::UsageRunOrgInsightResult {
+        fn run(&self, core: &Arc<BridgeCore>, step: &wire::WorkflowStep, action: &wire::WorkflowStepAction, session_id: &str, held: &dyn Fn() -> bool) -> wire::UsageRunOrgInsightResult {
             self.calls.borrow_mut().push((action.clone(), step.model.clone(), session_id.to_owned()));
+            assert!(held(), "the run is the runner's while the action starts");
+            if let Some(run_id) = &self.stop {
+                core.db.lock().unwrap().execute("UPDATE workflow_runs SET status='cancelled' WHERE id=?1", [run_id]).unwrap();
+                self.held_after_stop.set(Some(held()));
+            }
             // What a hidden Claude turn's `result` frame records.
             crate::usage_insights::record_result_usage(
                 core,
@@ -2815,7 +2833,7 @@ mod tests {
         let definition = test_support::org_digest("org_a");
         let run = bound_run(&core, dir.path(), &definition, true);
         let ready = wire::UsageRunOrgInsightResult { status: wire::OrgInsightRunStatus::Ready, insight: Some(insight("Spend rose 12% on Claude")), detail: None };
-        let actions = ScriptedActions { result: ready, calls: Default::default() };
+        let actions = ScriptedActions::new(ready);
         let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), actions: &actions };
         assert!(matches!(run_step(&core, &run.run, &run.lease_owner, &[], &mut steps, 0, false).unwrap(), StepFlow::Done));
 
@@ -2858,7 +2876,7 @@ mod tests {
             let (dir, core) = test_support::core();
             let definition = test_support::org_digest("org_a");
             let run = bound_run(&core, dir.path(), &definition, false);
-            let actions = ScriptedActions { result, calls: Default::default() };
+            let actions = ScriptedActions::new(result);
             let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), actions: &actions };
             assert!(matches!(run_step(&core, &run.run, &run.lease_owner, &[], &mut steps, 0, false).unwrap(), StepFlow::Done));
 
@@ -2883,5 +2901,21 @@ mod tests {
             assert!(step.tokens.is_some_and(|tokens| tokens >= 120), "{:?}", step.tokens);
             assert_eq!(settled.cost_microusd, Some(10_000), "and the run's");
         }
+    }
+
+    #[test]
+    fn an_action_step_sees_its_run_stopped() {
+        let (dir, core) = test_support::core();
+        let definition = test_support::org_digest("org_a");
+        let run = bound_run(&core, dir.path(), &definition, false);
+        let ready = wire::UsageRunOrgInsightResult { status: wire::OrgInsightRunStatus::Ready, insight: Some(insight("Spend rose 12% on Claude")), detail: None };
+        let mut actions = ScriptedActions::new(ready);
+        actions.stop = Some(run.run.id.clone());
+        let mut steps = Steps { definition: &definition, worktree: None, earlier: Vec::new(), spent: crate::workflow_steps::Spent::default(), actions: &actions };
+        assert!(matches!(run_step(&core, &run.run, &run.lease_owner, &[], &mut steps, 0, false).unwrap(), StepFlow::Done));
+        assert_eq!(actions.held_after_stop.get(), Some(false), "the action is told the run stopped, before it posts");
+        let db = core.db.lock().unwrap();
+        let settled = workflow_trigger::require_run(&db, &run.run.id).unwrap();
+        assert_eq!(settled.status, wire::WorkflowRunStatus::Cancelled, "the stop is kept, not overwritten by the action's end");
     }
 }

@@ -542,19 +542,60 @@ pub fn run(core: &Arc<BridgeCore>, params: &wire::RunOrgInsightParams) -> Result
 
 /// A workflow step's org insight (W1): the step's own harness and model,
 /// which must be one Bridge certifies for briefings, with each hidden turn's
-/// usage recorded on the step's session.
+/// usage recorded on the step's session. `held` says whether the run is still
+/// the runner's: once it is stopped, no context is fetched, no turn starts
+/// and nothing is posted.
 pub(crate) fn run_for_step(
     core: &Arc<BridgeCore>,
     step: &wire::WorkflowStep,
     org_id: &str,
     scope: &wire::OrgInsightScope,
     session_id: &str,
+    held: &dyn Fn() -> bool,
 ) -> wire::UsageRunOrgInsightResult {
     if org_segment(org_id).is_err() {
         return ended(wire::OrgInsightRunStatus::Failed, "That is not an organization id.".into());
     }
     let params = wire::RunOrgInsightParams { org_id: org_id.to_owned(), scope: scope.clone(), from: None, to: None };
-    run_with(&mut StepBackend { inner: CoreBackend { core }, step, session_id, turns: 0 }, &params)
+    let mut inner = StepBackend { inner: CoreBackend { core }, step, session_id, turns: 0 };
+    run_with(&mut Held { inner: &mut inner, held }, &params)
+}
+
+/// Why a step's run stopped short: its workflow run was stopped.
+const STOPPED: &str = "The workflow run was stopped, so the insight was not written.";
+
+/// Any backend, cut off once `held` turns false: each call to Bridge Cloud
+/// or the harness first checks the run is still going.
+struct Held<'a> {
+    inner: &'a mut dyn Backend,
+    held: &'a dyn Fn() -> bool,
+}
+
+impl Held<'_> {
+    fn going(&self) -> Result<(), String> {
+        if (self.held)() { Ok(()) } else { Err(STOPPED.into()) }
+    }
+}
+
+impl Backend for Held<'_> {
+    fn context(&mut self, params: &wire::RunOrgInsightParams) -> Result<Context, String> {
+        self.going()?;
+        self.inner.context(params)
+    }
+
+    fn harness(&mut self) -> Result<(String, String, Option<String>), String> {
+        self.inner.harness()
+    }
+
+    fn turn(&mut self, harness: &str, model: &str, effort: Option<&str>, instructions: &str, task: &str, until: Instant) -> Result<String, String> {
+        self.going()?;
+        self.inner.turn(harness, model, effort, instructions, task, until)
+    }
+
+    fn post(&mut self, org_id: &str, body: &Value) -> Result<wire::OrgInsight, String> {
+        self.going()?;
+        self.inner.post(org_id, body)
+    }
 }
 
 /// The real backend, held to a workflow step's harness and model.
@@ -972,6 +1013,25 @@ mod tests {
         let result = run_until(&mut script, &params(), Instant::now() + Duration::from_millis(30));
         assert_eq!((result.status, result.detail), (wire::OrgInsightRunStatus::Failed, Some(out_of_time())));
         assert!(script.posts.is_empty());
+    }
+
+    #[test]
+    fn a_stopped_step_posts_nothing() {
+        // Stopped before the run: no context, no turn.
+        let mut script = Script::new(vec![Ok(fenced(&good()))]);
+        let result = run_with(&mut Held { inner: &mut script, held: &|| false }, &params());
+        assert_eq!((result.status, result.detail.as_deref()), (wire::OrgInsightRunStatus::Unavailable, Some(STOPPED)));
+        assert_eq!((script.contexts, script.turns.len()), (0, 0));
+        // Stopped while the model wrote: the checked report is not posted.
+        let asked = std::cell::Cell::new(0);
+        let held = || {
+            asked.set(asked.get() + 1);
+            asked.get() <= 2
+        };
+        let mut script = Script::new(vec![Ok(fenced(&good()))]);
+        let result = run_with(&mut Held { inner: &mut script, held: &held }, &params());
+        assert_eq!((result.status, result.detail.as_deref()), (wire::OrgInsightRunStatus::Failed, Some(STOPPED)));
+        assert_eq!((script.contexts, script.turns.len(), script.posts.len()), (1, 1, 0));
     }
 
     #[test]

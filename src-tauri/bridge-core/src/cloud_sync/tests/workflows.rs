@@ -1177,7 +1177,7 @@ struct ScriptedDigest {
 }
 
 impl crate::workflow_run::StepActions for ScriptedDigest {
-    fn run(&self, core: &Arc<BridgeCore>, step: &wire::WorkflowStep, action: &wire::WorkflowStepAction, _session: &str) -> wire::UsageRunOrgInsightResult {
+    fn run(&self, core: &Arc<BridgeCore>, step: &wire::WorkflowStep, action: &wire::WorkflowStepAction, _session: &str, _held: &dyn Fn() -> bool) -> wire::UsageRunOrgInsightResult {
         let wire::WorkflowStepAction::OrgInsight { org_id, scope } = action;
         crate::org_insights::run_for_step_with(core, step, org_id, scope, &mut |_task| Ok(self.answer.clone()))
     }
