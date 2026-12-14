@@ -343,7 +343,10 @@ export const countText = (value: number | null) => (value === null ? "unknown" :
 export function usdText(microusd: number | null): string {
   if (microusd === null) return "unknown";
   const cents = Math.round(microusd / 10_000);
-  return `$${grouped(Math.trunc(cents / 100))}.${String(Math.abs(cents) % 100).padStart(2, "0")}`;
+  // The sign goes before the dollar, and on its own: -50 cents has no whole dollars to carry it.
+  const sign = cents < 0 ? "-" : "";
+  const whole = Math.abs(cents);
+  return `${sign}$${grouped(Math.trunc(whole / 100))}.${String(whole % 100).padStart(2, "0")}`;
 }
 
 /** How `now` compares with `before`, in whole percent. */

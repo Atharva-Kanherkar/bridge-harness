@@ -207,6 +207,10 @@ describe("the digest", () => {
     expect(usdText(1_234_567_890_000)).toBe("$1,234,567.89");
     expect(usdText(4_999)).toBe("$0.00");
     expect(usdText(null)).toBe("unknown");
+    // The sign leads, even with no whole dollars to carry it.
+    expect(usdText(-500_000)).toBe("-$0.50");
+    expect(usdText(-1_500_000)).toBe("-$1.50");
+    expect(usdText(-1_234_567_890_000)).toBe("-$1,234,567.89");
     expect(changeText(120, 80)).toBe("up 50%");
     expect(changeText(60, 80)).toBe("down 25%");
     expect(changeText(5, 0)).toBe("new this period");
