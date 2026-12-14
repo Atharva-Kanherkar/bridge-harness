@@ -229,7 +229,8 @@ jobs:
         run: npm run smoke:macos-app
 
   # The Cloud API (cloud/) is its own npm package and Worker; nothing in the
-  # app imports it. Its job runs only when a change touches cloud/. A blobless,
+  # app imports it. Its job runs only when a change touches cloud/ or the org
+  # insight fixtures its tests read. A blobless,
   # sparse clone is enough to diff trees without fetching the repo's history
   # of binaries.
   cloud-changes:
@@ -242,7 +243,10 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-          sparse-checkout: cloud
+          # The cloud tests read the org insight fixtures it shares with bridge-core.
+          sparse-checkout: |
+            cloud
+            testing/fixtures/org-insights
 
       - id: diff
         env:
@@ -259,7 +263,7 @@ jobs:
             # A new branch: everything since it left main.
             base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
           fi
-          if [ -z "$base" ] || [ -n "$(git diff --name-only "$base" HEAD -- cloud)" ]; then
+          if [ -z "$base" ] || [ -n "$(git diff --name-only "$base" HEAD -- cloud testing/fixtures/org-insights)" ]; then
             echo "cloud=true" >> "$GITHUB_OUTPUT"
           else
             echo "cloud=false" >> "$GITHUB_OUTPUT"
@@ -276,7 +280,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: cloud
+          sparse-checkout: |
+            cloud
+            testing/fixtures/org-insights
 
       - uses: actions/setup-node@v4
         with:

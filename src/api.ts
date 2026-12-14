@@ -6,6 +6,8 @@ import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, Upd
 import type { ArrangeChatsParams, ChatLayout } from "./protocol/generated/protocol";
 import type { RunShellCommandResult, StopShellCommandResult } from "./protocol/generated/protocol";
 import { mockArrangeChats, mockChatLayout, onMockChatLayoutChanged } from "./chatLayoutMock";
+import type { ListOrgInsightsParams, RunOrgInsightParams, UsageListOrgInsightsResult, UsageRunOrgInsightResult } from "./protocol/generated/protocol";
+import { mockListOrgInsights, mockRunOrgInsight } from "./orgInsightsMock";
 import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, PrewarmChatParams, PrewarmChatResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
@@ -2456,12 +2458,22 @@ function mockTemplates(): WorkflowTemplate[] {
         files: needsProject ? "worktree" : "none", notify: { onSuccess: true }, steps: [{ harness: "claude", model: "haiku", instructions }] },
     };
   };
+  // Offered to org owners and admins only; the mock person is one.
+  const orgDigest: WorkflowTemplate = {
+    id: "weekly-org-digest", name: "Weekly org digest", description: "Every Monday at 9:00, a written insight on Acme's agent usage, sent to its digest channels.",
+    needs: [], missing: [], needsProject: false, ready: true,
+    definition: { ...structuredClone(mockWorkflowDefinition), name: "Weekly org digest", trigger: { kind: "schedule", cron: "0 9 * * 1", timezone: "Asia/Kolkata" }, grants: [], files: "none",
+      notify: { onSuccess: true }, budget: { maxWallSeconds: 600, maxTurns: 2, maxToolCalls: 1, maxOutputTokens: null, costCeilingMicrousd: null },
+      expectedResult: "This week's insight on the organization's agent usage, saved in Bridge Cloud and sent to its digest channels.",
+      steps: [{ harness: "claude", model: "claude-haiku-5-5", instructions: "", action: { kind: "orgInsight", orgId: "org_acme", scope: { kind: "org" } } }] },
+  };
   return [
     make("slack-morning-digest", "Morning Slack catch-up", "Every weekday at 9:00, what needs you in Slack, most urgent first.", "slack", { kind: "schedule", cron: "0 9 * * 1-5", timezone: "Asia/Kolkata" }, "Find the Slack messages from the last 24 hours that need me."),
     make("slack-mention-triage", "Triage each Slack mention", "When someone mentions you in Slack, what they need and how urgent it is.", "slack", { kind: "event", event: "slack_mention" }, "Tell me what the mention needs."),
     make("linear-standup", "My Linear standup", "Every weekday at 9:00, your Linear issues that moved, and three lines for standup.", "linear", { kind: "schedule", cron: "0 9 * * 1-5", timezone: "Asia/Kolkata" }, "List my Linear issues that changed."),
     make("gmail-needs-reply", "Email that needs a reply", "Every weekday at 8:30, the unread email that needs an answer from you.", "gmail", { kind: "schedule", cron: "30 8 * * 1-5", timezone: "Asia/Kolkata" }, "List the emails that need a reply."),
     make("nightly-tests", "Nightly test run", "Every night at 2:00, run the project's tests in a fresh copy and report what failed.", null, { kind: "schedule", cron: "0 2 * * *", timezone: "Asia/Kolkata" }, "Run the tests.", true),
+    orgDigest,
   ].sort((a, b) => Number(b.ready) - Number(a.ready));
 }
 
@@ -3432,6 +3444,11 @@ export const bridgeApi = {
   // comes back at once when `refresh` is false.
   usageInsights: (params: InsightsParams): Promise<UsageInsightsResult> =>
     hasBackend() ? call("usage/insights", params) : new Promise(resolve => setTimeout(() => resolve(mockUsageInsights(params)), params.refresh ? 900 : 0)),
+  /** Org insights (#1437): one report on a scope's usage, written on this Mac and kept by Bridge Cloud. */
+  runOrgInsight: (params: RunOrgInsightParams): Promise<UsageRunOrgInsightResult> =>
+    hasBackend() ? call("usage/run_org_insight", params) : mockRunOrgInsight(params),
+  listOrgInsights: async (params: ListOrgInsightsParams): Promise<UsageListOrgInsightsResult> =>
+    hasBackend() ? call("usage/list_org_insights", params) : mockListOrgInsights(params),
   /** Screen Time: the minutes you were active in this window, and which chat was open in them. Recording one twice stores it once. */
   recordPresence: (params: RecordPresenceParams): Promise<UsageRecordPresenceResult> => {
     if (hasBackend()) return call("usage/record_presence", params);

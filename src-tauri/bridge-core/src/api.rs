@@ -7131,6 +7131,25 @@ pub fn usage_insights(
     crate::usage_insights::insights(core, params)
 }
 
+/// An org insight (#1437): the scope's digest from Bridge Cloud, a report
+/// from one or two tool-less hidden turns, checked and posted. Blocking for
+/// up to two turns of `usage_insights::MAX_WALL_SECONDS`; the daemon host
+/// gives it a longer call timeout.
+pub fn usage_run_org_insight(
+    core: &Arc<BridgeCore>,
+    params: &wire::RunOrgInsightParams,
+) -> Result<wire::UsageRunOrgInsightResult, BridgeError> {
+    crate::org_insights::run(core, params)
+}
+
+/// The org insights the signed-in person may read, newest period first.
+pub fn usage_list_org_insights(
+    core: &Arc<BridgeCore>,
+    params: &wire::ListOrgInsightsParams,
+) -> Result<wire::UsageListOrgInsightsResult, BridgeError> {
+    crate::org_insights::list(core, params)
+}
+
 /// Screen Time: stores the minutes the person was active in a Bridge window,
 /// and which chat was open in some of them.
 pub fn usage_record_presence(
@@ -9482,6 +9501,13 @@ fn workflow_validation_context(core: &Arc<BridgeCore>, with_servers: bool) -> cr
         // workflow whose Slack needs signing in again can still be edited.
         servers: connectors.as_ref().map(|configuration| configuration.connector_health.keys().cloned().collect()).unwrap_or_default(),
         servers_unknown: connectors.as_ref().and_then(crate::marketplace::connector_answer_problem),
+        // From the cached owner list: no network call to save a workflow.
+        org_admin: core
+            .with_read(|db| match crate::bridge_account::stored_user(db)? {
+                Some(user) => crate::workflows::org_admin_of(db, &user.id),
+                None => Ok(Default::default()),
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -9648,7 +9674,27 @@ pub fn preview_workflow_trigger(core: &Arc<BridgeCore>, params: &wire::PreviewWo
 pub fn list_workflow_templates(core: &Arc<BridgeCore>) -> Result<wire::WorkflowTemplateList, BridgeError> {
     let options = workflow_options(core);
     let context = workflow_draft_context(core, options.servers);
-    Ok(wire::WorkflowTemplateList { templates: crate::workflow_templates::templates(&context) })
+    let orgs = crate::org_insights::digest_orgs(core);
+    let writer = if orgs.is_empty() { None } else { crate::usage_insights::selection(core).ok() };
+    let writer = writer.map(|writer| {
+        let descriptors = core.adapter_registry.descriptors();
+        let models = descriptors.iter().find(|descriptor| descriptor.id == writer.0).map(|descriptor| descriptor.models.as_slice()).unwrap_or_default();
+        listed_writer(writer, models)
+    });
+    Ok(wire::WorkflowTemplateList { templates: crate::workflow_templates::templates(&context, &orgs, writer.as_ref()) })
+}
+
+/// The digest step's writer, on a model its harness lists. With no briefing
+/// profile the writer is Claude's `sonnet` alias, which a saved workflow step
+/// may not name, so an unlisted model becomes the catalog's briefing default.
+fn listed_writer(writer: crate::workflow_templates::InsightWriter, models: &[crate::model::ModelOption]) -> crate::workflow_templates::InsightWriter {
+    let (harness, model, effort) = writer;
+    if models.is_empty() || models.iter().any(|listed| listed.id == model) {
+        return (harness, model, effort);
+    }
+    let model = workflow_default_model(Some(model.clone()), models).unwrap_or(model);
+    // An effort chosen for another model may not apply to this one.
+    (harness, model, None)
 }
 
 /// The model a workflow on `harness` starts on: the fast tier's resolution,
@@ -12530,6 +12576,15 @@ mod workflow_default_model_tests {
         assert_eq!(workflow_default_model(None, &catalog[..2]).as_deref(), Some("claude-haiku-4-5"), "else any fast model");
         assert_eq!(workflow_default_model(None, &catalog[..1]).as_deref(), Some("claude-sonnet-5-5"), "else any model");
         assert_eq!(workflow_default_model(Some("haiku".into()), &[]).as_deref(), Some("haiku"), "no catalog to check against");
+    }
+
+    #[test]
+    fn the_digest_writer_names_a_model_its_harness_lists() {
+        let catalog = [model("claude-sonnet-5-5", CapabilityTier::Standard, true), model("claude-haiku-5-5", CapabilityTier::Fast, true)];
+        let writer = |model: &str, effort: Option<&str>| ("claude".to_owned(), model.to_owned(), effort.map(str::to_owned));
+        assert_eq!(listed_writer(writer("claude-sonnet-5-5", Some("high")), &catalog), writer("claude-sonnet-5-5", Some("high")), "a configured writer is kept");
+        assert_eq!(listed_writer(writer("sonnet", Some("high")), &catalog), writer("claude-haiku-5-5", None), "an alias becomes the briefing default");
+        assert_eq!(listed_writer(writer("sonnet", None), &[]), writer("sonnet", None), "no catalog to check against");
     }
 }
 

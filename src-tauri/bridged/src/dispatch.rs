@@ -1270,6 +1270,14 @@ pub fn dispatch(
             let p: wire::InsightsParams = decode(method, params)?;
             reply(api::usage_insights(core, &p))
         }
+        MethodName::UsageRunOrgInsight => {
+            let p: wire::RunOrgInsightParams = decode(method, params)?;
+            reply(api::usage_run_org_insight(core, &p))
+        }
+        MethodName::UsageListOrgInsights => {
+            let p: wire::ListOrgInsightsParams = decode(method, params)?;
+            reply(api::usage_list_org_insights(core, &p))
+        }
         MethodName::UsageRecordPresence => {
             let p: wire::RecordPresenceParams = decode(method, params)?;
             reply(api::usage_record_presence(core, &p))

@@ -553,7 +553,7 @@ fn run(core: &Arc<BridgeCore>, input: &InsightInput) -> Result<wire::UsageInsigh
         result.window_days = input.window_days;
         result
     })?;
-    let text = run_headless_turn(core, &harness, &model, effort.as_deref(), "Insights", "Usage insights", &instructions(), &task_prompt(input))
+    let text = run_headless_turn(core, &harness, &model, effort.as_deref(), "Insights", "Usage insights", &instructions(), &task_prompt(input), None, None)
         .map_err(|detail| failed(input.window_days, &harness, &model, detail))?;
     let prose = parse_prose(&text).map_err(|detail| failed(input.window_days, &harness, &model, detail))?;
     Ok(wire::UsageInsightsResult {
@@ -571,6 +571,11 @@ fn run(core: &Arc<BridgeCore>, input: &InsightInput) -> Result<wire::UsageInsigh
 /// model's answer text, or why there is none. Shared by every analysis that
 /// hands the model a digest and wants prose back, so the policy (no servers in
 /// scope, bounded wall time, a settled session row) lives in one place.
+/// `usage`, a session and turn id, is where a Claude turn's final usage is
+/// recorded, for a caller that accounts for its spend (a workflow step).
+/// `until`, when given, ends the turn earlier than its own wall time: a
+/// caller that runs several turns under one bound passes its deadline.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_headless_turn(
     core: &Arc<BridgeCore>,
     harness: &str,
@@ -580,6 +585,8 @@ pub(crate) fn run_headless_turn(
     title: &str,
     instructions: &str,
     task: &str,
+    usage: Option<(&str, &str)>,
+    until: Option<Instant>,
 ) -> Result<String, String> {
     let limits = wire::WorkBriefLimits {
         max_wall_seconds: MAX_WALL_SECONDS,
@@ -657,7 +664,8 @@ pub(crate) fn run_headless_turn(
         settle(core, &session_id, "failed");
         return Err(error.to_string());
     }
-    let deadline = Instant::now() + Duration::from_secs(MAX_WALL_SECONDS as u64);
+    let own = Instant::now() + Duration::from_secs(MAX_WALL_SECONDS as u64);
+    let deadline = until.map_or(own, |until| until.min(own));
     let mut text = String::new();
     let mut ended: Option<String> = None;
     loop {
@@ -667,6 +675,9 @@ pub(crate) fn run_headless_turn(
         }
         match receiver.recv_timeout(Duration::from_secs(1)) {
             Ok(line) => {
+                if let Some((session, turn)) = usage.filter(|_| harness == "claude") {
+                    record_result_usage(core, session, turn, &line);
+                }
                 if observe(&line, &mut text) {
                     break;
                 }
@@ -686,6 +697,20 @@ pub(crate) fn run_headless_turn(
     runtime.stop(ShutdownReason::Completed);
     settle(core, &session_id, "idle");
     Ok(text)
+}
+
+/// A Claude `result` frame's usage, recorded against `session` as that
+/// turn's final figures. Best effort: a turn whose usage cannot be read still
+/// answers.
+pub(crate) fn record_result_usage(core: &Arc<BridgeCore>, session: &str, turn: &str, line: &str) {
+    let Ok(frame) = serde_json::from_str::<Value>(line) else { return };
+    if frame.get("type").and_then(Value::as_str) != Some("result") {
+        return;
+    }
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Err(error) = crate::workflow_run::record_claude_usage(&db, session, Some(turn), &frame, false) {
+        eprintln!("[bridge] hidden turn usage for {session} was not recorded: {error}");
+    }
 }
 
 /// Fold one sidecar line into the answer. Returns true when the turn is done.

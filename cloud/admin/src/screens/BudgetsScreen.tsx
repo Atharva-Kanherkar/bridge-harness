@@ -67,7 +67,7 @@ function formError(error: unknown): unknown {
 
 const personName = (people: BudgetList["people"], id: string) => people[id]?.name || people[id]?.email || id;
 
-function channelText(channel: BudgetChannel, people: BudgetList["people"]): string {
+export function channelText(channel: BudgetChannel, people: BudgetList["people"]): string {
   if (channel.kind === "email") return `Email ${channel.people.map((id) => personName(people, id)).join(", ")}`;
   return `${channel.kind === "slack" ? "Slack" : "Webhook"} ${channel.hint}`;
 }
@@ -373,7 +373,7 @@ function BudgetDialog({
 }
 
 /** Each new webhook's signing secret, shown this once. */
-function SecretsDialog({ secrets, onClose }: { secrets: { label: string; secret: string }[]; onClose: () => void }) {
+export function SecretsDialog({ secrets, onClose }: { secrets: { label: string; secret: string }[]; onClose: () => void }) {
   const [copied, setCopied] = useState<string | null>(null);
   return (
     <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>

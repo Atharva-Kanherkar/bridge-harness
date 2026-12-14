@@ -90,6 +90,19 @@ pub struct State {
     /// How many times each person's personal owner was deleted. The next
     /// `/v1/me` gives them a fresh owner with a new id, as the cloud does.
     deleted_owners: HashMap<String, u32>,
+    /// Org owners in which every person is an org admin, not a member.
+    pub org_admin_owners: HashSet<String>,
+    /// Org insights (#1437): the digest every context carries, as
+    /// `(digest, labels)`; none answers 404.
+    pub insight_digest: Option<(String, Vec<String>)>,
+    /// The org's decision-settings time zone; none answers 404.
+    pub decision_time_zone: Option<String>,
+    /// Slack channels an org-scope insight is delivered to.
+    pub insight_slack_channels: usize,
+    /// Every posted insight body, in order.
+    pub insights: Vec<Value>,
+    /// Every Slack message the digest sent.
+    pub slack: Vec<String>,
     /// Shared pages (A5), by artifact id, in the cloud's keys. Only a
     /// person in `readers` reads one through `/v1/artifacts/:id`.
     pub artifacts: BTreeMap<String, Value>,
@@ -317,6 +330,68 @@ struct Call {
     body: Value,
 }
 
+/// The routes the weekly organization digest calls: the decision settings'
+/// time zone, the anonymized digest, and the stored insight with its Slack
+/// delivery.
+fn insight_route(state: &mut State, call: &Call, person: &str, path: &str) -> (u16, Value) {
+    match (call.method.as_str(), path) {
+        ("GET", "/v1/organizations/org_1/decisions/settings") => match &state.decision_time_zone {
+            Some(zone) => (200, json!({ "settings": { "time_zone": zone } })),
+            None => (404, json!({ "error": "not_found" })),
+        },
+        ("GET", "/v1/organizations/org_1/telemetry/insights_context") => match &state.insight_digest {
+            Some((digest, labels)) => {
+                let id = format!("ictx_{}", state.insights.len() + 1);
+                (200, json!({ "context_id": id, "scope": "org", "level": 1, "digest": digest, "labels": labels,
+                    "period": { "from": "2026-12-07", "to": "2026-12-13" }, "previous": { "from": "2026-11-30", "to": "2026-12-06" } }))
+            }
+            None => (404, json!({ "error": "not_found" })),
+        },
+        ("POST", "/v1/organizations/org_1/insights") => {
+            let headline = call.body.pointer("/report/headline").and_then(Value::as_str).unwrap_or_default().to_owned();
+            state.insights.push(call.body.clone());
+            for _ in 0..state.insight_slack_channels {
+                state.slack.push(format!("Bridge digest: {headline}"));
+            }
+            let insight = json!({
+                "insight_id": format!("ins_{}", state.insights.len()), "scope": "org", "scope_name": "Org",
+                "period": { "from": "2026-12-07", "to": "2026-12-13" },
+                "harness": call.body["harness"], "model": call.body["model"], "report": call.body["report"],
+                "names": {}, "created_by": { "person_id": person, "name": null }, "created_at": "2026-12-14T09:00:00.000Z",
+            });
+            (201, json!({ "insight": insight, "delivering": state.insight_slack_channels }))
+        }
+        _ => (404, json!({ "error": "not_found" })),
+    }
+}
+
+/// `GET /v1/me`: the person, every owner they belong to and their devices.
+fn me_route(state: &State, person: &str) -> (u16, Value) {
+    let devices: Vec<Value> = state
+        .devices
+        .iter()
+        .filter(|(_, device)| device.person == person)
+        .map(|(id, device)| json!({ "id": id, "revoked_at": device.revoked.then_some("2026-11-29T00:00:00.000Z") }))
+        .collect();
+    (
+        200,
+        json!({
+            "person": { "id": person, "managed_org_id": state.managed_org },
+            "owners": state.org_owners.iter()
+                .map(|org| json!({ "id": org, "kind": "org", "name": "Org", "org_id": "org_1",
+                    "role": if state.org_admin_owners.contains(org) { "org_admin" } else { "member" },
+                    "workos_organization_id": "org_workos_1", "policy": state.org_policy,
+                    "telemetry": state.org_telemetry }))
+                .chain(state.team_owners.iter()
+                    .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1",
+                        "role": if state.team_admin_owners.contains(team) || state.team_admins.contains(&(person.to_owned(), team.clone())) { "team_admin" } else { "member" } })))
+                .chain([json!({ "id": state.personal_owner(person), "kind": "person", "name": "Personal", "org_id": null, "role": "member" })])
+                .collect::<Vec<_>>(),
+            "devices": devices,
+        }),
+    )
+}
+
 fn handle(state: &mut State, call: &Call) -> (u16, Value) {
     state.requests.push(format!("{} {}", call.method, call.url));
     state.credentials.push((call.token.clone(), call.device.clone(), call.url.clone()));
@@ -351,30 +426,11 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
     }
     let (path, query) = call.url.split_once('?').unwrap_or((call.url.as_str(), ""));
     if let Some(answer) = shared_route(state, call, &person, device.as_ref(), path, query) { return answer }
+    if let Some(answer) = publish_route(state, call, &person, path) { return answer }
     match (call.method.as_str(), path) {
-        ("GET", "/v1/me") => {
-            let devices: Vec<Value> = state
-                .devices
-                .iter()
-                .filter(|(_, device)| device.person == person)
-                .map(|(id, device)| json!({ "id": id, "revoked_at": device.revoked.then_some("2026-11-29T00:00:00.000Z") }))
-                .collect();
-            (
-                200,
-                json!({
-                    "person": { "id": person, "managed_org_id": state.managed_org },
-                    "owners": state.org_owners.iter()
-                        .map(|org| json!({ "id": org, "kind": "org", "name": "Org", "org_id": "org_1", "role": "member",
-                            "workos_organization_id": "org_workos_1", "policy": state.org_policy,
-                            "telemetry": state.org_telemetry }))
-                        .chain(state.team_owners.iter()
-                            .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1",
-                                "role": if state.team_admin_owners.contains(team) || state.team_admins.contains(&(person.clone(), team.clone())) { "team_admin" } else { "member" } })))
-                        .chain([json!({ "id": state.personal_owner(&person), "kind": "person", "name": "Personal", "org_id": null, "role": "member" })])
-                        .collect::<Vec<_>>(),
-                    "devices": devices,
-                }),
-            )
+        ("GET", "/v1/me") => me_route(state, &person),
+        (_, "/v1/organizations/org_1/decisions/settings" | "/v1/organizations/org_1/telemetry/insights_context" | "/v1/organizations/org_1/insights") => {
+            insight_route(state, call, &person, path)
         }
         ("POST", "/v1/devices") => {
             if call.body["id"].as_str() != Some(device_id.as_str()) {
@@ -502,6 +558,53 @@ fn shared_route(state: &mut State, call: &Call, person: &str, device: Option<&(S
                     _ => (404, json!({ "error": "not_found" })),
                 }
             }
+        _ => return None,
+    })
+}
+
+/// Publishing (A2), or `None` for every other route.
+fn publish_route(state: &mut State, call: &Call, person: &str, path: &str) -> Option<(u16, Value)> {
+    let person = person.to_owned();
+    Some(match (call.method.as_str(), path) {
+        // Publishing (A2): store a version bundle, then move the link the
+        // way the cloud does, a person's publish at once and an automatic
+        // one only forward and only while it shares the latest version.
+        ("PUT", _) if path.starts_with("/v1/artifacts/") && path.contains("/versions/") => {
+            let mut parts = path.trim_start_matches("/v1/artifacts/").split('/');
+            let (id, hash) = (parts.next().unwrap_or_default().to_owned(), parts.nth(1).unwrap_or_default().to_owned());
+            if !state.readers.contains(&(person.clone(), id)) {
+                return Some((404, json!({ "error": "not_found" })));
+            }
+            state.bundles.insert(hash.clone(), call.body.to_string().into_bytes());
+            let version = json!({
+                "hash": hash, "room_seq": 0, "size_bytes": 1, "og_image_hash": null, "name": null, "author_person_id": person,
+                "actor": "person", "created_at": "2026-12-14T00:00:00.000Z", "is_current": false, "is_pinned": false,
+            });
+            (200, json!({ "created": true, "version": version }))
+        }
+        ("POST", _) if path.starts_with("/v1/artifacts/") && path.ends_with("/current") => {
+            let id = path.trim_start_matches("/v1/artifacts/").trim_end_matches("/current").to_owned();
+            if !state.readers.contains(&(person.clone(), id.clone())) {
+                return Some((404, json!({ "error": "not_found" })));
+            }
+            let Some(artifact) = state.artifacts.get_mut(&id) else { return Some((404, json!({ "error": "not_found" }))) };
+            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let status = if call.body["mode"] == "auto" {
+                let base = call.body["base_room_seq"].as_u64().unwrap_or_default();
+                let moves = artifact["share_latest"] == true && artifact["pinned_version"].is_null() && base > artifact["current_version_room_seq"].as_u64().unwrap_or_default();
+                if moves {
+                    artifact["current_version_room_seq"] = json!(base);
+                }
+                if moves { "published" } else { "skipped_stale" }
+            } else {
+                "published"
+            };
+            if status == "published" {
+                artifact["current_version"] = call.body["hash"].clone();
+                artifact["last_published_at"] = json!(now);
+            }
+            (200, json!({ "status": status, "artifact": artifact.clone() }))
+        }
         _ => return None,
     })
 }

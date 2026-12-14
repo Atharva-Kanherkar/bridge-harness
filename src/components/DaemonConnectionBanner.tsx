@@ -15,7 +15,7 @@ const RECONNECTED_MS = 4_000;
  * appear and clear; the empty region takes no space, which is why the spacing lives on the
  * Alert (`className`). Renders nothing visible while connected, and always in mock mode.
  * Starting the connection watcher is the app's job (`AppContent`), not this component's. */
-export function DaemonConnectionBanner({ className }: { className?: string }) {
+export function DaemonConnectionBanner({ className, glass }: { className?: string; glass?: boolean }) {
   const connection = useSyncExternalStore(subscribeDaemonConnection, getDaemonConnection, getDaemonConnection);
   const refusal = useSyncExternalStore(subscribeDaemonConnection, getDaemonRefusal, getDaemonRefusal);
   // The "reconnected" note belongs to one recovery and is spent four seconds after it.
@@ -29,7 +29,7 @@ export function DaemonConnectionBanner({ className }: { className?: string }) {
   }, [reconnected, recoveries]);
 
   return <div role="status">
-    {connection !== "connected" && <Alert variant="warning" role={undefined} className={className}>
+    {connection !== "connected" && <Alert variant="warning" glass={glass} size={glass ? "sm" : undefined} role={undefined} className={className}>
       <WifiOff size={16} aria-hidden="true" />
       <AlertDescription>
         {connection === "reconnecting" ? RECONNECTING_COPY : refusal === "incompatible_protocol" ? INCOMPATIBLE_COPY : <UnauthorizedCopy />}

@@ -34,6 +34,7 @@ import { formatReplyPrompt, parseReplyPrompt, replyTargetFor, withReplyEntry, ty
 import { openExternalUrl, openInSystemBrowser, setInternalLinkRouter } from "./externalLinks";
 import { parseNoteLink } from "./noteLinks";
 import { parseArtifactLink, setPagesOrigin } from "./artifactLinks";
+import { parseInsightLink } from "./insightLinks";
 import { appendAgentEventBatch } from "./agentEvents";
 import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
@@ -123,7 +124,7 @@ import { usePinnedAgents } from "./pinnedAgents";
 import { useAgentSpawns } from "./agentSpawns";
 import { workerStatus } from "./components/workerStatus";
 import type { HunkRange } from "./components/DiffView";
-import { DOCK_PANES, DOCK_SHEET_THRESHOLD, OVERVIEW_CARD_MIN_WIDTH, useDockLayout } from "./dockLayout";
+import { DOCK_PANES, DOCK_SHEET_THRESHOLD, useDockLayout } from "./dockLayout";
 import { SessionRecallSearch } from "./components/SessionRecallSearch";
 import { AppTitleBar } from "./components/AppTitleBar";
 import { WindowHistoryChevrons, WindowHomeButton, WindowPanelButton } from "./components/WindowNavButtons";
@@ -359,6 +360,11 @@ function AppContent() {
   // Notes acts on a link's request once; a later visit to Notes must not replay it.
   const consumeNoteOpenRequest = useCallback(() => setNoteOpenRequest(undefined), []);
   const consumeArtifactOpenRequest = useCallback(() => setArtifactOpenRequest(undefined), []);
+  // A `bridge://insights/<org>?scope=` link clicked anywhere: Usage opens on
+  // the Organization insights panel with that scope chosen. Never a run.
+  const [insightRequest, setInsightRequest] = useState<import("./components/OrgInsights").InsightRequest | undefined>();
+  // Acted on once: a later visit to Usage opens where it always does.
+  useEffect(() => { if (view !== "usage") setInsightRequest(undefined); }, [view]);
   const [notesChatDefault, setNotesChatDefault] = useState<string | null>(null);
   // Each harness's saved defaults (Settings, Coding agents), for chats started
   // on a harness other than the composer's.
@@ -1226,9 +1232,6 @@ function AppContent() {
   const dockExpandedVisible = dock.open && dock.expanded && !fullscreen;
   // The overview card floats over the conversation, whose scroll runs under it.
   const overviewShown = overviewPreferred && !dock.open && !dockSheet && !fullscreen;
-  // Too narrow for the card to fit beside the centred chat: it folds to a rail,
-  // and the chat keeps an equal inset on both sides so it stays centred.
-  const overviewRail = overviewShown && dockSectionWidth < OVERVIEW_CARD_MIN_WIDTH;
 
   // Cross-pane intents. Quoting names what a message is about instead of
   // describing it; revealing hands a file from the diff to the editor. The
@@ -1447,6 +1450,12 @@ function AppContent() {
     if (parseArtifactLink(url)) {
       setView("notes");
       setArtifactOpenRequest(current => ({ url: url.trim(), nonce: (current?.nonce ?? 0) + 1 }));
+      return true;
+    }
+    const insight = parseInsightLink(url);
+    if (insight) {
+      setView("usage");
+      setInsightRequest(current => ({ ...insight, nonce: (current?.nonce ?? 0) + 1 }));
       return true;
     }
     const noteId = parseNoteLink(url);
@@ -4381,10 +4390,15 @@ function AppContent() {
       </> : sidebarNav}
       sidebarHidden={appView || sidebarCollapsed}
     />}
+    {/* Notices float on glass instead of pushing the screen down: in the
+        title row's empty middle, or under a view's own toolbar. */}
+    <div className={cn("pointer-events-none absolute inset-x-0 top-1.5 z-30 mx-auto flex w-full max-w-[min(36rem,calc(100%-18rem))] flex-col gap-1.5 *:pointer-events-auto", (isSessionChrome || OWN_TOOLBAR_VIEWS.has(view)) && "top-13 max-w-[min(36rem,calc(100%-2rem))]")}>
+      {!adaptersReady && !settingsView && <Alert variant="warning" glass size="sm"><AlertTitle>No model adapters available</AlertTitle><AlertDescription>Bridge remains accessible, but chats and orchestrators are disabled until Codex, Claude, or OpenCode is installed and signed in.</AlertDescription></Alert>}
+      {!settingsView && <HealthWarnings warnings={health.warnings ?? []} />}
+      {/* Last: its always-mounted status region must not add a gap above the rest. */}
+      <DaemonConnectionBanner glass />
+    </div>
     <AppChromeContext.Provider value={appChrome}><main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
-      {!adaptersReady && !settingsView && <Alert variant="warning" className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl"><AlertTitle>No model adapters available</AlertTitle><AlertDescription>Bridge remains accessible, but chats and orchestrators are disabled until Codex, Claude, or OpenCode is installed and signed in.</AlertDescription></Alert>}
-      <DaemonConnectionBanner className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl" />
-      {!settingsView && <HealthWarnings warnings={health.warnings ?? []} className="mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl" />}
       {view === "work" ? <Suspense fallback={<PanelLoading label="Loading work"/>}><WorkView
         board={workBoard}
         error={workError}
@@ -4445,7 +4459,7 @@ function AppContent() {
           else setView("workspace");
         }}
         onError={setError}
-      /> : view === "workflows" ? <Suspense fallback={<PanelLoading label="Loading workflows"/>}><WorkflowsScreen projects={state.projects} onContinueInChat={result => { setState(result.state); openSession(result.sessionId); }} initialDraft={workflowDraft} onDraftOpened={clearWorkflowDraft} focusRun={focusWorkflowRun} onRunFocused={clearFocusWorkflowRun} /></Suspense> : view === "marketplace" ? <Suspense fallback={<PanelLoading label="Loading the Store"/>}><MarketplaceScreen onOpenApp={openApp} /></Suspense> : view === "personal-app" && personalAppId ? <PersonalAppSurface key={personalAppId} appId={personalAppId} onOpenSettings={() => { setSettingsSection("permissions"); setView("settings"); }} /> : view === "usage" ? <Suspense fallback={<PanelLoading label="Loading usage"/>}><UsageScreen onError={setError} onOpenMeter={openMeter} /></Suspense> : view === "reviews" ? <Suspense fallback={<PanelLoading label="Loading reviews"/>}><ReviewsScreen focusJob={reviewFocus} onJobFocused={clearReviewFocus} onOpenChat={sessionId => openSession(sessionId)} /></Suspense> : view === "pulls" ? <PullsScreen
+      /> : view === "workflows" ? <Suspense fallback={<PanelLoading label="Loading workflows"/>}><WorkflowsScreen projects={state.projects} onContinueInChat={result => { setState(result.state); openSession(result.sessionId); }} initialDraft={workflowDraft} onDraftOpened={clearWorkflowDraft} focusRun={focusWorkflowRun} onRunFocused={clearFocusWorkflowRun} /></Suspense> : view === "marketplace" ? <Suspense fallback={<PanelLoading label="Loading the Store"/>}><MarketplaceScreen onOpenApp={openApp} /></Suspense> : view === "personal-app" && personalAppId ? <PersonalAppSurface key={personalAppId} appId={personalAppId} onOpenSettings={() => { setSettingsSection("permissions"); setView("settings"); }} /> : view === "usage" ? <Suspense fallback={<PanelLoading label="Loading usage"/>}><UsageScreen onError={setError} onOpenMeter={openMeter} insightRequest={insightRequest} /></Suspense> : view === "reviews" ? <Suspense fallback={<PanelLoading label="Loading reviews"/>}><ReviewsScreen focusJob={reviewFocus} onJobFocused={clearReviewFocus} onOpenChat={sessionId => openSession(sessionId)} /></Suspense> : view === "pulls" ? <PullsScreen
         workspaces={state.workspaces}
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
@@ -4615,9 +4629,9 @@ function AppContent() {
               {/* A mask, not a painted fade: the canvas can be translucent, and
                   no opaque color matches it. */}
               {/* oxlint-disable-next-line shadcn/no-arbitrary-values -- the fade is the last 2rem at any height, which no percentage token expresses */}
-              <div className="flex-1 min-h-0 relative mask-b-from-[calc(100%-2rem)]">
+              <div className={cn("flex-1 min-h-0 relative mask-b-from-[calc(100%-2rem)]", overviewShown && "-mr-75")}>
                 <AgentConversation
-                  besideOverview={overviewRail}
+                  besideOverview={overviewShown}
                   session={session}
                   projectName={projectName}
                   onOpenSession={conversationOpenSession}
@@ -4677,7 +4691,7 @@ function AppContent() {
                   onBackgroundWork={backgroundWork.publish}
                 />
               </div>
-              <div className={cn("relative z-10 flex-none safe-bottom", overviewRail && "px-14")}>
+              <div className="relative z-10 flex-none safe-bottom">
                 {/* A follow-up the provider cannot take mid-turn is held, not
                     dropped. Saying so is the difference between a considered
                     queue and an agent that ignored you. */}
@@ -4835,8 +4849,7 @@ function AppContent() {
                     leading={contextRing}
                     modelControl={composerHasModelPicker
                       ? <ChatModelControl adapters={adapters} accounts={providerAccounts} account={session.account ?? null} harness={session.harness} model={session.model ?? null} disabled={busy || turnActive} disabledReason={turnActive ? "Wait for the current response before switching models" : undefined} onChange={(harness, model, account) => void changeChatModel(harness, model, account)} compact roleLabel={session.kind === "orchestrator" ? "Orchestrator" : "Chat"} effort={session.effort} onEffortChange={effort => void changeChatEffort(effort)} speed={session.speed ?? null} onSpeedChange={speed => void changeChatSpeed(speed)} onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); await invalidateHealth(); }} accessControl={accessModeControl} />
-                      // Truncates rather than spilling under the access control in a narrow composer.
-                      : <span className="block h-8 min-w-0 truncate px-2.5 leading-8 text-ui text-foreground/75">{harnessLabel(session.harness)}</span>}
+                      : <span className="inline-flex items-center gap-1 h-8 px-2.5 text-foreground/75 text-ui rounded-full">{harnessLabel(session.harness)}</span>}
                     accessControl={accessControl}
                     footer={<ComposerContextStrip
                       workspaces={state.workspaces}
@@ -4872,7 +4885,6 @@ function AppContent() {
             concealed={fullscreen}
             onAction={dispatchDock}
             overview={overviewPreferred}
-            overviewCompact={overviewRail}
             onHideOverview={() => setOverviewPreferred(false)}
             pullRequests={chatPrs.prs}
             onOpenPullRequest={showWorkInDock}

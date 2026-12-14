@@ -258,6 +258,7 @@ pub mod usage;
 pub mod usage_pricing;
 pub mod screen_time;
 pub mod usage_insights;
+pub mod org_insights;
 pub mod usage_summary;
 mod usage_dashboard;
 pub mod usage_history;

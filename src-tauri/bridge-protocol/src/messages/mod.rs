@@ -598,6 +598,8 @@ typed_methods![
     (ListHistorySources, _, ListHistorySourcesResult),
     (ScanHistory, ScanHistoryParams, ScanHistoryResult),
     (UsageInsights, InsightsParams, UsageInsightsResult),
+    (UsageRunOrgInsight, RunOrgInsightParams, UsageRunOrgInsightResult),
+    (UsageListOrgInsights, ListOrgInsightsParams, UsageListOrgInsightsResult),
     (UsageRecordPresence, RecordPresenceParams, UsageRecordPresenceResult),
     (UsageScreenTime, ScreenTimeParams, UsageScreenTimeResult),
     (GetMeterSnapshot, _, MeterRegistry),

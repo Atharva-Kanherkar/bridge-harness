@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use bridge_protocol::messages as wire;
+use chrono::{DateTime, Utc};
 use reqwest::Method;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
@@ -246,12 +247,133 @@ pub fn publish(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams) -> 
     if let Some(takedown) = &artifact.takedown {
         return Err(ArtifactError::TakedownActive { reason: takedown.reason.clone() });
     }
+    put_version(core, &mut cloud, artifact, &bundle, room_seq, params.name.as_deref(), params.base_room_seq)
+}
+
+/// What an automatic "share latest" publish did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LatestOutcome {
+    /// The link now shows the page as this Mac has it.
+    Published,
+    /// Nothing to do, and nothing was uploaded: the reason says why.
+    Skipped(&'static str),
+    /// The cloud moves a link at most once a minute; look again then.
+    RetryAt(DateTime<Utc>),
+}
+
+/// The cloud's spacing between two moves of one link
+/// (`VERSION_LIMITS.autoPublishIntervalMs` in `cloud/src/artifacts.ts`).
+pub(crate) fn latest_spacing() -> chrono::Duration {
+    chrono::Duration::seconds(60)
+}
+
+/// Publish the page as this Mac has it to a link that shares the latest
+/// version, once its author stopped editing. The local checks come first and
+/// make no request; a link that is off, pinned, unpublished or already
+/// current uploads nothing.
+pub(crate) fn publish_latest(core: &BridgeCore, config: &Config, auth: &dyn super::engine::Auth, page_id: &str, now: DateTime<Utc>) -> Result<LatestOutcome> {
+    let notes = core.notes.clone();
+    let page_id = segment(page_id)?.to_owned();
+    let Some(artifact_id) = authored_artifact(&notes, &page_id)? else { return Ok(LatestOutcome::Skipped("not edited here")) };
+    // One writer to the page's room at a time, as for a person's publish.
+    let _exclusive = core.sync.exclusive();
+    let mut cloud = session(core, config, auth)?;
+    let artifact: wire::Artifact = match cloud.json(Method::GET, &format!("/v1/artifacts/{}", segment(&artifact_id)?), None)? {
+        Ok(answer) => parse(answer.get("artifact"))?,
+        Err(refusal) if refusal.status == 404 => return Ok(LatestOutcome::Skipped("no artifact")),
+        Err(refusal) => return Err(refused(&refusal, 0)),
+    };
+    if !artifact.share_latest {
+        return Ok(LatestOutcome::Skipped("share latest is off"));
+    }
+    if artifact.pinned_version.is_some() {
+        return Ok(LatestOutcome::Skipped("a version is pinned"));
+    }
+    if artifact.current_version.is_none() {
+        return Ok(LatestOutcome::Skipped("not published"));
+    }
+    if artifact.takedown.is_some() {
+        return Ok(LatestOutcome::Skipped("taken down"));
+    }
+    let target = page_target(&notes, &mut cloud, &page_id)?;
+    let room_seq = push(&notes, &mut cloud, &target, &page_id)?;
+    if room_seq <= artifact.current_version_room_seq {
+        return Ok(LatestOutcome::Skipped("the link is current"));
+    }
+    let last = artifact.last_published_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&Utc));
+    if let Some(next) = last.map(|last| last + latest_spacing()).filter(|next| *next > now) {
+        return Ok(LatestOutcome::RetryAt(next));
+    }
+    let bundle = publish::build(&notes, &page_id, &published_link(&notes, &target.owner_id))?;
+    if artifact.current_version.as_deref() == Some(bundle.sha256.as_str()) {
+        return Ok(LatestOutcome::Skipped("the link is current"));
+    }
+    let published = put_version(core, &mut cloud, artifact, &bundle, room_seq, None, Some(room_seq))?;
+    Ok(match published.outcome {
+        wire::ArtifactPublishOutcome::Published => LatestOutcome::Published,
+        wire::ArtifactPublishOutcome::Unchanged => LatestOutcome::Skipped("the link is current"),
+        // Still behind: the minute was not up by the cloud's clock. Look again
+        // after the spacing rather than leave the last edit off the link.
+        wire::ArtifactPublishOutcome::SkippedStale if published.artifact.current_version_room_seq < room_seq => LatestOutcome::RetryAt(now + latest_spacing()),
+        wire::ArtifactPublishOutcome::SkippedStale => LatestOutcome::Skipped("another Mac published a newer version"),
+    })
+}
+
+/// The page's artifact, when this Mac wrote the page's newest shared change.
+/// The Mac that made the edit publishes it; one that only received it does
+/// not, so two Macs never race to publish the same edit. Only a page in one
+/// of this Mac's own spaces: a copy of someone else's page (the `shared`
+/// space) syncs through its owner's room and is not published from here.
+fn authored_artifact(notes: &NotesService, page_id: &str) -> Result<Option<String>> {
+    let device = notes.device().to_owned();
+    Ok(notes.with_db(|db| {
+        Ok(db
+            .query_row(
+                "SELECT s.artifact_id FROM page_sync s
+                 JOIN pages p ON p.id = s.page_id JOIN spaces sp ON sp.id = p.space_id
+                 WHERE s.page_id=?1 AND s.artifact_id IS NOT NULL AND s.access_revoked_at IS NULL AND sp.kind <> 'shared'
+                   AND (SELECT u.device_id FROM page_updates u WHERE u.page_id=?1 AND u.scope='shared' ORDER BY u.n DESC LIMIT 1)=?2",
+                params![page_id, device],
+                |row| row.get(0),
+            )
+            .optional()?)
+    })?)
+}
+
+/// Pages with an artifact on this Mac. Each is looked at once after start,
+/// so an edit made just before Bridge quit still reaches its link.
+pub(crate) fn published_pages(notes: &NotesService) -> Vec<String> {
+    notes
+        .with_db(|db| {
+            let mut statement = db.prepare(
+                "SELECT s.page_id FROM page_sync s JOIN pages p ON p.id = s.page_id JOIN spaces sp ON sp.id = p.space_id
+                 WHERE s.artifact_id IS NOT NULL AND s.access_revoked_at IS NULL AND sp.kind <> 'shared' ORDER BY s.page_id",
+            )?;
+            let pages = statement.query_map([], |row| row.get(0))?.collect::<std::result::Result<Vec<String>, _>>()?;
+            Ok(pages)
+        })
+        .unwrap_or_default()
+}
+
+/// Upload the bundle's images and the bundle, then move the link: a person's
+/// publish compares and sets, an automatic one (`base_room_seq`) only moves
+/// it forward.
+fn put_version(
+    core: &BridgeCore,
+    cloud: &mut Cloud<'_>,
+    artifact: wire::Artifact,
+    bundle: &publish::Bundle,
+    room_seq: u64,
+    name: Option<&str>,
+    base_room_seq: Option<u64>,
+) -> Result<wire::PublishArtifactResult> {
+    let page_id = artifact.page_id.clone();
     for image in &bundle.images {
         if !page_sync::upload_image(&mut cloud.session, &page_id, &image.sha256, &image.mime, image.bytes.clone()).map_err(call_error)? {
             return Err(invalid(NO_IMAGES));
         }
     }
-    let name = params.name.as_deref().map(str::trim).filter(|name| !name.is_empty());
+    let name = name.map(str::trim).filter(|name| !name.is_empty());
     let mut headers = vec![("x-bridge-room-seq", room_seq.to_string()), ("x-bridge-actor", PERSON.to_owned()), ("x-bridge-title", header_value(&bundle.title)), ("x-bridge-summary", header_value(&bundle.summary))];
     if let Some(name) = name {
         headers.push(("x-bridge-version-name", header_value(name)));
@@ -267,10 +389,10 @@ pub fn publish(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams) -> 
         let renamed = cloud.expect(Method::PATCH, &path, Some(json!({ "name": name })), 0)?;
         version = parse(renamed.get("version"))?;
     }
-    let (outcome, artifact) = if artifact.current_version.as_deref() == Some(bundle.sha256.as_str()) && artifact.pinned_version.is_none() && params.base_room_seq.is_none() {
+    let (outcome, artifact) = if artifact.current_version.as_deref() == Some(bundle.sha256.as_str()) && artifact.pinned_version.is_none() && base_room_seq.is_none() {
         (wire::ArtifactPublishOutcome::Unchanged, artifact)
     } else {
-        let body = match params.base_room_seq {
+        let body = match base_room_seq {
             Some(base) => json!({"hash": bundle.sha256, "mode": "auto", "base_room_seq": base}),
             None => json!({"hash": bundle.sha256, "mode": "manual", "expected_current_version": artifact.current_version}),
         };
@@ -288,7 +410,7 @@ pub fn publish(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams) -> 
     version.is_pinned = artifact.pinned_version.as_deref() == Some(version.hash.as_str());
     if outcome == wire::ArtifactPublishOutcome::Published {
         changed(core, &artifact, wire::ArtifactChangeReason::Published);
-    } else if params.name.is_some() {
+    } else if name.is_some() {
         changed(core, &artifact, wire::ArtifactChangeReason::VersionsChanged);
     }
     Ok(wire::PublishArtifactResult { outcome, version: (outcome != wire::ArtifactPublishOutcome::SkippedStale).then_some(version), artifact })

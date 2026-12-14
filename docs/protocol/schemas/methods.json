@@ -2249,6 +2249,20 @@
       "resultSchema": "usage-insights-result.json"
     },
     {
+      "command": "run_org_insight",
+      "domain": "usage",
+      "method": "usage/run_org_insight",
+      "paramsSchema": "run-org-insight-params.json",
+      "resultSchema": "usage-run-org-insight-result.json"
+    },
+    {
+      "command": "list_org_insights",
+      "domain": "usage",
+      "method": "usage/list_org_insights",
+      "paramsSchema": "list-org-insights-params.json",
+      "resultSchema": "usage-list-org-insights-result.json"
+    },
+    {
       "command": "record_presence",
       "domain": "usage",
       "method": "usage/record_presence",
@@ -3462,7 +3476,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 104
+    "minor": 105
   },
   "reserved": {
     "cancel": "$/cancel",

@@ -3,6 +3,7 @@
 @source "../launch-video/src";
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant reduced-transparency (@media (prefers-reduced-transparency: reduce));
 
 /* ── Graphite & Paper ───────────────────────────────────────────────────────
    Bridge hosts Codex, Claude Code, and OpenCode side by side, so its chrome

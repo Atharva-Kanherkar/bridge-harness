@@ -1,0 +1,529 @@
+{
+  "_doc": "Org insights validator cases (testing/feat-org-insights.md V1 to V5). Read by cloud/test/insights.test.ts and bridge-core org_insights tests; both must agree on every case.",
+  "digest": "Scope: the organization, Acme Store 12.\nPeriod: 2026-12-06 to 2026-12-12. Previous period: 2026-11-29 to 2026-12-05.\nCapture level: Usage.\n\nTotals:\n- Sessions: 120 (previous period 80, up 50%)\n- Tokens: 1,234,567 (previous period unknown, change unknown)\n- Billed spend (API keys): $412.30 (previous period $300.00, up 37%)\n- API-equivalent value of subscription use (not billed): $1,020.00 (previous period $1,020.00, no change)\n\nTeams:\n- Platform: 5 members; 2 at plan-limit pressure; 1 not reporting\n\nPeople, most tokens first:\n- Person 1 (active): 30 sessions; 7-day plan peak 95%; 5-hour limit hits 3\n- Person 2 (not reporting): 0 sessions",
+  "labels": [
+    "Person 1",
+    "Person 2"
+  ],
+  "cases": [
+    {
+      "name": "quotes figures exactly, with dollars, commas and percent",
+      "report": {
+        "headline": "Spend up 37%",
+        "summary": "Tokens reached 1,234,567 and API-equivalent value held at $1,020.00.",
+        "highlights": [
+          {
+            "title": "Sessions up 50%",
+            "detail": "120 sessions, up from 80.",
+            "tone": "watch"
+          }
+        ],
+        "risks": [],
+        "recommendations": []
+      },
+      "shape_ok": true,
+      "ok": true,
+      "numbers": [],
+      "people": [],
+      "emails": false,
+      "targets": []
+    },
+    {
+      "name": "an invented percent is refused",
+      "report": {
+        "headline": "Spend up 41%",
+        "summary": "Billed spend was $412.30 against $300.00.",
+        "highlights": [
+          {
+            "title": "Sessions up 50%",
+            "detail": "120 sessions, up from 80.",
+            "tone": "watch"
+          }
+        ],
+        "risks": [],
+        "recommendations": []
+      },
+      "shape_ok": true,
+      "ok": false,
+      "numbers": [
+        "41"
+      ],
+      "people": [],
+      "emails": false,
+      "targets": []
+    },
+    {
+      "name": "a rounded dollar figure is not the digest's figure",
+      "report": {
+        "headline": "Spend up 37%",
+        "summary": "Billed spend was about $412.",
+        "highlights": [
+          {
+            "title": "Sessions up 50%",
+            "detail": "120 sessions, up from 80.",
+            "tone": "watch"
+          }
+        ],
+        "risks": [],
+        "recommendations": []
+      },
+      "shape_ok": true,
+      "ok": false,
+      "numbers": [
+        "412"
+      ],
+      "people": [],
+      "emails": false,
+      "targets": []
+    },
+    {
+      "name": "trailing decimal zeros compare by value",
+      "report": {
+        "headline": "Spend up 37%",
+        "summary": "Sessions reached 120.0 from 80.00.",
+        "highlights": [
+          {
+            "title": "Sessions up 50%",
+            "detail": "120 sessions, up from 80.",
+            "tone": "watch"
+          }
+        ],
+        "risks": [],
+        "recommendations": []
+      },
+      "shape_ok": true,
+      "ok": true,
+      "numbers": [],
+      "people": [],
+      "emails": false,
+      "targets": []
+    },
+    {
+      "name": "leading zeros compare by value",
+      "report": {
+        "headline": "Spend up 37%",
+        "summary": "The week ended 2026-12-12, the period began on the 6th: 06 Dec.",
+        "highlights": [
+          {
+            "title": "Sessions up 50%",
+            "detail": "120 sessions, up from 80.",
+            "tone": "watch"
+          }
+        ],
+        "risks": [],
+        "recommendations": []
+      },
+      "shape_ok": true,
+      "ok": true,
+      "numbers": [],
+      "people": [],
+      "emails": false,
+      "targets": []
+    },
+    {
+      "name": "a figure from the previous period is allowed",
+      "report": {
+        "headline": "Spend up 37%",
+        "summary": "Previous billed spend was $300.00.",
+        "highlights": [
+          {
+            "title": "Sessions up 50%",
+            "detail": "120 sessions, up from 80.",
+            "tone": "watch"
+          }
+        ],
+        "risks": [],
+        "recommendations": []
+      },
+      "shape_ok": true,
+      "ok": true,
+      "numbers": [],
+      "people": [],
+      "emails": false,
+      "targets": []
+    },
+    {
+      "name": "numbers in a team name come from the digest",
+      "report": {
+        "headline": "Spend up 37%",
+        "summary": "Acme Store 12 had 120 sessions.",
+        "highlights": [
+          {
+            "title": "Sessions up 50%",
+            "detail": "120 sessions, up from 80.",
+            "tone": "watch"
+          }
+        ],
+        "risks": [],
+        "recommendations": []
+      },
+      "shape_ok": true,
+      "ok": true,
+      "numbers": [],
+      "people": [],
+      "emails": false,
+      "targets": []
+    },
+    {
+      "name": "an unknown person label is refused",
+      "report": {
+        "headline": "Spend up 37%",
+        "summary": "Person 7 ran 30 sessions.",
+        "highlights": [
+          {
+            "title": "Sessions up 50%",
+            "detail": "120 sessions, up from 80.",
+            "tone": "watch"
+          }
+        ],
+        "risks": [],
+        "recommendations": []
+      },
+      "shape_ok": true,
+      "ok": false,
+      "numbers": [],
+      "people": [
+        "Person 7"
+      ],
+      "emails": false,
+      "targets": []
+    },
+    {
+      "name": "a lower-case label is still a label",
+      "report": {
+        "headline": "Spend up 37%",
+        "summary": "person 2 is not reporting; person 1 ran 30 sessions.",
+        "highlights": [
+          {
+            "title": "Sessions up 50%",
+            "detail": "120 sessions, up from 80.",
+            "tone": "watch"
+          }
+        ],
+        "risks": [],
+        "recommendations": []
+      },
+      "shape_ok": true,
+      "ok": true,
+      "numbers": [],
+      "people": [],
+      "emails": false,
+      "targets": []
+    },
+    {
+      "name": "an email address is refused",
+      "report": {
+        "headline": "Spend up 37%",
+        "summary": "Ask ana@example.org about the 120 sessions.",
+        "highlights": [
+          {
+            "title": "Sessions up 50%",
+            "detail": "120 sessions, up from 80.",
+            "tone": "watch"
+          }
+        ],
+        "risks": [],
+        "recommendations": []
+      },
+      "shape_ok": true,
+      "ok": false,
+      "numbers": [],
+      "people": [],
+      "emails": true,
+      "targets": []
+    },
+    {
+      "name": "a target that is org or in the digest is allowed",
+      "report": {
+        "headline": "Spend up 37%",
+        "summary": "Billed spend was $412.30 against $300.00.",
+        "highlights": [
+          {
+            "title": "Sessions up 50%",
+            "detail": "120 sessions, up from 80.",
+            "tone": "watch"
+          }
+        ],
+        "risks": [],
+        "recommendations": [
+          {
+            "title": "Raise Platform's plan",
+            "why": "2 people hit plan-limit pressure.",
+            "action": "Review seats for Platform.",
+            "target": "Platform"
+          },
+          {
+            "title": "Follow up",
+            "why": "1 not reporting.",
+            "action": "Ask Person 2 to sign in.",
+            "target": "Person 2"
+          },
+          {
+            "title": "Watch spend",
+            "why": "Up 37%.",
+            "action": "Set a budget.",
+            "target": "org"
+          }
+        ]
+      },
+      "shape_ok": true,
+      "ok": true,
+      "numbers": [],
+      "people": [],
+      "emails": false,
+      "targets": []
+    },
+    {
+      "name": "a target outside the digest is refused",
+      "report": {
+        "headline": "Spend up 37%",
+        "summary": "Billed spend was $412.30 against $300.00.",
+        "highlights": [
+          {
+            "title": "Sessions up 50%",
+            "detail": "120 sessions, up from 80.",
+            "tone": "watch"
+          }
+        ],
+        "risks": [],
+        "recommendations": [
+          {
+            "title": "Talk to Design",
+            "why": "Spend up 37%.",
+            "action": "Meet the team.",
+            "target": "Design"
+          }
+        ]
+      },
+      "shape_ok": true,
+      "ok": false,
+      "numbers": [],
+      "people": [],
+      "emails": false,
+      "targets": [
+        "Design"
+      ]
+    },
+    {
+      "name": "several problems are all reported",
+      "report": {
+        "headline": "Spend up 99%",
+        "summary": "Person 9 at bob@example.org ran 77 sessions.",
+        "highlights": [
+          {
+            "title": "Sessions up 50%",
+            "detail": "120 sessions, up from 80.",
+            "tone": "watch"
+          }
+        ],
+        "risks": [],
+        "recommendations": []
+      },
+      "shape_ok": true,
+      "ok": false,
+      "numbers": [
+        "9",
+        "77",
+        "99"
+      ],
+      "people": [
+        "Person 9"
+      ],
+      "emails": true,
+      "targets": []
+    },
+    {
+      "name": "an unknown key is a shape error",
+      "report": {
+        "headline": "Spend up 37%",
+        "summary": "Billed spend was $412.30 against $300.00.",
+        "highlights": [
+          {
+            "title": "Sessions up 50%",
+            "detail": "120 sessions, up from 80.",
+            "tone": "watch"
+          }
+        ],
+        "risks": [],
+        "recommendations": [],
+        "notes": "x"
+      },
+      "shape_ok": false
+    },
+    {
+      "name": "no highlights is a shape error",
+      "report": {
+        "headline": "Spend up 37%",
+        "summary": "Billed spend was $412.30 against $300.00.",
+        "highlights": [],
+        "risks": [],
+        "recommendations": []
+      },
+      "shape_ok": false
+    },
+    {
+      "name": "six highlights is a shape error",
+      "report": {
+        "headline": "Spend up 37%",
+        "summary": "Billed spend was $412.30 against $300.00.",
+        "highlights": [
+          {
+            "title": "a",
+            "detail": "b",
+            "tone": "good"
+          },
+          {
+            "title": "a",
+            "detail": "b",
+            "tone": "good"
+          },
+          {
+            "title": "a",
+            "detail": "b",
+            "tone": "good"
+          },
+          {
+            "title": "a",
+            "detail": "b",
+            "tone": "good"
+          },
+          {
+            "title": "a",
+            "detail": "b",
+            "tone": "good"
+          },
+          {
+            "title": "a",
+            "detail": "b",
+            "tone": "good"
+          }
+        ],
+        "risks": [],
+        "recommendations": []
+      },
+      "shape_ok": false
+    },
+    {
+      "name": "an unknown tone is a shape error",
+      "report": {
+        "headline": "Spend up 37%",
+        "summary": "Billed spend was $412.30 against $300.00.",
+        "highlights": [
+          {
+            "title": "a",
+            "detail": "b",
+            "tone": "urgent"
+          }
+        ],
+        "risks": [],
+        "recommendations": []
+      },
+      "shape_ok": false
+    },
+    {
+      "name": "a headline over 80 characters is a shape error",
+      "report": {
+        "headline": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "summary": "Billed spend was $412.30 against $300.00.",
+        "highlights": [
+          {
+            "title": "Sessions up 50%",
+            "detail": "120 sessions, up from 80.",
+            "tone": "watch"
+          }
+        ],
+        "risks": [],
+        "recommendations": []
+      },
+      "shape_ok": false
+    },
+    {
+      "name": "an empty summary is a shape error",
+      "report": {
+        "headline": "Spend up 37%",
+        "summary": "   ",
+        "highlights": [
+          {
+            "title": "Sessions up 50%",
+            "detail": "120 sessions, up from 80.",
+            "tone": "watch"
+          }
+        ],
+        "risks": [],
+        "recommendations": []
+      },
+      "shape_ok": false
+    },
+    {
+      "name": "a recommendation missing its target is a shape error",
+      "report": {
+        "headline": "Spend up 37%",
+        "summary": "Billed spend was $412.30 against $300.00.",
+        "highlights": [
+          {
+            "title": "Sessions up 50%",
+            "detail": "120 sessions, up from 80.",
+            "tone": "watch"
+          }
+        ],
+        "risks": [],
+        "recommendations": [
+          {
+            "title": "t",
+            "why": "w",
+            "action": "a"
+          }
+        ]
+      },
+      "shape_ok": false
+    },
+    {
+      "name": "five recommendations is a shape error",
+      "report": {
+        "headline": "Spend up 37%",
+        "summary": "Billed spend was $412.30 against $300.00.",
+        "highlights": [
+          {
+            "title": "Sessions up 50%",
+            "detail": "120 sessions, up from 80.",
+            "tone": "watch"
+          }
+        ],
+        "risks": [],
+        "recommendations": [
+          {
+            "title": "t",
+            "why": "w",
+            "action": "a",
+            "target": "org"
+          },
+          {
+            "title": "t",
+            "why": "w",
+            "action": "a",
+            "target": "org"
+          },
+          {
+            "title": "t",
+            "why": "w",
+            "action": "a",
+            "target": "org"
+          },
+          {
+            "title": "t",
+            "why": "w",
+            "action": "a",
+            "target": "org"
+          },
+          {
+            "title": "t",
+            "why": "w",
+            "action": "a",
+            "target": "org"
+          }
+        ]
+      },
+      "shape_ok": false
+    }
+  ]
+}

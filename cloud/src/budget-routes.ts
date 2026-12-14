@@ -62,7 +62,7 @@ function mayRead(access: TelemetryAccess, kind: BudgetTarget, targetId: string):
   return kind === "team" && typeof access.scope === "object" && access.scope.teams.includes(targetId);
 }
 
-async function orgOwnerOf(db: D1Database, orgId: string): Promise<{ id: string; name: string }> {
+export async function orgOwnerOf(db: D1Database, orgId: string): Promise<{ id: string; name: string }> {
   const row = await db
     .prepare("SELECT o.id, org.name FROM owners o JOIN organizations org ON org.id = o.org_id WHERE o.org_id = ?1 AND o.kind = 'org' AND o.deleted_at IS NULL")
     .bind(orgId)
@@ -107,7 +107,7 @@ async function namesFor(db: D1Database, orgId: string, orgName: string, budgets:
 const KIND_ORDER: Record<BudgetTarget, number> = { org: 0, team: 1, person: 2 };
 
 /** Who and what the caller may budget or email: members they can see, and every live team for org admins. */
-async function choicesFor(db: D1Database, orgId: string, access: TelemetryAccess) {
+export async function choicesFor(db: D1Database, orgId: string, access: TelemetryAccess) {
   const { results: members } = await db
     .prepare(
       `SELECT DISTINCT p.id, p.name, p.email FROM memberships m
@@ -173,7 +173,7 @@ async function membersAmong(db: D1Database, orgId: string, ids: string[]): Promi
 }
 
 /** The body's channels, checked. `{channel_id}` keeps a stored channel, in a change only. */
-async function channelsOf(ctx: Context, access: TelemetryAccess, orgId: string, value: unknown, keep: boolean): Promise<ChannelInput[]> {
+export async function channelsOf(ctx: Context, access: TelemetryAccess, orgId: string, value: unknown, keep: boolean): Promise<ChannelInput[]> {
   if (!Array.isArray(value) || value.length > BUDGET_LIMITS.maxChannels) throw badRequest(`body.channels: at most ${BUDGET_LIMITS.maxChannels} channels`);
   const out: ChannelInput[] = [];
   const emailPeople = new Set<string>();

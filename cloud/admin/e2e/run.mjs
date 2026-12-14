@@ -370,6 +370,7 @@ const SCREENS = [
   ['teams-usage', 'Team usage'],
   ['repositories', 'Repositories'],
   ['budgets', 'Budgets'],
+  ['insights', 'Insights'],
   ['sign-in', 'Sign-in and directory'],
   ['policy', 'Policy'],
   ['rules', 'Rules'],
@@ -1305,6 +1306,81 @@ async function main() {
           `a budget with no channel shows its thresholds reached, not sent (${row})`,
         );
         await context.close();
+      }
+    }
+
+    // Insights (#1437): Ada fetches the org's context, posts a report the way her Bridge would, and
+    // sees it in the console with names in place of labels. A report with a figure the context lacks is
+    // refused. She sends the digest to herself by email; Slack and webhooks need a content key, which
+    // this run has none of, so the dialog says they are not set up.
+    {
+      const shot = async (page, name, fullPage = true) => {
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(OUT, name), fullPage });
+      };
+      const context = await apiCall('GET', `/v1/organizations/${orgId}/telemetry/insights_context?scope=org`, ada);
+      check(!/@/.test(context.digest), 'the insight digest carries no email address');
+      const who = context.labels.includes('Person 1') ? 'Person 1' : 'Nobody';
+      const report = {
+        headline: 'Agent use held steady this week',
+        summary: `${who} led the organization's sessions.`,
+        highlights: [{ title: 'Steady use', detail: `${who} ran the most sessions.`, tone: 'good' }],
+        risks: [],
+        recommendations: [{ title: 'Keep the current seats', why: 'Use held steady.', action: 'Review seats next month.', target: 'org' }],
+      };
+      const invented = await fetch(`${API}/v1/organizations/${orgId}/insights`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${ada.token}`, 'x-bridge-device': ada.device, 'content-type': 'application/json' },
+        body: JSON.stringify({ context_id: context.context_id, harness: 'claude', model: 'e2e-model', report: { ...report, headline: 'Sessions up 98765%' } }),
+      });
+      const refused = await invented.json();
+      check(invented.status === 422 && JSON.stringify(refused.numbers) === '["98765"]', `a report with an invented figure is refused (${invented.status} ${JSON.stringify(refused)})`);
+      const posted = await apiCall('POST', `/v1/organizations/${orgId}/insights`, ada, { context_id: context.context_id, harness: 'claude', model: 'e2e-model', report });
+      check(posted.insight.report.headline === report.headline, 'the report is kept after the refusal, on the same context');
+      for (const scheme of ['light', 'dark']) {
+        const { context: tab, page } = await open(scheme);
+        await signIn(page, 'Ada');
+        await visit(page, 'insights', 'Insights');
+        const article = page.locator(`article[data-insight="${posted.insight.insight_id}"]`);
+        await article.waitFor();
+        const text = await article.textContent();
+        check(text.includes(report.headline) && !text.includes('Person 1'), `the console shows the report with names, not labels (${scheme})`);
+        check(
+          (await page.locator('main').textContent()).includes('open Bridge on your Mac: Usage, then Insights') && (await page.locator('a[href^="bridge:"]').count()) === 0,
+          `the console says where to generate in Bridge and links nothing a browser cannot open (${scheme})`,
+        );
+        await csp(page, `Insights (${scheme})`);
+        await axe(page, `Insights (${scheme})`);
+        await shot(page, `insights-${scheme}.png`);
+        if (scheme === 'light') {
+          await page.getByRole('button', { name: 'Edit channels', exact: true }).click();
+          await page.getByRole('dialog').waitFor();
+          await page.locator('#digest-slack').fill('https://hooks.slack.com/services/T000/B000/e2e');
+          await page.getByRole('dialog').getByRole('button', { name: 'Add Slack' }).click();
+          await page.getByRole('dialog').getByRole('button', { name: 'Save channels' }).click();
+          await page.getByRole('dialog').getByRole('alert').waitFor();
+          check(
+            (await page.getByRole('dialog').getByRole('alert').textContent()).includes('Slack and webhook digests are not set up'),
+            'without a content key Slack is refused in words',
+          );
+          await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click();
+          await page.getByRole('dialog').getByRole('button', { name: 'Add email' }).click();
+          await page.mouse.move(0, 0);
+          await page.waitForTimeout(300);
+          await axe(page, 'digest channels dialog (light)');
+          await shot(page, 'insights-dialog-light.png', false);
+          const answer = page.waitForResponse((r) => r.request().method() === 'PUT' && new URL(r.url()).pathname.endsWith('/insights/settings'));
+          await page.getByRole('dialog').getByRole('button', { name: 'Save channels' }).click();
+          check((await answer).status() === 200, 'saving the digest channels answered 200');
+          await page.getByRole('dialog').waitFor({ state: 'detached' });
+          await settled(page);
+          check((await page.getByRole('list', { name: 'Digest goes to' }).textContent()).startsWith('Email '), 'the digest goes to the emailed person');
+          await visit(page, 'audit', 'Audit log');
+          const audit = await page.locator('main').textContent();
+          check(audit.includes('Generated an insight') && audit.includes('Changed the digest channels'), 'the audit log labels both insight writes');
+        }
+        await tab.close();
       }
     }
 

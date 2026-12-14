@@ -116,6 +116,7 @@ fn validation(context: &DraftContext) -> ValidationContext {
         adapters: vec![AdapterFacts { id: "claude".into(), models: vec![] }],
         servers: context.servers.iter().map(|server| server.id.clone()).collect(),
         servers_unknown: None,
+        org_admin: Default::default(),
     }
 }
 

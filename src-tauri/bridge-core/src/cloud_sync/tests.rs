@@ -192,6 +192,7 @@ mod memory;
 mod workflows;
 mod org;
 mod mirror;
+mod share_latest;
 mod shared;
 
 use crate::runtime::BridgeCore;

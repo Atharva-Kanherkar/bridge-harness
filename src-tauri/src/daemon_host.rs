@@ -53,6 +53,10 @@ const POOL_SIZE: usize = GENERAL_LANES + GITHUB_LANES + INPUT_LANES + STOP_LANES
 // and refreshing its result after the action succeeds.
 const CLAUDE_MARKETPLACE_CALL_TIMEOUT: Duration = Duration::from_secs(400);
 
+// An org insight runs up to two hidden turns of 180 seconds each, plus the
+// Bridge Cloud calls around them.
+const ORG_INSIGHT_CALL_TIMEOUT: Duration = Duration::from_secs(420);
+
 /// One more connection than the pool, carrying only the notification stream.
 /// The daemon writes a connection's frames under one writer lock, a response
 /// as a single line, so a live stream sharing an invoke lane waited behind
@@ -448,6 +452,8 @@ impl DaemonProxy {
                 == Some("claude")
         {
             client.call_with_timeout(method, params, CLAUDE_MARKETPLACE_CALL_TIMEOUT)
+        } else if method == MethodName::UsageRunOrgInsight {
+            client.call_with_timeout(method, params, ORG_INSIGHT_CALL_TIMEOUT)
         } else {
             client.call(method, params)
         };
