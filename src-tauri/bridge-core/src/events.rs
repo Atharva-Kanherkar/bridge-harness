@@ -137,6 +137,9 @@ pub enum CoreEvent {
     AppsChanged,
     /// Refetch hint: a chat was pinned, unpinned or moved in the chat list.
     ChatLayoutChanged,
+    /// Refetch hint: a project group changed, or a project, folder or
+    /// checkout moved or folded.
+    ProjectLayoutChanged,
     /// Refetch hint: the app preferences record moved.
     AppPreferencesChanged,
     /// Refetch hint: who is signed in to Bridge changed, or a sign-in started
@@ -192,6 +195,7 @@ impl CoreEvent {
             CoreEvent::AttentionChanged => NotificationName::AttentionChanged,
             CoreEvent::AppsChanged => NotificationName::AppsChanged,
             CoreEvent::ChatLayoutChanged => NotificationName::ChatLayoutChanged,
+            CoreEvent::ProjectLayoutChanged => NotificationName::ProjectLayoutChanged,
             CoreEvent::AppPreferencesChanged => NotificationName::AppPreferencesChanged,
             CoreEvent::AccountChanged => NotificationName::AccountChanged,
             CoreEvent::SyncChanged => NotificationName::SyncChanged,
@@ -205,7 +209,7 @@ impl CoreEvent {
     /// The wire payload, exactly as today's `app.emit` serializes it.
     pub fn payload(&self) -> Value {
         match self {
-            CoreEvent::StateChanged | CoreEvent::AdaptersChanged | CoreEvent::AttentionChanged | CoreEvent::AppsChanged | CoreEvent::ChatLayoutChanged | CoreEvent::AppPreferencesChanged | CoreEvent::AccountChanged | CoreEvent::SyncChanged => Value::Null,
+            CoreEvent::StateChanged | CoreEvent::AdaptersChanged | CoreEvent::AttentionChanged | CoreEvent::AppsChanged | CoreEvent::ChatLayoutChanged | CoreEvent::ProjectLayoutChanged | CoreEvent::AppPreferencesChanged | CoreEvent::AccountChanged | CoreEvent::SyncChanged => Value::Null,
             CoreEvent::Agent(event) => serde_json::to_value(event).expect("agent event serializes"),
             CoreEvent::LearningJobChanged(payload) => payload.clone(),
             // The scope only. Rebuilding a record from the hint would leave a
@@ -307,6 +311,7 @@ struct ReconciliationState {
     attention_changed: bool,
     apps_changed: bool,
     chat_layout_changed: bool,
+    project_layout_changed: bool,
     app_preferences_changed: bool,
     account_changed: bool,
     sync_changed: bool,
@@ -385,6 +390,9 @@ impl EventReceiver {
         }
         if state.chat_layout_changed {
             events.push(CoreEvent::ChatLayoutChanged);
+        }
+        if state.project_layout_changed {
+            events.push(CoreEvent::ProjectLayoutChanged);
         }
         if state.app_preferences_changed {
             events.push(CoreEvent::AppPreferencesChanged);
@@ -523,6 +531,7 @@ impl EventBus {
                 CoreEvent::AttentionChanged => state.attention_changed = true,
                 CoreEvent::AppsChanged => state.apps_changed = true,
                 CoreEvent::ChatLayoutChanged => state.chat_layout_changed = true,
+                CoreEvent::ProjectLayoutChanged => state.project_layout_changed = true,
                 CoreEvent::AppPreferencesChanged => state.app_preferences_changed = true,
                 CoreEvent::AccountChanged => state.account_changed = true,
                 CoreEvent::SyncChanged => state.sync_changed = true,
@@ -819,6 +828,7 @@ mod tests {
             CoreEvent::AttentionChanged,
             CoreEvent::AppsChanged,
             CoreEvent::ChatLayoutChanged,
+            CoreEvent::ProjectLayoutChanged,
             CoreEvent::AppPreferencesChanged,
             CoreEvent::AccountChanged,
             CoreEvent::SyncChanged,

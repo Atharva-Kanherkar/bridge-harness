@@ -1037,6 +1037,63 @@ pub fn arrange_chats(core: &Arc<BridgeCore>, params: &wire::ArrangeChatsParams) 
     Ok(layout)
 }
 
+/// The project layout: the groups, and where each project, folder and
+/// checkout sits in the rail. See [`crate::project_layout`].
+pub fn get_project_layout(core: &Arc<BridgeCore>) -> Result<wire::ProjectLayout, BridgeError> {
+    core.with_read(crate::project_layout::layout)
+}
+
+/// Publish the project layout hint when a change moved it, so every client
+/// rereads it.
+fn project_layout_moved(core: &Arc<BridgeCore>, (layout, changed): (wire::ProjectLayout, bool)) -> wire::ProjectLayout {
+    if changed {
+        core.events.publish(CoreEvent::ProjectLayoutChanged);
+    }
+    layout
+}
+
+/// Make a project group.
+pub fn create_project_group(core: &Arc<BridgeCore>, params: &wire::CreateProjectGroupParams) -> Result<wire::CreateProjectGroupResult, BridgeError> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let (group_id, layout) = crate::project_layout::create_group(
+        &*core.try_db()?,
+        &params.name,
+        params.parent_id.as_deref(),
+        params.index,
+        params.color.as_deref(),
+        &now,
+    )?;
+    core.events.publish(CoreEvent::ProjectLayoutChanged);
+    Ok(wire::CreateProjectGroupResult { group_id, layout })
+}
+
+/// Rename a project group or change its colour.
+pub fn update_project_group(core: &Arc<BridgeCore>, params: &wire::UpdateProjectGroupParams) -> Result<wire::ProjectLayout, BridgeError> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let moved = crate::project_layout::update_group(&*core.try_db()?, &params.id, params.name.as_deref(), params.color.as_deref(), &now)?;
+    Ok(project_layout_moved(core, moved))
+}
+
+/// Delete a project group. Nothing in it is deleted.
+pub fn delete_project_group(core: &Arc<BridgeCore>, params: &wire::DeleteProjectGroupParams) -> Result<wire::ProjectLayout, BridgeError> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let moved = crate::project_layout::delete_group(&*core.try_db()?, &params.id, &now)?;
+    Ok(project_layout_moved(core, moved))
+}
+
+/// Move groups, projects, folders or checkouts into a container, in order.
+pub fn arrange_projects(core: &Arc<BridgeCore>, params: &wire::ArrangeProjectsParams) -> Result<wire::ProjectLayout, BridgeError> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let moved = crate::project_layout::arrange(&*core.try_db()?, &params.container, &params.children, &now)?;
+    Ok(project_layout_moved(core, moved))
+}
+
+/// Fold or unfold a group, project or folder in the rail.
+pub fn set_project_collapsed(core: &Arc<BridgeCore>, params: &wire::SetProjectCollapsedParams) -> Result<wire::ProjectLayout, BridgeError> {
+    let moved = crate::project_layout::set_collapsed(&*core.try_db()?, &params.item, params.collapsed)?;
+    Ok(project_layout_moved(core, moved))
+}
+
 /// Every personal app's latest version, most recently locked first.
 pub fn list_personal_apps(core: &Arc<BridgeCore>) -> Result<wire::ListPersonalAppsResult, BridgeError> {
     Ok(wire::ListPersonalAppsResult { apps: crate::apps::personal::list(&*core.try_db()?)? })

@@ -504,9 +504,15 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.105 runs the person's `!` commands**: `sessions/run_shell_command` and
 /// `sessions/stop_shell_command`. Additive: a 1.104 client still pairs and
 /// never calls them; a 1.104 daemon refuses a 1.105 client.
+/// **1.106 keeps the project layout in core**: `workspaces/get_project_layout`,
+/// `workspaces/create_project_group`, `workspaces/update_project_group`,
+/// `workspaces/delete_project_group`, `workspaces/arrange_projects`,
+/// `workspaces/set_project_collapsed` and the
+/// `workspaces/project_layout_changed` hint. Additive: a 1.105 client still
+/// pairs and never calls them; a 1.105 daemon refuses a 1.106 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: SHELL_COMMAND_MINOR,
+    minor: PROJECT_LAYOUT_MINOR,
 };
 
 /// The first minor with the org insight methods.
@@ -517,6 +523,9 @@ pub const SHARED_EDITING_MINOR: u32 = 103;
 
 /// The first minor with the composer's `!` shell commands.
 pub const SHELL_COMMAND_MINOR: u32 = 105;
+
+/// The first minor with project groups and the project layout methods.
+pub const PROJECT_LAYOUT_MINOR: u32 = 106;
 
 /// The first minor where Notes reads shared pages it does not hold.
 pub const ARTIFACT_READING_MINOR: u32 = 102;
@@ -1800,10 +1809,30 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: ORG_INSIGHTS_MINOR };
         let shell = ProtocolVersion { major: 1, minor: SHELL_COMMAND_MINOR };
         assert_eq!(SHELL_COMMAND_MINOR, ORG_INSIGHTS_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, shell);
+        assert!(PROTOCOL_VERSION.accepts(shell));
         assert!(shell.accepts(before), "a 1.104 client never calls sessions/run_shell_command");
         assert!(!before.accepts(shell), "a 1.105 client runs sessions/run_shell_command");
         assert!(MethodName::parse("sessions/run_shell_command").is_some());
         assert!(MethodName::parse("sessions/stop_shell_command").is_some());
+    }
+
+    #[test]
+    fn project_layout_is_additive_over_1_105() {
+        let before = ProtocolVersion { major: 1, minor: SHELL_COMMAND_MINOR };
+        let layout = ProtocolVersion { major: 1, minor: PROJECT_LAYOUT_MINOR };
+        assert_eq!(PROJECT_LAYOUT_MINOR, SHELL_COMMAND_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, layout);
+        assert!(layout.accepts(before), "a 1.105 client never calls the project layout methods");
+        assert!(!before.accepts(layout), "a 1.106 client reads workspaces/get_project_layout");
+        for method in [
+            "workspaces/get_project_layout",
+            "workspaces/create_project_group",
+            "workspaces/update_project_group",
+            "workspaces/delete_project_group",
+            "workspaces/arrange_projects",
+            "workspaces/set_project_collapsed",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 }
