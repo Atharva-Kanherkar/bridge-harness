@@ -319,8 +319,9 @@ enum LaneClass {
 impl LaneClass {
     fn of(method: MethodName) -> Self {
         match method {
-            MethodName::InterruptTurn | MethodName::StopSession => Self::Stop,
+            MethodName::InterruptTurn | MethodName::StopSession | MethodName::StopShellCommand => Self::Stop,
             MethodName::SubmitInput
+            | MethodName::RunShellCommand
             | MethodName::PrepareTurn
             | MethodName::SendTurn
             | MethodName::ResolveApproval

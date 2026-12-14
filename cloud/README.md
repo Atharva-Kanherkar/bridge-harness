@@ -62,7 +62,7 @@ used for access.
 
 | Route | Does |
 | --- | --- |
-| `GET /v1/me` | Person, their owners (a personal owner is created on the first call), their devices |
+| `GET /v1/me` | Person, their owners (a personal owner is created on the first call), their devices. Applies invitations sent to the caller's WorkOS-verified address that WorkOS says they accepted; a caller nobody invited makes no WorkOS call |
 | `POST /v1/devices` | Register `{id, name, platform}`; idempotent on `id` |
 | `GET /v1/devices` | List; revoked devices carry `revoked_at` |
 | `DELETE /v1/devices/{id}` | Revoke; the device gets 401 from then on |
@@ -417,7 +417,7 @@ caller sees only themselves once eligible, otherwise nothing.
 | `access` | The caller's `scope` (`"org"`, `{ "teams": [...] }` or `"self"`), `content`, `totals`, `self_id` and the organization's `level`, for the console's nav |
 | `overview` | The Overview screen's numbers (#1429), below |
 | `people` | The People list (#1430), below |
-| `people/{person_id}` | That person's `totals`, `by_day`, `by_harness`, latest plan reading per harness and window (`quota`), and the person page's `level`, `kpis`, `trend` (per day and harness), `models`, `tools` (calls, failures and timed duration per kind, server and name; empty below Activity) and `pressure` (7-day peak per day, 5-hour windows that ran out, `null` when no reading arrived) |
+| `people/{person_id}` | That person's `totals`, `by_day`, `by_harness`, latest plan reading per harness and window (`quota`), and the person page's `level`, `kpis` (with `ledgers`), `trend` (per day and harness), `models`, `tools` (calls, failures and timed duration per kind, server and name; empty below Activity) and `pressure` (7-day peak per day, 5-hour windows that ran out, `null` when no reading arrived) |
 | `sessions` | Sessions started in the range (#1432). Narrow with `person_id`, `team` (that team and every team inside it, within the caller's scope), `harness`, `repo` (`owner/name`, any case), `called_model=1` (sessions with a turn) and `text=1` (sessions with text the caller may read). `sort` is `started` (default), `cost` or `duration`, always largest first; an unknown cost or a session that never ended sorts last. Each row has the person's `name`, `email`, `teams` and `duration_ms` (null until it ends) |
 | `sessions/{session_id}` | One session's counts, its person and the organization's `level` |
 | `sessions/{session_id}/events` | The session's timeline (#1432), in time order: `limit` 1 to 1000 (default 500) and `cursor`. What it holds follows the organization's level now: session and turn events at Usage; tool, approval and pull request events from Activity; `prompt` from Prompts and `reply` and `tool.io` at Transcripts, only to a caller who may read that person's content (`content`). A text event says `has_text`; the text itself is never here |
@@ -436,13 +436,31 @@ default UTC) and returns:
 | --- | --- |
 | `level` | The organization's capture level, so an empty page can say why |
 | `totals`, `by_day`, `by_harness`, `by_billing_mode`, `people_reporting` | As before, under the filters |
-| `kpis` | `active_people` (a session in the range), `sessions`, `tokens`, `billed_microusd`, `api_equivalent_microusd`, `unpriced_turns` |
+| `kpis` | `active_people` (a session in the range), `sessions`, `tokens`, `billed_microusd`, `api_equivalent_microusd`, `unpriced_turns`, and `ledgers` (below) |
 | `trend` | Per UTC day and harness: `sessions`, `tokens`, `billed_microusd`, `api_equivalent_microusd` |
 | `heatmap` | Cells by weekday (Monday 0) and hour in `tz` with `sessions`, `active_minutes`, `tokens`, and the top three people of each (`top`) for callers who see names. A UTC hour lands on the local hour its first minute falls in |
 | `pressure` | People whose 7-day plan window peaked at 90% or more, or whose 5-hour window ran out, in the range; `not_measured` lists harnesses with usage and no plan reading ever |
 | `coverage` | Managed people, `signed_in` (a device not revoked), `reporting` (data in the 14 days up to `to`), `never_reported`, and each person's flags |
 | `top` | Ten people, teams, repositories and models for each of `sessions`, `tokens`, `billed`, `api_equivalent` |
 | `names` | `people` (name, email) and `teams` (name) for every id above |
+
+**Two cost ledgers (#1540).** `kpis.ledgers` on the overview and on a
+person page splits cost by where the agent ran. Turns run in Bridge send
+their own cost; turns from Claude Code or Codex run in a terminal, which
+Bridge reads from their transcripts (`origin: "import"`), are priced on the
+Mac at the bundled list price, never at a person's own rates.
+
+| Field | What |
+| --- | --- |
+| `bridge_microusd` | Agents run in Bridge: `all_microusd` less `outside_microusd` |
+| `all_microusd` | Every agent, run in Bridge or not, whatever its billing mode. Billed spend and API-equivalent value leave out transcript turns, whose billing mode is unknown |
+| `outside_microusd` | Agents not run in Bridge, at list price |
+| `outside_turns` | Turns not run in Bridge |
+
+A figure is `null` when nothing in it was priced. A session row in
+`sessions` carries `outside: true` when it came from a transcript, and the
+console labels it "Not run in Bridge". Budgets are unchanged: they count
+API-key spend, and a transcript does not say how its turns were billed.
 
 **`people`** takes `from`, `to`, `team`, `limit`, `cursor`, `sort` and
 `dir`. It lists every person the organization manages in the caller's scope,

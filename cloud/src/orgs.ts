@@ -20,7 +20,8 @@ import {
   listOrgDomains,
   listOrgPeople,
   listOrgTeams,
-  listOrgsWithPendingInvites,
+  inviteLookup,
+  listPendingInvitesTo,
   isDirectoryTeam,
   listOwnerMembers,
   managedHere,
@@ -29,6 +30,7 @@ import {
   ownerAccess,
   parsePolicy,
   recordPendingInvite,
+  rememberVerifiedEmail,
   removeMembership,
   renameOrganization,
   updateTeam,
@@ -86,8 +88,9 @@ import {
   listWorkosConnections,
   listWorkosDirectories,
   sendWorkosInvitation,
+  getWorkosUser,
+  readWorkosInvitation,
   workosConfigured,
-  workosInvitationAcceptedBy,
 } from "./workos";
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -183,44 +186,69 @@ async function removeWorkosOrgMembershipIfConfigured(
   }
 }
 
+/** Invitations to one address `/v1/me` checks with WorkOS per call; any more wait for a later call. */
+export const ME_INVITES_PER_CALL = 10;
+
 /**
- * Called during `GET /v1/me`: if WorkOS is configured and any organization has
- * pending invitations, verify with WorkOS whether this caller now has an active
- * organization membership and grant their org (and optional team) memberships
- * in D1. Never trusts any client-supplied claim alone.
+ * Called during `GET /v1/me`: apply any invitation sent to the caller's
+ * address that WorkOS says the caller accepted, granting their org (and
+ * optional team) membership in D1.
+ *
+ * Only invitations to the caller's own address are looked at, so callers
+ * nobody invited ask WorkOS nothing however many invitations other
+ * organizations have pending (#1539). The address is the one WorkOS verified,
+ * kept in `persons.verified_email` after the first read, never the
+ * `x-bridge-profile` hint. It only narrows the search: an invitation is
+ * applied only when WorkOS says this user accepted it and holds an active
+ * membership in that organization. One WorkOS revoked is dropped; an expired
+ * one stays listed so an admin can send it again.
  */
 export async function reconcileInvitesOnMe(ctx: Context): Promise<void> {
   if (!workosConfigured(ctx.env)) return;
-  const orgs = await listOrgsWithPendingInvites(ctx.env.DB);
-  if (orgs.length === 0) return;
+  const db = ctx.env.DB;
   const personId = ctx.caller.personId;
+  const lookup = await inviteLookup(db, personId);
+  if (!lookup.anyPending) return;
+  const email = lookup.verifiedEmail ?? (await verifiedAddress(ctx));
+  if (!email) return;
+  const candidates = await listPendingInvitesTo(db, email, ME_INVITES_PER_CALL);
+  if (candidates.length === 0) return;
   const now = iso(ctx.now);
 
-  for (const org of orgs) {
-    const invites = org.policy.pending_invites ?? [];
-    if (invites.length === 0) continue;
-    let memberships;
+  await Promise.all(candidates.map(async ({ org, invite }) => {
     try {
-      memberships = await listWorkosOrgMemberships(ctx.env, personId, org.workosOrganizationId);
-    } catch {
-      continue;
-    }
-    if (!memberships.some((m) =>
-      m.user_id === personId && m.organization_id === org.workosOrganizationId && m.status === "active"
-    )) continue;
-
-    for (const invite of invites) {
-      let accepted: boolean;
-      try {
-        accepted = await workosInvitationAcceptedBy(
-          ctx.env, invite.invitation_id, org.workosOrganizationId, personId,
-        );
-      } catch {
-        continue;
+      const invitation = await readWorkosInvitation(ctx.env, invite.invitation_id, org.workosOrganizationId);
+      if (invitation?.state === "revoked") {
+        await dropPendingInvite(db, { orgId: org.orgId, invitationId: invite.invitation_id, action: null }, actorOf(ctx), now);
+        return;
       }
-      if (accepted) await acceptPendingInvite(ctx.env.DB, org, invite, personId, now);
+      if (invitation?.state !== "accepted" || invitation.accepted_user_id !== personId) return;
+      const memberships = await listWorkosOrgMemberships(ctx.env, personId, org.workosOrganizationId);
+      if (!memberships.some((m) =>
+        m.user_id === personId && m.organization_id === org.workosOrganizationId && m.status === "active"
+      )) return;
+      await acceptPendingInvite(db, org, invite, personId, now);
+    } catch {
+      // WorkOS did not answer: the next `/v1/me` asks again.
     }
+  }));
+}
+
+/**
+ * The caller's address as WorkOS holds it, lower case, kept when WorkOS
+ * verified it. Null when WorkOS does not answer or has no address.
+ */
+async function verifiedAddress(ctx: Context): Promise<string | null> {
+  let user;
+  try {
+    user = await getWorkosUser(ctx.env, ctx.caller.personId);
+  } catch {
+    return null;
   }
+  if (!user) return null;
+  const email = user.email.trim().toLowerCase();
+  if (user.email_verified) await rememberVerifiedEmail(ctx.env.DB, ctx.caller.personId, email);
+  return email;
 }
 
 /** POST /v1/organizations */

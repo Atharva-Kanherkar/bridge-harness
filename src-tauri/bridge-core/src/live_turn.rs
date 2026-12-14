@@ -13317,6 +13317,9 @@ fn send_prepared_input(
     // taken. Both delivery seams acquire in this order — ledger, then adapters
     // — and `arm` never reaches for the adapter map, so no pair can invert.
     let session_frame = state.session_context.lock().unwrap().pending(session_id);
+    // Commands the person ran with `!` since the last delivery. Read before
+    // the adapter map for the same reason as the frame above.
+    let shell_context = state.shell_runs.pending_context(session_id);
     let adapters = state.adapters.lock().unwrap();
     let runtime = adapters
         .get(session_id)
@@ -13375,17 +13378,25 @@ fn send_prepared_input(
     // An image-only send still needs a non-empty text block: Anthropic
     // content blocks require text of at least one character. A steer carries
     // the same blocks, so the rule applies to both.
-    let provider_text = if has_images && prepared.provider_text.trim().is_empty() {
+    // The `!` runs ride in front of the person's words, as the CLI shows them
+    // to its model. In the user text, not the trusted application context:
+    // command output is whatever a file said. Provider text only; the
+    // transcript keeps what the person typed.
+    let with_shell = shell_context
+        .as_ref()
+        .map(|context| format!("{}\n\n{}", context.text, prepared.provider_text));
+    let text = with_shell.as_deref().unwrap_or(prepared.provider_text.as_str());
+    let provider_text = if has_images && text.trim().is_empty() {
         "(image)"
     } else {
-        prepared.provider_text.as_str()
+        text
     };
     let delivered = if delivery == DeliveryMode::Steered {
         runtime.steer_turn(provider_text, turn_context, &prepared.images)
     } else if has_images {
         runtime.send_turn_with_images(provider_text, turn_context, &prepared.images)
     } else {
-        deliver_sanitized_turn(runtime.as_ref(), &prepared.provider_text, turn_context)
+        deliver_sanitized_turn(runtime.as_ref(), text, turn_context)
     };
     if let Err(error) = delivered {
         drop(adapters);
@@ -13406,6 +13417,9 @@ fn send_prepared_input(
             .lock()
             .unwrap()
             .record_delivered(session_id, frame.digest());
+    }
+    if let Some(context) = &shell_context {
+        state.shell_runs.record_delivered(session_id, context);
     }
     Ok(repository_state)
 }
@@ -15666,7 +15680,7 @@ pub(crate) fn stop_session_for_archive(core: &Arc<BridgeCore>, session_id: &str,
 
 /// A hidden family cannot be resumed by a stale window or queued input. Check
 /// under the lifecycle claim so a start cannot slip in after archive commits.
-fn ensure_session_not_archived(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
+pub(crate) fn ensure_session_not_archived(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
     ensure_not_archived_in(&core.db.lock().unwrap(), session_id)
 }
 
@@ -24695,6 +24709,93 @@ mod chat_reference_turn_tests {
             panic!("ready");
         };
         assert_eq!(prepared.provider_text, "look at brio_deadbeef");
+    }
+}
+
+
+#[cfg(test)]
+mod shell_context_tests {
+    use super::*;
+
+    /// A live provider that keeps every text it was sent.
+    struct Spy {
+        sent: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl adapters::AdapterRuntime for Spy {
+        fn process_id(&self) -> u32 {
+            0
+        }
+        fn provider_session_id(&self) -> &str {
+            "spy"
+        }
+        fn current_turn(&self) -> Arc<Mutex<Option<String>>> {
+            Arc::new(Mutex::new(None))
+        }
+        fn send_turn(&self, text: &str) -> Result<(), BridgeError> {
+            self.sent.lock().unwrap().push(text.to_owned());
+            Ok(())
+        }
+        fn interrupt(&self) -> Result<(), BridgeError> {
+            Ok(())
+        }
+        fn respond(&self, _: serde_json::Value, _: &str) -> Result<(), BridgeError> {
+            Ok(())
+        }
+        fn stop(&mut self, _: adapters::ShutdownReason) {}
+    }
+
+    fn user_messages(core: &BridgeCore) -> Vec<String> {
+        let db = core.db.lock().unwrap();
+        let mut statement = db
+            .prepare("SELECT json_extract(payload,'$.text') FROM session_entries WHERE session_id='chat' AND kind='user.message' ORDER BY sequence")
+            .unwrap();
+        statement.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    #[test]
+    fn shell_runs_ride_the_next_provider_text_but_not_the_transcript() {
+        let _guard = managed_root_guard();
+        let fixture = tempfile::tempdir().unwrap();
+        let core = Arc::new(BridgeCore::boot(crate::BootConfig {
+            data_dir: fixture.path().join("data"),
+            browser_extension_path: fixture.path().join("no-extension"),
+            events: None,
+        }).unwrap());
+        let folder = fixture.path().join("repo");
+        std::fs::create_dir(&folder).unwrap();
+        {
+            let db = core.db.lock().unwrap();
+            db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo',?1,'now')", params![folder.to_string_lossy()]).unwrap();
+            db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Oslo','Task','bridge/task',?1,'idle','now')", params![folder.to_string_lossy()]).unwrap();
+            db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,depth,kind) VALUES('chat','w','codex','Chat','idle','reported',0,'orchestrator')", []).unwrap();
+        }
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        core.adapters.lock().unwrap().insert("chat".into(), Box::new(Spy { sent: sent.clone() }));
+
+        let run = crate::shell_command::run(&core, &wire::RunShellCommandParams {
+            session_id: "chat".into(),
+            command: "echo from-the-shell".into(),
+        }).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while core.shell_runs.is_running("chat") {
+            assert!(std::time::Instant::now() < deadline, "{} never finished", run.item_id);
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(sent.lock().unwrap().is_empty(), "a ! command started a turn on its own");
+
+        submit_input(&core, "chat".into(), "what did it print?".into()).unwrap();
+        let first = sent.lock().unwrap().last().cloned().unwrap();
+        assert!(first.starts_with("<shell-commands>\n"), "{first}");
+        assert!(first.contains("<input>echo from-the-shell</input>"));
+        assert!(first.contains("from-the-shell\n</output>"));
+        assert!(first.ends_with("</shell-commands>\n\nwhat did it print?"), "{first}");
+        assert_eq!(user_messages(&core), ["what did it print?"]);
+
+        core.db.lock().unwrap().execute("UPDATE sessions SET status='idle', active_turn_id=NULL WHERE id='chat'", []).unwrap();
+        submit_input(&core, "chat".into(), "and now?".into()).unwrap();
+        let second = sent.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(second, "and now?", "a delivered run was sent twice");
     }
 }
 

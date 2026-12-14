@@ -7,6 +7,7 @@ import type { SessionListRow, TimelineEvent, TimelinePage } from "../api";
 import type { ScreenProps } from "../Console";
 import { durationLabel, startedLabel } from "../sessions";
 import { levelName } from "../telemetry";
+import { OUTSIDE_LABEL } from "../ledgers";
 import { AppLink, Heading, Notice } from "../ui";
 import { formatCost, formatCount, formatDuration, formatTokens, harnessName, NOT_MEASURED } from "../usage";
 
@@ -81,7 +82,9 @@ export function SessionTimelineScreen({
       <Heading
         id="session-title"
         title={`${harnessName(session.harness)} session`}
-        description={`${who}, ${session.repo ?? "no repository"}, started ${startedLabel(session.started_at)}.`}
+        description={`${who}, ${session.repo ?? "no repository"}, started ${startedLabel(session.started_at)}.${
+          session.outside ? ` ${OUTSIDE_LABEL}: read from its transcript.` : ""
+        }`}
         action={back}
       />
       <dl aria-label="Session figures" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">

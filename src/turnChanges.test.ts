@@ -297,6 +297,26 @@ describe("describeTurnEnds", () => {
     expect(keys.has(2)).toBe(false);
   });
 
+  // Contract: testing/feat-composer-shell-mode.md. A `!` run after a turn is
+  // the person's, so the turn's card and caption stay on the agent's last row.
+  it("never ends a turn on a command the person ran after it", () => {
+    const shell = { type: "commandExecution", command: "git status", origin: "person" };
+    const list = items([
+      ask("add the ledger"),
+      edit("src/ledger.rs", { additions: 3, deletions: 0 }),
+      reply("Added it.", { itemId: "reply-1" }),
+      event("command.started", { itemId: "shell-1", status: "inProgress", data: { ...shell, phase: "running" }, createdAt: "2026-11-20T19:40:00.000Z" }),
+      event("command.completed", { itemId: "shell-1", status: "completed", data: { ...shell, phase: "completed", exitCode: 0, durationMs: 600_000, aggregatedOutput: "clean" }, createdAt: "2026-11-20T19:50:00.000Z" }),
+    ]);
+    const entries = groupItems(list);
+    const replyEntry = entries.find(entry => entry.kind === "item" && entry.item.type === "message" && entry.item.role === "assistant")!;
+    expect(entries.at(-1)?.kind === "item" && entries.at(-1)?.kind === "item" && (entries.at(-1) as { item: ConversationItem }).item.data.origin).toBe("person");
+    expect(turnEndKeys(entries).get(1)).toBe(replyEntry.key);
+    const end = describeTurnEnds(entries, list, { now: Date.parse("2026-11-20T18:20:00.000Z") }).get(replyEntry.key)!;
+    expect(end.changes?.files.map(file => file.path)).toEqual(["src/ledger.rs"]);
+    expect(end.line).not.toMatch(/10m/);
+  });
+
   it("keeps the previous object for an end that did not change", () => {
     const list = items(turn);
     const first = describeTurnEnds(groupItems(list), list, { sessionModel: "opus", now: 0 });
