@@ -3,7 +3,7 @@ import { useResolvedChatDraft } from "./useChatDefaults";
 import { useChatPrewarm, type ChatPrewarmRequest } from "./useChatPrewarm";
 import { ChatOptionsControl } from "./components/ChatOptionsControl";
 import { ChatToolsControl } from "./components/ChatToolsControl";
-import type { ActiveTurnInput, ArrangeChatsParams, ChatDefaults, ChatSessionSettings, ChatToolSelection, SessionPullRequest } from "./protocol/generated/protocol";
+import type { ActiveTurnInput, ArrangeChatsParams, ArrangeProjectsParams, ChatDefaults, ChatSessionSettings, ChatToolSelection, CreateProjectGroupParams, ProjectItem, SessionPullRequest } from "./protocol/generated/protocol";
 import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, userPromptPayload, type SignInRetry, type SignInTarget } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { FIRST_PAGE_ENTRIES, ForestCache, isPartialForest, markPartialForest, pageIsComplete } from "./forestCache";
@@ -58,6 +58,8 @@ import { appById, appForView, appsBadge, badgeText, builtinEntry, isAppId, perso
 import { setPinned, togglePin } from "./apps/pins";
 import { badgesOf, enabledApps, enabledPersonal, pinsOf, useApps, usePersonalApps } from "./apps/store";
 import { arrangeChats, useChatLayout } from "./chatLayout";
+import { arrangeProjects, createProjectGroup, deleteProjectGroup, renameProjectGroup, setProjectCollapsed, useProjectLayout, type ProjectLayoutResult } from "./projectLayout";
+import { projectWorld } from "./projectLayoutRules";
 import { PersonalAppSurface } from "./components/PersonalAppSurface";
 import { splitDockPanes, useAddedPanes } from "./dockVisibility";
 import { SessionToolbar } from "./components/SessionToolbar";
@@ -3815,6 +3817,23 @@ function AppContent() {
   const coreApps = useApps();
   // Pinned chats and the order the person arranged chats in, as core keeps them.
   const chatLayout = useChatLayout();
+  // Project groups and where each project, folder and checkout sits. A
+  // refused change already puts core's layout back on screen; the error says why.
+  const projectLayout = useProjectLayout();
+  const projectLayoutWorld = useMemo(() => projectWorld(state.projects, state.workspaces), [state.projects, state.workspaces]);
+  const reportLayout = useCallback((pending: Promise<ProjectLayoutResult>) => {
+    void pending.then(result => { if (!result.ok) setError(result.message); });
+  }, []);
+  const arrangeSidebarProjects = useCallback((params: ArrangeProjectsParams) => reportLayout(arrangeProjects(params, projectLayoutWorld)), [reportLayout, projectLayoutWorld]);
+  const foldSidebarProject = useCallback((item: ProjectItem, collapsed: boolean) => reportLayout(setProjectCollapsed(item, collapsed)), [reportLayout]);
+  const createSidebarProjectGroup = useCallback(async (params: CreateProjectGroupParams) => {
+    const result = await createProjectGroup(params);
+    if (result.ok) return result.groupId;
+    setError(result.message);
+    return null;
+  }, []);
+  const renameSidebarProjectGroup = useCallback((id: string, name: string) => reportLayout(renameProjectGroup(id, name)), [reportLayout]);
+  const deleteSidebarProjectGroup = useCallback((id: string) => reportLayout(deleteProjectGroup(id)), [reportLayout]);
   const launcherApps = useMemo(() => enabledApps(coreApps), [coreApps]);
   const personalApps = usePersonalApps();
   const launcherPersonal = useMemo(() => enabledPersonal(personalApps), [personalApps]);
@@ -4326,6 +4345,13 @@ function AppContent() {
       activeReviews={activeReviews}
       onOpenReview={openReviewJob}
       workspaces={state.workspaces}
+      projects={state.projects}
+      projectLayout={projectLayout}
+      onArrangeProjects={arrangeSidebarProjects}
+      onSetProjectCollapsed={foldSidebarProject}
+      onCreateProjectGroup={createSidebarProjectGroup}
+      onRenameProjectGroup={renameSidebarProjectGroup}
+      onDeleteProjectGroup={deleteSidebarProjectGroup}
       activeSessionId={session?.id}
       settingsActive={view === "settings"}
       accountName={localAccountName(health.database, workspace?.path)}
@@ -4413,6 +4439,8 @@ function AppContent() {
         onOpenSettings={() => setView("briefing-settings")}
       /></Suspense> : view === "projects" ? <ProjectsScreen
         workspaces={state.workspaces}
+        projects={state.projects}
+        projectLayout={projectLayout}
         chats={topSessions}
         activeSessionId={session?.id}
         busy={busy}
