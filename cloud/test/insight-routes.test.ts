@@ -71,6 +71,21 @@ describe("what a digest holds (C1, C2)", () => {
     expect(digest).toMatch(/- Person 1 \(active\): 1 sessions; 1,000 tokens; billed \$2\.50;/);
   });
 
+  it("labels only the people it prints, so a label past the list resolves to no one", async () => {
+    const { org } = await world();
+    // Fifteen more managed people who never reported: twenty in all, fifteen listed.
+    for (let n = 0; n < 15; n += 1) {
+      const id = `user_quiet_${String(n).padStart(2, "0")}`;
+      await env.DB.prepare("INSERT INTO persons (id, managed_org_id, created_at) VALUES (?1, ?2, ?3)").bind(id, org.id, new Date().toISOString()).run();
+      await join(org, { sub: id } as Person, org.ownerId);
+    }
+    const got = await context(org, org.owner, "org");
+    expect(got.body.digest).toContain("- 5 more people not listed");
+    expect(got.body.labels).toEqual(Array.from({ length: 15 }, (_, n) => `Person ${n + 1}`));
+    const named = await post(org, org.owner, got.body.context_id, report("Person 20 never reported."));
+    expect([named.status, named.body.people]).toEqual([422, ["Person 20"]]);
+  });
+
   it("counts a team's managed people and anyone with usage, not unmanaged members who never report", async () => {
     const { org } = await world();
     const before = await context(org, org.owner, `team:${org.teamA}`);

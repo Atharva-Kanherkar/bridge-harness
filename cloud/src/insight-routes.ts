@@ -283,7 +283,14 @@ async function gather(
       }))
       .toSorted((a, b) => b.percent - a.percent || a.name.localeCompare(b.name)),
   };
-  return { figures, labels };
+  // Only the labels the digest prints. A label past the people listed would
+  // let a model name `Person 20` off a date and still resolve to a real person.
+  const printed = new Set([
+    ...listed.slice(0, INSIGHT_LIMITS.peopleListed).map((row) => row.person_id),
+    ...(scope.kind === "person" ? [scope.person_id] : []),
+    ...budgetPeople,
+  ]);
+  return { figures, labels: new Map([...labels].filter(([personId]) => printed.has(personId))) };
 }
 
 // -------------------------------------------------------------------- routes
