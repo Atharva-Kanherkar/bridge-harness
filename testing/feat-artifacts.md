@@ -121,11 +121,13 @@ Docs:
   half needs A14's Linux run.*
 - [x] Hidden database columns, filtered-out rows, `workspaceId`, `sessionIds` and
   unshared internal page ids are absent from the uploaded bundle.
-- [ ] With share latest on, 10 minutes of typing produce at most 10 versions,
+- [x] With share latest on, 10 minutes of typing produce at most 10 versions,
   matching the page 30 to 35 s after typing stops; a lagging Mac with an older
   `baseRoomSeq` gets `skipped_stale` and cannot roll `current_version` back.
-  *`skipped_stale` and the forward-only pointer are tested; the share latest
-  toggle is A3's.*
+  *The Mac publishes 30 s after its last edit and waits out the cloud's minute
+  instead of dropping the edit (`cloud_sync/tests/share_latest.rs`); a new link
+  shares the latest version by default. The 45 s peer fallback is not built:
+  only the Mac that made the edit publishes it.*
 - [x] Pinning holds the link while edits continue; pruning never deletes the
   current, pinned or a named version.
 - [x] Restore updates the live page (attributed Yjs history) and `current_version`.
