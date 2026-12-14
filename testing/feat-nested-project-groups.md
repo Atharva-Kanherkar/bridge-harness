@@ -63,7 +63,13 @@ contract covers what the app draws and asks core to keep.
   checkouts → chats. Rows are `treeitem`s with `aria-level`; foldable rows
   carry `aria-expanded`; children sit in a `role="group"`.
 - Project rows show the project's name. Checkout rows show the workspace
-  title and its branch. Folder rows show the workspace title.
+  title only, with the branch in the row's hover; a title that is empty or
+  repeats the branch gives way to the branch. Folder rows show the workspace
+  title.
+- Each level indents 12px, chats under a checkout too. A row's chat count,
+  menu and "+" take no width until the row is hovered or has keyboard focus
+  (or its menu is open), so the name has the row at rest; Tab from a row
+  still reaches its buttons.
 - Workspaces with no chats show, with their New chat action. A project row's
   New chat goes to its main checkout (else its first checkout).
 - "No project" (chats with no workspace) is last. Chats whose workspace is
@@ -123,7 +129,8 @@ contract covers what the app draws and asks core to keep.
 - `projectTree.test.ts`: nested groups; arranged then unarranged by recency;
   main checkout first unless arranged; empty workspaces present; project with
   no workspace hidden; unknown project's workspace as a folder; orphaned and
-  cyclic groups; depth and containers.
+  cyclic groups; depth and containers; a checkout's label (title, else
+  branch, else folder name) and whether its branch goes in the hover.
 - `projectLayout.test.ts` (store): loads on first use; one reread per burst of
   hints; an arrange shows at once then keeps core's answer; a refusal rereads
   and undoes; a newer answer wins over an older refusal; collapse is
@@ -135,7 +142,8 @@ contract covers what the app draws and asks core to keep.
 
 Vitest jsdom:
 - `BridgeSidebar.projectTree.test.tsx`: tree roles and levels; project name,
-  checkout title and branch; empty workspace with New chat; No project last;
+  checkout title with the branch in the hover, or the branch when the title
+  adds nothing; empty workspace with New chat; No project last;
   fold calls `onSetProjectCollapsed`; menu actions call the host with the
   right params (New subgroup, Rename, Delete, Move to group, Top level, New
   group from the picker); keyboard navigation; drag before/after/into sends

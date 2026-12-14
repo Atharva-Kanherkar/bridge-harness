@@ -12,6 +12,7 @@ import type { Session } from "../types";
 import { itemKey, MAX_PROJECT_GROUP_NAME, sameItem } from "../projectLayoutRules";
 import {
   ancestorsOf,
+  checkoutLabel,
   childrenOf,
   containerItems,
   findNode,
@@ -69,27 +70,25 @@ type MenuEntry = { label: string; ariaLabel?: string; icon: LucideIcon; onSelect
 
 const ROW_MENU_WIDTH = 224;
 
-/** A row's own actions, beside its "+". Shown on hover and focus, like a chat row's. */
+/** A row's own actions, beside its "+". The row shows them on hover and focus. */
 function TreeRowMenu({ subject, name, entries }: { subject: string; name: string; entries: MenuEntry[] }) {
   const menu = useMenuPanel<HTMLButtonElement>({ width: ROW_MENU_WIDTH, height: 24 + entries.length * 32 });
   if (!entries.length) return null;
   const label = `${subject} actions for ${name}`;
   return (
     <>
-      <span className={cn("flex shrink-0 transition-opacity has-focus-visible:opacity-100 group-hover:opacity-100", menu.open ? "opacity-100" : "opacity-0")}>
-        <Button
-          ref={menu.triggerRef}
-          variant="quiet"
-          size="icon-xs"
-          onClick={event => { event.stopPropagation(); menu.toggle(); }}
-          tooltip={label}
-          aria-label={label}
-          aria-haspopup="menu"
-          aria-expanded={menu.open}
-        >
-          <MoreHorizontal strokeWidth={1.7} aria-hidden="true" />
-        </Button>
-      </span>
+      <Button
+        ref={menu.triggerRef}
+        variant="quiet"
+        size="icon-xs"
+        onClick={event => { event.stopPropagation(); menu.toggle(); }}
+        tooltip={label}
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={menu.open}
+      >
+        <MoreHorizontal strokeWidth={1.7} aria-hidden="true" />
+      </Button>
       <MenuPanel controller={menu} label={label}>
         {entries.map(entry => {
           const Icon = entry.icon;
@@ -116,7 +115,7 @@ function TreeRow({
   parentKey,
   level,
   label,
-  detail,
+  branch,
   icon: Icon,
   count,
   folded,
@@ -130,8 +129,8 @@ function TreeRow({
   parentKey?: string;
   level: number;
   label: string;
-  /** A checkout's branch, after its title. */
-  detail?: string | null;
+  /** A checkout's branch, for the hover: the row has room for its title only. */
+  branch?: string | null;
   icon: LucideIcon;
   count: number;
   /** Null for a row with nothing under it: it cannot fold. */
@@ -149,6 +148,7 @@ function TreeRow({
   };
 }) {
   const foldable = folded !== null;
+  const named = foldable ? (folded ? `Show ${label}` : `Hide ${label}`) : label;
   return (
     <div
       data-tree-row={rowKey}
@@ -156,20 +156,21 @@ function TreeRow({
       onDragOver={drag?.onOver}
       onDrop={drag?.onDrop}
       className={cn(
-        "group relative flex h-7 w-full items-center gap-2 rounded-md pl-2 pr-1 text-left text-ui text-foreground/90 transition-colors",
+        "group/treerow relative flex h-7 w-full items-center rounded-md pl-2 pr-1 text-left text-ui text-foreground/90 transition-colors",
         active || drop === "into" ? "bg-accent font-medium text-foreground" : "hover:bg-accent/70 hover:text-foreground",
       )}
     >
       {(drop === "before" || drop === "after") && (
         <span aria-hidden="true" data-tree-drop={drop} className={cn("pointer-events-none absolute inset-x-1 z-10 h-0.5 rounded-full bg-foreground/70", drop === "before" ? "-top-px" : "-bottom-px")} />
       )}
-      <Tip label={foldable ? (folded ? `Show ${label}` : `Hide ${label}`) : label}>
+      <Tip label={branch ? `${named}\n${branch}` : named}>
         <RowButton
           size="bare"
           tone="plain"
           role="treeitem"
           aria-level={level}
           aria-expanded={foldable ? !folded : undefined}
+          aria-description={branch ? `Branch ${branch}` : undefined}
           data-tree-key={rowKey}
           data-tree-parent={parentKey}
           draggable={drag ? true : undefined}
@@ -192,11 +193,20 @@ function TreeRow({
           />
           <Icon size={13} strokeWidth={1.5} className="shrink-0 text-muted-foreground" aria-hidden="true" />
           <span className="min-w-0 truncate text-meta text-muted-foreground">{label}</span>
-          {detail && <span className="min-w-0 shrink truncate text-caption text-faint" data-tree-branch="">{detail}</span>}
         </RowButton>
       </Tip>
-      {count > 0 && <span className="ml-auto shrink-0 text-caption tabular-nums text-muted-foreground/60">{count}</span>}
-      {action}
+      {/* No width until the row is hovered or has keyboard focus, or its
+          menu is open, so the name has the row at rest. Squeezed rather than
+          hidden: a hidden button drops the focus Tab is moving onto it. */}
+      {(count > 0 || action) && (
+        <span
+          data-tree-row-extras=""
+          className="flex w-0 shrink-0 items-center gap-0.5 overflow-hidden opacity-0 group-hover/treerow:w-auto group-hover/treerow:opacity-100 group-has-focus-visible/treerow:w-auto group-has-focus-visible/treerow:opacity-100 has-aria-expanded:w-auto has-aria-expanded:opacity-100"
+        >
+          {count > 0 && <span className="px-1 text-caption tabular-nums text-muted-foreground/60">{count}</span>}
+          {action}
+        </span>
+      )}
     </div>
   );
 }
@@ -446,7 +456,7 @@ export function SidebarProjectTree({
           parentKey={parentKey}
           level={node.depth}
           label={node.name}
-          detail={node.kind === "checkout" ? node.branch : undefined}
+          branch={node.kind === "checkout" ? checkoutLabel(node.workspace).branch : undefined}
           icon={iconFor(node)}
           count={counts.get(node.key) ?? 0}
           folded={folded}

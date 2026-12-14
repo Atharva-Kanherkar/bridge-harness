@@ -47,6 +47,18 @@ export function isMainCheckout(project: Pick<Project, "path">, workspace: Pick<W
   return own !== null && own === trimSlash(workspace.path);
 }
 
+/**
+ * What a checkout's row says. Its title, with the branch kept for the hover;
+ * a title that is empty or only repeats the branch gives way to the branch,
+ * and then the hover has nothing to add. With neither, the folder's name.
+ */
+export function checkoutLabel(workspace: Pick<Workspace, "title" | "branch" | "path">): { name: string; branch: string | null } {
+  const title = workspace.title.trim();
+  const branch = workspace.branch?.trim() || null;
+  if (title && title !== branch) return { name: title, branch };
+  return { name: branch ?? (trimSlash(workspace.path)?.split("/").pop() || "Untitled"), branch: null };
+}
+
 type Entry = { node: StructureNode; position: number | null; activity: number };
 
 /** Arranged first by position, then the rest newest first. */
@@ -124,7 +136,7 @@ export function buildProjectTree({
         item: { kind: "workspace", id: workspace.id },
         container: holder,
         depth: depth + 1,
-        name: workspace.title,
+        name: checkoutLabel(workspace).name,
         collapsed: place?.collapsed ?? false,
         workspace,
         main,

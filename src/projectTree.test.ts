@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ancestorsOf,
   buildProjectTree,
+  checkoutLabel,
   containerItems,
   flattenTree,
   groupAndDescendants,
@@ -145,6 +146,31 @@ describe("tree helpers", () => {
     expect(ancestorsOf(tree, "workspace:web-fix").map(node => node.key)).toEqual(["project:web-app", "group:apps", "group:work"]);
     expect(groupOptions(tree).map(node => [node.name, node.depth])).toEqual([["work", 1], ["apps", 2], ["personal", 1]]);
     expect([...groupAndDescendants(tree[0] as GroupNode)].sort()).toEqual(["apps", "work"]);
+  });
+
+  it("labels a checkout with its title and keeps the branch for the hover, unless the title adds nothing", () => {
+    expect(checkoutLabel({ title: "Login form", branch: "feat/login", path: "/code/wt/login" })).toEqual({ name: "Login form", branch: "feat/login" });
+    // A title that repeats the branch, or none at all, gives way to the branch.
+    expect(checkoutLabel({ title: "feat/login", branch: "feat/login", path: "/code/wt/login" })).toEqual({ name: "feat/login", branch: null });
+    expect(checkoutLabel({ title: "  ", branch: "feat/login", path: "/code/wt/login" })).toEqual({ name: "feat/login", branch: null });
+    expect(checkoutLabel({ title: "Spike", branch: null, path: "/code/wt/spike" })).toEqual({ name: "Spike", branch: null });
+    // With neither, the folder's name.
+    expect(checkoutLabel({ title: "", branch: null, path: "/code/wt/spike/" })).toEqual({ name: "spike", branch: null });
+    const named = buildProjectTree({
+      layout: EMPTY,
+      projects,
+      workspaces: [
+        workspace("web-main", "web-app", "/code/web-app", { title: "" }),
+        workspace("web-feature", "web-app", "/code/wt/web-feature", { title: "feat/web-feature" }),
+        workspace("web-fix", "web-app", "/code/wt/web-fix", { title: "Fix the header" }),
+      ],
+    });
+    const web = named.find(node => node.key === "project:web-app") as ProjectNode;
+    expect(Object.fromEntries(web.checkouts.map(node => [node.item.id, node.name]))).toEqual({
+      "web-main": "feat/web-main",
+      "web-feature": "feat/web-feature",
+      "web-fix": "Fix the header",
+    });
   });
 
   it("names every workspace with its project and the groups above it, for search", () => {

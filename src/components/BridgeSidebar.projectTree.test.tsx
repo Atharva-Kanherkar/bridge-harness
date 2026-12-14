@@ -170,11 +170,30 @@ describe("the project tree", () => {
     expect(tree().querySelectorAll('[role="group"]').length).toBeGreaterThan(0);
   });
 
-  it("labels a project with its name and a checkout with its title and branch", () => {
-    mount();
+  it("labels a project with its name and a checkout with its title, its branch in the hover", () => {
+    mount({ onNewChatInProject: noop });
     expect(item("project:web-app").textContent).toBe("web-app");
-    expect(item("workspace:web-feature").textContent).toContain("Login form");
-    expect(item("workspace:web-feature").querySelector("[data-tree-branch]")?.textContent).toBe("feat/login");
+    expect(item("workspace:web-feature").textContent).toBe("Login form");
+    expect(item("workspace:web-feature").dataset.tip).toBe("Hide Login form\nfeat/login");
+    expect(item("workspace:web-feature").getAttribute("aria-description")).toBe("Branch feat/login");
+    // The count and the row's buttons sit apart, drawn on hover and focus only.
+    const extras = rowOf("workspace:web-feature").querySelector("[data-tree-row-extras]")!;
+    expect(extras.textContent).toBe("1");
+    expect(extras.querySelector('button[aria-label="New chat in Login form"]')).not.toBeNull();
+  });
+
+  it("names a checkout by its branch when its title is empty or only repeats the branch", () => {
+    mount({
+      onNewChatInProject: noop,
+      workspaces: workspaces.map(entry =>
+        entry.id === "web-feature" ? { ...entry, title: "" } : entry.id === "spike" ? { ...entry, title: "spike" } : entry),
+    });
+    expect(item("workspace:web-feature").textContent).toBe("feat/login");
+    expect(item("workspace:web-feature").dataset.tip).toBe("Hide feat/login");
+    expect(item("workspace:web-feature").hasAttribute("aria-description")).toBe(false);
+    expect(item("workspace:spike").textContent).toBe("spike");
+    expect(item("workspace:spike").dataset.tip).toBe("spike");
+    expect(container.querySelector('button[aria-label="New chat in feat/login"]')).not.toBeNull();
   });
 
   it("shows a workspace with no chats, with nothing to fold and its New chat", () => {
