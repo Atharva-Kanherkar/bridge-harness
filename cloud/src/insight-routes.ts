@@ -379,11 +379,14 @@ export async function postInsightHandler(ctx: Context): Promise<Response> {
   if (typeof body.harness !== "string" || !HARNESS_NAME.test(body.harness)) throw new HttpError(400, "bad_request", "body.harness: a harness name");
   const model = printable(body.model, INSIGHT_LIMITS.model);
   if (model === null) throw new HttpError(400, "bad_request", `body.model: 1 to ${INSIGHT_LIMITS.model} printable characters`);
-  const checked = checkReport(body.report);
-  if ("error" in checked) return json(422, { error: "insight_unsupported", numbers: [], people: [], reason: checked.error }, undefined, NO_STORE);
-  // The scope is the context's; the caller must still be allowed it now.
+  // The scope is the context's; the caller must still be allowed it now,
+  // before anything about the report is answered.
   const scope = answered(await store.insightContextScope(orgId, contextId, ctx.caller.personId, ctx.now));
   if (scope === null || !(await mayUse(ctx.env.DB, orgId, access, parseInsightScope(scope)))) throw contextNotFound();
+  // Telemetry turned off since the context was fetched: store and send nothing.
+  if (access.level === 0) throw new HttpError(409, "insight_telemetry_off", "Agent telemetry is off for this organization.");
+  const checked = checkReport(body.report);
+  if ("error" in checked) return json(422, { error: "insight_unsupported", numbers: [], people: [], reason: checked.error }, undefined, NO_STORE);
   const posted = answered(
     await store.postInsight(orgId, { context_id: contextId, person_id: ctx.caller.personId, harness: body.harness, model, report: checked.report }, ctx.now),
   );

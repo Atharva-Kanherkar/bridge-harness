@@ -149,6 +149,19 @@ describe("posting a report (C6)", () => {
     expect((await list(org, org.owner)).body.insights.map((item) => item.report.headline)).toEqual(["Second"]);
   });
 
+  it("answers 404 for someone else's context before reading the report, and 409 once telemetry is off", async () => {
+    const { org } = await world();
+    const got = await context(org, org.owner, "org");
+    const bad = { ...report(), extra: true };
+    expect((await post(org, org.admin, got.body.context_id, bad)).status).toBe(404);
+    expect((await post(org, org.owner, "ictx_00000000000000000000000000000000", bad)).status).toBe(404);
+    await patchPolicy(org, { telemetry_level: 0 });
+    const off = await post(org, org.owner, got.body.context_id);
+    expect([off.status, off.body.error]).toEqual([409, "insight_telemetry_off"]);
+    await patchPolicy(org, { telemetry_level: 1 });
+    expect((await list(org, org.owner)).body.insights).toEqual([]);
+  });
+
   it("refuses a context whose author lost the scope since", async () => {
     const { org } = await world();
     const got = await context(org, org.teamAdmin, `team:${org.teamA}`);
