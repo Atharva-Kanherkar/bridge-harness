@@ -160,6 +160,7 @@ import { ComposerSuggestionStatus } from "./components/ComposerSuggestionStatus"
 import { composerSlashMatches, composerSlashToken, insertComposerSlash } from "./composerSlash";
 import { reduceConversation, undeliveredPending, userTurnWatermark, type ConversationItem } from "./conversation";
 import { projectSessionConversationCached } from "./transcript/projectionCache";
+import { folderName, shellCommand } from "./transcript/shellRun";
 import { readAgentOnboardingComplete, shouldShowAgentOnboarding, writeAgentOnboardingComplete } from "./onboarding";
 import { FIRST_RUN_EXAMPLE_TASK, armFirstRun, firstRunChangesMeasured, firstRunChangesReady, firstRunChat, firstRunProgress, readFirstRun, writeFirstRun, type FirstRunMark, type FirstRunProgress } from "./firstRun";
 import { FirstRunGuide } from "./components/FirstRunGuide";
@@ -1100,6 +1101,8 @@ function AppContent() {
   // The new-thread hero names the project when it can, dotted-underlined.
   const projectName = (workspace?.projectId ? state.projects.find(p => p.id === workspace.projectId)?.name : undefined) ?? workspace?.title ?? undefined;
   const hasRepo = !!workspace?.path;
+  // Where a `!` command runs: the chat's own folder, named by its last part.
+  const shellFolder = folderName(session?.cwd ?? workspace?.path);
   // The workspace a GitHub link could be routed into, if any — the same
   // condition that decides whether the pane is available at all.
   const githubWorkspaceId = hasRepo ? workspace?.id : undefined;
@@ -3547,6 +3550,25 @@ function AppContent() {
       }
     }
     if (!session) return;
+    // `!` runs the rest of the line in the chat's folder, the way Claude
+    // Code's CLI does. Never a turn: nothing is steered, queued or stopped,
+    // and no bubble is drawn; the run's own card arrives on the event stream.
+    const shell = forcedText === undefined ? shellCommand(submittedText) : null;
+    if (shell !== null) {
+      if (!shell) return;
+      if (sentAttachments.length > 0) {
+        setError("A ! command cannot take images. Remove them, or send them with a normal message.");
+        return;
+      }
+      setError(undefined);
+      try {
+        await bridgeApi.runShellCommand(session.id, shell);
+        consumeDraft(origin, { text: submittedText, attachments: [] });
+      } catch (e) {
+        setError(errorMessage(e));
+      }
+      return;
+    }
     if (agentMention) {
       if (sentAttachments.length > 0) {
         setError("Agent shortcuts do not accept image attachments. Put the file in the workspace and reference it with @ instead.");
@@ -4783,7 +4805,8 @@ function AppContent() {
                     onAcceptSuggestion={acceptSuggestion}
                     references={referenceChips}
                     onRemoveReference={removeReference}
-                    placeholder={`${turnActive ? "Send a follow-up…" : "Message Bridge…"} / skills & commands · $ provider · @ files · # agents`}
+                    placeholder={`${turnActive ? "Send a follow-up…" : "Message Bridge…"} / skills & commands · $ provider · @ files · # agents${shellFolder ? " · ! shell" : ""}`}
+                    shell={shellFolder ? { folder: shellFolder } : undefined}
                     disabled={!session}
                     working={turnActive}
                     activeAction={activeAction}

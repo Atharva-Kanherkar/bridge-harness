@@ -27,6 +27,8 @@ import { isPersonalAppItem } from "../transcript/personalApp";
 import { isHtmlRenderItem } from "../transcript/htmlRender";
 import { OutgoingCard } from "./OutgoingCard";
 import { isOutgoingItem } from "../transcript/outgoing";
+import { isShellRunItem } from "../transcript/shellRun";
+import { ShellRunCard } from "./ShellRunCard";
 import { openExternalUrl } from "../externalLinks";
 import { harnessLabel, modelLabel } from "../utils";
 import { cn } from "@/lib/utils";
@@ -1819,6 +1821,18 @@ const WORKER_STATUS = /^_(Delegating to a worker|Checking on workers|Steering a 
  *  someone else is text, not a command offered to the person. */
 const ChatRunInTerminal = createContext<RunInTerminal | null>(null);
 
+/** Stop for a chat's `!` runs, one function per chat, so a settled run's
+ *  memoized card never redraws for a fresh callback. */
+const shellStops = new Map<string, (itemId: string) => Promise<unknown>>();
+function stopShellRun(sessionId: string): (itemId: string) => Promise<unknown> {
+  let stop = shellStops.get(sessionId);
+  if (!stop) {
+    stop = itemId => bridgeApi.stopShellCommand(sessionId, itemId);
+    shellStops.set(sessionId, stop);
+  }
+  return stop;
+}
+
 function StreamedProse({ text, streaming }: { text: string; streaming: boolean }) {
   const smooth = useSmoothText(text, streaming);
   const run = useContext(ChatRunInTerminal);
@@ -1963,6 +1977,7 @@ const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, rea
   if (isHtmlRenderItem(item)) return <HtmlRenderCall item={item} turnActive={turnActive}/>;
   if (isPersonalAppItem(item)) return <PersonalAppDraftCall item={item} sessionId={sessionId} readOnly={readOnly}/>;
   if (isOutgoingItem(item)) return <OutgoingCard item={item} sessionId={sessionId} readOnly={readOnly}/>;
+  if (isShellRunItem(item)) return <ShellRunCard item={item} onStop={sessionId && !readOnly ? stopShellRun(sessionId) : undefined}/>;
   return <ActivityGroup items={[item]} turnActive={turnActive} autoExpandEditActivity={autoExpandEditActivity}/>;
 });
 
@@ -2049,7 +2064,7 @@ const TranscriptEntry = memo(function TranscriptEntry({ entry, instant, highligh
   if (entry.kind === "raw-group") return <TranscriptRow instant={instant}><RawEventGroup items={entry.items}/></TranscriptRow>;
   return <TranscriptRow
     instant={instant}
-    tone={(entry.item.type === "error" && entry.item.status !== "retrying") || (entry.item.status === "failed" && !isHtmlRenderItem(entry.item) && !isOutgoingItem(entry.item) && !isPersonalAppItem(entry.item)) ? "alert" : "quiet"}
+    tone={(entry.item.type === "error" && entry.item.status !== "retrying") || (entry.item.status === "failed" && !isHtmlRenderItem(entry.item) && !isOutgoingItem(entry.item) && !isPersonalAppItem(entry.item) && !isShellRunItem(entry.item)) ? "alert" : "quiet"}
     id={entry.item.entryId ? `forest-entry-${entry.item.entryId}` : undefined}
     entryId={entry.item.entryId}
     className={highlighted ? "rounded-panel bg-accent/60 ring-1 ring-ring/70" : undefined}

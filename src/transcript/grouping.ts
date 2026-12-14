@@ -20,6 +20,7 @@ import type { ConversationItem, ConversationItemType } from "./item";
 import { isHtmlRenderItem } from "./htmlRender";
 import { isOutgoingItem } from "./outgoing";
 import { isPersonalAppItem } from "./personalApp";
+import { isShellRunItem } from "./shellRun";
 
 /** One top-level entry of the transcript. */
 export type Rendered =
@@ -205,8 +206,10 @@ export function groupItems(items: ConversationItem[]): Rendered[] {
     }
 
     // A visual reply or a drafted message is something to read, like prose:
-    // it closes the run and stands on its own, whatever state it is in.
-    if (isHtmlRenderItem(item) || isOutgoingItem(item) || isPersonalAppItem(item)) {
+    // it closes the run and stands on its own, whatever state it is in. A
+    // command the person ran with `!` is theirs, not the agent's, so it never
+    // joins the agent's run either.
+    if (isHtmlRenderItem(item) || isOutgoingItem(item) || isPersonalAppItem(item) || isShellRunItem(item)) {
       closeGroup();
       pushItem(item);
       continue;
