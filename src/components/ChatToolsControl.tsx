@@ -13,6 +13,7 @@ import { friendlyError } from "../errors";
 import { normalizeAccount } from "../providerAccounts";
 import type { ChatToolItem, ChatTools, ChatToolSelection, ChatToolsDraft } from "../types";
 import { RowButton } from "@/components/ui/row";
+import { SwitchTrack } from "@/components/ui/switch";
 
 /**
  * The connectors and skills a chat starts with, beside the access control.
@@ -399,9 +400,7 @@ function ToolRow({ item, pending, busy, onSwitch, onRemove }: {
         {meta}
       </span>
 
-      <span aria-hidden="true" className={cn("relative h-[18px] w-8 shrink-0 rounded-full transition-colors", on ? "bg-foreground" : "bg-foreground/15", busy && "opacity-60")}>
-        <span className={cn("absolute top-[2px] size-[14px] rounded-full bg-background transition-[left] duration-150", on ? "left-4" : "left-[2px]")} />
-      </span>
+      <SwitchTrack checked={on} className={busy ? "opacity-60" : undefined} />
     </span></RowButton>
     {remove}
   </div>;
