@@ -526,7 +526,8 @@ export async function getArtifactHandler(ctx: Context): Promise<Response> {
 /** POST /v1/artifacts/:id/unpublish: take the link down; versions stay for the owner. */
 export async function unpublishArtifactHandler(ctx: Context): Promise<Response> {
   const artifactId = parseArtifactId(ctx.params[0]);
-  const { artifact } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  const { artifact, policy } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  requireAgentAllowed(ctx, policy);
   const db = primary(ctx.env);
   const at = iso(ctx.now);
   const [updated] = await db.batch([
@@ -552,7 +553,8 @@ export async function unpublishArtifactHandler(ctx: Context): Promise<Response> 
 /** DELETE /v1/artifacts/:id: soft delete and release this artifact's recorded versions from its room. */
 export async function deleteArtifactHandler(ctx: Context): Promise<Response> {
   const artifactId = parseArtifactId(ctx.params[0]);
-  const { artifact } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  const { artifact, policy } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  requireAgentAllowed(ctx, policy);
   const db = primary(ctx.env);
   const at = iso(ctx.now);
   const auditId = newAuditId();
@@ -641,8 +643,9 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
   const rawRoomSeq = ctx.request.headers.get("x-bridge-room-seq") ?? "0";
   const roomSeq = /^\d+$/.test(rawRoomSeq) ? Number(rawRoomSeq) : Number.NaN;
   if (!Number.isSafeInteger(roomSeq) || roomSeq < 0) throw badRequest("x-bridge-room-seq: invalid");
-  const actor = ctx.request.headers.get("x-bridge-actor") ?? "person";
-  if (!ACTOR.test(actor)) throw badRequest("x-bridge-actor: invalid");
+  const agent = agentOf(ctx);
+  const actor = agent !== null ? `agent:${agent}` : (ctx.request.headers.get("x-bridge-actor") ?? "person");
+  if (!ACTOR.test(actor)) throw badRequest(agent !== null ? "x-bridge-agent: invalid" : "x-bridge-actor: invalid");
   const title = headerText(ctx.request, "x-bridge-title", VERSION_LIMITS.maxTitleChars) ?? "";
   const summary = headerText(ctx.request, "x-bridge-summary", VERSION_LIMITS.maxSummaryChars) ?? "";
   const name = headerText(ctx.request, "x-bridge-version-name", VERSION_LIMITS.maxNameChars) || null;
@@ -762,7 +765,8 @@ export async function deleteVersionHandler(ctx: Context): Promise<Response> {
   const artifactId = parseArtifactId(ctx.params[0]);
   const hash = ctx.params[1] ?? "";
   if (!HASH.test(hash)) throw notFound();
-  const { artifact } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  const { artifact, policy } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  requireAgentAllowed(ctx, policy);
   if (hash === artifact.current_version || hash === artifact.pinned_version) throw new HttpError(409, "version_in_use");
   const pageRoom = room(ctx.env, artifact.page_id);
   const removed = await pageRoom.deleteVersion(artifact.owner_id, artifactPrefix(artifactId), hash);

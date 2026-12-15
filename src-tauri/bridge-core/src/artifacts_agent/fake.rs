@@ -120,6 +120,7 @@ impl ArtifactsPort for FakeArtifacts {
     }
 
     fn reset_link(&self, artifact_id: &str, agent: &AgentCall) -> Result<wire::Artifact> {
+        self.refuse_for_policy(agent)?;
         self.calls.lock().unwrap().push(Call::ResetLink { artifact_id: artifact_id.to_owned(), agent: agent.clone() });
         self.artifacts.lock().unwrap().values().find(|artifact| artifact.id == artifact_id).cloned().ok_or_else(|| ArtifactError::Runtime(crate::BridgeError::Invalid("no such artifact".into())))
     }

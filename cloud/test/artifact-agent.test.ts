@@ -90,8 +90,9 @@ describe("agent calls under the default policy (ask)", () => {
     const made = await artifactFor(org.teamAdmin, org.teamA, AGENT);
     expect(made.status, JSON.stringify(made.body)).toBe(201);
     const id = made.body.artifact.id;
-    const put = await putVersion(org.teamAdmin, id, { ...AGENT, "x-bridge-actor": "agent:claude" });
+    const put = await putVersion(org.teamAdmin, id, { ...AGENT, "x-bridge-actor": "person" });
     expect(put.status, JSON.stringify(put.body)).toBe(201);
+    // An agent call cannot spoof a person actor on upload.
     expect(put.body.version?.actor).toBe("agent:claude");
 
     const widening = await grantMember(org, id, AGENT);
@@ -134,6 +135,9 @@ describe("artifact_agent_publish", () => {
       ["version", putVersion(org.teamAdmin, id, { ...APPROVED, "x-bridge-actor": "agent:claude" })],
       ["narrowing share", removeMember(org, id, APPROVED)],
       ["current", send(org.teamAdmin, `/v1/artifacts/${id}/current`, "POST", { hash: "a".repeat(64), mode: "manual" }, APPROVED)],
+      ["unpublish", send(org.teamAdmin, `/v1/artifacts/${id}/unpublish`, "POST", {}, APPROVED)],
+      ["delete", send(org.teamAdmin, `/v1/artifacts/${id}`, "DELETE", undefined, APPROVED)],
+      ["delete version", send(org.teamAdmin, `/v1/artifacts/${id}/versions/${"a".repeat(64)}`, "DELETE", undefined, APPROVED)],
     ];
     for (const [name, pending] of cases) {
       const answer = await pending;
@@ -152,6 +156,9 @@ describe("artifact_agent_publish", () => {
     expect(refused.status).toBe(403);
     expect(refused.body.error).toBe("policy_agent_publish_needs_approval");
     expect((await artifactFor(org.teamAdmin, org.teamA, AGENT)).body.error).toBe("policy_agent_publish_needs_approval");
+    expect((await send(org.teamAdmin, `/v1/artifacts/${id}/unpublish`, "POST", {}, AGENT)).body.error).toBe("policy_agent_publish_needs_approval");
+    expect((await send(org.teamAdmin, `/v1/artifacts/${id}`, "DELETE", undefined, AGENT)).body.error).toBe("policy_agent_publish_needs_approval");
+    expect((await send(org.teamAdmin, `/v1/artifacts/${id}/versions/${"a".repeat(64)}`, "DELETE", undefined, AGENT)).body.error).toBe("policy_agent_publish_needs_approval");
     expect((await removeMember(org, id, APPROVED)).status).toBe(200);
     expect((await artifactFor(org.teamAdmin, org.teamA, APPROVED)).status).toBe(201);
   });

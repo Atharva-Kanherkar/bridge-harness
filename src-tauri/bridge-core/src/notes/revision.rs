@@ -290,17 +290,19 @@ fn block_text(text: &str, block: &Block) -> String {
     clipped
 }
 
-/// The current blocks that are not, byte for byte, blocks of `base`.
+/// The current blocks that are not, byte for byte under the same heading,
+/// blocks of `base`.
 fn changed_blocks(base: &str, current: &str) -> Vec<bool> {
-    let mut unchanged: HashMap<&str, usize> = HashMap::new();
-    for block in blocks(base) {
-        *unchanged.entry(base[block.range].trim_end()).or_default() += 1;
+    let mut unchanged: HashMap<(Option<&str>, &str), usize> = HashMap::new();
+    let base_blocks = blocks(base);
+    for block in &base_blocks {
+        *unchanged.entry((block.heading.as_deref(), base[block.range.clone()].trim_end())).or_default() += 1;
     }
     blocks(current)
         .iter()
         .map(|block| {
             let text = current[block.range.clone()].trim_end();
-            match unchanged.get_mut(text) {
+            match unchanged.get_mut(&(block.heading.as_deref(), text)) {
                 Some(count) if *count > 0 => {
                     *count -= 1;
                     false
@@ -312,38 +314,62 @@ fn changed_blocks(base: &str, current: &str) -> Vec<bool> {
 }
 
 /// Refuse a set of `oldStr` edits when any of them lands on a block someone
-/// changed since `base_seq`, or quotes text that is gone since then. Edits
-/// whose `oldStr` is not in either text are left to the edit itself.
+/// changed since `base_seq`, quotes text that is gone since then, or became
+/// ambiguous because the page changed. Edits whose `oldStr` is not in either
+/// text are left to the edit itself.
 pub fn check_edits(db: &Connection, page_id: &str, actor: &str, base_seq: i64, current: &str, old_strs: &[&str]) -> Result<(), BridgeError> {
     let (base_doc, _) = doc::load_page(db, page_id, Some(base_seq))?;
     let base = base_doc.body();
+    let base_blocks = blocks(&base);
     let current_blocks = blocks(current);
     let changed = changed_blocks(&base, current);
     let mut hits: Vec<usize> = Vec::new();
     let mut gone: Vec<Block> = Vec::new();
+    let mut stale_without_block = false;
+    let mark_overlapping = |range: Range<usize>, hits: &mut Vec<usize>| {
+        for (index, block) in current_blocks.iter().enumerate() {
+            let overlaps = block.range.start < range.end && range.start < block.range.end;
+            if overlaps && changed[index] && !hits.contains(&index) {
+                hits.push(index);
+            }
+        }
+    };
     for old in old_strs.iter().filter(|old| !old.is_empty()) {
         let found: Vec<usize> = current.match_indices(old).map(|(at, _)| at).collect();
         match found.as_slice() {
-            [at] => {
-                let range = *at..at + old.len();
-                for (index, block) in current_blocks.iter().enumerate() {
-                    let overlaps = block.range.start < range.end && range.start < block.range.end;
-                    if overlaps && changed[index] && !hits.contains(&index) {
-                        hits.push(index);
-                    }
-                }
-            }
+            [at] => mark_overlapping(*at..at + old.len(), &mut hits),
             [] => {
                 if let Some(at) = base.find(old) {
-                    if let Some(block) = blocks(&base).into_iter().find(|block| block.range.start <= at && at < block.range.end) {
-                        gone.push(block);
+                    let range = at..at + old.len();
+                    let mut matched = false;
+                    for block in &base_blocks {
+                        if block.range.start < range.end && range.start < block.range.end {
+                            if !gone.contains(block) {
+                                gone.push(block.clone());
+                            }
+                            matched = true;
+                        }
+                    }
+                    if !matched {
+                        stale_without_block = true;
                     }
                 }
             }
-            _ => {}
+            many => {
+                // Any candidate match inside a changed block must be refused so
+                // an earlier edit in the same array cannot remove another match
+                // and let this one overwrite a teammate's block. If `old` was
+                // unique at `base`, concurrent edits made it ambiguous: stale.
+                for at in many {
+                    mark_overlapping(*at..at + old.len(), &mut hits);
+                }
+                if base.match_indices(old).take(2).count() == 1 {
+                    stale_without_block = true;
+                }
+            }
         }
     }
-    if hits.is_empty() && gone.is_empty() {
+    if hits.is_empty() && gone.is_empty() && !stale_without_block {
         return Ok(());
     }
     let actor = last_actor(db, page_id, base_seq, actor)?;
@@ -703,5 +729,65 @@ mod tests {
         assert_eq!(drawing, Some(1));
         // A new drawing (no number) merges whatever changed.
         redraw(&notes, &id, "Intro", "Intro!", None, Some(read), AGENT).unwrap();
+        // Without ifRev, an agent drawing on a shared page gets rev_required and writes nothing.
+        let before = rows(&notes, &id);
+        let refused = conflict(redraw(&notes, &id, "\"elements\":[  ]", "\"elements\":[   ]", Some(1), None, AGENT).unwrap_err());
+        assert_eq!(refused, RevisionConflict::Required { current_rev: rev(&notes, &id) });
+        assert_eq!(rows(&notes, &id), before, "nothing was written");
+    }
+
+    #[test]
+    fn sequential_edits_cannot_bypass_stale_on_a_changed_block() {
+        let (_dir, notes) = service();
+        let id = page(&notes, "## One\nalpha foo\n\n## Two\nbeta foo\n", true);
+        let read = rev(&notes, &id);
+        // Teammate edits block Two while leaving "foo" present.
+        notes.edit(replace(&id, "beta foo", "beta foo (Dana)", None), "person").unwrap();
+        let before = rows(&notes, &id);
+        // Edit 1 would remove "foo" from unchanged block One so Edit 2 would
+        // uniquely match "foo" inside Dana's modified block Two.
+        let error = notes
+            .edit(
+                EditPage {
+                    id: id.clone(),
+                    edits: vec![
+                        NoteTextEdit { old_str: "alpha foo".into(), new_str: "alpha X".into() },
+                        NoteTextEdit { old_str: "foo".into(), new_str: "Y".into() },
+                    ],
+                    if_rev: Some(read),
+                    ..Default::default()
+                },
+                AGENT,
+            )
+            .unwrap_err();
+        let RevisionConflict::Stale { changed_blocks, .. } = conflict(error) else { panic!("stale") };
+        assert_eq!(changed_blocks.len(), 1);
+        assert_eq!(changed_blocks[0].heading.as_deref(), Some("Two"));
+        assert_eq!(rows(&notes, &id), before, "nothing was written");
+        assert!(notes.read(&id).unwrap().markdown.contains("beta foo (Dana)"));
+    }
+
+    #[test]
+    fn multi_match_drift_and_leading_newline_deletions_report_stale() {
+        let (_dir, notes) = service();
+        let id = page(&notes, "## A\nShip it.\n\n## B\nLater.\n", true);
+        let read = rev(&notes, &id);
+        // Teammate duplicates "Ship it." under B so it is no longer unique.
+        notes.edit(replace(&id, "Later.", "Ship it.", None), "person").unwrap();
+        let error = notes.edit(replace(&id, "Ship it.", "Done.", Some(read)), AGENT).unwrap_err();
+        assert!(matches!(conflict(error), RevisionConflict::Stale { .. }));
+
+        // Leading-newline quote whose block was rewritten still reports stale.
+        let read2 = rev(&notes, &id);
+        notes.edit(replace(&id, "## B\nShip it.", "## B\nMoved.", None), "person").unwrap();
+        let error = notes.edit(replace(&id, "\n## B\nShip it.", "\n## B\nKept.", Some(read2)), AGENT).unwrap_err();
+        assert!(matches!(conflict(error), RevisionConflict::Stale { .. }));
+    }
+
+    #[test]
+    fn changed_blocks_scoping_respects_headings() {
+        let base = "## One\n\nTODO\n\n## Two\n\nDone\n";
+        let current = "## One\n\nDone\n\n## Two\n\nTODO\n";
+        assert_eq!(changed_blocks(base, current), vec![false, true, false, true]);
     }
 }

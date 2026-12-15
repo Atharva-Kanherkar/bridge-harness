@@ -295,19 +295,18 @@ export class PageRoom extends DurableObject<Env> {
   // ---------------------------------------------------------------- page tokens (A6)
 
   /** Record a page token minted for this page, dropping expired records. */
-  issueToken(jti: string, mintedBy: string, expiresAt: string): void {
-    const now = new Date().toISOString();
+  issueToken(jti: string, mintedBy: string, expiresAt: string, now: string): void {
     this.ctx.storage.sql.exec("DELETE FROM issued_tokens WHERE expires_at <= ?", now);
     this.ctx.storage.sql.exec("DELETE FROM revoked_tokens WHERE expires_at <= ?", now);
     this.ctx.storage.sql.exec("INSERT OR REPLACE INTO issued_tokens (jti, minted_by, expires_at) VALUES (?, ?, ?)", jti, mintedBy, expiresAt);
   }
 
   /** A live token minted here, or null. */
-  issuedToken(jti: string): { minted_by: string; expires_at: string } | null {
+  issuedToken(jti: string, now: string): { minted_by: string; expires_at: string } | null {
     const row = this.ctx.storage.sql
       .exec<{ minted_by: string; expires_at: string }>("SELECT minted_by, expires_at FROM issued_tokens WHERE jti = ?", jti)
       .toArray()[0];
-    return row && row.expires_at > new Date().toISOString() ? row : null;
+    return row && row.expires_at > now ? row : null;
   }
 
   tokenRevoked(jti: string): boolean {

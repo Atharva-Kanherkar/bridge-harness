@@ -105,8 +105,9 @@ const TABLE: [(&str, Class); 24] = [
     ("notes_publish", Class::Write),
     ("notes_share", Class::Write),
     ("artifacts_list", Class::List { key: "artifacts" }),
-    // Cut to 60,000 characters and fenced by the tool itself, which pages
-    // nothing: a second read would leave the fence.
+    // Paged at 24 KiB (`artifacts_agent::MAX_OPEN_BYTES`) and fenced by the
+    // tool itself, so one reply always stays under `BOUNDED_CEILING` with its
+    // closing `<untrusted_artifact>` marker intact.
     ("artifacts_open", Class::Bounded),
     ("memory_propose", Class::Write),
     ("outgoing_draft", Class::Write),

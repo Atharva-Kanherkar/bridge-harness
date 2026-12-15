@@ -31,12 +31,13 @@ export interface HistoryEntry {
  */
 export function versionLabel(actor: string, chatTitle: (sessionId: string) => string | undefined, personId?: string | null, me?: string | null): string {
   const someoneElse = !!personId && !!me && personId !== me;
-  if (actor === "person") return someoneElse ? "A teammate" : "You";
+  const unknownAccount = !!personId && !me;
+  if (actor === "person") return someoneElse ? "A teammate" : unknownAccount ? "A collaborator" : "You";
   if (actor === "file-import") return "Edited outside Bridge";
   const agent = /^agent:([^:]+):(.+)$/.exec(actor);
   if (agent) return `${harnessLabel(agent[1])} in ${chatTitle(agent[2]) ?? "a chat"}`;
   const synced = /^agent:([^:]+)$/.exec(actor);
-  if (synced) return `${harnessLabel(synced[1])} via ${someoneElse ? "a teammate" : "you"}`;
+  if (synced) return unknownAccount ? harnessLabel(synced[1]) : `${harnessLabel(synced[1])} via ${someoneElse ? "a teammate" : "you"}`;
   if (actor.startsWith("model:tasks")) return "Turn into tasks";
   if (actor.startsWith("model:structure")) return "Structure";
   return actor;

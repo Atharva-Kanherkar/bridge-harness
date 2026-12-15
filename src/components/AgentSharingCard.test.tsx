@@ -86,4 +86,16 @@ describe("AgentSharingCard", () => {
     await show({ sessionId: "session-1", readOnly: true });
     expect(button("Approve")).toBeUndefined();
   });
+
+  it("refreshes settled status when deciding fails because the request expired", async () => {
+    const get = vi.spyOn(bridgeApi, "getAgentArtifactChange")
+      .mockResolvedValueOnce(change())
+      .mockResolvedValueOnce(change({ status: "expired" }));
+    vi.spyOn(bridgeApi, "decideAgentArtifactChange").mockRejectedValue(new Error("This request was already expired."));
+    await show();
+    await act(async () => button("Approve")?.click());
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(host.querySelector("[data-agent-sharing]")?.getAttribute("data-agent-sharing")).toBe("expired");
+    expect(button("Approve")).toBeUndefined();
+  });
 });

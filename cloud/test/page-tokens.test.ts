@@ -252,4 +252,42 @@ describe("a token stops at once", () => {
     expect((await pull(next.token, pageId)).status).toBe(401);
     expect((await mint(org.member, pageId)).body.error).toBe("takedown_active");
   });
+
+  it("when a personal page becomes governed by an organization", async () => {
+    const org = await fixture.organization();
+    const owner = await fixture.person("tok-joins-org");
+    const pageId = await page(owner, owner.ownerId);
+    const token = await minted(owner, pageId);
+    expect((await pull(token.token, pageId)).status).toBe(200);
+    await env.DB.prepare("UPDATE owners SET org_id = ?1 WHERE id = ?2").bind(org.id, owner.ownerId).run();
+    expect((await pull(token.token, pageId)).status).toBe(401);
+  });
+
+  it("when an org admin revokes a token on a managed member's personal page", async () => {
+    const org = await fixture.organization();
+    await env.DB.prepare("UPDATE owners SET org_id = ?1 WHERE id = ?2").bind(org.id, org.member.ownerId).run();
+    const pageId = await page(org.member, org.member.ownerId);
+    const token = await minted(org.member, pageId);
+    expect((await pull(token.token, pageId)).status).toBe(200);
+    // A stranger or plain team admin outside the personal owner cannot revoke it.
+    expect((await call(`/v1/pages/${pageId}/tokens/${token.jti}`, { method: "DELETE", token: org.teamAdmin.token, device: org.teamAdmin.device })).status).toBe(404);
+    const revoked = await call(`/v1/pages/${pageId}/tokens/${token.jti}`, { method: "DELETE", token: org.owner.token, device: org.owner.device });
+    expect(revoked.status).toBe(200);
+    expect((await pull(token.token, pageId)).status).toBe(401);
+    expect(await audits(pageId)).toEqual(["artifact.token_mint", "artifact.token_revoke"]);
+  });
+
+  it("refuses unapproved agent-marked mint calls", async () => {
+    const owner = await fixture.person("tok-agent-mint");
+    const pageId = await page(owner, owner.ownerId);
+    const unapproved = await callJson<Minted>(`/v1/pages/${pageId}/tokens`, {
+      method: "POST",
+      token: owner.token,
+      device: owner.device,
+      headers: { "x-bridge-agent": "claude" },
+      body: { harness: "claude" },
+    });
+    expect(unapproved.status).toBe(403);
+    expect(unapproved.body.error).toBe("policy_agent_publish_needs_approval");
+  });
 });

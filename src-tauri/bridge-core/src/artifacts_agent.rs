@@ -70,8 +70,7 @@ pub struct CloudPort(pub Arc<BridgeCore>);
 
 impl ArtifactsPort for CloudPort {
     fn page_artifact(&self, page_id: &str) -> Result<Option<wire::Artifact>> {
-        let list = crate::cloud_sync::artifacts::list(&self.0, &wire::ListArtifactsParams { filter: wire::ArtifactListFilter::Page, page_id: Some(page_id.to_owned()), cursor: None, limit: Some(1) })?;
-        Ok(list.artifacts.into_iter().next())
+        crate::cloud_sync::artifacts::page_artifact(&self.0, page_id)
     }
     fn publish(&self, page_id: &str, name: Option<&str>, agent: &AgentCall) -> Result<wire::PublishArtifactResult> {
         crate::cloud_sync::artifacts::publish_as(&self.0, &wire::PublishArtifactParams { page_id: page_id.to_owned(), name: name.map(str::to_owned), base_room_seq: None }, Some(agent))
@@ -178,10 +177,16 @@ pub fn widens_access(before: &Audience, after: &Audience) -> Vec<Widening> {
             Some(_) => {}
         }
     }
-    // Every invite in a change is a new link to the page, so it widens even
-    // when that address already holds one.
-    for (email, role) in after.invites.iter().skip(before.invites.len()) {
-        out.push(Widening::InviteEmail { email: email.clone(), role: *role });
+    // Every invite in `after` that cannot be matched to an existing invite in
+    // `before` with at least the same role is a widening (a new address, an
+    // upgraded role, or a fresh invite link appended for an existing address).
+    let mut prior: Vec<Option<(&str, Role)>> = before.invites.iter().map(|(email, role)| Some((email.as_str(), *role))).collect();
+    for (email, role) in &after.invites {
+        if let Some(slot) = prior.iter_mut().find(|entry| entry.is_some_and(|(old_email, old_role)| old_email == email && old_role >= *role)) {
+            *slot = None;
+        } else {
+            out.push(Widening::InviteEmail { email: email.clone(), role: *role });
+        }
     }
     if after.public_link && !before.public_link {
         out.push(Widening::PublicLinkOn);
@@ -260,12 +265,15 @@ struct Pending {
     page_id: String,
     page_title: String,
     artifact_id: String,
-    params: wire::ShareArtifactParams,
+    params: Option<wire::ShareArtifactParams>,
+    reset_link: bool,
     grant_epoch: u64,
+    audience: Audience,
     harness: String,
     changes: Vec<String>,
     created_at: DateTime<Utc>,
     status: ChangeStatus,
+    in_flight: bool,
     error: Option<String>,
 }
 
@@ -303,14 +311,23 @@ fn lock() -> std::sync::MutexGuard<'static, HashMap<String, Pending>> {
 
 fn expire(entries: &mut HashMap<String, Pending>, now: DateTime<Utc>) {
     for entry in entries.values_mut() {
-        if entry.status == ChangeStatus::Pending && now - entry.created_at > Duration::minutes(PENDING_MINUTES) {
+        if entry.status == ChangeStatus::Pending && !entry.in_flight && now - entry.created_at > Duration::minutes(PENDING_MINUTES) {
             entry.status = ChangeStatus::Expired;
         }
     }
-    // Decided entries are kept so a card can still show them, but the store
-    // is bounded: the oldest go first.
+}
+
+/// Keep the in-memory store within `PENDING_CAPACITY` before adding one new
+/// entry: prefer evicting settled/expired entries over live pending ones, and
+/// never evict an entry currently in flight to Cloud.
+fn evict_for_insert(entries: &mut HashMap<String, Pending>) {
     while entries.len() >= PENDING_CAPACITY {
-        let Some(oldest) = entries.iter().min_by_key(|(_, entry)| entry.created_at).map(|(id, _)| id.clone()) else { break };
+        let oldest = entries
+            .iter()
+            .filter(|(_, entry)| !entry.in_flight)
+            .min_by_key(|(_, entry)| (entry.status == ChangeStatus::Pending, entry.created_at))
+            .map(|(id, _)| id.clone());
+        let Some(oldest) = oldest else { break };
         entries.remove(&oldest);
     }
 }
@@ -319,6 +336,7 @@ fn offer(entry: Pending, now: DateTime<Utc>) -> String {
     let id = format!("achg_{}", uuid::Uuid::new_v4().simple());
     let mut entries = lock();
     expire(&mut entries, now);
+    evict_for_insert(&mut entries);
     entries.insert(id.clone(), entry);
     id
 }
@@ -365,6 +383,9 @@ fn decide_with(port: &dyn ArtifactsPort, id: &str, approve: bool, now: DateTime<
         let mut entries = lock();
         expire(&mut entries, now);
         let entry = entries.get_mut(id).ok_or_else(|| crate::BridgeError::Invalid("This request is no longer available. Ask the agent again.".into()))?;
+        if entry.in_flight {
+            return Err(crate::BridgeError::Invalid("This request is already being applied.".into()));
+        }
         if entry.status != ChangeStatus::Pending {
             return Err(crate::BridgeError::Invalid(format!("This request was already {}.", entry.status.as_str())));
         }
@@ -372,19 +393,31 @@ fn decide_with(port: &dyn ArtifactsPort, id: &str, approve: bool, now: DateTime<
             entry.status = ChangeStatus::Declined;
             return Ok(to_wire(id, entry));
         }
-        // Claimed before Cloud is called, so a second click sends nothing.
-        entry.status = ChangeStatus::Approved;
+        // Claimed in flight before Cloud is called, so a second click sends
+        // nothing and reads never report `approved` before Cloud answers.
+        entry.in_flight = true;
         entry.clone()
     };
     let agent = AgentCall { harness: entry.harness.clone(), approved: true };
-    let outcome = port
-        .page_artifact(&entry.page_id)
-        .and_then(|artifact| match artifact {
-            Some(artifact) if artifact.id == entry.artifact_id && artifact.grant_epoch == entry.grant_epoch => port.share(&entry.params, &agent).map(|_| ChangeStatus::Approved),
-            _ => Ok(ChangeStatus::Moved),
-        });
+    let outcome = port.page_artifact(&entry.page_id).and_then(|artifact| match artifact {
+        Some(artifact)
+            if artifact.id == entry.artifact_id
+                && artifact.grant_epoch == entry.grant_epoch
+                && Audience::of(&artifact) == entry.audience =>
+        {
+            if let Some(params) = &entry.params {
+                port.share(params, &agent)?;
+            }
+            if entry.reset_link {
+                port.reset_link(&entry.artifact_id, &agent)?;
+            }
+            Ok(ChangeStatus::Approved)
+        }
+        _ => Ok(ChangeStatus::Moved),
+    });
     let mut entries = lock();
     let Some(stored) = entries.get_mut(id) else { return Err(crate::BridgeError::Invalid("This request is no longer available.".into())) };
+    stored.in_flight = false;
     match outcome {
         Ok(status) => {
             stored.status = status;
@@ -506,18 +539,33 @@ fn principal_kind(value: &str) -> std::result::Result<Kind, ToolError> {
     serde_json::from_value(json!(value)).map_err(|_| bad("kind must be person, team or organization"))
 }
 
+fn optional_array<'a>(args: &'a Value, key: &str) -> std::result::Result<Option<&'a [Value]>, ToolError> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(value) => value.as_array().map(Vec::as_slice).ok_or_else(|| bad(format!("{key} must be an array"))).map(Some),
+    }
+}
+
 /// The share an agent asked for, in protocol terms, and the names it used.
 fn share_params(port: &dyn ArtifactsPort, artifact: &wire::Artifact, args: &Value) -> std::result::Result<(wire::ShareArtifactParams, Names), ToolError> {
+    let existing_grants: std::collections::HashSet<(String, String)> =
+        artifact.grants.iter().map(|grant| (kind_name(grant.principal_kind), grant.principal_id.clone())).collect();
     let mut names: Names = artifact.grants.iter().map(|grant| ((kind_name(grant.principal_kind), grant.principal_id.clone()), grant.display_name.clone())).collect();
     let mut params = wire::ShareArtifactParams { artifact_id: artifact.id.clone(), ..Default::default() };
+    let add_teams = optional_array(args, "addTeams")?;
+    let add_people = optional_array(args, "addPeople")?;
+    let set_roles = optional_array(args, "setRoles")?;
+    let remove = optional_array(args, "remove")?;
+    let revoke_invites = optional_array(args, "revokeInvites")?;
     // The person's teams and organizations, asked once and only when a team
     // or the organization is named.
-    let named = args.get("addTeams").is_some() || args.get("organization").is_some();
+    let named = add_teams.is_some() || args.get("organization").is_some();
     let listed = if named { port.owners().map_err(refused)? } else { Vec::new() };
     let owners = || -> std::result::Result<&Vec<wire::CloudOwner>, ToolError> { Ok(&listed) };
     let mut grants = Vec::new();
-    for team in args.get("addTeams").and_then(Value::as_array).into_iter().flatten() {
-        let wanted = team.get("team").and_then(Value::as_str).map(str::trim).unwrap_or_default();
+    for team in add_teams.into_iter().flatten() {
+        strict(team, &["team", "role"])?;
+        let wanted = team.get("team").and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty()).ok_or_else(|| bad("addTeams takes {team, role?}"))?;
         let role = role(team.get("role").unwrap_or(&json!("viewer")))?;
         let found = owners()?
             .iter()
@@ -537,10 +585,11 @@ fn share_params(port: &dyn ArtifactsPort, artifact: &wire::Artifact, args: &Valu
         grants.push(wire::ArtifactGrantChange { principal_kind: Kind::Organization, principal_id: org, role });
     }
     // A grant already on the page, by its id from artifacts_list: a new role.
-    for grant in args.get("setRoles").and_then(Value::as_array).into_iter().flatten() {
+    for grant in set_roles.into_iter().flatten() {
+        strict(grant, &["kind", "id", "role"])?;
         let kind = principal_kind(grant.get("kind").and_then(Value::as_str).unwrap_or_default())?;
         let id = grant.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-        if !names.contains_key(&(kind_name(kind), id.clone())) {
+        if !existing_grants.contains(&(kind_name(kind), id.clone())) {
             return Err(bad(format!("{id} has no access to this page yet; add people with addPeople and teams with addTeams")));
         }
         grants.push(wire::ArtifactGrantChange { principal_kind: kind, principal_id: id, role: role(grant.get("role").unwrap_or(&Value::Null))? });
@@ -549,7 +598,8 @@ fn share_params(port: &dyn ArtifactsPort, artifact: &wire::Artifact, args: &Valu
         params.grants = Some(grants);
     }
     let mut invites = Vec::new();
-    for person in args.get("addPeople").and_then(Value::as_array).into_iter().flatten() {
+    for person in add_people.into_iter().flatten() {
+        strict(person, &["email", "role"])?;
         let email = person.get("email").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_lowercase();
         if !email.contains('@') || email.len() > 254 {
             return Err(bad("addPeople takes {email, role}"));
@@ -560,27 +610,37 @@ fn share_params(port: &dyn ArtifactsPort, artifact: &wire::Artifact, args: &Valu
         params.invites = Some(invites);
     }
     let mut removals = Vec::new();
-    for removed in args.get("remove").and_then(Value::as_array).into_iter().flatten() {
+    for removed in remove.into_iter().flatten() {
+        strict(removed, &["kind", "id"])?;
         let kind = principal_kind(removed.get("kind").and_then(Value::as_str).unwrap_or_default())?;
-        let id = removed.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let id = removed.get("id").and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty()).ok_or_else(|| bad("remove takes {kind, id}"))?.to_owned();
         removals.push(wire::ArtifactPrincipalRef { principal_kind: kind, principal_id: id });
     }
     if !removals.is_empty() {
         params.remove_grants = Some(removals);
     }
-    if let Some(ids) = args.get("revokeInvites").and_then(Value::as_array) {
-        params.revoke_invites = Some(ids.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+    if let Some(ids) = revoke_invites {
+        let mut parsed = Vec::with_capacity(ids.len());
+        for item in ids {
+            let id = item.as_str().map(str::trim).filter(|value| !value.is_empty()).ok_or_else(|| bad("revokeInvites must be a list of invite ids"))?;
+            parsed.push(id.to_owned());
+        }
+        if !parsed.is_empty() {
+            params.revoke_invites = Some(parsed);
+        }
     }
-    match text(args, "publicLink").as_deref() {
-        None => {}
-        Some("viewer") => params.public_link = Some(wire::ArtifactPublicLinkSetting::Viewer),
-        Some("off") => params.public_link = Some(wire::ArtifactPublicLinkSetting::Off),
-        Some(_) => return Err(bad("publicLink is viewer or off")),
+    if let Some(raw_link) = args.get("publicLink") {
+        match raw_link.as_str().map(str::trim) {
+            Some("viewer") => params.public_link = Some(wire::ArtifactPublicLinkSetting::Viewer),
+            Some("off") => params.public_link = Some(wire::ArtifactPublicLinkSetting::Off),
+            _ => return Err(bad("publicLink is viewer or off")),
+        }
     }
     Ok((params, names))
 }
 
 const SHARE_KEYS: [&str; 8] = ["id", "addPeople", "addTeams", "organization", "setRoles", "remove", "revokeInvites", "publicLink"];
+const RESET_LINK_DESCRIPTION: &str = "Reset the public link (the previous link stops working)";
 
 fn share(core: &BridgeCore, port: &dyn ArtifactsPort, caller: &Caller<'_>, args: &Value) -> std::result::Result<Value, ToolError> {
     let mut keys = SHARE_KEYS.to_vec();
@@ -590,7 +650,10 @@ fn share(core: &BridgeCore, port: &dyn ArtifactsPort, caller: &Caller<'_>, args:
     let title = page_title(core, &page_id)?;
     let artifact = port.page_artifact(&page_id).map_err(refused)?.ok_or_else(|| bad("This page is not published yet. Publish it with notes_publish first; it starts private."))?;
     let (params, names) = share_params(port, &artifact, args)?;
-    let reset = args.get("resetPublicLink").and_then(Value::as_bool).unwrap_or(false);
+    let reset = match args.get("resetPublicLink") {
+        None => false,
+        Some(value) => value.as_bool().ok_or_else(|| bad("resetPublicLink must be a boolean"))?,
+    };
     let before = Audience::of(&artifact);
     let widening = widens_access(&before, &before.after(&params));
     let narrowing = narrowings(&before, &params, &names);
@@ -603,29 +666,56 @@ fn share(core: &BridgeCore, port: &dyn ArtifactsPort, caller: &Caller<'_>, args:
         // Narrowing, or settings that reach no one new: the chat's own mode
         // already asked, as for any other write.
         let mut done = artifact.clone();
+        let mut applied_changes = narrowing.clone();
         if changes_anything {
             done = match port.share(&params, &agent) {
                 Ok(done) => done,
                 Err(ArtifactError::PolicyRefused { reason }) if reason == "policy_agent_publish_needs_approval" => {
-                    return pending_answer(caller, &page_id, &title, &artifact, params, narrowing);
+                    let mut described = narrowing;
+                    if reset {
+                        described.push(RESET_LINK_DESCRIPTION.to_owned());
+                    }
+                    if described.is_empty() {
+                        described.push("Update sharing settings".to_owned());
+                    }
+                    return pending_answer(caller, &page_id, &title, &artifact, before, Some(params), reset, described);
                 }
                 Err(error) => return Err(refused(error)),
             };
         }
         if reset {
-            done = port.reset_link(&artifact.id, &agent).map_err(refused)?;
+            done = match port.reset_link(&artifact.id, &agent) {
+                Ok(done) => {
+                    applied_changes.push(RESET_LINK_DESCRIPTION.to_owned());
+                    done
+                }
+                Err(ArtifactError::PolicyRefused { reason }) if reason == "policy_agent_publish_needs_approval" => {
+                    return pending_answer(caller, &page_id, &title, &done, Audience::of(&done), None, true, vec![RESET_LINK_DESCRIPTION.to_owned()]);
+                }
+                Err(error) => return Err(refused(error)),
+            };
         }
-        return Ok(json!({"status": "done", "changes": narrowing, "artifact": artifact_summary(&done)}));
+        return Ok(json!({"status": "done", "changes": applied_changes, "artifact": artifact_summary(&done)}));
     }
     if reset {
         return Err(bad("reset the public link in its own call, after the person approves the rest"));
     }
     let mut changes: Vec<String> = widening.iter().map(|widening| describe(widening, &names)).collect();
     changes.extend(narrowing);
-    pending_answer(caller, &page_id, &title, &artifact, params, changes)
+    pending_answer(caller, &page_id, &title, &artifact, before, Some(params), false, changes)
 }
 
-fn pending_answer(caller: &Caller<'_>, page_id: &str, title: &str, artifact: &wire::Artifact, params: wire::ShareArtifactParams, changes: Vec<String>) -> std::result::Result<Value, ToolError> {
+#[allow(clippy::too_many_arguments)]
+fn pending_answer(
+    caller: &Caller<'_>,
+    page_id: &str,
+    title: &str,
+    artifact: &wire::Artifact,
+    audience: Audience,
+    params: Option<wire::ShareArtifactParams>,
+    reset_link: bool,
+    changes: Vec<String>,
+) -> std::result::Result<Value, ToolError> {
     let now = Utc::now();
     let id = offer(
         Pending {
@@ -634,11 +724,14 @@ fn pending_answer(caller: &Caller<'_>, page_id: &str, title: &str, artifact: &wi
             page_title: title.to_owned(),
             artifact_id: artifact.id.clone(),
             params,
+            reset_link,
             grant_epoch: artifact.grant_epoch,
+            audience,
             harness: caller.harness.to_owned(),
             changes: changes.clone(),
             created_at: now,
             status: ChangeStatus::Pending,
+            in_flight: false,
             error: None,
         },
         now,
@@ -695,25 +788,85 @@ fn escaped_len(char: char) -> usize {
     }
 }
 
+/// Neutralize any `<untrusted_artifact` / `</untrusted_artifact` marker (in
+/// any ASCII case, with optional whitespace around `/`) so page text cannot
+/// close or re-open the outer fence.
+fn neutralize_fence_tags(text: &str) -> String {
+    const TAG: &[u8] = b"untrusted_artifact";
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'/' {
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+            }
+            if bytes.len() - j >= TAG.len() && bytes[j..j + TAG.len()].eq_ignore_ascii_case(TAG) {
+                out.push_str("<\\");
+                i += 1;
+                continue;
+            }
+        }
+        let Some(ch) = text[i..].chars().next() else { break };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn escaped_bytes(text: &str) -> usize {
+    text.chars().map(escaped_len).sum()
+}
+
 /// One page of someone else's Markdown from character `offset`, fenced so it
 /// reads as data: markers inside it cannot open or close the fence. Answers
 /// the fenced text and, when the page goes on, the offset of the next call.
 pub fn fence(markdown: &str, offset: usize, budget: usize) -> (String, Option<usize>) {
+    let tail: Vec<char> = markdown.chars().skip(offset).collect();
+    let total = offset + tail.len();
     let mut used = 0;
-    let mut taken = 0;
-    let mut body = String::new();
-    for char in markdown.chars().skip(offset) {
-        let cost = escaped_len(char);
-        if used + cost > budget {
+    let mut max_taken = 0;
+    for &ch in &tail {
+        let cost = escaped_len(ch);
+        if max_taken > 0 && used + cost > budget {
             break;
         }
         used += cost;
-        taken += 1;
-        body.push(char);
+        max_taken += 1;
+        if used >= budget {
+            break;
+        }
     }
-    let total = markdown.chars().count();
+    let slice_for = |count: usize| -> String {
+        let raw: String = tail[..count].iter().collect();
+        neutralize_fence_tags(&raw)
+    };
+    let mut taken = max_taken;
+    let mut body = slice_for(taken);
+    if taken > 1 && escaped_bytes(&body) > budget {
+        // Fence tag neutralization adds backslashes (`\\` in JSON); shrink to
+        // the longest prefix whose post-escaped JSON length stays within
+        // `budget`, keeping at least 1 character so paging always advances.
+        let (mut lo, mut hi) = (1usize, taken);
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            if escaped_bytes(&slice_for(mid)) <= budget {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        taken = lo;
+        body = slice_for(taken);
+    }
     let next = (offset + taken < total).then_some(offset + taken);
-    let body = body.replace(FENCE_CLOSE, "<\\/untrusted_artifact>").replace(FENCE_OPEN, "<\\untrusted_artifact>");
     let cut = match next {
         Some(next) => format!("\n[cut at character {next} of {total}; call artifacts_open again with offset {next} for more]"),
         None => String::new(),

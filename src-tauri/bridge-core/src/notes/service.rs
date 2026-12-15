@@ -826,12 +826,10 @@ impl NotesService {
             let base_seq = edit.base_seq;
             let drawing = edit.drawing;
             self.write_with(&edit.id, actor, |db, live, current_seq| {
-                // A whole-text save asks for a revision only when it names one:
-                // the editor saves against its own base, and merges.
-                if if_rev.is_some() {
-                    if let (Gate::Since(since), Some(number)) = (revision::gate(db, &edit.id, actor, if_rev.as_deref(), current_seq)?, drawing) {
-                        revision::check_drawing(db, &edit.id, since, &live.body(), number)?;
-                    }
+                // `revision::gate` asks only agents on shared pages, so a
+                // person's editor saves still merge against their own base.
+                if let (Gate::Since(since), Some(number)) = (revision::gate(db, &edit.id, actor, if_rev.as_deref(), current_seq)?, drawing) {
+                    revision::check_drawing(db, &edit.id, since, &live.body(), number)?;
                 }
                 let base = base_seq.unwrap_or(current_seq).min(current_seq);
                 let before = live.body();

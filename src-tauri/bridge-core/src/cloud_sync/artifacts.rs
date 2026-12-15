@@ -451,18 +451,18 @@ pub(crate) fn get_with(core: &BridgeCore, config: &Config, auth: &dyn super::eng
     session(core, config, auth)?.artifact(&params.artifact_id)
 }
 
-/// Only the one-page filter is this slice's: the lists of what a person
-/// shared and what was shared with them come with sharing (A3).
-pub fn list(core: &Arc<BridgeCore>, params: &wire::ListArtifactsParams) -> Result<wire::ArtifactList> {
-    if params.filter != wire::ArtifactListFilter::Page {
-        return super::shared::list(core, params);
-    }
-    let page_id = segment(params.page_id.as_deref().ok_or_else(|| invalid("A page list needs a pageId."))?)?;
-    // A page that never reached the cloud has no artifact: no request.
+/// Fetch one page's live artifact from Cloud without masking sign-out or
+/// configuration errors (unlike `list(Page)` for the Notes UI).
+pub(crate) fn page_artifact(core: &Arc<BridgeCore>, page_id: &str) -> Result<Option<wire::Artifact>> {
+    let page_id = segment(page_id)?;
     let synced: Option<Option<String>> = core.notes.with_db(|db| Ok(db.query_row("SELECT artifact_id FROM page_sync WHERE page_id=?1", params![page_id], |row| row.get(0)).optional()?))?;
-    let Some(known) = synced else { return Ok(wire::ArtifactList::default()) };
-    let Ok((config, auth)) = open(core) else { return Ok(wire::ArtifactList::default()) };
-    let Ok(mut cloud) = session(core, &config, &auth) else { return Ok(wire::ArtifactList::default()) };
+    let Some(known) = synced else { return Ok(None) };
+    let (config, auth) = open(core)?;
+    let mut cloud = session(core, &config, &auth)?;
+    fetch_page_artifact(core, &mut cloud, page_id, known)
+}
+
+fn fetch_page_artifact(core: &BridgeCore, cloud: &mut Cloud<'_>, page_id: &str, known: Option<String>) -> Result<Option<wire::Artifact>> {
     let page_path = format!("/v1/pages/{page_id}/artifact");
     let response = match &known {
         Some(artifact_id) => match cloud.json(Method::GET, &format!("/v1/artifacts/{}", segment(artifact_id)?), None)? {
@@ -478,17 +478,32 @@ pub fn list(core: &Arc<BridgeCore>, params: &wire::ListArtifactsParams) -> Resul
             if known.as_deref() != Some(artifact.id.as_str()) {
                 remember_artifact(&core.notes, page_id, Some(&artifact.id))?;
             }
-            Ok(wire::ArtifactList { artifacts: vec![artifact], next_cursor: None })
+            Ok(Some(artifact))
         }
         // Never published, deleted elsewhere, or no longer ours to see.
         Err(refusal) if refusal.status == 404 => {
             if known.is_some() {
                 remember_artifact(&core.notes, page_id, None)?;
             }
-            Ok(wire::ArtifactList::default())
+            Ok(None)
         }
         Err(refusal) => Err(refused(&refusal, 0)),
     }
+}
+
+/// Only the one-page filter is this slice's: the lists of what a person
+/// shared and what was shared with them come with sharing (A3).
+pub fn list(core: &Arc<BridgeCore>, params: &wire::ListArtifactsParams) -> Result<wire::ArtifactList> {
+    if params.filter != wire::ArtifactListFilter::Page {
+        return super::shared::list(core, params);
+    }
+    let page_id = segment(params.page_id.as_deref().ok_or_else(|| invalid("A page list needs a pageId."))?)?;
+    // A page that never reached the cloud has no artifact: no request.
+    let synced: Option<Option<String>> = core.notes.with_db(|db| Ok(db.query_row("SELECT artifact_id FROM page_sync WHERE page_id=?1", params![page_id], |row| row.get(0)).optional()?))?;
+    let Some(known) = synced else { return Ok(wire::ArtifactList::default()) };
+    let Ok((config, auth)) = open(core) else { return Ok(wire::ArtifactList::default()) };
+    let Ok(mut cloud) = session(core, &config, &auth) else { return Ok(wire::ArtifactList::default()) };
+    Ok(wire::ArtifactList { artifacts: fetch_page_artifact(core, &mut cloud, page_id, known)?.into_iter().collect(), next_cursor: None })
 }
 
 pub fn list_versions(core: &Arc<BridgeCore>, params: &wire::ListArtifactVersionsParams) -> Result<wire::ArtifactVersionList> {

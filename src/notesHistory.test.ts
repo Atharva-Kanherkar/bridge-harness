@@ -46,9 +46,11 @@ describe("versionLabel", () => {
     const chats = () => undefined;
     expect(versionLabel("agent:claude", chats, "p_me", "p_me")).toBe("Claude via you");
     expect(versionLabel("agent:codex", chats, "p_ana", "p_me")).toBe("Codex via a teammate");
-    // Signed out, or a change with no account: it was made here.
+    // A local change with no account was made here; when a synced account id is
+    // present but the signed-in user is unknown, never misattribute it to "you".
     expect(versionLabel("agent:claude", chats, null, "p_me")).toBe("Claude via you");
-    expect(versionLabel("agent:claude", chats, "p_ana", null)).toBe("Claude via you");
+    expect(versionLabel("agent:claude", chats, "p_ana", null)).toBe("Claude");
+    expect(versionLabel("person", chats, "p_ana", null)).toBe("A collaborator");
     expect(versionLabel("person", chats, "p_ana", "p_me")).toBe("A teammate");
     expect(versionLabel("person", chats, "p_me", "p_me")).toBe("You");
   });

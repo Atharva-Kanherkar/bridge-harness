@@ -14,13 +14,14 @@
  * their hour.
  */
 import { newArtifactScopedId, PAGE_TOKEN_ID } from "./artifact-ids";
-import { artifactPolicy, governingOrg } from "./artifacts";
+import { agentApproved, agentOf, artifactPolicy, governingOrg, requireAgentAllowed } from "./artifacts";
 import { iso } from "./bytes";
-import { newAuditId } from "./directory";
+import { newAuditId, parsePolicy } from "./directory";
 import type { Env } from "./env";
 import { badRequest, HttpError, json, notFound, unauthorized } from "./http";
-import { enforceNotesPolicy, pageAccess, primary } from "./page-access";
+import { enforceNotesPolicy, getCloudPage, pageAccess, primary, type PageAccess } from "./page-access";
 import { parsePageId } from "./pages";
+import { publicPolicy } from "./policy";
 import type { Context } from "./routes";
 import { readJson, strictObject } from "./validate";
 
@@ -214,23 +215,28 @@ function room(env: Env, pageId: string) {
 export async function requirePageTokenLive(env: Env, token: PageToken, pageId: string, scope: PageScope | null): Promise<void> {
   if (pageId !== token.page_id || scope === null || !token.scopes.includes(scope)) throw unauthorized();
   const db = primary(env);
-  const live = await liveState(db, token.page_id, token.minted_by, token.org_id);
-  const policy = token.org_id === null ? null : await artifactPolicy(db, token.org_id);
-  const stale =
-    live.grant_epoch !== token.grant_epoch ||
-    live.takedown ||
-    live.authz_epoch !== token.authz_epoch ||
-    (token.org_id !== null && live.policy_epoch !== token.policy_epoch) ||
-    policy?.artifact_agent_publish === "off";
-  if (stale) throw unauthorized();
-  if (await room(env, token.page_id).tokenRevoked(token.jti)) throw unauthorized();
-  // The minter must still edit the page, and its organization still sync notes.
+  // The minter must still edit the page, its owner and governing org must not
+  // have changed since minting, and its organization must still sync notes.
+  let access: PageAccess;
   try {
-    const access = await pageAccess(env, token.minted_by, token.page_id, "editor");
+    access = await pageAccess(env, token.minted_by, token.page_id, "editor");
     await enforceNotesPolicy(db, access);
   } catch {
     throw unauthorized();
   }
+  if (access.page.owner_id !== token.owner_id) throw unauthorized();
+  const orgId = await governingOrg(db, access.page.owner_id, access.page.org_id);
+  if (orgId !== token.org_id) throw unauthorized();
+  const live = await liveState(db, token.page_id, token.minted_by, orgId);
+  const policy = orgId === null ? null : publicPolicy(parsePolicy(live.policy));
+  const stale =
+    live.grant_epoch !== token.grant_epoch ||
+    live.takedown ||
+    live.authz_epoch !== token.authz_epoch ||
+    (orgId !== null && live.policy_epoch !== token.policy_epoch) ||
+    policy?.artifact_agent_publish === "off";
+  if (stale) throw unauthorized();
+  if (await room(env, token.page_id).tokenRevoked(token.jti)) throw unauthorized();
 }
 
 function auditPage(db: D1Database, orgId: string | null, ctx: Context, action: "artifact.token_mint" | "artifact.token_revoke", pageId: string, detail: Record<string, unknown>) {
@@ -267,6 +273,9 @@ export async function mintPageTokenHandler(ctx: Context): Promise<Response> {
   if (policy?.artifact_agent_publish === "off") {
     throw new HttpError(403, "policy_agent_publish_off", "Your organization does not let agents publish or share pages.");
   }
+  if (agentOf(ctx) !== null && !agentApproved(ctx)) {
+    throw new HttpError(403, "policy_agent_publish_needs_approval", "Approve minting a page token in Bridge.");
+  }
   const live = await liveState(db, pageId, ctx.caller.personId, orgId);
   if (live.takedown) throw new HttpError(403, "takedown_active");
   if (live.authz_epoch === null) throw notFound();
@@ -287,26 +296,46 @@ export async function mintPageTokenHandler(ctx: Context): Promise<Response> {
   };
   const token = await signPageToken(ctx.env, claims);
   const expiresAt = iso(claims.exp * 1000);
-  await room(ctx.env, pageId).issueToken(claims.jti, ctx.caller.personId, expiresAt);
+  await room(ctx.env, pageId).issueToken(claims.jti, ctx.caller.personId, expiresAt, iso(ctx.now));
   await auditPage(db, orgId, ctx, "artifact.token_mint", pageId, { jti: claims.jti, harness: body.harness, expires_at: expiresAt }).run();
   return json(201, { token, jti: claims.jti, expires_at: expiresAt });
 }
 
+/** Whether `personId` administers `orgId` (`org_owner` or `org_admin`). */
+async function isOrgAdmin(db: D1Database, personId: string, orgId: string | null): Promise<boolean> {
+  if (orgId === null) return false;
+  const row = await db
+    .prepare(
+      `SELECT 1 AS ok FROM memberships m JOIN owners o ON o.id = m.owner_id
+       WHERE m.person_id = ?1 AND o.kind = 'org' AND o.org_id = ?2 AND o.deleted_at IS NULL
+         AND m.role IN ('org_owner', 'org_admin')`,
+    )
+    .bind(personId, orgId)
+    .first();
+  return row !== null;
+}
+
 /**
  * DELETE /v1/pages/:page_id/tokens/:jti: stop a page token now. Its minter
- * may, and so may whoever owns the page (an org or team admin over it).
+ * may, and so may the page's owner or an admin of its governing organization.
  */
 export async function revokePageTokenHandler(ctx: Context): Promise<Response> {
   const pageId = parsePageId(ctx.params[0]);
   const jti = ctx.params[1] ?? "";
   if (!PAGE_TOKEN_ID.test(jti)) throw notFound();
-  const access = await pageAccess(ctx.env, ctx.caller.personId, pageId, "viewer");
-  const issued = await room(ctx.env, pageId).issuedToken(jti);
-  if (!issued) throw notFound();
-  if (issued.minted_by !== ctx.caller.personId && access.role !== "owner") throw notFound();
   const db = primary(ctx.env);
-  const orgId = await governingOrg(db, access.page.owner_id, access.page.org_id);
-  await room(ctx.env, pageId).revokeToken(jti, issued.expires_at, iso(ctx.now));
+  const page = await getCloudPage(db, pageId);
+  if (!page) throw notFound();
+  const orgId = await governingOrg(db, page.owner_id, page.org_id);
+  const access = await pageAccess(ctx.env, ctx.caller.personId, pageId, "viewer").catch(() => null);
+  const orgAdmin = await isOrgAdmin(db, ctx.caller.personId, orgId);
+  if (!access && !orgAdmin) throw notFound();
+  requireAgentAllowed(ctx, await artifactPolicy(db, orgId));
+  const at = iso(ctx.now);
+  const issued = await room(ctx.env, pageId).issuedToken(jti, at);
+  if (!issued) throw notFound();
+  if (issued.minted_by !== ctx.caller.personId && access?.role !== "owner" && !orgAdmin) throw notFound();
+  await room(ctx.env, pageId).revokeToken(jti, issued.expires_at, at);
   await auditPage(db, orgId, ctx, "artifact.token_revoke", pageId, { jti }).run();
   return json(200, { revoked: true, jti });
 }

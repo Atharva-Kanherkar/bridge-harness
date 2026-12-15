@@ -144,7 +144,7 @@ test("ask mode runs Bridge's read-only tools without a prompt Claude cannot show
     const options = permissionOptions(mode, false, bridge);
     assert.equal(options.permissionMode, "acceptEdits");
     assert.deepEqual(options.allowedTools, ["mcp__bridge__html_preview", "mcp__bridge__html_render", "mcp__bridge__notes_search", "mcp__bridge__notes_read", "mcp__bridge__memory_search", "mcp__bridge__settings_read", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history", "mcp__bridge__artifacts_list", "mcp__bridge__artifacts_open", "mcp__bridge__memory_propose", "mcp__bridge__outgoing_draft", "mcp__bridge__apps_draft", "mcp__bridge__apps_open", "mcp__bridge__settings_change"]);
-    assert.ok(!options.allowedTools.some(name => /notes_(create|edit|append|set|draw)/.test(name)));
+    assert.ok(!options.allowedTools.some(name => /notes_(create|edit|append|set|draw|publish|share)/.test(name)));
   }
   assert.equal(permissionOptions("Shared", false, {}).allowedTools, undefined, "no bridge server, nothing to allow");
 });
@@ -186,15 +186,20 @@ test("a subagent cannot reach Bridge's top-level-only settings tools", async () 
     const decide = async input => {
       for (const hook of hooks) {
         const result = await hook(input, undefined, { signal: new AbortController().signal });
-        if (result?.hookSpecificOutput?.permissionDecision) return result.hookSpecificOutput.permissionDecision;
+        if (result?.hookSpecificOutput?.permissionDecision) return result.hookSpecificOutput;
       }
-      return "none";
+      return { permissionDecision: "none" };
     };
-    for (const tool of ["mcp__bridge__apps_draft", "mcp__bridge__settings_read", "mcp__bridge__settings_change", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history"]) {
-      assert.equal(await decide({ tool_name: tool, agent_id: "agent-1", agent_type: "general-purpose" }), "deny", `${writeMode} ${tool} from a subagent`);
-      assert.equal(await decide({ tool_name: tool }), "none", `${writeMode} ${tool} from the chat itself is left to the allowlist`);
+    for (const tool of ["mcp__bridge__apps_draft", "mcp__bridge__settings_read", "mcp__bridge__settings_change", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history", "mcp__bridge__notes_publish", "mcp__bridge__notes_share"]) {
+      const denied = await decide({ tool_name: tool, agent_id: "agent-1", agent_type: "general-purpose" });
+      assert.equal(denied.permissionDecision, "deny", `${writeMode} ${tool} from a subagent`);
+      assert.equal(typeof denied.permissionDecisionReason, "string", `${writeMode} ${tool} gives a reason`);
+      assert.ok(denied.permissionDecisionReason.length > 0, `${writeMode} ${tool} gives a non-empty reason`);
+      assert.equal((await decide({ tool_name: tool })).permissionDecision, "none", `${writeMode} ${tool} from the chat itself is left to the allowlist`);
     }
-    assert.equal(await decide({ tool_name: "mcp__bridge__notes_read", agent_id: "agent-1" }), "none", "other tools are untouched");
+    for (const tool of ["mcp__bridge__notes_read", "mcp__bridge__artifacts_list", "mcp__bridge__artifacts_open"]) {
+      assert.equal((await decide({ tool_name: tool, agent_id: "agent-1" })).permissionDecision, "none", `${writeMode} read tool ${tool} stays available to subagents`);
+    }
   }
   assert.equal(buildOptions({ writeMode: "Shared", mcpServers: {} }).hooks, undefined, "no bridge server, no guard");
 });
