@@ -396,7 +396,11 @@ fn put_version(
         }
     }
     let name = name.map(str::trim).filter(|name| !name.is_empty());
-    let mut headers = vec![("x-bridge-room-seq", room_seq.to_string()), ("x-bridge-actor", PERSON.to_owned()), ("x-bridge-title", header_value(&bundle.title)), ("x-bridge-summary", header_value(&bundle.summary))];
+    // An agent's publish is stored as `agent:<harness>`, the name the
+    // agent headers already carry (sanitized to the cloud's actor shape).
+    let actor = cloud.agent.iter().find(|(name, _)| *name == "x-bridge-agent").map_or_else(|| PERSON.to_owned(), |(_, harness)| format!("agent:{harness}"));
+    let mut headers = vec![("x-bridge-room-seq", room_seq.to_string()), ("x-bridge-actor", actor), ("x-bridge-title", header_value(&bundle.title)), ("x-bridge-summary", header_value(&bundle.summary))];
+    headers.extend(cloud.agent.iter().cloned());
     if let Some(name) = name {
         headers.push(("x-bridge-version-name", header_value(name)));
     }
