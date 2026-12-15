@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Workspace } from "../types";
+import { bridgeApi } from "../api";
 import { AgentFleet } from "./AgentFleet";
 import { chooseOption, openSelect } from "../testing/select";
 import { mockResetTerminals, mockSeedTerminal } from "../terminal/mock";
@@ -86,6 +87,19 @@ it("F2 lists coding-agent sessions by project, never shells, the shown project f
   expect(other.getAttribute("aria-expanded")).toBe("false");
   act(() => other.click());
   expect(historyRows()).toContain("w2");
+});
+it("lists a shell once an agent was typed into it, under its conversation's title", async () => {
+  let changed: (() => void) | undefined;
+  const watch = vi.spyOn(bridgeApi, "onTerminalChanged").mockImplementation(async handler => { changed = () => handler({ sessionId: "one", terminalId: "shell" }); return () => undefined; });
+  const shell = terminal("shell", { command: "claude" });
+  mockSeedTerminal(shell);
+  await mountFleet();
+  expect(historyRows()).toEqual([]);
+  mockSeedTerminal({ ...shell, agentId: "claude", agentStartedAt: new Date().toISOString(), agentTitle: "WAL file growth" });
+  await act(async () => { changed!(); await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(historyRows()).toEqual(["shell"]);
+  expect(host.querySelector('[data-history-row="shell"]')!.textContent).toContain("WAL file growth");
+  watch.mockRestore();
 });
 it("F5 opening a history row shows that session, switching project when needed", async () => {
   seedHistory();

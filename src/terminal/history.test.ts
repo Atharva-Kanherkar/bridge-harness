@@ -5,7 +5,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { bridgeApi } from "../api";
-import { terminalsByWorkspace, nextShellOrdinal, recentlyClosed, resetTerminalHistoryForTests, resumesConversation, terminalHistoryChanged, terminalTitle, useTerminalHistory } from "./history";
+import { terminalsByWorkspace, nextShellOrdinal, ranInShell, recentlyClosed, resetTerminalHistoryForTests, resumesConversation, terminalHistoryChanged, terminalTitle, useTerminalHistory } from "./history";
 import { mockResetTerminals, mockSeedTerminal } from "./mock";
 import type { TerminalRecord } from "./types";
 
@@ -30,6 +30,14 @@ describe("F1 terminalTitle", () => {
     expect(terminalTitle(record("a", { agentId: "claude", title: "claude" }), "main")).toBe("Claude Code");
     expect(terminalTitle(record("a", { agentId: "codex", title: "codex" }))).toBe("Codex");
   });
+  // testing/fix-fleet-typed-agents.md F1.
+  it("names an agent session after its conversation, typed or launched, unless the person named it", () => {
+    const typed = { agentId: "claude", agentStartedAt: "2026-12-15T00:00:00Z", command: "claude --model haiku" };
+    expect(terminalTitle(record("a", typed))).toBe("Claude Code");
+    expect(terminalTitle(record("a", { ...typed, agentTitle: "WAL file growth" }), "main")).toBe("WAL file growth");
+    expect(terminalTitle(record("a", { agentId: "codex", title: "codex", agentTitle: "Retry budgets" }))).toBe("Retry budgets");
+    expect(terminalTitle(record("a", { ...typed, title: "my review", agentTitle: "WAL file growth" }))).toBe("my review");
+  });
   it("falls back to Shell", () => {
     expect(terminalTitle(record("a"), "main")).toBe("Shell");
   });
@@ -38,6 +46,11 @@ describe("F1 terminalTitle", () => {
     expect(resumesConversation(record("a", { agentId: "codex" }))).toBe(true);
     expect(resumesConversation(record("a", { agentId: "opencode" }))).toBe(false);
     expect(resumesConversation(record("a"))).toBe(false);
+  });
+  it("knows a shell an agent was typed into from a terminal that is the agent", () => {
+    expect(ranInShell(record("a"))).toBe(true);
+    expect(ranInShell(record("a", { agentId: "claude", agentStartedAt: "2026-12-15T00:00:00Z" }))).toBe(true);
+    expect(ranInShell(record("a", { agentId: "claude", title: "claude" }))).toBe(false);
   });
 });
 
