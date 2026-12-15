@@ -183,4 +183,70 @@ describe("SessionRecallSearch", () => {
     expect(container.textContent).not.toContain(`hit ${RECALL_PAGE_SIZE}`);
     expect([...container.querySelectorAll("button")].some(button => button.textContent === "Show more")).toBe(false);
   });
+
+  // Issue #1547: a changed query or chat retires the old rows at once.
+  const slow = () => {
+    const pending: Array<{ query: string; sessionId: string; resolve: () => void }> = [];
+    const search = vi.fn((sessionId: string, query: string) => new Promise<SearchSessionEntriesResult>(resolve => {
+      pending.push({ query, sessionId, resolve: () => resolve({ sessionId, query, offset: 0, hasMore: query === "alpha", hits: [{ entryId: `${sessionId}-${query}`, kind: "assistant.message", sequence: 1, snippet: `${query} in ${sessionId}`, createdAt: "now" }] }) });
+    }));
+    return { search, pending };
+  };
+  const rows = () => [...container.querySelectorAll("li")].map(item => item.textContent ?? "");
+  const button = (label: string) => [...container.querySelectorAll("button")].find(item => item.textContent === label);
+
+  it("retires the old rows and Show more the moment the query changes", async () => {
+    const { search, pending } = slow();
+    mount(search);
+    typeQuery("alpha");
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    await act(async () => { pending[0].resolve(); await Promise.resolve(); });
+    expect(rows().join()).toContain("alpha in chat-a");
+    expect(button("Show more")).toBeTruthy();
+    typeQuery("beta");
+    expect(rows()).toEqual([]);
+    expect(button("Show more")).toBeUndefined();
+    expect(container.querySelector('[role="status"][aria-label="Searching this chat"]')).not.toBeNull();
+  });
+
+  it("goes A to B to A with only the newest answer on screen, whatever order the answers land in", async () => {
+    const { search, pending } = slow();
+    mount(search);
+    typeQuery("alpha");
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    typeQuery("beta");
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    typeQuery("alpha");
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(pending.map(item => item.query)).toEqual(["alpha", "beta", "alpha"]);
+    await act(async () => { pending[2].resolve(); await Promise.resolve(); });
+    await act(async () => { pending[1].resolve(); await Promise.resolve(); });
+    await act(async () => { pending[0].resolve(); await Promise.resolve(); });
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]).toContain("alpha in chat-a");
+  });
+
+  it("clears every row when the field is emptied", async () => {
+    const { search, pending } = slow();
+    mount(search);
+    typeQuery("alpha");
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    await act(async () => { pending[0].resolve(); await Promise.resolve(); });
+    typeQuery("");
+    expect(rows()).toEqual([]);
+    expect(button("Show more")).toBeUndefined();
+  });
+
+  it("drops the last chat's rows when the search moves to another chat", async () => {
+    const { search, pending } = slow();
+    mount(search);
+    typeQuery("alpha");
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    await act(async () => { pending[0].resolve(); await Promise.resolve(); });
+    act(() => { root.render(<SessionRecallSearch sessionId="chat-b" search={search} onClose={() => undefined} onJump={vi.fn()} />); });
+    expect(rows()).toEqual([]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    await act(async () => { pending[1].resolve(); await Promise.resolve(); });
+    expect(rows()[0]).toContain("alpha in chat-b");
+  });
 });

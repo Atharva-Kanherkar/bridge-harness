@@ -50,13 +50,14 @@ export function SessionRecallSearch({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  // A new query clears or marks the results before it paints; the page
-  // counter moves in the same commit, so a late Show more lands nowhere.
+  // A new query or chat retires the old matches before they paint: no row,
+  // Show more or error of the old words stays to be clicked. The page counter
+  // moves in the same commit, so a late Show more lands nowhere.
   useResetOnChange([query, search, sessionId], () => {
-    if (query.trim()) { setStatus("loading"); return; }
     setHits([]);
     setHasMore(false);
-    setStatus("idle");
+    setLoadingMore(false);
+    setStatus(query.trim() ? "loading" : "idle");
     setError(null);
   });
   useLayoutEffect(() => { generation.current += 1; }, [query, search, sessionId]);

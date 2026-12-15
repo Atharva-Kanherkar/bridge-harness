@@ -1480,6 +1480,7 @@ export function BridgeSidebar({
         >
           {searchOpen && query.trim().length >= CHAT_SEARCH_MIN_CHARS && (
             <ChatSearchResults
+              query={query.trim()}
               result={chatSearch.result}
               loading={chatSearch.loading}
               deepRunning={chatSearch.deepRunning}

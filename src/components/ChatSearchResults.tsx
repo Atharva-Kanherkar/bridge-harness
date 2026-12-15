@@ -33,6 +33,7 @@ function footer(result: SearchChatsResult | undefined, deepRunning: boolean, loa
 }
 
 export function ChatSearchResults({
+  query,
   result,
   loading,
   deepRunning,
@@ -42,6 +43,8 @@ export function ChatSearchResults({
   now,
   onOpen,
 }: {
+  /** The words the section is answering, trimmed. */
+  query: string;
   result?: SearchChatsResult;
   loading: boolean;
   deepRunning: boolean;
@@ -89,7 +92,13 @@ export function ChatSearchResults({
           );
         })}
       </ul>
-      {(deepRunning || (loading && hits.length === 0)) && <SkeletonRows label="Searching conversations" rows={hits.length ? 1 : 3} framed={false} density="menu" />}
+      {/* One status line for the wait, faded in after a beat so a fast
+          answer never flashes it; the bars under it are decoration. */}
+      {loading && hits.length === 0 && <div role="status" className="flex animate-skeleton-in flex-col gap-1 px-2 py-1">
+        <p className="text-ui leading-5 text-foreground">Searching for “{query}”…</p>
+        <SkeletonRows rows={3} framed={false} density="menu" className="-mx-2" />
+      </div>}
+      {deepRunning && <SkeletonRows label="Searching conversations" rows={hits.length ? 1 : 3} framed={false} density="menu" />}
       {note && <p role="status" className="px-2 py-1 text-caption leading-relaxed text-muted-foreground/70">{note}</p>}
     </section>
   );

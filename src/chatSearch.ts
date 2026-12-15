@@ -4,7 +4,8 @@
 // or, when the index is unsure, asks for the deep stage, which may run a
 // small model turn. The deep result replaces the typed one; a response that
 // arrives after the query moved on is dropped, so a slow deep search can
-// never overwrite the cards for a newer query.
+// never overwrite the cards for a newer query. A changed query clears the old
+// cards at once, so nothing on screen belongs to words no longer typed.
 
 import { useCallback, useEffect, useRef, useState, useLayoutEffect } from "react";
 import { bridgeApi } from "./api";
@@ -80,12 +81,12 @@ export function useChatSearch(query: string, seed?: SearchChatsResult): ChatSear
   // generation may write state.
   const generation = useRef(0);
 
-  // A new query clears or marks the results before it paints. The generation
-  // moves in that commit, so an answer for the old query never lands.
+  // A new query retires the old answer before it paints: its rows, its error
+  // and anything that could act on them. The generation moves in that commit,
+  // so an answer for the old query never lands either.
   useResetOnChange([trimmed, seeded], () => {
     if (seeded) setState({ result: seeded, loading: false, deepRunning: false });
-    else if (trimmed.length < CHAT_SEARCH_MIN_CHARS) setState({ loading: false, deepRunning: false });
-    else setState(previous => ({ ...previous, loading: true, deepRunning: false, error: undefined }));
+    else setState({ loading: trimmed.length >= CHAT_SEARCH_MIN_CHARS, deepRunning: false });
   });
   useLayoutEffect(() => { generation.current += 1; }, [trimmed, seeded]);
   useEffect(() => {

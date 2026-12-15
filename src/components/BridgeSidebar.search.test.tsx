@@ -186,6 +186,60 @@ describe("sidebar chat search", () => {
     expect(text()).not.toContain("about first");
   });
 
+  // Issue #1547 §2: a changed query retires the old cards at once.
+  it("retires the old cards the moment the query changes, and says what it is searching for", async () => {
+    const pending: Array<() => void> = [];
+    vi.spyOn(bridgeApi, "searchChats").mockImplementation(query => query === "rollback"
+      ? Promise.resolve(indexResult(query))
+      : new Promise(resolve => { pending.push(() => resolve(indexResult(query, { hits: [] }))); }));
+    mount();
+    act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Search"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    type("rollback");
+    await settle();
+    const section = () => container.querySelector('section[aria-label="In conversations"]')!;
+    expect(section().querySelectorAll("button").length).toBeGreaterThan(0);
+    type("checkout");
+    expect(section().querySelectorAll("button")).toHaveLength(0);
+    expect(section().textContent).not.toContain("Plugins catalog");
+    await settle(300);
+    expect(section().querySelectorAll("button")).toHaveLength(0);
+    const statuses = [...section().querySelectorAll('[role="status"]')];
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0].textContent).toContain("Searching for “checkout”…");
+  });
+
+  it("goes A to B to A without ever showing B's cards under A", async () => {
+    const pending: Array<{ query: string; resolve: () => void }> = [];
+    const search = vi.spyOn(bridgeApi, "searchChats").mockImplementation(query => new Promise(resolve => {
+      pending.push({ query, resolve: () => resolve(indexResult(query, { hits: [{ ...indexResult(query).hits[0], snippet: `about ${query}` }] })) });
+    }));
+    mount();
+    act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Search"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    type("alpha");
+    await settle();
+    type("beta");
+    await settle();
+    type("alpha");
+    await settle();
+    expect(search).toHaveBeenCalledTimes(3);
+    await act(async () => { pending[1].resolve(); await Promise.resolve(); });
+    await act(async () => { pending[0].resolve(); await Promise.resolve(); });
+    expect(text()).not.toContain("about");
+    await act(async () => { pending[2].resolve(); await Promise.resolve(); });
+    expect(text()).toContain("about alpha");
+    expect(text()).not.toContain("about beta");
+  });
+
+  it("drops every card when the field is cleared", async () => {
+    vi.spyOn(bridgeApi, "searchChats").mockImplementation(async query => indexResult(query));
+    mount();
+    act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Search"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    type("stall");
+    await settle();
+    type("");
+    expect(container.querySelector('section[aria-label="In conversations"]')).toBeNull();
+  });
+
   it("a /find request opens the field on its query and searches deeper", async () => {
     const search = vi.spyOn(bridgeApi, "searchChats").mockImplementation(async query => indexResult(query));
     mount({ searchRequest: { query: "plugins stall", nonce: 1 } });
