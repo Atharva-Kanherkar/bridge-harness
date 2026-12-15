@@ -385,6 +385,8 @@ methods![
     (PinSharedPage, "artifacts", "pin_shared_page"),
     (RemoveSharedPage, "artifacts", "remove_shared_page"),
     (CopySharedPage, "artifacts", "copy_shared_page"),
+    (GetAgentArtifactChange, "artifacts", "get_agent_artifact_change"),
+    (DecideAgentArtifactChange, "artifacts", "decide_agent_artifact_change"),
     // token and cost usage
     (UsageSummary, "usage", "summary"),
     (ListUsagePriceOverrides, "usage", "list_price_overrides"),

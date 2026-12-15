@@ -25,6 +25,7 @@ pub mod agent_integration;
 pub mod agent_lifecycle;
 pub mod analytics;
 pub mod artifacts;
+pub mod artifacts_agent;
 pub mod attention;
 pub mod attention_presence;
 pub mod attention_wait;

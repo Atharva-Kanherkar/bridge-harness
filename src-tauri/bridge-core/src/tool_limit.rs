@@ -85,7 +85,7 @@ impl Limit {
 }
 
 /// Every tool of the `bridge` server and its class.
-const TABLE: [(&str, Class); 20] = [
+const TABLE: [(&str, Class); 24] = [
     ("notes_search", Class::List { key: "pages" }),
     ("memory_search", Class::List { key: "records" }),
     ("notes_read", Class::Document { key: "markdown" }),
@@ -102,6 +102,12 @@ const TABLE: [(&str, Class); 20] = [
     ("notes_append", Class::Write),
     ("notes_draw", Class::Write),
     ("notes_set", Class::Write),
+    ("notes_publish", Class::Write),
+    ("notes_share", Class::Write),
+    ("artifacts_list", Class::List { key: "artifacts" }),
+    // Cut to 60,000 characters and fenced by the tool itself, which pages
+    // nothing: a second read would leave the fence.
+    ("artifacts_open", Class::Bounded),
     ("memory_propose", Class::Write),
     ("outgoing_draft", Class::Write),
     ("settings_change", Class::Write),

@@ -12374,6 +12374,16 @@ pub fn query_database(core: &Arc<BridgeCore>, params: &wire::QueryDatabaseParams
 // (`cloud_sync::artifacts`); the rest answer `artifact_not_available` until
 // the slice that owns it lands (see `docs/artifacts.md`, wire contract table).
 
+/// A change an agent asked for that waits on the person (A6).
+pub fn get_agent_artifact_change(_core: &Arc<BridgeCore>, params: &wire::GetAgentArtifactChangeParams) -> Result<wire::AgentArtifactChange, BridgeError> {
+    crate::artifacts_agent::get_change(&params.id)
+}
+
+/// The person approves or declines what an agent asked to share.
+pub fn decide_agent_artifact_change(core: &Arc<BridgeCore>, params: &wire::DecideAgentArtifactChangeParams) -> Result<wire::AgentArtifactChange, BridgeError> {
+    crate::artifacts_agent::decide_change(core, &params.id, params.decision == wire::ArtifactAccessDecision::Approve)
+}
+
 pub fn publish_artifact(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams) -> crate::artifacts::Result<wire::PublishArtifactResult> {
     crate::cloud_sync::artifacts::publish(core, params)
 }

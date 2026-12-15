@@ -113,6 +113,21 @@ pub(crate) fn header_value(text: &str) -> String {
 
 pub(super) struct Cloud<'a> {
     pub(super) session: Session<'a>,
+    /// Headers naming the agent this call is for (A6): `x-bridge-agent` and,
+    /// once the person approved it in a card, `x-bridge-agent-approved`.
+    /// Cloud applies the organization's `artifact_agent_publish` to them.
+    pub(super) agent: Vec<(&'static str, String)>,
+}
+
+/// The headers of an agent's call.
+pub(super) fn agent_headers(agent: Option<&crate::artifacts_agent::AgentCall>) -> Vec<(&'static str, String)> {
+    let Some(agent) = agent else { return Vec::new() };
+    let harness: String = agent.harness.chars().filter(|char| char.is_ascii_alphanumeric() || *char == '-' || *char == '_').take(32).collect::<String>().to_lowercase();
+    let mut headers = vec![("x-bridge-agent", if harness.is_empty() { "agent".to_owned() } else { harness })];
+    if agent.approved {
+        headers.push(("x-bridge-agent-approved", "1".to_owned()));
+    }
+    headers
 }
 
 impl Cloud<'_> {
@@ -128,7 +143,8 @@ impl Cloud<'_> {
     }
 
     fn send(&mut self, method: &Method, path: &str, body: Option<&Value>) -> Result<std::result::Result<Value, Refusal>> {
-        self.session.call(|client, token, device| client.json_call(method.clone(), path, token, device, body)).map_err(call_error)
+        let headers = &self.agent;
+        self.session.call(|client, token, device| client.json_call_with(method.clone(), path, token, device, headers, body)).map_err(call_error)
     }
 
     /// A JSON call that must succeed; a refusal maps to its protocol error.
@@ -157,7 +173,7 @@ pub(super) fn open(core: &Arc<BridgeCore>) -> Result<(Config, AccountAuth)> {
 
 pub(super) fn session<'a>(core: &'a BridgeCore, config: &Config, auth: &'a dyn super::engine::Auth) -> Result<Cloud<'a>> {
     match Session::open(core, config, auth) {
-        Ok(session) => Ok(Cloud { session }),
+        Ok(session) => Ok(Cloud { session, agent: Vec::new() }),
         Err(PassError::PersonChanged) => Err(invalid(SIGN_IN)),
         Err(error) => Err(invalid(error.message())),
     }
@@ -232,11 +248,17 @@ fn remember_artifact(notes: &NotesService, page_id: &str, artifact_id: Option<&s
 }
 
 pub fn publish(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams) -> Result<wire::PublishArtifactResult> {
+    publish_as(core, params, None)
+}
+
+/// [`publish`] for an agent, naming it to Cloud.
+pub fn publish_as(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams, agent: Option<&crate::artifacts_agent::AgentCall>) -> Result<wire::PublishArtifactResult> {
     let (config, auth) = open(core)?;
     let notes = core.notes.clone();
     // One writer to the page's room at a time: a pass may be pushing it too.
     let _exclusive = core.sync.exclusive();
     let mut cloud = session(core, &config, &auth)?;
+    cloud.agent = agent_headers(agent);
     let page_id = segment(&params.page_id)?.to_owned();
     let target = page_target(&notes, &mut cloud, &page_id)?;
     let room_seq = push(&notes, &mut cloud, &target, &page_id)?;
@@ -633,8 +655,14 @@ fn share_body(params: &wire::ShareArtifactParams) -> Value {
 /// announces the artifact as it now stands, so an open dialog never keeps
 /// showing a state the cloud no longer has.
 pub fn share(core: &Arc<BridgeCore>, params: &wire::ShareArtifactParams) -> Result<wire::Artifact> {
+    share_as(core, params, None)
+}
+
+/// [`share`] for an agent, naming it to Cloud.
+pub fn share_as(core: &Arc<BridgeCore>, params: &wire::ShareArtifactParams, agent: Option<&crate::artifacts_agent::AgentCall>) -> Result<wire::Artifact> {
     let (config, auth) = open(core)?;
     let mut cloud = session(core, &config, &auth)?;
+    cloud.agent = agent_headers(agent);
     let id = segment(&params.artifact_id)?.to_owned();
     let answer = match cloud.expect(Method::POST, &format!("/v1/artifacts/{id}/share"), Some(share_body(params)), 0) {
         Ok(answer) => answer,
@@ -652,8 +680,14 @@ pub fn share(core: &Arc<BridgeCore>, params: &wire::ShareArtifactParams) -> Resu
 
 /// A new public link; the old one stops working.
 pub fn reset_link(core: &Arc<BridgeCore>, params: &wire::ResetArtifactLinkParams) -> Result<wire::Artifact> {
+    reset_link_as(core, params, None)
+}
+
+/// [`reset_link`] for an agent, naming it to Cloud.
+pub fn reset_link_as(core: &Arc<BridgeCore>, params: &wire::ResetArtifactLinkParams, agent: Option<&crate::artifacts_agent::AgentCall>) -> Result<wire::Artifact> {
     let (config, auth) = open(core)?;
     let mut cloud = session(core, &config, &auth)?;
+    cloud.agent = agent_headers(agent);
     let answer = cloud.expect(Method::POST, &format!("/v1/artifacts/{}/link:reset", segment(&params.artifact_id)?), Some(json!({})), 0)?;
     let artifact: wire::Artifact = parse(answer.get("artifact"))?;
     changed(core, &artifact, wire::ArtifactChangeReason::LinkReset);

@@ -2215,6 +2215,18 @@ async fn remove_shared_page(page_id: String, core: State<'_, Arc<BridgeCore>>) -
 }
 
 #[tauri::command]
+async fn get_agent_artifact_change(id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AgentArtifactChange, BridgeError> {
+    let core = core.inner().clone();
+    blocking("read an agent's share request", move || api::get_agent_artifact_change(&core, &bridge_protocol::messages::GetAgentArtifactChangeParams { id })).await
+}
+
+#[tauri::command]
+async fn decide_agent_artifact_change(id: String, decision: bridge_protocol::messages::ArtifactAccessDecision, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AgentArtifactChange, BridgeError> {
+    let core = core.inner().clone();
+    blocking("decide an agent's share request", move || api::decide_agent_artifact_change(&core, &bridge_protocol::messages::DecideAgentArtifactChangeParams { id, decision })).await
+}
+
+#[tauri::command]
 async fn copy_shared_page(page_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CopySharedPageResult, bridge_core::artifacts::ArtifactError> {
     let core = core.inner().clone();
     artifact_blocking(move || api::copy_shared_page(&core, &bridge_protocol::messages::CopySharedPageParams { page_id })).await
@@ -5358,6 +5370,8 @@ pub fn run() -> i32 {
             pin_shared_page,
             remove_shared_page,
             copy_shared_page,
+            get_agent_artifact_change,
+            decide_agent_artifact_change,
             create_database,
             update_schema,
             save_view,

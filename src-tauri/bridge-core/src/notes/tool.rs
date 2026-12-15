@@ -138,6 +138,8 @@ impl Access {
             Access::Write => READ_TOOLS
                 .iter()
                 .chain(WRITE_TOOLS.iter())
+                .chain(crate::artifacts_agent::READ_TOOLS.iter())
+                .chain(crate::artifacts_agent::WRITE_TOOLS.iter())
                 .chain(memory)
                 .chain(crate::memory_tools::WRITE_TOOLS.iter())
                 .chain(crate::outgoing_tools::WRITE_TOOLS.iter())
@@ -149,7 +151,7 @@ impl Access {
                 .chain(["apps_draft", "apps_open"].iter())
                 .copied()
                 .collect(),
-            Access::ReadOnly => READ_TOOLS.iter().chain(memory).copied().collect(),
+            Access::ReadOnly => READ_TOOLS.iter().chain(crate::artifacts_agent::READ_TOOLS.iter()).chain(memory).copied().collect(),
         }
     }
 }
@@ -711,6 +713,14 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
             Err(error) => reply(error.status, json!({"error": error.message})),
         };
     }
+    if crate::artifacts_agent::READ_TOOLS.contains(&tool) || crate::artifacts_agent::WRITE_TOOLS.contains(&tool) {
+        let harness = actor.strip_prefix("agent:").and_then(|rest| rest.split(':').next()).unwrap_or("agent");
+        let caller = crate::artifacts_agent::Caller { session_id, harness, write: access == Access::Write };
+        return match crate::artifacts_agent::run(core, &caller, tool, &args) {
+            Ok(result) => reply(200, result),
+            Err(error) => reply(error.status, error_body(&error)),
+        };
+    }
     match run(&core.notes, access, &actor, tool, &args) {
         Ok(result) => reply(200, result),
         Err(error) => reply(error.status, error_body(&error)),
@@ -900,7 +910,7 @@ mod tests {
         assert_eq!(found["pages"].as_array().unwrap().len(), 1);
         let read = run(&notes, Access::ReadOnly, actor, "notes_read", &json!({"id": page.id})).unwrap();
         assert_eq!(read["markdown"], "keep me as I am");
-        assert_eq!(Access::ReadOnly.tools(), vec!["notes_search", "notes_read", "memory_search"]);
+        assert_eq!(Access::ReadOnly.tools(), vec!["notes_search", "notes_read", "artifacts_list", "artifacts_open", "memory_search"]);
         for tool in crate::history_tools::TOOLS {
             assert!(Access::Write.tools().contains(&tool), "{tool}");
             assert!(!Access::ReadOnly.tools().contains(&tool), "a worker never reads other chats: {tool}");
@@ -1277,7 +1287,7 @@ mod tests {
             assert_eq!(run(&notes, Access::ReadOnly, actor, tool, &args).unwrap_err().status, 403, "{tool}");
         }
         assert_eq!(notes.query_database(&id, &QuerySpec::default()).unwrap().total, 3);
-        assert_eq!(Access::ReadOnly.tools(), vec!["notes_search", "notes_read", "memory_search"], "the matrix is unchanged");
+        assert_eq!(Access::ReadOnly.tools(), vec!["notes_search", "notes_read", "artifacts_list", "artifacts_open", "memory_search"], "the matrix is unchanged");
     }
 
     #[test]

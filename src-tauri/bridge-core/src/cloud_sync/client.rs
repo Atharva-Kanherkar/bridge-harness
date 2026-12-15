@@ -245,7 +245,23 @@ impl Client {
         device_id: &str,
         body: Option<&serde_json::Value>,
     ) -> Result<Result<serde_json::Value, Refusal>, CallError> {
+        self.json_call_with(method, path, token, device_id, &[], body)
+    }
+
+    /// [`Self::json_call`] with extra headers.
+    pub fn json_call_with(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        token: &str,
+        device_id: &str,
+        headers: &[(&str, String)],
+        body: Option<&serde_json::Value>,
+    ) -> Result<Result<serde_json::Value, Refusal>, CallError> {
         let mut request = self.http.request(method, format!("{}{path}", self.base)).bearer_auth(token).header("x-bridge-device", device_id);
+        for (name, value) in headers {
+            request = request.header(*name, value.as_str());
+        }
         if let Some(body) = body {
             request = request.json(body);
         }
