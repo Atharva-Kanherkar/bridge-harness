@@ -33,6 +33,7 @@ import {
   nextHour,
   percentOf,
   signatureHeader,
+  slackText,
   urlHint,
   type AlertFacts,
   type StoredChannel,
@@ -4586,7 +4587,7 @@ export class OrgTelemetry extends DurableObject<Env> {
         response = await fetch(url, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ text: `${message.subject}\n${message.text}` }),
+          body: JSON.stringify({ text: slackText(`${message.subject}\n${message.text}`) }),
           signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
         });
       } else {

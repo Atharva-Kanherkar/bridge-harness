@@ -17,6 +17,8 @@ export interface FindingText {
 export type Reader = { name: string } | "self";
 
 const HOUR_MS = 3_600_000;
+/** A tool server's name as a harness writes one. Anything else could carry an address or an instruction to a model. */
+const SERVER_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
@@ -92,4 +94,10 @@ export function describeFinding(finding: Pick<Candidate, "detector" | "evidence"
         fix: self ? "If you used agents since, check that Bridge is signed in on your Mac." : "They may be away. If not, check that Bridge is signed in on their Mac.",
       };
   }
+}
+
+/** The same words for the digest a model reads: people only by their label, and a server's name only when it is one. */
+export function digestText(finding: Pick<Candidate, "detector" | "evidence" | "harness" | "scope_id">, label: string | null, nowMs: number): FindingText {
+  const named = finding.detector !== "tool_failing" || SERVER_NAME.test(finding.scope_id);
+  return describeFinding(named ? finding : { ...finding, scope_id: "unnamed" }, { name: label ?? "A person" }, nowMs);
 }

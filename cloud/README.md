@@ -279,6 +279,8 @@ fails when code writes one that is not here):
 | `decision.run`, `decision.settings` | An admin applied a rules run, or the nightly run applied one with no actor (`nightly`, `scheduled_at`): how many items it created, updated and expired, and its skip counts. Or an admin changed the rules' settings |
 | `insight.generate` | Someone stored an insight report: the insight id, scope, period, harness and model, never the report's text |
 | `insight.settings` | An org admin changed the digest channels: their kinds, never a URL or signing secret |
+| `finding.acknowledge`, `finding.reopen` | An admin acknowledged a "Needs attention" finding, or opened it again: its id, rule, person and harness |
+| `finding.settings` | An org admin changed the "Needs attention" rules: the fields changed and every setting after |
 | `telemetry.content_viewed` | Someone opened the text of one agent event (a prompt, reply or tool output); the target is the person whose work it is, the detail the session, event and kind |
 | `telemetry.content_searched` | Someone searched prompt text; the words, how many prompts matched, and the days searched |
 | `telemetry.exported` | An org owner exported agent data: which data (`events` or `rollups`), the days, the kinds, and whether text was included. Written before the first byte |
@@ -341,8 +343,8 @@ they must still be a member of), their teams and the teams those sit in from
 the directory, and the device from `x-bridge-device`; `person_id`, `org_id`
 and unknown keys in an event are not stored. Every field above the person's
 effective level, or outside the repository scope at Activity and above, is
-dropped before the store sees it: tool, approval and pull request details
-need Activity, a prompt's text needs Prompts, a reply's or tool output's text
+dropped before the store sees it: tool, approval and pull request details and
+why a turn failed need Activity, a prompt's text needs Prompts, a reply's or tool output's text
 needs Transcripts. The event itself always stays. Times must be real
 calendar moments (no `2026-02-31`, no hour `24`), ids and repository sides
 are never `.` or `..`, every count is a whole number up to 10^12, and short
@@ -421,7 +423,7 @@ caller sees only themselves once eligible, otherwise nothing.
 | `people/{person_id}` | That person's `totals`, `by_day`, `by_harness`, latest plan reading per harness and window (`quota`), and the person page's `level`, `kpis` (with `ledgers`), `trend` (per day and harness), `models`, `tools` (calls, failures and timed duration per kind, server and name; empty below Activity) and `pressure` (7-day peak per day, 5-hour windows that ran out, `null` when no reading arrived) |
 | `sessions` | Sessions started in the range (#1432). Narrow with `person_id`, `team` (that team and every team inside it, within the caller's scope), `harness`, `repo` (`owner/name`, any case), `called_model=1` (sessions with a turn) and `text=1` (sessions with text the caller may read). `sort` is `started` (default), `cost` or `duration`, always largest first; an unknown cost or a session that never ended sorts last. Each row has the person's `name`, `email`, `teams` and `duration_ms` (null until it ends) |
 | `sessions/{session_id}` | One session's counts, its person and the organization's `level` |
-| `sessions/{session_id}/events` | The session's timeline (#1432), in time order: `limit` 1 to 1000 (default 500) and `cursor`. What it holds follows the organization's level now: session and turn events at Usage; tool, approval and pull request events from Activity; `prompt` from Prompts and `reply` and `tool.io` at Transcripts, only to a caller who may read that person's content (`content`). A text event says `has_text`; the text itself is never here |
+| `sessions/{session_id}/events` | The session's timeline (#1432), in time order: `limit` 1 to 1000 (default 500) and `cursor`. What it holds follows the organization's level now: session and turn events at Usage; tool, approval, pull request and failed turn events from Activity; `prompt` from Prompts and `reply` and `tool.io` at Transcripts, only to a caller who may read that person's content (`content`). A text event says `has_text`; the text itself is never here |
 | `sessions/{session_id}/text?event_id=` | One event's text, `Cache-Control: no-store`. A 404 unless the caller may read the person's content and the level allows the kind now (prompt 3, reply and tool output 4). Writes one `telemetry.content_viewed` row first |
 | `search?q=` | Prompts whose text has every word of `q` (1 to 200 characters; each word is quoted, so FTS syntax is only text), newest first, `from`/`to`/`limit`/`cursor` as for lists, `Cache-Control: no-store`. A 404 below Prompts. Searches only people whose content the caller may read; each query, every page included, writes one `telemetry.content_searched` row. Each result has the event, session, person and a `snippet` as `[{text, match}]` |
 | `teams` | One row per team; a team counts everyone in it and in the teams inside it |
@@ -770,6 +772,49 @@ browser can (`showSaveFilePicker`), else saves it whole.
 | `GET /v1/organizations/{org_id}/telemetry/export?data=events\|rollups` | `from`, `to` (days, at most 400, the last 30 by default). `events`: JSON lines in time order, with `kinds` (comma separated) and `text=true` to add each event's text the current level shows (`text_unavailable` when its body no longer opens). `rollups`: CSV of the daily rollups. Streamed page by page as `bridge-telemetry-<data>-<from>-<to>.<jsonl\|csv>`. Audit `telemetry.exported` |
 | `DELETE /v1/organizations/{org_id}/telemetry/people/{person_id}` | `200 {deleted: {events, bodies, rollup_rows}, tombstone, scope, pending}`, `tombstone` null when nothing was renamed. The org owner (`all`), or the person themself when `telemetry_self_delete` is on (`content`). Audit `telemetry.person_deleted` with `scope` and `by_self` |
 | `POST /v1/organizations/{org_id}/telemetry:erase` | `{ "confirm": "<organization name>" }`, exactly, or 400; a body over 4 KB is 413. `200 {erased: {events, bodies}}`, `bodies` the ones swept so far. Audit `telemetry.erased` |
+
+### Needs attention
+
+Seven fixed rules (#1439) find what stops people or costs more than usual,
+once an hour from the store's alarm, while the organization has telemetry from
+the last 60 days. Each is a pure function (`src/detectors/`) of facts the
+store reads with SQL (`src/finding-store.ts`); the words are written once, in
+`src/detectors/describe.ts`. Nothing here is written by a model.
+
+| Rule | Severity | Found when | Needs |
+| --- | --- | --- | --- |
+| `login_expired` | high | A person's last sign-in failure on a harness is 30 minutes to 72 hours old and nothing has worked since | Activity |
+| `provider_down` | high | `outage_people` (2) or more people's last turn on a harness failed at the provider or on the network in the last 2 hours | Activity |
+| `limit_days` | medium | A person hit a plan limit on `limit_days` (3) or more of the last 7 days: a 5-hour window at 100% or, from Activity, a turn that failed on a limit | Usage |
+| `spend_jump` | medium | Today or yesterday a person used more than `spend_times` (3) times the median of their active days in the 28 before, and at least `spend_floor_microusd` ($20), at list price. Under 7 active days: never | Usage |
+| `tool_failing` | medium | Since yesterday an MCP server had `tool_min_calls` (10) or more calls with a known outcome, `tool_fail_percent` (50) or more percent failed, for `tool_people` (2) or more people | Activity |
+| `harness_silent` | medium | `silent_people` (3) or more people used a harness in its last week, and nothing has come for `silent_days` (2) full working days | Usage |
+| `person_silent` | low | A person was active on 5 or more of 14 days, and has sent nothing for `person_silent_days` (5) full working days | Usage |
+
+"Worked" is a turn with output tokens: a failed turn also writes its usage,
+with none. Working days are Monday to Friday, UTC. Only people the
+organization manages now are looked at.
+
+A finding is one row per rule and target, `open`, `acknowledged` or
+`resolved`. It resolves after 7 days without being seen, or at once when its
+rule is turned off, the level no longer records it or the person leaves. A
+resolved finding seen again, or an acknowledged one seen again after a day of
+quiet, opens as new. One about a harness, a tool or the organization holds
+counts, never who. A person's deletion takes the findings about them, and
+waiting or sent alerts that name them; a resolved one is forgotten after 90
+days.
+
+`alerts` in the settings names the rules that send each newly opened finding
+to the digest channels (Insights), at most once a day per finding. None do
+until an admin asks. A webhook gets `Bridge-Event: finding.opened` with
+`{type, finding_id, rule, severity, person_id, title, detail, fix}`.
+
+| Route | What |
+| --- | --- |
+| `GET /v1/organizations/{org_id}/telemetry/findings?status&person` | `open` (default) or `all`, at most 200: `{level, last_run, needs_activity, may_acknowledge, may_configure, findings}`. Org owners and admins see every one, a team admin those about their people, a member their own, worded to them. `firing` says whether the last run still saw it |
+| `PATCH /v1/organizations/{org_id}/telemetry/findings/{finding_id}` | `{status: "acknowledged" \| "open"}`, for org owners and admins, and a team admin for their people. 403 for the member it is about, 404 for anyone else, `409 finding_resolved` once over. Audit `finding.acknowledge`, `finding.reopen` |
+| `GET /v1/organizations/{org_id}/telemetry/findings/settings` | Org owners and admins: `{settings, defaults, ranges, channels}` |
+| `PUT /v1/organizations/{org_id}/telemetry/findings/settings` | Any of the settings; the rest stay, and the next run uses them. Audit `finding.settings` |
 
 ### Insights and the weekly digest
 

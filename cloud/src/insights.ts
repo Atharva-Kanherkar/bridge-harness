@@ -40,6 +40,8 @@ export const INSIGHT_LIMITS = {
   /** Teams listed by name in a digest; the rest are counted. */
   teamsListed: 25,
   listPage: 50,
+  /** Open findings a digest names. */
+  findingsListed: 10,
 } as const;
 
 const DAY_MS = 86_400_000;
@@ -329,6 +331,8 @@ export interface InsightFigures {
   statuses: Record<InsightPersonStatus, number>;
   coverage: { managed: number; signed_in: number; reporting: number; never_reported: number } | null;
   budgets: { name: string; percent: number; state: "ok" | "warning" | "over" }[];
+  /** Open "Needs attention" findings in scope (#1439), the most severe first. Absent with none. */
+  findings?: { severity: "high" | "medium" | "low"; title: string; detail: string; fix: string }[];
 }
 
 const grouped = (value: number) => {
@@ -438,6 +442,11 @@ export function renderDigest(figures: InsightFigures): string {
   lines.push("Budgets this month:");
   if (figures.budgets.length === 0) lines.push("- none");
   for (const budget of figures.budgets) lines.push(`- ${budget.name}: ${countText(budget.percent)}% used (${budget.state})`);
+  if (figures.findings !== undefined && figures.findings.length > 0) {
+    lines.push("");
+    lines.push("Needs attention now:");
+    for (const item of figures.findings) lines.push(`- ${item.title} (${item.severity}). ${item.detail} ${item.fix}`);
+  }
   return lines.join("\n");
 }
 
