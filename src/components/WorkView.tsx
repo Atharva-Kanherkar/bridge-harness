@@ -1,13 +1,17 @@
 import { useEffect, useState } from "react";
-import { Skeleton, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
-import { AlertCircle, ExternalLink, RefreshCw } from "lucide-react";
+import { SkeletonRows } from "@/components/ui/skeleton";
+import { AlertCircle, ArrowUpRight, CalendarDays, CalendarRange, ExternalLink, RefreshCw } from "lucide-react";
 import type { WorkBoard, WorkFactAction, WorkTask } from "../protocol/generated/protocol";
 import { hasOpenableEvidence, sourceLabel, type TaskAction } from "./workTasks";
 import { recentIntegrationActivity } from "./workActivity";
 import { logoForSourceKind } from "./connectorLogos";
 import { lastRunLine, toolsReadLine } from "./workDashboard";
 import { Button } from "@/components/ui/button";
-import { SCREEN_CONTENT } from "@/components/ui/screen";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AppPage } from "@/components/ui/app-page";
+import { AppToolbar } from "@/components/ui/app-toolbar";
+import { PaneState } from "@/components/ui/pane";
+import { ScreenHeading } from "@/components/ui/screen";
 import { friendlyError } from "../errors";
 
 export type WorkActionOutcome = { ok: true } | { ok: false; reason: string };
@@ -40,88 +44,58 @@ export function WorkView({ board, error, refreshError, onRefresh, now, onOpenEvi
   const running = board?.suggestions.state === "running";
   const refresh = configured && onRunBriefing ? onRunBriefing : onRefresh;
 
-  return (
-    <section aria-label="Work" className="flex min-h-0 w-full flex-1 flex-col overflow-y-auto">
-      <div className={SCREEN_CONTENT}>
-      <header className="mb-5 flex flex-wrap items-start gap-3" data-tauri-drag-region="deep">
-        <div className="min-w-0">
-          <h2 className="font-display text-title font-semibold tracking-tight">Past 24 hours</h2>
-          {board || error
-            ? <p aria-live="polite" className="mt-1 text-xs text-muted-foreground">{board ? "Activity from your connected integrations." : "Activity could not be loaded."}</p>
-            : <Skeleton className="mt-2 h-2.5 w-56" />}
-        </div>
-        <Button variant="outline" size="sm" disabled={running} loading={running} onClick={refresh} className="ml-auto">
-          <RefreshCw size={13} aria-hidden="true" />
-          Refresh
-        </Button>
-      </header>
+  const state = !board ? (error ? "error" : "loading")
+    : items.length > 0 ? "populated"
+    : !configured ? "setup"
+    : running ? "loading"
+    : "empty";
+  // An empty board after a run that failed is not "no activity": it is unknown.
+  const degraded = Boolean(refreshError) || board?.suggestions.state === "degraded";
 
-      <div className="flex flex-col gap-3">
-        {board && !configured && (
-          <div className="u-glass-soft rounded-panel border border-border p-4">
-            <h3 className="text-sm font-medium">Connect your work</h3>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">Choose a briefing model and your connected tools in Settings → Work to see recent Slack, GitHub, and other integration activity.</p>
-            {onOpenSettings && <Button variant="outline" size="sm" onClick={onOpenSettings} className="mt-3">Set up integrations</Button>}
-          </div>
-        )}
+  return <AppPage toolbar={<AppToolbar icon={CalendarRange} name="Work">
+    {/* Nothing to refresh until a briefing is set up: the page offers that instead. */}
+    {state !== "setup" && state !== "error" && <Button variant="ghost" disabled={running} loading={running} onClick={refresh}><RefreshCw aria-hidden="true" />Refresh</Button>}
+  </AppToolbar>}>
+    <section aria-label="Work">
+      <ScreenHeading title="Past 24 hours" description={board && configured ? <span aria-live="polite">
+        {board.latestRun && !running ? <span aria-label="Briefing status">{lastRunLine(board.latestRun, currentTime)} {toolsReadLine(board.sources)}</span> : "Activity from your connected integrations."}
+      </span> : undefined} />
 
-        {board && running && <SkeletonRegion label="Reading your connected integrations"><Skeleton className="h-2.5 w-72 max-w-full" /></SkeletonRegion>}
-        {board && board.latestRun && !running && (
-          <div aria-label="Briefing status" className="text-xs leading-relaxed text-muted-foreground">
-            {lastRunLine(board.latestRun, currentTime)} {toolsReadLine(board.sources)}
-          </div>
-        )}
-        {(refreshError || board?.suggestions.state === "degraded") && (
-          <div role="status" className="flex items-start gap-2 rounded-lg border border-border p-3 text-xs text-muted-foreground">
-            <AlertCircle size={14} className="shrink-0" aria-hidden="true" />
-            <p>Could not refresh all activity. {friendlyError(refreshError ?? board?.suggestions.detail, "Try again.")} Only previously read items still within the past 24 hours are shown.</p>
-          </div>
-        )}
+      {degraded && state !== "setup" && <Alert role="status" variant="warning" className="mb-4">
+        <AlertCircle aria-hidden="true" />
+        <AlertTitle>Could not refresh all activity</AlertTitle>
+        <AlertDescription>{friendlyError(refreshError ?? board?.suggestions.detail, "Try again.")} Only items already read in the past 24 hours are shown.</AlertDescription>
+      </Alert>}
 
-        {!board && error ? (
-          <div role="alert" className="rounded-panel border border-border p-5">
-            <h3 className="text-sm font-medium">Activity could not be loaded</h3>
-            <p className="mt-1 text-xs text-muted-foreground">{error}</p>
-            <Button variant="outline" size="sm" onClick={onRefresh} className="mt-3">Try again</Button>
-          </div>
-        ) : !board || (running && items.length === 0) ? (
-          <SkeletonRows label="Loading activity" rows={3} lead="dot" />
-        ) : items.length === 0 ? (
-          <div className="rounded-panel border border-border p-6 text-center">
-            <h3 className="text-sm font-medium">No recent activity to show</h3>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              {configured ? "Refresh to check your connected tools for updates from the past 24 hours." : "Recent activity will appear after you set up and refresh your integrations."}
-            </p>
-          </div>
-        ) : (
-          <ul aria-label="Integration activity" className="flex flex-col gap-2">
-            {items.map(item => {
-              const Logo = logoForSourceKind(item.sourceKind);
-              return (
-                <li key={item.id} className="u-glass-soft flex gap-3 rounded-panel border border-border p-4">
-                  {Logo && <span className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true"><Logo size={16} /></span>}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-muted-foreground">
-                      <span>{sourceLabel(item)}</span>
-                      <time dateTime={item.sourceActivityAt!}>{new Date(item.sourceActivityAt!).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</time>
-                    </div>
-                    <h3 className="mt-1 text-sm font-medium [overflow-wrap:anywhere]">{item.title}</h3>
-                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{item.why}</p>
-                    {onOpenEvidence && hasOpenableEvidence(item) && item.evidenceTarget?.kind === "externalLink" && (
-                      <Button variant="outline" size="sm" onClick={() => onOpenEvidence(item)} className="mt-3">
-                        <ExternalLink size={12} aria-hidden="true" />Open in {item.evidenceTarget.host}
-                      </Button>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
-      </div>
+      {state === "error" && <PaneState icon={AlertCircle} role="alert" title="Activity could not be loaded" action={<Button onClick={onRefresh}>Try again</Button>}>{error}</PaneState>}
+      {state === "loading" && <SkeletonRows label={running ? "Reading your connected integrations" : "Loading activity"} rows={3} lead="dot" />}
+      {state === "setup" && <PaneState icon={CalendarDays} title="Connect your work" action={onOpenSettings && <Button onClick={onOpenSettings}><ArrowUpRight aria-hidden="true" />Set up daily briefing</Button>}>
+        Choose the tools and model for your daily briefing to see recent activity from GitHub, Slack and other sources.
+      </PaneState>}
+      {state === "empty" && <PaneState icon={CalendarDays} title={degraded ? "Nothing to show yet" : "No activity in the past 24 hours"} action={onOpenSettings && <Button variant="outline" onClick={onOpenSettings}>Briefing settings</Button>}>
+        {degraded ? "Some sources could not be read. Refresh to try them again." : "Refresh to check your connected tools again, or change which tools the briefing reads."}
+      </PaneState>}
+      {state === "populated" && <ul aria-label="Integration activity">
+        {items.map(item => {
+          const Logo = logoForSourceKind(item.sourceKind);
+          return <li key={item.id} className="flex gap-4 border-b border-foreground/8 py-4 last:border-0">
+            <span className="mt-0.5 w-4.5 shrink-0 text-foreground/68" aria-hidden="true">{Logo && <Logo size={17} />}</span>
+            <div className="min-w-0 flex-1">
+              <h3 className="text-ui font-medium text-foreground wrap-anywhere">{item.title}</h3>
+              <p className="mt-1 text-ui leading-relaxed text-foreground/70 wrap-anywhere">{item.why}</p>
+              <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-foreground/65">
+                <span>{sourceLabel(item)}</span>
+                <time dateTime={item.sourceActivityAt!}>{new Date(item.sourceActivityAt!).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</time>
+              </p>
+            </div>
+            {onOpenEvidence && hasOpenableEvidence(item) && item.evidenceTarget?.kind === "externalLink" && <Button variant="outline" onClick={() => onOpenEvidence(item)}>
+              <ExternalLink aria-hidden="true" />Open in {item.evidenceTarget.host}
+            </Button>}
+          </li>;
+        })}
+      </ul>}
     </section>
-  );
+  </AppPage>;
 }
 
 export default WorkView;
