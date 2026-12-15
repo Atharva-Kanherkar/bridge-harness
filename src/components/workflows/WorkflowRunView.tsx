@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, Bell, Check, Circle, ExternalLink, MessageSquare, ShieldCheck, Square, X } from "lucide-react";
+import { createElement, useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Bell, Check, Circle, ExternalLink, MessageSquare, ShieldCheck, Square, X, type LucideIcon } from "lucide-react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import { openExternalUrl } from "../../externalLinks";
@@ -8,10 +9,12 @@ import { readWireKind } from "../../transcript/wire";
 import type { ForkSessionResult, Workflow, WorkflowRun } from "../../protocol/generated/protocol";
 import { RowButton } from "@/components/ui/row";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { HarnessMark } from "../harnessMarks";
 import { ScreenHeading } from "../ui/screen";
 import { Markdown } from "../Markdown";
-import { ACTIVE_RUN_STATUSES, RUN_STATUS_LABEL, formatCost, harnessName, ordinal, relativeTime, runTone } from "./format";
-import { Card, ErrorNote, StatusChip, errorText, membershipFailureText } from "./parts";
+import { ACTIVE_RUN_STATUSES, RUN_STATUS_LABEL, formatCost, harnessName, ordinal, relativeTime } from "./format";
+import { ErrorNote, Note, RunStatus, errorText, membershipFailureText } from "./parts";
 import { SkeletonDot, SkeletonRows } from "@/components/ui/skeleton";
 import { useNow } from "../../useNow";
 
@@ -129,6 +132,17 @@ export async function allSessionEvents(sessionId: string): Promise<AgentEvent[]>
   return events;
 }
 
+const STEP_GLYPH: Record<Step["icon"], { icon: LucideIcon; tint: string }> = {
+  ok: { icon: Check, tint: "text-foreground/65" },
+  denied: { icon: X, tint: "text-foreground/65" },
+  ask: { icon: Bell, tint: "text-info" },
+  say: { icon: MessageSquare, tint: "text-foreground/65" },
+  wait: { icon: Circle, tint: "text-foreground/50" },
+};
+
+/** A run's name: when it started. */
+export const runTitle = (run: WorkflowRun) => `Run · ${new Date(run.startedAt ?? run.createdAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`;
+
 /** One row of a multi-step run's step list. */
 export type RunStepRow = { index: number; agent: string; status: string; summary: string | null; sessionId: string | null };
 
@@ -144,10 +158,15 @@ export function runStepRows(workflow: Workflow, run: WorkflowRun): RunStepRow[] 
   });
 }
 
-export function WorkflowRunView({ workflow, run, onBack, onContinue, queuePosition = null, removed = false }: {
+/**
+ * One run, read like a page: how it stands, what it found, its steps, and
+ * every call it made. Its actions go in the screen's toolbar (`toolbar`), or
+ * beside the title where there is none.
+ */
+export function WorkflowRunView({ workflow, run, toolbar, onContinue, queuePosition = null, removed = false }: {
   workflow: Workflow;
   run: WorkflowRun;
-  onBack: () => void;
+  toolbar?: HTMLElement | null;
   onContinue: (result: ForkSessionResult) => void;
   /** Its place in line, when it waits for a free slot. */
   queuePosition?: number | null;
@@ -221,64 +240,78 @@ export function WorkflowRunView({ workflow, run, onBack, onContinue, queuePositi
     run.missedSlots > 0 ? `${run.missedSlots} missed slot${run.missedSlots === 1 ? "" : "s"}` : null, relativeTime(when, now), tokens,
     cost ? `≈ ${cost}` : null, run.quotaUnknown ? "quota unknown" : null].filter(Boolean).join(" · ");
 
-  return <div>
-    <Button variant="text" size="xs" className="mb-3" onClick={onBack}><ArrowLeft size={12}/>{workflow.definition.name}</Button>
-    <ScreenHeading title={`Run · ${new Date(when).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`}
-      description={<span className="inline-flex flex-wrap items-center gap-2"><StatusChip label={RUN_STATUS_LABEL[run.status]} tone={runTone(run.status)}/><span>{meta}</span></span>}
-      action={<>
-        {active && <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act(() => bridgeApi.cancelWorkflowRun(run.id), "Couldn't stop the run.")}><Square size={11}/>Stop</Button>}
-        {!removed && <Button size="xs" variant="secondary" disabled={busy || !sessionId} onClick={() => void continueInChat()}><MessageSquare size={11}/>Continue in chat</Button>}
-      </>}/>
-    {run.event && <Card className="mb-3"><p className="text-caption font-medium text-muted-foreground">{eventCount > 1 ? `Started by ${eventCount} events, first:` : "Started by"}</p>
-      <p className="mt-0.5 text-ui text-foreground">{run.event.url
-        ? <Button variant="link" size="inline" onClick={() => void openExternalUrl(run.event!.url!)}>{run.event.title}<ExternalLink size={11}/></Button>
-        : run.event.title}</p></Card>}
-    {removed && <Card className="mb-3"><p role="status" className="text-ui text-foreground">This workflow is no longer on this Mac, so this run cannot go on or be continued.</p></Card>}
-    {!removed && run.status === "queued" && !run.sessionId && <Card className="mb-3"><p className="text-ui text-foreground">{queuedLine(queuePosition)}</p><p className="mt-0.5 text-caption text-muted-foreground">At most a few workflows run at once, so your plan is not spent in one burst. Change it in Workflow settings.</p></Card>}
-    {/* A shared run that could not confirm the person is still in the team:
-        one plain line, with core's reason (signed out, offline) under it. */}
-    {run.failureCode === "membership_unconfirmed" ? <Card className="mb-3"><p className="text-ui leading-relaxed text-foreground">{membershipFailureText(workflow.owner)}</p>
-      {run.summary && <p className="mt-1 text-caption text-muted-foreground">{run.summary}</p>}</Card>
-    : run.summary && <Card className="mb-3"><p className="text-ui leading-relaxed text-foreground">{run.summary}</p>{run.failureCode && <p className="mt-1 font-mono text-caption text-muted-foreground">{run.failureCode}</p>}
-      {run.failureCode === "connector_unavailable" && <Button size="xs" variant="secondary" className="mt-2" onClick={() => void openExternalUrl(CLAUDE_CONNECTORS_URL)}><ExternalLink size={11}/>Reconnect in Claude</Button>}</Card>}
-    {stepRows.length > 1 && <ol aria-label="Steps" className="mb-3 divide-y divide-border overflow-hidden rounded-panel border border-border">
-      {stepRows.map(row => <li key={row.index}>
-        <RowButton size="lg" shape="flush" disabled={!row.sessionId} aria-pressed={row.sessionId !== null && row.sessionId === sessionId}
-          onClick={() => { if (row.sessionId) setChosen(row.sessionId === run.sessionId ? null : row.sessionId); }}
-          active={Boolean(row.sessionId && row.sessionId === sessionId)} className="w-full min-w-0 items-baseline">
-          <span className="shrink-0 text-caption font-medium text-muted-foreground">Step {row.index + 1}</span>
-          <span className="min-w-0 flex-1">
-            <span className="flex flex-wrap items-center gap-2 text-ui text-foreground">{harnessName(row.agent)}<span className="text-caption text-muted-foreground">{row.status}</span></span>
-            {row.summary && <span className="mt-0.5 block break-words text-caption text-muted-foreground">{row.summary}</span>}
-          </span>
-        </RowButton>
-      </li>)}
-    </ol>}
-    <div className="rounded-panel border border-border bg-card px-4 py-2">
-      {!run.sessionId && <p className="py-3 text-caption text-muted-foreground">{run.status === "skipped" ? "Skipped: another run of this workflow was still going." : run.status === "queued" && !removed ? "It starts when a slot frees." : "This run has not started a conversation."}</p>}
+  const actions = <>
+    {active && <Button variant="ghost" disabled={busy} onClick={() => void act(() => bridgeApi.cancelWorkflowRun(run.id), "Couldn't stop the run.")}><Square aria-hidden="true"/>Stop</Button>}
+    {!removed && <Button disabled={busy || !sessionId} onClick={() => void continueInChat()}><MessageSquare aria-hidden="true"/>Continue in chat</Button>}
+  </>;
+
+  return <div className="max-w-3xl">
+    {toolbar && createPortal(actions, toolbar)}
+    <ScreenHeading title={runTitle(run)} description={<span className="flex flex-wrap items-center gap-x-3 gap-y-1"><RunStatus status={run.status}/><span>{meta}</span></span>} action={toolbar === undefined ? actions : undefined}/>
+    <div className="space-y-3 empty:hidden">
+      {run.event && <Note><p className="text-meta text-foreground/65">{eventCount > 1 ? `Started by ${eventCount} events, first:` : "Started by"}</p>
+        <p className="mt-0.5">{run.event.url
+          ? <Button variant="link" size="inline" onClick={() => void openExternalUrl(run.event!.url!)}>{run.event.title}<ExternalLink aria-hidden="true"/></Button>
+          : run.event.title}</p></Note>}
+      {removed && <Note role="status">This workflow is no longer on this Mac, so this run cannot go on or be continued.</Note>}
+      {!removed && run.status === "queued" && !run.sessionId && <Note><p>{queuedLine(queuePosition)}</p><p className="mt-0.5 text-meta text-foreground/65">At most a few workflows run at once, so your plan is not spent in one burst. Change it in Workflow settings.</p></Note>}
+      {/* A shared run that could not confirm the person is still in the team:
+          one plain line, with core's reason (signed out, offline) under it. */}
+      {run.failureCode === "membership_unconfirmed" ? <Note><p>{membershipFailureText(workflow.owner)}</p>
+        {run.summary && <p className="mt-1 text-meta text-foreground/65">{run.summary}</p>}</Note>
+      : run.summary && <div className="pt-1 pb-2"><p className="text-body leading-relaxed whitespace-pre-wrap text-foreground/85 wrap-anywhere">{run.summary}</p>{run.failureCode && <p className="mt-1.5 font-mono text-meta text-foreground/65">{run.failureCode}</p>}
+        {run.failureCode === "connector_unavailable" && <Button variant="outline" className="mt-3" onClick={() => void openExternalUrl(CLAUDE_CONNECTORS_URL)}><ExternalLink aria-hidden="true"/>Reconnect in Claude</Button>}</div>}
+    </div>
+    {stepRows.length > 1 && <section className="mt-7">
+      <h2 id="run-steps" className="mb-1 text-body font-semibold">Steps</h2>
+      <ol aria-labelledby="run-steps">
+        {stepRows.map(row => {
+          const reading = row.sessionId !== null && row.sessionId === sessionId;
+          const line = <span className="flex min-h-11 w-full min-w-0 items-center gap-4 py-2">
+            <span className="grid size-7 shrink-0 place-items-center font-mono text-meta text-foreground/65 tabular-nums"><span className="sr-only">Step </span>{row.index + 1}</span>
+            <span className="min-w-0 flex-1">
+              <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                <span className={cn("flex items-center gap-2 text-ui text-foreground", reading && "font-medium")}><HarnessMark harness={row.agent} size={13}/>{harnessName(row.agent)}</span>
+                <span className="text-meta text-foreground/65">{row.status}</span>
+              </span>
+              {row.summary && <span className="mt-0.5 block text-meta wrap-anywhere text-foreground/65">{row.summary}</span>}
+            </span>
+            {row.sessionId && <span className="shrink-0 text-meta text-foreground/65">{reading ? "Shown below" : "Show"}</span>}
+          </span>;
+          return <li key={row.index} className="border-b border-foreground/8 last:border-0">
+            {row.sessionId
+              ? <RowButton size="bare" shape="app" tone="plain" aria-pressed={reading} active={reading} onClick={() => setChosen(row.sessionId === run.sessionId ? null : row.sessionId)}>{line}</RowButton>
+              : line}
+          </li>;
+        })}
+      </ol>
+    </section>}
+    <section className="mt-7">
+      <h2 className="mb-1 text-body font-semibold">What it did</h2>
+      {!run.sessionId && <p className="py-2 text-ui text-foreground/65">{run.status === "skipped" ? "Skipped: another run of this workflow was still going." : run.status === "queued" && !removed ? "It starts when a slot frees." : "This run has not started a conversation."}</p>}
       {sessionId && steps.length === 0 && (active
         ? <SkeletonRows label="Working" rows={3} lead="dot" framed={false} density="menu" />
-        : <p className="py-3 text-caption text-muted-foreground">Nothing was recorded for this run.</p>)}
-      <div className="divide-y divide-border">{steps.map(step => <div key={step.key} className="flex items-start gap-3 py-2.5">
-        <div className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border ${step.icon === "ask" ? "border-foreground text-foreground" : "border-border text-muted-foreground"}`}>
-          {step.icon === "ok" ? <Check size={12}/> : step.icon === "denied" ? <X size={12}/> : step.icon === "ask" ? <Bell size={12}/> : step.icon === "wait" ? (active ? <SkeletonDot /> : <Circle size={12}/>) : <MessageSquare size={12}/>}
-        </div>
+        : <p className="py-2 text-ui text-foreground/65">Nothing was recorded for this run.</p>)}
+      {steps.length > 0 && <ol>{steps.map(step => <li key={step.key} className="flex items-start gap-4 border-b border-foreground/8 py-3 last:border-0">
+        <span className="grid size-5 w-7 shrink-0 place-items-center">
+          {step.icon === "wait" && active ? <SkeletonDot /> : createElement(STEP_GLYPH[step.icon].icon, { size: 15, strokeWidth: 1.6, "aria-hidden": true, className: STEP_GLYPH[step.icon].tint })}
+        </span>
         <div className="min-w-0 flex-1">
-          <p className={`${step.icon === "say" ? "font-sans" : "font-mono"} text-meta text-foreground`}>{step.title}</p>
+          <p className={cn("text-ui wrap-anywhere text-foreground", step.icon === "say" ? "font-medium" : "font-mono text-meta leading-5")}>{step.title}</p>
           {step.icon === "say"
             // What the agent said reads as it would in a chat. It may quote
             // event text written by others, so no rich fences.
-            ? <div className="mt-0.5 break-words text-caption text-muted-foreground [&_.md]:text-caption!"><Markdown text={step.detail} richFences={false}/></div>
-            : <p className="mt-0.5 whitespace-pre-wrap break-words text-caption text-muted-foreground">{step.detail}</p>}
-          {step.pending && !removed && <div className="mt-2.5 flex flex-wrap gap-1.5">
-            <Button size="xs" disabled={busy} onClick={() => void act(() => bridgeApi.resolveApproval(sessionId!, step.pending!.sequence, "accept"), "Couldn't allow that step.")}><Check size={10}/>Allow once</Button>
-            <Button size="xs" variant="secondary" disabled={busy} onClick={() => void act(() => bridgeApi.alwaysAllowWorkflowTool(workflow.id, sessionId!, step.pending!.sequence, step.identity ?? step.title), "Couldn't allow that tool for this workflow.")}><ShieldCheck size={10}/>Always allow for this workflow</Button>
-            <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act(() => bridgeApi.resolveApproval(sessionId!, step.pending!.sequence, "decline"), "Couldn't decline that step.")}><X size={10}/>Decline</Button>
+            ? <div className="mt-1 text-ui break-words text-foreground/75 [&_.md]:text-ui!"><Markdown text={step.detail} richFences={false}/></div>
+            : <p className="mt-0.5 text-meta whitespace-pre-wrap break-words text-foreground/65">{step.detail}</p>}
+          {step.pending && !removed && <div className="mt-3 flex flex-wrap gap-1.5">
+            <Button variant="outline" disabled={busy} onClick={() => void act(() => bridgeApi.resolveApproval(sessionId!, step.pending!.sequence, "accept"), "Couldn't allow that step.")}><Check aria-hidden="true"/>Allow once</Button>
+            <Button variant="ghost" disabled={busy} onClick={() => void act(() => bridgeApi.alwaysAllowWorkflowTool(workflow.id, sessionId!, step.pending!.sequence, step.identity ?? step.title), "Couldn't allow that tool for this workflow.")}><ShieldCheck aria-hidden="true"/>Always allow for this workflow</Button>
+            <Button variant="ghost" disabled={busy} onClick={() => void act(() => bridgeApi.resolveApproval(sessionId!, step.pending!.sequence, "decline"), "Couldn't decline that step.")}><X aria-hidden="true"/>Decline</Button>
           </div>}
         </div>
-      </div>)}</div>
-    </div>
+      </li>)}</ol>}
+    </section>
     <ErrorNote message={error}/>
-    {!removed && <p className="mt-3 text-caption text-muted-foreground">This run is read-only. Continue in chat to keep going by hand in a normal chat.</p>}
+    {!removed && <p className="mt-6 text-meta text-foreground/65">This run is read-only. Continue in chat to keep going by hand in a normal chat.</p>}
   </div>;
 }

@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react";
-import { FlaskConical, PencilLine } from "lucide-react";
+import { createElement, useEffect, useState } from "react";
+import { PencilLine, ScanLine } from "lucide-react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import type { WorkflowTemplate } from "../../protocol/generated/protocol";
 import { Button } from "@/components/ui/button";
-import { CHIP, ErrorNote } from "./parts";
+import { ErrorNote } from "./parts";
 import { triggerSummary } from "./format";
+import { workflowGlyph } from "./glyphs";
 import { SkeletonCards } from "@/components/ui/skeleton";
 
 const capitalized = (app: string) => app.replace(/\b\w/g, letter => letter.toUpperCase());
@@ -38,27 +39,27 @@ export function WorkflowTemplates({ busy, onTry, onCustomize }: {
   }, []);
 
   if (templates === null) {
-    return <SkeletonCards label="Loading templates" count={6} className="mt-4" cardClassName="h-32" />;
+    return <SkeletonCards label="Loading templates" count={6} className="mt-6" cardClassName="h-32" />;
   }
-  return <div className="mt-4">
-    <p className="mb-3 text-caption text-muted-foreground">Try one first: it runs as a dry run, so every change it would make is only shown to you. Nothing runs for real until you approve it.</p>
-    <div className="@container"><div className="grid gap-3 @min-[520px]:grid-cols-2">{templates.map(template => {
+  return <div className="mt-6">
+    <p className="max-w-2xl text-ui leading-relaxed text-foreground/70">Try one first: it runs as a dry run, so every change it would make is only shown to you. Nothing runs for real until you approve it.</p>
+    <div className="mt-3 grid gap-x-10 @min-[760px]/main:grid-cols-2">{templates.map(template => {
       const blocker = templateBlocker(template);
-      return <article key={template.id} aria-label={template.name} className="flex flex-col rounded-panel border border-border bg-card p-4">
-        <h3 className="text-ui font-semibold text-foreground">{template.name}</h3>
-        <p className="mt-1 flex-1 text-meta leading-relaxed text-muted-foreground">{template.description}</p>
-        <div className="mt-3 flex flex-wrap items-center gap-1.5 text-caption text-muted-foreground">
-          <span className={CHIP}>{triggerSummary(template.definition.trigger)}</span>
-          {template.needs.map(app => <span key={app} className={CHIP}>{capitalized(app)}, read only</span>)}
-          {template.needsProject && <span className={CHIP}>a project</span>}
-        </div>
-        {blocker && <p className="mt-2 text-caption text-muted-foreground">{blocker}</p>}
-        <div className="mt-3 flex flex-wrap gap-1.5">
-          <Button size="xs" disabled={busy || !template.ready} onClick={() => onTry(template)}><FlaskConical size={11}/>Try it (dry run)</Button>
-          <Button size="xs" variant="secondary" disabled={busy} onClick={() => onCustomize(template)}><PencilLine size={11}/>Customize</Button>
+      const facts = [triggerSummary(template.definition.trigger), ...template.needs.map(app => `${capitalized(app)}, read only`), template.needsProject ? "a project" : null].filter(Boolean);
+      return <article key={template.id} aria-label={template.name} className="flex gap-4 border-b border-foreground/8 py-5">
+        {createElement(workflowGlyph({ name: template.name, trigger: template.definition.trigger }), { size: 17, strokeWidth: 1.6, "aria-hidden": true, className: "mt-0.5 shrink-0 text-foreground/68" })}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <h3 className="text-ui font-medium text-foreground">{template.name}</h3>
+          <p className="mt-1 text-ui leading-relaxed text-foreground/70">{template.description}</p>
+          <p className="mt-1.5 mb-3 text-meta text-foreground/65">{facts.join(" · ")}</p>
+          {blocker && <p className="-mt-2 mb-3 text-meta text-foreground">{blocker}</p>}
+          <div className="mt-auto flex flex-wrap gap-1.5">
+            <Button variant="outline" disabled={busy || !template.ready} onClick={() => onTry(template)}><ScanLine aria-hidden="true"/>Try it (dry run)</Button>
+            <Button variant="ghost" disabled={busy} onClick={() => onCustomize(template)}><PencilLine aria-hidden="true"/>Customize</Button>
+          </div>
         </div>
       </article>;
-    })}</div></div>
+    })}</div>
     <ErrorNote message={error}/>
   </div>;
 }

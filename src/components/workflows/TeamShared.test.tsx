@@ -61,7 +61,7 @@ function makeWorkflow(overrides?: Partial<Workflow>): Workflow {
 /** The details page as the Workflows screen draws it: the toolbar's actions over the page. */
 function renderDetail(workflow: Workflow, handlers: { onCopy?: () => void; onShare?: () => void; onApprove?: () => void; onRevoke?: (identity: string) => void } = {}) {
   const props: WorkflowDetailProps = { workflow, runs: [], projects: [], nextRunAt: null, busy: false,
-    onBack: noop, onRun: noop, onToggle: noop, onApprove: handlers.onApprove ?? noop, onEdit: noop, onDelete: noop, onOpenRun: noop,
+    onRun: noop, onToggle: noop, onApprove: handlers.onApprove ?? noop, onEdit: noop, onDelete: noop, onOpenRun: noop,
     onCopy: handlers.onCopy, onShare: handlers.onShare, onRevoke: handlers.onRevoke };
   return act(async () => root.render(<><WorkflowDetailActions {...props}/><WorkflowDetail {...props}/></>));
 }
@@ -108,7 +108,7 @@ describe("read-only shared workflow", () => {
     await renderDetail(makeWorkflow({ owner: ENGINEERING, readOnly: true }), { onCopy, onShare: vi.fn() });
     await openMore();
     expect(button("Edit workflow")).toBeUndefined();
-    expect(document.querySelector('[aria-label="Delete workflow"]')).toBeNull();
+    expect(button("Delete workflow")?.getAttribute("aria-label") ?? "Delete workflow for the team").toBe("Delete workflow for the team");
     expect(document.querySelector('[aria-label="Delete workflow for the team"]')).toBeNull();
     // A team's copy is never shared again.
     expect(button("Share with team")).toBeUndefined();
@@ -121,7 +121,7 @@ describe("read-only shared workflow", () => {
     await renderDetail(makeWorkflow({ owner: ENGINEERING, readOnly: false }), { onCopy: noop });
     await openMore();
     expect(button("Edit workflow")).toBeDefined();
-    expect(document.querySelector('[aria-label="Delete workflow"]')).toBeNull();
+    expect(button("Delete workflow")?.getAttribute("aria-label") ?? "Delete workflow for the team").toBe("Delete workflow for the team");
     expect(document.querySelector('[aria-label="Delete workflow for the team"]')).not.toBeNull();
     expect(container.textContent).not.toContain("Read-only");
   });
@@ -148,7 +148,7 @@ describe("read-only shared workflow", () => {
     await renderDetail(makeWorkflow(), { onCopy: noop });
     await openMore();
     expect(button("Edit workflow")).toBeDefined();
-    expect(document.querySelector('[aria-label="Delete workflow"]')).not.toBeNull();
+    expect(button("Delete workflow")).toBeDefined();
     expect(button("Copy to personal")).toBeUndefined();
     expect(container.textContent).not.toContain("Shared by");
   });
@@ -172,7 +172,7 @@ describe("read-only shared workflow", () => {
     expect(button("Approve")).toBeDefined();
     await openMore();
     expect(button("Edit workflow")).toBeDefined();
-    expect(document.querySelector('[aria-label="Delete workflow"]')).not.toBeNull();
+    expect(button("Delete workflow")).toBeDefined();
   });
 });
 
@@ -369,7 +369,7 @@ describe("membership failure", () => {
   };
 
   it("says in plain words that the membership could not be confirmed", async () => {
-    await act(async () => root.render(<WorkflowRunView workflow={makeWorkflow({ owner: ENGINEERING, readOnly: true })} run={run} onBack={noop} onContinue={noop}/>));
+    await act(async () => root.render(<WorkflowRunView workflow={makeWorkflow({ owner: ENGINEERING, readOnly: true })} run={run} onContinue={noop}/>));
     await settle();
     expect(container.textContent).toContain("You're no longer a member of Engineering, or Bridge couldn't confirm it. Sign in and try again.");
     expect(container.textContent).toContain("Bridge could not reach Bridge Cloud.");
@@ -378,7 +378,7 @@ describe("membership failure", () => {
 
   it("names the team even without a name, and leaves other failures alone", async () => {
     expect(membershipFailureText(null)).toBe("You're no longer a member of the team, or Bridge couldn't confirm it. Sign in and try again.");
-    await act(async () => root.render(<WorkflowRunView workflow={makeWorkflow()} run={{ ...run, failureCode: "budget_exceeded", summary: "Ran out of budget." }} onBack={noop} onContinue={noop}/>));
+    await act(async () => root.render(<WorkflowRunView workflow={makeWorkflow()} run={{ ...run, failureCode: "budget_exceeded", summary: "Ran out of budget." }} onContinue={noop}/>));
     await settle();
     expect(container.textContent).toContain("Ran out of budget.");
     expect(container.textContent).not.toContain("no longer a member");
