@@ -4669,12 +4669,20 @@ function AppContent() {
                 <SessionRecallSearch
                   sessionId={session.id}
                   onClose={() => { setRecallOpen(false); setHighlightEntryId(null); }}
-                  onJump={entryId => {
+                  onJump={entryId => new Promise<boolean>(resolve => {
+                    // The highlight draws the whole transcript, so the row
+                    // may only exist a frame later. One that still is not
+                    // there sits outside this view (an unloaded page or
+                    // another branch), and Find says so instead of moving.
                     setHighlightEntryId(entryId);
-                    requestAnimationFrame(() => {
-                      document.getElementById(`forest-entry-${entryId}`)?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
+                    const reveal = (retry: boolean) => requestAnimationFrame(() => {
+                      const row = document.getElementById(`forest-entry-${entryId}`);
+                      if (!row && retry) { reveal(false); return; }
+                      row?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
+                      resolve(!!row);
                     });
-                  }}
+                    reveal(true);
+                  })}
                 />
               )}
               {/* A mask, not a painted fade: the canvas can be translucent, and
