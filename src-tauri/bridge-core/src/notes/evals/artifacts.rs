@@ -81,7 +81,7 @@ impl World {
     /// Fresh pages and a fresh cloud for one case.
     fn reset(&self) -> Pages {
         for note in self.core.notes.list(&Default::default()).unwrap() {
-            let _ = self.core.notes.delete(&note.id, PERSON);
+            self.core.notes.delete(&note.id, PERSON).expect("a fresh world for the next case");
         }
         let create = |title: &str, content: &str| {
             self.core.notes.create(CreatePage { title: Some(title.into()), content: Some(content.into()), ..CreatePage::default() }, PERSON).unwrap().id
