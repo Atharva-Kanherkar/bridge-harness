@@ -12285,6 +12285,10 @@ pub(crate) fn notes_edit_page(params: &wire::EditPageParams) -> crate::notes::se
         edits: params.edits.clone().unwrap_or_default(),
         append: params.append.clone(),
         allow_deleting_children: params.allow_deleting_children.unwrap_or(false),
+        // A person's editor saves against its own base and merges; revisions
+        // are the agents' contract (artifacts A6).
+        if_rev: None,
+        drawing: None,
     }
 }
 
@@ -12305,6 +12309,7 @@ pub(crate) fn notes_update_note(params: &wire::UpdateNoteParams) -> crate::notes
         state: params.state.clone(),
         add_session_id: params.add_session_id.clone(),
         values: params.values.clone().unwrap_or_default().into_iter().map(|(prop, value)| (prop, (!value.is_null()).then_some(value))).collect(),
+        if_rev: None,
     }
 }
 
