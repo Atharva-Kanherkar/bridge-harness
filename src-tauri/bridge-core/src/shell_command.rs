@@ -453,6 +453,17 @@ fn supervise(
         Outcome::TimedOut => data["timedOut"] = json!(true),
         Outcome::Exited => {}
     }
+    // Settle before the card says it ended: whoever sees the end may run the
+    // next command or send a message at once, and must find the slot free and
+    // this output waiting for the agent.
+    core.shell_runs.finish(session_id, item_id, CompletedRun {
+        ordinal: 0,
+        command: shown.to_owned(),
+        exit_code,
+        outcome,
+        output: text,
+        truncated,
+    });
     let completed = record(core, session_id, NormalizedEvent {
         kind: "command.completed".into(),
         item_id: Some(item_id.to_owned()),
@@ -465,14 +476,6 @@ fn supervise(
     if let Err(error) = completed {
         eprintln!("[shell] could not record the end of {item_id}: {error}");
     }
-    core.shell_runs.finish(session_id, item_id, CompletedRun {
-        ordinal: 0,
-        command: shown.to_owned(),
-        exit_code,
-        outcome,
-        output: text,
-        truncated,
-    });
 }
 
 fn merged(base: &serde_json::Value, extra: serde_json::Value) -> serde_json::Value {
