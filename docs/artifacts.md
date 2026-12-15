@@ -215,13 +215,69 @@ Before anything crosses to Cloud, Bridge:
   sets `artifact_agent_publish` to `always_ask` or `off`.
 - Any widening (a new principal, a higher role, turning the public link on, an
   external email invite) asks **in every permission mode, Full access
-  included**. The gate lives in `bridge-core` (`policy.rs`,
-  `policy_coordinator.rs`).
+  included**. The gate lives in `bridge-core` (`artifacts_agent.rs`).
 - Stale-write checks (`if_rev`) live in `NotesService` (`notes/service.rs`).
   `notes/guards.rs` stays model-output grounding only.
 - A teammate's "Send to agent" comment is untrusted input. It never runs
   unattended in a Full access chat. It follows `artifact_agent_comments`:
   `off`, `owner_approve` (default) or `page_only`.
+
+How A6 (#1462) built it:
+
+- **Revisions.** `notes_read` answers `rev` (`<seq>:<first 8 hex of the
+  update id>`) and `isShared`. On a shared page (a team, org or shared space,
+  or a page with an artifact) an agent's `notes_edit`, `notes_set` and
+  `notes_draw` need `ifRev`; without it they answer 409 `rev_required`. With an
+  older one, a change to a block, field or drawing that also changed since
+  answers 409 `stale` with what changed and who changed it, and nothing is
+  written; disjoint changes merge. The check runs inside the write
+  transaction (`notes/revision.rs`). A person's own edits are never gated.
+- **Tools.** `notes_publish`, `notes_share` (Full access chats only),
+  `artifacts_list` and `artifacts_open` (read-only chats too), served by
+  `bridge-core/src/artifacts_agent.rs` on the chat-tools route.
+  `artifacts_open` fences another person's page between
+  `<untrusted_artifact>` markers with a source notice, pages it at 24 KiB so
+  one answer stays under the tool cap, and never returns a `/p/` token or a
+  public URL. `artifacts_list` says only whether a public link is on.
+- **Widening waits for the person.** `notes_share` computes
+  `widens_access(before, after)`. A widening change never reaches Cloud from
+  the tool: it is stored (memory only, 30 minutes, at most 64) and the tool
+  answers `needs_approval` with an `approvalId`. The chat shows a card
+  (`AgentSharingCard`) that reads the stored change from Bridge, not the
+  agent's words, and the person approves it once or declines it
+  (`artifacts/get_agent_artifact_change`, `artifacts/decide_agent_artifact_change`,
+  protocol 1.106). Approving re-reads the artifact and sends the stored change
+  only if its `grant_epoch` has not moved. No tool argument skips the card.
+  Narrowing runs at once. Resetting the link is not widening.
+- **Policy.** Every agent call to Cloud carries `x-bridge-agent: <harness>`
+  and, after the person approved it, `x-bridge-agent-approved: 1`. Cloud
+  answers `403 policy_agent_publish_off` under `off`, and
+  `policy_agent_publish_needs_approval` under `always_ask` without approval
+  and for any agent widening without approval whatever the policy; the tool
+  turns the latter into a card. These headers are Bridge's own word for who
+  is acting: they keep an honest Bridge inside policy, they do not stop a
+  person from calling Cloud with their own token from their own script. Page
+  tokens (below) are the server-enforced boundary for cloud sandbox agents.
+- **Attribution.** An agent's publish is stored with actor `agent:<harness>`;
+  synced edits keep `agent:<harness>` plus the person they acted for. Page
+  history says "Claude via you" or "Claude via a teammate", and a version an
+  agent published says the same in the publish panel.
+- **Page tokens (`page_tok`).** `POST /v1/pages/:page_id/tokens {harness,
+  ttl_seconds?}` by an editor or owner with a registered device mints
+  `pt1.<payload>.<HMAC-SHA256>` under `PAGE_TOKEN_KEY` for at most an hour
+  (`503 tokens_unavailable` without the key, `403 policy_agent_publish_off`
+  under `off`). It reads and writes that page's updates and images only
+  (`updates:push`, `updates`, `state/:sha256`, `assets:presign`,
+  `assets:commit`, `assets/:sha256`), without a device header; every other
+  route and every other page answer 401. Each use rechecks the artifact's
+  `grant_epoch`, takedown, the minter's `authz_epoch` and editor access, the
+  organization's `policy_epoch` and `artifact_agent_publish`, and the room's
+  `revoked_tokens`. Pushes are stored as the token's `agent:<harness>` for the
+  minter. `DELETE /v1/pages/:page_id/tokens/:jti` by the minter or the page's
+  owner stops it at once. `PageRoom.issued_tokens` (appended to the pinned
+  schema) keeps each `jti`, its minter and expiry; the token is never stored.
+  Minting and revoking audit `artifact.token_mint` and
+  `artifact.token_revoke`.
 
 ### D9. Caching, purges and cost
 
@@ -572,6 +628,13 @@ only from WorkOS answers) and the two indexes the rate limits read.
 | --- | --- |
 | `GET /v1/artifacts?filter=mine\|shared_with_me&cursor=&limit=` | Notes' **Shared** section. `mine` is every live artifact whose owner the caller administers (their own, a team they lead, anything in an organization they run), published or not; `shared_with_me` is every live, published, not taken-down artifact a counting grant reaches, minus `mine`. Newest `updated_at` first, ties by id. `limit` 1 to 200 (default 50), but a page builds at most 50 rows: each row is the view `GET /v1/artifacts/:id` gives, behind the same access check on the primary, about six D1 queries. The candidate scan reads `first-unconstrained`. A page can come back short with a `next_cursor` when candidates fail the check |
 | `POST /v1/artifacts:resolve` | `{public_token}` in the body, never the URL: the artifact a pasted `/p/` link opens, as the caller sees it, at least `viewer`. A bad, reset, off, suspended, taken-down, deleted or unpublished link is one uniform `404` |
+
+## Cloud routes added by A6
+
+| Route | Purpose |
+| --- | --- |
+| `POST /v1/pages/:page_id/tokens` | `{harness, ttl_seconds?}`: a page token for a cloud sandbox agent, by an editor or owner with a registered device. Answers `201 {token, jti, expires_at}` once |
+| `DELETE /v1/pages/:page_id/tokens/:jti` | Stop a page token now, by its minter or the page's owner |
 
 ## Secrets, bindings and Cloudflare prerequisites
 
