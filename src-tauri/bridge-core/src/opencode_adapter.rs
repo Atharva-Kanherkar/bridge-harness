@@ -4456,6 +4456,7 @@ mod tests {
             command: std::path::PathBuf::from("/Applications/Bridge.app/Contents/MacOS/bridged"),
             args: vec![crate::mcp_apps::HELPER_FLAG.to_owned()],
             env: Vec::new(),
+            org: false,
         }
     }
 
@@ -4598,6 +4599,7 @@ mod model_variant_tests {
             command: std::path::PathBuf::from("/Applications/Bridge.app/Contents/MacOS/bridged"),
             args: vec![crate::mcp_apps::HELPER_FLAG.to_owned()],
             env: Vec::new(),
+            org: false,
         };
         let content: serde_json::Value = serde_json::from_str(
             &chat_config_content(Some(&launch), Some(r#"{"theme":"system"}"#), None).unwrap(),

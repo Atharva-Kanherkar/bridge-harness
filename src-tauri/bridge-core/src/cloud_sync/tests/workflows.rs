@@ -1183,6 +1183,39 @@ impl crate::workflow_run::StepActions for ScriptedDigest {
     }
 }
 
+/// `bridge-org` (#1438) against the fake cloud: a member's tools find their
+/// one organization in the synced owners, read with their own token, carry
+/// their scope, and pass a refusal's reason through.
+#[test]
+fn bridge_org_tools_read_the_cloud_as_the_signed_in_member() {
+    let cloud = cloud_with(&[("ana", "tok_a")]);
+    cloud.with(|state| state.org_owners = vec!["own_org_1".into()]);
+    let mac = Mac::new("ana", "tok_a");
+    mac.sync(&cloud);
+    mac.confirm_with(&cloud, Arc::new(FakeAuth::with("tok_a")));
+    assert_eq!(crate::org_tools::listing(&mac.db())["orgs"], json!([{ "orgId": "org_1", "name": "Org", "role": "member" }]));
+
+    let (status, answer) = crate::org_tools::run(&mac.core, "sql_select", &json!({ "query": "SELECT person_id FROM v_people" }));
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["rows"], json!([["ana"]]));
+    assert_eq!(answer["scope"]["scope"], "self");
+    assert_eq!(answer["organization"], json!({ "orgId": "org_1", "name": "Org" }));
+
+    let (status, people) = crate::org_tools::run(&mac.core, "list_people", &json!({ "limit": 5 }));
+    assert_eq!(status, 200, "{people}");
+    assert_eq!(people["people"][0]["person_id"], "ana");
+    assert_eq!(people["scope"]["self_id"], "ana", "a typed tool's answer carries the effective scope");
+
+    let (status, refused) = crate::org_tools::run(&mac.core, "sql_select", &json!({ "query": "SELECT 1; DELETE FROM events" }));
+    assert_eq!(status, 400);
+    assert_eq!(refused["error"], "query_refused: query: exactly one statement");
+
+    let (status, missing) = crate::org_tools::run(&mac.core, "seats", &json!({}));
+    assert_eq!(status, 403, "{missing}");
+    assert!(missing["error"].as_str().unwrap().contains("not available to this person"));
+    assert!(cloud.requests_matching("/v1/organizations/org_1/telemetry/query") >= 2);
+}
+
 /// Issue acceptance 4: an org admin's Weekly org digest, from the template,
 /// fires once at Monday 09:00 in the org's time zone on a fake clock, and
 /// produces one stored insight and one Slack message against the fake server.

@@ -365,6 +365,26 @@ fn insight_route(state: &mut State, call: &Call, person: &str, path: &str) -> (u
     }
 }
 
+/// The routes `bridge-org` reads (#1438), as a member sees them: their own
+/// rows, and a refusal for a statement that is not one SELECT.
+fn org_data_route(call: &Call, person: &str, path: &str) -> (u16, Value) {
+    match (call.method.as_str(), path) {
+        ("GET", "/v1/organizations/org_1/telemetry/access") => {
+            (200, json!({ "scope": "self", "content": false, "totals": "own", "self_id": person, "level": 2 }))
+        }
+        ("GET", "/v1/organizations/org_1/telemetry/people") => (200, json!({ "people": [{ "person_id": person, "sessions": 3 }], "next_cursor": null })),
+        ("POST", "/v1/organizations/org_1/telemetry/query") => {
+            let query = call.body["query"].as_str().unwrap_or_default();
+            if query.contains(';') {
+                return (400, json!({ "error": "query_refused", "detail": "query: exactly one statement" }));
+            }
+            (200, json!({ "columns": ["person_id"], "rows": [[person]], "row_count": 1, "truncated": false, "limit": 1000,
+                "scope": { "scope": "self", "self_id": person }, "views": ["v_people"] }))
+        }
+        _ => (404, json!({ "error": "not_found" })),
+    }
+}
+
 /// `GET /v1/me`: the person, every owner they belong to and their devices.
 fn me_route(state: &State, person: &str) -> (u16, Value) {
     let devices: Vec<Value> = state
@@ -431,6 +451,9 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
         ("GET", "/v1/me") => me_route(state, &person),
         (_, "/v1/organizations/org_1/decisions/settings" | "/v1/organizations/org_1/telemetry/insights_context" | "/v1/organizations/org_1/insights") => {
             insight_route(state, call, &person, path)
+        }
+        (_, "/v1/organizations/org_1/telemetry/query" | "/v1/organizations/org_1/telemetry/access" | "/v1/organizations/org_1/telemetry/people") => {
+            org_data_route(call, &person, path)
         }
         ("POST", "/v1/devices") => {
             if call.body["id"].as_str() != Some(device_id.as_str()) {
