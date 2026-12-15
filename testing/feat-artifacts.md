@@ -720,8 +720,10 @@ Locked behavior (added by A6):
   - `notes_publish {id, name?}`: publishes the page as its artifact. The
     first publish makes a private artifact (no widening). Republishing to an
     unchanged audience runs with no card unless policy says `always_ask`.
-  - `notes_share {id, addGrants?, removeGrants?, inviteEmails?,
-    revokeInviteIds?, publicLink?: "viewer" | "off", resetPublicLink?}`: a
+  - `notes_share {id, addPeople?: [{email, role}], addTeams?: [{team,
+    role}], organization?: role, setRoles?: [{principalId, role}],
+    remove?: [principalId], revokeInvites?: [inviteId], publicLink?:
+    "viewer" | "off", resetPublicLink?}`: a
     change with no widening runs at once; a widening one never runs from the
     tool. It answers `{status: "needs_approval", approvalId, changes,
     note}` and the person decides in the card. No argument (for example
@@ -729,16 +731,18 @@ Locked behavior (added by A6):
   - `artifacts_list {filter: "mine" | "shared_with_me" | "page", pageId?,
     cursor?, limit?}` (`Access::ReadOnly`).
   - `artifacts_open {link}` (`Access::ReadOnly`): takes
-    `https://<pages-host>/a/...`, `/p/...` or `bridge://a/...`; answers
-    `{artifactId, title, ownerDisplay, role, version, untrustedContent:
-    true, sourceNotice, markdown, truncated}`. The Markdown is fenced
-    between `<untrusted_artifact>` markers, cut at 60,000 characters on a
-    character boundary, and the answer never carries a `/p/` token, a token
+    `https://<pages-host>/a/...`, `/p/...` or `bridge://a/...`, and an
+    `offset`; answers `{artifactId, title, ownerKind, role, version,
+    untrustedContent: true, sourceNotice, markdown, truncated, next?:
+    {offset}}`. The Markdown is fenced between `<untrusted_artifact>`
+    markers and paged at 24 KiB of JSON-escaped text on a character
+    boundary, so one answer stays under the 32 KiB tool cap. The answer
+    never carries a `/p/` token, a token
     hash, or the full public URL. A link the caller cannot read answers 404
     "This shared page does not exist, or you can no longer open it." with
     nothing else.
-- Approval card (`artifacts/get_agent_change`, `artifacts/decide_agent_change`,
-  protocol 1.104):
+- Approval card (`artifacts/get_agent_artifact_change`,
+  `artifacts/decide_agent_artifact_change`, protocol 1.106):
   - A pending change holds the exact `ShareArtifactParams` and the
     artifact's `grantEpoch` when it was asked. It lives in memory for 30
     minutes, at most 64 at once.
@@ -753,10 +757,10 @@ Locked behavior (added by A6):
   `sharingPolicy.agentPublish`, and enforced by Cloud for calls marked
   `x-bridge-agent: <harness>`:
   - `off`: `notes_publish` and `notes_share` are refused (3103,
-    `agent_publish_off`), and minting a `page_tok` is refused.
+    `policy_agent_publish_off`), and minting a `page_tok` is refused.
   - `always_ask`: every agent publish and share needs the card; Cloud
     refuses an agent call without `x-bridge-agent-approved: 1` with
-    `agent_publish_needs_approval`, which the tool turns into a card.
+    `policy_agent_publish_needs_approval`, which the tool turns into a card.
   - `ask` (default) and `allowed`: publish and narrowing run; widening
     still needs the card.
 - Attribution: rows crossing to Cloud carry `agent:<harness>` only (A1's
@@ -798,20 +802,21 @@ Unit and integration tests:
 - `artifacts_agent.rs`: the `widens_access` matrix (each add, raise, lower,
   remove, link on and off, reset, invite, history and storage flags, and
   unchanged); change descriptions; approval store expiry, capacity, single
-  decision, epoch moved; `artifacts_open` framing, the 60,000 character
-  cut on a multibyte boundary, no token in the answer, refusal text.
+  decision, epoch moved; `artifacts_open` framing, paging under the tool
+  cap on a multibyte boundary, no token in the answer, refusal text.
 - `notes/tool.rs`: `ifRev` threads through `notes_edit`, `notes_set` and
   `notes_draw`; 409 bodies keep their structure through `NotesLink::call`;
   `notes_share` refuses unknown arguments; read-only chats cannot call
   `notes_publish` or `notes_share` but can call `artifacts_list` and
-  `artifacts_open`.
+  `artifacts_open`. `artifacts_list` and `artifacts_open` are on the
+  Claude sidecar's auto-allowed read tools, as `notes_read` is.
 - `mcp_apps`: every new tool has a definition; instructions mention
   `ifRev`, the card and the untrusted rule; the `bridge://p/<id>` assertion
   still holds.
 - `cloud_sync` against the fake cloud: an agent publish and share send
-  `x-bridge-agent`; `agent_publish_off` and `agent_publish_needs_approval`
-  map to the tool answers above; approving runs the stored share once.
-- Protocol: the two methods are contracted, schemas regenerated, 1.104
+  `x-bridge-agent`; `policy_agent_publish_off` and
+  `policy_agent_publish_needs_approval` map to the tool answers above; approving runs the stored share once.
+- Protocol: the two methods are contracted, schemas regenerated, 1.106
   is additive.
 - Cloud (`cloud/test/page-tokens.test.ts`): mint authz (viewer refused,
   no device refused, policy off refused, 503 without key); TTL clamp;
