@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Archive, ArrowUpToLine, AtSign, Blocks, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, Folder, FolderPlus, GitFork, Home, MoreHorizontal, Pin, PinOff, Plus, Search, Settings2, SquarePen, VenetianMask, Workflow as WorkflowIcon, type LucideIcon } from "lucide-react";
 import { WindowNavButtons } from "./WindowNavButtons";
@@ -6,7 +6,7 @@ import { APPS_GLYPH, glyphFor, type AppKey, type BadgeText, type LaunchEntry } f
 import { HarnessMark } from "./harnessMarks";
 import { FittedTitle } from "./FittedTitle";
 import type { AgentEvent, AttentionKind, Session, SessionStatus, Workspace } from "../types";
-import type { ArrangeChatsParams, ReviewJob, SessionPullRequest, TrailSummary } from "../protocol/generated/protocol";
+import type { ArrangeChatsParams, ChatSearchHit, ReviewJob, SearchChatsResult, SessionPullRequest, TrailSummary } from "../protocol/generated/protocol";
 import { SidebarTrailButton } from "./trails/SidebarTrailButton";
 import { trailsBySession } from "../trails";
 import { PullRequestGlyph, type SidebarPullRequests } from "./ChatPullRequests";
@@ -26,7 +26,7 @@ import { Tip } from "@/components/ui/tooltip";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { SidebarFilterMenu } from "./SidebarFilterMenu";
 import { ChatSearchResults } from "./ChatSearchResults";
-import { CHAT_SEARCH_MIN_CHARS, enterAction, useChatSearch } from "../chatSearch";
+import { CHAT_SEARCH_MIN_CHARS, enterAction, useChatSearch, type ChatSearchRequest, type ChatSearchSnapshot, type OpenSearchHit } from "../chatSearch";
 import { SIDEBAR_CHAT_DRAG } from "./missionControl/drag";
 import { SidebarRunning } from "./SidebarRunning";
 import { backgroundLabel, rememberRunning, runningChats } from "../sidebarRunning";
@@ -770,9 +770,13 @@ export type BridgeSidebarProps = {
   onOpenSession: (id: string) => void;
   /** The pointer is resting on (or focus reached) a chat: warm its history. */
   onPrefetchSession?: (id: string) => void;
-  /** Open the search field on `query` and search deeper, as `/find` does.
-   * A new `nonce` repeats the request for the same query. */
-  searchRequest?: { query: string; nonce: number };
+  /** Open the search field on `query` and search deeper, as `/find` does,
+   * or put an earlier search back as it was. A new `nonce` repeats the
+   * request for the same query. */
+  searchRequest?: ChatSearchRequest;
+  /** Open a chosen search hit, archived ones included. Without it a hit opens
+   * through `onOpenSession`. */
+  onOpenSearchHit?: OpenSearchHit;
   /** Absent when the host cannot archive — the row then shows no action. */
   onArchiveChat?: (chat: Session) => void;
   /** Clear a chat's unread dot by hand, workers' rows included. */
@@ -843,6 +847,7 @@ export function BridgeSidebar({
   onOpenSession,
   onPrefetchSession,
   searchRequest,
+  onOpenSearchHit,
   onArchiveChat,
   onMarkChatRead,
   onMarkChatUnread,
@@ -925,9 +930,22 @@ export function BridgeSidebar({
     return () => wide.removeEventListener("change", closeWhenWide);
   }, [mobileOpen, onCloseMobile]);
 
+  // An answer already in hand for the restored query, and a hit that turned
+  // out to be gone. Both belong to the words on screen and leave with them.
+  const [seed, setSeed] = useState<SearchChatsResult | undefined>(searchRequest?.restore?.result);
+  const [unavailable, setUnavailable] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
     setQuery("");
+    setSeed(undefined);
+    setUnavailable(null);
+  }, []);
+  const changeQuery = useCallback((next: string) => {
+    setQuery(next);
+    setSeed(undefined);
+    setUnavailable(null);
   }, []);
 
   // While filtering, the field takes the wide slot and New Chat stays
@@ -936,15 +954,38 @@ export function BridgeSidebar({
 
   // Content search across every chat, beside the title filter. Only while
   // the field is open: a closed field must not keep a deep search alive.
-  const chatSearch = useChatSearch(searchOpen ? query : "");
+  const chatSearch = useChatSearch(searchOpen ? query : "", seed);
   const { runDeep } = chatSearch;
-  const [pendingDeep, setPendingDeep] = useState<string | null>(searchRequest ? searchRequest.query.trim() : null);
+  const [pendingDeep, setPendingDeep] = useState<string | null>(searchRequest && !searchRequest.restore ? searchRequest.query.trim() : null);
   useResetOnChange([searchRequest], () => {
     if (!searchRequest) return;
     setSearchOpen(true);
     setQuery(searchRequest.query);
-    setPendingDeep(searchRequest.query.trim());
+    setUnavailable(null);
+    // A restore shows the answer it carries and never asks again.
+    setSeed(searchRequest.restore?.result);
+    setPendingDeep(searchRequest.restore ? null : searchRequest.query.trim());
   });
+  // Back lands where the list was scrolled when the hit was chosen.
+  useLayoutEffect(() => {
+    if (searchRequest?.restore && listRef.current) listRef.current.scrollTop = searchRequest.restore.scrollTop;
+  }, [searchRequest]);
+
+  // Every way of choosing a hit comes through here, so a click and Enter
+  // route an archived chat the same way.
+  const openHit = useCallback((hit: ChatSearchHit) => {
+    const result = chatSearch.result;
+    if (onOpenSearchHit && result) {
+      const back: ChatSearchSnapshot = { query: query.trim(), result, selectedId: hit.sessionId, scrollTop: listRef.current?.scrollTop ?? 0 };
+      if (!onOpenSearchHit(hit, back)) {
+        setUnavailable(`“${hit.title}” is no longer available.`);
+        return;
+      }
+    } else {
+      onOpenSession(hit.sessionId);
+    }
+    closeSearch();
+  }, [chatSearch.result, onOpenSearchHit, onOpenSession, query, closeSearch]);
   // `/find` asks for the deep stage once the open field holds its query.
   useEffect(() => {
     if (pendingDeep === null || !searchOpen || pendingDeep !== query.trim()) return;
@@ -961,11 +1002,8 @@ export function BridgeSidebar({
     // the model for when the index turns out to be sure.
     const action = current ? enterAction(current, chatSearch.deepRunning) : chatSearch.deepRunning ? "none" : "deep";
     if (action === "deep") runDeep();
-    if (action === "open" && current?.hits[0]) {
-      onOpenSession(current.hits[0].sessionId);
-      closeSearch();
-    }
-  }, [query, chatSearch.result, chatSearch.loading, chatSearch.deepRunning, runDeep, onOpenSession, closeSearch]);
+    if (action === "open" && current?.hits[0]) openHit(current.hits[0]);
+  }, [query, chatSearch.result, chatSearch.loading, chatSearch.deepRunning, runDeep, openHit]);
 
   const stopResize = useCallback((pointerId?: number) => {
     setResizing(false);
@@ -1338,7 +1376,7 @@ export function BridgeSidebar({
                 type="text"
                 value={query}
                 autoFocus
-                onChange={event => setQuery(event.target.value)}
+                onChange={event => changeQuery(event.target.value)}
                 onKeyDown={event => {
                   if (event.key === "Escape") closeSearch();
                   if (event.key === "Enter" && !event.nativeEvent.isComposing) {
@@ -1433,6 +1471,7 @@ export function BridgeSidebar({
         )}
 
         <div
+          ref={listRef}
           className="-mr-2 min-h-0 flex-1 overflow-y-auto pr-2"
           onDragLeave={dragging ? event => {
             // Off the list entirely (into Mission Control, say): no line.
@@ -1445,9 +1484,10 @@ export function BridgeSidebar({
               loading={chatSearch.loading}
               deepRunning={chatSearch.deepRunning}
               error={chatSearch.error}
+              notice={unavailable}
               activeSessionId={activeSessionId}
               now={now}
-              onOpen={id => { onOpenSession(id); closeSearch(); }}
+              onOpen={openHit}
             />
           )}
           {/* Nothing pinned yet: while a chat is dragged, a place to pin it

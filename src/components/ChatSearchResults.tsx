@@ -37,6 +37,7 @@ export function ChatSearchResults({
   loading,
   deepRunning,
   error,
+  notice,
   activeSessionId,
   now,
   onOpen,
@@ -45,12 +46,15 @@ export function ChatSearchResults({
   loading: boolean;
   deepRunning: boolean;
   error?: string;
+  /** A chosen hit that could not be opened. */
+  notice?: string | null;
   activeSessionId?: string;
   now: number;
-  onOpen: (sessionId: string) => void;
+  /** The whole hit: an archived chat opens in its reader, not by ID alone. */
+  onOpen: (hit: ChatSearchHit) => void;
 }) {
   const hits = result?.hits ?? [];
-  const note = error ?? footer(result, deepRunning, loading);
+  const note = notice ?? error ?? footer(result, deepRunning, loading);
   return (
     <section aria-label="In conversations" aria-busy={loading || deepRunning} className="mb-3 flex flex-col gap-0.5">
       <div className="flex h-7 items-center gap-1.5 px-2">
@@ -66,7 +70,7 @@ export function ChatSearchResults({
               <Tip label={hit.title} side="right"><RowButton
                 size="bare"
                 tone="selection"
-                onClick={() => onOpen(hit.sessionId)}
+                onClick={() => onOpen(hit)}
                 aria-current={active ? "page" : undefined}
                 active={active}
               ><span className="flex w-full min-w-0 flex-col gap-0.5 px-2 py-1.5">

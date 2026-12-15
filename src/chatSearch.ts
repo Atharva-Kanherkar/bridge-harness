@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useRef, useState, useLayoutEffect } from "react";
 import { bridgeApi } from "./api";
 import { friendlyError } from "./errors";
-import type { SearchChatsResult } from "./protocol/generated/protocol";
+import type { ChatSearchHit, SearchChatsResult } from "./protocol/generated/protocol";
 import { useResetOnChange } from "./useResetOnChange";
 
 export const CHAT_SEARCH_MIN_CHARS = 2;
@@ -34,6 +34,30 @@ export function enterAction(result: SearchChatsResult | undefined, deepRunning: 
   return "deep";
 }
 
+/** Everything Back needs to put the sidebar search where it was: the same
+ *  words, the same answer (no new request), the same row and scroll. Held in
+ *  memory only, never written anywhere. */
+export interface ChatSearchSnapshot {
+  query: string;
+  result: SearchChatsResult;
+  selectedId: string;
+  scrollTop: number;
+}
+
+/** A request for the sidebar search field. `/find` asks for the deep stage; a
+ *  restore puts an earlier answer back without asking again. A new `nonce`
+ *  repeats a request for the same words. */
+export interface ChatSearchRequest {
+  query: string;
+  nonce: number;
+  deep?: boolean;
+  restore?: ChatSearchSnapshot;
+}
+
+/** Opens a chosen hit. Returns false when the chat cannot be opened any more,
+ *  so the search stays on screen and says so. */
+export type OpenSearchHit = (hit: ChatSearchHit, back: ChatSearchSnapshot) => boolean;
+
 export interface ChatSearchState {
   result?: SearchChatsResult;
   /** The index request for the current query is in flight. */
@@ -43,23 +67,29 @@ export interface ChatSearchState {
   error?: string;
 }
 
-/** Index results for `query` as it is typed, plus an explicit deep run. */
-export function useChatSearch(query: string): ChatSearchState & { runDeep: () => void } {
-  const [state, setState] = useState<ChatSearchState>(() => ({ loading: query.trim().length >= CHAT_SEARCH_MIN_CHARS, deepRunning: false }));
+/** Index results for `query` as it is typed, plus an explicit deep run.
+ *  `seed` is an answer already in hand for exactly this query (Back from a
+ *  result): it is shown as it is and nothing is requested. */
+export function useChatSearch(query: string, seed?: SearchChatsResult): ChatSearchState & { runDeep: () => void } {
+  const trimmed = query.trim();
+  const seeded = seed && seed.query === trimmed ? seed : undefined;
+  const [state, setState] = useState<ChatSearchState>(() => seeded
+    ? { result: seeded, loading: false, deepRunning: false }
+    : { loading: trimmed.length >= CHAT_SEARCH_MIN_CHARS, deepRunning: false });
   // Every request carries the generation it was made in; only the latest
   // generation may write state.
   const generation = useRef(0);
-  const trimmed = query.trim();
 
   // A new query clears or marks the results before it paints. The generation
   // moves in that commit, so an answer for the old query never lands.
-  useResetOnChange([trimmed], () => {
-    if (trimmed.length < CHAT_SEARCH_MIN_CHARS) setState({ loading: false, deepRunning: false });
+  useResetOnChange([trimmed, seeded], () => {
+    if (seeded) setState({ result: seeded, loading: false, deepRunning: false });
+    else if (trimmed.length < CHAT_SEARCH_MIN_CHARS) setState({ loading: false, deepRunning: false });
     else setState(previous => ({ ...previous, loading: true, deepRunning: false, error: undefined }));
   });
-  useLayoutEffect(() => { generation.current += 1; }, [trimmed]);
+  useLayoutEffect(() => { generation.current += 1; }, [trimmed, seeded]);
   useEffect(() => {
-    if (trimmed.length < CHAT_SEARCH_MIN_CHARS) return;
+    if (seeded || trimmed.length < CHAT_SEARCH_MIN_CHARS) return;
     const current = generation.current;
     const timer = window.setTimeout(() => {
       bridgeApi.searchChats(trimmed)
@@ -69,7 +99,7 @@ export function useChatSearch(query: string): ChatSearchState & { runDeep: () =>
         });
     }, CHAT_SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [trimmed]);
+  }, [trimmed, seeded]);
 
   const runDeep = useCallback(() => {
     if (trimmed.length < CHAT_SEARCH_MIN_CHARS) return;

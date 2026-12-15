@@ -194,6 +194,53 @@ describe("sidebar chat search", () => {
     expect(search).toHaveBeenCalledWith("plugins stall", { deep: true });
   });
 
+  it("routes a clicked archived hit, with the whole hit and a way back, instead of opening it by ID", async () => {
+    const onOpenSession = vi.fn();
+    const onOpenSearchHit = vi.fn(() => true);
+    vi.spyOn(bridgeApi, "searchChats").mockImplementation(async query => indexResult(query));
+    mount({ onOpenSession, onOpenSearchHit });
+    act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Search"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    type("stall");
+    await settle();
+    const section = container.querySelector('section[aria-label="In conversations"]')!;
+    const card = [...section.querySelectorAll("button")].find(button => button.textContent?.includes("Japan relocation"))!;
+    act(() => { card.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(onOpenSession).not.toHaveBeenCalled();
+    expect(onOpenSearchHit).toHaveBeenCalledTimes(1);
+    const [hit, back] = onOpenSearchHit.mock.calls[0] as unknown as [{ sessionId: string; archived: boolean }, { query: string; selectedId: string; result: SearchChatsResult }];
+    expect(hit).toMatchObject({ sessionId: "other", archived: true });
+    expect(back).toMatchObject({ query: "stall", selectedId: "other" });
+    expect(back.result.hits.map(item => item.sessionId)).toEqual(["plugins", "other"]);
+    expect(container.querySelector('input[aria-label="Filter chats and projects"]')).toBeNull();
+  });
+
+  it("keeps the search open and says so when a chosen chat is gone", async () => {
+    vi.spyOn(bridgeApi, "searchChats").mockImplementation(async query => indexResult(query));
+    mount({ onOpenSearchHit: () => false });
+    act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Search"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    type("stall");
+    await settle();
+    const card = [...container.querySelectorAll('section[aria-label="In conversations"] button')].find(button => button.textContent?.includes("Plugins catalog"))!;
+    act(() => { card.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(input()).not.toBeNull();
+    expect(text()).toContain("“Plugins catalog” is no longer available.");
+  });
+
+  it("puts a search back as it was without asking the index or a model again", async () => {
+    const search = vi.spyOn(bridgeApi, "searchChats").mockImplementation(async query => indexResult(query));
+    const restore = { query: "stall", result: indexResult("stall"), selectedId: "other", scrollTop: 0 };
+    mount({ searchRequest: { query: "stall", nonce: 3, restore } });
+    await settle();
+    expect(input().value).toBe("stall");
+    expect(text()).toContain("the marketplace stalls on an unbounded CLI call");
+    expect(search).not.toHaveBeenCalled();
+    // Typing on from the restored words is a new search.
+    type("stalls");
+    await settle();
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(search).toHaveBeenLastCalledWith("stalls");
+  });
+
   it("keeps the row cap while filtering, so a broad query cannot mount every chat", async () => {
     vi.spyOn(bridgeApi, "searchChats").mockImplementation(async query => indexResult(query, { hits: [] }));
     const chats = Array.from({ length: 40 }, (_, index) => session(`c${index}`, `Chat ${index}`));
