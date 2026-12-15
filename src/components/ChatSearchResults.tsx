@@ -19,9 +19,12 @@ import { queryTerms } from "../searchMarks";
 import { HarnessMark } from "./harnessMarks";
 import { MarkedText } from "./MarkedText";
 import { chatListTime } from "./sidebarChats";
-import { SkeletonRows } from "@/components/ui/skeleton";
+import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 
 export const CHAT_SEARCH_LIST_ID = "chat-search-results";
+const META_PART = "flex min-w-0 max-w-full items-center before:inline-block before:w-3 before:shrink-0 before:text-center before:content-['·'_/_'']";
+// The dots are drawn, not read; a listener hears commas instead.
+const SAID_APART = <span className="sr-only">, </span>;
 export const chatSearchOptionId = (index: number) => `chat-search-result-${index}`;
 
 function hitTime(hit: ChatSearchHit, now: number): string | null {
@@ -111,12 +114,18 @@ export function ChatSearchResults({
                   {current && <span className="size-1.5 shrink-0 rounded-full bg-foreground" role="img" aria-label="Open now" />}
                   {time && <span className="shrink-0 text-caption tabular-nums text-faint">{time}</span>}
                 </span>
-                <span className="flex min-w-0 items-center gap-1 text-caption leading-3.5 text-muted-foreground">
-                  {hit.workspaceTitle && <><span className="min-w-0 max-w-[45%] shrink truncate">{hit.workspaceTitle}</span><span aria-hidden="true">·</span></>}
-                  <span className="min-w-0 truncate">{hit.why}</span>
-                  {hit.archived
-                    ? <span className="flex shrink-0 items-center gap-1"><span aria-hidden="true">·</span><Archive size={11} strokeWidth={1.7} aria-hidden="true" />Archived</span>
-                    : hit.ended && <span className="shrink-0"><span aria-hidden="true">· </span>Ended</span>}
+                {/* Wraps rather than truncates: the project and the state are
+                    what tell two same-titled chats apart. Each part brings
+                    its own dot, and the dot of a part that starts a line
+                    falls in the clipped margin, so no line opens with one. */}
+                <span className="block overflow-hidden text-caption leading-4 text-muted-foreground">
+                  <span className="-ml-3 flex flex-wrap items-center">
+                    {hit.workspaceTitle && <span className={META_PART}><span className="truncate">{hit.workspaceTitle}</span></span>}
+                    <span className={META_PART}>{hit.workspaceTitle && SAID_APART}{hit.why}</span>
+                    {hit.archived
+                      ? <span className={META_PART}>{SAID_APART}<Archive size={11} strokeWidth={1.7} aria-hidden="true" className="mr-1" />Archived</span>
+                      : hit.ended && <span className={META_PART}>{SAID_APART}Ended</span>}
+                  </span>
                 </span>
                 {hit.snippet && <span className="line-clamp-2 text-caption leading-3.5 text-muted-foreground"><MarkedText text={hit.snippet} terms={terms} /></span>}
               </span></RowButton></Tip>
@@ -128,12 +137,13 @@ export function ChatSearchResults({
         <span className="flex items-center gap-1"><Kbd look="app"><ArrowUp /></Kbd><Kbd look="app"><ArrowDown /></Kbd><span className="pl-0.5">Select</span></span>
         <span className="flex items-center gap-1"><Kbd look="app"><CornerDownLeft /></Kbd><span className="pl-0.5">Open</span></span>
       </div>}
-      {/* One status line for the wait, faded in after a beat so a fast
-          answer never flashes it; the bars under it are decoration. */}
-      {loading && hits.length === 0 && <div role="status" className="flex animate-skeleton-in flex-col gap-1 px-2 py-1">
-        <p className="text-ui leading-5 text-foreground">Searching for “{query}”…</p>
-        <SkeletonRows rows={3} framed={false} density="menu" className="-mx-2" />
-      </div>}
+      {/* One status for the wait, faded in after a beat so a fast answer
+          never flashes it. The region names it once; the line and bars
+          under it are what a sighted reader sees. */}
+      {loading && hits.length === 0 && <SkeletonRegion label={`Searching for “${query}”…`} className="flex flex-col gap-1 px-2 py-1">
+        <p aria-hidden="true" className="text-ui leading-5 text-foreground">Searching for “{query}”…</p>
+        <SkeletonRows rows={3} framed={false} density="menu" />
+      </SkeletonRegion>}
       {deepRunning && <SkeletonRows label="Searching conversations" rows={hits.length ? 1 : 3} framed={false} density="menu" />}
       {empty && <div role="status" className="flex flex-col gap-1 px-2 py-1">
         <p className="text-ui leading-5 text-foreground">No matches for “{query}”.</p>

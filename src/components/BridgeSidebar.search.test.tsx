@@ -288,8 +288,8 @@ describe("sidebar chat search", () => {
     type("rollback");
     await settle();
     expect(options().map(option => option.textContent)).toEqual([
-      expect.stringContaining("Atlas·3 messages match"),
-      expect.stringContaining("Beacon·2 messages match"),
+      expect.stringContaining("Atlas, 3 messages match"),
+      expect.stringContaining("Beacon, 2 messages match"),
     ]);
     expect([...container.querySelectorAll('[role="listbox"] mark')].map(mark => mark.textContent)).toEqual(["rollback", "Rollback"]);
     expect(text()).toContain("2 shown");
