@@ -70,7 +70,7 @@ export interface ChatSearchState {
 /** Index results for `query` as it is typed, plus an explicit deep run.
  *  `seed` is an answer already in hand for exactly this query (Back from a
  *  result): it is shown as it is and nothing is requested. */
-export function useChatSearch(query: string, seed?: SearchChatsResult): ChatSearchState & { runDeep: () => void } {
+export function useChatSearch(query: string, seed?: SearchChatsResult): ChatSearchState & { runDeep: () => void; retry: () => void } {
   const trimmed = query.trim();
   const seeded = seed && seed.query === trimmed ? seed : undefined;
   const [state, setState] = useState<ChatSearchState>(() => seeded
@@ -79,6 +79,8 @@ export function useChatSearch(query: string, seed?: SearchChatsResult): ChatSear
   // Every request carries the generation it was made in; only the latest
   // generation may write state.
   const generation = useRef(0);
+  // Retry asks the index again for the same words.
+  const [attempt, setAttempt] = useState(0);
 
   // A new query retires the old answer before it paints: its rows, its error
   // and anything that could act on them. The generation moves in that commit,
@@ -87,7 +89,7 @@ export function useChatSearch(query: string, seed?: SearchChatsResult): ChatSear
     if (seeded) setState({ result: seeded, loading: false, deepRunning: false });
     else setState({ loading: trimmed.length >= CHAT_SEARCH_MIN_CHARS, deepRunning: false });
   });
-  useLayoutEffect(() => { generation.current += 1; }, [trimmed, seeded]);
+  useLayoutEffect(() => { generation.current += 1; }, [trimmed, seeded, attempt]);
   useEffect(() => {
     if (seeded || trimmed.length < CHAT_SEARCH_MIN_CHARS) return;
     const current = generation.current;
@@ -99,7 +101,13 @@ export function useChatSearch(query: string, seed?: SearchChatsResult): ChatSear
         });
     }, CHAT_SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [trimmed, seeded]);
+  }, [trimmed, seeded, attempt]);
+
+  const retry = useCallback(() => {
+    if (trimmed.length < CHAT_SEARCH_MIN_CHARS) return;
+    setState({ loading: true, deepRunning: false });
+    setAttempt(value => value + 1);
+  }, [trimmed]);
 
   const runDeep = useCallback(() => {
     if (trimmed.length < CHAT_SEARCH_MIN_CHARS) return;
@@ -114,5 +122,5 @@ export function useChatSearch(query: string, seed?: SearchChatsResult): ChatSear
       });
   }, [trimmed]);
 
-  return { ...state, runDeep };
+  return { ...state, runDeep, retry };
 }

@@ -1525,9 +1525,11 @@ export function BridgeSidebar({
               notice={unavailable}
               activeSessionId={activeSessionId}
               selectedIndex={selectedIndex}
+              titleMatches={visible.length > 0}
               now={now}
               onOpen={openHit}
               onSearchDeeper={searchDeeper}
+              onRetry={chatSearch.retry}
             />
           )}
           {/* Nothing pinned yet: while a chat is dragged, a place to pin it
@@ -1615,7 +1617,9 @@ export function BridgeSidebar({
               </div>
             );
           })}
-          {!visible.length && !(searching && chatSearch.result?.hits.length) && (
+          {/* From two characters the content search runs too, and its
+              section owns the one empty state for both. */}
+          {!visible.length && !(searchOpen && needle.length >= CHAT_SEARCH_MIN_CHARS) && (
             <p className="px-2 py-1 text-caption leading-relaxed text-muted-foreground/70">
               {chats.length ? "No chat matches this filter." : "No chats yet. New Chat opens in the repo you were last in."}
             </p>

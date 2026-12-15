@@ -29,11 +29,11 @@ function hitTime(hit: ChatSearchHit, now: number): string | null {
   return chatListTime(Number.isFinite(at) ? at : null, now);
 }
 
-/** What the server said about this answer, in its own words. */
-function footer(result: SearchChatsResult | undefined, deepRunning: boolean, loading: boolean): string | null {
-  if (deepRunning || loading || !result) return null;
+/** What the server said about this answer, in its own words: why the deep
+ *  stage is off, or why its answer fell back to the index. */
+function serverDetail(result: SearchChatsResult | undefined): string | null {
+  if (!result) return null;
   if (result.stage === "index_fallback") return result.detail ?? "Showing the index's matches.";
-  if (!result.hits.length && result.stage === "index" && result.deepAvailable) return "No direct matches.";
   return result.detail ?? null;
 }
 
@@ -46,9 +46,11 @@ export function ChatSearchResults({
   notice,
   activeSessionId,
   selectedIndex,
+  titleMatches,
   now,
   onOpen,
   onSearchDeeper,
+  onRetry,
 }: {
   /** The words the section is answering, trimmed. */
   query: string;
@@ -62,14 +64,22 @@ export function ChatSearchResults({
   activeSessionId?: string;
   /** The card the field's arrows have chosen; -1 for none. */
   selectedIndex: number;
+  /** The title filter below found chats, so an empty answer here is not an
+   *  empty search and needs no message of its own. */
+  titleMatches: boolean;
   now: number;
   /** The whole hit: an archived chat opens in its reader, not by ID alone. */
   onOpen: (hit: ChatSearchHit) => void;
   onSearchDeeper: () => void;
+  /** Ask the index again after it failed. */
+  onRetry: () => void;
 }) {
   const hits = result?.hits ?? [];
   const terms = result?.terms.length ? result.terms : queryTerms(query);
-  const note = notice ?? error ?? footer(result, deepRunning, loading);
+  const settled = !loading && !deepRunning;
+  const detail = settled ? serverDetail(result) : null;
+  // The sidebar's one empty state: both searches settled and found nothing.
+  const empty = settled && !error && !!result && hits.length === 0 && !titleMatches;
   const deeper = !loading && canSearchDeeper(result);
   return (
     <section aria-label="In conversations" aria-busy={loading || deepRunning} className="mb-3 flex flex-col gap-0.5">
@@ -125,7 +135,17 @@ export function ChatSearchResults({
         <SkeletonRows rows={3} framed={false} density="menu" className="-mx-2" />
       </div>}
       {deepRunning && <SkeletonRows label="Searching conversations" rows={hits.length ? 1 : 3} framed={false} density="menu" />}
-      {note && <p role="status" className="px-2 py-1 text-caption leading-relaxed text-muted-foreground/70">{note}</p>}
+      {empty && <div role="status" className="flex flex-col gap-1 px-2 py-1">
+        <p className="text-ui leading-5 text-foreground">No matches for “{query}”.</p>
+        <p className="text-caption leading-relaxed text-muted-foreground">Try a shorter phrase or check the spelling.</p>
+        {detail && <p className="text-caption leading-relaxed text-muted-foreground">{detail}</p>}
+      </div>}
+      {error && <div role="status" className="flex flex-wrap items-center gap-x-2 px-2 py-1">
+        <p className="text-caption leading-relaxed text-muted-foreground">{error}</p>
+        {!result && <Button variant="quiet" size="xs" onClick={onRetry}>Retry</Button>}
+      </div>}
+      {!empty && !error && detail && <p role="status" className="px-2 py-1 text-caption leading-relaxed text-muted-foreground/70">{detail}</p>}
+      {notice && <p role="status" className="px-2 py-1 text-caption leading-relaxed text-muted-foreground">{notice}</p>}
       {deeper && <div className="mx-2 mt-2 flex flex-col gap-2 border-t border-border pt-3">
         <Button variant="outline" size="sm" className="w-full" onClick={onSearchDeeper} disabled={deepRunning} loading={deepRunning}>
           <ScanSearch strokeWidth={1.6} aria-hidden="true" />Search deeper

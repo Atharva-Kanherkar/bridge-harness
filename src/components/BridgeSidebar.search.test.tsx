@@ -399,6 +399,7 @@ describe("sidebar chat search", () => {
     expect(text(), "the index's cards stay").toContain("Plugins catalog");
     click(deeper()!);
     expect(search).toHaveBeenCalledTimes(3);
+    await settle(0);
   });
 
   it("puts the chosen card back on Back, and never replays a deep request", async () => {
@@ -458,6 +459,99 @@ describe("sidebar chat search", () => {
     await settle();
     expect(search).toHaveBeenCalledTimes(1);
     expect(search).toHaveBeenLastCalledWith("stalls");
+  });
+
+  // Issue #1547 §4: one way forward when nothing matches.
+  const statuses = () => [...container.querySelectorAll('[role="status"]')].map(node => node.textContent ?? "");
+
+  it("says once that nothing matched, with a way to refine and an explicit deeper search", async () => {
+    vi.spyOn(bridgeApi, "searchChats").mockImplementation(async query => indexResult(query, { hits: [] }));
+    mount();
+    openField();
+    type("hotfix");
+    await settle();
+    expect(statuses()).toEqual(["No matches for “hotfix”.Try a shorter phrase or check the spelling."]);
+    expect(text()).not.toContain("No chat matches this filter.");
+    expect(deeper()).toBeTruthy();
+    expect(text()).toContain("May use a model to find related chats.");
+    expect(container.querySelector('[aria-label="New folder"]'), "the Projects header keeps its actions").not.toBeNull();
+  });
+
+  it("waits for the content search to settle before saying anything is empty", async () => {
+    let release: () => void = () => {};
+    vi.spyOn(bridgeApi, "searchChats").mockImplementation(query => new Promise(resolve => { release = () => resolve(indexResult(query, { hits: [] })); }));
+    mount();
+    openField();
+    type("hotfix");
+    await settle();
+    expect(text()).not.toContain("No matches");
+    expect(text()).not.toContain("No chat matches this filter.");
+    await act(async () => { release(); await Promise.resolve(); });
+    expect(text()).toContain("No matches for “hotfix”.");
+  });
+
+  it("keeps the title filter's own message under two characters", async () => {
+    const search = vi.spyOn(bridgeApi, "searchChats").mockImplementation(async query => indexResult(query, { hits: [] }));
+    mount();
+    openField();
+    type("q");
+    await settle();
+    expect(search).not.toHaveBeenCalled();
+    expect(text()).toContain("No chat matches this filter.");
+    expect(container.querySelector('section[aria-label="In conversations"]')).toBeNull();
+  });
+
+  it("shows real title matches and no empty message when only the content search is empty", async () => {
+    vi.spyOn(bridgeApi, "searchChats").mockImplementation(async query => indexResult(query, { hits: [] }));
+    mount();
+    openField();
+    type("plugins");
+    await settle();
+    expect(text()).toContain("Plugins catalog");
+    expect(text()).not.toContain("No matches");
+    expect(text()).not.toContain("No chat matches this filter.");
+  });
+
+  it("says a failed search failed and retries it on request", async () => {
+    const search = vi.spyOn(bridgeApi, "searchChats")
+      .mockRejectedValueOnce(new Error("The index is rebuilding."))
+      .mockImplementation(async query => indexResult(query));
+    mount();
+    openField();
+    type("stall");
+    await settle();
+    expect(text()).toContain("The index is rebuilding.");
+    expect(text()).not.toContain("No matches");
+    const retry = [...container.querySelectorAll("button")].find(button => button.textContent === "Retry")!;
+    click(retry);
+    await settle();
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(text()).toContain("Plugins catalog");
+    expect(text()).not.toContain("The index is rebuilding.");
+  });
+
+  it("keeps the server's reason when the deep stage is off and nothing matched", async () => {
+    vi.spyOn(bridgeApi, "searchChats").mockImplementation(async query => indexResult(query, { hits: [], deepAvailable: false, detail: "Deeper search is off" }));
+    mount();
+    openField();
+    type("hotfix");
+    await settle();
+    expect(statuses()).toEqual(["No matches for “hotfix”.Try a shorter phrase or check the spelling.Deeper search is off"]);
+    expect(deeper()).toBeUndefined();
+  });
+
+  it("shows why a deep search fell back to the index", async () => {
+    vi.spyOn(bridgeApi, "searchChats").mockImplementation(async (query, options) => options?.deep
+      ? indexResult(query, { stage: "index_fallback", detail: "Deeper search ran out of budget; these are the index's matches." })
+      : indexResult(query));
+    mount();
+    openField();
+    type("stall");
+    await settle();
+    click(deeper()!);
+    await settle(0);
+    expect(text()).toContain("Deeper search ran out of budget; these are the index's matches.");
+    expect(deeper()).toBeUndefined();
   });
 
   it("keeps the row cap while filtering, so a broad query cannot mount every chat", async () => {
