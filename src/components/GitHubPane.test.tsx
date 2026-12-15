@@ -8,6 +8,7 @@ import { forgetSurfaces, rememberSurface, surfaceSnapshot } from "../githubSurfa
 import { GitHubPane } from "./GitHubPane";
 import type { GithubPullRequestResult, GithubStatusResult, PullRequestSummary } from "../protocol/generated/protocol";
 import type { GithubLinkView } from "../githubLinks";
+import { LookProvider } from "./ui/look";
 
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
@@ -61,7 +62,7 @@ async function mount(props: Partial<Parameters<typeof GitHubPane>[0]> = {}) {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   await act(async () => {
-    root?.render(<GitHubPane workspaceId="w" workspaceBranch="main" onJumpToFile={() => undefined} {...props} />);
+    root?.render(<LookProvider look={props.layout === "page" ? "app" : "chat"}><GitHubPane workspaceId="w" workspaceBranch="main" onJumpToFile={() => undefined} {...props} /></LookProvider>);
     await flush();
   });
 }
@@ -1587,7 +1588,7 @@ describe("GitHubPane deep links", () => {
     expect(selectedDetailTab()).toContain("changes");
     expect(host!.querySelector('section[aria-label="Changed files"]')).not.toBeNull();
 
-    await act(async () => { root?.render(<GitHubPane workspaceId="w" workspaceBranch="main" onJumpToFile={() => undefined} intent={{ view: { kind: "pull", number: 1, tab: "checks" }, nonce: 2 }} />); await flush(); });
+    await act(async () => { root?.render(<LookProvider look="chat"><GitHubPane workspaceId="w" workspaceBranch="main" onJumpToFile={() => undefined} intent={{ view: { kind: "pull", number: 1, tab: "checks" }, nonce: 2 }} /></LookProvider>); await flush(); });
     expect(selectedDetailTab()).toContain("checks");
   });
 
@@ -1605,7 +1606,7 @@ describe("GitHubPane deep links", () => {
     expect(host!.textContent).toContain("Main conversation comment");
 
     const render = async (view: GithubLinkView, nonce: number) => {
-      await act(async () => { root?.render(<GitHubPane workspaceId="w" workspaceBranch="main" onJumpToFile={() => undefined} intent={{ view, nonce }} />); await flush(); });
+      await act(async () => { root?.render(<LookProvider look="chat"><GitHubPane workspaceId="w" workspaceBranch="main" onJumpToFile={() => undefined} intent={{ view, nonce }} /></LookProvider>); await flush(); });
     };
 
     await render({ kind: "issues" }, 2);
@@ -1631,7 +1632,7 @@ describe("GitHubPane deep links", () => {
     const opened = detailRead.mock.calls.length;
 
     const render = async (nonce: number) => {
-      await act(async () => { root?.render(<GitHubPane workspaceId="w" workspaceBranch="main" onJumpToFile={() => undefined} intent={{ view: { kind: "pull", number: 1, tab: "conversation" }, nonce }} />); await flush(); });
+      await act(async () => { root?.render(<LookProvider look="chat"><GitHubPane workspaceId="w" workspaceBranch="main" onJumpToFile={() => undefined} intent={{ view: { kind: "pull", number: 1, tab: "conversation" }, nonce }} /></LookProvider>); await flush(); });
     };
 
     await render(1);

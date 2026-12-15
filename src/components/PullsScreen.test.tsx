@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
 import { PULLS_REPO_KEY, PullsScreen, pullsRepos } from "./PullsScreen";
 import type { Project, Workspace } from "../types";
+import { openMenuItem } from "../testing/controls";
 
 const workspace = (id: string, overrides: Partial<Workspace> = {}): Workspace => ({
   id, title: id, path: `/repos/${id}`, status: "ready", additions: 0, deletions: 0, dirtyFiles: 0, createdAt: "2026-09-01T00:00:00Z", branch: "main", ...overrides,
@@ -89,8 +90,9 @@ describe("PullsScreen", () => {
     const save = vi.spyOn(bridgeApi, "saveAttributionSettings").mockResolvedValue({ hideAiAttribution: false });
     await act(async () => root.render(<PullsScreen workspaces={[workspace("alpha")]} projects={[]} onJumpToFile={() => {}} onAddProject={() => {}} />));
     await act(flush);
-    const toggle = host.querySelector('button[role="switch"][aria-label="Hide AI attribution"]') as HTMLButtonElement | null;
-    expect(toggle).not.toBeNull();
+    const toggle = await openMenuItem(host, "More for Pulls", "Hide AI attribution");
+    expect(toggle).toBeDefined();
+    expect(toggle!.getAttribute("role")).toBe("menuitemcheckbox");
     expect(toggle!.getAttribute("aria-checked")).toBe("true");
     await act(async () => toggle!.click());
     await act(flush);
@@ -102,11 +104,11 @@ describe("PullsScreen", () => {
     vi.spyOn(bridgeApi, "saveAttributionSettings").mockRejectedValue(new Error("method_not_found"));
     await act(async () => root.render(<PullsScreen workspaces={[workspace("alpha")]} projects={[]} onJumpToFile={() => {}} onAddProject={() => {}} />));
     await act(flush);
-    const toggle = host.querySelector('button[role="switch"][aria-label="Hide AI attribution"]') as HTMLButtonElement | null;
-    expect(toggle!.getAttribute("aria-checked")).toBe("false");
-    await act(async () => toggle!.click());
+    const toggle = () => openMenuItem(host, "More for Pulls", "Hide AI attribution");
+    expect((await toggle())!.getAttribute("aria-checked")).toBe("false");
+    await act(async () => (await toggle())!.click());
     await act(flush);
-    expect(toggle!.getAttribute("aria-checked")).toBe("false");
+    expect((await toggle())!.getAttribute("aria-checked")).toBe("false");
     expect(host.querySelector('[role="alert"]')).not.toBeNull();
   });
 });

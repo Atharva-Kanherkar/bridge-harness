@@ -166,7 +166,7 @@ function ActivityChart({ buckets, metric }: { buckets: ActivityBucket[]; metric:
     : undefined;
 
   return <div>
-    <div className="mb-2 flex min-h-4 items-center justify-between text-caption text-muted-foreground">
+    <div className="mb-2 flex min-h-4 items-center justify-between text-meta text-muted-foreground">
       <span className="tabular-nums">{activeSummary ?? (metric === "reviews" ? "Daily reviews" : "Daily findings by severity")}</span>
       <span className="tabular-nums">Peak {max}</span>
     </div>
@@ -235,7 +235,7 @@ function ActivityChart({ buckets, metric }: { buckets: ActivityBucket[]; metric:
     <div className="mt-1.5 flex items-center justify-between text-micro tabular-nums text-muted-foreground">
       {axisLabels.map((label, idx) => <span key={`${label}-${idx}`}>{label}</span>)}
     </div>
-    <div className="mt-3 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-caption text-muted-foreground">
+    <div className="mt-3 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-meta text-muted-foreground">
       {(metric === "reviews" ? REVIEW_SERIES : FINDING_SERIES).map(series => (
         <span key={series.key} className="inline-flex items-center gap-1.5">
           <span className={cn("size-1.5 rounded-full", series.dot)} aria-hidden="true" />
@@ -257,8 +257,8 @@ function DecisionBreakdown({ stats }: { stats: ReviewOverviewStats }) {
 
   return <div className="flex flex-col gap-3">
     <div className="flex items-baseline justify-between">
-      <h2 className="text-ui font-medium text-foreground">Triage outcomes</h2>
-      <span className="text-caption tabular-nums text-muted-foreground">{stats.findings.total} total</span>
+      <h2 className="text-body font-semibold text-foreground">Triage outcomes</h2>
+      <span className="text-meta tabular-nums text-muted-foreground">{stats.findings.total} total</span>
     </div>
     <ul className="grid gap-2.5">
       {rows.map(row => {
@@ -266,7 +266,7 @@ function DecisionBreakdown({ stats }: { stats: ReviewOverviewStats }) {
         return <li key={row.label} className="grid gap-1">
           <div className="flex items-baseline justify-between text-meta">
             <span className="text-foreground">{row.label}</span>
-            <span className="tabular-nums text-muted-foreground">{row.count} <span className="text-caption">({pct}%)</span></span>
+            <span className="tabular-nums text-muted-foreground">{row.count} <span className="text-meta">({pct}%)</span></span>
           </div>
           <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
             <div className={cn("h-full rounded-full", row.bar)} style={{ width: `${pct}%` }} />
@@ -295,11 +295,11 @@ export function ReviewInsights({ jobs, stats, period, now, selectedRepository, o
 
   return <section
     aria-label="Review activity"
-    className="u-surface grid grid-cols-1 divide-y divide-border overflow-hidden rounded-card lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] lg:divide-x lg:divide-y-0"
+    className="grid grid-cols-1 gap-x-12 gap-y-10 @min-[760px]/main:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]"
   >
-    <div className="min-w-0 px-5 py-4">
+    <div className="min-w-0">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-ui font-medium text-foreground">Activity</h2>
+        <h2 className="text-body font-semibold text-foreground">Activity</h2>
         <Segmented<ChartMetric>
           label="Activity metric"
           value={metric}
@@ -310,12 +310,12 @@ export function ReviewInsights({ jobs, stats, period, now, selectedRepository, o
       <ActivityChart buckets={buckets} metric={metric} />
     </div>
 
-    <div className="min-w-0 px-5 py-4">
+    <div className="min-w-0">
       {showRepos ? (
         <div className="flex flex-col gap-3">
           <div className="flex items-baseline justify-between">
-            <h2 className="text-ui font-medium text-foreground">Top repositories</h2>
-            <span className="text-caption text-muted-foreground">Click to filter</span>
+            <h2 className="text-body font-semibold text-foreground">Top repositories</h2>
+            <span className="text-meta text-muted-foreground">Click to filter</span>
           </div>
           <ul className="-mx-2 grid gap-1">
             {repos.map(row => {
@@ -330,7 +330,7 @@ export function ReviewInsights({ jobs, stats, period, now, selectedRepository, o
                   <span className="grid w-full gap-1 px-2 py-1.5">
                     <span className="flex items-baseline justify-between gap-2">
                       <span className="min-w-0 truncate font-mono text-meta text-foreground">{row.repo}</span>
-                      <span className="shrink-0 text-caption tabular-nums text-muted-foreground">
+                      <span className="shrink-0 text-meta tabular-nums text-muted-foreground">
                         {row.reviews} {row.reviews === 1 ? "review" : "reviews"} · {row.findings} {row.findings === 1 ? "finding" : "findings"}
                       </span>
                     </span>
