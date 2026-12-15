@@ -850,7 +850,7 @@ impl NotesService {
                 let current = live.body();
                 if let Gate::Since(since) = revision::gate(db, &edit.id, actor, if_rev.as_deref(), current_seq)? {
                     let quoted: Vec<&str> = edit.edits.iter().map(|edit| edit.old_str.as_str()).collect();
-                    revision::check_edits(db, &edit.id, since, &current, &quoted)?;
+                    revision::check_edits(db, &edit.id, actor, since, &current, &quoted)?;
                 }
                 let next = apply_edits(&current, &edit.edits)?;
                 check_children_kept(&current, &next, allow)?;
@@ -946,7 +946,7 @@ impl NotesService {
             if props.deleted_at.is_some() { return Err(invalid("note not found")); }
             if checked {
                 if let Gate::Since(since) = revision::gate(db, &update.id, actor, if_rev.as_deref(), current_seq)? {
-                    revision::check_fields(db, &update.id, since, live, &fields)?;
+                    revision::check_fields(db, &update.id, actor, since, live, &fields)?;
                 }
             }
             // Validation and property changes share the database write lock, so
@@ -1158,7 +1158,7 @@ impl NotesService {
                 return Err(invalid("note not found"));
             }
             if let Gate::Since(since) = revision::gate(db, id, actor, if_rev, current_seq)? {
-                revision::check_fields(db, id, since, live, &fields)?;
+                revision::check_fields(db, id, actor, since, live, &fields)?;
             }
             if props.kind.as_deref() == Some("database") {
                 return Err(invalid("a database has properties, not values"));

@@ -29,6 +29,10 @@ impl HttpTransport {
         let body: Value = response.json().unwrap_or_else(|_| json!({}));
         if (200..300).contains(&status) {
             Ok(body)
+        } else if status == 409 && body.is_object() {
+            // A revision conflict: the agent needs its structure (currentRev,
+            // what changed) to merge, not only its message.
+            Err((status, serde_json::to_string_pretty(&body).unwrap_or_default()))
         } else {
             Err((status, body["error"].as_str().unwrap_or("the notes request failed").to_owned()))
         }
@@ -250,13 +254,14 @@ pub fn all_definitions() -> Vec<Value> {
         definition(
             "notes_edit",
             "Edit a note",
-            "Change part of an existing Bridge Notes page by exact replacement; find it with notes_search when the person names it. Read the page first and copy each oldStr exactly; each must match the page exactly once, or nothing changes. Prefer this or notes_append to rewriting a page. Removing a <page> or <database> tag is refused unless the person confirmed it and you pass allowDeletingChildren.",
+            "Change part of an existing Bridge Notes page by exact replacement; find it with notes_search when the person names it. Read the page first and copy each oldStr exactly; each must match the page exactly once, or nothing changes. Prefer this or notes_append to rewriting a page. Removing a <page> or <database> tag is refused unless the person confirmed it and you pass allowDeletingChildren. On a shared page pass the rev you read as ifRev; when the answer is stale, read the page again, keep the other person's wording, and retry on the new rev. Never drop ifRev or rewrite their text to get past stale.",
             json!({"type": "object", "properties": {
                 "id": {"type": "string"},
                 "edits": {"type": "array", "minItems": 1, "items": {"type": "object", "properties": {
                     "oldStr": {"type": "string"}, "newStr": {"type": "string"}
                 }, "required": ["oldStr", "newStr"], "additionalProperties": false}},
-                "allowDeletingChildren": {"type": "boolean"}
+                "allowDeletingChildren": {"type": "boolean"},
+                "ifRev": {"type": "string", "description": "The rev notes_read gave. Required on a shared page (isShared): a change someone made since to what you change comes back as stale with the current text, and nothing is written."}
             }, "required": ["id", "edits"], "additionalProperties": false}),
             false,
         ),
@@ -295,7 +300,8 @@ pub fn all_definitions() -> Vec<Value> {
                     "x": {"type": "number"}, "y": {"type": "number"}, "width": {"type": "number"}, "height": {"type": "number"},
                     "color": {"type": "string"}, "fill": {"type": "string"}, "dashed": {"type": "boolean"}
                 }, "required": ["id"], "additionalProperties": false}},
-                "remove": {"type": "array", "items": {"type": "string"}}
+                "remove": {"type": "array", "items": {"type": "string"}},
+                "ifRev": {"type": "string", "description": "The rev notes_read gave. Required on a shared page (isShared): a change someone made since to what you change comes back as stale with the current text, and nothing is written."}
             }, "required": ["id"], "additionalProperties": false}),
             false,
         ),
@@ -344,14 +350,15 @@ pub fn all_definitions() -> Vec<Value> {
         definition(
             "notes_set",
             "Set note properties",
-            "Set a page's title, kind, tags or state, for example mark a task done, or a database row's properties by name. Does not change the page's text.",
+            "Set a page's title, kind, tags or state, for example mark a task done, or a database row's properties by name. Does not change the page's text. On a shared page pass the rev you read as ifRev.",
             json!({"type": "object", "properties": {
                 "id": {"type": "string"},
                 "title": {"type": "string"},
                 "kind": {"type": "string", "enum": ["note", "idea", "task", "question"]},
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "state": {"type": "string", "enum": ["inbox", "open", "doing", "done", "archived"]},
-                "properties": {"type": "object", "description": "A row's values by property name; null clears one. Option names and page titles as in notes_create."}
+                "properties": {"type": "object", "description": "A row's values by property name; null clears one. Option names and page titles as in notes_create."},
+                "ifRev": {"type": "string", "description": "The rev notes_read gave. Required on a shared page (isShared): a change someone made since to what you change comes back as stale with the current text, and nothing is written."}
             }, "required": ["id"], "additionalProperties": false}),
             false,
         ),
@@ -535,5 +542,38 @@ mod tests {
                 assert_eq!(definition["inputSchema"]["additionalProperties"], false, "{name}");
             }
         }
+    }
+
+    #[test]
+    fn a_stale_answer_reaches_the_model_whole() {
+        let server = std::sync::Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let port = server.server_addr().to_ip().unwrap().port();
+        let serving = server.clone();
+        let thread = std::thread::spawn(move || {
+            for (status, body) in [(409, json!({"error": "stale", "currentRev": "9:abcdef01", "changedBlocks": [{"heading": "Risks", "currentText": "x", "lastActor": "person"}], "message": "m"})), (400, json!({"error": "plain refusal"}))] {
+                let request = serving.recv().unwrap();
+                request.respond(tiny_http::Response::from_string(body.to_string()).with_status_code(status)).unwrap();
+            }
+        });
+        let link = NotesLink::over_http(format!("http://127.0.0.1:{port}"), "t".into()).unwrap();
+        let stale = link.call("notes_edit", &json!({}));
+        assert_eq!(stale["isError"], true);
+        let text = stale["content"][0]["text"].as_str().unwrap();
+        let parsed: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(parsed["currentRev"], "9:abcdef01");
+        assert_eq!(parsed["changedBlocks"][0]["heading"], "Risks");
+        let plain = link.call("notes_edit", &json!({}));
+        assert_eq!(plain["content"][0]["text"], "plain refusal");
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn edits_on_shared_pages_declare_if_rev() {
+        for tool in ["notes_edit", "notes_set", "notes_draw"] {
+            let definition = find(tool);
+            assert!(definition["inputSchema"]["properties"]["ifRev"].is_object(), "{tool}");
+            assert!(!definition["inputSchema"]["required"].as_array().unwrap().contains(&json!("ifRev")), "{tool}: optional, a private page has no need");
+        }
+        assert!(find("notes_edit")["description"].as_str().unwrap().contains("Never drop ifRev"));
     }
 }

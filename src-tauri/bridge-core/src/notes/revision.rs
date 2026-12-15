@@ -159,17 +159,16 @@ pub fn is_agent(actor: &str) -> bool {
     actor.starts_with("agent:")
 }
 
-/// The newest actor to change the page after `base_seq`, as it may be shown
-/// to an agent: an agent's local chat id is left out.
-fn last_actor(db: &Connection, page_id: &str, base_seq: i64) -> Result<String, BridgeError> {
-    let actor: Option<String> = db
-        .query_row(
-            "SELECT actor FROM page_updates WHERE page_id=?1 AND seq>?2 AND scope='shared' ORDER BY seq DESC LIMIT 1",
-            params![page_id, base_seq],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(actor.map_or_else(|| "someone".to_owned(), |actor| public_actor(&actor)))
+/// Who changed the page after `base_seq`, as it may be shown to an agent: the
+/// newest writer other than `asking` (an agent's own later writes are not
+/// the change it collided with), else the newest. An agent's local chat id is
+/// left out.
+fn last_actor(db: &Connection, page_id: &str, base_seq: i64, asking: &str) -> Result<String, BridgeError> {
+    let mut statement = db.prepare("SELECT actor FROM page_updates WHERE page_id=?1 AND seq>?2 AND scope='shared' ORDER BY seq DESC LIMIT 200")?;
+    let actors: Vec<String> = statement.query_map(params![page_id, base_seq], |row| row.get::<_, String>(0))?.collect::<Result<_, _>>()?;
+    let asking = public_actor(asking);
+    let chosen = actors.iter().map(|actor| public_actor(actor)).find(|actor| *actor != asking).or_else(|| actors.first().map(|actor| public_actor(actor)));
+    Ok(chosen.unwrap_or_else(|| "someone".to_owned()))
 }
 
 /// `agent:claude:<session>` as `agent:claude`; anything else as it is.
@@ -315,7 +314,7 @@ fn changed_blocks(base: &str, current: &str) -> Vec<bool> {
 /// Refuse a set of `oldStr` edits when any of them lands on a block someone
 /// changed since `base_seq`, or quotes text that is gone since then. Edits
 /// whose `oldStr` is not in either text are left to the edit itself.
-pub fn check_edits(db: &Connection, page_id: &str, base_seq: i64, current: &str, old_strs: &[&str]) -> Result<(), BridgeError> {
+pub fn check_edits(db: &Connection, page_id: &str, actor: &str, base_seq: i64, current: &str, old_strs: &[&str]) -> Result<(), BridgeError> {
     let (base_doc, _) = doc::load_page(db, page_id, Some(base_seq))?;
     let base = base_doc.body();
     let current_blocks = blocks(current);
@@ -347,7 +346,7 @@ pub fn check_edits(db: &Connection, page_id: &str, base_seq: i64, current: &str,
     if hits.is_empty() && gone.is_empty() {
         return Ok(());
     }
-    let actor = last_actor(db, page_id, base_seq)?;
+    let actor = last_actor(db, page_id, base_seq, actor)?;
     let mut reported: Vec<ChangedBlock> = hits
         .iter()
         .map(|index| ChangedBlock { heading: current_blocks[*index].heading.clone(), current_text: block_text(current, &current_blocks[*index]), last_actor: actor.clone() })
@@ -391,7 +390,7 @@ pub fn field_values(live: &doc::PageDoc, fields: &[String]) -> BTreeMap<String, 
 }
 
 /// Refuse a `notes_set` when a field it names changed since `base_seq`.
-pub fn check_fields(db: &Connection, page_id: &str, base_seq: i64, current: &doc::PageDoc, fields: &[String]) -> Result<(), BridgeError> {
+pub fn check_fields(db: &Connection, page_id: &str, actor: &str, base_seq: i64, current: &doc::PageDoc, fields: &[String]) -> Result<(), BridgeError> {
     if fields.is_empty() {
         return Ok(());
     }
@@ -402,7 +401,7 @@ pub fn check_fields(db: &Connection, page_id: &str, base_seq: i64, current: &doc
     if changed.is_empty() {
         return Ok(());
     }
-    let actor = last_actor(db, page_id, base_seq)?;
+    let actor = last_actor(db, page_id, base_seq, actor)?;
     let conflicting_fields = changed.into_iter().map(|(field, value)| (field.clone(), FieldConflict { current: value.clone(), last_actor: actor.clone() })).collect();
     Err(BridgeError::NoteRevision(Box::new(RevisionConflict::Stale {
         current_rev: current_rev_or_unknown(db, page_id),
@@ -673,7 +672,7 @@ mod tests {
         };
         assert_eq!(conflicting_fields.keys().collect::<Vec<_>>(), vec!["title"]);
         assert_eq!(conflicting_fields["title"].current, json!("Plan (Dana)"));
-        assert_eq!(conflicting_fields["title"].last_actor, "agent:claude", "the agent's own tag write is the newest row");
+        assert_eq!(conflicting_fields["title"].last_actor, "person", "the agent's own later tag write is not who it collided with");
         assert_eq!(rows(&notes, &id), before);
         assert_eq!(notes.read(&id).unwrap().note.title.as_deref(), Some("Plan (Dana)"));
     }
