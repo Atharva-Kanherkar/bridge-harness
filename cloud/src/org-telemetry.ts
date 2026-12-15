@@ -57,6 +57,21 @@ import {
   type InsightSettingsView,
 } from "./insight-store";
 import { teamSubtree } from "./telemetry-access";
+import { activeDetectors, DEFAULT_FINDING_SETTINGS, detect, LOOKBACK_DAYS, mergeFindingSettings, type FindingSettings } from "./detectors";
+import { describeFinding, type FindingText } from "./detectors/describe";
+import {
+  applyFindings,
+  claimAlerts,
+  FINDING_SCHEMA,
+  findingRecord,
+  forgetFindingAlerts,
+  gatherFacts,
+  listFindings,
+  type FindingFilter,
+  type FindingRecord,
+  type FindingRow,
+} from "./finding-store";
+import { addDays } from "./seat-cost";
 import { isSeatHarness, OTHER_PLAN, suggestedPlan } from "./plans";
 import {
   budgetWarningOf,
@@ -864,6 +879,7 @@ export const SCHEMA = [
   ...BUDGET_SCHEMA,
   ...DECISION_SCHEMA,
   ...INSIGHT_SCHEMA,
+  ...FINDING_SCHEMA,
 ];
 
 /**
@@ -929,6 +945,16 @@ const CLOSED_REQUESTS_LISTED = 50;
 const BUDGET_CHECK_KEY = "budget_check_at";
 /** The org digest's channels and its last failed delivery (#1437). */
 const INSIGHT_SETTINGS_KEY = "insight_settings";
+/** What one digest delivery sends: its message, and a webhook's body under its event name, `insight.generated` when none. */
+interface DigestPayload {
+  event?: "finding.opened";
+  message: { subject: string; text: string };
+  webhook: unknown;
+}
+/** The "Needs attention" settings, the next hourly run (epoch ms) and when the last one ran (#1439). */
+const FINDING_SETTINGS_KEY = "finding_settings";
+const FINDINGS_NEXT_KEY = "findings_next_at";
+const FINDINGS_LAST_RUN_KEY = "findings_last_run";
 /** An insights list page's keyset: period end, made at, id. */
 export type InsightCursor = [string, string, string];
 /** The plan decision queue's settings, its next nightly run (epoch ms) and its last applied run (#1435). */
@@ -1678,6 +1704,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       const now = Date.now();
       await this.ensureNightly(now);
       await this.ensureRetention(now);
+      await this.ensureFindings(now);
       if (this.ctx.storage.kv.get<number>(FTS_IDS_DONE) === undefined) await this.scheduleJobs(now);
     });
   }
@@ -2055,7 +2082,10 @@ export class OrgTelemetry extends DurableObject<Env> {
             }
           }
         });
-        if (accepted > 0) await this.ensureRetention(Date.now());
+        if (accepted > 0) {
+          await this.ensureRetention(Date.now());
+          await this.ensureFindings(Date.now());
+        }
         return { accepted, duplicates: events.length - accepted };
       });
     } finally {
@@ -4135,6 +4165,8 @@ export class OrgTelemetry extends DurableObject<Env> {
     else if (this.hasPendingAudits()) due.push(nowMs + STORE_AUDIT_RETRY_MS);
     const retention = this.ctx.storage.kv.get<number>(RETENTION_NEXT_KEY);
     if (retention !== undefined) due.push(retention);
+    const findings = this.ctx.storage.kv.get<number>(FINDINGS_NEXT_KEY);
+    if (findings !== undefined) due.push(findings);
     const sweep = this.ctx.storage.kv.get<ContentSweep>(CONTENT_SWEEP_KEY);
     if (sweep !== undefined) due.push(sweep.next_at);
     for (const [, job] of this.ctx.storage.kv.list<PersonDeleteJob>({ prefix: PERSON_DELETE_PREFIX })) due.push(job.next_at);
@@ -4338,6 +4370,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     this.mapFtsRows();
     await this.ensureNightly(now);
     await this.ensureRetention(now);
+    await this.ensureFindings(now);
     await this.runNightly(orgId, now);
     try {
       await this.runRetention(orgId, now);
@@ -4350,6 +4383,16 @@ export class OrgTelemetry extends DurableObject<Env> {
     const sweep = this.ctx.storage.kv.get<ContentSweep>(CONTENT_SWEEP_KEY);
     if (sweep !== undefined && sweep.next_at <= now) await this.serial(() => this.sweepContent(orgId, now));
     await this.sendStoreAudits(now);
+    const findings = this.ctx.storage.kv.get<number>(FINDINGS_NEXT_KEY);
+    if (findings !== undefined && findings <= now) {
+      try {
+        await this.findNow(orgId, now);
+      } catch {
+        // A failed run never stops the budget job; the next hour tries again.
+        console.log(JSON.stringify({ event: "findings", code: "run_failed" }));
+        this.ctx.storage.kv.put(FINDINGS_NEXT_KEY, nextHour(now));
+      }
+    }
     try {
       await this.sendInsightDeliveries(orgId, now);
     } catch {
@@ -4835,8 +4878,8 @@ export class OrgTelemetry extends DurableObject<Env> {
       });
       if (!claimed) break;
       const { delivery, channel } = claimed;
-      const payload = JSON.parse(delivery.payload) as { message: { subject: string; text: string }; webhook: unknown };
-      const error = await this.sendOn(orgId, channel, payload.message, { event: "insight.generated", body: payload.webhook }, nowMs);
+      const payload = JSON.parse(delivery.payload) as DigestPayload;
+      const error = await this.sendOn(orgId, channel, payload.message, { event: payload.event ?? "insight.generated", body: payload.webhook }, nowMs);
       const at = iso(nowMs);
       if (error === null) {
         sent += 1;
@@ -4909,6 +4952,156 @@ export class OrgTelemetry extends DurableObject<Env> {
       JSON.stringify([...kept]),
     );
     return renamed;
+  }
+
+  // -------------------------------------------------- needs attention (#1439)
+
+  private findingSettingsNow(): FindingSettings {
+    return { ...DEFAULT_FINDING_SETTINGS, ...this.ctx.storage.kv.get<Partial<FindingSettings>>(FINDING_SETTINGS_KEY) };
+  }
+
+  async findingSettings(orgId: string): Promise<FindingSettings | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return this.findingSettingsNow();
+  }
+
+  /** Change some settings. The next run uses them; what is listed stays until then. */
+  async updateFindingSettings(
+    orgId: string,
+    patch: Record<string, unknown>,
+  ): Promise<{ settings: FindingSettings } | { field: string; reason: string } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const merged = mergeFindingSettings(this.findingSettingsNow(), patch);
+    if ("settings" in merged) this.ctx.storage.kv.put(FINDING_SETTINGS_KEY, merged.settings);
+    return merged;
+  }
+
+  /** Whether an hourly run could find or settle anything: recent telemetry, or a finding not resolved yet. */
+  private findingsMatter(nowMs: number): boolean {
+    const sql = this.ctx.storage.sql;
+    return (
+      sql.exec("SELECT 1 FROM rollup_daily WHERE day >= ? LIMIT 1", addDays(dayOfMs(nowMs), -LOOKBACK_DAYS)).toArray().length > 0 ||
+      sql.exec("SELECT 1 FROM findings WHERE status <> 'resolved' LIMIT 1").toArray().length > 0
+    );
+  }
+
+  /** A store with recent telemetry and no run set sets one at the next hour. */
+  private async ensureFindings(nowMs: number): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    if (kv.get<number>(FINDINGS_NEXT_KEY) !== undefined || !this.findingsMatter(nowMs)) return;
+    kv.put(FINDINGS_NEXT_KEY, nextHour(nowMs));
+    await this.scheduleJobs(nowMs);
+  }
+
+  /** One run, for tests with a fake clock: what it opened. */
+  async runFindings(orgId: string, nowMs: number): Promise<{ opened: number; alerts: number } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const run = await this.findNow(orgId, nowMs);
+    await this.scheduleJobs(nowMs);
+    return run;
+  }
+
+  /**
+   * The hourly "Needs attention" run. The directory is read first; everything
+   * after is one step with nothing awaited, so an ingest, a deletion or a
+   * changed setting is either all in it or not at all.
+   */
+  private async findNow(orgId: string, nowMs: number): Promise<{ opened: number; alerts: number }> {
+    const policy = await this.env.DB.prepare("SELECT policy FROM organizations WHERE id = ?1 AND deleted_at IS NULL").bind(orgId).first<{ policy: string }>();
+    const { results } = await this.env.DB.prepare(
+      `SELECT p.id, p.name FROM persons p
+       JOIN owners o ON o.org_id = p.managed_org_id AND o.kind = 'org' AND o.deleted_at IS NULL
+       JOIN memberships m ON m.owner_id = o.id AND m.person_id = p.id
+       WHERE p.managed_org_id = ?1`,
+    )
+      .bind(orgId)
+      .all<{ id: string; name: string | null }>();
+    const level = policy === null ? 0 : publicPolicy(parsePolicy(policy.policy)).telemetry_level;
+    const names = new Map(results.map((row) => [row.id, row.name]));
+    const managed = new Set(names.keys());
+    const sql = this.ctx.storage.sql;
+    const kv = this.ctx.storage.kv;
+    const settings = this.findingSettingsNow();
+    return this.ctx.storage.transactionSync(() => {
+      const found = level === 0 ? [] : detect(gatherFacts(sql, nowMs, settings, level, managed), settings, level);
+      const opened = applyFindings(sql, found, activeDetectors(level, settings), managed, nowMs);
+      const channels = this.insightSettingsNow().channels;
+      const alerts = channels.length === 0 ? [] : claimAlerts(sql, opened, settings, nowMs);
+      for (const row of alerts) this.queueFindingAlert(orgId, row, channels, row.person_id === null ? null : (names.get(row.person_id) ?? null), nowMs);
+      kv.put(FINDINGS_LAST_RUN_KEY, iso(nowMs));
+      if (this.findingsMatter(nowMs)) kv.put(FINDINGS_NEXT_KEY, nextHour(nowMs));
+      else kv.delete(FINDINGS_NEXT_KEY);
+      return { opened: opened.length, alerts: alerts.length };
+    });
+  }
+
+  /** One alert on every digest channel, sent and retried as the digest is. */
+  private queueFindingAlert(orgId: string, row: FindingRow, channels: StoredChannel[], name: string | null, nowMs: number): void {
+    const finding = findingRecord(row, row.last_seen);
+    const text: FindingText = describeFinding(finding, { name: name ?? "A person" }, nowMs);
+    const consoleUrl = this.env.ADMIN_ORIGIN ? `${this.env.ADMIN_ORIGIN.replace(/\/+$/, "")}/${orgId}/overview` : null;
+    const payload = JSON.stringify({
+      event: "finding.opened",
+      message: { subject: `Bridge needs attention: ${text.title}`, text: [text.title, "", text.detail, text.fix, ...(consoleUrl ? ["", consoleUrl] : [])].join("\n") },
+      webhook: { type: "finding.opened", finding_id: row.finding_id, rule: row.detector, severity: row.severity, person_id: row.person_id, ...text },
+    } satisfies DigestPayload);
+    for (const channel of channels) {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO insight_deliveries (delivery_id, insight_id, channel_id, kind, payload, status, attempts, next_at, created_at)
+         VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?)`,
+        `idl_${toHex(crypto.getRandomValues(new Uint8Array(16)))}`,
+        row.finding_id,
+        channel.channel_id,
+        channel.kind,
+        payload,
+        nowMs,
+        iso(nowMs),
+      );
+    }
+  }
+
+  /** Findings for one reader, and when the last run was; null before the first. */
+  async findings(orgId: string, filter: FindingFilter): Promise<{ findings: FindingRecord[]; last_run: string | null } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const lastRun = this.ctx.storage.kv.get<string>(FINDINGS_LAST_RUN_KEY);
+    return { findings: listFindings(this.ctx.storage.sql, filter, lastRun), last_run: lastRun ?? null };
+  }
+
+  /** One finding, for a route to check who may change it. */
+  async finding(orgId: string, findingId: string): Promise<FindingRecord | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const row = this.ctx.storage.sql.exec<FindingRow>("SELECT * FROM findings WHERE finding_id = ?", findingId).toArray()[0];
+    return row ? findingRecord(row, this.ctx.storage.kv.get<string>(FINDINGS_LAST_RUN_KEY)) : null;
+  }
+
+  /** Acknowledge a finding, or open it again. A resolved one is over: `resolved`. */
+  async setFindingStatus(
+    orgId: string,
+    findingId: string,
+    status: "open" | "acknowledged",
+    by: string,
+    nowMs: number,
+  ): Promise<{ finding: FindingRecord; changed: boolean } | "resolved" | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    return this.ctx.storage.transactionSync(() => {
+      const row = sql.exec<FindingRow>("SELECT * FROM findings WHERE finding_id = ?", findingId).toArray()[0];
+      if (!row) return null;
+      if (row.status === "resolved") return "resolved";
+      const changed = row.status !== status;
+      const acknowledged = status === "acknowledged";
+      if (changed) {
+        sql.exec(
+          "UPDATE findings SET status = ?, acknowledged_by = ?, acknowledged_at = ? WHERE finding_id = ?",
+          status,
+          acknowledged ? by : null,
+          acknowledged ? iso(nowMs) : null,
+          findingId,
+        );
+      }
+      const now = sql.exec<FindingRow>("SELECT * FROM findings WHERE finding_id = ?", findingId).one();
+      return { finding: findingRecord(now, this.ctx.storage.kv.get<string>(FINDINGS_LAST_RUN_KEY)), changed };
+    });
   }
 
   // --------------------------------------------------- plan decisions (#1435)
@@ -5217,6 +5410,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     const kv = this.ctx.storage.kv;
     const tombstone = `deleted_${toHex(crypto.getRandomValues(new Uint8Array(8)))}`;
     const at = iso(nowMs);
+    forgetFindingAlerts(sql, personId);
     const removed = deletePersonRows(sql, personId);
     let renamed = sql.exec("UPDATE seats SET person_id = ?, updated_at = ? WHERE person_id = ?", tombstone, at, personId).rowsWritten;
     renamed += sql.exec("UPDATE decisions SET person_id = ?, updated_at = ? WHERE person_id = ?", tombstone, at, personId).rowsWritten;
@@ -5269,6 +5463,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       }
     }
     renamed += this.forgetInsightPerson(personId, tombstone);
+    renamed += sql.exec("UPDATE findings SET acknowledged_by = ? WHERE acknowledged_by = ?", tombstone, personId).rowsWritten;
     const lastRun = kv.get<RunReport>(DECISIONS_LAST_RUN_KEY);
     if (lastRun && [...lastRun.proposed, ...lastRun.skipped].some((item) => item.person_id === personId)) {
       renamed += 1;
@@ -5329,6 +5524,7 @@ export class OrgTelemetry extends DurableObject<Env> {
           kv.put(key, next);
           return next;
         }
+        forgetFindingAlerts(sql, next.person_id);
         if (next.scope === "all") next.rollup_rows += deletePersonRows(sql, next.person_id);
         else for (const table of CONTENT_TABLES) next.rollup_rows += sql.exec(`DELETE FROM ${table} WHERE person_id = ?`, next.person_id).rowsWritten;
         kv.put(`${STORE_AUDIT_PREFIX}${next.audit_id}`, personDeletionAuditOf(orgId, next, nowMs));
@@ -5386,6 +5582,8 @@ export class OrgTelemetry extends DurableObject<Env> {
       kv.delete(RETENTION_RUN_KEY);
       kv.delete(RETENTION_NEXT_KEY);
       kv.delete(DECISIONS_LAST_RUN_KEY);
+      kv.delete(FINDINGS_NEXT_KEY);
+      kv.delete(FINDINGS_LAST_RUN_KEY);
       kv.delete(PROMPTS_BACKFILL_AFTER);
       kv.put(PROMPTS_INDEXED, 1);
       kv.delete(FTS_IDS_AFTER);
@@ -5543,6 +5741,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     this.mapFtsRows();
     await this.ensureNightly(nowMs);
     await this.ensureRetention(nowMs);
+    await this.ensureFindings(nowMs);
     await this.scheduleJobs(nowMs);
   }
 

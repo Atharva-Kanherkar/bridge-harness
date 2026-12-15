@@ -274,7 +274,7 @@ async function sha256(text: string): Promise<string> {
 
 describe("the store's schema", () => {
   // Additive only. A change here is deliberate: add, never alter, then update the pin.
-  const ORG_TELEMETRY_SCHEMA_SHA256 = "6ec30ba2ffa57e5cb810b002b3c3e7e9d421c6e39b8f2df14dbbb33f1a4c275e";
+  const ORG_TELEMETRY_SCHEMA_SHA256 = "d1cb1727a6f0bb12c2412f13ae9e2a27e60f0dd44b6a1922ddb93f800524453b";
 
   it("is pinned", async () => {
     expect(await sha256(SCHEMA.join("\n"))).toBe(ORG_TELEMETRY_SCHEMA_SHA256);
@@ -1781,8 +1781,8 @@ describe("two cost ledgers: Bridge, and all agents with those run outside Bridge
 describe("why a turn failed (#1439)", () => {
   it("is kept on the event, and a store from before it gains the column and keeps its rows", async () => {
     const orgId = newOrg();
-    const turn = (n: number, at: string): TelemetryEvent => ({ event_id: eventId(1_439_000 + n), kind: "turn.usage", at, session_id: "s", harness: "codex" });
-    await storeOf(orgId).ingest(source(orgId), [turn(1, "2026-12-01T10:00:00.000Z")]);
+    const worked: TelemetryEvent = { event_id: eventId(1_439_001), kind: "turn.usage", at: "2026-12-01T10:00:00.000Z", session_id: "s", harness: "codex" };
+    await storeOf(orgId).ingest(source(orgId), [worked]);
     await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry, state) => {
       state.storage.sql.exec("ALTER TABLE events DROP COLUMN failure");
       state.storage.kv.delete("events_failure_v1");
@@ -1790,7 +1790,7 @@ describe("why a turn failed (#1439)", () => {
       add();
       add();
     });
-    const failed: TelemetryEvent = { ...turn(2, "2026-12-01T10:05:00.000Z"), kind: "turn.failed", failure: { reason: "auth" } };
+    const failed: TelemetryEvent = { ...worked, event_id: eventId(1_439_002), at: "2026-12-01T10:05:00.000Z", kind: "turn.failed", failure: { reason: "auth" } };
     expect(await storeOf(orgId).ingest(source(orgId), [failed])).toEqual({ accepted: 1, duplicates: 0 });
     const page = (await storeOf(orgId).exportEvents(orgId, { from: "2026-12-01", to: "2026-12-01", kinds: null, textKinds: [] }, null)) as unknown as {
       events: ExportedEvent[];

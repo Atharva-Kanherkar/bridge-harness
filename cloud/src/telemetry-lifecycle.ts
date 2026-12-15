@@ -39,13 +39,17 @@ export const PERSON_TABLES = [
   "quota_account_latest",
   "quota_cap_hits",
   "sessions",
+  "findings",
 ] as const;
 
 /** Every table an erase empties. Seats, budgets and decisions are records, not telemetry, and stay. */
 export const TELEMETRY_TABLES = ["events", "events_fts", "events_fts_ids", "rollup_team_daily", ...PERSON_TABLES] as const;
 
-/** The per-person tables a person's own deletion empties: content, not the totals budgets and seats rest on. */
-export const CONTENT_TABLES = ["sessions"] as const;
+/**
+ * The per-person tables a person's own deletion empties: content and what was
+ * found about them, not the totals budgets and seats rest on.
+ */
+export const CONTENT_TABLES = ["sessions", "findings"] as const;
 
 /** Team keys one statement binds, so no bound JSON grows past what the store takes. */
 const TEAM_KEYS_PER_STATEMENT = 500;
