@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Read [`AGENTS.md`](AGENTS.md) too — it carries the styling rules and UI conventions in full. The most important one: **this project styles exclusively with Tailwind CSS v4** (CSS-first config in `src/index.css`, no `tailwind.config.js`, no CSS-in-JS, no extra `.css` files, no inline `style` for anything a utility can express).
+Read [`AGENTS.md`](AGENTS.md) too — it carries the styling rules and UI conventions in full. The most important one: **this project styles exclusively with Tailwind CSS v4** (CSS-first config in `src/index.css`, no `tailwind.config.js`, no CSS-in-JS, no extra `.css` files, no inline `style` for anything a utility can express). The parts every screen is built from, and the button standard CI enforces (`bridge/button-standard`), are in [`docs/design/design-system.md`](docs/design/design-system.md).
 
 ## Commands
 
