@@ -432,7 +432,7 @@ proptest! {
                 groups.get(index).map_or(ProjectContainer::Root, |id| in_group(id))
             };
             // Refusals are expected; what matters is that the store stays sound.
-            let _ = match step {
+            let outcome = match step {
                 Step::Create { parent, index } => create_group(&db, "G", groups.get(parent).map(String::as_str), index, None, "now").map(|_| ()),
                 Step::Delete(index) => match groups.get(index) {
                     Some(id) => delete_group(&db, id, "now").map(|_| ()),
@@ -445,6 +445,10 @@ proptest! {
                 Step::MoveItem { item: index, into } => arrange(&db, &container(into), &[items[index].clone()], "now").map(|_| ()),
                 Step::Fold { item: index, collapsed } => set_collapsed(&db, &items[index], collapsed).map(|_| ()),
             };
+            match outcome {
+                Ok(()) | Err(BridgeError::Invalid(_)) => {}
+                Err(other) => panic!("a step may be refused, never fail: {other:?}"),
+            }
             assert_sound(&db);
         }
     }
