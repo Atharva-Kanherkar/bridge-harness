@@ -96,3 +96,23 @@ it("offers to act on a drawing only on a page with one, and never sends its JSON
   expect(sent.context).toContain("[drawing 1: call notes_read on this page");
   expect(sent.context).not.toContain("\"elements\"");
 });
+
+it("names the chat that wrote the page and switches back to the Notes agent", () => {
+  const onChange = vi.fn();
+  const choice = { harness: "claude", title: "Plan the launch", active: true, onChange };
+  act(() => root.render(<NotesCopilot page={page(3)} chatChoice={choice} onAsk={vi.fn()} renderChat={() => <p>chat</p>} />));
+  expect(host.querySelector("h3")?.textContent).toBe("Ask AI");
+  const group = host.querySelector("[aria-label='Chat to ask']")!;
+  expect(group.textContent).toContain("Plan the launch");
+  click("Notes agent");
+  expect(onChange).toHaveBeenCalledWith(false);
+  act(() => root.render(<NotesCopilot page={page(3)} chatChoice={{ ...choice, active: false }} onAsk={vi.fn()} renderChat={() => <p>chat</p>} />));
+  click("Plan the launch");
+  expect(onChange).toHaveBeenLastCalledWith(true);
+});
+
+it("shows no switch when no agent chat wrote the page", () => {
+  act(() => root.render(<NotesCopilot page={page(3)} onAsk={vi.fn()} />));
+  expect(host.querySelector("[aria-label='Chat to ask']")).toBeNull();
+  expect(host.querySelector("h3")?.textContent).toBe("Notes agent");
+});

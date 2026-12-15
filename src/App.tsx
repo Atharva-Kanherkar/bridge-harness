@@ -188,7 +188,7 @@ import { readLastWorkspaceId, resolveNewChatWorkspaceId, writeLastWorkspaceId } 
 import { readLastDraftModel, writeLastDraftModel, type LastDraftModel } from "./lastDraftModel";
 import { resolveDraftHarnessModel as resolveNewChatModel } from "./newChatModel";
 import { readStorageChatHistory, rememberStorageChat, STORAGE_CHAT_PURPOSE, STORAGE_CHAT_TITLE } from "./storageChat";
-import { NOTES_CHAT_PURPOSE, NOTES_CHAT_TITLE, readNotesChatId, writeNotesChatId } from "./notesChat";
+import { NOTES_CHAT_PURPOSE, NOTES_CHAT_TITLE, notesPanelChats, readAskOriginChat, readNotesChatId, writeAskOriginChat, writeNotesChatId } from "./notesChat";
 import { NotesCopilot } from "./components/notes/NotesCopilot";
 import { StorageCopilot, type StorageCopilotHost } from "./components/settings/StorageCopilot";
 import { repoCloneTarget, selectedFolder, workspaceForFolder, workspaceTitleFromFolder } from "./workspaceFolder";
@@ -555,6 +555,7 @@ function AppContent() {
   const [storageChatStarting, setStorageChatStarting] = useState(false);
   const [notesChatId, setNotesChatId] = useState(readNotesChatId);
   const [notesChatStarting, setNotesChatStarting] = useState(false);
+  const [askOriginChat, setAskOriginChat] = useState(readAskOriginChat);
   // The composer's inline typeahead. Loaded once and kept fresh by Settings'
   // own save path (`onSuggestionSettingsChange`) — off by default, so no
   // request fires until the user opts in.
@@ -1718,7 +1719,6 @@ function AppContent() {
   const storageSession = useMemo(() => storageChatId ? state.sessions.find(candidate => candidate.id === storageChatId) : undefined, [storageChatId, state.sessions]);
   const storagePending = useMemo(() => pending.filter(item => item.sessionId === storageChatId), [pending, storageChatId]);
   const notesSession = useMemo(() => notesChatId ? state.sessions.find(candidate => candidate.id === notesChatId) : undefined, [notesChatId, state.sessions]);
-  const notesPending = useMemo(() => pending.filter(item => item.sessionId === notesChatId), [pending, notesChatId]);
   const pendingForSession = useMemo(() => pending.filter(p => p.sessionId === session?.id), [pending, session?.id]);
   // Props for the open chat's transcript. Composer text lives in this
   // component, so every keystroke renders it; one new function or array among
@@ -2926,47 +2926,62 @@ function AppContent() {
       setNotesChatStarting(false);
     }
   }
-  const notesCopilot: NotesCopilotHost = {
-    render: (page, onClose) => <NotesCopilot
-      page={page}
-      onClose={onClose}
-      projectName={page?.note.workspaceId ? state.workspaces.find(workspace => workspace.id === page.note.workspaceId)?.title : null}
-      starting={notesChatStarting}
-      onAsk={message => askNotes(message).catch(e => { setError(errorMessage(e)); return false; })}
-      renderChat={notesSession && (send => <AsideChat
+  // Ask a chat from the Notes panel: deliver to it, folding the page on.
+  const notesPanelChat = (chatSession: Session, send: (text: string, deliver: (message: string) => Promise<unknown>) => Promise<void>) => <AsideChat
         docked
-        tag="notes"
-        session={notesSession}
+        tag={chatSession.id === notesSession?.id ? "notes" : "chat"}
+        session={chatSession}
         adapters={adapters}
         events={agentEvents}
-        pendingMessages={notesPending}
-        queuedFollowUpCount={queuedFollowUps(notesSession.id, state.events).length}
-        working={!!notesSession.activeTurnId || notesSession.status === "working"}
+        pendingMessages={pending.filter(item => item.sessionId === chatSession.id)}
+        queuedFollowUpCount={queuedFollowUps(chatSession.id, state.events).length}
+        working={!!chatSession.activeTurnId || chatSession.status === "working"}
         suggestionSettings={suggestionSettings}
-        modelSwitch={modelSwitch?.sessionId === notesSession.id ? modelSwitch : null}
-        onSend={(text, attachments) => send(text, message => deliverPrompt(notesSession, message, attachments))}
+        modelSwitch={modelSwitch?.sessionId === chatSession.id ? modelSwitch : null}
+        onSend={(text, attachments) => send(text, message => deliverPrompt(chatSession, message, attachments))}
         onChangeEffort={async effort => {
-          setState(await bridgeApi.updateChatModel(notesSession.id, notesSession.harness, notesSession.model ?? null, effort));
+          setState(await bridgeApi.updateChatModel(chatSession.id, chatSession.harness, chatSession.model ?? null, effort));
         }}
         onChangeModel={async (harness, model) => {
-          setModelSwitch({ sessionId: notesSession.id, harness, label: model ? modelDisplayName(adapters, harness, model) : harnessLabel(harness) });
-          try { setState(await bridgeApi.updateChatModel(notesSession.id, harness, model)); }
+          setModelSwitch({ sessionId: chatSession.id, harness, label: model ? modelDisplayName(adapters, harness, model) : harnessLabel(harness) });
+          try { setState(await bridgeApi.updateChatModel(chatSession.id, harness, model)); }
           finally { setModelSwitch(null); }
         }}
         onResolve={async (eventId, decision, optionId) => {
-          const result = await bridgeApi.resolveApproval(notesSession.id, eventId, decision, optionId);
+          const result = await bridgeApi.resolveApproval(chatSession.id, eventId, decision, optionId);
           await reload();
           return result;
         }}
         onAnswerQuestion={async (eventId, action, answers) => {
-          const result = await bridgeApi.resolveQuestion(notesSession.id, eventId, action, answers);
+          const result = await bridgeApi.resolveQuestion(chatSession.id, eventId, action, answers);
           await reload();
           return result;
         }}
-        onRetryCompaction={() => retryCompaction(notesSession.id)}
-        onPromote={() => openSession(notesSession.id)}
-      />)}
-    />,
+        onRetryCompaction={() => retryCompaction(chatSession.id)}
+        onPromote={() => openSession(chatSession.id)}
+      />;
+  const notesCopilot: NotesCopilotHost = {
+    render: (page, onClose) => {
+      // An agent wrote this page from a chat that is still here: ask that chat
+      // by default, so the person carries on with the agent that has the
+      // context. The switch goes back to the standing Notes chat.
+      const { origin, target } = notesPanelChats(page?.note, state.sessions, notesSession?.id, askOriginChat);
+      return <NotesCopilot
+        key={target?.id ?? "notes"}
+        page={page}
+        onClose={onClose}
+        projectName={page?.note.workspaceId ? state.workspaces.find(workspace => workspace.id === page.note.workspaceId)?.title : null}
+        starting={!target && notesChatStarting}
+        chatChoice={origin && {
+          harness: origin.harness,
+          title: chatName(origin),
+          active: !!target,
+          onChange: useOrigin => { writeAskOriginChat(useOrigin); setAskOriginChat(useOrigin); },
+        }}
+        onAsk={message => (target ? deliverPrompt(target, message).then(() => true) : askNotes(message)).catch(e => { setError(errorMessage(e)); return false; })}
+        renderChat={target ? (send => notesPanelChat(target, send)) : notesSession && (send => notesPanelChat(notesSession, send))}
+      />;
+    },
   };
 
   // A `$harness` prefix (e.g. `$codex are we right?`) bypasses whatever

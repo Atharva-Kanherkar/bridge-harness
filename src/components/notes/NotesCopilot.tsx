@@ -3,6 +3,9 @@
 // `notes-context` fence, but only when the page changed since the last message
 // that was delivered, so the agent always reads current text and the chat never
 // repeats it. A send that fails or is refused carries the page again next time.
+// When an agent wrote the open page from a chat, the panel talks to that chat
+// by default, so the person keeps going with the agent that has the context;
+// a switch goes back to the standing Notes chat.
 
 import { useRef, useState, type ReactNode } from "react";
 import { ArrowUp, X } from "lucide-react";
@@ -12,6 +15,10 @@ import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 import { Textarea } from "@/components/ui/textarea";
 import { useStableCallback } from "../../useStableProps";
+import { Segmented } from "@/components/ui/segmented";
+import { Tip } from "@/components/ui/tooltip";
+import { HarnessMark } from "../harnessMarks";
+import { harnessLabel } from "../../utils";
 
 export interface NotesQuickAsk { label: string; prompt: string; needsPage: boolean; needsDrawing?: boolean }
 
@@ -24,8 +31,18 @@ export const NOTES_QUICK_ASKS: NotesQuickAsk[] = [
   { label: "Find a note", prompt: "Help me find a note. Ask me what it was about, then search my notes.", needsPage: false },
 ];
 
-export function NotesCopilot({ page, projectName, starting = false, onAsk, onClose, renderChat }: {
+/** The chat an agent wrote the open page from, offered beside the Notes chat. */
+export interface NotesChatChoice {
+  harness: string;
+  title: string;
+  /** True while the panel talks to that chat. */
+  active: boolean;
+  onChange: (useOrigin: boolean) => void;
+}
+
+export function NotesCopilot({ page, projectName, starting = false, chatChoice, onAsk, onClose, renderChat }: {
   page: NotePage | null;
+  chatChoice?: NotesChatChoice;
   projectName?: string | null;
   starting?: boolean;
   /** Ask in the notes chat, starting it if there is none. Resolves to whether
@@ -54,9 +71,21 @@ export function NotesCopilot({ page, projectName, starting = false, onAsk, onClo
 
   return <div className="flex h-full min-h-0 flex-col">
     <header className="flex h-12 shrink-0 items-center gap-2 px-4">
-      <h3 className="m-0 flex-1 text-ui font-semibold text-foreground">Notes agent</h3>
+      <h3 className="m-0 flex-1 text-ui font-semibold text-foreground">{chatChoice ? "Ask AI" : "Notes agent"}</h3>
       {onClose && <Button variant="ghost" size="icon" aria-label="Close the Notes agent" onClick={onClose}><X size={15} aria-hidden="true" /></Button>}
     </header>
+    {chatChoice && <div className="shrink-0 px-3 pb-2">
+      <Segmented<"origin" | "notes">
+        label="Chat to ask"
+        className="w-full [&>*]:min-w-0 [&>*]:flex-1"
+        value={chatChoice.active ? "origin" : "notes"}
+        onChange={value => chatChoice.onChange(value === "origin")}
+        options={[
+          { value: "origin", label: <Tip label={`The ${harnessLabel(chatChoice.harness)} chat that wrote this page`}><span className="flex min-w-0 items-center gap-1.5"><HarnessMark harness={chatChoice.harness} size={13} /><span className="truncate">{chatChoice.title}</span></span></Tip> },
+          { value: "notes", label: "Notes agent" },
+        ]}
+      />
+    </div>}
     {chat
       ? <div className="flex min-h-0 flex-1 flex-col gap-2 px-3 pb-3">
         <ul aria-label="Quick asks" className="m-0 flex shrink-0 list-none gap-1 overflow-x-auto p-0 [scrollbar-width:none]">
