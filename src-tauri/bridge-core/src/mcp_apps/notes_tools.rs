@@ -44,6 +44,18 @@ impl NotesTransport for HttpTransport {
     }
 }
 
+fn http_transport(base_url: String, token: String) -> Option<Box<dyn NotesTransport>> {
+    let client = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(60)).build().ok()?;
+    Some(Box::new(HttpTransport { base_url, token, client }))
+}
+
+/// The chat route this process was launched with, for `bridge-org`.
+pub fn transport_from_env() -> Option<Box<dyn NotesTransport>> {
+    let base_url = std::env::var(ENV_URL).ok().filter(|value| !value.is_empty())?;
+    let token = std::env::var(ENV_TOKEN).ok().filter(|value| !value.is_empty())?;
+    http_transport(base_url, token)
+}
+
 /// A chat's link to its notes, or `None` when the server was launched
 /// without one (background jobs, older hosts).
 pub struct NotesLink {
@@ -63,8 +75,7 @@ impl NotesLink {
 
     /// A link to the chat-tools route of one chat at `base_url`.
     pub fn over_http(base_url: String, token: String) -> Option<Self> {
-        let client = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(60)).build().ok()?;
-        Some(Self::new(Box::new(HttpTransport { base_url, token, client })))
+        Some(Self::new(http_transport(base_url, token)?))
     }
 
     /// The chat tools the core lists for this chat: its access, minus the

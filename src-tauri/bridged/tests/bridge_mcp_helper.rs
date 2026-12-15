@@ -48,3 +48,39 @@ fn bridged_helper_flag_serves_stdio() {
     let status = child.wait().expect("bridged exits");
     assert!(status.success(), "{status:?}");
 }
+
+/// `bridged --bridge-mcp-org` is the `bridge-org` server (#1438). Without a
+/// chat route it reaches no core, so it lists no tools and calls none, and it
+/// still exits cleanly on EOF.
+#[test]
+fn bridged_org_helper_flag_serves_stdio_and_lists_nothing_without_a_chat() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bridged"))
+        .arg("--bridge-mcp-org")
+        .env_remove("BRIDGE_NOTES_URL")
+        .env_remove("BRIDGE_NOTES_TOKEN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("bridged spawns");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut ask = |message: Value| -> Value {
+        writeln!(stdin, "{message}").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).expect("one JSON response per line")
+    };
+
+    let init = ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}}));
+    assert_eq!(init["result"]["serverInfo"]["name"], "bridge-org");
+    let tools = ask(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    assert_eq!(tools["result"]["tools"], json!([]));
+    let call = ask(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "sql_select", "arguments": {"query": "SELECT 1"}}}));
+    assert_eq!(call["result"]["isError"], true, "{call}");
+
+    drop(stdin);
+    let status = child.wait().expect("bridged exits");
+    assert!(status.success(), "{status:?}");
+}

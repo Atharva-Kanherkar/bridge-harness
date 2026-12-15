@@ -365,6 +365,54 @@ fn insight_route(state: &mut State, call: &Call, person: &str, path: &str) -> (u
     }
 }
 
+/// The routes `bridge-org` reads (#1438), as a member sees them: their own
+/// rows, and a refusal for a statement that is not one SELECT.
+fn org_data_route(call: &Call, person: &str, path: &str) -> (u16, Value) {
+    match (call.method.as_str(), path) {
+        ("GET", "/v1/organizations/org_1/telemetry/access") => {
+            (200, json!({ "scope": "self", "content": false, "totals": "own", "self_id": person, "level": 2 }))
+        }
+        ("GET", "/v1/organizations/org_1/telemetry/people") => (200, json!({ "people": [{ "person_id": person, "sessions": 3 }], "next_cursor": null })),
+        ("GET", "/v1/organizations/org_1/telemetry/team-usage") => {
+            let query = call.url.split_once('?').map(|(_, query)| query);
+            if query == Some("limit=200") {
+                return (
+                    200,
+                    json!({
+                        "teams": [
+                            { "team_id": "own_00000000000000000000000000000001", "name": "Core" },
+                            { "team_id": "own_00000000000000000000000000000002", "name": "Core" }
+                        ],
+                        "next_cursor": "page2"
+                    }),
+                );
+            }
+            if query == Some("limit=200&cursor=page2") {
+                return (
+                    200,
+                    json!({
+                        "teams": [{ "team_id": "own_00000000000000000000000000000003", "name": "Growth" }],
+                        "next_cursor": null
+                    }),
+                );
+            }
+            (200, json!({ "teams": [], "next_cursor": null }))
+        }
+        ("GET", "/v1/organizations/org_1/telemetry/team-usage/own_00000000000000000000000000000003") => {
+            (200, json!({ "team": { "id": "own_00000000000000000000000000000003", "name": "Growth" } }))
+        }
+        ("POST", "/v1/organizations/org_1/telemetry/query") => {
+            let query = call.body["query"].as_str().unwrap_or_default();
+            if query.contains(';') {
+                return (400, json!({ "error": "query_refused", "detail": "query: exactly one statement" }));
+            }
+            (200, json!({ "columns": ["person_id"], "rows": [[person]], "row_count": 1, "truncated": false, "limit": 1000,
+                "scope": { "scope": "self", "self_id": person }, "views": ["v_people"] }))
+        }
+        _ => (404, json!({ "error": "not_found" })),
+    }
+}
+
 /// `GET /v1/me`: the person, every owner they belong to and their devices.
 fn me_route(state: &State, person: &str) -> (u16, Value) {
     let devices: Vec<Value> = state
@@ -431,6 +479,16 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
         ("GET", "/v1/me") => me_route(state, &person),
         (_, "/v1/organizations/org_1/decisions/settings" | "/v1/organizations/org_1/telemetry/insights_context" | "/v1/organizations/org_1/insights") => {
             insight_route(state, call, &person, path)
+        }
+        (
+            _,
+            "/v1/organizations/org_1/telemetry/query"
+            | "/v1/organizations/org_1/telemetry/access"
+            | "/v1/organizations/org_1/telemetry/people"
+            | "/v1/organizations/org_1/telemetry/team-usage"
+            | "/v1/organizations/org_1/telemetry/team-usage/own_00000000000000000000000000000003",
+        ) => {
+            org_data_route(call, &person, path)
         }
         ("POST", "/v1/devices") => {
             if call.body["id"].as_str() != Some(device_id.as_str()) {

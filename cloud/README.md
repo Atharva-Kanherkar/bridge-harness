@@ -81,6 +81,7 @@ used for access.
 | `POST /v1/telemetry:ingest` | `{schema: 1, events}`: a managed person's agent telemetry, from a registered device. See "Agent telemetry store" |
 | `GET /v1/organizations/{org_id}/telemetry/{access,overview,people,people/{person_id},sessions,sessions/{session_id},sessions/{session_id}/events,teams,repositories,team-usage,team-usage/{team_id},repository-usage,repository-usage/{owner}/{name}}` | What the organization's telemetry adds up to, and one session's timeline, as far as the caller's role allows. See "Agent telemetry store" |
 | `GET /v1/organizations/{org_id}/telemetry/{sessions/{session_id}/text,search}` | One event's prompt or transcript text, and prompt search. Each answer is an audit row. See "Agent telemetry store" |
+| `POST /v1/organizations/{org_id}/telemetry/query` | `{query}`: one read-only SELECT over views scoped to the caller. See "Ask the organization's data" |
 
 Limits: `collection` matches `^[a-z][a-z0-9_]{1,31}$`, `payload` at most 64 KB
 of JSON, at most 100 changes per push and 500 records per pull, `scope_key` is
@@ -817,6 +818,48 @@ summary}`. Team and person reports are not sent.
 | `GET /v1/organizations/{org_id}/insights/{insight_id}` | One report, or 404 |
 | `GET /v1/organizations/{org_id}/insights/settings` | Org owners and admins: the digest channels (hints only), the last failed delivery, and the people an email channel may name |
 | `PUT /v1/organizations/{org_id}/insights/settings` | `{channels}` replaces the list; `{ "channel_id" }` keeps a channel. Returns each new webhook's `signing_secrets` once. Audit `insight.settings` |
+
+### Ask the organization's data
+
+A person's agent in Bridge asks the organization's telemetry questions through
+the `bridge-org` MCP server (#1438). Its typed tools call the read routes above
+with the person's own token, so the access above applies unchanged. One more
+route takes SQL.
+
+`POST /v1/organizations/{org_id}/telemetry/query` with `{query}` runs one
+SQLite `SELECT` (or `WITH ... SELECT`) over six views built for this request
+from the caller's access, and nothing else:
+
+| View | One row per |
+| --- | --- |
+| `v_rollup_daily` | day, person, harness, model, repo and billing mode: sessions, turns, token kinds, `tokens`, `billed_microusd` (API keys), `api_equivalent_microusd` (subscriptions, not billed), reported, estimated and `cost_microusd`, active minutes, turns from agents run outside Bridge |
+| `v_sessions` | session: who, harness, repo, start and end, turns, tokens, estimated cost, tool calls, failures, denials |
+| `v_tools` | day, person, harness and tool: calls, failures, duration |
+| `v_quota` | day, person, harness and window: readings, `peak_percent`, `five_hour_caps` |
+| `v_seats` | seat: the whole ledger for org owners and admins, only the caller's own otherwise |
+| `v_people` | person the caller may name: name, email, and today's `team_ids` and `team_names` (JSON arrays, teams the caller may see) |
+
+No view holds prompt or transcript text. The statement is tokenized, not
+matched against keywords: it must be exactly one statement (a single trailing
+`;` at most) starting `SELECT`, `VALUES` or `WITH`; every relation after `FROM`
+and `JOIN` must be a view, a CTE named at the top that comes before its user
+(SQLite would otherwise recurse), a subquery, or `json_each`/`json_tree`; every
+function must be on an allowlist (aggregates, windows, string, date, math and
+JSON readers); no name may be one of the store's own tables, indexes or
+`sqlite_`/`pragma_`/`_cf_` names unless it is also a view column; no `RECURSIVE`,
+no `WITH` below the top, no `INDEXED BY` or `RETURNING`, no NUL bytes, no bound
+parameters, no blob literals, at most 8000 characters and 8 relations. The
+Worker checks the shape; the store checks again against its own `sqlite_master`,
+shadows every raw table behind an empty inner CTE after the six scoped views
+bind, caps results at 1000 rows and 2 MiB, and runs `WITH <views> SELECT * FROM
+(WITH <shadows> SELECT * FROM (<query>)) LIMIT 1001`.
+
+`200 {columns, rows, row_count, truncated, limit, scope, views}`: at most 1000
+rows as arrays, `truncated` when there were more, and the caller's access as
+`telemetry/access` reports it. `400 query_refused` or `400 query_failed` with a
+`detail` naming the rule or SQLite's error; `422 query_timeout` and no rows when
+the store has not answered within 2 seconds. A query keeps running in the store
+after its Worker gave up, bounded by the Durable Object's CPU limit.
 
 ## Enterprise sign-in
 
