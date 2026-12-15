@@ -1103,6 +1103,14 @@ pub fn dispatch(
             let p: wire::CopySharedPageParams = decode(method, params)?;
             reply_artifact(api::copy_shared_page(core, &p))
         }
+        MethodName::GetAgentArtifactChange => {
+            let p: wire::GetAgentArtifactChangeParams = decode(method, params)?;
+            reply(api::get_agent_artifact_change(core, &p))
+        }
+        MethodName::DecideAgentArtifactChange => {
+            let p: wire::DecideAgentArtifactChangeParams = decode(method, params)?;
+            reply(api::decide_agent_artifact_change(core, &p))
+        }
         MethodName::StructureNote => {
             let p: wire::StructureNoteParams = decode(method, params)?;
             reply(api::structure_note(core, &p))

@@ -12,7 +12,7 @@ type Spec = { id: string; name: string; description: string; slots: AppSlot[]; t
 // Mirrors `bridge-core/src/apps/builtin.rs`. `appsMock.test.ts` keeps the ids
 // in step with the frontend registry.
 const SPECS: Spec[] = [
-  { id: "notes", name: "Notes", description: "Pages, tasks and quick captures", slots: ["screen"], tools: [["notes_search", false], ["notes_read", false], ["notes_create", true], ["notes_edit", true], ["notes_append", true], ["notes_set", true], ["notes_draw", true]] },
+  { id: "notes", name: "Notes", description: "Pages, tasks and quick captures", slots: ["screen"], tools: [["notes_search", false], ["notes_read", false], ["notes_create", true], ["notes_edit", true], ["notes_append", true], ["notes_set", true], ["notes_draw", true], ["notes_publish", true], ["notes_share", true], ["artifacts_list", false], ["artifacts_open", false]] },
   { id: "trails", name: "Trails", description: "One page per piece of work: its chats, notes, PRs and drafts", slots: ["screen"] },
   { id: "pulls", name: "Pulls", description: "Pull requests across your repositories", slots: ["screen", "dock"] },
   { id: "reviews", name: "Reviews", description: "Every PR review, what needs you, and how each reviewer does", slots: ["screen"] },

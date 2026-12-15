@@ -525,6 +525,8 @@ typed_methods![
     (PinSharedPage, PinSharedPageParams, SharedPage),
     (RemoveSharedPage, RemoveSharedPageParams, RemoveSharedPageResult),
     (CopySharedPage, CopySharedPageParams, CopySharedPageResult),
+    (GetAgentArtifactChange, GetAgentArtifactChangeParams, AgentArtifactChange),
+    (DecideAgentArtifactChange, DecideAgentArtifactChangeParams, AgentArtifactChange),
     (ArchiveChat, ArchiveChatParams, ArchiveChatResult),
     (GetChatLayout, _, ChatLayout),
     (ArrangeChats, ArrangeChatsParams, ChatLayout),

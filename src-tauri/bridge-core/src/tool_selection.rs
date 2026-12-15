@@ -970,6 +970,7 @@ pub fn kept_thread_error(tools: Option<&ToolLaunch>, last_all_on: bool, error: B
             BridgeError::Db(_)
             | BridgeError::DatabaseDamaged(_)
             | BridgeError::WorktreeMissing(_)
+            | BridgeError::NoteRevision(_)
             | BridgeError::SessionLifecycleBusy(_)
         ) => error,
     }

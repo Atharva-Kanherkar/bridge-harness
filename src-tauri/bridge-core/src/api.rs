@@ -12285,6 +12285,10 @@ pub(crate) fn notes_edit_page(params: &wire::EditPageParams) -> crate::notes::se
         edits: params.edits.clone().unwrap_or_default(),
         append: params.append.clone(),
         allow_deleting_children: params.allow_deleting_children.unwrap_or(false),
+        // A person's editor saves against its own base and merges; revisions
+        // are the agents' contract (artifacts A6).
+        if_rev: None,
+        drawing: None,
     }
 }
 
@@ -12305,6 +12309,7 @@ pub(crate) fn notes_update_note(params: &wire::UpdateNoteParams) -> crate::notes
         state: params.state.clone(),
         add_session_id: params.add_session_id.clone(),
         values: params.values.clone().unwrap_or_default().into_iter().map(|(prop, value)| (prop, (!value.is_null()).then_some(value))).collect(),
+        if_rev: None,
     }
 }
 
@@ -12368,6 +12373,16 @@ pub fn query_database(core: &Arc<BridgeCore>, params: &wire::QueryDatabaseParams
 // Contracted end to end. Publishing and versions are A2's, sharing A3's
 // (`cloud_sync::artifacts`); the rest answer `artifact_not_available` until
 // the slice that owns it lands (see `docs/artifacts.md`, wire contract table).
+
+/// A change an agent asked for that waits on the person (A6).
+pub fn get_agent_artifact_change(_core: &Arc<BridgeCore>, params: &wire::GetAgentArtifactChangeParams) -> Result<wire::AgentArtifactChange, BridgeError> {
+    crate::artifacts_agent::get_change(&params.id)
+}
+
+/// The person approves or declines what an agent asked to share.
+pub fn decide_agent_artifact_change(core: &Arc<BridgeCore>, params: &wire::DecideAgentArtifactChangeParams) -> Result<wire::AgentArtifactChange, BridgeError> {
+    crate::artifacts_agent::decide_change(core, &params.id, params.decision == wire::ArtifactAccessDecision::Approve)
+}
 
 pub fn publish_artifact(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams) -> crate::artifacts::Result<wire::PublishArtifactResult> {
     crate::cloud_sync::artifacts::publish(core, params)

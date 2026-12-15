@@ -2193,6 +2193,20 @@
       "resultSchema": "copy-shared-page-result.json"
     },
     {
+      "command": "get_agent_artifact_change",
+      "domain": "artifacts",
+      "method": "artifacts/get_agent_artifact_change",
+      "paramsSchema": "get-agent-artifact-change-params.json",
+      "resultSchema": "agent-artifact-change.json"
+    },
+    {
+      "command": "decide_agent_artifact_change",
+      "domain": "artifacts",
+      "method": "artifacts/decide_agent_artifact_change",
+      "paramsSchema": "decide-agent-artifact-change-params.json",
+      "resultSchema": "agent-artifact-change.json"
+    },
+    {
       "command": "summary",
       "domain": "usage",
       "method": "usage/summary",
@@ -3476,7 +3490,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 106
+    "minor": 107
   },
   "reserved": {
     "cancel": "$/cancel",

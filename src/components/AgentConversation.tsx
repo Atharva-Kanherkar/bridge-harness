@@ -27,6 +27,8 @@ import { isPersonalAppItem } from "../transcript/personalApp";
 import { isHtmlRenderItem } from "../transcript/htmlRender";
 import { OutgoingCard } from "./OutgoingCard";
 import { isOutgoingItem } from "../transcript/outgoing";
+import { agentSharingApprovalId } from "../transcript/agentArtifactChange";
+import { AgentSharingCard } from "./AgentSharingCard";
 import { isShellRunItem } from "../transcript/shellRun";
 import { ShellRunCard } from "./ShellRunCard";
 import { openExternalUrl } from "../externalLinks";
@@ -1981,6 +1983,8 @@ const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, rea
   if (isHtmlRenderItem(item)) return <HtmlRenderCall item={item} turnActive={turnActive}/>;
   if (isPersonalAppItem(item)) return <PersonalAppDraftCall item={item} sessionId={sessionId} readOnly={readOnly}/>;
   if (isOutgoingItem(item)) return <OutgoingCard item={item} sessionId={sessionId} readOnly={readOnly}/>;
+  const sharingApproval = agentSharingApprovalId(item);
+  if (sharingApproval) return <AgentSharingCard approvalId={sharingApproval} sessionId={sessionId} readOnly={readOnly}/>;
   if (isShellRunItem(item)) return <ShellRunCard item={item} onStop={sessionId && !readOnly ? stopShellRun(sessionId) : undefined}/>;
   return <ActivityGroup items={[item]} turnActive={turnActive} autoExpandEditActivity={autoExpandEditActivity}/>;
 });

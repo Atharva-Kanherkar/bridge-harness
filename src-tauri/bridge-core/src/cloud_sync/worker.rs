@@ -51,6 +51,9 @@ pub struct SyncRuntime {
     /// of the configured address and the Bridge account. Tests only.
     #[cfg(test)]
     access: RwLock<Option<CloudAccess>>,
+    /// A stand-in Bridge Cloud for the agent artifact tools. Tests and evals only.
+    #[cfg(test)]
+    agent_port: RwLock<Option<Arc<dyn crate::artifacts_agent::ArtifactsPort>>>,
 }
 
 /// A stand-in cloud for confirming membership before a shared run. Tests only.
@@ -114,6 +117,17 @@ impl SyncRuntime {
     #[cfg(test)]
     pub(crate) fn set_access(&self, access: CloudAccess) {
         *self.access.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(access);
+    }
+
+    /// Answer the agent artifact tools from this stand-in. Tests only.
+    #[cfg(test)]
+    pub(crate) fn set_agent_port(&self, port: Arc<dyn crate::artifacts_agent::ArtifactsPort>) {
+        *self.agent_port.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(port);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn agent_port(&self) -> Option<Arc<dyn crate::artifacts_agent::ArtifactsPort>> {
+        self.agent_port.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
     #[cfg(test)]

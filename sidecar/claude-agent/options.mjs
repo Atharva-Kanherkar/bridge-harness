@@ -2,7 +2,7 @@ import { briefingOptions, isBriefing, wireServerName, workflowDeniedServers } fr
 import { readOnlyOptions } from "./read-only.mjs";
 
 /** The `bridge` server's tools that only read or display. */
-export const BRIDGE_READ_TOOLS = ["mcp__bridge__html_preview", "mcp__bridge__html_render", "mcp__bridge__notes_search", "mcp__bridge__notes_read", "mcp__bridge__memory_search", "mcp__bridge__settings_read", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history"];
+export const BRIDGE_READ_TOOLS = ["mcp__bridge__html_preview", "mcp__bridge__html_render", "mcp__bridge__notes_search", "mcp__bridge__notes_read", "mcp__bridge__memory_search", "mcp__bridge__settings_read", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history", "mcp__bridge__artifacts_list", "mcp__bridge__artifacts_open"];
 /** The `bridge-org` server's read-only tools: scoped by Bridge Cloud to the signed-in person. */
 export const BRIDGE_ORG_READ_TOOLS = ["mcp__bridge-org__org_overview", "mcp__bridge-org__list_people", "mcp__bridge-org__person_usage", "mcp__bridge-org__team_usage", "mcp__bridge-org__repository_usage", "mcp__bridge-org__plan_pressure", "mcp__bridge-org__seats", "mcp__bridge-org__decisions", "mcp__bridge-org__sessions", "mcp__bridge-org__search_prompts", "mcp__bridge-org__sql_select"];
 /** The `bridge` server's tools whose only effect waits for the person's review:
@@ -19,7 +19,7 @@ export const BRIDGE_PREFERENCE_TOOLS = ["mcp__bridge__settings_change"];
 /** Bridge tools only the chat itself may call. A Claude-native subagent
  *  inherits the parent's MCP tools and the root chat's token, so the core
  *  cannot tell its calls apart; the sidecar can, by the hook input's agent_id. */
-export const BRIDGE_TOP_LEVEL_TOOLS = ["mcp__bridge__apps_draft", "mcp__bridge__apps_open", "mcp__bridge__settings_read", "mcp__bridge__settings_change", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history"];
+export const BRIDGE_TOP_LEVEL_TOOLS = ["mcp__bridge__apps_draft", "mcp__bridge__apps_open", "mcp__bridge__settings_read", "mcp__bridge__settings_change", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history", "mcp__bridge__notes_publish", "mcp__bridge__notes_share"];
 
 /** Why a subagent is refused each top-level-only tool. */
 const TOP_LEVEL_REASONS = {
@@ -30,6 +30,8 @@ const TOP_LEVEL_REASONS = {
   mcp__bridge__chats_search: "Only the chat itself reads the person's other chats; ask it for what you need from them.",
   mcp__bridge__chats_read: "Only the chat itself reads the person's other chats; ask it for what you need from them.",
   mcp__bridge__chats_history: "Only the chat itself reads its own earlier history; ask it for what you need from it.",
+  mcp__bridge__notes_publish: "Only the chat itself publishes a page; report back to it instead.",
+  mcp__bridge__notes_share: "Only the chat itself shares a page; report back to it instead.",
 };
 
 const BRIDGE_ORG_TOP_LEVEL_REASON = "Only the chat itself reads the organization's data; ask it for what you need.";

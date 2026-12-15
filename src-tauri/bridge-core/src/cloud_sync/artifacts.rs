@@ -113,6 +113,21 @@ pub(crate) fn header_value(text: &str) -> String {
 
 pub(super) struct Cloud<'a> {
     pub(super) session: Session<'a>,
+    /// Headers naming the agent this call is for (A6): `x-bridge-agent` and,
+    /// once the person approved it in a card, `x-bridge-agent-approved`.
+    /// Cloud applies the organization's `artifact_agent_publish` to them.
+    pub(super) agent: Vec<(&'static str, String)>,
+}
+
+/// The headers of an agent's call.
+pub(super) fn agent_headers(agent: Option<&crate::artifacts_agent::AgentCall>) -> Vec<(&'static str, String)> {
+    let Some(agent) = agent else { return Vec::new() };
+    let harness: String = agent.harness.chars().filter(|char| char.is_ascii_alphanumeric() || *char == '-' || *char == '_').take(32).collect::<String>().to_lowercase();
+    let mut headers = vec![("x-bridge-agent", if harness.is_empty() { "agent".to_owned() } else { harness })];
+    if agent.approved {
+        headers.push(("x-bridge-agent-approved", "1".to_owned()));
+    }
+    headers
 }
 
 impl Cloud<'_> {
@@ -128,7 +143,8 @@ impl Cloud<'_> {
     }
 
     fn send(&mut self, method: &Method, path: &str, body: Option<&Value>) -> Result<std::result::Result<Value, Refusal>> {
-        self.session.call(|client, token, device| client.json_call(method.clone(), path, token, device, body)).map_err(call_error)
+        let headers = &self.agent;
+        self.session.call(|client, token, device| client.json_call_with(method.clone(), path, token, device, headers, body)).map_err(call_error)
     }
 
     /// A JSON call that must succeed; a refusal maps to its protocol error.
@@ -157,7 +173,7 @@ pub(super) fn open(core: &Arc<BridgeCore>) -> Result<(Config, AccountAuth)> {
 
 pub(super) fn session<'a>(core: &'a BridgeCore, config: &Config, auth: &'a dyn super::engine::Auth) -> Result<Cloud<'a>> {
     match Session::open(core, config, auth) {
-        Ok(session) => Ok(Cloud { session }),
+        Ok(session) => Ok(Cloud { session, agent: Vec::new() }),
         Err(PassError::PersonChanged) => Err(invalid(SIGN_IN)),
         Err(error) => Err(invalid(error.message())),
     }
@@ -232,11 +248,17 @@ fn remember_artifact(notes: &NotesService, page_id: &str, artifact_id: Option<&s
 }
 
 pub fn publish(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams) -> Result<wire::PublishArtifactResult> {
+    publish_as(core, params, None)
+}
+
+/// [`publish`] for an agent, naming it to Cloud.
+pub fn publish_as(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams, agent: Option<&crate::artifacts_agent::AgentCall>) -> Result<wire::PublishArtifactResult> {
     let (config, auth) = open(core)?;
     let notes = core.notes.clone();
     // One writer to the page's room at a time: a pass may be pushing it too.
     let _exclusive = core.sync.exclusive();
     let mut cloud = session(core, &config, &auth)?;
+    cloud.agent = agent_headers(agent);
     let page_id = segment(&params.page_id)?.to_owned();
     let target = page_target(&notes, &mut cloud, &page_id)?;
     let room_seq = push(&notes, &mut cloud, &target, &page_id)?;
@@ -374,7 +396,11 @@ fn put_version(
         }
     }
     let name = name.map(str::trim).filter(|name| !name.is_empty());
-    let mut headers = vec![("x-bridge-room-seq", room_seq.to_string()), ("x-bridge-actor", PERSON.to_owned()), ("x-bridge-title", header_value(&bundle.title)), ("x-bridge-summary", header_value(&bundle.summary))];
+    // An agent's publish is stored as `agent:<harness>`, the name the
+    // agent headers already carry (sanitized to the cloud's actor shape).
+    let actor = cloud.agent.iter().find(|(name, _)| *name == "x-bridge-agent").map_or_else(|| PERSON.to_owned(), |(_, harness)| format!("agent:{harness}"));
+    let mut headers = vec![("x-bridge-room-seq", room_seq.to_string()), ("x-bridge-actor", actor), ("x-bridge-title", header_value(&bundle.title)), ("x-bridge-summary", header_value(&bundle.summary))];
+    headers.extend(cloud.agent.iter().cloned());
     if let Some(name) = name {
         headers.push(("x-bridge-version-name", header_value(name)));
     }
@@ -425,18 +451,18 @@ pub(crate) fn get_with(core: &BridgeCore, config: &Config, auth: &dyn super::eng
     session(core, config, auth)?.artifact(&params.artifact_id)
 }
 
-/// Only the one-page filter is this slice's: the lists of what a person
-/// shared and what was shared with them come with sharing (A3).
-pub fn list(core: &Arc<BridgeCore>, params: &wire::ListArtifactsParams) -> Result<wire::ArtifactList> {
-    if params.filter != wire::ArtifactListFilter::Page {
-        return super::shared::list(core, params);
-    }
-    let page_id = segment(params.page_id.as_deref().ok_or_else(|| invalid("A page list needs a pageId."))?)?;
-    // A page that never reached the cloud has no artifact: no request.
+/// Fetch one page's live artifact from Cloud without masking sign-out or
+/// configuration errors (unlike `list(Page)` for the Notes UI).
+pub(crate) fn page_artifact(core: &Arc<BridgeCore>, page_id: &str) -> Result<Option<wire::Artifact>> {
+    let page_id = segment(page_id)?;
     let synced: Option<Option<String>> = core.notes.with_db(|db| Ok(db.query_row("SELECT artifact_id FROM page_sync WHERE page_id=?1", params![page_id], |row| row.get(0)).optional()?))?;
-    let Some(known) = synced else { return Ok(wire::ArtifactList::default()) };
-    let Ok((config, auth)) = open(core) else { return Ok(wire::ArtifactList::default()) };
-    let Ok(mut cloud) = session(core, &config, &auth) else { return Ok(wire::ArtifactList::default()) };
+    let Some(known) = synced else { return Ok(None) };
+    let (config, auth) = open(core)?;
+    let mut cloud = session(core, &config, &auth)?;
+    fetch_page_artifact(core, &mut cloud, page_id, known)
+}
+
+fn fetch_page_artifact(core: &BridgeCore, cloud: &mut Cloud<'_>, page_id: &str, known: Option<String>) -> Result<Option<wire::Artifact>> {
     let page_path = format!("/v1/pages/{page_id}/artifact");
     let response = match &known {
         Some(artifact_id) => match cloud.json(Method::GET, &format!("/v1/artifacts/{}", segment(artifact_id)?), None)? {
@@ -452,17 +478,32 @@ pub fn list(core: &Arc<BridgeCore>, params: &wire::ListArtifactsParams) -> Resul
             if known.as_deref() != Some(artifact.id.as_str()) {
                 remember_artifact(&core.notes, page_id, Some(&artifact.id))?;
             }
-            Ok(wire::ArtifactList { artifacts: vec![artifact], next_cursor: None })
+            Ok(Some(artifact))
         }
         // Never published, deleted elsewhere, or no longer ours to see.
         Err(refusal) if refusal.status == 404 => {
             if known.is_some() {
                 remember_artifact(&core.notes, page_id, None)?;
             }
-            Ok(wire::ArtifactList::default())
+            Ok(None)
         }
         Err(refusal) => Err(refused(&refusal, 0)),
     }
+}
+
+/// Only the one-page filter is this slice's: the lists of what a person
+/// shared and what was shared with them come with sharing (A3).
+pub fn list(core: &Arc<BridgeCore>, params: &wire::ListArtifactsParams) -> Result<wire::ArtifactList> {
+    if params.filter != wire::ArtifactListFilter::Page {
+        return super::shared::list(core, params);
+    }
+    let page_id = segment(params.page_id.as_deref().ok_or_else(|| invalid("A page list needs a pageId."))?)?;
+    // A page that never reached the cloud has no artifact: no request.
+    let synced: Option<Option<String>> = core.notes.with_db(|db| Ok(db.query_row("SELECT artifact_id FROM page_sync WHERE page_id=?1", params![page_id], |row| row.get(0)).optional()?))?;
+    let Some(known) = synced else { return Ok(wire::ArtifactList::default()) };
+    let Ok((config, auth)) = open(core) else { return Ok(wire::ArtifactList::default()) };
+    let Ok(mut cloud) = session(core, &config, &auth) else { return Ok(wire::ArtifactList::default()) };
+    Ok(wire::ArtifactList { artifacts: fetch_page_artifact(core, &mut cloud, page_id, known)?.into_iter().collect(), next_cursor: None })
 }
 
 pub fn list_versions(core: &Arc<BridgeCore>, params: &wire::ListArtifactVersionsParams) -> Result<wire::ArtifactVersionList> {
@@ -633,8 +674,14 @@ fn share_body(params: &wire::ShareArtifactParams) -> Value {
 /// announces the artifact as it now stands, so an open dialog never keeps
 /// showing a state the cloud no longer has.
 pub fn share(core: &Arc<BridgeCore>, params: &wire::ShareArtifactParams) -> Result<wire::Artifact> {
+    share_as(core, params, None)
+}
+
+/// [`share`] for an agent, naming it to Cloud.
+pub fn share_as(core: &Arc<BridgeCore>, params: &wire::ShareArtifactParams, agent: Option<&crate::artifacts_agent::AgentCall>) -> Result<wire::Artifact> {
     let (config, auth) = open(core)?;
     let mut cloud = session(core, &config, &auth)?;
+    cloud.agent = agent_headers(agent);
     let id = segment(&params.artifact_id)?.to_owned();
     let answer = match cloud.expect(Method::POST, &format!("/v1/artifacts/{id}/share"), Some(share_body(params)), 0) {
         Ok(answer) => answer,
@@ -652,8 +699,14 @@ pub fn share(core: &Arc<BridgeCore>, params: &wire::ShareArtifactParams) -> Resu
 
 /// A new public link; the old one stops working.
 pub fn reset_link(core: &Arc<BridgeCore>, params: &wire::ResetArtifactLinkParams) -> Result<wire::Artifact> {
+    reset_link_as(core, params, None)
+}
+
+/// [`reset_link`] for an agent, naming it to Cloud.
+pub fn reset_link_as(core: &Arc<BridgeCore>, params: &wire::ResetArtifactLinkParams, agent: Option<&crate::artifacts_agent::AgentCall>) -> Result<wire::Artifact> {
     let (config, auth) = open(core)?;
     let mut cloud = session(core, &config, &auth)?;
+    cloud.agent = agent_headers(agent);
     let answer = cloud.expect(Method::POST, &format!("/v1/artifacts/{}/link:reset", segment(&params.artifact_id)?), Some(json!({})), 0)?;
     let artifact: wire::Artifact = parse(answer.get("artifact"))?;
     changed(core, &artifact, wire::ArtifactChangeReason::LinkReset);
