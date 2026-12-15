@@ -190,10 +190,10 @@ function PendingInvitations({
               {rowNotice?.id === invitation.id ? <Notice error={rowNotice.error} tone={rowNotice.tone} /> : null}
             </div>
             <div className={cn("flex items-center gap-1", pendingClass(busy === invitation.id))}>
-              <Button variant="quiet" size="sm" disabled={busy !== null} onClick={() => void resend(invitation)}>
+              <Button variant="ghost" disabled={busy !== null} onClick={() => void resend(invitation)}>
                 Resend
               </Button>
-              <Button variant="destructive-quiet" size="sm" disabled={busy !== null} onClick={() => setCancelling(invitation)}>
+              <Button variant="destructive-ghost" disabled={busy !== null} onClick={() => setCancelling(invitation)}>
                 Cancel
               </Button>
             </div>
@@ -341,7 +341,7 @@ export function PeopleScreen({ api, org, selfId }: ScreenProps) {
                     />
                   )}
                   {removable ? (
-                    <Button variant="destructive-quiet" size="sm" onClick={() => setRemoving(person)}>
+                    <Button variant="destructive-ghost" onClick={() => setRemoving(person)}>
                       Remove
                     </Button>
                   ) : null}

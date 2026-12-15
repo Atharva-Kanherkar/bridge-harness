@@ -139,7 +139,7 @@ function TeamsUsageList({ api, org }: ScreenProps) {
             {shown.head.next_cursor ? (
               <Button
                 variant="outline"
-                size="sm"
+               
                 className={pendingClass(busy === key) || undefined}
                 disabled={stale || busy !== null}
                 onClick={() => void more()}

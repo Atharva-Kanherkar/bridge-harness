@@ -470,7 +470,7 @@ function Sessions({ api, orgId, personId, range }: { api: ScreenProps["api"]; or
       <Notice error={current?.error ?? null} />
       {current?.next ? (
         <div>
-          <Button variant="outline" size="sm" className={pendingClass(busy) || undefined} disabled={busy} onClick={() => void more()}>
+          <Button variant="outline" className={pendingClass(busy) || undefined} disabled={busy} onClick={() => void more()}>
             Load more sessions
           </Button>
         </div>

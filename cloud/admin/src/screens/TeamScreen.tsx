@@ -349,7 +349,7 @@ export function TeamScreen({ api, org, teamId }: ScreenProps & { teamId: string 
             <Button variant="outline" onClick={() => setDialog({ kind: "rename" })}>
               Rename
             </Button>
-            <Button variant="destructive-quiet" onClick={() => setDialog({ kind: "delete" })}>
+            <Button variant="destructive-ghost" onClick={() => setDialog({ kind: "delete" })}>
               Delete
             </Button>
           </div>
@@ -416,7 +416,7 @@ export function TeamScreen({ api, org, teamId }: ScreenProps & { teamId: string 
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-ui font-semibold">Members</h2>
         {editable ? (
-          <Button size="sm" onClick={() => setDialog({ kind: "add" })}>
+          <Button onClick={() => setDialog({ kind: "add" })}>
             Add people
           </Button>
         ) : null}
@@ -448,7 +448,7 @@ export function TeamScreen({ api, org, teamId }: ScreenProps & { teamId: string 
                         options={TEAM_ROLES}
                         size="sm"
                       />
-                      <Button variant="destructive-quiet" size="sm" onClick={() => setDialog({ kind: "remove", person })}>
+                      <Button variant="destructive-ghost" onClick={() => setDialog({ kind: "remove", person })}>
                         Remove
                       </Button>
                     </>
