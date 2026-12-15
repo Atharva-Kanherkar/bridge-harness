@@ -54,6 +54,7 @@ vi.mock("../api", () => ({
     renameTerminal: vi.fn(),
     onTerminal: vi.fn(),
     onTerminalExited: vi.fn(),
+    onTerminalChanged: vi.fn().mockResolvedValue(() => undefined),
   },
 }));
 

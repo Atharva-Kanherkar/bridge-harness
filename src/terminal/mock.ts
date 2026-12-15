@@ -18,7 +18,7 @@ export function mockCreateTerminal(params: CreateTerminalParams): TerminalRecord
   const existing = workspace.terminals.find(t => t.terminalId === params.terminalId);
   if (existing && !params.restart) return structuredClone(existing);
   const now = new Date().toISOString();
-  const record: TerminalRecord = { workspaceId: params.workspaceId, terminalId: params.terminalId, generation: crypto.randomUUID(), title: existing?.title ?? params.agentId ?? "Shell", agentId: params.agentId ?? existing?.agentId ?? null, cwd: params.cwd ?? existing?.cwd ?? "/workspace", status: "running", rows: 32, cols: 120, createdAt: now, lastActiveAt: now, exitCode: null, historyTruncated: false, command: existing?.command ?? null, chatId: params.chatId ?? existing?.chatId ?? null, agentSessionId: existing?.agentSessionId ?? null };
+  const record: TerminalRecord = { workspaceId: params.workspaceId, terminalId: params.terminalId, generation: crypto.randomUUID(), title: existing?.title ?? params.agentId ?? "Shell", agentId: params.agentId ?? existing?.agentId ?? null, cwd: params.cwd ?? existing?.cwd ?? "/workspace", status: "running", rows: 32, cols: 120, createdAt: now, lastActiveAt: now, exitCode: null, historyTruncated: false, command: existing?.command ?? null, chatId: params.chatId ?? existing?.chatId ?? null, agentSessionId: existing?.agentSessionId ?? null, agentTitle: existing?.agentTitle ?? null, agentStartedAt: existing?.agentStartedAt ?? null };
   workspace.terminals = [...workspace.terminals.filter(t => t.terminalId !== record.terminalId), record];
   return structuredClone(record);
 }
@@ -63,7 +63,7 @@ export function mockSearchTerminalHistory(query: string, workspaceIds?: string[]
   const needle = query.trim().toLowerCase();
   if (needle.length < 2) return [];
   return mockTerminalHistory(workspaceIds)
-    .filter(record => [record.title, record.command].some(text => text?.toLowerCase().includes(needle)))
+    .filter(record => [record.title, record.agentTitle, record.command].some(text => text?.toLowerCase().includes(needle)))
     .map(record => ({ record, snippet: "" }));
 }
 /** Test and preview seeding: a record as the runtime would hold it. */

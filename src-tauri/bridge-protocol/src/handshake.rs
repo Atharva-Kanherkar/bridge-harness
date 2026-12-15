@@ -504,9 +504,12 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.105 runs the person's `!` commands**: `sessions/run_shell_command` and
 /// `sessions/stop_shell_command`. Additive: a 1.104 client still pairs and
 /// never calls them; a 1.104 daemon refuses a 1.105 client.
+/// **1.106 names agent terminals**: optional `agentTitle` and `agentStartedAt`
+/// on a terminal record and the `terminal-changed` hint. Additive: a 1.105
+/// client still pairs and ignores both; a 1.105 daemon refuses a 1.106 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: SHELL_COMMAND_MINOR,
+    minor: AGENT_TERMINAL_MINOR,
 };
 
 /// The first minor with the org insight methods.
@@ -517,6 +520,10 @@ pub const SHARED_EDITING_MINOR: u32 = 103;
 
 /// The first minor with the composer's `!` shell commands.
 pub const SHELL_COMMAND_MINOR: u32 = 105;
+
+/// The first minor where a terminal says which agent runs in it and what the
+/// conversation is called.
+pub const AGENT_TERMINAL_MINOR: u32 = 106;
 
 /// The first minor where Notes reads shared pages it does not hold.
 pub const ARTIFACT_READING_MINOR: u32 = 102;
@@ -1800,10 +1807,20 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: ORG_INSIGHTS_MINOR };
         let shell = ProtocolVersion { major: 1, minor: SHELL_COMMAND_MINOR };
         assert_eq!(SHELL_COMMAND_MINOR, ORG_INSIGHTS_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, shell);
+        assert!(PROTOCOL_VERSION.accepts(shell));
         assert!(shell.accepts(before), "a 1.104 client never calls sessions/run_shell_command");
         assert!(!before.accepts(shell), "a 1.105 client runs sessions/run_shell_command");
         assert!(MethodName::parse("sessions/run_shell_command").is_some());
         assert!(MethodName::parse("sessions/stop_shell_command").is_some());
+    }
+
+    #[test]
+    fn agent_terminals_are_additive_over_1_105() {
+        let before = ProtocolVersion { major: 1, minor: SHELL_COMMAND_MINOR };
+        let named = ProtocolVersion { major: 1, minor: AGENT_TERMINAL_MINOR };
+        assert_eq!(AGENT_TERMINAL_MINOR, SHELL_COMMAND_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, named);
+        assert!(named.accepts(before), "a 1.105 client ignores the new record fields");
+        assert!(!before.accepts(named), "a 1.106 client waits for terminal-changed");
     }
 }

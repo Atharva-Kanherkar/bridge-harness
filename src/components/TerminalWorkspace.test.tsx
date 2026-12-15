@@ -11,7 +11,7 @@ vi.mock("./TerminalSurface", () => ({ TerminalSurface: ({ record, focused }: { r
 vi.mock("./harnessMarks", () => ({ HarnessMark: ({ harness }: { harness: string }) => <span data-mark={harness} /> }));
 vi.mock("../api", () => ({ bridgeApi: { terminalWorkspace: vi.fn(), terminalSnapshot: vi.fn(), createTerminal: vi.fn(), saveTerminalLayout: vi.fn(), closeTerminal: vi.fn(), renameTerminal: vi.fn(),
   listTerminalHistory: vi.fn().mockResolvedValue([]), reopenTerminal: vi.fn(), deleteTerminalHistory: vi.fn().mockResolvedValue(undefined),
-  onTerminal: vi.fn().mockResolvedValue(() => undefined), onTerminalExited: vi.fn().mockResolvedValue(() => undefined) } }));
+  onTerminal: vi.fn().mockResolvedValue(() => undefined), onTerminalExited: vi.fn().mockResolvedValue(() => undefined), onTerminalChanged: vi.fn().mockResolvedValue(() => undefined) } }));
 const api = vi.mocked(bridgeApi);
 const record = (id: string, overrides: Partial<TerminalRecord> = {}): TerminalRecord => ({ workspaceId: "w", terminalId: id, generation: id, title: id, cwd: "/tmp/checkout", rows: 24, cols: 80, createdAt: "now", status: "running", ...overrides });
 let host: HTMLDivElement, root: Root;
@@ -411,7 +411,7 @@ it("S7 starts an ended CLI only on explicit Restart", async () => {
   api.terminalWorkspace.mockResolvedValue({ terminals: [record("a", { status: "exited", agentId: "codex" })], layout: null });
   await mount(); expect(api.createTerminal).not.toHaveBeenCalled();
   expect(host.textContent).toContain("Process ended");
-  await click("Resume conversation"); expect(api.createTerminal).toHaveBeenCalledWith({ workspaceId: "w", terminalId: "a", restart: true });
+  await click("Resume conversation"); expect(api.createTerminal).toHaveBeenCalledWith({ workspaceId: "w", terminalId: "a", agentId: "codex", restart: true });
 });
 
 it("S8 footers the focused pane's cwd and the branch", async () => {
@@ -730,6 +730,44 @@ it("F7 a Claude terminal offers to resume its conversation", async () => {
   await mount();
   expect(button("Resume conversation")).toBeTruthy();
   expect(button("Start shell here")).toBeUndefined();
+});
+
+// ── testing/fix-fleet-typed-agents.md F3 ─────────────────────────────────
+
+it("F3 a tab takes the agent typed into its shell and then its conversation's title, live", async () => {
+  let changed: (() => void) | undefined;
+  api.onTerminalChanged.mockImplementation(async handler => { changed = () => handler({ sessionId: "w", terminalId: "a" }); return () => undefined; });
+  const shell = record("a", { title: "Shell" });
+  api.terminalWorkspace.mockResolvedValue({ terminals: [shell], layout: addTab(emptyLayout(), "a", "Shell") });
+  await mount(); await settle();
+  expect(tabNames()).toEqual(["Shell"]);
+  const typed = { ...shell, command: "claude", agentId: "claude", agentStartedAt: "2026-12-15T00:00:00Z" };
+  api.listTerminalHistory.mockResolvedValue([typed]);
+  await act(async () => { changed!(); }); await settle();
+  expect(tabNames()).toEqual(["Claude Code"]);
+  expect(tabShell("Claude Code").querySelector("[data-mark=claude]")).not.toBeNull();
+  api.listTerminalHistory.mockResolvedValue([{ ...typed, agentTitle: "WAL file growth" }]);
+  await act(async () => { changed!(); }); await settle();
+  expect(tabNames()).toEqual(["WAL file growth"]);
+});
+
+it("F3 a title from before a restart does not outlive it", async () => {
+  api.terminalWorkspace.mockResolvedValue({ terminals: [record("a", { generation: "new", agentId: "claude", title: "claude" })], layout: layoutOf("a") });
+  api.listTerminalHistory.mockResolvedValue([record("a", { generation: "old", agentId: "claude", title: "claude", agentTitle: "Old topic" })]);
+  await mount(); await settle();
+  expect(tabNames()).toEqual(["Claude Code"]);
+});
+
+it("a shell an agent ran in offers both its conversation and a shell", async () => {
+  api.terminalWorkspace.mockResolvedValue({ terminals: [record("a", { status: "exited", agentId: "claude", agentStartedAt: "2026-12-15T00:00:00Z", title: "Shell" })], layout: layoutOf("a") });
+  await mount();
+  await click("Resume conversation");
+  expect(api.createTerminal).toHaveBeenLastCalledWith({ workspaceId: "w", terminalId: "a", agentId: "claude", restart: true });
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await mount();
+  await click("Start shell here");
+  expect(api.createTerminal).toHaveBeenLastCalledWith({ workspaceId: "w", terminalId: "a", restart: true });
 });
 
 it("F5 a focus request selects a terminal's tab, or reopens it when it was closed", async () => {
