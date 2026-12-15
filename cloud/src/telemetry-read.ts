@@ -1,6 +1,6 @@
 import type { AuditAction } from "./audit";
 import { newAuditId } from "./directory";
-import { badRequest, json, notFound } from "./http";
+import { badRequest, HttpError, json, notFound } from "./http";
 import {
   ATTRIBUTIONS,
   type Attribution,
@@ -25,7 +25,8 @@ import {
 import type { TelemetryLevel } from "./policy";
 import type { Context } from "./routes";
 import { accessView, inScope, mayReadContent, teamSubtree, telemetryAccess, type TelemetryAccess } from "./telemetry-access";
-import { ORG_ID, OWNER_ID, queryInt, strictQuery } from "./validate";
+import { checkSelect, QUERY_BUDGET, QUERY_LIMITS, QueryRefused, VIEWS, type DirectoryPerson, type ViewScope } from "./telemetry-query";
+import { ORG_ID, OWNER_ID, queryInt, readJson, strictObject, strictQuery } from "./validate";
 
 /**
  * `GET /v1/organizations/:org_id/telemetry/...`: what an organization's
@@ -1249,4 +1250,88 @@ export async function telemetryRepositoryDetailHandler(ctx: Context): Promise<Re
     people_total: people.length,
     next_cursor: offset + limit < people.length ? encodeCursor("repository-people", [repo, offset + limit]) : null,
   });
+}
+
+// --------------------------------------------------------------- SQL (#1438)
+
+const MAX_QUERY_BODY_BYTES = 16 * 1024;
+
+/** The caller's people with their names and today's teams, for `v_people`. Teams outside the caller's view are left out. */
+async function directoryFor(db: D1Database, orgId: string, access: TelemetryAccess): Promise<DirectoryPerson[]> {
+  const allowed = access.people === null ? null : JSON.stringify(access.people);
+  const { results } = await db
+    .prepare(
+      `SELECT p.id, p.name, p.email
+       FROM owners oo JOIN memberships m ON m.owner_id = oo.id JOIN persons p ON p.id = m.person_id
+       WHERE oo.org_id = ?1 AND oo.kind = 'org' AND oo.deleted_at IS NULL
+         AND (?2 IS NULL OR p.id IN (SELECT value FROM json_each(?2)))
+       ORDER BY p.id`,
+    )
+    .bind(orgId, allowed)
+    .all<{ id: string; name: string | null; email: string | null }>();
+  const teams = await liveTeams(db, orgId);
+  const members = await directMembers(db, orgId);
+  const shown = (teamId: string) => access.teams === null || access.teams.includes(teamId);
+  const teamsOf = new Map<string, { id: string; name: string }[]>();
+  for (const team of treeOrder(teams)) {
+    if (!shown(team.id)) continue;
+    for (const person of members.get(team.id) ?? []) teamsOf.set(person, [...(teamsOf.get(person) ?? []), team]);
+  }
+  return results.map((row) => ({
+    person_id: row.id,
+    name: row.name,
+    email: row.email,
+    team_ids: (teamsOf.get(row.id) ?? []).map((team) => team.id),
+    team_names: (teamsOf.get(row.id) ?? []).map((team) => team.name),
+  }));
+}
+
+const TIMED_OUT = Symbol("timed out");
+
+/**
+ * `POST .../telemetry/query` `{ query }`: one read-only SELECT over the
+ * caller's views (#1438). The views hold what #1428 lets the caller read and
+ * no text. A query that runs past its budget answers 422 `query_timeout` and
+ * no rows; one the checks refuse or SQLite cannot run answers 400 with why.
+ */
+export async function telemetryQueryHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const body = strictObject(await readJson(ctx.request, MAX_QUERY_BODY_BYTES), ["query"], "body");
+  try {
+    checkSelect(body.query);
+  } catch (error) {
+    if (error instanceof QueryRefused) throw new HttpError(400, "query_refused", error.detail);
+    throw error;
+  }
+  const { access, orgId, store } = await orgStore(ctx);
+  const scope: ViewScope = {
+    people: access.people,
+    selfId: access.selfId,
+    allSeats: access.scope === "org",
+    directory: await directoryFor(ctx.env.DB, orgId, access),
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const budget = new Promise<typeof TIMED_OUT>((resolve) => {
+    timer = setTimeout(() => resolve(TIMED_OUT), QUERY_BUDGET.ms);
+  });
+  const answer = await Promise.race([store.query(orgId, body.query as string, scope), budget]).finally(() => clearTimeout(timer));
+  if (answer === TIMED_OUT) {
+    throw new HttpError(422, "query_timeout", `query: ran past its ${QUERY_BUDGET.ms} ms budget; narrow the days or the joins`);
+  }
+  if ("refused" in answer) throw new Error("an organization's telemetry store refused its own organization");
+  if ("problem" in answer) throw new HttpError(400, answer.problem, answer.detail);
+  return json(
+    200,
+    {
+      columns: answer.columns,
+      rows: answer.rows,
+      row_count: answer.row_count,
+      truncated: answer.truncated,
+      limit: QUERY_LIMITS.rows,
+      scope: accessView(access),
+      views: Object.keys(VIEWS),
+    },
+    undefined,
+    NO_STORE,
+  );
 }

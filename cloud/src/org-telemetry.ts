@@ -38,6 +38,7 @@ import {
   type StoredChannel,
 } from "./budgets";
 import { fromBase64, iso, toBase64, toHex } from "./bytes";
+import { bindings, checkSelect, QUERY_LIMITS, queryCell, QueryRefused, wrappedQuery, type CheckedQuery, type QueryAnswer, type QueryCell, type QueryProblem, type ViewScope } from "./telemetry-query";
 import { insightMessage, judgeReport, type InsightReport, type Verdict } from "./insights";
 import {
   INSIGHT_SCHEMA,
@@ -5917,5 +5918,36 @@ export class OrgTelemetry extends DurableObject<Env> {
       )
       .toArray();
     return { seats, requests: requests.map((row) => this.viewOf(row)) };
+  }
+
+  /**
+   * One checked SELECT over the caller's views (#1438). Checked again here
+   * against this store's own names, then run under the views built from
+   * `scope`, capped one row past the limit so `truncated` is known.
+   */
+  async query(orgId: string, raw: string, scope: ViewScope): Promise<QueryAnswer | QueryProblem | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const names = new Set(sql.exec<{ name: string }>("SELECT lower(name) AS name FROM sqlite_master").toArray().map((row) => row.name));
+    let checked: CheckedQuery;
+    try {
+      checked = checkSelect(raw, names);
+    } catch (error) {
+      if (error instanceof QueryRefused) return { problem: "query_refused", detail: error.detail };
+      throw error;
+    }
+    try {
+      const cursor = sql.exec(wrappedQuery(checked), ...bindings(scope));
+      const columns = cursor.columnNames;
+      const rows: QueryCell[][] = [];
+      for (const row of cursor.raw()) rows.push(row.map(queryCell));
+      const truncated = rows.length > QUERY_LIMITS.rows;
+      if (truncated) rows.length = QUERY_LIMITS.rows;
+      return { columns, rows, row_count: rows.length, truncated };
+    } catch (error) {
+      // SQLite's own message (no such column, a syntax error) is what the agent needs to fix it.
+      const message = error instanceof Error ? error.message.replace(/:?\s*SQLITE_[A-Z_]+\s*$/, "").slice(0, 300) : "";
+      return { problem: "query_failed", detail: message || "SQLite could not run the query" };
+    }
   }
 }
