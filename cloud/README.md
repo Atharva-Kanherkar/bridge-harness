@@ -814,7 +814,7 @@ until an admin asks. A webhook gets `Bridge-Event: finding.opened` with
 | `GET /v1/organizations/{org_id}/telemetry/findings?status&person` | `open` (default) or `all`, at most 200: `{level, last_run, needs_activity, may_acknowledge, may_configure, findings}`. Org owners and admins see every one, a team admin those about their people, a member their own, worded to them. `firing` says whether the last run still saw it |
 | `PATCH /v1/organizations/{org_id}/telemetry/findings/{finding_id}` | `{status: "acknowledged" \| "open"}`, for org owners and admins, and a team admin for their people. 403 for the member it is about, 404 for anyone else, `409 finding_resolved` once over. Audit `finding.acknowledge`, `finding.reopen` |
 | `GET /v1/organizations/{org_id}/telemetry/findings/settings` | Org owners and admins: `{settings, defaults, ranges, channels}` |
-| `PUT /v1/organizations/{org_id}/telemetry/findings/settings` | Any of the settings; the rest stay, and the next run uses them. Audit `finding.settings` |
+| `PUT /v1/organizations/{org_id}/telemetry/findings/settings` | Any of the settings; the rest stay. The rules run again at once, so the list that follows is by the new ones. Audit `finding.settings` |
 
 ### Insights and the weekly digest
 

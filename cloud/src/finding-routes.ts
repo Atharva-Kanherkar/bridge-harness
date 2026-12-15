@@ -150,7 +150,7 @@ export async function updateFindingSettingsHandler(ctx: Context): Promise<Respon
   strictQuery(ctx.url, []);
   const { orgId, store } = await settingsStore(ctx);
   const body = strictObject(await readJson(ctx.request, MAX_JSON_BYTES), FINDING_SETTING_KEYS, "body");
-  const result = await answered<"updateFindingSettings">(store.updateFindingSettings(orgId, body));
+  const result = await answered<"updateFindingSettings">(store.updateFindingSettings(orgId, body, ctx.now));
   if ("field" in result) throw badRequest(`body.${result.field}: ${result.reason}`);
   await audit(ctx, orgId, "finding.settings", { changed: Object.keys(body), settings: result.settings });
   return json(200, { settings: result.settings }, undefined, NO_STORE);

@@ -287,19 +287,19 @@ describe("a finding's life", () => {
     await env.DB.prepare("UPDATE persons SET managed_org_id = NULL WHERE id = ?1").bind(bo.sub).run();
     await run(org, NOW + MINUTE);
     expect((await brief(org)).toSorted()).toEqual([["login_expired", ada.sub, "open", true], ["login_expired", bo.sub, "resolved", false]].toSorted());
-    expect(await storeOf(org.id).updateFindingSettings(org.id, { off: ["login_expired"] })).toMatchObject({ settings: { off: ["login_expired"] } });
-    await run(org, NOW + 2 * MINUTE);
+    expect(await storeOf(org.id).updateFindingSettings(org.id, { off: ["login_expired"] }, NOW + 2 * MINUTE)).toMatchObject({ settings: { off: ["login_expired"] } });
     expect((await brief(org)).map(([, , status]) => status)).toEqual(["resolved", "resolved"]);
   });
 
-  it("uses a changed threshold on the next run, and refuses a bad one whole", async () => {
+  it("uses a changed threshold at once, and refuses a bad one whole", async () => {
     const { org, ada } = await team();
     await ingest(org, ada, failed(NOW - 10 * MINUTE, "capacity"));
     expect(await run(org, NOW)).toEqual({ opened: 0, alerts: 0 });
-    expect(await storeOf(org.id).updateFindingSettings(org.id, { outage_people: 1, limit_days: 9 })).toEqual({ field: "limit_days", reason: "a whole number from 1 to 7" });
+    expect(await storeOf(org.id).updateFindingSettings(org.id, { outage_people: 1, limit_days: 9 }, NOW)).toEqual({ field: "limit_days", reason: "a whole number from 1 to 7" });
     expect(await storeOf(org.id).findingSettings(org.id)).toEqual(DEFAULT_FINDING_SETTINGS);
-    await storeOf(org.id).updateFindingSettings(org.id, { outage_people: 1 });
-    expect(await run(org, NOW)).toEqual({ opened: 1, alerts: 0 });
+    expect(await brief(org)).toEqual([]);
+    await storeOf(org.id).updateFindingSettings(org.id, { outage_people: 1 }, NOW);
+    expect(await brief(org)).toEqual([["provider_down", null, "open", true]]);
   });
 
   it("is forgotten ninety days after it was last seen", async () => {
@@ -340,7 +340,7 @@ describe("alerts", () => {
     await deliver(org, NOW);
     expect(sent).toEqual([]);
 
-    await storeOf(org.id).updateFindingSettings(org.id, { alerts: ["login_expired"] });
+    await storeOf(org.id).updateFindingSettings(org.id, { alerts: ["login_expired"] }, NOW);
     // Already open: turning alerts on sends nothing for it.
     expect(await run(org, NOW + HOUR)).toEqual({ opened: 0, alerts: 0 });
     await ingest(org, ada, failed(NOW + HOUR, "auth", "codex"));
@@ -362,18 +362,18 @@ describe("alerts", () => {
   it("sends at most one a day for a finding that opens again", async () => {
     const { org, ada } = await team();
     const sent = await hooked(org);
-    await storeOf(org.id).updateFindingSettings(org.id, { alerts: ["login_expired"] });
+    await storeOf(org.id).updateFindingSettings(org.id, { alerts: ["login_expired"] }, NOW);
     await ingest(org, ada, failed(NOW - HOUR, "auth"));
     expect(await run(org, NOW)).toEqual({ opened: 1, alerts: 1 });
     const off = { off: ["login_expired"] };
-    await storeOf(org.id).updateFindingSettings(org.id, off);
-    await run(org, NOW + HOUR);
-    await storeOf(org.id).updateFindingSettings(org.id, { off: [] });
-    expect(await run(org, NOW + 2 * HOUR)).toEqual({ opened: 1, alerts: 0 });
-    await storeOf(org.id).updateFindingSettings(org.id, off);
-    await run(org, NOW + 23 * HOUR);
-    await storeOf(org.id).updateFindingSettings(org.id, { off: [] });
-    expect(await run(org, NOW + 24 * HOUR)).toEqual({ opened: 1, alerts: 1 });
+    const alerted = async () => (await rows(org, "SELECT 1 FROM insight_deliveries")).length;
+    await storeOf(org.id).updateFindingSettings(org.id, off, NOW + HOUR);
+    await storeOf(org.id).updateFindingSettings(org.id, { off: [] }, NOW + 2 * HOUR);
+    expect((await brief(org)).map(([, , status]) => status)).toEqual(["open"]);
+    expect(await alerted()).toBe(1);
+    await storeOf(org.id).updateFindingSettings(org.id, off, NOW + 23 * HOUR);
+    await storeOf(org.id).updateFindingSettings(org.id, { off: [] }, NOW + 24 * HOUR);
+    expect(await alerted()).toBe(2);
     await deliver(org, NOW + 24 * HOUR);
     expect(sent).toHaveLength(2);
   });
@@ -427,7 +427,7 @@ describe("deletion (#1436)", () => {
     for (const scope of ["content", "all"] as const) {
       const { org, ada, bo } = await team();
       await storeOf(org.id).updateInsightSettings(org.id, [{ kind: "webhook", url: "https://hooks.example.com/bridge/x" }]);
-      await storeOf(org.id).updateFindingSettings(org.id, { alerts: ["login_expired"] });
+      await storeOf(org.id).updateFindingSettings(org.id, { alerts: ["login_expired"] }, NOW);
       await ingest(org, ada, failed(NOW - HOUR, "auth"));
       await ingest(org, bo, failed(NOW - HOUR, "auth"));
       expect(await run(org, NOW)).toEqual({ opened: 2, alerts: 2 });
@@ -454,7 +454,7 @@ describe("deletion (#1436)", () => {
 
   it("empties with an erase, and keeps the settings", async () => {
     const { org, ada } = await team();
-    await storeOf(org.id).updateFindingSettings(org.id, { limit_days: 5 });
+    await storeOf(org.id).updateFindingSettings(org.id, { limit_days: 5 }, NOW);
     await ingest(org, ada, failed(NOW - HOUR, "auth"));
     await run(org, NOW);
     await storeOf(org.id).eraseTelemetry(org.id, actor, NOW);

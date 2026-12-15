@@ -4966,14 +4966,23 @@ export class OrgTelemetry extends DurableObject<Env> {
     return this.findingSettingsNow();
   }
 
-  /** Change some settings. The next run uses them; what is listed stays until then. */
+  /** Change some settings and check again, so the list an admin goes back to is by the new rules. */
   async updateFindingSettings(
     orgId: string,
     patch: Record<string, unknown>,
+    nowMs: number,
   ): Promise<{ settings: FindingSettings } | { field: string; reason: string } | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     const merged = mergeFindingSettings(this.findingSettingsNow(), patch);
-    if ("settings" in merged) this.ctx.storage.kv.put(FINDING_SETTINGS_KEY, merged.settings);
+    if (!("settings" in merged)) return merged;
+    this.ctx.storage.kv.put(FINDING_SETTINGS_KEY, merged.settings);
+    try {
+      await this.findNow(orgId, nowMs);
+    } catch {
+      // Saved all the same; the hourly run uses them.
+      console.log(JSON.stringify({ event: "findings", code: "run_failed" }));
+    }
+    await this.scheduleJobs(nowMs);
     return merged;
   }
 

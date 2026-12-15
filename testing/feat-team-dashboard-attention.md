@@ -82,7 +82,8 @@ Deviations from the issue, on purpose:
 - **F2.** Quiet for 7 days: `resolved` on its own. It fires again: `open`,
   with a new `first_seen`.
 - **F3.** An acknowledged finding stays acknowledged while it keeps firing.
-  It went quiet and fires again: it opens again.
+  It went quiet for a day and fires again: it opens again. A shorter gap is
+  the same trouble, so it stays acknowledged.
 - **F4.** Findings about an organization, harness or tool hold counts, never
   person ids.
 - **F5.** Deleting a person's telemetry deletes findings about them. Erasing
@@ -120,7 +121,7 @@ Deviations from the issue, on purpose:
 - **C3.** The person page lists that person's. My usage lists the caller's
   own, worded to them, with no Acknowledge.
 - **C4.** Org admins can change thresholds, turn a rule off and choose which
-  alert.
+  alert. Saving checks again at once, so the list shown is by the new rules.
 - **C5.** The session timeline shows a failed turn and why.
 - **C6.** Below Activity, it says which checks need Activity.
 
