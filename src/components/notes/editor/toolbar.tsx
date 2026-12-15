@@ -24,8 +24,8 @@ const TURN_INTO: { id: string; label: string; active: (editor: Editor) => boolea
 
 function Tool({ label, active = false, onClick, children }: { label: string; active?: boolean; onClick: () => void; children: ReactNode }) {
   return <Button
-    variant="quiet"
-    size="icon-xs"
+    variant="ghost"
+    size="icon"
     aria-label={label}
     aria-pressed={active}
     tooltip={label}
@@ -80,11 +80,11 @@ export function SelectionToolbar({ editor, onMath }: { editor: Editor; onMath: (
           onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setLinking(null); editor.commands.focus(); } }}
           className="mx-2 w-52"
         />
-        {active.link && <Button variant="quiet" size="xs" onClick={() => applyLink("")}>Remove</Button>}
+        {active.link && <Button variant="ghost" onClick={() => applyLink("")}>Remove</Button>}
       </form>
       : <>
         <div className="relative">
-          <Button variant="quiet" size="xs" aria-label="Turn into" aria-expanded={turning} onMouseDown={event => event.preventDefault()} onClick={() => setTurning(open => !open)}>
+          <Button variant="ghost" aria-label="Turn into" aria-expanded={turning} onMouseDown={event => event.preventDefault()} onClick={() => setTurning(open => !open)}>
             {current}<ChevronDown size={12} aria-hidden="true" className="text-faint" />
           </Button>
           {turning && <div role="menu" aria-label="Turn into" className="absolute left-0 top-full z-50 mt-1 w-44 rounded-panel bg-popover p-1 shadow-lg ring-1 ring-border">

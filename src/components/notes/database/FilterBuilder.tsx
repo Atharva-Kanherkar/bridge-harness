@@ -57,7 +57,7 @@ export function FilterBuilder({ database, value, onChange, workspaces = [] }: Fi
       return <li key={keyOf(item)} className="rounded-lg bg-muted/50 p-1.5 ring-1 ring-border">
         <JoinSwitch label="Match in this group" join={item.join} onChange={join => apply(setJoin(tree, at, join))} />
         <ol className="m-0 mt-1 flex list-none flex-col gap-1 p-0">{rows(item, at)}</ol>
-        <Button variant="quiet" size="xs" disabled={!canAdd(tree)} onClick={() => add(at)} className="mt-1"><Plus aria-hidden="true" />Add to group</Button>
+        <Button variant="ghost" disabled={!canAdd(tree)} onClick={() => add(at)} className="mt-1"><Plus aria-hidden="true" />Add to group</Button>
       </li>;
     }
     return <li key={keyOf(item)}><ConditionRow condition={item} columns={columns} workspaces={workspaces} label={`Filter ${at.map(part => part + 1).join(".")}`} onChange={condition => apply(setCondition(tree, at, condition))} onRemove={() => apply(removeAt(tree, at))} /></li>;
@@ -72,8 +72,8 @@ export function FilterBuilder({ database, value, onChange, workspaces = [] }: Fi
       ? <ol className="m-0 flex list-none flex-col gap-1 p-0">{rows(tree, [])}</ol>
       : <p className="m-0 px-1 py-1.5 text-meta text-muted-foreground">No filters. Every row shows.</p>}
     <div className="flex gap-1">
-      <Button variant="ghost" size="xs" disabled={!canAdd(tree)} onClick={() => add([])}><Plus aria-hidden="true" />Add a filter</Button>
-      <Button variant="quiet" size="xs" disabled={!canAdd(tree)} onClick={() => apply(addGroup(tree, defaultCondition(first, workspaces)))}><Plus aria-hidden="true" />Add a filter group</Button>
+      <Button variant="ghost" disabled={!canAdd(tree)} onClick={() => add([])}><Plus aria-hidden="true" />Add a filter</Button>
+      <Button variant="ghost" disabled={!canAdd(tree)} onClick={() => apply(addGroup(tree, defaultCondition(first, workspaces)))}><Plus aria-hidden="true" />Add a filter group</Button>
     </div>
   </div>;
 }
@@ -88,7 +88,7 @@ function ConditionRow({ condition, columns, workspaces, label, onChange, onRemov
     <SelectField size="sm" label={`${label} property`} className="w-32 min-w-0 shrink-0" value={column.id} onChange={next => onChange(defaultCondition(columns.find(candidate => candidate.id === next)!, workspaces))} options={columns.map(candidate => ({ value: candidate.id, label: candidate.name }))} />
     <SelectField size="sm" label={`${label} op`} className="w-36 min-w-0 shrink-0" value={condition.op} onChange={next => onChange(retarget(condition, column, next, workspaces))} options={opsFor(column).map(op => ({ value: op, label: OP_LABELS[op] ?? op }))} />
     <div className="min-w-0 flex-1">{needsValue(condition.op) && <ValueInput condition={condition} column={column} workspaces={workspaces} label={`${label} value`} onChange={value => onChange({ ...condition, value })} />}</div>
-    <Button variant="quiet" size="icon-xs" aria-label={`Remove ${label.toLowerCase()}`} tooltip="Remove" onClick={onRemove}><X aria-hidden="true" /></Button>
+    <Button variant="ghost" size="icon" aria-label={`Remove ${label.toLowerCase()}`} tooltip="Remove" onClick={onRemove}><X aria-hidden="true" /></Button>
   </div>;
 }
 
@@ -105,7 +105,7 @@ function ValueInput({ condition, column, workspaces, label, onChange }: { condit
   if (LIST_OPS.has(condition.op) && choices.length) {
     const chosen = Array.isArray(value) ? value.map(String) : [];
     return <div role="group" aria-label={label} className="flex flex-wrap gap-1">
-      {choices.map(([id, name]) => <Button key={id} variant="chip" size="2xs" aria-pressed={chosen.includes(id)} onClick={() => onChange(chosen.includes(id) ? chosen.filter(item => item !== id) : [...chosen, id])}>{name}</Button>)}
+      {choices.map(([id, name]) => <Button key={id} variant="outline" size="compact" aria-pressed={chosen.includes(id)} onClick={() => onChange(chosen.includes(id) ? chosen.filter(item => item !== id) : [...chosen, id])}>{name}</Button>)}
     </div>;
   }
   if (family === "checkbox") {

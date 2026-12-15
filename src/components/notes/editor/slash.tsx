@@ -154,7 +154,7 @@ export const SlashMenu = forwardRef<SlashMenuHandle, { state: SlashState }>(func
   >
     {choices.length
       ? <>
-        <p className="m-0 px-2 pb-1 pt-1.5 text-caption font-medium text-faint">{state.query ? "Results" : "Blocks"}</p>
+        <p className="m-0 px-2 pb-1 pt-1.5 text-meta font-medium text-faint">{state.query ? "Results" : "Blocks"}</p>
         {choices.map((choice, index) => <RowButton
           size="bare"
           shape="card"
@@ -168,7 +168,7 @@ export const SlashMenu = forwardRef<SlashMenuHandle, { state: SlashState }>(func
           <span className="grid size-8 shrink-0 place-items-center rounded-md bg-card text-muted-foreground ring-1 ring-border">{choice.icon}</span>
           <span className="min-w-0">
             <span className="block truncate text-ui text-foreground">{choice.label}</span>
-            <span className="block truncate text-caption text-muted-foreground">{choice.hint}</span>
+            <span className="block truncate text-meta text-muted-foreground">{choice.hint}</span>
           </span>
         </span></RowButton>)}
       </>

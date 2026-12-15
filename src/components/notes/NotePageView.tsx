@@ -1,11 +1,12 @@
-// One open page, drawn the way a page reads: a breadcrumb bar, a large title,
-// property rows, and Your words (the only text a person types and the only
-// text background AI never edits) in a block editor. The opt-in Structured
-// view sits beside it, and the page's tasks below; both fill in live while
+// One open page, drawn the way a page reads: where it is and when it changed,
+// its title, its properties one press away, and Your words (the only text a
+// person types and the only text background AI never edits) in a block
+// editor. The opt-in Structured view sits beside it, and the page's tasks below; both fill in live while
 // their pass streams. Keyed by page id, so the draft starts fresh per page.
 
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronRight, MoreHorizontal, PanelLeft } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { ChevronDown, FileUp, FolderInput, FolderOpen, History, Link2, SlidersHorizontal, Spline, Trash2 } from "lucide-react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import { relativeTime } from "../../connectorSurface";
@@ -14,20 +15,23 @@ import { noteTaskStatus } from "../../notesTask";
 import { streamingStructure, streamingTasks, type StreamingStructure } from "../../notesPass";
 import type { AdapterDescriptor, Note, NoteJob, NotePage, NotePassProgressPayload, Session, StructuredView, Workspace } from "../../types";
 import { harnessLabel } from "../../utils";
-import { chordLabel } from "../../keymap";
 import { HarnessMark } from "../harnessMarks";
+import { MetaLine } from "@/components/ui/app-page";
+import { ToolbarSeparator } from "@/components/ui/app-toolbar";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "@/components/ui/dialog";
+import { FilterMenu } from "@/components/ui/filter-menu";
+import { MoreMenu } from "@/components/ui/more-menu";
 import { RowButton } from "@/components/ui/row";
 import { PassPicker, PopoverAction, StartPicker, type StartChoice } from "./NotePickers";
 import { NoteHistoryDialog } from "./NoteHistoryDialog";
 import { PublishPanel } from "./PublishPanel";
 import { NoteTasks } from "./NoteTasks";
-import { MenuDivider, Option, OptionList, Pill, Popover, StatusGlyph, useAutoGrow } from "./NotesUi";
+import { AskAi, Option, OptionList, Pill, Popover, StatusGlyph, useAutoGrow } from "./NotesUi";
 import { NoteEditor, type NoteEditorHandle } from "./editor/NoteEditor";
 import { useNoteDraft, type DraftStatus } from "./useNoteDraft";
 import { DatabaseView } from "./database/DatabaseView";
 import { RowProperties } from "./database/RowProperties";
-import { SegmentedGroup, SegmentedItem } from "@/components/ui/segmented";
 import { Skeleton, SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
 import { useResetOnChange } from "../../useResetOnChange";
 
@@ -42,6 +46,10 @@ function editedLabel(iso: string): string {
   if (!age || age === "now") return "Edited just now";
   return /^\d+[mhd]$/.test(age) ? `Edited ${age} ago` : `Edited ${age}`;
 }
+const PROPERTIES_KEY = "bridge.notes.propertiesOpen";
+/** Closed until opened once, except where the properties are the page: a task, or a row of a database. */
+const readPropertiesOpen = (fallback: boolean) => { try { const kept = localStorage.getItem(PROPERTIES_KEY); return kept === null ? fallback : kept === "1"; } catch { return fallback; } };
+const writePropertiesOpen = (open: boolean) => { try { localStorage.setItem(PROPERTIES_KEY, open ? "1" : "0"); } catch { /* storage off */ } };
 const PASS_COPY = {
   structure: { failed: "Structure couldn't run" },
   tasks: { failed: "Turn into tasks couldn't run" },
@@ -52,6 +60,8 @@ function latest(jobs: NoteJob[], kind: string): NoteJob | undefined {
 }
 
 export interface NotePageViewProps {
+  /** Where the screen's toolbar takes this page's actions. */
+  toolbar: HTMLElement | null;
   page: NotePage;
   jobs: NoteJob[];
   adapters: AdapterDescriptor[];
@@ -67,9 +77,6 @@ export interface NotePageViewProps {
   /** The Notes chat panel, when the host offers one. */
   chatOpen?: boolean;
   onToggleChat?: () => void;
-  /** The notes list beside the page, when it can collapse. */
-  listOpen?: boolean;
-  onToggleList?: () => void;
   /** A page's current title, for child page blocks. */
   pageTitle?: (id: string) => string | undefined;
   /** Every page in the space, for the [[ suggestions. */
@@ -79,7 +86,6 @@ export interface NotePageViewProps {
   /** Make a page: the `/` menu makes one under this one (null title), a
    *  [[ menu makes one named so at the top level. */
   onCreatePage?: (parentId: string | null, title: string | null) => Promise<{ id: string; title: string } | null>;
-  onBack: () => void;
   onOpenPage: (id: string) => void;
   /** Something changed that the list and page should re-read. */
   onChanged: () => void;
@@ -112,8 +118,9 @@ function moveTargetsOf(notes: Note[] | undefined, self: string): Note[] {
 }
 
 export function NotePageView(props: NotePageViewProps) {
-  const { page, jobs, adapters, workspaces, sessions, defaultHarness, chatTitle, childPages = [], ancestors = [], startingId, chatOpen, onToggleChat, listOpen, onToggleList, pageTitle, notes, onOpenByTitle, onCreatePage, onBack, onOpenPage, onChanged, onSaved, onStart, onOpenChat, onAddToTrail, onDeleted, onError, sharedCopy } = props;
+  const { toolbar, page, jobs, adapters, workspaces, sessions, defaultHarness, chatTitle, childPages = [], ancestors = [], startingId, chatOpen, onToggleChat, pageTitle, notes, onOpenByTitle, onCreatePage, onOpenPage, onChanged, onSaved, onStart, onOpenChat, onAddToTrail, onDeleted, onError, sharedCopy } = props;
   const { note } = page;
+  const propertiesId = useId();
   const draft = useNoteDraft(page, onSaved, onError);
   const editor = useRef<NoteEditorHandle>(null);
   const [view, setView] = useState<"words" | "structured">("words");
@@ -196,22 +203,17 @@ export function NotePageView(props: NotePageViewProps) {
   const moveTargets = useMemo(() => moveTargetsOf(notes, note.id), [notes, note.id]);
   const linkTargets = useMemo(() => linkChoices(notes ?? []), [notes]);
 
+  const project = workspaces.find(workspace => workspace.id === note.workspaceId);
+  const [propertiesOpen, setPropertiesOpen] = useState(() => readPropertiesOpen(note.kind === "task" || !!page.databaseId));
+  const toggleProperties = () => setPropertiesOpen(current => { writePropertiesOpen(!current); return !current; });
+
   return <div className="flex min-h-full flex-col">
-    <header className="sticky top-0 z-20 flex h-12 shrink-0 items-center gap-1 bg-background px-3">
-      <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-0.5 text-ui">
-        {onToggleList && !listOpen && <Button variant="quiet" size="icon-xs" aria-label="Show the notes list" tooltip={`Show the notes list (${chordLabel("toggle-notes-list")})`} onClick={onToggleList} className="mr-1 hidden md:inline-flex"><PanelLeft size={15} aria-hidden="true" /></Button>}
-        <Button variant="text" size="inline" onClick={onBack} className="mx-1.5">Notes</Button>
-        {ancestors.map(ancestor => <Fragment key={ancestor.id}>
-          <ChevronRight size={13} className="shrink-0 text-faint" aria-hidden="true" />
-          <Button variant="text" size="inline" onClick={() => onOpenPage(ancestor.id)} className="mx-1.5 min-w-0 max-w-48 shrink"><span className="truncate">{noteDisplayTitle(ancestor)}</span></Button>
-        </Fragment>)}
-        <ChevronRight size={13} className="shrink-0 text-faint" aria-hidden="true" />
-        <span aria-current="page" className="min-w-0 truncate px-1.5 text-foreground">{noteDisplayTitle({ title: note.title, preview: draft.text || note.preview })}</span>
-      </nav>
-      <span role="status" aria-label="Save status" className="shrink-0 px-2 text-meta text-muted-foreground">{draft.status === "saved" ? editedLabel(note.updatedAt) : STATUS_COPY[draft.status]}</span>
-      {onToggleChat && <Pill aria-pressed={!!chatOpen} active={!!chatOpen} onClick={onToggleChat}>Ask AI</Pill>}
+    {/* The screen's toolbar holds the page's actions; the page keeps them,
+        because publishing and moving store what was typed first. */}
+    {toolbar && createPortal(<>
       {!page.database && !sharedCopy && <PublishPanel pageId={note.id} flush={flush} onChanged={onChanged} />}
-      {!sharedCopy && <MoreMenu
+      {onToggleChat && <AskAi open={!!chatOpen} onToggle={onToggleChat} />}
+      {!sharedCopy && <PageMenu
         note={note}
         taskCount={page.tasks.length}
         moveTargets={moveTargets}
@@ -221,15 +223,40 @@ export function NotePageView(props: NotePageViewProps) {
         onAddToTrail={onAddToTrail ? () => onAddToTrail(note) : undefined}
         onDelete={() => void remove()}
       />}
-    </header>
+    </>, toolbar)}
     {sharedCopy}
 
     <NoteHistoryDialog page={page} open={historyOpen} chatTitle={chatTitle} onClose={() => setHistoryOpen(false)} onRestore={restore} />
 
-    <article aria-label={noteDisplayTitle(note)} className="mx-auto w-full max-w-[44rem] flex-1 px-4 pb-24 pt-6 @min-[540px]/main:px-6 @min-[760px]/main:px-8 @min-[760px]/main:pt-10">
+    <article aria-label={noteDisplayTitle(note)} className="mx-auto w-full max-w-[46rem] flex-1 px-4 pb-24 pt-7 @min-[540px]/main:px-6 @min-[760px]/main:px-12 @min-[760px]/main:pt-12">
+      <MetaLine className="mb-3">
+        {project && <><FolderOpen aria-hidden="true" /><span>{project.title}</span><span aria-hidden="true">·</span></>}
+        <span role="status" aria-label="Save status">{draft.status === "saved" ? editedLabel(note.updatedAt) : STATUS_COPY[draft.status]}</span>
+        <Author note={note} chatTitle={chatTitle} onOpenChat={onOpenChat} />
+      </MetaLine>
       <TitleField note={note} onCommit={title => void update({ id: note.id, title })} onEnter={() => editor.current?.focus("start")} />
 
-      <dl className="m-0 mt-5">
+      <div className="mt-3 flex flex-wrap items-center gap-y-1">
+        <Button variant="ghost" aria-expanded={propertiesOpen} aria-controls={propertiesId} onClick={toggleProperties} className="-ml-2.5"><SlidersHorizontal aria-hidden="true" />Properties<ChevronDown aria-hidden="true" className={propertiesOpen ? "rotate-180 transition-transform" : "transition-transform"} /></Button>
+        <ToolbarSeparator />
+        <FilterMenu<"words" | "structured"> label="View" tone="ghost" value={view} onChange={setView}
+          options={[{ value: "words", label: "Your words" }, { value: "structured", label: page.structured?.stale ? "Structured, out of date" : "Structured" }]} />
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-y-1">
+          <PopoverAction label={page.structured ? "Re-structure" : "Structure"} triggerLabel="Structure" busy={busy(structureJob)} panelLabel="Structure options" align="end">
+            {close => <PassPicker label="Structure" what="A second view beside your words: a title, kind, tags, a summary and the separate ideas, each quoting you. Your words stay exactly as they are." adapters={adapters} defaultHarness={defaultHarness} onRun={harness => { close(); void run("structure", harness); }} />}
+          </PopoverAction>
+          <PopoverAction label="Turn into tasks" busy={busy(tasksJob)} panelLabel="Turn into tasks options" align="end">
+            {close => <PassPicker label="Turn into tasks" what="Finds the work this page asks for and adds each piece as a task below, quoting the words it came from. Existing tasks are kept." adapters={adapters} defaultHarness={defaultHarness} onRun={harness => { close(); void run("tasks", harness); }} />}
+          </PopoverAction>
+          {note.kind === "task" && <span role="status" className="px-2 text-meta text-muted-foreground">{noteTaskStatus(note, sessions.find(session => session.id === note.sessionIds.at(-1)))}</span>}
+          {(note.kind !== "task" || (note.state !== "done" && note.state !== "archived")) && <PopoverAction label={note.sessionIds.length ? "New chat" : "Start a chat"} panelLabel="Start a chat" align="end" busy={startingId === note.id}>
+            {close => <StartPicker subject="note" adapters={adapters} workspaces={workspaces} defaultHarness={defaultHarness} suggestedWorkspaceId={note.workspaceId ?? startersParent?.workspaceId ?? null} busy={startingId === note.id} onStart={choice => void startSaved(note, choice).then(started => { if (started) close(); })} />}
+          </PopoverAction>}
+          {note.sessionIds.length > 0 && <Pill onClick={() => onOpenChat(note.sessionIds[note.sessionIds.length - 1])}>Open chat</Pill>}
+        </div>
+      </div>
+
+      {propertiesOpen && <dl id={propertiesId} aria-label="Properties" className="m-0 mt-2 border-y border-foreground/8 py-2">
         <Property label="Status">
           <PropertyMenu label="Status" value={<span className="inline-flex items-center gap-1.5"><StatusGlyph state={note.state} />{capital(note.state)}</span>}>
             {close => <OptionList label="Status">{NOTE_STATES.map(state => <Option key={state} selected={note.state === state} leading={<StatusGlyph state={state} />} onSelect={() => { close(); void update({ id: note.id, state }); }}>{capital(state)}</Option>)}</OptionList>}
@@ -241,7 +268,7 @@ export function NotePageView(props: NotePageViewProps) {
           </PropertyMenu>
         </Property>}
         <Property label="Project">
-          <PropertyMenu label="Project" value={note.workspaceId ? workspaces.find(workspace => workspace.id === note.workspaceId)?.title ?? "Unknown project" : null}>
+          <PropertyMenu label="Project" value={note.workspaceId ? project?.title ?? "Unknown project" : null}>
             {close => <OptionList label="Project" className="max-h-56 overflow-y-auto">
               <Option selected={!note.workspaceId} onSelect={() => { close(); void update({ id: note.id, clearWorkspace: true }); }}>No project</Option>
               {workspaces.map(workspace => <Option key={workspace.id} selected={note.workspaceId === workspace.id} onSelect={() => { close(); void update({ id: note.id, workspaceId: workspace.id }); }}>{workspace.title}</Option>)}
@@ -249,35 +276,14 @@ export function NotePageView(props: NotePageViewProps) {
           </PropertyMenu>
         </Property>
         {note.tags.length > 0 && <Property label="Tags">
-          <span className="flex flex-wrap gap-1 py-1">{note.tags.map(tag => <span key={tag} className="rounded-md bg-muted px-1.5 py-0.5 text-meta text-foreground">{tag}</span>)}</span>
+          <span className="flex flex-wrap gap-1 py-1">{note.tags.map(tag => <span key={tag} className="rounded-app bg-foreground/6 px-1.5 py-0.5 text-meta text-foreground">{tag}</span>)}</span>
         </Property>}
-        <Author note={note} chatTitle={chatTitle} onOpenChat={onOpenChat} />
         {page.databaseId && <RowProperties page={page} workspaces={workspaces} notes={notes} chatTitle={chatTitle} onOpenChat={onOpenChat} onChanged={onChanged} onError={onError} />}
-      </dl>
+      </dl>}
 
       {page.database && <div className="mt-6">
         <DatabaseView databaseId={note.id} database={page.database} workspaces={workspaces} chatTitle={chatTitle} onOpenChat={onOpenChat} onOpenPage={onOpenPage} onError={onError} />
       </div>}
-
-      <div className="mt-6 flex flex-wrap items-center gap-1 border-b border-border pb-3">
-        <SegmentedGroup tabs label="Views" className="mr-auto">
-          {([["words", "Your words"], ["structured", "Structured"]] as const).map(([id, label]) =>
-            <SegmentedItem key={id} tab active={view === id} onClick={() => setView(id)}>
-              {label}{id === "structured" && page.structured?.stale && <span aria-label="stale" className="size-1.5 rounded-full bg-warning" />}
-            </SegmentedItem>)}
-        </SegmentedGroup>
-        <PopoverAction label={page.structured ? "Re-structure" : "Structure"} triggerLabel="Structure" busy={busy(structureJob)} panelLabel="Structure options" align="end">
-          {close => <PassPicker label="Structure" what="A second view beside your words: a title, kind, tags, a summary and the separate ideas, each quoting you. Your words stay exactly as they are." adapters={adapters} defaultHarness={defaultHarness} onRun={harness => { close(); void run("structure", harness); }} />}
-        </PopoverAction>
-        <PopoverAction label="Turn into tasks" busy={busy(tasksJob)} panelLabel="Turn into tasks options" align="end">
-          {close => <PassPicker label="Turn into tasks" what="Finds the work this page asks for and adds each piece as a task below, quoting the words it came from. Existing tasks are kept." adapters={adapters} defaultHarness={defaultHarness} onRun={harness => { close(); void run("tasks", harness); }} />}
-        </PopoverAction>
-        {note.kind === "task" && <span role="status" className="px-2 text-meta text-muted-foreground">{noteTaskStatus(note, sessions.find(session => session.id === note.sessionIds.at(-1)))}</span>}
-        {(note.kind !== "task" || (note.state !== "done" && note.state !== "archived")) && <PopoverAction label={note.sessionIds.length ? "New chat" : "Start a chat"} panelLabel="Start a chat" align="end" busy={startingId === note.id}>
-          {close => <StartPicker subject="note" adapters={adapters} workspaces={workspaces} defaultHarness={defaultHarness} suggestedWorkspaceId={note.workspaceId ?? startersParent?.workspaceId ?? null} busy={startingId === note.id} onStart={choice => void startSaved(note, choice).then(started => { if (started) close(); })} />}
-        </PopoverAction>}
-        {note.sessionIds.length > 0 && <Pill onClick={() => onOpenChat(note.sessionIds[note.sessionIds.length - 1])}>Open chat</Pill>}
-      </div>
 
       {(["structure", "tasks"] as const).map(kind => {
         const job = kind === "structure" ? structureJob : tasksJob;
@@ -286,10 +292,10 @@ export function NotePageView(props: NotePageViewProps) {
       {notice && <p role="status" className="m-0 mt-3 text-ui text-muted-foreground">{notice}</p>}
 
       {/* A database's words are its description: one line until there are some. */}
-      {page.database && !describing && !draft.text.trim() && view === "words" && <Button variant="quiet" size="sm" onClick={() => setDescribing(true)} className="-ml-2.5 mt-4">Add a description</Button>}
+      {page.database && !describing && !draft.text.trim() && view === "words" && <Button variant="ghost" onClick={() => setDescribing(true)} className="-ml-2.5 mt-4">Add a description</Button>}
       {/* Hidden rather than unmounted, so the editor keeps its place and undo. */}
       <div hidden={view !== "words" || (!!page.database && !describing && !draft.text.trim())} className="mt-6">
-        {draft.changedUnderneath && <p role="status" className="m-0 mb-4 rounded-lg bg-muted px-3 py-2 text-ui text-foreground">This page changed while you were typing. Your typing is kept and merges when it saves.</p>}
+        {draft.changedUnderneath && <p role="status" className="m-0 mb-4 rounded-app bg-foreground/6 px-3 py-2 text-ui text-foreground">This page changed while you were typing. Your typing is kept and merges when it saves.</p>}
         <NoteEditor
           ref={editor}
           text={draft.text}
@@ -313,11 +319,11 @@ export function NotePageView(props: NotePageViewProps) {
       {view === "structured" && <StructuredPanel view={page.structured ?? null} busy={busy(structureJob)} streaming={structureText === null ? null : streamingStructure(structureText)} onSplit={index => void split(index)} />}
 
       {childPages.length > 0 && <section aria-label="Pages" className="mt-12">
-        <div className="flex items-baseline gap-2 border-b border-border pb-2">
-          <h3 className="m-0 text-ui font-semibold text-foreground">Pages</h3>
+        <div className="flex items-baseline gap-2 border-b border-foreground/8 pb-2">
+          <h3 className="m-0 text-body font-semibold text-foreground">Pages</h3>
           <span className="text-meta text-muted-foreground">{childPages.length}</span>
         </div>
-        <ul className="m-0 list-none divide-y divide-border p-0">
+        <ul className="m-0 list-none divide-y divide-foreground/8 p-0">
           {childPages.map(child => <li key={child.id}>
             <RowButton size="bare" tone="plain" shape="flush" onClick={() => onOpenPage(child.id)}>
               <span className="flex min-w-0 flex-1 items-baseline gap-3 py-2.5">
@@ -345,18 +351,18 @@ export function NotePageView(props: NotePageViewProps) {
       />
 
       {page.backlinks.length > 0 && <section aria-label="Backlinks" className="my-12">
-        <div className="flex items-baseline gap-2 border-b border-border pb-2">
-          <h3 className="m-0 text-ui font-semibold text-foreground">Backlinks</h3>
+        <div className="flex items-baseline gap-2 border-b border-foreground/8 pb-2">
+          <h3 className="m-0 text-body font-semibold text-foreground">Backlinks</h3>
           <span className="text-meta text-muted-foreground">{page.backlinks.length}</span>
         </div>
-        <ul className="m-0 list-none divide-y divide-border p-0">
+        <ul className="m-0 list-none divide-y divide-foreground/8 p-0">
           {page.backlinks.map((backlink, index) => <li key={`${backlink.pageId}-${index}`}>
             <RowButton size="bare" tone="plain" shape="flush" onClick={() => onOpenPage(backlink.pageId)}>
               <span className="flex min-w-0 flex-1 items-baseline gap-3 py-2.5">
                 <span className="min-w-0 flex-1">
                   <span className="flex items-baseline gap-2">
                     <span className="min-w-0 truncate text-body text-foreground">{backlink.title || "Untitled"}</span>
-                    <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-caption text-muted-foreground">{capital(backlink.kind)}</span>
+                    <span className="shrink-0 rounded-app bg-foreground/6 px-1.5 py-0.5 text-meta text-muted-foreground">{capital(backlink.kind)}</span>
                   </span>
                   <blockquote className="m-0 mt-0.5 truncate text-meta text-muted-foreground before:content-['“'] after:content-['”']">{quoteText(backlink.excerpt)}</blockquote>
                 </span>
@@ -387,13 +393,13 @@ function TitleField({ note, onCommit, onEnter }: { note: Note; onCommit: (title:
     onChange={event => setTitle(event.target.value.replace(/\n/g, " "))}
     onBlur={() => { setEditing(false); if (title.trim() !== (note.title ?? "")) onCommit(title); }}
     onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.blur(); onEnter(); } }}
-    className="block w-full resize-none overflow-hidden bg-transparent text-4xl font-bold leading-tight tracking-tight text-foreground outline-none placeholder:text-foreground/25"
+    className="block w-full resize-none overflow-hidden bg-transparent font-display text-title font-semibold tracking-tight text-foreground outline-none placeholder:text-foreground/25"
   />;
 }
 
 function Property({ label, children }: { label: string; children: ReactNode }) {
   return <div className="flex min-h-8 items-start gap-2">
-    <dt className="w-28 shrink-0 py-1.5 text-ui text-muted-foreground">{label}</dt>
+    <dt className="flex h-control w-28 shrink-0 items-center text-ui text-foreground/65">{label}</dt>
     <dd className="m-0 min-w-0 flex-1">{children}</dd>
   </div>;
 }
@@ -401,89 +407,82 @@ function Property({ label, children }: { label: string; children: ReactNode }) {
 /** A property value that opens a menu of choices: plain text until hovered. */
 function PropertyMenu({ label, value, children }: { label: string; value: ReactNode | null; children: (close: () => void) => ReactNode }) {
   const [open, setOpen] = useState(false);
-  return <div className="relative inline-block max-w-full">
+  return <div className="relative -ml-2.5 inline-block max-w-full align-top">
     <Button
       variant="ghost"
-      size="sm"
       aria-label={label}
       aria-haspopup="listbox"
       aria-expanded={open}
       data-pressed={open ? "" : undefined}
       onClick={() => setOpen(current => !current)}
-      className="-ml-2.5 max-w-full justify-start"
+      className="max-w-full justify-start"
     ><span className={value === null ? "truncate font-normal text-faint" : "truncate font-normal"}>{value ?? "Empty"}</span></Button>
     <Popover open={open} onClose={() => setOpen(false)} label={`${label} choices`} width="w-60">{children(() => setOpen(false))}</Popover>
   </div>;
 }
 
+/** Who wrote the page last, when it was not the person: an agent and its chat, or a file edit. */
 function Author({ note, chatTitle, onOpenChat }: { note: Note; chatTitle: (id: string) => string | undefined; onOpenChat: (id: string) => void }) {
-  if (note.lastActor === "file-import") return <Property label="Edited"><span className="inline-block py-1.5 text-ui text-foreground">Outside Bridge</span></Property>;
+  if (note.lastActor === "file-import") return <><span aria-hidden="true">·</span><span>Edited outside Bridge</span></>;
   const actor = /^agent:([^:]+):(.+)$/.exec(note.lastActor) ?? (note.lastActor === "person" ? null : /^agent:([^:]+):(.+)$/.exec(note.createdBy));
   if (!actor) return null;
   const [, harness, sessionId] = actor;
   const title = chatTitle(sessionId);
-  return <Property label="Written by">
-    <span className="inline-flex max-w-full items-center gap-1.5 py-1.5 text-ui text-foreground">
-      <HarnessMark harness={harness} size={14} />
-      <span className="sr-only">Written by </span>{harnessLabel(harness)}{" "}
-      <span className="text-faint">in</span>{" "}
-      {title
-        ? <Button variant="link" size="inline" onClick={() => onOpenChat(sessionId)} className="min-w-0 shrink"><span className="truncate">{title}</span></Button>
-        : <span className="text-muted-foreground">a chat</span>}
-    </span>
-  </Property>;
+  return <><span aria-hidden="true">·</span><span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
+    Written by <HarnessMark harness={harness} size={13} /><span>{harnessLabel(harness)} in</span>{" "}
+    {title
+      ? <Button variant="link" size="inline" onClick={() => onOpenChat(sessionId)} className="min-w-0 shrink"><span className="truncate">{title}</span></Button>
+      : <span>a chat</span>}
+  </span></>;
 }
 
-function MoreMenu({ note, taskCount, moveTargets, onPromote, onMove, onHistory, onAddToTrail, onDelete }: {
+/** The page's actions: History first, what moves it next, deleting last. Moving and deleting ask in a dialog. */
+function PageMenu({ note, taskCount, moveTargets, onPromote, onMove, onHistory, onAddToTrail, onDelete }: {
   note: Note;
   taskCount: number;
   moveTargets: Note[];
   onPromote?: () => void;
-  onMove?: (parentId: string | null) => void;
+  onMove: (parentId: string | null) => void;
   onHistory: () => void;
   onAddToTrail?: () => void;
   onDelete: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const [confirming, setConfirming] = useState(false);
-  const [moving, setMoving] = useState(false);
-  const close = () => { setOpen(false); setConfirming(false); setMoving(false); };
-  return <div className="relative">
-    <Button variant="quiet" size="icon-sm" aria-label="More" aria-expanded={open} onClick={() => open ? close() : setOpen(true)}>
-      <MoreHorizontal size={16} aria-hidden="true" />
-    </Button>
-    <Popover open={open} onClose={close} label="Page actions" align="end" width="w-64">
-      {confirming
-        ? <div role="alertdialog" aria-label="Delete note" className="p-1.5">
-          <p className="m-0 text-ui leading-snug text-foreground">{taskCount ? `Delete this note and its ${taskCount} task${taskCount === 1 ? "" : "s"}?` : "Delete this note?"}</p>
-          <p className="m-0 mt-1 text-meta text-muted-foreground">Its Markdown file moves to the notes trash folder.</p>
-          <div className="mt-3 flex justify-end gap-1">
-            <Pill onClick={() => setConfirming(false)}>Cancel</Pill>
-            <Button variant="destructive" size="sm" onClick={() => { close(); onDelete(); }}>Delete</Button>
-          </div>
-        </div>
-        : moving
-          ? <div aria-label="Move this page" className="p-1.5">
-            <p className="m-0 px-1 pb-1.5 pt-1 text-caption font-medium text-faint">Move {noteDisplayTitle(note)}</p>
-            {note.parentId != null && onMove && <MenuButton onClick={() => { onMove(null); close(); }}>Page top level</MenuButton>}
-            {moveTargets.map(target => <MenuButton key={target.id} onClick={() => { onMove?.(target.id); close(); }}>{noteDisplayTitle(target)}</MenuButton>)}
-            {!moveTargets.length && note.parentId == null && <p className="m-0 px-1.5 py-2 text-meta text-muted-foreground">No other page to move under.</p>}
-          </div>
-          : <>
-            <MenuButton onClick={() => { close(); onHistory(); }}>History</MenuButton>
-            {note.path && <MenuButton onClick={() => { void navigator.clipboard?.writeText(note.path!); close(); }}>Copy file path</MenuButton>}
-            {onPromote && <MenuButton onClick={() => { onPromote(); close(); }}>Promote to page</MenuButton>}
-            {onMove && <MenuButton onClick={() => setMoving(true)}>Move to…</MenuButton>}
-            {onAddToTrail && <MenuButton onClick={() => { close(); onAddToTrail(); }}>Add to trail…</MenuButton>}
-            <MenuDivider />
-            <MenuButton destructive onClick={() => setConfirming(true)}>Delete page</MenuButton>
-          </>}
-    </Popover>
-  </div>;
-}
-
-function MenuButton({ destructive = false, onClick, children }: { destructive?: boolean; onClick: () => void; children: ReactNode }) {
-  return <RowButton tone={destructive ? "destructive" : "default"} shape="card" onClick={onClick}>{children}</RowButton>;
+  const [asking, setAsking] = useState<"delete" | "move" | null>(null);
+  const close = () => setAsking(null);
+  return <>
+    <MoreMenu label="More" actions={[
+      { label: "History", icon: History, onSelect: onHistory },
+      !!note.path && { label: "Copy file path", icon: Link2, onSelect: () => void navigator.clipboard?.writeText(note.path!) },
+      onPromote && { label: "Promote to page", icon: FileUp, onSelect: onPromote },
+      { label: "Move to…", icon: FolderInput, onSelect: () => setAsking("move") },
+      onAddToTrail && { label: "Add to trail…", icon: Spline, onSelect: onAddToTrail },
+      { label: "Delete page", icon: Trash2, destructive: true, onSelect: () => setAsking("delete") },
+    ]} />
+    <Dialog open={asking === "delete"} onOpenChange={next => { if (!next) close(); }}>
+      <DialogPopup role="alertdialog" className="max-w-sm">
+        <DialogHeader>
+          <DialogTitle>{taskCount ? `Delete this note and its ${taskCount} task${taskCount === 1 ? "" : "s"}?` : "Delete this note?"}</DialogTitle>
+          <DialogDescription>Its Markdown file moves to the notes trash folder.</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="outline" onClick={close}>Cancel</Button>
+          <Button variant="destructive" onClick={() => { close(); onDelete(); }}>Delete</Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+    <Dialog open={asking === "move"} onOpenChange={next => { if (!next) close(); }}>
+      <DialogPopup aria-label="Move this page" className="max-w-sm">
+        <DialogHeader><DialogTitle>Move {noteDisplayTitle(note)}</DialogTitle></DialogHeader>
+        <DialogPanel>
+          <ul aria-label="Pages to move under" className="m-0 max-h-80 list-none space-y-px overflow-y-auto p-0">
+            {note.parentId != null && <li><RowButton shape="app" onClick={() => { close(); onMove(null); }}>Page top level</RowButton></li>}
+            {moveTargets.map(target => <li key={target.id}><RowButton shape="app" onClick={() => { close(); onMove(target.id); }}><span className="truncate">{noteDisplayTitle(target)}</span></RowButton></li>)}
+            {!moveTargets.length && note.parentId == null && <li className="py-2 text-ui text-muted-foreground">No other page to move under.</li>}
+          </ul>
+        </DialogPanel>
+      </DialogPopup>
+    </Dialog>
+  </>;
 }
 
 function StructuredPanel({ view, busy, streaming, onSplit }: { view: StructuredView | null; busy: boolean; streaming: StreamingStructure | null; onSplit: (index: number) => void }) {
@@ -501,25 +500,25 @@ function StructuredPanel({ view, busy, streaming, onSplit }: { view: StructuredV
     </div>;
   }
   return <section aria-label="Structured view" className="mt-6">
-    {view.stale && <p role="status" className="m-0 mb-5 flex items-center gap-2 rounded-lg bg-muted px-3 py-2 text-ui text-foreground">
+    {view.stale && <p role="status" className="m-0 mb-5 flex items-center gap-2 rounded-app bg-foreground/6 px-3 py-2 text-ui text-foreground">
       <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden="true" />
       Your words changed since this was built. Re-structure to refresh it.
     </p>}
-    <h2 className="m-0 text-xl font-semibold leading-snug tracking-tight text-foreground">{view.title}</h2>
+    <h2 className="m-0 text-heading font-semibold tracking-tight text-foreground">{view.title}</h2>
     <p className="m-0 mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-muted-foreground">
       <span className="text-foreground">{capital(view.kind)}</span>
       {view.tags.map(tag => <span key={tag}>#{tag}</span>)}
       {view.harness && <span className="text-faint">· {view.model ?? view.harness}</span>}
     </p>
     {view.summary && <p className="m-0 mt-4 text-message text-foreground">{view.summary}</p>}
-    {view.items.length > 0 && <ol className="m-0 mt-6 list-none divide-y divide-border border-t border-border p-0">
+    {view.items.length > 0 && <ol className="m-0 mt-6 list-none divide-y divide-foreground/8 border-t border-foreground/8 p-0">
       {view.items.map((item, index) => <li key={`${index}-${item.excerpt}`} className="group flex items-start gap-3 py-3">
         <span className="w-14 shrink-0 pt-0.5 text-meta text-muted-foreground">{capital(item.kind)}</span>
         <div className="min-w-0 flex-1">
           <p className="m-0 text-body font-medium leading-6 text-foreground">{item.title}</p>
           <blockquote className="m-0 mt-0.5 whitespace-pre-wrap text-ui leading-relaxed text-muted-foreground before:content-['“'] after:content-['”']">{quoteText(item.excerpt)}</blockquote>
         </div>
-        <Button variant="quiet" size="xs" aria-label={`Split "${item.title}" into a note`} onClick={() => onSplit(index)}>Split into note</Button>
+        <Button variant="ghost" aria-label={`Split "${item.title}" into a note`} onClick={() => onSplit(index)}>Split into note</Button>
       </li>)}
     </ol>}
   </section>;
@@ -531,13 +530,13 @@ function StreamingPanel({ view }: { view: StreamingStructure }) {
   const writing = !view.items.length;
   return <section aria-label="Structured view" aria-busy="true" className="mt-6">
     <span role="status" className="sr-only">Structuring</span>
-    {view.title && <h2 className="m-0 text-xl font-semibold leading-snug tracking-tight text-foreground">{view.title}{!view.summary && caret}</h2>}
+    {view.title && <h2 className="m-0 text-heading font-semibold tracking-tight text-foreground">{view.title}{!view.summary && caret}</h2>}
     {(view.kind || view.tags.length > 0) && <p className="m-0 mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-muted-foreground">
       {view.kind && <span className="text-foreground">{capital(view.kind)}</span>}
       {view.tags.map(tag => <span key={tag}>#{tag}</span>)}
     </p>}
     {view.summary && <p className="m-0 mt-4 text-message text-foreground">{view.summary}{writing && caret}</p>}
-    {view.items.length > 0 && <ol className="m-0 mt-6 list-none divide-y divide-border border-t border-border p-0">
+    {view.items.length > 0 && <ol className="m-0 mt-6 list-none divide-y divide-foreground/8 border-t border-foreground/8 p-0">
       {view.items.map((item, index) => <li key={index} className="flex items-start gap-3 py-3">
         <span className="w-14 shrink-0 pt-0.5 text-meta text-muted-foreground">{capital(item.kind)}</span>
         <div className="min-w-0 flex-1">
