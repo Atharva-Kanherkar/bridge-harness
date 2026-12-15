@@ -212,6 +212,22 @@ pub fn page_link(id: &str) -> String {
 
 /// A notes service error as a tool answer. A revision conflict keeps its
 /// structure (409 with `currentRev` and what changed), so the agent can merge.
+/// For the live stale eval: runs once after `notes_read` has read a page and
+/// before the agent sees it, so a person's edit lands between the agent's
+/// read and its edit, every time.
+#[cfg(test)]
+pub(crate) static AFTER_READ: std::sync::Mutex<Option<(String, Box<dyn FnOnce() + Send>)>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn after_read(page_id: &str) {
+    let mut slot = AFTER_READ.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if slot.as_ref().is_some_and(|(page, _)| page == page_id) {
+        let (_, hook) = slot.take().expect("checked above");
+        drop(slot);
+        hook();
+    }
+}
+
 pub(crate) fn service_error(error: crate::BridgeError) -> ToolError {
     match error {
         crate::BridgeError::NoteRevision(conflict) => ToolError { status: 409, message: conflict.to_json().to_string() },
@@ -362,6 +378,8 @@ pub fn run(notes: &NotesService, access: Access, actor: &str, tool: &str, args: 
                 let database = notes.database(database_id).map_err(service_error)?;
                 read["properties"] = tool_db::named_cells(notes, &database, values);
             }
+            #[cfg(test)]
+            after_read(&id);
             Ok(read)
         }
         "notes_create" => {

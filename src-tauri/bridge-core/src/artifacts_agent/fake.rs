@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use bridge_protocol::messages as wire;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::{AgentCall, ArtifactsPort};
 use crate::artifacts::{ArtifactError, Result};
@@ -143,9 +143,4 @@ impl ArtifactsPort for FakeArtifacts {
     fn owners(&self) -> Result<Vec<wire::CloudOwner>> {
         Ok(self.owners.lock().unwrap().clone())
     }
-}
-
-/// Every string in a JSON value, joined, for "does this answer mention X".
-pub fn all_text(value: &Value) -> String {
-    value.to_string()
 }

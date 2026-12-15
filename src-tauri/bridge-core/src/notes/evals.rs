@@ -18,6 +18,8 @@ use serde_json::Value;
 
 use super::guards;
 use super::jobs::ProjectChoice;
+
+mod artifacts;
 use super::{structure, tasks};
 use crate::title_jobs::Generation;
 

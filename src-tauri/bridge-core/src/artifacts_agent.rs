@@ -323,6 +323,12 @@ fn offer(entry: Pending, now: DateTime<Utc>) -> String {
     id
 }
 
+/// The cards one chat left, as `(id, page_id, changes)`, for the live evals.
+#[cfg(test)]
+pub(crate) fn offered_for(session_id: &str) -> Vec<(String, String, Vec<String>)> {
+    lock().iter().filter(|(_, entry)| entry.session_id == session_id).map(|(id, entry)| (id.clone(), entry.page_id.clone(), entry.changes.clone())).collect()
+}
+
 /// A pending change as the card reads it.
 pub fn get_change(id: &str) -> std::result::Result<wire::AgentArtifactChange, crate::BridgeError> {
     let mut entries = lock();
