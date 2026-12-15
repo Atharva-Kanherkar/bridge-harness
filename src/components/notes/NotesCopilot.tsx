@@ -55,13 +55,13 @@ export function NotesCopilot({ page, projectName, starting = false, onAsk, onClo
   return <div className="flex h-full min-h-0 flex-col">
     <header className="flex h-12 shrink-0 items-center gap-2 px-4">
       <h3 className="m-0 flex-1 text-ui font-semibold text-foreground">Notes agent</h3>
-      {onClose && <Button variant="quiet" size="icon-xs" aria-label="Close the Notes agent" onClick={onClose}><X size={15} aria-hidden="true" /></Button>}
+      {onClose && <Button variant="ghost" size="icon" aria-label="Close the Notes agent" onClick={onClose}><X size={15} aria-hidden="true" /></Button>}
     </header>
     {chat
       ? <div className="flex min-h-0 flex-1 flex-col gap-2 px-3 pb-3">
         <ul aria-label="Quick asks" className="m-0 flex shrink-0 list-none gap-1 overflow-x-auto p-0 [scrollbar-width:none]">
           {asks.map(item => <li key={item.label} className="shrink-0">
-            <Button variant="text" size="xs" disabled={starting} onClick={() => ask(item.prompt)}>{item.label}</Button>
+            <Button variant="ghost" disabled={starting} onClick={() => ask(item.prompt)}>{item.label}</Button>
           </li>)}
         </ul>
         <div className="min-h-0 flex-1">{chat}</div>
@@ -92,7 +92,7 @@ function NotesCopilotIntro({ asks, hasPage, starting, onAsk }: { asks: NotesQuic
         </li>)}
       </ul>
     </div>
-    <form onSubmit={event => { event.preventDefault(); submit(question); }} className="m-3 flex shrink-0 items-end gap-2 rounded-card bg-card p-2 text-ui shadow-sm ring-1 ring-border focus-within:ring-2 focus-within:ring-ring">
+    <form onSubmit={event => { event.preventDefault(); submit(question); }} className="m-3 flex shrink-0 items-end gap-2 rounded-app bg-foreground/4 p-2 text-ui focus-within:ring-2 focus-within:ring-ring">
       <Textarea unstyled size="bare"
         aria-label="Ask about your notes"
         value={question}
@@ -102,7 +102,7 @@ function NotesCopilotIntro({ asks, hasPage, starting, onAsk }: { asks: NotesQuic
         onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit(question); } }}
         className="mx-1.5 my-1 min-w-0 flex-1"
       />
-      <Button variant="default" size="icon-sm" className="shrink-0" type="submit" aria-label={starting ? "Starting" : "Ask"} disabled={!question.trim() || starting}>
+      <Button size="icon" className="shrink-0" type="submit" aria-label={starting ? "Starting" : "Ask"} disabled={!question.trim() || starting}>
         <ArrowUp size={15} aria-hidden="true" />
       </Button>
     </form>

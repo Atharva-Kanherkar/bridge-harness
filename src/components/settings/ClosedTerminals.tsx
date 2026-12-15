@@ -41,8 +41,8 @@ export function ClosedTerminals({ query, onOpenTerminal }: { query: string; onOp
     void remove(closed);
   };
 
-  return <SettingsGroup label="Closed terminals" note="A closed terminal keeps its output here until you delete it. Open brings it back in Agent Fleet.">
-    {error && <p role="alert" className="px-4 pt-3 text-ui text-destructive">{error}</p>}
+  return <SettingsGroup label="Closed terminals" note="A closed terminal keeps its output here until you delete it. Open brings it back in Terminals.">
+    {error && <p role="alert" className="pt-3 text-ui text-destructive">{error}</p>}
     {closed.length === 0
       ? <div className="p-8 text-center text-muted-foreground"><TerminalSquare size={24} className="mx-auto mb-3" /><p className="text-ui">{needle ? "No closed terminals match your search." : "No closed terminals."}</p></div>
       : <>

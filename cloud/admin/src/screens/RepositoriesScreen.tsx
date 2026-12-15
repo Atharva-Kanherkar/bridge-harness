@@ -175,7 +175,7 @@ function RepositoriesList({ api, org }: ScreenProps) {
               {activity ? "" : " Tool failures and pull requests are recorded from Activity."}
             </span>
             {shown.head.next_cursor ? (
-              <Button variant="outline" size="sm" className={pendingClass(busy === key) || undefined} disabled={stale || busy !== null} onClick={() => void more()}>
+              <Button variant="outline" className={pendingClass(busy === key) || undefined} disabled={stale || busy !== null} onClick={() => void more()}>
                 Load more
               </Button>
             ) : null}

@@ -261,7 +261,7 @@ function SessionsList({ api, org, selfId }: ScreenProps) {
             {shown.head.next_cursor ? (
               <Button
                 variant="outline"
-                size="sm"
+               
                 className={pendingClass(busy === key) || undefined}
                 disabled={stale || busy !== null}
                 onClick={() => void more()}
@@ -441,11 +441,11 @@ function PromptSearchBox({
             onChange={(event) => setDraft(event.target.value)}
           />
         </div>
-        <Button type="submit" size="sm" variant="outline" className={pendingClass(busy === "search") || undefined} disabled={!draft.trim() || busy !== null}>
+        <Button type="submit" variant="outline" className={pendingClass(busy === "search") || undefined} disabled={!draft.trim() || busy !== null}>
           Search
         </Button>
         {result ? (
-          <Button type="button" size="sm" variant="ghost" onClick={() => setResult(null)}>
+          <Button type="button" variant="ghost" onClick={() => setResult(null)}>
             Clear
           </Button>
         ) : null}
@@ -486,7 +486,7 @@ function PromptSearchBox({
           ) : null}
           {result.page.next_cursor ? (
             <div>
-              <Button variant="outline" size="sm" className={pendingClass(busy === "more") || undefined} disabled={busy !== null} onClick={() => void more()}>
+              <Button variant="outline" className={pendingClass(busy === "more") || undefined} disabled={busy !== null} onClick={() => void more()}>
                 More matches
               </Button>
             </div>

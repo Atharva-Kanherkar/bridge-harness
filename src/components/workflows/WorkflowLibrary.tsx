@@ -5,9 +5,9 @@ import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 import { cn } from "@/lib/utils";
 import { HarnessMark, harnessTintClass } from "../harnessMarks";
-import { costLine, harnessName, nextRunLabel, runAgo, runStatusLabel, shortTrigger } from "./format";
-import { RUN_STATUS_GLYPH, workflowGlyph } from "./glyphs";
-import { OwnerBadge } from "./parts";
+import { costLine, harnessName, nextRunLabel, runAgo, shortTrigger } from "./format";
+import { workflowGlyph } from "./glyphs";
+import { OwnerBadge, RunStatus } from "./parts";
 
 /** What the Filter menu narrows the library to. */
 export type LibraryFilter = "all" | "needs" | "failed" | "active" | "paused";
@@ -93,7 +93,6 @@ function LibraryRow({ row, project, now, busy, onOpen, onRun, onReconnect }: {
   onReconnect: () => void;
 }) {
   const last = row.lastRun;
-  const status = last ? RUN_STATUS_GLYPH[last.status] : null;
   const next = row.disabledReason === "project_removed" && !row.enabled ? { label: "Project gone", paused: true } : nextRunLabel(row, now);
   const trouble = connectorTrouble(row);
   const cost = costLine(row.averageRunCostMicrousd, row.monthlyCostEstimateMicrousd);
@@ -119,16 +118,16 @@ function LibraryRow({ row, project, now, busy, onOpen, onRun, onReconnect }: {
             </span>
             <span className="truncate @min-[760px]/main:hidden">{trigger}</span>
           </span>
-          {trouble && <span className="mt-1.5 block text-caption text-foreground">{trouble} in Claude.</span>}
-          {row.repoFileError && <span role="alert" className="mt-1.5 block text-caption text-destructive">Repo file export failed: {row.repoFileError}</span>}
+          {trouble && <span className="mt-1.5 block text-meta text-foreground">{trouble} in Claude.</span>}
+          {row.repoFileError && <span role="alert" className="mt-1.5 block text-meta text-destructive">Repo file export failed: {row.repoFileError}</span>}
         </span>
       </span>
       <span role="cell" className="hidden pr-4 text-ui wrap-anywhere text-foreground/70 @min-[760px]/main:block">{trigger}</span>
       <span role="cell" className="mt-1.5 flex items-center pr-4 pl-7.75 @min-[540px]/main:mt-0 @min-[540px]/main:block @min-[540px]/main:pl-0">
         <span className={STACKED_LABEL}>Last run</span>
-        {last && status
+        {last
           ? <span className="block">
-            <span className="flex items-center gap-2 text-ui text-foreground">{createElement(status.icon, { size: 15, strokeWidth: 1.6, "aria-hidden": true, className: cn("shrink-0", status.tint) })}{runStatusLabel(last.status)}</span>
+            <RunStatus status={last.status} />
             <span className="mt-1 hidden pl-5.75 text-meta text-foreground/65 @min-[540px]/main:block">{runAgo(last.createdAt, now)}</span>
           </span>
           : <span className="text-ui text-foreground/65">Never run</span>}
@@ -140,8 +139,8 @@ function LibraryRow({ row, project, now, busy, onOpen, onRun, onReconnect }: {
     </div>
     <span role="cell" className="flex items-center justify-end @min-[540px]/main:justify-start">
       {trouble
-        ? <Button variant="toolbar-outline" size="toolbar" onClick={onReconnect}>Reconnect</Button>
-        : <Button variant="toolbar" size="icon-toolbar" aria-label={`Run ${row.name} now`} tooltip="Run now" disabled={busy || !row.approved || !row.enabled} onClick={onRun}><Play strokeWidth={1.6} /></Button>}
+        ? <Button variant="outline" onClick={onReconnect}>Reconnect</Button>
+        : <Button variant="ghost" size="icon" aria-label={`Run ${row.name} now`} tooltip="Run now" disabled={busy || !row.approved || !row.enabled} onClick={onRun}><Play strokeWidth={1.6} /></Button>}
     </span>
   </div>;
 }

@@ -9,6 +9,7 @@ import type { Editor } from "@tiptap/core";
 import { NotesScreen, type NotesScreenProps } from "./NotesScreen";
 import { SHARED_SYNC_MS } from "./notes/SharedPages";
 import { mockPinOthers, mockPublishArtifact, mockRevokeShared, mockSharedOffline, resetArtifactsMock } from "../artifactsMock";
+import { chooseMenuItem, menuItems, openMenuItem } from "@/testing/controls";
 import { chooseOption } from "@/testing/select";
 
 let host: HTMLDivElement;
@@ -94,8 +95,11 @@ const leave = async () => { await act(async () => { editor().view.dom.dispatchEv
 const optionLabels = (list: Element) => [...list.querySelectorAll("[role='option'] [data-option-label]")].map(node => node.textContent);
 const selectedLabel = (list: Element) => list.querySelector("[role='option'][aria-selected='true'] [data-option-label]")?.textContent;
 const pick = async (list: Element, label: string) => click([...list.querySelectorAll("[role='option']")].find(node => node.querySelector("[data-option-label]")?.textContent === label));
+/** Where the toolbar's trail ends: the open page. */
+const crumb = () => host.querySelector("header nav[aria-label='Breadcrumb'] [aria-current='page']")?.textContent;
 /** A page property: open its menu and hand back the listbox. */
 const property = async (label: string) => {
+  if (!host.querySelector("article dl")) await click(button("Properties"));
   await click(button(label, host.querySelector("article dl")!));
   return host.querySelector(`[aria-label='${label} choices'] [role='listbox']`)!;
 };
@@ -189,19 +193,17 @@ describe("trails", () => {
     const onAddToTrail = vi.fn();
     await render({ onAddToTrail });
     await openNote("Local-first sync libraries");
-    await click(button("More"));
-    await click(button("Add to trail…"));
+    await chooseMenuItem(host, "More", "Add to trail…");
     expect(onAddToTrail).toHaveBeenCalledWith(expect.objectContaining({ id: mockIdOf("Local-first sync libraries"), title: "Local-first sync libraries" }));
     // The menu closed behind it.
-    expect(button("Add to trail…")).toBeUndefined();
+    expect(menuItems()).toEqual([]);
   });
 
   it("leaves it out when the host has none", async () => {
     await render();
     await openNote("Local-first sync libraries");
-    await click(button("More"));
-    expect(button("History")).toBeDefined();
-    expect(button("Add to trail…")).toBeUndefined();
+    expect(await openMenuItem(host, "More", "History")).toBeDefined();
+    expect(menuItems().map(item => item.textContent)).not.toContain("Add to trail…");
   });
 });
 
@@ -237,7 +239,7 @@ describe("loading and failure", () => {
     await openNote("Local-first sync libraries");
     const outline = main().querySelector("[role='status'][aria-busy='true']");
     expect(outline?.getAttribute("aria-label")).toBe("Opening Local-first sync libraries");
-    expect(main().querySelector("[aria-current='page']")?.textContent).toBe("Local-first sync libraries");
+    expect(crumb()).toBe("Local-first sync libraries");
     expect(main().textContent).not.toContain("Opening…");
     expect(main().querySelector("article")).toBeNull();
     await act(async () => { slow.open(); });
@@ -689,9 +691,8 @@ describe("pages under pages", () => {
     await blur(title);
     await settle(60);
     await openNote(ONBOARDING);
-    await click(button("More"));
-    await click(button("Move to…"));
-    const picker = host.querySelector("[aria-label='Move this page']")!;
+    await chooseMenuItem(host, "More", "Move to…");
+    const picker = document.querySelector("[aria-label='Move this page']")!;
     const targets = [...picker.querySelectorAll("button")].map(node => node.textContent?.trim() ?? "");
     expect(targets).toContain("Holding page");
     expect(targets.some(label => label.startsWith(ONBOARDING))).toBe(false);
@@ -707,8 +708,7 @@ describe("pages under pages", () => {
     await settle(60);
     expect(capture.state).toBe("inbox");
     await openNote("inbox thought");
-    await click(button("More"));
-    await click(button("Promote to page"));
+    await chooseMenuItem(host, "More", "Promote to page");
     await settle(60);
     expect(mockReadPage(capture.id).note.state).toBe("open");
   });
@@ -721,12 +721,12 @@ describe("archive", () => {
     await pick(await property("Status"), "Archived");
     await settle(60);
     expect(rowTitles().some(title => title.startsWith(ONBOARDING))).toBe(false);
-    await click(buttons().find(node => node.getAttribute("role") === "tab" && node.textContent === "Archived"));
+    await chooseMenuItem(host, "Filter notes", "Archived");
     expect(rowTitles().some(title => title.startsWith(ONBOARDING))).toBe(true);
     await openNote(ONBOARDING);
     await pick(await property("Status"), "Open");
     await settle(60);
-    await click(buttons().find(node => node.getAttribute("role") === "tab" && node.textContent === "All"));
+    await chooseMenuItem(host, "Filter notes", "All notes");
     expect(rowTitles().some(title => title.startsWith(ONBOARDING))).toBe(true);
   });
 });
@@ -742,8 +742,7 @@ describe("history", () => {
     await write(original.replace("Three worth a look", "Two worth a look"));
     await leave();
     await settle(30);
-    await click(button("More"));
-    await click(button("History"));
+    await chooseMenuItem(host, "More", "History");
     await settle(30);
     expect(entryLabels()).toEqual(["You", "Claude in Research sync engines"]);
     expect(versionsList().querySelector("[aria-current='true']")?.textContent).toContain("Claude in Research sync engines");
@@ -755,8 +754,7 @@ describe("history", () => {
     expect(document.querySelector("[aria-label='Versions list']")).toBeNull();
     expect(shown()).toBe(original);
     await leave();
-    await click(button("More"));
-    await click(button("History"));
+    await chooseMenuItem(host, "More", "History");
     await settle(30);
     // The restore is the person's too, minutes after their edit: one run.
     expect(entryLabels()).toEqual(["You", "Claude in Research sync engines"]);
@@ -773,8 +771,7 @@ describe("history", () => {
     await leave();
     await settle(30);
     await write(`${original}\n\nunsaved line\n\nand more`);
-    await click(button("More"));
-    await click(button("History"));
+    await chooseMenuItem(host, "More", "History");
     await settle(30);
     await click(button("Restore this version", document));
     await settle(60);
@@ -859,7 +856,7 @@ describe("Your words", () => {
     const rendered = host.querySelector(".note-editor")!;
     expect(rendered.querySelector("strong")?.textContent).toBe("Yjs");
     expect([...rendered.querySelectorAll("h1")].map(heading => heading.textContent)).not.toContain("Local-first sync libraries");
-    expect(host.querySelector("ul[aria-label='Notes'] [aria-current] svg[data-harness='claude']")).not.toBeNull();
+    expect(host.querySelector("ul[aria-label='Notes'] [aria-current]")?.closest("[data-slot='note-row']")?.querySelector("svg[data-harness='claude']") ?? null).not.toBeNull();
     await write("Mine now");
     await leave();
     // The heading stays in the file; the words under it are yours now.
@@ -904,7 +901,7 @@ describe("notes list", () => {
     expect(list().className).toContain("md:hidden");
     await act(async () => { await bridgeApi.listNotes({}); });
     await click(buttons(list()).find(node => node.textContent?.startsWith(ONBOARDING)));
-    await click(button("Show the notes list", host.querySelector("nav[aria-label='Breadcrumb']")!));
+    await click(button("Show the notes list", host.querySelector("header")!));
     expect(list().className).toContain("md:flex");
     expect(localStorage.getItem("bridge.notes.listOpen")).toBe("1");
   });
@@ -975,12 +972,12 @@ describe("Structure", () => {
     const view = host.querySelector("section[aria-label='Structured view']")!;
     expect(view.textContent).toContain("Split into note");
     expect([...view.querySelectorAll("blockquote")].map(quote => quote.textContent)).toContain("add a skip button");
-    await click(buttons().find(node => node.getAttribute("role") === "tab" && node.textContent === "Your words"));
+    await chooseMenuItem(host, "View", "Your words");
     expect(shown()).toBe(original);
 
     await write(`${original}\n\nnew thought`);
     await leave();
-    await click(buttons().find(node => node.getAttribute("role") === "tab" && node.textContent?.startsWith("Structured")));
+    await chooseMenuItem(host, "View", "Structured, out of date");
     expect(host.textContent).toContain("Your words changed since this was built.");
     expect(button("Re-structure")?.getAttribute("aria-label")).toBe("Structure");
   });
@@ -1206,10 +1203,9 @@ describe("tasks and Start", () => {
 
   it("deletes a page with its tasks after saying how many go", async () => {
     await withTasks();
-    await click(button("More"));
-    await click(button("Delete page"));
-    expect(host.querySelector("[role='alertdialog']")?.textContent).toContain("Delete this note and its 3 tasks?");
-    await click(button("Delete", host.querySelector("[role='alertdialog']")!));
+    await chooseMenuItem(host, "More", "Delete page");
+    expect(document.querySelector("[role='alertdialog']")?.textContent).toContain("Delete this note and its 3 tasks?");
+    await click(button("Delete", document.querySelector("[role='alertdialog']")!));
     await settle(60);
     expect(rowTitles().some(title => title.includes("onbaording"))).toBe(false);
     expect(host.querySelector("textarea[aria-label='Your words']")).toBeNull();
@@ -1319,9 +1315,8 @@ describe("links between pages", () => {
     await typeInto(search, "sync");
     await settle(1000);
     await openNote("Local-first sync libraries");
-    await click(button("More"));
-    await click(button("Move to…"));
-    const picker = host.querySelector("[aria-label='Move this page']")!;
+    await chooseMenuItem(host, "More", "Move to…");
+    const picker = document.querySelector("[aria-label='Move this page']")!;
     expect([...picker.querySelectorAll("button")].map(node => node.textContent?.trim())).toContain("Fresh one");
   });
 
@@ -1364,6 +1359,8 @@ describe("databases", () => {
     expect(tableCell(0, 1)?.textContent).toBe("4");
     // The rows are the table, not a list of pages, and a database has no Type.
     expect(host.querySelector("section[aria-label='Pages']")).toBeNull();
+    await click(button("Properties"));
+    expect(button("Status", host.querySelector("article dl")!)).toBeDefined();
     expect(button("Type", host.querySelector("article dl")!)).toBeUndefined();
     // The description is one line until asked for.
     expect(host.querySelector<HTMLElement>(".note-editor")!.closest("[hidden]")).not.toBeNull();
@@ -1401,41 +1398,45 @@ describe("databases", () => {
     expect(host.querySelector("article textarea[aria-label='Title']")).not.toBeNull();
     expect((host.querySelector("article textarea[aria-label='Title']") as HTMLTextAreaElement).value).toBe("Untitled database");
     expect(host.querySelector("[role=grid]")).not.toBeNull();
-    const row = buttons(host.querySelector("ul[aria-label='Notes']")!).find(node => node.textContent?.includes("Untitled database"))!;
+    const row = [...host.querySelectorAll("ul[aria-label='Notes'] [data-slot='note-row']")].find(node => node.textContent?.includes("Untitled database"))!;
     expect(row.querySelector("[aria-label=Database]")).not.toBeNull();
   });
 });
 
-describe("tabs as saved views", () => {
-  const tabNames = () => [...host.querySelectorAll("[role=tablist][aria-label='Filter notes'] [role=tab]")].map(tab => tab.textContent);
-  const tab = (name: string) => buttons().find(node => node.getAttribute("role") === "tab" && node.textContent === name);
-  const menuItem = (name: string) => buttons().find(node => node.getAttribute("role") === "menuitem" && node.textContent?.startsWith(name));
+describe("the list's saved views", () => {
+  const trigger = () => buttons().find(node => node.getAttribute("aria-label")?.startsWith("Filter notes: "))!;
+  const viewNames = async () => {
+    await openMenuItem(host, "Filter notes", "");
+    const names = menuItems().filter(item => item.getAttribute("role") === "menuitemradio").map(item => item.textContent);
+    await click(trigger());
+    return names;
+  };
+  const show = async (name: string) => { await chooseMenuItem(host, "Filter notes", name); await settle(); };
   // The builders float in the page body, outside the screen's root.
   const floating = (name: string) => buttons(document.body).find(node => node.getAttribute("aria-label") === name || node.textContent?.trim() === name);
   const task = (title: string, state: string) => { const made = mockCreatePage({ title, kind: "task", parentId: mockIdOf(ONBOARDING) }); mockUpdateNote({ id: made.id, state }); return made.id; };
 
-  it("the tabs are the system views and show the same lists as before", async () => {
+  it("the views are the system ones and show the same lists as before", async () => {
     task("Ship the skip button", "open");
     await render();
-    expect(tabNames()).toEqual(["All", "Inbox", "Pages", "Tasks", "Ideas", "In progress with an agent", "Archived"]);
+    expect(await viewNames()).toEqual(["All notes", "Inbox", "Pages", "Tasks", "Ideas", "In progress with an agent", "Archived"]);
     // All leaves child tasks under their page, as it always has.
     expect(rowTitles().some(title => title.includes("Ship the skip button"))).toBe(false);
-    await click(tab("Tasks"));
+    await show("Tasks");
     expect(rowTitles()).toHaveLength(1);
     expect(rowTitles()[0]).toMatch(/^Ship the skip button/);
-    await click(tab("Inbox"));
+    await show("Inbox");
     expect(rowTitles().some(title => title.includes(ONBOARDING))).toBe(true);
     expect(rowTitles().some(title => title.includes("Local-first sync libraries"))).toBe(false);
   });
 
-  it("editing the Tasks tab narrows it, and Reset to defaults restores it", async () => {
+  it("editing the Tasks view narrows it, and Reset to defaults restores it", async () => {
     task("Ship the skip button", "open");
     task("Shorten the welcome copy", "doing");
     await render();
-    await click(tab("Tasks"));
+    await show("Tasks");
     expect(rowTitles()).toHaveLength(2);
-    await click(button("Tasks tab menu"));
-    await click(menuItem("Edit view"));
+    await show("Edit view");
     await click(button("Filter, 2"));
     await click(floating("Add a filter"));
     const choose = async (label: string, value: string) => { await chooseOption(document.querySelector<HTMLElement>(`[role="combobox"][aria-label="${label}"]`)!, value); await settle(); };
@@ -1449,39 +1450,35 @@ describe("tabs as saved views", () => {
     act(() => root.unmount());
     root = createRoot(host);
     await render();
-    await click(tab("Tasks"));
+    await show("Tasks");
     expect(rowTitles()).toHaveLength(1);
     await click(button("Notes settings"));
-    await click(button("Reset tabs to defaults"));
+    await click(button("Reset views to defaults"));
     await settle(40);
-    expect(tabNames()).toEqual(["All", "Inbox", "Pages", "Tasks", "Ideas", "In progress with an agent", "Archived"]);
-    await click(tab("Tasks"));
+    expect(await viewNames()).toEqual(["All notes", "Inbox", "Pages", "Tasks", "Ideas", "In progress with an agent", "Archived"]);
+    await show("Tasks");
     expect(rowTitles()).toHaveLength(2);
   });
 
-  it("hide removes a tab, but never the last", async () => {
+  it("hide removes a view, but never the last", async () => {
     await render();
-    await click(tab("Ideas"));
-    await click(button("Ideas tab menu"));
-    await click(menuItem("Hide"));
+    await show("Ideas");
+    await show("Hide view");
     await settle(40);
-    expect(tabNames()).not.toContain("Ideas");
+    expect(await viewNames()).not.toContain("Ideas");
     for (const name of ["Inbox", "Pages", "Tasks", "In progress with an agent", "Archived"]) {
-      await click(tab(name));
-      await click(button(`${name} tab menu`));
-      await click(menuItem("Hide"));
+      await show(name);
+      await show("Hide view");
       await settle(40);
     }
-    expect(tabNames()).toEqual(["All"]);
-    await click(button("All tab menu"));
-    expect(menuItem("Hide")?.disabled).toBe(true);
+    expect(await viewNames()).toEqual(["All notes"]);
+    expect((await openMenuItem(host, "Filter notes", "Hide view"))?.disabled).toBe(true);
   });
 
-  it("keeps a tab's unsaved edit when saving it fails", async () => {
+  it("keeps a view's unsaved edit when saving it fails", async () => {
     await render();
-    await click(tab("Tasks"));
-    await click(button("Tasks tab menu"));
-    await click(menuItem("Edit view"));
+    await show("Tasks");
+    await show("Edit view");
     await click(button("Sort"));
     await click(floating("Add a sort"));
     vi.spyOn(bridgeApi, "saveDatabaseView").mockRejectedValueOnce(new Error("disk full"));

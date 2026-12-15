@@ -77,7 +77,7 @@ function DreamChange({ operation, pending, disabled, onUndo }: {
     </div>
     {operation.undoneAt
       ? <span className="shrink-0 text-faint">Undone</span>
-      : <Button variant="quiet" size="sm" loading={pending} disabled={disabled} onClick={onUndo}>Undo</Button>}
+      : <Button variant="ghost" loading={pending} disabled={disabled} onClick={onUndo}>Undo</Button>}
   </li>;
 }
 
@@ -120,7 +120,7 @@ export function DreamRun({ entry, onError }: { entry: MemoryActivityEntry; onErr
 
   const summary = dreamSummary(entry);
   const allUndone = report?.operations.every(operation => operation.undoneAt) ?? true;
-  return <li className="py-2 text-caption">
+  return <li className="py-2 text-meta">
     <RowButton size="bare" shape="flush" className="w-full text-left" aria-expanded={open} disabled={!runId} onClick={() => void toggle()}>
       <span className="flex w-full items-baseline gap-3">
         <span className="w-24 shrink-0 font-mono text-caption text-faint font-medium">dream</span>
@@ -145,7 +145,7 @@ export function DreamRun({ entry, onError }: { entry: MemoryActivityEntry; onErr
                 />
               ))}
             </ul>
-            <Button className="mt-1" variant="quiet" size="sm" loading={pending === "all"} disabled={pending !== null || allUndone} onClick={() => void undo("all")}>Undo all</Button>
+            <Button className="mt-1" variant="ghost" loading={pending === "all"} disabled={pending !== null || allUndone} onClick={() => void undo("all")}>Undo all</Button>
           </>}
     </div>}
   </li>;

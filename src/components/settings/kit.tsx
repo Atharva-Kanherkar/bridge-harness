@@ -1,8 +1,8 @@
 // The Settings design system, in one file.
 //
 // The rule every page here obeys: **a page is a column of groups, a group is a
-// card of rows, a row is one label and one control.** Nothing else appears on a
-// settings page. Before this kit existed, eight sections had four content
+// list of rows on hairlines, a row is one label and one control.** Nothing else
+// appears on a settings page. Before this kit existed, eight sections had four content
 // widths, ten type sizes, five card styles, and five different save patterns,
 // because each one drew its own layout. A page that can only compose these
 // primitives cannot drift that way again.
@@ -12,16 +12,19 @@
 //
 // Shared controls use the same Lucide symbols as the rest of Bridge.
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown as CaretDown, ChevronRight as CaretRight, Check } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { AppTabs } from "@/components/ui/app-tabs";
 import { Button } from "@/components/ui/button";
+import { MoreMenu, type MoreAction } from "@/components/ui/more-menu";
 import { Input } from "@/components/ui/input";
 import { RowButton } from "@/components/ui/row";
 import { Select as SelectRoot, SelectGroup, SelectGroupLabel, SelectItem, SelectPopup, SelectTrigger } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch as SwitchControl } from "@/components/ui/switch";
 import { SETTINGS_COLUMN } from "./layout";
+import { PAGES, type PageId } from "./sections";
 import { useResetOnChange } from "../../useResetOnChange";
 
 export { Segmented } from "@/components/ui/segmented";
@@ -31,6 +34,10 @@ export { Segmented } from "@/components/ui/segmented";
 export type Crumb = { label: string; onClick?: () => void };
 
 export { SETTINGS_COLUMN, SETTINGS_COLUMN_WIDE } from "./layout";
+
+/** What every page's More menu offers (Reset). The screen owns it, so a page
+ *  never has to pass it along. */
+export const SettingsMenuContext = createContext<readonly MoreAction[]>([]);
 
 /**
  * One settings page, the same anatomy everywhere: an optional breadcrumb, a
@@ -44,24 +51,73 @@ export function SettingsPage({ title, description, breadcrumb, action, children 
   action?: ReactNode;
   children: ReactNode;
 }) {
+  const menu = useContext(SettingsMenuContext);
   return <div data-settings-column className={cn("@container/settings", SETTINGS_COLUMN)}>
-    {breadcrumb && breadcrumb.length > 0 && <nav aria-label="Breadcrumb" className="mb-2 flex items-center gap-1.5 text-xs">
-      {breadcrumb.map((crumb, index) => <span key={`${crumb.label}-${index}`} className="flex items-center gap-1.5">
-        {index > 0 && <span aria-hidden="true" className="text-muted-foreground">/</span>}
+    {breadcrumb && breadcrumb.length > 0 && <nav aria-label="Breadcrumb" className="mb-3 flex items-center gap-2 text-ui text-foreground/68">
+      {breadcrumb.map((crumb, index) => <span key={`${crumb.label}-${index}`} className="flex items-center gap-2">
+        {index > 0 && <CaretRight size={14} strokeWidth={1.6} aria-hidden="true" className="text-foreground/50" />}
         {crumb.onClick
-          ? <Button variant="text" size="inline" onClick={crumb.onClick}>{crumb.label}</Button>
-          : <span className="text-foreground">{crumb.label}</span>}
+          ? <Button variant="link" size="inline" onClick={crumb.onClick}>{crumb.label}</Button>
+          : <span>{crumb.label}</span>}
       </span>)}
     </nav>}
-    <header className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-2">
+    <header className="mb-7 flex flex-wrap items-center gap-x-4 gap-y-2">
       <div className="min-w-0 grow basis-48">
-        <h2 className="font-display text-title font-semibold leading-tight tracking-tight text-foreground">{title}</h2>
-        {description && <p className="mt-1 text-ui leading-relaxed text-muted-foreground">{description}</p>}
+        <h2 className="font-display text-title font-semibold leading-tight tracking-tight break-words text-foreground">{title}</h2>
+        {description && <p className="mt-1.5 text-ui leading-relaxed text-foreground/70">{description}</p>}
       </div>
-      {action && <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2 pt-0.5">{action}</div>}
+      {(action || menu.length > 0) && <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">{action}<MoreMenu label="More settings actions" width={288} actions={menu} /></div>}
     </header>
-    <div className="space-y-6">{children}</div>
+    <div className="space-y-9">{children}</div>
   </div>;
+}
+
+/** Opens another settings page from inside one. */
+export const SettingsNavContext = createContext<((page: PageId) => void) | null>(null);
+
+/** Direct links to the pages a person often needs next. */
+export function SettingsLinks({ pages }: { pages: readonly PageId[] }) {
+  const open = useContext(SettingsNavContext);
+  if (!open) return null;
+  return <nav aria-label="Related settings" className="-ml-3 flex flex-wrap items-center gap-1.5">
+    {pages.map(page => <Button key={page} variant="ghost" onClick={() => open(page)}>{PAGES[page].label}<CaretRight aria-hidden="true" /></Button>)}
+  </nav>;
+}
+
+/* ── tabs ─────────────────────────────────────────────────────────────────── */
+
+export type SettingsTab<T extends string> = { value: T; label: string; content: ReactNode };
+
+/** A page long enough to split. Every tab stays mounted, so a draft in one
+ *  survives a look at another, and a search hit can open the tab it is in. */
+export function SettingsTabs<T extends string>({ label, tabs, children }: {
+  label: string;
+  tabs: readonly SettingsTab<T>[];
+  /** Shown between the tabs and whichever one is open. */
+  children?: (value: T) => ReactNode;
+}) {
+  const [value, setValue] = useState<T>(tabs[0].value);
+  return <div>
+    <AppTabs label={label} tabs={tabs} value={value} onChange={setValue} className="mb-7" />
+    {children?.(value)}
+    {tabs.map(tab => <SettingsTabPanel key={tab.value} label={tab.label} open={tab.value === value} onReveal={() => setValue(tab.value)}>{tab.content}</SettingsTabPanel>)}
+  </div>;
+}
+
+/** Fired at a closed tab that holds the row a search hit asked for. */
+export const REVEAL_EVENT = "settings-reveal";
+
+function SettingsTabPanel({ label, open, onReveal, children }: { label: string; open: boolean; onReveal: () => void; children: ReactNode }) {
+  const panel = useRef<HTMLDivElement>(null);
+  const reveal = useRef(onReveal);
+  useEffect(() => { reveal.current = onReveal; });
+  useEffect(() => {
+    const node = panel.current;
+    const show = () => reveal.current();
+    node?.addEventListener(REVEAL_EVENT, show);
+    return () => node?.removeEventListener(REVEAL_EVENT, show);
+  }, []);
+  return <div ref={panel} role="tabpanel" aria-label={label} hidden={!open} className="space-y-9">{children}</div>;
 }
 
 /* ── fold ─────────────────────────────────────────────────────────────────── */
@@ -70,17 +126,17 @@ export function SettingsPage({ title, description, breadcrumb, action, children 
  *  a hit lives inside. */
 export function SettingsFold({ label = "Advanced", children }: { label?: string; children: ReactNode }) {
   return <details data-settings-fold className="group/fold">
-    <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-md px-0.5 text-ui text-muted-foreground transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
-      <CaretRight size={12} strokeWidth={1.7} aria-hidden="true" className="transition-transform group-open/fold:rotate-90" />{label}
+    <summary className="flex h-control w-fit cursor-default list-none items-center gap-2 rounded-control text-ui font-medium text-foreground/70 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+      {label}<CaretRight size={15} strokeWidth={1.6} aria-hidden="true" className="text-foreground/50 transition-transform group-open/fold:rotate-90" />
     </summary>
-    <div className="mt-4 space-y-6">{children}</div>
+    <div className="mt-5 space-y-9">{children}</div>
   </details>;
 }
 
 /* ── group ────────────────────────────────────────────────────────────────── */
 
-/** A labelled card of rows. The label is outside the card; the card holds only
- *  rows, separated by hairlines rather than by margin. */
+/** A labelled list of rows, separated by hairlines. No card: the page's column
+ *  is the only box a setting needs. */
 export function SettingsGroup({ label, note, children, className, anchor }: {
   label?: string;
   note?: ReactNode;
@@ -90,27 +146,26 @@ export function SettingsGroup({ label, note, children, className, anchor }: {
   anchor?: string;
 }) {
   return <section data-settings-row={anchor} className={cn(GROUP_HIGHLIGHT, className)}>
-    {(label || note) && <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1 px-0.5">
-      {label && <h3 className="text-ui font-medium text-foreground">{label}</h3>}
-      {note && <span className="ml-auto text-meta text-muted-foreground">{note}</span>}
+    {(label || note) && <div className="mb-1 flex flex-wrap items-baseline gap-x-4 gap-y-1">
+      {label && <h3 className="text-meta font-medium text-foreground/65">{label}</h3>}
+      {note && <span className="ml-auto text-meta text-foreground/65">{note}</span>}
     </div>}
-    <div className="overflow-hidden rounded-panel border border-border-card bg-card">
-      <div className="divide-y divide-border">{children}</div>
-    </div>
+    <div className="divide-y divide-foreground/8">{children}</div>
   </section>;
 }
 
 /* ── search reveal ────────────────────────────────────────────────────────── */
 
 /** What a search hit looks like for a moment after the screen scrolls to it. */
-const ROW_HIGHLIGHT = "transition-colors duration-300 data-search-highlight:bg-accent";
-const GROUP_HIGHLIGHT = "scroll-mt-6 rounded-panel outline-offset-4 transition-[outline-color] duration-300 data-search-highlight:outline-2 data-search-highlight:outline-foreground/25";
+// The shadow carries the fill past the row's edges, which sit flush with the column.
+const ROW_HIGHLIGHT = "transition-[background-color,box-shadow] duration-300 data-search-highlight:bg-accent data-search-highlight:shadow-row-fill";
+const GROUP_HIGHLIGHT = "scroll-mt-6 rounded-control outline-offset-8 transition-[outline-color] duration-300 data-search-highlight:outline-2 data-search-highlight:outline-foreground/25";
 
 /* ── row ──────────────────────────────────────────────────────────────────── */
 
-/** The 28px lead box a harness mark or an icon sits in. */
+/** The column a harness mark or an icon sits in, so titles line up. */
 export function RowLead({ children }: { children: ReactNode }) {
-  return <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-popover text-muted-foreground">{children}</span>;
+  return <span className="grid w-5 shrink-0 place-items-center text-foreground/68">{children}</span>;
 }
 
 /**
@@ -121,7 +176,7 @@ export function RowLead({ children }: { children: ReactNode }) {
  * confirmation *beside* the control: a switch that vanishes for a second and a
  * half the moment it is clicked is a switch the user cannot correct.
  */
-export function SettingsRow({ label, openLabel, description, mono, lead, control, adornment, onOpen, expanded, saved, disabled, className, anchor }: {
+export function SettingsRow({ label, openLabel, description, mono, lead, control, adornment, onOpen, expanded, saved, disabled, indent = false, className, anchor }: {
   label: ReactNode;
   /** The accessible name of the open action, when `label` is not plain text. */
   openLabel?: string;
@@ -136,14 +191,16 @@ export function SettingsRow({ label, openLabel, description, mono, lead, control
   expanded?: boolean;
   saved?: boolean;
   disabled?: boolean;
+  /** The row belongs to the switch above it. */
+  indent?: boolean;
   className?: string;
   /** The search index id for this row (see settingsSearch.ts). */
   anchor?: string;
 }) {
   const text = <span className="min-w-0 flex-1 basis-40 text-left">
-    <span className="block text-ui text-foreground">{label}</span>
+    <span className="block text-ui font-medium text-foreground">{label}</span>
     {description !== undefined && description !== null && description !== "" && <span className={cn(
-      "mt-0.5 block text-muted-foreground",
+      "mt-1 block text-foreground/65",
       // Prose wraps; an id or a path truncates, because half a sentence is
       // useless and half a hash is still a hash you can widen the window to read.
       mono ? "truncate font-mono text-caption" : "text-meta leading-relaxed",
@@ -154,8 +211,8 @@ export function SettingsRow({ label, openLabel, description, mono, lead, control
     {adornment}
     {control}
     {onOpen && (expanded
-      ? <CaretDown size={12} strokeWidth={1.7} aria-hidden="true" className="shrink-0 text-muted-foreground" />
-      : <CaretRight size={12} strokeWidth={1.7} aria-hidden="true" className="shrink-0 text-muted-foreground" />)}
+      ? <CaretDown size={15} strokeWidth={1.6} aria-hidden="true" className="shrink-0 text-foreground/50" />
+      : <CaretRight size={15} strokeWidth={1.6} aria-hidden="true" className="shrink-0 text-foreground/50" />)}
   </>;
 
   // A row that only opens a page is the button, so the hit target matches what
@@ -163,7 +220,7 @@ export function SettingsRow({ label, openLabel, description, mono, lead, control
   if (onOpen && !control) {
     return <RowButton
       size="bare"
-      shape="flush"
+      shape="app"
       data-settings-row={anchor}
       disabled={disabled}
       aria-label={openLabel}
@@ -171,7 +228,7 @@ export function SettingsRow({ label, openLabel, description, mono, lead, control
       onClick={onOpen}
       className={className}
     >
-      <span className="flex min-h-11 w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5 transition-colors duration-300 in-data-search-highlight:bg-accent">
+      <span className="flex min-h-[62px] w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2 py-3 transition-colors duration-300 in-data-search-highlight:bg-accent">
         {lead && <RowLead>{lead}</RowLead>}{text}{trailing}
       </span>
     </RowButton>;
@@ -182,10 +239,10 @@ export function SettingsRow({ label, openLabel, description, mono, lead, control
   // full-bleed button underneath and the action sits above it. One accessible
   // name each, and the whole row is still the target for "open this".
   if (onOpen) {
-    return <div data-settings-row={anchor} className={cn("relative flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5", ROW_HIGHLIGHT, className)}>
+    return <div data-settings-row={anchor} className={cn("relative flex min-h-[62px] flex-wrap items-center gap-x-4 gap-y-2 py-3", ROW_HIGHLIGHT, className)}>
       <RowButton
         size="bare"
-        shape="flush"
+        shape="app"
         disabled={disabled}
         aria-label={openLabel ?? (typeof label === "string" ? label : "Open")}
         onClick={onOpen}
@@ -197,13 +254,13 @@ export function SettingsRow({ label, openLabel, description, mono, lead, control
     </div>;
   }
 
-  return <div data-settings-row={anchor} className={cn("flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5", ROW_HIGHLIGHT, disabled && "opacity-45", className)}>
+  return <div data-settings-row={anchor} className={cn("flex min-h-[62px] flex-wrap items-center gap-x-4 gap-y-2 py-3", ROW_HIGHLIGHT, indent && "pl-9", disabled && "opacity-45", className)}>
     {lead && <RowLead>{lead}</RowLead>}{text}{trailing}
   </div>;
 }
 
 /** A row whose control needs the full width beneath the label: an editor, a
- *  textarea, a wizard step. Still a row of the same card. */
+ *  textarea, a wizard step. Still a row of the same list. */
 export function SettingsBlockRow({ label, description, children, action, className, anchor }: {
   label?: ReactNode;
   description?: ReactNode;
@@ -212,11 +269,11 @@ export function SettingsBlockRow({ label, description, children, action, classNa
   className?: string;
   anchor?: string;
 }) {
-  return <div data-settings-row={anchor} className={cn("px-3.5 py-3", ROW_HIGHLIGHT, className)}>
+  return <div data-settings-row={anchor} className={cn("py-4", ROW_HIGHLIGHT, className)}>
     {(label || action) && <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1.5">
       <div className="min-w-0 flex-1 basis-40">
-        {label && <span className="block text-ui text-foreground">{label}</span>}
-        {description && <span className="mt-0.5 block text-meta text-muted-foreground">{description}</span>}
+        {label && <span className="block text-ui font-medium text-foreground">{label}</span>}
+        {description && <span className="mt-1 block text-meta leading-relaxed text-foreground/65">{description}</span>}
       </div>
       {action}
     </div>}
@@ -226,8 +283,8 @@ export function SettingsBlockRow({ label, description, children, action, classNa
 
 /** The brief confirmation beside a control after the host stored its value. */
 export function SavedFlash() {
-  return <span role="status" className="flex shrink-0 items-center gap-1 text-caption text-success">
-    <Check size={12} strokeWidth={1.7} aria-hidden="true" />Saved
+  return <span role="status" className="flex shrink-0 items-center gap-1 text-meta text-success">
+    <Check size={13} strokeWidth={1.6} aria-hidden="true" />Saved
   </span>;
 }
 
@@ -279,9 +336,11 @@ export type SelectOption = {
 
 /**
  * A select that renders no native select element: the shared Select primitive
- * with the kit's width and option shape (lead, description, groups).
+ * with the kit's width and option shape (lead, description, groups). It grows
+ * to show the whole chosen value, and drops under the row's label before it
+ * would shorten one.
  */
-export function Select({ value, options, onChange, disabled, label, placeholder = "Choose", width = "w-full @min-[440px]/settings:w-56" }: {
+export function Select({ value, options, onChange, disabled, label, placeholder = "Choose", width = "w-full @min-[440px]/settings:w-auto @min-[440px]/settings:min-w-56" }: {
   value: string;
   options: SelectOption[];
   onChange: (next: string) => void;
@@ -297,7 +356,7 @@ export function Select({ value, options, onChange, disabled, label, placeholder 
       {option.lead}
       <span className="min-w-0 flex-1">
         <span className="block">{option.label}</span>
-        {option.description && <span className="mt-0.5 block text-caption text-muted-foreground">{option.description}</span>}
+        {option.description && <span className="mt-0.5 block text-meta text-muted-foreground">{option.description}</span>}
       </span>
     </span>
   </SelectItem>;
@@ -309,7 +368,7 @@ export function Select({ value, options, onChange, disabled, label, placeholder 
       disabled={disabled || options.length === 0}
       items={options}
     >
-      <SelectTrigger size="sm" aria-label={label}>
+      <SelectTrigger aria-label={label}>
         {selected?.lead}
         <span className="min-w-0 flex-1 truncate">{selected?.label ?? (value || placeholder)}</span>
       </SelectTrigger>
@@ -339,7 +398,6 @@ export function Field({ value, onChange, disabled, label, placeholder, type = "t
 }) {
   // The width and the mono face sit on a wrapper: the field owns its own box and type.
   return <span className={cn(width, "inline-flex max-w-full shrink-0", mono && "font-mono")}><Input
-    size="sm"
     type={type}
     value={value}
     disabled={disabled}
@@ -350,6 +408,15 @@ export function Field({ value, onChange, disabled, label, placeholder, type = "t
     onKeyDown={onKeyDown}
     onChange={event => onChange(event.target.value)}
   /></span>;
+}
+
+/** A field with its name written above it, for a form: the name stays in view
+ *  once something is typed. */
+export function LabelledField({ hint, width = "w-full", ...field }: React.ComponentProps<typeof Field> & { hint?: string }) {
+  return <label className={cn("block min-w-0", width)}>
+    <span className="mb-1.5 block text-meta font-medium text-foreground/65">{field.label}{hint && <span className="font-normal"> · {hint}</span>}</span>
+    <Field {...field} width="w-full" />
+  </label>;
 }
 
 /**
@@ -381,7 +448,6 @@ export function NumberField({ value, min, max, onChange, disabled, label, width 
     if (parsed !== null && parsed !== value) onChange(parsed);
   };
   return <span className={cn(width, "inline-flex max-w-full shrink-0 tabular-nums")}><Input
-    size="sm"
     type="number"
     inputMode="numeric"
     aria-label={label}
@@ -425,13 +491,14 @@ export function TextArea({ value, onChange, disabled, label, placeholder, rows =
 
 /* ── buttons ──────────────────────────────────────────────────────────────── */
 
-/** Foreground fill. Reserved for Save and Connect, and nothing else. */
+/** Filled. Reserved for Save and Connect, and nothing else. These three name
+ *  the standard button's looks for a settings page; none restyles it. */
 export function PrimaryButton({ children, onClick, disabled, busy, type = "button" }: {
   children: ReactNode; onClick?: () => void; disabled?: boolean; type?: "button" | "submit";
   /** The action is in flight: disabled, and the label wears the skeleton sweep. */
   busy?: boolean;
 }) {
-  return <Button size="xs" type={type} disabled={disabled} loading={busy} onClick={onClick}>{children}</Button>;
+  return <Button type={type} disabled={disabled} loading={busy} onClick={onClick}>{children}</Button>;
 }
 
 /** Bordered. Install, Repair, Retry, and the wizard's step actions. */
@@ -440,14 +507,14 @@ export function GhostButton({ children, onClick, disabled, busy, ariaLabel }: {
   /** The action is in flight: disabled, and the label wears the skeleton sweep. */
   busy?: boolean;
 }) {
-  return <Button size="xs" variant="outline" aria-label={ariaLabel} disabled={disabled} loading={busy} onClick={onClick}>{children}</Button>;
+  return <Button variant="outline" aria-label={ariaLabel} disabled={disabled} loading={busy} onClick={onClick}>{children}</Button>;
 }
 
 /** Text only. `tone="destructive"` is Remove; the default muted tone is Reset. */
 export function TextButton({ children, onClick, disabled, busy, tone = "muted", ariaLabel }: {
   children: ReactNode; onClick?: () => void; disabled?: boolean; busy?: boolean; tone?: "muted" | "destructive"; ariaLabel?: string;
 }) {
-  return <Button size="xs" variant={tone === "destructive" ? "destructive-ghost" : "quiet"} aria-label={ariaLabel} disabled={disabled} loading={busy} onClick={onClick}>{children}</Button>;
+  return <Button variant={tone === "destructive" ? "destructive-ghost" : "ghost"} aria-label={ariaLabel} disabled={disabled} loading={busy} onClick={onClick}>{children}</Button>;
 }
 
 /* ── pills ────────────────────────────────────────────────────────────────── */
@@ -455,16 +522,16 @@ export function TextButton({ children, onClick, disabled, busy, tone = "muted", 
 export type PillTone = "neutral" | "success" | "warning" | "info" | "destructive";
 
 const PILL_TONE: Record<PillTone, string> = {
-  neutral: "border-border text-muted-foreground",
-  success: "border-success/30 bg-success/10 text-success",
-  warning: "border-warning/30 bg-warning/10 text-warning",
-  info: "border-info/30 bg-info/10 text-info",
-  destructive: "border-destructive/30 bg-destructive/10 text-destructive",
+  neutral: "bg-foreground/6 text-foreground/70",
+  success: "bg-success/10 text-success",
+  warning: "bg-warning/10 text-warning",
+  info: "bg-info/10 text-info",
+  destructive: "bg-destructive/10 text-destructive",
 };
 
 /** The one place tint is allowed outside a harness mark, and only for status. */
 export function StatusPill({ tone = "neutral", children }: { tone?: PillTone; children: ReactNode }) {
-  return <span className={cn("shrink-0 rounded-full border px-1.5 py-0.5 text-caption leading-none", PILL_TONE[tone])}>{children}</span>;
+  return <span className={cn("shrink-0 rounded-badge px-1.5 py-1 text-meta leading-none", PILL_TONE[tone])}>{children}</span>;
 }
 
 /* ── save bar ─────────────────────────────────────────────────────────────── */
@@ -488,8 +555,8 @@ export function SaveBar({ dirty, saving, canSave = true, onSave, onDiscard, labe
   saveLabel?: string;
 }) {
   if (!dirty) return null;
-  return <div className="sticky bottom-0 z-20 -mx-1 mt-[26px] flex flex-wrap items-center gap-3 rounded-panel border border-border-card bg-card px-3.5 py-2.5">
-    <span className="min-w-0 flex-1 text-ui text-foreground">{label}</span>
+  return <div className="sticky bottom-0 z-20 mt-8 flex flex-wrap items-center gap-2 border-t border-foreground/12 bg-background py-3">
+    <span className="min-w-0 flex-1 text-ui font-medium text-foreground">{label}</span>
     <TextButton onClick={onDiscard} disabled={saving}>Discard</TextButton>
     <PrimaryButton busy={saving} onClick={onSave} disabled={saving || !canSave}>{saveLabel}</PrimaryButton>
   </div>;

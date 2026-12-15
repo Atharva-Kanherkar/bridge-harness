@@ -1,7 +1,7 @@
 import { CircleAlert, CircleCheck, Hand } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { AttentionCopy } from "../attentionCopy";
-import { ToastCard, ToastOverflow, TOASTS_SHOWN } from "./ToastCard";
+import { ToastCard, ToastGroup, ToastOverflow, TOASTS_SHOWN } from "./ToastCard";
 import { Button } from "@/components/ui/button";
 
 // Attention toasts, first in the shared top-right stack: "Bridge needs you"
@@ -71,14 +71,10 @@ export function AttentionToasts({ toasts, onOpen, onDismiss, onAction }: {
   if (!toasts.length) return null;
   // A card's timer starts when it is shown, so a queued one gets its full time.
   const shown = toasts.slice(-TOASTS_SHOWN);
-  return <div
-    role="region"
-    aria-label="Attention notifications"
-    className="pointer-events-none flex flex-col items-end gap-2"
-  >
+  return <ToastGroup label="Attention notifications">
     {shown.map(toast => (
       <AttentionCard key={toast.key} toast={toast} onOpen={onOpen} onDismiss={onDismiss} onAction={onAction} />
     ))}
     <ToastOverflow count={toasts.length - shown.length} />
-  </div>;
+  </ToastGroup>;
 }

@@ -79,7 +79,7 @@ export function useCodexUpdate({ installed, setError, invalidateHealth }: Option
       invalidateHealth();
       const refreshedVersion = refreshed.adapters.find(adapter => adapter.id === "codex")?.version;
       if (installed && refreshedVersion === installed) {
-        setError(`The Codex installer finished, but Bridge still uses ${installed}. Restart Bridge or check the Codex runtime in Agent Fleet.`);
+        setError(`The Codex installer finished, but Bridge still uses ${installed}. Restart Bridge or check the Codex runtime in Settings.`);
       } else {
         setSuccess(true);
       }

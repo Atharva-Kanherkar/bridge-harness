@@ -167,10 +167,10 @@ function PublishPanelInner({ pageId, flush, onChanged }: PublishPanelProps) {
             {live && artifact ? audienceSentence(artifact) : "A frozen copy goes to Bridge Cloud. Links to unpublished pages become plain text, and the project and chats stay on this Mac."}
           </p>
         </div>
-        {live && artifact && <div className="flex items-center gap-2 rounded-md bg-muted px-2 py-1.5">
+        {live && artifact && <div className="flex items-center gap-2 rounded-app bg-foreground/6 px-2 py-1.5">
           <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">{shareLink(artifact).url}</span>
-          <Button variant="quiet" size="xs" onClick={() => copyLink(shareLink(artifact).url)}>Copy link</Button>
-          {artifact.viewerRole === "owner" && <Button variant="quiet" size="xs" onClick={() => { close(); setSharing(true); }}>Share</Button>}
+          <Button variant="ghost" onClick={() => copyLink(shareLink(artifact).url)}>Copy link</Button>
+          {artifact.viewerRole === "owner" && <Button variant="ghost" onClick={() => { close(); setSharing(true); }}>Share</Button>}
         </div>}
         <div className="flex items-center gap-2">
           <Input size="sm" aria-label="Version name" placeholder="Version name (optional)" value={name} maxLength={120} onChange={event => setName(event.target.value)} className="min-w-0 flex-1" />
@@ -179,34 +179,34 @@ function PublishPanelInner({ pageId, flush, onChanged }: PublishPanelProps) {
         {error && <p role="alert" className="m-0 text-meta text-destructive">{error}</p>}
         {notice && !error && <p role="status" className="m-0 text-meta text-muted-foreground">{notice}</p>}
         {artifact && versions.length > 0 && <section aria-label="Versions">
-          <p className="m-0 mb-1 text-caption font-medium text-faint">Versions</p>
+          <p className="m-0 mb-1 text-meta font-medium text-faint">Versions</p>
           <ul className="m-0 flex max-h-64 list-none flex-col gap-0.5 overflow-y-auto p-0">
             {versions.map(version => <li key={version.hash} className="rounded-md px-1.5 py-1 hover:bg-muted">
               {naming?.hash === version.hash
                 ? <form className="flex items-center gap-1.5" onSubmit={event => { event.preventDefault(); void saveName(); }}>
                   <Input size="sm" autoFocus aria-label="Name" value={naming.name} maxLength={120} onChange={event => setNaming({ hash: version.hash, name: event.target.value })} className="min-w-0 flex-1" />
-                  <Button type="submit" variant="quiet" size="xs" loading={busy === `name:${version.hash}`} disabled={!!busy}>Save</Button>
-                  <Button type="button" variant="quiet" size="xs" disabled={!!busy} onClick={() => setNaming(null)}>Cancel</Button>
+                  <Button type="submit" variant="ghost" loading={busy === `name:${version.hash}`} disabled={!!busy}>Save</Button>
+                  <Button type="button" variant="ghost" disabled={!!busy} onClick={() => setNaming(null)}>Cancel</Button>
                 </form>
                 : deleting === version.hash
                   ? <div role="alertdialog" aria-label="Delete version" className="flex items-center gap-1.5">
                     <span className="min-w-0 flex-1 text-meta text-foreground">Delete this version for good?</span>
-                    <Button variant="destructive" size="xs" loading={busy === `delete:${version.hash}`} disabled={!!busy} onClick={() => void remove(version.hash)}>Delete</Button>
-                    <Button variant="quiet" size="xs" disabled={!!busy} onClick={() => setDeleting(null)}>Cancel</Button>
+                    <Button variant="destructive" loading={busy === `delete:${version.hash}`} disabled={!!busy} onClick={() => void remove(version.hash)}>Delete</Button>
+                    <Button variant="ghost" disabled={!!busy} onClick={() => setDeleting(null)}>Cancel</Button>
                   </div>
                   : <div className="flex items-center gap-1.5">
                     <span className="min-w-0 flex-1 truncate text-meta text-foreground">{versionLabel(version)}</span>
-                    {version.isCurrent && <span className="shrink-0 text-caption text-muted-foreground">Current</span>}
-                    <Button variant="quiet" size="xs" aria-label={`Name ${versionLabel(version)}`} disabled={!!busy} onClick={() => setNaming({ hash: version.hash, name: version.name ?? "" })}>Name</Button>
-                    {!version.isCurrent && <Button variant="quiet" size="xs" aria-label={`Restore ${versionLabel(version)}`} loading={busy === `restore:${version.hash}`} disabled={!!busy} onClick={() => void restore(version.hash)}>Restore</Button>}
-                    {!version.isCurrent && !version.isPinned && <Button variant="quiet" size="xs" aria-label={`Delete ${versionLabel(version)}`} disabled={!!busy} onClick={() => setDeleting(version.hash)}>Delete</Button>}
+                    {version.isCurrent && <span className="shrink-0 text-meta text-muted-foreground">Current</span>}
+                    <Button variant="ghost" aria-label={`Name ${versionLabel(version)}`} disabled={!!busy} onClick={() => setNaming({ hash: version.hash, name: version.name ?? "" })}>Name</Button>
+                    {!version.isCurrent && <Button variant="ghost" aria-label={`Restore ${versionLabel(version)}`} loading={busy === `restore:${version.hash}`} disabled={!!busy} onClick={() => void restore(version.hash)}>Restore</Button>}
+                    {!version.isCurrent && !version.isPinned && <Button variant="ghost" aria-label={`Delete ${versionLabel(version)}`} disabled={!!busy} onClick={() => setDeleting(version.hash)}>Delete</Button>}
                   </div>}
             </li>)}
           </ul>
         </section>}
         {live && <>
           <MenuDivider />
-          <Button variant="quiet" size="xs" className="self-start" loading={busy === "unpublish"} disabled={!!busy} onClick={() => void unpublish()}>Unpublish</Button>
+          <Button variant="ghost" className="self-start" loading={busy === "unpublish"} disabled={!!busy} onClick={() => void unpublish()}>Unpublish</Button>
         </>}
       </div>
     </Popover>

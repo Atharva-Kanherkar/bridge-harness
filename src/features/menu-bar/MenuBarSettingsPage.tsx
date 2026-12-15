@@ -5,8 +5,9 @@ import { bridgeApi } from "../../api";
 import { errorMessage, friendlyError } from "../../errors";
 import type { MenuBarSettings, ProviderUsageOverviews } from "../../protocol/generated/protocol";
 import { PAGES } from "../../components/settings/sections";
-import { Field, GhostButton, PrimaryButton, Segmented, SettingsPage, SettingsGroup, SettingsRow, Select, Switch, useSavedFlash } from "../../components/settings/kit";
+import { Field, GhostButton, PrimaryButton, Segmented, SettingsPage, SettingsGroup, SettingsRow, SettingsTabs, Select, Switch, useSavedFlash } from "../../components/settings/kit";
 import { MenuBarLayoutEditor } from "./MenuBarLayoutEditor";
+import { MenuBarPreview } from "./MenuBarPreview";
 import { chooseFavorite, defaultFavorites } from "./favorites";
 
 const providers = [
@@ -96,13 +97,14 @@ export function MenuBarSettingsPage() {
 
   return <SettingsPage title={PAGES.menuBar.label} description={PAGES.menuBar.description}
     action={<GhostButton disabled={busy || enabled.length === 0} onClick={() => void refresh()}>
-      <RefreshCw size={12} aria-hidden="true" />Refresh usage
+      <RefreshCw aria-hidden="true" />Refresh usage
     </GhostButton>}>
     {error && <p role="alert" className="text-ui text-destructive">{error}</p>}
     {connection && <p role="status" className="text-ui text-muted-foreground">{connection}</p>}
     {!settings && !error && <SkeletonRows label="Loading Menu Bar settings" rows={4} trailing />}
-    {settings && <>
-      <SettingsGroup anchor="menu-display" label="Display">
+    {settings && <SettingsTabs label="Menu bar settings" tabs={[
+      { value: "display", label: "Display", content: <>
+      <SettingsGroup anchor="menu-display">
         <SettingsRow saved={isFlashed("enabled")} label="Show in menu bar" description="The Bridge symbol follows your macOS appearance."
           control={<Switch label="Show in menu bar" checked={settings.enabled} disabled={busy} onChange={enabled => void save({ enabled })} />} />
         <SettingsRow saved={isFlashed("separateProviderIcons")} label="Separate provider icons" description="Show each favorite with account usage enabled as its own icon in the macOS menu bar. Each icon opens that provider."
@@ -128,18 +130,22 @@ export function MenuBarSettingsPage() {
           options={[{ value: "auto", label: "Automatic" }, { value: "session", label: "5-hour" }, { value: "weekly", label: "Weekly" }]}
           onChange={quotaWindow => void save({ quotaWindow: quotaWindow as MenuBarSettings["quotaWindow"] })} />} />
       </SettingsGroup>
-      <SettingsGroup label="Menu icon layout">
-        {settings.separateProviderIcons && <p className="px-3.5 py-2.5 text-meta leading-relaxed text-muted-foreground">Custom layouts apply to the single Bridge icon. Separate provider icons use the standard display selected above.</p>}
+      </> },
+      { value: "layout", label: "Layout", content: <>
+      <SettingsGroup>
+        {settings.separateProviderIcons && <p className="py-3 text-ui leading-relaxed text-foreground/70">Custom layouts apply to the single Bridge icon. Separate provider icons use the standard display selected above.</p>}
         <MenuBarLayoutEditor key={JSON.stringify(settings.statusLayout ?? [])} layout={settings.statusLayout ?? []} busy={busy || !!settings.separateProviderIcons}
           onSave={statusLayout => save({ statusLayout })} />
       </SettingsGroup>
+      </> },
+      { value: "providers", label: "Providers", content: <>
       <SettingsGroup anchor="menu-favorites" label="Favorite providers">
-        <p className="px-3.5 py-2.5 text-meta text-muted-foreground">In single-icon mode, your first favorite supplies the usage beside the menu icon. Switching tabs only changes the open menu. Favorites control the tabs, overview totals, and separate icons. Add more favorites below, then scroll or use the arrows. Disconnected favorites keep their tabs.</p>
+        <p className="py-3 text-ui leading-relaxed text-foreground/70">In single-icon mode, your first favorite supplies the usage beside the menu icon. Switching tabs only changes the open menu. Favorites control the tabs, overview totals, and separate icons. Add more favorites below, then scroll or use the arrows. Disconnected favorites keep their tabs.</p>
         {favorites.map((_, position) => <SettingsRow saved={isFlashed("pinnedProviders")} key={position} label={`Favorite ${position + 1}`}
           control={<Select label={`Favorite provider ${position + 1}`} value={favorites[position] ?? ""} disabled={busy}
             options={[{ value: "", label: "Remove favorite" }, ...providers.map(provider => ({ value: provider.id, label: provider.name }))]}
             onChange={value => void save({ pinnedProviders: chooseFavorite(favorites, position, value as (typeof favorites)[number] | "") })} />} />)}
-        <div className="px-3.5 py-2.5">
+        <div className="py-3">
           <GhostButton disabled={busy || !nextFavorite}
             onClick={() => { if (nextFavorite) void save({ pinnedProviders: [...favorites, nextFavorite.id] }); }}>
             Add favorite
@@ -147,7 +153,7 @@ export function MenuBarSettingsPage() {
         </div>
       </SettingsGroup>
       <SettingsGroup anchor="menu-providers" label="Providers & accounts">
-        <p className="px-3.5 py-2.5 text-meta text-muted-foreground">Enable account usage for each provider. Choosing a favorite does not connect its account.</p>
+        <p className="py-3 text-ui leading-relaxed text-foreground/70">Enable account usage for each provider. Choosing a favorite does not connect its account.</p>
         {providers.map(provider => {
           // The provider's own login; extra accounts follow it, read with the
           // same switch, so a second subscription is never invisible here.
@@ -160,10 +166,10 @@ export function MenuBarSettingsPage() {
                 onChange={value => void save({ [provider.key]: value })} />} />
             {extra.map(row => <SettingsRow key={row.accountId} label={`${provider.name} · ${row.accountLabel || row.accountId}`}
               description={!settings[provider.key] ? `Shown when ${provider.name} usage is on.` : row.account ? `${row.account}${row.plan ? ` · ${row.plan}` : ""}` : row.error ? friendlyError(row.error, `Couldn't read ${provider.name} usage.`) : "Not read yet."}
-              control={<span className="text-caption text-muted-foreground">{settings[provider.key] ? "Included" : "Off"}</span>} />)}
+              control={<span className="text-meta text-muted-foreground">{settings[provider.key] ? "Included" : "Off"}</span>} />)}
           </Fragment>;
         })}
-        {settings.claudeEnabled && <p className="px-3.5 py-2.5 text-meta text-muted-foreground">Claude limits come from your Claude Code subscription sign-in. Claude Code handles authentication and renewal. If limits are unavailable, open Claude Code, check your account, then refresh usage.</p>}
+        {settings.claudeEnabled && <p className="py-3 text-meta leading-relaxed text-foreground/65">Claude limits come from your Claude Code subscription sign-in. Claude Code handles authentication and renewal. If limits are unavailable, open Claude Code, check your account, then refresh usage.</p>}
         <SettingsRow label="Provider beside the icon" description={settings.separateProviderIcons ? "Each favorite with account usage enabled has its own icon and usage." : "Uses your first favorite, or the first enabled provider when no favorites are set."}
           control={<span className="text-ui text-muted-foreground" aria-label="Provider beside the icon">{settings.separateProviderIcons ? enabledFavorites.map(provider => provider.name).join(", ") || "None" : visible[0]?.name ?? enabled[0]?.name ?? "None"}</span>} />
         <SettingsRow label="OpenCode Go account" description="Sign in using your default browser, then copy your API key below. Already connected through OpenCode? Enable usage and click Refresh usage."
@@ -180,10 +186,19 @@ export function MenuBarSettingsPage() {
           saved={isFlashed("opencodeWorkspace")}
           control={<WorkspaceField key={settings.opencodeWorkspace ?? "connected"} stored={settings.opencodeWorkspace ?? null} disabled={busy}
             onSave={value => void save({ opencodeWorkspace: value })} />} />
-        <SettingsRow saved={isFlashed("showAccount")} label="Show account" control={<Switch label="Show account" checked={settings.showAccount} disabled={busy}
-          onChange={showAccount => void save({ showAccount })} />} />
       </SettingsGroup>
-      <SettingsGroup anchor="menu-usage" label="Usage & spend">
+      <SettingsGroup anchor="menu-refresh" label="Refresh">
+        <SettingsRow saved={isFlashed("refreshSeconds")} label="Refresh account usage" description="Shared with Bridge. Closing the main window keeps the menu available."
+          control={<Select label="Refresh account usage" value={String(settings.refreshSeconds)} disabled={busy} options={[
+            { value: "0", label: "Manually" }, { value: "60", label: "Every minute" }, { value: "300", label: "Every 5 minutes" },
+            { value: "900", label: "Every 15 minutes" }, { value: "1800", label: "Every 30 minutes" },
+          ]} onChange={seconds => void save({ refreshSeconds: Number(seconds) })} />} />
+      </SettingsGroup>
+      </> },
+      { value: "privacy", label: "Privacy", content: <>
+      <SettingsGroup anchor="menu-usage" note="What the open menu shows">
+        <SettingsRow saved={isFlashed("showAccount")} label="Show account" description="The name or email each provider is signed in with." control={<Switch label="Show account" checked={settings.showAccount} disabled={busy}
+          onChange={showAccount => void save({ showAccount })} />} />
         <SettingsRow saved={isFlashed("showOverviewSummary")} label="Overview usage & spend" description="Show a 30-day summary across favorites with account usage enabled above the Overview quota bars."
           control={<Switch label="Overview usage & spend" checked={settings.showOverviewSummary ?? true} disabled={busy} onChange={showOverviewSummary => void save({ showOverviewSummary })} />} />
         <SettingsRow saved={isFlashed("showHistory")} label="Daily history" description="A 30-day chart in provider tabs. Overview stays compact without charts."
@@ -193,14 +208,8 @@ export function MenuBarSettingsPage() {
         <SettingsRow saved={isFlashed("showCost")} label="Show spend" description="Today and the last 30 days. Estimated costs are labelled; missing prices stay unavailable."
           control={<Switch label="Show spend" checked={settings.showCost} disabled={busy} onChange={showCost => void save({ showCost })} />} />
       </SettingsGroup>
-      <SettingsGroup anchor="menu-refresh" label="Refresh">
-        <SettingsRow saved={isFlashed("refreshSeconds")} label="Refresh account usage" description="Shared with Bridge. Closing the main window keeps the menu available."
-          control={<Select label="Refresh account usage" value={String(settings.refreshSeconds)} disabled={busy} options={[
-            { value: "0", label: "Manually" }, { value: "60", label: "Every minute" }, { value: "300", label: "Every 5 minutes" },
-            { value: "900", label: "Every 15 minutes" }, { value: "1800", label: "Every 30 minutes" },
-          ]} onChange={seconds => void save({ refreshSeconds: Number(seconds) })} />} />
-      </SettingsGroup>
-    </>}
+      </> },
+    ]}>{tab => (tab === "display" || tab === "layout") && <MenuBarPreview settings={settings} providers={enabledFavorites.map(provider => provider.id)} />}</SettingsTabs>}
   </SettingsPage>;
 }
 

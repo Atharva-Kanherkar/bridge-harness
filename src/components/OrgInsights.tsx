@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Sparkles } from "lucide-react";
+import { WandSparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,7 @@ import { openInSystemBrowser } from "../externalLinks";
 import type { InsightLink } from "../insightLinks";
 import type { CloudOwner, OrgInsight, OrgInsightScope, UsageListOrgInsightsResult, UsageRunOrgInsightResult } from "../protocol/generated/protocol";
 import { harnessLabel } from "../utils";
-import { CARD, TONE } from "./UsageInsights";
+import { SECTION, TONE } from "./UsageInsights";
 
 // Organization insights (#1437): a model on this Mac reads the figures Bridge
 // Cloud computed for an organization, a team or one person, with people only
@@ -88,34 +88,34 @@ function OrgReport({ insight }: { insight: OrgInsight }) {
   const { report } = insight;
   return <article className="space-y-4" aria-label="Latest insight" data-insight={insight.insightId}>
     <div>
-      <h3 className="font-display text-xl font-semibold tracking-tight text-foreground">{named(report.headline)}</h3>
+      <h3 className="font-display text-title font-semibold tracking-tight text-foreground">{named(report.headline)}</h3>
       <p className="mt-2 max-w-3xl text-ui leading-relaxed text-muted-foreground">{named(report.summary)}</p>
     </div>
-    {report.highlights.length > 0 && <ul className="grid gap-3 @2xl/usage:grid-cols-3" aria-label="Highlights">
-      {report.highlights.map((item, index) => <li key={index} className={cn(CARD, "py-3")} data-tone={item.tone}>
-        <div className="mb-1 flex items-center gap-1.5 text-caption text-muted-foreground"><span className={cn("size-1.5 rounded-full", TONE[item.tone].dot)} aria-hidden="true" />{TONE[item.tone].label}</div>
+    {report.highlights.length > 0 && <ul className="grid gap-x-8 gap-y-5 @2xl/usage:grid-cols-3" aria-label="Highlights">
+      {report.highlights.map((item, index) => <li key={index} className={cn(SECTION, "pt-4")} data-tone={item.tone}>
+        <div className="mb-1 flex items-center gap-1.5 text-meta text-muted-foreground"><span className={cn("size-1.5 rounded-full", TONE[item.tone].dot)} aria-hidden="true" />{TONE[item.tone].label}</div>
         <p className="text-ui font-medium text-foreground">{named(item.title)}</p>
-        <p className="mt-1 text-caption leading-relaxed text-muted-foreground">{named(item.detail)}</p>
+        <p className="mt-1 text-meta leading-relaxed text-muted-foreground">{named(item.detail)}</p>
       </li>)}
     </ul>}
-    <div className="grid gap-4 @3xl/usage:grid-cols-2">
+    <div className="grid gap-x-8 gap-y-6 @3xl/usage:grid-cols-2">
       {report.risks.length > 0 && <div>
-        <h4 className="mb-2 text-ui font-medium text-foreground">Risks</h4>
+        <h4 className="mb-2 text-body font-semibold text-foreground">Risks</h4>
         <ul className="space-y-2" aria-label="Risks">
-          {report.risks.map((item, index) => <li key={index} className="text-caption leading-relaxed"><span className="text-foreground">{named(item.title)}</span><span className="block text-muted-foreground">{named(item.detail)}</span></li>)}
+          {report.risks.map((item, index) => <li key={index} className="text-meta leading-relaxed"><span className="text-foreground">{named(item.title)}</span><span className="block text-muted-foreground">{named(item.detail)}</span></li>)}
         </ul>
       </div>}
       {report.recommendations.length > 0 && <div>
-        <h4 className="mb-2 text-ui font-medium text-foreground">Try next</h4>
+        <h4 className="mb-2 text-body font-semibold text-foreground">Try next</h4>
         <ol className="space-y-2.5" aria-label="Recommendations">
-          {report.recommendations.map((item, index) => <li key={index} className="flex gap-3 text-caption leading-relaxed">
+          {report.recommendations.map((item, index) => <li key={index} className="flex gap-3 text-meta leading-relaxed">
             <span className="shrink-0 font-mono tabular-nums text-muted-foreground">{String(index + 1).padStart(2, "0")}</span>
             <span><span className="text-ui text-foreground">{named(item.title)}</span><span className="block text-muted-foreground">{named(item.why)}</span><span className="block text-foreground">{named(item.action)}</span><span className="block text-muted-foreground">For {item.target === "org" ? "the organization" : named(item.target)}</span></span>
           </li>)}
         </ol>
       </div>}
     </div>
-    <p className="text-caption text-muted-foreground">
+    <p className="text-meta text-muted-foreground">
       {insight.scopeName} · {insight.period.from} to {insight.period.to} · Written by {harnessLabel(insight.harness)} · <span className="font-mono">{insight.model}</span> for {insight.createdBy.name ?? "a former member"}. Every figure and person was checked against Bridge Cloud's figures.
     </p>
   </article>;
@@ -214,22 +214,22 @@ export function OrgInsights({ managedOrgId, request, onError }: { managedOrgId: 
     }
   };
 
-  return <section ref={panel} className={cn(CARD, "mb-4 space-y-4")} aria-label={member ? "My insight" : "Organization insights"}>
+  return <section ref={panel} className="space-y-5" aria-label={member ? "My insight" : "Organization insights"}>
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0 max-w-2xl">
-        <h2 className="font-display text-lg font-semibold text-foreground">{member ? "My insight" : "Organization insights"}</h2>
-        <p className="mt-1 text-caption text-muted-foreground">{member
+        <h2 className="text-body font-semibold text-foreground">{member ? "My insight" : "Organization insights"}</h2>
+        <p className="mt-1 text-ui leading-relaxed text-foreground/70">{member
           ? `A model on this Mac reads what ${target.name} records of your agent work last week and writes a short report. Bridge Cloud keeps it only when every figure in it is one it computed.`
           : "A model on this Mac reads last week's agent usage, with people only as Person 1, Person 2, and writes a short report. Bridge Cloud keeps it only when every figure and person in it is in those figures."}</p>
       </div>
       <span className="inline-flex flex-wrap items-center gap-2">
         {targets.length > 1 && <SelectField label="Organization" size="sm" className="w-40" value={orgId} onChange={next => choose({ orgId: next, scope: targets.find(item => item.orgId === next)?.scopes[0]?.value ?? "org" })} options={targets.map(item => ({ value: item.orgId, label: item.name }))} />}
         {!member && target.scopes.length > 1 && <SelectField label="Scope" size="sm" className="w-44" value={scope} onChange={next => choose({ orgId, scope: next })} options={target.scopes} />}
-        <Button variant="outline" size="sm" onClick={() => void generate()} disabled={running !== null || list?.level === 0} loading={writing}><Sparkles size={13} aria-hidden="true" />Generate now</Button>
-        {list?.consoleUrl && <Button variant="quiet" size="sm" onClick={() => { void openInSystemBrowser(list.consoleUrl as string); }}>Open in console</Button>}
+        <Button variant="outline" onClick={() => void generate()} disabled={running !== null || list?.level === 0} loading={writing}><WandSparkles aria-hidden="true" />Generate now</Button>
+        {list?.consoleUrl && <Button variant="ghost" onClick={() => { void openInSystemBrowser(list.consoleUrl as string); }}>Open in console</Button>}
       </span>
     </div>
-    {writing && <p role="status" aria-live="polite" className="text-caption text-muted-foreground">Writing the report: Bridge Cloud's figures, then one turn on your harness. This takes a minute or two.</p>}
+    {writing && <p role="status" aria-live="polite" className="text-meta text-muted-foreground">Writing the report: Bridge Cloud's figures, then one turn on your harness. This takes a minute or two.</p>}
     {shownOutcome && shownOutcome.status !== "ready" && <Alert variant={shownOutcome.status === "failed" ? "error" : "default"} data-outcome={shownOutcome.status}>
       <AlertDescription>{OUTCOME_TITLE[shownOutcome.status]}. {shownOutcome.detail ?? ""}</AlertDescription>
     </Alert>}
@@ -237,6 +237,6 @@ export function OrgInsights({ managedOrgId, request, onError }: { managedOrgId: 
     {latest ? <OrgReport insight={latest} />
       : listError ? null
       : list === null ? <SkeletonRows label="Loading insights" rows={3} />
-      : <p className="text-caption text-muted-foreground">{list.level === 0 ? "Agent telemetry is off for this organization, so there are no figures to report on." : "No report for this scope yet. Generate now writes one from last week's figures."}</p>}
+      : <p className="text-meta text-muted-foreground">{list.level === 0 ? "Agent telemetry is off for this organization, so there are no figures to report on." : "No report for this scope yet. Generate now writes one from last week's figures."}</p>}
   </section>;
 }

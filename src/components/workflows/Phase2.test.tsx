@@ -248,7 +248,7 @@ describe("the run view", () => {
 
   it("says what started a run and where it waits", async () => {
     vi.spyOn(bridgeApi, "replaySessionEvents").mockResolvedValue([]);
-    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={base} onBack={() => {}} onContinue={() => {}} queuePosition={2}/>));
+    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={base} onContinue={() => {}} queuePosition={2}/>));
     await settle();
     expect(container.textContent).toContain("Started by");
     expect(container.textContent).toContain("#eng · Priya: deploy?");
@@ -259,7 +259,7 @@ describe("the run view", () => {
     vi.spyOn(bridgeApi, "replaySessionEvents").mockResolvedValue([]);
     const open = vi.spyOn(externalLinks, "openExternalUrl").mockResolvedValue();
     const failed = { ...base, status: "failed" as const, failureCode: "connector_unavailable", summary: "Slack needs you to sign in again in Claude. Reconnect it, then run again.", costMicrousd: 0 };
-    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={failed} onBack={() => {}} onContinue={() => {}}/>));
+    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={failed} onContinue={() => {}}/>));
     await settle();
     await act(async () => button("Reconnect in Claude")!.click());
     expect(open).toHaveBeenCalledWith("https://claude.ai/settings/connectors");

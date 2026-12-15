@@ -1,7 +1,7 @@
 import { AtSign, FileText, Mail, MessageSquare, Reply } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { ConnectorToast } from "../connectorSurface";
-import { ToastCard, ToastOverflow, TOASTS_SHOWN } from "./ToastCard";
+import { ToastCard, ToastGroup, ToastOverflow, TOASTS_SHOWN } from "./ToastCard";
 
 // The connector notification stack. One card per inbox item, keyed by item so
 // the harness-rendered headline *replaces* the placeholder in a toast that is
@@ -83,12 +83,8 @@ export function ConnectorToasts({ toasts, suppressed = false, onOpen, onDismiss 
   // Newest nearest the corner, and never more than three at once: a burst of
   // mentions should not become a wall the user has to clear.
   const shown = toasts.slice(-TOASTS_SHOWN);
-  return <div
-    role="region"
-    aria-label="Connector notifications"
-    className="pointer-events-none flex flex-col items-end gap-2"
-  >
+  return <ToastGroup label="Connector notifications">
     {shown.map((toast, index) => <ConnectorCard key={toast.key} toast={toast} index={index} onOpen={onOpen} onDismiss={onDismiss} />)}
     <ToastOverflow count={toasts.length - shown.length} />
-  </div>;
+  </ToastGroup>;
 }

@@ -78,7 +78,7 @@ export function DeleteAgentData({
             Anything sent later is recorded again.
           </p>
         </div>
-        <Button variant="destructive-outline" onClick={() => setOpen(true)}>
+        <Button variant="destructive-ghost" onClick={() => setOpen(true)}>
           {own ? "Delete my agent data" : "Delete agent data"}
         </Button>
       </div>

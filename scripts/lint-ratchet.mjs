@@ -18,7 +18,11 @@ import { compareCounts, totals } from './clippy-ratchet.mjs';
 
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const baselinePath = join(projectRoot, 'lint-baseline.json');
-const LINT_PATHS = ['src', 'scripts/oxlint-plugin-bridge'];
+const LINT_PATHS = ['src', 'scripts/oxlint-plugin-bridge', 'cloud/admin/src'];
+
+/** The admin console is drawn with the app's primitives, so it answers to
+ *  Bridge's own rules. The general ones are not adopted there. */
+const ADMIN_CONSOLE = 'cloud/admin/';
 
 /** `shadcn(no-restyle)` as oxlint prints it, `shadcn/no-restyle` as the config names it. */
 export function ruleName(code) {
@@ -29,7 +33,8 @@ export function ruleName(code) {
 export function parseDiagnostics(oxlintJson) {
   const start = oxlintJson.indexOf('{');
   if (start === -1) throw new Error('oxlint printed no JSON report');
-  return JSON.parse(oxlintJson.slice(start)).diagnostics ?? [];
+  const diagnostics = JSON.parse(oxlintJson.slice(start)).diagnostics ?? [];
+  return diagnostics.filter((d) => !d.filename?.startsWith(ADMIN_CONSOLE) || ruleName(d.code).startsWith('bridge/'));
 }
 
 /** Violations per rule and file. */

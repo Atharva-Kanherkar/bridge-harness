@@ -1,6 +1,6 @@
 import { Route } from "lucide-react";
 import type { TrailMemberAdded } from "@/trails";
-import { ToastCard, ToastOverflow, TOASTS_SHOWN } from "../ToastCard";
+import { ToastCard, ToastGroup, ToastOverflow, TOASTS_SHOWN } from "../ToastCard";
 import { Button } from "@/components/ui/button";
 
 // "Added to a trail": one card per automatic addition the core announced.
@@ -23,7 +23,7 @@ export function TrailToasts({ toasts, onOpen, onUndo, onDismiss }: {
 }) {
   if (!toasts.length) return null;
   const shown = toasts.slice(-TOASTS_SHOWN);
-  return <div className="pointer-events-none flex flex-col items-end gap-2">
+  return <ToastGroup>
     {shown.map(toast => <ToastCard
       key={toast.key}
       toastKey={toast.key}
@@ -36,11 +36,11 @@ export function TrailToasts({ toasts, onOpen, onUndo, onDismiss }: {
         <span className="block text-ui font-medium leading-snug text-foreground">Added to a trail</span>
         <span className="mt-0.5 block text-meta leading-relaxed text-muted-foreground">{toast.added.label} is now on “{toast.added.trailTitle}”.</span>
       </>}
-      footer={<div className="mt-2 flex gap-3 text-meta font-medium">
+      footer={<div className="mt-2 flex items-center gap-3 text-meta font-medium">
         <Button variant="link" size="inline" onClick={() => onOpen(toast)}>Open trail</Button>
         <Button variant="text" size="xs" onClick={() => onUndo(toast)}>Undo</Button>
       </div>}
     />)}
     <ToastOverflow count={toasts.length - shown.length} />
-  </div>;
+  </ToastGroup>;
 }

@@ -607,7 +607,7 @@ export function PolicyScreen({ api, org }: ScreenProps) {
             </Button>
             {/* It acts on the saved policy, so unsaved edits would make it misleading. */}
             <Button
-              variant="destructive-outline"
+              variant="destructive-ghost"
               className="ml-auto"
               disabled={changed}
               aria-describedby={changed ? "policy-unsaved" : undefined}

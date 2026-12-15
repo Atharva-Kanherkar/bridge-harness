@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi, emptyReviewOverview } from "../../api";
 import type { ReviewJob, ReviewOverview, ReviewOverviewFinding } from "../../protocol/generated/protocol";
 import { keptRate, ReviewsScreen } from "./ReviewsScreen";
-import { chooseOption, openSelect } from "@/testing/select";
+import { chooseMenuItem, menuItems, openMenuItem, openSearch } from "@/testing/controls";
 
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
@@ -63,8 +63,6 @@ async function mount(data: ReviewOverview | (() => ReviewOverview), props: Param
 }
 
 const tile = (label: string) => host!.querySelector<HTMLElement>(`[data-tile="${label}"]`)!;
-const radio = (group: string, label: string) =>
-  [...host!.querySelectorAll<HTMLButtonElement>(`[role="group"][aria-label="${group}"] button`)].find(item => item.textContent?.startsWith(label))!;
 
 afterEach(() => {
   act(() => root?.unmount());
@@ -124,7 +122,7 @@ describe("ReviewsScreen", () => {
     const detail = vi.spyOn(bridgeApi, "getReview").mockImplementation(async id => ({
       job: overview().jobs.find(item => item.id === id)!, passes: [], findings: [], summary: "**Claude:** Looks risky.",
     }));
-    await act(async () => { host!.querySelector<HTMLButtonElement>('[data-open-job="draft"]')!.click(); await flush(); });
+    await act(async () => { host!.querySelector<HTMLButtonElement>('[data-open-job="draft"] button')!.click(); await flush(); });
     expect(detail).toHaveBeenCalledWith("draft");
     const sheet = host!.querySelector<HTMLElement>('[data-review-detail="draft"]')!;
     expect(sheet.getAttribute("role")).toBe("dialog");
@@ -139,15 +137,15 @@ describe("ReviewsScreen", () => {
     await mount(overview());
     const rows = () => [...host!.querySelectorAll("[data-job-row]")].map(item => item.getAttribute("data-job-row"));
     expect(rows()).toEqual(["draft", "run", "done", "broken"]);
-    act(() => radio("Show reviews", "Failed").click());
+    await chooseMenuItem(host!, "Show reviews", "Failed");
     expect(rows()).toEqual(["broken"]);
-    act(() => radio("Show reviews", "Needs you").click());
+    await chooseMenuItem(host!, "Show reviews", "Needs you");
     expect(rows()).toEqual(["draft"]);
 
-    act(() => radio("History", "Findings").click());
+    act(() => [...host!.querySelectorAll<HTMLElement>('[role="tab"]')].find(item => item.textContent?.startsWith("Findings"))!.click());
     const findingRows = () => [...host!.querySelectorAll("[data-finding-row]")].map(item => item.getAttribute("data-finding-row"));
     expect(findingRows()).toEqual(["f1", "f2"]);
-    const search = host!.querySelector<HTMLInputElement>('input[aria-label="Search findings"]')!;
+    const search = await openSearch(host!, "Search findings");
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
       setter.call(search, "unwrap");
@@ -161,7 +159,7 @@ describe("ReviewsScreen", () => {
       search.dispatchEvent(new Event("input", { bubbles: true }));
       await flush();
     });
-    act(() => radio("Severity", "Critical").click());
+    await chooseMenuItem(host!, "Severity", "Critical");
     expect(findingRows()).toEqual(["f1"]);
   });
 
@@ -174,23 +172,24 @@ describe("ReviewsScreen", () => {
     emit(job({ id: "run", status: "drafted" }));
     await act(async () => { vi.advanceTimersByTime(500); await flush(); });
     expect(read).toHaveBeenCalledTimes(2);
-    await act(async () => { radio("Period", "All").click(); await flush(); });
+    await chooseMenuItem(host!, "Date range", "All time");
+    await act(flush);
     expect(read).toHaveBeenLastCalledWith(undefined, undefined);
-    const select = host!.querySelector<HTMLElement>('[role="combobox"][aria-label="Repository"]')!;
-    const listbox = await openSelect(select);
-    expect([...listbox!.querySelectorAll<HTMLElement>('[role="option"]')].map(option => option.dataset.value)).toEqual(["", "octo/api", "octo/web"]);
-    await chooseOption(select, "octo/web");
+    const web = await openMenuItem(host!, "Repository", "octo/web");
+    expect(menuItems().map(item => item.textContent)).toEqual(["All repositories", "octo/api", "octo/web"]);
+    await act(async () => { web!.click(); });
     await act(async () => { await flush(); });
     expect(read).toHaveBeenLastCalledWith(undefined, "octo/web");
   });
 
   it("explains what to do when there are no reviews", async () => {
     await mount(emptyReviewOverview());
-    expect(host!.textContent).toContain("No drafts are waiting");
-    expect(host!.textContent).toContain("Nothing is running.");
-    expect(host!.textContent).toContain("No reviewer has run in this period.");
-    expect(host!.textContent).toContain("Start one from a pull request's Review button in the GitHub pane.");
-    expect(tile("Median time").textContent).toContain("–");
+    expect(host!.textContent).toContain("No reviews in the last 30 days");
+    expect(tile("Median time"), "one empty state, not a page of empty sections").toBeNull();
+    await chooseMenuItem(host!, "Date range", "All time");
+    await act(flush);
+    expect(host!.textContent).toContain("No reviews yet");
+    expect(host!.textContent).toContain("Start one from a pull request's Review button in Pulls.");
   });
 });
 
@@ -202,12 +201,12 @@ describe("ReviewsScreen: activity, handoff and settings", () => {
     vi.spyOn(bridgeApi, "getReview").mockImplementation(async id => detailOf(id)());
     vi.spyOn(bridgeApi, "reviewActivity").mockResolvedValue({ entries: [{ jobId: "run", passId: "p", seq: 1, kind: "tool", title: "Read", text: "src/login.rs", at: "2026-11-24T10:00:00.000Z" }] });
     vi.spyOn(bridgeApi, "onReviewActivity").mockResolvedValue(() => {});
-    await act(async () => { host!.querySelector<HTMLButtonElement>('[data-open-job="run"]')!.click(); await flush(); });
+    await act(async () => { host!.querySelector<HTMLButtonElement>('[data-open-job="run"] button')!.click(); await flush(); });
     const view = () => host!.querySelector<HTMLElement>('[role="group"][aria-label="Review view"] [aria-pressed="true"]')!.textContent;
     expect(view()).toBe("Activity");
     expect(host!.querySelector('[data-review-activity="run"]')!.textContent).toContain("Readsrc/login.rs");
     await act(async () => { host!.querySelector<HTMLElement>('[data-review-detail]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await flush(); });
-    await act(async () => { host!.querySelector<HTMLButtonElement>('[data-open-job="draft"]')!.click(); await flush(); });
+    await act(async () => { host!.querySelector<HTMLButtonElement>('[data-open-job="draft"] button')!.click(); await flush(); });
     expect(view()).toBe("Findings");
   });
 
@@ -229,13 +228,13 @@ describe("ReviewsScreen: activity, handoff and settings", () => {
       : item.id === "draft" ? { ...item, handoffNote: "Not sent: no chat in this project works on the branch feat/x." } : item);
     await mount(data, { onOpenChat });
     vi.spyOn(bridgeApi, "getReview").mockImplementation(async id => ({ job: data.jobs.find(item => item.id === id)!, passes: [], findings: [] }));
-    await act(async () => { host!.querySelector<HTMLElement>('[data-job-row="done"]')!.click(); await flush(); });
+    await act(async () => { host!.querySelector<HTMLButtonElement>('[data-job-row="done"] button')!.click(); await flush(); });
     const sent = host!.querySelector<HTMLElement>("[data-handoff]")!;
     expect(sent.textContent).toContain("Sent to");
     await act(async () => { [...sent.querySelectorAll("button")].find(button => button.textContent === "Add the cache")!.click(); await flush(); });
     expect(onOpenChat).toHaveBeenCalledWith("chat-7");
     expect(host!.querySelector("[data-review-detail]"), "opening the chat closes the review").toBeNull();
-    await act(async () => { host!.querySelector<HTMLElement>('[data-job-row="draft"]')!.click(); await flush(); });
+    await act(async () => { host!.querySelector<HTMLButtonElement>('[data-job-row="draft"] button')!.click(); await flush(); });
     expect(host!.querySelector("[data-handoff]")!.textContent).toBe("Not sent: no chat in this project works on the branch feat/x.");
   });
 
@@ -245,7 +244,7 @@ describe("ReviewsScreen: activity, handoff and settings", () => {
     vi.spyOn(bridgeApi, "reviewerSettings").mockResolvedValue({ settings: { harnesses: {}, systemPrompt: "" }, defaultSystemPrompt: "default" });
     vi.spyOn(bridgeApi, "getReviewJobSettings").mockResolvedValue({});
     const save = vi.spyOn(bridgeApi, "saveReviewerSettings").mockImplementation(async settings => ({ settings, defaultSystemPrompt: "default" }));
-    await act(async () => { radio("Reviews view", "Settings").click(); await flush(); });
+    await act(async () => { host!.querySelector<HTMLButtonElement>('button[aria-label="Review settings"]')!.click(); await flush(); });
     expect(host!.querySelector('[data-tile="Reviews"]'), "the overview steps aside").toBeNull();
     const model = host!.querySelector<HTMLSelectElement>('select[aria-label="Claude reviewer model"], [aria-label="Claude reviewer model"]');
     expect(model, "Claude's model is set here").not.toBeNull();

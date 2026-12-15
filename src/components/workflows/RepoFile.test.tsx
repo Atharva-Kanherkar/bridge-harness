@@ -64,7 +64,7 @@ describe("WorkflowDetail repo file card", () => {
     const workflow = workflowWith({ repoFilePath: ".bridge/workflows/daily-pr-triage.toml" });
     await act(async () => root.render(
       <WorkflowDetail workflow={workflow} runs={[]} projects={projects} nextRunAt={null} busy={false}
-        onBack={() => {}} onRun={() => {}} onToggle={() => {}} onApprove={() => {}} onEdit={() => {}} onDelete={() => {}} onOpenRun={() => {}}/>,
+        onRun={() => {}} onToggle={() => {}} onApprove={() => {}} onEdit={() => {}} onDelete={() => {}} onOpenRun={() => {}}/>,
     ));
     expect(container.textContent).toContain("Repo file");
     expect(container.textContent).toContain(".bridge/workflows/daily-pr-triage.toml");
@@ -75,7 +75,7 @@ describe("WorkflowDetail repo file card", () => {
     const workflow = workflowWith({ repoFilePath: null, repoFileError: "refusing to write through symlink" });
     await act(async () => root.render(
       <WorkflowDetail workflow={workflow} runs={[]} projects={projects} nextRunAt={null} busy={false}
-        onBack={() => {}} onRun={() => {}} onToggle={() => {}} onApprove={() => {}} onEdit={() => {}} onDelete={() => {}} onOpenRun={() => {}}/>,
+        onRun={() => {}} onToggle={() => {}} onApprove={() => {}} onEdit={() => {}} onDelete={() => {}} onOpenRun={() => {}}/>,
     ));
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("Couldn't export repo file: refusing to write through symlink");
@@ -89,7 +89,7 @@ describe("WorkflowDetail repo file card", () => {
     });
     await act(async () => root.render(
       <WorkflowDetail workflow={workflow} runs={[]} projects={projects} nextRunAt={null} busy={false}
-        onBack={() => {}} onRun={() => {}} onToggle={() => {}} onApprove={() => {}} onEdit={() => {}} onDelete={() => {}} onOpenRun={() => {}}/>,
+        onRun={() => {}} onToggle={() => {}} onApprove={() => {}} onEdit={() => {}} onDelete={() => {}} onOpenRun={() => {}}/>,
     ));
     expect(container.textContent).not.toContain("Repo file");
   });

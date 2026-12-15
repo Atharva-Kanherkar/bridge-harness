@@ -290,7 +290,7 @@ function BudgetDialog({
                 {kept.map((channel) => (
                   <li key={channel.channel_id} className="flex items-center justify-between gap-2 text-ui" data-channel={channel.kind}>
                     <span className="min-w-0 truncate">{channelText(channel, names)}</span>
-                    <Button type="button" variant="ghost" size="sm" onClick={() => setKept((current) => current.filter((item) => item.channel_id !== channel.channel_id))}>
+                    <Button type="button" variant="ghost" onClick={() => setKept((current) => current.filter((item) => item.channel_id !== channel.channel_id))}>
                       Remove
                     </Button>
                   </li>
@@ -298,7 +298,7 @@ function BudgetDialog({
                 {drafts.map((draft) => (
                   <li key={draft.key} className="flex items-center justify-between gap-2 text-ui" data-channel={"kind" in draft.channel ? draft.channel.kind : "kept"}>
                     <span className="min-w-0 truncate">{draft.text}</span>
-                    <Button type="button" variant="ghost" size="sm" onClick={() => setDrafts((current) => current.filter((item) => item.key !== draft.key))}>
+                    <Button type="button" variant="ghost" onClick={() => setDrafts((current) => current.filter((item) => item.key !== draft.key))}>
                       Remove
                     </Button>
                   </li>
@@ -393,7 +393,7 @@ export function SecretsDialog({ secrets, onClose }: { secrets: { label: string; 
                 <Button
                   type="button"
                   variant="outline"
-                  size="sm"
+                 
                   onClick={() => {
                     void navigator.clipboard?.writeText(item.secret).then(() => setCopied(item.secret));
                   }}
@@ -620,7 +620,7 @@ export function BudgetsScreen({ api, org }: ScreenProps) {
                               <div className="flex justify-end gap-1">
                                 <Button
                                   variant="ghost"
-                                  size="sm"
+                                 
                                   aria-label={`Edit the budget for ${budget.target_name}`}
                                   onClick={() => {
                                     setMessage(null);
@@ -631,7 +631,7 @@ export function BudgetsScreen({ api, org }: ScreenProps) {
                                 </Button>
                                 <Button
                                   variant="ghost"
-                                  size="sm"
+                                 
                                   aria-label={`Archive the budget for ${budget.target_name}`}
                                   onClick={() => {
                                     setMessage(null);

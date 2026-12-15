@@ -265,7 +265,7 @@ export function RepositoryScreen({ api, org, repo }: ScreenProps & { repo: strin
               {page.next_cursor ? (
                 <Button
                   variant="outline"
-                  size="sm"
+                 
                   className={pendingClass(busy === key) || undefined}
                   disabled={stale || busy !== null}
                   onClick={() => void more()}

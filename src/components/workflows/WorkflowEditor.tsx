@@ -16,7 +16,7 @@ import { EVENT_APPS, EVENT_OPTIONS, eventFilters, localTimezone, presetCron, pre
 import { SkeletonRegion, SkeletonRows, SkeletonText } from "@/components/ui/skeleton";
 import { useResetOnChange } from "../../useResetOnChange";
 
-const FIELD = "block text-caption font-medium text-muted-foreground";
+const FIELD = "block text-meta font-medium text-muted-foreground";
 
 type ChoiceOption = SelectFieldOption;
 
@@ -167,7 +167,7 @@ function StepShare({ definition, index, onChange }: { definition: WorkflowDefini
   const worktree = stepFiles(definition, index) === "worktree";
   const grants = definition.grants ?? [];
   if (grants.length === 0 && definition.files !== "worktree") return null;
-  return <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-caption text-muted-foreground">
+  return <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-meta text-muted-foreground">
     {grants.length > 0 && <span>Uses</span>}
     {grants.map(grant => <label key={grant.server} className="flex min-w-0 items-center gap-1.5">
       <Checkbox aria-label={`${label} uses ${grant.server}`} disabled={worktree} checked={!worktree && servers.includes(grant.server)} onCheckedChange={checked => {
@@ -200,8 +200,8 @@ function StepCard({ definition, index, options, onChange, onRemove }: { definiti
   const agent = options?.harnesses.find(candidate => candidate.id === step.harness);
   const refusal = stepRefusal(options, definition, index);
   return <section aria-label={label} className="min-w-0 space-y-2.5 rounded-panel border border-border px-3 py-2.5">
-    <div className="flex items-center justify-between"><span className="text-caption font-medium text-foreground">{label}</span>
-      <Button variant="text" size="inline" aria-label={`Remove step ${index + 1}`} onClick={onRemove}><X size={11}/>Remove</Button></div>
+    <div className="flex items-center justify-between"><span className="text-meta font-medium text-foreground">{label}</span>
+      <Button variant="link" size="inline" aria-label={`Remove step ${index + 1}`} onClick={onRemove}><X size={11}/>Remove</Button></div>
     <div className="grid gap-3 sm:grid-cols-2">
       <label className={FIELD}>Agent
         <SelectField label={`${label} agent`} className="mt-1" value={step.harness} onChange={value => {
@@ -224,7 +224,7 @@ function StepCard({ definition, index, options, onChange, onRemove }: { definiti
     </div>
     <StepWork step={step} label="Instructions" ariaLabel={`${label} instructions`} onChange={onChange}/>
     <StepShare definition={definition} index={index} onChange={onChange}/>
-    {refusal && <p className="text-caption text-muted-foreground">{agent?.label ?? step.harness} cannot run this step: {refusal}.</p>}
+    {refusal && <p className="text-meta text-muted-foreground">{agent?.label ?? step.harness} cannot run this step: {refusal}.</p>}
   </section>;
 }
 
@@ -356,7 +356,7 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
         <DialogDescription>Check what it may use before you approve it. A change that lets it touch more asks for approval again.</DialogDescription>
       </DialogHeader>
       <DialogPanel className="min-w-0"><div className="space-y-3">
-        {notes.length > 0 && <ul aria-label="Draft notes" className="space-y-1 rounded-panel border border-border bg-muted px-3 py-2 text-caption text-muted-foreground">{notes.map(note => <li key={note}>{note}</li>)}</ul>}
+        {notes.length > 0 && <ul aria-label="Draft notes" className="space-y-1 rounded-panel border border-border bg-muted px-3 py-2 text-meta text-muted-foreground">{notes.map(note => <li key={note}>{note}</li>)}</ul>}
         <label className={FIELD}>Name<Input aria-label="Workflow name" className="mt-1" value={definition.name} onChange={event => update({ name: event.target.value })}/></label>
 
         <div className="grid gap-3 sm:grid-cols-2">
@@ -379,7 +379,7 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
             {filters.channel && <label className={FIELD}>{filters.channel.label}{filters.channel.required ? "" : " (optional)"}<Input aria-label="Channel filter" className="mt-1" placeholder={filters.channel.placeholder} value={channel} onChange={event => setChannel(event.target.value)}/></label>}
           </div>
           {filters.from && <label className={FIELD}>{filters.from.label} (optional)<Input aria-label="Sender filter" className="mt-1" placeholder={filters.from.placeholder} value={from} onChange={event => setFrom(event.target.value)}/></label>}
-          <RadioGroup aria-label="How often" value={collect ? "collect" : "each"} onValueChange={value => setCollect(value === "collect")}><div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-caption text-muted-foreground">
+          <RadioGroup aria-label="How often" value={collect ? "collect" : "each"} onValueChange={value => setCollect(value === "collect")}><div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-meta text-muted-foreground">
             <label className="flex items-center gap-1.5"><Radio value="each" aria-label="Run for each event"/>Run for each event</label>
             <label className="flex items-center gap-1.5"><Radio value="collect" aria-label="Collect them and run at a set time"/>Collect them and run</label>
             {collect && <>
@@ -391,7 +391,7 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
                   <Input aria-label="Collect at" type="time" className="h-7 w-28" value={time} onChange={event => setTime(event.target.value)}/></>}
             </>}
           </div></RadioGroup>
-          <div aria-live="polite" className="rounded-lg bg-muted px-2.5 py-2 text-caption text-muted-foreground">
+          <div aria-live="polite" className="rounded-lg bg-muted px-2.5 py-2 text-meta text-muted-foreground">
             {!shown ? (previewing ? <SkeletonRegion label="Checking the last week"><SkeletonText lines={2} /></SkeletonRegion> : null)
               : <>
                 <p className={shown.supported ? "text-foreground" : ""}>{previewSentence(shown, collect)}</p>
@@ -418,7 +418,7 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
               return <Tip key={candidate.id} label={reason}><label className={cn("flex min-w-0 items-center gap-2 px-2.5 py-1.5 text-ui", selected ? "bg-accent text-foreground" : reason ? "text-muted-foreground opacity-70" : "text-foreground")}>
                 <Radio value={candidate.id} aria-label={candidate.label} disabled={!!reason || !candidate.available}/>
                 <span className="shrink-0">{candidate.label}</span>
-                <span className="ml-auto min-w-0 line-clamp-2 text-right text-caption text-muted-foreground">{reason ?? (candidate.available ? "" : "unavailable")}</span>
+                <span className="ml-auto min-w-0 line-clamp-2 text-right text-meta text-muted-foreground">{reason ?? (candidate.available ? "" : "unavailable")}</span>
               </label></Tip>;
             })}
           </div></RadioGroup>
@@ -432,11 +432,11 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
         <StepWork step={step} label={multi ? "Step 1 instructions" : "Instructions"} ariaLabel="Workflow instructions" onChange={updateStep}/>
         {multi && <StepShare definition={definition} index={0} onChange={updateStep}/>}
         {definition.steps.map((_, index) => index === 0 ? null : <StepCard key={index} definition={definition} index={index} options={options} onChange={change => updateStepAt(index, change)} onRemove={() => removeStep(index)}/>)}
-        {definition.steps.length < MAX_STEPS && <Button variant="text" size="inline" aria-label="Add a step" onClick={addStep}><Plus size={11}/>Add a step, with its own agent</Button>}
+        {definition.steps.length < MAX_STEPS && <Button variant="link" size="inline" aria-label="Add a step" onClick={addStep}><Plus size={11}/>Add a step, with its own agent</Button>}
         <label className={FIELD}>What a finished run looks like<Input aria-label="Expected result" className="mt-1" value={definition.expectedResult ?? ""} onChange={event => update({ expectedResult: event.target.value })}/></label>
 
-        {writesInsight && <p className="text-caption text-muted-foreground">A workflow that writes an organization insight uses no connectors and no project files.</p>}
-        {definition.projectId && !writesInsight && <label className="flex items-center gap-2 text-caption text-muted-foreground">
+        {writesInsight && <p className="text-meta text-muted-foreground">A workflow that writes an organization insight uses no connectors and no project files.</p>}
+        {definition.projectId && !writesInsight && <label className="flex items-center gap-2 text-meta text-muted-foreground">
           <Checkbox aria-label="Work in a worktree" checked={definition.files === "worktree"} onCheckedChange={on => {
             // One step: the worktree replaces connectors. Several: each step
             // chooses, and the ones in the worktree use no connectors.
@@ -453,15 +453,15 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
         </label>}
 
         {(definition.files === "none" || multi) && !writesInsight && <div className={FIELD}><span className="flex items-center justify-between">Can use
-          {onRefreshConnectors && <Button variant="text" size="inline" onClick={onRefreshConnectors} disabled={refreshing} loading={refreshing}><RefreshCw size={11}/>Refresh</Button>}</span>
+          {onRefreshConnectors && <Button variant="link" size="inline" onClick={onRefreshConnectors} disabled={refreshing} loading={refreshing}><RefreshCw size={11}/>Refresh</Button>}</span>
           <div className="mt-1 divide-y divide-border rounded-lg border border-border">
             {options?.connectorsError
-              ? <p className="px-2.5 py-2 text-caption text-muted-foreground">Bridge could not list Claude's connectors just now ({options.connectorsError}). Use Refresh to ask again.</p>
-              : (options?.servers ?? []).length === 0 && <p className="px-2.5 py-2 text-caption text-muted-foreground">No connectors found in Claude's configuration.</p>}
+              ? <p className="px-2.5 py-2 text-meta text-muted-foreground">Bridge could not list Claude's connectors just now ({options.connectorsError}). Use Refresh to ask again.</p>
+              : (options?.servers ?? []).length === 0 && <p className="px-2.5 py-2 text-meta text-muted-foreground">No connectors found in Claude's configuration.</p>}
             {(options?.servers ?? []).map(server => {
               const grant = grantFor(server.id);
               return <div key={server.id} className="flex min-w-0 flex-wrap items-center gap-3 px-2.5 py-1.5 text-meta text-foreground">
-                <span className="min-w-0 flex-1 break-all font-mono">{server.id}{server.connected === false && <span className="ml-2 font-sans text-caption text-muted-foreground">needs sign-in in Claude</span>}</span>
+                <span className="min-w-0 flex-1 break-all font-mono">{server.id}{server.connected === false && <span className="ml-2 font-sans text-meta text-muted-foreground">needs sign-in in Claude</span>}</span>
                 <label className="flex items-center gap-1.5 text-muted-foreground"><Checkbox aria-label={`Read ${server.id}`} checked={grant?.read ?? false} onCheckedChange={read => {
                   const write = grant?.write ?? "never";
                   setGrant(server.id, read || write === "ask" ? { server: server.id, read, write } : null);
@@ -479,14 +479,14 @@ export function WorkflowEditor({ open, workflow, initial, notes = [], options, p
         <div className="grid gap-3 sm:grid-cols-3">
           <label className={FIELD}>Time limit (minutes)<Input aria-label="Time limit" type="number" min={1} max={60} className="mt-1" value={Math.round(definition.budget.maxWallSeconds / 60)} onChange={event => update({ budget: { ...definition.budget, maxWallSeconds: Math.max(1, Number(event.target.value) || 1) * 60 } })}/></label>
           <label className={FIELD}>Tool calls<Input aria-label="Tool call limit" type="number" min={1} max={256} className="mt-1" value={definition.budget.maxToolCalls} onChange={event => update({ budget: { ...definition.budget, maxToolCalls: Number(event.target.value) || 1 } })}/></label>
-          <label className="flex items-end gap-2 pb-1.5 text-caption text-muted-foreground"><Checkbox aria-label="Notify on success" checked={definition.notify?.onSuccess ?? false} onCheckedChange={onSuccess => update({ notify: { onSuccess } })}/>Notify me on success too</label>
+          <label className="flex items-end gap-2 pb-1.5 text-meta text-muted-foreground"><Checkbox aria-label="Notify on success" checked={definition.notify?.onSuccess ?? false} onCheckedChange={onSuccess => update({ notify: { onSuccess } })}/>Notify me on success too</label>
         </div>
-        {refusal && <p className="text-caption text-muted-foreground">{multi ? "Step 1's agent cannot run this step" : "This agent cannot run this workflow"}: {refusal}.</p>}
-        {problem && <p className="text-caption text-muted-foreground">{problem}</p>}
+        {refusal && <p className="text-meta text-muted-foreground">{multi ? "Step 1's agent cannot run this step" : "This agent cannot run this workflow"}: {refusal}.</p>}
+        {problem && <p className="text-meta text-muted-foreground">{problem}</p>}
         {!options && <SkeletonRows label="Loading agents and connectors" rows={3} lead="dot" meta={false} framed={false} density="menu" />}
-        {missingRepo && <p className="text-caption text-muted-foreground">Choose the repository to watch, as owner/name.</p>}
-        {missingChannel && <p className="text-caption text-muted-foreground">Choose the Notion database to watch, by name or link.</p>}
-        {options && !step.model.trim() && <p className="text-caption text-muted-foreground">Choose a model.</p>}
+        {missingRepo && <p className="text-meta text-muted-foreground">Choose the repository to watch, as owner/name.</p>}
+        {missingChannel && <p className="text-meta text-muted-foreground">Choose the Notion database to watch, by name or link.</p>}
+        {options && !step.model.trim() && <p className="text-meta text-muted-foreground">Choose a model.</p>}
         <ErrorNote message={error}/>
       </div></DialogPanel>
       <DialogFooter>

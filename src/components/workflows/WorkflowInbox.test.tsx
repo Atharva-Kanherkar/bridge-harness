@@ -69,7 +69,7 @@ describe("WorkflowInbox", () => {
     await act(async () => button("Allow once")!.click());
     expect(resolve).toHaveBeenLastCalledWith("session-w", 7, "accept");
     expect(changed).toHaveBeenCalledTimes(2);
-    await act(async () => button("Release notes · succeeded")!.click());
+    await act(async () => [...container.querySelectorAll<HTMLElement>('[data-slot="list-row"]')].find(row => row.textContent?.includes("Succeeded"))!.querySelector("button")!.click());
     expect(opened).toHaveBeenCalledWith(runs[1]);
   });
 
@@ -78,7 +78,7 @@ describe("WorkflowInbox", () => {
     vi.spyOn(bridgeApi, "replaySessionEvents").mockResolvedValue([]);
     await act(async () => root.render(<WorkflowsScreen projects={[]} onContinueInChat={() => {}} initialTab="inbox"/>));
     await settle();
-    const result = [...container.querySelectorAll<HTMLButtonElement>("button")].find(candidate => candidate.textContent?.includes("succeeded"))!;
+    const result = [...container.querySelectorAll<HTMLElement>('[data-slot="list-row"]')].find(row => row.textContent?.includes("Succeeded"))!.querySelector("button")!;
     await act(async () => result.click());
     await settle();
     expect(read).toHaveBeenCalledWith(["run-morning-1"]);

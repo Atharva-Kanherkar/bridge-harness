@@ -85,7 +85,7 @@ export function TerminalHistoryRail({ workspaces, currentWorkspaceId, chatTitle,
                 title={terminalTitle(record)} chatTitle={record.chatId ? chatTitle?.(record.chatId) : undefined} onOpen={() => onOpen(record)} />)}
             </section>;
           })
-          : <p className="px-2 py-1 text-caption leading-relaxed text-muted-foreground">No coding agent sessions yet. Closed ones stay here with their output.</p>}
+          : <p className="px-2 py-1 text-meta leading-relaxed text-muted-foreground">No coding agent sessions yet. Closed ones stay here with their output.</p>}
     </div>
     <div {...handleProps} role="separator" aria-orientation="vertical" aria-label="Resize agent history" tabIndex={0}
       aria-valuemin={RAIL_MIN_WIDTH} aria-valuemax={RAIL_MAX_WIDTH} aria-valuenow={width}
@@ -162,7 +162,7 @@ function SearchResults({ hits, now, projectTitle, onOpen }: {
   projectTitle: (workspaceId: string) => string | undefined;
   onOpen: (record: TerminalRecord) => void;
 }) {
-  if (!hits.length) return <p className="px-2 py-1 text-caption text-muted-foreground">No agent session matches.</p>;
+  if (!hits.length) return <p className="px-2 py-1 text-meta text-muted-foreground">No agent session matches.</p>;
   return <div aria-label="Matching agent sessions" className="flex flex-col gap-0.5">
     {hits.map(({ record, snippet }) => {
       const project = projectTitle(record.workspaceId);
@@ -201,7 +201,7 @@ function HistoryRow({ record, title, now, chatTitle, snippet, indent = "group", 
           {snippet && <span className="truncate font-mono text-caption text-faint">{snippet}</span>}
         </span>
         {running && <span className="size-1.5 shrink-0 rounded-full bg-success" aria-label="Running" />}
-        {time && <span className="shrink-0 tabular-nums text-caption text-faint">{time}</span>}
+        {time && <span className="shrink-0 tabular-nums text-meta text-faint">{time}</span>}
       </span>
     </RowButton>
   </Tip>;

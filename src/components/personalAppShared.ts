@@ -52,3 +52,7 @@ export function connectionChanges(before: ConnectionIdentity, after: ConnectionI
   if (before.server !== after.server) changes.push(`Server changes from ${before.server} to ${after.server}.`);
   return changes;
 }
+
+const counted = (count: number, word: string) => `${count} ${count === 1 ? word : `${word}s`}`;
+/** What an app may do, counted: "1 read, 2 writes". */
+export const accessSummary = (app: { reads: string[]; writes: string[] }) => `${counted(app.reads.length, "read")}, ${counted(app.writes.length, "write")}`;

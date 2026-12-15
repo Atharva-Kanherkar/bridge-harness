@@ -472,11 +472,11 @@ function ImportDialog({ api, orgId, onClose, onDone }: { api: Api; orgId: string
                 void pick(file);
               }}
             />
-            <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={() => picker.current?.click()}>
+            <Button type="button" variant="outline" disabled={busy !== null} onClick={() => picker.current?.click()}>
               {fileName ? "Choose another file" : "Choose a CSV file"}
             </Button>
             <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">{fileName ?? "No file chosen"}</span>
-            <Button type="button" variant="ghost" size="sm" onClick={() => downloadCsv(SEAT_CSV_TEMPLATE, "bridge-seats-template.csv")}>
+            <Button type="button" variant="ghost" onClick={() => downloadCsv(SEAT_CSV_TEMPLATE, "bridge-seats-template.csv")}>
               Download template
             </Button>
           </div>
@@ -676,16 +676,16 @@ export function SeatsScreen({ api, org }: ScreenProps) {
                       </td>
                       <td className={`${CELL} whitespace-nowrap`}>
                         <Button
-                          variant="quiet"
-                          size="sm"
+                          variant="ghost"
+                         
                           aria-label={`Change ${personOf(seat)}'s ${seatHarnessLabel(seat.harness)} seat`}
                           onClick={() => setDialog({ kind: "change", seat })}
                         >
                           Change
                         </Button>
                         <Button
-                          variant="destructive-quiet"
-                          size="sm"
+                          variant="destructive-ghost"
+                         
                           aria-label={`End ${personOf(seat)}'s ${seatHarnessLabel(seat.harness)} seat`}
                           onClick={() => setDialog({ kind: "end", seat })}
                         >
@@ -760,7 +760,7 @@ export function SeatsScreen({ api, org }: ScreenProps) {
                       <td className={CELL}>
                         <Button
                           variant="outline"
-                          size="sm"
+                         
                           aria-label={`Add ${personOf(row)}'s ${seatHarnessLabel(row.harness)} seat`}
                           onClick={() =>
                             setDialog({

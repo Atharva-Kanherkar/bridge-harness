@@ -182,6 +182,7 @@ final class MenuState: ObservableObject {
 
     var selectProvider: (String) -> Void = { _ in }
     var openSettings: () -> Void = { }
+    var openBridge: () -> Void = { }
     var surfaceChanged: () -> Void = { }
     var contentChanged: () -> Void = { }
     private var historySelections: [String: HistorySelection] = [:]

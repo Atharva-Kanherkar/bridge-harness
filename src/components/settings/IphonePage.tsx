@@ -267,11 +267,11 @@ export function IphonePage({ api = bridgeApi, onOpenAccount }: { api?: IphoneApi
           </ol>
         </div>
       </SettingsBlockRow>}
-      {problem && <p role="alert" className="px-3 py-2 text-caption text-destructive">{problem}</p>}
-      {notice && <p role="status" className="px-3 py-2 text-caption text-muted-foreground">{notice}</p>}
+      {problem && <p role="alert" className="px-3 py-2 text-meta text-destructive">{problem}</p>}
+      {notice && <p role="status" className="px-3 py-2 text-meta text-muted-foreground">{notice}</p>}
     </SettingsGroup>
 
-    <SettingsGroup anchor="iphone-sends" label="What this Mac sends" note="Your other Macs keep their own choices.">
+    <SettingsGroup anchor="iphone-sends" label="What this Mac sends" note={list.available && list.companions.length > 0 ? "Your other Macs keep their own choices." : "Takes effect once an iPhone is connected."}>
       <SettingsRow
         anchor="iphone-limits"
         label="Agent limits on the Dynamic Island"

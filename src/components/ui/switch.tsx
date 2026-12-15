@@ -1,5 +1,6 @@
 import type * as React from "react";
 import { cn } from "@/lib/utils";
+import { useLook } from "@/components/ui/look";
 
 /**
  * 32x18. On is a foreground track with a background knob; there is no hue.
@@ -17,6 +18,8 @@ export function Switch({
   checked: boolean;
   onCheckedChange: (next: boolean) => void;
 }): React.ReactElement {
+  // Off, the standard's knob stays light: dark on dark, it read as missing.
+  const chat = useLook() === "chat";
   return (
     <button
       type="button"
@@ -26,7 +29,7 @@ export function Switch({
       onClick={() => onCheckedChange(!checked)}
       className={cn(
         "relative inline-flex h-4.5 w-8 shrink-0 items-center rounded-full p-0.5 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:opacity-40",
-        checked ? "bg-foreground" : "bg-foreground/15",
+        checked ? "bg-foreground" : chat ? "bg-foreground/15" : "bg-foreground/22",
         className,
       )}
       {...props}
@@ -34,7 +37,8 @@ export function Switch({
       <span
         data-slot="switch-thumb"
         className={cn(
-          "pointer-events-none block size-3.5 rounded-full bg-background transition-transform duration-150",
+          "pointer-events-none block size-3.5 rounded-full transition-transform duration-150",
+          checked || chat ? "bg-background" : "bg-white",
           checked && "translate-x-3.5",
         )}
       />

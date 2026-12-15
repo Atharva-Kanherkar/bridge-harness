@@ -67,13 +67,13 @@ function ManagedNotice({ notice, busy, failure, onAcknowledge }: {
   return <SettingsGroup label="Managed account" note="Sync is paused until you read this.">
     <div role="region" aria-label={`${name} manages this account`} className="flex flex-col gap-3 px-3 py-3">
       <p className="text-ui font-medium text-foreground">{name} now manages this account</p>
-      <ul className="flex list-disc flex-col gap-1.5 pl-5 text-caption text-muted-foreground">
+      <ul className="flex list-disc flex-col gap-1.5 pl-5 text-meta text-muted-foreground">
         <li>{name} manages the cloud copy of this Bridge account.</li>
         <li>{name} can see its teams, its organization rules, and who belongs to them. It cannot see your own memories, settings, taste rules, or workflows.</li>
         <li>If you leave {name}, Bridge Cloud deletes its copy of your own records. This Mac keeps what it has.</li>
       </ul>
-      {failure && <p role="alert" className="text-caption text-destructive">{failure}</p>}
-      <div><Button size="xs" loading={busy} onClick={onAcknowledge}>Got it</Button></div>
+      {failure && <p role="alert" className="text-meta text-destructive">{failure}</p>}
+      <div><Button loading={busy} onClick={onAcknowledge}>Got it</Button></div>
     </div>
   </SettingsGroup>;
 }
@@ -107,15 +107,15 @@ function AgentTelemetry({ telemetry, busy, failure, onAcknowledge }: {
   const [open, setOpen] = useState(false);
   const name = telemetry.organizationName;
   const recorded = TELEMETRY_LEVELS.slice(0, Math.max(0, telemetry.level));
-  const list = (label: string) => <ul aria-label={label} className="flex list-disc flex-col gap-1.5 pl-5 text-caption text-muted-foreground">
+  const list = (label: string) => <ul aria-label={label} className="flex list-disc flex-col gap-1.5 pl-5 text-meta text-muted-foreground">
     {recorded.map(level => <li key={level.name}><span className="text-foreground">{level.name}:</span> {level.records}</li>)}
   </ul>;
   return <SettingsGroup label="Agent telemetry" note={`Set by ${name}.`}>
     {telemetry.noticePending && <div role="region" aria-label={`${name} now records more of your agent work`} className="flex flex-col gap-3 px-3 py-3">
       <p className="text-ui font-medium text-foreground">{name} now records more of your agent work</p>
       {list("Now recorded")}
-      {failure && <p role="alert" className="text-caption text-destructive">{failure}</p>}
-      <div><Button size="xs" loading={busy} onClick={onAcknowledge}>Got it</Button></div>
+      {failure && <p role="alert" className="text-meta text-destructive">{failure}</p>}
+      <div><Button loading={busy} onClick={onAcknowledge}>Got it</Button></div>
     </div>}
     <SettingsRow
       label="What your organization records"
@@ -429,8 +429,8 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
           />}
         />;
       })}
-      {problem && <p role="alert" className="px-3 py-2 text-caption text-destructive">{problem}</p>}
-      {notice && <p role="status" className="px-3 py-2 text-caption text-muted-foreground">{notice}</p>}
+      {problem && <p role="alert" className="px-3 py-2 text-meta text-destructive">{problem}</p>}
+      {notice && <p role="status" className="px-3 py-2 text-meta text-muted-foreground">{notice}</p>}
     </SettingsGroup>
 
     <SettingsGroup anchor="account-organizations" label="Organizations & teams" note="Organizations and teams you belong to in Bridge Cloud.">
@@ -460,7 +460,7 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
           onClick={() => { setNotice(undefined); setLeaveFailure(undefined); setLeavingOwner(owner); }}
         >Leave</TextButton>}
       />)}
-      {owners && ownersFailure && <p role="alert" className="px-3 py-2 text-caption text-destructive">{ownersFailure}</p>}
+      {owners && ownersFailure && <p role="alert" className="px-3 py-2 text-meta text-destructive">{ownersFailure}</p>}
     </SettingsGroup>
 
     <SettingsGroup anchor="account-devices" label="Devices" note="The Macs signed in to your Bridge account.">
@@ -483,14 +483,14 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
           ? <StatusPill>This Mac</StatusPill>
           : <TextButton tone="destructive" busy={pendingDevices.has(device.id)} disabled={pendingDevices.has(device.id)} ariaLabel={`Remove ${device.name}`} onClick={() => void remove(device.id)}>Remove</TextButton>}
       />)}
-      {devices && devicesFailure && <p role="alert" className="px-3 py-2 text-caption text-destructive">{devicesFailure}</p>}
+      {devices && devicesFailure && <p role="alert" className="px-3 py-2 text-meta text-destructive">{devicesFailure}</p>}
     </SettingsGroup>
 
     <SettingsGroup anchor="account-delete-cloud-data" label="Delete my cloud data">
       <SettingsRow
         label="Cloud data"
         description="Erases what Bridge Cloud holds and turns sync off. This Mac is unchanged."
-        control={<Button size="xs" variant="destructive-outline" onClick={() => { setNotice(undefined); setConfirming(true); }}>Delete cloud data</Button>}
+        control={<Button variant="destructive-ghost" onClick={() => { setNotice(undefined); setConfirming(true); }}>Delete cloud data</Button>}
       />
     </SettingsGroup>
 
@@ -504,7 +504,7 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
               : "Shared rules from this team will be removed from this Mac. Your personal rules and chats are unchanged."}
           </DialogDescription>
         </DialogHeader>
-        {leaveFailure && <p role="alert" className="px-6 text-caption text-destructive">{leaveFailure}</p>}
+        {leaveFailure && <p role="alert" className="px-6 text-meta text-destructive">{leaveFailure}</p>}
         <DialogFooter variant="bare" className="items-center">
           <Button variant="ghost" disabled={leaving} onClick={closeLeaveDialog}>Cancel</Button>
           <Button variant="destructive" loading={leaving} onClick={() => void confirmLeaveOwner()}>Leave {leavingOwner?.kind === "org" ? "organization" : "team"}</Button>
@@ -521,7 +521,7 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
         <div className="flex flex-col gap-2 px-6 pb-2">
           <Label htmlFor="delete-cloud-data-word">Type {CONFIRM_WORD} to confirm</Label>
           <Input id="delete-cloud-data-word" size="sm" value={typed} disabled={deleting} autoComplete="off" spellCheck={false} onChange={event => setTyped(event.target.value)} />
-          {deleteFailure && <p role="alert" className="text-caption text-destructive">{deleteFailure}</p>}
+          {deleteFailure && <p role="alert" className="text-meta text-destructive">{deleteFailure}</p>}
         </div>
         <DialogFooter variant="bare" className="items-center">
           <Button variant="ghost" disabled={deleting} onClick={closeDialog}>Cancel</Button>

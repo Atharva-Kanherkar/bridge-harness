@@ -8,6 +8,6 @@ export function DelegationNotifySetting() {
     <SettingsRow label="Notify the orchestrator about" description={NOTIFY_LEVELS.find(item => item.value === level)?.description} control={
       <Segmented label="Orchestrator notices" disabled={!view} value={level} options={NOTIFY_LEVELS} onChange={next => set(next)} />
     } />
-    {error && <p role="alert" className="px-3.5 py-2 text-caption text-destructive">{error}</p>}
+    {error && <p role="alert" className="py-2 text-meta text-destructive">{error}</p>}
   </SettingsGroup>;
 }

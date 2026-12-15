@@ -388,7 +388,7 @@ function LauncherPanel({ onClose, apps, personal, badges, pins, chats, chatOpen,
         <Search size={17} strokeWidth={1.6} className="shrink-0 text-foreground/68" aria-hidden="true" />
         {/* Where the submenu came from, and the pointer's way back to it. The
             box keeps focus: ⌫ is the keyboard's way. */}
-        {submenu && <Button variant="quiet" size="xs" className="-mx-1 shrink-0" tooltip="Back"
+        {submenu && <Button variant="ghost" className="-mx-1 shrink-0" tooltip="Back"
           tabIndex={-1}
           aria-label={`Back from ${submenuLabel}`}
           onMouseDown={event => event.preventDefault()}
@@ -414,7 +414,7 @@ function LauncherPanel({ onClose, apps, personal, badges, pins, chats, chatOpen,
           spellCheck={false}
           className="min-w-0 flex-1"
         />
-        <Kbd look="app">esc</Kbd>
+        <Kbd>esc</Kbd>
       </div>
 
       <div id={`${baseId}-list`} role="listbox" aria-label={submenu ? submenuLabel : "Apps and chats"} className="min-h-0 flex-1 overflow-y-auto p-4 text-ui">
@@ -447,11 +447,11 @@ function LauncherPanel({ onClose, apps, personal, badges, pins, chats, chatOpen,
             announced; the key hints step aside while it speaks. */}
         <p role="status" className={status ? "min-w-0 flex-1 truncate text-foreground" : "sr-only"}>{status}</p>
         {!status && <>
-          <Kbd look="app">↑</Kbd><Kbd look="app">↓</Kbd><span>Move</span>
-          {submenu && <><ToolbarSeparator /><Kbd look="app">⌫</Kbd><span>Back</span></>}
+          <Kbd>↑</Kbd><Kbd>↓</Kbd><span>Move</span>
+          {submenu && <><ToolbarSeparator /><Kbd>⌫</Kbd><span>Back</span></>}
           <span className="ml-auto" />
-          {hints.secondary && <><Kbd look="app">{hints.secondary.key}</Kbd><span className="shrink-0">{hints.secondary.label}</span><ToolbarSeparator /></>}
-          {hints.primary && <><Kbd look="app">↵</Kbd><span className="min-w-0 truncate font-medium text-foreground">{hints.primary}</span></>}
+          {hints.secondary && <><Kbd>{hints.secondary.key}</Kbd><span className="shrink-0">{hints.secondary.label}</span><ToolbarSeparator /></>}
+          {hints.primary && <><Kbd>↵</Kbd><span className="min-w-0 truncate font-medium text-foreground">{hints.primary}</span></>}
         </>}
       </div>
     </DialogPopup>
@@ -492,8 +492,8 @@ function AppTile({ app, pinned, badge, active, onPin, ...option }: { app: Launch
           listbox option and ⌘P the keyboard path, so the button is no tab
           stop, keeps focus in the search box, and never opens the app. */}
       <span className={cn("ml-auto -mr-[5.5px] flex shrink-0 transition-opacity", pinned || active ? "opacity-100" : "opacity-0 group-hover/tile:opacity-100")}><Button
-        variant="inherit"
-        size="icon-2xs"
+        variant="ghost"
+        size="icon-compact"
         tabIndex={-1}
         aria-label={pinned ? `Unpin ${app.name}` : `Pin ${app.name} to the sidebar`}
         tooltip={pinned ? `Unpin ${app.name}` : `Pin to sidebar  ${PIN_CHORD}`}
@@ -533,7 +533,7 @@ function Row({ item, active, ...option }: { item: Item; active: boolean } & Opti
     return <div {...option} className={base}>
       <TextSearch size={15} strokeWidth={1.6} className="shrink-0 text-foreground/60" aria-hidden="true" />
       <span>Search this chat</span>
-      <Kbd look="app" className="ml-auto">{chordLabel("open-recall")}</Kbd>
+      <Kbd className="ml-auto">{chordLabel("open-recall")}</Kbd>
     </div>;
   }
   if (item.kind === "search-all") {
@@ -551,7 +551,7 @@ function Row({ item, active, ...option }: { item: Item; active: boolean } & Opti
       {/* Zero basis: the detail takes what the label leaves and truncates first. */}
       {action.detail && <span className="min-w-0 flex-1 truncate text-meta text-foreground/65">{action.detail}</span>}
       {(action.chord || action.submenu) && <span className="ml-auto flex shrink-0 items-center gap-1.5">
-        {action.chord && <Kbd look="app">{action.chord}</Kbd>}
+        {action.chord && <Kbd>{action.chord}</Kbd>}
         {action.submenu && <ChevronRight size={15} strokeWidth={1.6} className="text-foreground/50" aria-hidden="true" />}
       </span>}
     </div>;

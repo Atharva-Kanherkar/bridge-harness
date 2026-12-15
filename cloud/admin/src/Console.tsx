@@ -166,12 +166,12 @@ function Header({
         <span className="text-ui text-muted-foreground">{org.name}</span>
       ) : null}
       {onNewOrganization ? (
-        <Button variant="ghost" size="sm" onClick={onNewOrganization}>
+        <Button variant="ghost" onClick={onNewOrganization}>
           New organization
         </Button>
       ) : null}
       <span className="ml-auto truncate text-meta text-muted-foreground">{email}</span>
-      <Button variant="ghost" size="sm" onClick={onSignOut}>
+      <Button variant="ghost" onClick={onSignOut}>
         Sign out
       </Button>
     </header>
