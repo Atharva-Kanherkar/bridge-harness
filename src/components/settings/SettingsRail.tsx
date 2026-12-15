@@ -14,20 +14,26 @@
 // confirmation that names what it deletes, because a destructive global
 // action does not belong in a page header.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   RotateCcw as ArrowCounterClockwise, ChevronLeft as CaretLeft, ChevronRight as CaretRight, Code, Download as DownloadSimple, RefreshCw, type LucideIcon as Icon, Keyboard, Search as MagnifyingGlass, Bot as Robot,
   ScrollText as Scroll, ShieldCheck, SlidersHorizontal, Sparkles as Sparkle, Sun, HardDrive, Archive, Mic, Bell, KeyRound, MessagesSquare, Newspaper, Cpu, CircleUser, Smartphone,
-  TextCursorInput,
+  TextCursorInput, ArrowDown, ArrowUp, CornerDownLeft,
 } from "lucide-react";
 import { ALL_PAGES, PAGES, RAIL_GROUPS, type PageId } from "./sections";
-import { filterSettingsRows, type SearchableRow } from "./settingsSearch";
+import { rankSettingsRows, searchDestination, type RankedSettings, type SearchableRow } from "./settingsSearch";
 import { GhostButton, Select, TextButton } from "./kit";
 import type { UpdateInfo } from "../../updater";
 import { cn } from "@/lib/utils";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
+import { Kbd } from "@/components/ui/kbd";
+import { MarkedText } from "../MarkedText";
+import { useResetOnChange } from "../../useResetOnChange";
+
+const RESULTS_ID = "settings-search-results";
+const resultId = (index: number) => `settings-search-result-${index}`;
 
 const PAGE_ICONS: Record<PageId, Icon> = {
   account: CircleUser,
@@ -85,7 +91,16 @@ export function SettingsRail({ section, query, rows, onQueryChange, onSelect, on
 }) {
   const [confirming, setConfirming] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(readAdvancedOpen);
-  const results = query.trim() ? filterSettingsRows(query, rows) : null;
+  const results = query.trim() ? rankSettingsRows(query, rows) : null;
+  // Arrows in the field choose a hit and Enter reveals it; a new query
+  // starts on its best match. Tab and click still work on every row.
+  const ordered = results ? [...results.named, ...results.mentioned] : [];
+  const [selected, setSelected] = useState(0);
+  useResetOnChange([query], () => setSelected(0));
+  const active = ordered.length ? Math.min(selected, ordered.length - 1) : -1;
+  useEffect(() => {
+    if (active >= 0) document.getElementById(resultId(active))?.scrollIntoView?.({ block: "nearest" });
+  }, [active]);
 
   const item = (id: PageId) => {
     const PageIcon = PAGE_ICONS[id];
@@ -134,14 +149,30 @@ export function SettingsRail({ section, query, rows, onQueryChange, onSelect, on
           value={query}
           aria-label="Search settings"
           placeholder="Search settings"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={ordered.length > 0}
+          aria-controls={ordered.length ? RESULTS_ID : undefined}
+          aria-activedescendant={active >= 0 ? resultId(active) : undefined}
           onChange={event => onQueryChange(event.target.value)}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing || !ordered.length) return;
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              setSelected(Math.min(ordered.length - 1, Math.max(0, active + (event.key === "ArrowDown" ? 1 : -1))));
+            }
+            if (event.key === "Enter") {
+              event.preventDefault();
+              onSearchSelect(ordered[active]);
+            }
+          }}
         />
       </InputGroup>
     </div>
 
     <div className={cn("min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-1", results ? "max-h-72 md:max-h-none" : "hidden md:block")}>
       {results
-        ? <SearchResults results={results} onSelect={onSearchSelect} />
+        ? <SearchResults query={query} results={results} active={active} onSelect={onSearchSelect} />
         : RAIL_GROUPS.map(group => {
             const collapsible = group.id === "advanced";
             // The page on screen is always visible, even inside a closed fold.
@@ -189,26 +220,52 @@ export function SettingsRail({ section, query, rows, onQueryChange, onSelect, on
   </nav>;
 }
 
-function SearchResults({ results, onSelect }: {
-  results: ReturnType<typeof filterSettingsRows>;
+function SearchResults({ query, results, active, onSelect }: {
+  query: string;
+  results: RankedSettings;
+  active: number;
   onSelect: (row: SearchableRow) => void;
 }) {
-  if (results.length === 0) {
+  const { named, mentioned } = results;
+  if (named.length + mentioned.length === 0) {
     return <p className="px-2 py-2 text-caption text-muted-foreground">No setting matches that.</p>;
   }
-  return <div role="list" aria-label="Search results">
-    {results.map(group => <div key={group.page} className="mb-3 last:mb-0">
-      <p className="px-2 pb-1 text-caption font-medium text-muted-foreground">{group.pageLabel}</p>
-      {group.rows.map(row => <RowButton
-        key={`${group.page}:${row.id ?? row.target?.id ?? "page"}:${row.label}`}
-        tone="muted"
+  const terms = [query.trim()];
+  const key = (row: SearchableRow) => `${row.page}:${row.id ?? row.target?.id ?? "page"}:${row.label}`;
+  return <>
+    <div aria-hidden="true" className="flex items-center justify-between gap-2 px-2 pb-2 text-caption text-muted-foreground">
+      <span className="flex items-center gap-1"><Kbd look="app"><ArrowUp /></Kbd><Kbd look="app"><ArrowDown /></Kbd><span className="pl-0.5">Select</span></span>
+      <span className="flex items-center gap-1"><Kbd look="app"><CornerDownLeft /></Kbd><span className="pl-0.5">Reveal</span></span>
+    </div>
+    <div id={RESULTS_ID} role="listbox" aria-label="Search results">
+      {named.map((row, index) => <RowButton
+        key={key(row)}
+        id={resultId(index)}
+        role="option"
+        aria-selected={index === active}
+        tone="default"
         shape="card"
-        role="listitem"
         onClick={() => onSelect(row)}
       ><span className="block min-w-0 flex-1">
-        <span className="block truncate text-ui">{row.label}</span>
-        {row.description && <span className="block truncate text-caption text-muted-foreground/70">{row.description}</span>}
+        <span className="block truncate text-ui"><MarkedText text={row.label} terms={terms} /></span>
+        <span className="block truncate text-caption text-muted-foreground">{searchDestination(row)}</span>
       </span></RowButton>)}
-    </div>)}
-  </div>;
+      {mentioned.length > 0 && <div role="group" aria-label="Also mentioned in" className={cn(named.length > 0 && "mt-2 border-t border-border pt-2")}>
+        <p aria-hidden="true" className="px-2 pb-1 text-caption font-medium text-muted-foreground">Also mentioned in</p>
+        {mentioned.map((row, offset) => {
+          const index = named.length + offset;
+          return <RowButton
+            key={key(row)}
+            id={resultId(index)}
+            role="option"
+            aria-selected={index === active}
+            aria-description={searchDestination(row)}
+            tone="muted"
+            shape="card"
+            onClick={() => onSelect(row)}
+          ><span className="block min-w-0 flex-1 truncate text-ui">{row.label}</span></RowButton>;
+        })}
+      </div>}
+    </div>
+  </>;
 }
