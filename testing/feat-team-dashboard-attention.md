@@ -106,7 +106,7 @@ Deviations from the issue, on purpose:
   own, 404 on anyone else's. Audited.
 - **A3.** `GET` and `PUT .../findings/settings`: org owners and admins only.
   Thresholds, rules turned off, rules that alert. A bad value is 400 naming
-  the field. Changes apply on the next run. Audited.
+  the field. Saving runs the rules again at once. Audited.
 
 ### Alerts and digest
 
