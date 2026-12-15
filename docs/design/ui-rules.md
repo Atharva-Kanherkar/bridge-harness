@@ -81,7 +81,7 @@ button, field, row or tooltip looks like.
 | One choice from a short list with descriptions | `RadioGroup` + `Radio` |
 | A hint on hover or focus | `Tip`, or `tooltip=` on `Button` |
 | A text field | `Input` (`size="sm"` for dense rows, `mono` for paths and ids, `unstyled` inside a header or composer), `Textarea`, `InputGroup` for a field with an adornment |
-| On or off | `Switch` |
+| On or off | `Switch`; `SwitchTrack` for the picture inside a `menuitemcheckbox` row |
 | On or off, with a label | `Checkbox` |
 | A choice from a list | `SelectField` (value, options, onChange); compose `Select` parts only when an option needs more than a label |
 | A menu | `MenuPanel`, `MenuItem` |

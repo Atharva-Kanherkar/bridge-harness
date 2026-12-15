@@ -121,7 +121,13 @@ Ink is `text-foreground` at 100% for titles, 70% for body, 65% for facts, and
 words, so small text keeps 4.5:1 in both themes.
 
 Corners: controls and rows 4px, panels 5px, menus 6px, dialogs 8px. Only a
-switch, a radio, an avatar, a dot and a meter are round.
+radio, an avatar, a dot and a meter are round.
+
+A switch is a control too: a 34 by 20 track with 4px corners and a square knob
+(`Switch`, or `SwitchTrack` inside a row that is itself the control). Off is an
+outline with a dim knob on the left. On is ink in light and graphite in dark,
+with the knob at full contrast on the right. It has no colour of its own, and it
+never turns into a white bar on a dark screen.
 
 Colour means something or it is not there: red for failed or destructive, amber
 for waiting, green for passing, a provider's own colour on its mark and its bars.
