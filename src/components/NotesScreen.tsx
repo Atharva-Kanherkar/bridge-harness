@@ -168,8 +168,9 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
   }), []);
   useEffect(() => { if (listToggleRequest) toggleList(); }, [listToggleRequest, toggleList]);
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
+  // Moved only with `setSelectedId`, never copied from state on render: a render
+  // between the two would put the old page back and drop the new one's read.
   const selected = useRef<string | null>(null);
-  selected.current = selectedId;
   const queryRef = useRef("");
   queryRef.current = query;
   const fail = useCallback((error: unknown, fallback: string) => onError(friendlyError(error, fallback)), [onError]);

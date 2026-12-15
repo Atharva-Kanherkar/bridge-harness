@@ -223,6 +223,16 @@ describe("open request", () => {
     await settle();
     expect(host.querySelector("main")?.textContent).toContain("Another page");
   });
+
+  it("shows the page when its read lands before the first renders settle", async () => {
+    // Outside `act`, so React schedules the mount as the app does: the toolbar
+    // slot renders once more before the link's own selection applies.
+    const page = mockCreatePage({ title: "Linked from chat", content: "" });
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+    root.render(<NotesScreen {...props({ openRequest: { id: page.id, nonce: 1 } })} />);
+    await vi.waitFor(() => expect(host.querySelector("main article")?.getAttribute("aria-label")).toBe("Linked from chat"));
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  });
 });
 
 describe("loading and failure", () => {
