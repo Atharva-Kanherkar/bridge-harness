@@ -796,10 +796,12 @@ with none. Working days are Monday to Friday, UTC. Only people the
 organization manages now are looked at.
 
 A finding is one row per rule and target, `open`, `acknowledged` or
-`resolved`. It resolves after 7 days without being seen, or at once when its
-rule is turned off, the level no longer records it or the person leaves. A
-resolved finding seen again, or an acknowledged one seen again after a day of
-quiet, opens as new. One about a harness, a tool or the organization holds
+`resolved`. It is over as soon as a run no longer sees it, so what an open one
+says is still true. Two outlive that, for 7 days at most: a spend jump, which
+is about one day, and a broken sign-in, whose failure is too old to read after
+three days but which is over only once a turn works. A finding seen again
+after a day of quiet opens as new; sooner, it is the same trouble, and stays
+acknowledged if it was. One about a harness, a tool or the organization holds
 counts, never who. A person's deletion takes the findings about them, and
 waiting or sent alerts that name them; a resolved one is forgotten after 90
 days.

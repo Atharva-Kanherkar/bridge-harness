@@ -118,14 +118,15 @@ export function mergeFindingSettings(
 
 // ---------------------------------------------------------------------- facts
 
-/** The last failure of one kind a person hit on a harness, and whether a turn has worked since. */
+/** The last failure of one kind a person hit on a harness, and the run of them since a turn last worked. */
 export type BlockFact = {
   person_id: string;
   harness: string;
   reason: string;
   /** When it last happened. */
   at: string;
-  /** How often in the last 72 hours. */
+  /** The first since it last worked, within 72 hours, and how many. */
+  first_at: string;
   times: number;
   session_id: string | null;
   worked_since: boolean;

@@ -30,6 +30,7 @@ const block = (agoMs: number, part: Partial<BlockFact> = {}): BlockFact => ({
   harness: "claude",
   reason: "auth",
   at: new Date(NOW - agoMs).toISOString(),
+  first_at: new Date(NOW - agoMs).toISOString(),
   times: 1,
   session_id: "s_1",
   worked_since: false,
@@ -70,6 +71,8 @@ describe("login_expired", () => {
   it("is quiet in the first half hour, once a turn worked, and for any other failure", () => {
     expect(found({ blocks: [block(29 * MINUTE)] })).toEqual([]);
     expect(found({ blocks: [block(30 * MINUTE)] })).toHaveLength(1);
+    // Trying again does not start the half hour over.
+    expect(found({ blocks: [block(MINUTE, { first_at: new Date(NOW - HOUR).toISOString(), times: 3 })] })).toHaveLength(1);
     expect(found({ blocks: [block(5 * HOUR, { worked_since: true })] })).toEqual([]);
     for (const reason of ["usage_limit", "context_full", "safety_block", "model_unavailable", "unknown"]) {
       expect(found({ blocks: [block(5 * HOUR, { reason })] }), reason).toEqual([]);
@@ -257,7 +260,7 @@ describe("the words", () => {
     if (!login || !spend) throw new Error("nothing found");
     expect(describeFinding(login, { name: "Ada" }, NOW)).toEqual({
       title: "Ada's Claude sign-in stopped working",
-      detail: "The last turn failed on sign-in 5 hours ago, 4 times in three days, and nothing has worked since.",
+      detail: "4 turns failed on sign-in, the last 5 hours ago, and nothing has worked since.",
       fix: "Ask them to sign in to Claude again in Bridge, under Settings, Coding agents.",
     });
     expect(describeFinding(login, "self", NOW).title).toBe("Your Claude sign-in stopped working");
@@ -267,6 +270,15 @@ describe("the words", () => {
       fix: "Open the sessions that used the most and check the work was worth it.",
     });
     expect(describeFinding(spend, "self", NOW).title).toBe("You used 5.2 times your usual day");
+  });
+
+  it("leave a multiple past a hundred out, and name a status page only where there is one", () => {
+    if (spend?.detector !== "spend_jump") throw new Error("nothing found");
+    expect(describeFinding({ ...spend, evidence: { ...spend.evidence, times: 12_118.9 } }, { name: "Ada" }, NOW).title).toBe("Ada used over 100 times their usual day");
+    const outage = (harness: string) =>
+      describeFinding({ detector: "provider_down", harness, scope_id: harness, evidence: { people: 2, since: new Date(NOW - HOUR).toISOString() } }, { name: "" }, NOW).fix;
+    expect(outage("codex")).toBe("Check Codex's status page. Work can move to another agent until it is back.");
+    expect(outage("opencode")).toBe("Check that the provider behind OpenCode is up. Work can move to another agent until it is back.");
   });
 
   it("never call list price billed, and every rule has words for both readers", () => {

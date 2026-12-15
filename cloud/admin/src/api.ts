@@ -380,7 +380,7 @@ interface FindingBase {
   finding_id: string;
   severity: "high" | "medium" | "low";
   status: "open" | "acknowledged" | "resolved";
-  /** Whether the last check still saw it. */
+  /** Whether the last check still saw it; an open one it did not is a past day's, or not fixed yet. */
   firing: boolean;
   person: { person_id: string; name: string | null } | null;
   harness: string | null;

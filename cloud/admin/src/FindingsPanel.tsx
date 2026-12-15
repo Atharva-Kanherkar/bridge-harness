@@ -42,7 +42,7 @@ function stateLabel(finding: Finding, now: number): string {
   if (finding.status === "acknowledged" && finding.acknowledged) {
     return `Acknowledged${finding.acknowledged.name ? ` by ${finding.acknowledged.name}` : ""} ${agoLabel(finding.acknowledged.at, now)}`;
   }
-  return finding.firing ? `First seen ${agoLabel(finding.first_seen, now)}` : `Not seen since the check ${agoLabel(finding.last_seen, now)}`;
+  return `First seen ${agoLabel(finding.first_seen, now)}`;
 }
 
 /** Where a finding is looked into or fixed. `linkPerson` is off where the page is already theirs. */
@@ -101,7 +101,7 @@ function Row({
   const over = finding.status === "resolved";
   return (
     <li data-finding={finding.finding_id} className="flex flex-wrap items-start gap-x-4 gap-y-2 py-3 first:pt-0 last:pb-0">
-      <span className="w-16 shrink-0 pt-px">
+      <span className="flex h-5 w-16 shrink-0 items-center">
         <Badge variant={over ? "muted" : severity.variant}>{severity.label}</Badge>
       </span>
       <div className="flex min-w-0 flex-1 basis-80 flex-col gap-1 text-ui">

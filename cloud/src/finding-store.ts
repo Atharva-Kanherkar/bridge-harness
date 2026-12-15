@@ -5,7 +5,7 @@
  * what needs the network and the clock.
  *
  * One row per rule and target. A run moves `last_seen` on every row it still
- * sees; a row not seen for a week resolves on its own.
+ * sees and resolves the others, so what an open one says is still true.
  */
 
 import { dayOfMs } from "./budgets";
@@ -81,8 +81,13 @@ export type FindingRecord = Omit<FindingRow, "evidence" | "alerted_at"> & {
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
-/** Not seen for this long: resolved. */
-const RESOLVE_AFTER_MS = 7 * DAY_MS;
+/**
+ * Rules whose finding outlives the run that stops seeing it: a spend jump is
+ * about one day, and a sign-in is still broken when its failure is too old to
+ * read, until a turn works. Either is over after this long unseen.
+ */
+const LINGERING: readonly Detector[] = ["login_expired", "spend_jump"];
+const LINGER_MS = 7 * DAY_MS;
 /** Not seen for this long, then seen again: someone who acknowledged it has not acknowledged this. */
 const QUIET_MS = DAY_MS;
 /** At most one alert per finding in this long. */
@@ -105,9 +110,9 @@ const BLOCKING = ["auth", "capacity", "server_error", "connection"];
 function blocksOf(sql: SqlStorage, nowMs: number): BlockFact[] {
   const now = iso(nowMs);
   const failures = sql
-    .exec<{ person_id: string; harness: string; reason: string; at: string; times: number; session_id: string | null }>(
+    .exec<{ person_id: string; harness: string; reason: string; at: string; session_id: string | null }>(
       // With MAX, SQLite takes the other columns from the row that holds it.
-      `SELECT person_id, harness, json_extract(failure, '$.reason') AS reason, MAX(at) AS at, COUNT(*) AS times, session_id
+      `SELECT person_id, harness, json_extract(failure, '$.reason') AS reason, MAX(at) AS at, session_id
        FROM events
        WHERE kind = 'turn.failed' AND at > ? AND at <= ? AND harness IS NOT NULL AND failure IS NOT NULL
          AND json_extract(failure, '$.reason') IN (SELECT value FROM json_each(?))
@@ -118,7 +123,6 @@ function blocksOf(sql: SqlStorage, nowMs: number): BlockFact[] {
     )
     .toArray();
   if (failures.length === 0) return [];
-  const since = failures.map((row) => row.at).toSorted()[0] as string;
   const worked = new Map(
     sql
       .exec<{ person_id: string; harness: string; at: string }>(
@@ -126,17 +130,30 @@ function blocksOf(sql: SqlStorage, nowMs: number): BlockFact[] {
          WHERE kind = 'turn.usage' AND at > ? AND at <= ? AND harness IS NOT NULL
            AND person_id IN (SELECT value FROM json_each(?)) AND json_extract(tokens, '$.output') > 0
          GROUP BY person_id, harness`,
-        since,
+        iso(nowMs - BLOCKED_HOURS * HOUR_MS),
         now,
         JSON.stringify([...new Set(failures.map((row) => row.person_id))]),
       )
       .toArray()
       .map((row) => [`${row.person_id}\u0000${row.harness}`, Date.parse(row.at)]),
   );
-  return failures.map((row) => ({
-    ...row,
-    worked_since: (worked.get(`${row.person_id}\u0000${row.harness}`) ?? 0) > Date.parse(row.at) + FAILED_TURN_MS,
-  }));
+  return failures.map((row) => {
+    const lastWorked = worked.get(`${row.person_id}\u0000${row.harness}`) ?? 0;
+    if (lastWorked > Date.parse(row.at) + FAILED_TURN_MS) return { ...row, first_at: row.at, times: 0, worked_since: true };
+    // The failures since it last worked: earlier ones are another, finished story.
+    const run = sql
+      .exec<{ first_at: string; times: number }>(
+        `SELECT MIN(at) AS first_at, COUNT(*) AS times FROM events
+         WHERE kind = 'turn.failed' AND person_id = ? AND harness = ? AND json_extract(failure, '$.reason') = ? AND at > ? AND at <= ?`,
+        row.person_id,
+        row.harness,
+        row.reason,
+        iso(Math.max(nowMs - BLOCKED_HOURS * HOUR_MS, lastWorked - FAILED_TURN_MS)),
+        now,
+      )
+      .one();
+    return { ...row, ...run, worked_since: false };
+  });
 }
 
 /** Days of the last 7 with a limit: a 5-hour window that ran out, and, with `failures`, a turn that failed on one. */
@@ -208,21 +225,26 @@ function toolsOf(sql: SqlStorage, nowMs: number): ToolFact[] {
     .toArray();
 }
 
-/** Each harness's last day, and who used it in the week up to it. `other` is no one harness. */
-function harnessesOf(sql: SqlStorage, nowMs: number): HarnessSeen[] {
+/** Each harness's last day, and how many of `managed` used it in the week up to it. `other` is no one harness. */
+function harnessesOf(sql: SqlStorage, nowMs: number, managed: ReadonlySet<string>): HarnessSeen[] {
   const today = dayOfMs(nowMs);
+  const people = JSON.stringify([...managed]);
   return sql
     .exec<HarnessSeen>(
       `WITH seen AS (
          SELECT harness, MAX(day) AS last_day FROM rollup_daily
-         WHERE day BETWEEN ? AND ? AND harness NOT IN ('', 'other') GROUP BY harness
+         WHERE day BETWEEN ? AND ? AND harness NOT IN ('', 'other')
+           AND person_id IN (SELECT value FROM json_each(?)) GROUP BY harness
        )
        SELECT seen.harness AS harness, seen.last_day AS last_day, COUNT(DISTINCT daily.person_id) AS people
        FROM seen JOIN rollup_daily daily
          ON daily.harness = seen.harness AND daily.day BETWEEN date(seen.last_day, '-6 days') AND seen.last_day
+           AND daily.person_id IN (SELECT value FROM json_each(?))
        GROUP BY seen.harness, seen.last_day`,
       addDays(today, -LOOKBACK_DAYS),
       today,
+      people,
+      people,
     )
     .toArray();
 }
@@ -259,7 +281,7 @@ export function gatherFacts(sql: SqlStorage, nowMs: number, settings: FindingSet
     limits: here(limitsOf(sql, nowMs, activity)),
     spend: here(spendOf(sql, nowMs, settings.spend_floor_microusd)),
     tools: activity ? here(toolsOf(sql, nowMs)) : [],
-    harnesses: harnessesOf(sql, nowMs),
+    harnesses: harnessesOf(sql, nowMs, managed),
     people: here(peopleOf(sql, nowMs)),
   };
 }
@@ -290,10 +312,10 @@ export const findingRecord = ({ evidence, alerted_at: _alerted, ...row }: Findin
 
 /**
  * Write what a run found, in its caller's transaction: a new row for a new
- * target, `last_seen` and the evidence for one still there, and `open` again
- * for one that was resolved, or acknowledged and quiet for a day. A row whose
- * rule no longer runs, or whose person left, is resolved now; one not seen for
- * a week, too. Returns the rows this run opened.
+ * target, `last_seen` and the evidence for one still there. One that is back
+ * after a quiet day opens as new; sooner it is the same trouble, and stays
+ * acknowledged if it was. What this run no longer sees is resolved, except
+ * what lingers. Returns the rows this run opened.
  */
 export function applyFindings(
   sql: SqlStorage,
@@ -304,6 +326,7 @@ export function applyFindings(
 ): FindingRow[] {
   const now = iso(nowMs);
   const opened: string[] = [];
+  const seen: string[] = [];
   for (const item of candidates) {
     const evidence = item.detector === "spend_jump" ? { ...item.evidence, sessions: topSessions(sql, item.scope_id, item.evidence.day) } : item.evidence;
     const row = sql
@@ -332,28 +355,37 @@ export function applyFindings(
         now,
       );
       opened.push(id);
+      seen.push(id);
       continue;
     }
+    seen.push(row.finding_id);
     const quiet = nowMs - Date.parse(row.last_seen) > QUIET_MS;
-    if (row.status === "resolved" || (row.status === "acknowledged" && quiet)) {
+    if (quiet && row.status !== "open") {
       sql.exec(
         "UPDATE findings SET status = 'open', first_seen = ?, acknowledged_by = NULL, acknowledged_at = NULL WHERE finding_id = ?",
         now,
         row.finding_id,
       );
       opened.push(row.finding_id);
+    } else if (row.status === "resolved") {
+      const status = row.acknowledged_at === null ? "open" : "acknowledged";
+      sql.exec("UPDATE findings SET status = ? WHERE finding_id = ?", status, row.finding_id);
+      if (status === "open") opened.push(row.finding_id);
     }
     sql.exec("UPDATE findings SET severity = ?, evidence = ?, last_seen = ? WHERE finding_id = ?", item.severity, JSON.stringify(evidence), now, row.finding_id);
   }
   sql.exec(
     `UPDATE findings SET status = 'resolved'
-     WHERE status <> 'resolved' AND (
+     WHERE status <> 'resolved' AND finding_id NOT IN (SELECT value FROM json_each(?)) AND (
        last_seen < ? OR detector NOT IN (SELECT value FROM json_each(?))
        OR (person_id IS NOT NULL AND person_id NOT IN (SELECT value FROM json_each(?)))
+       OR finding_id IN (SELECT value FROM json_each(?))
      )`,
-    iso(nowMs - RESOLVE_AFTER_MS),
-    JSON.stringify(active),
+    JSON.stringify(seen),
+    iso(nowMs - LINGER_MS),
+    JSON.stringify(active.filter((detector) => LINGERING.includes(detector))),
     JSON.stringify([...managed]),
+    JSON.stringify(signedInAgain(sql, nowMs)),
   );
   // A sent alert names a person: it goes well before the finding that says whose it is.
   sql.exec(
@@ -363,6 +395,31 @@ export function applyFindings(
   sql.exec("DELETE FROM findings WHERE status = 'resolved' AND last_seen < ?", iso(nowMs - FORGET_AFTER_MS));
   if (opened.length === 0) return [];
   return sql.exec<FindingRow>("SELECT * FROM findings WHERE finding_id IN (SELECT value FROM json_each(?)) ORDER BY rowid", JSON.stringify(opened)).toArray();
+}
+
+/** Broken sign-ins that work again: the person wrote something on that harness after the failure. */
+function signedInAgain(sql: SqlStorage, nowMs: number): string[] {
+  const broken = sql
+    .exec<{ finding_id: string; person_id: string; harness: string; failed_at: string }>(
+      `SELECT finding_id, person_id, harness, json_extract(evidence, '$.failed_at') AS failed_at
+       FROM findings WHERE detector = 'login_expired' AND status <> 'resolved'`,
+    )
+    .toArray();
+  return broken
+    .filter(
+      (row) =>
+        sql
+          .exec(
+            `SELECT 1 FROM events WHERE kind = 'turn.usage' AND person_id = ? AND harness = ? AND at > ? AND at <= ?
+               AND json_extract(tokens, '$.output') > 0 LIMIT 1`,
+            row.person_id,
+            row.harness,
+            iso(Date.parse(row.failed_at) + FAILED_TURN_MS),
+            iso(nowMs),
+          )
+          .toArray().length > 0,
+    )
+    .map((row) => row.finding_id);
 }
 
 /** The opened findings to alert on now, marked as alerted: rules that alert, at most once a day each. */

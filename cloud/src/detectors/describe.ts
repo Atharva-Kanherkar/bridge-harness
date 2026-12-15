@@ -20,6 +20,9 @@ const HOUR_MS = 3_600_000;
 /** A tool server's name as a harness writes one. Anything else could carry an address or an instruction to a model. */
 const SERVER_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
 
+/** Harnesses with one provider whose status page the console links to. */
+const STATUS_PAGES: ReadonlySet<string> = new Set(["claude", "codex"]);
+
 const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
 /** "40 minutes", "5 hours", "2 days": how long ago, with no time zone to get wrong. */
@@ -45,7 +48,10 @@ export function describeFinding(finding: Pick<Candidate, "detector" | "evidence"
       const { failed_at: failedAt, times } = item.evidence;
       return {
         title: `${whose} ${harness} sign-in stopped working`,
-        detail: `The last turn failed on sign-in ${ago(Date.parse(failedAt), nowMs)} ago${times > 1 ? `, ${times} times in three days` : ""}, and nothing has worked since.`,
+        detail:
+          times > 1
+            ? `${times.toLocaleString("en-US")} turns failed on sign-in, the last ${ago(Date.parse(failedAt), nowMs)} ago, and nothing has worked since.`
+            : `The last turn failed on sign-in ${ago(Date.parse(failedAt), nowMs)} ago, and nothing has worked since.`,
         fix: self
           ? `Sign in to ${harness} again in Bridge, under Settings, Coding agents.`
           : `Ask them to sign in to ${harness} again in Bridge, under Settings, Coding agents.`,
@@ -55,7 +61,7 @@ export function describeFinding(finding: Pick<Candidate, "detector" | "evidence"
       return {
         title: `${harness} is failing for ${count(item.evidence.people, "person", "people")}`,
         detail: `Their last turns ended in a provider error or a lost connection, starting ${ago(Date.parse(item.evidence.since), nowMs)} ago, and nothing has worked since.`,
-        fix: `Check ${harness}'s status page. Work can move to another agent until it is back.`,
+        fix: `${STATUS_PAGES.has(finding.harness) ? `Check ${harness}'s status page.` : `Check that the provider behind ${harness} is up.`} Work can move to another agent until it is back.`,
       };
     case "limit_days":
       return {
@@ -66,7 +72,7 @@ export function describeFinding(finding: Pick<Candidate, "detector" | "evidence"
     case "spend_jump": {
       const { day, microusd, usual_microusd: usual, times, api_key_microusd: apiKey } = item.evidence;
       return {
-        title: `${name} used ${times} times ${self ? "your" : "their"} usual day`,
+        title: `${name} used ${times > 100 ? "over 100" : times} times ${self ? "your" : "their"} usual day`,
         detail:
           `${usd(microusd)} at list price on ${dayText(day)}, against a usual ${usd(usual)}. ` +
           (apiKey > 0 ? `${usd(apiKey)} of it was charged to API keys.` : "None of it was charged to an API key."),

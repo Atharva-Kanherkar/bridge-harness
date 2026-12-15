@@ -91,11 +91,6 @@ describe("needs attention", () => {
     expect(host.textContent).toContain("The first check runs within an hour");
   });
 
-  it("says one the last check no longer saw is quiet, not over", async () => {
-    const host = await show(new FakeCloud().on(FINDINGS, findingList([signIn({ firing: false, last_seen: new Date(Date.now() - 5 * 3_600_000).toISOString() })])));
-    expect(host.querySelector('li[data-finding="fnd_signin"]')?.textContent).toContain("Not seen since the check 5 hours ago");
-  });
-
   it("draws nothing while telemetry is off, or on a person's page with nothing to say", async () => {
     let host = await show(new FakeCloud().on(FINDINGS, findingList([], { level: 0 })));
     expect(host.textContent).toBe("");

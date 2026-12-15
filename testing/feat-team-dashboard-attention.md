@@ -50,8 +50,8 @@ Deviations from the issue, on purpose:
 ### Rules (`cloud/src/detectors/`, pure; each with a firing and a quiet case)
 
 - **R1. `login_expired`** (person and harness, high): the latest `auth`
-  failure is within 72 hours, at least 30 minutes old, and nothing worked
-  after it.
+  failure is within 72 hours and nothing worked after it, and the first
+  failure since it last worked is at least 30 minutes old.
 - **R2. `provider_down`** (harness, high): at least `outage_people` (2)
   people whose latest `capacity`, `server_error` or `connection` failure is in
   the last 2 hours with nothing worked after it.
@@ -68,7 +68,7 @@ Deviations from the issue, on purpose:
   `tool_fail_percent` (50) percent failed, and failures from at least
   `tool_people` (2) people.
 - **R6. `harness_silent`** (harness, medium): at least `silent_people` (3)
-  people used it in the 7 days up to its last event, and at least
+  people managed now used it in the 7 days up to its last event, and at least
   `silent_days` (2) full working days have passed since with none.
 - **R7. `person_silent`** (person, low): a managed person with activity on at
   least 5 days of the 14 up to their last one, and at least
@@ -79,8 +79,12 @@ Deviations from the issue, on purpose:
 ### Findings
 
 - **F1.** One row per rule and target. A later run updates it.
-- **F2.** Quiet for 7 days: `resolved` on its own. It fires again: `open`,
-  with a new `first_seen`.
+- **F2.** Over as soon as a run no longer sees it: `resolved`, so an open
+  finding's words are still true. Two linger, for 7 days at most:
+  `spend_jump`, which is about one day, and `login_expired`, until a turn
+  works. It fires again after a quiet day: `open`, with a new `first_seen`.
+  (Changed while reviewing: the first version kept every finding open for 7
+  quiet days, so a fixed sign-in still read "nothing has worked since".)
 - **F3.** An acknowledged finding stays acknowledged while it keeps firing.
   It went quiet for a day and fires again: it opens again. A shorter gap is
   the same trouble, so it stays acknowledged.

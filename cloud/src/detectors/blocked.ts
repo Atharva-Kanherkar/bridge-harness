@@ -3,7 +3,7 @@ import type { Candidate, Facts, FindingSettings } from "./types";
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 
-/** A sign-in someone fixes at once is never a finding. */
+/** A sign-in someone fixes at once is never a finding; trying again does not start the wait over. */
 const LOGIN_GRACE_MS = 30 * MINUTE_MS;
 const OUTAGE_WINDOW_MS = 2 * HOUR_MS;
 const OUTAGE_REASONS = new Set(["capacity", "server_error", "connection"]);
@@ -12,7 +12,7 @@ const OUTAGE_REASONS = new Set(["capacity", "server_error", "connection"]);
 export function loginExpired(facts: Facts): Candidate[] {
   return facts.blocks.flatMap((block): Candidate[] => {
     if (block.reason !== "auth" || block.worked_since) return [];
-    if (facts.nowMs - Date.parse(block.at) < LOGIN_GRACE_MS) return [];
+    if (facts.nowMs - Date.parse(block.first_at) < LOGIN_GRACE_MS) return [];
     return [
       {
         detector: "login_expired",

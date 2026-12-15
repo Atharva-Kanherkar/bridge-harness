@@ -45,6 +45,8 @@ const failed = (at: number | string, reason: NonNullable<TelemetryEvent["failure
 });
 const turn = (at: number | string, part: Partial<Event> = {}): Event => ({ kind: "turn.usage", at, harness: "claude", session_id: "s_1", tokens: { output: 10 }, ...part });
 
+const cost = (at: string, dollars: number, part: Partial<Event> = {}) => turn(at, { cost: { estimated_microusd: dollars * USD }, ...part });
+
 /** A call to the Linear MCP server; its outcome unknown when not given. */
 const call = (at: number, success?: boolean): Event => ({
   kind: "tool.completed",
@@ -110,7 +112,16 @@ describe("what the rules read", () => {
     ]);
     await ingest(org, ada, turn(at + 2 * HOUR));
     await run(org, NOW + HOUR);
-    expect(await brief(org)).toEqual([["login_expired", ada.sub, "open", false]]);
+    expect(await brief(org)).toEqual([["login_expired", ada.sub, "resolved", false]]);
+  });
+
+  it("counts a sign-in's failures since it last worked, and waits from the first of them", async () => {
+    const { org, ada } = await team();
+    await ingest(org, ada, failed(NOW - 9 * HOUR, "auth"), turn(NOW - 8 * HOUR), failed(NOW - 20 * MINUTE, "auth"), failed(NOW - MINUTE, "auth"));
+    expect(await run(org, NOW)).toEqual({ opened: 0, alerts: 0 });
+    await ingest(org, ada, failed(NOW + 14 * MINUTE, "auth"));
+    expect(await run(org, NOW + 15 * MINUTE)).toEqual({ opened: 1, alerts: 0 });
+    expect((await all(org))[0]?.evidence).toMatchObject({ times: 3, failed_at: iso(NOW + 14 * MINUTE) });
   });
 
   it("forgets a block after three days", async () => {
@@ -131,7 +142,7 @@ describe("what the rules read", () => {
     expect(JSON.stringify(await rows(org, "SELECT * FROM findings"))).not.toContain(ada.sub);
     await ingest(org, bo, turn(NOW + 10 * MINUTE));
     await run(org, NOW + 30 * MINUTE);
-    expect((await all(org))[0]?.firing).toBe(false);
+    expect(await brief(org)).toEqual([["provider_down", null, "resolved", false]]);
   });
 
   it("counts a limit day from a failed turn and from a window that ran out, each once", async () => {
@@ -148,7 +159,6 @@ describe("what the rules read", () => {
 
   it("finds a spend jump with the sessions that made it, at list price, with what API keys were charged", async () => {
     const { org, ada, bo } = await team();
-    const cost = (at: string, dollars: number, part: Partial<Event> = {}) => turn(at, { cost: { estimated_microusd: dollars * USD }, ...part });
     for (let back = 2; back < 9; back += 1) {
       await ingest(org, ada, cost(`${addDays(TODAY, -back)}T09:00:00.000Z`, 10));
       await ingest(org, bo, cost(`${addDays(TODAY, -back)}T09:00:00.000Z`, 10));
@@ -192,20 +202,27 @@ describe("what the rules read", () => {
 
   it("finds a harness and a person who went quiet, never someone who left", async () => {
     const { org, ada, bo } = await team();
-    const cy = await person("cy");
-    await join(org, cy, org.ownerId);
-    await manage(cy, org.id);
+    const [cy, dee] = [await person("cy"), await person("dee")];
+    for (const who of [cy, dee]) {
+      await join(org, who, org.ownerId);
+      await manage(who, org.id);
+    }
     // Six days up to the Tuesday of last week; five full working days to this Wednesday.
-    for (const who of [ada, bo, cy]) {
+    for (const who of [ada, bo, cy, dee]) {
       for (let back = 8; back < 14; back += 1) await ingest(org, who, turn(`${addDays(TODAY, -back)}T09:00:00.000Z`, { harness: "codex" }));
     }
-    await ingest(org, bo, turn(`${TODAY}T09:00:00.000Z`));
+    for (const who of [bo, dee]) await ingest(org, who, turn(`${TODAY}T09:00:00.000Z`));
     await env.DB.prepare("UPDATE persons SET managed_org_id = NULL WHERE id = ?1").bind(cy.sub).run();
     await run(org, NOW);
     expect(await all(org)).toEqual([
       expect.objectContaining({ detector: "harness_silent", scope_id: "codex", evidence: { people: 3, last_day: addDays(TODAY, -8), days: 5 } }),
       expect.objectContaining({ detector: "person_silent", person_id: ada.sub, severity: "low", evidence: { active_days: 6, last_day: addDays(TODAY, -8), days: 5 } }),
     ]);
+    // With one more gone, two people are left who used Codex: too few to say it stopped. Ada is back.
+    await env.DB.prepare("UPDATE persons SET managed_org_id = NULL WHERE id = ?1").bind(dee.sub).run();
+    await ingest(org, ada, turn(NOW + MINUTE));
+    await run(org, NOW + HOUR);
+    expect((await brief(org)).map(([rule, , status]) => [rule, status]).toSorted()).toEqual([["harness_silent", "resolved"], ["person_silent", "resolved"]]);
   });
 
   it("finds nothing while telemetry is Off, and at Usage only what Usage records", async () => {
@@ -228,7 +245,7 @@ describe("what the rules read", () => {
 });
 
 describe("a finding's life", () => {
-  it("is one row, resolves after seven quiet days and opens as new when it comes back", async () => {
+  it("is one row, over once a turn works, and opens as new when it comes back days later", async () => {
     const { org, ada } = await team();
     await ingest(org, ada, failed(NOW - HOUR, "auth"));
     expect(await run(org, NOW)).toEqual({ opened: 1, alerts: 0 });
@@ -237,15 +254,44 @@ describe("a finding's life", () => {
     expect(first).toMatchObject({ first_seen: iso(NOW), last_seen: iso(NOW + HOUR), firing: true });
     await ingest(org, ada, turn(NOW + 90 * MINUTE));
     await run(org, NOW + 2 * HOUR);
-    expect(await brief(org)).toEqual([["login_expired", ada.sub, "open", false]]);
-    await run(org, NOW + HOUR + 7 * DAY);
-    expect((await all(org))[0]?.status).toBe("open");
-    await run(org, NOW + 2 * HOUR + 7 * DAY);
-    expect((await all(org))[0]?.status).toBe("resolved");
+    expect(await brief(org)).toEqual([["login_expired", ada.sub, "resolved", false]]);
     const again = NOW + 10 * DAY;
     await ingest(org, ada, failed(again - HOUR, "auth"));
     expect(await run(org, again)).toEqual({ opened: 1, alerts: 0 });
     expect(await all(org)).toEqual([expect.objectContaining({ finding_id: first?.finding_id, status: "open", first_seen: iso(again), firing: true })]);
+  });
+
+  it("keeps a sign-in nothing has fixed and a spend jump for a week after they were last seen", async () => {
+    const { org, ada, bo } = await team();
+    await ingest(org, ada, failed(NOW - HOUR, "auth"));
+    await ingest(org, bo, ...[2, 3, 4, 5, 6, 7, 8].map((back) => cost(`${addDays(TODAY, -back)}T09:00:00.000Z`, 5, { harness: "codex" })), cost(`${TODAY}T09:00:00.000Z`, 60, { harness: "codex" }));
+    await run(org, NOW);
+    const states = async () => (await brief(org)).filter(([rule]) => rule !== "person_silent").map(([rule, , status, firing]) => [rule, status, firing]);
+    expect(await states()).toEqual([["login_expired", "open", true], ["spend_jump", "open", true]]);
+    // Past three days the failure is out of reach, but nothing has worked: still broken.
+    await run(org, NOW + 4 * DAY);
+    expect(await states()).toEqual([["login_expired", "open", false], ["spend_jump", "open", false]]);
+    await run(org, NOW + 7 * DAY + HOUR);
+    expect((await states()).map(([, status]) => status)).toEqual(["resolved", "resolved"]);
+  });
+
+  it("opens again with its first day when it comes back the same day, and stays acknowledged if it was", async () => {
+    const { org, ada, bo } = await team();
+    const outage = (at: number) => Promise.all([ada, bo].map((who) => ingest(org, who, failed(at, "server_error"))));
+    await outage(NOW - MINUTE);
+    await run(org, NOW);
+    await run(org, NOW + 3 * HOUR);
+    expect(await brief(org)).toEqual([["provider_down", null, "resolved", false]]);
+    await outage(NOW + 4 * HOUR);
+    expect(await run(org, NOW + 5 * HOUR)).toEqual({ opened: 1, alerts: 0 });
+    const [item] = await all(org);
+    expect(item).toMatchObject({ status: "open", first_seen: iso(NOW) });
+    await acknowledge(org, item?.finding_id ?? "", NOW + 5 * HOUR);
+    await run(org, NOW + 8 * HOUR);
+    expect((await all(org))[0]?.status).toBe("resolved");
+    await outage(NOW + 9 * HOUR);
+    expect(await run(org, NOW + 10 * HOUR)).toEqual({ opened: 0, alerts: 0 });
+    expect((await all(org))[0]).toMatchObject({ status: "acknowledged", acknowledged_by: org.admin.sub });
   });
 
   it("stays acknowledged while it goes on, also across a short gap, and opens again after a quiet day", async () => {
