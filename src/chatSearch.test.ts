@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { enterAction, parseFindCommand } from "./chatSearch";
+import { canSearchDeeper, parseFindCommand } from "./chatSearch";
 import type { SearchChatsResult } from "./protocol/generated/protocol";
 
 const result = (overrides: Partial<SearchChatsResult> = {}): SearchChatsResult => ({
@@ -25,25 +25,19 @@ describe("parseFindCommand", () => {
   });
 });
 
-describe("enterAction", () => {
-  it("opens a confident index answer without asking a model", () => {
-    expect(enterAction(result({ confident: true, deepAvailable: false }), false)).toBe("open");
+// Enter opens the selected card. Search deeper is an explicit action, offered
+// only while the index is unsure and the deep stage may run.
+describe("canSearchDeeper", () => {
+  it("is offered when the index is unsure and deep search can run, with or without hits", () => {
+    expect(canSearchDeeper(result())).toBe(true);
+    expect(canSearchDeeper(result({ hits: [] }))).toBe(true);
   });
 
-  it("searches deeper when the index is unsure and deep search can run", () => {
-    expect(enterAction(result(), false)).toBe("deep");
-    expect(enterAction(result({ hits: [] }), false)).toBe("deep");
-  });
-
-  it("opens the first hit once the deep stage has answered or cannot run", () => {
-    expect(enterAction(result({ stage: "model" }), false)).toBe("open");
-    expect(enterAction(result({ stage: "index_fallback" }), false)).toBe("open");
-    expect(enterAction(result({ deepAvailable: false }), false)).toBe("open");
-    expect(enterAction(result({ deepAvailable: false, hits: [] }), false)).toBe("none");
-  });
-
-  it("does nothing while a deep search is already running", () => {
-    expect(enterAction(result(), true)).toBe("none");
-    expect(enterAction(undefined, false)).toBe("none");
+  it("is not offered for a confident answer, a disabled deep stage, or a deep answer", () => {
+    expect(canSearchDeeper(result({ confident: true }))).toBe(false);
+    expect(canSearchDeeper(result({ deepAvailable: false, detail: "Deeper search is off" }))).toBe(false);
+    expect(canSearchDeeper(result({ stage: "model" }))).toBe(false);
+    expect(canSearchDeeper(result({ stage: "index_fallback" }))).toBe(false);
+    expect(canSearchDeeper(undefined)).toBe(false);
   });
 });
