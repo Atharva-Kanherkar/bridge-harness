@@ -4141,6 +4141,7 @@ export interface NoteVersion {
   added: number;
   at: string;
   bodyChanged: boolean;
+  personId?: string | null;
   removed: number;
   seq: number;
   title?: string | null;

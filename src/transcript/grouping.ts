@@ -19,6 +19,7 @@
 import type { ConversationItem, ConversationItemType } from "./item";
 import { isHtmlRenderItem } from "./htmlRender";
 import { isOutgoingItem } from "./outgoing";
+import { agentSharingApprovalId } from "./agentArtifactChange";
 import { isPersonalAppItem } from "./personalApp";
 import { isShellRunItem } from "./shellRun";
 
@@ -208,8 +209,9 @@ export function groupItems(items: ConversationItem[]): Rendered[] {
     // A visual reply or a drafted message is something to read, like prose:
     // it closes the run and stands on its own, whatever state it is in. A
     // command the person ran with `!` is theirs, not the agent's, so it never
-    // joins the agent's run either.
-    if (isHtmlRenderItem(item) || isOutgoingItem(item) || isPersonalAppItem(item) || isShellRunItem(item)) {
+    // joins the agent's run either. Nor does a sharing change waiting for
+    // the person's approval (A6).
+    if (isHtmlRenderItem(item) || isOutgoingItem(item) || isPersonalAppItem(item) || isShellRunItem(item) || agentSharingApprovalId(item) !== undefined) {
       closeGroup();
       pushItem(item);
       continue;

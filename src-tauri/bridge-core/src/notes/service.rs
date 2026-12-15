@@ -617,11 +617,11 @@ impl NotesService {
             let Some(first) = first else { return Ok(NoteHistory { versions: Vec::new() }) };
             let (page, _) = doc::load_page(db, id, Some(first - 1))?;
             let mut body = page.body();
-            let mut statement = db.prepare("SELECT seq, hlc, actor, update_bytes, scope FROM page_updates WHERE page_id=?1 AND seq>=?2 ORDER BY seq")?;
-            let rows = statement.query_map(params![id, first], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, Vec<u8>>(3)?, row.get::<_, String>(4)?)))?;
+            let mut statement = db.prepare("SELECT seq, hlc, actor, update_bytes, scope, person_id FROM page_updates WHERE page_id=?1 AND seq>=?2 ORDER BY seq")?;
+            let rows = statement.query_map(params![id, first], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, Vec<u8>>(3)?, row.get::<_, String>(4)?, row.get::<_, Option<String>>(5)?)))?;
             let mut versions = Vec::new();
             for row in rows {
-                let (seq, hlc, actor, bytes, scope) = row?;
+                let (seq, hlc, actor, bytes, scope, person_id) = row?;
                 let scope = doc::Scope::parse(&scope);
                 page.apply_scoped(scope, &bytes)?;
                 // A project or chat link is this install's own, not a version
@@ -632,7 +632,7 @@ impl NotesService {
                 }
                 let next = page.body();
                 let (added, removed) = changed_chars(&body, &next);
-                versions.push(NoteVersion { seq, actor, at: hlc_time(&hlc), body_changed: next != body, added, removed, title: page.props().title });
+                versions.push(NoteVersion { seq, actor, at: hlc_time(&hlc), body_changed: next != body, added, removed, title: page.props().title, person_id });
                 body = next;
             }
             versions.reverse();
