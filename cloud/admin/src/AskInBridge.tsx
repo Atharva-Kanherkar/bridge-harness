@@ -68,7 +68,7 @@ export function AskInBridge({ org }: { org: OrgView }) {
               }}
             />
             {failed ? (
-              <p role="alert" className="text-meta text-destructive-foreground">
+              <p role="alert" className="text-meta text-destructive">
                 The browser would not copy. Select the question and copy it yourself.
               </p>
             ) : copied ? (
