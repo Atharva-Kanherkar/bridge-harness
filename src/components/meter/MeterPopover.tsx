@@ -34,7 +34,7 @@ export function MeterPopover({ usage, registry, refreshing, onRefresh, onClose, 
   // The meter is its own menu-bar window, so the card fills that window rather
   // than floating inside the app. Nothing sits behind it to be made inert,
   // which is why there is no `aria-modal` here.
-  return <div ref={dialogRef} role="dialog" aria-label="Usage meter" tabIndex={-1} className="u-glass-popover flex h-dvh w-full flex-col overflow-hidden rounded-float outline-none">
+  return <div ref={dialogRef} role="dialog" aria-label="Usage meter" tabIndex={-1} className="u-glass-popover flex h-dvh w-full flex-col overflow-hidden rounded-launcher outline-none">
     <div className="flex items-center gap-2 border-b border-border px-3.5 py-2.5">
       <Gauge size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
       <h2 className="font-display text-sm font-semibold text-foreground">Meter</h2>
@@ -42,11 +42,11 @@ export function MeterPopover({ usage, registry, refreshing, onRefresh, onClose, 
           terse because the header has to survive a 360pt panel. */}
       <span className="truncate text-caption tabular-nums text-muted-foreground">{worst == null ? "no limits" : `${Math.round(worst)}% worst`}</span>
       <span className="ml-auto flex shrink-0 items-center gap-1">
-        {onOpenBridge && <Button variant="quiet" size="xs" onClick={onOpenBridge}>Open Bridge</Button>}
-        <Button variant="quiet" size="icon-xs" onClick={onRefresh} disabled={refreshing} loading={refreshing} aria-label="Refresh meter">
+        {onOpenBridge && <Button variant="ghost" onClick={onOpenBridge}>Open Bridge</Button>}
+        <Button variant="ghost" size="icon" onClick={onRefresh} disabled={refreshing} loading={refreshing} aria-label="Refresh meter">
           <RefreshCw size={13} aria-hidden="true" />
         </Button>
-        <Button variant="quiet" size="icon-xs" onClick={onClose} aria-label="Close meter">
+        <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close meter">
           <X size={13} aria-hidden="true" />
         </Button>
       </span>
