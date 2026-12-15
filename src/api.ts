@@ -5571,6 +5571,8 @@ export const bridgeApi = {
   writeWorkspaceFile: async (workspaceId: string, path: string, content: string, baseSha256: string | null): Promise<WriteWorkspaceFileResult> =>
     hasBackend() ? call("workspaces/write_workspace_file", { workspaceId, path, content, baseSha256 }) : mockWriteFile(path, content, baseSha256),
   onTerminal: async (handler: (chunk: TerminalChunk) => void): Promise<UnlistenFn> => hasBackend() ? subscribe<TerminalChunk>("session-output", handler) : () => undefined,
+  /** A terminal became an agent session, or its conversation got a title. */
+  onTerminalChanged: async (handler: (terminal: TerminalExit) => void): Promise<UnlistenFn> => hasBackend() ? subscribe<TerminalExit>("terminal-changed", handler) : () => undefined,
   onTerminalExited: async (handler: (exit: TerminalExit) => void): Promise<UnlistenFn> => hasBackend() ? subscribe<TerminalExit>("terminal-exited", handler) : () => undefined,
   /**
    * The live conversation stream, one call per frame.

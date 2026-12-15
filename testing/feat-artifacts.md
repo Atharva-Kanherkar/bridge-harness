@@ -742,7 +742,7 @@ Locked behavior (added by A6):
     "This shared page does not exist, or you can no longer open it." with
     nothing else.
 - Approval card (`artifacts/get_agent_artifact_change`,
-  `artifacts/decide_agent_artifact_change`, protocol 1.106):
+  `artifacts/decide_agent_artifact_change`, protocol 1.107):
   - A pending change holds the exact `ShareArtifactParams` and the
     artifact's `grantEpoch` when it was asked. It lives in memory for 30
     minutes, at most 64 at once.
@@ -818,7 +818,7 @@ Unit and integration tests:
 - `cloud_sync` against the fake cloud: an agent publish and share send
   `x-bridge-agent`; `policy_agent_publish_off` and
   `policy_agent_publish_needs_approval` map to the tool answers above; approving runs the stored share once.
-- Protocol: the two methods are contracted, schemas regenerated, 1.106
+- Protocol: the two methods are contracted, schemas regenerated, 1.107
   is additive.
 - Cloud (`cloud/test/page-tokens.test.ts`): mint authz (viewer refused,
   no device refused, policy off refused, 503 without key); TTL clamp;

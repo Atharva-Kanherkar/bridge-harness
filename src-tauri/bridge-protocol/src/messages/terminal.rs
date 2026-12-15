@@ -40,6 +40,13 @@ pub struct TerminalRecord {
     /// The agent CLI's own session id, so a restart resumes its conversation.
     #[serde(default)]
     pub agent_session_id: Option<String>,
+    /// What the agent calls its conversation, from its window title.
+    #[serde(default)]
+    pub agent_title: Option<String>,
+    /// When the agent was started inside this shell. Absent when the terminal
+    /// was launched as the agent.
+    #[serde(default)]
+    pub agent_started_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

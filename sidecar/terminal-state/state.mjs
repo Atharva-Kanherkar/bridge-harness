@@ -86,6 +86,7 @@ export class TerminalStateStore {
     terminal.loadAddon(new unicode.Unicode11Addon());
     terminal.unicode.activeVersion = '11';
     const state = { terminal, serializer, mouseModes: new TerminalMouseModeMirror(), record: { ...record }, sequence: 0, partial: '', decoder: new StringDecoder('utf8'), logBytes: 0 };
+    terminal.onTitleChange(title => { state.title = title; });
     // Host observes these values; terminal-controlled text never becomes a path
     // to execute without the Rust launch boundary validating it.
     terminal.parser.registerOscHandler(7, data => {
@@ -149,6 +150,7 @@ export class TerminalStateStore {
     if (event.generation !== state.record.generation) return null;
     const sequence = ++state.sequence;
     let data = '';
+    state.title = undefined;
     if (event.kind === 'resize') {
       state.terminal.resize(event.cols, event.rows);
       Object.assign(state.record, { cols: event.cols, rows: event.rows });
@@ -163,7 +165,8 @@ export class TerminalStateStore {
     await appendFile(join(this.directory(key), 'output.log'), line, { mode: 0o600 });
     state.logBytes += Buffer.byteLength(line);
     if (state.logBytes >= LOG_LIMIT) await this.checkpoint(key, state);
-    return { generation: state.record.generation, sequence, data };
+    // The last window title this write set, for the host to read a topic from.
+    return { generation: state.record.generation, sequence, data, title: state.title };
   }
   async describe(key) {
     const state = await this.ensure(key);
@@ -257,7 +260,7 @@ export class TerminalStateStore {
     let budget = SEARCH_BUDGET;
     for (const { dir, record } of found) {
       if (hits.length >= Math.min(limit, SEARCH_LIMIT) || budget <= 0) break;
-      const label = [record.title, record.command].filter(Boolean).join(' ');
+      const label = [record.title, record.agentTitle, record.command].filter(Boolean).join(' ');
       let text = '';
       try {
         const saved = await readJson(join(dir, 'checkpoint.json'));

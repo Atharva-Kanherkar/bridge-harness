@@ -157,6 +157,28 @@ describe("SettingsScreen", () => {
       expect(row()!.hasAttribute("data-search-highlight")).toBe(false);
     });
 
+    it("reveals the chosen control from the keyboard and leaves its value alone", async () => {
+      Element.prototype.scrollIntoView = vi.fn();
+      const saveSearch = vi.spyOn(bridgeApi, "saveChatSearchSettings");
+      await render({ initialSection: "general" });
+      await waitFor(() => !!container.querySelector('input[type="search"]'), "search");
+      const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+      await act(async () => { type(search, "model"); await flush(); });
+      const options = () => [...container.querySelectorAll<HTMLElement>('[aria-label="Search results"] [role="option"]')];
+      expect(options()[0].getAttribute("aria-selected")).toBe("true");
+      expect(options()[0].textContent).toBe("Suggestion modelTyping & search");
+      expect(container.querySelector('[aria-label="Also mentioned in"]')?.textContent).toContain("Show thinking");
+      const key = (name: string) => act(async () => { search.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true })); await flush(); });
+      await key("ArrowDown");
+      expect(options()[1].getAttribute("aria-selected")).toBe("true");
+      expect(search.getAttribute("aria-activedescendant")).toBe(options()[1].id);
+      await key("Enter");
+      const row = () => container.querySelector<HTMLElement>('[data-settings-row="search-model"]');
+      await waitFor(() => row()?.hasAttribute("data-search-highlight") === true, "revealed");
+      expect(current()).toBe("Typing & search");
+      expect(saveSearch).not.toHaveBeenCalled();
+    });
+
     it("opens a harness hit on that harness's detail page", async () => {
       Element.prototype.scrollIntoView = vi.fn();
       await render({ initialSection: "general" });

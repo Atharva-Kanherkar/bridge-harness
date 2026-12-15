@@ -7,7 +7,7 @@ import { cn } from "../lib/utils";
 import { addTab, appendToLastLeaf, autoSplitDirection, closeLeaves, emptyLayout, insertSplit, leafIds, reorderTab, resizeNode, restoreLayout, type PaneNode, type SplitDirection, type TerminalLayout, type TerminalTab } from "../terminal/layout";
 import type { TerminalRecord } from "../terminal/types";
 import { TERMINAL_SHORTCUTS, terminalChord, terminalCommand, type TerminalCommand } from "../terminal/shortcuts";
-import { TERMINAL_AGENTS, recentlyClosed, resumesConversation, terminalHistoryChanged, terminalTitle, useTerminalHistory } from "../terminal/history";
+import { TERMINAL_AGENTS, ranInShell, recentlyClosed, resumesConversation, terminalHistoryChanged, terminalTitle, useTerminalHistory } from "../terminal/history";
 import { chatListTime } from "./sidebarChats";
 import { HarnessMark } from "./harnessMarks";
 import { TerminalSurface } from "./TerminalSurface";
@@ -30,8 +30,8 @@ import { useLatest } from "../useLatest";
 const PANE_DRAG = "application/x-bridge-terminal-pane";
 const TAB_DRAG = "application/x-bridge-terminal-tab";
 const AGENTS = TERMINAL_AGENTS;
-/** A renamed terminal keeps its name; agents read as their label; a shell
- *  reads as its first command. The footer already names the branch. */
+/** A renamed terminal keeps its name; an agent reads as its conversation; a
+ *  shell reads as its first command. The footer already names the branch. */
 const displayTitle = (record: TerminalRecord) => terminalTitle(record);
 function measuredDirection(element: HTMLElement | undefined): SplitDirection | undefined {
   const rect = element?.getBoundingClientRect();
@@ -55,7 +55,8 @@ type PaneActions = {
   focus: (id: string) => void;
   split: (id: string, direction: SplitDirection) => void;
   close: (id: string) => void;
-  restart: (id: string) => void;
+  /** Start the terminal again: as `agentId` when given, else as it was. */
+  restart: (id: string, agentId?: string) => void;
   deleteHistory: (id: string) => void;
   rename: (id: string, title: string) => void;
   maximize: (id: string) => void;
@@ -168,7 +169,10 @@ function Pane({ id, actions, chrome }: { id: string; actions: PaneActions; chrom
     <TerminalSurface record={record} focused={focused} onRecord={actions.onRecord} onSearchHandled={actions.searchHandled} searchRequest={actions.searchRequest?.id === id ? actions.searchRequest.serial : 0} />
     {record.status !== "running" && <div data-ended-bar className="flex shrink-0 items-center gap-2 border-t border-border bg-background px-2 py-1.5 text-caption text-muted-foreground">
       <span className="min-w-0 flex-1 truncate">Process ended{record.exitCode != null ? ` · exit ${record.exitCode}` : ""} · history kept</span>
-      <Button variant="ghost" size="2xs" onClick={() => actions.restart(id)}>{resumesConversation(record) ? <><MessageSquare />Resume conversation</> : record.agentId ? <><RotateCcw />Restart</> : <><RotateCcw />Start shell here</>}</Button>
+      {resumesConversation(record) && <Button variant="ghost" size="2xs" onClick={() => actions.restart(id, record.agentId ?? undefined)}><MessageSquare />Resume conversation</Button>}
+      {ranInShell(record)
+        ? <Button variant="ghost" size="2xs" onClick={() => actions.restart(id)}><RotateCcw />Start shell here</Button>
+        : !resumesConversation(record) && <Button variant="ghost" size="2xs" onClick={() => actions.restart(id)}><RotateCcw />Restart</Button>}
       <Button variant="ghost" size="2xs" onClick={() => actions.deleteHistory(id)}><Trash2 />Delete history</Button>
     </div>}
     {drop && <div aria-hidden="true" className={cn("pointer-events-none absolute z-10 rounded border-2 border-ring bg-selection/40", drop === "left" && "inset-y-0 left-0 w-1/2", drop === "right" && "inset-y-0 right-0 w-1/2", drop === "top" && "inset-x-0 top-0 h-1/2", drop === "bottom" && "inset-x-0 bottom-0 h-1/2")} />}
@@ -309,7 +313,8 @@ export function TerminalWorkspace({ workspaceId, branch, onError, focusRequest, 
   /** A record with what the runtime learned since this page read it. */
   const latest = (record: TerminalRecord): TerminalRecord => {
     const known = fresh.get(record.terminalId);
-    return known && !record.command && known.command ? { ...record, command: known.command } : record;
+    if (!known || known.generation !== record.generation) return record;
+    return { ...record, command: record.command ?? known.command, agentId: known.agentId, agentTitle: known.agentTitle, agentSessionId: known.agentSessionId, agentStartedAt: known.agentStartedAt };
   };
   const errorHandler = useCallback((value: unknown, fallback: string) => { if (alive.current) { setError(friendlyError(value, fallback)); setRetrySave(false); } }, []);
   const load = useCallback(async () => {
@@ -469,10 +474,10 @@ export function TerminalWorkspace({ workspaceId, branch, onError, focusRequest, 
     if (!alive.current) return;
     setState(s => s?.records[record.terminalId] ? { ...s, records: { ...s.records, [record.terminalId]: record } } : s);
   }, []);
-  async function restart(id: string) {
+  async function restart(id: string, agentId?: string) {
     if (busy) return;
     setBusy(true);
-    try { onRecord(await bridgeApi.createTerminal({ workspaceId, terminalId: id, restart: true })); terminalHistoryChanged(); }
+    try { onRecord(await bridgeApi.createTerminal({ workspaceId, terminalId: id, agentId, restart: true })); terminalHistoryChanged(); }
     catch (value) { errorHandler(value, "Couldn't restart the terminal."); }
     finally { if (alive.current) setBusy(false); }
   }
@@ -509,8 +514,9 @@ export function TerminalWorkspace({ workspaceId, branch, onError, focusRequest, 
   const layout = state?.layout ?? emptyLayout();
   const records = Object.fromEntries(Object.entries(state?.records ?? {}).map(([id, record]) => [id, latest(record)]));
   const tab = layout.tabs.find(t => t.id === layout.activeTabId);
-  // Persisted tab titles may still carry a raw agent id; label from the live record.
-  const tabLabel = (t: TerminalTab) => { const first = records[leafIds(t.root)[0]]; return first && t.title === first.title ? displayTitle(first) : t.title; };
+  // A tab is its first terminal. The saved layout's title is only what that
+  // was called when the tab opened, so read the live record.
+  const tabLabel = (t: TerminalTab) => { const first = records[leafIds(t.root)[0]]; return first ? displayTitle(first) : t.title; };
   /** The pane a tab-level action means: the focused one in the active tab, else the tab's first. */
   const tabTarget = (t: TerminalTab) => { const ids = leafIds(t.root); return t.id === layout.activeTabId && layout.activeLeafId && ids.includes(layout.activeLeafId) ? layout.activeLeafId : ids[0]; };
   const actions: PaneActions = {
@@ -518,7 +524,7 @@ export function TerminalWorkspace({ workspaceId, branch, onError, focusRequest, 
     searchHandled: () => setSearchRequest(null),
     focus: id => { if (current.current?.layout.activeLeafId !== id) change(l => ({ ...l, activeLeafId: id })); },
     split: (id, direction) => { void launch(undefined, { target: id, direction }); },
-    close: id => { void closeTerminals([id]); }, restart: id => { void restart(id); }, rename: (id, title) => { void rename(id, title); },
+    close: id => { void closeTerminals([id]); }, restart: (id, agentId) => { void restart(id, agentId); }, rename: (id, title) => { void rename(id, title); },
     deleteHistory: id => { void deleteHistory(id); },
     maximize: id => change(l => {
       const owner = l.tabs.find(t => leafIds(t.root).includes(id));

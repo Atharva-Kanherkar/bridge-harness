@@ -504,18 +504,21 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.105 runs the person's `!` commands**: `sessions/run_shell_command` and
 /// `sessions/stop_shell_command`. Additive: a 1.104 client still pairs and
 /// never calls them; a 1.104 daemon refuses a 1.105 client.
-/// **1.106 lets the person decide what an agent asked to share**:
+/// **1.106 names agent terminals**: optional `agentTitle` and `agentStartedAt`
+/// on a terminal record and the `terminal-changed` hint. Additive: a 1.105
+/// client still pairs and ignores both; a 1.105 daemon refuses a 1.106 client.
+/// **1.107 lets the person decide what an agent asked to share**:
 /// `artifacts/get_agent_artifact_change` and `artifacts/decide_agent_artifact_change`, the card
 /// behind every widening of an artifact's access an agent asks for.
-/// Additive: a 1.105 client still pairs and never calls them; a 1.105 daemon
-/// refuses a 1.106 client.
+/// Additive: a 1.106 client still pairs and never calls them; a 1.106 daemon
+/// refuses a 1.107 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: AGENT_SHARING_MINOR,
 };
 
 /// The first minor where the person decides an agent's share in a card.
-pub const AGENT_SHARING_MINOR: u32 = 106;
+pub const AGENT_SHARING_MINOR: u32 = 107;
 
 /// The first minor with the org insight methods.
 pub const ORG_INSIGHTS_MINOR: u32 = 104;
@@ -525,6 +528,10 @@ pub const SHARED_EDITING_MINOR: u32 = 103;
 
 /// The first minor with the composer's `!` shell commands.
 pub const SHELL_COMMAND_MINOR: u32 = 105;
+
+/// The first minor where a terminal says which agent runs in it and what the
+/// conversation is called.
+pub const AGENT_TERMINAL_MINOR: u32 = 106;
 
 /// The first minor where Notes reads shared pages it does not hold.
 pub const ARTIFACT_READING_MINOR: u32 = 102;
@@ -1816,13 +1823,22 @@ mod tests {
     }
 
     #[test]
-    fn agent_sharing_is_additive_over_1_105() {
+    fn agent_terminals_are_additive_over_1_105() {
         let before = ProtocolVersion { major: 1, minor: SHELL_COMMAND_MINOR };
+        let named = ProtocolVersion { major: 1, minor: AGENT_TERMINAL_MINOR };
+        assert_eq!(AGENT_TERMINAL_MINOR, SHELL_COMMAND_MINOR + 1);
+        assert!(named.accepts(before), "a 1.105 client ignores the new record fields");
+        assert!(!before.accepts(named), "a 1.106 client waits for terminal-changed");
+    }
+
+    #[test]
+    fn agent_sharing_is_additive_over_1_106() {
+        let before = ProtocolVersion { major: 1, minor: AGENT_TERMINAL_MINOR };
         let sharing = ProtocolVersion { major: 1, minor: AGENT_SHARING_MINOR };
-        assert_eq!(AGENT_SHARING_MINOR, SHELL_COMMAND_MINOR + 1);
+        assert_eq!(AGENT_SHARING_MINOR, AGENT_TERMINAL_MINOR + 1);
         assert_eq!(PROTOCOL_VERSION, sharing);
-        assert!(sharing.accepts(before), "a 1.105 client never calls artifacts/decide_agent_artifact_change");
-        assert!(!before.accepts(sharing), "a 1.106 client decides agent changes");
+        assert!(sharing.accepts(before), "a 1.106 client never calls artifacts/decide_agent_artifact_change");
+        assert!(!before.accepts(sharing), "a 1.107 client decides agent changes");
         assert!(MethodName::parse("artifacts/get_agent_artifact_change").is_some());
         assert!(MethodName::parse("artifacts/decide_agent_artifact_change").is_some());
     }

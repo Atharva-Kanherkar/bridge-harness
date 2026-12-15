@@ -3,7 +3,7 @@ import { useResolvedChatDraft } from "./useChatDefaults";
 import { useChatPrewarm, type ChatPrewarmRequest } from "./useChatPrewarm";
 import { ChatOptionsControl } from "./components/ChatOptionsControl";
 import { ChatToolsControl } from "./components/ChatToolsControl";
-import type { ActiveTurnInput, ArrangeChatsParams, ChatDefaults, ChatSessionSettings, ChatToolSelection, SessionPullRequest } from "./protocol/generated/protocol";
+import type { ActiveTurnInput, ArrangeChatsParams, ChatDefaults, ChatSearchHit, ChatSessionSettings, ChatToolSelection, SessionPullRequest } from "./protocol/generated/protocol";
 import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, userPromptPayload, type SignInRetry, type SignInTarget } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { FIRST_PAGE_ENTRIES, ForestCache, isPartialForest, markPartialForest, pageIsComplete } from "./forestCache";
@@ -167,7 +167,10 @@ import { FIRST_RUN_EXAMPLE_TASK, armFirstRun, firstRunChangesMeasured, firstRunC
 import { FirstRunGuide } from "./components/FirstRunGuide";
 import { resolveAsideModel } from "./asideModel";
 import { parseSideChatCommand } from "./sideChat";
-import { parseFindCommand } from "./chatSearch";
+import { parseFindCommand, type ChatSearchRequest, type ChatSearchSnapshot } from "./chatSearch";
+import type { ArchivedReadTarget } from "./components/settings/ArchivedChatsPage";
+import type { ArchiveReadRequest } from "./components/SettingsScreen";
+import { useResetOnChange } from "./useResetOnChange";
 import { projectGreetingLines, welcomeHeadline } from "./greetings";
 import { StreamingGreeting } from "./components/StreamingGreeting";
 import { useThemePreference } from "./theme";
@@ -329,7 +332,14 @@ function AppContent() {
   const [navOpen, setNavOpen] = useState(false);
   // `/find` hands its query to the sidebar search; the nonce repeats a
   // request for the same words.
-  const [sidebarSearch, setSidebarSearch] = useState<{ query: string; nonce: number }>();
+  const [sidebarSearch, setSidebarSearch] = useState<ChatSearchRequest>();
+  // An archived chat chosen from the sidebar search, and the way back to
+  // that search. Memory only: leaving Settings another way, or another
+  // account's data, drops it.
+  const [searchReturn, setSearchReturn] = useState<{ chat: ArchivedReadTarget; snapshot: ChatSearchSnapshot; place: AppPlace }>();
+  const inSettings = SETTINGS_VIEWS.has(view);
+  useResetOnChange([inSettings], () => { if (!inSettings) setSearchReturn(undefined); });
+  useResetOnChange([health?.database], () => setSearchReturn(undefined));
   // Two ways to look at the workspace: the classic single-session view, or the
   // Agent Fleet grid where every live agent is its own window at once.
   const [paradigm, setParadigm] = useState<"single" | "grid">("single");
@@ -1206,6 +1216,11 @@ function AppContent() {
   // Changes count. The folder's whole uncommitted state is the fallback.
   const chatChanges = useChatChanges(session?.id, hasRepo && !!workspace);
   const review = workspace ? reviewBadge(chatChanges.result, chatChanges.loaded, workspace) : null;
+  // The same count, for the cut-off warning's Review action. Kept stable so
+  // the memoized transcript does not redraw on every poll.
+  const reviewScope = review?.scope;
+  const reviewFiles = review?.files;
+  const cutOffReview = useMemo(() => reviewScope && reviewFiles ? { scope: reviewScope, files: reviewFiles } : undefined, [reviewScope, reviewFiles]);
   const dockPanes: DockPaneDescriptor[] = [
     // First in the strip, always available: a chat's PRs and background work
     // need no repository of their own to be listed.
@@ -3511,7 +3526,7 @@ function AppContent() {
     if (find !== null) {
       setSidebarCollapsed(false);
       setNavOpen(true);
-      setSidebarSearch(current => ({ query: find, nonce: (current?.nonce ?? 0) + 1 }));
+      setSidebarSearch(current => ({ query: find, nonce: (current?.nonce ?? 0) + 1, deep: true }));
       setComposer("");
       return;
     }
@@ -4302,12 +4317,52 @@ function AppContent() {
     return chat ? chatName(chat) : undefined;
   };
   const searchAllChats = (query: string) => {
+    // The launcher's ordinary search starts with the index, like typing in
+    // the field; only `/find` asks for the deep stage up front.
     // The search lives in the chat sidebar, which an app's view hides.
     if (appView) goHome();
     setSidebarCollapsed(false);
     setNavOpen(true);
     setSidebarSearch(current => ({ query, nonce: (current?.nonce ?? 0) + 1 }));
   };
+  // A chosen search hit. App state holds no archived chat, so an archived one
+  // opens read-only in Archived chats by its ID, never through `openSession`,
+  // which would land on New Chat. A live hit that has since gone reports
+  // false and the search stays open.
+  const openSearchHit = (hit: ChatSearchHit, back: ChatSearchSnapshot): boolean => {
+    if (hit.archived) {
+      setSearchReturn({
+        chat: { id: hit.sessionId, title: hit.title },
+        snapshot: back,
+        place: { view, sessionId: selectedSessionId ?? null, paradigm, appId: view === "personal-app" ? personalAppId : null },
+      });
+      setView("archives");
+      return true;
+    }
+    if (!state.sessions.some(candidate => candidate.id === hit.sessionId)) return false;
+    openSession(hit.sessionId);
+    return true;
+  };
+  // Back from an archived result: the place the search was open in, and the
+  // search itself with the same answer, row and scroll.
+  const returnToSearch = () => {
+    if (!searchReturn) return;
+    const { place, snapshot } = searchReturn;
+    setSearchReturn(undefined);
+    if (place.view === "personal-app") setPersonalAppId(place.appId ?? null);
+    setSelectedSessionId(place.sessionId ?? undefined);
+    setParadigm(place.paradigm);
+    setView(place.view);
+    setSidebarCollapsed(false);
+    setNavOpen(true);
+    setSidebarSearch(current => ({ query: snapshot.query, nonce: (current?.nonce ?? 0) + 1, restore: snapshot }));
+  };
+  const archiveRead: ArchiveReadRequest | undefined = searchReturn && view === "archives" ? {
+    chat: searchReturn.chat,
+    backLabel: `Back to “${searchReturn.snapshot.query}”`,
+    onBack: returnToSearch,
+    onDismiss: () => setSearchReturn(undefined),
+  } : undefined;
 
   const sidebar = (
     <BridgeSidebar
@@ -4348,6 +4403,7 @@ function AppContent() {
       onOpenSession={openSession}
       onPrefetchSession={prefetchSession}
       searchRequest={sidebarSearch}
+      onOpenSearchHit={openSearchHit}
       onArchiveChat={archiveChat}
       onMarkChatRead={markChatRead}
       onMarkChatUnread={markChatUnread}
@@ -4464,7 +4520,7 @@ function AppContent() {
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
         onAddProject={() => setNewProjectOpen(true)}
-      /> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "saved-setups" ? "agents" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={voice.retry} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<PanelLoading label="Loading Agent Fleet"/>}><AgentFleet
+      /> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "saved-setups" ? "agents" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={voice.retry} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} archiveRead={archiveRead} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<PanelLoading label="Loading Agent Fleet"/>}><AgentFleet
         workspaces={state.workspaces}
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
         focus={fleetFocus}
@@ -4618,12 +4674,20 @@ function AppContent() {
                 <SessionRecallSearch
                   sessionId={session.id}
                   onClose={() => { setRecallOpen(false); setHighlightEntryId(null); }}
-                  onJump={entryId => {
+                  onJump={entryId => new Promise<boolean>(resolve => {
+                    // The highlight draws the whole transcript, so the row
+                    // may only exist a frame later. One that still is not
+                    // there sits outside this view (an unloaded page or
+                    // another branch), and Find says so instead of moving.
                     setHighlightEntryId(entryId);
-                    requestAnimationFrame(() => {
-                      document.getElementById(`forest-entry-${entryId}`)?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
+                    const reveal = (retry: boolean) => requestAnimationFrame(() => {
+                      const row = document.getElementById(`forest-entry-${entryId}`);
+                      if (!row && retry) { reveal(false); return; }
+                      row?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
+                      resolve(!!row);
                     });
-                  }}
+                    reveal(true);
+                  })}
                 />
               )}
               {/* A mask, not a painted fade: the canvas can be translucent, and
@@ -4675,6 +4739,7 @@ function AppContent() {
                    onRetryTurn={session.kind === "harness_subagent" ? undefined : retryFailedTurn}
                    onEditTurn={session.kind === "harness_subagent" ? undefined : editFailedTurn}
                    onReviewChanges={session.kind !== "harness_subagent" && hasRepo && workspace ? reviewTurnChanges : undefined}
+                   cutOffReview={hasRepo ? cutOffReview : undefined}
                    onFirstReview={firstRunArmed && firstRunChatOpen ? finishFirstRunAtReview : undefined}
                    onAskAside={conversationAskAside}
                   workspaceFiles={hasRepo ? workspaceFiles : undefined}

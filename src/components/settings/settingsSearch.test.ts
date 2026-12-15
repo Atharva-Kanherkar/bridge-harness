@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterSettingsRows, PAGE_ROWS, SETTINGS_ROWS, type SearchableRow } from "./settingsSearch";
+import { filterSettingsRows, PAGE_ROWS, rankSettingsRows, searchDestination, SETTINGS_ROWS, SYNC_ROWS, type SearchableRow } from "./settingsSearch";
 import { ALL_PAGES } from "./sections";
 
 const rows: SearchableRow[] = [
@@ -73,4 +73,51 @@ describe("the search index", () => {
 it("leaves the reviewer settings to the Reviews app", () => {
   expect(SETTINGS_ROWS.map(entry => entry.id)).not.toContain("reviewer");
   expect(SETTINGS_ROWS.map(entry => entry.id)).not.toContain("review-jobs");
+});
+
+// Issue #1547 §7: a setting named for the query comes before one that only
+// mentions it.
+describe("rankSettingsRows", () => {
+  const index = [...PAGE_ROWS, ...SETTINGS_ROWS, ...SYNC_ROWS];
+
+  it("puts every control named for the query before one that only mentions it", () => {
+    const { named, mentioned } = rankSettingsRows("model", index);
+    const names = named.map(row => row.label);
+    expect(names).toEqual(expect.arrayContaining(["Default model", "Search model", "Suggestion model", "Everywhere model", "Models"]));
+    expect(names.every(label => label.toLowerCase().includes("model"))).toBe(true);
+    const mentions = mentioned.map(row => row.label);
+    expect(mentions).toEqual(expect.arrayContaining(["Show thinking", "Local dictation", "Search deeper", "When a usage limit stops a chat"]));
+    expect(mentions.some(label => label.toLowerCase().includes("model"))).toBe(false);
+  });
+
+  it("breaks ties by page order, keeping each page's own order", () => {
+    const { named } = rankSettingsRows("model", index);
+    expect(named.map(row => row.label)).toEqual(["Suggestion model", "Search model", "Everywhere model", "Default model", "Models", "Available models"]);
+  });
+
+  it("puts an exact name first, whatever its page", () => {
+    const rows: SearchableRow[] = [
+      { page: "composer", label: "Search model", description: "Which Claude model chat search uses" },
+      { page: "updates", label: "Model", description: "An exact name late in the rail" },
+      { page: "general", label: "Show thinking", description: "Draw or hide the model's reasoning" },
+    ];
+    const { named, mentioned } = rankSettingsRows("  MODEL ", rows);
+    expect(named.map(row => row.label)).toEqual(["Model", "Search model"]);
+    expect(mentioned.map(row => row.label)).toEqual(["Show thinking"]);
+  });
+
+  it("keeps a harness or an agent from the user's own setup", () => {
+    expect(rankSettingsRows("codex", rows).named.map(row => row.target?.id)).toEqual(["codex"]);
+    expect(rankSettingsRows("bridge-managed", rows).mentioned.map(row => row.target?.id)).toEqual(["opencode"]);
+  });
+
+  it("returns nothing for an empty query, which keeps the rail's own grouping", () => {
+    expect(rankSettingsRows("   ", index)).toEqual({ named: [], mentioned: [] });
+  });
+
+  it("names where a hit lands, and says when it is the page itself", () => {
+    expect(searchDestination(SETTINGS_ROWS.find(row => row.id === "default-model")!)).toBe("New chats");
+    expect(searchDestination(PAGE_ROWS.find(row => row.page === "models")!)).toBe("Models · Page");
+    expect(searchDestination(rows[2])).toBe("Coding agents");
+  });
 });

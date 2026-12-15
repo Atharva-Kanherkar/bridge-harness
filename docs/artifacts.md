@@ -246,7 +246,7 @@ How A6 (#1462) built it:
   (`AgentSharingCard`) that reads the stored change from Bridge, not the
   agent's words, and the person approves it once or declines it
   (`artifacts/get_agent_artifact_change`, `artifacts/decide_agent_artifact_change`,
-  protocol 1.106). Approving re-reads the artifact and sends the stored change
+  protocol 1.107). Approving re-reads the artifact and sends the stored change
   only if its `grant_epoch` has not moved. No tool argument skips the card.
   Narrowing runs at once. Resetting the link is not widening.
 - **Policy.** Every agent call to Cloud carries `x-bridge-agent: <harness>`
