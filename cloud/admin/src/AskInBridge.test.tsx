@@ -24,13 +24,26 @@ describe("Ask in Bridge", () => {
     expect(inDialog("Copied")).toBeTruthy();
   });
 
-  it("says so when the browser will not copy", async () => {
-    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: () => Promise.reject(new Error("denied")) } });
+  it("shows the full prompt to copy when the browser will not copy and clears the error on edit", async () => {
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      clipboard: {
+        writeText: () => {
+          throw new Error("denied");
+        },
+      },
+    });
     await render(<AskInBridge org={ORG} />);
     await click(byText("Ask in Bridge"));
-    await type(document.querySelector<HTMLInputElement>("#ask-in-bridge-question")!, "What did Growth spend on Codex?");
+    const input = document.querySelector<HTMLInputElement>("#ask-in-bridge-question")!;
+    await type(input, "What did Growth spend on Codex?");
     await click(inDialog("Copy for Bridge"));
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("would not copy");
+    const fallback = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt to copy"]');
+    expect(fallback?.readOnly).toBe(true);
+    expect(fallback?.value).toBe(askPrompt(ORG.name, "What did Growth spend on Codex?"));
+    await type(input, "Updated question");
+    expect(document.querySelector('[role="alert"]')).toBeNull();
   });
 
   it("trims the question into the prompt", () => {

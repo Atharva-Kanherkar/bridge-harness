@@ -120,9 +120,9 @@ impl ServerLaunch {
         let mut launch = Self::resolve()?;
         if let Some(session_id) = session_id.filter(|id| !id.is_empty()) {
             launch.env = crate::notes::tool::launch_env(session_id);
-            // Only a chat with its own route can reach the core, and only a
-            // person in an organization has anything to ask.
-            launch.org = crate::org_tools::attaches();
+            // Only a top-level chat with a live loopback route can reach the
+            // core, and only a person in an organization has anything to ask.
+            launch.org = !launch.env.is_empty() && crate::org_tools::attaches_for_session(session_id);
         }
         Some(launch)
     }
@@ -328,6 +328,7 @@ mod tests {
     fn a_launch_without_a_host_core_never_attaches_bridge_org() {
         // Tests run with no installed core, as a background job's launch does.
         assert!(!crate::org_tools::attaches());
+        assert!(!crate::org_tools::attaches_for_session("chat-1"));
     }
 
     #[test]

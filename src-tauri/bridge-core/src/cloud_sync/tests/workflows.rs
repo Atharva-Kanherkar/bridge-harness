@@ -1214,6 +1214,14 @@ fn bridge_org_tools_read_the_cloud_as_the_signed_in_member() {
     assert_eq!(status, 403, "{missing}");
     assert!(missing["error"].as_str().unwrap().contains("not available to this person"));
     assert!(cloud.requests_matching("/v1/organizations/org_1/telemetry/query") >= 2);
+
+    // Team name resolution follows pagination and reports duplicate team names instead of picking silently.
+    let (status, paged) = crate::org_tools::run(&mac.core, "team_usage", &json!({ "team": "Growth" }));
+    assert_eq!(status, 200, "{paged}");
+    assert_eq!(paged["team"]["name"], "Growth");
+    let (status, dup) = crate::org_tools::run(&mac.core, "team_usage", &json!({ "team": "Core" }));
+    assert_eq!(status, 400, "{dup}");
+    assert!(dup["error"].as_str().unwrap().contains("Several teams"), "{dup}");
 }
 
 /// Issue acceptance 4: an org admin's Weekly org digest, from the template,

@@ -38,7 +38,7 @@ import {
   type StoredChannel,
 } from "./budgets";
 import { fromBase64, iso, toBase64, toHex } from "./bytes";
-import { bindings, checkSelect, QUERY_LIMITS, queryCell, QueryRefused, wrappedQuery, type CheckedQuery, type QueryAnswer, type QueryCell, type QueryProblem, type ViewScope } from "./telemetry-query";
+import { bindings, checkSelect, QUERY_LIMITS, queryCell, queryCellBytes, QueryRefused, wrappedQuery, type CheckedQuery, type QueryAnswer, type QueryCell, type QueryProblem, type ViewScope } from "./telemetry-query";
 import { insightMessage, judgeReport, type InsightReport, type Verdict } from "./insights";
 import {
   INSIGHT_SCHEMA,
@@ -5928,7 +5928,9 @@ export class OrgTelemetry extends DurableObject<Env> {
   async query(orgId: string, raw: string, scope: ViewScope): Promise<QueryAnswer | QueryProblem | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     const sql = this.ctx.storage.sql;
-    const names = new Set(sql.exec<{ name: string }>("SELECT lower(name) AS name FROM sqlite_master").toArray().map((row) => row.name));
+    const objects = sql.exec<{ name: string; type: string }>("SELECT lower(name) AS name, type FROM sqlite_master").toArray();
+    const names = new Set(objects.map((row) => row.name));
+    const shadowTables = objects.filter((row) => row.type === "table" || row.type === "view").map((row) => row.name);
     let checked: CheckedQuery;
     try {
       checked = checkSelect(raw, names);
@@ -5937,12 +5939,23 @@ export class OrgTelemetry extends DurableObject<Env> {
       throw error;
     }
     try {
-      const cursor = sql.exec(wrappedQuery(checked), ...bindings(scope));
+      const cursor = sql.exec(wrappedQuery(checked, shadowTables), ...bindings(scope));
       const columns = cursor.columnNames;
+      let bytes = columns.reduce((sum, name) => sum + name.length + 3, 64);
       const rows: QueryCell[][] = [];
-      for (const row of cursor.raw()) rows.push(row.map(queryCell));
-      const truncated = rows.length > QUERY_LIMITS.rows;
-      if (truncated) rows.length = QUERY_LIMITS.rows;
+      let truncated = false;
+      for (const row of cursor.raw()) {
+        if (rows.length >= QUERY_LIMITS.rows) {
+          truncated = true;
+          break;
+        }
+        const cells = row.map(queryCell);
+        for (const cell of cells) bytes += queryCellBytes(cell);
+        if (bytes > QUERY_LIMITS.maxResponseBytes) {
+          return { problem: "query_failed", detail: "query: result exceeds the size limit; select fewer columns or shorter text" };
+        }
+        rows.push(cells);
+      }
       return { columns, rows, row_count: rows.length, truncated };
     } catch (error) {
       // SQLite's own message (no such column, a syntax error) is what the agent needs to fix it.

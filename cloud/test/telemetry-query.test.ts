@@ -6,7 +6,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrgTelemetry } from "../src/org-telemetry";
-import { checkSelect, QUERY_BUDGET, QUERY_LIMITS, QueryRefused, tokenize, VIEW_NAMES, type ViewScope } from "../src/telemetry-query";
+import { bindings, checkSelect, QUERY_BUDGET, QUERY_LIMITS, QueryRefused, tokenize, VIEW_NAMES, wrappedQuery, type ViewScope } from "../src/telemetry-query";
 import { call, callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
 import { join, manage, orgFixture, type Org, type Person } from "./org-fixture";
 import { WorkosDirectoryFake } from "./workos-fake";
@@ -66,6 +66,7 @@ const ACCEPTED = [
   "SELECT * FROM v_seats WHERE ended_on IS NULL UNION ALL SELECT * FROM v_seats WHERE ended_on IS NOT NULL",
   "SELECT SUM(sessions) FROM v_rollup_daily",
   "SELECT * FROM ((SELECT person_id FROM v_people))",
+  "SELECT person_id, SUM(turns) OVER w1, COUNT(*) OVER w2 FROM v_rollup_daily WINDOW w1 AS (PARTITION BY person_id), w2 AS (PARTITION BY harness)",
 ];
 
 /** The issue's list and what a determined agent would try next. */
@@ -98,6 +99,21 @@ const HOSTILE = [
   "SELECT * FROM 'events'",
   "SELECT * FROM main.events",
   "SELECT * FROM temp.v_people",
+  'SELECT * FROM "main".v_people',
+  "SELECT * FROM [temp].v_people",
+  "SELECT * FROM `main`.sessions",
+  "SELECT * FROM v_people AS window, sessions",
+  "SELECT * FROM v_people window, sessions",
+  "WITH c(window) AS (SELECT 1) SELECT sessions.person_id FROM c JOIN v_people ON window = 1, sessions",
+  'SELECT sessions.person_id FROM v_people AS window, "main".sessions',
+  `SELECT COUNT(*) FROM v_people AS window, ${Array.from({ length: QUERY_LIMITS.maxRelations }, (_, index) => `v_people t${index}`).join(", ")}`,
+  "SELECT * FROM v_people WHERE name = 'a\0b'",
+  "SELECT * FROM v_people /* \0 */",
+  "SELECT 1_0 FROM v_people",
+  "SELECT 0x1_a FROM v_people",
+  "SELECT * FROM v_people INDEXED BY any_idx",
+  "WITH a AS (DELETE FROM v_people) SELECT 1",
+  "SELECT 1 RETURNING 1",
   "SELECT * FROM sqlite_master",
   "SELECT * FROM sqlite_schema",
   "SELECT * FROM SQLITE_MASTER",
@@ -236,6 +252,8 @@ const FRAGMENTS = [
   " FROM ",
   " UNION SELECT * FROM ",
   " WITH ",
+  " window ",
+  " AS window, sessions",
   "x'00'",
   "?",
   "load_extension(",
@@ -515,5 +533,150 @@ describe("POST /v1/organizations/:org_id/telemetry/query", () => {
     const w = await world();
     expect((await ask(w.org, w.guest, "SELECT 1")).status).toBe(404);
     expect((await ask(w.org, w.outsider, "SELECT 1")).status).toBe(404);
+  });
+
+  it("refuses the FROM-window comma bypass and maxRelations bypass end to end", async () => {
+    const w = await world();
+    for (const sql of [
+      "SELECT sessions.person_id, sessions.session_id, sessions.has_text FROM v_people AS window, sessions",
+      "SELECT sessions.person_id FROM v_people window, sessions",
+      "WITH c(window) AS (SELECT 1) SELECT sessions.person_id FROM c JOIN v_people ON window = 1, sessions",
+      'SELECT sessions.person_id FROM v_people AS window, "main".sessions',
+      `SELECT COUNT(*) FROM v_people AS window, ${Array.from({ length: QUERY_LIMITS.maxRelations }, (_, i) => `v_people t${i}`).join(", ")}`,
+    ]) {
+      const answer = await ask(w.org, w.org.member, sql);
+      expect(answer.status, sql).toBe(400);
+      expect(answer.body.error, sql).toBe("query_refused");
+      expect(answer.body.rows, sql).toBeUndefined();
+    }
+  });
+
+  it("shadows raw store tables in wrappedQuery even if a query ever reached SQLite unchecked", async () => {
+    const stub = env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName("query-shadow-test"));
+    const leaked = await runInDurableObject(stub, (_instance: OrgTelemetry, state) => {
+      const sql = state.storage.sql;
+      sql.exec(
+        "INSERT OR REPLACE INTO sessions (person_id, session_id, harness, first_at, turns) VALUES ('user_outside', 's_secret', 'claude', '2026-12-01T00:00:00.000Z', 1)",
+      );
+      const shadowTables = sql
+        .exec<{ name: string }>("SELECT lower(name) AS name FROM sqlite_master WHERE type IN ('table', 'view')")
+        .toArray()
+        .map((row) => row.name);
+      const scope: ViewScope = {
+        people: ["user_inside"],
+        selfId: "user_inside",
+        allSeats: false,
+        directory: [{ person_id: "user_inside", name: "Inside", email: null, team_ids: [], team_names: [] }],
+      };
+      const stmt = wrappedQuery({ sql: "SELECT sessions.* FROM v_people, sessions", views: ["v_people"], ctes: [] }, shadowTables);
+      return sql.exec(stmt, ...bindings(scope)).toArray();
+    });
+    expect(leaked).toEqual([]);
+  });
+
+  it("counts five_hour_caps only on the 5h window row, never duplicating across 7d rows", async () => {
+    const { org } = await world();
+    const at = new Date(Date.now() - 60_000).toISOString();
+    const sent = await callJson("/v1/telemetry:ingest", {
+      method: "POST",
+      token: org.member.token,
+      device: org.member.device,
+      body: {
+        schema: 1,
+        events: [
+          {
+            event_id: crypto.randomUUID(),
+            kind: "quota.reading",
+            at,
+            harness: "claude",
+            quota: { window: "5h", used_percent: 100, resets_at: new Date(Date.now() + 3_600_000).toISOString() },
+          },
+          {
+            event_id: crypto.randomUUID(),
+            kind: "quota.reading",
+            at,
+            harness: "claude",
+            quota: { window: "7d", used_percent: 80 },
+          },
+          {
+            event_id: crypto.randomUUID(),
+            kind: "quota.reading",
+            at,
+            harness: "claude",
+            quota: { window: "7d_model", used_percent: 60 },
+          },
+        ],
+      },
+    });
+    expect(sent.status).toBe(202);
+    const total = await ask(org, org.member, "SELECT SUM(five_hour_caps) FROM v_quota");
+    expect(total.status).toBe(200);
+    expect(total.body.rows).toEqual([[1]]);
+    const byWindow = await ask(org, org.member, "SELECT quota_window, five_hour_caps FROM v_quota ORDER BY quota_window");
+    expect(byWindow.status).toBe(200);
+    expect(byWindow.body.rows).toEqual([
+      ["5h", 1],
+      ["7d", 0],
+      ["7d_model", 0],
+    ]);
+  });
+
+  it("hides out-of-scope team memberships from team admins while showing a member their own teams", async () => {
+    const w = await world();
+    const { org, parentAdmin, subMember } = w;
+    // parentAdmin administers Parent/Sub and is a plain member of Team B; subMember is in Sub and Team B.
+    await join(org, parentAdmin, org.teamB, "member");
+    await join(org, subMember, org.teamB, "member");
+    await patchPolicy(org, { telemetry_member_visibility: "team_totals" });
+
+    const adminView = await ask(org, parentAdmin, "SELECT person_id, team_names FROM v_people ORDER BY person_id");
+    expect(adminView.status).toBe(200);
+    const teamsByPerson = new Map(adminView.body.rows.map(([id, names]) => [String(id), JSON.parse(String(names)) as string[]]));
+    expect(teamsByPerson.get(subMember.sub)).toEqual(["Sub"]);
+    expect(teamsByPerson.get(parentAdmin.sub)).toEqual(expect.arrayContaining(["Parent", "B"]));
+
+    // Even with own-only visibility, a member still sees their own direct teams in v_people.
+    await patchPolicy(org, { telemetry_member_visibility: "own" });
+    const memberView = await ask(org, org.member, "SELECT team_names FROM v_people");
+    expect(memberView.status).toBe(200);
+    expect(JSON.parse(String(memberView.body.rows[0]?.[0]))).toEqual(["A"]);
+  });
+
+  it("normalizes non-finite numbers to null and caps response byte size", async () => {
+    const { org } = await world();
+    const inf = await ask(org, org.owner, "SELECT exp(1000) AS big");
+    expect(inf.status).toBe(200);
+    expect(inf.body.rows).toEqual([[null]]);
+
+    // Nested replace produces a ~100 KB string per row across 40 rows (~4 MB > 2 MiB cap).
+    const forty = `json_array(${Array.from({ length: 40 }, (_, i) => i).join(", ")})`;
+    const bigStr = "replace(replace(replace(replace('aaaaaaaaaa','a','aaaaaaaaaa'),'a','aaaaaaaaaa'),'a','aaaaaaaaaa'),'a','aaaaaaaaaa')";
+    const huge = await ask(org, org.owner, `SELECT ${bigStr} FROM json_each(${forty})`);
+    expect(huge.status).toBe(400);
+    expect(huge.body.error).toBe("query_failed");
+    expect(huge.body.detail).toContain("size limit");
+  });
+
+  it("handles a store rejection after query_timeout without an unhandled rejection", async () => {
+    const { org } = await world();
+    QUERY_BUDGET.ms = 10;
+    const get = env.ORG_TELEMETRY.get.bind(env.ORG_TELEMETRY);
+    vi.spyOn(env.ORG_TELEMETRY, "get").mockImplementation((id) => {
+      const stub = get(id);
+      return new Proxy(stub, {
+        get(target, name, receiver) {
+          if (name !== "query") return Reflect.get(target, name, receiver) as unknown;
+          return async () => {
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            throw new Error("DO CPU limit exceeded");
+          };
+        },
+      });
+    });
+    const slow = await ask(org, org.owner, "SELECT 1");
+    expect(slow.status).toBe(422);
+    expect(slow.body.error).toBe("query_timeout");
+    // Wait for the losing store promise to settle and verify no unhandled rejection occurs.
+    await new Promise((resolve) => setTimeout(resolve, 80));
   });
 });

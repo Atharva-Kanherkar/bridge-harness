@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import type { OrgView } from "./Console";
 
 /**
@@ -24,22 +25,34 @@ export function AskInBridge({ org }: { org: OrgView }) {
   const [copied, setCopied] = useState(false);
   const [failed, setFailed] = useState(false);
 
+  const trimmed = question.trim();
+  const prompt = trimmed ? askPrompt(org.name, trimmed) : "";
+
   const close = () => {
     setOpen(false);
     setCopied(false);
     setFailed(false);
   };
   const copy = () => {
+    if (!prompt) return;
     setFailed(false);
-    const written = navigator.clipboard?.writeText(askPrompt(org.name, question));
-    if (!written) {
+    try {
+      const written = navigator.clipboard?.writeText(prompt);
+      if (!written) {
+        setFailed(true);
+        return;
+      }
+      void written.then(
+        () => setCopied(true),
+        () => setFailed(true),
+      );
+    } catch {
       setFailed(true);
-      return;
     }
-    void written.then(
-      () => setCopied(true),
-      () => setFailed(true),
-    );
+  };
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    copy();
   };
 
   return (
@@ -56,35 +69,47 @@ export function AskInBridge({ org }: { org: OrgView }) {
               with the access you have here, and shows the rows it used.
             </DialogDescription>
           </DialogHeader>
-          <DialogPanel className="flex flex-col gap-2">
-            <Label htmlFor="ask-in-bridge-question">Question</Label>
-            <Input
-              id="ask-in-bridge-question"
-              value={question}
-              placeholder={EXAMPLE}
-              onChange={(event) => {
-                setQuestion(event.target.value);
-                setCopied(false);
-              }}
-            />
-            {failed ? (
-              <p role="alert" className="text-meta text-destructive">
-                The browser would not copy. Select the question and copy it yourself.
-              </p>
-            ) : copied ? (
-              <p role="status" className="text-meta text-muted-foreground">
-                Copied. Paste it into a new chat in Bridge.
-              </p>
-            ) : null}
-          </DialogPanel>
-          <DialogFooter>
-            <Button type="button" variant="ghost" onClick={close}>
-              Close
-            </Button>
-            <Button type="button" disabled={question.trim() === ""} onClick={copy}>
-              {copied ? "Copied" : "Copy for Bridge"}
-            </Button>
-          </DialogFooter>
+          <form onSubmit={submit}>
+            <DialogPanel className="flex flex-col gap-2">
+              <Label htmlFor="ask-in-bridge-question">Question</Label>
+              <Input
+                id="ask-in-bridge-question"
+                value={question}
+                placeholder={EXAMPLE}
+                onChange={(event) => {
+                  setQuestion(event.target.value);
+                  setCopied(false);
+                  setFailed(false);
+                }}
+              />
+              {failed ? (
+                <>
+                  <p role="alert" className="text-meta text-destructive">
+                    The browser would not copy. Select the prompt below and copy it into a new Bridge chat.
+                  </p>
+                  <Textarea
+                    aria-label="Prompt to copy"
+                    readOnly
+                    rows={3}
+                    value={prompt}
+                    onFocus={(event) => event.currentTarget.select()}
+                  />
+                </>
+              ) : copied ? (
+                <p role="status" className="text-meta text-muted-foreground">
+                  Copied. Paste it into a new chat in Bridge.
+                </p>
+              ) : null}
+            </DialogPanel>
+            <DialogFooter>
+              <Button type="button" variant="ghost" onClick={close}>
+                Close
+              </Button>
+              <Button type="submit" disabled={trimmed === ""}>
+                {copied ? "Copied" : "Copy for Bridge"}
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogPopup>
       </Dialog>
     </>

@@ -26,17 +26,14 @@ pub(crate) type Answer = Result<Value, Refusal>;
 /// One signed-in session's insight calls.
 pub(crate) struct InsightCloud<'a> {
     session: Session<'a>,
+    sign_in: &'static str,
 }
 
-fn pass_message(error: PassError) -> String {
+fn pass_message_with(sign_in: &str, error: PassError) -> String {
     match error {
-        PassError::PersonChanged => SIGN_IN.to_owned(),
+        PassError::PersonChanged => sign_in.to_owned(),
         other => other.message(),
     }
-}
-
-fn call_message(error: CallError) -> String {
-    pass_message(PassError::from(error))
 }
 
 /// Run `body` on a session of the signed-in person. `Err` is why there is no
@@ -49,24 +46,21 @@ pub(crate) fn with_cloud<T>(core: &Arc<BridgeCore>, body: impl FnOnce(&mut Insig
 pub(crate) fn with_signed_in<T>(
     core: &Arc<BridgeCore>,
     not_set_up: &str,
-    sign_in: &str,
+    sign_in: &'static str,
     body: impl FnOnce(&mut InsightCloud<'_>) -> T,
 ) -> Result<T, String> {
-    let message = |error: PassError| match error {
-        PassError::PersonChanged => sign_in.to_owned(),
-        other => other.message(),
-    };
+    let message = |error: PassError| pass_message_with(sign_in, error);
     // Tests point the core at a fake cloud, as the membership check does.
     #[cfg(test)]
     if let Some(access) = core.sync.access() {
         let config = access.config.ok_or_else(|| not_set_up.to_owned())?;
         let session = Session::open(core, &config, access.auth.as_ref()).map_err(message)?;
-        return Ok(body(&mut InsightCloud { session }));
+        return Ok(body(&mut InsightCloud { session, sign_in }));
     }
     let config = Config::resolve().ok_or_else(|| not_set_up.to_owned())?;
     let auth = AccountAuth(core.clone());
     let session = Session::open(core, &config, &auth).map_err(message)?;
-    let mut cloud = InsightCloud { session };
+    let mut cloud = InsightCloud { session, sign_in };
     Ok(body(&mut cloud))
 }
 
@@ -75,12 +69,20 @@ impl InsightCloud<'_> {
         self.session.person_id().to_owned()
     }
 
+    fn map_pass(&self, error: PassError) -> String {
+        pass_message_with(self.sign_in, error)
+    }
+
+    fn map_call(&self, error: CallError) -> String {
+        pass_message_with(self.sign_in, PassError::from(error))
+    }
+
     /// A JSON call. A Mac that never synced is registered as the person's
     /// device once, then asked again.
     pub fn json(&mut self, method: Method, path: &str, body: Option<&Value>) -> Result<Answer, String> {
         let answer = self.send(&method, path, body)?;
         if matches!(&answer, Err(refusal) if refusal.status == 403 && refusal.code == "device_not_registered") {
-            self.session.me().map_err(pass_message)?;
+            self.session.me().map_err(|error| self.map_pass(error))?;
             return self.send(&method, path, body);
         }
         Ok(answer)
@@ -89,17 +91,24 @@ impl InsightCloud<'_> {
     /// A JSON call answered with its status and body, refusals included, so
     /// the caller can read a refusal's `detail`.
     pub fn answer(&mut self, method: Method, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
-        let send = |cloud: &mut Self| cloud.session.call(|client, token, device| client.json_answer(method.clone(), path, token, device, body)).map_err(call_message);
+        let send = |cloud: &mut Self| {
+            cloud
+                .session
+                .call(|client, token, device| client.json_answer(method.clone(), path, token, device, body))
+                .map_err(|error| cloud.map_call(error))
+        };
         let answer = send(self)?;
         if answer.0 == 403 && answer.1["error"] == "device_not_registered" {
-            self.session.me().map_err(pass_message)?;
+            self.session.me().map_err(|error| self.map_pass(error))?;
             return send(self);
         }
         Ok(answer)
     }
 
     fn send(&mut self, method: &Method, path: &str, body: Option<&Value>) -> Result<Answer, String> {
-        self.session.call(|client, token, device| client.json_call(method.clone(), path, token, device, body)).map_err(call_message)
+        self.session
+            .call(|client, token, device| client.json_call(method.clone(), path, token, device, body))
+            .map_err(|error| self.map_call(error))
     }
 }
 

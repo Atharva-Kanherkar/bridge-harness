@@ -75,6 +75,19 @@ pub fn attaches() -> bool {
     crate::notes::tool::installed_core().is_some_and(|core| core.with_read(|db| !organizations(db).is_empty()))
 }
 
+/// Whether `session_id` gets `bridge-org`: the host's core is up, the signed-in
+/// person belongs to an organization, and the session is a top-level chat (or a
+/// prewarm reservation that will become one).
+pub fn attaches_for_session(session_id: &str) -> bool {
+    crate::notes::tool::installed_core().is_some_and(|core| {
+        let reserved = core.chat_prewarm.reserved_harness(session_id).is_some();
+        core.with_read(|db| {
+            !organizations(db).is_empty()
+                && (reserved || crate::chat_defaults::is_top_level_chat(db, session_id).unwrap_or(false))
+        })
+    })
+}
+
 /// What the model reads about the server.
 pub fn instructions(orgs: &[Value]) -> String {
     let mut text = String::from(
@@ -228,7 +241,7 @@ fn ledger_definitions() -> Vec<Value> {
         tool(
             "sessions",
             "Sessions",
-            "Agent sessions in scope, newest first or by cost or duration: who, harness, repo, turns, tokens, cost, tool calls and failures. Filter by person, team, harness, repo or model.",
+            "Agent sessions in scope, newest first or by cost or duration: who, harness, repo, turns, tokens, cost, tool calls and failures. Filter by person, team, harness, repo, or called_model.",
             with(
                 range(),
                 &[
@@ -236,7 +249,7 @@ fn ledger_definitions() -> Vec<Value> {
                     ("team", team.clone()),
                     ("harness", harness.clone()),
                     ("repo", json!({"type": "string", "description": "owner/name"})),
-                    ("model", json!({"type": "string", "description": "A model the session called."})),
+                    ("called_model", json!({"type": "boolean", "description": "When true, return only sessions that called a model. For per-model breakdowns, use sql_select over v_rollup_daily."})),
                     ("sort", json!({"type": "string", "enum": ["started", "cost", "duration"]})),
                     ("limit", limit.clone()),
                 ],
@@ -302,7 +315,12 @@ fn limit(args: &Value) -> Result<Option<u64>, String> {
 }
 
 fn person_id(value: &str) -> Result<&str, String> {
-    if !value.is_empty() && value.len() <= 255 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:|-".contains(&b)) {
+    if !value.is_empty()
+        && value != "."
+        && value != ".."
+        && value.len() <= 255
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:|-".contains(&b))
+    {
         Ok(value)
     } else {
         Err("person must be a person_id from list_people".into())
@@ -313,13 +331,19 @@ fn team_id(value: &str) -> bool {
     value.len() == 36 && value.starts_with("own_") && value[4..].bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
+fn repo_part(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && value.len() <= 100
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
 fn repo(args: &Value) -> Result<Option<(String, String)>, String> {
     let Some(value) = text(args, "repo") else { return Ok(None) };
     let mut parts = value.splitn(2, '/');
     match (parts.next(), parts.next()) {
-        (Some(owner), Some(name)) if !owner.is_empty() && !name.is_empty() && !name.contains('/') && value.len() <= 200 => {
-            Ok(Some((owner.to_owned(), name.to_owned())))
-        }
+        (Some(owner), Some(name)) if repo_part(owner) && repo_part(name) => Ok(Some((owner.to_owned(), name.to_owned()))),
         _ => Err("repo must be owner/name".into()),
     }
 }
@@ -411,12 +435,17 @@ pub(crate) fn request(tool: &str, args: &Value, org_id: &str, team: Option<&str>
                 Some(sort @ ("started" | "cost" | "duration")) => Some(sort.to_owned()),
                 Some(_) => return Err("sort must be started, cost or duration".into()),
             };
+            let called_model = match args.get("called_model") {
+                None | Some(Value::Null) | Some(Value::Bool(false)) => None,
+                Some(Value::Bool(true)) => Some("1".to_owned()),
+                Some(_) => return Err("called_model must be true or false".into()),
+            };
             pairs.extend([
                 ("person_id", text(args, "person").map(person_id).transpose()?.map(str::to_owned)),
                 ("team", team),
                 ("harness", harness(args)?),
                 ("repo", repo(args)?.map(|(owner, name)| format!("{owner}/{name}"))),
-                ("called_model", text(args, "model").map(str::to_owned)),
+                ("called_model", called_model),
                 ("sort", sort),
                 ("limit", limit(args)?.map(|n| n.to_string())),
             ]);
@@ -477,10 +506,20 @@ fn refusal_message(tool: &str, status: u16, body: &Value) -> String {
 pub(crate) fn pick_org<'a>(orgs: &'a [OrgRef], named: Option<&str>) -> Result<&'a OrgRef, String> {
     let list = || orgs.iter().map(|org| format!("{} ({})", org.name, org.org_id)).collect::<Vec<_>>().join(", ");
     match named {
-        Some(named) => orgs
-            .iter()
-            .find(|org| org.org_id == named || org.name.eq_ignore_ascii_case(named))
-            .ok_or_else(|| format!("The person is not in an organization called {named:?}. Their organizations: {}.", list())),
+        Some(named) => {
+            if let Some(exact) = orgs.iter().find(|org| org.org_id == named) {
+                return Ok(exact);
+            }
+            let matches: Vec<&OrgRef> = orgs.iter().filter(|org| org.name.eq_ignore_ascii_case(named)).collect();
+            match matches.as_slice() {
+                [only] => Ok(*only),
+                [] => Err(format!("The person is not in an organization called {named:?}. Their organizations: {}.", list())),
+                many => {
+                    let choices = many.iter().map(|org| format!("{} ({})", org.name, org.org_id)).collect::<Vec<_>>().join(", ");
+                    Err(format!("Several organizations are called {named:?}; pass org as an id: {choices}."))
+                }
+            }
+        }
         None => match orgs {
             [] => Err("The person is not in an organization in Bridge Cloud.".into()),
             [only] => Ok(only),
@@ -489,25 +528,49 @@ pub(crate) fn pick_org<'a>(orgs: &'a [OrgRef], named: Option<&str>) -> Result<&'
     }
 }
 
+const MAX_TEAM_PAGES: usize = 20;
+
 /// A team argument as an id: an id passes through; a name is looked up in
-/// the team usage list the caller may read.
-fn resolve_team(cloud: &mut InsightCloud<'_>, org_id: &str, args: &Value) -> Result<Option<String>, String> {
+/// the team usage list the caller may read, following pages up to `MAX_TEAM_PAGES`.
+fn resolve_team(cloud: &mut InsightCloud<'_>, org_id: &str, args: &Value) -> Result<Option<String>, (u16, String)> {
     let Some(team) = text(args, "team") else { return Ok(None) };
     if team_id(team) {
         return Ok(Some(team.to_owned()));
     }
-    let (status, body) = cloud.answer(Method::GET, &format!("/v1/organizations/{org_id}/telemetry/team-usage?limit=200"), None)?;
-    if status != 200 {
-        return Err("Team names can only be looked up by org and team admins; pass a team id.".into());
+    let mut cursor: Option<String> = None;
+    let mut matches: Vec<(String, String)> = Vec::new();
+    for _ in 0..MAX_TEAM_PAGES {
+        let path = format!(
+            "/v1/organizations/{org_id}/telemetry/team-usage{}",
+            query(&[("limit", Some("200".into())), ("cursor", cursor.clone())])
+        );
+        let (status, body) = cloud.answer(Method::GET, &path, None).map_err(|message| (502, message))?;
+        if status == 404 {
+            return Err((403, "Team names can only be looked up by org and team admins; pass a team id.".into()));
+        }
+        if !(200..300).contains(&status) {
+            return Err((400, refusal_message("team_usage", status, &body)));
+        }
+        for row in body["teams"].as_array().into_iter().flatten() {
+            if let (Some(name), Some(id)) = (row["name"].as_str(), row["team_id"].as_str()) {
+                if name.eq_ignore_ascii_case(team) {
+                    matches.push((name.to_owned(), id.to_owned()));
+                }
+            }
+        }
+        match body["next_cursor"].as_str().filter(|value| !value.is_empty()) {
+            Some(next) => cursor = Some(next.to_owned()),
+            None => break,
+        }
     }
-    body["teams"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|row| row["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(team)))
-        .and_then(|row| row["team_id"].as_str().map(str::to_owned))
-        .map(Some)
-        .ok_or_else(|| format!("No team called {team:?} that this person may see."))
+    match matches.as_slice() {
+        [] => Err((400, format!("No team called {team:?} that this person may see."))),
+        [(_, id)] => Ok(Some(id.clone())),
+        many => {
+            let list = many.iter().map(|(name, id)| format!("{name} ({id})")).collect::<Vec<_>>().join(", ");
+            Err((400, format!("Several teams are called {team:?}; pass a team id: {list}.")))
+        }
+    }
 }
 
 fn effective_scope(cloud: &mut InsightCloud<'_>, org_id: &str) -> Value {
@@ -536,7 +599,7 @@ pub fn run(core: &Arc<BridgeCore>, tool: &str, args: &Value) -> (u16, Value) {
     };
     let outcome = with_signed_in(core, NOT_SET_UP, SIGN_IN, |cloud| -> Result<Value, (u16, String)> {
         let team = if ["org_overview", "list_people", "team_usage", "plan_pressure", "sessions"].contains(&tool) {
-            resolve_team(cloud, &org_id, args).map_err(|message| (400, message))?
+            resolve_team(cloud, &org_id, args)?
         } else {
             None
         };
@@ -601,14 +664,15 @@ mod tests {
         assert_eq!(path("person_usage", json!({"person": "user_ada", "from": "2026-12-01"})), format!("{base}/telemetry/people/user_ada?from=2026-12-01"));
         assert_eq!(path("team_usage", json!({})), format!("{base}/telemetry/team-usage"));
         assert_eq!(request("team_usage", &json!({}), ORG, Some(TEAM), "user_me").unwrap().path, format!("{base}/telemetry/team-usage/{TEAM}"));
-        assert_eq!(path("repository_usage", json!({"repo": "acme/web app"})), format!("{base}/telemetry/repository-usage/acme/web%20app"));
+        assert_eq!(path("repository_usage", json!({"repo": "acme/web-app"})), format!("{base}/telemetry/repository-usage/acme/web-app"));
         assert_eq!(path("repository_usage", json!({"sort": "billed"})), format!("{base}/telemetry/repository-usage?sort=billed"));
         assert_eq!(path("seats", json!({"status": "all"})), format!("{base}/seats?status=all&limit=200"));
         assert_eq!(path("decisions", json!({})), format!("{base}/decisions"));
         assert_eq!(
-            path("sessions", json!({"person": "user_ada", "repo": "acme/api", "model": "gpt-5", "sort": "cost"})),
-            format!("{base}/telemetry/sessions?person_id=user_ada&repo=acme%2Fapi&called_model=gpt-5&sort=cost")
+            path("sessions", json!({"person": "user_ada", "repo": "acme/api", "called_model": true, "sort": "cost"})),
+            format!("{base}/telemetry/sessions?person_id=user_ada&repo=acme%2Fapi&called_model=1&sort=cost")
         );
+        assert_eq!(path("sessions", json!({"called_model": false})), format!("{base}/telemetry/sessions"));
         assert_eq!(path("search_prompts", json!({"query": "rate limit"})), format!("{base}/telemetry/search?q=rate%20limit"));
         let sql = request("sql_select", &json!({"query": "SELECT 1"}), ORG, None, "user_me").unwrap();
         assert_eq!((sql.method, sql.path, sql.body), (Method::POST, format!("{base}/telemetry/query"), Some(json!({"query": "SELECT 1"}))));
@@ -624,11 +688,17 @@ mod tests {
             ("list_people", json!({"limit": 201})),
             ("list_people", json!({"dir": "sideways"})),
             ("person_usage", json!({"person": "../seats"})),
+            ("person_usage", json!({"person": "."})),
+            ("person_usage", json!({"person": ".."})),
             ("repository_usage", json!({"repo": "only-owner"})),
             ("repository_usage", json!({"repo": "a/b/c"})),
+            ("repository_usage", json!({"repo": "../overview"})),
+            ("repository_usage", json!({"repo": "acme/.."})),
+            ("repository_usage", json!({"repo": "acme/web app"})),
             ("seats", json!({"status": "everything"})),
             ("decisions", json!({"status": "all"})),
             ("sessions", json!({"sort": "tokens"})),
+            ("sessions", json!({"called_model": "gpt-5"})),
             ("search_prompts", json!({})),
             ("sql_select", json!({"query": "  "})),
             ("drop_table", json!({})),
@@ -657,6 +727,24 @@ mod tests {
         assert_eq!(pick_org(&both, Some(ORG)).unwrap(), &acme);
         assert!(pick_org(&both, Some("Gamma")).is_err());
         assert!(pick_org(&[], None).is_err());
+        let dup = [acme.clone(), OrgRef { org_id: "org_2".into(), name: "Acme".into(), role: "member".into() }];
+        assert!(pick_org(&dup, Some("Acme")).unwrap_err().contains("Several organizations"));
+        assert_eq!(pick_org(&dup, Some("org_2")).unwrap().org_id, "org_2");
+    }
+
+    #[test]
+    fn sidecar_allowlist_matches_bridge_org_tools() {
+        let source = include_str!("../../../sidecar/claude-agent/options.mjs");
+        let start = source.find("export const BRIDGE_ORG_READ_TOOLS = [").expect("BRIDGE_ORG_READ_TOOLS in sidecar");
+        let body = &source[start..];
+        let body = &body[body.find('[').unwrap() + 1..body.find(']').unwrap()];
+        let listed: Vec<&str> = body
+            .split(',')
+            .map(|item| item.trim().trim_matches('"'))
+            .filter(|name| !name.is_empty())
+            .map(|name| name.strip_prefix("mcp__bridge-org__").expect("a bridge-org tool"))
+            .collect();
+        assert_eq!(listed, TOOLS.to_vec());
     }
 
     #[test]

@@ -84,8 +84,8 @@ impl Limit {
     }
 }
 
-/// Every tool of the `bridge` server and its class.
-const TABLE: [(&str, Class); 20] = [
+/// Every tool of the `bridge` and `bridge-org` servers and its class.
+const TABLE: [(&str, Class); 31] = [
     ("notes_search", Class::List { key: "pages" }),
     ("memory_search", Class::List { key: "records" }),
     ("notes_read", Class::Document { key: "markdown" }),
@@ -95,6 +95,17 @@ const TABLE: [(&str, Class); 20] = [
     ("settings_read", Class::Bounded),
     (crate::html_render::RENDER_TOOL, Class::Bounded),
     (crate::html_render::PREVIEW_TOOL, Class::Bounded),
+    ("org_overview", Class::Bounded),
+    ("list_people", Class::Bounded),
+    ("person_usage", Class::Bounded),
+    ("team_usage", Class::Bounded),
+    ("repository_usage", Class::Bounded),
+    ("plan_pressure", Class::Bounded),
+    ("seats", Class::Bounded),
+    ("decisions", Class::Bounded),
+    ("sessions", Class::Bounded),
+    ("search_prompts", Class::Bounded),
+    ("sql_select", Class::Bounded),
     ("apps_draft", Class::Write),
     ("apps_open", Class::Write),
     ("notes_create", Class::Write),
@@ -268,6 +279,7 @@ fn after_cut(tool: &str, class: Class) -> &'static str {
         Class::Write => " The change itself is complete: do not send it again.",
         _ if tool == crate::settings_tools::READ_TOOL => " Pass search to narrow it.",
         _ if tool.starts_with(crate::history_tools::PREFIX) => " Use a narrower query.",
+        _ if crate::org_tools::TOOLS.contains(&tool) => " Use a narrower query or lower limit.",
         _ => "",
     }
 }

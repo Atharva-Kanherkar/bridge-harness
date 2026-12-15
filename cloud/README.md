@@ -847,10 +847,12 @@ and `JOIN` must be a view, a CTE named at the top that comes before its user
 function must be on an allowlist (aggregates, windows, string, date, math and
 JSON readers); no name may be one of the store's own tables, indexes or
 `sqlite_`/`pragma_`/`_cf_` names unless it is also a view column; no `RECURSIVE`,
-no `WITH` below the top, no bound parameters, no blob literals, at most 8000
-characters and 8 relations. The Worker checks the shape; the store checks again
-against its own `sqlite_master` and runs `WITH <views> SELECT * FROM (<query>)
-LIMIT 1001`.
+no `WITH` below the top, no `INDEXED BY` or `RETURNING`, no NUL bytes, no bound
+parameters, no blob literals, at most 8000 characters and 8 relations. The
+Worker checks the shape; the store checks again against its own `sqlite_master`,
+shadows every raw table behind an empty inner CTE after the six scoped views
+bind, caps results at 1000 rows and 2 MiB, and runs `WITH <views> SELECT * FROM
+(WITH <shadows> SELECT * FROM (<query>)) LIMIT 1001`.
 
 `200 {columns, rows, row_count, truncated, limit, scope, views}`: at most 1000
 rows as arrays, `truncated` when there were more, and the caller's access as

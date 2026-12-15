@@ -12,7 +12,7 @@
  */
 
 /** Rows a query may return, the Worker's time budget, and the statement's size. */
-export const QUERY_LIMITS = { rows: 1000, budgetMs: 2000, maxChars: 8000, maxRelations: 8 } as const;
+export const QUERY_LIMITS = { rows: 1000, budgetMs: 2000, maxChars: 8000, maxRelations: 8, maxResponseBytes: 2 * 1024 * 1024 } as const;
 
 /** Mutable for tests that need a query to run past its budget. */
 export const QUERY_BUDGET = { ms: QUERY_LIMITS.budgetMs as number };
@@ -196,8 +196,10 @@ const SYNTAX_BEFORE_PAREN = new Set([
   "window",
 ]);
 
-/** Words that end a FROM clause at the same depth. */
-const FROM_ENDS = new Set(["where", "group", "having", "window", "order", "limit", "union", "intersect", "except", "returning"]);
+/** Words that strictly end a FROM clause at the same depth (outside `.col` or `AS`). */
+const STRICT_FROM_ENDS = new Set(["where", "having", "limit", "union", "intersect", "except", "select"]);
+/** Keywords that end a FROM clause only when followed by `BY`. */
+const BY_FROM_ENDS = new Set(["group", "order"]);
 
 export type TokenKind = "word" | "quoted" | "string" | "number" | "op";
 
@@ -227,6 +229,7 @@ const OPERATORS = ["||", "<<", ">>", "<=", ">=", "==", "!=", "<>", "->>", "->", 
 
 /** SQLite's tokens, with comments and whitespace dropped. Anything it cannot place is refused. */
 export function tokenize(sql: string): Token[] {
+  if (sql.includes("\0")) refuse("a NUL byte");
   const tokens: Token[] = [];
   let i = 0;
   const quoted = (close: string, kind: "quoted" | "string") => {
@@ -253,7 +256,7 @@ export function tokenize(sql: string): Token[] {
   while (i < sql.length) {
     const code = sql.charCodeAt(i);
     const ch = sql[i];
-    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v") {
+    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f") {
       i += 1;
     } else if (ch === "-" && sql[i + 1] === "-") {
       const end = sql.indexOf("\n", i);
@@ -278,12 +281,12 @@ export function tokenize(sql: string): Token[] {
       const start = i;
       if (ch === "0" && (sql[i + 1] === "x" || sql[i + 1] === "X")) {
         i += 2;
-        while (i < sql.length && /[0-9a-fA-F_]/.test(sql.charAt(i))) i += 1;
+        while (i < sql.length && /[0-9a-fA-F]/.test(sql.charAt(i))) i += 1;
       } else {
-        while (i < sql.length && (isDigit(sql.charCodeAt(i)) || sql[i] === "_")) i += 1;
+        while (i < sql.length && isDigit(sql.charCodeAt(i))) i += 1;
         if (sql[i] === ".") {
           i += 1;
-          while (i < sql.length && (isDigit(sql.charCodeAt(i)) || sql[i] === "_")) i += 1;
+          while (i < sql.length && isDigit(sql.charCodeAt(i))) i += 1;
         }
         if (sql[i] === "e" || sql[i] === "E") {
           i += 1;
@@ -363,6 +366,7 @@ function header(body: Token[]): { ctes: Cte[]; start: number } {
     if (isWord(body[i], "not")) i += 1;
     if (isWord(body[i], "materialized")) i += 1;
     if (!isOp(body[i], "(")) refuse("query: WITH name AS (SELECT ...)");
+    if (!isWord(body[i + 1], "select") && !isWord(body[i + 1], "values")) refuse("query: WITH name AS (SELECT ...)");
     const close = closing(body, i);
     if (ctes.some((cte) => cte.name === name.text)) refuse("query: each WITH name once");
     ctes.push({ name: name.text, at: nameAt, open: i, close });
@@ -398,8 +402,10 @@ export function checkSelect(raw: unknown, storeNames: ReadonlySet<string> = new 
   for (const [index, token] of body.entries()) {
     if (isWord(token, "with") && index !== 0) refuse("query: WITH only at the start");
     if (isWord(token, "recursive")) refuse("query: a recursive WITH");
+    if (isWord(token, "indexed")) refuse("query: INDEXED BY is not allowed");
+    if (isWord(token, "returning")) refuse("query: RETURNING is not allowed");
     if (!isName(token)) continue;
-    if (token.kind === "word" && ENGINE_NAMES.has(token.text)) refuse("query: a schema name; name the views directly");
+    if (ENGINE_NAMES.has(token.text)) refuse("query: a schema name; name the views directly");
     if (enginePrefix(token.text) || (storeNames.has(token.text) && !VIEW_COLUMNS.has(token.text))) refuse(viewsOnly);
     // A call: a name followed by `(`, other than a CTE's own column list.
     if (isOp(body[index + 1], "(")) {
@@ -440,6 +446,19 @@ export function checkSelect(raw: unknown, storeNames: ReadonlySet<string> = new 
     views.add(next.text as ViewName);
     return "name";
   };
+  // Whether `body[index]` really starts a clause that ends the current FROM,
+  // rather than an alias (like `FROM v_people AS window, ...` or `FROM v_people window, ...`)
+  // or a column name in an ON expression (like `ON window = 1`).
+  const endsFrom = (index: number): boolean => {
+    const token = body[index];
+    if (!token || token.kind !== "word") return false;
+    const prev = body[index - 1];
+    if (isOp(prev, ".") || isWord(prev, "as")) return false;
+    if (STRICT_FROM_ENDS.has(token.text)) return true;
+    if (BY_FROM_ENDS.has(token.text)) return isWord(body[index + 1], "by");
+    if (token.text === "window") return isName(body[index + 1]) && isWord(body[index + 2], "as") && isOp(body[index + 3], "(");
+    return false;
+  };
   const inFrom: boolean[] = [false];
   let depth = 0;
   // Set when the `(` at the next token opens a parenthesized table list.
@@ -463,7 +482,7 @@ export function checkSelect(raw: unknown, storeNames: ReadonlySet<string> = new 
     if (opensRelation) {
       if (isWord(token, "from")) inFrom[depth] = true;
       listOpens = expectRelation(index + 1) === "list";
-    } else if (token.kind === "word" && (FROM_ENDS.has(token.text) || token.text === "select")) {
+    } else if (endsFrom(index)) {
       inFrom[depth] = false;
     }
   }
@@ -515,7 +534,10 @@ export const VIEW_SQL: Record<ViewName, string> = {
       NULLIF(name, '') AS tool, calls, failures, duration_ms, timed
     FROM rollup_tool_daily WHERE ${IN_SCOPE}`,
   v_quota: `SELECT q.day, q.person_id, NULLIF(q.harness, '') AS harness, q."window" AS quota_window, q.readings, q.peak AS peak_percent,
-      (SELECT COUNT(*) FROM quota_cap_hits h WHERE h.person_id = q.person_id AND h.harness = q.harness AND h.day = q.day) AS five_hour_caps
+      CASE WHEN q."window" = '5h'
+        THEN (SELECT COUNT(*) FROM quota_cap_hits h WHERE h.person_id = q.person_id AND h.harness = q.harness AND h.day = q.day)
+        ELSE 0
+      END AS five_hour_caps
     FROM rollup_quota_daily q WHERE (?1 IS NULL OR q.person_id IN (SELECT value FROM json_each(?1)))`,
   v_seats: `SELECT seat_id, person_id, harness, plan, plan_label, monthly_microusd, billing_source, started_on, ended_on
     FROM seats WHERE ${IN_SCOPE} AND (?4 = 1 OR person_id = ?3)`,
@@ -525,10 +547,19 @@ export const VIEW_SQL: Record<ViewName, string> = {
     FROM json_each(?2)`,
 };
 
-/** The statement the store runs: the views, then the caller's query capped at one row past the limit. */
-export function wrappedQuery(query: CheckedQuery): string {
+/**
+ * The statement the store runs: the views, optionally an inner `WITH` that
+ * shadows every raw table from `sqlite_master` with an empty relation (engine-level
+ * isolation after the views bind), then the caller's query capped at one row past the limit.
+ */
+export function wrappedQuery(query: CheckedQuery, shadowTables: readonly string[] = []): string {
   const views = VIEW_NAMES.map((name) => `${name} AS (${VIEW_SQL[name]})`).join(",\n");
-  return `WITH ${views}\nSELECT * FROM (\n${query.sql}\n) LIMIT ${QUERY_LIMITS.rows + 1}`;
+  const shadows = [...new Set(shadowTables)]
+    .filter((name) => !(VIEW_NAMES as readonly string[]).includes(name))
+    .map((name) => `"${name.replaceAll('"', '""')}" AS (SELECT NULL WHERE 0)`)
+    .join(",\n");
+  const inner = shadows ? `WITH ${shadows}\nSELECT * FROM (\n${query.sql}\n)` : query.sql;
+  return `WITH ${views}\nSELECT * FROM (\n${inner}\n) LIMIT ${QUERY_LIMITS.rows + 1}`;
 }
 
 /** The bindings for {@link wrappedQuery}. */
@@ -552,9 +583,20 @@ export interface QueryProblem {
   detail: string;
 }
 
-/** A cell as JSON can carry it. */
+/** A cell as JSON can carry it. Non-finite numbers normalize to null. */
 export function queryCell(value: unknown): QueryCell {
-  if (typeof value === "string" || typeof value === "number") return value;
-  if (typeof value === "bigint") return Number(value);
+  if (typeof value === "string") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "bigint") {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
+  }
   return null;
+}
+
+/** Approximate JSON byte weight of one cell, for bounding query memory. */
+export function queryCellBytes(cell: QueryCell): number {
+  if (typeof cell === "string") return cell.length + 3;
+  if (typeof cell === "number") return 16;
+  return 5;
 }

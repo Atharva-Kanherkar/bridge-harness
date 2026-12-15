@@ -1271,11 +1271,13 @@ async function directoryFor(db: D1Database, orgId: string, access: TelemetryAcce
     .all<{ id: string; name: string | null; email: string | null }>();
   const teams = await liveTeams(db, orgId);
   const members = await directMembers(db, orgId);
-  const shown = (teamId: string) => access.teams === null || access.teams.includes(teamId);
+  const allowedTeams = typeof access.scope === "object" ? new Set(access.scope.teams) : null;
   const teamsOf = new Map<string, { id: string; name: string }[]>();
   for (const team of treeOrder(teams)) {
-    if (!shown(team.id)) continue;
-    for (const person of members.get(team.id) ?? []) teamsOf.set(person, [...(teamsOf.get(person) ?? []), team]);
+    for (const person of members.get(team.id) ?? []) {
+      if (allowedTeams !== null && person !== access.selfId && !allowedTeams.has(team.id)) continue;
+      teamsOf.set(person, [...(teamsOf.get(person) ?? []), team]);
+    }
   }
   return results.map((row) => ({
     person_id: row.id,
@@ -1314,7 +1316,9 @@ export async function telemetryQueryHandler(ctx: Context): Promise<Response> {
   const budget = new Promise<typeof TIMED_OUT>((resolve) => {
     timer = setTimeout(() => resolve(TIMED_OUT), QUERY_BUDGET.ms);
   });
-  const answer = await Promise.race([store.query(orgId, body.query as string, scope), budget]).finally(() => clearTimeout(timer));
+  const running = store.query(orgId, body.query as string, scope);
+  running.catch(() => {});
+  const answer = await Promise.race([running, budget]).finally(() => clearTimeout(timer));
   if (answer === TIMED_OUT) {
     throw new HttpError(422, "query_timeout", `query: ran past its ${QUERY_BUDGET.ms} ms budget; narrow the days or the joins`);
   }
