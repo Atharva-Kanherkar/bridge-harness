@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildOptions, permissionOptions, sdkEffort, sdkFlagSettings } from "../options.mjs";
+import { BRIDGE_ORG_READ_TOOLS, buildOptions, chatToolSelection, permissionOptions, sdkEffort, sdkFlagSettings, withDeniedServers } from "../options.mjs";
 
 const base = {
   sessionId: "11111111-1111-4111-8111-111111111111",
@@ -202,4 +202,36 @@ test("a subagent cannot reach Bridge's top-level-only settings tools", async () 
     }
   }
   assert.equal(buildOptions({ writeMode: "Shared", mcpServers: {} }).hooks, undefined, "no bridge server, no guard");
+});
+
+test("ask mode allows bridge-org read-only tools and subagents are denied bridge-org", async () => {
+  const servers = {
+    bridge: { type: "stdio", command: "/bin/bridged", args: ["--bridge-mcp-visualize"] },
+    "bridge-org": { type: "stdio", command: "/bin/bridged", args: ["--bridge-mcp-org"] },
+  };
+  for (const mode of ["Shared", "Isolated"]) {
+    const options = permissionOptions(mode, false, servers);
+    assert.equal(options.permissionMode, "acceptEdits");
+    for (const tool of BRIDGE_ORG_READ_TOOLS) {
+      assert.ok(options.allowedTools.includes(tool), `${mode} allows ${tool}`);
+    }
+  }
+  for (const writeMode of ["Shared", "Isolated", "Full"]) {
+    const options = buildOptions({ writeMode, mcpServers: { "bridge-org": servers["bridge-org"] } });
+    const hooks = (options.hooks?.PreToolUse ?? []).flatMap(entry => entry.hooks);
+    assert.ok(hooks.length > 0, `${writeMode} guards bridge-org from subagents`);
+    const decide = async input => {
+      for (const hook of hooks) {
+        const result = await hook(input, undefined, { signal: new AbortController().signal });
+        if (result?.hookSpecificOutput?.permissionDecision) return result.hookSpecificOutput.permissionDecision;
+      }
+      return "none";
+    };
+    for (const tool of ["mcp__bridge-org__sql_select", "mcp__bridge-org__search_prompts", "mcp__bridge-org__org_overview"]) {
+      assert.equal(await decide({ tool_name: tool, agent_id: "agent-1" }), "deny", `${writeMode} denies subagent ${tool}`);
+      assert.equal(await decide({ tool_name: tool }), "none", `${writeMode} leaves top-level ${tool} alone`);
+    }
+  }
+  assert.deepEqual(chatToolSelection({ deniedMcpServers: ["bridge", "bridge-org", "slack"] }).deniedMcpServers, ["slack"]);
+  assert.deepEqual(withDeniedServers({}, ["bridge", "bridge-org", "slack"]), { deniedMcpServers: [{ serverName: "slack" }] });
 });

@@ -89,7 +89,7 @@ export function RulesScreen({ api, org }: ScreenProps) {
                 </div>
                 <Button
                   variant="outline"
-                  size="sm"
+                 
                   disabled={busy !== null}
                   className={pendingClass(busy === rule.id) || undefined}
                   aria-label={`${rule.locked ? "Unlock" : "Lock"} rule: ${body.slice(0, 60)}`}

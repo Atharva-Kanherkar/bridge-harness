@@ -313,7 +313,7 @@ export function DatabaseTable({ database, view, rows, host, actions, onCommit, o
         {!rows.length && <p className="m-0 px-3 py-6 text-ui text-muted-foreground">No rows yet</p>}
       </div>
     </div>
-    <Button variant="quiet" size="sm" className="mt-1" onClick={() => void newRow()}>
+    <Button variant="ghost" className="mt-1" onClick={() => void newRow()}>
       <Plus size={14} aria-hidden="true" />New
     </Button>
   </div>;
@@ -322,7 +322,7 @@ export function DatabaseTable({ database, view, rows, host, actions, onCommit, o
 function TitleCell({ title, onOpen }: { title: string; onOpen: () => void }) {
   return <span className="flex h-full min-w-0 items-center gap-1 pl-2 pr-1 text-ui">
     <span className={clsx("min-w-0 flex-1 truncate font-medium", title ? "text-foreground" : "text-faint")}>{title || "Untitled"}</span>
-    <Button variant="outline" size="2xs" className="shrink-0"
+    <Button variant="outline" size="compact" className="shrink-0"
       aria-label={`Open ${title || "Untitled"}`}
       onClick={event => { event.stopPropagation(); onOpen(); }}
     ><ArrowUpRight size={12} aria-hidden="true" />Open</Button>
@@ -393,7 +393,7 @@ function HeaderCell({ column, width, pinned, open, onOpen, onClose, onWidth, onR
 function AddColumn({ open, onToggle, onClose, children }: { open: boolean; onToggle: () => void; onClose: () => void; children: ReactNode }) {
   const anchor = useRef<HTMLDivElement>(null);
   return <div ref={anchor} style={{ width: ADD_WIDTH, minWidth: ADD_WIDTH }} className="relative shrink-0">
-    <Button variant="quiet" size="icon-xs" aria-label="Add a property" aria-expanded={open} onClick={onToggle}>
+    <Button variant="ghost" size="icon" aria-label="Add a property" aria-expanded={open} onClick={onToggle}>
       <Plus size={14} aria-hidden="true" />
     </Button>
     {open && <Floating anchor={anchor} label="Add a property" onClose={onClose} width="w-72">{children}</Floating>}

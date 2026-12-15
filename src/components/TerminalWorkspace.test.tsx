@@ -58,7 +58,7 @@ const drag = (kind: "pane" | "tab", type: string, value: string, init: { clientX
   return event;
 };
 const layoutOf = (...ids: string[]) => ids.reduce<TerminalLayout>((layout, id) => addTab(layout, id, id), emptyLayout());
-const mount = async () => { await act(async () => { root.render(<TerminalWorkspace workspaceId="w" branch="main" onError={onError} />); }); };
+const mount = async () => { await act(async () => { root.render(<TerminalWorkspace name="Bridge" workspaceId="w" branch="main" onError={onError} />); }); };
 const split = async () => { await click("Split right"); return api.createTerminal.mock.calls.at(-1)![0].terminalId; };
 
 beforeEach(() => {
@@ -214,7 +214,7 @@ it("N4 reports a missing CLI without adding a tab or an error row, then retries"
 it("N5 opens the first tab from the empty state", async () => {
   api.terminalWorkspace.mockResolvedValue({ terminals: [], layout: null });
   await mount(); expect(tabs()).toHaveLength(0);
-  await click("Open a terminal");
+  await click("Open terminal");
   expect(tabs()).toHaveLength(1);
   expect(terminals()).toHaveLength(1);
 });
@@ -774,7 +774,7 @@ it("F5 a focus request selects a terminal's tab, or reopens it when it was close
   api.terminalWorkspace.mockResolvedValue({ terminals: [record("a"), record("b")], layout: layoutOf("a", "b") });
   api.reopenTerminal.mockImplementation(async (_workspace, id) => record(id, { status: "exited", title: "Shell", command: "npm test" }));
   const render = async (terminalId: string, nonce: number) => {
-    await act(async () => { root.render(<TerminalWorkspace workspaceId="w" branch="main" onError={onError} focusRequest={{ terminalId, nonce }} />); });
+    await act(async () => { root.render(<TerminalWorkspace name="Bridge" workspaceId="w" branch="main" onError={onError} focusRequest={{ terminalId, nonce }} />); });
     await settle();
   };
   await render("a", 1);
@@ -789,7 +789,7 @@ it("F5 a focus request selects a terminal's tab, or reopens it when it was close
 it("F5 the footer links a terminal back to the chat that opened it", async () => {
   api.terminalWorkspace.mockResolvedValue({ terminals: [record("a", { chatId: "chat-1" })], layout: layoutOf("a") });
   const onOpenChat = vi.fn();
-  await act(async () => { root.render(<TerminalWorkspace workspaceId="w" branch="main" onError={onError} chatTitle={id => id === "chat-1" ? "Fix plain browser" : undefined} onOpenChat={onOpenChat} />); });
+  await act(async () => { root.render(<TerminalWorkspace name="Bridge" workspaceId="w" branch="main" onError={onError} chatTitle={id => id === "chat-1" ? "Fix plain browser" : undefined} onOpenChat={onOpenChat} />); });
   await click("from Fix plain browser");
   expect(onOpenChat).toHaveBeenCalledWith("chat-1");
 });

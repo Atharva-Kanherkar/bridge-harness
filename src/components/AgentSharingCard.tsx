@@ -152,10 +152,10 @@ export function AgentSharingCard({ approvalId, sessionId, readOnly = false }: {
         {error && <p role="alert" className="text-meta text-destructive">{error}</p>}
         {pending && !readOnly && (
           <div className="flex items-center justify-end gap-2">
-            <Button size="sm" variant="ghost" loading={activeDecision === "deny"} disabled={busy} onClick={() => void decide("deny")}>
+            <Button variant="ghost" loading={activeDecision === "deny"} disabled={busy} onClick={() => void decide("deny")}>
               <X size={13} aria-hidden="true" /> Decline
             </Button>
-            <Button size="sm" loading={activeDecision === "approve"} disabled={busy} onClick={() => void decide("approve")}>
+            <Button loading={activeDecision === "approve"} disabled={busy} onClick={() => void decide("approve")}>
               <Check size={13} aria-hidden="true" /> Approve and share
             </Button>
           </div>

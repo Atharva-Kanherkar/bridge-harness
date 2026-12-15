@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { KeyRound } from "lucide-react";
+import { KeyRound, Trash2 } from "lucide-react";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import type { ApiKeysSnapshot, ChatApiKey, SavedApiKey } from "../../types";
 import { DEFAULT_KEY_NAMES, DEFAULT_KEY_SITES, guessKeyKind, isValidKeyName, keyKindLabel, parseSites, toKeyName } from "../../apiKeys";
-import { Field, PrimaryButton, SettingsBlockRow, SettingsGroup, SettingsPage, SettingsRow, StatusPill, TextButton, useSavedFlash } from "./kit";
+import { MoreMenu } from "@/components/ui/more-menu";
+import { LabelledField, PrimaryButton, SettingsBlockRow, SettingsGroup, SettingsPage, SettingsRow, StatusPill, TextButton, useSavedFlash } from "./kit";
 
 // API keys: the keys an agent can use without ever reading them. The agent
 // holds a placeholder; Bridge puts the real key in the request header, only on
@@ -134,7 +135,7 @@ function SavedKeyRow({ apiKey, busy, saved, onEdit, onRepaste, onForget }: { api
       {apiKey.needsValue
         ? <TextButton onClick={onRepaste} disabled={busy} ariaLabel={`Paste ${apiKey.name} again`}>Paste again</TextButton>
         : <TextButton onClick={onEdit} disabled={busy} ariaLabel={`Edit sites for ${apiKey.name}`}>Edit sites</TextButton>}
-      <TextButton tone="destructive" onClick={onForget} disabled={busy} ariaLabel={`Forget ${apiKey.name}`}>Forget</TextButton>
+      <MoreMenu label={`More for ${apiKey.name}`} actions={[{ label: "Forget key", ariaLabel: `Forget ${apiKey.name}`, icon: Trash2, destructive: true, disabled: busy, onSelect: onForget }]} />
     </>}
   />;
 }
@@ -149,7 +150,7 @@ function ChatKeyRow({ chatKey, busy, canSave, onSave, onForget }: { chatKey: Cha
       {chatKey.savedAs
         ? <StatusPill tone="success">Saved</StatusPill>
         : canSave && <TextButton onClick={onSave} disabled={busy} ariaLabel={`Save this ${label} for every chat`}>Save for every chat</TextButton>}
-      <TextButton tone="destructive" onClick={onForget} disabled={busy} ariaLabel={`Forget this ${label}`}>Forget</TextButton>
+      <MoreMenu label={`More for this ${label}`} actions={[{ label: "Forget key", ariaLabel: `Forget this ${label}`, icon: Trash2, destructive: true, disabled: busy, onSelect: onForget }]} />
     </>}
   />;
 }
@@ -157,8 +158,8 @@ function ChatKeyRow({ chatKey, busy, canSave, onSave, onForget }: { chatKey: Cha
 function SitesEditor({ name, initial, busy, onCancel, onSave }: { name: string; initial: string[]; busy: boolean; onCancel: () => void; onSave: (hosts: string[]) => void }) {
   const [sites, setSites] = useState(initial.join(", "));
   return <SettingsBlockRow label={<span className="font-mono text-meta">{name}</span>} description="Sites this key may be sent to. Separate them with commas; *.example.com covers its subdomains.">
-    <div className="flex flex-wrap items-center gap-2">
-      <Field label={`Sites for ${name}`} value={sites} onChange={setSites} width="w-80" mono placeholder="api.example.com" />
+    <div className="flex flex-wrap items-end gap-2">
+      <LabelledField label={`Sites for ${name}`} value={sites} onChange={setSites} width="w-80 max-w-full" mono placeholder="api.example.com" />
       <PrimaryButton disabled={busy} onClick={() => onSave(parseSites(sites))}>Save</PrimaryButton>
       <TextButton onClick={onCancel} disabled={busy}>Cancel</TextButton>
     </div>
@@ -168,8 +169,8 @@ function SitesEditor({ name, initial, busy, onCancel, onSave }: { name: string; 
 function RepasteForm({ name, busy, onCancel, onSave }: { name: string; busy: boolean; onCancel: () => void; onSave: (value: string) => void }) {
   const [value, setValue] = useState("");
   return <SettingsBlockRow label={<span className="font-mono text-meta">{name}</span>} description="Its name and sites stay as they are.">
-    <div className="flex flex-wrap items-center gap-2">
-      <Field label={`New value for ${name}`} type="password" value={value} onChange={setValue} width="w-80" placeholder="Paste the key" />
+    <div className="flex flex-wrap items-end gap-2">
+      <LabelledField label={`New value for ${name}`} type="password" value={value} onChange={setValue} width="w-80 max-w-full" placeholder="Paste the key" />
       <PrimaryButton disabled={busy || value.trim() === ""} onClick={() => onSave(value)}>Save</PrimaryButton>
       <TextButton onClick={onCancel} disabled={busy}>Cancel</TextButton>
     </div>
@@ -181,9 +182,9 @@ function PromoteForm({ chatKey, busy, onCancel, onSave }: { chatKey: ChatApiKey;
   const [sites, setSites] = useState(chatKey.hosts.join(", "));
   const valid = isValidKeyName(name);
   return <SettingsBlockRow label={`Save this ${keyKindLabel(chatKey.kind)} for every chat`} description="Agents in any chat will write [secret:NAME] to use it.">
-    <div className="flex flex-wrap items-center gap-2">
-      <Field label="Name to save it as" value={name} onChange={next => setName(toKeyName(next))} width="w-48" mono />
-      <Field label="Sites to allow" value={sites} onChange={setSites} width="w-64" mono placeholder="api.example.com" />
+    <div className="flex flex-wrap items-end gap-2">
+      <LabelledField label="Name to save it as" value={name} onChange={next => setName(toKeyName(next))} width="w-48 max-w-full" mono />
+      <LabelledField label="Sites to allow" value={sites} onChange={setSites} width="w-64 max-w-full" mono placeholder="api.example.com" />
       <PrimaryButton disabled={busy || !valid} onClick={() => onSave(name, parseSites(sites))}>Save</PrimaryButton>
       <TextButton onClick={onCancel} disabled={busy}>Cancel</TextButton>
     </div>
@@ -212,15 +213,15 @@ function AddKeyForm({ busy, taken, onSave }: { busy: boolean; taken: string[]; o
     }
   };
 
-  return <SettingsBlockRow description="The value goes straight to the Keychain. Bridge never shows it again, and no agent ever sees it.">
-    <div className="grid gap-2 @md/settings:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-      <Field label="Key value" type="password" value={value} onChange={changeValue} width="w-full" placeholder="Paste the key" />
-      <Field label="Key name" value={name} onChange={next => { setTouched(current => ({ ...current, name: true })); setName(toKeyName(next)); }} width="w-full" mono placeholder="OPENAI_API_KEY" />
-      <Field label="Sites" value={sites} onChange={next => { setTouched(current => ({ ...current, sites: true })); setSites(next); }} width="w-full" mono placeholder="api.example.com" />
-      <div className="flex items-center gap-2">
-        <PrimaryButton disabled={busy || !valid} onClick={() => void save()}>{replacing ? "Replace key" : "Save key"}</PrimaryButton>
-        {replacing && <span className="text-meta text-muted-foreground">Replaces the saved {name}</span>}
-      </div>
+  return <SettingsBlockRow label="New key" description="The value goes straight to the Keychain. Bridge never shows it again, and no agent ever sees it.">
+    <div className="grid gap-x-4 gap-y-4 @md/settings:grid-cols-2">
+      <LabelledField label="Key value" type="password" value={value} onChange={changeValue} placeholder="Paste the key" />
+      <LabelledField label="Key name" hint="what agents write" value={name} onChange={next => { setTouched(current => ({ ...current, name: true })); setName(toKeyName(next)); }} mono placeholder="OPENAI_API_KEY" />
+      <LabelledField label="Sites" hint="where Bridge may send it" value={sites} onChange={next => { setTouched(current => ({ ...current, sites: true })); setSites(next); }} mono placeholder="api.example.com" />
+    </div>
+    <div className="mt-4 flex flex-wrap items-center gap-3">
+      <PrimaryButton disabled={busy || !valid} onClick={() => void save()}>{replacing ? "Replace key" : "Save key"}</PrimaryButton>
+      {replacing && <span className="text-meta text-foreground/65">Replaces the saved {name}</span>}
     </div>
   </SettingsBlockRow>;
 }

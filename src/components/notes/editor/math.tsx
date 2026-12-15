@@ -61,9 +61,9 @@ export function MathPopover({ edit, onSave, onRemove, onClose }: { edit: MathEdi
           : preview.html ? <div dangerouslySetInnerHTML={{ __html: preview.html }} /> : <p className="m-0 text-meta text-faint">The formula shows here as you type.</p>}
       </div>
       <div className="mt-2 flex items-center gap-1">
-        <span className="flex-1 text-caption text-faint">Enter to keep · Shift+Enter for a new line</span>
-        {edit.existing && <Button variant="quiet" size="xs" onClick={onRemove}>Remove</Button>}
-        <Button variant="default" size="xs" type="submit">Done</Button>
+        <span className="flex-1 text-meta text-faint">Enter to keep · Shift+Enter for a new line</span>
+        {edit.existing && <Button variant="ghost" onClick={onRemove}>Remove</Button>}
+        <Button type="submit">Done</Button>
       </div>
     </form>
   </>, document.body);

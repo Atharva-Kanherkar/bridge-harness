@@ -3,14 +3,14 @@ import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { harnessLabel } from "../utils";
 import type { UsageSummaryResult } from "../types";
-import { HarnessMark, harnessChartFill, harnessChartStroke } from "./harnessMarks";
-import { costSourceLabel, formatCount, formatPercent, formatTokens, formatUsd, type UsageMetric, type UsageReport, type UsageWindow, type UsageWindowDays } from "../usageReport";
+import { HarnessMark, harnessChartDot, harnessChartFill, harnessChartStroke } from "./harnessMarks";
+import { formatPercent, formatTokens, formatUsd, type UsageMetric, type UsageReport, type UsageWindow, type UsageWindowDays } from "../usageReport";
 import { axisFraction, evenTicks, TOKEN_KINDS, type TokenKind } from "../usageGeometry";
 import { Tip } from "@/components/ui/tooltip";
 
 // Pieces every Usage layout shares, so the honesty rules are written once:
-// the `API estimate` caption, the `~` on a partly unpriced
-// cost, reasoning stated inside output, and keyboard scrubbing for charts.
+// what an estimated cost rests on, the `~` on a partly unpriced cost,
+// reasoning stated inside output, and keyboard scrubbing for charts.
 
 export interface UsageLayoutProps {
   report: UsageReport;
@@ -21,8 +21,9 @@ export interface UsageLayoutProps {
   metric: UsageMetric;
 }
 
-export const LAYOUT_CARD = "u-surface rounded-card p-5";
-export const EYEBROW = "text-caption font-medium text-muted-foreground";
+/** A section of a layout: it starts on a hairline, it is not a card. */
+export const LAYOUT_SECTION = "border-t border-foreground/8 pt-5";
+export const EYEBROW = "text-meta font-medium text-foreground/65";
 
 /** Achromatic ramp for the four parts of processed tokens: colour stays reserved for harnesses. */
 export const KIND_SHADE: Record<TokenKind, { bg: string; opacity: number }> = {
@@ -44,15 +45,14 @@ export function periodNoun(window: UsageWindow): string {
   return window.resolution === "hour" ? "Hourly" : "Daily";
 }
 
-/** First load only: the hero and chart shapes until the first summary lands. Later loads keep the last figures on screen. */
+/** First load only: the figure and chart shapes until the first summary lands. Later loads keep the last figures on screen. */
 export function UsageLoadingState() {
-  return <SkeletonRegion label="Loading usage" className="space-y-6 py-1">
+  return <SkeletonRegion label="Loading usage" className="space-y-7 pt-8">
     <div className="space-y-3">
-      <Skeleton className="w-24" />
-      <Skeleton index={1} className="h-12 w-56 max-w-full sm:w-64" />
-      <Skeleton index={2} className="h-4 w-full max-w-md" />
+      <Skeleton className="w-28" />
+      <Skeleton index={1} className="h-9 w-44 max-w-full" />
     </div>
-    <Skeleton index={3} className="h-36 w-full rounded-panel" />
+    <Skeleton index={2} className="h-44 w-full" />
   </SkeletonRegion>;
 }
 
@@ -63,15 +63,34 @@ export function EstimateMark({ report, large }: { report: UsageReport; large?: b
   return <Tip label="Partly unpriced: some records have no known rate"><span className={cn("font-normal text-muted-foreground", large && "ml-1 align-top text-[0.42em] tracking-normal")}>~</span></Tip>;
 }
 
-/** Request count and, in cost mode, `API estimate` plus the window's weakest provenance. */
-export function HeroCaption({ report, metric, className, requests = true }: { report: UsageReport; metric: UsageMetric; className?: string; requests?: boolean }) {
-  const parts = [
-    requests ? `${formatCount(report.totals.records)} requests` : null,
-    ...(metric === "cost" ? ["API estimate", costSourceLabel(report.costSource)] : [requests ? "processed tokens" : null]),
-  ].filter(Boolean);
-  if (parts.length === 0) return null;
-  // `text-caption` stays outside cn(): tailwind-merge reads the custom size as a colour and drops it next to one.
-  return <p className={`text-caption ${cn("tabular-nums text-muted-foreground", className)}`}>{parts.join(" · ")}</p>;
+/** What the cost rests on: rates, not a bill, and how much of it has a known rate. */
+export function costNote(report: UsageReport): string {
+  const bill = "Estimated from recorded tokens at API rates. Your subscription bill may differ.";
+  switch (report.costSource) {
+    case "unpriced": return `${bill} Partly unpriced: some records have no known rate.`;
+    case "provider_reported": return "API estimate reported by the provider. Your subscription bill may differ.";
+    default: return bill;
+  }
+}
+
+/** One period's harnesses and total, floating beside the mark that is scrubbed. `at` is its 0 to 1 place on the axis. */
+export function PeriodReadout({ label, rows, total, format, at, className }: {
+  label: string;
+  rows: readonly { harness: string; value: number }[];
+  total: number;
+  format: (value: number) => string;
+  at: number;
+  className?: string;
+}) {
+  return <div role="status" aria-live="polite" className={cn("u-glass-popover pointer-events-none absolute top-1 z-10 w-52 rounded-float px-3 py-2 text-meta", at > 0.62 ? "-translate-x-[calc(100%+12px)]" : "translate-x-3", className)} style={{ left: `${at * 100}%` }}>
+    <div className="mb-1 text-muted-foreground">{label}</div>
+    {rows.map(row => <div key={row.harness} className="flex items-center gap-2 leading-5">
+      <span className={cn("size-2 rounded-full", harnessChartDot(row.harness))} aria-hidden="true" />
+      <span className="flex-1 text-muted-foreground">{harnessLabel(row.harness)}</span>
+      <span className="tabular-nums text-foreground">{format(row.value)}</span>
+    </div>)}
+    <div className="mt-1 flex items-center justify-between border-t border-foreground/10 pt-1 font-medium text-foreground"><span>Total</span><span className="tabular-nums">{format(total)}</span></div>
+  </div>;
 }
 
 export function HarnessName({ harness, size = 13, className }: { harness: string; size?: number; className?: string }) {
@@ -98,8 +117,8 @@ export function Sparkline({ values, harness, area, className }: { values: readon
 export function TokenComposition({ report, className }: { report: UsageReport; className?: string }) {
   const total = report.totals.processedTokens;
   return <section aria-label="Token composition" className={className}>
-    <h2 className={EYEBROW}>Where the tokens went</h2>
-    <div className="mt-3.5 flex h-2 gap-0.5" role="img" aria-label={TOKEN_KINDS.map(kind => `${kind.label} ${formatTokens(report.totals[kind.key])}`).join(", ")}>
+    <h2 className="text-body font-semibold text-foreground">Where the tokens went</h2>
+    <div className="mt-4 flex h-2 gap-0.5" role="img" aria-label={TOKEN_KINDS.map(kind => `${kind.label} ${formatTokens(report.totals[kind.key])}`).join(", ")}>
       {total > 0 ? TOKEN_KINDS.filter(kind => report.totals[kind.key] > 0).map(kind => <span key={kind.key} className={cn("min-w-1 rounded-sm", KIND_SHADE[kind.key].bg)} style={{ flexGrow: report.totals[kind.key] }} />) : <span className="flex-1 rounded-sm bg-muted" />}
     </div>
     <dl className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(10.5rem,1fr))] gap-x-6 gap-y-2">
@@ -107,7 +126,7 @@ export function TokenComposition({ report, className }: { report: UsageReport; c
         <span className={cn("size-2 shrink-0 translate-y-[-1px] rounded-sm", KIND_SHADE[kind.key].bg)} aria-hidden="true" />
         <dt className="text-muted-foreground">{kind.label}</dt>
         <dd className="font-medium tabular-nums text-foreground">{formatTokens(report.totals[kind.key])}</dd>
-        <dd className="text-caption tabular-nums text-muted-foreground/70">{formatPercent(total > 0 ? report.totals[kind.key] / total : 0)}</dd>
+        <dd className="text-meta tabular-nums text-muted-foreground/70">{formatPercent(total > 0 ? report.totals[kind.key] / total : 0)}</dd>
       </div>)}
     </dl>
     <p className="mt-4 text-ui text-muted-foreground">
@@ -145,7 +164,7 @@ export function useScrub(count: number) {
 
 /** Evenly spaced period labels. `slots` centres them under bars; otherwise they sit on the points of a line. */
 export function AxisLabels({ count, label, slots, className }: { count: number; label: (index: number) => string; slots?: boolean; className?: string }) {
-  return <div className={cn("relative h-4 text-caption tabular-nums text-muted-foreground/70", className)} aria-hidden="true">
+  return <div className={cn("relative h-4 text-meta tabular-nums text-muted-foreground/70", className)} aria-hidden="true">
     {evenTicks(count).map(tick => {
       if (count === 1) return <span key={tick} className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap">{label(tick)}</span>;
       const first = tick === 0;

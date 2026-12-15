@@ -191,7 +191,7 @@ export function SeatRequests({ api, orgId }: { api: Api; orgId: string }) {
         {mine ? (
           <Button
             variant="outline"
-            size="sm"
+           
             onClick={() => {
               setDone(null);
               setAsking(true);
@@ -249,7 +249,7 @@ export function SeatRequests({ api, orgId }: { api: Api; orgId: string }) {
                       </td>
                       <td className="px-3 py-2 align-top whitespace-nowrap">
                         {request.status === "pending" || request.status === "held" ? (
-                          <Button size="sm" variant="quiet" aria-label={`Withdraw: ${requestText(request)}`} onClick={() => withdraw(request)}>
+                          <Button variant="ghost" aria-label={`Withdraw: ${requestText(request)}`} onClick={() => withdraw(request)}>
                             Withdraw
                           </Button>
                         ) : null}

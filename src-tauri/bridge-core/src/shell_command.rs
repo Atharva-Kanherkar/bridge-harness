@@ -23,7 +23,7 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bridge_protocol::messages as wire;
@@ -105,7 +105,7 @@ impl ShellRuns {
     /// refused: two commands writing one card stream would be unreadable, and
     /// the person can stop the first.
     fn claim(&self, session_id: &str, item_id: &str, stop: Arc<AtomicBool>) -> Result<(), BridgeError> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if inner.running.contains_key(session_id) {
             return Err(BridgeError::Invalid(
                 "A ! command is still running in this chat. Stop it first, or wait for it to finish.".into(),
@@ -116,7 +116,7 @@ impl ShellRuns {
     }
 
     fn release(&self, session_id: &str, item_id: &str) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if inner.running.get(session_id).is_some_and(|running| running.item_id == item_id) {
             inner.running.remove(session_id);
         }
@@ -124,7 +124,7 @@ impl ShellRuns {
 
     /// Settle a run: free the slot and hold what it printed for the agent.
     fn finish(&self, session_id: &str, item_id: &str, mut run: CompletedRun) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if inner.running.get(session_id).is_some_and(|running| running.item_id == item_id) {
             inner.running.remove(session_id);
         }
@@ -135,7 +135,7 @@ impl ShellRuns {
 
     /// Ask a running command to stop. False when no run of that id is going.
     fn request_stop(&self, session_id: &str, item_id: &str) -> bool {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         match inner.running.get(session_id) {
             Some(running) if running.item_id == item_id => {
                 running.stop.store(true, Ordering::Release);
@@ -147,14 +147,14 @@ impl ShellRuns {
 
     /// Whether a run is going in this chat.
     pub fn is_running(&self, session_id: &str) -> bool {
-        self.inner.lock().unwrap().running.contains_key(session_id)
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner).running.contains_key(session_id)
     }
 
     /// The block the chat's next provider delivery carries, if it ran
     /// anything since the last one. Reading does not clear it: only
     /// [`Self::record_delivered`] does, after the provider took the text.
     pub fn pending_context(&self, session_id: &str) -> Option<PendingContext> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let runs = inner.pending.get(session_id).filter(|runs| !runs.is_empty())?;
         Some(PendingContext {
             text: format_context(runs),
@@ -165,7 +165,7 @@ impl ShellRuns {
     /// Forget the runs a delivered block covered. A run that finished while
     /// the send was in flight was not in that block and stays owed.
     pub fn record_delivered(&self, session_id: &str, context: &PendingContext) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(runs) = inner.pending.get_mut(session_id) {
             runs.retain(|run| run.ordinal > context.through);
             if runs.is_empty() {
@@ -235,7 +235,7 @@ pub fn run(
         return Err(BridgeError::Invalid("Type a command after !".into()));
     }
     crate::live_turn::ensure_session_not_archived(core, session_id)?;
-    if crate::workflow_run::is_workflow_session(&core.db.lock().unwrap(), session_id) {
+    if crate::workflow_run::is_workflow_session(&core.db.lock().unwrap_or_else(PoisonError::into_inner), session_id) {
         return Err(BridgeError::Invalid(
             "A workflow run is read-only, so it cannot run your commands. Use Continue in chat first.".into(),
         ));
@@ -337,7 +337,7 @@ fn kill_group(child: &mut Child) {
         std::thread::sleep(Duration::from_millis(20));
     }
     unsafe { libc::killpg(group, libc::SIGKILL) };
-    let _ = child.wait();
+    child.wait().ok();
 }
 
 enum Chunk {
@@ -358,7 +358,7 @@ fn pipe_reader(mut pipe: impl Read + Send + 'static, sender: mpsc::Sender<Chunk>
                 }
             }
         }
-        let _ = sender.send(Chunk::Closed);
+        sender.send(Chunk::Closed).ok();
     });
 }
 
@@ -485,7 +485,7 @@ fn merged(base: &serde_json::Value, extra: serde_json::Value) -> serde_json::Val
 
 fn record(core: &Arc<BridgeCore>, session_id: &str, event: NormalizedEvent) -> Result<(), BridgeError> {
     let stored = crate::store::session_event(
-        &core.db.lock().unwrap(),
+        &core.db.lock().unwrap_or_else(PoisonError::into_inner),
         session_id,
         &event,
         &json!({ "origin": PERSON_ORIGIN }),
@@ -594,10 +594,12 @@ fn utf8_boundary(bytes: &[u8]) -> usize {
 /// Output as a card shows it: escape sequences a program sent anyway are
 /// dropped, and a carriage-return progress bar keeps its last state.
 fn plain(text: &str) -> String {
-    static ANSI: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]").unwrap()
+    // A constant pattern, so it always compiles; if it ever did not, the
+    // output would show unstripped rather than take the run down.
+    static ANSI: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]").ok()
     });
-    let stripped = ANSI.replace_all(text, "");
+    let stripped = ANSI.as_ref().map_or(std::borrow::Cow::Borrowed(text), |ansi| ansi.replace_all(text, ""));
     stripped
         .split('\n')
         .map(|line| {
@@ -616,7 +618,7 @@ mod tests {
     fn chat(folder: Option<&Path>) -> (tempfile::TempDir, Arc<BridgeCore>) {
         let scratch = tempfile::tempdir().unwrap();
         let core = Arc::new(BridgeCore::for_tests(scratch.path()));
-        core.db.lock().unwrap().execute(
+        core.db.lock().unwrap_or_else(PoisonError::into_inner).execute(
             "INSERT INTO sessions(id,harness,label,status,metric_source,cwd) VALUES('chat','claude','Chat','idle','reported',?1)",
             params![folder.map(|path| path.to_string_lossy().into_owned())],
         ).unwrap();
@@ -628,7 +630,7 @@ mod tests {
     }
 
     fn rows(core: &BridgeCore, item_id: &str) -> Vec<(String, Option<String>, serde_json::Value)> {
-        let db = core.db.lock().unwrap();
+        let db = core.db.lock().unwrap_or_else(PoisonError::into_inner);
         let mut statement = db.prepare(
             "SELECT kind, payload FROM session_entries WHERE session_id='chat' ORDER BY sequence",
         ).unwrap();
@@ -782,11 +784,11 @@ mod tests {
     fn refuses_archived_and_workflow_chats() {
         let folder = tempfile::tempdir().unwrap();
         let (_scratch, core) = chat(Some(folder.path()));
-        core.db.lock().unwrap().execute("UPDATE sessions SET archived_at='now' WHERE id='chat'", []).unwrap();
+        core.db.lock().unwrap_or_else(PoisonError::into_inner).execute("UPDATE sessions SET archived_at='now' WHERE id='chat'", []).unwrap();
         assert!(matches!(run(&core, &params("ls")), Err(BridgeError::Invalid(message)) if message.contains("archived")));
-        core.db.lock().unwrap().execute("UPDATE sessions SET archived_at=NULL, kind='workflow' WHERE id='chat'", []).unwrap();
+        core.db.lock().unwrap_or_else(PoisonError::into_inner).execute("UPDATE sessions SET archived_at=NULL, kind='workflow' WHERE id='chat'", []).unwrap();
         assert!(matches!(run(&core, &params("ls")), Err(BridgeError::Invalid(message)) if message.contains("workflow")));
-        let entries: i64 = core.db.lock().unwrap()
+        let entries: i64 = core.db.lock().unwrap_or_else(PoisonError::into_inner)
             .query_row("SELECT COUNT(*) FROM session_entries WHERE session_id='chat'", [], |row| row.get(0)).unwrap();
         assert_eq!(entries, 0);
         assert!(!core.shell_runs.is_running("chat"));

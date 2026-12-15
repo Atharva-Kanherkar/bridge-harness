@@ -11,6 +11,7 @@ import { WorkflowRunView, runSteps } from "./workflows/WorkflowRunView";
 import { harnessRefusal } from "./workflows/WorkflowEditor";
 import { asWireKind } from "../transcript/wire";
 import type { AgentEvent } from "../types";
+import { chooseMenuItem, openSearch } from "../testing/controls";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -51,7 +52,8 @@ describe("WorkflowsScreen", () => {
   it("keeps native schedules, with their actions, in their own section", async () => {
     await act(async () => root.render(<WorkflowsScreen projects={[]} onContinueInChat={() => {}} initialTab="native" />));
     await settle();
-    expect(container.textContent).toContain("Refresh");
+    expect(container.querySelector('button[aria-label="Refresh"]')).not.toBeNull();
+    expect(button("New Claude automation")).toBeDefined();
   });
 
   it("shows the empty state when there are no workflows", async () => {
@@ -350,7 +352,7 @@ describe("WorkflowRunView", () => {
     vi.spyOn(bridgeApi, "sessionForest").mockResolvedValue({ entries: [{ id: "entry-1", sequence: 1 }, { id: "entry-2", sequence: 2 }] } as never);
     const fork = vi.spyOn(bridgeApi, "forkSession").mockResolvedValue({ sessionId: "chat-2" } as ForkSessionResult);
     const onContinue = vi.fn();
-    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={run} onBack={() => {}} onContinue={onContinue} />));
+    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={run} onContinue={onContinue} />));
     await settle();
     expect(container.textContent).toContain("Posted the notes.");
     await act(async () => button("Continue in chat")!.click());
@@ -382,7 +384,7 @@ describe("WorkflowRunView", () => {
     const replay = vi.spyOn(bridgeApi, "replaySessionEvents").mockImplementation(async (sessionId, after = 0) => after > 0 ? [] : [
       { sequence: 1, kind: asWireKind("assistant.message"), itemId: null, data: {}, status: null, role: "assistant", text: `Output from ${sessionId}`, title: null, providerMeta: {} } as unknown as AgentEvent,
     ]);
-    await act(async () => root.render(<WorkflowRunView workflow={multiStepWorkflow} run={multiStepRun} onBack={() => {}} onContinue={() => {}} />));
+    await act(async () => root.render(<WorkflowRunView workflow={multiStepWorkflow} run={multiStepRun} onContinue={() => {}} />));
     await settle();
     expect(stateSpy).not.toHaveBeenCalled();
     expect(replay).toHaveBeenCalledWith("step-session-1", 0, 1000);
@@ -398,7 +400,7 @@ describe("WorkflowRunView", () => {
     vi.spyOn(bridgeApi, "replaySessionEvents").mockImplementation(async (_session, after = 0) => after > 0 ? [] : [
       { sequence: 1, kind: asWireKind("assistant.message"), itemId: null, data: {}, status: null, role: "assistant", text: said, title: null, providerMeta: {} } as unknown as AgentEvent,
     ]);
-    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={run} onBack={() => {}} onContinue={() => {}} />));
+    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={run} onContinue={() => {}} />));
     await settle();
     expect(container.querySelector("strong")?.textContent).toBe("Riskiest file:");
     expect(container.querySelector("code")?.textContent).toBe("src/upload.rs");
@@ -418,7 +420,7 @@ describe("WorkflowRunView", () => {
     const replay = vi.spyOn(bridgeApi, "replaySessionEvents").mockImplementation(async (_session, after = 0, limit = 500) =>
       history.filter(event => event.sequence > after).slice(0, limit));
     const resolve = vi.spyOn(bridgeApi, "resolveApproval").mockResolvedValue({} as never);
-    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={{ ...run, status: "waiting_approval", summary: null }} onBack={() => {}} onContinue={() => {}} />));
+    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={{ ...run, status: "waiting_approval", summary: null }} onContinue={() => {}} />));
     await settle();
     expect(replay.mock.calls.length).toBeGreaterThan(1);
     expect(container.textContent).toContain("Slack · slack_send_message");
@@ -493,7 +495,7 @@ describe("Workflows library", () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(element, value);
     element.dispatchEvent(new Event("input", { bubbles: true }));
   };
-  const menuItem = (label: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(item => item.textContent?.includes(label))!;
+  const filterButton = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Filter workflows"]')!;
 
   it("puts settings and New workflow in the toolbar, above the scroll area", async () => {
     await mountLibrary();
@@ -547,10 +549,10 @@ describe("Workflows library", () => {
     await act(async () => typeInto(search, "release"));
     expect(names()).toEqual(["Release notes"]);
     await act(async () => typeInto(search, ""));
-    await act(async () => button("Filter")!.click());
-    await act(async () => menuItem("Failed").click());
+    await chooseMenuItem(container, "Filter workflows", "Failed");
     expect(names()).toEqual(["Release notes"]);
-    expect(button("Failed")!.getAttribute("aria-haspopup")).toBe("menu");
+    expect(filterButton().textContent).toBe("Failed");
+    expect(filterButton().getAttribute("aria-haspopup")).toBe("menu");
     // Counts are the library's, not the filter's.
     expect(tab("All").textContent).toBe("All3");
     expect(tab("Inbox").getAttribute("aria-label")).toBe("Inbox, 2 need you");
@@ -561,7 +563,7 @@ describe("Workflows library", () => {
     expect(container.querySelector('[role="status"]')!.textContent).toContain("No workflows match “inbox” in Failed.");
     await act(async () => button("Clear filters")!.click());
     expect(names()).toEqual(["Inbox triage", "Release notes", "Archive stale drafts"]);
-    expect(button("Filter")).toBeTruthy();
+    expect(filterButton().getAttribute("aria-label")).toBe("Filter workflows: All");
     expect(container.querySelector('input[aria-label="Search workflows"]')).toBeNull();
   });
 
@@ -576,14 +578,16 @@ describe("Workflows library", () => {
     expect(document.activeElement).toBe(container.querySelector('button[aria-label="Search workflows"]'));
   });
 
-  it("keeps the tab focused when returning to All with search open", async () => {
+  it("keeps the tab focused, and the query showing, when returning to All", async () => {
     await mountLibrary();
-    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Search workflows"]')!.click());
+    const search = await openSearch(container, "Search workflows");
+    await act(async () => typeInto(search, "release"));
     await act(async () => { tab("All").focus(); tab("All").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
     expect(document.activeElement).toBe(tab("Inbox"));
     await act(async () => tab("Inbox").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })));
     expect(document.activeElement).toBe(tab("All"));
-    expect(container.querySelector('input[aria-label="Search workflows"]')).not.toBeNull();
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="Search workflows"]')?.value).toBe("release");
+    expect(names()).toEqual(["Release notes"]);
   });
 
   it("folds the trigger under the name below 760 px and stacks fields below 540 px", async () => {

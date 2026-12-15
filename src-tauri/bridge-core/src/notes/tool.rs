@@ -26,6 +26,8 @@ use super::tool_db;
 use crate::runtime::BridgeCore;
 
 pub const URL_PREFIX: &str = "/notes-tool/";
+/// The route `bridge-org` lists its tools at.
+const ORG_TOOLS_LISTING: &str = "org/tools";
 pub const AUTH_HEADER: &str = "x-bridge-notes-auth";
 pub const ENV_URL: &str = "BRIDGE_NOTES_URL";
 pub const ENV_TOKEN: &str = "BRIDGE_NOTES_TOKEN";
@@ -557,6 +559,11 @@ pub fn install(core: &Arc<BridgeCore>) {
     let _ = installed().set(Arc::downgrade(core));
 }
 
+/// This host's core, once installed and still alive.
+pub(crate) fn installed_core() -> Option<Arc<BridgeCore>> {
+    installed().get().and_then(Weak::upgrade)
+}
+
 /// A session's access and the actor its writes carry.
 fn session_access(core: &BridgeCore, session_id: &str) -> Option<(Access, String)> {
     let db = core.db.lock().unwrap();
@@ -629,6 +636,13 @@ fn row_listing(core: &BridgeCore, session_id: &str, access: Access) -> Result<Va
 /// exists). Anything else is an unknown chat.
 fn serve_reservation(core: &BridgeCore, session_id: &str, tool: &str) -> (u16, String) {
     let reply = |status: u16, value: Value| (status, value.to_string());
+    // A prewarmed chat's `bridge-org` server asks for its tools while it boots, too.
+    if tool == ORG_TOOLS_LISTING && core.chat_prewarm.reserved_harness(session_id).is_some() {
+        return match core.try_db() {
+            Ok(db) => reply(200, crate::org_tools::listing(&db)),
+            Err(error) => reply(500, json!({"error": error.to_string()})),
+        };
+    }
     let harness = if tool == "tools" { core.chat_prewarm.reserved_harness(session_id) } else { None };
     let Some(harness) = harness else {
         return reply(404, json!({"error": "unknown chat"}));
@@ -654,6 +668,10 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
             Ok(listing) => reply(200, listing),
             Err(error) => reply(500, json!({"error": error.to_string()})),
         };
+    }
+    if let Some(org_tool) = tool.strip_prefix(crate::org_tools::ROUTE_PREFIX) {
+        let (status, value) = org_call(core, access, org_tool, body);
+        return reply(status, value);
     }
     // An app that is off refuses its tools at once, even in a chat that
     // listed them before the switch: the list is read when a chat launches.
@@ -743,6 +761,27 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
         Ok(result) => reply(200, result),
         Err(error) => reply(error.status, error_body(&error)),
     }
+}
+
+/// A `bridge-org` request (#1438): its listing or one of its tools, for the
+/// person's own top-level chats only.
+fn org_call(core: &Arc<BridgeCore>, access: Access, org_tool: &str, body: &[u8]) -> (u16, Value) {
+    if access != Access::Write {
+        return (403, json!({"error": "only a top-level chat reads the organization's data"}));
+    }
+    if org_tool == "tools" {
+        return match core.try_db() {
+            Ok(db) => (200, crate::org_tools::listing(&db)),
+            Err(error) => (500, json!({"error": error.to_string()})),
+        };
+    }
+    let args: Value = if body.is_empty() { json!({}) } else {
+        match serde_json::from_slice(body) {
+            Ok(args) => args,
+            Err(_) => return (400, json!({"error": "the request body must be a JSON object"})),
+        }
+    };
+    crate::org_tools::run(core, org_tool, &args)
 }
 
 /// A `chats_*` call: only a top-level chat reads the person's other chats,
@@ -848,6 +887,52 @@ mod tests {
         assert_eq!(status, 401);
         let (status, _) = serve_http("/notes_search", "", b"{}");
         assert_eq!(status, 401);
+    }
+
+    #[test]
+    fn org_tools_list_for_a_person_in_an_organization_and_refuse_workers() {
+        let scratch = tempfile::tempdir().unwrap();
+        let core = Arc::new(crate::BridgeCore::for_tests(scratch.path()));
+        let listed = |session: &str| {
+            let (status, body) = serve_for(&core, session, "org/tools", b"");
+            (status, serde_json::from_str::<Value>(&body).unwrap())
+        };
+        {
+            let db = core.db.lock().unwrap();
+            db.execute_batch(
+                "INSERT INTO sessions(id,harness,label,status,kind,title) VALUES('chat','claude','Chat','ready','direct','Asking');
+                 INSERT INTO sessions(id,harness,label,status,kind,title,parent_session_id) VALUES('worker','codex','Worker','ready','direct','Task','chat');",
+            )
+            .unwrap();
+        }
+        let (status, signed_out) = listed("chat");
+        assert_eq!(status, 200);
+        assert_eq!(signed_out, json!({"tools": [], "orgs": []}), "no person, no organization, no tools");
+        {
+            let db = core.db.lock().unwrap();
+            let user = bridge_protocol::messages::AccountUser { id: "user_ada".into(), email: "ada@example.com".into(), name: "Ada".into(), avatar_url: None, organization_id: None };
+            crate::bridge_account::store_user(&db, &user).unwrap();
+            db.execute_batch(
+                "INSERT INTO sync_owners(person_id, owner_id, kind, name, org_id, parent_owner_id, role, workos_organization_id, updated_at)
+                 VALUES('user_ada','own_personal','person','Ada',NULL,NULL,'owner',NULL,'2026-12-15T00:00:00Z'),
+                       ('user_ada','own_acme','org','Acme','org_0123456789abcdef0123456789abcdef',NULL,'org_admin',NULL,'2026-12-15T00:00:00Z'),
+                       ('user_ada','own_team','team','Platform','org_0123456789abcdef0123456789abcdef','own_acme','member',NULL,'2026-12-15T00:00:00Z');",
+            )
+            .unwrap();
+        }
+        let (status, listing) = listed("chat");
+        assert_eq!(status, 200);
+        assert_eq!(listing["tools"], json!(crate::org_tools::TOOLS));
+        assert_eq!(listing["orgs"], json!([{"orgId": "org_0123456789abcdef0123456789abcdef", "name": "Acme", "role": "org_admin"}]));
+        let (status, _) = serve_for(&core, "worker", "org/tools", b"");
+        assert_eq!(status, 403, "a worker never reads the organization's data");
+        let (status, _) = serve_for(&core, "worker", "org/sql_select", br#"{"query":"SELECT 1"}"#);
+        assert_eq!(status, 403);
+        let (status, body) = serve_for(&core, "chat", "org/drop_everything", b"{}");
+        assert_eq!(status, 404, "{body}");
+        let (status, body) = serve_for(&core, "chat", "org/sql_select", br#"{"query":"SELECT 1","org":"Globex"}"#);
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains("Acme"), "names the organizations the person is in: {body}");
     }
 
     #[test]

@@ -44,8 +44,8 @@ export function ViewToolbar({ database, view, query, dirty, onChange, onSave, on
       <GroupEditor database={database} groupBy={query.groupBy} required={view.type === "board"} onChange={groupBy => onChange({ groupBy })} />
     </Control>}
     {dirty && <span className="ml-auto flex items-center gap-1">
-      <Button variant="quiet" size="xs" onClick={() => { onReset(); setGeneration(current => current + 1); }}>Reset</Button>
-      <Button size="xs" onClick={() => { onSave(); setGeneration(current => current + 1); }}>Save for everyone</Button>
+      <Button variant="ghost" onClick={() => { onReset(); setGeneration(current => current + 1); }}>Reset</Button>
+      <Button onClick={() => { onSave(); setGeneration(current => current + 1); }}>Save for everyone</Button>
     </span>}
   </div>;
 }
@@ -54,8 +54,8 @@ function Control({ label, count, icon, width, children }: { label: string; count
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
   return <div ref={anchor} className="relative">
-    <Button variant="quiet" size="xs" aria-expanded={open} aria-label={count ? `${label}, ${count}` : label} onClick={() => setOpen(current => !current)}>
-      {icon}<span className={clsx(count > 0 && "text-foreground")}>{label}</span>{count > 0 && <span className="rounded bg-muted px-1 text-caption tabular-nums text-foreground">{count}</span>}
+    <Button variant="ghost" aria-expanded={open} aria-label={count ? `${label}, ${count}` : label} onClick={() => setOpen(current => !current)}>
+      {icon}<span className={clsx(count > 0 && "text-foreground")}>{label}</span>{count > 0 && <span className="rounded bg-muted px-1 text-meta tabular-nums text-foreground">{count}</span>}
     </Button>
     {open && <Floating anchor={anchor} label={`${label} options`} onClose={() => setOpen(false)} width={width}>{children}</Floating>}
   </div>;
@@ -81,7 +81,7 @@ function SortEditor({ database, sorts, onChange }: { database: NoteDatabase; sor
         <IconButton label={`Remove sort ${index + 1}`} onClick={() => onChange(sorts.filter((_, at) => at !== index))}><X size={12} aria-hidden="true" /></IconButton>
       </li>)}
     </ol>
-    {sorts.length < MAX_SORTS && unused && <Button variant="ghost" size="xs" className="w-fit" onClick={() => onChange([...sorts, { property: unused.id, direction: "asc" }])}><Plus aria-hidden="true" />Add a sort</Button>}
+    {sorts.length < MAX_SORTS && unused && <Button variant="ghost" className="w-fit" onClick={() => onChange([...sorts, { property: unused.id, direction: "asc" }])}><Plus aria-hidden="true" />Add a sort</Button>}
   </div>;
 }
 
@@ -95,5 +95,5 @@ function GroupEditor({ database, groupBy, required, onChange }: { database: Note
 }
 
 function IconButton({ label, disabled, onClick, children }: { label: string; disabled?: boolean; onClick: () => void; children: ReactNode }) {
-  return <Button variant="quiet" size="icon-xs" aria-label={label} tooltip={label} disabled={disabled} onClick={onClick}>{children}</Button>;
+  return <Button variant="ghost" size="icon" aria-label={label} tooltip={label} disabled={disabled} onClick={onClick}>{children}</Button>;
 }

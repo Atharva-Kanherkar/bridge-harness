@@ -37,7 +37,7 @@ describe("the Work view is lazy", () => {
     // only one of them renders the board.
     const branch = APP.slice(APP.indexOf('view === "work" ? <'));
     expect(branch.slice(0, 160)).toContain("<Suspense");
-    expect(branch.slice(0, 160)).toContain("PanelLoading");
+    expect(branch.slice(0, 160)).toContain("WorkScreenLoading");
     expect(branch.slice(0, 160)).toContain("<WorkView");
   });
 
@@ -86,8 +86,10 @@ describe("opening Work starts nothing", () => {
 });
 
 describe("the shell knows about Work", () => {
-  it("names the view in the title strip", () => {
-    expect(APP).toContain('view === "work" ? "Work"');
+  it("names the screen in its own toolbar, loading or not", () => {
+    const board = readFileSync(join(__dirname, "components/WorkView.tsx"), "utf8");
+    const loading = readFileSync(join(__dirname, "components/AppScreen.tsx"), "utf8");
+    for (const source of [board, loading]) expect(source).toMatch(/<AppToolbar icon=\{CalendarRange\} name="Work"/);
   });
 
   it("keeps the Needs-you count off the rail; Work board is wired but hidden from the nav (#458)", () => {

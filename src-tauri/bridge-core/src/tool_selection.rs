@@ -98,7 +98,8 @@ fn unreadable() -> BridgeError {
 }
 
 fn is_bridge(id: &str) -> bool {
-    id.trim().eq_ignore_ascii_case(BRIDGE)
+    let trimmed = id.trim();
+    trimmed.eq_ignore_ascii_case(BRIDGE) || trimmed.eq_ignore_ascii_case(crate::org_tools::SERVER_NAME)
 }
 
 /// The skill name rules of the Claude Agent SDK (`WXe` in sdk.mjs 0.3.322).

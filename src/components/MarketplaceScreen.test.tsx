@@ -6,6 +6,7 @@ import { bridgeApi } from "../api";
 import type { ManagedAgentStatus } from "../protocol/generated/protocol";
 import type { MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceVariant } from "../types";
 import { MarketplaceScreen } from "./MarketplaceScreen";
+import { chooseMenuItem, menuItems, openMenuItem, openSearch } from "../testing/controls";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -52,18 +53,17 @@ async function render() {
     text: () => host.textContent ?? "",
     articles: () => [...host.querySelectorAll("article")],
     button: (label: string) => [...host.querySelectorAll("button")].find(item => item.textContent?.trim() === label) ?? null,
-    viewButton: (label: string) => [...host.querySelectorAll('[aria-label="App views"] button')].find(item => item.textContent?.trim() === label) ?? null,
+    show: (label: string) => chooseMenuItem(host, "App views", label),
     click: async (item: Element | null) => {
       expect(item, "control must exist to be clicked").not.toBeNull();
       await act(async () => { (item as HTMLButtonElement).click(); await Promise.resolve(); });
     },
     type: async (value: string) => {
-      const input = host.querySelector<HTMLInputElement>('input[aria-label="Search apps"]');
-      expect(input, "search input must exist").not.toBeNull();
+      const input = await openSearch(host, "Search apps");
       const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
       await act(async () => {
         setter.call(input, value);
-        input!.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("input", { bubbles: true }));
         await Promise.resolve();
       });
     },
@@ -236,12 +236,12 @@ describe("Apps catalog", () => {
       variant("misc", { provider: "codex", name: "Misc Tool" }),
     ]));
 
-    await view.click(view.viewButton("All"));
-    expect(view.host.querySelector('[data-category="DEVELOPER_TOOLS"]')?.textContent).toContain("Developer tools");
-    expect(view.host.querySelector('[data-category="PRODUCTIVITY"]')?.textContent).toContain("Productivity");
-    expect(view.host.querySelector('[data-category="other"]')?.textContent).toContain("Other");
+    await view.show("All");
+    await openMenuItem(view.host, "Category", "All categories");
+    const labels = menuItems().map(item => item.textContent);
+    for (const category of ["Developer tools", "Productivity", "Other"]) expect(labels.some(label => label?.startsWith(category)), category).toBe(true);
 
-    await view.click(view.host.querySelector('[data-category="DEVELOPER_TOOLS"]'));
+    await chooseMenuItem(view.host, "Category", "Developer tools");
     expect(view.articles()).toHaveLength(1);
     expect(view.text()).toContain("GitHub");
     expect(view.text()).not.toContain("Gmail");

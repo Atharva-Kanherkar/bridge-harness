@@ -1,16 +1,21 @@
 import { useState, type FormEvent } from "react";
-import { Plus, Route } from "lucide-react";
+import { Archive, CircleAlert, CircleCheck, Plus } from "lucide-react";
 import type { TrailSummary } from "@/protocol/generated/protocol";
+import { APP_GLYPHS } from "@/apps/registry";
 import { groupTrails, stageLabel } from "@/trails";
 import { friendlyError } from "@/errors";
+import { AppScreen } from "@/components/AppScreen";
 import { HarnessMark } from "@/components/harnessMarks";
+import { Alert, AlertTitle } from "@/components/ui/alert";
+import { SectionHeading } from "@/components/ui/app-page";
 import { Button } from "@/components/ui/button";
-import { SCREEN_CONTENT, ScreenHeading } from "@/components/ui/screen";
-import { StageBar, StateWord, TrailScroll, riseDelay } from "./TrailParts";
-import { TrailListSkeleton } from "./TrailSkeletons";
-import { RowButton } from "@/components/ui/row";
 import { Input } from "@/components/ui/input";
+import { ListRow } from "@/components/ui/list-row";
+import { PaneState } from "@/components/ui/pane";
+import { ScreenHeading } from "@/components/ui/screen";
 import { SelectField } from "@/components/ui/select";
+import { STAGE_ICON, StageBar, riseDelay } from "./TrailParts";
+import { TrailListSkeleton } from "./TrailSkeletons";
 
 export type TrailWorkspace = { id: string; title: string };
 
@@ -45,7 +50,7 @@ function NewTrailForm({ workspaces, defaultWorkspaceId, onCreate, onCancel }: {
     finally { setBusy(false); }
   }
   return (
-    <form onSubmit={submit} className="mb-5 rounded-panel bg-card p-4" aria-label="New trail">
+    <form onSubmit={submit} className="mb-8 border-b border-foreground/8 pb-6" aria-label="New trail">
       <div className="flex flex-wrap items-center gap-2">
         <Input
           className="min-w-0 flex-1"
@@ -64,35 +69,33 @@ function NewTrailForm({ workspaces, defaultWorkspaceId, onCreate, onCancel }: {
           options={[{ value: "", label: "No project" }, ...workspaces.map(workspace => ({ value: workspace.id, label: workspace.title }))]}
           className="max-w-48"
         />
-        <Button type="submit" size="sm" disabled={!title.trim() || busy}>Create</Button>
-        <Button type="button" size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
+        <Button type="submit" disabled={!title.trim() || busy}>Create</Button>
+        <Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
       </div>
-      {error && <p role="alert" className="mt-2 text-caption text-destructive">{error}</p>}
+      {error && <p role="alert" className="mt-2 text-meta text-destructive">{error}</p>}
     </form>
   );
 }
 
 function TrailRow({ trail, workspaceTitle, order, onOpen }: { trail: TrailSummary; workspaceTitle?: string; order: number; onOpen: () => void }) {
   const last = trail.needsYouReason ?? (trail.lastEvent ? `${trail.lastEvent.title} · ${relative(trail.lastEvent.at)}` : "Nothing on it yet");
+  const shipped = trail.state === "shipped";
   return (
-    <li className="trail-rise" style={riseDelay(order)}>
-      <RowButton size="bare" tone="default" shape="card"
-        onClick={onOpen}><span className="flex w-full items-center gap-4 px-4 py-3">
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-ui font-medium text-foreground">{trail.title}</span>
-          <span className="mt-0.5 block truncate text-caption text-muted-foreground">
-            {workspaceTitle ? `${workspaceTitle} · ` : ""}{last}
+    <li className="trail-rise border-b border-foreground/8 last:border-0" style={riseDelay(order)}>
+      <ListRow className="min-h-[84px]"
+        icon={shipped ? CircleCheck : STAGE_ICON[trail.stage - 1] ?? APP_GLYPHS.trails}
+        title={trail.title}
+        description={`${workspaceTitle ? `${workspaceTitle} · ` : ""}${last}`}
+        onOpen={onOpen}
+        end={<>
+          <span className="mr-3 hidden items-center gap-1.5 @min-[540px]/main:flex">
+            {trail.harnesses.map(item => <HarnessMark key={item.harness} harness={item.harness} size={14} />)}
           </span>
-        </span>
-        <span className="hidden items-center gap-1 sm:flex" aria-hidden="true">
-          {trail.harnesses.map(item => <HarnessMark key={item.harness} harness={item.harness} size={13} />)}
-        </span>
-        <span className="hidden w-36 flex-col gap-1 md:flex">
-          <StageBar stage={trail.stage} state={trail.state} />
-          <span className="text-caption text-faint">{stageLabel(trail.stage)}</span>
-        </span>
-        <StateWord state={trail.state} className="w-24 text-right" />
-      </span></RowButton>
+          {!shipped && <span className="hidden w-32 @min-[760px]/main:block">
+            {stageLabel(trail.stage)}
+            <StageBar stage={trail.stage} state={trail.state} className="mt-2" />
+          </span>}
+        </>} />
     </li>
   );
 }
@@ -120,59 +123,45 @@ export function TrailsList({ trails, loading, error, workspaces, defaultWorkspac
     sectionOrder.push(order);
     order += section.trails.length;
   }
+  const archivedToggle = trails && (archived.length > 0 || showArchived) && <Button variant="ghost" onClick={onToggleArchived} aria-pressed={showArchived}>
+    <Archive aria-hidden="true" />{showArchived ? "Hide archived" : "Archived"}
+  </Button>;
   return (
-    <TrailScroll
-      title="Trails"
-      action={<Button size="sm" variant="ghost" onClick={() => setCreating(true)}><Plus aria-hidden="true" />New trail</Button>}
-    >
-      <div className={SCREEN_CONTENT}>
-        <ScreenHeading
-          title="Trails"
-          action={<Button size="sm" onClick={() => setCreating(true)}><Plus aria-hidden="true" />New trail</Button>}
+    <AppScreen app="trails" actions={<Button onClick={() => setCreating(true)}><Plus aria-hidden="true" />New trail</Button>}>
+      {creating && (
+        <NewTrailForm
+          workspaces={workspaces}
+          defaultWorkspaceId={defaultWorkspaceId}
+          onCancel={() => setCreating(false)}
+          onCreate={async (title, workspaceId) => { await onCreate(title, workspaceId); setCreating(false); }}
         />
-        {creating && (
-          <NewTrailForm
-            workspaces={workspaces}
-            defaultWorkspaceId={defaultWorkspaceId}
-            onCancel={() => setCreating(false)}
-            onCreate={async (title, workspaceId) => { await onCreate(title, workspaceId); setCreating(false); }}
-          />
-        )}
-        {error && <p role="alert" className="mb-4 rounded-lg bg-destructive/8 px-3 py-2 text-ui text-destructive">{error}</p>}
-        {!trails && loading && <TrailListSkeleton />}
-        {trails && sections.length === 0 && !creating && (
-          <div className="flex flex-col items-center gap-3 rounded-panel bg-card px-6 py-12 text-center">
-            <Route className="size-5 text-muted-foreground" aria-hidden="true" />
-            <p className="max-w-md text-ui text-muted-foreground">
-              No trails yet. Start one for a piece of work, or add a chat to a trail from its menu. Its pull requests, drafts and notes follow it.
-            </p>
-            <Button size="sm" onClick={() => setCreating(true)}><Plus aria-hidden="true" />New trail</Button>
-          </div>
-        )}
-        {sections.map((section, sectionIndex) => (
-          <section key={section.state} className="mb-5" aria-label={section.label}>
-            <h2 className="mb-1 px-4 text-caption font-medium text-faint">
-              {section.label} · {section.trails.length}
-            </h2>
-            <ul>
-              {section.trails.map((trail, index) => <TrailRow key={trail.id} trail={trail} order={sectionOrder[sectionIndex] + index} workspaceTitle={titleOf(trail.workspaceId)} onOpen={() => onOpen(trail.id)} />)}
-            </ul>
-          </section>
-        ))}
-        {trails && (
-          <div className="mt-6 px-4 text-caption">
-            <Button variant="text" size="inline" onClick={onToggleArchived} aria-pressed={showArchived}>
-              {showArchived ? "Hide archived" : "Show archived"}
-            </Button>
-            {showArchived && (
-              <ul className="mt-2">
-                {archived.length === 0 && <li className="px-4 py-2 text-caption text-faint">No archived trails.</li>}
-                {archived.map((trail, index) => <TrailRow key={trail.id} trail={trail} order={index} workspaceTitle={titleOf(trail.workspaceId)} onOpen={() => onOpen(trail.id)} />)}
-              </ul>
-            )}
-          </div>
-        )}
-      </div>
-    </TrailScroll>
+      )}
+      {error && <Alert role="alert" variant="error" className="mb-5"><CircleAlert aria-hidden="true" /><AlertTitle>{error}</AlertTitle></Alert>}
+      {!trails && loading && <TrailListSkeleton />}
+      {trails && sections.length === 0 && !creating && (
+        <PaneState icon={APP_GLYPHS.trails} title="No trails yet" action={<><Button variant="outline" onClick={() => setCreating(true)}><Plus aria-hidden="true" />Start a trail</Button>{archivedToggle}</>}>
+          Start one for a piece of work, or add a chat to a trail from its menu. Its pull requests, drafts and notes follow it.
+        </PaneState>
+      )}
+      {sections.map((section, sectionIndex) => (
+        <section key={section.state} className="mb-12" aria-label={section.label}>
+          {sectionIndex === 0
+            ? <ScreenHeading title={section.label} className="mb-2" action={archivedToggle} />
+            : <SectionHeading title={section.label} count={section.trails.length} />}
+          <ul>
+            {section.trails.map((trail, index) => <TrailRow key={trail.id} trail={trail} order={sectionOrder[sectionIndex] + index} workspaceTitle={titleOf(trail.workspaceId)} onOpen={() => onOpen(trail.id)} />)}
+          </ul>
+        </section>
+      ))}
+      {trails && showArchived && (
+        <section aria-label="Archived">
+          <SectionHeading title="Archived" count={archived.length} />
+          {archived.length === 0 && <p className="py-3 text-ui text-foreground/65">No archived trails.</p>}
+          <ul>
+            {archived.map((trail, index) => <TrailRow key={trail.id} trail={trail} order={index} workspaceTitle={titleOf(trail.workspaceId)} onOpen={() => onOpen(trail.id)} />)}
+          </ul>
+        </section>
+      )}
+    </AppScreen>
   );
 }

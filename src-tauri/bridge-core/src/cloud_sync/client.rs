@@ -283,6 +283,30 @@ impl Client {
         }
     }
 
+    /// A JSON call that keeps the body of a refusal too: its status and
+    /// whatever JSON came back. A 401 still ends the call so a session
+    /// refreshes its token, as [`Self::json_call`] does.
+    pub fn json_answer(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        token: &str,
+        device_id: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<(u16, serde_json::Value), CallError> {
+        let mut request = self.http.request(method, format!("{}{path}", self.base)).bearer_auth(token).header("x-bridge-device", device_id);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request.send().map_err(no_answer)?;
+        let status = response.status().as_u16();
+        match status {
+            200..=299 => response.json().map(|value| (status, value)).map_err(|_| CallError::Malformed),
+            401 => Err(unauthorized(response)),
+            _ => Ok((status, response.json().unwrap_or(serde_json::Value::Null))),
+        }
+    }
+
     fn parse<T: serde::de::DeserializeOwned>(response: reqwest::blocking::Response) -> Result<T, CallError> {
         response.json().map_err(|_| CallError::Malformed)
     }

@@ -1384,12 +1384,7 @@ fn sidecar_mcp_servers(
         return discovered.clone();
     }
     bridge_server
-        .map(|launch| {
-            std::collections::BTreeMap::from([(
-                crate::mcp_apps::tool::SERVER_NAME.to_owned(),
-                launch.claude_entry(),
-            )])
-        })
+        .map(|launch| launch.claude_entries().into_iter().collect())
         .unwrap_or_default()
 }
 
@@ -1767,6 +1762,7 @@ mod tests {
             command: std::path::PathBuf::from("/Applications/Bridge.app/Contents/MacOS/bridged"),
             args: vec![crate::mcp_apps::HELPER_FLAG.to_owned()],
             env: Vec::new(),
+            org: false,
         }
     }
 
@@ -2316,6 +2312,7 @@ mod tests {
                 (crate::notes::tool::ENV_URL.to_owned(), "http://127.0.0.1:4318/notes-tool/chat-1".to_owned()),
                 (crate::notes::tool::ENV_TOKEN.to_owned(), "token-1".to_owned()),
             ],
+            org: false,
         }
     }
 

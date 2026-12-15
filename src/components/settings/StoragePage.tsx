@@ -43,7 +43,6 @@ const POLL_MS = 1500;
 const SERIES = ["bg-ctx-1", "bg-ctx-2", "bg-ctx-3", "bg-ctx-4", "bg-ctx-5", "bg-ctx-6"];
 const OTHER = "bg-foreground/15";
 
-const TILE = "rounded-panel border border-border-card bg-card";
 const PLACEHOLDER = "inline-block h-[0.75em] w-[3.5em] rounded-full bg-foreground/10 align-middle motion-safe:animate-pulse";
 
 const ROOTS = [
@@ -177,7 +176,7 @@ function Prose({ text }: { text: string }) {
 function SectionHeading({ title, detail, action }: { title: string; detail?: ReactNode; action?: ReactNode }) {
   return <header className="mb-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 px-0.5">
     <h3 className="text-ui font-medium text-foreground">{title}</h3>
-    {detail && <span className="text-caption text-muted-foreground">{detail}</span>}
+    {detail && <span className="text-meta text-muted-foreground">{detail}</span>}
     {action && <span className="ml-auto flex items-center gap-1.5">{action}</span>}
   </header>;
 }
@@ -196,7 +195,7 @@ function Size({ entry }: { entry: Pick<DiskEntry, "sizeBytes" | "measuring"> & {
 }
 
 const IconAction = ({ label, onClick, disabled, tone = "muted", children }: { label: string; onClick: () => void; disabled?: boolean; tone?: "muted" | "destructive"; children: ReactNode }) =>
-  <Button variant={tone === "destructive" ? "destructive-quiet" : "quiet"} size="icon-xs" aria-label={label} tooltip={label} disabled={disabled} onClick={onClick}>{children}</Button>;
+  <Button variant={tone === "destructive" ? "destructive-ghost" : "ghost"} size="icon" aria-label={label} tooltip={label} disabled={disabled} onClick={onClick}>{children}</Button>;
 
 /** How full the disk is, in one card: what macOS says is available, then a
  *  bar of what fills the rest. The home folder's biggest children each wear a
@@ -219,10 +218,10 @@ function DiskSummary({ overview, home, onOpen, onEmptyTrash, busy }: {
   const other = Math.max(volume.usedBytes - named, 0);
   const share = (value: number) => `${Math.max((value / volume.totalBytes) * 100, value > 0 ? 0.4 : 0)}%`;
   const usedShare = volume.usedBytes / volume.totalBytes;
-  return <section aria-label="Disk" className={cn(TILE, "p-5")}>
+  return <section aria-label="Disk" className="border-y border-foreground/8 py-5">
     <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
       <div className="min-w-0">
-        <p className="text-caption text-muted-foreground">Available</p>
+        <p className="text-meta text-muted-foreground">Available</p>
         <p className="mt-0.5 flex flex-wrap items-baseline gap-x-2">
           <span className="font-display text-4xl font-semibold tabular-nums tracking-tight text-foreground">{diskBytes(volume.freeBytes)}</span>
           <span className="text-ui text-muted-foreground">of {diskBytes(volume.totalBytes)}</span>
@@ -243,11 +242,11 @@ function DiskSummary({ overview, home, onOpen, onEmptyTrash, busy }: {
           <span className="shrink-0 tabular-nums text-muted-foreground">{diskBytes(entry.sizeBytes)}</span>
         </RowButton>
       </li>)}
-      {Array.from({ length: pending }, (_, index) => <li key={`pending-${index}`} aria-hidden="true" className="flex items-center gap-2 py-1 text-caption">
+      {Array.from({ length: pending }, (_, index) => <li key={`pending-${index}`} aria-hidden="true" className="flex items-center gap-2 py-1 text-meta">
         <span className="size-2.5 shrink-0 rounded-sm bg-foreground/10" />
         <span className={cn(PLACEHOLDER, "w-[7em]")} />
       </li>)}
-      <li className="flex items-center gap-2 py-1 text-caption">
+      <li className="flex items-center gap-2 py-1 text-meta">
         <span className={cn("size-2.5 shrink-0 rounded-sm", OTHER)} />
         <span className="min-w-0 flex-1 truncate text-foreground">Apps, system, and other</span>
         <span className="shrink-0 tabular-nums text-muted-foreground">{diskBytes(other)}</span>
@@ -280,16 +279,16 @@ function Suggestions({ overview, onOpen, onDelete, onAsk, busy }: {
   const review = cleanupTotal(overview.suggestions, "review");
   return <section aria-label="Cleanup suggestions">
     <SectionHeading title="Worth a look" detail={safe > 0 ? <><span className="text-success">{diskBytes(safe)}</span> rebuilds itself on demand{review > 0 ? <>, {diskBytes(review)} to review</> : null}</> : undefined} />
-    <div className={cn(TILE, "overflow-hidden")}>
-      <ul className="divide-y divide-border/60">
-        {shown.map(item => <li key={item.id} className="flex items-center gap-3 py-2.5 pl-4 pr-2.5">
+    <div>
+      <ul className="divide-y divide-foreground/8">
+        {shown.map(item => <li key={item.id} className="flex min-h-[62px] items-center gap-3 py-3">
           <RowButton size="bare" tone="plain" onClick={() => onOpen(item.path)} className="w-auto flex-1">
             <span className="min-w-0 flex-1">
               <span className="flex items-baseline gap-2">
                 <span className="truncate text-ui font-medium text-foreground">{item.label}</span>
-                <span className={cn("shrink-0 text-caption", item.safety === "safe" ? "text-success" : "text-muted-foreground")}>{item.safety === "safe" ? "Rebuilds itself" : "Review first"}</span>
+                <span className={cn("shrink-0 text-meta", item.safety === "safe" ? "text-success" : "text-muted-foreground")}>{item.safety === "safe" ? "Rebuilds itself" : "Review first"}</span>
               </span>
-              <Tip label={item.description.replaceAll("`", "")}><span className="mt-0.5 block truncate text-caption text-muted-foreground"><Prose text={item.description} /></span></Tip>
+              <Tip label={item.description.replaceAll("`", "")}><span className="mt-0.5 block text-meta leading-relaxed text-foreground/65 wrap-anywhere"><Prose text={item.description} /></span></Tip>
             </span>
           </RowButton>
           <span className="w-[4.5rem] shrink-0 text-right text-ui font-medium tabular-nums text-foreground"><Size entry={item} /></span>
@@ -301,12 +300,10 @@ function Suggestions({ overview, onOpen, onDelete, onAsk, busy }: {
           </span>
         </li>)}
       </ul>
-      {rows.length > SUGGESTIONS_SHOWN && <div className="border-t border-border/60">
-        <RowButton size="sm" tone="muted" shape="flush" onClick={() => setAll(value => !value)} className="justify-center">
-          {all ? "Show fewer" : `Show all ${rows.length}`}
-          <ChevronDown size={13} aria-hidden="true" className={cn("transition-transform", all && "rotate-180")} />
-        </RowButton>
-      </div>}
+      {rows.length > SUGGESTIONS_SHOWN && <Button variant="ghost" className="-ml-3" onClick={() => setAll(value => !value)}>
+        {all ? "Show fewer" : `Show all ${rows.length}`}
+        <ChevronDown aria-hidden="true" className={cn("transition-transform", all && "rotate-180")} />
+      </Button>}
     </div>
   </section>;
 }
@@ -316,17 +313,17 @@ function Breadcrumb({ path, home, onOpen }: { path: string; home: string | undef
   const base = inHome ? home : "";
   const rest = path.slice(base.length).split("/").filter(Boolean);
   const crumbs = [{ label: inHome ? "Home" : "Macintosh HD", path: base || "/" }, ...rest.map((part, index) => ({ label: part, path: `${base}/${rest.slice(0, index + 1).join("/")}` }))];
-  return <nav aria-label="Folder" className="flex min-w-0 flex-wrap items-center gap-1 text-caption">
+  return <nav aria-label="Folder" className="flex min-w-0 flex-wrap items-center gap-1 text-meta">
     {crumbs.map((crumb, index) => <span key={crumb.path} className="flex items-center gap-1">
       {index > 0 && <ChevronRight size={12} aria-hidden="true" className="text-muted-foreground/60" />}
       {index === crumbs.length - 1
         ? <span className="font-medium text-foreground">{crumb.label}</span>
-        : <Button variant="text" size="inline" onClick={() => onOpen(crumb.path)}>{crumb.label}</Button>}
+        : <Button variant="link" size="inline" onClick={() => onOpen(crumb.path)}>{crumb.label}</Button>}
     </span>)}
   </nav>;
 }
 
-const EXPLORER_ROW = "grid grid-cols-[auto_minmax(0,1fr)_5.5rem_4rem] items-center gap-3 pl-4 pr-2.5 sm:grid-cols-[auto_minmax(0,1fr)_6rem_5.5rem_4rem]";
+const EXPLORER_ROW = "grid grid-cols-[auto_minmax(0,1fr)_5.5rem_4rem] items-center gap-3 sm:grid-cols-[auto_minmax(0,1fr)_6rem_5.5rem_4rem]";
 
 function Explorer({ listing, overview, root, selected, busy, sectionRef, onRoot, onOpen, onToggle, onDelete, onAsk, onRefresh }: {
   listing: DiskListing | null;
@@ -363,16 +360,16 @@ function Explorer({ listing, overview, root, selected, busy, sectionRef, onRoot,
         <IconAction label="Measure this folder again" onClick={onRefresh} disabled={busy}><RefreshCw size={13} aria-hidden="true" /></IconAction>
       </>}
     />
-    <div className={cn(TILE, "overflow-hidden")}>
-      <div className="flex items-center gap-2 border-b border-border/60 py-2.5 pl-4 pr-3">
-        {listing ? <Breadcrumb path={listing.path} home={overview?.home} onOpen={onOpen} /> : <span role="status" aria-label="Measuring" className={cn(PLACEHOLDER, "w-[9em] text-caption")} />}
+    <div>
+      <div className="flex items-center gap-2 border-b border-foreground/8 py-2.5">
+        {listing ? <Breadcrumb path={listing.path} home={overview?.home} onOpen={onOpen} /> : <span role="status" aria-label="Measuring" className={cn(PLACEHOLDER, "w-[9em] text-meta")} />}
       </div>
-      {listing?.unreadable && <p className="px-4 pt-3 text-caption text-muted-foreground">{listing.unreadable}</p>}
-      <ul className="divide-y divide-border/50">
+      {listing?.unreadable && <p className="pt-3 text-meta text-muted-foreground">{listing.unreadable}</p>}
+      <ul className="divide-y divide-foreground/8">
         {listing?.entries.map(entry => {
           const folder = entry.kind === "directory" || entry.kind === "package";
           const checked = selected.has(entry.path);
-          return <li key={entry.path} className={cn("group py-2", EXPLORER_ROW, checked && "bg-accent/60")}>
+          return <li key={entry.path} className={cn("group py-2", EXPLORER_ROW, checked && "bg-foreground/5")}>
             <Tip label={entry.protectedReason ?? undefined}>
               <Checkbox
                 aria-label={`Select ${entry.name}`}
@@ -392,13 +389,13 @@ function Explorer({ listing, overview, root, selected, busy, sectionRef, onRoot,
                 <span className="block h-full rounded-full bg-foreground/30" style={{ width: `${((entry.sizeBytes ?? 0) / largest) * 100}%` }} />
               </span>
             </div>
-            <span className="hidden text-right text-caption tabular-nums text-muted-foreground sm:block">
+            <span className="hidden text-right text-meta tabular-nums text-muted-foreground sm:block">
               {folder && entry.itemCount ? `${entry.itemCount.toLocaleString()} item${entry.itemCount === 1 ? "" : "s"}` : ""}
             </span>
             <span className="text-right text-ui tabular-nums text-foreground"><Size entry={entry} /></span>
             <span className="flex justify-end">
               {entry.protectedReason
-                ? <Tip label={entry.protectedReason}><span className="flex items-center gap-1 text-caption text-muted-foreground"><Lock size={12} aria-hidden="true" /><span className="sr-only">Protected</span></span></Tip>
+                ? <Tip label={entry.protectedReason}><span className="flex items-center gap-1 text-meta text-muted-foreground"><Lock size={12} aria-hidden="true" /><span className="sr-only">Protected</span></span></Tip>
                 : <span className="flex opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
                   {onAsk && <IconAction label={`Ask about ${entry.name}`} onClick={() => onAsk(entry)}><MessageCircle size={14} aria-hidden="true" /></IconAction>}
                   <IconAction label={`Move ${entry.name} to the Trash`} tone="destructive" disabled={busy} onClick={() => onDelete(entry)}><Trash2 size={14} aria-hidden="true" /></IconAction>
@@ -406,14 +403,14 @@ function Explorer({ listing, overview, root, selected, busy, sectionRef, onRoot,
             </span>
           </li>;
         })}
-        {listing && listing.omittedCount > 0 && <li className={cn("py-2 text-caption text-muted-foreground", EXPLORER_ROW)}>
+        {listing && listing.omittedCount > 0 && <li className={cn("py-2 text-meta text-muted-foreground", EXPLORER_ROW)}>
           <span className="size-4" />
           <span>{listing.omittedCount.toLocaleString()} smaller items</span>
           <span className="hidden sm:block" />
           <span className="text-right tabular-nums">{diskBytes(listing.omittedBytes)}</span>
           <span />
         </li>}
-        {unseen > 0 && <li className={cn("py-2 text-caption text-muted-foreground", EXPLORER_ROW)}>
+        {unseen > 0 && <li className={cn("py-2 text-meta text-muted-foreground", EXPLORER_ROW)}>
           <span className="size-4" />
           <span>System volume, snapshots, and space macOS can purge</span>
           <span className="hidden sm:block" />
@@ -421,7 +418,7 @@ function Explorer({ listing, overview, root, selected, busy, sectionRef, onRoot,
           <span />
         </li>}
       </ul>
-      {listing && !listing.unreadable && listing.entries.length === 0 && <p className="py-6 text-center text-caption text-muted-foreground">This folder is empty.</p>}
+      {listing && !listing.unreadable && listing.entries.length === 0 && <p className="py-6 text-center text-meta text-muted-foreground">This folder is empty.</p>}
     </div>
   </section>;
 }
@@ -462,11 +459,11 @@ function ConfirmDialog({ confirming, busy, home, onCancel, onPermanent, onRemove
         <DialogDescription>{description}</DialogDescription>
       </DialogHeader>
       {entries.length > 0 && <DialogPanel scrollFade={false}>
-        <ul className="divide-y divide-border/60 overflow-hidden rounded-panel bg-muted/50 text-caption">
+        <ul className="divide-y divide-foreground/8 rounded-control bg-foreground/4 text-meta">
           {entries.slice(0, 6).map(entry => <li key={entry.path} className="flex items-center gap-3 px-3 py-2">
             <span className="min-w-0 flex-1">
               <span className="block truncate text-foreground">{entry.name}</span>
-              <span className="block truncate font-mono text-caption text-muted-foreground">{displayPath(entry.path, home)}</span>
+              <span className="block font-mono text-meta text-foreground/65 wrap-anywhere">{displayPath(entry.path, home)}</span>
             </span>
             <span className="shrink-0 tabular-nums text-muted-foreground">{diskBytes(entry.sizeBytes)}</span>
           </li>)}
@@ -498,7 +495,7 @@ function ConfirmDialog({ confirming, busy, home, onCancel, onPermanent, onRemove
 
 function OutcomeToast({ outcome, busy, onEmptyTrash, onDismiss }: { outcome: Outcome; busy: boolean; onEmptyTrash: () => void; onDismiss: () => void }) {
   const failed = outcome.failures.length > 0;
-  return <div role={failed ? "alert" : "status"} aria-label="Result" className="pointer-events-auto w-full max-w-xl rounded-card bg-popover py-3 pl-4 pr-2 text-caption shadow-lg ring-1 ring-border/60">
+  return <div role={failed ? "alert" : "status"} aria-label="Result" className="pointer-events-auto w-full max-w-xl rounded-panel bg-popover py-3 pl-4 pr-2 text-meta shadow-lg ring-1 ring-border/60">
     <div className="flex items-start gap-2.5">
       {failed
         ? <CircleAlert size={16} aria-hidden="true" className="mt-px shrink-0 text-destructive" />
@@ -710,8 +707,8 @@ export function StoragePage({ onError, title = PAGES.data.label, extra, copilot 
           </div>
           {measuring && overview && <SkeletonRegion label="Updating sizes" className="pb-1"><Skeleton className="h-2.5 w-20" /></SkeletonRegion>}
         </header>
-        {error && <p role="alert" className="text-caption text-destructive">{error}</p>}
-        {!overview && !error && <SkeletonRegion label="Looking at your disk"><Skeleton className="h-40 rounded-panel" /></SkeletonRegion>}
+        {error && <p role="alert" className="text-meta text-destructive">{error}</p>}
+        {!overview && !error && <SkeletonRegion label="Looking at your disk"><Skeleton className="h-40 rounded-control" /></SkeletonRegion>}
         <DiskSummary overview={overview} home={home} onOpen={reveal} onEmptyTrash={() => setConfirming("empty-trash")} busy={busy} />
 
         {overview && <Suggestions overview={overview} onOpen={reveal} onDelete={entry => setConfirming({ entries: [entry], permanent: false })} onAsk={copilot ? item => askAbout(item.label, item.path, item.sizeBytes) : undefined} busy={busy} />}
@@ -736,7 +733,7 @@ export function StoragePage({ onError, title = PAGES.data.label, extra, copilot 
         {/* Results and the selection stay in reach at the bottom of the list column. */}
         {(outcome || selection.length > 0) && <div className="pointer-events-none sticky bottom-4 z-10 -mt-2 flex flex-col items-center gap-2">
           {outcome && <OutcomeToast outcome={outcome} busy={busy} onEmptyTrash={() => setConfirming("empty-trash")} onDismiss={() => setOutcome(null)} />}
-          {selection.length > 0 && <div role="region" aria-label="Selection" className="pointer-events-auto flex w-fit items-center gap-3 rounded-full bg-popover py-1.5 pl-4 pr-1.5 text-caption shadow-lg ring-1 ring-border/60">
+          {selection.length > 0 && <div role="region" aria-label="Selection" className="pointer-events-auto flex w-fit items-center gap-2 rounded-panel bg-popover py-1.5 pl-4 pr-1.5 text-ui shadow-lg ring-1 ring-border/60">
             <span className="tabular-nums text-foreground">{selection.length} selected · {diskBytes(selectedBytes)}</span>
             <TextButton onClick={() => setSelected(new Map())}>Clear</TextButton>
             {copilot && <TextButton onClick={() => ask(`Tell me what the ${selection.length} item${selection.length === 1 ? "" : "s"} I selected are, and whether I can delete them.`)}>Ask the agent</TextButton>}

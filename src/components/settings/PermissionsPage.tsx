@@ -69,10 +69,10 @@ export function PermissionsSection({ policy, autoApprovals, busy, saved, onChang
 
     <SettingsGroup anchor="auto-approvals" label="Recent auto-approvals" note="Every automatic decision is recorded">
       {autoApprovals.length === 0
-        ? <SettingsRow label={<span className="font-mono text-caption text-muted-foreground">Nothing has been auto-approved yet.</span>} />
+        ? <SettingsRow label={<span className="font-normal text-foreground/65">Nothing has been auto-approved yet.</span>} />
         : autoApprovals.map(event => <SettingsRow
             key={event.id}
-            label={<span className="font-mono text-caption text-foreground/85">{event.body}</span>}
+            label={<span className="font-mono text-meta font-normal text-foreground/85">{event.body}</span>}
             control={<time className="shrink-0 font-mono text-caption text-muted-foreground">
               {new Date(event.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
             </time>}

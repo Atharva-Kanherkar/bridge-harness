@@ -1216,7 +1216,7 @@ describe("the dock in the session view", () => {
     await mountApp();
     await openFromLauncher("Pulls");
     await settle(4);
-    await click(container.querySelector<HTMLButtonElement>("section[aria-label='GitHub repository'] .divide-y button")!);
+    await click(container.querySelector<HTMLButtonElement>("section[aria-label='GitHub repository'] [data-slot='data-grid'] button")!);
     await settle(4);
     const location = [...container.querySelectorAll<HTMLButtonElement>("section[aria-label='Review threads'] button")].find(button => button.textContent?.includes("src/api.ts"))!;
     expect(location).toBeTruthy();

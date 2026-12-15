@@ -188,7 +188,7 @@ export function TelemetryData({ api, org }: { api: Api; org: OrgView }) {
               Deletes every recorded event, prompt, transcript and total. Seats, budgets, plan decisions and this policy stay.
             </p>
           </div>
-          <Button variant="destructive-outline" onClick={() => setErasing(true)}>
+          <Button variant="destructive-ghost" onClick={() => setErasing(true)}>
             Erase all agent data
           </Button>
         </div>

@@ -5,6 +5,7 @@ import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { Board, BoardFigures, BoardMetric, HeatCell, HeatMetric, TokenField } from "../api";
+import { AskInBridge } from "../AskInBridge";
 import type { ScreenProps } from "../Console";
 import { CostLedgerCards } from "../ledgers";
 import { navigate } from "../router";
@@ -590,6 +591,7 @@ export function OverviewScreen({ api, org }: ScreenProps) {
         options={[{ value: "", label: "All harnesses" }, ...harnesses.map((name) => ({ value: name, label: harnessName(name) }))]}
         onChange={setHarness}
       />
+      <AskInBridge org={org} />
     </div>
   );
 

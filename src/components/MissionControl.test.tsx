@@ -108,7 +108,7 @@ it("shows only active sessions even with hundreds of idle chats", async () => {
 it("explains the empty state without offering idle chats", async () => {
   await render({ sessions: [session("b", "completed")] });
   expect(tiles()).toEqual([]);
-  expect(host.textContent).toContain("Nothing running");
+  expect(host.textContent).toContain("No chats are running");
   expect(host.textContent).not.toContain("Show all");
   expect(bridgeApi.sessionForest).not.toHaveBeenCalled();
 });
@@ -727,8 +727,10 @@ it("shows running workflows as chips inside the board toolbar, not a separate ca
   await act(async () => chips.querySelector("button")!.click());
   expect(open).toHaveBeenCalledWith(runs[0]);
   await render({ sessions: [], workflowRuns: runs, workflowNames: new Map(), onOpenWorkflowRun: open });
-  expect(host.querySelector("[role='toolbar'] [aria-label='Workflows running']")).not.toBeNull();
+  // With no chats on the board there is no board toolbar: the runs list on the page instead.
   expect(host.querySelector("[aria-label='Tiles on the stage']")).toBeNull();
+  expect([...host.querySelectorAll("h2")].some(heading => heading.textContent?.startsWith("Workflows running"))).toBe(true);
+  expect(host.textContent).toContain("Running");
 });
 
 describe("each tile's pull requests and background work", () => {

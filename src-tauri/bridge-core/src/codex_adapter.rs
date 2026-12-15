@@ -2483,6 +2483,7 @@ mod tests {
             command: std::path::PathBuf::from("/Applications/Bridge.app/Contents/MacOS/bridged"),
             args: vec![crate::mcp_apps::HELPER_FLAG.to_owned()],
             env: Vec::new(),
+            org: false,
         };
         let overrides = chat_config_overrides(Some(&launch));
         assert_eq!(
@@ -2508,6 +2509,7 @@ mod tests {
             command: std::path::PathBuf::from("/Applications/Bridge.app/Contents/MacOS/bridged"),
             args: vec![crate::mcp_apps::HELPER_FLAG.to_owned()],
             env: Vec::new(),
+            org: false,
         }
     }
 

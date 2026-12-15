@@ -108,7 +108,7 @@ describe("WorkflowDetail", () => {
           projects={[PROJECT]}
           nextRunAt={null}
           busy={false}
-          onBack={noop}
+         
           onRun={noop}
           onToggle={noop}
           onApprove={noop}
@@ -142,7 +142,7 @@ describe("WorkflowDetail", () => {
           projects={[PROJECT]}
           nextRunAt={null}
           busy={false}
-          onBack={noop}
+         
           onRun={noop}
           onToggle={noop}
           onApprove={noop}
@@ -165,7 +165,7 @@ describe("WorkflowDetail page", () => {
   const tomorrowAt = (hour: number) => { const at = new Date(); at.setDate(at.getDate() + 1); at.setHours(hour, 0, 0, 0); return at.toISOString(); };
   const props = (overrides: Partial<WorkflowDetailProps> = {}): WorkflowDetailProps => ({
     workflow: makeWorkflow(), runs: [], projects: [PROJECT], nextRunAt: null, busy: false,
-    onBack: noop, onRun: vi.fn(), onToggle: vi.fn(), onApprove: vi.fn(), onEdit: vi.fn(), onDelete: vi.fn(), onOpenRun: vi.fn(), onShare: vi.fn(),
+    onRun: vi.fn(), onToggle: vi.fn(), onApprove: vi.fn(), onEdit: vi.fn(), onDelete: vi.fn(), onOpenRun: vi.fn(), onShare: vi.fn(),
     ...overrides,
   });
   const mount = (value: WorkflowDetailProps) => act(async () => root.render(<><WorkflowDetailActions {...value}/><WorkflowDetail {...value}/></>));
@@ -209,7 +209,7 @@ describe("WorkflowDetail page", () => {
     const menu = document.querySelector('[role="menu"]')!;
     expect(more().getAttribute("aria-expanded")).toBe("true");
     expect([...menu.children].map(child => child.getAttribute("role") === "separator" ? "|" : child.textContent)).toEqual(["Edit workflow", "Pause", "Share with team", "|", "Delete workflow"]);
-    expect(menu.querySelector('[aria-label="Delete workflow"]')!.className).toContain("text-destructive");
+    expect(button("Delete workflow")!.className).toContain("text-destructive");
     await act(async () => menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     await frame();
     expect(document.querySelector('[role="menu"]')).toBeNull();

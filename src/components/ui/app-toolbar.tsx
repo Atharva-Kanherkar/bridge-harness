@@ -13,6 +13,8 @@ export type AppChrome = {
   /** Absent in a full-screen app, which has no sidebar to open: its leading
    *  cluster then shows at every width. */
   onOpenNav?: () => void;
+  /** Where App draws its notices; an app screen takes it in under its toolbar. */
+  noticeHost?: HTMLElement;
 };
 
 export const AppChromeContext = createContext<AppChrome | null>(null);
@@ -49,18 +51,18 @@ export function AppToolbar({ icon: Icon, name, crumbs = [], children, className 
           before a breadcrumb can collapse or More can leave the window. */}
       <div className="flex min-w-0 max-w-full items-center gap-2.5">
         {chrome?.leading && <div className={cn("-ml-1 shrink-0 items-center gap-0.5", chrome.onOpenNav ? "hidden sm:flex" : "flex")}>{chrome.leading}</div>}
-        {chrome?.onOpenNav && <Button variant="quiet" size="icon-sm" className="-ml-1.5 shrink-0 sm:hidden" onClick={chrome.onOpenNav} aria-label="Open navigation" aria-expanded={chrome.navOpen}>
-          <PanelLeft size={16} strokeWidth={1.7} aria-hidden="true" />
+        {chrome?.onOpenNav && <Button variant="ghost" size="icon" className="-ml-1.5 shrink-0 sm:hidden" onClick={chrome.onOpenNav} aria-label="Open navigation" aria-expanded={chrome.navOpen}>
+          <PanelLeft aria-hidden="true" />
         </Button>}
         <Icon size={16} strokeWidth={1.6} className="shrink-0 text-foreground/68" aria-hidden="true" />
         <span className="min-w-0 truncate">{name}</span>
-        {crumbs.map((crumb, index) => <Fragment key={`${index}-${crumb.label}`}>
+        {crumbs.length > 0 && <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2.5">{crumbs.map((crumb, index) => <Fragment key={`${index}-${crumb.label}`}>
           <ChevronRight size={15} strokeWidth={1.6} className="shrink-0 text-foreground/50" aria-hidden="true" />
           {crumb.onClick
             // oxlint-disable-next-line bridge/no-raw-controls -- the toolbar primitive's own crumb link
-            ? <button type="button" onClick={crumb.onClick} className="min-w-0 cursor-default truncate rounded-app text-foreground/68 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">{crumb.label}</button>
-            : <span className="min-w-0 truncate text-foreground/68">{crumb.label}</span>}
-        </Fragment>)}
+            ? <button type="button" onClick={crumb.onClick} className="max-w-56 min-w-0 cursor-default truncate rounded-app text-foreground/68 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">{crumb.label}</button>
+            : <span aria-current={index === crumbs.length - 1 ? "page" : undefined} className="min-w-0 truncate text-foreground/68">{crumb.label}</span>}
+        </Fragment>)}</nav>}
       </div>
       {children && <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5 @max-[440px]/main:gap-0">{children}</div>}
     </header>

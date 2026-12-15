@@ -103,7 +103,7 @@ export function SessionTimelineScreen({
       />
       {page.head.next_cursor ? (
         <div>
-          <Button variant="outline" size="sm" className={pendingClass(busy) || undefined} disabled={busy} onClick={() => void more()}>
+          <Button variant="outline" className={pendingClass(busy) || undefined} disabled={busy} onClick={() => void more()}>
             Load more events
           </Button>
         </div>
@@ -351,7 +351,7 @@ function TextRow({
         {event.has_text ? (
           <Button
             variant="ghost"
-            size="sm"
+           
             aria-expanded={open}
             aria-controls={open ? panel : undefined}
             className={pendingClass(busy) || undefined}

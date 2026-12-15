@@ -62,9 +62,9 @@ describe("Shared section", () => {
       expect.stringMatching(/^Onboarding notesViewerA person's page · Published /),
     ]);
     expect(onMine).toHaveBeenLastCalledWith(new Set([page.id]));
-    await click("Published by me");
+    await click("Published");
     expect(rows("Published by me")).toEqual([expect.stringMatching(/^Launch planOwnerPublished /)]);
-    await click("Shared with me");
+    await click("With me");
     await act(async () => { host.querySelector<HTMLButtonElement>('ul[aria-label="Shared with me"] button')!.click(); });
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: ROADMAP }));
   });
@@ -137,7 +137,7 @@ describe("Shared section", () => {
     act(() => root.render(<SharedSection activeArtifactId={null} onOpen={() => {}} onMine={onMine} />));
     await settle();
     expect(onMine).toHaveBeenLastCalledWith(new Set([page.id]));
-    await click("Published by me");
+    await click("Published");
     expect(rows("Published by me")).toEqual([expect.stringMatching(/^Draft specOwnerPublished /)]);
 
     // Real Cloud `mine` still returns the artifact with currentVersion: null after unpublish.

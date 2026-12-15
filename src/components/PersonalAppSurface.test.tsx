@@ -41,13 +41,23 @@ it("opens a surface on mount, calls with no chat, and closes it on unmount", asy
   await settle(); await settle();
   expect(opened).toHaveBeenCalledWith("slack-dm");
   expect(get).toHaveBeenCalledWith({ sessionId: undefined, openId: MOCK_APP_SURFACE_ID, contentHash: MOCK_APP_HASH });
-  expect(container.textContent).toContain("Writes ask first");
+  expect(container.textContent).toContain("Access · ");
   expect(container.textContent, "revising needs a chat").not.toContain("Revise");
   await act(async () => { await callView("slack_search_users", { query: "Ada" }); });
   expect(call.mock.calls[0][0].sessionId).toBeUndefined();
   act(() => root.render(<div />));
   await settle();
   expect(closed).toHaveBeenCalledWith(MOCK_APP_SURFACE_ID);
+});
+
+it("keeps what the app can reach one press away in the toolbar", async () => {
+  act(() => root.render(<PersonalAppSurface appId={MOCK_PERSONAL_APP.id} />));
+  await settle(); await settle();
+  const access = [...container.querySelectorAll<HTMLButtonElement>("header button")].find(node => node.textContent?.startsWith("Access · "))!;
+  expect(access.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => { access.click(); });
+  const panel = document.querySelector(`[aria-label="What ${MOCK_PERSONAL_APP.name} can reach"]`)!;
+  for (const tool of [...MOCK_PERSONAL_APP.reads, ...MOCK_PERSONAL_APP.writes]) expect(panel.textContent).toContain(tool);
 });
 
 it("says when the app is off, without opening it, and turns it back on", async () => {
@@ -122,7 +132,7 @@ it("a failed open offers Try again, which opens again", async () => {
   await act(async () => { buttonNamed("Try again")!.click(); });
   await settle(); await settle();
   expect(opened).toHaveBeenCalledTimes(2);
-  expect(container.textContent).toContain("Writes ask first");
+  expect(container.textContent).toContain("Access · ");
 });
 
 it("OpenCode turned off shows the full guidance and Open Settings, and never changes the setting", async () => {
@@ -170,7 +180,7 @@ it("before the list answers it never says the app was deleted, and a failed list
   list.mockRestore();
   await act(async () => { buttonNamed("Try again")!.click(); });
   await settle(); await settle();
-  expect(container.textContent).toContain("Writes ask first");
+  expect(container.textContent).toContain("Access · ");
 });
 
 it("an app core could not read says so instead of claiming it was deleted", async () => {

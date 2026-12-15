@@ -1,17 +1,24 @@
-import { SCREEN_CONTENT, ScreenHeading } from "./ui/screen";
-import { Archive, FolderGit2, FolderOpen, GitBranch, Plus, Sparkles } from "lucide-react";
+import { useState } from "react";
+import { Archive, Bot, FolderGit2, FolderOpen, GitBranch, Plus } from "lucide-react";
 import type { Session, SessionStatus, Workspace } from "../types";
-import { cn } from "@/lib/utils";
-import { chatName, chatTimestamp } from "./sidebarChats";
-import { Tip } from "@/components/ui/tooltip";
+import { chatListTime, chatName, chatTimestamp } from "./sidebarChats";
+import { HarnessMark } from "./harnessMarks";
+import { AppScreen } from "./AppScreen";
+import { useNow } from "../useNow";
 import { Button } from "@/components/ui/button";
-import { RowButton } from "@/components/ui/row";
+import { Count, MetaLine, SectionHeading } from "@/components/ui/app-page";
+import { ListRow } from "@/components/ui/list-row";
+import { MoreMenu } from "@/components/ui/more-menu";
+import { PaneState } from "@/components/ui/pane";
+import { ScreenHeading } from "@/components/ui/screen";
+import { Tip } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 
 // Projects are their own entity, not a second kind of row in the chat rail. This
 // screen is where a repo's identity lives: where it is on disk, what branch it is
 // on, what is uncommitted, and which agents are working in it.
 
-const CHATS_PER_CARD = 6;
+const CHATS_SHOWN = 5;
 
 /** The leaf directory identifies a repo; its ancestors rarely do. Shortening in
  * JS rather than clipping with `direction: rtl`, which reorders a leading slash
@@ -21,14 +28,12 @@ export function shortPath(path: string): string {
   return parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : path;
 }
 
-function StatusDot({ status }: { status: SessionStatus }) {
-  const color = status === "working" ? "bg-success"
-    : status === "waiting" ? "bg-warning"
-    : status === "failed" ? "bg-destructive"
-    : status === "ready" ? "bg-info"
-    : "bg-muted-foreground/25";
-  return <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", color)} />;
-}
+/** What a chat is doing, when that is worth saying beside its name. */
+const CHAT_STATUS: Partial<Record<SessionStatus, { label: string; dot: string }>> = {
+  working: { label: "Working", dot: "bg-success" },
+  waiting: { label: "Needs you", dot: "bg-warning" },
+  failed: { label: "Failed", dot: "bg-destructive" },
+};
 
 export type ProjectsScreenProps = {
   workspaces: Workspace[];
@@ -55,115 +60,60 @@ export function ProjectsScreen({
   onConnectFolder,
   onArchiveProject,
 }: ProjectsScreenProps) {
-  return (
-    <div className="@container/projects h-full overflow-y-auto">
-      <div className={SCREEN_CONTENT}>
-        <ScreenHeading title="Projects" action={
-          <Button variant="default" size="sm" className="shrink-0"
-            onClick={onNewWorkspace}
-          >
-            <Plus size={14} strokeWidth={1.9} aria-hidden="true" /> New project
-          </Button>
-        } />
-
-        {!workspaces.length ? (
-          <div className="rounded-xl border border-border bg-card px-6 py-10 text-center">
-            <FolderGit2 size={20} strokeWidth={1.5} className="mx-auto mb-3 text-muted-foreground" aria-hidden="true" />
-            <p className="m-0 text-ui font-medium text-foreground">No projects yet</p>
-            <p className="mx-auto mt-1 max-w-sm text-meta leading-relaxed text-muted-foreground">
-              A project connects a repository so agents can read it, branch from it, and open pull requests against it.
-            </p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-4 @min-[640px]/projects:grid-cols-2 @min-[960px]/projects:grid-cols-3">
-            {workspaces.map(workspace => {
-              const own = chats
-                .filter(chat => chat.workspaceId === workspace.id)
-                .sort((a, b) => (chatTimestamp(b) ?? 0) - (chatTimestamp(a) ?? 0));
-              const shown = own.slice(0, CHATS_PER_CARD);
-              const dirty = workspace.dirtyFiles > 0;
-              return (
-                <section key={workspace.id} className="flex min-w-0 flex-col rounded-xl border border-border bg-card p-4">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-accent text-muted-foreground"><FolderGit2 size={19} strokeWidth={1.6} aria-hidden="true" /></span>
-                    <Tip label={workspace.title}><h2 className="m-0 min-w-0 flex-1 truncate text-message font-semibold tracking-snug text-foreground">{workspace.title}</h2></Tip>
-                  </div>
-
-                  <Tip label={workspace.path ?? undefined}><p
-                    className="mt-3 truncate text-caption text-muted-foreground"
-                  >
-                    {workspace.path ? shortPath(workspace.path) : "No folder connected"}
-                  </p></Tip>
-
-                  <p className="mt-1 flex min-w-0 items-center gap-1.5 text-caption text-muted-foreground">
-                    <GitBranch size={11} strokeWidth={1.6} className="shrink-0" aria-hidden="true" />
-                    <Tip label={workspace.branch ?? undefined}><span className="truncate">{workspace.branch ?? "folder"}</span></Tip>
-                  </p>
-                  <p className="mt-2 flex flex-wrap items-center gap-1.5 text-caption text-muted-foreground">
-                    <span>{own.length} {own.length === 1 ? "chat" : "chats"}</span>
-                    <span aria-hidden="true">·</span>
-                    {dirty ? (
-                      <>
-                        <span className="text-warning">{workspace.dirtyFiles} changed</span>
-                        <span className="text-success">+{workspace.additions}</span>
-                        <span className="text-destructive">−{workspace.deletions}</span>
-                      </>
-                    ) : (
-                      <span>clean</span>
-                    )}
-                  </p>
-
-                  <div className="mb-4 mt-3 min-h-0 flex-1 border-t border-border pt-2">
-                    {shown.map(chat => (
-                      <Tip key={chat.id} label={chatName(chat)}><RowButton
-                        tone="muted"
-                        active={chat.id === activeSessionId}
-                        onClick={() => onOpenSession(chat.id)}
-                        className="h-9"
-                      >
-                        <StatusDot status={chat.status} />
-                        <span className="min-w-0 flex-1 truncate">{chatName(chat)}</span>
-                        <span className="shrink-0 text-caption text-muted-foreground">{chat.status === "working" ? "Working" : chat.status === "waiting" ? "Needs you" : chat.status === "failed" ? "Failed" : ""}</span>
-                      </RowButton></Tip>
-                    ))}
-                    {own.length > CHATS_PER_CARD && (
-                      <p className="px-1.5 pt-1 text-caption text-muted-foreground">+{own.length - CHATS_PER_CARD} more</p>
-                    )}
-                    {!own.length && (
-                      <p className="px-1.5 text-caption text-muted-foreground">No agents here yet.</p>
-                    )}
-                  </div>
-                  <div className="mt-auto flex flex-wrap items-center gap-1.5 border-t border-border pt-3">
-                    <Button variant="quiet" size="sm"
-                      disabled={busy}
-                      onClick={() => onNewWorkspaceSession(workspace.id)}
-                    >
-                      <Sparkles size={13} strokeWidth={1.75} aria-hidden="true" /> New agent
-                    </Button>
-                    {!workspace.path && (
-                      <Button variant="quiet" size="sm"
-                        onClick={() => onConnectFolder(workspace.id)}
-                      >
-                        <FolderOpen size={13} strokeWidth={1.75} aria-hidden="true" /> Connect folder
-                      </Button>
-                    )}
-                    {onArchiveProject && (
-                      <Button variant="quiet" size="sm" className="ml-auto"
-                        disabled={busy}
-                        onClick={() => onArchiveProject(workspace.id)}
-                        tooltip={`Archive ${workspace.title} and its chats`}
-                        aria-label={`Archive project ${workspace.title}`}
-                      >
-                        <Archive size={13} strokeWidth={1.75} aria-hidden="true" /> Archive
-                      </Button>
-                    )}
-                  </div>
-                </section>
-              );
-            })}
-          </div>
-        )}
-      </div>
+  const single = workspaces.length === 1;
+  return <AppScreen app="projects" actions={<Button onClick={onNewWorkspace}><Plus aria-hidden="true" />New project</Button>}>
+    {workspaces.length === 0 && <PaneState icon={FolderGit2} title="No projects yet" action={<Button variant="outline" onClick={onNewWorkspace}><Plus aria-hidden="true" />Add a project</Button>}>
+      A project connects a repository so agents can read it, branch from it, and open pull requests against it.
+    </PaneState>}
+    {workspaces.length > 1 && <ScreenHeading title="Your projects" />}
+    <div className={cn("grid grid-cols-1 gap-y-12", !single && "gap-x-12 @min-[900px]/main:grid-cols-2")}>
+      {workspaces.map(workspace => <Project key={workspace.id} workspace={workspace} single={single}
+        chats={chats.filter(chat => chat.workspaceId === workspace.id).sort((a, b) => (chatTimestamp(b) ?? 0) - (chatTimestamp(a) ?? 0))}
+        activeSessionId={activeSessionId} busy={busy} onOpenSession={onOpenSession} onNewWorkspaceSession={onNewWorkspaceSession} onConnectFolder={onConnectFolder} onArchiveProject={onArchiveProject} />)}
     </div>
-  );
+  </AppScreen>;
+}
+
+/** One project: where it is, its branch and what changed on it, and the chats
+ *  working in it. On its own it fills the page; several share it. */
+function Project({ workspace, chats, single, activeSessionId, busy, onOpenSession, onNewWorkspaceSession, onConnectFolder, onArchiveProject }: {
+  workspace: Workspace;
+  chats: Session[];
+  single: boolean;
+} & Pick<ProjectsScreenProps, "activeSessionId" | "busy" | "onOpenSession" | "onNewWorkspaceSession" | "onConnectFolder" | "onArchiveProject">) {
+  const now = useNow(60_000);
+  const [all, setAll] = useState(false);
+  const shown = all ? chats : chats.slice(0, CHATS_SHOWN);
+  const path = workspace.path ? <Tip label={workspace.path}><span>{shortPath(workspace.path)}</span></Tip> : "No folder connected";
+  const actions = <>
+    {!workspace.path && <Button variant="outline" onClick={() => onConnectFolder(workspace.id)}><FolderOpen aria-hidden="true" />Connect folder</Button>}
+    <Button variant="outline" disabled={busy} onClick={() => onNewWorkspaceSession(workspace.id)}><Bot aria-hidden="true" />New agent</Button>
+    <MoreMenu label={`More for ${workspace.title}`} actions={[
+      onArchiveProject && { label: "Archive project", ariaLabel: `Archive project ${workspace.title}`, hint: "Puts the project and its chats away", icon: Archive, disabled: busy, onSelect: () => onArchiveProject(workspace.id) },
+    ]} />
+  </>;
+  return <section className="min-w-0" aria-label={workspace.title}>
+    {single
+      ? <ScreenHeading title={workspace.title} description={path} action={actions} className="mb-4" />
+      : <SectionHeading title={workspace.title} description={path} action={actions} className="mb-3 items-start" />}
+    <MetaLine className="mb-4">
+      <GitBranch aria-hidden="true" />
+      <Tip label={workspace.branch ?? undefined}><span className="max-w-60 truncate">{workspace.branch ?? "folder"}</span></Tip>
+      <span aria-hidden="true" className="mx-1.5 h-3.5 border-r border-foreground/12" />
+      {workspace.dirtyFiles > 0
+        ? <><span>{workspace.dirtyFiles} changed</span><span className="text-success tabular-nums">+{workspace.additions}</span><span className="text-destructive tabular-nums">−{workspace.deletions}</span></>
+        : <span>No changes</span>}
+    </MetaLine>
+    <h3 className={cn("text-body font-semibold text-foreground", single ? "mt-9 mb-1" : "mt-5 mb-1")}>Recent chats<Count>{chats.length}</Count></h3>
+    {chats.length === 0 && <p className="py-3 text-ui text-foreground/65">No agents here yet.</p>}
+    {shown.map(chat => {
+      const status = CHAT_STATUS[chat.status];
+      return <ListRow key={chat.id} lead={<HarnessMark harness={chat.harness} size={17} />} title={chatName(chat)} current={chat.id === activeSessionId} onOpen={() => onOpenSession(chat.id)}
+        end={<>
+          {status && <span className="flex items-center gap-1.5"><span aria-hidden="true" className={cn("size-1.5 rounded-full", status.dot)} />{status.label}</span>}
+          <span className="min-w-10 text-right tabular-nums">{chatListTime(chatTimestamp(chat), now)}</span>
+        </>} />;
+    })}
+    {chats.length > CHATS_SHOWN && <Button variant="ghost" className="mt-2" aria-expanded={all} onClick={() => setAll(value => !value)}>{all ? "Show fewer" : `Show all ${chats.length} chats`}</Button>}
+  </section>;
 }

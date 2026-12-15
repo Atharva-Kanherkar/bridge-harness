@@ -59,27 +59,27 @@ export function MemorySessions({ onError }: { onError: (message: string) => void
     {loaded === undefined
       ? <SkeletonRows label="Loading work sessions" rows={4} />
       : days.length === 0
-        ? <p className="py-8 text-center text-caption text-faint">
+        ? <p className="py-8 text-center text-meta text-faint">
             {query.trim()
               ? "No session matches that."
               : "No work sessions yet. With Everywhere on, the apps and windows you work in become named sessions here."}
           </p>
         : days.map(day => <section key={day.key} aria-label={day.label} className="space-y-2">
-            <h3 className="px-0.5 text-caption font-medium text-muted-foreground">{day.label}</h3>
-            <ul className="divide-y divide-border overflow-hidden rounded-panel border border-border-card bg-card">
+            <h3 className="px-0.5 text-meta font-medium text-muted-foreground">{day.label}</h3>
+            <ul className="divide-y divide-foreground/8 border-y border-foreground/8">
               {day.sessions.map(session => <li key={session.id} className="flex items-start gap-3 px-4 py-3">
                 <div className="min-w-0 flex-1">
                   <p className="flex flex-wrap items-baseline gap-x-2 text-ui text-foreground">
                     <span className="font-medium">{session.name}</span>
-                    <span className="text-caption tabular-nums text-faint">{sessionSpan(session)} · {formatMinutes(session.minutes)}</span>
+                    <span className="text-meta tabular-nums text-faint">{sessionSpan(session)} · {formatMinutes(session.minutes)}</span>
                   </p>
-                  {session.summary && <p className="mt-0.5 text-caption text-muted-foreground">{session.summary}</p>}
-                  {session.apps.length > 0 && <p className="mt-1 text-caption text-faint">{session.apps.join(", ")}</p>}
+                  {session.summary && <p className="mt-0.5 text-meta text-muted-foreground">{session.summary}</p>}
+                  {session.apps.length > 0 && <p className="mt-1 text-meta text-faint">{session.apps.join(", ")}</p>}
                 </div>
                 <Tip label={`Delete ${session.name}`}>
                   <Button
-                    variant="destructive-quiet"
-                    size="icon-2xs"
+                    variant="destructive-ghost"
+                    size="icon-compact"
                     aria-label={`Delete ${session.name}`}
                     loading={removing === session.id}
                     disabled={removing !== undefined}

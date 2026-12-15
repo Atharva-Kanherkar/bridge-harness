@@ -1,12 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, ArrowUpRight, Hand, LayoutGrid, Maximize2, Minimize2, MessageSquarePlus, Pin, PinOff, Square, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, Hand, Maximize2, Minimize2, PanelsTopLeft, PenLine, Pin, PinOff, Square, X } from "lucide-react";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import type { WorkflowRun } from "../protocol/generated/protocol";
 import { activeWorkflowRuns, WorkflowRunsStrip } from "./workflows/WorkflowInbox";
 import { useShowWorkerChatsInMissionControl } from "../missionControlSettings";
 import { cn } from "@/lib/utils";
+import { APP_GLYPHS } from "../apps/registry";
+import { AppScreen } from "./AppScreen";
+import { relativeTime, runStatusLabel } from "./workflows/format";
+import { SectionHeading } from "@/components/ui/app-page";
 import { Button } from "@/components/ui/button";
+import { ListRow } from "@/components/ui/list-row";
+import { LookProvider } from "@/components/ui/look";
+import { PaneState } from "@/components/ui/pane";
+import { ScreenHeading } from "@/components/ui/screen";
 import { MenuItem, MenuPanel, useMenuPanel } from "@/components/ui/menu-panel";
 import { SegmentedGroup, SegmentedItem } from "@/components/ui/segmented";
 import { Tip } from "@/components/ui/tooltip";
@@ -286,6 +294,9 @@ function dropPlace(rect: { left: number; width: number }, clientX: number): Drop
   return rect.width && clientX - rect.left >= rect.width / 2 ? "after" : "before";
 }
 
+const RunGlyph = APP_GLYPHS.workflows;
+const waitingLine = (run: WorkflowRun, now: number) => `Waiting for your decision · ${relativeTime(run.createdAt, now)}`;
+
 type QueueCardProps = { id: string; actions: TileActions; strip: boolean; onPromote: (id: string) => void };
 
 // a chat waiting off stage: who, what, and whether it needs you, in one line or a chip.
@@ -465,86 +476,110 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
   const promote = (id: string) => update(prev => ({ order: moveToFront(prev.order, id), expandedId: null }));
   const setLimit = (limit: StageLimit | null) => update(() => ({ stageLimit: limit, expandedId: null }));
   const hasBoard = order.length > 0;
-  const showRuns = !!onOpenWorkflowRun && activeWorkflowRuns(workflowRuns).length > 0;
+  // A run waiting for approval is a row with a way in; nothing here approves it.
+  const runs = onOpenWorkflowRun ? activeWorkflowRuns(workflowRuns) : [];
+  const runsWaiting = runs.filter(run => run.status === "waiting_approval");
+  const runsActive = runs.filter(run => run.status !== "waiting_approval");
+  const runNames = workflowNames ?? new Map<string, string>();
+  const runName = (run: WorkflowRun) => runNames.get(run.workflowId) ?? "Workflow";
 
   const queue = queueIds.length > 0 && <div role="list" aria-label="More chats"
     className={cn("flex shrink-0 gap-2", plan.queue === "rail" ? "w-64 flex-col overflow-y-auto" : "h-9 overflow-x-auto")}>
     {queueIds.map(id => <div role="listitem" key={id} className={plan.queue === "rail" ? "" : "h-full"}><QueueCard id={id} actions={actions} strip={plan.queue !== "rail"} onPromote={promote} /></div>)}
   </div>;
 
-  return <main ref={board} aria-label="Mission Control"
-    onFocusCapture={event => { const tile = (event.target as HTMLElement).closest<HTMLElement>("[data-session-id]")?.dataset.sessionId; if (tile) lastFocusedTile.current = tile; }}
-    onDragOver={event => { if (isChatDrag(event.dataTransfer)) { event.preventDefault(); event.dataTransfer.dropEffect = event.dataTransfer.types.includes(SIDEBAR_CHAT_DRAG) ? "copy" : "move"; setDropOnCanvas(true); } }}
-    onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropOnCanvas(false); }}
-    onDrop={event => {
-      setDropOnCanvas(false);
-      if (!isChatDrag(event.dataTransfer)) return;
-      event.preventDefault();
-      const source = readChatDrag(event.dataTransfer);
-      dropChat(source.id, source.fromSidebar);
-    }}
-    className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-sidebar", dropOnCanvas && !hasBoard && "ring-2 ring-inset ring-ring")}>
-    {/* the window title already reads "Mission Control"; this bar is the board's state. */}
-    <h1 className="sr-only">Mission Control</h1>
-    {(hasBoard || showRuns) && <div role="toolbar" aria-label="Board" className="@container flex h-10 shrink-0 items-center gap-3 border-b border-border bg-background px-3 text-xs">
-      {hasBoard && <div className="relative flex shrink-0 items-center gap-3">
+  const newChat = onNewChat && workspaces.length > 0 && <>
+    <Button ref={newChatMenu.triggerRef} aria-haspopup={workspaces.length > 1 ? "menu" : undefined} aria-expanded={workspaces.length > 1 ? newChatMenu.open : undefined}
+      onClick={() => workspaces.length === 1 ? onNewChat(workspaces[0].id) : newChatMenu.toggle()}>
+      <PenLine aria-hidden="true" />New chat
+    </Button>
+    <MenuPanel controller={newChatMenu} label="Choose a project">
+      <p className="px-2.5 py-1.5 text-meta font-medium text-foreground/65">New chat in</p>
+      {workspaces.map(workspace => <MenuItem key={workspace.id}
+        label={projectLabel({} as Session, workspace, projects) ?? workspace.title}
+        onClick={() => { newChatMenu.close(); onNewChat(workspace.id); }} />)}
+    </MenuPanel>
+  </>;
+
+  return <AppScreen app="mission-control" actions={newChat} fill>
+    <main ref={board} aria-label="Mission Control"
+      onFocusCapture={event => { const tile = (event.target as HTMLElement).closest<HTMLElement>("[data-session-id]")?.dataset.sessionId; if (tile) lastFocusedTile.current = tile; }}
+      onDragOver={event => { if (isChatDrag(event.dataTransfer)) { event.preventDefault(); event.dataTransfer.dropEffect = event.dataTransfer.types.includes(SIDEBAR_CHAT_DRAG) ? "copy" : "move"; setDropOnCanvas(true); } }}
+      onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropOnCanvas(false); }}
+      onDrop={event => {
+        setDropOnCanvas(false);
+        if (!isChatDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        const source = readChatDrag(event.dataTransfer);
+        dropChat(source.id, source.fromSidebar);
+      }}
+      className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", dropOnCanvas && !hasBoard && "ring-2 ring-inset ring-ring")}>
+      <h1 className="sr-only">Mission Control</h1>
+      {hasBoard && <div role="toolbar" aria-label="Board" className="@container flex h-11 shrink-0 items-center gap-4 border-b border-foreground/8 px-5 text-meta text-foreground/68">
         {/* announces only what needs you; the working count changes too often to speak. */}
         <span aria-live="polite" className="sr-only">{waitingIds.length > 0 ? `${waitingIds.length} needs you` : ""}</span>
-        {waitingIds.length > 0 && <Button size="2xs" onClick={jumpToAttention} tooltip="Go to the next chat waiting for you">
+        {waitingIds.length > 0 && <Button variant="secondary" size="compact" onClick={jumpToAttention} tooltip="Go to the next chat waiting for you">
           <Hand aria-hidden="true" />{waitingIds.length} needs you
         </Button>}
-        <span className="inline-flex items-center gap-1.5 text-muted-foreground"><span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-muted-foreground" />{workingCount} working</span>
-        {pinnedSessionIds.length > 0 && <span className="inline-flex items-center gap-1 text-muted-foreground"><Pin size={11} aria-hidden="true" />{pinnedSessionIds.length} pinned</span>}
-      </div>}
-      {showRuns && <div className={cn("flex min-w-0 items-center", hasBoard && "border-l border-border pl-3")}><WorkflowRunsStrip variant="chips" runs={workflowRuns} names={workflowNames ?? new Map()} onOpenRun={onOpenWorkflowRun!}/></div>}
-      {legend.length > 1 && <div role="group" aria-label="Projects on the board" className="flex min-w-0 items-center gap-1 overflow-hidden border-l border-border pl-3" onMouseLeave={() => setHoveredProject(null)}>
-        {legend.map(([name, count]) => <Button key={name} variant="quiet" size="2xs" aria-pressed={heldProject === name}
-          onMouseEnter={() => setHoveredProject(name)} onFocus={() => setHoveredProject(name)} onBlur={() => setHoveredProject(null)}
-          onClick={() => setHeldProject(prev => prev === name ? null : name)}
-          tooltip={heldProject === name ? `Stop highlighting ${name}` : `Highlight ${name}'s chats`}
-          className="max-w-40">
-          <span className="truncate">{name}</span><span className="font-mono text-micro text-muted-foreground">{count}</span>
-        </Button>)}
-      </div>}
-      {/* below 600px only one tile fits anyway, so the control would only crowd the bar. */}
-      {hasBoard && <SegmentedGroup label="Tiles on the stage" className="ml-auto @max-[600px]:hidden">
-        {([null, ...STAGE_LIMITS] as const).map(limit => <Tip key={limit ?? "auto"} label={limit == null ? "Fit as many tiles as the board holds" : `Show at most ${limit} ${limit === 1 ? "tile" : "tiles"}`}>
-          <span className="flex">
-            <SegmentedItem active={stored.stageLimit === limit} onClick={() => setLimit(limit)}>{limit ?? "Auto"}</SegmentedItem>
-          </span>
-        </Tip>)}
-      </SegmentedGroup>}
-      {onNewChat && workspaces.length > 0 && <>
-        <Button ref={newChatMenu.triggerRef} variant="quiet" size="2xs" aria-haspopup="menu" aria-expanded={newChatMenu.open}
-          onClick={() => workspaces.length === 1 ? onNewChat(workspaces[0].id) : newChatMenu.toggle()} tooltip="Start a new chat"
-          className={cn("@max-[600px]:ml-auto", !hasBoard && "ml-auto")}>
-          <MessageSquarePlus aria-hidden="true" /><span className="@max-[480px]:sr-only">New chat</span>
-        </Button>
-        <MenuPanel controller={newChatMenu} label="Choose a project">
-          <p className="px-2 py-1 text-caption font-medium text-muted-foreground">New chat in…</p>
-          {workspaces.map(workspace => <MenuItem key={workspace.id}
-            label={projectLabel({} as Session, workspace, projects) ?? workspace.title}
-            onClick={() => { newChatMenu.close(); onNewChat(workspace.id); }} />)}
-        </MenuPanel>
-      </>}
-    </div>}
-    <div className="flex min-h-0 min-w-0 flex-1 p-2">
-      <div ref={area} data-board-area className={cn("flex min-h-0 min-w-0 flex-1 gap-2 overflow-hidden", plan.queue === "strip" ? "flex-col" : "flex-row")}>
-        {hasBoard ? <>
-          {plan.queue === "strip" && queue}
-          {/* the column and row counts are measured at runtime, so the track template is the one inline value. */}
-          <div data-stage data-cols={plan.cols} data-rows={plan.rows} className="grid min-h-0 min-w-0 flex-1 gap-2 overflow-hidden"
-            style={{ gridTemplateColumns: `repeat(${plan.cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${plan.rows}, minmax(0, 1fr))` }}>
-            {stageIds.map(id => <Tile key={id} id={id} actions={actions} />)}
-          </div>
-          {plan.queue === "rail" && queue}
-        </> : <div role="status" className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
-          <LayoutGrid size={28} strokeWidth={1.2} className="text-muted-foreground" aria-hidden="true" />
-          <h2 className="text-lg font-medium">Nothing running</h2>
+        <span className="inline-flex shrink-0 items-center gap-1.5"><span aria-hidden="true" className="size-1.5 rounded-full bg-foreground/50" />{workingCount} working</span>
+        {pinnedSessionIds.length > 0 && <span className="inline-flex shrink-0 items-center gap-1"><Pin size={12} aria-hidden="true" />{pinnedSessionIds.length} pinned</span>}
+        {!!onOpenWorkflowRun && <WorkflowRunsStrip runs={runsActive} names={runNames} onOpenRun={onOpenWorkflowRun} />}
+        {legend.length > 1 && <div role="group" aria-label="Projects on the board" className="flex min-w-0 items-center gap-1 overflow-hidden" onMouseLeave={() => setHoveredProject(null)}>
+          {legend.map(([name, count]) => <Button key={name} variant={heldProject === name ? "secondary" : "ghost"} size="compact" aria-pressed={heldProject === name}
+            onMouseEnter={() => setHoveredProject(name)} onFocus={() => setHoveredProject(name)} onBlur={() => setHoveredProject(null)}
+            onClick={() => setHeldProject(prev => prev === name ? null : name)}
+            tooltip={heldProject === name ? `Stop highlighting ${name}` : `Highlight ${name}'s chats`}
+            className="max-w-40">
+            <span className="truncate">{name}</span><span className="text-foreground/60 tabular-nums">{count}</span>
+          </Button>)}
         </div>}
-      </div>
-    </div>
-  </main>;
+        {/* below 600px only one tile fits anyway, so the control would only crowd the bar. */}
+        <SegmentedGroup label="Tiles on the stage" className="ml-auto @max-[600px]:hidden">
+          {([null, ...STAGE_LIMITS] as const).map(limit => <Tip key={limit ?? "auto"} label={limit == null ? "Fit as many tiles as the board holds" : `Show at most ${limit} ${limit === 1 ? "tile" : "tiles"}`}>
+            <span className="flex">
+              <SegmentedItem active={stored.stageLimit === limit} onClick={() => setLimit(limit)}>{limit ?? "Auto"}</SegmentedItem>
+            </span>
+          </Tip>)}
+        </SegmentedGroup>
+      </div>}
+      {hasBoard && runsWaiting.length > 0 && <div role="group" aria-label="Workflows that need you" className="shrink-0 space-y-1 px-2 pt-2">
+        {runsWaiting.map(run => <div key={run.id} className="flex min-h-11 items-center gap-3 rounded-control bg-foreground/6 py-1.5 pr-1.5 pl-4 text-ui text-foreground">
+          <RunGlyph size={15} strokeWidth={1.6} aria-hidden="true" className="shrink-0 text-foreground/68" />
+          <span className="min-w-0 flex-1 truncate">{runName(run)}<span className="ml-2 text-meta text-foreground/65">{waitingLine(run, now)}</span></span>
+          <Button variant="outline" size="compact" onClick={() => onOpenWorkflowRun!(run)}><ArrowUpRight aria-hidden="true" />Review run</Button>
+        </div>)}
+      </div>}
+      {hasBoard
+        // The chats on the stage keep chat's own look, so a tile reads the same
+        // here as the chat it opens (and the same as before).
+        ? <LookProvider look="chat"><div data-look="classic" className="flex min-h-0 min-w-0 flex-1 bg-sidebar p-2">
+          <div ref={area} data-board-area className={cn("flex min-h-0 min-w-0 flex-1 gap-2 overflow-hidden", plan.queue === "strip" ? "flex-col" : "flex-row")}>
+            {plan.queue === "strip" && queue}
+            {/* the column and row counts are measured at runtime, so the track template is the one inline value. */}
+            <div data-stage data-cols={plan.cols} data-rows={plan.rows} className="grid min-h-0 min-w-0 flex-1 gap-2 overflow-hidden"
+              style={{ gridTemplateColumns: `repeat(${plan.cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${plan.rows}, minmax(0, 1fr))` }}>
+              {stageIds.map(id => <Tile key={id} id={id} actions={actions} />)}
+            </div>
+            {plan.queue === "rail" && queue}
+          </div>
+        </div></LookProvider>
+        : <div className="min-h-0 flex-1 overflow-y-auto"><div className="mx-auto w-full max-w-page-wide px-4 pt-7 pb-12 @min-[540px]/main:px-6 @min-[760px]/main:px-8">
+          {runsWaiting.length > 0 && <section className="mb-12">
+            <ScreenHeading title="Needs you" description={`${runsWaiting.length} ${runsWaiting.length === 1 ? "workflow" : "workflows"} waiting for approval`} />
+            {runsWaiting.map(run => <ListRow key={run.id} icon={APP_GLYPHS.workflows} rule="box" title={runName(run)} description={waitingLine(run, now)}
+              end={<Button variant="outline" onClick={() => onOpenWorkflowRun!(run)}><ArrowUpRight aria-hidden="true" />Review run</Button>} />)}
+          </section>}
+          {runsActive.length > 0 && <section className="mb-12">
+            <SectionHeading title="Workflows running" count={runsActive.length} className="mb-1" />
+            {runsActive.map(run => <ListRow key={run.id} icon={APP_GLYPHS.workflows} title={runName(run)} description={`${runStatusLabel(run.status)} · ${relativeTime(run.createdAt, now)}`} onOpen={() => onOpenWorkflowRun!(run)} />)}
+          </section>}
+          <section>
+            <SectionHeading title="Live chats" ruled />
+            <PaneState role="status" icon={PanelsTopLeft} title="No chats are running" plain>Active chats will appear here.</PaneState>
+          </section>
+        </div></div>}
+    </main>
+  </AppScreen>;
 }
 
 const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, index) => id === b[index]);
