@@ -240,16 +240,16 @@ describe("theme tokens", () => {
   it("rounds from fixed steps, not a multiple of one base", () => {
     const steps = declarations("@theme {");
     expect([steps["--radius-sm"], steps["--radius-md"], steps["--radius-lg"], steps["--radius-xl"], steps["--radius-2xl"]])
-      .toEqual(["6px", "10px", "14px", "18px", "24px"]);
-    // Controls, chips and badges are pills; the composer takes the 2xl step.
-    for (const role of ["control", "chip", "badge"]) expect(steps[`--radius-${role}`], role).toBe("calc(infinity * 1px)");
+      .toEqual(["4px", "4px", "5px", "8px", "8px"]);
+    // Controls, chips and badges take the same 4px as the rows they sit in.
+    for (const role of ["control", "chip", "badge", "app"]) expect(steps[`--radius-${role}`], role).toBe("4px");
     expect(steps["--radius-composer"]).toBe(steps["--radius-2xl"]);
     expect(steps["--radius-code-block"]).toBe(steps["--radius-lg"]);
     expect(steps["--radius-bubble"]).toBe(steps["--radius-xl"]);
     // Cards and panels take the lg step, icon tiles md.
     expect([steps["--radius-card"], steps["--radius-panel"], steps["--radius-tile"]]).toEqual([steps["--radius-lg"], steps["--radius-lg"], steps["--radius-md"]]);
-    // Every floating layer takes the dialog step.
-    expect([steps["--radius-float"], steps["--radius-float-card"]]).toEqual([steps["--radius-xl"], steps["--radius-xl"]]);
+    // Menus and popovers sit between a panel and a dialog.
+    expect([steps["--radius-float"], steps["--radius-float-card"]]).toEqual(["6px", "6px"]);
     // `inline` would bake the values into each utility, and the classic
     // scope could no longer re-declare them.
     expect(declarations("@theme inline {")["--radius-lg"]).toBeUndefined();
@@ -257,11 +257,34 @@ describe("theme tokens", () => {
     expect(tokenValue("@theme inline {", "radius-window")).toBe("var(--window-radius)");
   });
 
-  it("makes the default button a pill", () => {
-    const button = readFileSync(join(SRC, "components/ui/button.tsx"), "utf8");
-    const base = /cva\(\s*"([^"]+)"/.exec(button)?.[1] ?? "";
-    expect(base).toMatch(/(?:^| )rounded-control(?: |$)/);
-    expect(base).not.toMatch(/(?:^| )rounded-(?:sm|md|lg|xl)(?: |$)/);
+  it("gives every button the control's corner, in both looks", () => {
+    for (const file of ["button.tsx", "button-chat.ts"]) {
+      const base = /cva\(\s*"([^"]+)"/.exec(readFileSync(join(SRC, "components/ui", file), "utf8"))?.[1] ?? "";
+      expect(base, file).toMatch(/(?:^| )rounded-control(?: |$)/);
+      expect(base, file).not.toMatch(/(?:^| )rounded-(?:sm|md|lg|xl)(?: |$)/);
+    }
+  });
+
+  it("keeps chat's corners where they were: pill controls, 14px cards, an 18px bubble", () => {
+    const pill = "calc(infinity * 1px)";
+    expect(declarations('html:not([data-skin="omarchy"]) [data-look="chat"] {')).toEqual({
+      "--radius-sm": "6px", "--radius-md": "10px", "--radius-lg": "14px", "--radius-xl": "18px", "--radius-2xl": "24px", "--radius-3xl": "28px", "--radius-4xl": "32px",
+      "--radius-control": pill, "--radius-chip": pill, "--radius-badge": pill,
+      "--radius-composer": "24px", "--radius-bubble": "18px", "--radius-code-block": "14px", "--radius-card": "14px", "--radius-panel": "14px", "--radius-tile": "10px",
+      "--radius-float": "18px", "--radius-float-card": "18px",
+    });
+  });
+
+  it("gives controls two heights", () => {
+    const inline = declarations("@theme inline {");
+    expect([inline["--spacing-control"], inline["--spacing-control-sm"]]).toEqual(["29px", "24px"]);
+  });
+
+  it("lifts faint ink on app screens only, so chat keeps its own", () => {
+    const app = declarations('.dark:not([data-skin="omarchy"]) [data-look="app"] {');
+    expect(app["--muted-foreground"]).toBe("#9d9da3");
+    expect(app["--faint"]).toBe("#8c8c93");
+    expect(tokenValue(".dark {", "faint")).toBe("#6b6b71");
   });
 
   // Mission Control and the New chat screen keep the pre-pass look: the
@@ -324,7 +347,9 @@ describe("theme tokens", () => {
   };
 
   it("pins every retuned dark token back to its pre-pass value in the classic scope", () => {
-    expect(declarations('.dark:not([data-skin="omarchy"]) [data-look="classic"] {')).toEqual(PRE_PASS_DARK);
+    // `--faint` is not retuned in `.dark`; the app look lifts it, so the stage
+    // inside Mission Control puts it back.
+    expect(declarations('.dark:not([data-skin="omarchy"]) [data-look="classic"] {')).toEqual({ ...PRE_PASS_DARK, "--faint": "#6b6b71" });
     const dark = declarations(".dark {");
     for (const [name, before] of Object.entries(PRE_PASS_DARK)) expect(dark[name], `${name} is retuned`).not.toBe(before);
   });
@@ -339,10 +364,14 @@ describe("theme tokens", () => {
   });
 
   it("restores the multiplier radius scale in the classic scope and under Omarchy", () => {
-    expect(declarations('html[data-skin="omarchy"],\n[data-look="classic"] {')).toEqual(PRE_PASS_RADII);
+    expect(declarations('html[data-skin="omarchy"] [data-look="chat"],\n[data-look="classic"] {')).toEqual(PRE_PASS_RADII);
     // Every step the scale defines is covered.
     expect(Object.keys(declarations("@theme {")).sort()).toEqual(Object.keys(PRE_PASS_RADII).sort());
     expect(tokenValue(":root {", "radius")).toBe("0.5rem");
+    // Outside chat, Omarchy keeps the standard's ratio to its own base.
+    const omarchy = declarations('html[data-skin="omarchy"] {');
+    expect(Object.keys(omarchy).sort()).toEqual(Object.keys(PRE_PASS_RADII).sort());
+    for (const [name, value] of Object.entries(omarchy)) expect(value, name).toMatch(/var\(--radius\)/);
   });
 
   it("re-resolves the colour aliases of every retuned token inside the classic scope", () => {
