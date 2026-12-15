@@ -81,7 +81,7 @@ function ManagedNotice({ notice, busy, failure, onAcknowledge }: {
 /** What each telemetry level adds, from Usage (1) to Transcripts (4). */
 export const TELEMETRY_LEVELS: { name: string; records: string }[] = [
   { name: "Usage", records: "Sessions, turns, tokens, cost, models, harness, plan limit readings, active minutes and repository names." },
-  { name: "Activity", records: "The names of the tools, MCP servers, skills and subagents your agents use, with outcome and duration, your approvals, and linked PRs." },
+  { name: "Activity", records: "The names of the tools, MCP servers, skills and subagents your agents use, with outcome and duration, your approvals, linked PRs, and why a turn failed (sign-in, plan limit, provider error), never the error's text." },
   { name: "Prompts", records: "The text of your own prompts, with secrets stripped on this Mac first." },
   { name: "Transcripts", records: "Agent replies and tool input and output, with secrets stripped on this Mac first and size capped." },
 ];

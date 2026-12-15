@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
+use bridge_protocol::messages::ProviderFailureCategory;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
@@ -19,7 +20,8 @@ use crate::shared_capabilities::{self, SharedAgent};
 use crate::BridgeError;
 
 use super::event::{
-    parse_time, wire_harness, wire_id, Account, Approval, BillingMode, Cost, Event, Kind, Origin, PullRequest, Quota, Tokens, Tool,
+    parse_time, wire_harness, wire_id, Account, Approval, BillingMode, Cost, Event, Failure, Kind, Origin, PullRequest, Quota, Tokens,
+    Tool,
 };
 use super::filter::{admits, clean_text, Paths};
 use super::outbox::Built;
@@ -879,6 +881,7 @@ fn entry_kinds(level: u8) -> Vec<&'static str> {
     if level >= Kind::ToolCompleted.level() {
         kinds.extend(TOOL_DONE);
         kinds.push("permission.resolved");
+        kinds.push("error");
     }
     if level >= Kind::Prompt.level() {
         kinds.push("user.message");
@@ -889,7 +892,7 @@ fn entry_kinds(level: u8) -> Vec<&'static str> {
     kinds
 }
 
-/// Tool use, approvals, prompts, replies and tool output, from the entries
+/// Tool use, approvals, failed turns, prompts, replies and tool output, from the entries
 /// every harness writes, in the order `team_telemetry_entry_log` saw them
 /// written. Below Activity nothing is read; the cursor still moves, so
 /// raising the level never sends the past.
@@ -985,6 +988,19 @@ fn entry_events(
             if let Some(decision) = decision_of(&entry.payload) {
                 let mut event = base(Kind::ApprovalDecided);
                 event.approval = Some(Approval { decision });
+                out.push(Built { event, sanitized: false });
+            }
+        }
+        "error" if allowed(Kind::TurnFailed) => {
+            if let Some((reason, turn)) = failure_of(&facts.stored_harness, &entry.payload) {
+                let mut event = base(Kind::TurnFailed);
+                // Codex and Claude can write one failure twice, as an error and
+                // as the failed turn: named by the turn, it is sent once.
+                if let Some(turn) = turn {
+                    event.key = format!("turn:{}:{turn}", entry.session_id);
+                    event.turn_id = Some(wire_id(turn));
+                }
+                event.failure = Some(Failure { reason });
                 out.push(Built { event, sanitized: false });
             }
         }
@@ -1108,6 +1124,30 @@ pub(super) fn tool_kind(name: &str, payload: &Value) -> (&'static str, Option<St
         "Skill" => ("skill", None),
         _ => ("builtin", None),
     }
+}
+
+/// Why a turn failed and the provider's id of it, from an `error` entry.
+/// `None` for anything that did not end the person's own turn: an error the
+/// provider retries, a warning, a subagent's failure, a message that was never
+/// sent, and a turn someone stopped.
+pub(super) fn failure_of<'a>(stored_harness: &str, payload: &'a Value) -> Option<(ProviderFailureCategory, Option<&'a str>)> {
+    if payload.get("status").and_then(Value::as_str).is_some_and(|status| status != "failed") {
+        return None;
+    }
+    let data = payload.get("data").unwrap_or(&Value::Null);
+    let retried = data.get("willRetry").and_then(Value::as_bool).unwrap_or(false);
+    if retried || data.get("subagent").is_some_and(|subagent| !subagent.is_null()) {
+        return None;
+    }
+    let stamped = data.pointer("/failure/category").and_then(|category| serde_json::from_value(category.clone()).ok());
+    let reason = stamped.unwrap_or_else(|| {
+        crate::provider_failure::classify(stored_harness, payload.get("text").and_then(Value::as_str), data).category
+    });
+    if reason == ProviderFailureCategory::Aborted {
+        return None;
+    }
+    let turn = ["/turnId", "/turn/id"].iter().find_map(|pointer| data.pointer(pointer).and_then(Value::as_str)).filter(|turn| !turn.is_empty());
+    Some((reason, turn))
 }
 
 /// How a permission request was decided: `accept*` allows, `decline` and
