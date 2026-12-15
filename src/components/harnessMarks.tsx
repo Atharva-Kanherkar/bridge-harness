@@ -98,8 +98,9 @@ export function harnessTintClass(harness?: string | null): string {
 // the palette is tuned per appearance (see index.css).
 // Colour follows the harness, never its rank in a legend.
 const ANTIGRAVITY_CHART = { stroke: "stroke-chart-antigravity", fill: "fill-chart-antigravity", wash: "fill-chart-antigravity/15", dot: "bg-chart-antigravity", text: "text-chart-antigravity" };
-const CHART: Record<string, { stroke: string; fill: string; wash: string; dot: string; text: string }> = {
-  codex: { stroke: "stroke-chart-codex", fill: "fill-chart-codex", wash: "fill-chart-codex/15", dot: "bg-chart-codex", text: "text-chart-codex" },
+// `ink`: a series drawn in page ink where a screen asks for it, so text on it flips.
+const CHART: Record<string, { stroke: string; fill: string; wash: string; dot: string; text: string; ink?: boolean }> = {
+  codex: { stroke: "stroke-chart-codex", fill: "fill-chart-codex", wash: "fill-chart-codex/15", dot: "bg-chart-codex", text: "text-chart-codex", ink: true },
   cursor: { stroke: "stroke-chart-cursor", fill: "fill-chart-cursor", wash: "fill-chart-cursor/15", dot: "bg-chart-cursor", text: "text-chart-cursor" },
   claude: { stroke: "stroke-chart-claude", fill: "fill-chart-claude", wash: "fill-chart-claude/15", dot: "bg-chart-claude", text: "text-chart-claude" },
   opencode: { stroke: "stroke-chart-opencode", fill: "fill-chart-opencode", wash: "fill-chart-opencode/15", dot: "bg-chart-opencode", text: "text-chart-opencode" },
@@ -131,6 +132,12 @@ export function harnessChartDot(harness?: string | null): string {
 /** `currentColor` carrier for SVG marks that inherit their colour. */
 export function harnessChartText(harness?: string | null): string {
   return ((harness && CHART[harness]) || CHART_FALLBACK).text;
+}
+
+/** Text set on a harness's own fill. Usage draws Codex in page ink, so its
+ *  first three tile depths take the page's colour instead. */
+export function harnessChartOnFill(harness: string | null | undefined, depth: number): string {
+  return harness && CHART[harness]?.ink && depth < 3 ? "fill-background" : "fill-foreground";
 }
 
 function figure(harness: string | null | undefined, gradientId: string) {

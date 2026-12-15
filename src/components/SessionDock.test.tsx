@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_DOCK_WIDTH, defaultDockState, MIN_CONVERSATION_WIDTH, MIN_DOCK_WIDTH, type DockAction, type DockState } from "../dockLayout";
 import { DOCK_TAB_LABEL_MIN_WIDTH, dockBadgeText, SessionDock, type DockPaneDescriptor } from "./SessionDock";
 import type { SessionPullRequest } from "../protocol/generated/protocol";
+import { LookProvider } from "@/components/ui/look";
 
 // Contract: testing/feat-dock-shell.md §3.
 
@@ -58,7 +59,7 @@ type MountOptions = {
 function mount(options: MountOptions = {}) {
   act(() => {
     root.render(
-      <SessionDock
+      <LookProvider look="chat"><SessionDock
         state={options.state ?? open()}
         panes={options.panes ?? PANES}
         availableWidth={options.availableWidth ?? 1280}
@@ -74,7 +75,7 @@ function mount(options: MountOptions = {}) {
         onOpenPullRequest={options.onOpenPullRequest}
       >
         {pane => <output data-pane={pane}>{pane} body</output>}
-      </SessionDock>,
+      </SessionDock></LookProvider>,
     );
   });
 }
