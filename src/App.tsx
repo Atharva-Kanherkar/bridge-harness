@@ -1216,6 +1216,11 @@ function AppContent() {
   // Changes count. The folder's whole uncommitted state is the fallback.
   const chatChanges = useChatChanges(session?.id, hasRepo && !!workspace);
   const review = workspace ? reviewBadge(chatChanges.result, chatChanges.loaded, workspace) : null;
+  // The same count, for the cut-off warning's Review action. Kept stable so
+  // the memoized transcript does not redraw on every poll.
+  const reviewScope = review?.scope;
+  const reviewFiles = review?.files;
+  const cutOffReview = useMemo(() => reviewScope && reviewFiles ? { scope: reviewScope, files: reviewFiles } : undefined, [reviewScope, reviewFiles]);
   const dockPanes: DockPaneDescriptor[] = [
     // First in the strip, always available: a chat's PRs and background work
     // need no repository of their own to be listed.
@@ -4734,6 +4739,7 @@ function AppContent() {
                    onRetryTurn={session.kind === "harness_subagent" ? undefined : retryFailedTurn}
                    onEditTurn={session.kind === "harness_subagent" ? undefined : editFailedTurn}
                    onReviewChanges={session.kind !== "harness_subagent" && hasRepo && workspace ? reviewTurnChanges : undefined}
+                   cutOffReview={hasRepo ? cutOffReview : undefined}
                    onFirstReview={firstRunArmed && firstRunChatOpen ? finishFirstRunAtReview : undefined}
                    onAskAside={conversationAskAside}
                   workspaceFiles={hasRepo ? workspaceFiles : undefined}
