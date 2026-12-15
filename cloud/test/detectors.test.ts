@@ -272,9 +272,11 @@ describe("the words", () => {
     expect(describeFinding(spend, "self", NOW).title).toBe("You used 5.2 times your usual day");
   });
 
-  it("leave a multiple past a hundred out, and name a status page only where there is one", () => {
+  it("leave out a multiple past a hundred and a charge under a cent, and name a status page only where there is one", () => {
     if (spend?.detector !== "spend_jump") throw new Error("nothing found");
     expect(describeFinding({ ...spend, evidence: { ...spend.evidence, times: 12_118.9 } }, { name: "Ada" }, NOW).title).toBe("Ada used over 100 times their usual day");
+    const charged = (microusd: number) => describeFinding({ ...spend, evidence: { ...spend.evidence, api_key_microusd: microusd } }, { name: "Ada" }, NOW).detail.split(". ").at(-1);
+    expect([0, 900, 5_000].map(charged)).toEqual(["None of it was charged to an API key.", "Almost none of it was charged to an API key.", "$0.01 of it was charged to API keys."]);
     const outage = (harness: string) =>
       describeFinding({ detector: "provider_down", harness, scope_id: harness, evidence: { people: 2, since: new Date(NOW - HOUR).toISOString() } }, { name: "" }, NOW).fix;
     expect(outage("codex")).toBe("Check Codex's status page. Work can move to another agent until it is back.");

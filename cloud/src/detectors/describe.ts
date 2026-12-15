@@ -17,6 +17,8 @@ export interface FindingText {
 export type Reader = { name: string } | "self";
 
 const HOUR_MS = 3_600_000;
+/** In micro-dollars: less than this reads "$0.00". */
+const HALF_CENT = 5_000;
 /** A tool server's name as a harness writes one. Anything else could carry an address or an instruction to a model. */
 const SERVER_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
 
@@ -75,7 +77,7 @@ export function describeFinding(finding: Pick<Candidate, "detector" | "evidence"
         title: `${name} used ${times > 100 ? "over 100" : times} times ${self ? "your" : "their"} usual day`,
         detail:
           `${usd(microusd)} at list price on ${dayText(day)}, against a usual ${usd(usual)}. ` +
-          (apiKey > 0 ? `${usd(apiKey)} of it was charged to API keys.` : "None of it was charged to an API key."),
+          (apiKey >= HALF_CENT ? `${usd(apiKey)} of it was charged to API keys.` : `${apiKey > 0 ? "Almost none" : "None"} of it was charged to an API key.`),
         fix: "Open the sessions that used the most and check the work was worth it.",
       };
     }
