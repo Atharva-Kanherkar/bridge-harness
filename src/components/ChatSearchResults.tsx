@@ -1,35 +1,40 @@
 // "In conversations": the sidebar's cross-chat search cards.
 //
 // The title filter above answers "which chat is called that"; these cards
-// answer "which chat talked about that". Each card is one click target that
-// opens the chat. The footer says what Enter will do, so the deep stage is
-// discoverable without knowing it exists.
+// answer "which chat talked about that". The cards are the options of the
+// search field's list: arrows in the field choose one and Enter opens it, and
+// each card is still one click target. Two chats can share a title, so each
+// card names its project and marks the words that matched. Search deeper sits
+// outside the list as its own button, because it may run a model.
 
-import { Search } from "lucide-react";
+import { Archive, ArrowDown, ArrowUp, CornerDownLeft, ScanSearch, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 import { RowButton } from "@/components/ui/row";
 import { Tip } from "@/components/ui/tooltip";
 import type { ChatSearchHit, SearchChatsResult } from "../protocol/generated/protocol";
+import { canSearchDeeper } from "../chatSearch";
+import { queryTerms } from "../searchMarks";
 import { HarnessMark } from "./harnessMarks";
+import { MarkedText } from "./MarkedText";
 import { chatListTime } from "./sidebarChats";
 import { SkeletonRows } from "@/components/ui/skeleton";
+
+export const CHAT_SEARCH_LIST_ID = "chat-search-results";
+export const chatSearchOptionId = (index: number) => `chat-search-result-${index}`;
 
 function hitTime(hit: ChatSearchHit, now: number): string | null {
   const at = Date.parse(hit.lastActiveAt);
   return chatListTime(Number.isFinite(at) ? at : null, now);
 }
 
+/** What the server said about this answer, in its own words. */
 function footer(result: SearchChatsResult | undefined, deepRunning: boolean, loading: boolean): string | null {
   if (deepRunning || loading || !result) return null;
   if (result.stage === "index_fallback") return result.detail ?? "Showing the index's matches.";
-  if (result.stage === "model") return result.hits.length ? "Enter opens the first match." : null;
-  if (!result.hits.length) {
-    return result.deepAvailable ? "No direct matches. Press Enter to search deeper." : result.detail ?? null;
-  }
-  if (result.confident || !result.deepAvailable) {
-    return result.detail && !result.confident ? `${result.detail} Enter opens the first match.` : "Enter opens the first match.";
-  }
-  return "Not sure which one? Press Enter to search deeper.";
+  if (!result.hits.length && result.stage === "index" && result.deepAvailable) return "No direct matches.";
+  return result.detail ?? null;
 }
 
 export function ChatSearchResults({
@@ -40,8 +45,10 @@ export function ChatSearchResults({
   error,
   notice,
   activeSessionId,
+  selectedIndex,
   now,
   onOpen,
+  onSearchDeeper,
 }: {
   /** The words the section is answering, trimmed. */
   query: string;
@@ -51,47 +58,66 @@ export function ChatSearchResults({
   error?: string;
   /** A chosen hit that could not be opened. */
   notice?: string | null;
+  /** The chat on screen. Drawn apart from the keyboard selection. */
   activeSessionId?: string;
+  /** The card the field's arrows have chosen; -1 for none. */
+  selectedIndex: number;
   now: number;
   /** The whole hit: an archived chat opens in its reader, not by ID alone. */
   onOpen: (hit: ChatSearchHit) => void;
+  onSearchDeeper: () => void;
 }) {
   const hits = result?.hits ?? [];
+  const terms = result?.terms.length ? result.terms : queryTerms(query);
   const note = notice ?? error ?? footer(result, deepRunning, loading);
+  const deeper = !loading && canSearchDeeper(result);
   return (
     <section aria-label="In conversations" aria-busy={loading || deepRunning} className="mb-3 flex flex-col gap-0.5">
       <div className="flex h-7 items-center gap-1.5 px-2">
         <Search size={13} strokeWidth={1.6} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span className="text-meta font-medium tracking-snug text-muted-foreground">In conversations</span>
+        <span className="min-w-0 flex-1 text-meta font-medium tracking-snug text-muted-foreground">In conversations</span>
+        {hits.length > 0 && <span className="shrink-0 text-caption tabular-nums text-muted-foreground">{hits.length} shown</span>}
       </div>
-      <ul className={cn("flex flex-col gap-0.5 transition-opacity", deepRunning && "opacity-60")}>
-        {hits.map(hit => {
+      {hits.length > 0 && <ul id={CHAT_SEARCH_LIST_ID} role="listbox" aria-label="Matching chats" className={cn("flex flex-col gap-0.5 transition-opacity", deepRunning && "opacity-60")}>
+        {hits.map((hit, index) => {
           const time = hitTime(hit, now);
-          const active = hit.sessionId === activeSessionId;
+          const current = hit.sessionId === activeSessionId;
           return (
-            <li key={hit.sessionId}>
+            <li key={hit.sessionId} role="none">
               <Tip label={hit.title} side="right"><RowButton
+                id={chatSearchOptionId(index)}
+                role="option"
+                aria-selected={index === selectedIndex}
+                aria-current={current ? "page" : undefined}
+                tabIndex={-1}
                 size="bare"
-                tone="selection"
+                tone="default"
+                shape="card"
                 onClick={() => onOpen(hit)}
-                aria-current={active ? "page" : undefined}
-                active={active}
               ><span className="flex w-full min-w-0 flex-col gap-0.5 px-2 py-1.5">
                 <span className="flex min-w-0 items-center gap-1.5">
                   <HarnessMark harness={hit.harness} size={12} className="shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 flex-1 truncate text-ui leading-4 tracking-snug text-foreground">{hit.title}</span>
+                  <span className={cn("min-w-0 flex-1 truncate text-ui leading-4 tracking-snug text-foreground", current && "font-medium")}>{hit.title}</span>
+                  {current && <span className="size-1.5 shrink-0 rounded-full bg-foreground" role="img" aria-label="Open now" />}
                   {time && <span className="shrink-0 text-caption tabular-nums text-faint">{time}</span>}
                 </span>
-                {hit.snippet && <span className="line-clamp-2 text-caption leading-3.5 text-muted-foreground">{hit.snippet}</span>}
-                <span className="flex min-w-0 items-center gap-1.5 text-caption leading-3.5 text-faint">
-                  <span className="truncate">{hit.why}</span>
-                  {(hit.archived || hit.ended) && <span className="shrink-0">· {hit.archived ? "archived" : "ended"}</span>}
+                <span className="flex min-w-0 items-center gap-1 text-caption leading-3.5 text-muted-foreground">
+                  {hit.workspaceTitle && <><span className="min-w-0 max-w-[45%] shrink truncate">{hit.workspaceTitle}</span><span aria-hidden="true">·</span></>}
+                  <span className="min-w-0 truncate">{hit.why}</span>
+                  {hit.archived
+                    ? <span className="flex shrink-0 items-center gap-1"><span aria-hidden="true">·</span><Archive size={11} strokeWidth={1.7} aria-hidden="true" />Archived</span>
+                    : hit.ended && <span className="shrink-0"><span aria-hidden="true">· </span>Ended</span>}
                 </span>
+                {hit.snippet && <span className="line-clamp-2 text-caption leading-3.5 text-muted-foreground"><MarkedText text={hit.snippet} terms={terms} /></span>}
               </span></RowButton></Tip>
             </li>
           );
         })}
-      </ul>
+      </ul>}
+      {hits.length > 0 && <div aria-hidden="true" className="flex items-center justify-between gap-2 px-2 pt-1.5 text-caption text-muted-foreground">
+        <span className="flex items-center gap-1"><Kbd look="app"><ArrowUp /></Kbd><Kbd look="app"><ArrowDown /></Kbd><span className="pl-0.5">Select</span></span>
+        <span className="flex items-center gap-1"><Kbd look="app"><CornerDownLeft /></Kbd><span className="pl-0.5">Open</span></span>
+      </div>}
       {/* One status line for the wait, faded in after a beat so a fast
           answer never flashes it; the bars under it are decoration. */}
       {loading && hits.length === 0 && <div role="status" className="flex animate-skeleton-in flex-col gap-1 px-2 py-1">
@@ -100,6 +126,12 @@ export function ChatSearchResults({
       </div>}
       {deepRunning && <SkeletonRows label="Searching conversations" rows={hits.length ? 1 : 3} framed={false} density="menu" />}
       {note && <p role="status" className="px-2 py-1 text-caption leading-relaxed text-muted-foreground/70">{note}</p>}
+      {deeper && <div className="mx-2 mt-2 flex flex-col gap-2 border-t border-border pt-3">
+        <Button variant="outline" size="sm" className="w-full" onClick={onSearchDeeper} disabled={deepRunning} loading={deepRunning}>
+          <ScanSearch strokeWidth={1.6} aria-hidden="true" />Search deeper
+        </Button>
+        <p className="text-caption leading-relaxed text-muted-foreground">May use a model to find related chats.</p>
+      </div>}
     </section>
   );
 }

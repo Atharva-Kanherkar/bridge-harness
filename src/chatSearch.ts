@@ -1,8 +1,8 @@
 // Cross-chat search from the sidebar: "find that chat" from a vague memory.
 //
-// The index answers as you type. Enter either opens the index's clear winner
-// or, when the index is unsure, asks for the deep stage, which may run a
-// small model turn. The deep result replaces the typed one; a response that
+// The index answers as you type. Arrows choose a card and Enter opens it.
+// When the index is unsure, a separate Search deeper action asks for the deep
+// stage, which may run a small model turn. The deep result replaces the typed one; a response that
 // arrives after the query moved on is dropped, so a slow deep search can
 // never overwrite the cards for a newer query. A changed query clears the old
 // cards at once, so nothing on screen belongs to words no longer typed.
@@ -25,14 +25,11 @@ export function parseFindCommand(text: string): string | null {
   return match ? match[1].trim() : null;
 }
 
-/** What Enter in the search field should do with the current result. */
-export function enterAction(result: SearchChatsResult | undefined, deepRunning: boolean): "open" | "deep" | "none" {
-  if (!result || deepRunning) return "none";
-  // Once the deep stage has answered, or cannot run, the top card is the answer.
-  if (result.stage !== "index" || result.confident || !result.deepAvailable) {
-    return result.hits.length ? "open" : "none";
-  }
-  return "deep";
+/** Whether the explicit Search deeper action applies to this answer: the
+ *  index answered, was unsure, and the deep stage may run. Enter never asks
+ *  for it; Enter opens the selected card. */
+export function canSearchDeeper(result: SearchChatsResult | undefined): boolean {
+  return !!result && result.stage === "index" && result.deepAvailable && !result.confident;
 }
 
 /** Everything Back needs to put the sidebar search where it was: the same
@@ -45,12 +42,14 @@ export interface ChatSearchSnapshot {
   scrollTop: number;
 }
 
-/** A request for the sidebar search field. `/find` asks for the deep stage; a
+/** A request for the sidebar search field. `/find` asks for the deep stage;
+ *  the launcher's Search all chats starts with the index like typing does; a
  *  restore puts an earlier answer back without asking again. A new `nonce`
  *  repeats a request for the same words. */
 export interface ChatSearchRequest {
   query: string;
   nonce: number;
+  /** Run the deep stage once the field holds the query (`/find`). */
   deep?: boolean;
   restore?: ChatSearchSnapshot;
 }

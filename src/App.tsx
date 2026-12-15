@@ -3521,7 +3521,7 @@ function AppContent() {
     if (find !== null) {
       setSidebarCollapsed(false);
       setNavOpen(true);
-      setSidebarSearch(current => ({ query: find, nonce: (current?.nonce ?? 0) + 1 }));
+      setSidebarSearch(current => ({ query: find, nonce: (current?.nonce ?? 0) + 1, deep: true }));
       setComposer("");
       return;
     }
@@ -4312,6 +4312,8 @@ function AppContent() {
     return chat ? chatName(chat) : undefined;
   };
   const searchAllChats = (query: string) => {
+    // The launcher's ordinary search starts with the index, like typing in
+    // the field; only `/find` asks for the deep stage up front.
     // The search lives in the chat sidebar, which an app's view hides.
     if (appView) goHome();
     setSidebarCollapsed(false);
