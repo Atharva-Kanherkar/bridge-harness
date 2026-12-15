@@ -42,6 +42,9 @@ pub struct State {
     pub arrived: Vec<String>,
     /// The token and device id each request carried, with its path.
     pub credentials: Vec<(Option<String>, Option<String>, String)>,
+    /// The agent headers (A6) each request carried: `x-bridge-agent` and
+    /// `x-bridge-agent-approved`, with its path.
+    pub agents: Vec<(Option<String>, Option<String>, String)>,
     /// Answer every request with this status.
     pub fail_with: Option<u16>,
     /// Answer only the next this many requests with this status.
@@ -161,6 +164,8 @@ impl FakeCloud {
                     url: request.url().to_owned(),
                     token: header("authorization").and_then(|value| value.strip_prefix("Bearer ").map(str::to_owned)),
                     device: header("x-bridge-device"),
+                    agent: header("x-bridge-agent"),
+                    approved: header("x-bridge-agent-approved"),
                     body: serde_json::from_str(&body).unwrap_or(Value::Null),
                 };
                 let (delay, held) = {
@@ -327,6 +332,8 @@ struct Call {
     url: String,
     token: Option<String>,
     device: Option<String>,
+    agent: Option<String>,
+    approved: Option<String>,
     body: Value,
 }
 
@@ -443,6 +450,7 @@ fn me_route(state: &State, person: &str) -> (u16, Value) {
 fn handle(state: &mut State, call: &Call) -> (u16, Value) {
     state.requests.push(format!("{} {}", call.method, call.url));
     state.credentials.push((call.token.clone(), call.device.clone(), call.url.clone()));
+    state.agents.push((call.agent.clone(), call.approved.clone(), call.url.clone()));
     if let Some(status) = state.fail_with {
         return (status, json!({ "error": "fake_failure" }));
     }

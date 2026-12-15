@@ -17,6 +17,8 @@
  */
 import { ACCESS_REQUEST_ID, INVITE_ID, newArtifactScopedId, newPublicToken } from "./artifact-ids";
 import {
+  agentApproved,
+  agentOf,
   artifactAccess,
   artifactPurgeTags,
   artifactView,
@@ -26,6 +28,7 @@ import {
   pagesOrigin,
   parseArtifactId,
   reread,
+  requireAgentAllowed,
   requireArtifactsOn,
   type ArtifactAccess,
   type ArtifactRow,
@@ -182,6 +185,7 @@ interface Plan {
 /** The share-only access: the caller must be able to share (owner role). */
 async function newPlan(ctx: Context, artifactId = parseArtifactId(ctx.params[0])): Promise<Plan> {
   const access = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  requireAgentAllowed(ctx, access.policy);
   return planFor(ctx, access);
 }
 
@@ -220,6 +224,11 @@ async function planFor(ctx: Context, access: ArtifactAccess): Promise<Plan> {
 
 function widen(plan: Plan): void {
   requireNoTakedown(plan.artifact);
+  // An agent never widens access on its own, whatever the policy: the
+  // person approves each widening in Bridge's card (A6).
+  if (agentOf(plan.ctx) !== null && !agentApproved(plan.ctx)) {
+    throw new HttpError(403, "policy_agent_publish_needs_approval", "Approve this sharing change in Bridge.");
+  }
   plan.widening = true;
 }
 
@@ -629,7 +638,10 @@ export async function resetLinkHandler(ctx: Context): Promise<Response> {
     throw new HttpError(409, "public_link_off", "Turn the public link on before resetting it.");
   }
   requireAudience(plan.policy, "public_link");
-  widen(plan);
+  // A new link reaches no one new, so an agent may reset it without the
+  // card; it still counts as widening for takedown and policy.
+  requireNoTakedown(plan.artifact);
+  plan.widening = true;
   if (!tokenKeyReady(ctx.env)) throw new HttpError(503, "artifacts_unavailable");
   const token = newPublicToken();
   plan.statements.push(

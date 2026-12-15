@@ -491,7 +491,7 @@ impl Live {
     }
 }
 
-const WRITE_TOOLS: [&str; 9] = ["settings_change", "notes_create", "notes_edit", "notes_append", "notes_set", "notes_draw", "memory_propose", "outgoing_draft", "notify_user"];
+const WRITE_TOOLS: [&str; 11] = ["settings_change", "notes_create", "notes_edit", "notes_append", "notes_set", "notes_draw", "notes_publish", "notes_share", "memory_propose", "outgoing_draft", "notify_user"];
 
 #[derive(Default)]
 struct Tally {

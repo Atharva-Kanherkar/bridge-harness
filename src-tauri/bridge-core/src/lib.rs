@@ -25,6 +25,7 @@ pub mod agent_integration;
 pub mod agent_lifecycle;
 pub mod analytics;
 pub mod artifacts;
+pub mod artifacts_agent;
 pub mod attention;
 pub mod attention_presence;
 pub mod attention_wait;
@@ -348,6 +349,10 @@ pub enum BridgeError {
     /// was cut on. Nothing was created in its place.
     #[error("{0}")]
     WorktreeMissing(WorktreeMissing),
+    /// An agent's write on a shared page named no revision, or one the page
+    /// moved past where the write lands (artifacts A6). Nothing was written.
+    #[error("{0}")]
+    NoteRevision(Box<crate::notes::revision::RevisionConflict>),
 }
 
 /// The detail of [`BridgeError::WorktreeMissing`]: the path the chat runs in
@@ -400,6 +405,7 @@ impl From<&BridgeError> for bridge_protocol::ErrorCode {
                 bridge_protocol::ErrorCode::CredentialPolicyViolation
             }
             BridgeError::WorktreeMissing(_) => bridge_protocol::ErrorCode::WorktreeMissing,
+            BridgeError::NoteRevision(_) => bridge_protocol::ErrorCode::ArtifactStale,
         }
     }
 }
@@ -443,6 +449,13 @@ mod tests {
                 }),
                 ErrorCode::WorktreeMissing,
                 1007,
+            ),
+            (
+                BridgeError::NoteRevision(Box::new(crate::notes::revision::RevisionConflict::Required {
+                    current_rev: "1:abcdef01".into(),
+                })),
+                ErrorCode::ArtifactStale,
+                3101,
             ),
         ];
         for (error, expected, expected_code) in cases {

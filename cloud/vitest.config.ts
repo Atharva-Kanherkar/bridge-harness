@@ -55,6 +55,7 @@ export default defineConfig({
           PAGES_ORIGIN: "https://pages.test",
           // Seals public and invite tokens (artifact-tokens.ts); made per run.
           ARTIFACT_TOKEN_KEY: randomBytes(32).toString("base64"),
+          PAGE_TOKEN_KEY: randomBytes(32).toString("base64"),
         },
         // A stand-in for the built console, so the tests never need a build.
         assets: {

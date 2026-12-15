@@ -41,6 +41,27 @@ describe("versionLabel", () => {
     expect(versionLabel("model:tasks:claude-sonnet-5-5", chats)).toBe("Turn into tasks");
     expect(versionLabel("model:structure:haiku", chats)).toBe("Structure");
   });
+
+  it("names the account a synced agent change acted for (A6)", () => {
+    const chats = () => undefined;
+    expect(versionLabel("agent:claude", chats, "p_me", "p_me")).toBe("Claude via you");
+    expect(versionLabel("agent:codex", chats, "p_ana", "p_me")).toBe("Codex via a teammate");
+    // A local change with no account was made here; when a synced account id is
+    // present but the signed-in user is unknown, never misattribute it to "you".
+    expect(versionLabel("agent:claude", chats, null, "p_me")).toBe("Claude via you");
+    expect(versionLabel("agent:claude", chats, "p_ana", null)).toBe("Claude");
+    expect(versionLabel("person", chats, "p_ana", null)).toBe("A collaborator");
+    expect(versionLabel("person", chats, "p_ana", "p_me")).toBe("A teammate");
+    expect(versionLabel("person", chats, "p_me", "p_me")).toBe("You");
+  });
+
+  it("never folds two accounts' runs together", () => {
+    const entries = historyEntries([
+      version(3, "agent:claude", 2, { personId: "p_ana" }),
+      version(2, "agent:claude", 1, { personId: "p_me" }),
+    ], () => undefined, "p_me");
+    expect(entries.map(entry => entry.label)).toEqual(["Claude via a teammate", "Claude via you"]);
+  });
 });
 
 describe("lineDiff", () => {

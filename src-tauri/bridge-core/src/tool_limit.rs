@@ -85,7 +85,7 @@ impl Limit {
 }
 
 /// Every tool of the `bridge` and `bridge-org` servers and its class.
-const TABLE: [(&str, Class); 31] = [
+const TABLE: [(&str, Class); 35] = [
     ("notes_search", Class::List { key: "pages" }),
     ("memory_search", Class::List { key: "records" }),
     ("notes_read", Class::Document { key: "markdown" }),
@@ -113,6 +113,13 @@ const TABLE: [(&str, Class); 31] = [
     ("notes_append", Class::Write),
     ("notes_draw", Class::Write),
     ("notes_set", Class::Write),
+    ("notes_publish", Class::Write),
+    ("notes_share", Class::Write),
+    ("artifacts_list", Class::List { key: "artifacts" }),
+    // Paged at 24 KiB (`artifacts_agent::MAX_OPEN_BYTES`) and fenced by the
+    // tool itself, so one reply always stays under `BOUNDED_CEILING` with its
+    // closing `<untrusted_artifact>` marker intact.
+    ("artifacts_open", Class::Bounded),
     ("memory_propose", Class::Write),
     ("outgoing_draft", Class::Write),
     ("settings_change", Class::Write),

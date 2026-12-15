@@ -138,6 +138,7 @@ import {
   telemetryTeamUsageHandler,
 } from "./telemetry-read";
 import { workosWebhook } from "./webhooks";
+import { mintPageTokenHandler, revokePageTokenHandler, type PageToken } from "./page-tokens";
 import { badRequest, HttpError, json, notFound } from "./http";
 import {
   DEVICE_ID,
@@ -163,6 +164,8 @@ export interface Context {
   /** The calling device's row; null when it has not registered yet. */
   device: Device | null;
   now: number;
+  /** The page token this call came with (A6); null for a WorkOS token. */
+  pageToken?: PageToken | null;
 }
 
 export interface Route {
@@ -172,6 +175,8 @@ export interface Route {
   name: string;
   /** `registered`: the device header must name one of the caller's devices. */
   device: "any" | "registered";
+  /** A page token (A6) may call it, for its own page, instead of a WorkOS token. */
+  pageToken?: true;
   handle: (ctx: Context) => Promise<Response>;
 }
 
@@ -961,6 +966,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/updates:push$/,
     name: "/v1/pages/:page_id/updates:push",
     device: "registered",
+    pageToken: true,
     handle: pushUpdatesHandler,
   },
   {
@@ -968,6 +974,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/updates$/,
     name: "/v1/pages/:page_id/updates",
     device: "registered",
+    pageToken: true,
     handle: pullUpdatesHandler,
   },
   {
@@ -975,6 +982,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/state\/([^/]+)$/,
     name: "/v1/pages/:page_id/state/:sha256",
     device: "registered",
+    pageToken: true,
     handle: pageStateHandler,
   },
   {
@@ -989,6 +997,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/assets:presign$/,
     name: "/v1/pages/:page_id/assets:presign",
     device: "registered",
+    pageToken: true,
     handle: presignAssetHandler,
   },
   {
@@ -996,6 +1005,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/assets:commit$/,
     name: "/v1/pages/:page_id/assets:commit",
     device: "registered",
+    pageToken: true,
     handle: commitAssetHandler,
   },
   {
@@ -1003,7 +1013,22 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/assets\/([^/]+)$/,
     name: "/v1/pages/:page_id/assets/:sha256",
     device: "registered",
+    pageToken: true,
     handle: getAssetHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/tokens$/,
+    name: "/v1/pages/:page_id/tokens",
+    device: "registered",
+    handle: mintPageTokenHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/pages\/([^/]+)\/tokens\/([^/]+)$/,
+    name: "/v1/pages/:page_id/tokens/:jti",
+    device: "registered",
+    handle: revokePageTokenHandler,
   },
   {
     method: "POST",

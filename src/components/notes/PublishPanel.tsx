@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MenuDivider, Pill, Popover, PrimaryButton } from "./NotesUi";
 import { audienceSentence, ShareDialog, shareLink } from "./ShareDialog";
+import { versionLabel as authorLabel } from "../../notesHistory";
 
 /** "Published just now", "Published 5m ago", "Published Oct 3". */
 export function publishedLabel(iso: string | null | undefined, now?: Date): string {
@@ -47,6 +48,14 @@ function PublishPanelInner({ pageId, flush, onChanged }: PublishPanelProps) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [naming, setNaming] = useState<{ hash: string; name: string } | null>(null);
+  // Tells an agent's publish for me from one for a teammate (A6).
+  const [me, setMe] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    bridgeApi.accountStatus().then(status => { if (live) setMe(status.user?.id ?? null); }, () => {});
+    return () => { live = false; };
+  }, [open]);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
   const aliveRef = useRef(true);
@@ -195,7 +204,10 @@ function PublishPanelInner({ pageId, flush, onChanged }: PublishPanelProps) {
                     <Button variant="ghost" disabled={!!busy} onClick={() => setDeleting(null)}>Cancel</Button>
                   </div>
                   : <div className="flex items-center gap-1.5">
-                    <span className="min-w-0 flex-1 truncate text-meta text-foreground">{versionLabel(version)}</span>
+                    <span className="min-w-0 flex-1 truncate text-meta text-foreground">
+                      {versionLabel(version)}
+                      {version.actor.startsWith("agent:") && <span className="ml-1.5 text-meta text-muted-foreground">{authorLabel(version.actor, () => undefined, version.authorPersonId, me)}</span>}
+                    </span>
                     {version.isCurrent && <span className="shrink-0 text-meta text-muted-foreground">Current</span>}
                     <Button variant="ghost" aria-label={`Name ${versionLabel(version)}`} disabled={!!busy} onClick={() => setNaming({ hash: version.hash, name: version.name ?? "" })}>Name</Button>
                     {!version.isCurrent && <Button variant="ghost" aria-label={`Restore ${versionLabel(version)}`} loading={busy === `restore:${version.hash}`} disabled={!!busy} onClick={() => void restore(version.hash)}>Restore</Button>}
