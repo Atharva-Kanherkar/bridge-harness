@@ -119,4 +119,11 @@ describe("SwitchTrack", () => {
       for (const c of tokens(track)) expect(switchTrack.has(c)).toBe(true);
     }
   });
+
+  it("dims while its row saves", () => {
+    draw(<SwitchTrack checked />);
+    expect(tokens(host.querySelector('[data-slot="switch-track"]')).has("opacity-60")).toBe(false);
+    draw(<SwitchTrack checked busy />);
+    expect(tokens(host.querySelector('[data-slot="switch-track"]')).has("opacity-60")).toBe(true);
+  });
 });

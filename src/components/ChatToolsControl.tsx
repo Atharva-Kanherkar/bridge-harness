@@ -400,7 +400,7 @@ function ToolRow({ item, pending, busy, onSwitch, onRemove }: {
         {meta}
       </span>
 
-      <SwitchTrack checked={on} className={busy ? "opacity-60" : undefined} />
+      <SwitchTrack checked={on} busy={busy} />
     </span></RowButton>
     {remove}
   </div>;

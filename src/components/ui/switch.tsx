@@ -64,11 +64,11 @@ export function Switch({
 /**
  * The switch's picture alone, for a row that is itself the control (a
  * `menuitemcheckbox`). It is hidden from assistive tech: the row carries the
- * role and the checked state.
+ * role and the checked state. `busy` dims it while the row saves.
  */
-export function SwitchTrack({ checked, className }: { checked: boolean; className?: string }): React.ReactElement {
+export function SwitchTrack({ checked, busy = false }: { checked: boolean; busy?: boolean }): React.ReactElement {
   return (
-    <span aria-hidden="true" data-slot="switch-track" data-state={checked ? "on" : "off"} className={cn(trackClass(checked), className)}>
+    <span aria-hidden="true" data-slot="switch-track" data-state={checked ? "on" : "off"} className={cn(trackClass(checked), busy && "opacity-60")}>
       <Thumb checked={checked} />
     </span>
   );
