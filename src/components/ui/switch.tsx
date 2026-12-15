@@ -11,10 +11,10 @@ import { cn } from "@/lib/utils";
  *
  * Chat and the apps draw the same switch.
  */
-const TRACK = "relative inline-flex h-5 w-[34px] shrink-0 items-center rounded-[4px] border px-0.5 transition-colors duration-150 motion-reduce:transition-none";
+const TRACK = "relative inline-flex h-5 w-[34px] shrink-0 items-center rounded-app border px-0.5 transition-colors duration-150 motion-reduce:transition-none";
 const TRACK_OFF = "border-foreground/26 bg-transparent";
 const TRACK_ON = "border-foreground bg-foreground dark:border-foreground/30 dark:bg-foreground/22";
-const THUMB = "pointer-events-none block size-3.5 rounded-[2.5px] transition-[transform,background-color] duration-150 motion-reduce:transition-none";
+const THUMB = "pointer-events-none block size-3.5 rounded-[calc(var(--radius-app)*0.625)] transition-[transform,background-color] duration-150 motion-reduce:transition-none";
 const THUMB_OFF = "bg-foreground/42";
 const THUMB_ON = "translate-x-3.5 bg-background dark:bg-foreground";
 

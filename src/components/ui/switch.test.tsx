@@ -55,8 +55,8 @@ describe("Switch", () => {
       draw(<Switch aria-label="Notify" checked={checked} onCheckedChange={() => {}} />);
       const track = tokens(control());
       const knob = tokens(thumb());
-      expect(track.has("rounded-[4px]")).toBe(true);
-      expect(knob.has("rounded-[2.5px]")).toBe(true);
+      expect(track.has("rounded-app")).toBe(true);
+      expect(knob.has("rounded-[calc(var(--radius-app)*0.625)]")).toBe(true);
       expect(track.has("rounded-full")).toBe(false);
       expect(knob.has("rounded-full")).toBe(false);
       expect(track.has("h-5")).toBe(true);
