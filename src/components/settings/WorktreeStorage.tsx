@@ -61,7 +61,7 @@ function RepoBreakdown({ repositories, totalBytes, onSelect }: {
         />;
       })}
     </div>
-    {hover !== null && sorted[hover] && <div role="tooltip" className="u-glass-popover mt-2 inline-flex items-center gap-2 rounded-float px-2.5 py-1.5 text-caption">
+    {hover !== null && sorted[hover] && <div role="tooltip" className="u-glass-popover mt-2 inline-flex items-center gap-2 rounded-float px-2.5 py-1.5 text-meta">
       <span className={cn("size-2 shrink-0 rounded-full", swatch(hover))} />
       <span className="font-medium text-foreground">{repoName(sorted[hover].repoRoot)}</span>
       <span className="tabular-nums text-muted-foreground">{sorted[hover].count} · {bytes(sorted[hover].sizeBytes)}{sorted[hover].overBudget ? " · Over limit" : ""}</span>
@@ -69,8 +69,8 @@ function RepoBreakdown({ repositories, totalBytes, onSelect }: {
     <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5">
       {sorted.map((repo, index) => <li key={repo.repoRoot}>
         <Button
-          variant="quiet"
-          size="2xs"
+          variant="ghost"
+          size="compact"
           aria-label={`${repoName(repo.repoRoot)}: ${bytes(repo.sizeBytes)}`}
           data-pressed={hover === index ? "" : undefined}
           onClick={() => onSelect(repo.repoRoot)}
@@ -225,12 +225,12 @@ export function WorktreeStorage({ onError }: { onError?: (message: string) => vo
   return <section aria-label="Project copies" data-settings-row="worktree-storage" className="scroll-mt-6 space-y-3 rounded-panel outline-offset-4 transition-[outline-color] duration-300 data-search-highlight:outline-2 data-search-highlight:outline-foreground/25">
     <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
       <h3 className="text-ui font-medium text-foreground">Project copies</h3>
-      {usage && <span className="text-caption tabular-nums text-muted-foreground">
+      {usage && <span className="text-meta tabular-nums text-muted-foreground">
         {bytes(usage.totalBytes)} across {usage.totalCount} checkout{usage.totalCount === 1 ? "" : "s"}
         {externalCount > 0 && `, including ${externalCount} external`}
       </span>}
-      {usage && usage.reclaimableBytes > 0 && <span className="text-caption text-success">{bytes(usage.reclaimableBytes)} reclaimable</span>}
-      {usage && usage.retainedCount > 0 && <span className="text-caption text-muted-foreground">{usage.retainedCount} kept for a reason</span>}
+      {usage && usage.reclaimableBytes > 0 && <span className="text-meta text-success">{bytes(usage.reclaimableBytes)} reclaimable</span>}
+      {usage && usage.retainedCount > 0 && <span className="text-meta text-muted-foreground">{usage.retainedCount} kept for a reason</span>}
       {overBudget && <StatusPill tone="warning">Over the limit</StatusPill>}
       <span className="ml-auto flex items-center gap-1">
         <TextButton disabled={loading || busy !== null} onClick={() => void load()} ariaLabel="Refresh inventory">Refresh</TextButton>
@@ -239,17 +239,17 @@ export function WorktreeStorage({ onError }: { onError?: (message: string) => vo
         </TextButton>
       </span>
     </header>
-    <p className="text-caption leading-relaxed text-muted-foreground">
+    <p className="text-meta leading-relaxed text-muted-foreground">
       The copies of your projects Bridge's agents work in.{usage && ` Automatic cleanup targets at most ${usage.maxPerRepo} Bridge-owned worktrees and ${bytes(usage.maxTotalBytes)} per repository, and only removes copies it can prove are expendable.`} External checkouts are never removed. Confirmed Delete can discard dirty or unreadable checkouts. Live sessions and unadopted worker output remain protected.
       {unmeasuredCount > 0 && ` ${unmeasuredCount} checkout${unmeasuredCount === 1 ? "" : "s"} not yet measured; total includes measured sizes only.`}
     </p>
-    {error && <p role="alert" className="text-caption text-destructive">{error}</p>}
+    {error && <p role="alert" className="text-meta text-destructive">{error}</p>}
     {loading && !usage && <SkeletonRows label="Loading storage inventory" rows={3} />}
     {usage && <RepoBreakdown repositories={usage.repositories} totalBytes={usage.totalBytes} onSelect={repo => setRepository(current => (current === repo ? "" : repo))} />}
-    {note && <p role="status" className="text-caption text-muted-foreground">{note}</p>}
-    {confirming && <div role="group" aria-label="Confirm cleanup" className="rounded-lg bg-muted/50 px-4 py-3">
+    {note && <p role="status" className="text-meta text-muted-foreground">{note}</p>}
+    {confirming && <div role="group" aria-label="Confirm cleanup" className="rounded-control bg-foreground/6 px-4 py-3">
       <p className="text-ui font-medium text-foreground">{confirming === "sweep" ? "Run safe cleanup?" : confirming.force ? `Delete ${confirming.entry.branch ?? repoName(confirming.entry.path)}?` : `Reclaim ${confirming.entry.branch ?? repoName(confirming.entry.path)}?`}</p>
-      <p className="mt-1 break-words text-caption leading-relaxed text-muted-foreground">
+      <p className="mt-1 break-words text-meta leading-relaxed text-muted-foreground">
         {confirming === "sweep"
           ? "Reassess checkouts and remove only those allowed by retention limits. Protected work stays."
           : confirming.force
@@ -269,7 +269,7 @@ export function WorktreeStorage({ onError }: { onError?: (message: string) => vo
       <Select label="Worktree status" value={filter} onChange={setFilter} width="w-36" options={[{ value: "all", label: "All checkouts" }, { value: "reclaimable", label: "Reclaimable" }, { value: "protected", label: "Protected" }, { value: "external", label: "External" }]} />
       <Select label="Sort worktrees" value={sort} onChange={setSort} width="w-36" options={[{ value: "size", label: "Largest first" }, { value: "idle", label: "Longest idle" }, { value: "name", label: "Branch name" }]} />
     </div>}
-    {entries.length === 0 && !loading && <p className="text-caption text-muted-foreground">Bridge has not created any worktrees yet.</p>}
+    {entries.length === 0 && !loading && <p className="text-meta text-muted-foreground">Bridge has not created any worktrees yet.</p>}
     <ul className="divide-y divide-border/50">
       {visible.map(entry => {
         const external = entry.state === "external";
@@ -284,9 +284,9 @@ export function WorktreeStorage({ onError }: { onError?: (message: string) => vo
           <div className="min-w-0 flex-1">
             <p className="flex min-w-0 items-baseline gap-2">
               <Tip label={entry.path}><span className="truncate text-ui text-foreground">{entry.branch ?? repoName(entry.path)}</span></Tip>
-              <span className="shrink-0 text-caption text-muted-foreground">{repoName(entry.repoRoot)} · {entry.kind} · {age(entry.idleSeconds)}</span>
+              <span className="shrink-0 text-meta text-muted-foreground">{repoName(entry.repoRoot)} · {entry.kind} · {age(entry.idleSeconds)}</span>
             </p>
-            <Tip label={entry.path}><p className="truncate text-caption text-muted-foreground">
+            <Tip label={entry.path}><p className="truncate text-meta text-muted-foreground">
               {external ? "Not created by Bridge — shown for context, never reclaimed." : entry.retainedReason ?? entry.path}
             </p></Tip>
           </div>
@@ -303,6 +303,6 @@ export function WorktreeStorage({ onError }: { onError?: (message: string) => vo
         </li>;
       })}
     </ul>
-    {!loading && entries.length > 0 && visible.length === 0 && <p className="py-4 text-center text-caption text-muted-foreground">No checkouts match these filters.</p>}
+    {!loading && entries.length > 0 && visible.length === 0 && <p className="py-4 text-center text-meta text-muted-foreground">No checkouts match these filters.</p>}
   </section>;
 }

@@ -323,12 +323,12 @@ function AddAccountForm({ harness, provider, label, accounts, disabled, onAdd, o
           <span className="w-36 shrink-0 text-meta text-muted-foreground">{provider.key.required ? "API key" : "API key (optional)"}</span>
           <Field label={provider.key.label} type="password" value={key} disabled={disabled} mono placeholder="Paste the key" width="w-72" onChange={value => { setKey(value); setKeyTouched(true); }} />
         </div>
-        <span className="text-caption text-muted-foreground">{provider.key.help}</span>
+        <span className="text-meta text-muted-foreground">{provider.key.help}</span>
       </div>}
       {provider.signIn === "cli" && <p className="text-meta leading-relaxed text-muted-foreground">
         Bridge will create this folder, start {label}'s sign-in, then ask you to finish in your browser.
       </p>}
-      {provider.loginNote && <span className="text-caption text-muted-foreground">{provider.loginNote}</span>}
+      {provider.loginNote && <span className="text-meta text-muted-foreground">{provider.loginNote}</span>}
       {error && <p role="alert" className="text-meta text-destructive">{error}</p>}
       <div className="flex items-center justify-end gap-2">
         <TextButton disabled={disabled} onClick={onCancel}>Cancel</TextButton>

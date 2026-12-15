@@ -8,6 +8,7 @@ import { SettingsScreen } from "./SettingsScreen";
 import { ALL_PAGES, PAGES, type PageId } from "./settings/sections";
 import { SETTINGS_ROWS } from "./settings/settingsSearch";
 import { ADVANCED_OPEN_KEY } from "./settings/SettingsRail";
+import { chooseMenuItem } from "../testing/controls";
 
 async function flush() {
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -35,12 +36,12 @@ const props = {
 };
 
 describe("SettingsScreen", () => {
-  it("makes every page outside Advanced a rail destination, with Advanced collapsed by default", () => {
+  it("shows the everyday pages and folds the rest of the rail into three groups", () => {
     localStorage.removeItem(ADVANCED_OPEN_KEY);
     const html = renderToStaticMarkup(<SettingsScreen {...props} />);
-    for (const page of ALL_PAGES.filter(id => PAGES[id].group !== "advanced")) expect(html).toContain(`>${PAGES[page].label.replace("&", "&amp;")}<`);
-    expect(html).toContain(">Advanced<");
-    expect(html).not.toContain(">Background tasks<");
+    const shown = (page: PageId) => html.includes(`>${PAGES[page].label.replace("&", "&amp;")}<`);
+    for (const page of ALL_PAGES) expect(shown(page), page).toBe(PAGES[page].group === "basics" || PAGES[page].group === "footer");
+    for (const group of ["Agents &amp; models", "Data", "Advanced"]) expect(html).toContain(`>${group}<`);
     // The rail does not repeat the screen's name above the destinations.
     expect(html).not.toContain(">Settings</h1>");
     for (const label of ["Presets", "Harnesses", "Clones", "Runtimes"]) expect(html).not.toContain(`>${label}<`);
@@ -55,9 +56,10 @@ describe("SettingsScreen", () => {
     expect(html).not.toContain("Prompts change behavior, never permissions");
   });
 
-  it("puts Reset all in the rail footer, behind a confirmation that names what it deletes", async () => {
+  it("keeps Reset all out of the rail, in the page's More menu", async () => {
     const html = renderToStaticMarkup(<SettingsScreen {...props} />);
-    expect(html).toContain("Reset agents, models and instructions");
+    expect(html).toContain('aria-label="More settings actions"');
+    expect(html).not.toContain("Reset agents, models and instructions");
     expect(html).not.toContain("Reset all settings");
     expect(html).not.toContain("removes your agents");
   });
@@ -363,16 +365,15 @@ describe("SettingsScreen", () => {
         document.body.append(container);
         root = createRoot(container);
       }
-      expect([...widths]).toEqual(["max-w-200"]);
+      expect([...widths]).toEqual(["max-w-236"]);
     });
 
     it("names what Reset all deletes before it deletes it", async () => {
       await render();
-      await open("Reset agents, models and instructions");
-      expect(container.textContent).toContain("removes your agents");
-      expect(container.textContent).toContain("Keep them");
-      await open("Keep them");
-      expect(container.textContent).not.toContain("removes your agents");
+      await chooseMenuItem(container, "More settings actions", "Reset agents, models and instructions");
+      expect(document.body.textContent).toContain("removes your agents");
+      await act(async () => { button(document.body, "Keep them").click(); await flush(); });
+      await waitFor(() => !document.body.textContent?.includes("removes your agents"), "the question closes");
     });
 
     it("reads the early compaction switch again after Reset all", async () => {
@@ -380,8 +381,8 @@ describe("SettingsScreen", () => {
       await render({ initialSection: "codingAgents" });
       const toggle = () => container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Early compaction"]');
       expect(toggle()?.getAttribute("aria-checked")).toBe("false");
-      await open("Reset agents, models and instructions");
-      await open("Reset everything");
+      await chooseMenuItem(container, "More settings actions", "Reset agents, models and instructions");
+      await act(async () => { button(document.body, "Reset everything").click(); await flush(); });
       await act(async () => { await flush(); });
       expect((await bridgeApi.earlyCompactionSettings()).globalEnabled, "a reset returns to the default, which is on").toBe(true);
       expect(toggle()?.getAttribute("aria-checked"), "the switch still shows the value from before the reset").toBe("true");

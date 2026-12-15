@@ -1,12 +1,15 @@
 import type { MenuBarLayoutToken } from "../../protocol/generated/protocol";
 
+/** The quota every example on this page is drawn with. */
+export const EXAMPLE_REMAINING = 58;
+
 export const layoutTokens: { value: MenuBarLayoutToken; label: string; example: string }[] = [
   { value: "icon", label: "Icon", example: "▥" },
   { value: "provider", label: "Provider", example: "Codex" },
-  { value: "used", label: "Used", example: "42%" },
-  { value: "remaining", label: "Remaining", example: "58%" },
-  { value: "fiveHourUsed", label: "5-hour used", example: "5h 42%" },
-  { value: "fiveHourRemaining", label: "5-hour left", example: "5h 58%" },
+  { value: "used", label: "Used", example: `${100 - EXAMPLE_REMAINING}%` },
+  { value: "remaining", label: "Remaining", example: `${EXAMPLE_REMAINING}%` },
+  { value: "fiveHourUsed", label: "5-hour used", example: `5h ${100 - EXAMPLE_REMAINING}%` },
+  { value: "fiveHourRemaining", label: "5-hour left", example: `5h ${EXAMPLE_REMAINING}%` },
   { value: "weeklyUsed", label: "Weekly used", example: "7d 74%" },
   { value: "weeklyRemaining", label: "Weekly left", example: "7d 26%" },
   { value: "reset", label: "Reset", example: "2h 10m" },
