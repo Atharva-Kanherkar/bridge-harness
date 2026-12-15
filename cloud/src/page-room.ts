@@ -29,6 +29,8 @@ import type { Env } from "./env";
  *
  * `version_images` (A2) lists the image hashes each version references, so
  * deleting or pruning a version can release exactly its images.
+ * `issued_tokens` (A6) records who minted each page token for this page, so
+ * its minter can revoke it; the token itself is never stored.
  */
 export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS meta (
@@ -123,6 +125,11 @@ export const SCHEMA = [
     hash TEXT NOT NULL REFERENCES versions (hash) ON DELETE CASCADE,
     sha256 TEXT NOT NULL,
     PRIMARY KEY (hash, sha256)
+  )`,
+  `CREATE TABLE IF NOT EXISTS issued_tokens (
+    jti TEXT PRIMARY KEY,
+    minted_by TEXT NOT NULL,
+    expires_at TEXT NOT NULL
   )`,
 ];
 
@@ -283,6 +290,34 @@ export class PageRoom extends DurableObject<Env> {
   head(ownerId: string): { head_seq: number } | null {
     if (this.meta("owner_id") !== ownerId) return null;
     return { head_seq: this.headSeq() };
+  }
+
+  // ---------------------------------------------------------------- page tokens (A6)
+
+  /** Record a page token minted for this page, dropping expired records. */
+  issueToken(jti: string, mintedBy: string, expiresAt: string): void {
+    const now = new Date().toISOString();
+    this.ctx.storage.sql.exec("DELETE FROM issued_tokens WHERE expires_at <= ?", now);
+    this.ctx.storage.sql.exec("DELETE FROM revoked_tokens WHERE expires_at <= ?", now);
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO issued_tokens (jti, minted_by, expires_at) VALUES (?, ?, ?)", jti, mintedBy, expiresAt);
+  }
+
+  /** A live token minted here, or null. */
+  issuedToken(jti: string): { minted_by: string; expires_at: string } | null {
+    const row = this.ctx.storage.sql
+      .exec<{ minted_by: string; expires_at: string }>("SELECT minted_by, expires_at FROM issued_tokens WHERE jti = ?", jti)
+      .toArray()[0];
+    return row && row.expires_at > new Date().toISOString() ? row : null;
+  }
+
+  tokenRevoked(jti: string): boolean {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM revoked_tokens WHERE jti = ?", jti).toArray().length > 0;
+  }
+
+  /** Stop a token now; kept until it would have expired anyway. */
+  revokeToken(jti: string, expiresAt: string, now: string): void {
+    this.ctx.storage.sql.exec("DELETE FROM revoked_tokens WHERE expires_at <= ?", now);
+    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO revoked_tokens (jti, expires_at) VALUES (?, ?)", jti, expiresAt);
   }
 
   // ---------------------------------------------------------------- push and pull

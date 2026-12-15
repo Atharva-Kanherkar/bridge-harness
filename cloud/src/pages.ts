@@ -116,6 +116,13 @@ export async function pushUpdatesHandler(ctx: Context): Promise<Response> {
   const input = await parsePushBody(await readJson(ctx.request, PAGE_LIMITS.maxPushBodyBytes), ctx.now);
   const db = primary(ctx.env);
   let page: CloudPage | null = await getCloudPage(db, pageId);
+  const token = ctx.pageToken ?? null;
+  if (token) {
+    // A page token writes only the page it was minted for, which exists,
+    // and every update it pushes is the agent's, whatever the body says.
+    if (!page || page.owner_id !== input.owner_id || token.owner_id !== page.owner_id) throw notFound();
+    input.updates = input.updates.map((update) => ({ ...update, actor: token.actor }));
+  }
   if (page) {
     // Someone else's page id answers exactly like a page that does not exist.
     if (page.owner_id !== input.owner_id) throw notFound();

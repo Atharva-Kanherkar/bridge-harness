@@ -770,7 +770,9 @@ Locked behavior (added by A6):
 - `page_tok` (Cloud):
   - `POST /v1/pages/:page_id/tokens {harness, ttlSeconds?}` by an `editor`
     or `owner` with a registered device, policy not `off`. TTL defaults to
-    and is capped at 3,600 s. Answers `{token, jti, expiresAt}`. Audits
+    and is capped at 3,600 s. Answers `{token, jti, expires_at}`. The
+    token is never stored; `PageRoom.issued_tokens` (appended to the pinned
+    schema) keeps its `jti`, minter and expiry so the minter can revoke it. Audits
     `artifact.token_mint`. `503 tokens_unavailable` without
     `PAGE_TOKEN_KEY`.
   - The token is `pt1.<payload b64url>.<HMAC-SHA256 b64url>` with `kid`,

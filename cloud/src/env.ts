@@ -41,6 +41,14 @@ export interface Env {
   ARTIFACT_TOKEN_KEY?: string;
   ARTIFACT_TOKEN_KEY_PREV?: string;
   /**
+   * Base64 of at least 32 random bytes (`wrangler secret put PAGE_TOKEN_KEY`):
+   * signs page tokens for cloud sandbox agents (A6). Unset, minting answers
+   * 503 `tokens_unavailable`. `PAGE_TOKEN_KEY_PREV` only verifies, for the
+   * hour after a rotation.
+   */
+  PAGE_TOKEN_KEY?: string;
+  PAGE_TOKEN_KEY_PREV?: string;
+  /**
    * The `bridge-pages` Worker's revocation queue (A4). Absent, purges are
    * skipped: public pages already expire from the edge cache in 30 s.
    */
