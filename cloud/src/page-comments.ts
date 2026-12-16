@@ -1,3 +1,4 @@
+import { sha256Hex } from "./bytes";
 import { ownerAccess, parsePolicy } from "./directory";
 import type { Env } from "./env";
 import { badRequest, HttpError, json } from "./http";
@@ -366,10 +367,8 @@ export async function requestDispatch(scope: CommentScope, commentId: string, ra
 
 // ---------------------------------------------------------------- bridge-cloud routes
 
-async function sha256Hex(textValue: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(textValue));
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
+/** A claim token is stored and compared only as its SHA-256. */
+export const hashClaimToken = (token: string): Promise<string> => sha256Hex(new TextEncoder().encode(token));
 
 function randomToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(24));
@@ -415,7 +414,7 @@ export async function listCommentsHandler(ctx: Context): Promise<Response> {
 export async function addCommentHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const scope = await cloudScope(ctx);
-  const answer = await addComment(scope, await jsonBody(ctx), sha256Hex);
+  const answer = await addComment(scope, await jsonBody(ctx), hashClaimToken);
   return json(answer.status, answer.body);
 }
 
@@ -480,7 +479,7 @@ export async function claimDispatchHandler(ctx: Context): Promise<Response> {
   strictObject(await optionalBody(ctx), [], "body");
   const token = randomToken();
   const outcome = settled<{ dispatch: DispatchView }>(
-    await scope.room.claimDispatch(scope.page.owner_id, parseRowId(ctx.params[1]), ctx.deviceId, await sha256Hex(token)),
+    await scope.room.claimDispatch(scope.page.owner_id, parseRowId(ctx.params[1]), ctx.deviceId, await hashClaimToken(token)),
   );
   const found = await names(scope.db, [outcome.dispatch.requested_by]);
   return json(200, { dispatch: dispatchOut(outcome.dispatch, scope, (person) => found.get(person) ?? "Someone"), claim_token: token });
@@ -491,7 +490,7 @@ export async function heartbeatDispatchHandler(ctx: Context): Promise<Response> 
   const scope = await agentScope(ctx);
   const obj = strictObject(await jsonBody(ctx), ["claim_token"], "body");
   const token = text(obj.claim_token, 64, "body.claim_token", 16);
-  const outcome = settled<{ dispatch: DispatchView }>(await scope.room.heartbeatDispatch(scope.page.owner_id, parseRowId(ctx.params[1]), await sha256Hex(token)));
+  const outcome = settled<{ dispatch: DispatchView }>(await scope.room.heartbeatDispatch(scope.page.owner_id, parseRowId(ctx.params[1]), await hashClaimToken(token)));
   return json(200, { dispatch: { id: outcome.dispatch.id, status: outcome.dispatch.status, lease_expires_at: outcome.dispatch.lease_expires_at } });
 }
 
@@ -507,7 +506,7 @@ export async function finishDispatchHandler(ctx: Context): Promise<Response> {
     errorCode = obj.error_code;
   }
   const outcome = settled<{ dispatch: DispatchView }>(
-    await scope.room.finishDispatch(scope.page.owner_id, parseRowId(ctx.params[1]), token === null ? null : await sha256Hex(token), obj.status, errorCode),
+    await scope.room.finishDispatch(scope.page.owner_id, parseRowId(ctx.params[1]), token === null ? null : await hashClaimToken(token), obj.status, errorCode),
   );
   return json(200, { dispatch: { id: outcome.dispatch.id, status: outcome.dispatch.status, error_code: outcome.dispatch.error_code } });
 }
