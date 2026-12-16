@@ -38,7 +38,7 @@ const CASES: { id: string; title: string; modelControl: ReactNode; accessControl
     id: "no-picker",
     title: "Imported chat (no model picker)",
     modelControl: <ComposerHarnessLabel harness="claude" />,
-    accessControl: chatControls(<AccessControl policy={{ autoApproveProviderPermissions: true }} onChange={noop} />),
+    accessControl: chatControls(<AccessControl policy={{ autoApproveProviderPermissions: true }} onChange={noop} collapseLabel />),
   },
 ];
 

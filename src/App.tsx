@@ -4351,10 +4351,12 @@ function AppContent() {
   };
   const effectiveSettings = session ? currentChatConfiguration?.settings : draftSettings.settings;
   // The access mode lives in the model picker's footer. Only a chat drawn
-  // without the picker (a worker's) keeps it in the composer row.
-  const accessModeControl = <AccessControl disabled={busy} policy={effectiveSettings ? {...(permissionPolicy ?? {workerPromptProposalRoles:[],updatedAt:""}),autoApproveProviderPermissions:effectiveSettings.access === "full"} : undefined} onChange={mode => void changeChatOptions(mode)} />;
+  // without the picker (an imported chat) keeps it in the composer row, where
+  // a narrow composer shows only its shield.
+  const accessModeProps = {disabled:busy,policy:effectiveSettings ? {...(permissionPolicy ?? {workerPromptProposalRoles:[],updatedAt:""}),autoApproveProviderPermissions:effectiveSettings.access === "full"} : undefined,onChange:(mode: AccessMode) => void changeChatOptions(mode)};
+  const accessModeControl = <AccessControl {...accessModeProps} />;
   const composerHasModelPicker = !session || session.kind === "direct" || session.kind === "orchestrator";
-  const accessControl = <>{!composerHasModelPicker && accessModeControl}
+  const accessControl = <>{!composerHasModelPicker && <AccessControl {...accessModeProps} collapseLabel />}
     {session
       ? !session.parentSessionId && session.kind !== "worker" && <ChatToolsControl sessionId={session.id} harness={session.harness} account={session.account ?? null} />
       : draftSettings.settings && <ChatToolsControl

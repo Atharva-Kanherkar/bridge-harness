@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Mic, Square, X } from "lucide-react";
+import { Mic, RotateCcw, Settings, Square, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { VoiceState, VoiceView } from "@/voiceDictation";
 import type { VoiceRecoveryAction } from "@/protocol/generated/protocol";
@@ -51,13 +51,15 @@ export function VoiceControls({ state, available, disabled, unavailableReason, p
     return () => { window.removeEventListener("keyup", release); window.removeEventListener("blur", blur); };
   }, [latest]);
   const recoveryAction = error && recovery !== "setup" ? "retry" : recovery;
-  const recover = recoveryAction === "setup" && onSetup ? { label: "Set up voice", run: onSetup }
-    : recoveryAction === "retry" && onRetry ? { label: "Retry voice", run: onRetry } : undefined;
+  const recover = recoveryAction === "setup" && onSetup ? { label: "Set up voice", icon: Settings, run: onSetup }
+    : recoveryAction === "retry" && onRetry ? { label: "Retry voice", icon: RotateCcw, run: onRetry } : undefined;
   const pending = state === "starting" || state === "stopping";
 
   return <>
-    {!busy && recover && <Button variant="quiet" size="xs" tooltip={unavailableReason} onClick={recover.run} disabled={disabled}
-     >{recover.label}</Button>}
+    {/* A narrow composer keeps the action as an icon, so the row never runs
+        its controls into each other (#1565). */}
+    {!busy && recover && <Button variant="quiet" size="xs" aria-label={recover.label} tooltip={unavailableReason ?? recover.label} onClick={recover.run} disabled={disabled} className="@max-sm/composer:hidden"
+     ><recover.icon aria-hidden="true" className="hidden size-3.5 @max-2xl/composer:block" /><span className="@max-2xl/composer:hidden">{recover.label}</span></Button>}
     <Button variant="quiet" size="icon-sm" data-voice-control disabled={disabled || (!available && !busy) || state === "stopping"}
       aria-label={busy ? "Stop dictating" : "Hold to dictate"} aria-pressed={busy} loading={pending}
       aria-description={!available && !busy ? unavailableReason : providerLabel}

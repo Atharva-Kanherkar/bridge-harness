@@ -636,7 +636,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
         ? <><Skeleton className="size-3.5 shrink-0 rounded-full" /><Skeleton className="h-2.5 w-20" /></>
         // The effort sits outside the truncating label, so a narrow pill
         // shortens the model name and still says how hard it thinks.
-        : <><HarnessMark harness={activeHarness} size={14} /><span className="flex min-w-0 items-baseline"><span className="whitespace-nowrap overflow-hidden text-ellipsis">{pillLabel}</span>{pillEffort && <span data-pill-effort="" className="shrink-0 whitespace-pre">{` · ${pillEffort}`}</span>}</span></>}
+        : <><HarnessMark harness={activeHarness} size={14} /><span className="flex min-w-0 items-baseline"><span className="whitespace-nowrap overflow-hidden text-ellipsis">{pillLabel}</span>{pillEffort && <span data-pill-effort="" className="shrink-0 whitespace-pre @max-sm/composer:hidden">{` · ${pillEffort}`}</span>}</span></>}
       <ChevronDown size={compact ? 14 : 12} className={cn("shrink-0 text-muted-foreground transition-transform", open && "rotate-180", disabled && "opacity-40")} aria-hidden="true" />
     </Button>
     {open && <>

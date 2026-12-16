@@ -17,9 +17,11 @@ import type { VoiceRecoveryAction } from "@/protocol/generated/protocol";
 import { shellCommand } from "@/transcript/shellRun";
 
 /// The model slot of a chat drawn without the model picker (an imported chat):
-/// the harness's name as plain text.
+/// the harness's name as plain text. It truncates like the picker's chip, so a
+/// narrow composer shortens the name instead of drawing it over the next control.
 export function ComposerHarnessLabel({ harness }: { harness: string }) {
-  return <span data-composer-harness-label="" className="inline-flex items-center gap-1 h-8 px-2.5 text-foreground/75 text-ui rounded-full">{harnessLabel(harness)}</span>;
+  const label = harnessLabel(harness);
+  return <span data-composer-harness-label="" className="inline-flex h-8 min-w-0 items-center rounded-full px-2.5 text-ui text-foreground/75"><span className="truncate">{label}</span></span>;
 }
 
 export type ComposerPillProps = {
@@ -478,7 +480,11 @@ export function ComposerPill(props: ComposerPillProps) {
                 inset so the chip's icon starts on the text column. It is the
                 side that gives way in a narrow composer: the model name
                 truncates so attach, mic and Send never wrap to a row of their
-                own. */}
+                own. Truncating alone cannot make room once the name is gone,
+                so the row's labels also collapse by the composer's width
+                (42rem, 32rem, 28rem, 24rem; testing/fix-composer-zoom-overlap-1565.md)
+                and the controls never paint over each other (#1565).
+                scripts/check-composer-row.mjs measures it in a browser. */}
             {(!isInline || modelControl || accessControl) && <div className={cn("flex min-w-0 items-center gap-1.5", !isInline && "-ml-1 flex-1")}>
               {modelControl && <div className="flex min-w-0">{modelControl}</div>}
               {modelControl && accessControl ? <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border" /> : null}

@@ -4,7 +4,7 @@
 // no layout, so this measures the real row in a browser: it opens the
 // development-only `/?preview=composer-row` fixture, which draws the composer
 // as a chat with the model picker and as an imported chat without one, and
-// walks the composer's width from 720px down to 300px. At every width, in both
+// walks the composer's width from 720px down to 320px. At every width, in both
 // composers, no two controls may intersect, every control must sit inside the
 // composer, and no label's text may run past its own control.
 //
@@ -24,7 +24,7 @@ const arg = name => { const index = process.argv.indexOf(`--${name}`); return in
 const browsers = (arg("browsers") ?? "chromium,webkit").split(",").map(name => ({ chromium, webkit })[name] ?? assert.fail(`unknown browser ${name}`));
 const out = arg("out") ? path.resolve(arg("out")) : undefined;
 if (out) fs.mkdirSync(out, { recursive: true });
-const WIDTHS = Array.from({ length: (720 - 300) / 4 + 1 }, (_, index) => 720 - index * 4);
+const WIDTHS = Array.from({ length: (720 - 320) / 4 + 1 }, (_, index) => 720 - index * 4);
 const TOLERANCE = 0.5;
 
 const freePort = () => new Promise(resolve => { const server = net.createServer().listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => resolve(port)); }); });
@@ -112,7 +112,7 @@ for (const browserType of browsers) {
       if (out) await page.screenshot({ path: path.join(out, `${browserType.name()}-${width}.png`), fullPage: true });
     }
   }
-  if (out) for (const width of [600, 428, 360, 300]) {
+  if (out) for (const width of [720, 600, 440, 360, 320]) {
     await page.goto(`${url}/?preview=composer-row&width=${width}`);
     await page.waitForLoadState("networkidle");
     await page.screenshot({ path: path.join(out, `${browserType.name()}-${width}-final.png`), fullPage: true });
