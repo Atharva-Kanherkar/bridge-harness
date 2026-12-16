@@ -569,6 +569,8 @@ pub struct BridgeCore {
     pub events: EventBus,
     /// Bridge Notes: its own `notes.db`, one write path for people and agents.
     pub notes: Arc<crate::notes::service::NotesService>,
+    /// Live sockets to the page rooms of open pages (A7).
+    pub realtime: Arc<crate::notes::realtime::Realtime>,
     /// Trail GitHub reads that failed, and when each is due again.
     pub trail_reads: crate::trails::issues::ReadBackoff,
     /// Wakes the Factory outbox worker when a change queues a side effect.
@@ -939,6 +941,7 @@ impl BridgeCore {
             steer_requested: Mutex::new(std::collections::HashSet::new()),
             events: EventBus::new(),
             notes: Arc::new(crate::notes::service::NotesService::open(scratch, Arc::new(|_: &str| false)).unwrap()),
+            realtime: Default::default(),
             trail_reads: Default::default(),
             factory_outbox: Default::default(),
             factory_sandboxes: Default::default(),
@@ -1092,13 +1095,17 @@ impl BridgeCore {
         // what this install writes.
         notes.set_person(crate::bridge_account::stored_user(&connection).ok().flatten().map(|user| user.id));
         let sync = crate::cloud_sync::SyncRuntime::default();
+        let realtime = Arc::new(crate::notes::realtime::Realtime::default());
         {
             let events = events.clone();
             // A published page that shares its latest version moves its link
             // once its edits stop (`cloud_sync::share_latest`).
             let share_latest = sync.share_latest().clone();
+            // An open page's socket sends a local write within a tick (A7).
+            let realtime = realtime.clone();
             notes.set_listener(Arc::new(move |change: &bridge_protocol::messages::NotePageChanged| {
                 share_latest.touch(&change.page_id);
+                realtime.local_change(&change.page_id);
                 events.publish(crate::events::CoreEvent::NotesPageChanged(change.clone()));
             }));
         }
@@ -1168,6 +1175,7 @@ impl BridgeCore {
             steer_requested: Mutex::new(std::collections::HashSet::new()),
             events,
             notes,
+            realtime,
             trail_reads: Default::default(),
             factory_outbox: Default::default(),
             factory_sandboxes: Default::default(),

@@ -264,6 +264,12 @@ impl<'a> Session<'a> {
         &self.pass.person.id
     }
 
+    /// The token and device a live page socket signs in with
+    /// (`notes/realtime.rs`), as every request of this session does.
+    pub fn bearer(&self) -> (&str, &str) {
+        (self.pass.token.as_str(), &self.pass.device.id)
+    }
+
     /// This install's device id for the person. It changes if the cloud had
     /// revoked it and `me` brought this install back as a new device.
     pub fn device_id(&self) -> &str {
