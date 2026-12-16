@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { ListRow } from "@/components/ui/list-row";
 import { MoreMenu } from "@/components/ui/more-menu";
 import { PaneState } from "@/components/ui/pane";
+import { Pin, PinOff, Pinned } from "../components/pinIcons";
 import { ScreenHeading } from "@/components/ui/screen";
 import { SearchReveal } from "@/components/ui/search-reveal";
 import { Segmented } from "@/components/ui/segmented";
@@ -84,6 +85,13 @@ function Parts() {
         <Button variant="outline" size="icon" tooltip="Copy"><Copy aria-hidden="true" /></Button>
         <Button variant="ghost" size="icon-compact" tooltip="Rename"><Pencil aria-hidden="true" /></Button>
         <span className="ml-3 text-ui text-foreground/70">Icon-only: <code className="font-mono text-meta">icon</code> is 32 by 29, <code className="font-mono text-meta">icon-compact</code> is 24 square. Both need a name.</span>
+      </div>
+    </Part>
+    <Part title="Pins" description="Outline for the action, solid for the saved state, slash to unpin.">
+      <div className="flex items-center gap-4">
+        <Button variant="ghost"><Pin aria-hidden="true" />Pin</Button>
+        <MetaLine><Pinned aria-hidden="true" />Pinned</MetaLine>
+        <Button variant="ghost"><PinOff aria-hidden="true" />Unpin</Button>
       </div>
     </Part>
     <Part title="Choices" description="A filter opens a menu. Two to four visible choices sit in one track. On or off is a switch.">
