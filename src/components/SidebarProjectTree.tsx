@@ -346,17 +346,18 @@ export function SidebarProjectTree({
     return { container: target.container, children };
   };
 
-  // Option+Up and Option+Down keep focus on the row they moved.
+  // Option+Up and Option+Down keep focus on the row they moved: moving its
+  // element can blur it. Spent on the first render either way, and never taken
+  // from a field the person has gone to since.
   const treeRef = useRef<HTMLDivElement>(null);
   const refocus = useRef<string | null>(null);
   useEffect(() => {
     const key = refocus.current;
     if (!key) return;
     const row = [...(treeRef.current?.querySelectorAll<HTMLElement>("[data-tree-key]") ?? [])].find(element => element.dataset.treeKey === key);
-    if (row && document.activeElement !== row) {
-      row.focus();
-      refocus.current = null;
-    }
+    if (!row) return;
+    refocus.current = null;
+    if (!document.activeElement || document.activeElement === document.body) row.focus();
   });
   const moveBy = (node: Draggable, delta: -1 | 1) => {
     if (!actions.arrange) return;

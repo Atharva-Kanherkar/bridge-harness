@@ -353,6 +353,36 @@ describe("keys", () => {
   });
 });
 
+describe("focus after a keyboard move", () => {
+  // The host answers a move with the layout it makes, as the store does.
+  const moved: ProjectLayout = { ...LAYOUT, groups: LAYOUT.groups.map(group => (group.parentId ? group : { ...group, position: group.id === "work" ? 1 : 0 })) };
+
+  it("stays on the moved row, then lets the person type elsewhere", () => {
+    mount();
+    act(() => item("group:work").focus());
+    press(item("group:work"), "ArrowDown", { altKey: true });
+    mount({ projectLayout: moved });
+    expect(document.activeElement).toBe(item("group:work"));
+
+    const field = document.createElement("input");
+    container.append(field);
+    act(() => field.focus());
+    mount({ projectLayout: moved, chats: [...chats, chat("c-new", "Just arrived", "notes", 0)] });
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("never pulls focus back from a field taken before the move lands", () => {
+    mount();
+    act(() => item("group:work").focus());
+    press(item("group:work"), "ArrowDown", { altKey: true });
+    const field = document.createElement("input");
+    container.append(field);
+    act(() => field.focus());
+    mount({ projectLayout: moved });
+    expect(document.activeElement).toBe(field);
+  });
+});
+
 describe("dragging", () => {
   it("drops a project before a group, sending the container's order on screen", async () => {
     mount();
