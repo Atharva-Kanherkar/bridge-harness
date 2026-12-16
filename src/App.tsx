@@ -247,6 +247,8 @@ const SETTINGS_VIEWS: ReadonlySet<AppView> = new Set<AppView>(["settings", "arch
 function isAppView(view: AppView, paradigm: "single" | "grid"): boolean {
   return view !== "workspace" || paradigm === "grid";
 }
+/** Below this the sidebar is a drawer (`sm` in BridgeSidebar). */
+const isDrawerWidth = () => typeof window.matchMedia === "function" && window.matchMedia("(width < 40rem)").matches;
 const SettingsScreen = lazy(() => import("./components/SettingsScreen").then(module => ({ default: module.SettingsScreen })));
 const WorkView = lazy(() => import("./components/WorkView").then(module => ({ default: module.WorkView })));
 const TerminalPane = lazy(() => import("./components/TerminalPane").then(module => ({ default: module.TerminalPane })));
@@ -334,6 +336,13 @@ function AppContent() {
     try { return localStorage.getItem("bridge.sidebar.collapsed") === "1"; }
     catch { return false; }
   });
+  useEffect(() => {
+    try { localStorage.setItem("bridge.sidebar.collapsed", sidebarCollapsed ? "1" : "0"); } catch { /* storage unavailable */ }
+  }, [sidebarCollapsed]);
+  // Mission Control opens full screen like every app, but its board takes chats
+  // dragged from the sidebar. Its own state, so a look at the list there never
+  // changes whether chats show their sidebar.
+  const [missionSidebarOpen, setMissionSidebarOpen] = useState(false);
   const [workBriefingError, setWorkBriefingError] = useState<string>();
   const [navOpen, setNavOpen] = useState(false);
   // `/find` hands its query to the sidebar search; the nonce repeats a
@@ -1090,6 +1099,10 @@ function AppContent() {
     setParadigm("single");
     setView("workspace");
   }, [navPlaces, selectedSessionId]);
+  const toggleMissionSidebar = () => {
+    if (isDrawerWidth()) setNavOpen(open => !open);
+    else setMissionSidebarOpen(open => !open);
+  };
   useEffect(() => {
     const previous = browserSessionRef.current;
     browserSessionRef.current = selectedSessionId;
@@ -4138,9 +4151,10 @@ function AppContent() {
         return;
       case "toggle-sidebar":
         // An app's full-screen view has no chat sidebar; ⌘B folds the app's
-        // own side panel where it has one.
+        // own side panel where it has one. Mission Control borrows the sidebar.
         if (view === "notes") setNotesListToggle(value => value + 1);
         else if (view === "agent-fleet") setFleetHistoryToggle(value => value + 1);
+        else if (appForView(view, paradigm) === "mission-control") toggleMissionSidebar();
         else if (!isAppView(view, paradigm)) setSidebarCollapsed(value => !value);
         return;
       case "toggle-fullscreen":
@@ -4339,6 +4353,7 @@ function AppContent() {
   // Every app opens full screen the same way: the chat sidebar steps aside
   // and the app's toolbar carries Home and the history chevrons instead.
   const appView = !settingsView && isAppView(view, paradigm);
+  const missionView = appForView(view, paradigm) === "mission-control";
   const changeChatOptions = async (access: AccessMode, input?: ActiveTurnInput) => {
     if (!session) {patchDraft(input ? {access,activeTurnInput:input} : {access});return;}
     if (!currentChatConfiguration) return;
@@ -4392,8 +4407,20 @@ function AppContent() {
   // duties through this context.
   // An app's own toolbar takes over the title bar's leading cluster, so it
   // carries the same Home and history controls while the sidebar steps aside.
+  // Mission Control adds the panel button. Its open sidebar has that button and
+  // the chevrons in its own header, except at drawer width, where it is away.
+  const missionSidebarShown = missionView && missionSidebarOpen;
+  const appHistory = <WindowHistoryChevrons canBack={canBack} canForward={canForward} onBack={goBack} onForward={goForward} />;
   const appChrome: AppChrome = appView
-    ? { leading: <><WindowHomeButton onHome={goHome} /><WindowHistoryChevrons canBack={canBack} canForward={canForward} onBack={goBack} onForward={goForward} /></>, sidebarHidden: true, navOpen, noticeHost }
+    ? {
+      leading: <>
+        <WindowHomeButton onHome={goHome} />
+        {missionView
+          ? <div className={cn("flex items-center gap-0.5", missionSidebarShown && "sm:hidden")}><WindowPanelButton collapsed onToggleCollapsed={toggleMissionSidebar} />{appHistory}</div>
+          : appHistory}
+      </>,
+      sidebarHidden: !missionSidebarShown, navOpen, noticeHost,
+    }
     : { leading: sidebarNav, sidebarHidden: sidebarCollapsed, navOpen, onOpenNav: () => setNavOpen(true), noticeHost };
   // Every app opens the way its old sidebar row did. Terminals and Mission
   // Control also leave the grid paradigm, as their rows always had.
@@ -4515,8 +4542,8 @@ function AppContent() {
       pinnedChatIds={chatLayout.pinned}
       chatOrder={chatLayout.order}
       onArrangeChats={arrangeSidebarChats}
-      collapsed={sidebarCollapsed}
-      onCollapsedChange={setSidebarCollapsed}
+      collapsed={missionView ? !missionSidebarOpen : sidebarCollapsed}
+      onCollapsedChange={missionView ? collapsed => setMissionSidebarOpen(!collapsed) : setSidebarCollapsed}
       showWindowNav
       canBack={canBack}
       canForward={canForward}
@@ -4539,7 +4566,7 @@ function AppContent() {
   return <AppNavigationContext.Provider value={appNavigation}><WindowLook look={windowLook({ view, paradigm })}><div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
     {/* Hidden rather than unmounted, so its search and scroll survive a visit
         to Settings. */}
-    <div className={settingsView || appView ? "hidden" : "contents"}>{sidebar}</div>
+    <div className={settingsView || (appView && !missionSidebarShown && !(missionView && navOpen)) ? "hidden" : "contents"}>{sidebar}</div>
     <div data-look={pinsClassicLook({ view, paradigm, hasSession: !!session, settingsView, personalAppId }) ? "classic" : undefined} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
     {!isSessionChrome && !settingsView && !appView && <AppTitleBar
       flush

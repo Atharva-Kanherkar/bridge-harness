@@ -901,9 +901,12 @@ export function BridgeSidebar({
     if (!collapsed) localStorage.setItem(WIDTH_KEY, String(width));
   }, [width, collapsed]);
 
+  // A host that passes `collapsed` owns that state and what is saved of it:
+  // Mission Control's sidebar is not the chat sidebar's preference.
+  const ownsCollapsed = collapsedProp === undefined;
   useEffect(() => {
-    localStorage.setItem(COLLAPSED_KEY, collapsed ? "1" : "0");
-  }, [collapsed]);
+    if (ownsCollapsed) localStorage.setItem(COLLAPSED_KEY, collapsed ? "1" : "0");
+  }, [collapsed, ownsCollapsed]);
 
   const changeView = useCallback((next: ChatView) => {
     setView(next);
