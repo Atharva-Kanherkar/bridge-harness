@@ -8,6 +8,10 @@
 // once, then keeps what core answers; a refused one reads core's layout
 // again, so the tree never stays in a state core did not keep. The pure
 // shape of the tree lives in `projectTree.ts`.
+//
+// A move sends a container's whole order as it is on screen. One made from a
+// layout that never loaded would take every project out of its group, so
+// moves wait until core's layout is the one on screen.
 
 import { useSyncExternalStore } from "react";
 import { bridgeApi } from "./api";
@@ -22,11 +26,19 @@ import {
 import type { ArrangeProjectsParams, CreateProjectGroupParams, ProjectItem, ProjectLayout } from "./protocol/generated/protocol";
 
 export const COALESCE_MS = 250;
+/** A failed read is tried again after this long, doubling up to the most. */
+export const RETRY_MS = 1_000;
+export const MAX_RETRY_MS = 30_000;
 
 let layout: ProjectLayout = EMPTY_PROJECT_LAYOUT;
 const listeners = new Set<() => void>();
 let started = false;
 let timer: ReturnType<typeof setTimeout> | null = null;
+/** When `timer` fires, so a hint can bring a distant retry forward. */
+let timerDue = 0;
+let failedReads = 0;
+/** What is on screen came from core, and no later read has failed. */
+let ready = false;
 let unlisten: (() => void) | null = null;
 /** Every read and change takes the next number; an answer older than the
  *  newest one applied is dropped. */
@@ -44,25 +56,48 @@ function apply(next: ProjectLayout, sequence: number) {
   notify();
 }
 
-/** Read the layout now. A failed read keeps what is on screen. */
-export function loadProjectLayout(): Promise<void> {
-  const sequence = ++requested;
-  return bridgeApi.getProjectLayout().then(result => apply(result, sequence), () => undefined);
+/** Keep core's answer, unless something newer is already on screen. */
+function applyAnswer(next: ProjectLayout, sequence: number) {
+  if (sequence < applied) return;
+  ready = true;
+  failedReads = 0;
+  apply(next, sequence);
 }
 
-function scheduleLoad() {
-  if (timer !== null) return;
+/** Read the layout now. A failed read keeps what is on screen, turns moves
+ *  off and tries again. */
+export function loadProjectLayout(): Promise<void> {
+  const sequence = ++requested;
+  return bridgeApi.getProjectLayout().then(result => applyAnswer(result, sequence), () => {
+    // A newer answer has landed: this read no longer matters.
+    if (sequence < applied || !started) return;
+    scheduleLoad(Math.min(MAX_RETRY_MS, RETRY_MS * 2 ** failedReads));
+    failedReads += 1;
+    if (ready) {
+      ready = false;
+      notify();
+    }
+  });
+}
+
+function scheduleLoad(delay = COALESCE_MS) {
+  const due = Date.now() + delay;
+  if (timer !== null) {
+    if (due >= timerDue) return;
+    clearTimeout(timer);
+  }
+  timerDue = due;
   timer = setTimeout(() => {
     timer = null;
     void loadProjectLayout();
-  }, COALESCE_MS);
+  }, delay);
 }
 
 function start() {
   if (started) return;
   started = true;
   void loadProjectLayout();
-  void bridgeApi.onProjectLayoutChanged(scheduleLoad).then(off => {
+  void bridgeApi.onProjectLayoutChanged(() => scheduleLoad()).then(off => {
     if (!started) { off(); return; }
     unlisten = off;
   }).catch(() => undefined);
@@ -82,6 +117,15 @@ export function useProjectLayout(): ProjectLayout {
   return useSyncExternalStore(subscribe, read, read);
 }
 
+function readReady(): boolean {
+  return ready;
+}
+
+/** Whether core's layout is on screen, so a move can be made from it. */
+export function useProjectLayoutReady(): boolean {
+  return useSyncExternalStore(subscribe, readReady, readReady);
+}
+
 export type ProjectLayoutResult = { ok: true } | { ok: false; message: string };
 
 /**
@@ -98,7 +142,7 @@ async function change(guess: ((current: ProjectLayout) => ProjectLayout) | null,
     try { apply(guess(layout), sequence); } catch { /* core answers below */ }
   }
   try {
-    apply(await send(), sequence);
+    applyAnswer(await send(), sequence);
     return { ok: true };
   } catch (error) {
     apply(before, sequence);
@@ -108,8 +152,10 @@ async function change(guess: ((current: ProjectLayout) => ProjectLayout) | null,
 }
 
 /** Put items first in a container. `world` tells the guess which workspaces
- *  are checkouts and which are plain folders. */
-export function arrangeProjects(params: ArrangeProjectsParams, world: ProjectWorld): Promise<ProjectLayoutResult> {
+ *  are checkouts and which are plain folders. Refused until core's layout is
+ *  on screen. */
+export async function arrangeProjects(params: ArrangeProjectsParams, world: ProjectWorld): Promise<ProjectLayoutResult> {
+  if (!ready) return { ok: false, message: "Bridge hasn't read your project groups yet. Try again in a moment." };
   return change(current => arrangeProjectLayout(current, params, world), () => bridgeApi.arrangeProjects(params), "Couldn't move that.");
 }
 
@@ -150,6 +196,9 @@ export function resetProjectLayoutStore(): void {
   unlisten = null;
   if (timer !== null) clearTimeout(timer);
   timer = null;
+  timerDue = 0;
+  failedReads = 0;
+  ready = false;
   requested = 0;
   applied = 0;
 }

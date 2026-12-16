@@ -292,12 +292,12 @@ export function ManagedAgentRows({ state, adapters = [], onOpen, onAuthenticatio
             {!isAbsent(agent) && authState === "unknown" && <span className="text-caption text-muted-foreground" data-testid={`agent-auth-${agent.agentId}`}>Sign-in status unknown</span>}
           </>}
         />
-        {login === agent.agentId && <div className="px-3.5 pb-3"><ProviderLoginPane provider={agent.agentId as UsageProvider} label={agent.label} onClose={() => { setLogin(null); state.reload(); onAuthenticationChanged?.(); }} /></div>}
-        {!isAbsent(agent) && blocker && <p className="break-words px-3.5 pb-2.5 text-meta text-warning" data-testid={`agent-blocker-${agent.agentId}`}>{blocker}</p>}
-        {agent.vendorMessage && <p className="px-3.5 pb-2.5 text-meta text-warning" data-testid={`agent-vendor-${agent.agentId}`}>
+        {login === agent.agentId && <div className="pb-4"><ProviderLoginPane provider={agent.agentId as UsageProvider} label={agent.label} onClose={() => { setLogin(null); state.reload(); onAuthenticationChanged?.(); }} /></div>}
+        {!isAbsent(agent) && blocker && <p className="break-words pb-3 text-meta text-warning" data-testid={`agent-blocker-${agent.agentId}`}>{blocker}</p>}
+        {agent.vendorMessage && <p className="pb-3 text-meta text-warning" data-testid={`agent-vendor-${agent.agentId}`}>
           {agent.vendorMessage}
         </p>}
-        {state.errors[agent.agentId] && <p role="alert" className="px-3.5 pb-2.5 text-meta text-destructive">
+        {state.errors[agent.agentId] && <p role="alert" className="pb-3 text-meta text-destructive">
           {state.errors[agent.agentId]}
         </p>}
       </div>})}
@@ -344,7 +344,7 @@ export function ManagedAgentDetail({ state, agentId, adapters = [], onAuthentica
     />
     {!isAbsent(agent) && blocker && <SettingsRow label="Cannot start" description={<span className="break-words text-warning" data-testid={`agent-blocker-${agent.agentId}`}>{blocker}</span>} />}
     {!isAbsent(agent) && auth !== null && <SettingsRow label="Account" description={auth === "signed_in" ? "Sign-in information found on this computer" : auth === "signed_out" ? "Sign in to use this coding agent" : "Bridge cannot confirm sign-in yet"} control={auth !== "signed_in" && <GhostButton onClick={() => setLogin(true)}>Sign in</GhostButton>} />}
-    {login && <div className="px-3.5 pb-3"><ProviderLoginPane provider={agentId as UsageProvider} label={agent.label} onClose={() => { setLogin(false); state.reload(); onAuthenticationChanged?.(); }} /></div>}
+    {login && <div className="pb-4"><ProviderLoginPane provider={agentId as UsageProvider} label={agent.label} onClose={() => { setLogin(false); state.reload(); onAuthenticationChanged?.(); }} /></div>}
     {isAbsent(agent) && !canInstallManagedAgent(agent) && <SettingsRow label="Manual installation needed" description="Bridge has no supported download for this computer. Install the agent using the vendor's instructions, then check again." />}
     {needsRepair(agent) && !canInstallManagedAgent(agent) && <SettingsRow label="Manual repair needed" description="Bridge has no supported repair for this computer. Repair the installation using the vendor's instructions, then check again." />}
     {agent.executable && <SettingsRow label="Path" description={agent.executable} mono />}

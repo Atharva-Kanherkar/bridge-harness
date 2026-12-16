@@ -85,10 +85,10 @@ function TeamList({ api, org }: ScreenProps) {
               </div>
               {team.directory_managed ? null : (
                 <div className="flex gap-1">
-                  <Button variant="quiet" size="sm" onClick={() => setEditing({ kind: "rename", team })}>
+                  <Button variant="ghost" onClick={() => setEditing({ kind: "rename", team })}>
                     Rename
                   </Button>
-                  <Button variant="destructive-quiet" size="sm" onClick={() => setEditing({ kind: "delete", team })}>
+                  <Button variant="destructive-ghost" onClick={() => setEditing({ kind: "delete", team })}>
                     Delete
                   </Button>
                 </div>

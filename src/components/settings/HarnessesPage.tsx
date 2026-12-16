@@ -25,7 +25,7 @@ import { SharedCapabilitiesSettings } from "./SharedCapabilitiesSettings";
 import { AcpRegistryPanel } from "./AcpRegistryPanel";
 import { PAGES } from "./sections";
 import {
-  Field, SaveBar, Select, SettingsBlockRow, SettingsFold, SettingsGroup, SettingsPage, SettingsRow, StatusPill,
+  Field, SaveBar, Select, SettingsBlockRow, SettingsFold, SettingsGroup, SettingsLinks, SettingsPage, SettingsRow, StatusPill,
   Switch, TextArea, TextButton, useSavedFlash,
 } from "./kit";
 
@@ -102,6 +102,7 @@ export function HarnessesPage(props: Shared & {
       />
     </SettingsGroup></SettingsFold>}
     {managed.confirmation}
+    <SettingsLinks pages={["models", "agents"]} />
   </SettingsPage>;
 }
 

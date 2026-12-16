@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../../api";
 import type { ApiKeysSnapshot } from "../../types";
 import { KeysPage } from "./KeysPage";
+import { chooseMenuItem } from "../../testing/controls";
 
 // Contract: testing/feat-credential-vault.md, UI. Most cases drive the mock api
 // itself, so a key that is still listed after a remount proved the round trip.
@@ -70,7 +71,7 @@ describe("API keys settings", () => {
     root = createRoot(host);
     await mount();
     expect(host.textContent).toContain("SLACK_TOKEN");
-    await click("Forget SLACK_TOKEN");
+    await chooseMenuItem(host, "More for SLACK_TOKEN", "Forget key");
     expect(host.textContent).not.toContain("SLACK_TOKEN");
   });
 

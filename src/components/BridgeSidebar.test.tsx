@@ -8,6 +8,7 @@ import { bridgeApi } from "../api";
 import type { Session, Workspace } from "../types";
 import { BridgeSidebar, type BridgeSidebarProps } from "./BridgeSidebar";
 import { chordLabel } from "../keymap";
+import { LookProvider } from "@/components/ui/look";
 import { CHAT_VIEW_KEY } from "./sidebarChats";
 
 const session = (id: string, overrides: Partial<Session> = {}): Session => ({
@@ -54,7 +55,7 @@ const props = (overrides: Partial<BridgeSidebarProps> = {}): BridgeSidebarProps 
 });
 
 const render = (overrides: Partial<BridgeSidebarProps> = {}) =>
-  renderToStaticMarkup(<BridgeSidebar {...props(overrides)} />);
+  renderToStaticMarkup(<LookProvider look="chat"><BridgeSidebar {...props(overrides)} /></LookProvider>);
 
 /** A project group's header: the frame around the toggle that folds it. */
 const groupHeader = (html: string, label: string) =>

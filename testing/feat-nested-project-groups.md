@@ -2,8 +2,8 @@
 
 Nested project groups in the rail and on the Projects screen, with each
 repository's main checkout and worktrees listed under it. Locked before the
-frontend was written. Core's half (migration 136, `project_layout.rs`,
-protocol 1.103) is tested in `bridge-core` and `bridge-protocol`; this
+frontend was written. Core's half (migration 137, `project_layout.rs`,
+protocol 1.109) is tested in `bridge-core` and `bridge-protocol`; this
 contract covers what the app draws and asks core to keep.
 
 ## Functional behavior
@@ -45,8 +45,10 @@ contract covers what the app draws and asks core to keep.
 - `buildProjectTree({ layout, projects, workspaces, activity })` returns
   root nodes: groups, projects and plain folders.
 - A container lists its arranged children by position (groups, projects and
-  folders share one order), then the unarranged ones by most recent chat
-  activity, newest first, then by name.
+  folders share one order). Unarranged ones are ordered by most recent chat
+  activity, newest first, then by name. They follow when only groups have a
+  place; once a project or folder there has one, they come first, so a project
+  opened after someone arranged the rail is not under everything else.
 - A project lists its checkouts. The main checkout (path equals the project's
   path, ignoring a trailing slash) is first unless it was arranged; then the
   arranged checkouts by position; then the rest by activity.
@@ -85,12 +87,15 @@ contract covers what the app draws and asks core to keep.
 - Menus:
   - group row "Group actions for X": New subgroup…, Rename group…, Move to
     group…, Delete group.
-  - project row "Project actions for X": Move to group….
+  - project row "Project actions for X": Move to group…, Archive project,
+    which asks once and puts away every checkout, the main one last. It stops
+    at the first one core refuses and says why.
   - folder row "Project actions for X": Move to group…, Archive project.
   - checkout row "Workspace actions for X": Archive workspace.
   - Move to group… lists Top level and every group (indented), never the
     item itself or a group inside it, marks the current place, and offers New
-    group…, which makes a top-level group and moves the item into it.
+    group…, which makes a top-level group and moves the item into it. Top
+    level puts the item first and keeps the rest as it is on screen.
   - The Projects header offers New group (top level).
 - Names are asked for in a small dialog (Input + Save); Enter saves, a blank
   name cannot be saved.
@@ -110,6 +115,14 @@ contract covers what the app draws and asks core to keep.
 - Search matches a chat on its workspace title, its project's name and every
   group above it.
 - A refused call shows the app's error and core's layout again.
+- Nothing can be moved until core's layout is on screen. A failed read is
+  tried again after 1 s, then 2 s, up to 30 s apart, and moves stay off until
+  one answers: a move sends the whole order on screen, so one made from a
+  layout that never loaded would empty the person's groups.
+- A daemon reconnect or a lagged stream rereads the layout, like the chat
+  layout.
+- After Option+Up/Down focus stays on the moved row, and is never taken back
+  from a field the person has moved on to.
 
 ### Projects screen
 
@@ -117,8 +130,15 @@ contract covers what the app draws and asks core to keep.
 - With groups: a section per top-level group (heading), nested groups as
   sub-headings inside it, then a last "Not in a group" section for root items.
 - One card per project, titled with its name, listing its checkouts (main
-  first) with branch, chat count and diff, and New agent / Archive per
-  checkout. A plain folder keeps today's card.
+  first) with branch, chat count and diff, and New agent / Archive workspace
+  per checkout, and Archive project for all of them. A plain folder, and a
+  project with one checkout, read like a single workspace.
+
+### Archived items (core)
+
+- An archived folder or checkout, and a project with no live checkout, is not
+  on screen, so a move cannot name it. It stays right after the item it
+  followed, so unarchiving puts it back beside its old neighbour.
 
 ## Unit tests
 
@@ -134,7 +154,8 @@ contract covers what the app draws and asks core to keep.
 - `projectLayout.test.ts` (store): loads on first use; one reread per burst of
   hints; an arrange shows at once then keeps core's answer; a refusal rereads
   and undoes; a newer answer wins over an older refusal; collapse is
-  optimistic; create returns the new id.
+  optimistic; create returns the new id; a failed read is retried and moves are
+  refused until one lands; a later failed reread turns moves off again.
 - `sidebarChats.test.ts`: search on group and project names; visible keys
   while filtering (name match shows the subtree, pruning, No project).
 

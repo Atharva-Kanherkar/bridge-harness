@@ -504,16 +504,33 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.105 runs the person's `!` commands**: `sessions/run_shell_command` and
 /// `sessions/stop_shell_command`. Additive: a 1.104 client still pairs and
 /// never calls them; a 1.104 daemon refuses a 1.105 client.
-/// **1.106 keeps the project layout in core**: `workspaces/get_project_layout`,
+/// **1.106 names agent terminals**: optional `agentTitle` and `agentStartedAt`
+/// on a terminal record and the `terminal-changed` hint. Additive: a 1.105
+/// client still pairs and ignores both; a 1.105 daemon refuses a 1.106 client.
+/// **1.107 lets the person decide what an agent asked to share**:
+/// `artifacts/get_agent_artifact_change` and `artifacts/decide_agent_artifact_change`, the card
+/// behind every widening of an artifact's access an agent asks for.
+/// Additive: a 1.106 client still pairs and never calls them; a 1.106 daemon
+/// refuses a 1.107 client.
+/// **1.108 lets the person stop a background process**:
+/// `sessions/stop_background_task`. Additive: a 1.107 client still pairs and
+/// never calls it; a 1.107 daemon refuses a 1.108 client.
+/// **1.109 keeps the project layout in core**: `workspaces/get_project_layout`,
 /// `workspaces/create_project_group`, `workspaces/update_project_group`,
 /// `workspaces/delete_project_group`, `workspaces/arrange_projects`,
 /// `workspaces/set_project_collapsed` and the
-/// `workspaces/project_layout_changed` hint. Additive: a 1.105 client still
-/// pairs and never calls them; a 1.105 daemon refuses a 1.106 client.
+/// `workspaces/project_layout_changed` hint. Additive: a 1.108 client still
+/// pairs and never calls them; a 1.108 daemon refuses a 1.109 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: PROJECT_LAYOUT_MINOR,
 };
+
+/// The first minor where the person stops a background process.
+pub const BACKGROUND_STOP_MINOR: u32 = 108;
+
+/// The first minor where the person decides an agent's share in a card.
+pub const AGENT_SHARING_MINOR: u32 = 107;
 
 /// The first minor with the org insight methods.
 pub const ORG_INSIGHTS_MINOR: u32 = 104;
@@ -524,8 +541,12 @@ pub const SHARED_EDITING_MINOR: u32 = 103;
 /// The first minor with the composer's `!` shell commands.
 pub const SHELL_COMMAND_MINOR: u32 = 105;
 
+/// The first minor where a terminal says which agent runs in it and what the
+/// conversation is called.
+pub const AGENT_TERMINAL_MINOR: u32 = 106;
+
 /// The first minor with project groups and the project layout methods.
-pub const PROJECT_LAYOUT_MINOR: u32 = 106;
+pub const PROJECT_LAYOUT_MINOR: u32 = 109;
 
 /// The first minor where Notes reads shared pages it does not hold.
 pub const ARTIFACT_READING_MINOR: u32 = 102;
@@ -1817,13 +1838,45 @@ mod tests {
     }
 
     #[test]
-    fn project_layout_is_additive_over_1_105() {
+    fn agent_terminals_are_additive_over_1_105() {
         let before = ProtocolVersion { major: 1, minor: SHELL_COMMAND_MINOR };
+        let named = ProtocolVersion { major: 1, minor: AGENT_TERMINAL_MINOR };
+        assert_eq!(AGENT_TERMINAL_MINOR, SHELL_COMMAND_MINOR + 1);
+        assert!(named.accepts(before), "a 1.105 client ignores the new record fields");
+        assert!(!before.accepts(named), "a 1.106 client waits for terminal-changed");
+    }
+
+    #[test]
+    fn agent_sharing_is_additive_over_1_106() {
+        let before = ProtocolVersion { major: 1, minor: AGENT_TERMINAL_MINOR };
+        let sharing = ProtocolVersion { major: 1, minor: AGENT_SHARING_MINOR };
+        assert_eq!(AGENT_SHARING_MINOR, AGENT_TERMINAL_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(sharing));
+        assert!(sharing.accepts(before), "a 1.106 client never calls artifacts/decide_agent_artifact_change");
+        assert!(!before.accepts(sharing), "a 1.107 client decides agent changes");
+        assert!(MethodName::parse("artifacts/get_agent_artifact_change").is_some());
+        assert!(MethodName::parse("artifacts/decide_agent_artifact_change").is_some());
+    }
+
+    #[test]
+    fn background_stop_is_additive_over_1_107() {
+        let before = ProtocolVersion { major: 1, minor: AGENT_SHARING_MINOR };
+        let stop = ProtocolVersion { major: 1, minor: BACKGROUND_STOP_MINOR };
+        assert_eq!(BACKGROUND_STOP_MINOR, AGENT_SHARING_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(stop));
+        assert!(stop.accepts(before), "a 1.107 client never calls sessions/stop_background_task");
+        assert!(!before.accepts(stop), "a 1.108 client stops background processes");
+        assert!(MethodName::parse("sessions/stop_background_task").is_some());
+    }
+
+    #[test]
+    fn project_layout_is_additive_over_1_108() {
+        let before = ProtocolVersion { major: 1, minor: BACKGROUND_STOP_MINOR };
         let layout = ProtocolVersion { major: 1, minor: PROJECT_LAYOUT_MINOR };
-        assert_eq!(PROJECT_LAYOUT_MINOR, SHELL_COMMAND_MINOR + 1);
+        assert_eq!(PROJECT_LAYOUT_MINOR, BACKGROUND_STOP_MINOR + 1);
         assert_eq!(PROTOCOL_VERSION, layout);
-        assert!(layout.accepts(before), "a 1.105 client never calls the project layout methods");
-        assert!(!before.accepts(layout), "a 1.106 client reads workspaces/get_project_layout");
+        assert!(layout.accepts(before), "a 1.108 client never calls the project layout methods");
+        assert!(!before.accepts(layout), "a 1.109 client reads workspaces/get_project_layout");
         for method in [
             "workspaces/get_project_layout",
             "workspaces/create_project_group",

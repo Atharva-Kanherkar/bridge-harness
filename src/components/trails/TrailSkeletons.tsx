@@ -1,32 +1,13 @@
-import { Route } from "lucide-react";
-import { SCREEN_CONTENT, SCREEN_CONTENT_WIDE, ScreenHeading } from "@/components/ui/screen";
-import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
-import { TrailScroll } from "./TrailParts";
+import { AppScreen } from "@/components/AppScreen";
+import { Skeleton, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 
 // Placeholders shaped like the Trails screens, from the skeleton kit. They
 // load with App (not with the lazy Trails chunk) so the Suspense fallback can
 // use them too.
 
-/** Rows shaped like a trail list row: title and last event, marks, stage, state. */
+/** Rows shaped like a trail list row. */
 export function TrailListSkeleton({ rows = 4 }: { rows?: number }) {
-  return (
-    <SkeletonRegion label="Loading trails" className="flex flex-col">
-      {Array.from({ length: rows }, (_, row) => (
-        <div key={row} data-skeleton-row="" className="flex items-center gap-4 px-4 py-3">
-          <span className="flex min-w-0 flex-1 flex-col gap-2">
-            <Skeleton index={row} width="title" />
-            <Skeleton index={row} width="meta" />
-          </span>
-          <Skeleton index={row} className="hidden size-3.5 rounded-full sm:block" />
-          <span className="hidden w-36 flex-col gap-1.5 md:flex">
-            <Skeleton index={row} className="h-1.5 w-[5.75rem] rounded-full" />
-            <Skeleton index={row} className="h-2.5 w-12" />
-          </span>
-          <Skeleton index={row} className="h-2.5 w-16" />
-        </div>
-      ))}
-    </SkeletonRegion>
-  );
+  return <SkeletonRows label="Loading trails" rows={rows} lead="icon" trailing />;
 }
 
 /** A day label and event rows shaped like the timeline: dot, title, meta line, time. */
@@ -70,8 +51,8 @@ export function TrailBriefSkeleton({ rows = 3 }: { rows?: number }) {
 /** The rail's cards before the detail arrives. */
 export function TrailRailSkeleton() {
   return (
-    <div aria-hidden="true" className="space-y-3">
-      <div className="rounded-panel bg-card p-4">
+    <div aria-hidden="true" className="space-y-5">
+      <div className="border-b border-foreground/8 pb-5 last:border-0">
         <Skeleton className="mb-4 h-2.5 w-32" />
         <span className="flex flex-col gap-3">
           {[0, 1, 2].map(row => (
@@ -82,7 +63,7 @@ export function TrailRailSkeleton() {
           ))}
         </span>
       </div>
-      <div className="rounded-panel bg-card p-4">
+      <div className="border-b border-foreground/8 pb-5 last:border-0">
         <Skeleton className="mb-4 h-2.5 w-12" />
         <Skeleton index={1} className="w-1/2" />
       </div>
@@ -104,28 +85,19 @@ export function TrailHeaderSkeleton() {
   );
 }
 
+/** A trail's timeline and rail, side by side. */
+export function TrailBodySkeleton() {
+  return (
+    <div className="flex flex-col gap-12 @min-[900px]/main:flex-row">
+      <div className="min-w-0 flex-1"><TrailTimelineSkeleton /></div>
+      <div className="w-full shrink-0 @min-[900px]/main:w-72"><TrailRailSkeleton /></div>
+    </div>
+  );
+}
+
 /** What Trails shows while its code loads: the list, or a trail's page. */
 export function TrailsScreenSkeleton({ trailOpen }: { trailOpen: boolean }) {
-  if (!trailOpen) {
-    return (
-      <TrailScroll title="Trails">
-        <div className={SCREEN_CONTENT}>
-          <ScreenHeading title="Trails" />
-          <TrailListSkeleton />
-        </div>
-      </TrailScroll>
-    );
-  }
-  return (
-    <TrailScroll wide title="Trails">
-      <div className={SCREEN_CONTENT_WIDE}>
-        <p className="mb-2 flex items-center gap-1 text-caption text-muted-foreground"><Route className="size-3.5" aria-hidden="true" />Trails</p>
-        <div className="mb-6"><TrailHeaderSkeleton /></div>
-        <div className="flex flex-col gap-8 lg:flex-row">
-          <div className="min-w-0 flex-1"><TrailTimelineSkeleton /></div>
-          <div className="w-full shrink-0 lg:w-72"><TrailRailSkeleton /></div>
-        </div>
-      </div>
-    </TrailScroll>
-  );
+  return <AppScreen app="trails">
+    {trailOpen ? <><div className="mb-6"><TrailHeaderSkeleton /></div><TrailBodySkeleton /></> : <TrailListSkeleton />}
+  </AppScreen>;
 }

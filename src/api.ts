@@ -4,7 +4,7 @@ import { mockDefaultsView, mockSaveDefaults, mockResolveSettings, mockSessionSet
 import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./chatToolsMock";
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
 import type { ArrangeChatsParams, ChatLayout } from "./protocol/generated/protocol";
-import type { RunShellCommandResult, StopShellCommandResult } from "./protocol/generated/protocol";
+import type { RunShellCommandResult, StopBackgroundTaskResult, StopShellCommandResult } from "./protocol/generated/protocol";
 import { mockArrangeChats, mockChatLayout, onMockChatLayoutChanged } from "./chatLayoutMock";
 import type { ListOrgInsightsParams, RunOrgInsightParams, UsageListOrgInsightsResult, UsageRunOrgInsightResult } from "./protocol/generated/protocol";
 import { mockListOrgInsights, mockRunOrgInsight } from "./orgInsightsMock";
@@ -47,8 +47,8 @@ import { asWireKind, readWireKind } from "./transcript/wire";
 import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { AutoPlanProposal, AutoRunActionResult } from "./types";
-import type { Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
-import { mockCopySharedPage, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockUnpublishArtifact } from "./artifactsMock";
+import type { AgentArtifactChange, Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
+import { mockCopySharedPage, mockDecideAgentArtifactChange, mockGetAgentArtifactChange, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockUnpublishArtifact } from "./artifactsMock";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
 import type { ApiKeysSnapshot, ChatApiKey, SaveApiKeyParams, SavedApiKey } from "./types";
@@ -1796,6 +1796,25 @@ function mockStopShellCommand(sessionId: string, itemId: string): boolean {
     itemId, status: "failed", title: run.command,
     data: { type: "commandExecution", command: run.command, cwd: "~/projects/demo", origin: "person", phase: "completed", exitCode: null, durationMs: 1200, aggregatedOutput: "", truncated: false, stopped: true },
   });
+  return true;
+}
+
+/** Mock process Stop: the open task's latest snapshot ends as `stopped` a
+ *  beat later, the way a provider reports the exit after accepting the call. */
+const mockStoppingTasks = new Set<string>();
+
+function mockStopBackgroundTask(sessionId: string, itemId: string): boolean {
+  const latest = mockState.agentEvents.filter(event => event.sessionId === sessionId && event.itemId === itemId && event.data?.backgroundTask === true).at(-1);
+  const key = `${sessionId}\u0000${itemId}`;
+  if (!latest || latest.status !== "inProgress" || mockStoppingTasks.has(key)) return false;
+  mockStoppingTasks.add(key);
+  setTimeout(() => {
+    mockStoppingTasks.delete(key);
+    appendAgent(sessionId, String(latest.kind).replace(/\.started$/, ".completed"), {
+      itemId, status: "stopped", title: latest.title,
+      data: { ...latest.data, background: false, stopped: true, exitCode: 143 },
+    });
+  }, 900);
   return true;
 }
 
@@ -4326,6 +4345,16 @@ export const bridgeApi = {
     if (hasBackend()) return call("artifacts/decide_artifact_access_request", params);
     return mockDecideArtifactAccessRequest(params);
   },
+  // An agent's sharing change that widens access (A6) waits for the person
+  // in a card; only these, called from that card, decide it.
+  getAgentArtifactChange: async (id: string): Promise<AgentArtifactChange> => {
+    if (hasBackend()) return call("artifacts/get_agent_artifact_change", { id });
+    return mockGetAgentArtifactChange(id);
+  },
+  decideAgentArtifactChange: async (id: string, decision: "approve" | "deny"): Promise<AgentArtifactChange> => {
+    if (hasBackend()) return call("artifacts/decide_agent_artifact_change", { id, decision });
+    return mockDecideAgentArtifactChange(id, decision);
+  },
   // Shared with me (A5): lists and readings come from Bridge Cloud and are
   // never stored; a duplicate is a new page in my own space.
   listArtifacts: async (filter: "mine" | "shared_with_me", cursor?: string | null): Promise<ArtifactList> => {
@@ -5395,6 +5424,12 @@ export const bridgeApi = {
     if (hasBackend()) return call("sessions/stop_shell_command", { sessionId, itemId });
     return { stopped: mockStopShellCommand(sessionId, itemId) };
   },
+  /** Stop one process an agent left running. `stopped` says the provider
+   *  took the request; the row ends when the exit arrives as an event. */
+  stopBackgroundTask: async (sessionId: string, itemId: string): Promise<StopBackgroundTaskResult> => {
+    if (hasBackend()) return call("sessions/stop_background_task", { sessionId, itemId });
+    return { stopped: mockStopBackgroundTask(sessionId, itemId) };
+  },
   interruptTurn: async (sessionId: string): Promise<void> => {
     if (hasBackend()) return unit(call("sessions/interrupt_turn", { sessionId }));
     const session = mockState.sessions.find(item => item.id === sessionId);
@@ -5591,6 +5626,8 @@ export const bridgeApi = {
   writeWorkspaceFile: async (workspaceId: string, path: string, content: string, baseSha256: string | null): Promise<WriteWorkspaceFileResult> =>
     hasBackend() ? call("workspaces/write_workspace_file", { workspaceId, path, content, baseSha256 }) : mockWriteFile(path, content, baseSha256),
   onTerminal: async (handler: (chunk: TerminalChunk) => void): Promise<UnlistenFn> => hasBackend() ? subscribe<TerminalChunk>("session-output", handler) : () => undefined,
+  /** A terminal became an agent session, or its conversation got a title. */
+  onTerminalChanged: async (handler: (terminal: TerminalExit) => void): Promise<UnlistenFn> => hasBackend() ? subscribe<TerminalExit>("terminal-changed", handler) : () => undefined,
   onTerminalExited: async (handler: (exit: TerminalExit) => void): Promise<UnlistenFn> => hasBackend() ? subscribe<TerminalExit>("terminal-exited", handler) : () => undefined,
   /**
    * The live conversation stream, one call per frame.

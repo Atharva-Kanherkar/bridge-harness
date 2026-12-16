@@ -81,6 +81,9 @@ notifications![
     // One shell ended — by exit, by kill, or by close. Transient like the
     // bytes: a client that missed it re-lists the workspace's terminals.
     (TerminalExited, "terminal-exited", Transient),
+    // A terminal became an agent session, or its conversation got a title. A
+    // refetch hint: clients re-read `terminal/list_terminal_history`.
+    (TerminalChanged, "terminal-changed", Transient),
     (AccountUsage, "account-usage", Transient),
     // A background import's progress, after every batch and when it ends. A
     // client that missed one asks `imports/import_status`.

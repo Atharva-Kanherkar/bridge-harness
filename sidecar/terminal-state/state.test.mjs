@@ -267,3 +267,20 @@ test('S8 search finds plain text in saved output with a snippet, one hit per ter
   assert.deepEqual(await store.search('b'), []);
   assert.deepEqual(await store.search('nothing like this'), []);
 }));
+
+// testing/fix-fleet-typed-agents.md S1, S2.
+const increment = (store, text) => store.increment('w:t', { generation: 'first', bytes: Buffer.from(text).toString('base64') });
+
+test('a write reports the last window title it set, also across a split escape', () => fixture(async store => {
+  assert.equal((await increment(store, 'plain output')).title, undefined);
+  assert.equal((await increment(store, '\x1b]0;one\x07\x1b]2;✳ two\x1b\\')).title, '✳ two');
+  assert.equal((await increment(store, 'more output')).title, undefined);
+  assert.equal((await increment(store, '\x1b]0;half a ti')).title, undefined);
+  assert.equal((await increment(store, 'tle\x07')).title, 'half a title');
+  assert.equal((await increment(store, '\x1b]0;\x07')).title, '');
+}));
+
+test('search finds a terminal by what its agent called the conversation', () => fixture(async store => {
+  await store.update('w:t', { agentTitle: 'WAL file growth' });
+  assert.deepEqual((await store.search('wal file')).map(hit => hit.record.terminalId), ['t']);
+}));

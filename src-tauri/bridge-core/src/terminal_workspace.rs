@@ -15,6 +15,8 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{mpsc, Arc, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+mod agents;
+
 /// Hand a PTY writer to a thread of its own and return the queue that feeds
 /// it. Callers enqueue and return at once: a program that stops reading its
 /// input (a paused TUI, `cat` in canonical mode past MAX_CANON) blocks this
@@ -292,6 +294,9 @@ fn state_call<T: DeserializeOwned>(core: &BridgeCore, request: Value) -> Result<
 fn key(workspace: &str, terminal: &str) -> String {
     format!("terminal:{workspace}:{terminal}")
 }
+fn key_of(record: &TerminalRecord) -> String {
+    key(&record.workspace_id, &record.terminal_id)
+}
 fn validate_id(id: &str) -> Result<(), BridgeError> {
     if id.is_empty()
         || id.len() > 128
@@ -427,14 +432,11 @@ pub fn create(
             return Ok(record.clone());
         }
     }
-    let agent_id = if params.restart {
-        previous
-            .as_ref()
-            .and_then(|r| r.agent_id.clone())
-            .or_else(|| params.agent_id.clone())
-    } else {
-        params.agent_id.clone()
-    };
+    // What this terminal's own process is. A shell the person typed an agent
+    // into starts as a shell again, unless they ask for the agent by name.
+    let launches = params.agent_id.clone().or_else(|| {
+        previous.as_ref().filter(|r| r.agent_started_at.is_none()).and_then(|r| r.agent_id.clone())
+    });
     let cwd = params
         .cwd
         .as_deref()
@@ -449,19 +451,22 @@ pub fn create(
             "Terminal directory is not a folder".into(),
         ));
     }
-    let executable = match agent_id.as_deref() {
+    let executable = match launches.as_deref() {
         None => PathBuf::from(super::api::login_shell()),
         Some(id) => crate::managed_agents::interactive_executable(id)?,
     };
-    let launch = agent_launch(agent_id.as_deref(), previous.as_ref(), &SessionStores::machine());
+    let launch = agent_launch(launches.as_deref(), previous.as_ref(), &SessionStores::machine());
     let mut command = CommandBuilder::new(executable);
-    if agent_id.is_none() {
+    if launches.is_none() {
         command.arg("-l");
     }
     command.args(&launch.args);
     command.cwd(&cwd);
     pty_environment(&mut command);
     command.env("BRIDGE_WORKSPACE_ID", workspace_id);
+    // A shell keeps what its last agent left, so the session stays in the
+    // history; an agent keeps its title only when it resumes.
+    let kept = previous.as_ref().filter(|_| launches.is_none() || launch.session_id.is_some());
     let record = TerminalRecord {
         workspace_id: workspace_id.clone(),
         terminal_id: terminal_id.clone(),
@@ -469,9 +474,9 @@ pub fn create(
         title: previous
             .as_ref()
             .map(|r| r.title.clone())
-            .unwrap_or_else(|| agent_id.clone().unwrap_or("Shell".into())),
+            .unwrap_or_else(|| launches.clone().unwrap_or("Shell".into())),
         cwd: cwd.to_string_lossy().into_owned(),
-        agent_id,
+        agent_id: launches.clone().or_else(|| kept.and_then(|r| r.agent_id.clone())),
         status: "running".into(),
         rows: 32,
         cols: 120,
@@ -486,7 +491,9 @@ pub fn create(
             .clone()
             .filter(|id| !id.trim().is_empty())
             .or_else(|| previous.as_ref().and_then(|r| r.chat_id.clone())),
-        agent_session_id: launch.session_id,
+        agent_session_id: launch.session_id.clone().or_else(|| kept.and_then(|r| r.agent_session_id.clone())),
+        agent_title: kept.and_then(|r| r.agent_title.clone()),
+        agent_started_at: previous.as_ref().filter(|_| launches.is_none()).and_then(|r| r.agent_started_at.clone()),
     };
     let pair = native_pty_system()
         .openpty(PtySize {
@@ -526,6 +533,7 @@ pub fn create(
     };
     drop(pair.slave);
     let epoch = super::api::TERMINAL_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let run = launches.and_then(|_| agents::AgentRun::launched(&record, child.process_id()));
     core.runtimes.lock().unwrap().insert(
         runtime_id.clone(),
         RuntimeSession {
@@ -535,6 +543,11 @@ pub fn create(
             epoch,
         },
     );
+    let (heard, output) = mpsc::channel();
+    {
+        let (core, record) = (core.clone(), record.clone());
+        std::thread::spawn(move || agents::watch(&core, &record, epoch, run, &output));
+    }
     let owned = record.clone();
     let core = core.clone();
     std::thread::spawn(move || {
@@ -559,6 +572,8 @@ pub fn create(
                 return;
             }
             sequence = response["sequence"].as_u64().unwrap_or(sequence);
+            // The watcher ends with the process; output it misses then says nothing.
+            heard.send(response["title"].as_str().map(str::to_owned)).ok();
             let data = response["data"].as_str().unwrap_or("").to_owned();
             core.events.publish(CoreEvent::TerminalFrame(TerminalFrame {
                 workspace_id: owned.workspace_id.clone(),
@@ -928,7 +943,7 @@ pub(crate) fn agent_launch(agent: Option<&str>, previous: Option<&TerminalRecord
             AgentLaunch { args: vec![flag.into(), id.clone()], session_id: Some(id) }
         }
         Some("codex") => {
-            let id = known.or_else(|| previous.and_then(|r| find_codex_session(&stores.codex_homes, &r.cwd, &r.created_at)));
+            let id = known.or_else(|| previous.and_then(|r| rollout_session(&stores.codex_homes, &r.cwd, r.agent_started_at.as_deref().unwrap_or(&r.created_at))));
             match id {
                 Some(id) => AgentLaunch { args: vec!["resume".into(), id.clone()], session_id: Some(id) },
                 None => AgentLaunch::default(),
@@ -958,7 +973,7 @@ fn claude_transcript_exists(projects: &Path, cwd: Option<&str>, id: &str) -> boo
 /// The earliest Codex session started in `cwd` at or after `started` (less a
 /// little clock slack), read from rollout headers in the day folders around
 /// it. Files untouched since before the terminal started are skipped unread.
-fn find_codex_session(homes: &[PathBuf], cwd: &str, started: &str) -> Option<String> {
+fn rollout_session(homes: &[PathBuf], cwd: &str, started: &str) -> Option<String> {
     use chrono::{Datelike, Duration as Span, Utc};
     let floor = chrono::DateTime::parse_from_rfc3339(started).ok()?.with_timezone(&Utc) - Span::seconds(5);
     let want = Path::new(cwd).canonicalize().unwrap_or_else(|_| PathBuf::from(cwd));
@@ -1025,7 +1040,7 @@ fn rollout_header(path: &Path) -> Option<(String, chrono::DateTime<chrono::Utc>,
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn fixture(root: &std::path::Path) -> Arc<BridgeCore> {
+    pub(super) fn fixture(root: &std::path::Path) -> Arc<BridgeCore> {
         let core = Arc::new(BridgeCore::for_tests(root));
         {
             let db = core.db.lock().unwrap();
@@ -1038,7 +1053,7 @@ mod tests {
         }
         core
     }
-    fn params() -> CreateTerminalParams {
+    pub(super) fn params() -> CreateTerminalParams {
         CreateTerminalParams {
             workspace_id: "w".into(),
             terminal_id: "pane".into(),
@@ -1048,7 +1063,7 @@ mod tests {
             chat_id: None,
         }
     }
-    fn wait_for(
+    pub(super) fn wait_for(
         core: &Arc<BridgeCore>,
         predicate: impl Fn(&TerminalSnapshot) -> bool,
     ) -> TerminalSnapshot {
@@ -1349,7 +1364,7 @@ mod tests {
             cwd: cwd.to_string_lossy().into_owned(), agent_id: Some(agent.into()), status: "exited".into(),
             rows: 24, cols: 80, created_at: created_at.into(), exit_code: None, history_truncated: false,
             closed_at: None, last_active_at: None, command: None, chat_id: None,
-            agent_session_id: session.map(str::to_owned),
+            agent_session_id: session.map(str::to_owned), agent_title: None, agent_started_at: None,
         }
     }
 
@@ -1420,7 +1435,7 @@ mod tests {
         assert_eq!(agent_launch(Some("codex"), Some(&elsewhere), &stores), AgentLaunch::default());
     }
 
-    fn type_line(core: &Arc<BridgeCore>, text: &str) {
+    pub(super) fn type_line(core: &Arc<BridgeCore>, text: &str) {
         crate::api::write_terminal(core, "w", "pane", text).unwrap();
     }
 

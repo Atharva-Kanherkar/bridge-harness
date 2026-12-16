@@ -1,12 +1,16 @@
 import type * as React from "react";
 import { cn } from "@/lib/utils";
+import { useLook, type Look } from "@/components/ui/look";
 
-/** `app` is the launcher's and app toolbars' key cap: 4px corners, a hairline ring. */
+/** A key cap: 4px corners and a hairline ring on app screens and the launcher;
+ *  chat keeps its filled one, except where a caller asks for `look="app"`. */
 export function Kbd({
   className,
-  look = "default",
+  look: chosen,
   ...props
-}: React.ComponentProps<"kbd"> & { look?: "default" | "app" }): React.ReactElement {
+}: React.ComponentProps<"kbd"> & { look?: Look }): React.ReactElement {
+  const around = useLook();
+  const look = chosen ?? around;
   return (
     <kbd
       className={cn(

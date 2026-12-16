@@ -783,6 +783,10 @@ pub fn dispatch(
             let p: wire::StopShellCommandParams = decode(method, params)?;
             reply(api::stop_shell_command(core, &p))
         }
+        MethodName::StopBackgroundTask => {
+            let p: wire::StopBackgroundTaskParams = decode(method, params)?;
+            reply(api::stop_background_task(core, &p))
+        }
         MethodName::RefreshAccountUsage => reply(api::refresh_account_usage(core)),
         MethodName::StopSession => {
             let p: wire::StopSessionParams = decode(method, params)?;
@@ -1123,6 +1127,14 @@ pub fn dispatch(
         MethodName::CopySharedPage => {
             let p: wire::CopySharedPageParams = decode(method, params)?;
             reply_artifact(api::copy_shared_page(core, &p))
+        }
+        MethodName::GetAgentArtifactChange => {
+            let p: wire::GetAgentArtifactChangeParams = decode(method, params)?;
+            reply(api::get_agent_artifact_change(core, &p))
+        }
+        MethodName::DecideAgentArtifactChange => {
+            let p: wire::DecideAgentArtifactChangeParams = decode(method, params)?;
+            reply(api::decide_agent_artifact_change(core, &p))
         }
         MethodName::StructureNote => {
             let p: wire::StructureNoteParams = decode(method, params)?;

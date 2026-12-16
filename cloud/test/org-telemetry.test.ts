@@ -7,6 +7,8 @@ import { describe, expect, it } from "vitest";
 import {
   contentObjectKey,
   EVENT_KINDS,
+  FAILURE_REASONS,
+  type ExportedEvent,
   INGEST_QUEUE,
   INLINE_TEXT_BYTES,
   PROMPT_BACKFILL,
@@ -82,7 +84,7 @@ function randomEvent(rng: Random, n: number): TelemetryEvent {
   }
   if (kind === "quota.reading") {
     event.quota = { plan: "max" };
-    if (rng.chance(0.9)) event.quota.used_percent = rng.chance(0.3) ? 100 : rng.int(101);
+    if (rng.chance(0.9)) event.quota.used_percent = rng.chance(0.5) ? 100 : rng.int(101);
     if (rng.chance(0.85)) event.quota.window = rng.pick(["5h", "7d", "7d_model"] as const);
     if (rng.chance(0.6)) event.quota.resets_at = rng.pick(["2026-12-01T15:00:00.000Z", "2026-12-02T20:00:00.000Z"]);
     // Readings that share a moment, so ties are decided too.
@@ -102,6 +104,7 @@ function randomEvent(rng: Random, n: number): TelemetryEvent {
   if (kind === "approval.decided" && rng.chance(0.8)) {
     event.approval = { decision: rng.pick(["allow", "deny", "auto"] as const), tool: "Bash" };
   }
+  if (kind === "turn.failed") event.failure = { reason: rng.pick(FAILURE_REASONS) };
   if ((kind === "prompt" || kind === "reply") && rng.chance(0.7)) event.text = rng.chance(0.1) ? "" : `text ${n}`;
   return event;
 }
@@ -271,7 +274,7 @@ async function sha256(text: string): Promise<string> {
 
 describe("the store's schema", () => {
   // Additive only. A change here is deliberate: add, never alter, then update the pin.
-  const ORG_TELEMETRY_SCHEMA_SHA256 = "6ec30ba2ffa57e5cb810b002b3c3e7e9d421c6e39b8f2df14dbbb33f1a4c275e";
+  const ORG_TELEMETRY_SCHEMA_SHA256 = "d1cb1727a6f0bb12c2412f13ae9e2a27e60f0dd44b6a1922ddb93f800524453b";
 
   it("is pinned", async () => {
     expect(await sha256(SCHEMA.join("\n"))).toBe(ORG_TELEMETRY_SCHEMA_SHA256);
@@ -1772,6 +1775,27 @@ describe("two cost ledgers: Bridge, and all agents with those run outside Bridge
     });
     await expectRollupsMatchEvents(orgId);
     expect(await boardOf(orgId)).toEqual(before);
+  });
+});
+
+describe("why a turn failed (#1439)", () => {
+  it("is kept on the event, and a store from before it gains the column and keeps its rows", async () => {
+    const orgId = newOrg();
+    const worked: TelemetryEvent = { event_id: eventId(1_439_001), kind: "turn.usage", at: "2026-12-01T10:00:00.000Z", session_id: "s", harness: "codex" };
+    await storeOf(orgId).ingest(source(orgId), [worked]);
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry, state) => {
+      state.storage.sql.exec("ALTER TABLE events DROP COLUMN failure");
+      state.storage.kv.delete("events_failure_v1");
+      const add = () => (instance as unknown as { addFailureColumn(): void }).addFailureColumn();
+      add();
+      add();
+    });
+    const failed: TelemetryEvent = { ...worked, event_id: eventId(1_439_002), at: "2026-12-01T10:05:00.000Z", kind: "turn.failed", failure: { reason: "auth" } };
+    expect(await storeOf(orgId).ingest(source(orgId), [failed])).toEqual({ accepted: 1, duplicates: 0 });
+    const page = (await storeOf(orgId).exportEvents(orgId, { from: "2026-12-01", to: "2026-12-01", kinds: null, textKinds: [] }, null)) as unknown as {
+      events: ExportedEvent[];
+    };
+    expect(page.events.map((event) => [event.kind, event.failure])).toEqual([["turn.usage", null], ["turn.failed", { reason: "auth" }]]);
   });
 });
 

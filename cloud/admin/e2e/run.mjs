@@ -1839,6 +1839,147 @@ async function main() {
       }
     }
 
+    // Needs attention (#1439): failures, limits and spend arrive through the ingest API; an admin saves the
+    // rules, which checks at once, reads each finding with its fix, acknowledges one and takes it back.
+    // A team admin sees their people's only, and the person their own.
+    {
+      const shot = async (page, name, fullPage = true) => {
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(OUT, name), fullPage });
+      };
+      const panel = (page) => page.locator('section[aria-label="Needs attention"]');
+      const titles = (page) => panel(page).locator('li[data-finding] h3').allTextContents();
+      const findings = (who, query = '') => apiCall('GET', `/v1/organizations/${orgId}/telemetry/findings${query}`, who);
+      const device = (id, email, name, deviceId) => ({ token: fake.token(id), device: deviceId, profile: b64url(JSON.stringify({ email, name })) });
+      const cy = device(PEOPLE.cy.id, PEOPLE.cy.email, 'Cy Young', 'dev_e2e_cy_seed');
+      const bea = device('user_e2e_bea', 'bea@acme.test', 'Bea Quinn', 'dev_e2e_quiet');
+      const lee = device('user_e2e_lee', 'lee@acme.test', 'Lee Park', 'dev_e2e_late');
+      const one = device('user_e2e_p003', 'p3@acme.test', 'Person 3', 'dev_e2e_user_e2e_p003');
+      const two = device('user_e2e_p006', 'p6@acme.test', 'Person 6', 'dev_e2e_user_e2e_p006');
+      const at = (minutesAgo) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+      const event = (kind, minutesAgo, extra) => ({ event_id: crypto.randomUUID(), kind, at: at(minutesAgo), origin: 'bridge', ...extra });
+      const send = async (who, events) => {
+        const result = await apiCall('POST', '/v1/telemetry:ingest', who, { schema: 1, events });
+        check(result.accepted === events.length, `the ingest takes ${events.length} events for ${who.device} (${JSON.stringify(result)})`);
+      };
+      const failedTurn = (session, harness, reason, minutesAgo) => [
+        event('session.started', minutesAgo + 1, { session_id: session, harness, repo: 'acme/api' }),
+        event('turn.failed', minutesAgo, { session_id: session, turn_id: `${session}_t1`, harness, repo: 'acme/api', failure: { reason } }),
+      ];
+      await send(bea, failedTurn('e2e_bea_signin', 'claude', 'auth', 50));
+      await send(lee, failedTurn('e2e_lee_outage', 'opencode', 'server_error', 25));
+      await send(cy, failedTurn('e2e_cy_outage', 'opencode', 'capacity', 20));
+      await send(
+        one,
+        [0, 1, 2].map((day) => event('quota.reading', 5 + day * 1440, { harness: 'claude', quota: { window: '5h', used_percent: 100, plan: 'pro' } })),
+      );
+      await send(
+        two,
+        [48_000_000, 16_000_000].map((microusd, n) =>
+          event('turn.usage', 8 + n, {
+            session_id: `e2e_p6_big_${n}`,
+            turn_id: `e2e_p6_big_${n}_t1`,
+            harness: 'claude',
+            billing_mode: 'subscription',
+            model: 'claude-opus-5-5',
+            tokens: { uncached_input: 900_000, output: 120_000 },
+            cost: { estimated_microusd: microusd },
+          }),
+        ),
+      );
+
+      for (const scheme of ['light', 'dark']) {
+        const { context, page } = await open(scheme);
+        await signIn(page, 'Ada');
+        await panel(page).waitFor();
+        await settled(page);
+        // Before any dialog opens: base-ui's popup adds a style tag the console CSP blocks.
+        await csp(page, `needs attention (${scheme})`);
+        if (scheme === 'light') {
+          await panel(page).getByRole('button', { name: 'Rules', exact: true }).click();
+          await page.locator('#finding-outage_people').waitFor();
+          await page.mouse.move(0, 0);
+          await page.waitForTimeout(400);
+          await axe(page, 'needs attention rules (light)');
+          await shot(page, 'attention-rules-light.png', false);
+          await page.getByRole('switch', { name: 'Alert: Sign-in stopped working' }).click();
+          const saved = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith('/telemetry/findings/settings'));
+          await page.getByRole('button', { name: 'Save rules' }).click();
+          const sent = (await saved).request().postData();
+          check(sent === '{"alerts":["login_expired"]}', `saving sends only what changed (${sent})`);
+          await panel(page).getByText('Saved, and checked again by these rules.').waitFor();
+          await panel(page).locator('li[data-finding]').first().waitFor();
+          await settled(page);
+        }
+        const shown = await titles(page);
+        for (const title of [
+          "Bea Quinn's Claude sign-in stopped working",
+          'OpenCode is failing for 2 people',
+          'Person 3 ran out of Claude on 3 of the last 7 days',
+        ]) {
+          check(shown.includes(title), `Overview lists "${title}" (${scheme}: ${shown.join(' / ')})`);
+        }
+        check(shown.some((title) => /^Person 6 used over 100 times their usual day$/.test(title)), `Overview lists the spend jump (${scheme})`);
+        const severities = await panel(page).locator('li[data-finding] [data-slot="badge"]').allTextContents();
+        const ranks = severities.map((label) => ['High', 'Medium', 'Low'].indexOf(label));
+        check(ranks.every((rank, i) => rank >= 0 && (i === 0 || rank >= ranks[i - 1])), `the worst come first (${severities.join(', ')})`);
+        const overviewOrder = await page.locator('main section[aria-label]').evaluateAll((sections) => sections.map((section) => section.getAttribute('aria-label')));
+        check(overviewOrder[0] === 'Needs attention', `it is the first thing on Overview (${overviewOrder[0]})`);
+        await axe(page, `needs attention (${scheme})`);
+        await shot(page, `attention-${scheme}.png`, false);
+        if (scheme === 'light') {
+          await page.getByRole('button', { name: "Acknowledge: Bea Quinn's Claude sign-in stopped working" }).click();
+          await panel(page).getByRole('button', { name: 'Undo' }).waitFor();
+          await settled(page);
+          check(!(await titles(page)).includes("Bea Quinn's Claude sign-in stopped working"), 'an acknowledged finding leaves the list');
+          await axe(page, 'needs attention, acknowledged (light)');
+          await shot(page, 'attention-acknowledged-light.png', false);
+          await panel(page).getByRole('button', { name: 'Undo' }).click();
+          await panel(page).getByRole('heading', { name: "Bea Quinn's Claude sign-in stopped working" }).waitFor();
+          check(true, 'undo puts it back');
+          const actions = (await apiCall('GET', `/v1/organizations/${orgId}/audit?limit=20`, ada)).events.map((row) => row.action);
+          check(['finding.settings', 'finding.acknowledge', 'finding.reopen'].every((action) => actions.includes(action)), 'each change is in the audit log');
+          await panel(page).getByRole('link', { name: 'Failed session' }).first().click();
+          await page.locator('ol[aria-label="Timeline"]').waitFor();
+          await settled(page);
+          const turn = await page.locator('section[aria-label="Turn 1"]').textContent();
+          check(turn.includes('Turn failed') && turn.includes('Sign-in stopped working'), `the failed session says why (${turn})`);
+          await axe(page, 'a failed turn (light)');
+          await shot(page, 'attention-failed-turn-light.png', false);
+        }
+        await context.close();
+      }
+
+      {
+        const { context, page } = await open('dark');
+        await signIn(page, 'Lee');
+        await panel(page).waitFor();
+        await settled(page);
+        const shown = await titles(page);
+        const read = await findings(lee);
+        check(
+          read.findings.every((finding) => finding.person !== null) && !shown.some((title) => title.startsWith('Bea') || title.startsWith('OpenCode')),
+          `a team admin sees only what is about their people (${shown.join(' / ') || 'nothing'})`,
+        );
+        check((await panel(page).getByRole('button', { name: 'Rules', exact: true }).count()) === 0, 'a team admin cannot change the rules');
+        await context.close();
+      }
+      {
+        const { context, page } = await open('dark');
+        await signIn(page, 'Bea');
+        await visit(page, 'me', 'My usage');
+        await panel(page).waitFor();
+        await settled(page);
+        const shown = await titles(page);
+        check(shown.length === 1 && shown[0] === 'Your Claude sign-in stopped working', `the person sees theirs, worded to them (${shown.join(' / ')})`);
+        check((await panel(page).getByRole('button').count()) === 0, 'and has nothing to acknowledge');
+        await axe(page, 'needs attention on My usage (dark)');
+        await shot(page, 'attention-mine-dark.png', false);
+        await context.close();
+      }
+    }
+
     // Retention, export and deletion (#1436), last because it erases everything: Ada exports events
     // (once straight to a picked file) and daily totals and turns on self-delete; Bea deletes her own
     // content from My usage, keeping her totals and seats; Ada deletes Cy's from his page and the rest

@@ -38,6 +38,15 @@ describe("background task helpers", () => {
     expect(formatElapsed(3_725_000)).toBe("1h 02m");
   });
 
+  it("names the task's own item for a Stop, even when its key is the launcher's", () => {
+    const view = describeBackgroundTask(item(task("background-task:b1", {}, { sourceCallId: "toolu_launch", taskId: "b1" })), NOW);
+    expect(view.key).toBe("toolu_launch");
+    expect(view.itemId).toBe("background-task:b1");
+    expect(view.stopFailure).toBeUndefined();
+    const refused = describeBackgroundTask(item(task("exec", {}, { stopError: "Process is not running", stopFailedAt: "2026-12-16T10:00:00Z" })), NOW);
+    expect(refused.stopFailure).toEqual({ reason: "Process is not running", at: "2026-12-16T10:00:00Z" });
+  });
+
   it("names a task by what it is for, not by its shell", () => {
     const view = describeBackgroundTask(item(task("t")), NOW);
     expect(view.label).toBe("Install, build and test");
@@ -67,6 +76,8 @@ describe("background task helpers", () => {
     expect(ended("failed")).toBe("failed");
     expect(ended("completed", { exitCode: 1 })).toBe("failed");
     expect(ended("stopped")).toBe("stopped");
+    // A stop the person asked for exits non-zero; it is still their stop.
+    expect(ended("stopped", { exitCode: 143, stopped: true })).toBe("stopped");
     expect(ended("unknown")).toBeUndefined();
     expect(ended("backgrounded")).toBeUndefined();
     expect(backgroundOutcome(item(task("t")))).toBeUndefined();

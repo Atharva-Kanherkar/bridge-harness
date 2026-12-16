@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonUsage, TelemetryAccess, UsageTotals } from "../api";
 import { noLedgers, personUsage } from "../test/boards";
+import { FINDINGS, findingList, signIn } from "../test/findings";
 import { apiFor, byText, cleanup, click, FakeCloud, inDialog, noReload, refusal, render } from "../test/harness";
 import { formatCost, MyUsageScreen, NOT_MEASURED, tokenTotal } from "./MyUsageScreen";
 
@@ -66,6 +67,7 @@ function cloud(visibility: TelemetryAccess["totals"], own = usage(), selfDelete 
     .on("GET /v1/organizations/org_1/policy", { policy: { telemetry_self_delete: selfDelete } })
     .on("GET /v1/organizations/org_1/telemetry/access", access(visibility))
     .on("GET /v1/organizations/org_1/telemetry/people/p_ada", own)
+    .on(FINDINGS, findingList([]))
     .on("GET /v1/organizations/org_1/telemetry/sessions", { sessions: [], next_cursor: null })
     .on("GET /v1/organizations/org_1/telemetry/teams", {
       teams: [{ team_id: "t_a", name: "Platform", ...totals({ sessions: 9 }) }],
@@ -96,12 +98,23 @@ describe("my usage", () => {
       "/v1/organizations/org_1/decisions/mine",
       "/v1/organizations/org_1/policy",
       "/v1/organizations/org_1/telemetry/access",
+      "/v1/organizations/org_1/telemetry/findings",
       "/v1/organizations/org_1/telemetry/people/p_ada",
       "/v1/organizations/org_1/telemetry/sessions",
     ]);
     // The person read asks only about this person, and nothing on the page leads to anyone else.
     expect(fake.sent.find((sent) => sent.path.endsWith("/sessions"))?.url).toContain("person_id=p_ada");
     expect([...host.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual([]);
+  });
+
+  it("lists what needs their attention, worded to them, with nothing to acknowledge even for an admin", async () => {
+    const fake = cloud("own").on(FINDINGS, findingList([signIn({ title: "Your Claude sign-in stopped working", fix: "Sign in to Claude again in Bridge." })], { may_acknowledge: true }));
+    const host = await render(<MyUsageScreen api={apiFor(fake)} org={MEMBER} selfId="p_ada" reload={noReload} />);
+    const panel = host.querySelector('section[aria-label="Needs attention"]')!;
+    expect(panel.textContent).toContain("Your Claude sign-in stopped working");
+    expect([...panel.querySelectorAll("button")]).toHaveLength(0);
+    expect([...panel.querySelectorAll("a")].map((link) => link.textContent)).toEqual(["Failed session"]);
+    expect(fake.sent.find((sent) => sent.path.endsWith("/findings"))?.url).toContain("person=p_ada");
   });
 
   it("adds their teams' totals with `team_totals`, and the organization's with `org_totals`", async () => {

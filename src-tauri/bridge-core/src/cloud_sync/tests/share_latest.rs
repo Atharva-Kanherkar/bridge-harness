@@ -161,3 +161,29 @@ fn a_link_moved_inside_the_last_minute_waits_for_the_minute() {
     assert_eq!(share_latest::publish_due(&mac.core, &config, &mac.auth, &page, 0), Some(LatestOutcome::RetryAt(at)));
     assert!(mac.core.sync.share_latest().is_queued(&page), "the last edit still reaches the link");
 }
+
+#[test]
+fn an_agents_calls_name_it_to_the_cloud_and_a_persons_do_not() {
+    use crate::artifacts_agent::AgentCall;
+    use crate::cloud_sync::artifacts::{agent_headers, session};
+    let cloud = cloud_with(&[("ana", "tok_ana")]);
+    let mac = Install::new(Some("ana"), "tok_ana");
+    published(&cloud, &mac, |_| {});
+    let path = format!("/v1/artifacts/{ART}");
+    let cases = [
+        (None, (None, None)),
+        (Some(AgentCall { harness: "claude".into(), approved: false }), (Some("claude"), None)),
+        (Some(AgentCall { harness: "Codex".into(), approved: true }), (Some("codex"), Some("1"))),
+        // A harness name is never a way to put text in a header.
+        (Some(AgentCall { harness: "x\r\nx-bridge-agent-approved: 1".into(), approved: false }), (Some("xx-bridge-agent-approved1"), None)),
+        (Some(AgentCall { harness: String::new(), approved: false }), (Some("agent"), None)),
+    ];
+    for (agent, want) in cases {
+        let mut call = session(&mac.core, &cloud.config, &mac.auth).unwrap();
+        call.agent = agent_headers(agent.as_ref());
+        call.json(reqwest::Method::GET, &path, None).unwrap().unwrap();
+        let (sent_agent, sent_approved, url) = cloud.with(|state| state.agents.last().cloned().unwrap());
+        assert_eq!(url, path);
+        assert_eq!((sent_agent.as_deref(), sent_approved.as_deref()), want, "{agent:?}");
+    }
+}

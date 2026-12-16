@@ -13,6 +13,8 @@ export interface HistoryEntry {
   /** The newest version in the run: the one a restore brings back. */
   seq: number;
   actor: string;
+  /** The account that wrote it, for a change synced from Cloud. */
+  personId: string | null;
   at: string;
   label: string;
   added: number;
@@ -21,23 +23,33 @@ export interface HistoryEntry {
   count: number;
 }
 
-export function versionLabel(actor: string, chatTitle: (sessionId: string) => string | undefined): string {
-  if (actor === "person") return "You";
+/**
+ * Who wrote a version, in words. A change synced from Cloud names its
+ * account (`personId`): an agent's is "<Harness> via you" when it acted for
+ * the signed-in person and "<Harness> via a teammate" otherwise (A6), and a
+ * person's other than mine is "A teammate".
+ */
+export function versionLabel(actor: string, chatTitle: (sessionId: string) => string | undefined, personId?: string | null, me?: string | null): string {
+  const someoneElse = !!personId && !!me && personId !== me;
+  const unknownAccount = !!personId && !me;
+  if (actor === "person") return someoneElse ? "A teammate" : unknownAccount ? "A collaborator" : "You";
   if (actor === "file-import") return "Edited outside Bridge";
   const agent = /^agent:([^:]+):(.+)$/.exec(actor);
   if (agent) return `${harnessLabel(agent[1])} in ${chatTitle(agent[2]) ?? "a chat"}`;
+  const synced = /^agent:([^:]+)$/.exec(actor);
+  if (synced) return unknownAccount ? harnessLabel(synced[1]) : `${harnessLabel(synced[1])} via ${someoneElse ? "a teammate" : "you"}`;
   if (actor.startsWith("model:tasks")) return "Turn into tasks";
   if (actor.startsWith("model:structure")) return "Structure";
   return actor;
 }
 
 /** Versions that changed the words, newest first, folded into runs. */
-export function historyEntries(versions: NoteVersion[], chatTitle: (sessionId: string) => string | undefined): HistoryEntry[] {
+export function historyEntries(versions: NoteVersion[], chatTitle: (sessionId: string) => string | undefined, me?: string | null): HistoryEntry[] {
   const entries: HistoryEntry[] = [];
   // Oldest first, so a run grows forward in time.
   for (const version of [...versions].filter(item => item.bodyChanged).reverse()) {
     const last = entries[entries.length - 1];
-    if (last && last.actor === version.actor && Date.parse(version.at) - Date.parse(last.at) <= RUN_GAP_MS) {
+    if (last && last.actor === version.actor && last.personId === (version.personId ?? null) && Date.parse(version.at) - Date.parse(last.at) <= RUN_GAP_MS) {
       last.seq = version.seq;
       last.at = version.at;
       last.added += version.added;
@@ -45,7 +57,7 @@ export function historyEntries(versions: NoteVersion[], chatTitle: (sessionId: s
       last.count += 1;
       continue;
     }
-    entries.push({ seq: version.seq, actor: version.actor, at: version.at, label: versionLabel(version.actor, chatTitle), added: version.added, removed: version.removed, count: 1 });
+    entries.push({ seq: version.seq, actor: version.actor, personId: version.personId ?? null, at: version.at, label: versionLabel(version.actor, chatTitle, version.personId, me), added: version.added, removed: version.removed, count: 1 });
   }
   return entries.reverse();
 }

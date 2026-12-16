@@ -14,13 +14,26 @@ import { RowButton } from "@/components/ui/row";
 import { useResetOnChange } from "../../useResetOnChange";
 import { ClosedTerminals } from "./ClosedTerminals";
 
-export function ArchivedChatsPage({ onOpenTerminal }: { onOpenTerminal?: (workspaceId: string, terminalId: string) => void } = {}) {
+/** A chat the reader can open by ID alone. A search hit carries no archive
+ *  date, so the reader never needs one and never invents one. */
+export type ArchivedReadTarget = Pick<ArchivedChat, "id" | "title">;
+
+export function ArchivedChatsPage({ onOpenTerminal, initialRead, backLabel, onBack }: {
+  onOpenTerminal?: (workspaceId: string, terminalId: string) => void;
+  /** Open straight on this chat's transcript, read by ID: it may sit past the
+   *  first page of the list, so the list is never searched for it. */
+  initialRead?: ArchivedReadTarget;
+  /** Where the reader's back action goes while it shows `initialRead`, in
+   *  place of the archive list: the search the chat was chosen from. */
+  backLabel?: string;
+  onBack?: () => void;
+} = {}) {
   const [query, setQuery] = useState("");
   const [offset, setOffset] = useState(0);
   const [chats, setChats] = useState<ArchivedChat[]>([]);
   const [hasMore, setHasMore] = useState(false);
-  const [selected, setSelected] = useState<ArchivedChat>();
-  const [conversation, setConversation] = useState<ArchivedChat>();
+  const [selected, setSelected] = useState<ArchivedReadTarget | undefined>(initialRead);
+  const [conversation, setConversation] = useState<ArchivedReadTarget>();
   const [children, setChildren] = useState<ArchivedChat[]>([]);
   const [childrenOffset, setChildrenOffset] = useState(0);
   const [moreChildren, setMoreChildren] = useState(false);
@@ -78,11 +91,11 @@ export function ArchivedChatsPage({ onOpenTerminal }: { onOpenTerminal?: (worksp
     return () => { active = false; };
   }, [selected, childrenOffset, revision]);
 
-  const readConversation = (chat?: ArchivedChat) => {
+  const readConversation = (chat?: ArchivedReadTarget) => {
     setConversation(chat); setSequence(0); setEvents([]); setMoreContent(false);
   };
 
-  const unarchive = async (chat: ArchivedChat) => {
+  const unarchive = async (chat: ArchivedReadTarget) => {
     setBusy(true); setError(undefined);
     try {
       await bridgeApi.unarchiveChat(chat.id);
@@ -107,7 +120,9 @@ export function ArchivedChatsPage({ onOpenTerminal }: { onOpenTerminal?: (worksp
     {note && <p role="status" className="text-ui text-muted-foreground">{note}</p>}
     {selected ? <>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <GhostButton onClick={() => { setSelected(undefined); setConversation(undefined); }}><ArrowLeft size={14} /> All archived chats</GhostButton>
+        {onBack && backLabel && selected.id === initialRead?.id
+          ? <GhostButton onClick={onBack}><ArrowLeft size={14} /><span className="max-w-64 truncate">{backLabel}</span></GhostButton>
+          : <GhostButton onClick={() => { setSelected(undefined); setConversation(undefined); }}><ArrowLeft size={14} /> All archived chats</GhostButton>}
         <GhostButton busy={busy} disabled={busy} onClick={() => void unarchive(selected)}><ArchiveRestore size={14} />{conversation ? "Unarchive root chat" : "Unarchive"}</GhostButton>
       </div>
       <SettingsGroup label={`Archived under ${selected.title}`} note="Workers and side chats stay readable here without unarchiving the root.">

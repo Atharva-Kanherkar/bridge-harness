@@ -188,7 +188,7 @@ describe("StatusPill", () => {
       <StatusPill tone="warning">Needs repair</StatusPill>
     </>);
     const classes = [...container.querySelectorAll("span")].map(item => item.className);
-    expect(classes[0]).toContain("text-muted-foreground");
+    expect(classes[0]).toContain("text-foreground/70");
     expect(classes[1]).toContain("text-success");
     expect(classes[2]).toContain("text-warning");
     await unmount();
@@ -203,7 +203,7 @@ describe("SettingsPage and SettingsGroup", () => {
       </SettingsPage>,
     );
     const column = container.querySelector("[data-settings-column]")!;
-    expect(column.classList.contains("max-w-200")).toBe(true);
+    expect(column.classList.contains("max-w-236")).toBe(true);
     // Centered in the space beside the rail: Settings owns the window's
     // sidebar slot, so a left-aligned column left a dead strip on the right.
     expect(column.classList.contains("mx-auto")).toBe(true);

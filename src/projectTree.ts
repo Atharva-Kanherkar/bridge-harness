@@ -3,9 +3,11 @@
 // the layout core keeps (`projectLayout.ts`) and the app's projects and
 // workspaces, and decides nothing core has not.
 //
-// Order follows core's rule. In a container, what was arranged comes first by
-// position (groups, projects and folders share one order); what never was
-// follows, by most recent chat activity, newest first. In a project, the main
+// In a container, what was arranged sits by position (groups, projects and
+// folders share one order); what never was sits by most recent chat activity,
+// newest first. It follows the groups, but comes before projects and folders
+// the person put in order: one drag gives everything on screen a position, so
+// what has none was opened since. In a project, the main
 // checkout leads unless it was arranged, then the arranged checkouts, then
 // the rest by activity.
 import { compareItems, itemKey } from "./projectLayoutRules";
@@ -61,11 +63,12 @@ export function checkoutLabel(workspace: Pick<Workspace, "title" | "branch" | "p
 
 type Entry = { node: StructureNode; position: number | null; activity: number };
 
-/** Arranged first by position, then the rest newest first. */
-function byPlace(a: { position: number | null; activity: number; node: { item: ProjectItem; name: string } }, b: typeof a): number {
+/** Arranged first by position, then the rest newest first. With `newFirst`,
+ *  the rest lead. */
+function byPlace(newFirst: boolean, a: { position: number | null; activity: number; node: { item: ProjectItem; name: string } }, b: typeof a): number {
   if (a.position !== null && b.position !== null) return a.position - b.position || compareItems(a.node.item, b.node.item);
-  if (a.position !== null) return -1;
-  if (b.position !== null) return 1;
+  if (a.position !== null) return newFirst ? 1 : -1;
+  if (b.position !== null) return newFirst ? -1 : 1;
   return b.activity - a.activity || a.node.name.localeCompare(b.node.name) || compareItems(a.node.item, b.node.item);
 }
 
@@ -148,7 +151,7 @@ export function buildProjectTree({
       // The main checkout leads until someone puts it elsewhere.
       const aLeads = a.main && a.position === null, bLeads = b.main && b.position === null;
       if (aLeads !== bLeads) return aLeads ? -1 : 1;
-      return byPlace(a, b);
+      return byPlace(false, a, b);
     });
     return {
       kind: "project",
@@ -181,7 +184,8 @@ export function buildProjectTree({
         : buildFolder(foldersById.get(member.id)!, container, depth);
       entries.push({ node, position: member.position, activity: member.activity });
     }
-    entries.sort(byPlace);
+    const ordered = entries.some(entry => entry.node.kind !== "group" && entry.position !== null);
+    entries.sort((a, b) => byPlace(ordered, a, b));
     return entries.map(entry => entry.node);
   };
   function buildGroup(group: ProjectGroup, container: ProjectContainer, depth: number): GroupNode {

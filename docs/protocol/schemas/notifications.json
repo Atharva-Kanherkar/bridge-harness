@@ -39,6 +39,10 @@
     },
     {
       "delivery": "transient",
+      "notification": "terminal-changed"
+    },
+    {
+      "delivery": "transient",
       "notification": "account-usage"
     },
     {

@@ -155,3 +155,28 @@ it("words the time since publishing", () => {
   expect(publishedLabel("2026-12-11T09:58:00Z", now)).toBe("Published 2m ago");
   expect(publishedLabel("2026-12-11T07:00:00Z", now)).toBe("Published 3h ago");
 });
+
+it("says which versions an agent published, and for whom (A6)", async () => {
+  const { id } = await mount();
+  await click("Publish");
+  await click("Publish");
+  const real = bridgeApi.listArtifactVersions.bind(bridgeApi);
+  vi.spyOn(bridgeApi, "accountStatus").mockResolvedValue({ available: true, state: "signed_in", user: { id: "user_mock", email: "a@example.com", name: "A" } });
+  vi.spyOn(bridgeApi, "listArtifactVersions").mockImplementation(async (...args: Parameters<typeof real>) => {
+    const list = await real(...args);
+    const [first] = list.versions;
+    return { ...list, versions: [
+      { ...first, hash: "b".repeat(64), name: "Agent's", actor: "agent:claude", authorPersonId: "user_mock", isCurrent: false },
+      { ...first, hash: "c".repeat(64), name: "Teammate's agent", actor: "agent:codex", authorPersonId: "user_other", isCurrent: false },
+      first,
+    ] };
+  });
+  act(() => root.unmount());
+  root = createRoot(host);
+  act(() => root.render(<PublishPanel pageId={id} flush={vi.fn(async () => true)} onChanged={vi.fn()} />));
+  await settle();
+  await click("Published");
+  expect(versionLabels()[0]).toContain("Claude via you");
+  expect(versionLabels()[1]).toContain("Codex via a teammate");
+  expect(versionLabels()[2]).not.toContain("via");
+});

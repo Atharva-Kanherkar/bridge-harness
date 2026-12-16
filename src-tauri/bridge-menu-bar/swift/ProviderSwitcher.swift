@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// CodexBar's text-only switcher styling, adapted to a bounded Bridge strip.
+// Bridge's segmented tabs over CodexBar's bounded, scrolling switcher.
 // Source: StatusItemController+SwitcherViews.swift at 928166f.
 // Copyright (c) 2026 Peter Steinberger. See the bundled MIT notice.
 struct ProviderSwitcher: NSViewRepresentable {
@@ -46,7 +46,10 @@ private final class HorizontalProviderScrollView: NSScrollView {
 
 final class ProviderSwitcherView: NSView {
     static let fixedWidth: CGFloat = 350
-    static let rowHeight: CGFloat = 30
+    static let rowHeight: CGFloat = 36
+    static let segmentHeight: CGFloat = 30
+    private static let trackPadding: CGFloat = 3
+    private static let markAllowance: CGFloat = 26
     static let minimumProviderWidth: CGFloat = 70
     private static let overviewWidth: CGFloat = 76
     private static let arrowWidth: CGFloat = 16
@@ -56,6 +59,7 @@ final class ProviderSwitcherView: NSView {
 
     private var ids: [String] = []
     private(set) var buttons: [NSButton] = []
+    private let track = NSView()
     private let scrollView = HorizontalProviderScrollView()
     private let providerDocument = NSView()
     private let previousButton = NSButton()
@@ -70,6 +74,9 @@ final class ProviderSwitcherView: NSView {
         super.init(frame: NSRect(x: 0, y: 0, width: Self.fixedWidth, height: Self.rowHeight))
         setAccessibilityElement(false)
         setAccessibilityLabel("Usage provider")
+        track.wantsLayer = true
+        track.layer?.cornerRadius = 6
+        addSubview(track)
         scrollView.drawsBackground = false
         scrollView.hasHorizontalScroller = false
         scrollView.hasVerticalScroller = false
@@ -122,12 +129,14 @@ final class ProviderSwitcherView: NSView {
                 button.bezelStyle = .regularSquare
                 button.isBordered = false
                 button.controlSize = .small
-                button.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+                button.font = NSFont.systemFont(ofSize: 12)
+                button.imagePosition = .noImage
+                button.imageHugsTitle = true
                 button.setButtonType(.toggle)
                 button.alignment = .center
                 button.cell?.lineBreakMode = .byTruncatingTail
                 button.wantsLayer = true
-                button.layer?.cornerRadius = 6
+                button.layer?.cornerRadius = 4
                 button.setAccessibilityIdentifier("menu-provider-\(id)")
                 button.hoverChanged = { [weak self] hovering in
                     self?.hoveredIndex = hovering ? index : nil
@@ -163,11 +172,20 @@ final class ProviderSwitcherView: NSView {
         let contentWidth = providerButtons.isEmpty ? 0 : CGFloat(providerButtons.count) * segmentWidth + CGFloat(max(0, providerButtons.count - 1)) * Self.gap
         let viewportWidth = max(0, available - (overflows ? arrowAllowance : 0))
         let leadingInset = outerInset + (overflows ? Self.arrowWidth + Self.arrowGap : 0)
-        overview.frame = NSRect(x: leadingInset, y: 0, width: overviewWidth, height: Self.rowHeight)
-        scrollView.frame = NSRect(x: overview.frame.maxX + overviewGap, y: 0, width: viewportWidth, height: Self.rowHeight)
-        providerDocument.frame = NSRect(x: 0, y: 0, width: max(viewportWidth, contentWidth), height: Self.rowHeight)
+        overview.frame = NSRect(x: leadingInset, y: Self.trackPadding, width: overviewWidth, height: Self.segmentHeight)
+        scrollView.frame = NSRect(x: overview.frame.maxX + overviewGap, y: Self.trackPadding, width: viewportWidth, height: Self.segmentHeight)
+        providerDocument.frame = NSRect(x: 0, y: 0, width: max(viewportWidth, contentWidth), height: Self.segmentHeight)
+        let end = providerButtons.isEmpty ? overview.frame.maxX : scrollView.frame.maxX
+        track.frame = NSRect(x: leadingInset - Self.trackPadding, y: 0, width: end - leadingInset + Self.trackPadding * 2, height: Self.rowHeight)
+        // Marks give way before a name does, and all together: a strip with
+        // some marks missing reads as broken.
+        let showMarks = !overflows && providerButtons.allSatisfy {
+            ceil($0.attributedTitle.size().width) + Self.markAllowance <= segmentWidth
+        }
         for (index, button) in providerButtons.enumerated() {
-            button.frame = NSRect(x: CGFloat(index) * (segmentWidth + Self.gap), y: 0, width: segmentWidth, height: Self.rowHeight)
+            button.frame = NSRect(x: CGFloat(index) * (segmentWidth + Self.gap), y: 0, width: segmentWidth, height: Self.segmentHeight)
+            button.image = showMarks ? Self.mark(ids[index + 1]) : nil
+            button.imagePosition = button.image == nil ? .noImage : .imageLeading
             button.toolTip = button.intrinsicContentSize.width > segmentWidth ? button.title : nil
         }
         previousButton.isHidden = !overflows
@@ -180,6 +198,21 @@ final class ProviderSwitcherView: NSView {
             pendingReveal = nil
         }
         updateArrowState()
+    }
+
+    private static func mark(_ provider: String) -> NSImage? {
+        guard let image = ProviderIcon.image(provider)?.copy() as? NSImage else { return nil }
+        image.size = NSSize(width: 14, height: 14)
+        guard provider == "claude" else { return image }
+        // Claude's mark keeps its colour in every tab state, so it is not a
+        // template the button may tint.
+        let tinted = NSImage(size: image.size, flipped: false) { rect in
+            image.draw(in: rect)
+            NSColor(ProviderStyle.mark(provider)).setFill()
+            rect.fill(using: .sourceAtop)
+            return true
+        }
+        return tinted
     }
 
     private var maximumOffset: CGFloat { max(0, providerDocument.frame.width - scrollView.contentView.bounds.width) }
@@ -233,6 +266,13 @@ final class ProviderSwitcherView: NSView {
         onSelect(ids[sender.tag])
     }
 
+    private static let titleStyle: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        style.lineBreakMode = .byTruncatingTail
+        return style
+    }()
+
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateStyles() }
     private func updateStyles(animated: Bool = false) {
         effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -241,12 +281,20 @@ final class ProviderSwitcherView: NSView {
             defer { CATransaction.commit() }
             let light = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
             let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            track.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
             for button in buttons {
                 let selected = button.state == .on
-                button.contentTintColor = selected ? .white : .secondaryLabelColor
-                let hover = light ? NSColor.black.withAlphaComponent(0.095) : NSColor.labelColor.withAlphaComponent(0.06)
+                let ink: NSColor = selected ? .labelColor : .secondaryLabelColor
+                button.attributedTitle = NSAttributedString(string: button.title, attributes: [
+                    .font: NSFont.systemFont(ofSize: 12, weight: selected ? .medium : .regular),
+                    .foregroundColor: ink, .paragraphStyle: Self.titleStyle,
+                ])
+                button.contentTintColor = ink
                 guard let layer = button.layer else { continue }
-                let color = (selected ? NSColor.controlAccentColor : hoveredIndex == button.tag ? hover : .clear).cgColor
+                let raised = light ? NSColor.white : NSColor.black.withAlphaComponent(0.45)
+                let color = (selected ? raised : hoveredIndex == button.tag ? NSColor.labelColor.withAlphaComponent(0.05) : .clear).cgColor
+                layer.borderWidth = selected ? 1 : 0
+                layer.borderColor = NSColor.labelColor.withAlphaComponent(0.12).cgColor
                 let previous = layer.presentation()?.backgroundColor ?? layer.backgroundColor
                 let changed = layer.backgroundColor != color
                 layer.backgroundColor = color

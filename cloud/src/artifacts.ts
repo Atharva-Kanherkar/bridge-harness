@@ -209,6 +209,34 @@ export function requireArtifactsOn(policy: PublicPolicy | null): void {
   if (policy && policy.artifacts === "off") throw new HttpError(403, "policy_artifacts_off");
 }
 
+/** The harness a call is made for (A6), from `x-bridge-agent`; null for a person's own call. */
+export function agentOf(ctx: Context): string | null {
+  const agent = ctx.request.headers.get("x-bridge-agent");
+  return agent === null ? null : agent.trim().toLowerCase() || "agent";
+}
+
+/** Whether the person approved this agent call in Bridge's card (`x-bridge-agent-approved: 1`). */
+export function agentApproved(ctx: Context): boolean {
+  return ctx.request.headers.get("x-bridge-agent-approved") === "1";
+}
+
+/**
+ * Hold an agent's call to the organization's `artifact_agent_publish` (A6):
+ * `off` refuses it, `always_ask` refuses it unless the person approved it in
+ * the card. A person's own call, and an artifact no organization governs,
+ * pass. The header is the Mac's word for who is acting: it keeps an honest
+ * Bridge inside policy, it does not stop a person's own scripted client.
+ */
+export function requireAgentAllowed(ctx: Context, policy: PublicPolicy | null): void {
+  if (agentOf(ctx) === null || policy === null) return;
+  if (policy.artifact_agent_publish === "off") {
+    throw new HttpError(403, "policy_agent_publish_off", "Your organization does not let agents publish or share pages.");
+  }
+  if (policy.artifact_agent_publish === "always_ask" && !agentApproved(ctx)) {
+    throw new HttpError(403, "policy_agent_publish_needs_approval", "Your organization asks you to approve each agent publish or share.");
+  }
+}
+
 /** Purge tags for an artifact and its public link (the first 16 hex of the token hash). */
 export function artifactPurgeTags(artifact: Pick<ArtifactRow, "id" | "public_token_hash">): string[] {
   return [`a:${artifact.id}`, ...(artifact.public_token_hash ? [`pt:${artifact.public_token_hash.slice(0, 16)}`] : [])];
@@ -434,11 +462,14 @@ export async function ensureArtifactHandler(ctx: Context): Promise<Response> {
   const existing = await db.prepare("SELECT id FROM artifacts WHERE page_id = ? AND deleted_at IS NULL").bind(pageId).first<{ id: string }>();
   if (existing) {
     const access = await artifactAccess(ctx.env, ctx.caller.personId, existing.id, "editor");
+    requireAgentAllowed(ctx, access.policy);
     return json(200, { artifact: await artifactView(ctx.env, access) });
   }
   const owner = await ownerAccess(db, ctx.caller.personId, page.owner_id);
   if (!atLeast(inheritedRole(owner), "editor")) throw notFound();
-  requireArtifactsOn(await artifactPolicy(db, await governingOrg(db, page.owner_id, page.org_id)));
+  const policy = await artifactPolicy(db, await governingOrg(db, page.owner_id, page.org_id));
+  requireArtifactsOn(policy);
+  requireAgentAllowed(ctx, policy);
   const id = newArtifactId();
   const at = iso(ctx.now);
   const created = { id, org_id: page.org_id };
@@ -495,7 +526,8 @@ export async function getArtifactHandler(ctx: Context): Promise<Response> {
 /** POST /v1/artifacts/:id/unpublish: take the link down; versions stay for the owner. */
 export async function unpublishArtifactHandler(ctx: Context): Promise<Response> {
   const artifactId = parseArtifactId(ctx.params[0]);
-  const { artifact } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  const { artifact, policy } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  requireAgentAllowed(ctx, policy);
   const db = primary(ctx.env);
   const at = iso(ctx.now);
   const [updated] = await db.batch([
@@ -521,7 +553,8 @@ export async function unpublishArtifactHandler(ctx: Context): Promise<Response> 
 /** DELETE /v1/artifacts/:id: soft delete and release this artifact's recorded versions from its room. */
 export async function deleteArtifactHandler(ctx: Context): Promise<Response> {
   const artifactId = parseArtifactId(ctx.params[0]);
-  const { artifact } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  const { artifact, policy } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  requireAgentAllowed(ctx, policy);
   const db = primary(ctx.env);
   const at = iso(ctx.now);
   const auditId = newAuditId();
@@ -606,11 +639,13 @@ export async function putVersionHandler(ctx: Context): Promise<Response> {
   const { artifact } = access;
   if (artifact.takedown_at) throw new HttpError(403, "takedown_active");
   requireArtifactsOn(access.policy);
+  requireAgentAllowed(ctx, access.policy);
   const rawRoomSeq = ctx.request.headers.get("x-bridge-room-seq") ?? "0";
   const roomSeq = /^\d+$/.test(rawRoomSeq) ? Number(rawRoomSeq) : Number.NaN;
   if (!Number.isSafeInteger(roomSeq) || roomSeq < 0) throw badRequest("x-bridge-room-seq: invalid");
-  const actor = ctx.request.headers.get("x-bridge-actor") ?? "person";
-  if (!ACTOR.test(actor)) throw badRequest("x-bridge-actor: invalid");
+  const agent = agentOf(ctx);
+  const actor = agent !== null ? `agent:${agent}` : (ctx.request.headers.get("x-bridge-actor") ?? "person");
+  if (!ACTOR.test(actor)) throw badRequest(agent !== null ? "x-bridge-agent: invalid" : "x-bridge-actor: invalid");
   const title = headerText(ctx.request, "x-bridge-title", VERSION_LIMITS.maxTitleChars) ?? "";
   const summary = headerText(ctx.request, "x-bridge-summary", VERSION_LIMITS.maxSummaryChars) ?? "";
   const name = headerText(ctx.request, "x-bridge-version-name", VERSION_LIMITS.maxNameChars) || null;
@@ -718,7 +753,8 @@ export async function nameVersionHandler(ctx: Context): Promise<Response> {
     name = withoutControls(body.name) || null;
     if (name !== null && [...name].length > VERSION_LIMITS.maxNameChars) throw badRequest("body.name: too long");
   }
-  const { artifact } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "editor");
+  const { artifact, policy } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "editor");
+  requireAgentAllowed(ctx, policy);
   const version = await room(ctx.env, artifact.page_id).nameVersion(artifact.owner_id, artifactPrefix(artifactId), hash, name);
   if (!version) throw notFound();
   return json(200, { version: versionView(version, artifact) });
@@ -729,7 +765,8 @@ export async function deleteVersionHandler(ctx: Context): Promise<Response> {
   const artifactId = parseArtifactId(ctx.params[0]);
   const hash = ctx.params[1] ?? "";
   if (!HASH.test(hash)) throw notFound();
-  const { artifact } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  const { artifact, policy } = await artifactAccess(ctx.env, ctx.caller.personId, artifactId, "owner");
+  requireAgentAllowed(ctx, policy);
   if (hash === artifact.current_version || hash === artifact.pinned_version) throw new HttpError(409, "version_in_use");
   const pageRoom = room(ctx.env, artifact.page_id);
   const removed = await pageRoom.deleteVersion(artifact.owner_id, artifactPrefix(artifactId), hash);
@@ -801,6 +838,7 @@ export async function setCurrentHandler(ctx: Context): Promise<Response> {
   if (artifact.takedown_at) throw new HttpError(403, "takedown_active");
   const db = primary(ctx.env);
   if (mode !== "unpin") requireArtifactsOn(access.policy);
+  requireAgentAllowed(ctx, access.policy);
   const at = iso(ctx.now);
   const prefix = artifactPrefix(artifactId);
 

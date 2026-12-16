@@ -486,7 +486,9 @@ fn launch(
         spawn = spawn.env(name.as_str(), value);
     }
     if let Some(server) = mcp_server {
-        spawn = spawn.mcp_server(server.acp_entry());
+        for entry in server.acp_entries() {
+            spawn = spawn.mcp_server(entry);
+        }
     }
     if let Some(sandbox) = sandbox {
         spawn = spawn.read_only(sandbox)?;

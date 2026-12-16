@@ -96,6 +96,7 @@ import {
   seatCostHandler,
 } from "./seats";
 import { archiveBudgetHandler, createBudgetHandler, listBudgetsHandler, myBudgetHandler, updateBudgetHandler } from "./budget-routes";
+import { findingSettingsHandler, listFindingsHandler, updateFindingHandler, updateFindingSettingsHandler } from "./finding-routes";
 import {
   getInsightHandler,
   insightContextHandler,
@@ -123,6 +124,7 @@ import {
   telemetryOverviewHandler,
   telemetryPeopleHandler,
   telemetryPersonHandler,
+  telemetryQueryHandler,
   telemetryRepositoriesHandler,
   telemetryRepositoryDetailHandler,
   telemetryRepositoryUsageHandler,
@@ -136,6 +138,7 @@ import {
   telemetryTeamUsageHandler,
 } from "./telemetry-read";
 import { workosWebhook } from "./webhooks";
+import { mintPageTokenHandler, revokePageTokenHandler, type PageToken } from "./page-tokens";
 import { badRequest, HttpError, json, notFound } from "./http";
 import {
   DEVICE_ID,
@@ -161,6 +164,8 @@ export interface Context {
   /** The calling device's row; null when it has not registered yet. */
   device: Device | null;
   now: number;
+  /** The page token this call came with (A6); null for a WorkOS token. */
+  pageToken?: PageToken | null;
 }
 
 export interface Route {
@@ -170,6 +175,8 @@ export interface Route {
   name: string;
   /** `registered`: the device header must name one of the caller's devices. */
   device: "any" | "registered";
+  /** A page token (A6) may call it, for its own page, instead of a WorkOS token. */
+  pageToken?: true;
   handle: (ctx: Context) => Promise<Response>;
 }
 
@@ -575,6 +582,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
     handle: telemetrySearchHandler,
   },
   {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/query$/,
+    name: "/v1/organizations/:org_id/telemetry/query",
+    device: "registered",
+    handle: telemetryQueryHandler,
+  },
+  {
     method: "GET",
     pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/teams$/,
     name: "/v1/organizations/:org_id/telemetry/teams",
@@ -692,6 +706,34 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/budgets/:budget_id:archive",
     device: "registered",
     handle: archiveBudgetHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/findings$/,
+    name: "/v1/organizations/:org_id/telemetry/findings",
+    device: "registered",
+    handle: listFindingsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/findings\/settings$/,
+    name: "/v1/organizations/:org_id/telemetry/findings/settings",
+    device: "registered",
+    handle: findingSettingsHandler,
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/findings\/settings$/,
+    name: "/v1/organizations/:org_id/telemetry/findings/settings",
+    device: "registered",
+    handle: updateFindingSettingsHandler,
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/findings\/(fnd_[0-9a-f]{32})$/,
+    name: "/v1/organizations/:org_id/telemetry/findings/:finding_id",
+    device: "registered",
+    handle: updateFindingHandler,
   },
   {
     method: "GET",
@@ -924,6 +966,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/updates:push$/,
     name: "/v1/pages/:page_id/updates:push",
     device: "registered",
+    pageToken: true,
     handle: pushUpdatesHandler,
   },
   {
@@ -931,6 +974,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/updates$/,
     name: "/v1/pages/:page_id/updates",
     device: "registered",
+    pageToken: true,
     handle: pullUpdatesHandler,
   },
   {
@@ -938,6 +982,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/state\/([^/]+)$/,
     name: "/v1/pages/:page_id/state/:sha256",
     device: "registered",
+    pageToken: true,
     handle: pageStateHandler,
   },
   {
@@ -952,6 +997,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/assets:presign$/,
     name: "/v1/pages/:page_id/assets:presign",
     device: "registered",
+    pageToken: true,
     handle: presignAssetHandler,
   },
   {
@@ -959,6 +1005,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/assets:commit$/,
     name: "/v1/pages/:page_id/assets:commit",
     device: "registered",
+    pageToken: true,
     handle: commitAssetHandler,
   },
   {
@@ -966,7 +1013,22 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/assets\/([^/]+)$/,
     name: "/v1/pages/:page_id/assets/:sha256",
     device: "registered",
+    pageToken: true,
     handle: getAssetHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/tokens$/,
+    name: "/v1/pages/:page_id/tokens",
+    device: "registered",
+    handle: mintPageTokenHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/pages\/([^/]+)\/tokens\/([^/]+)$/,
+    name: "/v1/pages/:page_id/tokens/:jti",
+    device: "registered",
+    handle: revokePageTokenHandler,
   },
   {
     method: "POST",

@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TrailsScreen } from "./TrailsScreen";
 import { resetMockTrails } from "../trailsMock";
+import { chooseMenuItem } from "../testing/controls";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -45,8 +46,8 @@ describe("TrailsScreen list", () => {
   it("renders sections with counts, needs you first", async () => {
     screen();
     await settle();
-    const headings = [...host.querySelectorAll("h2")].map(item => item.textContent);
-    expect(headings).toEqual(["Needs you · 2", "Shipped · 1"]);
+    const sections = [...host.querySelectorAll("section")].map(item => [item.getAttribute("aria-label"), item.querySelectorAll("li").length]);
+    expect(sections).toEqual([["Needs you", 2], ["Shipped", 1]]);
     expect(host.textContent).toContain("vitest is failing on #1012");
     expect(host.textContent).toContain("Build session supervisor");
   });
@@ -77,7 +78,7 @@ describe("TrailsScreen list", () => {
     for (const item of mockListTrails().trails) mockUpdateTrail(item.id, null, true);
     screen();
     await settle();
-    expect(host.textContent).toContain("No trails yet.");
+    expect(host.textContent).toContain("No trails yet");
     expect(button(/^New trail$/)).toBeTruthy();
   });
 });
@@ -105,7 +106,7 @@ describe("TrailsScreen selection", () => {
     await act(async () => { pending.get("trail-archive")!.shift()!.resolve(); });
     await settle();
     expect(host.querySelector("h1")?.textContent).toBe("Outgoing: reply watch");
-    act(() => button(/^Archive trail$/)!.click());
+    await chooseMenuItem(host, "More for Outgoing: reply watch", "Archive trail");
     expect(update).toHaveBeenCalledWith("trail-reply", { archived: true });
     // An older request for the same trail loses to a newer one, errors
     // included: the open's GitHub refresh (older) against the read a rename

@@ -320,6 +320,7 @@ export type {
   RemoveSharedPageResult,
   CopySharedPageResult,
   ShareArtifactParams,
+  AgentArtifactChange,
   DecideArtifactAccessRequestParams,
 } from "./protocol/generated/protocol";
 

@@ -38,6 +38,7 @@ function full(kind: EventKind, id = crypto.randomUUID()): Record<string, unknown
     tool: { name: "Bash", kind: "builtin", mcp_server: "github", success: true, duration_ms: 12, error_class: "timeout" },
     approval: { decision: "deny", tool: "Bash" },
     pr: { repo: "acme/api", number: 7, state: "open" },
+    failure: { reason: "auth" },
     text: "hello",
   };
 }
@@ -59,7 +60,7 @@ const batch = (events: unknown[], extra: Record<string, unknown> = {}) =>
 const parsed = (kind: EventKind, repo = "acme/api"): TelemetryEvent =>
   parseEvent({ ...full(kind), repo }, "e", DEVICE, NOW).event;
 const kept = (event: TelemetryEvent) =>
-  (["tool", "approval", "pr", "text"] as const).filter((key) => event[key] !== undefined);
+  (["tool", "approval", "pr", "failure", "text"] as const).filter((key) => event[key] !== undefined);
 
 describe("an event", () => {
   it("is accepted with every field, for each kind, normalized", () => {
@@ -117,6 +118,9 @@ describe("an event", () => {
       [{ ...base, approval: { decision: "maybe" } }, "e.approval.decision: one of"],
       [{ ...base, pr: { number: 0 } }, "e.pr.number: 1 or more"],
       [{ ...base, pr: { repo: "nope" } }, "e.pr.repo: owner/name"],
+      [{ ...base, failure: { reason: "aborted" } }, "e.failure.reason: one of usage_limit, rate_limit, auth,"],
+      [{ ...base, failure: {} }, "e.failure.reason: one of"],
+      [{ ...base, failure: { reason: "auth", text: "Please run /login" } }, "e.failure: an object with only reason"],
       [{ ...base, text: 5 }, "e.text: a string of at most 16384 bytes"],
       [{ ...base, text: "é".repeat(8193) }, "e.text: a string of at most 16384 bytes"],
       [{ ...base, tokens: null }, "e.tokens: an object with only"],
@@ -223,16 +227,18 @@ describe("a batch", () => {
 describe("the level filter", () => {
   it("keeps Usage fields at every level and adds each level's own", () => {
     const cases: [EventKind, 1 | 2 | 3 | 4, string[], number][] = [
-      ["prompt", 1, [], 4],
-      ["tool.completed", 1, [], 4],
-      ["tool.completed", 2, ["tool", "approval", "pr"], 1],
-      ["prompt", 2, ["tool", "approval", "pr"], 1],
-      ["prompt", 3, ["tool", "approval", "pr", "text"], 0],
-      ["reply", 3, ["tool", "approval", "pr"], 1],
-      ["tool.io", 3, ["tool", "approval", "pr"], 1],
-      ["reply", 4, ["tool", "approval", "pr", "text"], 0],
-      ["tool.io", 4, ["tool", "approval", "pr", "text"], 0],
-      ["turn.usage", 4, ["tool", "approval", "pr"], 1],
+      ["prompt", 1, [], 5],
+      ["tool.completed", 1, [], 5],
+      ["turn.failed", 1, [], 5],
+      ["turn.failed", 2, ["tool", "approval", "pr", "failure"], 1],
+      ["tool.completed", 2, ["tool", "approval", "pr", "failure"], 1],
+      ["prompt", 2, ["tool", "approval", "pr", "failure"], 1],
+      ["prompt", 3, ["tool", "approval", "pr", "failure", "text"], 0],
+      ["reply", 3, ["tool", "approval", "pr", "failure"], 1],
+      ["tool.io", 3, ["tool", "approval", "pr", "failure"], 1],
+      ["reply", 4, ["tool", "approval", "pr", "failure", "text"], 0],
+      ["tool.io", 4, ["tool", "approval", "pr", "failure", "text"], 0],
+      ["turn.usage", 4, ["tool", "approval", "pr", "failure"], 1],
     ];
     for (const [kind, level, fields, dropped] of cases) {
       const result = filterEvent(parsed(kind), level, null);
@@ -244,12 +250,12 @@ describe("the level filter", () => {
 
   it("keeps only Usage outside the repository scope, and when the repository is unknown", () => {
     expect(kept(filterEvent(parsed("reply", "acme/web"), 4, ["acme/api"]).event)).toEqual([]);
-    expect(kept(filterEvent(parsed("reply", "acme/api"), 4, ["acme/*"]).event)).toEqual(["tool", "approval", "pr", "text"]);
+    expect(kept(filterEvent(parsed("reply", "acme/api"), 4, ["acme/*"]).event)).toEqual(["tool", "approval", "pr", "failure", "text"]);
     const { repo: _repo, ...noRepo } = parsed("reply");
     const result = filterEvent(noRepo, 4, ["acme/*"]);
     expect(kept(result.event)).toEqual([]);
-    expect(result.dropped).toBe(4);
-    expect(kept(filterEvent(noRepo, 4, null).event)).toEqual(["tool", "approval", "pr", "text"]);
+    expect(result.dropped).toBe(5);
+    expect(kept(filterEvent(noRepo, 4, null).event)).toEqual(["tool", "approval", "pr", "failure", "text"]);
     expect(kept(filterEvent(parsed("reply", "acme/web"), 4, []).event)).toEqual([]);
   });
 });
@@ -509,7 +515,7 @@ describe("POST /v1/telemetry:ingest", () => {
     expect((await ingest(org.member, huge)).status).toBe(413);
     expect(await ingest(org.member, [fresh("reply", { kind: "nope" })])).toEqual({
       status: 400,
-      body: { error: "bad_request", detail: "body.events[0].kind: one of session.started, session.ended, turn.usage, quota.reading, presence.minute, tool.completed, approval.decided, pr.linked, prompt, reply, tool.io" },
+      body: { error: "bad_request", detail: "body.events[0].kind: one of session.started, session.ended, turn.usage, quota.reading, presence.minute, tool.completed, approval.decided, pr.linked, turn.failed, prompt, reply, tool.io" },
     });
   });
 });

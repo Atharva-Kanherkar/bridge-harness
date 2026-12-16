@@ -66,7 +66,8 @@ describe("NotificationsPage", () => {
   });
 
   it("turns quiet hours on and sets their times", async () => {
-    expect(control("Quiet hours start").disabled).toBe(true);
+    // Nothing to set until it is on, so the times are not there.
+    expect(control("Quiet hours start")).toBeNull();
     await act(async () => { control("Quiet hours").click(); });
     expect(readAttentionSettings().quietHours.enabled).toBe(true);
     const start = control("Quiet hours start");

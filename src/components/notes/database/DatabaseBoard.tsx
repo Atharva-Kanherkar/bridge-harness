@@ -178,8 +178,8 @@ export function DatabaseBoard({ database, view, query, groups, run, host, onComm
           />
         </li>)}
       </ol>
-      {column.count > column.cards.length && <Button variant="quiet" size="xs" className="mt-1" disabled={loading.has(column.key)} onClick={() => void loadMore(column, column.cards.length)}>Load more ({column.count - column.cards.length})</Button>}
-      {movable && <Button variant="quiet" size="xs" className="mt-1" aria-label={`New in ${column.label}`} onClick={() => void onNewRow({ column: grouping, value: movedValue(grouping, undefined, "", column.key) })}><Plus size={13} aria-hidden="true" />New</Button>}
+      {column.count > column.cards.length && <Button variant="ghost" className="mt-1" disabled={loading.has(column.key)} onClick={() => void loadMore(column, column.cards.length)}>Load more ({column.count - column.cards.length})</Button>}
+      {movable && <Button variant="ghost" className="mt-1" aria-label={`New in ${column.label}`} onClick={() => void onNewRow({ column: grouping, value: movedValue(grouping, undefined, "", column.key) })}><Plus size={13} aria-hidden="true" />New</Button>}
     </section>)}
   </div>;
 }
@@ -208,9 +208,9 @@ function Card({ row, columns, host, movable, targets, onOpen, onDragStart, onDra
   >
     <RowButton size="bare" tone="default" shape="card" onClick={onOpen}><span className="block w-full min-w-0">
       <span className={clsx("block truncate text-ui font-medium", row.note.title ? "text-foreground" : "text-faint")}>{row.note.title || "Untitled"}</span>
-      {lines.map(([column, text]) => <span key={column.id} className="mt-0.5 block truncate text-caption text-muted-foreground">{column.type === "checkbox" ? column.name : text}</span>)}
+      {lines.map(([column, text]) => <span key={column.id} className="mt-0.5 block truncate text-meta text-muted-foreground">{column.type === "checkbox" ? column.name : text}</span>)}
     </span></RowButton>
-    {movable && targets.length > 0 && <span className="absolute right-1 top-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100"><Button variant="quiet" size="icon-2xs" aria-label={`Move ${row.note.title || "Untitled"} to…`} aria-expanded={menu} onClick={() => setMenu(current => !current)}>
+    {movable && targets.length > 0 && <span className="absolute right-1 top-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100"><Button variant="ghost" size="icon-compact" aria-label={`Move ${row.note.title || "Untitled"} to…`} aria-expanded={menu} onClick={() => setMenu(current => !current)}>
       <ArrowRightLeft size={12} aria-hidden="true" />
     </Button></span>}
     {menu && <Floating anchor={anchor} label="Move to" onClose={() => setMenu(false)} width="w-56">

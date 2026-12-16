@@ -107,7 +107,7 @@ describe("TrailPage", () => {
     // Nothing known at all: the back link and a header skeleton, not a blank page.
     act(() => root.render(<TrailPage trail={null} loading onBack={vi.fn()} onContinue={vi.fn()} onOpenEvent={vi.fn()} onRemove={vi.fn()} onRename={vi.fn(async () => undefined)} onArchive={vi.fn()} onRefresh={vi.fn()} onAdd={vi.fn()} />));
     await settle();
-    expect(named(/^Trails$/)).toBeTruthy();
+    expect(named(/^All trails$/)).toBeTruthy();
     expect(host.querySelector("[role=status][aria-label='Loading trail']")).not.toBeNull();
   });
 

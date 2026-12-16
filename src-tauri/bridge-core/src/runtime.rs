@@ -553,6 +553,9 @@ pub struct BridgeCore {
     /// so the reader thread consults this set to tell "the user asked for
     /// this" apart from a genuine crash before it renders an error to them.
     pub user_stop_requested: Mutex<std::collections::HashSet<String>>,
+    /// `(runtime session, item id)` of every background task the person asked
+    /// to stop and the provider accepted. Its exit is recorded as `stopped`.
+    pub background_stops: Mutex<std::collections::HashSet<(String, String)>>,
     /// Chats whose turn was interrupted to deliver a steer. The error frames
     /// that interrupt provokes are dropped while the turn's end is kept, since
     /// that end is the boundary that delivers the steer.
@@ -932,6 +935,7 @@ impl BridgeCore {
             chat_activity: Mutex::new(HashMap::new()),
             worker_activity_persisted: Mutex::new(HashMap::new()),
             user_stop_requested: Mutex::new(std::collections::HashSet::new()),
+            background_stops: Mutex::new(std::collections::HashSet::new()),
             steer_requested: Mutex::new(std::collections::HashSet::new()),
             events: EventBus::new(),
             notes: Arc::new(crate::notes::service::NotesService::open(scratch, Arc::new(|_: &str| false)).unwrap()),
@@ -1160,6 +1164,7 @@ impl BridgeCore {
             chat_activity: Mutex::new(HashMap::new()),
             worker_activity_persisted: Mutex::new(HashMap::new()),
             user_stop_requested: Mutex::new(std::collections::HashSet::new()),
+            background_stops: Mutex::new(std::collections::HashSet::new()),
             steer_requested: Mutex::new(std::collections::HashSet::new()),
             events,
             notes,

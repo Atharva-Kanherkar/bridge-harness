@@ -109,7 +109,7 @@ export function StartPicker({ subject = "task", adapters, workspaces, defaultHar
       ? <HarnessOptions label="Chat harness" choices={choices} value={harness} defaultHarness={defaultHarness} onChange={setHarness} />
       : <p role="status" className="m-0 px-2.5 pb-1 text-ui text-foreground">No harness can start a chat: sign in to one in Settings.</p>}
     <div className="flex items-center gap-2 px-2.5 pb-0.5 pt-2.5">
-      <p className="m-0 min-w-0 flex-1 text-caption leading-snug text-muted-foreground">The {subject} goes with it as the first message.</p>
+      <p className="m-0 min-w-0 flex-1 text-meta leading-snug text-muted-foreground">The {subject} goes with it as the first message.</p>
       <PrimaryButton busy={busy} disabled={!harness} onClick={() => onStart({ workspaceId, harness })}>Start</PrimaryButton>
     </div>
   </>;

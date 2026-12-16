@@ -645,6 +645,46 @@ pub struct ArtifactImage {
     pub data: String,
 }
 
+/// A change to an artifact's access that an agent asked for and only the
+/// person can approve (A6): every widening, in every permission mode. Held
+/// in memory for 30 minutes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentArtifactChange {
+    pub id: String,
+    /// The chat that asked.
+    pub session_id: String,
+    pub page_id: String,
+    pub page_title: String,
+    pub artifact_id: String,
+    /// The agent's harness, for "Claude asks to share".
+    pub harness: String,
+    /// Each change in words, widening first ("Team Eng can edit").
+    pub changes: Vec<String>,
+    /// `pending`, `approved`, `declined`, `expired`, `moved` (sharing changed
+    /// since the agent asked, so nothing was sent) or `failed`.
+    pub status: String,
+    pub error: Option<String>,
+    pub created_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetAgentArtifactChangeParams {
+    pub id: String,
+}
+
+/// The person's answer to an [`AgentArtifactChange`]. Approve sends the
+/// stored change once; deny drops it. A decided change cannot be decided
+/// again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DecideAgentArtifactChangeParams {
+    pub id: String,
+    pub decision: ArtifactAccessDecision,
+}
+
 /// Where an editable copy of a shared page stands on this Mac (A5b).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

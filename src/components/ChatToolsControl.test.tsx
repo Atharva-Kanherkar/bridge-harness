@@ -177,6 +177,29 @@ describe("ChatToolsControl", () => {
     expect((await bridgeApi.chatTools({ sessionId: "session-1" })).selection.revision).toBe(0);
   });
 
+  it("draws each switch with the shared squared track, dimmed while it saves", async () => {
+    vi.spyOn(bridgeApi, "chatTools").mockResolvedValue(codexTools(["github"]));
+    const save = deferred<{ revision: number; refusal: null }>();
+    vi.spyOn(bridgeApi, "updateChatTools").mockReturnValue(save.promise);
+    act(() => { root.render(<ChatToolsControl sessionId="s-1" harness="codex" />); });
+    await settle();
+    await openPanel();
+    const track = (id: string) => row(id)!.querySelector<HTMLElement>('[data-slot="switch-track"]');
+    expect(track("github")?.dataset.state).toBe("off");
+    expect(track("linear")?.dataset.state).toBe("on");
+    expect(track("github")?.getAttribute("aria-hidden")).toBe("true");
+    expect(track("bridge")).toBeNull();
+    // The old hand-drawn pill is gone: nothing in a switchable row is round.
+    expect(row("linear")!.querySelector(".rounded-full")).toBeNull();
+    expect(track("github")!.classList.contains("opacity-60")).toBe(false);
+
+    act(() => { switchOf("github")!.click(); });
+    expect(track("github")?.dataset.state).toBe("on");
+    expect(track("github")!.classList.contains("opacity-60")).toBe(true);
+    await act(async () => { save.resolve({ revision: 4, refusal: null }); await save.promise; });
+    await settle();
+  });
+
   it("shows fixed items with the reason and no switch", async () => {
     vi.spyOn(bridgeApi, "chatTools").mockResolvedValue(codexTools());
     act(() => { root.render(<ChatToolsControl sessionId="s-1" harness="codex" />); });

@@ -1,12 +1,16 @@
 import { useEffect, useState } from "react";
-import { RotateCcw, Settings } from "lucide-react";
+import { AppWindow, ChevronDown, CircleAlert, PowerOff, RotateCcw, Settings, ShieldCheck, Trash2, type LucideIcon } from "lucide-react";
 import { bridgeApi } from "../api";
 import { applyAnswer, retryApps, useApps, useAppsStatus, usePersonalApps, useUnreadablePersonalApps } from "../apps/store";
 import { friendlyError } from "../errors";
-import type { PersonalAppSurfaceOpen } from "../protocol/generated/protocol";
+import type { PersonalAppSummary, PersonalAppSurfaceOpen } from "../protocol/generated/protocol";
 import { PersonalAppOpenCard } from "./PersonalAppOpenCall";
-import { needsOpencodeOptIn } from "./personalAppShared";
+import { accessSummary, accountName, needsOpencodeOptIn, projectName } from "./personalAppShared";
+import { AppPage } from "./ui/app-page";
+import { AppToolbar } from "./ui/app-toolbar";
 import { Button } from "./ui/button";
+import { PaneState } from "./ui/pane";
+import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover";
 import { Skeleton, SkeletonRegion } from "./ui/skeleton";
 import { useResetOnChange } from "../useResetOnChange";
 
@@ -106,36 +110,59 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
     setOpen(undefined);
     setAttempt(count => count + 1);
   };
-  const again = <Button size="sm" variant="outline" onClick={tryAgain}><RotateCcw aria-hidden="true" />Try again</Button>;
+  const again = <Button variant="outline" onClick={tryAgain}><RotateCcw aria-hidden="true" />Try again</Button>;
 
   let body: React.ReactNode;
   if (!entry) {
     // Before the list answers, nothing is known about the app: not deleted.
     if (!loaded) body = list.kind === "failed"
-      ? <Notice role="alert" text={list.message} action={<Button size="sm" variant="outline" onClick={() => void retryApps()}><RotateCcw aria-hidden="true" />Try again</Button>} />
-      : <SkeletonRegion label="Loading your apps"><Skeleton className="h-40 rounded-card" /></SkeletonRegion>;
-    else if (unreadable.some(app => app.id === appId)) body = <Notice role="alert" text="Bridge can't read this app's stored version, so it can't open. You can delete it in the Store." />;
-    else body = <Notice text="This app was deleted." />;
+      ? <Notice alert title="Your apps couldn't be read" text={list.message} action={<Button variant="outline" onClick={() => void retryApps()}><RotateCcw aria-hidden="true" />Try again</Button>} />
+      : <AppLoading label="Loading your apps" />;
+    else if (unreadable.some(app => app.id === appId)) body = <Notice alert title="This app can't open" text="Bridge can't read this app's stored version, so it can't open. You can delete it in the Store." />;
+    else body = <Notice icon={Trash2} title="This app was deleted." text="Build it again from a chat whenever you need it." />;
   }
-  else if (!enabled) body = <Notice text={`${entry.app.name} is turned off.`} action={<Button size="sm" variant="outline" onClick={() => void turnOn()}>Turn on</Button>} />;
-  else if (failure?.kind === "opencode-off") body = <Notice role="alert" text={OPENCODE_APPS_OFF} action={<>
-    {onOpenSettings && <Button size="sm" variant="outline" onClick={onOpenSettings}><Settings aria-hidden="true" />Open Settings</Button>}
-    <Button size="sm" variant="ghost" onClick={tryAgain}><RotateCcw aria-hidden="true" />Try again</Button>
+  else if (!enabled) body = <Notice icon={PowerOff} title={`${entry.app.name} is turned off.`} text="Turn it on to open it here and in your chats." action={<Button variant="outline" onClick={() => void turnOn()}>Turn on</Button>} />;
+  else if (failure?.kind === "opencode-off") body = <Notice alert title={`${entry.app.name} can't open`} text={OPENCODE_APPS_OFF} action={<>
+    {onOpenSettings && <Button variant="outline" onClick={onOpenSettings}><Settings aria-hidden="true" />Open Settings</Button>}
+    <Button variant="ghost" onClick={tryAgain}><RotateCcw aria-hidden="true" />Try again</Button>
   </>} />;
-  else if (failure) body = <Notice role="alert" text={failure.text} action={again} />;
-  else if (!open) body = <SkeletonRegion label={`Opening ${entry.app.name}`}>
-    <p aria-hidden="true" className="mb-3 text-xs text-muted-foreground">Opening {entry.app.name}…</p>
-    <Skeleton className="h-40 rounded-card" />
-  </SkeletonRegion>;
+  else if (failure) body = <Notice alert title={`${entry.app.name} couldn't open`} text={failure.text} action={again} />;
+  else if (!open) body = <AppLoading label={`Opening ${entry.app.name}`}>Opening {entry.app.name}…</AppLoading>;
   else body = <PersonalAppOpenCard key={open.openId} openId={open.openId} contentHash={open.contentHash} readOnly={false} />;
 
-  return <div className="h-full min-h-0 overflow-y-auto" data-personal-app-surface={appId}>
-    <div className="mx-auto w-full max-w-3xl px-4 py-5 @min-[540px]/main:px-6 @min-[760px]/main:py-6">{body}</div>
+  return <div className="h-full min-h-0" data-personal-app-surface={appId}>
+    <AppPage lead="card" toolbar={<AppToolbar icon={AppWindow} name={entry?.app.name ?? "App"}>{entry && <AppAccess app={entry.app} />}</AppToolbar>}>
+      {body}
+    </AppPage>
   </div>;
 }
 
-function Notice({ text, action, role = "status" }: { text: string; action?: React.ReactNode; role?: "status" | "alert" }) {
-  return <div role={role} className="flex flex-wrap items-center gap-3 rounded-card border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
-    <span className="min-w-0 flex-1">{text}</span>{action && <span className="flex shrink-0 flex-wrap gap-2">{action}</span>}
-  </div>;
+/** What the app may do, in one line, and exactly which tools that means. */
+function AppAccess({ app }: { app: PersonalAppSummary }) {
+  return <Popover>
+    <PopoverTrigger render={<Button variant="outline" />}><ShieldCheck aria-hidden="true" />{`Access · ${accessSummary(app)}`}<ChevronDown aria-hidden="true" /></PopoverTrigger>
+    <PopoverPopup align="end" aria-label={`What ${app.name} can reach`} className="w-80">
+      <p className="mb-3 text-ui leading-relaxed text-foreground/70">{app.intent}</p>
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-ui [&_dd]:m-0 [&_dd]:break-words [&_dt]:text-foreground/65">
+        <dt>Reads</dt><dd>{app.reads.join(", ") || "None"}</dd>
+        <dt>Writes</dt><dd>{app.writes.join(", ") || "None"}</dd>
+        <dt>Account</dt><dd>{accountName(app.account)}</dd>
+        <dt>Project</dt><dd>{projectName(app.cwd)}</dd>
+        <dt>Version</dt><dd>v{app.version}<span className="mt-1 block break-all font-mono text-micro text-foreground/60">{app.contentHash}</span></dd>
+      </dl>
+    </PopoverPopup>
+  </Popover>;
+}
+
+function AppLoading({ label, children }: { label: string; children?: React.ReactNode }) {
+  return <SkeletonRegion label={label}>
+    {children && <p aria-hidden="true" className="mb-4 text-meta text-foreground/65">{children}</p>}
+    <Skeleton className="mb-6 h-11 rounded-control" />
+    <Skeleton className="mb-3 h-4 w-32 rounded-sm" />
+    <Skeleton className="h-40 rounded-control" />
+  </SkeletonRegion>;
+}
+
+function Notice({ icon = CircleAlert, title, text, action, alert = false }: { icon?: LucideIcon; title: string; text: string; action?: React.ReactNode; alert?: boolean }) {
+  return <PaneState icon={icon} title={title} role={alert ? "alert" : "status"} action={action}>{text}</PaneState>;
 }

@@ -10,7 +10,7 @@ import { bridgeApi } from "../api";
 import type { ScanHistoryResult, SummaryParams, UsageBucket, UsageHistorySource, UsageSummaryResult } from "../types";
 import { formatDayShort, USAGE_LAYOUT_OPTIONS, USAGE_PREFERENCES_KEY, type UsageLayout } from "../usageReport";
 import { budgetNotice, clearUsageCacheForTests, UsageScreen } from "./UsageScreen";
-import { chooseOption, openSelect, selectValue } from "@/testing/select";
+import { chooseMenuItem, menuItems, openMenuItem } from "@/testing/controls";
 
 const openInSystemBrowser = vi.hoisted(() => vi.fn(async (_url: string) => {}));
 vi.mock("../externalLinks", async importOriginal => ({ ...await importOriginal<typeof import("../externalLinks")>(), openInSystemBrowser }));
@@ -96,8 +96,8 @@ describe("UsageScreen", () => {
     expect(summarySpy).toHaveBeenCalledTimes(2);
     expect(summarySpy.mock.calls[0][0]).toMatchObject({ resolution: "day", includeImported: true, includeDashboard: true });
     expect(text()).toContain("$4.50");
-    expect(text()).toContain("API estimate");
-    expect(text()).toContain("Partly unpriced");
+    expect(text()).toContain("Estimated API cost");
+    expect(text()).toContain("Estimated from recorded tokens at API rates. Your subscription bill may differ. Partly unpriced");
     expect(text()).toContain("2 unpriced records");
     expect(text()).not.toContain("Codex history is partial: scan hit the cap");
     const details = container.querySelector<HTMLDetailsElement>('[aria-label="History sources"] details');
@@ -153,7 +153,7 @@ describe("UsageScreen", () => {
     }));
     await mount();
     expect(text()).toContain("$12.50");
-    click(buttonByText("24h"));
+    await chooseMenuItem(container, "Time range", "Last 24 hours");
     await flush();
     expect(text()).not.toContain("$12.50");
     expect(text()).not.toContain("Cursor history is still loading");
@@ -173,7 +173,7 @@ describe("UsageScreen", () => {
 
   it("refetches at hour resolution for the 24h window", async () => {
     await mount();
-    click(buttonByText("24h"));
+    await chooseMenuItem(container, "Time range", "Last 24 hours");
     await flush();
     expect(summarySpy).toHaveBeenCalledTimes(3);
     expect(summarySpy.mock.calls[2][0]).toMatchObject({ resolution: "hour" });
@@ -204,7 +204,7 @@ describe("UsageScreen", () => {
     const screenTime = vi.spyOn(bridgeApi, "screenTime");
     await mount();
     expect(screenTime).not.toHaveBeenCalled();
-    click(container.querySelector('[role="group"][aria-label="View"] button:last-child')!);
+    click([...container.querySelectorAll('[role="tab"]')].find(tab => tab.textContent === "Time")!);
     await flush();
     await flush();
     expect(screenTime).toHaveBeenCalledTimes(1);
@@ -382,7 +382,7 @@ describe("UsageScreen", () => {
     const pending = deferred<UsageSummaryResult>();
     summarySpy.mockReturnValueOnce(pending.promise);
     await mount();
-    click(buttonByText("24h"));
+    await chooseMenuItem(container, "Time range", "Last 24 hours");
     await flush();
     expect(text()).toContain("$4.50");
     const old = summaryFor(summarySpy.mock.calls[0][0]);
@@ -464,26 +464,25 @@ describe("UsageScreen budget notice", () => {
 });
 
 describe("UsageScreen layouts", () => {
-  const layoutSelect = () => container.querySelector<HTMLElement>('[role="combobox"][aria-label="Layout"]')!;
-  const pick = (value: string) => chooseOption(layoutSelect(), value);
+  const shownLayout = () => container.querySelector<HTMLElement>('button[aria-label^="Layout: "]')!.textContent;
   const section = (label: string) => container.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
 
   it.each(USAGE_LAYOUT_OPTIONS)("keeps every honesty note in the %s layout", async layout => {
     prefer(layout);
     await mount();
-    expect(selectValue(layoutSelect())).toBe(layout);
+    expect(shownLayout()!.toLowerCase()).toBe(layout);
     expect(text()).toContain("$4.50~");
-    expect(text()).toContain("API estimate · Partly unpriced");
-        expect(text()).toContain("2 unpriced records");
+    expect(text()).toContain("Your subscription bill may differ. Partly unpriced");
+    expect(text()).toContain("2 unpriced records");
     expect(section("History sources")).not.toBeNull();
     expect(section("Model prices")).not.toBeNull();
   });
 
   it("defaults to Ledger, switches layout without refetching, and persists it", async () => {
     await mount();
-    expect(selectValue(layoutSelect())).toBe("ledger");
-    expect(text()).toContain("Itemised by model");
-    await pick("strips");
+    expect(shownLayout()).toBe("Ledger");
+    expect(container.querySelector('[role="table"][aria-label="Usage by provider"]')).not.toBeNull();
+    await chooseMenuItem(container, "Layout", "Strips");
     await flush();
     expect(summarySpy).toHaveBeenCalledTimes(2);
     expect(section("Strip scale")).not.toBeNull();
@@ -492,14 +491,14 @@ describe("UsageScreen layouts", () => {
 
   it("offers no Classic layout", async () => {
     await mount();
-    const options = await openSelect(layoutSelect());
-    expect([...options!.querySelectorAll<HTMLElement>('[role="option"]')].map(option => option.dataset.value)).toEqual(["ledger", "strips", "flow", "mosaic", "calendar"]);
+    await openMenuItem(container, "Layout", "Ledger");
+    expect(menuItems().map(item => item.textContent)).toEqual(["Ledger", "Strips", "Flow", "Mosaic", "Calendar"]);
   });
 
   it("falls back to Ledger for a stored layout it does not know", async () => {
     prefer("radar", "tokens");
     await mount();
-    expect(selectValue(layoutSelect())).toBe("ledger");
+    expect(shownLayout()).toBe("Ledger");
     expect(buttonByText("Tokens").getAttribute("aria-pressed")).toBe("true");
   });
 
@@ -515,7 +514,7 @@ describe("UsageScreen layouts", () => {
   it("scrubs every strip at once with the arrow keys", async () => {
     prefer("strips");
     await mount();
-    const plot = container.querySelector<HTMLElement>('[aria-label="Daily cost"] [role="group"]')!;
+    const plot = container.querySelector<HTMLElement>('[aria-label="Daily cost"] [role="group"][tabindex]')!;
     expect(plot.tabIndex).toBe(0);
     expect(container.querySelector('[aria-live="polite"]')).toBeNull();
     act(() => { plot.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })); });
@@ -560,12 +559,12 @@ describe("UsageScreen layouts", () => {
     expect(section("Selection").textContent).toContain("30 days");
     expect(section("Selection").textContent).toContain("$4.50");
     expect(days()[29].getAttribute("aria-label")).toContain(formatDayShort(summarySpy.mock.calls[0][0].untilDay));
-    click(buttonByText("7d"));
+    await chooseMenuItem(container, "Time range", "Last 7 days");
     await flush();
     expect(section("Selection").textContent).toContain("Whole window");
     expect(days()).toHaveLength(7);
     // Coming back to the same range is a new window, not the old selection.
-    click(buttonByText("30d"));
+    await chooseMenuItem(container, "Time range", "Last 30 days");
     await flush();
     expect(section("Selection").textContent).toContain("Whole window");
     expect(days().some(day => day.getAttribute("aria-pressed") === "true")).toBe(false);

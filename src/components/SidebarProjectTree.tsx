@@ -46,6 +46,8 @@ export type ProjectTreeActions = {
   newChatIn?: (workspaceId: string) => void;
   /** "Archive project": the workspace and its chats, as before. */
   archiveWorkspace?: (workspaceId: string) => void;
+  /** "Archive project" on a repository: every checkout and its chats. */
+  archiveRepository?: (projectId: string) => void;
 };
 
 /** A dialog the tree opens: a group name to ask for, or a group to move into. */
@@ -79,8 +81,8 @@ function TreeRowMenu({ subject, name, entries }: { subject: string; name: string
     <>
       <Button
         ref={menu.triggerRef}
-        variant="quiet"
-        size="icon-xs"
+        variant="ghost"
+        size="icon-compact"
         onClick={event => { event.stopPropagation(); menu.toggle(); }}
         tooltip={label}
         aria-label={label}
@@ -346,17 +348,18 @@ export function SidebarProjectTree({
     return { container: target.container, children };
   };
 
-  // Option+Up and Option+Down keep focus on the row they moved.
+  // Option+Up and Option+Down keep focus on the row they moved: moving its
+  // element can blur it. Spent on the first render either way, and never taken
+  // from a field the person has gone to since.
   const treeRef = useRef<HTMLDivElement>(null);
   const refocus = useRef<string | null>(null);
   useEffect(() => {
     const key = refocus.current;
     if (!key) return;
     const row = [...(treeRef.current?.querySelectorAll<HTMLElement>("[data-tree-key]") ?? [])].find(element => element.dataset.treeKey === key);
-    if (row && document.activeElement !== row) {
-      row.focus();
-      refocus.current = null;
-    }
+    if (!row) return;
+    refocus.current = null;
+    if (!document.activeElement || document.activeElement === document.body) row.focus();
   });
   const moveBy = (node: Draggable, delta: -1 | 1) => {
     if (!actions.arrange) return;
@@ -422,7 +425,12 @@ export function SidebarProjectTree({
         ],
       };
     }
-    if (node.kind === "project") return { subject: "Project", entries: moveTo };
+    if (node.kind === "project") {
+      const archiveAll: MenuEntry[] = actions.archiveRepository
+        ? [{ label: "Archive project", ariaLabel: `Archive project ${name}`, icon: Archive, separated: moveTo.length > 0, onSelect: () => actions.archiveRepository?.(node.project.id) }]
+        : [];
+      return { subject: "Project", entries: [...moveTo, ...archiveAll] };
+    }
     const workspaceId = node.workspace.id;
     const archive: MenuEntry[] = actions.archiveWorkspace
       ? [node.kind === "folder"
@@ -469,8 +477,8 @@ export function SidebarProjectTree({
               <TreeRowMenu subject={subject} name={node.name} entries={entries} />
               {newChat && (
                 <Button
-                  variant="quiet"
-                  size="icon-xs"
+                  variant="ghost"
+                  size="icon-compact"
                   onClick={() => actions.newChatIn?.(target)}
                   tooltip={`New chat in ${node.name}`}
                   aria-label={`New chat in ${node.name}`}
@@ -695,7 +703,10 @@ export function ProjectTreeDialogs({ dialog, tree, actions, onClose, onOpen }: {
               onCancel={onClose}
               onPick={container => {
                 onClose();
-                actions.arrange?.({ container, children: [moving.node.item] });
+                // At the top level the rest keeps the order on screen: placing
+                // only this item would put every unplaced project above it.
+                const rest = container.kind === "root" ? containerItems(tree, container) : [];
+                actions.arrange?.({ container, children: [moving.node.item, ...rest] });
               }}
               onNewGroup={actions.createGroup ? () => onOpen({ kind: "create", parentId: null, moving: moving.node.item }) : undefined}
             />

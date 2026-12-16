@@ -47,6 +47,17 @@ const render = (props: Props = {}) => act(() => root.render(<WorkPane
   prs={[]} tasks={[]} refreshing={false} onAttach={async () => undefined} onRetry={() => undefined} {...props}
 />));
 const prRows = () => [...host.querySelectorAll<HTMLElement>("[data-work-pr]")];
+const taskRows = () => [...host.querySelectorAll<HTMLButtonElement>("[data-work-task] button[aria-expanded]")];
+const stopButton = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="Stop ${label}"]`);
+const stopAll = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Stop all");
+const taskLine = (index: number) => host.querySelectorAll("[data-work-task]")[index].textContent ?? "";
+const view = (key: string, over: Partial<BackgroundTaskView> = {}): BackgroundTaskView => ({ key, itemId: `item-${key}`, kind: "running", label: `Task ${key}`, command: "sleep 600", elapsedMs: 1_000, outputTail: [], logFiles: [], ...over });
+/** A promise the test settles by hand, for a Stop still in flight. */
+function deferred<T>() {
+  let resolve!: (value: T) => void, reject!: (error: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
 const rowButton = (number: number) => host.querySelector<HTMLButtonElement>(`[data-work-pr="${number}"] > button`)!;
 
 describe("WorkPane", () => {
@@ -120,7 +131,7 @@ describe("WorkPane", () => {
       { key: "b", kind: "watching", label: "Rust tests", command: "cargo test", elapsedMs: 5_000, outputTail: ["test a ... ok"], logFiles: [] },
     ];
     render({ tasks });
-    const rows = [...host.querySelectorAll<HTMLButtonElement>("[data-work-task] > button")];
+    const rows = taskRows();
     expect(rows.map(row => row.textContent)).toEqual([expect.stringContaining("Install, build and test"), expect.stringContaining("Watching")]);
     act(() => rows[0].click());
     expect(host.querySelector("[data-work-task-output]")!.textContent).toContain("Output goes to a.log");
@@ -141,5 +152,81 @@ describe("WorkPane", () => {
     act(() => [...host.querySelectorAll("button")].find(button => button.textContent?.includes("Attach a pull request"))!.click());
     act(() => { host.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     expect(onEscape).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops a task from its own Stop, which never opens the row", async () => {
+    const pending = deferred<{ stopped: boolean }>();
+    const onStopTask = vi.fn(() => pending.promise);
+    render({ tasks: [view("a", { label: "Dev server", detail: "ready in 412 ms" })], onStopTask });
+    expect(stopAll()).toBeUndefined();
+    const stop = stopButton("Dev server")!;
+    expect(stop.closest("[aria-expanded]")).toBeNull();
+    act(() => stop.click());
+    expect(onStopTask).toHaveBeenCalledWith(expect.objectContaining({ key: "a", itemId: "item-a" }));
+    expect(taskRows()[0].getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector("[data-work-task-output]")).toBeNull();
+    expect(host.querySelector("[data-work-task]")!.getAttribute("data-stop")).toBe("stopping");
+    expect(taskLine(0)).toContain("Stopping");
+    expect(taskLine(0)).not.toContain("ready in 412 ms");
+    expect(stopButton("Dev server")!.disabled).toBe(true);
+    // A second press while the first is in flight sends nothing.
+    act(() => stopButton("Dev server")!.click());
+    expect(onStopTask).toHaveBeenCalledTimes(1);
+    await act(async () => { pending.resolve({ stopped: true }); await pending.promise; });
+    // Accepted is not stopped: the row stays until the provider reports the exit.
+    expect(taskLine(0)).toContain("Stopping");
+    render({ tasks: [], onStopTask });
+    expect(host.querySelector("[data-work-task]")).toBeNull();
+  });
+
+  it("keeps a refused Stop on the row and offers Stop again", async () => {
+    const onStopTask = vi.fn(async () => { throw new Error("This version of Codex cannot stop background processes. Update Codex to stop them from Bridge."); });
+    render({ tasks: [view("a")], onStopTask });
+    await act(async () => { stopButton("Task a")!.click(); await Promise.resolve(); });
+    expect(host.querySelector("[data-work-task]")!.getAttribute("data-stop")).toBe("failed");
+    expect(host.querySelector("[data-work-task-stop-error]")!.textContent).toContain("cannot stop background processes");
+    expect(stopButton("Task a")!.disabled).toBe(false);
+  });
+
+  it("shows the provider's refusal that arrives on the row, and keeps it past later progress", () => {
+    const onStopTask = vi.fn(() => new Promise<{ stopped: boolean }>(() => undefined));
+    // An older refusal the row already carried does not fail a new Stop.
+    const old = { reason: "Task is not running", at: "2026-12-16T10:00:00Z" };
+    render({ tasks: [view("a", { stopFailure: old })], onStopTask });
+    expect(host.querySelector("[data-work-task-stop-error]")!.textContent).toContain("Task is not running");
+    act(() => stopButton("Task a")!.click());
+    expect(host.querySelector("[data-work-task]")!.getAttribute("data-stop")).toBe("stopping");
+    render({ tasks: [view("a", { stopFailure: old, detail: "still going" })], onStopTask });
+    expect(host.querySelector("[data-work-task]")!.getAttribute("data-stop")).toBe("stopping");
+    render({ tasks: [view("a", { stopFailure: { reason: "Process is busy", at: "2026-12-16T10:01:00Z" } })], onStopTask });
+    expect(host.querySelector("[data-work-task-stop-error]")!.textContent).toContain("Process is busy");
+    // A heartbeat that no longer carries the reason does not erase it.
+    render({ tasks: [view("a", { detail: "12 passed" })], onStopTask });
+    expect(host.querySelector("[data-work-task-stop-error]")!.textContent).toContain("Process is busy");
+  });
+
+  it("stops every task with Stop all, one request each, each failure on its own row", async () => {
+    const onStopTask = vi.fn(async (task: BackgroundTaskView) => {
+      if (task.key === "b") throw new Error("Process is not running");
+      return { stopped: true };
+    });
+    render({ tasks: [view("a"), view("b"), view("c", { kind: "watching" })], onStopTask });
+    await act(async () => { stopAll()!.click(); await Promise.resolve(); });
+    expect(onStopTask.mock.calls.map(([task]) => task.key)).toEqual(["a", "b", "c"]);
+    const states = [...host.querySelectorAll("[data-work-task]")].map(row => row.getAttribute("data-stop"));
+    expect(states).toEqual(["stopping", "failed", "stopping"]);
+    expect(taskLine(1)).toContain("Process is not running");
+    // Only the refused one is offered again.
+    await act(async () => { stopAll()!.click(); await Promise.resolve(); });
+    expect(onStopTask).toHaveBeenCalledTimes(4);
+    expect(onStopTask.mock.calls[3][0].key).toBe("b");
+  });
+
+  it("offers no Stop without a way to stop, and none on a task without an item id", () => {
+    render({ tasks: [view("a"), view("b")] });
+    expect(stopButton("Task a")).toBeNull();
+    expect(stopAll()).toBeUndefined();
+    render({ tasks: [view("a", { itemId: undefined })], onStopTask: vi.fn() });
+    expect(stopButton("Task a")).toBeNull();
   });
 });

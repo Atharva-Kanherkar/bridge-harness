@@ -50,10 +50,10 @@ function AddIssueForm({ hasProject, onAdd }: { hasProject: boolean; onAdd: (refe
           placeholder={hasProject ? "Issue link, owner/repo#12, or #12" : "Issue link or owner/repo#12"}
           aria-label="Issue"
         />
-        <Button loading={busy} type="submit" size="sm" disabled={!reference.trim() || busy}>Add</Button>
+        <Button loading={busy} type="submit" disabled={!reference.trim() || busy}>Add</Button>
       </div>
-      <p className="mt-2 text-caption text-muted-foreground">Bridge reads the issue from GitHub, and keeps its pull requests in step.</p>
-      {error && <p role="alert" className="mt-2 text-caption text-destructive">{error}</p>}
+      <p className="mt-2 text-meta text-muted-foreground">Bridge reads the issue from GitHub, and keeps its pull requests in step.</p>
+      {error && <p role="alert" className="mt-2 text-meta text-destructive">{error}</p>}
     </form>
   );
 }
@@ -75,10 +75,10 @@ function NewNoteForm({ onCreate }: { onCreate: (title: string) => Promise<void> 
     <form onSubmit={submit} aria-label="New note on this trail" className="rounded-panel bg-card p-3">
       <div className="flex items-center gap-2">
         <Input className="min-w-0 flex-1" value={title} maxLength={120} onChange={event => setTitle(event.target.value)} placeholder="New note title" aria-label="New note title" />
-        <Button type="submit" size="sm" disabled={!title.trim() || busy}><Plus aria-hidden="true" />New note</Button>
+        <Button type="submit" disabled={!title.trim() || busy}><Plus aria-hidden="true" />New note</Button>
       </div>
-      <p className="mt-2 text-caption text-muted-foreground">Makes a page on this trail and opens it in Notes.</p>
-      {error && <p role="alert" className="mt-2 text-caption text-destructive">{error}</p>}
+      <p className="mt-2 text-meta text-muted-foreground">Makes a page on this trail and opens it in Notes.</p>
+      {error && <p role="alert" className="mt-2 text-meta text-destructive">{error}</p>}
     </form>
   );
 }
@@ -96,7 +96,7 @@ function CandidateRow({ candidate, icon: Icon, busy, onPick }: { candidate: Trai
         </span>
         <span className="min-w-0 flex-1">
           <span className={cn("block truncate text-ui", elsewhere ? "text-muted-foreground" : "text-foreground")}>{candidate.title}</span>
-          <span className="block truncate text-caption text-faint">
+          <span className="block truncate text-meta text-faint">
             {elsewhere ? `On “${elsewhere}”` : [candidate.detail, whenLabel(candidate.at)].filter(Boolean).join(" · ")}
           </span>
         </span>
@@ -211,8 +211,8 @@ export function TrailAddDialog({ trail, initialKind = "note", onAdd, onAddIssue,
               </>
             )}
           </div>
-          {added && <p role="status" className="text-caption text-muted-foreground">{added}</p>}
-          {error && <p role="alert" className="text-caption text-destructive">{error}</p>}
+          {added && <p role="status" className="text-meta text-muted-foreground">{added}</p>}
+          {error && <p role="alert" className="text-meta text-destructive">{error}</p>}
         </div>
       </DialogPopup>
     </Dialog>

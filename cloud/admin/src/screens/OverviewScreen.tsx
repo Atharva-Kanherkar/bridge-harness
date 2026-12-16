@@ -5,7 +5,9 @@ import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { Board, BoardFigures, BoardMetric, HeatCell, HeatMetric, TokenField } from "../api";
+import { AskInBridge } from "../AskInBridge";
 import type { ScreenProps } from "../Console";
+import { FindingsPanel } from "../FindingsPanel";
 import { CostLedgerCards } from "../ledgers";
 import { navigate } from "../router";
 import { AppLink, Heading, Notice } from "../ui";
@@ -590,6 +592,7 @@ export function OverviewScreen({ api, org }: ScreenProps) {
         options={[{ value: "", label: "All harnesses" }, ...harnesses.map((name) => ({ value: name, label: harnessName(name) }))]}
         onChange={setHarness}
       />
+      <AskInBridge org={org} />
     </div>
   );
 
@@ -601,6 +604,8 @@ export function OverviewScreen({ api, org }: ScreenProps) {
         description="Who is active, on which agents, what it costs, where plan limits pinch, and who is not reporting."
         action={filters}
       />
+      {/* What needs attention comes before any figure, and does not wait for them. */}
+      {admin || org.teamAdmin ? <FindingsPanel api={api} org={org} /> : null}
       <Notice error={error} />
       {board === null ? (
         error ? null : (

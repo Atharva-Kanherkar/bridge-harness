@@ -42,6 +42,17 @@ fn main() -> ExitCode {
             }
         };
     }
+    // The `bridge-org` server beside it (#1438): the organization's data,
+    // read through the chat's route as the signed-in person.
+    if helper_args.first().map(String::as_str) == Some(bridge_core::mcp_apps::ORG_HELPER_FLAG) {
+        return match bridge_core::mcp_apps::serve_org_stdio() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("bridged: bridge-org MCP server stopped: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let (config, remote_config, deployment, recovery) = match parse_flags(std::env::args().skip(1)) {
         Ok(parsed) => parsed,
         Err(message) => {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Download, Mic, RotateCcw, Trash2 } from "lucide-react";
+import { CircleAlert, Download, Mic, RotateCcw, Trash2 } from "lucide-react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import type { VoiceLocalSetupState, VoiceLocalStatusResult } from "../../protocol/generated/protocol";
@@ -99,6 +99,9 @@ export function VoiceSettingsPage({ onError, onChanged }: {
 
   return <SettingsPage title="Voice" description="Dictate, review, then send. Private English speech recognition on your Mac.">
     <SettingsGroup anchor="local-dictation" label="Local dictation" note="No account or API key required">
+      {status?.reason && <SettingsRow lead={<CircleAlert size={15} strokeWidth={1.6} aria-hidden="true" className={status.state === "failed" ? "text-destructive" : undefined} />}
+        label={status.state === "failed" ? "Setup failed" : "Dictation is not available here"}
+        description={<span role={status.state === "failed" ? "alert" : undefined} className={status.state === "failed" ? "text-destructive" : undefined}>{status.state === "failed" ? friendlyError(status.reason, "Couldn't set up local dictation. Try again.") : status.reason}</span>} />}
       <SettingsRow label="English speech model" description="English (en-US) · audio stays on this Mac"
         lead={<Mic size={14} strokeWidth={1.7} aria-hidden="true" />}
         control={status ? <StatusPill tone={tone(status.state)}>{STATE_LABEL[status.state]}</StatusPill> : loadError ? <StatusPill>Unavailable</StatusPill> : <SkeletonRegion label="Checking voice"><Skeleton className="h-5 w-16 rounded-full" /></SkeletonRegion>} />
@@ -108,9 +111,6 @@ export function VoiceSettingsPage({ onError, onChanged }: {
           <GhostButton disabled={busy} onClick={() => void refresh()}><RotateCcw size={12} aria-hidden="true" />Retry status</GhostButton>
         </div>
       </SettingsBlockRow>}
-      {status?.reason && <SettingsBlockRow label={status.state === "failed" ? "Setup failed" : "Availability"}>
-        <p role={status.state === "failed" ? "alert" : undefined} className={status.state === "failed" ? "text-meta leading-relaxed text-destructive" : "text-meta leading-relaxed text-muted-foreground"}>{status.state === "failed" ? friendlyError(status.reason, "Couldn't set up local dictation. Try again.") : status.reason}</p>
-      </SettingsBlockRow>}
       {status && status.state !== "ready" && status.state !== "unsupported" && <SettingsBlockRow>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-meta text-muted-foreground">{bytes(status.downloadBytes)} download · about {bytes(status.installedBytes)} installed</p>
@@ -119,7 +119,7 @@ export function VoiceSettingsPage({ onError, onChanged }: {
             {active ? STATE_LABEL[status.state] : status.state === "failed" ? "Retry download" : "Download and install"}
           </GhostButton>
         </div>
-        <p className="mt-2 text-caption leading-relaxed text-muted-foreground">NVIDIA Open Model License. <a href="https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">Review model terms</a> before installing.</p>
+        <p className="mt-2 text-meta leading-relaxed text-muted-foreground">NVIDIA Open Model License. <a href="https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">Review model terms</a> before installing.</p>
       </SettingsBlockRow>}
       {active && <SettingsBlockRow label={STATE_LABEL[status.state]} description={`${bytes(status.downloadedBytes)} of ${bytes(status.downloadBytes)}`}>
         <progress className="h-1.5 w-full overflow-hidden rounded-full bg-muted [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-foreground [&::-moz-progress-bar]:bg-foreground"

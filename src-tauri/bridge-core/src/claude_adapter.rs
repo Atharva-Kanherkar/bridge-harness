@@ -1339,6 +1339,14 @@ impl AdapterRuntime for ClaudeRuntime {
     fn stop_subagent(&self, provider_id: &str, _turn_id: Option<&str>) -> Result<(), BridgeError> {
         write_value(&self.writer, &json!({"type":"stop_task","task_id":provider_id}))
     }
+    fn stop_background_task(&self, task: &crate::adapters::BackgroundTaskTarget) -> Result<(), BridgeError> {
+        write_value(&self.writer, &stop_background_task_frame(task))
+    }
+    fn stop_background_task_request(&self, task: &crate::adapters::BackgroundTaskTarget) -> Option<crate::adapters::InterruptRequest> {
+        let writer = self.writer.clone();
+        let frame = stop_background_task_frame(task);
+        Some(Box::new(move || write_value(&writer, &frame)))
+    }
     fn interrupt_request(&self) -> Option<crate::adapters::InterruptRequest> {
         let writer = self.writer.clone();
         let request = json!({"type":"control_request","request_id":format!("irq-{}", self.request_id.fetch_add(1, Ordering::Relaxed)),"request":{"subtype":"interrupt"}});
@@ -1384,12 +1392,7 @@ fn sidecar_mcp_servers(
         return discovered.clone();
     }
     bridge_server
-        .map(|launch| {
-            std::collections::BTreeMap::from([(
-                crate::mcp_apps::tool::SERVER_NAME.to_owned(),
-                launch.claude_entry(),
-            )])
-        })
+        .map(|launch| launch.claude_entries().into_iter().collect())
         .unwrap_or_default()
 }
 
@@ -1661,6 +1664,12 @@ pub(crate) fn probe_node_version(node: &Path) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// The sidecar stops a background process with the same SDK call a
+/// subagent Stop uses, but reports a refusal as the process's own failure.
+fn stop_background_task_frame(task: &crate::adapters::BackgroundTaskTarget) -> Value {
+    json!({"type":"stop_background_task","task_id":task.provider_id})
+}
+
 fn write_value(writer: &Arc<Mutex<ChildStdin>>, value: &Value) -> Result<(), BridgeError> {
     let mut writer = lock_writer(writer, "Claude")?;
     serde_json::to_writer(&mut *writer, value)
@@ -1767,6 +1776,7 @@ mod tests {
             command: std::path::PathBuf::from("/Applications/Bridge.app/Contents/MacOS/bridged"),
             args: vec![crate::mcp_apps::HELPER_FLAG.to_owned()],
             env: Vec::new(),
+            org: false,
         }
     }
 
@@ -2316,6 +2326,7 @@ mod tests {
                 (crate::notes::tool::ENV_URL.to_owned(), "http://127.0.0.1:4318/notes-tool/chat-1".to_owned()),
                 (crate::notes::tool::ENV_TOKEN.to_owned(), "token-1".to_owned()),
             ],
+            org: false,
         }
     }
 
@@ -2829,5 +2840,11 @@ mod catalogue_tests {
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "sonnet");
         assert!(parse_discovered_models("not json").is_err());
+    }
+
+    #[test]
+    fn a_background_stop_names_the_task_not_a_subagent() {
+        let task = crate::adapters::BackgroundTaskTarget { item_id: "background-task:b1".into(), provider_id: "b1".into(), thread_id: None };
+        assert_eq!(stop_background_task_frame(&task), json!({"type":"stop_background_task","task_id":"b1"}));
     }
 }

@@ -67,6 +67,22 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
     Ok(())
 }
 
+/// Migration 136: `error` entries are logged too, so a failed turn is read.
+/// Installed on its own because a store may have the older trigger.
+pub(crate) fn install_failed_turns(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "DROP TRIGGER IF EXISTS team_telemetry_entry_logged;
+        CREATE TRIGGER team_telemetry_entry_logged AFTER INSERT ON session_entries
+        WHEN NEW.kind IN ('tool.completed', 'command.completed', 'file_change.completed', 'permission.resolved',
+                          'user.message', 'assistant.message', 'error')
+          AND EXISTS (SELECT 1 FROM team_telemetry_state)
+        BEGIN
+            INSERT INTO team_telemetry_entry_log (entry_id) VALUES (NEW.id);
+        END;",
+    )?;
+    Ok(())
+}
+
 /// What the collector keeps for the signed-in person.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct State {

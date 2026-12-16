@@ -23,6 +23,11 @@ if (import.meta.env.DEV && preview === "harness-subagents") {
     root.render(<HarnessSubagentsPreview />);
     dismissBootSplash();
   });
+} else if (import.meta.env.DEV && preview === "design-system") {
+  void import("./previews/DesignSystemPreview").then(({ DesignSystemPreview }) => {
+    root.render(<DesignSystemPreview />);
+    dismissBootSplash();
+  });
 } else if (preview === "right-rail") {
   void import("./previews/RightRailPreview").then(({ RightRailPreview }) => {
     root.render(<RightRailPreview />);

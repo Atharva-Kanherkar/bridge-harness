@@ -141,7 +141,7 @@ export function AcpRegistryPanel({ onAgentsChanged, harnesses, onSaveHarness, on
       anchor="codingAgents.registry"
       note={<span className="inline-flex items-center gap-2">
         <span data-testid="acp-registry-freshness">{note}</span>
-        <Button size="icon-xs" variant="quiet" tooltip="Check for new agents" aria-label="Refresh the agent catalog" loading={snapshot?.refreshing ?? false} onClick={() => { void refresh(); }}>
+        <Button size="icon" variant="ghost" tooltip="Check for new agents" aria-label="Refresh the agent catalog" loading={snapshot?.refreshing ?? false} onClick={() => { void refresh(); }}>
           <RefreshCw size={13} aria-hidden="true" />
         </Button>
       </span>}
@@ -277,7 +277,7 @@ function RegistryRow({ entry, accounts, onSaveAccounts, onInstall, onUninstall, 
       </span>}
       description={<>
         {entry.description}
-        <span className="mt-0.5 block truncate text-caption">{metaLine(entry)}
+        <span className="mt-0.5 block truncate text-meta">{metaLine(entry)}
           {source && <> · <a href={source} target="_blank" rel="noreferrer" className="underline decoration-border underline-offset-2 hover:text-foreground">Source</a></>}
         </span>
       </>}
@@ -287,7 +287,7 @@ function RegistryRow({ entry, accounts, onSaveAccounts, onInstall, onUninstall, 
       label={`Remove ${entry.name}?`}
       description="Bridge deletes its copy of the agent. Your chats with it keep their history, and the agent's own sign-in and settings stay where it keeps them."
       control={<>
-        <Button variant="outline" size="xs" onClick={() => setConfirming(false)}>Keep it</Button>
+        <Button variant="outline" onClick={() => setConfirming(false)}>Keep it</Button>
         <TextButton tone="destructive" onClick={replacing(onUninstall)}>Remove</TextButton>
       </>}
     />}
@@ -311,10 +311,10 @@ function RegistryRow({ entry, accounts, onSaveAccounts, onInstall, onUninstall, 
         {signedIn && <TextButton onClick={() => setChanging(false)}>Cancel</TextButton>}
       </>}
     />}
-    {terminalMethod && <div className="px-3.5 pb-3">
+    {terminalMethod && <div className="pb-4">
       <ProviderLoginPane provider={entry.id} method={terminalMethod.id} label={entry.name} onClose={() => { setTerminal(null); onSignedIn(); }} />
     </div>}
-    {showAccounts && envVar && onSaveAccounts && state !== "working" && <div className="px-3.5 pb-3">
+    {showAccounts && envVar && onSaveAccounts && state !== "working" && <div className="pb-4">
       <ProviderAccountsSettings
         harness={entry.id}
         label={entry.name}

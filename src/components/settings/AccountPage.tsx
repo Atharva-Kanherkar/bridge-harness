@@ -81,7 +81,7 @@ export function AccountPage({ api = bridgeApi, openUrl = openInSystemBrowser }: 
         anchor="bridge-account"
         lead={<RowLead>{user.avatarUrl
           ? <img src={user.avatarUrl} alt="" referrerPolicy="no-referrer" className="size-7 rounded-full object-cover" />
-          : <span aria-hidden="true" className="flex size-7 items-center justify-center rounded-full bg-muted text-caption font-medium text-muted-foreground">{initials(user.name)}</span>}</RowLead>}
+          : <span aria-hidden="true" className="flex size-7 items-center justify-center rounded-full bg-muted text-meta font-medium text-muted-foreground">{initials(user.name)}</span>}</RowLead>}
         label={user.name}
         description={user.email}
         control={<TextButton busy={busy} disabled={busy} onClick={() => void run(() => api.signOutAccount(), "Couldn't sign out.")}>Sign out</TextButton>}
@@ -103,7 +103,7 @@ export function AccountPage({ api = bridgeApi, openUrl = openInSystemBrowser }: 
         control={<PrimaryButton busy={busy} disabled={busy || !status?.available} onClick={() => void signIn()}>Sign in</PrimaryButton>}
       />}
 
-      {problem && <p role="alert" className="px-3 py-2 text-caption text-destructive">{problem}</p>}
+      {problem && <p role="alert" className="px-3 py-2 text-meta text-destructive">{problem}</p>}
     </SettingsGroup>
     {state === "signed_in" && <AccountSync key={user?.id} api={api} />}
   </SettingsPage>;

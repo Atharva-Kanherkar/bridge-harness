@@ -3,6 +3,7 @@
 //! device are never in the body; the server takes them from the token, the
 //! directory and the header.
 
+use bridge_protocol::messages::ProviderFailureCategory;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -27,6 +28,8 @@ pub(crate) enum Kind {
     ApprovalDecided,
     #[serde(rename = "pr.linked")]
     PrLinked,
+    #[serde(rename = "turn.failed")]
+    TurnFailed,
     #[serde(rename = "prompt")]
     Prompt,
     #[serde(rename = "reply")]
@@ -46,6 +49,7 @@ impl Kind {
             Self::ToolCompleted => "tool.completed",
             Self::ApprovalDecided => "approval.decided",
             Self::PrLinked => "pr.linked",
+            Self::TurnFailed => "turn.failed",
             Self::Prompt => "prompt",
             Self::Reply => "reply",
             Self::ToolIo => "tool.io",
@@ -58,7 +62,7 @@ impl Kind {
             Self::SessionStarted | Self::SessionEnded | Self::TurnUsage | Self::QuotaReading | Self::PresenceMinute => {
                 TELEMETRY_USAGE
             }
-            Self::ToolCompleted | Self::ApprovalDecided | Self::PrLinked => TELEMETRY_ACTIVITY,
+            Self::ToolCompleted | Self::ApprovalDecided | Self::PrLinked | Self::TurnFailed => TELEMETRY_ACTIVITY,
             Self::Prompt => TELEMETRY_PROMPTS,
             Self::Reply | Self::ToolIo => TELEMETRY_TRANSCRIPTS,
         }
@@ -158,6 +162,12 @@ pub(crate) struct Account {
     pub email: Option<String>,
 }
 
+/// Why a turn failed: Bridge's own class of it, never the provider's words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Failure {
+    pub reason: ProviderFailureCategory,
+}
+
 /// One event as it is uploaded.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Event {
@@ -199,6 +209,8 @@ pub(crate) struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pr: Option<PullRequest>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<Failure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
 }
 
@@ -225,6 +237,7 @@ impl Event {
             tool: None,
             approval: None,
             pr: None,
+            failure: None,
             text: None,
         }
     }

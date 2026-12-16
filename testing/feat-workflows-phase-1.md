@@ -126,7 +126,7 @@ One new migration (the next `LATEST_SCHEMA_VERSION`, 67 at the time of writing).
 - F13. Disabled, unapproved, project-removed and globally paused workflows never claim on a schedule, and Run now on them is refused with the reason. One exception: a manual dry run is allowed on an unapproved workflow, because a person started it and every write becomes a preview.
 - F13a. A schedule counts slots from its anchor: the latest of its last scheduled run's slot, the current revision's approval, the workflow's last change, and the moment Workflows were last unpaused. Slots before the anchor are never caught up, so turning a workflow back on does not replay the time it was off.
 - F14. The engine reads only the `workflows` tables. Native Claude Code and Codex schedules are never dispatched by it.
-- F15. The maintenance loop runs in the daemon host and in the embedded host. Closing the desktop window does not stop schedules under the daemon host.
+- F15. The maintenance loop runs in the daemon host and in the embedded host. Closing the desktop window does not stop schedules under the daemon host: on macOS closing the main window hides it and Bridge keeps running until Quit.
 
 ### Running (P1.3)
 
@@ -274,7 +274,7 @@ On a release build (not `tauri dev`), fresh data dir:
 
 - M1 Workflows, New, type "every weekday at 9, summarise my Slack mentions". Check the draft's grants, Dry run, Approve, Run now, answer the write approval from the notification, open the result from the inbox, Continue in chat.
 - M2 With a project open: a workflow with `files: worktree` that edits a file. Confirm a new worktree and an untouched checkout.
-- M3 Schedule a workflow 15 minutes out, close the window, wait, reopen: one run. Sleep the Mac across two slots: one catch-up labelled as such.
+- M3 Schedule a workflow 15 minutes out, close the window (not Quit), wait, reopen from the Dock: one run. Sleep the Mac across two slots: one catch-up labelled as such.
 - M4 Set the quota reserve to 90: the next run waits as `waiting_quota` while a chat still sends.
 - M5 CLI checks:
   - `bridge exec --json --method workflows/workflow_options --params '{}'` lists Codex and OpenCode as refused for connector grants, with reasons.
