@@ -376,7 +376,7 @@ proptest! {
                 workers: workers.into_iter().filter_map(|worker| chats_in.get(worker)).map(|chat| Worker::Chat(chat.id.clone())).collect(),
             })
             .collect();
-        let store = Store { chat_version: 2, chats: chats_in.clone(), profiles: Vec::new(), runs: Some(runs), notes: Vec::new() };
+        let store = Store { chat_version: 2, chats: chats_in.clone(), profiles: Vec::new(), runs: Some(runs), notes: Vec::new(), every_profile_read: true };
         let plan = plan_chats(&store, &found);
         for chat in &chats_in {
             let copied = plan.copies.contains(&chat.id);

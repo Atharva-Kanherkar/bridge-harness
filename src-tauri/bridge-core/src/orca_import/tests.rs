@@ -820,6 +820,50 @@ fn a_removed_repositorys_worktrees_and_a_deleted_folders_chats_come_over_archive
 }
 
 #[test]
+fn nothing_is_removed_while_a_profile_was_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let base = home.join("orca-data");
+    let fixture = Fixture::at(&base);
+    fixture.named_profiles(&[("local-default", "Personal"), ("work", "Work"), ("never-used", "Later")]);
+    fixture.sidebar("local-default", home);
+    fixture.set_document("work", "repos", &json!([{ "id": "r-legacy", "path": home.join("Code/legacy"), "displayName": "legacy" }]), 2);
+    let legacy = home.join("orca/workspaces/legacy/fix");
+    fixture.chat(&ChatRow { id: "legacy-chat", workspace: worktree_id("r-legacy", &legacy), ..ChatRow::default() });
+    fixture.chat(&ChatRow { id: "gone-folder-chat", workspace: "folder:f-deleted".into(), ..ChatRow::default() });
+    fixture.chat(&ChatRow { id: "retired-chat", workspace: "folder:f-retired".into(), ..ChatRow::default() });
+    let archived = |store: &Store| -> Vec<bool> {
+        ["legacy-chat", "gone-folder-chat", "retired-chat"].map(|id| is_archived(store, store.chats.iter().find(|chat| chat.id == id).unwrap())).to_vec()
+    };
+    let removed = |store: &Store| tree::build(store, &on_disk).left_out.removed_repo_worktrees;
+
+    let all = read_base(&base);
+    assert!(all.every_profile_read && all.notes.is_empty(), "a profile that was never used holds nothing: {:?}", all.notes);
+    assert_eq!(archived(&all), [false, true, true], "the other profile lists legacy");
+
+    // Orca has not updated the second profile yet: it may list anything.
+    let database = fixture.profile_path("work");
+    std::fs::rename(&database, home.join("aside.db")).unwrap();
+    let some = read_base(&base);
+    assert!(!some.every_profile_read);
+    assert_eq!(archived(&some), [false, false, true], "what a read profile archived stays archived");
+    assert_eq!(removed(&some), 0, "not counted as no longer in Orca");
+    assert!(some.notes.iter().any(|note| note.contains("open Orca once")), "{:?}", some.notes);
+
+    // The same for one only its old file tells of.
+    fixture.named_profiles(&[("local-default", "Personal")]);
+    assert!(read_base(&base).every_profile_read, "a folder the index does not list, with nothing Orca keeps in it");
+    std::fs::write(database.with_file_name(store::OLD_PROFILE_FILE), CANARY).unwrap();
+    assert!(!read_base(&base).every_profile_read);
+
+    // With no profile at all, nothing is known to be removed.
+    std::fs::remove_dir_all(base.join("profiles")).unwrap();
+    let none = read_base(&base);
+    assert!(!none.every_profile_read && none.notes.is_empty(), "{:?}", none.notes);
+    assert_eq!(archived(&none), [false, false, false]);
+}
+
+#[test]
 fn temporary_and_bridge_folders_are_never_places_and_gone_folders_are_counted() {
     let sidebar = sidebar();
     let refuse = |path: &Path| {
@@ -917,7 +961,7 @@ fn profile(id: &str, name: &str, groups: &[(&str, Option<&str>)], repos: &[(&str
 }
 
 fn store_of(profiles: Vec<store::Profile>) -> Store {
-    Store { chat_version: 2, chats: Vec::new(), profiles, runs: None, notes: Vec::new() }
+    Store { chat_version: 2, chats: Vec::new(), profiles, runs: None, notes: Vec::new(), every_profile_read: true }
 }
 
 /// How deep each group sits, the top level being 1.

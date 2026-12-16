@@ -2110,6 +2110,44 @@ mod orca {
         let texts: Vec<(&str, u64)> = third.not_carried.iter().map(|item| (item.text.as_str(), item.count)).collect();
         assert!(texts.contains(&("groups, projects and folders you deleted in Bridge", 2)), "{texts:?}");
     }
+
+    #[test]
+    fn chats_of_a_profile_orca_has_not_updated_come_over_live_and_are_placed_once_it_has() {
+        let home = sidebar_home();
+        let scratch = tempfile::tempdir().unwrap();
+        let core = core(scratch.path());
+        let database = home.orca.join("profiles/local-default").join(orca_import::store::PROFILE_DB);
+        let aside = home.home.join("aside.db");
+        // The fixture's own connection is closed: the whole database is one file.
+        fs::rename(&database, &aside).unwrap();
+
+        let job = run_sidebar(&core, &home);
+
+        assert_eq!((job.status.as_str(), job.imported, job.failed), ("done", 3, 0), "{job:?}");
+        let archived = |core: &BridgeCore| -> Vec<(String, bool)> { filed(core).into_iter().map(|(title, archived, _)| (title, archived)).collect() };
+        assert_eq!(
+            archived(&core),
+            [("Daily digest".to_owned(), false), ("Fix the build".to_owned(), false), ("Search box".to_owned(), false)],
+            "nothing is known to be removed"
+        );
+        let texts: Vec<&str> = job.not_carried.iter().map(|item| item.text.as_str()).collect();
+        assert!(texts.iter().any(|text| text.contains("open Orca once")), "{texts:?}");
+        assert!(!texts.iter().any(|text| text.contains("no longer in Orca")), "{texts:?}");
+
+        // Orca updated it, and the person imported again as they were told to.
+        fs::rename(&aside, &database).unwrap();
+        let again = run_sidebar(&core, &home);
+
+        assert_eq!((again.status.as_str(), again.failed), ("done", 0), "{again:?}");
+        let chats = filed(&core);
+        let chat = |title: &str| chats.iter().find(|chat| chat.0 == title).cloned().unwrap_or_else(|| panic!("{title} in {chats:?}"));
+        let path = |path: PathBuf| Some(path.to_string_lossy().into_owned());
+        assert_eq!(chat("Daily digest"), ("Daily digest".into(), false, path(home.home.join(".orca/bots/helper"))));
+        assert_eq!(chat("Search box"), ("Search box".into(), false, path(home.home.join("orca/workspaces/web-app/search"))));
+        assert!(chat("Fix the build").1, "its repository is known to be gone now");
+        let tree = layout_tree(&core);
+        assert!(tree.contains(&"  folder Helper bot".to_owned()) && tree.contains(&"    project web-app".to_owned()), "{tree:?}");
+    }
 }
 
 mod superset {

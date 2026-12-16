@@ -164,7 +164,8 @@ pub(super) struct Listed {
 /// Every worktree any profile lists or a live chat ran in, once each, named
 /// by Orca's display name and archived only when every profile archived it.
 /// Main checkouts, SSH repositories' worktrees, and worktrees of
-/// repositories no profile lists are left out; the last are counted.
+/// repositories no profile lists are left out; the last are counted once
+/// every profile was read.
 pub(super) fn worktrees(store: &Store) -> (Vec<Listed>, u64) {
     let repos = super::repos(store);
     let mut by_path: BTreeMap<PathBuf, (String, Option<String>, bool, String, Option<f64>)> = BTreeMap::new();
@@ -211,7 +212,7 @@ pub(super) fn worktrees(store: &Store) -> (Vec<Listed>, u64) {
             repo,
         })
         .collect();
-    (listed, removed.len() as u64)
+    (listed, if store.every_profile_read { removed.len() as u64 } else { 0 })
 }
 
 /// What a container holds before it is ordered.

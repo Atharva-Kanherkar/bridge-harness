@@ -23,7 +23,7 @@ Facts this is built on (Orca 1.4.271's renderer, `out/renderer/assets`, and a re
   - A project per live repository on this Mac whose folder exists. SSH repositories and missing folders are left out and counted.
   - A folder per live, unarchived folder workspace whose folder exists, titled with Orca's `name`.
   - A worktree is adopted only when its repository is in a profile's `repos`. Worktrees of repositories no longer in Orca are counted ("worktrees of repositories no longer in Orca"), and the chats that ran in them come over archived. So do chats of a folder workspace Orca no longer has.
-  - That holds only when every profile was read. A profile Orca has not updated yet (listed or with a folder, but no `profile-state.db`) may list the repository or folder, so nothing counts as removed, its chats stay unarchived, and the report asks to open Orca once. The next import, with every profile there, places those chats.
+  - That holds only when every profile was read. A profile Orca has not updated yet (one the index lists, with a folder but no `profile-state.db`, or any with only the old `orca-data.json`) may list the repository or folder, so nothing counts as removed, its chats stay unarchived, and the report asks to open Orca once. The next import, with every profile there, places those chats.
   - An empty group (nothing came over inside it) is left out.
   - With more than one profile holding something, each profile's tree goes in a top-level group named after the profile.
   - Temporary folders and Bridge's own folders are never a project or folder.

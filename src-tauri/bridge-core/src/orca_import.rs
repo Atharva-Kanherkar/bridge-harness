@@ -119,6 +119,28 @@ impl Paths {
         }
         out.into_iter().collect()
     }
+
+    /// Profiles Orca keeps something for that have no database Bridge reads:
+    /// one the index lists with a folder there, or one with only the file
+    /// Orca kept a profile in before. A listed profile with no folder was
+    /// never used, and holds nothing.
+    pub fn unread_profiles(&self) -> Vec<String> {
+        let folder = |id: &str| self.base.join("profiles").join(id);
+        let old = std::fs::read_dir(self.base.join("profiles"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().join(store::OLD_PROFILE_FILE).is_file())
+            .filter_map(|entry| entry.file_name().to_str().and_then(store::plain_id));
+        self.profiles()
+            .into_iter()
+            .filter(|id| folder(id).is_dir())
+            .chain(old)
+            .filter(|id| !folder(id).join(store::PROFILE_DB).is_file())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
 }
 
 /// Read Orca's data, or say why not.
@@ -148,9 +170,13 @@ pub fn read(paths: &Paths) -> Result<(Store, PathBuf), String> {
             profiles.push(profile);
         }
     }
+    let unread = paths.unread_profiles();
     if profiles.is_empty() && paths.base.join("profiles").is_dir() {
         notes.push("worktrees: open Orca once so it updates its data, then import again".to_owned());
+    } else if !unread.is_empty() {
+        notes.push("worktrees of a profile Orca has not updated yet: open Orca once in that profile, then import again".to_owned());
     }
+    let every_profile_read = !profiles.is_empty() && unread.is_empty();
     let orchestration = paths.base.join(store::ORCHESTRATION_DB);
     let runs = if orchestration.is_file() {
         match crate::import_sqlite::open(&orchestration).map_err(|error| error.to_string()).and_then(|conn| store::read_runs(&conn)) {
@@ -163,7 +189,7 @@ pub fn read(paths: &Paths) -> Result<(Store, PathBuf), String> {
     } else {
         Some(Vec::new())
     };
-    Ok((Store { chat_version, chats, profiles, runs, notes }, chat_path))
+    Ok((Store { chat_version, chats, profiles, runs, notes, every_profile_read }, chat_path))
 }
 
 /// A chat Bridge can bring over: on this Mac, with an agent Bridge runs.
@@ -194,14 +220,15 @@ pub fn folder(store: &Store, chat: &Chat) -> Option<PathBuf> {
 
 /// Archived in Orca, or no longer shown there: the chat's worktree is
 /// archived or its repository is in no profile's `repos`, or its folder
-/// workspace is archived or gone.
+/// workspace is archived or gone. While a profile is unread, one that no
+/// other profile lists may be there, so it is not taken as gone.
 pub fn is_archived(store: &Store, chat: &Chat) -> bool {
     match &chat.place {
         Place::Worktree { repo, path } => {
-            !repos(store).contains_key(repo.as_str())
+            (store.every_profile_read && !repos(store).contains_key(repo.as_str()))
                 || store.profiles.iter().flat_map(|profile| &profile.worktrees).any(|worktree| &worktree.path == path && worktree.archived)
         }
-        Place::Folder(id) => store.profiles.iter().find_map(|profile| profile.folders.get(id)).is_none_or(|folder| folder.archived),
+        Place::Folder(id) => store.profiles.iter().find_map(|profile| profile.folders.get(id)).map_or(store.every_profile_read, |folder| folder.archived),
         Place::None => false,
     }
 }
@@ -643,6 +670,24 @@ pub struct Overlay {
     pub titled: usize,
     pub archived: usize,
     pub linked: usize,
+    /// Chats given the folder they ran in, unknown when they came over.
+    pub located: usize,
+}
+
+/// The Bridge chat Orca's own copy of a chat with no native session became.
+fn copy_for(transaction: &rusqlite::Transaction<'_>, chat: &str) -> Result<Option<String>, BridgeError> {
+    let made: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='imported_record_provenance')", [], |row| row.get(0))?;
+    if !made {
+        return Ok(None);
+    }
+    Ok(transaction
+        .query_row(
+            "SELECT p.bridge_id FROM imported_record_provenance p JOIN sessions s ON s.id=p.bridge_id
+              WHERE p.provider=?1 AND substr(p.canonical_source_ref, -length(?2))=?2 ORDER BY s.rowid LIMIT 1",
+            params![PROVIDER, format!("#{chat}")],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 /// The Bridge chat a native session became, if any import made one.
@@ -659,16 +704,26 @@ fn session_for(transaction: &rusqlite::Transaction<'_>, native_key: &str) -> Res
 }
 
 /// Give chats Orca's title (unless renamed in Bridge since) and archived
-/// state, and put each run's workers under the chat that led it. Never
-/// unarchives, and never moves a chat that already has a parent.
+/// state, the folder they ran in when no import knew it yet, and put each
+/// run's workers under the chat that led it. Never unarchives, and never
+/// moves a chat that already has a parent.
 pub fn overlay(db: &Connection, store: &Store) -> Result<Overlay, BridgeError> {
     let mut out = Overlay::default();
     let links = links(store);
     let transaction = db.unchecked_transaction()?;
     let by_id: HashMap<&str, &Chat> = chats(store).map(|chat| (chat.id.as_str(), chat)).collect();
     for chat in by_id.values() {
-        let Some(native) = &chat.native else { continue };
-        let Some(session) = session_for(&transaction, &native.key())? else { continue };
+        let session = match &chat.native {
+            Some(native) => session_for(&transaction, &native.key())?,
+            None => copy_for(&transaction, &chat.id)?,
+        };
+        let Some(session) = session else { continue };
+        if let Some(folder) = folder(store, chat) {
+            out.located += transaction.execute(
+                "UPDATE sessions SET cwd=?1 WHERE id=?2 AND kind='imported' AND workspace_id IS NULL AND COALESCE(trim(cwd),'')=''",
+                params![folder.to_string_lossy(), session],
+            )?;
+        }
         if let Some(title) = chat.title.as_deref().filter(|title| !title.is_empty()) {
             out.titled += transaction.execute(
                 "UPDATE sessions SET title=?1 WHERE id=?2 AND kind='imported' AND title_source='imported' AND COALESCE(title,'') <> ?1",

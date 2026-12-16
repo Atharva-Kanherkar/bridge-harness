@@ -23,6 +23,9 @@ pub const ORCHESTRATION_DB: &str = "orchestration.db";
 pub const PROFILE_INDEX: &str = "orca-profile-index.json";
 /// `profiles/<id>/profile-state.db`.
 pub const PROFILE_DB: &str = "profile-state.db";
+/// `profiles/<id>/orca-data.json`, where Orca kept a profile before 1.4.214.
+/// It also holds keys: whether it is there is all Bridge asks.
+pub const OLD_PROFILE_FILE: &str = "orca-data.json";
 
 /// `user_version`s Bridge reads. The newest checked are Orca 1.4.271's
 /// (`stablyai/orca@1f4e0b30`). A newer database is read while it has all of
@@ -273,6 +276,10 @@ pub struct Store {
     pub runs: Option<Vec<Run>>,
     /// What was not read, and why: one line each.
     pub notes: Vec<String>,
+    /// Whether every profile there is was read. When one was not, a
+    /// repository or folder no profile lists may be that profile's, so it is
+    /// unknown, not removed.
+    pub every_profile_read: bool,
 }
 
 fn fail(what: &str) -> impl Fn(rusqlite::Error) -> String + '_ {
