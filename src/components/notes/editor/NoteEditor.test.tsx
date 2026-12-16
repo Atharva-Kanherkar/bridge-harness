@@ -629,5 +629,32 @@ describe("rich fences", () => {
     await commit();
     expect(onChange).toHaveBeenLastCalledWith("first\n\n```mermaid\ngraph TD; A-->B\n```\n");
   });
-});
 
+  it("draws other people's carets, names and selections where their offsets are", async () => {
+    const { rerender } = await mount("alpha beta gamma\n", {
+      live: true,
+      peers: [{ personId: "per_ben", displayName: "Ben", color: "#e11d48", anchorUtf16: 6, headUtf16: 10 }],
+    });
+    const caret = host.querySelector<HTMLElement>(".note-remote-caret");
+    expect(caret?.textContent).toBe("Ben");
+    expect(caret?.style.getPropertyValue("--peer")).toBe("#e11d48");
+    expect(host.querySelector(".note-remote-selection")?.textContent).toBe("beta");
+    // A color that is not a hex color is not written into the page.
+    await rerender({ peers: [{ personId: "per_ben", displayName: "Ben", color: "red; background: url(x)", anchorUtf16: 0, headUtf16: 0 }] });
+    expect(host.querySelector<HTMLElement>(".note-remote-caret")?.style.getPropertyValue("--peer")).toBe("var(--color-ring)");
+    await rerender({ peers: [] });
+    expect(host.querySelector(".note-remote-caret")).toBeNull();
+  });
+
+  it("keeps the caret on its word when someone else types before it, and reports it on a live page", async () => {
+    const onCursor = vi.fn();
+    const { rerender } = await mount("alpha beta gamma\n", { live: true, onCursor });
+    const gamma = 1 + "alpha beta ".length;
+    await act(async () => { editor().commands.focus(); editor().commands.setTextSelection(gamma); });
+    await settle(150);
+    expect(onCursor).toHaveBeenLastCalledWith({ anchorUtf16: 11, headUtf16: 11, blockHint: "0" });
+    await rerender({ text: "so alpha beta gamma\n" });
+    const { from } = editor().state.selection;
+    expect(editor().state.doc.textBetween(from, from + 5)).toBe("gamma");
+  });
+});

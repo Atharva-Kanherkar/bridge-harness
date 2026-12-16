@@ -4,8 +4,12 @@
 // The page stays Markdown underneath. The editor hands its Markdown to the
 // draft (at most every 250 ms while typing, and at once on `commit`), with
 // every block the person did not touch kept byte for byte (`keepUntouched`).
-// A change from outside (an agent, the `.md` file, a restore) replaces the
-// content, or merges three ways with typing not yet handed over.
+// A change from outside (an agent, the `.md` file, a restore, someone else
+// typing on a live page) replaces the content, or merges three ways with
+// typing not yet handed over; the caret stays on the same words.
+//
+// On a live page (A7) the editor hands over every 120 ms, says where the
+// caret is at most every 100 ms, and draws other people's carets.
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
@@ -22,9 +26,16 @@ import { SlashMenu, slashCommand, type BlockHost, type SlashMenuHandle, type Sla
 import { SelectionToolbar } from "./toolbar";
 import { WikiMenu, wikiCommand, type WikiMenuHandle, type WikiState } from "./wiki";
 import { BlockHandle } from "./handle";
+import { RemoteCarets, remoteCaretsKey, type RemoteCaret } from "./remoteCarets";
+import { offsetOfPos, mapOffset, posOfOffset } from "./yMarkdownBridge";
+import type { NotePeer, PageCursor } from "../../../protocol/generated/protocol";
 import { EditorPagesContext, NoteCallout, NoteCodeBlock, NoteDatabaseEmbed, NoteImage, NotePageLink, NoteWikiLink, type EditorPages } from "./views";
 
 export const HAND_OVER_MS = 250;
+/** On a live page, typing reaches the other editors sooner. */
+export const HAND_OVER_LIVE_MS = 120;
+/** At most one caret report per this long. */
+export const CURSOR_MS = 100;
 
 export interface NoteEditorHandle {
   /** Hand everything typed so far to `onChange` now. */
@@ -46,6 +57,12 @@ export interface NoteEditorProps {
   /** Make a database under this page (the `/` menu's Database); resolves to it, or null. */
   onCreateDatabase?: () => Promise<{ id: string; title: string } | null>;
   onError: (message: string) => void;
+  /** Someone else may be editing: hand over sooner and report the caret. */
+  live?: boolean;
+  /** Who else is on the page, with carets as offsets into `text`. */
+  peers?: NotePeer[];
+  /** Where the caret is, as offsets into the page's Markdown. */
+  onCursor?: (cursor: PageCursor) => void;
 }
 
 const imageFiles = (data: DataTransfer | null) => Array.from(data?.files ?? []).filter(file => file.type.startsWith("image/"));
@@ -73,10 +90,31 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   const [math, setMath] = useState<MathEdit | null>(null);
   const [uploading, setUploading] = useState<string | null>(null);
   const editorRef = useRef<Editor | null>(null);
+  const cursorTimer = useRef<ReturnType<typeof setTimeout>>();
 
   // Tiptap writes each empty paragraph after the first as a `&nbsp;` line;
   // the file keeps blank lines plain.
   const markdown = useCallback((editor: Editor) => keepUntouched(source.current, editor.getMarkdown().replace(/(^|\n)&nbsp;(?=\n|$)/g, "$1"), codec.current!), []);
+
+  /** The body the editor shows now, as it would hand it over. */
+  const shown = useCallback((editor: Editor) => (dirty.current ? markdown(editor) : source.current), [markdown]);
+
+  /** Where the caret is in the page's Markdown. */
+  const caretOffsets = useCallback((editor: Editor) => {
+    const body = shown(editor);
+    const { anchor, head, $head } = editor.state.selection;
+    const lead = split.current.head.length;
+    return { anchorUtf16: lead + offsetOfPos(editor, anchor, body).at, headUtf16: lead + offsetOfPos(editor, head, body).at, blockHint: String($head.index(0)) };
+  }, [shown]);
+
+  const reportCursor = useCallback(() => {
+    if (!latest.current.live || !latest.current.onCursor || cursorTimer.current) return;
+    cursorTimer.current = setTimeout(() => {
+      cursorTimer.current = undefined;
+      const editor = editorRef.current;
+      if (editor && codec.current && editor.isFocused) latest.current.onCursor?.(caretOffsets(editor));
+    }, CURSOR_MS);
+  }, [caretOffsets]);
 
   const commit = useCallback(() => {
     clearTimeout(timer.current);
@@ -169,7 +207,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       callout: NoteCallout,
       codeBlock: NoteCodeBlock,
       onMathClick: (kind, latex, pos) => openMath(kind, pos, latex, true),
-      extra: [slashCommand(setSlash, menuKeys, () => host.current), wikiCommand(setWiki, menuKeys, wikiHost)],
+      extra: [slashCommand(setSlash, menuKeys, () => host.current), wikiCommand(setWiki, menuKeys, wikiHost), RemoteCarets],
     }),
     editorProps: {
       attributes: { class: "note-editor", "aria-label": "Your words", role: "textbox", "aria-multiline": "true", spellcheck: "true" },
@@ -194,8 +232,11 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     onUpdate: () => {
       dirty.current = true;
       clearTimeout(timer.current);
-      timer.current = setTimeout(commit, HAND_OVER_MS);
+      timer.current = setTimeout(commit, latest.current.live ? HAND_OVER_LIVE_MS : HAND_OVER_MS);
+      reportCursor();
     },
+    onSelectionUpdate: () => reportCursor(),
+    onFocus: () => reportCursor(),
     onBlur: () => { commit(); latest.current.onLeave?.(); },
     onDestroy: () => commit(),
   }, []);
@@ -218,22 +259,40 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     }
     clearTimeout(timer.current);
     let next = props.text;
+    const before = split.current.head + shown(editor);
+    // The caret as offsets into the text before, to carry through the change.
+    const caret = editor.isFocused ? caretOffsets(editor) : null;
     if (dirty.current) {
-      const mine = split.current.head + markdown(editor);
-      next = rebaseDraft(emitted.current, mine, props.text).text;
+      next = rebaseDraft(emitted.current, before, props.text).text;
       dirty.current = false;
     }
     split.current = splitTitleHeading(next, props.title);
     source.current = split.current.body;
-    const { from, to } = editor.state.selection;
     editor.commands.setContent(split.current.body, { contentType: "markdown", emitUpdate: false });
-    const size = editor.state.doc.content.size;
-    if (editor.isFocused) editor.commands.setTextSelection({ from: Math.min(from, size), to: Math.min(to, size) });
+    if (caret) {
+      const lead = split.current.head.length;
+      const back = (offset: number) => posOfOffset(editor, Math.max(0, mapOffset(before, next, offset) - lead), source.current).at;
+      editor.commands.setTextSelection({ from: back(caret.anchorUtf16), to: back(caret.headUtf16) });
+    }
     emitted.current = next;
     if (next !== props.text) latest.current.onChange(next);
-  }, [editor, props.text, props.title, markdown]);
+  }, [editor, props.text, props.title, markdown, shown, caretOffsets]);
 
-  useEffect(() => () => clearTimeout(timer.current), []);
+  // Other people's carets, placed in the text the editor shows now.
+  useEffect(() => {
+    if (!editor || (dirty.current && !codec.current)) return;
+    const body = shown(editor);
+    const lead = split.current.head.length;
+    const carets: RemoteCaret[] = (props.peers ?? []).flatMap(peer => {
+      if (peer.headUtf16 == null) return [];
+      const head = posOfOffset(editor, Math.max(0, peer.headUtf16 - lead), body);
+      const anchor = peer.anchorUtf16 == null ? head : posOfOffset(editor, Math.max(0, peer.anchorUtf16 - lead), body);
+      return [{ personId: peer.personId, name: peer.displayName, color: peer.color, anchor: anchor.at, head: head.at, opaque: head.opaque }];
+    });
+    editor.view.dispatch(editor.state.tr.setMeta(remoteCaretsKey, carets).setMeta("addToHistory", false));
+  }, [editor, props.peers, props.text, shown]);
+
+  useEffect(() => () => { clearTimeout(timer.current); clearTimeout(cursorTimer.current); }, []);
 
   useImperativeHandle(ref, () => ({
     commit,

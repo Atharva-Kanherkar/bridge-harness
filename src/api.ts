@@ -5,6 +5,8 @@ import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./c
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
 import type { ArrangeChatsParams, ChatLayout } from "./protocol/generated/protocol";
 import type { RunShellCommandResult, StopBackgroundTaskResult, StopShellCommandResult } from "./protocol/generated/protocol";
+import type { ActivePage, AddPageCommentParams, CommentDispatchDecision, NoteCommentsChanged, NotePresenceChanged, PageComments, SetActivePageParams } from "./protocol/generated/protocol";
+import { mockAddPageComment, mockDecideCommentDispatch, mockDispatchCommentToAgent, mockListPageComments, mockResolvePageComment, onMockNotesCommentsChanged } from "./commentsMock";
 import { mockArrangeChats, mockChatLayout, onMockChatLayoutChanged } from "./chatLayoutMock";
 import type { ListOrgInsightsParams, RunOrgInsightParams, UsageListOrgInsightsResult, UsageRunOrgInsightResult } from "./protocol/generated/protocol";
 import { mockListOrgInsights, mockRunOrgInsight } from "./orgInsightsMock";
@@ -4383,6 +4385,40 @@ export const bridgeApi = {
   onNotesPassProgress: async (handler: (payload: NotePassProgressPayload) => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe<NotePassProgressPayload>("notes/pass_progress", handler);
     return onMockNotesPassProgress(handler);
+  },
+  // Live pages and comments (artifacts A7, A8). The core opens a page's live
+  // lane only for a synced page the person edits; the mock has none.
+  setActivePage: async (params: SetActivePageParams): Promise<ActivePage> => {
+    if (hasBackend()) return call("notes/set_active_page", params);
+    return { pageId: params.pageId ?? null, live: "off" };
+  },
+  onNotesPresenceChanged: async (handler: (payload: NotePresenceChanged) => void): Promise<UnlistenFn> => {
+    if (hasBackend()) return subscribe<NotePresenceChanged>("notes/presence_changed", handler);
+    return () => {};
+  },
+  listPageComments: async (pageId: string): Promise<PageComments> => {
+    if (hasBackend()) return call("notes/list_page_comments", { pageId });
+    return mockListPageComments(pageId);
+  },
+  addPageComment: async (params: AddPageCommentParams): Promise<PageComments> => {
+    if (hasBackend()) return call("notes/add_page_comment", params);
+    return mockAddPageComment(params);
+  },
+  resolvePageComment: async (pageId: string, threadId: string, resolved: boolean): Promise<PageComments> => {
+    if (hasBackend()) return call("notes/resolve_page_comment", { pageId, threadId, resolved });
+    return mockResolvePageComment(pageId, threadId, resolved);
+  },
+  dispatchCommentToAgent: async (pageId: string, commentId: string): Promise<PageComments> => {
+    if (hasBackend()) return call("notes/dispatch_comment_to_agent", { pageId, commentId });
+    return mockDispatchCommentToAgent(pageId, commentId);
+  },
+  decideCommentDispatch: async (pageId: string, dispatchId: string, decision: CommentDispatchDecision): Promise<PageComments> => {
+    if (hasBackend()) return call("notes/decide_comment_dispatch", { pageId, dispatchId, decision });
+    return mockDecideCommentDispatch(pageId, dispatchId, decision);
+  },
+  onNotesCommentsChanged: async (handler: (payload: NoteCommentsChanged) => void): Promise<UnlistenFn> => {
+    if (hasBackend()) return subscribe<NoteCommentsChanged>("notes/comments_changed", handler);
+    return onMockNotesCommentsChanged(handler);
   },
   listWorktrees: async (): Promise<WorktreeInventoryEntry[]> => {
     if (hasBackend()) return call("worktrees/list_worktrees");

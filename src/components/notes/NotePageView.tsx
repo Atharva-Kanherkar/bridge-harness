@@ -30,6 +30,9 @@ import { NoteTasks } from "./NoteTasks";
 import { AskAi, Option, OptionList, Pill, Popover, StatusGlyph, useAutoGrow } from "./NotesUi";
 import { NoteEditor, type NoteEditorHandle } from "./editor/NoteEditor";
 import { useNoteDraft, type DraftStatus } from "./useNoteDraft";
+import { useLivePage } from "./useLivePage";
+import { Tip } from "@/components/ui/tooltip";
+import type { NotePeer } from "../../protocol/generated/protocol";
 import { DatabaseView } from "./database/DatabaseView";
 import { RowProperties } from "./database/RowProperties";
 import { Skeleton, SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
@@ -121,7 +124,8 @@ export function NotePageView(props: NotePageViewProps) {
   const { toolbar, page, jobs, adapters, workspaces, sessions, defaultHarness, chatTitle, childPages = [], ancestors = [], startingId, chatOpen, onToggleChat, pageTitle, notes, onOpenByTitle, onCreatePage, onOpenPage, onChanged, onSaved, onStart, onOpenChat, onAddToTrail, onDeleted, onError, sharedCopy } = props;
   const { note } = page;
   const propertiesId = useId();
-  const draft = useNoteDraft(page, onSaved, onError);
+  const presence = useLivePage(note.id);
+  const draft = useNoteDraft(page, onSaved, onError, presence.live === "live");
   const editor = useRef<NoteEditorHandle>(null);
   const [view, setView] = useState<"words" | "structured">("words");
   const [notice, setNotice] = useState<string | null>(null);
@@ -233,6 +237,7 @@ export function NotePageView(props: NotePageViewProps) {
         {project && <><FolderOpen aria-hidden="true" /><span>{project.title}</span><span aria-hidden="true">·</span></>}
         <span role="status" aria-label="Save status">{draft.status === "saved" ? editedLabel(note.updatedAt) : STATUS_COPY[draft.status]}</span>
         <Author note={note} chatTitle={chatTitle} onOpenChat={onOpenChat} />
+        {presence.peers.length > 0 && <PeersEditing peers={presence.peers} />}
       </MetaLine>
       <TitleField note={note} onCommit={title => void update({ id: note.id, title })} onEnter={() => editor.current?.focus("start")} />
 
@@ -298,6 +303,9 @@ export function NotePageView(props: NotePageViewProps) {
         {draft.changedUnderneath && <p role="status" className="m-0 mb-4 rounded-app bg-foreground/6 px-3 py-2 text-ui text-foreground">This page changed while you were typing. Your typing is kept and merges when it saves.</p>}
         <NoteEditor
           ref={editor}
+          live={presence.live === "live"}
+          peers={presence.peers}
+          onCursor={presence.cursor}
           text={draft.text}
           title={note.title ?? null}
           onChange={draft.setText}
@@ -422,6 +430,24 @@ function PropertyMenu({ label, value, children }: { label: string; value: ReactN
 }
 
 /** Who wrote the page last, when it was not the person: an agent and its chat, or a file edit. */
+const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]?.toUpperCase() ?? "").join("") || "?";
+const peerColor = (color: string) => (/^#[0-9a-f]{3,8}$/i.test(color) ? color : "var(--color-ring)");
+
+/** Who else is editing the page now, each in their caret's color. */
+function PeersEditing({ peers }: { peers: NotePeer[] }) {
+  const people = [...new Map(peers.map(peer => [peer.personId, peer])).values()];
+  const names = people.map(peer => peer.displayName).join(", ");
+  return <>
+    <span aria-hidden="true">·</span>
+    <Tip label={`Also editing: ${names}`}>
+      <span role="group" aria-label={`Also editing: ${names}`} className="inline-flex items-center -space-x-1">
+        {people.slice(0, 4).map(peer => <span key={peer.personId} aria-hidden="true" className="grid size-5 place-items-center rounded-full text-micro font-medium text-white ring-2 ring-background" style={{ background: peerColor(peer.color) }}>{initials(peer.displayName)}</span>)}
+        {people.length > 4 && <span aria-hidden="true" className="pl-2 text-meta text-muted-foreground">+{people.length - 4}</span>}
+      </span>
+    </Tip>
+  </>;
+}
+
 function Author({ note, chatTitle, onOpenChat }: { note: Note; chatTitle: (id: string) => string | undefined; onOpenChat: (id: string) => void }) {
   if (note.lastActor === "file-import") return <><span aria-hidden="true">·</span><span>Edited outside Bridge</span></>;
   const actor = /^agent:([^:]+):(.+)$/.exec(note.lastActor) ?? (note.lastActor === "person" ? null : /^agent:([^:]+):(.+)$/.exec(note.createdBy));
