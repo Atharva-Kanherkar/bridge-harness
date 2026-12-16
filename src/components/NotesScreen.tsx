@@ -38,6 +38,7 @@ import { isAccessRemoved, isCopyWiped, SHARED_SYNC_MS, SharedBadge, SharedCopyBa
 import { parseArtifactLink } from "../artifactLinks";
 import type { Artifact, SharedPage } from "../types";
 import { NotePageView } from "./notes/NotePageView";
+import { NotesAgentPanel } from "./notes/NotesAgentPanel";
 import { NoteListSkeleton, NotePageSkeleton, NoteTabsSkeleton, readListOpen, writeListOpen } from "./notes/NotesSkeleton";
 import type { StartChoice } from "./notes/NotePickers";
 import { Textarea } from "@/components/ui/textarea";
@@ -799,7 +800,7 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
             : <NotePageSkeleton title={opening?.title?.trim() || null} />}
     </main>
 
-    {copilot && chatOpen && <aside aria-label="Notes agent panel" className="hidden min-h-0 w-[24rem] shrink-0 flex-col border-l border-foreground/8 lg:flex">{copilot.render(page, toggleChat)}</aside>}
+    {copilot && chatOpen && <NotesAgentPanel listOpen={listOpen}>{copilot.render(page, toggleChat)}</NotesAgentPanel>}
   </AppScreen></SharedPagesContext.Provider>;
 }
 
