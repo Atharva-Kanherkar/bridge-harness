@@ -334,6 +334,17 @@ describe("BridgeSidebar drawer", () => {
     expect(onCloseMobile).not.toHaveBeenCalled();
   });
 
+  it("saves its own collapse, and leaves a host's state for the host to save", () => {
+    localStorage.setItem("bridge.sidebar.collapsed", "0");
+    mount({ collapsed: true, onCollapsedChange: noop });
+    expect(localStorage.getItem("bridge.sidebar.collapsed")).toBe("0");
+    act(() => root.unmount());
+    root = createRoot(container);
+    mount({ collapsed: undefined, onCollapsedChange: undefined });
+    act(() => panelButton().click());
+    expect(localStorage.getItem("bridge.sidebar.collapsed")).toBe("1");
+  });
+
   it("closes the drawer once the window widens past sm", () => {
     const onCloseMobile = vi.fn();
     mount({ mobileOpen: true, onCloseMobile });
