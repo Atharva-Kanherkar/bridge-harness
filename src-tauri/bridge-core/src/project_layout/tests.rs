@@ -164,6 +164,31 @@ fn arrange_puts_named_children_first_and_keeps_the_rest_in_order() {
 }
 
 #[test]
+fn an_archived_item_stays_beside_its_old_neighbour_through_a_move() {
+    let db = database();
+    let archive = |id: &str, at: Option<&str>| db.execute("UPDATE workspaces SET archived_at=?2 WHERE id=?1", params![id, at]).unwrap();
+    arrange(&db, &ProjectContainer::Root, &[project("p1"), workspace("f1"), workspace("f2"), project("p2")], "now").unwrap();
+    // The app cannot see f1, so it names the rest with p2 one place up.
+    archive("f1", Some("now"));
+    arrange(&db, &ProjectContainer::Root, &[project("p1"), project("p2"), workspace("f2")], "now").unwrap();
+    archive("f1", None);
+    assert_eq!(order(&db, Holder::Root), vec!["p:p1", "w:f1", "p:p2", "w:f2"]);
+
+    // A project goes off screen with its last live checkout. It led, so it
+    // still does, and what followed it still follows it.
+    archive("w1", Some("now"));
+    archive("w1b", Some("now"));
+    archive("f1", Some("now"));
+    arrange(&db, &ProjectContainer::Root, &[workspace("f2"), project("p2")], "now").unwrap();
+    assert_eq!(order(&db, Holder::Root), vec!["p:p1", "w:f1", "w:f2", "p:p2"]);
+
+    // One live checkout keeps a project on screen: unnamed, it goes last.
+    archive("w1b", None);
+    arrange(&db, &ProjectContainer::Root, &[project("p2"), workspace("f2")], "now").unwrap();
+    assert_eq!(order(&db, Holder::Root), vec!["p:p2", "w:f2", "p:p1", "w:f1"]);
+}
+
+#[test]
 fn moving_an_item_out_renumbers_where_it_was() {
     let db = database();
     let work = new_group(&db, "Work", None);

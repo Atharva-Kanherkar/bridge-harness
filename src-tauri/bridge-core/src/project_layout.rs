@@ -9,9 +9,11 @@
 //!
 //! The tables hold only what a person or an import arranged. A project or
 //! workspace with no row sits at the top level (a checkout: under its
-//! project), after the arranged ones. Place rows reference their project or
-//! workspace `ON DELETE CASCADE`, so deleting one takes its place with it; an
-//! archived one keeps its place, so unarchiving puts it back where it was.
+//! project); the app decides where among the arranged ones. Place rows
+//! reference their project or workspace `ON DELETE CASCADE`, so deleting one
+//! takes its place with it. An archived one keeps its place: the app cannot
+//! see it to name it in a move, so a move leaves it after the item it
+//! followed, and unarchiving puts it back beside its old neighbour.
 //! Reads join, in case a delete ran with foreign keys off.
 //!
 //! Every rule lives here, not in a client: a group never ends up inside
@@ -204,6 +206,43 @@ fn children(db: &Connection, holder: &Holder) -> Result<Vec<ProjectItem>, Bridge
     }
     rows.sort_by(|(a, left), (b, right)| a.cmp(b).then_with(|| left.cmp(right)));
     Ok(rows.into_iter().map(|(_, item)| item).collect())
+}
+
+/// Whether the app leaves an item out of the tree: an archived folder or
+/// checkout, or a project with no live checkout.
+fn off_screen(db: &Connection, child: &ProjectItem) -> Result<bool, BridgeError> {
+    let query = match child.kind {
+        ProjectItemKind::Group => return Ok(false),
+        ProjectItemKind::Project => "SELECT NOT EXISTS(SELECT 1 FROM workspaces WHERE project_id=?1 AND archived_at IS NULL)",
+        ProjectItemKind::Workspace => "SELECT EXISTS(SELECT 1 FROM workspaces WHERE id=?1 AND archived_at IS NOT NULL)",
+    };
+    Ok(db.query_row(query, [&child.id], |row| row.get(0))?)
+}
+
+/// A holder's order once `named` goes first: then what is there and was not
+/// named, in its old order. An item off screen instead stays right after the
+/// one it followed, or first when it led.
+fn order_after(db: &Connection, holder: &Holder, named: &[ProjectItem]) -> Result<Vec<ProjectItem>, BridgeError> {
+    let current = children(db, holder)?;
+    let seen: HashSet<&ProjectItem> = named.iter().collect();
+    let mut order = named.to_vec();
+    let mut stays = Vec::new();
+    for (index, child) in current.iter().enumerate() {
+        if seen.contains(child) {
+            continue;
+        }
+        if off_screen(db, child)? {
+            stays.push((child, index.checked_sub(1).and_then(|before| current.get(before))));
+        } else {
+            order.push(child.clone());
+        }
+    }
+    // First to last, so one that followed another off-screen item finds it.
+    for (child, before) in stays {
+        let at = before.and_then(|before| order.iter().position(|item| item == before)).map_or(0, |at| at + 1);
+        order.insert(at, child.clone());
+    }
+    Ok(order)
 }
 
 /// Where an item sits now.
@@ -403,8 +442,7 @@ pub(crate) fn arrange_in(db: &Connection, container: &ProjectContainer, children
             sources.insert(from);
         }
     }
-    let order: Vec<ProjectItem> =
-        named.iter().cloned().chain(children(db, &holder)?.into_iter().filter(|child| !seen.contains(child))).collect();
+    let order = order_after(db, &holder, &named)?;
     write_order(db, &holder, &order, now)?;
     for source in sources {
         renumber(db, &source, now)?;
