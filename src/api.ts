@@ -4,7 +4,7 @@ import { mockDefaultsView, mockSaveDefaults, mockResolveSettings, mockSessionSet
 import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./chatToolsMock";
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
 import type { ArrangeChatsParams, ChatLayout } from "./protocol/generated/protocol";
-import type { RunShellCommandResult, StopShellCommandResult } from "./protocol/generated/protocol";
+import type { RunShellCommandResult, StopBackgroundTaskResult, StopShellCommandResult } from "./protocol/generated/protocol";
 import { mockArrangeChats, mockChatLayout, onMockChatLayoutChanged } from "./chatLayoutMock";
 import type { ListOrgInsightsParams, RunOrgInsightParams, UsageListOrgInsightsResult, UsageRunOrgInsightResult } from "./protocol/generated/protocol";
 import { mockListOrgInsights, mockRunOrgInsight } from "./orgInsightsMock";
@@ -1789,6 +1789,25 @@ function mockStopShellCommand(sessionId: string, itemId: string): boolean {
     itemId, status: "failed", title: run.command,
     data: { type: "commandExecution", command: run.command, cwd: "~/projects/demo", origin: "person", phase: "completed", exitCode: null, durationMs: 1200, aggregatedOutput: "", truncated: false, stopped: true },
   });
+  return true;
+}
+
+/** Mock process Stop: the open task's latest snapshot ends as `stopped` a
+ *  beat later, the way a provider reports the exit after accepting the call. */
+const mockStoppingTasks = new Set<string>();
+
+function mockStopBackgroundTask(sessionId: string, itemId: string): boolean {
+  const latest = mockState.agentEvents.filter(event => event.sessionId === sessionId && event.itemId === itemId && event.data?.backgroundTask === true).at(-1);
+  const key = `${sessionId}\u0000${itemId}`;
+  if (!latest || latest.status !== "inProgress" || mockStoppingTasks.has(key)) return false;
+  mockStoppingTasks.add(key);
+  setTimeout(() => {
+    mockStoppingTasks.delete(key);
+    appendAgent(sessionId, String(latest.kind).replace(/\.started$/, ".completed"), {
+      itemId, status: "stopped", title: latest.title,
+      data: { ...latest.data, background: false, stopped: true, exitCode: 143 },
+    });
+  }, 900);
   return true;
 }
 
@@ -5374,6 +5393,12 @@ export const bridgeApi = {
   stopShellCommand: async (sessionId: string, itemId: string): Promise<StopShellCommandResult> => {
     if (hasBackend()) return call("sessions/stop_shell_command", { sessionId, itemId });
     return { stopped: mockStopShellCommand(sessionId, itemId) };
+  },
+  /** Stop one process an agent left running. `stopped` says the provider
+   *  took the request; the row ends when the exit arrives as an event. */
+  stopBackgroundTask: async (sessionId: string, itemId: string): Promise<StopBackgroundTaskResult> => {
+    if (hasBackend()) return call("sessions/stop_background_task", { sessionId, itemId });
+    return { stopped: mockStopBackgroundTask(sessionId, itemId) };
   },
   interruptTurn: async (sessionId: string): Promise<void> => {
     if (hasBackend()) return unit(call("sessions/interrupt_turn", { sessionId }));

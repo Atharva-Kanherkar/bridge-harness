@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ArrowUpRight, CloudOff, PanelRight, RotateCw } from "lucide-react";
-import type { SessionPullRequest } from "../protocol/generated/protocol";
+import { ArrowUpRight, CloudOff, PanelRight, RotateCw, Square } from "lucide-react";
+import type { SessionPullRequest, StopBackgroundTaskResult } from "../protocol/generated/protocol";
+import { bridgeApi } from "../api";
 import { formatElapsed, type BackgroundTaskView } from "../backgroundTasks";
 import { chatPrKey, chatPrStatus, checkTone, freshness, orderChecks } from "../chatPullRequests";
 import { orderPullRequests, shelfPhrase } from "../workSummary";
@@ -112,22 +113,50 @@ function PullRequestRow({ pr, open, onToggle, rowRef, ...detail }: {
   </li>;
 }
 
-function TaskRow({ task, harness, open, onToggle }: { task: BackgroundTaskView; harness?: string | null; open: boolean; onToggle: () => void }) {
-  return <li data-work-task className="min-w-0">
-    <Tip label={task.command}><RowButton
-      size="bare"
-      shape="card"
-      active={open}
-      aria-expanded={open}
-      onClick={onToggle}
-    ><span className="grid w-full min-w-0 grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-0.5 px-2 py-2">
-      <span className="grid place-items-center"><TaskKindGlyph kind={task.kind} harness={harness} /></span>
-      <span className="min-w-0 truncate text-ui text-foreground">{task.label}</span>
-      <span className="shrink-0 text-meta tabular-nums text-faint">{task.elapsedMs !== undefined ? formatElapsed(task.elapsedMs) : ""}</span>
-      <span className="col-start-2 min-w-0 truncate text-caption text-faint">
-        {task.kind === "watching" ? "Watching" : "Running"}{task.detail ? <span className="font-mono"> · {task.detail}</span> : null}
-      </span>
-    </span></RowButton></Tip>
+/** Where a person's Stop of one task stands. `since` is the refusal the row
+ *  already showed when Stop was pressed, so only a newer one reads as failed. */
+type TaskStop = { phase: "stopping"; since: string } | { phase: "failed"; reason: string };
+
+function TaskRow({ task, harness, open, onToggle, stop, onStop }: {
+  task: BackgroundTaskView;
+  harness?: string | null;
+  open: boolean;
+  onToggle: () => void;
+  stop?: TaskStop;
+  /** Without it the row has no Stop. */
+  onStop?: () => void;
+}) {
+  const stopping = stop?.phase === "stopping";
+  const failure = stop?.phase === "failed" ? stop.reason : undefined;
+  return <li data-work-task data-stop={stop?.phase} className="min-w-0">
+    <div className="flex min-w-0 items-center gap-1">
+      <Tip label={task.command}><RowButton
+        size="bare"
+        shape="card"
+        active={open}
+        aria-expanded={open}
+        onClick={onToggle}
+        className="min-w-0 flex-1"
+      ><span className="grid w-full min-w-0 grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-0.5 px-2 py-2">
+        <span className="grid place-items-center"><TaskKindGlyph kind={task.kind} harness={harness} /></span>
+        <span className="min-w-0 truncate text-ui text-foreground">{task.label}</span>
+        <span className="shrink-0 text-meta tabular-nums text-faint">{task.elapsedMs !== undefined ? formatElapsed(task.elapsedMs) : ""}</span>
+        {failure
+          ? <span data-work-task-stop-error role="status" className="col-start-2 col-end-4 min-w-0 text-pretty text-caption text-destructive">Couldn’t stop · {failure}</span>
+          : <span className="col-start-2 min-w-0 truncate text-caption text-faint">
+            {stopping ? "Stopping" : task.kind === "watching" ? "Watching" : "Running"}{!stopping && task.detail ? <span className="font-mono"> · {task.detail}</span> : null}
+          </span>}
+      </span></RowButton></Tip>
+      {/* A sibling of the row, never inside it: pressing Stop must not open the row. */}
+      {onStop && <Button
+        variant="ghost"
+        size="2xs"
+        className="shrink-0"
+        loading={stopping}
+        aria-label={`Stop ${task.label}`}
+        onClick={onStop}
+      ><Square size={10} aria-hidden="true" />Stop</Button>}
+    </div>
     {/* Opens in place, like a PR's detail: the pane is for reading, not motion. */}
     {open && <div data-work-task-output className="mb-2 ml-[1.15rem] select-text rounded-md border border-border bg-code px-3 py-2 font-mono text-caption leading-relaxed">
       {task.outputTail.length > 0
@@ -140,7 +169,41 @@ function TaskRow({ task, harness, open, onToggle }: { task: BackgroundTaskView; 
   </li>;
 }
 
-export function WorkPane({ overview, prs, tasks, harness, refreshing, focus, onAttach, onRetry, onFix, onOpenGithub, onEscape, openPullRequest }: {
+/**
+ * The Stop state of every task in the pane. A Stop reads "Stopping" until the
+ * row leaves (the provider reported the exit) or a refusal arrives: the call's
+ * own error, or the reason the provider gave on the task's row. A refusal
+ * stays until the person presses Stop again, so a later progress line cannot
+ * erase it. Nothing here ever claims a stop the provider did not report.
+ */
+function useTaskStops(tasks: BackgroundTaskView[], onStopTask?: (task: BackgroundTaskView) => Promise<StopBackgroundTaskResult>) {
+  const [stops, setStops] = useState<Record<string, TaskStop>>({});
+  // A refusal the provider reported since Stop was pressed turns the row to
+  // failed. Adjusted during render, so the row never draws "Stopping" over it.
+  const refused = tasks.filter(task => {
+    const stop = stops[task.key];
+    return stop?.phase === "stopping" && task.stopFailure && task.stopFailure.at !== stop.since;
+  });
+  if (refused.length) {
+    setStops(current => {
+      const next = { ...current };
+      for (const task of refused) next[task.key] = { phase: "failed", reason: task.stopFailure!.reason };
+      return next;
+    });
+  }
+  const stateOf = (task: BackgroundTaskView): TaskStop | undefined => stops[task.key]
+    ?? (task.stopFailure ? { phase: "failed", reason: task.stopFailure.reason } : undefined);
+  const stop = (task: BackgroundTaskView) => {
+    if (!onStopTask || stops[task.key]?.phase === "stopping") return;
+    setStops(current => ({ ...current, [task.key]: { phase: "stopping", since: task.stopFailure?.at ?? "" } }));
+    onStopTask(task).catch(error => {
+      setStops(current => ({ ...current, [task.key]: { phase: "failed", reason: friendlyError(error, "Bridge couldn’t reach the agent") } }));
+    });
+  };
+  return { stateOf, stop: onStopTask ? stop : undefined };
+}
+
+export function WorkPane({ overview, prs, tasks, harness, refreshing, focus, onAttach, onRetry, onFix, onOpenGithub, onEscape, onStopTask, openPullRequest }: {
   /** The chat overview, drawn above the pull requests and background work. */
   overview?: ReactNode;
   openPullRequest?: ReactNode;
@@ -156,12 +219,16 @@ export function WorkPane({ overview, prs, tasks, harness, refreshing, focus, onA
   onOpenGithub?: (number: number, tab: "conversation" | "checks") => void;
   /** Escape hands focus back to whoever opened the pane. */
   onEscape?: () => void;
+  /** Stop one background task. Without it the rows have no Stop. */
+  onStopTask?: (task: BackgroundTaskView) => Promise<StopBackgroundTaskResult>;
 }) {
   const ordered = orderPullRequests(prs);
   const [openPr, setOpenPr] = useState<string | null>(null);
   const [openTask, setOpenTask] = useState<string | null>(null);
   const rows = useRef(new Map<number, HTMLButtonElement>());
   const now = useNow(prs.length ? 15_000 : null);
+  const stops = useTaskStops(tasks, onStopTask);
+  const stoppable = tasks.filter(task => stops.stateOf(task)?.phase !== "stopping");
 
   // A shelf click names the PR to show: open it, bring it into view, focus it.
   // Without a number (several PRs) the worst one leads the list already.
@@ -219,9 +286,21 @@ export function WorkPane({ overview, prs, tasks, harness, refreshing, focus, onA
       <div className="flex flex-wrap items-start gap-2 px-1 pt-1"><AttachPullRequest onAttach={onAttach} />{openPullRequest}</div>
     </section>
     {tasks.length > 0 && <section aria-label="In the background">
-      <h3 className={SECTION}>In the background<span className="tabular-nums">{tasks.length}</span></h3>
+      <div className="flex items-center justify-between gap-2 pr-1">
+        <h3 className={SECTION}>In the background<span className="tabular-nums">{tasks.length}</span></h3>
+        {/* One request per task: each refusal lands on its own row. */}
+        {stops.stop && tasks.length > 1 && <Button variant="ghost" size="2xs" className="mt-2" disabled={!stoppable.length} onClick={() => stoppable.forEach(stops.stop!)}>Stop all</Button>}
+      </div>
       <ul className="grid gap-px">
-        {tasks.map(task => <TaskRow key={task.key} task={task} harness={harness} open={openTask === task.key} onToggle={() => setOpenTask(current => current === task.key ? null : task.key)} />)}
+        {tasks.map(task => <TaskRow
+          key={task.key}
+          task={task}
+          harness={harness}
+          open={openTask === task.key}
+          onToggle={() => setOpenTask(current => current === task.key ? null : task.key)}
+          stop={stops.stateOf(task)}
+          onStop={stops.stop && task.itemId ? () => stops.stop!(task) : undefined}
+        />)}
       </ul>
     </section>}
   </div>;
@@ -231,5 +310,5 @@ export function WorkPane({ overview, prs, tasks, harness, refreshing, focus, onA
 /** The pane for the open chat, reading its background work itself. */
 export function ChatWorkPane({ sessionId, ...props }: Omit<Parameters<typeof WorkPane>[0], "tasks"> & { sessionId: string }) {
   const { tasks } = useBackgroundTasks(sessionId);
-  return <WorkPane tasks={tasks} {...props} />;
+  return <WorkPane tasks={tasks} onStopTask={task => bridgeApi.stopBackgroundTask(sessionId, task.itemId ?? task.key)} {...props} />;
 }
