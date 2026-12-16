@@ -168,6 +168,68 @@ fn holds_any(nodes: &[Node], tree: &Tree, items: &HashMap<Node, ProjectItem>) ->
     })
 }
 
+/// Record what each repository and folder became and rename it after Orca,
+/// but for one the person had in a group of their own. What is left is
+/// Orca's to arrange.
+fn settle(db: &Connection, tree: &Tree, opened: &HashMap<Node, Opened>, out: &mut Written) -> Result<HashMap<Node, ProjectItem>, BridgeError> {
+    let mut items: HashMap<Node, ProjectItem> = HashMap::new();
+    for (node, result) in opened {
+        let (kind, orca_id, name) = match *node {
+            Node::Project(index) => ("repo", &tree.projects[index].orca_id, &tree.projects[index].name),
+            Node::Folder(index) => ("folder", &tree.folders[index].orca_id, &tree.folders[index].name),
+            Node::Group(_) => continue,
+        };
+        match result {
+            Opened::Archived { workspace, project: None } => record(db, kind, orca_id, workspace)?,
+            Opened::Missing => {}
+            Opened::Made { workspace, project } | Opened::Existing { workspace, project } | Opened::Archived { workspace, project } => {
+                let item = match project {
+                    Some(project) => ProjectItem { kind: ProjectItemKind::Project, id: project.clone() },
+                    None => ProjectItem { kind: ProjectItemKind::Workspace, id: workspace.clone() },
+                };
+                let kept_kind = if kind == "repo" { "repo_kept" } else { "folder_kept" };
+                let first = recorded(db, kind, orca_id)?.is_none();
+                record(db, kind, orca_id, workspace)?;
+                if first && in_own_group(db, &item)? {
+                    record(db, kept_kind, orca_id, &item.id)?;
+                }
+                if recorded(db, kept_kind, orca_id)?.is_some_and(|kept| kept == item.id) {
+                    out.kept += 1;
+                    continue;
+                }
+                let renamed = match (project, kind) {
+                    (Some(project), "repo") => {
+                        db.execute("UPDATE projects SET name=?1 WHERE id=?2 AND name<>?1", params![name, project])?
+                    }
+                    (_, "folder") => db.execute(
+                        "UPDATE workspaces SET title=?1 WHERE id=?2 AND title<>?1 AND project_id IS NULL",
+                        params![name, workspace],
+                    )?,
+                    _ => 0,
+                };
+                out.changed |= renamed > 0;
+                items.insert(*node, item);
+            }
+        }
+    }
+    Ok(items)
+}
+
+/// A project's checkouts in Orca's order: the main one, then its worktrees.
+fn checkouts_of(db: &Connection, project_id: &str, project: &super::tree::TreeProject, opened: Option<&Opened>) -> Result<Vec<ProjectItem>, BridgeError> {
+    // The main checkout first, unless the person archived it.
+    let main = opened.and_then(Opened::place).map(|(workspace, _)| workspace.to_owned());
+    let mut checkouts: Vec<ProjectItem> = main.map(|id| ProjectItem { kind: ProjectItemKind::Workspace, id }).into_iter().collect();
+    for path in &project.worktrees {
+        let path = real_path(path).to_string_lossy().into_owned();
+        let workspace: Option<String> = db
+            .query_row("SELECT id FROM workspaces WHERE project_id=?1 AND path=?2 AND archived_at IS NULL ORDER BY created_at, id LIMIT 1", params![project_id, path], |row| row.get(0))
+            .optional()?;
+        checkouts.extend(workspace.map(|id| ProjectItem { kind: ProjectItemKind::Workspace, id }));
+    }
+    Ok(checkouts)
+}
+
 /// Record what each project and folder became, make or update Orca's groups,
 /// rename projects and folders after Orca, and arrange every container in
 /// Orca's order: named items first, what Bridge had there besides after.
@@ -179,46 +241,7 @@ pub fn write(db: &Connection, tree: &Tree, deleted: &Deleted, opened: &HashMap<N
     install(&transaction)?;
     let before = project_layout::layout(&transaction)?;
     let mut out = Written::default();
-    let mut items: HashMap<Node, ProjectItem> = HashMap::new();
-    for (node, result) in opened {
-        let (kind, orca_id, name) = match *node {
-            Node::Project(index) => ("repo", &tree.projects[index].orca_id, &tree.projects[index].name),
-            Node::Folder(index) => ("folder", &tree.folders[index].orca_id, &tree.folders[index].name),
-            Node::Group(_) => continue,
-        };
-        match result {
-            Opened::Archived { workspace, project: None } => record(&transaction, kind, orca_id, workspace)?,
-            Opened::Missing => {}
-            Opened::Made { workspace, project } | Opened::Existing { workspace, project } | Opened::Archived { workspace, project } => {
-                let item = match project {
-                    Some(project) => ProjectItem { kind: ProjectItemKind::Project, id: project.clone() },
-                    None => ProjectItem { kind: ProjectItemKind::Workspace, id: workspace.clone() },
-                };
-                let kept_kind = if kind == "repo" { "repo_kept" } else { "folder_kept" };
-                let first = recorded(&transaction, kind, orca_id)?.is_none();
-                record(&transaction, kind, orca_id, workspace)?;
-                if first && in_own_group(&transaction, &item)? {
-                    record(&transaction, kept_kind, orca_id, &item.id)?;
-                }
-                if recorded(&transaction, kept_kind, orca_id)?.is_some_and(|kept| kept == item.id) {
-                    out.kept += 1;
-                    continue;
-                }
-                let renamed = match (project, kind) {
-                    (Some(project), "repo") => {
-                        transaction.execute("UPDATE projects SET name=?1 WHERE id=?2 AND name<>?1", params![name, project])?
-                    }
-                    (_, "folder") => transaction.execute(
-                        "UPDATE workspaces SET title=?1 WHERE id=?2 AND title<>?1 AND project_id IS NULL",
-                        params![name, workspace],
-                    )?,
-                    _ => 0,
-                };
-                out.changed |= renamed > 0;
-                items.insert(*node, item);
-            }
-        }
-    }
+    let items = settle(&transaction, tree, opened, &mut out)?;
     // Groups, top down: a group's own id once made or found, and the order
     // they were reached in, parents first.
     let mut groups: HashMap<usize, String> = HashMap::new();
@@ -260,16 +283,7 @@ pub fn write(db: &Connection, tree: &Tree, deleted: &Deleted, opened: &HashMap<N
     }
     for (index, project) in tree.projects.iter().enumerate() {
         let Some(ProjectItem { kind: ProjectItemKind::Project, id }) = items.get(&Node::Project(index)) else { continue };
-        // The main checkout first, unless the person archived it.
-        let main = opened.get(&Node::Project(index)).and_then(Opened::place).map(|(workspace, _)| workspace.to_owned());
-        let mut checkouts: Vec<ProjectItem> = main.map(|id| ProjectItem { kind: ProjectItemKind::Workspace, id }).into_iter().collect();
-        for path in &project.worktrees {
-            let path = real_path(path).to_string_lossy().into_owned();
-            let workspace: Option<String> = transaction
-                .query_row("SELECT id FROM workspaces WHERE project_id=?1 AND path=?2 AND archived_at IS NULL ORDER BY created_at, id LIMIT 1", params![id, path], |row| row.get(0))
-                .optional()?;
-            checkouts.extend(workspace.map(|id| ProjectItem { kind: ProjectItemKind::Workspace, id }));
-        }
+        let checkouts = checkouts_of(&transaction, id, project, opened.get(&Node::Project(index)))?;
         containers.push((ProjectContainer::Project { id: id.clone() }, checkouts));
     }
     for (container, children) in containers {
