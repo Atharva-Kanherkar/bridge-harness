@@ -25,7 +25,8 @@ import { AgentConversation } from "./AgentConversation";
 import { ComposerPill } from "./ComposerPill";
 import { HarnessMark } from "./harnessMarks";
 import { workerStatus, type WorkerStatus, type WorkerTone } from "./workerStatus";
-import { boardChats, displayOrder, isActiveSession, moveInOrder, moveToEnd, moveToFront, planBoard, readLayout, STAGE_LIMITS, writeLayout, type DropPlace, type MissionLayout, type StageLimit } from "./missionControl/layout";
+import { AddChatMenu } from "./missionControl/AddChatMenu";
+import { addableChats, boardChats, displayOrder, isActiveSession, moveInOrder, moveToEnd, moveToFront, planBoard, readLayout, STAGE_LIMITS, writeLayout, type DropPlace, type MissionLayout, type StageLimit } from "./missionControl/layout";
 import { isChatDrag, readChatDrag, SIDEBAR_CHAT_DRAG, TILE_DRAG } from "./missionControl/drag";
 import { askText, displayTitle, latestAsk, projectLabel } from "./missionControl/identity";
 import { useMeasuredSize } from "./missionControl/useMeasuredSize";
@@ -488,6 +489,7 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
     {queueIds.map(id => <div role="listitem" key={id} className={plan.queue === "rail" ? "" : "h-full"}><QueueCard id={id} actions={actions} strip={plan.queue !== "rail"} onPromote={promote} /></div>)}
   </div>;
 
+  const addable = useMemo(() => addableChats(sessions, order), [sessions, order]);
   const newChat = onNewChat && workspaces.length > 0 && <>
     <Button ref={newChatMenu.triggerRef} aria-haspopup={workspaces.length > 1 ? "menu" : undefined} aria-expanded={workspaces.length > 1 ? newChatMenu.open : undefined}
       onClick={() => workspaces.length === 1 ? onNewChat(workspaces[0].id) : newChatMenu.toggle()}>
@@ -501,7 +503,7 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
     </MenuPanel>
   </>;
 
-  return <AppScreen app="mission-control" actions={newChat} fill>
+  return <AppScreen app="mission-control" actions={<><AddChatMenu chats={addable} projectOf={projectOf} now={now} onAdd={id => dropChat(id, true)} />{newChat}</>} fill>
     <main ref={board} aria-label="Mission Control"
       onFocusCapture={event => { const tile = (event.target as HTMLElement).closest<HTMLElement>("[data-session-id]")?.dataset.sessionId; if (tile) lastFocusedTile.current = tile; }}
       onDragOver={event => { if (isChatDrag(event.dataTransfer)) { event.preventDefault(); event.dataTransfer.dropEffect = event.dataTransfer.types.includes(SIDEBAR_CHAT_DRAG) ? "copy" : "move"; setDropOnCanvas(true); } }}
@@ -575,7 +577,7 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
           </section>}
           <section>
             <SectionHeading title="Live chats" ruled />
-            <PaneState role="status" icon={PanelsTopLeft} title="No chats are running" plain>Active chats will appear here.</PaneState>
+            <PaneState role="status" icon={PanelsTopLeft} title="No chats are running" plain>Running chats appear here on their own. Use Add chat to put any other chat on the board.</PaneState>
           </section>
         </div></div>}
     </main>
