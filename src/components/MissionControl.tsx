@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, ArrowUpRight, Hand, Maximize2, Minimize2, PanelsTopLeft, PenLine, Pin, PinOff, Square, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, Hand, Maximize2, Minimize2, PanelsTopLeft, PenLine, Square, X } from "lucide-react";
+import { Pin, PinOff, Pinned } from "./pinIcons";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import type { WorkflowRun } from "../protocol/generated/protocol";
@@ -225,7 +226,7 @@ function Tile({ id, actions }: { id: string; actions: TileActions }) {
         {project && <Tip label={workspace?.branch ? `${project} · ${workspace.branch}` : project}><span className="max-w-[40%] shrink-0 truncate rounded bg-accent px-1.5 py-px text-caption font-medium leading-4 text-muted-foreground">{project}</span></Tip>}
         <Tip label={stored}><h2 className="min-w-0 flex-1 truncate text-ui font-medium text-foreground">{title}</h2></Tip>
         <span className={cn("flex shrink-0 items-center gap-1.5 text-caption", ink.text)}>
-          {pinned && <Pin size={11} aria-label="Pinned" className="text-muted-foreground" />}
+          {pinned && <Pinned size={11} aria-label="Pinned" className="text-muted-foreground" />}
           <Tip label={status.detail}>
             {attention
               ? <span className="inline-flex items-center gap-1 rounded-full bg-primary px-2 py-0.5 font-medium text-primary-foreground"><Hand size={11} aria-hidden="true" />{sentenceCase(status.label)}</span>
@@ -524,7 +525,7 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
           <Hand aria-hidden="true" />{waitingIds.length} needs you
         </Button>}
         <span className="inline-flex shrink-0 items-center gap-1.5"><span aria-hidden="true" className="size-1.5 rounded-full bg-foreground/50" />{workingCount} working</span>
-        {pinnedSessionIds.length > 0 && <span className="inline-flex shrink-0 items-center gap-1"><Pin size={12} aria-hidden="true" />{pinnedSessionIds.length} pinned</span>}
+        {pinnedSessionIds.length > 0 && <span className="inline-flex shrink-0 items-center gap-1"><Pinned size={12} aria-hidden="true" />{pinnedSessionIds.length} pinned</span>}
         {!!onOpenWorkflowRun && <WorkflowRunsStrip runs={runsActive} names={runNames} onOpenRun={onOpenWorkflowRun} />}
         {legend.length > 1 && <div role="group" aria-label="Projects on the board" className="flex min-w-0 items-center gap-1 overflow-hidden" onMouseLeave={() => setHoveredProject(null)}>
           {legend.map(([name, count]) => <Button key={name} variant={heldProject === name ? "secondary" : "ghost"} size="compact" aria-pressed={heldProject === name}

@@ -4,7 +4,8 @@
 // page is a copy on this Mac instead (A5b): the bar above it says so, and a
 // copy whose access ended is shown locked, to save or remove.
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, CloudOff, Copy, ExternalLink, FileText, Lock, Pin, RotateCw, Trash2 } from "lucide-react";
+import { ChevronRight, CloudOff, Copy, ExternalLink, FileText, Lock, RotateCw, Trash2 } from "lucide-react";
+import { Pin, Pinned } from "../pinIcons";
 import { clsx } from "clsx";
 import { bridgeApi } from "../../api";
 import { splitBundlePieces, type BundlePiece } from "../../artifactBundle";
@@ -445,7 +446,7 @@ export function SharedCopyBar({ shared, ownerKind, pinning = false, notice, onPi
     </span>}
     <span className="flex-1" />
     <Pill aria-pressed={shared.pinned} disabled={pinning} onClick={() => onPin(!shared.pinned)}>
-      <Pin aria-hidden="true" />{shared.pinned ? "Pinned offline" : "Pin offline"}
+      {shared.pinned ? <><Pinned aria-hidden="true" />Pinned offline</> : <><Pin aria-hidden="true" />Pin offline</>}
     </Pill>
     {notice && <p role="alert" className="m-0 basis-full text-meta text-destructive">{notice}</p>}
   </div>;

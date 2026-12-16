@@ -5,10 +5,10 @@ import { Kbd } from "@/components/ui/kbd";
 import { Button } from "@/components/ui/button";
 import { Tip } from "@/components/ui/tooltip";
 import { formatShortcut } from "@/lib/platform";
-import { ArrowUpRight, Check, ChevronLeft, ChevronRight, Clock3, Hand, ListTree, Circle, Pin, Square, TerminalSquare, X, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, Check, ChevronLeft, ChevronRight, Clock3, Hand, ListTree, Circle, Square, TerminalSquare, X, type LucideIcon } from "lucide-react";
+import { Pin, Pinned } from "./pinIcons";
 import type { AgentEvent, BridgeEvent, Session, WorkerRuntimeRecord } from "../types";
 import type { QueuedWorkerRequest } from "../protocol/generated/protocol";
-import { cn } from "@/lib/utils";
 import { workerStatus, type WorkerTone } from "./workerStatus";
 import type { TerminalActivity } from "./TerminalPane";
 import { workerClock } from "./WorkerControls";
@@ -329,7 +329,7 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
                   <span className="min-w-0 flex-1">
                     <span className="flex min-w-0 items-baseline gap-1.5">
                       <b className="shrink-0 text-meta font-medium text-foreground">{name}</b>
-                      {isPinned && <Pin size={10} className="shrink-0 self-center fill-current text-muted-foreground" aria-hidden="true"/>}
+                      {isPinned && <Pinned size={10} className="shrink-0 self-center text-muted-foreground" aria-hidden="true"/>}
                       <span className="min-w-0 truncate text-meta text-foreground/80">{topic ?? role}</span>
                     </span>
                     {meta && <Tip label={runtime?.worktreePath ?? undefined}><span className="block truncate text-caption text-faint">{meta}</span></Tip>}
@@ -382,6 +382,7 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
 }
 
 function PinButton({ name, pinned, onToggle }: { name: string; pinned: boolean; onToggle: () => void }) {
+  const Icon = pinned ? Pinned : Pin;
   return <Button
     variant="quiet"
     size="icon-xs"
@@ -389,7 +390,7 @@ function PinButton({ name, pinned, onToggle }: { name: string; pinned: boolean; 
     aria-pressed={pinned}
     aria-label={`${pinned ? "Unpin" : "Pin"} ${name}`}
     tooltip={pinned ? "Unpin: it leaves this list when it finishes" : "Pin: keep it listed here, even after it finishes"}
-  ><Pin className={cn("size-3", pinned && "fill-current")} aria-hidden="true" /></Button>;
+  ><Icon className="size-3" aria-hidden="true" /></Button>;
 }
 
 function StopButton({ name, onStop, subagent = false }: { name: string; onStop: () => void; subagent?: boolean }) {
