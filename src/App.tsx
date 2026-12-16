@@ -4247,18 +4247,14 @@ function AppContent() {
   // A personal app's card, row or pane asks for a chat to build or revise an
   // app in: a new top-level chat with the request in its composer, unsent.
   // The chat that was open keeps its own unsent text (drafts swap per chat).
+  // The new chat's composer keeps its own text until the chat exists, so the
+  // request is handed to it and taken once.
   const [appChatRequest, setAppChatRequest] = useState<string | null>(null);
+  const takeAppChatRequest = useCallback(() => setAppChatRequest(null), []);
   const startAppChat = (request: string) => {
     void openNewChat();
     if (adaptersReady) setAppChatRequest(request);
   };
-  useEffect(() => {
-    // After the swap to the new chat's composer, which a layout effect makes.
-    if (appChatRequest === null || selectedSessionId || view !== "workspace") return;
-    setComposer(current => current.trim() ? `${current.trimEnd()}\n${appChatRequest}` : appChatRequest);
-    setAppChatRequest(null);
-    composerRef.current?.focus();
-  }, [appChatRequest, selectedSessionId, view, setComposer]);
   const appNavigationRef = useLatest({ openApp, startAppChat });
   const appNavigation = useMemo<AppNavigation>(() => ({
     openApp: key => appNavigationRef.current.openApp(key),
@@ -5067,6 +5063,8 @@ function AppContent() {
           </SessionDock>
         </section>
       </> : <Welcome
+        seed={appChatRequest}
+        onSeedTaken={takeAppChatRequest}
         accessControl={accessControl}
         modelAccessControl={accessModeControl}
         onVoiceSetup={() => { setSettingsSection("voice"); setView("settings"); }}
@@ -5333,7 +5331,7 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 
 const NEW_CHAT_VOICE_OWNER = "new-chat";
 
-function Welcome({ defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
   /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
   onOpenAgents: () => void;
@@ -5351,6 +5349,11 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
   model: string | null;
   /** A remembered label for `model`, shown until the catalog has the entry. */
   knownLabel?: string | null;
+  /** Text for this composer that came from elsewhere in the window (the
+   *  Store's "Build an MCP app"). It joins what is typed, unsent, and is
+   *  taken once. */
+  seed?: string | null;
+  onSeedTaken?: () => void;
   /** The host is still resolving this draft's defaults. */
   loading?: boolean;
   effort?: string;
@@ -5414,6 +5417,12 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
     setDraftValue(text);
   }, []);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => {
+    if (seed === null || seed === undefined) return;
+    setDraft(current => current.trim() ? `${current.trimEnd()}\n${seed}` : seed);
+    onSeedTaken?.();
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, [seed, onSeedTaken, setDraft]);
   // With no folder yet, the screen's one "Add project" is the guide's first step.
   const guideAddProject = workspaces.length === 0;
   const guidePlainFolder = firstRun?.plainFolder ?? null;

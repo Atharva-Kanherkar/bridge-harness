@@ -1,10 +1,32 @@
 # Personal app drafts
 
 A top-level chat on Claude Code, Codex, OpenCode or Cursor can build a small
-app around one MCP server with `bridge.apps_draft`. The transcript card runs live reads and previews writes
-as “would send” results. Lock saves the reviewed content hash; Revise fills the
-composer. A revision that adds access needs a second native confirmation.
-Saved-app launch/routing and actual writes come in the next slice.
+app around one MCP server with `bridge.apps_draft`. The transcript card runs live reads and simulates writes.
+Each simulated write gets Bridge's own record under the view ("Preview only ·
+Nothing sent", the tool, the destination and the arguments), whatever the view
+itself displays. Lock saves the reviewed content hash; Revise fills the
+composer.
+
+A preview can be locked only once its view has completed the MCP Apps
+handshake and taken its input. A view that stays silent for 10 seconds fails
+with "Retry preview" and "Fix in chat". "Ready" means the view started;
+"Untested" becomes "Tried" once a call from it has answered.
+
+A revision that adds access needs a second native confirmation, and that
+confirmation names what was compared: the `widens` answer carries a `review`
+id for the locked baseline and the draft, and `allowWider` stores the version
+only with the matching id. If another version was locked in between, nothing is
+stored and the card shows what the draft adds now.
+
+Turning an app off turns off its previews too: the card keeps the design, says
+the app is off and makes no call until the app is on again.
+
+**Building from the Store.** Store, Apps has "Build an MCP app" beside search,
+in the empty state and when a search finds nothing. It starts a new top-level
+chat with the request in its composer, unsent; the chat that was open keeps its
+own text. A locked card offers Open now, Pin and Edit in chat, and a saved
+app's row and pane offer Edit in chat, which starts a chat with a revise
+request that names the app id.
 
 The tool takes `name`, `intent`, `server`, bare `reads`/`writes`, `view_html`,
 optional `sample_args` and optional `app_id` for a revision. Use real tools from
@@ -119,6 +141,19 @@ Locked apps are listed under **My apps** in the Store's Apps tab and in the
 ⌘K launcher. They pin to the sidebar alongside built-in apps (three pins in
 all) and can be turned off or deleted. Core keys them by id; the client names
 them `personal:<id>` so one key covers every app.
+
+My apps come first in the Store. The launcher and the Store find an app by the
+same things: its name, what it is for, its server, the agent, and the account
+and project when it has them. Apps that share a name show their connection.
+Delete asks in a dialog that names the app, and what an action did shows in a
+notice that stays at the top of the list. An app Bridge cannot read is listed
+with its pin when it still holds one, and can be unpinned, turned off or
+deleted by id.
+
+The pane follows the app, not only its version number: when the list reports
+another content hash or lock time for the id (a newer version, or the id
+deleted and made again), the pane closes its Surface, with anything waiting in
+it, and opens the new one. A write's approval there is a modal dialog.
 
 **Opening one outside a chat** creates a *Surface* open
 (`apps/open_personal_app_surface`, protocol 1.43). Its rules:
