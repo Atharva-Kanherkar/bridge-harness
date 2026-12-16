@@ -169,8 +169,10 @@ pub fn write(db: &Connection, tree: &Tree, deleted: &Deleted, opened: &HashMap<N
             }
         }
     }
-    // Groups, top down: a group's own id once made or found.
+    // Groups, top down: a group's own id once made or found, and the order
+    // they were reached in, parents first.
     let mut groups: HashMap<usize, String> = HashMap::new();
+    let mut top_down: Vec<usize> = Vec::new();
     let mut stack: Vec<(Option<String>, &[Node])> = vec![(None, &tree.root)];
     while let Some((parent, nodes)) = stack.pop() {
         for node in nodes {
@@ -192,15 +194,18 @@ pub fn write(db: &Connection, tree: &Tree, deleted: &Deleted, opened: &HashMap<N
             };
             if let Some(id) = &held {
                 groups.insert(*index, id.clone());
+                top_down.push(*index);
             }
             // A group Bridge does not have: its contents take its place.
             stack.push((held.or_else(|| parent.clone()), &group.children));
         }
     }
-    // Every container in Orca's order.
+    // Every container in Orca's order, from the top down: by the time a group
+    // takes its items it is where it belongs, so it is never asked to take in
+    // a group it still sits inside.
     let mut containers: Vec<(ProjectContainer, Vec<ProjectItem>)> = vec![(ProjectContainer::Root, flatten(&tree.root, tree, &groups, &items))];
-    for (index, id) in &groups {
-        containers.push((ProjectContainer::Group { id: id.clone() }, flatten(&tree.groups[*index].children, tree, &groups, &items)));
+    for index in top_down {
+        containers.push((ProjectContainer::Group { id: groups[&index].clone() }, flatten(&tree.groups[index].children, tree, &groups, &items)));
     }
     for (index, project) in tree.projects.iter().enumerate() {
         let Some(ProjectItem { kind: ProjectItemKind::Project, id }) = items.get(&Node::Project(index)) else { continue };

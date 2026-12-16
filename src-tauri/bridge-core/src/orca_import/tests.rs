@@ -1015,6 +1015,49 @@ fn groups_deeper_than_bridge_keeps_sit_beside_their_parent() {
 }
 
 #[test]
+fn a_chain_of_groups_nested_the_other_way_round_comes_over_in_one_import() {
+    use super::{layout, tree::Node};
+    use crate::import_worktrees::Opened;
+    let scratch = tempfile::tempdir().unwrap();
+    let core = crate::runtime::BridgeCore::for_tests(scratch.path());
+    let db = core.db.lock().unwrap();
+    db.execute_batch(
+        "INSERT INTO projects(id,name,path,created_at) VALUES('p','deep','/c/deep','t');
+         INSERT INTO workspaces(id,project_id,city,title,path,status,created_at) VALUES('w','p','deep','deep','/c/deep','idle','t');",
+    )
+    .unwrap();
+    // `order` from the top down, the last holding a repository.
+    let import = |order: &[&str]| -> layout::Written {
+        let groups: Vec<(&str, Option<&str>)> = order.iter().enumerate().map(|(at, id)| (*id, at.checked_sub(1).map(|parent| order[parent]))).collect();
+        let tree = tree::build(&store_of(vec![profile("p1", "Personal", &groups, &[("r", "/c/deep", order.last().copied())])]), &|_| tree::Usable::Yes);
+        let opened = HashMap::from([(Node::Project(0), Opened::Existing { workspace: "w".into(), project: Some("p".into()) })]);
+        layout::write(&db, &tree, &layout::deleted(&db, &tree).unwrap(), &opened, "t").unwrap()
+    };
+    let nested = || -> Vec<String> {
+        let mut statement = db
+            .prepare(
+                "WITH RECURSIVE down(id, depth) AS (
+                    SELECT id, 0 FROM project_groups WHERE parent_id IS NULL
+                    UNION ALL SELECT g.id, down.depth + 1 FROM project_groups g JOIN down ON g.parent_id=down.id)
+                 SELECT substr(o.orca_id, 4) FROM down JOIN import_orca_layout o ON o.bridge_id=down.id AND o.kind='group' ORDER BY down.depth",
+            )
+            .unwrap();
+        let ids = statement.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+        ids
+    };
+    let order = ["a", "b", "c", "d", "e", "f", "g"];
+    assert_eq!(import(&order).failed, Vec::<String>::new());
+    assert_eq!(nested(), order);
+    // Everything under the first turned round: each group is asked to take in
+    // the one it was inside.
+    let turned = ["a", "g", "f", "e", "d", "c", "b"];
+    let written = import(&turned);
+    assert_eq!(written.failed, Vec::<String>::new());
+    assert_eq!(nested(), turned);
+    assert!(!import(&turned).changed, "and the next import has nothing to do");
+}
+
+#[test]
 fn a_group_name_is_trimmed_cut_to_bridges_length_and_never_empty() {
     assert_eq!(tree::group_name("  Work  "), "Work");
     assert_eq!(tree::group_name("   "), store::UNTITLED_GROUP);
