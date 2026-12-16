@@ -2154,6 +2154,13 @@ html[data-native-fullscreen] .u-traffic-inset {
 }
 .note-editor .note-remote-selection { background: color-mix(in srgb, var(--peer) 22%, transparent); }
 .note-editor .note-remote-block { box-shadow: -3px 0 0 var(--peer); }
+/* Passages with comment threads; the open thread's stands out. */
+.note-editor .note-comment-anchor {
+  background: color-mix(in srgb, var(--color-warning) 18%, transparent);
+  border-bottom: 2px solid color-mix(in srgb, var(--color-warning) 55%, transparent);
+  cursor: pointer;
+}
+.note-editor .note-comment-anchor.is-active { background: color-mix(in srgb, var(--color-warning) 34%, transparent); }
 
 /* ── Code ───────────────────────────────────────────────────────────────── */
 

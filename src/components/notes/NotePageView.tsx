@@ -6,7 +6,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, FileUp, FolderInput, FolderOpen, History, Link2, SlidersHorizontal, Spline, Trash2 } from "lucide-react";
+import { ChevronDown, FileUp, FolderInput, FolderOpen, History, Link2, MessageSquare, SlidersHorizontal, Spline, Trash2 } from "lucide-react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import { relativeTime } from "../../connectorSurface";
@@ -31,8 +31,10 @@ import { AskAi, Option, OptionList, Pill, Popover, StatusGlyph, useAutoGrow } fr
 import { NoteEditor, type NoteEditorHandle } from "./editor/NoteEditor";
 import { useNoteDraft, type DraftStatus } from "./useNoteDraft";
 import { useLivePage } from "./useLivePage";
+import { usePageComments } from "./usePageComments";
+import { CommentRail } from "./CommentRail";
 import { Tip } from "@/components/ui/tooltip";
-import type { NotePeer } from "../../protocol/generated/protocol";
+import type { CommentAnchor, NotePeer } from "../../protocol/generated/protocol";
 import { DatabaseView } from "./database/DatabaseView";
 import { RowProperties } from "./database/RowProperties";
 import { Skeleton, SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
@@ -127,6 +129,15 @@ export function NotePageView(props: NotePageViewProps) {
   const presence = useLivePage(note.id);
   const draft = useNoteDraft(page, onSaved, onError, presence.live === "live");
   const editor = useRef<NoteEditorHandle>(null);
+  const comments = usePageComments(note.id);
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [draftAnchor, setDraftAnchor] = useState<CommentAnchor | null>(null);
+  const [activeThread, setActiveThread] = useState<string | null>(null);
+  const openThreads = comments.comments?.threads.filter(thread => !thread.resolved).length ?? 0;
+  const highlights = useMemo(() => (comments.comments?.threads ?? []).flatMap(thread =>
+    !thread.resolved && thread.placement === "anchored" && thread.startUtf16 != null && thread.endUtf16 != null
+      ? [{ threadId: thread.threadId, startUtf16: thread.startUtf16, endUtf16: thread.endUtf16 }]
+      : []), [comments.comments]);
   const [view, setView] = useState<"words" | "structured">("words");
   const [notice, setNotice] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -216,6 +227,9 @@ export function NotePageView(props: NotePageViewProps) {
         because publishing and moving store what was typed first. */}
     {toolbar && createPortal(<>
       {!page.database && !sharedCopy && <PublishPanel pageId={note.id} flush={flush} onChanged={onChanged} />}
+      {comments.comments && <Button variant="ghost" aria-pressed={commentsOpen} onClick={() => setCommentsOpen(open => !open)}>
+        <MessageSquare aria-hidden="true" />Comments{openThreads > 0 && <span className="text-muted-foreground">{openThreads}</span>}
+      </Button>}
       {onToggleChat && <AskAi open={!!chatOpen} onToggle={onToggleChat} />}
       {!sharedCopy && <PageMenu
         note={note}
@@ -232,6 +246,7 @@ export function NotePageView(props: NotePageViewProps) {
 
     <NoteHistoryDialog page={page} open={historyOpen} chatTitle={chatTitle} onClose={() => setHistoryOpen(false)} onRestore={restore} />
 
+    <div className="flex flex-1 flex-col @min-[1100px]/main:flex-row @min-[1100px]/main:items-start">
     <article aria-label={noteDisplayTitle(note)} className="mx-auto w-full max-w-[46rem] flex-1 px-4 pb-24 pt-7 @min-[540px]/main:px-6 @min-[760px]/main:px-12 @min-[760px]/main:pt-12">
       <MetaLine className="mb-3">
         {project && <><FolderOpen aria-hidden="true" /><span>{project.title}</span><span aria-hidden="true">·</span></>}
@@ -306,6 +321,10 @@ export function NotePageView(props: NotePageViewProps) {
           live={presence.live === "live"}
           peers={presence.peers}
           onCursor={presence.cursor}
+          highlights={highlights}
+          activeThread={commentsOpen ? activeThread : null}
+          onOpenThread={threadId => { setActiveThread(threadId); setCommentsOpen(true); }}
+          onComment={comments.comments?.canComment ? anchor => { setDraftAnchor(anchor); setActiveThread(null); setCommentsOpen(true); } : undefined}
           text={draft.text}
           title={note.title ?? null}
           onChange={draft.setText}
@@ -381,6 +400,21 @@ export function NotePageView(props: NotePageViewProps) {
         </ul>
       </section>}
     </article>
+    {commentsOpen && comments.comments && <div className="w-full px-4 pb-12 @min-[540px]/main:px-6 @min-[1100px]/main:w-auto @min-[1100px]/main:pb-0 @min-[1100px]/main:pl-0 @min-[1100px]/main:pt-12">
+      <CommentRail
+        pageId={note.id}
+        comments={comments.comments}
+        draftAnchor={draftAnchor}
+        activeThread={activeThread}
+        flush={flush}
+        onChanged={comments.take}
+        onActivate={setActiveThread}
+        onCancelDraft={() => setDraftAnchor(null)}
+        onClose={() => { setCommentsOpen(false); setDraftAnchor(null); setActiveThread(null); }}
+        onError={onError}
+      />
+    </div>}
+    </div>
   </div>;
 }
 

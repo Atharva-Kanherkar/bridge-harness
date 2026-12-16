@@ -27,8 +27,9 @@ import { SelectionToolbar } from "./toolbar";
 import { WikiMenu, wikiCommand, type WikiMenuHandle, type WikiState } from "./wiki";
 import { BlockHandle } from "./handle";
 import { RemoteCarets, remoteCaretsKey, type RemoteCaret } from "./remoteCarets";
+import { CommentHighlights, commentHighlightsKey, type CommentRange } from "./commentHighlights";
 import { offsetOfPos, mapOffset, posOfOffset } from "./yMarkdownBridge";
-import type { NotePeer, PageCursor } from "../../../protocol/generated/protocol";
+import type { CommentAnchor, NotePeer, PageCursor } from "../../../protocol/generated/protocol";
 import { EditorPagesContext, NoteCallout, NoteCodeBlock, NoteDatabaseEmbed, NoteImage, NotePageLink, NoteWikiLink, type EditorPages } from "./views";
 
 export const HAND_OVER_MS = 250;
@@ -63,7 +64,19 @@ export interface NoteEditorProps {
   peers?: NotePeer[];
   /** Where the caret is, as offsets into the page's Markdown. */
   onCursor?: (cursor: PageCursor) => void;
+  /** Passages with comment threads, as offsets into `text`. */
+  highlights?: { threadId: string; startUtf16: number; endUtf16: number }[];
+  activeThread?: string | null;
+  onOpenThread?: (threadId: string) => void;
+  /** The selection toolbar's Comment, with the passage as a quote. */
+  onComment?: (anchor: CommentAnchor) => void;
 }
+
+/** A quote's most characters, and of its context each side (Cloud's limits). */
+const QUOTE_MAX = 500;
+const CONTEXT = 32;
+/** Never cut between the two halves of an emoji. */
+const lowSurrogate = (text: string, at: number) => { const code = text.charCodeAt(at); return code >= 0xdc00 && code <= 0xdfff; };
 
 const imageFiles = (data: DataTransfer | null) => Array.from(data?.files ?? []).filter(file => file.type.startsWith("image/"));
 const altText = (name: string) => name.replace(/\.[a-z0-9]+$/i, "").replace(/[[\]]/g, "");
@@ -207,7 +220,12 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       callout: NoteCallout,
       codeBlock: NoteCodeBlock,
       onMathClick: (kind, latex, pos) => openMath(kind, pos, latex, true),
-      extra: [slashCommand(setSlash, menuKeys, () => host.current), wikiCommand(setWiki, menuKeys, wikiHost), RemoteCarets],
+      extra: [
+        slashCommand(setSlash, menuKeys, () => host.current),
+        wikiCommand(setWiki, menuKeys, wikiHost),
+        RemoteCarets,
+        CommentHighlights.configure({ onOpen: threadId => latest.current.onOpenThread?.(threadId) }),
+      ],
     }),
     editorProps: {
       attributes: { class: "note-editor", "aria-label": "Your words", role: "textbox", "aria-multiline": "true", spellcheck: "true" },
@@ -292,6 +310,39 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     editor.view.dispatch(editor.state.tr.setMeta(remoteCaretsKey, carets).setMeta("addToHistory", false));
   }, [editor, props.peers, props.text, shown]);
 
+  // Passages with threads, placed in the text the editor shows now.
+  useEffect(() => {
+    if (!editor || (dirty.current && !codec.current)) return;
+    const body = shown(editor);
+    const lead = split.current.head.length;
+    const ranges: CommentRange[] = (props.highlights ?? []).flatMap(range => {
+      const from = posOfOffset(editor, Math.max(0, range.startUtf16 - lead), body);
+      const to = posOfOffset(editor, Math.max(0, range.endUtf16 - lead), body);
+      return from.opaque || to.opaque || from.at >= to.at ? [] : [{ threadId: range.threadId, from: from.at, to: to.at }];
+    });
+    editor.view.dispatch(editor.state.tr.setMeta(commentHighlightsKey, { ranges, active: props.activeThread ?? null }).setMeta("addToHistory", false));
+  }, [editor, props.highlights, props.activeThread, props.text, shown]);
+
+  /** The selection as a quote of the page's Markdown, with its context. */
+  const quoteSelection = () => {
+    if (!editor || !latest.current.onComment) return;
+    commit();
+    const body = shown(editor);
+    const lead = split.current.head.length;
+    const full = split.current.head + body;
+    const { from, to } = editor.state.selection;
+    let start = lead + offsetOfPos(editor, from, body).at;
+    let end = Math.min(lead + offsetOfPos(editor, to, body).at, start + QUOTE_MAX);
+    if (lowSurrogate(full, end)) end -= 1;
+    if (end <= start || !full.slice(start, end).trim()) return;
+    let before = Math.max(0, start - CONTEXT);
+    if (lowSurrogate(full, before)) before += 1;
+    let after = Math.min(full.length, end + CONTEXT);
+    if (lowSurrogate(full, after)) after -= 1;
+    if (lowSurrogate(full, start)) start -= 1;
+    latest.current.onComment({ exact: full.slice(start, end), prefix: full.slice(before, start), suffix: full.slice(end, after), startUtf16: start, endUtf16: end, versionHash: null, headingSlug: null });
+  };
+
   useEffect(() => () => { clearTimeout(timer.current); clearTimeout(cursorTimer.current); }, []);
 
   useImperativeHandle(ref, () => ({
@@ -326,7 +377,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       {uploading && <p role="status" className="m-0 mb-2 text-meta text-muted-foreground">Adding {uploading}…</p>}
       <EditorContent editor={editor} />
       {editor && <BlockHandle editor={editor} area={area} />}
-      {editor && <SelectionToolbar editor={editor} onMath={() => {
+      {editor && <SelectionToolbar editor={editor} onComment={props.onComment ? quoteSelection : undefined} onMath={() => {
         const { from, to } = editor.state.selection;
         openMath("inline", from, editor.state.doc.textBetween(from, to), false, { from, to });
       }} />}
