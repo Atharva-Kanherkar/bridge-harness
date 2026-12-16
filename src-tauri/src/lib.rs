@@ -4308,6 +4308,21 @@ async fn stop_shell_command(
     .await
 }
 
+/// Stop one process an agent left running, through the provider's own call.
+/// Writes to the provider's pipe, so off the async runtime.
+#[tauri::command]
+async fn stop_background_task(
+    session_id: String,
+    item_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::StopBackgroundTaskResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Stop background task", move || {
+        api::stop_background_task(&core, &wire::StopBackgroundTaskParams { session_id, item_id })
+    })
+    .await
+}
+
 /// Refresh subscription usage for every provider, independent of which session
 /// is on screen. Claude is queried out-of-band via its headless `/usage`
 /// command; Codex is asked on a live session and answers on its event stream.
@@ -5279,6 +5294,7 @@ pub fn run() -> i32 {
             arrange_chats,
             run_shell_command,
             stop_shell_command,
+            stop_background_task,
             list_archived_chats,
             unarchive_chat,
             get_worker_settings,

@@ -982,6 +982,29 @@ pub struct StopShellCommandResult {
     pub stopped: bool,
 }
 
+/// `sessions/stop_background_task` — stop one process an agent left running
+/// in the background (a test run, a dev server, a watcher) through the
+/// provider's own call.
+///
+/// The person's action: it starts no turn, sends the agent nothing and leaves
+/// the chat's runtime and other tasks running. The task's row ends when the
+/// provider reports the process ended, never on this result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StopBackgroundTaskParams {
+    pub session_id: String,
+    /// The task's own item id, as its `tool.*` or `command.*` events carry it.
+    pub item_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StopBackgroundTaskResult {
+    /// True when the provider took the request. False when the task had
+    /// already ended, so there was nothing to stop.
+    pub stopped: bool,
+}
+
 /// `sessions/retry_worker_task` — re-dispatch a finished worker's objective
 /// because the user asked for it.
 ///
@@ -1679,5 +1702,19 @@ mod tests {
             serde_json::from_value::<ListSessionsParams>(json!({"include_archived": true})).is_err()
         );
         assert!(serde_json::from_value::<ListSessionsParams>(json!({"unknown": 1})).is_err());
+    }
+
+    #[test]
+    fn stop_background_task_params_are_strict_and_camel_case() {
+        let params = serde_json::from_value::<StopBackgroundTaskParams>(json!({
+            "sessionId": "chat",
+            "itemId": "background-task:b1"
+        }))
+        .unwrap();
+        assert_eq!(params.item_id, "background-task:b1");
+        assert!(serde_json::from_value::<StopBackgroundTaskParams>(json!({"session_id": "chat", "item_id": "x"})).is_err());
+        assert!(serde_json::from_value::<StopBackgroundTaskParams>(json!({"sessionId": "chat"})).is_err());
+        assert!(serde_json::from_value::<StopBackgroundTaskParams>(json!({"sessionId": "chat", "itemId": "x", "pid": 4})).is_err());
+        assert_eq!(serde_json::to_value(StopBackgroundTaskResult { stopped: false }).unwrap(), json!({"stopped": false}));
     }
 }

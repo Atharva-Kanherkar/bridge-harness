@@ -512,10 +512,16 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// behind every widening of an artifact's access an agent asks for.
 /// Additive: a 1.106 client still pairs and never calls them; a 1.106 daemon
 /// refuses a 1.107 client.
+/// **1.108 lets the person stop a background process**:
+/// `sessions/stop_background_task`. Additive: a 1.107 client still pairs and
+/// never calls it; a 1.107 daemon refuses a 1.108 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: AGENT_SHARING_MINOR,
+    minor: BACKGROUND_STOP_MINOR,
 };
+
+/// The first minor where the person stops a background process.
+pub const BACKGROUND_STOP_MINOR: u32 = 108;
 
 /// The first minor where the person decides an agent's share in a card.
 pub const AGENT_SHARING_MINOR: u32 = 107;
@@ -1836,10 +1842,21 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: AGENT_TERMINAL_MINOR };
         let sharing = ProtocolVersion { major: 1, minor: AGENT_SHARING_MINOR };
         assert_eq!(AGENT_SHARING_MINOR, AGENT_TERMINAL_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, sharing);
+        assert!(PROTOCOL_VERSION.accepts(sharing));
         assert!(sharing.accepts(before), "a 1.106 client never calls artifacts/decide_agent_artifact_change");
         assert!(!before.accepts(sharing), "a 1.107 client decides agent changes");
         assert!(MethodName::parse("artifacts/get_agent_artifact_change").is_some());
         assert!(MethodName::parse("artifacts/decide_agent_artifact_change").is_some());
+    }
+
+    #[test]
+    fn background_stop_is_additive_over_1_107() {
+        let before = ProtocolVersion { major: 1, minor: AGENT_SHARING_MINOR };
+        let stop = ProtocolVersion { major: 1, minor: BACKGROUND_STOP_MINOR };
+        assert_eq!(BACKGROUND_STOP_MINOR, AGENT_SHARING_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, stop);
+        assert!(stop.accepts(before), "a 1.107 client never calls sessions/stop_background_task");
+        assert!(!before.accepts(stop), "a 1.108 client stops background processes");
+        assert!(MethodName::parse("sessions/stop_background_task").is_some());
     }
 }

@@ -1,7 +1,16 @@
 /** Stop only the task named by Bridge, using the existing parent query. */
 export async function stopTaskFrame(run, frame) {
-  if (typeof frame.task_id !== "string" || !frame.task_id.trim()) throw new Error("stop_task needs a task_id");
+  if (typeof frame.task_id !== "string" || !frame.task_id.trim()) throw new Error(`${frame.type ?? "stop_task"} needs a task_id`);
   await run.stopTask(frame.task_id);
+}
+
+/** A subagent Stop and a background-process Stop are the same SDK call, but a
+ * refusal belongs to different rows: the subagent's, or the process's own. */
+const STOP_FAILURE = { stop_task: "subagent_stop_failed", stop_background_task: "background_task_stop_failed" };
+
+export function stopFrame(run, frame, writeFrame) {
+  const subtype = STOP_FAILURE[frame.type];
+  return stopTaskFrame(run, frame).catch(error => writeFrame({ type: "system", subtype, task_id: frame.task_id, error: error instanceof Error ? error.message : String(error) }));
 }
 
 /** A run with its own gate (a briefing) already decides every call, a

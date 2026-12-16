@@ -4066,6 +4066,20 @@ fn handle_agent_value_timed(
                     .get(session_id)
                     .cloned()
             });
+        // A person's Stop of a background process: its exit reads `stopped`,
+        // and a refusal lands on the task's own row, in whichever chat has it.
+        let (normalized, stop_failures) = crate::background_activity::settle_stop_frames(
+            &db,
+            &state.background_stops,
+            session_id,
+            normalized,
+        );
+        if !stop_failures.is_empty() {
+            for stored in stop_failures {
+                state.events.publish(CoreEvent::Agent(stored));
+            }
+            state.events.publish(CoreEvent::StateChanged);
+        }
         // Route before any root error/turn/control handling. Child prose is
         // never interpreted as a Bridge delegation or prompt mutation.
         let mut root_events = Vec::new();
@@ -15509,6 +15523,51 @@ fn stop_harness_subagent(core: &Arc<BridgeCore>, session_id: &str) -> Result<(),
     Ok(())
 }
 
+/// Stop one process an agent left running, through the provider's own call.
+///
+/// The person's action: no turn starts, the agent is told nothing and a
+/// running turn keeps running. `Ok(false)` when the task had already ended.
+/// The row ends when the provider reports the exit, never here.
+pub fn stop_background_task(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    item_id: &str,
+) -> Result<bool, BridgeError> {
+    let Some(target) = crate::background_activity::stop_target(&core.db.lock().unwrap(), session_id, item_id)? else {
+        return Ok(false);
+    };
+    let key = (target.runtime_session.clone(), target.task.item_id.clone());
+    let request = {
+        let adapters = core.adapters.lock().unwrap();
+        let runtime = adapters.get(&target.runtime_session).ok_or_else(|| {
+            BridgeError::Invalid("This chat's agent is no longer running, so it cannot stop the process. Bridge closes the row once it notices.".into())
+        })?;
+        match runtime.stop_background_task_request(&target.task) {
+            Some(request) => request,
+            None => {
+                runtime.stop_background_task(&target.task)?;
+                Box::new(|| Ok(())) as adapters::InterruptRequest
+            }
+        }
+    };
+    // Recorded before the call: the exit can arrive before the call returns.
+    core.background_stops.lock().unwrap().insert(key.clone());
+    if let Err(error) = run_provider_request(request) {
+        core.background_stops.lock().unwrap().remove(&key);
+        return Err(error);
+    }
+    if let Err(error) = store::event(
+        &core.db.lock().unwrap(),
+        "background",
+        "background.stop.requested",
+        &target.task_session,
+        item_id,
+    ) {
+        eprintln!("[bridge] background stop for {item_id} not logged: {error}");
+    }
+    Ok(true)
+}
+
 /// Run a snapshotted provider call with no lock held. OpenCode's is blocking
 /// HTTP, kept on its own thread so its client never drops on an async runtime.
 fn run_provider_request(request: adapters::InterruptRequest) -> Result<(), BridgeError> {
@@ -21458,6 +21517,129 @@ mod permission_policy_tests {
         cancel_visible_turn(&core,&child).unwrap();
         cancel_visible_turn(&core,"chat").unwrap();
         assert_eq!(*free.lock().unwrap(),vec![true,true]);
+        core.adapters.lock().unwrap().remove("chat");
+    }
+
+    /// A runtime that records each background Stop and whether the adapter
+    /// map was free when the provider call ran.
+    struct StopSpy { core: std::sync::Weak<BridgeCore>, calls: Arc<Mutex<Vec<(adapters::BackgroundTaskTarget, bool)>>> }
+    impl adapters::AdapterRuntime for StopSpy {
+        fn process_id(&self)->u32 {0}
+        fn provider_session_id(&self)->&str {"root"}
+        fn current_turn(&self)->Arc<Mutex<Option<String>>> {Arc::new(Mutex::new(Some("root-turn".into())))}
+        fn send_turn(&self,_:&str)->Result<(),BridgeError>{Ok(())}
+        fn interrupt(&self)->Result<(),BridgeError>{panic!("a process Stop never interrupts the turn")}
+        fn stop_background_task(&self,_:&adapters::BackgroundTaskTarget)->Result<(),BridgeError>{panic!("stopped under the adapter map")}
+        fn stop_background_task_request(&self,task:&adapters::BackgroundTaskTarget)->Option<adapters::InterruptRequest>{
+            let (core, calls, task) = (self.core.clone(), self.calls.clone(), task.clone());
+            Some(Box::new(move || { let free = core.upgrade().unwrap().adapters.try_lock().is_ok(); calls.lock().unwrap().push((task, free)); Ok(()) }))
+        }
+        fn respond(&self,_:serde_json::Value,_:&str)->Result<(),BridgeError>{Ok(())}
+        fn stop(&mut self,_:adapters::ShutdownReason){panic!("a process Stop never ends the runtime");}
+    }
+
+    fn codex_command(item: &str, method: &str, status: &str) -> serde_json::Value {
+        serde_json::json!({"method":method,"params":{"item":{"id":item,"type":"commandExecution","command":"sleep 600","processId":"4242","status":status,"exitCode":if status=="inProgress" {serde_json::Value::Null} else {serde_json::json!(143)}}}})
+    }
+
+    fn latest_status(core: &Arc<BridgeCore>, item: &str) -> serde_json::Value {
+        let db = core.db.lock().unwrap();
+        store::session_entries(&db, "chat").unwrap().into_iter().rev()
+            .find(|entry| entry.payload["itemId"] == item && entry.kind.starts_with("command."))
+            .unwrap().payload
+    }
+
+    #[test]
+    fn stopping_a_background_task_runs_the_provider_call_outside_the_adapter_map() {
+        let (_fixture,core,_managed_root)=core_with_session(false);
+        core.db.lock().unwrap().execute("UPDATE sessions SET status='ready',active_turn_id=NULL WHERE id='chat'",[]).unwrap();
+        let calls=Arc::new(Mutex::new(Vec::new()));
+        core.adapters.lock().unwrap().insert("chat".into(),Box::new(StopSpy{core:Arc::downgrade(&core),calls:calls.clone()}));
+        deliver(&core,&codex_command("exec","item/started","inProgress"));
+        deliver(&core,&codex_command("other","item/started","inProgress"));
+        assert_eq!(crate::background_activity::open_count(&core.db.lock().unwrap(),"chat").unwrap(),2);
+
+        assert!(stop_background_task(&core,"chat","exec").unwrap());
+        {
+            let calls=calls.lock().unwrap();
+            assert_eq!(calls.len(),1);
+            assert!(calls[0].1,"the provider call runs with the adapter map free");
+            assert_eq!(calls[0].0,adapters::BackgroundTaskTarget{item_id:"exec".into(),provider_id:"4242".into(),thread_id:None});
+        }
+        // The request is not the exit: the row stays until the provider says so.
+        assert_eq!(crate::background_activity::open_count(&core.db.lock().unwrap(),"chat").unwrap(),2);
+        // Codex reports a killed command as failed; the person asked for it.
+        deliver(&core,&codex_command("exec","item/completed","failed"));
+        let done=latest_status(&core,"exec");
+        assert_eq!(done["status"],"stopped");
+        assert_eq!(done["data"]["stopped"],true);
+        let db=core.db.lock().unwrap();
+        assert_eq!(crate::background_activity::open_count(&db,"chat").unwrap(),1,"the other task keeps running");
+        let status:String=db.query_row("SELECT status FROM sessions WHERE id='chat'",[],|r|r.get(0)).unwrap();
+        assert_eq!(status,"ready","a process Stop starts no turn");
+        drop(db);
+        // A second Stop (a double click, another window) finds nothing to stop.
+        assert!(!stop_background_task(&core,"chat","exec").unwrap());
+        assert!(!stop_background_task(&core,"chat","never").unwrap());
+        assert_eq!(calls.lock().unwrap().len(),1,"an ended task makes no provider call");
+        assert!(core.adapters.lock().unwrap().contains_key("chat"));
+        core.adapters.lock().unwrap().remove("chat");
+    }
+
+    #[test]
+    fn a_background_task_that_exits_first_keeps_its_real_outcome() {
+        let (_fixture,core,_managed_root)=core_with_session(false);
+        let calls=Arc::new(Mutex::new(Vec::new()));
+        core.adapters.lock().unwrap().insert("chat".into(),Box::new(StopSpy{core:Arc::downgrade(&core),calls}));
+        deliver(&core,&codex_command("exec","item/started","inProgress"));
+        assert!(stop_background_task(&core,"chat","exec").unwrap());
+        let mut done=codex_command("exec","item/completed","completed");
+        done["params"]["item"]["exitCode"]=serde_json::json!(0);
+        deliver(&core,&done);
+        assert_eq!(latest_status(&core,"exec")["status"],"completed");
+        // The stop request is settled: a later failure of a new run is not "stopped".
+        assert!(core.background_stops.lock().unwrap().is_empty());
+        core.adapters.lock().unwrap().remove("chat");
+    }
+
+    #[test]
+    fn a_refused_background_stop_stays_on_the_row_with_the_reason() {
+        let (_fixture,core,_managed_root)=core_with_session(false);
+        let calls=Arc::new(Mutex::new(Vec::new()));
+        core.adapters.lock().unwrap().insert("chat".into(),Box::new(StopSpy{core:Arc::downgrade(&core),calls}));
+        deliver(&core,&codex_command("exec","item/started","inProgress"));
+        assert!(stop_background_task(&core,"chat","exec").unwrap());
+        deliver(&core,&serde_json::json!({"id":"bridge-stop-background:exec","error":{"code":-32000,"message":"process is not stoppable"}}));
+        let row=latest_status(&core,"exec");
+        assert_eq!(row["status"],"inProgress");
+        assert_eq!(row["data"]["stopError"],"process is not stoppable");
+        let db=core.db.lock().unwrap();
+        assert_eq!(crate::background_activity::open_count(&db,"chat").unwrap(),1);
+        assert!(!store::session_entries(&db,"chat").unwrap().iter().any(|entry| entry.kind=="error" || entry.kind==crate::background_activity::STOP_FAILED_KIND));
+        drop(db);
+        core.adapters.lock().unwrap().remove("chat");
+    }
+
+    #[test]
+    fn a_background_stop_without_a_way_to_stop_says_why() {
+        struct Plain;
+        impl adapters::AdapterRuntime for Plain {
+            fn process_id(&self)->u32 {0}
+            fn provider_session_id(&self)->&str {"root"}
+            fn current_turn(&self)->Arc<Mutex<Option<String>>> {Arc::new(Mutex::new(None))}
+            fn send_turn(&self,_:&str)->Result<(),BridgeError>{Ok(())}
+            fn interrupt(&self)->Result<(),BridgeError>{Ok(())}
+            fn respond(&self,_:serde_json::Value,_:&str)->Result<(),BridgeError>{Ok(())}
+            fn stop(&mut self,_:adapters::ShutdownReason){}
+        }
+        let (_fixture,core,_managed_root)=core_with_session(false);
+        deliver(&core,&codex_command("exec","item/started","inProgress"));
+        let gone=stop_background_task(&core,"chat","exec").unwrap_err().to_string();
+        assert!(gone.contains("no longer running"),"{gone}");
+        core.adapters.lock().unwrap().insert("chat".into(),Box::new(Plain));
+        let unsupported=stop_background_task(&core,"chat","exec").unwrap_err().to_string();
+        assert!(unsupported.contains("cannot stop"),"{unsupported}");
+        assert!(core.background_stops.lock().unwrap().is_empty(),"a refused request records no stop");
         core.adapters.lock().unwrap().remove("chat");
     }
 
