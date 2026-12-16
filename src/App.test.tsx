@@ -1120,9 +1120,9 @@ describe("the dock in the session view", () => {
   });
 
   // Contract: selection opens a side chat. Selecting prose in the transcript
-  // raises an "Ask aside" chip; clicking it opens the side chat with the
+  // raises "Ask in side chat"; clicking it opens the side chat with the
   // excerpt quoted as its first message — the parent conversation untouched.
-  it("offers Ask aside on a transcript selection and quotes the excerpt", async () => {
+  it("offers Ask in side chat on a transcript selection and quotes the excerpt", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
     // Earlier cases leave this a new chat, whose transcript is only its
@@ -1147,23 +1147,23 @@ describe("the dock in the session view", () => {
     selection.addRange(range);
     await act(async () => { document.dispatchEvent(new Event("selectionchange")); });
     await settle(2);
-    const chip = container.querySelector<HTMLButtonElement>("[data-ask-aside-chip]");
-    expect(chip).not.toBeNull();
-    await click(chip!);
+    const ask = [...document.body.querySelectorAll<HTMLButtonElement>("[data-selection-actions] button")].find(button => button.textContent === "Ask in side chat");
+    expect(ask).toBeTruthy();
+    await click(ask!);
     await settle(4);
     const aside = document.body.querySelector<HTMLElement>('div[role="dialog"][aria-label^="Aside with"]')!;
     expect(aside).not.toBeNull();
     const expectedQuote = (selectable!.textContent ?? "").trim();
     expect(aside.textContent).toContain(expectedQuote);
-    // The selection is spent and the chip gone.
+    // The selection is spent and the bar gone.
     expect(window.getSelection()!.isCollapsed).toBe(true);
-    expect(container.querySelector("[data-ask-aside-chip]")).toBeNull();
+    expect(document.body.querySelector("[data-selection-actions]")).toBeNull();
   });
 
-  // The chip speaks only for its own transcript: the parent conversation stays
+  // The bar speaks only for its own transcript: the parent conversation stays
   // mounted under an aside panel, and the chrome carries selectable text of
   // its own, so a selection anchored outside the transcript must not raise it.
-  it("does not offer Ask aside for selections outside the transcript", async () => {
+  it("offers nothing for selections outside the transcript", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
     const title = [...container.querySelectorAll("h1, h2")].find(node => (node.textContent ?? "").trim().length > 3);
@@ -1175,7 +1175,7 @@ describe("the dock in the session view", () => {
     selection.addRange(range);
     await act(async () => { document.dispatchEvent(new Event("selectionchange")); });
     await settle(2);
-    expect(container.querySelector("[data-ask-aside-chip]")).toBeNull();
+    expect(document.body.querySelector("[data-selection-actions]")).toBeNull();
   });
 
   // An image on the composer is not stranded by the side-chat command: the

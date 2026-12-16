@@ -256,12 +256,12 @@ describe("AgentConversation scroll placement", () => {
     expect(el.scrollTop).toBe(bottom());
   });
 
-  // The Ask-aside chip's always-mounted wrapper is a child of this container.
+  // The selection bar's always-mounted anchor is a child of this container.
   // ScrollFollow's growth observer watches `firstElementChild`, and an empty
-  // chip wrapper in that slot would never resize — late-growing rows (an image
+  // anchor in that slot would never resize — late-growing rows (an image
   // decoding, a code block highlighting) would stop re-pinning the reader at
   // the bottom. The transcript content must stay the observed child.
-  it("keeps observing the transcript content, not the Ask-aside chip wrapper", async () => {
+  it("keeps observing the transcript content, not the selection bar's anchor", async () => {
     const observed: Element[] = [];
     let lastCallback: ResizeObserverCallback | undefined;
     class RecordingResizeObserver {
@@ -280,14 +280,14 @@ describe("AgentConversation scroll placement", () => {
         activeLeafId: entries[entries.length - 1].id,
         onAskAside: () => {},
       }, 20);
-      expect(el.querySelector("[data-ask-aside-chip], .contents")).not.toBeNull();
+      expect(el.querySelector(".contents")).not.toBeNull();
       const content = el.querySelector("[data-conversation-content]")!;
       expect(content).not.toBeNull();
       expect(observed).toContain(content);
       expect(observed).not.toContain(el.querySelector("span.contents"));
 
       // Late growth inside the settle window re-pins at the new bottom, so
-      // the landing holds exactly as it does without the chip.
+      // the landing holds exactly as it does without the bar.
       contentHeight = VIEWPORT + 40 * 120;
       await act(async () => {
         lastCallback?.([], undefined as unknown as ResizeObserver);
