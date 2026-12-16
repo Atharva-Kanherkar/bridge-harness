@@ -982,7 +982,7 @@ pub struct StopShellCommandResult {
     pub stopped: bool,
 }
 
-/// `sessions/stop_background_task` — stop one process an agent left running
+/// `sessions/stop_background_task`: stop one process an agent left running
 /// in the background (a test run, a dev server, a watcher) through the
 /// provider's own call.
 ///

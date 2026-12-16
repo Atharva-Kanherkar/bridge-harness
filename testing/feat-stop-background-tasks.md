@@ -71,16 +71,16 @@ asking the agent, ending the chat or hunting for the pid.
 ## Unit Tests
 
 bridge-core (`background_activity`, `live_turn`, `agent`, adapters):
-- `stop_target_resolves_a_claude_task_and_a_codex_process` — returns owner,
+- `stop_target_resolves_a_claude_task_and_a_codex_process`: returns owner,
   provider id, harness for each.
 - `stop_target_finds_a_childs_task_and_routes_to_the_parent_runtime`.
 - `stop_target_is_none_for_an_ended_or_unknown_task`.
-- `a_stop_failure_reopens_the_snapshot_with_the_reason` — stored entry keeps
+- `a_stop_failure_reopens_the_snapshot_with_the_reason`: stored entry keeps
   `inProgress`, carries `stopError`, row still counted open.
 - `a_stopped_tasks_failed_exit_is_recorded_as_stopped` and
   `a_task_that_finished_first_keeps_its_outcome`.
 - `stopping_a_background_task_runs_the_provider_call_outside_the_adapter_map`
-  — probe adapter panics if called under the map.
+  (the probe adapter panics if called under the map).
 - `stopping_an_ended_task_makes_no_provider_call` → `stopped: false`.
 - `stopping_without_a_runtime_explains_why` and
   `a_provider_without_process_stop_says_so`.
