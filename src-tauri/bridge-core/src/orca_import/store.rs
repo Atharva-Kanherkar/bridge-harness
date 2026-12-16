@@ -23,6 +23,9 @@ pub const ORCHESTRATION_DB: &str = "orchestration.db";
 pub const PROFILE_INDEX: &str = "orca-profile-index.json";
 /// `profiles/<id>/profile-state.db`.
 pub const PROFILE_DB: &str = "profile-state.db";
+/// `profiles/<id>/orca-data.json`, where Orca kept a profile before 1.4.214.
+/// It also holds keys: whether it is there is all Bridge asks.
+pub const OLD_PROFILE_FILE: &str = "orca-data.json";
 
 /// `user_version`s Bridge reads. The newest checked are Orca 1.4.271's
 /// (`stablyai/orca@1f4e0b30`). A newer database is read while it has all of
@@ -53,7 +56,7 @@ pub const PROFILE_TABLES: &[&str] = &["profile_state_documents", "profile_state_
 pub const ORCHESTRATION_TABLES: &[&str] = &["runs", "dispatch_contexts", "worker_terminal_resources"];
 
 /// The only profile documents Bridge reads.
-pub const PROFILE_DOCUMENTS: &[&str] = &["schemaVersion", "repos", "folderWorkspaces", "worktreeMeta"];
+pub const PROFILE_DOCUMENTS: &[&str] = &["schemaVersion", "repos", "projectGroups", "folderWorkspaces", "worktreeMeta"];
 
 /// Files and folders under Orca's data folder (or a profile's) that hold
 /// keys, tokens, sign-ins or browser data. Never opened.
@@ -147,16 +150,22 @@ pub fn place_of(id: &str) -> Place {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Repo {
     pub id: String,
     pub path: PathBuf,
     pub name: Option<String>,
     /// On another machine over SSH: its paths are not this Mac's.
     pub remote: bool,
+    /// The group it sits in (`projectGroupId`).
+    pub group: Option<String>,
+    /// Its place among its group's repositories, or the top level's
+    /// (`projectGroupOrder`). Without one Orca orders it by its index in
+    /// `repos`.
+    pub order: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Worktree {
     /// Orca's id for it, `<repo id>::<path>`.
     pub id: String,
@@ -164,15 +173,50 @@ pub struct Worktree {
     pub path: PathBuf,
     pub name: Option<String>,
     pub archived: bool,
+    /// `manualOrder`, else `sortOrder`: newer first.
+    pub sort: Option<f64>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// A folder workspace: a folder Orca made a workspace of.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Folder {
+    pub id: String,
+    pub path: PathBuf,
+    pub name: Option<String>,
+    pub group: Option<String>,
+    /// `manualOrder`, else `sortOrder`: newer first.
+    pub sort: Option<f64>,
+    pub archived: bool,
+    /// On another machine.
+    pub remote: bool,
+}
+
+/// One of Orca's project groups. Its parent is known and never itself or
+/// a cycle: [`read_profile`] moves such a group to the top level.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    pub parent: Option<String>,
+    pub tab_order: f64,
+    /// Its place among the top level's groups and repositories.
+    pub root_order: Option<f64>,
+    pub collapsed: bool,
+    pub color: Option<String>,
+    /// For another machine's repositories.
+    pub remote: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Profile {
     pub id: String,
+    /// The name the profile index gives it.
+    pub name: Option<String>,
     pub repos: Vec<Repo>,
     pub worktrees: Vec<Worktree>,
-    /// Folder workspaces: id to folder.
-    pub folders: BTreeMap<String, PathBuf>,
+    /// Folder workspaces, by id.
+    pub folders: BTreeMap<String, Folder>,
+    pub groups: Vec<Group>,
 }
 
 /// Where Orca launched an agent's account: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`
@@ -223,7 +267,7 @@ pub struct Run {
     pub workers: Vec<Worker>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Store {
     pub chat_version: i64,
     pub chats: Vec<Chat>,
@@ -232,6 +276,10 @@ pub struct Store {
     pub runs: Option<Vec<Run>>,
     /// What was not read, and why: one line each.
     pub notes: Vec<String>,
+    /// Whether every profile there is was read. When one was not, a
+    /// repository or folder no profile lists may be that profile's, so it is
+    /// unknown, not removed.
+    pub every_profile_read: bool,
 }
 
 fn fail(what: &str) -> impl Fn(rusqlite::Error) -> String + '_ {
@@ -394,15 +442,34 @@ pub fn read_profile(conn: &Connection, id: &str) -> Result<Profile, String> {
         if !path.is_absolute() {
             continue;
         }
-        profile.repos.push(Repo { id, path, name: field(repo, "displayName"), remote: field(repo, "connectionId").is_some() });
+        profile.repos.push(Repo {
+            id,
+            path,
+            name: field(repo, "displayName"),
+            remote: is_remote(repo),
+            group: field(repo, "projectGroupId").and_then(|group| plain_id(&group)),
+            order: number(repo, "projectGroupOrder"),
+        });
     }
     for folder in documents.get("folderWorkspaces").and_then(|(value, _)| value.as_array()).into_iter().flatten() {
         if let (Some(id), Some(path)) = (field(folder, "id").and_then(|id| plain_id(&id)), field(folder, "folderPath")) {
-            if Path::new(&path).is_absolute() {
-                profile.folders.insert(id, PathBuf::from(path));
+            if Path::new(&path).is_absolute() && !profile.folders.contains_key(&id) {
+                profile.folders.insert(
+                    id.clone(),
+                    Folder {
+                        id,
+                        path: PathBuf::from(path),
+                        name: field(folder, "name"),
+                        group: field(folder, "projectGroupId").and_then(|group| plain_id(&group)),
+                        sort: sort_of(folder),
+                        archived: flag(folder, "isArchived"),
+                        remote: is_remote(folder),
+                    },
+                );
             }
         }
     }
+    profile.groups = groups_of(documents.get("projectGroups").map_or(&Value::Null, |(value, _)| value));
     let mut meta: BTreeMap<String, Value> = documents
         .get("worktreeMeta")
         .and_then(|(value, _)| value.as_object())
@@ -416,12 +483,88 @@ pub fn read_profile(conn: &Connection, id: &str) -> Result<Profile, String> {
         profile.worktrees.push(Worktree {
             name: field(&value, "displayName"),
             archived: flag(&value, "isArchived") || value.get("archivedCheckout").is_some_and(Value::is_object),
+            sort: sort_of(&value),
             id,
             repo,
             path,
         });
     }
     Ok(profile)
+}
+
+/// A finite number field.
+fn number(value: &Value, key: &str) -> Option<f64> {
+    value.get(key).and_then(Value::as_f64).filter(|number| number.is_finite())
+}
+
+/// `manualOrder`, else `sortOrder`, as Orca sorts worktrees and folders.
+fn sort_of(value: &Value) -> Option<f64> {
+    number(value, "manualOrder").or_else(|| number(value, "sortOrder"))
+}
+
+/// On another machine: an SSH connection, or an execution host that is not
+/// this Mac.
+fn is_remote(value: &Value) -> bool {
+    let named = |key: &str| value.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty());
+    named("connectionId").is_some() || named("executionHostId").is_some_and(|host| host != "local")
+}
+
+/// The name Orca gives a group with none.
+pub const UNTITLED_GROUP: &str = "Untitled group";
+
+/// `projectGroups`, as Orca reads it: entries without a plain id or with a
+/// repeated one dropped, an empty name made "Untitled group", and a group
+/// whose parent is unknown or itself moved to the top level. A cycle is
+/// broken at its first group, which moves to the top level.
+pub fn groups_of(document: &Value) -> Vec<Group> {
+    let mut groups: Vec<Group> = Vec::new();
+    let mut seen = HashSet::new();
+    for group in document.as_array().into_iter().flatten() {
+        let Some(id) = group.get("id").and_then(Value::as_str).and_then(plain_id) else { continue };
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        groups.push(Group {
+            name: json_text(group, "/name").unwrap_or_else(|| UNTITLED_GROUP.to_owned()),
+            parent: group.get("parentGroupId").and_then(Value::as_str).and_then(plain_id),
+            tab_order: number(group, "tabOrder").unwrap_or(0.0),
+            root_order: number(group, "rootProjectOrder"),
+            collapsed: group.get("isCollapsed").and_then(Value::as_bool) == Some(true),
+            color: json_text(group, "/color"),
+            remote: is_remote(group),
+            id,
+        });
+    }
+    let known: HashSet<String> = groups.iter().map(|group| group.id.clone()).collect();
+    for group in &mut groups {
+        if group.parent.as_ref().is_some_and(|parent| parent == &group.id || !known.contains(parent)) {
+            group.parent = None;
+        }
+    }
+    // A cycle is broken at its first group in the document.
+    for index in 0..groups.len() {
+        let parents: HashMap<&str, Option<&str>> = groups.iter().map(|group| (group.id.as_str(), group.parent.as_deref())).collect();
+        if loops_back(&parents, &groups[index].id) {
+            groups[index].parent = None;
+        }
+    }
+    groups
+}
+
+/// Whether following parents from `id` comes back to `id`.
+fn loops_back(parents: &HashMap<&str, Option<&str>>, id: &str) -> bool {
+    let mut seen = HashSet::new();
+    let mut at = parents.get(id).copied().flatten();
+    while let Some(next) = at {
+        if next == id {
+            return true;
+        }
+        if !seen.insert(next) {
+            return false;
+        }
+        at = parents.get(next).copied().flatten();
+    }
+    false
 }
 
 /// `worktreeMeta` from its split parts, when they are current: written at

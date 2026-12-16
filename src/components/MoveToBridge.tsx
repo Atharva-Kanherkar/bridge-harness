@@ -219,7 +219,7 @@ function ImportSummary({ job }: { job: ImportJob }) {
       : job.tool === "t3code"
         ? "The chats are in the sidebar under their workspace or project. T3 Code's worktrees are Bridge workspaces now, in the same folders, so T3 Code keeps working with them."
         : job.tool === "orca"
-          ? "The chats are in the sidebar under their workspace or project, with each multi-agent run's workers under the chat that led it. Orca's worktrees are Bridge workspaces now, in the same folders, so Orca keeps working with them."
+          ? "Your projects are arranged as Orca's sidebar was, in its groups and order. The chats are under their workspace or project, with each multi-agent run's workers under the chat that led it. Orca's worktrees and folders are Bridge workspaces now, in the same folders, so Orca keeps working with them."
           : job.tool === "superset"
             ? "The chats are in the sidebar under their workspace or project. Superset's workspaces are Bridge workspaces now, in the same folders, so Superset keeps working with them. Your agent configurations came over switched off, without their secret values."
             : "Imported chats are in the sidebar, under their project when Bridge knows the folder."}</p>}
