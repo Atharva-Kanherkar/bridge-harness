@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppWindow, ChevronDown, CircleAlert, PowerOff, RotateCcw, Settings, ShieldCheck, Trash2, type LucideIcon } from "lucide-react";
 import { bridgeApi } from "../api";
-import { applyAnswer, retryApps, useApps, useAppsStatus, usePersonalApps, useUnreadablePersonalApps } from "../apps/store";
+import { retryApps, scheduleLoad, sendSetter, useApps, useAppsStatus, usePersonalApps, useUnreadablePersonalApps } from "../apps/store";
 import { friendlyError } from "../errors";
 import type { PersonalAppSummary, PersonalAppSurfaceOpen } from "../protocol/generated/protocol";
 import { PersonalAppOpenCard } from "./PersonalAppOpenCall";
@@ -58,14 +58,26 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
   const entry = apps.find(item => item.app.id === appId);
   const enabled = entry?.enabled ?? false;
   const version = entry?.app.version;
+  // The hash and the lock time are the app's identity as much as its version:
+  // an app deleted and made again under the same id is version 1 once more,
+  // and can even have the same content.
+  const contentHash = entry?.app.contentHash;
+  const lockedAt = entry?.app.lockedAt;
   const harness = entry?.app.harness;
   const [open, setOpen] = useState<PersonalAppSurfaceOpen>();
   const [failure, setFailure] = useState<OpenFailure>();
   // Each Try again opens afresh.
   const [attempt, setAttempt] = useState(0);
+  const [turningOn, setTurningOn] = useState(false);
+  const [turnOnError, setTurnOnError] = useState("");
+  // An open that could not be read is made again once without asking.
+  const reopened = useRef(false);
 
-  // A newer locked version opens afresh, from a clean pane.
-  useResetOnChange([appId, enabled, version], () => {
+  // A newer locked version, or the same id made again, opens afresh from a
+  // clean pane: the old surface and anything waiting in it go.
+  useResetOnChange([appId, enabled, version, contentHash, lockedAt], () => {
+    reopened.current = false;
+    setTurnOnError("");
     if (!enabled) return;
     setOpen(undefined);
     setFailure(undefined);
@@ -84,6 +96,9 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
           return;
         }
         made = value.openId;
+        // Core opened a version the list has not shown yet: read the list,
+        // so the toolbar and the frame come to name the same app.
+        if (value.contentHash !== contentHash) scheduleLoad();
         setOpen(value);
       } catch (reason) {
         const why = await openFailure(reason, harness);
@@ -96,19 +111,32 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
       if (openId) void serialized(appId, () => bridgeApi.closePersonalAppSurface(openId).catch(() => undefined));
     };
     // A newer locked version opens afresh, and so does each Try again.
-  }, [appId, enabled, version, harness, attempt]);
+  }, [appId, enabled, version, contentHash, lockedAt, harness, attempt]);
 
   const turnOn = async () => {
+    if (turningOn) return;
+    setTurningOn(true);
+    setTurnOnError("");
     try {
-      applyAnswer(await bridgeApi.setAppEnabled(appId, true));
+      await sendSetter(() => bridgeApi.setAppEnabled(appId, true));
     } catch (reason) {
-      setFailure({ kind: "error", text: friendlyError(reason, "Couldn't turn this app on.") });
+      // Shown beside the button: the app is still off, so the pane is too.
+      setTurnOnError(friendlyError(reason, "Couldn't turn this app on."));
+    } finally {
+      setTurningOn(false);
     }
   };
   const tryAgain = () => {
     setFailure(undefined);
     setOpen(undefined);
     setAttempt(count => count + 1);
+  };
+  /** The card could not read its open. The first time, open again unasked. */
+  const expired = (manual: boolean) => {
+    if (!manual && reopened.current) return false;
+    reopened.current = true;
+    tryAgain();
+    return true;
   };
   const again = <Button variant="outline" onClick={tryAgain}><RotateCcw aria-hidden="true" />Try again</Button>;
 
@@ -121,14 +149,17 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
     else if (unreadable.some(app => app.id === appId)) body = <Notice alert title="This app can't open" text="Bridge can't read this app's stored version, so it can't open. You can delete it in the Store." />;
     else body = <Notice icon={Trash2} title="This app was deleted." text="Build it again from a chat whenever you need it." />;
   }
-  else if (!enabled) body = <Notice icon={PowerOff} title={`${entry.app.name} is turned off.`} text="Turn it on to open it here and in your chats." action={<Button variant="outline" onClick={() => void turnOn()}>Turn on</Button>} />;
+  else if (!enabled) body = <Notice icon={PowerOff} title={`${entry.app.name} is turned off.`} text="Turn it on to open it here and in your chats." action={<>
+    <Button variant="outline" loading={turningOn} onClick={() => void turnOn()}>Turn on</Button>
+    {turnOnError && <p role="alert" className="basis-full text-ui text-destructive">{turnOnError}</p>}
+  </>} />;
   else if (failure?.kind === "opencode-off") body = <Notice alert title={`${entry.app.name} can't open`} text={OPENCODE_APPS_OFF} action={<>
     {onOpenSettings && <Button variant="outline" onClick={onOpenSettings}><Settings aria-hidden="true" />Open Settings</Button>}
     <Button variant="ghost" onClick={tryAgain}><RotateCcw aria-hidden="true" />Try again</Button>
   </>} />;
   else if (failure) body = <Notice alert title={`${entry.app.name} couldn't open`} text={failure.text} action={again} />;
   else if (!open) body = <AppLoading label={`Opening ${entry.app.name}`}>Opening {entry.app.name}…</AppLoading>;
-  else body = <PersonalAppOpenCard key={open.openId} openId={open.openId} contentHash={open.contentHash} readOnly={false} />;
+  else body = <PersonalAppOpenCard key={open.openId} openId={open.openId} contentHash={open.contentHash} readOnly={false} onExpired={expired} />;
 
   return <div className="h-full min-h-0" data-personal-app-surface={appId}>
     <AppPage lead="card" toolbar={<AppToolbar icon={AppWindow} name={entry?.app.name ?? "App"}>{entry && <AppAccess app={entry.app} />}</AppToolbar>}>
