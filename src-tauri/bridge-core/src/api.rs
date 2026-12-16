@@ -12089,8 +12089,9 @@ pub fn cancel_account_sign_in(core: &Arc<BridgeCore>) -> Result<wire::AccountSta
 pub fn sign_out_account(core: &Arc<BridgeCore>) -> Result<wire::AccountStatus, BridgeError> {
     // A warm process belongs to the person who is signing out.
     core.chat_prewarm.stop_all(core);
-    // So are the live sockets on shared pages.
+    // So are the live sockets on shared pages and what the comment worker knows.
     core.realtime.stop_all();
+    core.comment_runs.clear();
     crate::bridge_account::sign_out(core)
 }
 /// Bridge Cloud sync. See `cloud_sync`; each answers from local state at once

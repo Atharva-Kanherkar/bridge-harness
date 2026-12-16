@@ -466,10 +466,16 @@ export async function listDispatchesHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const scope = await agentScope(ctx);
   const outcome = settled<{ dispatches: DispatchView[] }>(await scope.room.openDispatches(scope.page.owner_id));
-  const found = await names(scope.db, outcome.dispatches.map((dispatch) => dispatch.requested_by));
+  const requesters = [...new Set(outcome.dispatches.map((dispatch) => dispatch.requested_by))];
+  const found = await names(scope.db, requesters);
+  // The agent's turn tells the model who asked and at what role.
+  const roles = new Map(await Promise.all(requesters.map(async (person) => [person, await readerRole(scope.db, person, scope.page, scope.artifactId)] as const)));
   return json(200, {
     agent_comments: scope.facts.agentComments,
-    dispatches: outcome.dispatches.map((dispatch) => dispatchOut(dispatch, scope, (person) => found.get(person) ?? "Someone")),
+    dispatches: outcome.dispatches.map((dispatch) => ({
+      ...dispatchOut(dispatch, scope, (person) => found.get(person) ?? "Someone"),
+      requested_by_role: roles.get(dispatch.requested_by) ?? null,
+    })),
   });
 }
 

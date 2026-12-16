@@ -446,7 +446,10 @@ pub(crate) fn notes_pass(core: &BridgeCore, config: Option<&Config>, auth: &dyn 
     for target in targets {
         pass.same_person()?;
         match super::notes::sync_space(&notes, &mut pass, &target) {
-            Ok(report) => moved |= report.moved(),
+            Ok(report) => {
+                moved |= report.moved();
+                core.comment_runs.note_pending(report.pending_dispatches);
+            }
             Err(CallError::NotFound | CallError::Rejected(_)) => {}
             Err(error) => return Err(error.into()),
         }

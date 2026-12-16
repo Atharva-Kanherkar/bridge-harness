@@ -179,6 +179,8 @@ pub(crate) struct SpaceReport {
     /// push: this person can no longer edit them. A shared page's copy
     /// (A5b) is wiped or locked on this.
     pub ended: Vec<String>,
+    /// Pages the feed says have requests for the agent open (A8).
+    pub pending_dispatches: Vec<String>,
 }
 
 impl SpaceReport {
@@ -298,6 +300,9 @@ fn pull_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTar
             continue;
         }
         for head in &answer.changes {
+            if head.pending_dispatches > 0 {
+                report.pending_dispatches.push(head.page_id.clone());
+            }
             if !release_mirror(notes, cloud, target, &head.page_id, report)? {
                 continue;
             }

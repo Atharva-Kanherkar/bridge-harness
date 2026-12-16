@@ -35,6 +35,8 @@ struct FakeCloud {
     pending: BTreeMap<String, (String, String, String)>,
     images_off: bool,
     calls: BTreeMap<&'static str, usize>,
+    /// page -> requests for the agent open on it (A8)
+    open_requests: BTreeMap<String, u64>,
 }
 
 impl FakeCloud {
@@ -135,7 +137,7 @@ impl PageCloud for FakeCloud {
             .into_iter()
             .flatten()
             .filter(|(_, (feed, _))| *feed > after)
-            .map(|(page, (feed, head))| (*feed, PageHead { page_id: page.clone(), head_seq: *head }))
+            .map(|(page, (feed, head))| (*feed, PageHead { page_id: page.clone(), head_seq: *head, pending_dispatches: self.open_requests.get(page).copied().unwrap_or_default() }))
             .collect();
         changes.sort_by_key(|(feed, _)| *feed);
         let feed_seq = changes.last().map_or(after.min(latest), |(feed, _)| *feed);
@@ -273,6 +275,23 @@ fn an_idle_space_costs_one_feed_read_and_own_pushes_are_not_pulled_back() {
     assert!(!report.moved());
     assert_eq!(cloud.calls("changes"), before["changes"] + 1);
     assert_eq!((cloud.calls("pull"), cloud.calls("push")), (before.get("pull").copied().unwrap_or_default(), before["push"]));
+}
+
+#[test]
+fn a_feed_row_with_open_requests_names_its_page_without_a_pull() {
+    let (_dir, a) = service();
+    let mut cloud = FakeCloud::default();
+    let page = create(&a, "Plan", "alpha");
+    sync(&a, &mut cloud);
+    // A request moves the feed and not the head.
+    cloud.open_requests.insert(page.clone(), 1);
+    let head = cloud.rooms[&page].head;
+    cloud.bump(OWNER, &page, head);
+    let pulls = cloud.calls("pull");
+    let report = sync(&a, &mut cloud);
+    assert_eq!(report.pending_dispatches, vec![page.clone()]);
+    assert_eq!(cloud.calls("pull"), pulls, "nothing to pull");
+    assert!(sync(&a, &mut cloud).pending_dispatches.is_empty(), "read once per move of the feed");
 }
 
 #[test]

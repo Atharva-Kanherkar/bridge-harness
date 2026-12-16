@@ -485,6 +485,8 @@ describe("agent requests", () => {
     expect((await send(w.editor, `/v1/pages/${w.pageId}/dispatches`)).status).toBe(403);
     const open = await send<{ dispatches: DispatchOut[]; agent_comments: string }>(w.owner, `/v1/pages/${w.pageId}/dispatches`);
     expect(open.body.dispatches.map((dispatch) => dispatch.id)).toEqual([asked.body.dispatch?.id]);
+    // The agent's turn is told who asked, at what role, and that it waits.
+    expect(open.body.dispatches[0]).toMatchObject({ requested_by: w.editor.sub, requested_by_role: "editor", waiting_for_owner: true, waiting_for_you: true });
     expect(open.body.agent_comments).toBe("owner_approve");
 
     const id = asked.body.dispatch?.id ?? "";

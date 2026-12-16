@@ -571,6 +571,8 @@ pub struct BridgeCore {
     pub notes: Arc<crate::notes::service::NotesService>,
     /// Live sockets to the page rooms of open pages (A7).
     pub realtime: Arc<crate::notes::realtime::Realtime>,
+    /// Requests for the agent on synced pages (A8), between notes passes.
+    pub comment_runs: Arc<crate::cloud_sync::comments::CommentRuns>,
     /// Trail GitHub reads that failed, and when each is due again.
     pub trail_reads: crate::trails::issues::ReadBackoff,
     /// Wakes the Factory outbox worker when a change queues a side effect.
@@ -942,6 +944,7 @@ impl BridgeCore {
             events: EventBus::new(),
             notes: Arc::new(crate::notes::service::NotesService::open(scratch, Arc::new(|_: &str| false)).unwrap()),
             realtime: Default::default(),
+            comment_runs: Default::default(),
             trail_reads: Default::default(),
             factory_outbox: Default::default(),
             factory_sandboxes: Default::default(),
@@ -1176,6 +1179,7 @@ impl BridgeCore {
             events,
             notes,
             realtime,
+            comment_runs: Default::default(),
             trail_reads: Default::default(),
             factory_outbox: Default::default(),
             factory_sandboxes: Default::default(),
