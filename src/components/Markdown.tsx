@@ -9,6 +9,7 @@ import { COLORIZE_DEBOUNCE_MS, colorizeCode, escapeHtml, normalizeLang } from ".
 import { isExternalUrl } from "../externalLinks";
 import { parseNoteLink } from "../noteLinks";
 import { isAppArtifactLink } from "../artifactLinks";
+import { ClampedText } from "./ClampedText";
 import { DiagramFigure, isValidDiagramSpec, type DiagramSpec } from "./DiagramFigure";
 import { ExpandButton, VisualFullscreen } from "./VisualFullscreen";
 import { StoragePlanCard } from "./StoragePlanCard";
@@ -296,16 +297,19 @@ function InlineCode({ text }: { text: string }) {
 const MENTION = /(@[\w~@./-]+)/g;
 
 /** Plain text with live @mentions — the user-bubble renderer, where full
- *  markdown would be wrong but a file name should still be a link. */
-export function MentionText({ text }: { text: string }) {
+ *  markdown would be wrong but a file name should still be a link. `clamp`
+ *  folds the person's own words when they are long; a page folded onto the end
+ *  is already one chip, so it stays outside. */
+export function MentionText({ text, clamp = false }: { text: string; clamp?: boolean }) {
+  const words = (own: string) => clamp ? <ClampedText><TextRun text={own} /></ClampedText> : <TextRun text={own} />;
   // A Storage chat folds what the page measured onto the end of a message.
   // The person wrote the question, not the numbers, so the numbers fold away.
   // The Notes chat does the same with the open page.
   const { text: prose, snapshot } = splitSnapshot(text);
-  if (snapshot !== null) return <><TextRun text={prose} /><FoldedContext label="Storage page snapshot" fence={SNAPSHOT_FENCE} series="bg-ctx-1" body={snapshot} /></>;
+  if (snapshot !== null) return <>{words(prose)}<FoldedContext label="Storage page snapshot" fence={SNAPSHOT_FENCE} series="bg-ctx-1" body={snapshot} /></>;
   const { text: asked, context } = splitNotesContext(text);
-  if (context !== null) return <><TextRun text={asked} /><FoldedContext label="Notes page" fence={NOTES_CONTEXT_FENCE} series="bg-ctx-2" body={context} /></>;
-  return <TextRun text={text} />;
+  if (context !== null) return <>{words(asked)}<FoldedContext label="Notes page" fence={NOTES_CONTEXT_FENCE} series="bg-ctx-2" body={context} /></>;
+  return words(text);
 }
 
 /** What a page attached to a message, folded into a chip the person can open. */

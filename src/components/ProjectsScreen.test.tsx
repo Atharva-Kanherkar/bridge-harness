@@ -2,7 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Session, Workspace } from "../types";
+import type { ProjectLayout } from "../protocol/generated/protocol";
+import type { Project, Session, Workspace } from "../types";
 import { openMenuItem } from "@/testing/controls";
 import { ProjectsScreen, shortPath, type ProjectsScreenProps } from "./ProjectsScreen";
 
@@ -62,8 +63,8 @@ function mount(overrides: Partial<ProjectsScreenProps> = {}) {
 }
 
 const text = () => container.textContent ?? "";
-const projects = () => [...container.querySelectorAll("section")];
-const heading = (project = 0) => projects()[project].querySelector("h3")?.textContent;
+const entries = () => [...container.querySelectorAll("section")];
+const heading = (project = 0) => entries()[project].querySelector("h3")?.textContent;
 const chatTitles = () => [...container.querySelectorAll("[data-slot='list-row-title']")].map(node => node.textContent);
 const buttonByText = (needle: string) =>
   [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes(needle));
@@ -92,7 +93,7 @@ describe("ProjectsScreen", () => {
       workspaces: [workspace("harness"), workspace("agentclash", { branch: "feat/router" })],
       chats: [session("a"), session("b")],
     });
-    expect(projects()).toHaveLength(2);
+    expect(entries()).toHaveLength(2);
     expect(text()).toContain("agentclash");
     expect(text()).toContain("feat/router");
     expect(heading(0)).toBe("Recent chats2");
@@ -151,7 +152,7 @@ describe("ProjectsScreen", () => {
     mount({ workspaces: [] });
     expect(text()).toContain("No projects yet");
     expect(buttonByText("New project")).toBeDefined();
-    expect(projects()).toHaveLength(0);
+    expect(entries()).toHaveLength(0);
   });
 
   it("opens the chat that was pressed", () => {
@@ -164,7 +165,8 @@ describe("ProjectsScreen", () => {
   it("asks for a new agent in the project it was pressed in", () => {
     const onNewWorkspaceSession = vi.fn();
     mount({ workspaces: [workspace("harness"), workspace("agentclash")], onNewWorkspaceSession });
-    click([...container.querySelectorAll<HTMLButtonElement>("button")].filter(button => button.textContent?.includes("New agent"))[1]);
+    const entry = container.querySelector('[data-project-card="agentclash"]')!;
+    click([...entry.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("New agent"))!);
     expect(onNewWorkspaceSession).toHaveBeenCalledWith("agentclash");
   });
 
@@ -202,3 +204,73 @@ describe("ProjectsScreen", () => {
     expect(html).not.toMatch(/bg-\[#|bg-white\/|emerald-|amber-/);
   });
 });
+
+describe("ProjectsScreen groups", () => {
+  const projects: Project[] = [
+    { id: "web-app", name: "web-app", path: "/code/web-app", createdAt: "2026-01-01T00:00:00Z" },
+    { id: "api", name: "api", path: "/code/api", createdAt: "2026-01-01T00:00:00Z" },
+  ];
+  const workspaces = [
+    workspace("web-feature", { title: "Login form", projectId: "web-app", path: "/code/wt/login", branch: "feat/login" }),
+    workspace("web-main", { title: "Main checkout", projectId: "web-app", path: "/code/web-app", branch: "main" }),
+    workspace("api-main", { title: "API checkout", projectId: "api", path: "/code/api", branch: "main" }),
+    workspace("notes", { projectId: null, branch: null }),
+  ];
+  // Work › Apps › web-app; Personal (empty); api and notes in no group.
+  const layout: ProjectLayout = {
+    groups: [
+      { id: "work", name: "Work", parentId: null, position: 0, collapsed: false, color: null },
+      { id: "apps", name: "Apps", parentId: "work", position: 0, collapsed: false, color: null },
+      { id: "personal", name: "Personal", parentId: null, position: 1, collapsed: false, color: null },
+    ],
+    places: [{ item: { kind: "project", id: "web-app" }, groupId: "apps", position: 0, collapsed: false }],
+  };
+  const headings = () => [...container.querySelectorAll("h2, h3, h4")].filter(node => !node.closest("section")).map(node => `${node.tagName} ${node.textContent}`);
+
+  it("gives each top-level group a section, nested groups a sub-heading, and ungrouped items the last one", () => {
+    mount({ workspaces, projects, projectLayout: layout });
+    expect(headings()).toEqual(["H2 Work", "H3 Apps", "H2 Personal", "H2 Not in a group"]);
+    const apps = container.querySelector('[data-project-group="apps"]')!;
+    expect(apps.closest('[data-project-group="work"]')).not.toBeNull();
+    expect([...apps.querySelectorAll("section")].map(card => card.dataset.projectCard)).toEqual(["web-app"]);
+    expect(container.querySelector('[data-project-group="personal"]')!.textContent).toContain("No projects in this group yet.");
+    const rest = container.querySelector('[data-project-group=""]')!;
+    expect([...rest.querySelectorAll("section")].map(card => card.dataset.projectCard).sort()).toEqual(["api", "notes"]);
+  });
+
+  it("gives a project one card, named for it, listing its checkouts with the main checkout first", () => {
+    mount({ workspaces, projects, projectLayout: layout, chats: [session("a", { workspaceId: "web-feature", title: "Fix the login" })] });
+    const card = container.querySelector<HTMLElement>('[data-project-card="web-app"]')!;
+    expect(card.querySelector("h2")!.textContent).toBe("web-app");
+    expect([...card.querySelectorAll<HTMLElement>("[data-checkout]")].map(row => row.dataset.checkout)).toEqual(["web-main", "web-feature"]);
+    const feature = card.querySelector('[data-checkout="web-feature"]')!;
+    expect(feature.textContent).toContain("feat/login");
+    expect(feature.textContent).toContain("1 chat");
+    expect(card.querySelector('[data-checkout="web-main"]')!.textContent).toContain("main checkout");
+    expect(card.textContent).toContain("Fix the login");
+  });
+
+  it("starts an agent and archives per checkout", async () => {
+    const onNewWorkspaceSession = vi.fn();
+    const onArchiveProject = vi.fn();
+    mount({ workspaces, projects, projectLayout: layout, onNewWorkspaceSession, onArchiveProject });
+    click(container.querySelector('button[aria-label="New agent in Login form"]')!);
+    expect(onNewWorkspaceSession).toHaveBeenCalledWith("web-feature");
+    click((await openMenuItem(container, "More for Main checkout", "Archive workspace"))!);
+    expect(onArchiveProject).toHaveBeenCalledWith("web-main");
+  });
+
+  it("archives every checkout from the project's own menu", async () => {
+    const onArchiveRepository = vi.fn();
+    mount({ workspaces, projects, projectLayout: layout, onArchiveRepository });
+    click((await openMenuItem(container, "More for web-app", "Archive project"))!);
+    expect(onArchiveRepository).toHaveBeenCalledWith("web-app");
+  });
+
+  it("draws one grid without headings when there are no groups", () => {
+    mount({ workspaces, projects });
+    expect(headings()).toEqual([]);
+    expect(entries().map(card => card.dataset.projectCard).sort()).toEqual(["api", "notes", "web-app"]);
+  });
+});
+

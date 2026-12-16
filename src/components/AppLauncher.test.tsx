@@ -168,9 +168,18 @@ describe("AppLauncher", () => {
     expect(document.querySelector('[role="status"]')?.textContent).toBe(PIN_LIMIT_MESSAGE);
   });
 
-  it("marks pinned apps", async () => {
+  it("fills the pin only while an app is pinned and offers unpin on hover", async () => {
     await mount({ pins: ["usage"] });
-    expect(document.querySelector('[role="option"][aria-label="Usage, pinned"]')).not.toBeNull();
+    const tile = document.querySelector('[role="option"][aria-label="Usage, pinned"]')!;
+    const toggle = tile.querySelector('button[aria-label="Unpin Usage"]')!;
+    expect(toggle.querySelector('svg [fill="currentColor"]')).not.toBeNull();
+    expect(toggle.querySelector(".lucide-pin-off")?.classList.contains("group-hover/pin:block")).toBe(true);
+
+    await mount({ pins: [] });
+    const pin = document.querySelector('button[aria-label="Pin Usage to the sidebar"]')!;
+    expect(pin.querySelector("svg")?.getAttribute("fill")).toBe("none");
+    expect(pin.querySelector('[fill="currentColor"]')).toBeNull();
+    expect(pin.querySelector(".lucide-pin-off")).toBeNull();
   });
 
   it("pins from the tile's own button without opening the app or closing the launcher", async () => {

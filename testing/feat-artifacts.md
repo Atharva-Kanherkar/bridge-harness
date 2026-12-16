@@ -890,7 +890,7 @@ and, if Notes lacks one, a `notes/set_active_page { pageId | null }` hint.
 
 ### A7 and A8 ship together
 
-One branch (`feat-artifacts-a7-a8`) and one protocol minor, 1.109, for both
+One branch (`feat-artifacts-a7-a8`) and one protocol minor, 1.111, for both
 slices. The two plans below are locked before code.
 
 ### A7 test plan (locked before code)
@@ -1007,7 +1007,7 @@ Unit and integration tests:
 - `NoteEditor` test: remote peers render carets and labels; a remote insert
   before the caret keeps the caret on its word.
 - Protocol: `notes/set_active_page` and `notes/presence_changed` contracted,
-  1.109 additive, artifacts regenerated.
+  1.111 additive, artifacts regenerated.
 
 Staging (two test accounts), after merge: two Macs type in one paragraph for
 a minute and converge; a caret shows within 300 ms; removing the grant
@@ -1165,7 +1165,7 @@ Unit and integration tests:
   choices, `Send to agent` hidden below editor; the viewer rail and anchor
   builder.
 - Protocol: the five methods and `notes/comments_changed` contracted under
-  1.109.
+  1.111.
 
 Staging (two test accounts), after merge: a commenter comments on the web
 and the owner sees it anchored in Bridge; two owner Macs, one reply; the

@@ -38,6 +38,7 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "general", id: "zoom", label: "Window zoom", description: "Scale the whole window" },
   { page: "general", id: "show-thinking", label: "Show thinking", description: "Draw or hide the model's reasoning text in the transcript" },
   { page: "general", id: "edit-activity", label: "Open edit activity automatically", description: "Open short Activity sections with file diffs in the transcript" },
+  { page: "general", id: "tool-calls", label: "Tool calls in chat", description: "Show all, hide successful, hide all, or Zen: final answers only" },
   { page: "general", id: "mission-control", label: "Show worker chats in Mission Control", description: "Also show chats for background tasks" },
 
   { page: "notifications", id: "notices", label: "Notices", description: "Toast, banner and sound for needs you, a waiting result, failed and completed turns" },

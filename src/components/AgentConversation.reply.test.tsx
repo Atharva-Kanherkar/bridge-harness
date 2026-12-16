@@ -5,7 +5,7 @@ import { MotionGlobalConfig } from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentConversation } from "./AgentConversation";
 import { asWireKind } from "../transcript/wire";
-import { formatReplyPrompt } from "../replyTo";
+import { citedTarget, formatReplyPrompt } from "../replyTo";
 import type { AgentEvent, Session, SessionEntry } from "../types";
 
 const session: Session = { id: "s", workspaceId: "w", harness: "codex", label: "Chat", status: "idle", startedAt: "now", endedAt: null, contextPercent: null, usagePercent: null, metricSource: "reported", model: "gpt-5.6-luna", restorationMode: "fresh", continuationFidelity: "native", kind: "chat" };
@@ -80,7 +80,7 @@ describe("Reply on an agent message", () => {
     expect(card).toBeTruthy();
     expect(card.textContent).toContain("Replying to");
     expect(card.textContent).toContain("Plan Ship the store");
-    expect(card.getAttribute("aria-label")).toBe("Go to the response this replies to: Plan Ship the store");
+    expect(card.getAttribute("aria-label")).toBe("Go to the message this replies to: Plan Ship the store");
     // The bubble shows the user's words and none of the raw prompt.
     const bubble = card.parentElement!;
     expect(bubble.textContent).toContain("Go with step one.");
@@ -88,6 +88,15 @@ describe("Reply on an agent message", () => {
     expect(bubble.textContent).not.toContain("> ");
     await act(async () => card.click());
     expect(onRevealEntry).toHaveBeenCalledWith("e-a");
+  });
+
+  it("draws a cited passage word for word", async () => {
+    const prompt = formatReplyPrompt(citedTarget("read_pool_size = *auto*"), "Why auto?");
+    const forestEntries = [entry("e-r", null, 1, "user.message", prompt)];
+    await act(async () => root.render(<AgentConversation session={session} forestEntries={forestEntries} activeLeafId="e-r" events={[]} onResolve={() => undefined} />));
+    const card = host.querySelector("[data-reply-card]")!;
+    expect(card.textContent).toContain("read_pool_size = *auto*");
+    expect(card.tagName, "no entry to jump to").toBe("DIV");
   });
 
   it("renders an ordinary message, and one quoting by hand, as the text it is", async () => {

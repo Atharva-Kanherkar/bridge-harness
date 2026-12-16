@@ -8,7 +8,8 @@
 // a grid for the eye and still a single step for the keys.
 
 import { createElement, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronRight, CircleStop, FolderPlus, Fullscreen, Keyboard, Maximize2, MessageSquare, MessageSquareText, NotebookPen, PanelLeft, PanelRight, PanelsRightBottom, Pin, PinOff, Search, Settings, SquarePen, TextSearch, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronRight, CircleStop, FolderPlus, Fullscreen, Keyboard, Maximize2, MessageSquare, MessageSquareText, NotebookPen, PanelLeft, PanelRight, PanelsRightBottom, Search, Settings, SquarePen, TextSearch, type LucideIcon } from "lucide-react";
+import { Pin, PinOff, Pinned } from "./pinIcons";
 import { Dialog, DialogPopup } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { cn } from "@/lib/utils";
@@ -431,7 +432,7 @@ function LauncherPanel({ onClose, apps, personal, badges, pins, chats, chatOpen,
               {section.id !== "needs" && (grid
                 ? <div className="mb-2 flex items-center px-3 text-meta font-medium text-foreground/65">
                     <p id={`${baseId}-${section.id}`}>{section.label}</p>
-                    {section.items.some(item => item.kind === "app" && pins.includes(item.app.key)) && <span aria-hidden="true" className="ml-auto flex items-center"><Pin size={12} strokeWidth={1.6} className="mr-1.5 shrink-0" />Pinned</span>}
+                    {section.items.some(item => item.kind === "app" && pins.includes(item.app.key)) && <span aria-hidden="true" className="ml-auto flex items-center"><Pinned size={12} strokeWidth={1.6} className="mr-1.5 shrink-0" />Pinned</span>}
                   </div>
                 : <p id={`${baseId}-${section.id}`} className={cn("mx-3 mb-2 text-meta font-medium text-foreground/65", index > 0 && "border-t border-foreground/10 pt-4")}>{section.label}</p>)}
               {grid
@@ -503,7 +504,7 @@ function AppTile({ app, pinned, badge, active, onPin, ...option }: { app: Launch
       >
         {pinned
           ? <>
-              <Pin size={13} strokeWidth={1.6} aria-hidden="true" className="size-[13px] opacity-80 group-hover/pin:hidden" />
+              <Pinned size={13} strokeWidth={1.6} aria-hidden="true" className="size-[13px] opacity-80 group-hover/pin:hidden" />
               <PinOff size={13} strokeWidth={1.6} aria-hidden="true" className="hidden size-[13px] opacity-80 group-hover/pin:block" />
             </>
           : <Pin size={13} strokeWidth={1.6} aria-hidden="true" className="size-[13px] opacity-50" />}

@@ -29,10 +29,14 @@ const LABELS: Record<AccessMode, { label: string; detail: string }> = {
   ask: { label: "User approval", detail: "Bridge asks you before an agent runs something that needs permission." },
 };
 
-export function AccessControl({ policy, disabled, onChange }: {
+export function AccessControl({ policy, disabled, onChange, collapseLabel }: {
   policy: PermissionPolicy | undefined;
   disabled?: boolean;
   onChange: (mode: AccessMode) => void;
+  /** In the composer's controls row: a narrow composer shows only the shield,
+   *  and the tooltip names the mode. Opt-in, because the model picker's
+   *  footer sits inside the same composer and always has room for the words. */
+  collapseLabel?: boolean;
 }) {
   const menu = useMenuPanel<HTMLButtonElement>({ width: 220, height: 88 });
   const mode = accessModeOf(policy);
@@ -48,12 +52,12 @@ export function AccessControl({ policy, disabled, onChange }: {
       aria-haspopup="menu"
       aria-expanded={menu.open}
       aria-label={`Access: ${current.label}`}
-      tooltip={current.detail || undefined}
+      tooltip={collapseLabel && current.detail ? `${current.label}. ${current.detail}` : current.detail || undefined}
       className="min-w-0"
     >
       <Icon size={13} aria-hidden="true" className="shrink-0" />
-      <span className="whitespace-nowrap">{current.label}</span>
-      <ChevronDown size={14} className={cn("shrink-0 transition-transform", menu.open && "rotate-180")} aria-hidden="true" />
+      <span className={cn("whitespace-nowrap", collapseLabel && "@max-2xl/composer:hidden")}>{current.label}</span>
+      <ChevronDown size={14} className={cn("shrink-0 transition-transform", menu.open && "rotate-180", collapseLabel && "@max-md/composer:hidden")} aria-hidden="true" />
     </Button>
     <MenuPanel controller={menu} label="Access mode">
       {(["full", "ask"] as AccessMode[]).map(option => <MenuItem

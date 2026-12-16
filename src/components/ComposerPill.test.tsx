@@ -2,7 +2,7 @@
 import { act, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ComposerPill, type ComposerPillProps } from "./ComposerPill";
+import { ComposerHarnessLabel, ComposerPill, type ComposerPillProps } from "./ComposerPill";
 
 // The composer is the user's only steering wheel over a working agent, so the
 // coverage here is about what its controls *do*, not how they look: attaching
@@ -243,6 +243,30 @@ describe("ComposerPill", () => {
     expect(onVoiceSetup).toHaveBeenCalledTimes(1);
     render({ voiceAvailable: true, voiceError: "Microphone access was denied", onVoiceStart: vi.fn(), onVoiceStop: vi.fn(), onVoiceSetup, onVoiceRetry: vi.fn() });
     expect(recoveryButton()?.textContent).toBe("Retry voice");
+  });
+
+  // Contract: testing/fix-composer-zoom-overlap-1565.md §Labels collapse in tiers.
+  it.each([["setup", "Set up voice"], ["retry", "Retry voice"]] as const)("turns %s voice into an icon, then nothing, as the composer narrows, keeping its name", (voiceRecovery, label) => {
+    const onVoiceSetup = vi.fn();
+    const onVoiceRetry = vi.fn();
+    render({ voiceAvailable: false, voiceRecovery, onVoiceStart: vi.fn(), onVoiceStop: vi.fn(), onVoiceSetup, onVoiceRetry });
+    const button = [...container.querySelectorAll("button")].find(node => node.textContent === label)!;
+    const classes = (node: Element) => node.getAttribute("class")!.split(/\s+/);
+    expect(button.getAttribute("aria-label")).toBe(label);
+    expect(classes(button)).toContain("@max-sm/composer:hidden");
+    expect(classes(button.querySelector("span")!)).toContain("@max-2xl/composer:hidden");
+    const icon = button.querySelector("svg")!;
+    expect(classes(icon)).toEqual(expect.arrayContaining(["hidden", "@max-2xl/composer:block"]));
+    act(() => button.click());
+    expect((voiceRecovery === "setup" ? onVoiceSetup : onVoiceRetry)).toHaveBeenCalledTimes(1);
+  });
+
+  it("truncates a chat's plain harness name instead of drawing it over the next control", () => {
+    act(() => root.render(<ComposerHarnessLabel harness="claude" />));
+    const label = container.querySelector<HTMLElement>("[data-composer-harness-label]")!;
+    expect(label.textContent).toBe("Claude");
+    expect(label.className.split(/\s+/)).toContain("min-w-0");
+    expect(label.querySelector("span")!.className.split(/\s+/)).toContain("truncate");
   });
 
   it.each(["starting", "recording", "stopping"] as const)("protects the draft and blocks Send while %s", voiceState => {

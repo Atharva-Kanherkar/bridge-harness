@@ -1,4 +1,5 @@
 import { HIDDEN_SESSION_KINDS, type HiddenSessionKind } from "../protocol/generated/protocol";
+import { childrenOf, type StructureNode, type TreeNode } from "../projectTree";
 import type { Session, SessionStatus, Workspace } from "../types";
 import { harnessLabel } from "../utils";
 
@@ -270,8 +271,9 @@ export function filterChats(
     status?: ChatStatusFilter;
     agent?: string;
     liveAgents?: LiveAgents;
-    /** Resolves a chat's project name into the search haystack, so looking up a
-     * project by name surfaces its chats instead of an empty project. */
+    /** Resolves the names a chat's workspace sits under (its title, its
+     * project's name and every group above it) into the search haystack, so
+     * looking up a project or a group by name surfaces its chats. */
     workspaceTitle?: (workspaceId: string | null | undefined) => string | undefined;
   } = {},
 ): Session[] {
@@ -418,6 +420,38 @@ export function groupChats(
     label: STATUS_BUCKET_LABELS[bucket],
     chats: sortChats(buckets.get(bucket)!, sortBy),
   }));
+}
+
+/** What a tree row is found by: its name, and a checkout's branch too. */
+function treeRowText(node: TreeNode): string {
+  return (node.kind === "checkout" && node.branch ? `${node.name} ${node.branch}` : node.name).toLowerCase();
+}
+
+/**
+ * The project tree's rows to show while a search or a filter is on, by node
+ * key. A row whose name matches `needle` shows with everything under it; any
+ * other row shows only when a row under it does, or when it is a workspace
+ * with a chat still listed (`listed` counts them). Every other row is hidden,
+ * so a filtered tree leads only to what matched.
+ */
+export function visibleTreeKeys(nodes: readonly StructureNode[], listed: (workspaceId: string) => number, needle: string): Set<string> {
+  const shown = new Set<string>();
+  const showAll = (node: TreeNode) => {
+    shown.add(node.key);
+    for (const child of childrenOf(node)) showAll(child);
+  };
+  const visit = (node: TreeNode): boolean => {
+    if (needle && treeRowText(node).includes(needle)) {
+      showAll(node);
+      return true;
+    }
+    let any = (node.kind === "folder" || node.kind === "checkout") && listed(node.workspace.id) > 0;
+    for (const child of childrenOf(node)) if (visit(child)) any = true;
+    if (any) shown.add(node.key);
+    return any;
+  };
+  for (const node of nodes) visit(node);
+  return shown;
 }
 
 /** The pinned chats, in pin order, and every other chat. An id `chats` does

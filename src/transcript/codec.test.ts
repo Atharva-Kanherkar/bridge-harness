@@ -302,6 +302,12 @@ describe("normalizeSessionEntry", () => {
     });
   });
 
+  it("names a live compaction by the forest entry it was stored as", () => {
+    const stamped = live("context.compacted", { data: { harness: "claude" }, providerMeta: { adapter: "claude", bridgeEntryId: "entry-185" } });
+    expect(normalizeAgentEvent(stamped).envelope).toMatchObject({ entryId: "entry-185", adapter: "claude" });
+    expect(normalizeAgentEvent(live("context.compacted", { data: { harness: "claude" } })).envelope.entryId).toBeUndefined();
+  });
+
   it("names a token figure only when the provider sent one", () => {
     // Codex and OpenCode report a boundary with no numbers at all. A zero
     // rendered as a figure would read as "the context shrank to nothing".

@@ -1,4 +1,5 @@
 import type { Session } from "../../types";
+import { byRecency } from "../sidebarChats";
 
 export const MISSION_LAYOUT_KEY = "bridge.mission-control.layout";
 export const STAGE_LIMITS = [1, 2, 4, 6] as const;
@@ -138,6 +139,13 @@ export function boardChats(sessions: readonly Session[], stored: MissionLayout, 
     replaceable: id => !isActive(id) && !pinnedSessionIds.includes(id),
   });
   return { order, pinnedSessionIds, dismissedSessionIds };
+}
+
+// what Add chat offers: every chat the sidebar lists that is not on the board,
+// newest first. A running chat is here only when it was closed on the board.
+export function addableChats(sessions: readonly Session[], order: readonly string[]): Session[] {
+  const onBoard = new Set(order);
+  return sessions.filter(session => !session.parentSessionId && session.harness !== "shell" && !onBoard.has(session.id)).sort(byRecency);
 }
 
 const strings = (value: unknown): string[] => Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === "string" && id.length > 0))] : [];

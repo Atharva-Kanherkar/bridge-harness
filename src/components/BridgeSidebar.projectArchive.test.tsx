@@ -99,5 +99,6 @@ it("is wired from App to the sidebar and the Projects screen", () => {
   for (const tag of ["<BridgeSidebar", "<ProjectsScreen"]) {
     const element = app.slice(app.indexOf(tag));
     expect(element.slice(0, element.indexOf("/>")), tag).toMatch(/onArchiveProject=\{/);
+    expect(element.slice(0, element.indexOf("/>")), tag).toMatch(/onArchiveRepository=\{/);
   }
 });

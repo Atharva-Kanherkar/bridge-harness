@@ -3,7 +3,7 @@ import { useResolvedChatDraft } from "./useChatDefaults";
 import { useChatPrewarm, type ChatPrewarmRequest } from "./useChatPrewarm";
 import { ChatOptionsControl } from "./components/ChatOptionsControl";
 import { ChatToolsControl } from "./components/ChatToolsControl";
-import type { ActiveTurnInput, ArrangeChatsParams, ChatDefaults, ChatSearchHit, ChatSessionSettings, ChatToolSelection, SessionPullRequest } from "./protocol/generated/protocol";
+import type { ActiveTurnInput, ArrangeChatsParams, ArrangeProjectsParams, ChatDefaults, ChatSearchHit, ChatSessionSettings, ChatToolSelection, CreateProjectGroupParams, ProjectItem, SessionPullRequest } from "./protocol/generated/protocol";
 import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, userPromptPayload, type SignInRetry, type SignInTarget } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { FIRST_PAGE_ENTRIES, ForestCache, isPartialForest, markPartialForest, pageIsComplete } from "./forestCache";
@@ -59,6 +59,9 @@ import { setPinned, togglePin } from "./apps/pins";
 import { badgesOf, enabledApps, enabledPersonal, pinsOf, useApps, usePersonalApps } from "./apps/store";
 import { AppNavigationContext, missingConnectionNote, restoreConnection, type AppConnection, type AppNavigation } from "./apps/navigation";
 import { arrangeChats, useChatLayout } from "./chatLayout";
+import { arrangeProjects, createProjectGroup, deleteProjectGroup, renameProjectGroup, setProjectCollapsed, useProjectLayout, useProjectLayoutReady, type ProjectLayoutResult } from "./projectLayout";
+import { projectWorld } from "./projectLayoutRules";
+import { isMainCheckout } from "./projectTree";
 import { PersonalAppSurface } from "./components/PersonalAppSurface";
 import { splitDockPanes, useAddedPanes } from "./dockVisibility";
 import { SessionToolbar } from "./components/SessionToolbar";
@@ -139,7 +142,7 @@ import { AccessControl, type AccessMode } from "./components/AccessControl";
 import type { Section as SettingsSection } from "./components/SettingsScreen";
 import { overviewUsage } from "./usageOverview";
 import { SteerComposer } from "./components/SteerComposer";
-import { ComposerPill } from "./components/ComposerPill";
+import { ComposerHarnessLabel, ComposerPill } from "./components/ComposerPill";
 import { AutoModeToggle, AutoRunStatePill, SessionModeToggle, chatRunModeDescription, sessionModeDescription } from "./components/SessionModeToggle";
 import { IncognitoBadge, IncognitoIntro, IncognitoNotice } from "./components/IncognitoChat";
 import { useActiveTurnInput } from "./activeTurnSettings";
@@ -244,6 +247,8 @@ const SETTINGS_VIEWS: ReadonlySet<AppView> = new Set<AppView>(["settings", "arch
 function isAppView(view: AppView, paradigm: "single" | "grid"): boolean {
   return view !== "workspace" || paradigm === "grid";
 }
+/** Below this the sidebar is a drawer (`sm` in BridgeSidebar). */
+const isDrawerWidth = () => typeof window.matchMedia === "function" && window.matchMedia("(width < 40rem)").matches;
 const SettingsScreen = lazy(() => import("./components/SettingsScreen").then(module => ({ default: module.SettingsScreen })));
 const WorkView = lazy(() => import("./components/WorkView").then(module => ({ default: module.WorkView })));
 const TerminalPane = lazy(() => import("./components/TerminalPane").then(module => ({ default: module.TerminalPane })));
@@ -331,6 +336,13 @@ function AppContent() {
     try { return localStorage.getItem("bridge.sidebar.collapsed") === "1"; }
     catch { return false; }
   });
+  useEffect(() => {
+    try { localStorage.setItem("bridge.sidebar.collapsed", sidebarCollapsed ? "1" : "0"); } catch { /* storage unavailable */ }
+  }, [sidebarCollapsed]);
+  // Mission Control opens full screen like every app, but its board takes chats
+  // dragged from the sidebar. Its own state, so a look at the list there never
+  // changes whether chats show their sidebar.
+  const [missionSidebarOpen, setMissionSidebarOpen] = useState(false);
   const [workBriefingError, setWorkBriefingError] = useState<string>();
   const [navOpen, setNavOpen] = useState(false);
   // `/find` hands its query to the sidebar search; the nonce repeats a
@@ -1087,6 +1099,10 @@ function AppContent() {
     setParadigm("single");
     setView("workspace");
   }, [navPlaces, selectedSessionId]);
+  const toggleMissionSidebar = () => {
+    if (isDrawerWidth()) setNavOpen(open => !open);
+    else setMissionSidebarOpen(open => !open);
+  };
   useEffect(() => {
     const previous = browserSessionRef.current;
     browserSessionRef.current = selectedSessionId;
@@ -1289,6 +1305,11 @@ function AppContent() {
   const replyToComposer = useCallback((item: ConversationItem) => {
     const target = replyTargetFor(item);
     if (!target) return;
+    setReplyTo(target);
+    composerRef.current?.focus();
+  }, []);
+  // Text selected in the transcript takes the same one slot as Reply.
+  const citeToComposer = useCallback((target: ReplyTarget) => {
     setReplyTo(target);
     composerRef.current?.focus();
   }, []);
@@ -2472,38 +2493,58 @@ function AppContent() {
   // A whole project: every chat in it goes through the chat archive, then the
   // project leaves the rail. Nothing is deleted and its folder is not touched.
   const archivingProjectIds = useRef(new Set<string>());
-  const archiveProject = useCallback(async (workspaceId: string) => {
-    if (archivingProjectIds.current.has(workspaceId)) return;
-    const project = state.workspaces.find(item => item.id === workspaceId);
-    if (!project) return;
-    const chatCount = topSessions.filter(chat => chat.workspaceId === workspaceId).length;
-    if (!window.confirm(archiveProjectPrompt(project.title, chatCount))) return;
-    archivingProjectIds.current.add(workspaceId);
+  const archiveWorkspaces = useCallback(async (title: string, targets: readonly Workspace[]) => {
+    if (!targets.length || targets.some(item => archivingProjectIds.current.has(item.id))) return;
+    const ids = new Set(targets.map(item => item.id));
+    const chatCount = topSessions.filter(chat => !!chat.workspaceId && ids.has(chat.workspaceId)).length;
+    if (!window.confirm(archiveProjectPrompt(title, chatCount, targets.length))) return;
+    for (const id of ids) archivingProjectIds.current.add(id);
     setArchiveNotice(undefined);
     setBusy(true);
+    let at = targets[0];
+    const total = { archivedChats: 0, bytesFreed: 0, worktreesKept: 0 };
     try {
-      const result = await bridgeApi.archiveProject(workspaceId);
-      // Worked out here, not inside the state updater: React may run that
-      // after the selection updater below has already read it.
-      const gone = projectFamily(state.sessions, workspaceId);
-      setState(current => ({
-        ...current,
-        workspaces: current.workspaces.filter(item => item.id !== workspaceId),
-        sessions: current.sessions.filter(item => item.workspaceId !== workspaceId && !gone.has(item.id)),
-      }));
-      setSelectedSessionId(current => (current && gone.has(current) ? undefined : current));
-      setWelcomeWorkspaceId(current => (current === workspaceId ? null : current));
-      setArchiveNotice({ title: "Project archived", ...archiveProjectNotice(project.title, result) });
+      for (at of targets) {
+        const workspaceId = at.id;
+        const result = await bridgeApi.archiveProject(workspaceId);
+        total.archivedChats += result.archivedChats;
+        total.bytesFreed += result.bytesFreed;
+        total.worktreesKept += result.worktreesKept;
+        // Worked out here, not inside the state updater: React may run that
+        // after the selection updater below has already read it.
+        const gone = projectFamily(state.sessions, workspaceId);
+        setState(current => ({
+          ...current,
+          workspaces: current.workspaces.filter(item => item.id !== workspaceId),
+          sessions: current.sessions.filter(item => item.workspaceId !== workspaceId && !gone.has(item.id)),
+        }));
+        setSelectedSessionId(current => (current && gone.has(current) ? undefined : current));
+        setWelcomeWorkspaceId(current => (current === workspaceId ? null : current));
+      }
+      setArchiveNotice({ title: "Project archived", ...archiveProjectNotice(title, total, targets.length) });
       await reload();
     } catch (value) {
-      setError(errorMessage(value));
-      // Chats archived before a failure are archived: show what is left.
+      // Core's words say "this project": with several, name the one it means.
+      setError(targets.length > 1 ? `${at.title} was not archived. ${errorMessage(value)}` : errorMessage(value));
+      // What was archived before a failure is archived: show what is left.
       await reload();
     } finally {
-      archivingProjectIds.current.delete(workspaceId);
+      for (const id of ids) archivingProjectIds.current.delete(id);
       setBusy(false);
     }
-  }, [reload, state.workspaces, state.sessions, topSessions]);
+  }, [reload, state.sessions, topSessions]);
+  const archiveProject = useCallback(async (workspaceId: string) => {
+    const workspace = state.workspaces.find(item => item.id === workspaceId);
+    if (workspace) await archiveWorkspaces(workspace.title, [workspace]);
+  }, [archiveWorkspaces, state.workspaces]);
+  // A repository: every checkout, the main one last, so a refusal part way
+  // leaves the project standing rather than its worktrees on their own.
+  const archiveRepository = useCallback(async (projectId: string) => {
+    const project = state.projects.find(item => item.id === projectId);
+    if (!project) return;
+    const own = state.workspaces.filter(item => item.projectId === projectId);
+    await archiveWorkspaces(project.name, [...own.filter(item => !isMainCheckout(project, item)), ...own.filter(item => isMainCheckout(project, item))]);
+  }, [archiveWorkspaces, state.projects, state.workspaces]);
 
   const openWorkBoard = useCallback(() => {
     setView("work");
@@ -3849,6 +3890,25 @@ function AppContent() {
   const coreApps = useApps();
   // Pinned chats and the order the person arranged chats in, as core keeps them.
   const chatLayout = useChatLayout();
+  // Project groups and where each project, folder and checkout sits. A
+  // refused change already puts core's layout back on screen; the error says why.
+  const projectLayout = useProjectLayout();
+  // A move sends the order on screen, so none is offered until it is core's.
+  const projectLayoutReady = useProjectLayoutReady();
+  const projectLayoutWorld = useMemo(() => projectWorld(state.projects, state.workspaces), [state.projects, state.workspaces]);
+  const reportLayout = useCallback((pending: Promise<ProjectLayoutResult>) => {
+    void pending.then(result => { if (!result.ok) setError(result.message); });
+  }, []);
+  const arrangeSidebarProjects = useCallback((params: ArrangeProjectsParams) => reportLayout(arrangeProjects(params, projectLayoutWorld)), [reportLayout, projectLayoutWorld]);
+  const foldSidebarProject = useCallback((item: ProjectItem, collapsed: boolean) => reportLayout(setProjectCollapsed(item, collapsed)), [reportLayout]);
+  const createSidebarProjectGroup = useCallback(async (params: CreateProjectGroupParams) => {
+    const result = await createProjectGroup(params);
+    if (result.ok) return result.groupId;
+    setError(result.message);
+    return null;
+  }, []);
+  const renameSidebarProjectGroup = useCallback((id: string, name: string) => reportLayout(renameProjectGroup(id, name)), [reportLayout]);
+  const deleteSidebarProjectGroup = useCallback((id: string) => reportLayout(deleteProjectGroup(id)), [reportLayout]);
   const launcherApps = useMemo(() => enabledApps(coreApps), [coreApps]);
   const personalApps = usePersonalApps();
   const launcherPersonal = useMemo(() => enabledPersonal(personalApps), [personalApps]);
@@ -4096,9 +4156,10 @@ function AppContent() {
         return;
       case "toggle-sidebar":
         // An app's full-screen view has no chat sidebar; ⌘B folds the app's
-        // own side panel where it has one.
+        // own side panel where it has one. Mission Control borrows the sidebar.
         if (view === "notes") setNotesListToggle(value => value + 1);
         else if (view === "agent-fleet") setFleetHistoryToggle(value => value + 1);
+        else if (appForView(view, paradigm) === "mission-control") toggleMissionSidebar();
         else if (!isAppView(view, paradigm)) setSidebarCollapsed(value => !value);
         return;
       case "toggle-fullscreen":
@@ -4297,6 +4358,7 @@ function AppContent() {
   // Every app opens full screen the same way: the chat sidebar steps aside
   // and the app's toolbar carries Home and the history chevrons instead.
   const appView = !settingsView && isAppView(view, paradigm);
+  const missionView = appForView(view, paradigm) === "mission-control";
   const changeChatOptions = async (access: AccessMode, input?: ActiveTurnInput) => {
     if (!session) {patchDraft(input ? {access,activeTurnInput:input} : {access});return;}
     if (!currentChatConfiguration) return;
@@ -4309,10 +4371,12 @@ function AppContent() {
   };
   const effectiveSettings = session ? currentChatConfiguration?.settings : draftSettings.settings;
   // The access mode lives in the model picker's footer. Only a chat drawn
-  // without the picker (a worker's) keeps it in the composer row.
-  const accessModeControl = <AccessControl disabled={busy} policy={effectiveSettings ? {...(permissionPolicy ?? {workerPromptProposalRoles:[],updatedAt:""}),autoApproveProviderPermissions:effectiveSettings.access === "full"} : undefined} onChange={mode => void changeChatOptions(mode)} />;
+  // without the picker (an imported chat) keeps it in the composer row, where
+  // a narrow composer shows only its shield.
+  const accessModeProps = {disabled:busy,policy:effectiveSettings ? {...(permissionPolicy ?? {workerPromptProposalRoles:[],updatedAt:""}),autoApproveProviderPermissions:effectiveSettings.access === "full"} : undefined,onChange:(mode: AccessMode) => void changeChatOptions(mode)};
+  const accessModeControl = <AccessControl {...accessModeProps} />;
   const composerHasModelPicker = !session || session.kind === "direct" || session.kind === "orchestrator";
-  const accessControl = <>{!composerHasModelPicker && accessModeControl}
+  const accessControl = <>{!composerHasModelPicker && <AccessControl {...accessModeProps} collapseLabel />}
     {session
       ? !session.parentSessionId && session.kind !== "worker" && <ChatToolsControl sessionId={session.id} harness={session.harness} account={session.account ?? null} />
       : draftSettings.settings && <ChatToolsControl
@@ -4350,8 +4414,20 @@ function AppContent() {
   // duties through this context.
   // An app's own toolbar takes over the title bar's leading cluster, so it
   // carries the same Home and history controls while the sidebar steps aside.
+  // Mission Control adds the panel button. Its open sidebar has that button and
+  // the chevrons in its own header, except at drawer width, where it is away.
+  const missionSidebarShown = missionView && missionSidebarOpen;
+  const appHistory = <WindowHistoryChevrons canBack={canBack} canForward={canForward} onBack={goBack} onForward={goForward} />;
   const appChrome: AppChrome = appView
-    ? { leading: <><WindowHomeButton onHome={goHome} /><WindowHistoryChevrons canBack={canBack} canForward={canForward} onBack={goBack} onForward={goForward} /></>, sidebarHidden: true, navOpen, noticeHost }
+    ? {
+      leading: <>
+        <WindowHomeButton onHome={goHome} />
+        {missionView
+          ? <div className={cn("flex items-center gap-0.5", missionSidebarShown && "sm:hidden")}><WindowPanelButton collapsed onToggleCollapsed={toggleMissionSidebar} />{appHistory}</div>
+          : appHistory}
+      </>,
+      sidebarHidden: !missionSidebarShown, navOpen, noticeHost,
+    }
     : { leading: sidebarNav, sidebarHidden: sidebarCollapsed, navOpen, onOpenNav: () => setNavOpen(true), noticeHost };
   // Every app opens the way its old sidebar row did. Terminals and Mission
   // Control also leave the grid paradigm, as their rows always had.
@@ -4431,6 +4507,13 @@ function AppContent() {
       activeReviews={activeReviews}
       onOpenReview={openReviewJob}
       workspaces={state.workspaces}
+      projects={state.projects}
+      projectLayout={projectLayout}
+      onArrangeProjects={projectLayoutReady ? arrangeSidebarProjects : undefined}
+      onSetProjectCollapsed={foldSidebarProject}
+      onCreateProjectGroup={createSidebarProjectGroup}
+      onRenameProjectGroup={renameSidebarProjectGroup}
+      onDeleteProjectGroup={deleteSidebarProjectGroup}
       activeSessionId={session?.id}
       settingsActive={view === "settings"}
       accountName={localAccountName(health.database, workspace?.path)}
@@ -4440,6 +4523,7 @@ function AppContent() {
       incognitoDraftOpen={!session && !!newChatDraft?.incognito}
       onNewChatInProject={workspaceId => void startChatInWorkspace(workspaceId)}
       onArchiveProject={workspaceId => void archiveProject(workspaceId)}
+      onArchiveRepository={projectId => void archiveRepository(projectId)}
       onOpenProjects={() => setView("projects")}
       onOpenApps={() => setLauncherOpen(true)}
       appsBadge={appsBadge(appBadges)}
@@ -4465,8 +4549,8 @@ function AppContent() {
       pinnedChatIds={chatLayout.pinned}
       chatOrder={chatLayout.order}
       onArrangeChats={arrangeSidebarChats}
-      collapsed={sidebarCollapsed}
-      onCollapsedChange={setSidebarCollapsed}
+      collapsed={missionView ? !missionSidebarOpen : sidebarCollapsed}
+      onCollapsedChange={missionView ? collapsed => setMissionSidebarOpen(!collapsed) : setSidebarCollapsed}
       showWindowNav
       canBack={canBack}
       canForward={canForward}
@@ -4489,7 +4573,7 @@ function AppContent() {
   return <AppNavigationContext.Provider value={appNavigation}><WindowLook look={windowLook({ view, paradigm })}><div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
     {/* Hidden rather than unmounted, so its search and scroll survive a visit
         to Settings. */}
-    <div className={settingsView || appView ? "hidden" : "contents"}>{sidebar}</div>
+    <div className={settingsView || (appView && !missionSidebarShown && !(missionView && navOpen)) ? "hidden" : "contents"}>{sidebar}</div>
     <div data-look={pinsClassicLook({ view, paradigm, hasSession: !!session, settingsView, personalAppId }) ? "classic" : undefined} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
     {!isSessionChrome && !settingsView && !appView && <AppTitleBar
       flush
@@ -4519,6 +4603,8 @@ function AppContent() {
         onOpenSettings={() => setView("briefing-settings")}
       /></Suspense> : view === "projects" ? <ProjectsScreen
         workspaces={state.workspaces}
+        projects={state.projects}
+        projectLayout={projectLayout}
         chats={topSessions}
         activeSessionId={session?.id}
         busy={busy}
@@ -4527,6 +4613,7 @@ function AppContent() {
         onNewWorkspaceSession={requestWorkspaceSession}
         onConnectFolder={workspaceId => void connectFolder(workspaceId)}
         onArchiveProject={workspaceId => void archiveProject(workspaceId)}
+        onArchiveRepository={projectId => void archiveRepository(projectId)}
       /> : view === "trails" ? <Suspense fallback={<TrailsScreenSkeleton trailOpen={!!trailId} />}><TrailsScreen
         trailId={trailId}
         knownTrails={trailSummaries}
@@ -4792,6 +4879,7 @@ function AppContent() {
                    cutOffReview={hasRepo ? cutOffReview : undefined}
                    onFirstReview={firstRunArmed && firstRunChatOpen ? finishFirstRunAtReview : undefined}
                    onAskAside={conversationAskAside}
+                   onCite={session.kind === "harness_subagent" ? undefined : citeToComposer}
                   workspaceFiles={hasRepo ? workspaceFiles : undefined}
                   onOpenFile={hasRepo && workspace ? conversationOpenFile : undefined}
                   onRunInTerminal={runWorkspaceId ? runInTerminal : undefined}
@@ -4964,7 +5052,7 @@ function AppContent() {
                     leading={contextRing}
                     modelControl={composerHasModelPicker
                       ? <ChatModelControl adapters={adapters} accounts={providerAccounts} account={session.account ?? null} harness={session.harness} model={session.model ?? null} disabled={busy || turnActive} disabledReason={turnActive ? "Wait for the current response before switching models" : undefined} onChange={(harness, model, account) => void changeChatModel(harness, model, account)} compact roleLabel={session.kind === "orchestrator" ? "Orchestrator" : "Chat"} effort={session.effort} onEffortChange={effort => void changeChatEffort(effort)} speed={session.speed ?? null} onSpeedChange={speed => void changeChatSpeed(speed)} onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); await invalidateHealth(); }} accessControl={accessModeControl} />
-                      : <span className="inline-flex items-center gap-1 h-8 px-2.5 text-foreground/75 text-ui rounded-full">{harnessLabel(session.harness)}</span>}
+                      : <ComposerHarnessLabel harness={session.harness} />}
                     accessControl={accessControl}
                     footer={<ComposerContextStrip
                       workspaces={state.workspaces}

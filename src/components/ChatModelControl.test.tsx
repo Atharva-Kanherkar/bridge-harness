@@ -435,6 +435,15 @@ describe("ChatModelControl pill effort", () => {
     expect(trigger().dataset.tip).toBe("Claude Sonnet · High");
   });
 
+  // Contract: testing/fix-composer-zoom-overlap-1565.md §Labels collapse in tiers.
+  it("drops the effort from the pill in the narrowest composer, never from its name", async () => {
+    await act(async () => root.render(
+      <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="sonnet" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />,
+    ));
+    expect(pillEffort()!.className.split(/\s+/)).toContain("@max-sm/composer:hidden");
+    expect(trigger().getAttribute("aria-label")).toBe("Chat model: Claude Claude Sonnet, High thinking");
+  });
+
   it("names a read-only effort too, on a surface with no setter", async () => {
     await act(async () => root.render(
       <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="xhigh" />,

@@ -179,6 +179,12 @@ describe("design system", () => {
     expect(offenders(/(?<![\w$])(?!Something\b)[A-Z][a-z]+ing\b[^"'`<>{}\n]*?(?:…|\.\.\.)(?=["'`<}])/g, name => name === "mockConversation.ts")).toEqual([]);
   });
 
+  it("names the properties a transition animates, never all of them", () => {
+    // `transition-all` animates whatever changes next, layout included. Reach
+    // for transition-colors, transition-opacity or transition-[a,b].
+    expect(offenders(/\btransition-all\b/g)).toEqual([]);
+  });
+
   it("keeps blur off resting surfaces", () => {
     // Elevation is a lightness ladder; only genuinely floating layers may blur.
     const flagged = files.flatMap(file => {

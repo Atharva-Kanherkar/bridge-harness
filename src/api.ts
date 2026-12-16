@@ -10,6 +10,9 @@ import { mockAddPageComment, mockDecideCommentDispatch, mockDispatchCommentToAge
 import { mockArrangeChats, mockChatLayout, onMockChatLayoutChanged } from "./chatLayoutMock";
 import type { ListOrgInsightsParams, RunOrgInsightParams, UsageListOrgInsightsResult, UsageRunOrgInsightResult } from "./protocol/generated/protocol";
 import { mockListOrgInsights, mockRunOrgInsight } from "./orgInsightsMock";
+import type { ArrangeProjectsParams, CreateProjectGroupParams, CreateProjectGroupResult, ProjectLayout, SetProjectCollapsedParams, UpdateProjectGroupParams } from "./protocol/generated/protocol";
+import { mockArrangeProjects, mockCreateProjectGroup, mockDeleteProjectGroup, mockProjectLayout, mockSetProjectCollapsed, mockUpdateProjectGroup, onMockProjectLayoutChanged, resetMockProjectLayout } from "./projectLayoutMock";
+import { projectWorld } from "./projectLayoutRules";
 import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, PrewarmChatParams, PrewarmChatResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
@@ -759,7 +762,11 @@ function mockFirstRunScenario(): "repository" | "plain" | null {
 export const MOCK_DEMO_FOLDER = "/Users/you/Developer/project";
 /** A second demo folder, for "Choose another folder". */
 export const MOCK_OTHER_DEMO_FOLDER = "/Users/you/Developer/another-project";
-if (mockFirstRunScenario()) mockState = { projects: [], workspaces: [], sessions: [], events: [], agentEvents: [] };
+if (mockFirstRunScenario()) {
+  mockState = { projects: [], workspaces: [], sessions: [], events: [], agentEvents: [] };
+  // A new install has no groups either.
+  resetMockProjectLayout({ groups: [], places: [] });
+}
 
 
 function agentEvent(id: number, sessionId: string, kind: string, fields: Partial<AgentEvent> = {}): AgentEvent {
@@ -2606,7 +2613,7 @@ function mockImportSources(): ImportSourcesDetection {
       { tool: "opencode", label: "OpenCode", installed: true, supported: true, roots: ["/mock/.local/share/opencode"], counts: { chats: 9, projects: 3, workspaces: 0, memories: 0, setup: 0, background: 6 }, note: "Chats with their commands, edits and subagents. OpenCode keeps its own memory and setup." },
       { tool: "conductor", label: "Conductor", installed: true, supported: true, roots: ["/mock/conductor"], counts: { chats: 0, projects: 2, workspaces: 5, memories: 0, setup: 0, background: 0 }, note: "Workspaces come over as Bridge workspaces, left where they are, so Conductor keeps working with them. Their chats come over with the Claude Code and Codex imports." },
       { tool: "t3code", label: "T3 Code", installed: true, supported: true, roots: ["/mock/.t3"], counts: { chats: 6, projects: 2, workspaces: 2, memories: 0, setup: 0, background: 0 }, note: "Threads come over as chats, with their full Claude Code, Codex or OpenCode history, or T3 Code's own copy when that is gone. Worktrees come over as Bridge workspaces, left where they are, so T3 Code keeps working with them." },
-      { tool: "orca", label: "Orca", installed: true, supported: true, roots: ["/mock/Library/Application Support/orca"], counts: { chats: 4, projects: 1, workspaces: 2, memories: 0, setup: 0, background: 0 }, note: "Chats come over with their full Claude Code, Codex or OpenCode history, or Orca's own copy when that is gone. Multi-agent runs keep their workers under the chat that led them. Worktrees come over as Bridge workspaces, left where they are, so Orca keeps working with them." },
+      { tool: "orca", label: "Orca", installed: true, supported: true, roots: ["/mock/Library/Application Support/orca"], counts: { chats: 4, projects: 1, workspaces: 2, memories: 0, setup: 0, background: 0 }, note: "Chats come over with their full Claude Code, Codex or OpenCode history, or Orca's own copy when that is gone. Multi-agent runs keep their workers under the chat that led them. Orca's groups, repositories, folders and worktrees come over in Orca's order as Bridge projects and workspaces, left where they are, so Orca keeps working with them. Claude Code and Codex sessions run in a terminal there come too." },
       { tool: "superset", label: "Superset", installed: true, supported: true, roots: ["/mock/.paradev"], counts: { chats: 5, projects: 1, workspaces: 2, memories: 0, setup: 0, background: 0 }, note: "Chats and terminal agent sessions come over with their full Claude Code, Codex or OpenCode history, or Superset's own copy when that is gone. Workspaces come over as Bridge workspaces, left where they are, so Superset keeps working with them. Agent configurations you made arrive switched off, without their secret values." },
     ],
   };
@@ -4124,6 +4131,29 @@ export const bridgeApi = {
   onChatLayoutChanged: async (handler: () => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe("sessions/chat_layout_changed", () => handler());
     return onMockChatLayoutChanged(handler);
+  },
+  /** The project groups and where each project, folder and checkout sits. */
+  getProjectLayout: async (): Promise<ProjectLayout> =>
+    hasBackend() ? call("workspaces/get_project_layout") : mockProjectLayout(),
+  /** A new group, at `index` among its container's children (or last). */
+  createProjectGroup: async (params: CreateProjectGroupParams): Promise<CreateProjectGroupResult> =>
+    hasBackend() ? call("workspaces/create_project_group", params) : mockCreateProjectGroup(params, projectWorld(mockState.projects, mockState.workspaces)),
+  /** Rename a group, or change its colour (empty clears it). */
+  updateProjectGroup: async (params: UpdateProjectGroupParams): Promise<ProjectLayout> =>
+    hasBackend() ? call("workspaces/update_project_group", params) : mockUpdateProjectGroup(params),
+  /** Delete a group; what was in it takes its place. Nothing else is deleted. */
+  deleteProjectGroup: async (id: string): Promise<ProjectLayout> =>
+    hasBackend() ? call("workspaces/delete_project_group", { id }) : mockDeleteProjectGroup(id, projectWorld(mockState.projects, mockState.workspaces)),
+  /** Put groups, projects, folders or checkouts first in a container. */
+  arrangeProjects: async (params: ArrangeProjectsParams): Promise<ProjectLayout> =>
+    hasBackend() ? call("workspaces/arrange_projects", params) : mockArrangeProjects(params, projectWorld(mockState.projects, mockState.workspaces)),
+  /** Fold or unfold a group, project or workspace. */
+  setProjectCollapsed: async (params: SetProjectCollapsedParams): Promise<ProjectLayout> =>
+    hasBackend() ? call("workspaces/set_project_collapsed", params) : mockSetProjectCollapsed(params, projectWorld(mockState.projects, mockState.workspaces)),
+  /** Refetch hint: the project layout changed, in any window. */
+  onProjectLayoutChanged: async (handler: () => void): Promise<UnlistenFn> => {
+    if (hasBackend()) return subscribe("workspaces/project_layout_changed", () => handler());
+    return onMockProjectLayoutChanged(handler);
   },
   unarchiveChat: async (sessionId: string): Promise<void> => {
     if (hasBackend()) { await call("sessions/unarchive_chat", { sessionId }); return; }

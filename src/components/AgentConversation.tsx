@@ -1,7 +1,7 @@
 import { recordStreamCommit, recordStreamPaintProxy } from "../streamTiming";
 import { createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { AlertTriangle, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, MessageSquarePlus, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, SquareTerminal, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, SquareTerminal, X } from "lucide-react";
 import { alignTurns, answeredPending, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, foldWorkerDelegations, foldHarnessSubagents, groupItems, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, reduceConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered, type ToolVerb } from "../conversation";
 import { isToolLive } from "../transcript/toolCall";
 import { LAUNCH_STEPS, humanizeApprovalReason, humanizeCheckKind, humanizeCheckStatus, humanizeLaunchFailure, humanizeResolution, launchFailureStep } from "../humanize";
@@ -18,7 +18,7 @@ import { useTranscriptWindow } from "./transcriptWindow";
 import { PatchView } from "./DiffView";
 import { CopyButton, FileLinkContext, Markdown, MentionText, parseFileRef, useCopy, type FileLinks } from "./Markdown";
 import { ReplyQuoteCard } from "./ReplyContext";
-import { parseReplyPrompt, replyCopyText } from "../replyTo";
+import { parseReplyPrompt, replyCopyText, type ReplyTarget } from "../replyTo";
 import { HtmlRenderCall } from "./HtmlRenderCall";
 import { FrameActionsContext } from "../mcp-apps/frameActions";
 import { RunInTerminalContext, type RunInTerminal } from "./RunInTerminal";
@@ -41,9 +41,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tip } from "@/components/ui/tooltip";
 import { MOTION_DURATION, useMotionStagger, useMotionTransition } from "../motion";
 import { bridgeApi } from "../api";
-import { quoteSelection } from "../sideChat";
+import { SelectionActions } from "./SelectionActions";
 import { computeNarration, type NarrationView } from "../startupNarration";
-import { useAutoExpandEditActivity, useShowThinking } from "../transcriptSettings";
+import { useAutoExpandEditActivity, useShowThinking, useToolCallsInChat } from "../transcriptSettings";
+import { drawnItems, failedCall, hasWorkSince, lastAnswer } from "../transcript/toolCallsInChat";
 import { HarnessMark } from "./harnessMarks";
 import { useSmoothText } from "./smoothText";
 import { CappedOutput, CommandPanel, EffectChip, toolIcon } from "./CommandOutput";
@@ -483,15 +484,6 @@ const ActionRow = memo(function ActionRow({ item, turnActive = true }: { item: C
   );
 }, (previous, next) => previous.turnActive === next.turnActive && sameItem(previous.item, next.item));
 
-/// Whether a call is one the reader is being asked to look at: the status the
-/// provider gave it, a nonzero exit, or a check whose output reports failures.
-/// The same predicate the collapsed run's marker uses, so the group and the
-/// failure-only view can never disagree about what failed.
-function failedCall(item: ConversationItem): boolean {
-  const call = toolCallDisplay(item);
-  return call.status === "failed" || (call.exitCode !== undefined && call.exitCode !== 0) || !!call.check?.failures;
-}
-
 /// A run short enough to take in at a glance opens itself when it carries a
 /// patch when the reader enables automatic edit expansion. Past this the run
 /// is a flood, and a flood that opens itself is the defect this bound exists
@@ -751,12 +743,13 @@ const ROW_VARIANTS = {
 /// Ties the pure narration computation in `startupNarration.ts` to the live
 /// `session-startup` subscription and a tick clock. Resets whenever the
 /// session id changes, so switching chats never carries over a stale phase.
-function useStartupNarration({ sessionId, switchingToLabel, compactingSince, hasPendingWork, streaming, now }: {
+function useStartupNarration({ sessionId, switchingToLabel, compactingSince, hasPendingWork, streaming, hiddenWork, now }: {
   sessionId?: string;
   switchingToLabel: string | null;
   compactingSince: number | null;
   hasPendingWork: boolean;
   streaming: boolean;
+  hiddenWork: boolean;
   /** The transcript's live clock, ticking while there is work to time. */
   now: number;
 }): NarrationView {
@@ -807,6 +800,7 @@ function useStartupNarration({ sessionId, switchingToLabel, compactingSince, has
   return computeNarration({
     hasPendingWork,
     streaming,
+    hiddenWork,
     switchingToLabel,
     compactingSince,
     latestPhase: phase,
@@ -815,6 +809,16 @@ function useStartupNarration({ sessionId, switchingToLabel, compactingSince, has
     now,
     reducedMotion,
   });
+}
+
+/// The last answer as of when the chat was last at rest, held through a run.
+/// Undefined for a chat opened mid-run: nothing in it was seen to settle.
+function useSettledAnswer(items: readonly ConversationItem[], turnActive: boolean): string | undefined {
+  const latest = useMemo(() => lastAnswer(items), [items]);
+  const [settled, setSettled] = useState(turnActive ? undefined : latest);
+  if (turnActive) return settled;
+  if (settled !== latest) setSettled(latest);
+  return latest;
 }
 
 /// The harness the transcript belongs to, for rows that draw its mark but are
@@ -894,7 +898,7 @@ const NO_ANSWER: ResolveQuestion = async () => undefined;
 
 /* ── Conversation ───────────────────────────────────────────────────────── */
 
-export const AgentConversation = memo(function AgentConversation({ session, events = NO_EVENTS, forestEntries, activeProcessEntries, activeLeafId, repositoryDivergence, completion, continuationFidelity, now, onResolve, onAnswerQuestion = NO_ANSWER, onApproveAutoPlan, onRequestAutoPlanChanges, onRetryAutoPlan, onCancelAutoRun, onOpenSession, onWaiveCompletion, onRefreshBase, onRetryWorker, onOpenAgent, workerSessions, workerRuntimes, onStopWorker, onOpenAgents, onRetryCompaction, pendingAdoptions = NO_PENDING_ADOPTIONS, onResolveAdoption, preview, readOnly = false, working, pendingMessages = NO_PENDING_MESSAGES, queuedFollowUps = 0, highlightEntryId, onRemember, workspaceFiles, onOpenFile, onRunInTerminal, projectName, modelSwitch, onInterrupt, stopping, onAskAside, onFollowUp, onContinue, onReply, onRevealEntry, onBackgroundWork, entryWindow, olderPending = false, earlier, onForkSession, onRewindEntry, onRetryTurn, onEditTurn, onReviewChanges, cutOffReview, onFirstReview, leafEntryIds, density = "comfortable", besideOverview = false, leading, trailing, empty }: { session?: Session; projectName?: string; events?: AgentEvent[]; forestEntries?: SessionEntry[]; activeProcessEntries?: SessionEntry[]; activeLeafId?: string | null; repositoryDivergence?: string; completion?: CompletionSummary | null; continuationFidelity?: ContinuationFidelity; now?: number; onResolve: ResolvePermission; onAnswerQuestion?: ResolveQuestion; onApproveAutoPlan?: (planId: string) => Promise<void> | void; onRequestAutoPlanChanges?: (planId: string, revision: number) => void; onRetryAutoPlan?: (prompt: string) => Promise<void> | void; onCancelAutoRun?: () => Promise<void> | void; onOpenSession?: (sessionId: string) => void; onWaiveCompletion?: (attemptId: string, checkIds: string[], reason: string) => Promise<void>; onRefreshBase?: () => Promise<void>; onRetryWorker?: (childSessionId: string) => Promise<void>; /** Show a delegated agent in the dock's Agents pane. */ onOpenAgent?: (childSessionId: string) => void; /** Where a fan-out card reads each worker's live state; without them it reads the transcript alone. */ workerSessions?: readonly Session[]; workerRuntimes?: readonly WorkerRuntimeRecord[]; /** Stop one worker, the way every other surface stops one. */ onStopWorker?: (childSessionId: string) => Promise<void>; /** Open the dock's Agents pane on the lineage. */ onOpenAgents?: () => void; onRetryCompaction?: () => Promise<void>; pendingAdoptions?: WorkerRepositoryBinding[]; onResolveAdoption?: (childSessionId: string, decision: "adopt" | "discard") => Promise<void>; preview?: boolean; readOnly?: boolean; working?: boolean; pendingMessages?: readonly PendingMessage[]; /** Follow-ups the session still holds in its queue, oldest delivered first. */ queuedFollowUps?: number; highlightEntryId?: string | null; onRemember?: (text: string) => void; onForkSession?: (sessionId: string, entryId: string) => void; onRewindEntry?: (sessionId: string, entryId: string) => void; /** Send a failed turn's message again, as it was. */ onRetryTurn?: RetryTurn; /** Put a failed turn's message back in the composer. */ onEditTurn?: (prompt: ConversationItem) => void; /** Open the Changes pane from a turn's changes card; without it the card has no Review button. */ onReviewChanges?: () => void; /** The count the Changes action shows, offered beside a cut-off chat's warning. */ cutOffReview?: CutOffReview; /** Mark the Review action of the first turn that changed files, for the first-run guide; pressing it calls this as well. */ onFirstReview?: () => void; leafEntryIds?: string[]; workspaceFiles?: readonly string[]; onOpenFile?: (path: string, line?: number) => void; /** Run a shell block in the chat's own terminal; without it, shell blocks offer Copy alone. */ onRunInTerminal?: RunInTerminal; modelSwitch?: { harness: string; label: string } | null; onInterrupt?: () => void; stopping?: boolean; onAskAside?: (quoted: string) => void; /** A follow-up a visual proposes: fills the composer, never sends. */ onFollowUp?: (text: string) => void; /** Continue a chat Bridge closed mid-turn: puts a note in the composer, never sends. */ onContinue?: () => void; /** Reply on a settled agent message: the composer answers it next. Never sends. */ onReply?: (item: ConversationItem) => void; /** Scroll to an entry and highlight it: a sent reply's card jumps back to what it answered. */ onRevealEntry?: (entryId: string) => void; /** Where the chat reports work its agent left running; the composer shelf and the Work pane read it. The main chat passes the global store, a Mission Control tile its own. */ onBackgroundWork?: (work: BackgroundWork) => void; entryWindow?: SessionEntryWindowSummary; /** The chat opened on its newest page and the rest of its history is still being fetched. */ olderPending?: boolean; /** History past the snapshot window, paged in as the reader nears the top. Without it a windowed chat says how much it is not showing. */ earlier?: EarlierHistoryControl; density?: "comfortable" | "compact"; /** The scroll area runs under the floating overview card to the window edge: keep the rows clear of the card. */ besideOverview?: boolean; /** Drawn before the first row, inside the scroll: scrolls away with the head of the chat. */ leading?: ReactNode; /** Drawn after the last row, inside the scroll: a surface's own closing card. */ trailing?: ReactNode; /** Drawn instead of the new-chat greeting when there is nothing to show yet. */ empty?: ReactNode }) {
+export const AgentConversation = memo(function AgentConversation({ session, events = NO_EVENTS, forestEntries, activeProcessEntries, activeLeafId, repositoryDivergence, completion, continuationFidelity, now, onResolve, onAnswerQuestion = NO_ANSWER, onApproveAutoPlan, onRequestAutoPlanChanges, onRetryAutoPlan, onCancelAutoRun, onOpenSession, onWaiveCompletion, onRefreshBase, onRetryWorker, onOpenAgent, workerSessions, workerRuntimes, onStopWorker, onOpenAgents, onRetryCompaction, pendingAdoptions = NO_PENDING_ADOPTIONS, onResolveAdoption, preview, readOnly = false, working, pendingMessages = NO_PENDING_MESSAGES, queuedFollowUps = 0, highlightEntryId, onRemember, workspaceFiles, onOpenFile, onRunInTerminal, projectName, modelSwitch, onInterrupt, stopping, onAskAside, onCite, onFollowUp, onContinue, onReply, onRevealEntry, onBackgroundWork, entryWindow, olderPending = false, earlier, onForkSession, onRewindEntry, onRetryTurn, onEditTurn, onReviewChanges, cutOffReview, onFirstReview, leafEntryIds, density = "comfortable", besideOverview = false, leading, trailing, empty }: { session?: Session; projectName?: string; events?: AgentEvent[]; forestEntries?: SessionEntry[]; activeProcessEntries?: SessionEntry[]; activeLeafId?: string | null; repositoryDivergence?: string; completion?: CompletionSummary | null; continuationFidelity?: ContinuationFidelity; now?: number; onResolve: ResolvePermission; onAnswerQuestion?: ResolveQuestion; onApproveAutoPlan?: (planId: string) => Promise<void> | void; onRequestAutoPlanChanges?: (planId: string, revision: number) => void; onRetryAutoPlan?: (prompt: string) => Promise<void> | void; onCancelAutoRun?: () => Promise<void> | void; onOpenSession?: (sessionId: string) => void; onWaiveCompletion?: (attemptId: string, checkIds: string[], reason: string) => Promise<void>; onRefreshBase?: () => Promise<void>; onRetryWorker?: (childSessionId: string) => Promise<void>; /** Show a delegated agent in the dock's Agents pane. */ onOpenAgent?: (childSessionId: string) => void; /** Where a fan-out card reads each worker's live state; without them it reads the transcript alone. */ workerSessions?: readonly Session[]; workerRuntimes?: readonly WorkerRuntimeRecord[]; /** Stop one worker, the way every other surface stops one. */ onStopWorker?: (childSessionId: string) => Promise<void>; /** Open the dock's Agents pane on the lineage. */ onOpenAgents?: () => void; onRetryCompaction?: () => Promise<void>; pendingAdoptions?: WorkerRepositoryBinding[]; onResolveAdoption?: (childSessionId: string, decision: "adopt" | "discard") => Promise<void>; preview?: boolean; readOnly?: boolean; working?: boolean; pendingMessages?: readonly PendingMessage[]; /** Follow-ups the session still holds in its queue, oldest delivered first. */ queuedFollowUps?: number; highlightEntryId?: string | null; onRemember?: (text: string) => void; onForkSession?: (sessionId: string, entryId: string) => void; onRewindEntry?: (sessionId: string, entryId: string) => void; /** Send a failed turn's message again, as it was. */ onRetryTurn?: RetryTurn; /** Put a failed turn's message back in the composer. */ onEditTurn?: (prompt: ConversationItem) => void; /** Open the Changes pane from a turn's changes card; without it the card has no Review button. */ onReviewChanges?: () => void; /** The count the Changes action shows, offered beside a cut-off chat's warning. */ cutOffReview?: CutOffReview; /** Mark the Review action of the first turn that changed files, for the first-run guide; pressing it calls this as well. */ onFirstReview?: () => void; leafEntryIds?: string[]; workspaceFiles?: readonly string[]; onOpenFile?: (path: string, line?: number) => void; /** Run a shell block in the chat's own terminal; without it, shell blocks offer Copy alone. */ onRunInTerminal?: RunInTerminal; modelSwitch?: { harness: string; label: string } | null; onInterrupt?: () => void; stopping?: boolean; /** Open a side chat about text selected here. */ onAskAside?: (quoted: string) => void; /** Cite text selected here: the composer answers that passage next. Never sends. */ onCite?: (target: ReplyTarget) => void; /** A follow-up a visual proposes: fills the composer, never sends. */ onFollowUp?: (text: string) => void; /** Continue a chat Bridge closed mid-turn: puts a note in the composer, never sends. */ onContinue?: () => void; /** Reply on a settled agent message: the composer answers it next. Never sends. */ onReply?: (item: ConversationItem) => void; /** Scroll to an entry and highlight it: a sent reply's card jumps back to what it answered. */ onRevealEntry?: (entryId: string) => void; /** Where the chat reports work its agent left running; the composer shelf and the Work pane read it. The main chat passes the global store, a Mission Control tile its own. */ onBackgroundWork?: (work: BackgroundWork) => void; entryWindow?: SessionEntryWindowSummary; /** The chat opened on its newest page and the rest of its history is still being fetched. */ olderPending?: boolean; /** History past the snapshot window, paged in as the reader nears the top. Without it a windowed chat says how much it is not showing. */ earlier?: EarlierHistoryControl; density?: "comfortable" | "compact"; /** The scroll area runs under the floating overview card to the window edge: keep the rows clear of the card. */ besideOverview?: boolean; /** Drawn before the first row, inside the scroll: scrolls away with the head of the chat. */ leading?: ReactNode; /** Drawn after the last row, inside the scroll: a surface's own closing card. */ trailing?: ReactNode; /** Drawn instead of the new-chat greeting when there is nothing to show yet. */ empty?: ReactNode }) {
   const paintFrames = useRef<{ first?: number; second?: number; ids: string[] }>({ ids: [] });
   useIsomorphicLayoutEffect(() => {
     const pending = paintFrames.current;
@@ -944,7 +948,18 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // subscription feeds every thought row through `ShowThinking`.
   const [showThinking] = useShowThinking();
   const [autoExpandEditActivity] = useAutoExpandEditActivity();
-  const renderedItems = useMemo(() => groupItems(visibleItems), [visibleItems]);
+  const turnActive = working ?? ACTIVE_SESSION_STATUSES.has(session?.status ?? "");
+  const latestTurn = visibleItems.at(-1)?.turn ?? 0;
+  // How much of the agent's work this chat draws. Only the rows come from
+  // `drawnItems`; everything else keeps reading the whole list, so hiding a
+  // call never hides the process it left running or the files it changed.
+  const [toolCallsInChat] = useToolCallsInChat();
+  const settledAnswer = useSettledAnswer(visibleItems, turnActive);
+  const drawn = useMemo(
+    () => drawnItems(visibleItems, toolCallsInChat, { liveTurn: turnActive ? latestTurn : null, settledAnswer, keepEntryId: highlightEntryId }),
+    [visibleItems, toolCallsInChat, turnActive, latestTurn, settledAnswer, highlightEntryId],
+  );
+  const renderedItems = useMemo(() => groupItems(drawn), [drawn]);
   // One card per delegation, drawn at its first worker row; the rows it holds
   // skip their own slot. Read through context so a later worker's row moving
   // re-draws the card even when the row it is anchored at did not change.
@@ -952,14 +967,21 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // re-rendered every row: the last one stands while nothing in it moved.
   const heldFanOuts = useRef<FanOuts | null>(null);
   const fanOuts = useMemo(() => {
-    const next = groupFanOuts(visibleItems);
+    const next = groupFanOuts(drawn);
+    // A hidden worker row stays absorbed. The setting can hide it while it is
+    // on screen inside a card, and a row that came back to life on its way out
+    // would never finish leaving.
+    if (drawn !== visibleItems) {
+      const kept = new Set(drawn.map(item => item.key));
+      for (const item of visibleItems) if (item.type === "delegation" && !kept.has(item.key)) next.absorbed.add(item.key);
+    }
     /* oxlint-disable react/refs -- an identity cache, written as the value is derived */
     const previous = heldFanOuts.current;
     const stable = previous && sameFanOuts(previous, next) ? previous : next;
     heldFanOuts.current = stable;
     /* oxlint-enable react/refs */
     return stable;
-  }, [visibleItems]);
+  }, [drawn, visibleItems]);
   // The newest result row of each worker: the only one the worker's latest
   // reported result belongs to.
   // Keyed by a string of the pairs, so a streamed token that changes no pair
@@ -1030,7 +1052,6 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     return { has: path => paths.has(path), open: onOpenFile };
   }, [workspaceFiles, onOpenFile]);
 
-  const turnActive = working ?? ACTIVE_SESSION_STATUSES.has(session?.status ?? "");
   // Only while the session still has a turn: a window that kept the
   // announcement of a compaction the turn never closed must not claim one.
   const compaction = useMemo(() => turnActive ? compactionInFlight(events) : null, [turnActive, events]);
@@ -1048,11 +1069,16 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     allowReset: session?.kind === "chat" && !readOnly && !preview,
   }), [session?.harness, session?.kind, events, readOnly, preview]);
   const runtimeActive = !readOnly && !["stopped", "failed", "completed", "cancelled"].includes(session?.status ?? "");
-  const latestTurn = visibleItems.at(-1)?.turn ?? 0;
   // Background processes and abandoned calls from earlier turns must not
   // suppress the model's own status while a new request is starting.
   const streaming = turnActive && visibleItems.some(item => item.turn === latestTurn
     && (item.status === "streaming" || item.status === "inProgress"));
+  // The same question asked of the rows on screen, for the status row under
+  // them. Hidden work streams where nobody sees it, and an open question on
+  // screen is already the reason the turn is waiting.
+  const hidesWork = toolCallsInChat !== "showAll";
+  const streamingOnScreen = !hidesWork ? streaming : turnActive && drawn.some(item => item.turn === latestTurn
+    && (isStreamingText(item.status) || item.status === "pending" || item.status === "planning"));
   // What closes each settled turn: its changes card and its caption, keyed by
   // the row they follow. The running turn has neither until it settles.
   // Unchanged ends keep the object the last render held, so a live flush
@@ -1066,7 +1092,8 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     cwd: session?.cwd,
     sessionModel: session?.model,
     now,
-  })), [shownItems, visibleItems, turnActive, latestTurn, session?.cwd, session?.model, now]);
+    underPrompt: hidesWork,
+  })), [shownItems, visibleItems, turnActive, latestTurn, session?.cwd, session?.model, now, hidesWork]);
   heldTurnEnds.current = turnEnds;
   /* oxlint-enable react/refs */
   // Identity caches for the rows and blocks drawn last render: see `src/transcript/blocks.ts`.
@@ -1175,7 +1202,8 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     switchingToLabel: modelSwitch?.label ?? null,
     compactingSince: compaction?.since ?? null,
     hasPendingWork,
-    streaming,
+    streaming: streamingOnScreen,
+    hiddenWork: hidesWork && turnActive && hasWorkSince(visibleItems, settledAnswer),
     now: liveNow,
   });
   if (!session && !preview && !readOnly) return <Empty title="No chat yet" copy="Start a chat from the sidebar, or open a workspace agent."/>;
@@ -1227,8 +1255,8 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   const populated = transcriptIsForThisSession && (visibleItems.length > 0 || optimisticBubbles.length > 0);
   // The reply whose action bar stays visible: the last settled assistant message.
   let latestReplyKey: string | undefined;
-  for (let index = visibleItems.length - 1; index >= 0 && latestReplyKey === undefined; index -= 1) {
-    const item = visibleItems[index];
+  for (let index = drawn.length - 1; index >= 0 && latestReplyKey === undefined; index -= 1) {
+    const item = drawn[index];
     if (item.type === "message" && item.role === "assistant") latestReplyKey = item.key;
   }
   const olderHidden = entryWindow ? Math.max(0, entryWindow.total - entryWindow.returned) : 0;
@@ -1330,93 +1358,9 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       />}
       {trailing}
       </div>
-      {!readOnly && onAskAside && <AskAsideChip onAsk={onAskAside}/>}
+      {!readOnly && (onCite || onAskAside) && <SelectionActions key={session?.id} onCite={onCite} onAskAside={onAskAside}/>}
   </ScrollFollow></FrameActionsContext.Provider></ChatRunInTerminal.Provider></FileLinkContext.Provider></RuntimeActive.Provider></ShowThinking.Provider></TranscriptHarness.Provider></FanOutContext.Provider></MarkedReview.Provider>;
 });
-
-/// Whether the current document selection holds selectable prose worth asking
-/// a side chat about. Collapsed and whitespace-only selections are nothing.
-export function selectionQuote(selection: Selection | null): string | null {
-  if (!selection || selection.isCollapsed) return null;
-  const text = selection.toString().trim();
-  return text ? text : null;
-}
-
-/// The floating "Ask aside" affordance: select any prose in the transcript and
-/// a chip appears at the selection's end; clicking it opens a side chat whose
-/// first message is the quoted selection. The aside reads this conversation's
-/// context and writes nothing back to it — the same contract as `/btw`, with
-/// the excerpt instead of a typed question.
-function AskAsideChip({ onAsk }: { onAsk: (quoted: string) => void }) {
-  const [placement, setPlacement] = useState<{ left: number; top: number } | null>(null);
-  const quoteRef = useRef("");
-  const rootRef = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    const hide = () => setPlacement(null);
-    const read = () => {
-      const selection = window.getSelection();
-      const quote = selectionQuote(selection);
-      if (!quote) { hide(); return; }
-      // The chip speaks only for its own transcript. The parent conversation
-      // stays mounted under an aside panel, and the rest of the chrome carries
-      // selectable text of its own, so a selection anchored outside this
-      // transcript must not raise this chip — selecting prose inside the aside
-      // panel must never open another side chat from the parent.
-      const container = rootRef.current?.parentElement;
-      const anchor = selection?.anchorNode ?? null;
-      const focus = selection?.focusNode ?? null;
-      if (!container || !anchor || !focus || !container.contains(anchor) || !container.contains(focus)) {
-        hide();
-        return;
-      }
-      quoteRef.current = quote;
-      const range = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
-      // Range.getBoundingClientRect is browser-only (jsdom's Range lacks it);
-      // a missing or zero-sized rect still offers the action, just centered
-      // instead of pinned to the selection's end.
-      const rect = typeof range?.getBoundingClientRect === "function"
-        ? range.getBoundingClientRect()
-        : undefined;
-      setPlacement(rect && (rect.width > 0 || rect.height > 0 || rect.right > 0)
-        ? { left: rect.right, top: rect.bottom }
-        : { left: window.innerWidth / 2, top: window.innerHeight / 2 });
-    };
-    const onSelectionChange = () => window.setTimeout(read, 0);
-    const onPointerDown = (event: MouseEvent) => {
-      if (!(event.target instanceof Element) || !event.target.closest("[data-ask-aside-chip]")) hide();
-    };
-    const onKeyDown = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") hide(); };
-    document.addEventListener("selectionchange", onSelectionChange);
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("scroll", hide, true);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("selectionchange", onSelectionChange);
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("scroll", hide, true);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, []);
-  // The wrapper span is always mounted so the chip can find the transcript
-  // scroll container it belongs to (`parentElement`) even before any selection
-  // has raised the button itself; display:contents keeps it layout-invisible.
-  return <span ref={rootRef} className="contents">
-    {placement && <Button variant="quiet" size="xs" className="z-50"
-      data-ask-aside-chip
-      aria-label="Ask aside about the selected text"
-      style={{ left: Math.max(8, Math.min(placement.left, (typeof window !== "undefined" ? window.innerWidth : 0) - 120)) , top: placement.top }}
-      onMouseDown={event => event.preventDefault()}
-      onClick={() => {
-        onAsk(quoteSelection(quoteRef.current));
-        window.getSelection()?.removeAllRanges();
-        setPlacement(null);
-      }}
-    >
-      <MessageSquarePlus size={12} aria-hidden="true"/>
-      Ask aside
-    </Button>}
-  </span>;
-}
 
 /// Changes that exist only in a worker's own worktree. The parent session cannot
 /// finish while this is unresolved, so the choice has to be reachable here.
@@ -1924,12 +1868,14 @@ const MessageRow = memo(function MessageRow({ item, sessionId, delivery, latest,
 
 /// What the user wrote. A reply draws the message it answers as a card on
 /// top, not the raw quote the agent received; anything else is the text as is.
+/// Only the user's own words fold when they are long: the card is already cut
+/// to two lines, and folding it away would hide what the words answer.
 function UserText({ text, onRevealEntry }: { text: string; onRevealEntry?: (entryId: string) => void }) {
   const reply = parseReplyPrompt(text);
-  if (!reply) return <MentionText text={text}/>;
+  if (!reply) return <MentionText text={text} clamp/>;
   return <>
     <ReplyQuoteCard target={reply.target} onReveal={onRevealEntry}/>
-    {reply.text ? <MentionText text={reply.text}/> : null}
+    {reply.text ? <MentionText text={reply.text} clamp/> : null}
   </>;
 }
 
@@ -2058,8 +2004,9 @@ const TranscriptEntry = memo(function TranscriptEntry({ entry, instant, highligh
   // row would still take the column's gap.
   const fanOutView = useContext(FanOutContext);
   // A reply draws its turn's end beside its own actions; any other last row
-  // gets it underneath.
-  const trailingEnd = itemProps.turnEnd && (entry.kind !== "item" || entry.item.type !== "message")
+  // gets it underneath, the person's message included when the turn's own rows
+  // are all hidden.
+  const trailingEnd = itemProps.turnEnd && (entry.kind !== "item" || entry.item.type !== "message" || entry.item.role === "user")
     ? <TurnEndBlock end={itemProps.turnEnd} onReview={itemProps.onReviewChanges}/>
     : null;
   // An absorbed worker row can still be its turn's last row; the turn's end

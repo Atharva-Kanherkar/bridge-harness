@@ -1,5 +1,6 @@
 import { useContext, useEffect, useState } from "react";
-import { AppWindow, ArrowUpRight, Check, LockKeyhole, MessageSquareWarning, Pencil, Pin, RotateCcw, Store } from "lucide-react";
+import { AppWindow, ArrowUpRight, Check, LockKeyhole, MessageSquareWarning, Pencil, RotateCcw, Store } from "lucide-react";
+import { Pin, Pinned } from "./pinIcons";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
@@ -175,7 +176,9 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
           {draft.locked ? <Check aria-hidden="true" /> : <LockKeyhole aria-hidden="true" />}{draft.locked ? "Version locked" : "Lock version"}
         </Button>
         {draft.locked && !readOnly && navigation && saved?.enabled && <Button size="sm" variant="outline" onClick={() => navigation.openApp(personalKey(draft.appId))}><ArrowUpRight aria-hidden="true" />Open now</Button>}
-        {draft.locked && !readOnly && saved?.enabled && <Button size="sm" variant="ghost" disabled={pinned} onClick={() => void pin()}><Pin aria-hidden="true" />{pinned ? "Pinned" : "Pin"}</Button>}
+        {draft.locked && !readOnly && saved?.enabled && <Button size="sm" variant="ghost" disabled={pinned} onClick={() => void pin()}>
+          {pinned ? <><Pinned aria-hidden="true" />Pinned</> : <><Pin aria-hidden="true" />Pin</>}
+        </Button>}
         <Button size="sm" variant="ghost" disabled={readOnly || busy || !actions?.ask} onClick={revise}><Pencil aria-hidden="true" />{draft.locked ? "Edit in chat" : "Revise"}</Button>
       </div>
     </div>

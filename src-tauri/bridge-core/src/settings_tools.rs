@@ -466,6 +466,15 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_cannot_hide_its_own_tool_calls() {
+        let (_dir, core) = core();
+        assert!(!catalog().iter().any(|setting| setting.key.to_lowercase().contains("toolcalls")));
+        let refused = run(&core, true, CHANGE_TOOL, &json!({"key": "transcript.toolCallsInChat", "value": "zen"})).unwrap_err();
+        assert!(refused.message.contains("transcript.showThinking"), "lists the valid keys: {}", refused.message);
+        assert_eq!(crate::app_preferences::read(&core.db.lock().unwrap()).unwrap().revision, 0);
+    }
+
+    #[test]
     fn changing_an_app_preference_saves_it_and_publishes_one_hint() {
         let (_dir, core) = core();
         let mut events = core.events.subscribe();

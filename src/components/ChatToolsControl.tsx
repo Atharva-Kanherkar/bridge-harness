@@ -258,13 +258,13 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
       className="min-w-0"
     >
       <Wrench size={13} aria-hidden="true" className="shrink-0" />
-      <span className="whitespace-nowrap @max-md/composer:hidden">Tools</span>
+      <span className="whitespace-nowrap @max-lg/composer:hidden">Tools</span>
       {loading
         ? <Skeleton className="h-2.5 w-8" />
         : choiceNotApplied
         ? <span className="whitespace-nowrap text-warning">not applied</span>
         : offCount > 0 && <span className="whitespace-nowrap rounded-full bg-accent px-1.5 tabular-nums text-foreground">{offCount} off</span>}
-      <ChevronDown size={14} className={cn("shrink-0 transition-transform", menu.open && "rotate-180")} aria-hidden="true" />
+      <ChevronDown size={14} className={cn("shrink-0 transition-transform @max-md/composer:hidden", menu.open && "rotate-180")} aria-hidden="true" />
     </Button>
     <MenuPanel controller={menu} label="Tools of this chat">
       <div className="px-2 pb-1.5 pt-1">

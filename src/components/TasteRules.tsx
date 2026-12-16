@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Radio } from "@base-ui/react/radio";
-import { Check, ChevronDown, ChevronRight, FileText, Lock, Pause, Pencil, Pin, PinOff, Play, Plus, Share2, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, FileText, Lock, Pause, Pencil, Play, Plus, Share2, Trash2, X } from "lucide-react";
+import { Pin, PinOff } from "./pinIcons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";

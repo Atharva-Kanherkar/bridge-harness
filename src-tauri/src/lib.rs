@@ -1709,6 +1709,64 @@ async fn arrange_chats(
 }
 
 #[tauri::command]
+async fn get_project_layout(state: State<'_, Arc<BridgeCore>>) -> Result<wire::ProjectLayout, BridgeError> {
+    let core = state.inner().clone();
+    blocking("read the project layout", move || api::get_project_layout(&core)).await
+}
+
+#[tauri::command]
+async fn create_project_group(
+    name: String,
+    parent_id: Option<String>,
+    index: Option<u32>,
+    color: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::CreateProjectGroupResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("create a project group", move || {
+        api::create_project_group(&core, &wire::CreateProjectGroupParams { name, parent_id, index, color })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn update_project_group(
+    id: String,
+    name: Option<String>,
+    color: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::ProjectLayout, BridgeError> {
+    let core = state.inner().clone();
+    blocking("update a project group", move || api::update_project_group(&core, &wire::UpdateProjectGroupParams { id, name, color })).await
+}
+
+#[tauri::command]
+async fn delete_project_group(id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::ProjectLayout, BridgeError> {
+    let core = state.inner().clone();
+    blocking("delete a project group", move || api::delete_project_group(&core, &wire::DeleteProjectGroupParams { id })).await
+}
+
+#[tauri::command]
+async fn arrange_projects(
+    container: wire::ProjectContainer,
+    children: Vec<wire::ProjectItem>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::ProjectLayout, BridgeError> {
+    let core = state.inner().clone();
+    blocking("arrange projects", move || api::arrange_projects(&core, &wire::ArrangeProjectsParams { container, children })).await
+}
+
+#[tauri::command]
+async fn set_project_collapsed(
+    item: wire::ProjectItem,
+    collapsed: bool,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::ProjectLayout, BridgeError> {
+    let core = state.inner().clone();
+    blocking("fold a project", move || api::set_project_collapsed(&core, &wire::SetProjectCollapsedParams { item, collapsed })).await
+}
+
+#[tauri::command]
 async fn list_archived_chats(
     query: Option<String>,
     offset: Option<u32>,
@@ -5332,6 +5390,12 @@ pub fn run() -> i32 {
             arrange_chats,
             run_shell_command,
             stop_shell_command,
+            get_project_layout,
+            create_project_group,
+            update_project_group,
+            delete_project_group,
+            arrange_projects,
+            set_project_collapsed,
             stop_background_task,
             list_archived_chats,
             unarchive_chat,

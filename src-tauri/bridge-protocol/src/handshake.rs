@@ -515,20 +515,33 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.108 lets the person stop a background process**:
 /// `sessions/stop_background_task`. Additive: a 1.107 client still pairs and
 /// never calls it; a 1.107 daemon refuses a 1.108 client.
-/// **1.109 makes synced pages live and commentable** (artifacts A7, A8):
+/// **1.109 keeps the project layout in core**: `workspaces/get_project_layout`,
+/// `workspaces/create_project_group`, `workspaces/update_project_group`,
+/// `workspaces/delete_project_group`, `workspaces/arrange_projects`,
+/// `workspaces/set_project_collapsed` and the
+/// `workspaces/project_layout_changed` hint. Additive: a 1.108 client still
+/// pairs and never calls them; a 1.108 daemon refuses a 1.109 client.
+/// **1.110 adds `toolCallsInChat` to app preferences**: how much of the agent's
+/// tool work a chat draws. Additive: a 1.109 client still pairs and ignores it;
+/// a 1.109 daemon refuses a 1.110 client, which would save a field it does not
+/// know.
+/// **1.111 makes synced pages live and commentable** (artifacts A7, A8):
 /// `notes/set_active_page`, `notes/list_page_comments`,
 /// `notes/add_page_comment`, `notes/resolve_page_comment`,
 /// `notes/dispatch_comment_to_agent`, `notes/decide_comment_dispatch`, and the
 /// `notes/presence_changed` and `notes/comments_changed` events. Additive: a
-/// 1.108 client still pairs and never calls them; a 1.108 daemon refuses a
-/// 1.109 client.
+/// 1.110 client still pairs and never calls them; a 1.110 daemon refuses a
+/// 1.111 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: LIVE_PAGES_MINOR,
 };
 
 /// The first minor with live pages and comments.
-pub const LIVE_PAGES_MINOR: u32 = 109;
+pub const LIVE_PAGES_MINOR: u32 = 111;
+
+/// The first minor with the tool calls display preference.
+pub const TOOL_CALLS_IN_CHAT_MINOR: u32 = 110;
 
 /// The first minor where the person stops a background process.
 pub const BACKGROUND_STOP_MINOR: u32 = 108;
@@ -548,6 +561,9 @@ pub const SHELL_COMMAND_MINOR: u32 = 105;
 /// The first minor where a terminal says which agent runs in it and what the
 /// conversation is called.
 pub const AGENT_TERMINAL_MINOR: u32 = 106;
+
+/// The first minor with project groups and the project layout methods.
+pub const PROJECT_LAYOUT_MINOR: u32 = 109;
 
 /// The first minor where Notes reads shared pages it does not hold.
 pub const ARTIFACT_READING_MINOR: u32 = 102;
@@ -1871,13 +1887,13 @@ mod tests {
     }
 
     #[test]
-    fn live_pages_are_additive_over_1_108() {
-        let before = ProtocolVersion { major: 1, minor: BACKGROUND_STOP_MINOR };
+    fn live_pages_are_additive_over_1_110() {
+        let before = ProtocolVersion { major: 1, minor: TOOL_CALLS_IN_CHAT_MINOR };
         let live = ProtocolVersion { major: 1, minor: LIVE_PAGES_MINOR };
-        assert_eq!(LIVE_PAGES_MINOR, BACKGROUND_STOP_MINOR + 1);
+        assert_eq!(LIVE_PAGES_MINOR, TOOL_CALLS_IN_CHAT_MINOR + 1);
         assert_eq!(PROTOCOL_VERSION, live);
-        assert!(live.accepts(before), "a 1.108 client never calls the live page or comment methods");
-        assert!(!before.accepts(live), "a 1.109 client opens live pages and comments");
+        assert!(live.accepts(before), "a 1.110 client never calls the live page or comment methods");
+        assert!(!before.accepts(live), "a 1.111 client opens live pages and comments");
         for method in [
             "notes/set_active_page",
             "notes/list_page_comments",
@@ -1885,6 +1901,36 @@ mod tests {
             "notes/resolve_page_comment",
             "notes/dispatch_comment_to_agent",
             "notes/decide_comment_dispatch",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn tool_calls_in_chat_is_additive_over_1_109() {
+        let before = ProtocolVersion { major: 1, minor: PROJECT_LAYOUT_MINOR };
+        let preference = ProtocolVersion { major: 1, minor: TOOL_CALLS_IN_CHAT_MINOR };
+        assert_eq!(TOOL_CALLS_IN_CHAT_MINOR, PROJECT_LAYOUT_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(preference));
+        assert!(preference.accepts(before), "a 1.109 client still pairs with a 1.110 daemon");
+        assert!(!before.accepts(preference), "a 1.110 client saves a field a 1.109 daemon refuses");
+    }
+
+    #[test]
+    fn project_layout_is_additive_over_1_108() {
+        let before = ProtocolVersion { major: 1, minor: BACKGROUND_STOP_MINOR };
+        let layout = ProtocolVersion { major: 1, minor: PROJECT_LAYOUT_MINOR };
+        assert_eq!(PROJECT_LAYOUT_MINOR, BACKGROUND_STOP_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(layout));
+        assert!(layout.accepts(before), "a 1.108 client never calls the project layout methods");
+        assert!(!before.accepts(layout), "a 1.109 client reads workspaces/get_project_layout");
+        for method in [
+            "workspaces/get_project_layout",
+            "workspaces/create_project_group",
+            "workspaces/update_project_group",
+            "workspaces/delete_project_group",
+            "workspaces/arrange_projects",
+            "workspaces/set_project_collapsed",
         ] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }

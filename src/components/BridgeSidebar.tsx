@@ -1,12 +1,16 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Archive, ArrowUpToLine, AtSign, Blocks, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, Folder, FolderPlus, GitFork, Home, MoreHorizontal, Pin, PinOff, Plus, Search, Settings2, SquarePen, VenetianMask, Workflow as WorkflowIcon, type LucideIcon } from "lucide-react";
+import { Archive, ArrowUpToLine, AtSign, Blocks, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, Search, Settings2, SquarePen, VenetianMask, Workflow as WorkflowIcon, type LucideIcon } from "lucide-react";
+import { Pin, PinOff, Pinned } from "./pinIcons";
 import { WindowNavButtons } from "./WindowNavButtons";
 import { APPS_GLYPH, glyphFor, type AppKey, type BadgeText, type LaunchEntry } from "../apps/registry";
 import { HarnessMark } from "./harnessMarks";
 import { FittedTitle } from "./FittedTitle";
-import type { AgentEvent, AttentionKind, Session, SessionStatus, Workspace } from "../types";
-import type { ArrangeChatsParams, ChatSearchHit, ReviewJob, SearchChatsResult, SessionPullRequest, TrailSummary } from "../protocol/generated/protocol";
+import type { AgentEvent, AttentionKind, Project, Session, SessionStatus, Workspace } from "../types";
+import type { ArrangeChatsParams, ArrangeProjectsParams, ChatSearchHit, CreateProjectGroupParams, ProjectItem, ProjectLayout, ReviewJob, SearchChatsResult, SessionPullRequest, TrailSummary } from "../protocol/generated/protocol";
+import { EMPTY_PROJECT_LAYOUT } from "../projectLayoutRules";
+import { buildProjectTree, placeNames } from "../projectTree";
+import { ProjectTreeDialogs, SidebarProjectTree, type ProjectTreeActions, type TreeDialog } from "./SidebarProjectTree";
 import { SidebarTrailButton } from "./trails/SidebarTrailButton";
 import { trailsBySession } from "../trails";
 import { PullRequestGlyph, type SidebarPullRequests } from "./ChatPullRequests";
@@ -165,6 +169,8 @@ const ChatRow = memo(function ChatRow({
   pinned = false,
   movable = false,
   first = false,
+  treeLevel,
+  treeParent,
 }: {
   chat: Session;
   active: boolean;
@@ -188,6 +194,10 @@ const ChatRow = memo(function ChatRow({
   movable?: boolean;
   /** First in its section, so Move to top has nowhere to go. */
   first?: boolean;
+  /** Its `aria-level` in the project tree; absent outside it. */
+  treeLevel?: number;
+  /** The tree row it sits under, for Left to go back to. */
+  treeParent?: string;
 }) {
   // An incognito chat's conversation never reaches another chat.
   const forkable = chat.kind !== "worker" && !chat.incognito;
@@ -220,6 +230,10 @@ const ChatRow = memo(function ChatRow({
     <Tip label={detail} side="right"><RowButton
       size="bare"
       tone="plain"
+      role={treeLevel ? "treeitem" : undefined}
+      aria-level={treeLevel}
+      data-tree-key={treeLevel ? `chat:${chat.id}` : undefined}
+      data-tree-parent={treeLevel ? treeParent : undefined}
       draggable
       onDragStart={event => {
         event.dataTransfer.setData(SIDEBAR_CHAT_DRAG, chat.id);
@@ -473,45 +487,6 @@ function ChatRowMenu({
   );
 }
 
-const PROJECT_MENU_HEIGHT_ESTIMATE = 80;
-
-/** A project group's own actions, beside its "+". Shown on hover and focus,
- *  like a chat row's. */
-function ProjectGroupMenu({ name, onArchive }: { name: string; onArchive: () => void }) {
-  const menu = useMenuPanel<HTMLButtonElement>({ width: ROW_MENU_WIDTH, height: PROJECT_MENU_HEIGHT_ESTIMATE });
-  return (
-    <>
-      <span
-        className={cn(
-          "flex shrink-0 transition-opacity has-focus-visible:opacity-100 group-hover:opacity-100",
-          menu.open ? "opacity-100" : "opacity-0",
-        )}
-      >
-        <Button
-          ref={menu.triggerRef}
-          variant="quiet"
-          size="icon-xs"
-          onClick={event => { event.stopPropagation(); menu.toggle(); }}
-          tooltip={`Project actions for ${name}`}
-          aria-label={`Project actions for ${name}`}
-          aria-haspopup="menu"
-          aria-expanded={menu.open}
-        >
-          <MoreHorizontal strokeWidth={1.7} aria-hidden="true" />
-        </Button>
-      </span>
-      <MenuPanel controller={menu} label={`Project actions for ${name}`}>
-        <MenuItem
-          label="Archive project"
-          ariaLabel={`Archive project ${name}`}
-          onClick={() => { onArchive(); menu.close(); }}
-          leading={<Archive size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
-        />
-      </MenuPanel>
-    </>
-  );
-}
-
 /**
  * The opt-out of one chat. It shows only while the global switch is on, because a chat cannot turn the feature on.
  * The host decides which chat the feature covers, so the row tests no harness.
@@ -579,22 +554,20 @@ function SectionLabel({ children, action, icon: Icon = Folder }: { children: Rea
   );
 }
 
+/** A date, agent or status group's header. The Project grouping draws a
+ *  tree instead (`SidebarProjectTree`). */
 function GroupLabel({
   label,
   count,
   folded,
   active,
-  icon: Icon,
   onToggle,
-  action,
 }: {
   label: string;
   count: number;
   folded: boolean;
   active: boolean;
-  icon?: LucideIcon;
   onToggle: () => void;
-  action?: React.ReactNode;
 }) {
   return (
     <div
@@ -617,12 +590,10 @@ function GroupLabel({
           aria-hidden="true"
           className={cn("shrink-0 text-muted-foreground/60 transition-transform", !folded && "rotate-90")}
         />
-        {Icon && <Icon size={13} strokeWidth={1.5} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
         <span className="min-w-0 truncate text-meta text-muted-foreground">{label}</span>
       </RowButton>
       </Tip>
       <span className="ml-auto shrink-0 text-caption tabular-nums text-muted-foreground/60">{count}</span>
-      {action}
     </div>
   );
 }
@@ -687,6 +658,7 @@ function ActionRow({
 
 
 const NO_IDS: readonly string[] = [];
+const NO_PROJECTS: readonly Project[] = [];
 const NO_REVIEWS: readonly ReviewJob[] = [];
 /** The section key of the Pinned list; group keys are never this. */
 const PINNED_SECTION = "__pinned__";
@@ -727,9 +699,23 @@ export type BridgeSidebarProps = {
    * beside the running chats, since a review has no chat of its own. */
   activeReviews?: readonly ReviewJob[];
   onOpenReview?: (job: ReviewJob) => void;
-  /** Only for `Group by → Project` labels; the tree itself lives on the projects
-   * screen now. */
+  /** Every workspace, chats or not: the Project grouping lists each one. */
   workspaces: Workspace[];
+  /** The repositories the workspaces belong to; a project row wears its name. */
+  projects?: readonly Project[];
+  /** Groups and places as core keeps them (`workspaces/get_project_layout`).
+   *  Absent: every project and folder sits at the top level. */
+  projectLayout?: ProjectLayout;
+  /** Move groups, projects, folders or checkouts. Absent: nothing can be
+   *  dragged or moved in the tree. */
+  onArrangeProjects?: (params: ArrangeProjectsParams) => void;
+  /** Keep a fold. Absent: folds are the rail's own. */
+  onSetProjectCollapsed?: (item: ProjectItem, collapsed: boolean) => void;
+  /** Make a group; resolves to its id, or null when core refused. */
+  onCreateProjectGroup?: (params: CreateProjectGroupParams) => Promise<string | null>;
+  onRenameProjectGroup?: (id: string, name: string) => void;
+  /** Delete a group; what was in it takes its place. */
+  onDeleteProjectGroup?: (id: string) => void;
   activeSessionId?: string;
   settingsActive: boolean;
   accountName: string;
@@ -743,11 +729,15 @@ export type BridgeSidebarProps = {
   onOpenIncognitoChat?: () => void;
   /** The open draft is incognito, so its button shows pressed. */
   incognitoDraftOpen?: boolean;
-  /** Per-project "+" on a project group header, grouped-by-project only —
-   * skips the picker step since the group already names the workspace. */
+  /** The "+" on a project, folder or checkout row, grouped-by-project only —
+   * skips the picker step since the row already names the workspace (a
+   * project's: its main checkout). */
   onNewChatInProject?: (workspaceId: string) => void;
-  /** "Archive project" in a project group's menu, grouped-by-project only. */
+  /** "Archive project" on a folder's menu, "Archive workspace" on a
+   * checkout's, grouped-by-project only. */
   onArchiveProject?: (workspaceId: string) => void;
+  /** "Archive project" on a repository's menu: all of its checkouts. */
+  onArchiveRepository?: (projectId: string) => void;
   /** The Projects header's "New folder" action. */
   onOpenProjects: () => void;
   /** The Apps row opens the launcher, where every app lives. */
@@ -823,6 +813,13 @@ export function BridgeSidebar({
   activeReviews = NO_REVIEWS,
   onOpenReview,
   workspaces,
+  projects = NO_PROJECTS,
+  projectLayout = EMPTY_PROJECT_LAYOUT,
+  onArrangeProjects,
+  onSetProjectCollapsed,
+  onCreateProjectGroup,
+  onRenameProjectGroup,
+  onDeleteProjectGroup,
   activeSessionId,
   settingsActive,
   accountName,
@@ -834,6 +831,7 @@ export function BridgeSidebar({
   incognitoDraftOpen = false,
   onNewChatInProject,
   onArchiveProject,
+  onArchiveRepository,
   onOpenProjects,
   onOpenApps,
   appsBadge,
@@ -904,9 +902,12 @@ export function BridgeSidebar({
     if (!collapsed) localStorage.setItem(WIDTH_KEY, String(width));
   }, [width, collapsed]);
 
+  // A host that passes `collapsed` owns that state and what is saved of it:
+  // Mission Control's sidebar is not the chat sidebar's preference.
+  const ownsCollapsed = collapsedProp === undefined;
   useEffect(() => {
-    localStorage.setItem(COLLAPSED_KEY, collapsed ? "1" : "0");
-  }, [collapsed]);
+    if (ownsCollapsed) localStorage.setItem(COLLAPSED_KEY, collapsed ? "1" : "0");
+  }, [collapsed, ownsCollapsed]);
 
   const changeView = useCallback((next: ChatView) => {
     setView(next);
@@ -1092,10 +1093,23 @@ export function BridgeSidebar({
   const canArrange = !!onArrangeChats;
   const canPrefetch = !!onPrefetchSession, canArchive = !!onArchiveChat, canMarkRead = !!onMarkChatRead, canMarkUnread = !!onMarkChatUnread;
   const canMention = !!onMentionChat, canFork = !!onForkChat, canSaveAsWorkflow = !!onSaveChatAsWorkflow, canOpenTrail = !!onOpenTrail;
+  // The project tree, built from every chat so a filter never reorders it:
+  // what was never arranged sits by its newest chat.
+  const projectTree = useMemo(() => {
+    const newest = new Map<string, number>();
+    for (const chat of chats) {
+      if (!chat.workspaceId) continue;
+      const at = chatTimestamp(chat) ?? Number.NEGATIVE_INFINITY;
+      newest.set(chat.workspaceId, Math.max(newest.get(chat.workspaceId) ?? Number.NEGATIVE_INFINITY, at));
+    }
+    return buildProjectTree({ layout: projectLayout, projects, workspaces, activity: id => newest.get(id) ?? Number.NEGATIVE_INFINITY });
+  }, [chats, projectLayout, projects, workspaces]);
+  // A search finds a chat by its workspace's title, its project's name and
+  // every group above it.
   const workspaceTitle = useMemo(() => {
-    const titles = new Map(workspaces.map(workspace => [workspace.id, workspace.title]));
-    return (id: string | null | undefined) => (id ? titles.get(id) : undefined);
-  }, [workspaces]);
+    const names = placeNames(projectTree);
+    return (id: string | null | undefined) => (id ? names.get(id) : undefined);
+  }, [projectTree]);
   const visible = useMemo(
     () => filterChats(chats, { query, status: view.status, agent: view.agent, workspaceTitle, liveAgents }),
     [chats, query, view.status, view.agent, workspaceTitle, liveAgents],
@@ -1111,7 +1125,34 @@ export function BridgeSidebar({
   const pinnedRows = split.pinned;
   // A filtered list cannot say where the chats it hides should go, so the
   // order only moves while everything is listed. Pinning still works.
-  const movable = canArrange && !searching && view.status === "all" && view.agent === "all";
+  const filtering = searching || view.status !== "all" || view.agent !== "all";
+  const movable = canArrange && !filtering;
+  const byProject = view.groupBy === "project";
+  // The tree's chats per workspace, and the chats no known workspace holds.
+  const treeChats = useMemo(() => {
+    const known = new Set(workspaces.map(workspace => workspace.id));
+    const byWorkspace = new Map<string, Session[]>();
+    const unknownWorkspaces: { workspaceId: string; chats: Session[] }[] = [];
+    let loose: Session[] = [];
+    if (!byProject) return { byWorkspace, unknown: unknownWorkspaces, loose };
+    for (const group of groups) {
+      if (group.key === NO_PROJECT_GROUP_KEY) loose = group.chats;
+      else if (known.has(group.key)) byWorkspace.set(group.key, group.chats);
+      else unknownWorkspaces.push({ workspaceId: group.key, chats: group.chats });
+    }
+    return { byWorkspace, unknown: unknownWorkspaces, loose };
+  }, [byProject, groups, workspaces]);
+  const [treeDialog, setTreeDialog] = useState<TreeDialog | null>(null);
+  const treeActions = useMemo<ProjectTreeActions>(() => ({
+    arrange: onArrangeProjects,
+    setCollapsed: onSetProjectCollapsed,
+    createGroup: onCreateProjectGroup,
+    renameGroup: onRenameProjectGroup,
+    deleteGroup: onDeleteProjectGroup,
+    newChatIn: onNewChatInProject,
+    archiveWorkspace: onArchiveProject,
+    archiveRepository: onArchiveRepository,
+  }), [onArrangeProjects, onSetProjectCollapsed, onCreateProjectGroup, onRenameProjectGroup, onDeleteProjectGroup, onNewChatInProject, onArchiveProject, onArchiveRepository]);
 
   const [dragging, setDragging] = useState<string | null>(null);
   const [dropAt, setDropAt] = useState<DropAt | null>(null);
@@ -1254,7 +1295,7 @@ export function BridgeSidebar({
 
   /** One chat in a section: its row, its imported subagents, and the drop
    *  line a drag over it would land on. */
-  const renderChat = (chat: Session, section: string, index: number, count: number, indented: boolean) => {
+  const renderChat = (chat: Session, section: string, index: number, count: number, indented: boolean, tree?: { level: number; parent: string }) => {
     // `forkParentSessionId`, not `parentSessionId`: the latter
     // names a delegated worker, and workers never reach this list.
     const forkedFrom = chat.forkParentSessionId;
@@ -1288,6 +1329,8 @@ export function BridgeSidebar({
           pinned={section === PINNED_SECTION}
           movable={movable}
           first={index === 0}
+          treeLevel={tree?.level}
+          treeParent={tree?.parent}
         />
         {kids && kids.length > 0 && <SubagentList
           chatName={chatName(chat)}
@@ -1300,6 +1343,22 @@ export function BridgeSidebar({
           onOpenSession={onOpenSession}
         />}
       </div>
+    );
+  };
+  /** A workspace's chats in the project tree, capped like any group. */
+  const renderTreeChats = (section: string, sectionChats: readonly Session[], level: number, parent: string) => {
+    const overCap = sectionChats.length > GROUP_ROW_CAP;
+    const capped = overCap && !shownInFull.has(section);
+    const rows = capped ? sectionChats.slice(0, GROUP_ROW_CAP) : sectionChats;
+    return (
+      <>
+        {rows.map((chat, index) => renderChat(chat, section, index, rows.length, false, { level, parent }))}
+        {overCap && (
+          <RowButton size="sm" tone="muted" aria-expanded={!capped} onClick={() => toggleShownInFull(section)}>
+            <span className="pl-0.5">{capped ? `Show ${sectionChats.length - GROUP_ROW_CAP} more` : "Show less"}</span>
+          </RowButton>
+        )}
+      </>
     );
   };
   // While a chat is dragged and nothing is pinned, Pinned shows as a place
@@ -1551,13 +1610,18 @@ export function BridgeSidebar({
           )}
           {pinnedRows.length > 0 && (
             <section aria-label="Pinned chats" className="mb-2 flex flex-col gap-0.5" data-sidebar-pinned="">
-              <SectionLabel icon={Pin}>Pinned</SectionLabel>
+              <SectionLabel icon={Pinned}>Pinned</SectionLabel>
               {pinnedRows.map((chat, index) => renderChat(chat, PINNED_SECTION, index, pinnedRows.length, false))}
             </section>
           )}
           <SectionLabel action={
             <span className="flex items-center gap-0.5">
               <SidebarFilterMenu view={view} agents={agents} allowProjectGrouping onChange={changeView} />
+              {byProject && onCreateProjectGroup && (
+                <RailIconButton label="New group" onClick={() => setTreeDialog({ kind: "create", parentId: null })}>
+                  <FolderTree size={13} strokeWidth={1.5} aria-hidden="true" />
+                </RailIconButton>
+              )}
               <RailIconButton label="New folder" onClick={onOpenProjects}>
                 <FolderPlus size={13} strokeWidth={1.5} aria-hidden="true" />
               </RailIconButton>
@@ -1566,7 +1630,21 @@ export function BridgeSidebar({
             Projects
           </SectionLabel>
 
-          {groups.map(group => {
+          {byProject ? (
+            <SidebarProjectTree
+              tree={projectTree}
+              chatsByWorkspace={treeChats.byWorkspace}
+              loose={treeChats.loose}
+              unknown={treeChats.unknown}
+              filtering={filtering}
+              needle={needle}
+              activeSessionId={activeSessionId}
+              movable={!filtering}
+              actions={treeActions}
+              openDialog={setTreeDialog}
+              renderChats={renderTreeChats}
+            />
+          ) : groups.map(group => {
             // Capped while searching too: a one-letter query matches nearly
             // every chat, and mounting all of them froze the field.
             const overCap = group.chats.length > GROUP_ROW_CAP;
@@ -1574,10 +1652,6 @@ export function BridgeSidebar({
             // Folding needs a header to unfold from.
             const folded = !!group.label && foldedGroups.has(group.key);
             const rows = folded ? [] : capped ? group.chats.slice(0, GROUP_ROW_CAP) : group.chats;
-            const isProjectGroup = view.groupBy === "project" && group.key !== NO_PROJECT_GROUP_KEY;
-            const projectIcon = view.groupBy === "project"
-              ? (group.key === NO_PROJECT_GROUP_KEY ? Home : Folder)
-              : undefined;
             return (
               <div key={group.key} className="mb-2 flex flex-col gap-0.5">
                 {group.label && (
@@ -1586,23 +1660,6 @@ export function BridgeSidebar({
                     count={group.chats.length}
                     folded={folded}
                     active={group.chats.some(chat => chat.id === activeSessionId)}
-                    action={isProjectGroup && (onNewChatInProject || onArchiveProject) && (
-                      <>
-                        {onArchiveProject && <ProjectGroupMenu name={group.label} onArchive={() => onArchiveProject(group.key)} />}
-                        {onNewChatInProject && (
-                          <Button
-                            variant="quiet"
-                            size="icon-xs"
-                            onClick={() => onNewChatInProject(group.key)}
-                            tooltip={`New chat in ${group.label}`}
-                            aria-label={`New chat in ${group.label}`}
-                          >
-                            <Plus strokeWidth={1.7} aria-hidden="true" />
-                          </Button>
-                        )}
-                      </>
-                    )}
-                    icon={projectIcon}
                     onToggle={() => toggleFold(group.key)}
                   />
                 )}
@@ -1640,6 +1697,7 @@ export function BridgeSidebar({
       </div>
       </div>
 
+      <ProjectTreeDialogs dialog={treeDialog} tree={projectTree} actions={treeActions} onClose={() => setTreeDialog(null)} onOpen={setTreeDialog} />
       {!collapsed && (
         <div
           ref={resizeHandleRef}

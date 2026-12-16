@@ -43,6 +43,7 @@ mod completion;
 mod config;
 mod chat_defaults;
 mod chat_layout;
+mod project_layout;
 mod chat_tools;
 mod connectors;
 mod everywhere;
@@ -82,6 +83,7 @@ pub use agents::*;
 pub use live_pages::*;
 pub use apps::*;
 pub use chat_layout::*;
+pub use project_layout::*;
 pub use app_preferences::*;
 pub use approvals::*;
 pub use artifacts::*;
@@ -279,6 +281,12 @@ typed_methods![
     (ArchiveProject, ArchiveProjectParams, ArchiveProjectResult),
     (UnarchiveProject, UnarchiveProjectParams, UnarchiveProjectResult),
     (ListArchivedProjects, _, ArchivedProjectsResult),
+    (GetProjectLayout, _, ProjectLayout),
+    (CreateProjectGroup, CreateProjectGroupParams, CreateProjectGroupResult),
+    (UpdateProjectGroup, UpdateProjectGroupParams, ProjectLayout),
+    (DeleteProjectGroup, DeleteProjectGroupParams, ProjectLayout),
+    (ArrangeProjects, ArrangeProjectsParams, ProjectLayout),
+    (SetProjectCollapsed, SetProjectCollapsedParams, ProjectLayout),
     (WorkspaceChanges, WorkspaceChangesParams, WorkspaceChangesResult),
     (SessionChanges, SessionChangesParams, SessionChangesResult),
     (CommitSessionChanges, CommitSessionChangesParams, CommitSessionChangesResult),

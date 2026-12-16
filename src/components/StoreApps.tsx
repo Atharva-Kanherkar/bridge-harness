@@ -10,7 +10,8 @@
 // built from. A group with nothing to show under a search is left out.
 
 import { useState, type ReactNode } from "react";
-import { AppWindow, ArrowUpRight, FileWarning, Hammer, Pencil, Pin, PinOff, Power, PowerOff, RotateCcw, SearchX, Trash2 } from "lucide-react";
+import { AppWindow, ArrowUpRight, FileWarning, Hammer, Pencil, Power, PowerOff, RotateCcw, SearchX, Trash2 } from "lucide-react";
+import { Pin, PinOff, Pinned } from "./pinIcons";
 import { BUILTIN_APPS, CARD_APPS, SLOT_LABELS, glyphFor, personalKey, personalMatches, type AppId, type AppKey } from "../apps/registry";
 import { BUILD_APP_EXAMPLE, BUILD_APP_REQUEST, editAppRequest, useAppNavigation } from "../apps/navigation";
 import { MAX_PINS, setPinned, usePins } from "../apps/pins";
@@ -71,7 +72,7 @@ const APP_LIST = "grid gap-x-10 @min-[760px]/main:grid-cols-2";
 /** Reads with an app's name: pinned, off, or where it shows instead of a screen. */
 function RowState({ pinned, off, note }: { pinned?: boolean; off?: boolean; note?: string }) {
   return <>
-    {pinned && <Pin size={12} strokeWidth={1.6} className="shrink-0 text-foreground/60" aria-label="Pinned" />}
+    {pinned && <Pinned size={12} strokeWidth={1.6} className="shrink-0 text-foreground/60" aria-label="Pinned" />}
     {off && <span className="text-meta text-foreground/60">Off</span>}
     {note && <span className="text-meta text-foreground/60">{note}</span>}
   </>;
@@ -242,7 +243,7 @@ function MyApps({ apps, unreadable, searching, loaded, failed, pinned: pinCount,
 
   return <section aria-labelledby="my-apps-heading">
     <ScreenHeading id="my-apps-heading" title="My apps" description="Apps you built for the MCP servers you use." className="mb-3"
-      action={<MetaLine><Pin aria-hidden="true" />{pinCount} of {MAX_PINS} pinned</MetaLine>} />
+      action={<MetaLine><Pinned aria-hidden="true" />{pinCount} of {MAX_PINS} pinned</MetaLine>} />
     {/* A modal dialog, so the question is on screen wherever the row was. */}
     <Dialog open={confirming !== null} onOpenChange={open => { if (!open && !deleting) setConfirming(null); }}>
       {confirming && <DialogPopup showCloseButton={false} className="max-w-md" aria-label={`Delete ${confirming.name}?`}>

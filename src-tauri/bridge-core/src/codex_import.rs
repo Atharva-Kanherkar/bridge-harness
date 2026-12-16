@@ -1097,6 +1097,21 @@ pub fn job_work_for_threads(
     })
 }
 
+/// [`job_work_for_threads`] for every rollout whose thread ran in a folder
+/// `wanted` accepts, instead of by id. Each rollout's first record is read to
+/// learn its folder. `wanted` decides alone which folders count: temporary
+/// ones included.
+pub fn job_work_in_folders(roots: &[PathBuf], wanted: &dyn Fn(&str) -> bool) -> Result<crate::claude_import::JobWork, BridgeError> {
+    let mut artifacts = Vec::new();
+    for path in rollouts_under(roots, roots) {
+        if transcript_folder(&path).is_some_and(|cwd| wanted(&cwd)) {
+            push_artifact(&path, roots, &mut artifacts)?;
+        }
+    }
+    artifacts.sort_by_cached_key(job_key);
+    Ok(crate::claude_import::JobWork { roots: roots.to_vec(), artifacts, left_out: 0 })
+}
+
 /// The order a job reads in, and its resume cursor: setup first (`0:...`),
 /// then rollouts by path (`1:...`, which is by date).
 pub fn job_key(artifact: &DiscoveredArtifact) -> String {

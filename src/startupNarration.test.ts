@@ -125,4 +125,17 @@ describe("computeNarration", () => {
     const view = computeNarration({ ...base, hasPendingWork: false, reducedMotion: true });
     expect(view.reducedMotion).toBe(true);
   });
+
+  // Contract: testing/feat-tool-calls-in-chat.md, T6.
+  it("stays and says Working while the turn works out of sight, and gives way to a drawn stream", () => {
+    const hidden = computeNarration({ ...base, hiddenWork: true, now: 60_000 });
+    expect([hidden.mounted, hidden.collapsed, hidden.label, hidden.showElapsed]).toEqual([true, false, "Working", true]);
+    // Prose was drawn and settled, and the turn went back to hidden calls.
+    const again = computeNarration({ ...base, hiddenWork: true, streamStartedAt: 1_000, now: 60_000 });
+    expect([again.mounted, again.collapsed, again.label]).toEqual([true, false, "Working"]);
+    const drawn = computeNarration({ ...base, hiddenWork: true, streaming: true, streamStartedAt: 1_000, now: 60_000 });
+    expect(drawn.mounted).toBe(false);
+    expect(computeNarration({ ...base, hiddenWork: true, compactingSince: 0 }).label).toBe("Compacting context");
+    expect(computeNarration({ ...base, hiddenWork: true, hasPendingWork: false }).mounted).toBe(false);
+  });
 });
