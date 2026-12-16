@@ -102,6 +102,24 @@ import {
   type SkippedSeat,
 } from "./decision-store";
 import {
+  duplicateOf,
+  insertPlaybook,
+  MAX_OPEN_PROPOSALS,
+  CLOSED_LISTED as CLOSED_PLAYBOOKS_LISTED,
+  openProposalsOf,
+  PLAYBOOK_COLUMNS,
+  PLAYBOOK_SCHEMA,
+  playbookOf,
+  playbookRow,
+  withEdits,
+  type Playbook,
+  type PlaybookEdits,
+  type PlaybookInput,
+  type PlaybookRefusal,
+  type PlaybookRow,
+  type PlaybookStatus,
+} from "./playbook-store";
+import {
   flagOf,
   seatCostIn,
   type DetectedSeat,
@@ -881,6 +899,7 @@ export const SCHEMA = [
   ...DECISION_SCHEMA,
   ...INSIGHT_SCHEMA,
   ...FINDING_SCHEMA,
+  ...PLAYBOOK_SCHEMA,
 ];
 
 /**
@@ -5424,6 +5443,8 @@ export class OrgTelemetry extends DurableObject<Env> {
     const removed = deletePersonRows(sql, personId);
     let renamed = sql.exec("UPDATE seats SET person_id = ?, updated_at = ? WHERE person_id = ?", tombstone, at, personId).rowsWritten;
     renamed += sql.exec("UPDATE decisions SET person_id = ?, updated_at = ? WHERE person_id = ?", tombstone, at, personId).rowsWritten;
+    renamed += sql.exec("UPDATE playbooks SET author_person_id = ?, updated_at = ? WHERE author_person_id = ?", tombstone, at, personId).rowsWritten;
+    renamed += sql.exec("UPDATE playbooks SET decided_by = ? WHERE decided_by = ?", tombstone, personId).rowsWritten;
     const theirs = JSON.stringify(
       sql
         .exec<{ budget_id: string }>("SELECT budget_id FROM budgets WHERE target_kind = 'person' AND target_id = ?", personId)
@@ -6173,6 +6194,204 @@ export class OrgTelemetry extends DurableObject<Env> {
       )
       .toArray();
     return { seats, requests: requests.map((row) => this.viewOf(row)) };
+  }
+
+  /**
+   * A new candidate playbook (Team Dashboard 16). A second open one with the
+   * same kind, target and text is a duplicate; a member has at most
+   * `MAX_OPEN_PROPOSALS` open proposals. A hand-written one published at
+   * once is created here, then published like any candidate.
+   */
+  async createPlaybook(
+    orgId: string,
+    playbookId: string,
+    input: PlaybookInput,
+    hash: string,
+    nowMs: number,
+  ): Promise<Playbook | { refusal: PlaybookRefusal; playbook_id?: string } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const at = iso(nowMs);
+    const refused = this.ctx.storage.transactionSync((): { refusal: PlaybookRefusal; playbook_id?: string } | null => {
+      const duplicate = duplicateOf(sql, hash);
+      if (duplicate !== null) return { refusal: "playbook_duplicate", playbook_id: duplicate };
+      if (input.source === "member" && openProposalsOf(sql, input.author_person_id) >= MAX_OPEN_PROPOSALS) return { refusal: "too_many_proposals" };
+      insertPlaybook(sql, playbookId, input, hash, at);
+      return null;
+    });
+    if (refused !== null) return refused;
+    const row = playbookRow(sql, playbookId);
+    if (!row) throw new Error("a playbook just inserted is missing");
+    return playbookOf(row);
+  }
+
+  /** Which of `ids` are sessions in this store, of `personId` when given. */
+  async knownSessions(orgId: string, ids: string[], personId: string | null): Promise<string[] | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return this.ctx.storage.sql
+      .exec<{ session_id: string }>(
+        `SELECT DISTINCT session_id FROM sessions
+         WHERE session_id IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR person_id = ?2)`,
+        JSON.stringify(ids),
+        personId,
+      )
+      .toArray()
+      .map((row) => row.session_id);
+  }
+
+  async playbook(orgId: string, playbookId: string): Promise<Playbook | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const row = playbookRow(this.ctx.storage.sql, playbookId);
+    return row ? playbookOf(row) : null;
+  }
+
+  /**
+   * Playbooks in `statuses`, for every target or only `targets`: open and
+   * live ones oldest first, closed ones the newest `CLOSED_PLAYBOOKS_LISTED`.
+   */
+  async listPlaybooks(orgId: string, statuses: PlaybookStatus[], targets: string[] | null): Promise<{ playbooks: Playbook[] } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const closed = statuses.every((status) => status === "dismissed" || status === "withdrawn" || status === "retired");
+    const rows = this.ctx.storage.sql
+      .exec<PlaybookRow>(
+        `SELECT ${PLAYBOOK_COLUMNS} FROM playbooks
+         WHERE status IN (SELECT value FROM json_each(?1))
+           AND (?2 IS NULL OR target_owner_id IN (SELECT value FROM json_each(?2)))
+         ORDER BY ${closed ? "updated_at DESC, playbook_id DESC" : "created_at ASC, playbook_id ASC"}
+         LIMIT ${closed ? CLOSED_PLAYBOOKS_LISTED : 1000}`,
+        JSON.stringify(statuses),
+        targets === null ? null : JSON.stringify(targets),
+      )
+      .toArray();
+    return { playbooks: rows.map(playbookOf) };
+  }
+
+  /**
+   * A member's own proposals (every open one and the 50 newest closed), and
+   * the live playbooks on the owners that reach them.
+   */
+  async myPlaybooks(orgId: string, personId: string, reaching: string[]): Promise<{ proposals: Playbook[]; active: Playbook[] } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const proposals = sql
+      .exec<PlaybookRow>(
+        `SELECT ${PLAYBOOK_COLUMNS} FROM playbooks WHERE playbook_id IN (
+           SELECT playbook_id FROM playbooks WHERE author_person_id = ?1 AND status = 'candidate'
+           UNION ALL
+           SELECT playbook_id FROM (
+             SELECT playbook_id FROM playbooks WHERE author_person_id = ?1 AND status <> 'candidate'
+             ORDER BY updated_at DESC, playbook_id DESC LIMIT 50))
+         ORDER BY created_at DESC, playbook_id DESC`,
+        personId,
+      )
+      .toArray();
+    const active = sql
+      .exec<PlaybookRow>(
+        `SELECT ${PLAYBOOK_COLUMNS} FROM playbooks
+         WHERE status IN ('active', 'flagged') AND target_owner_id IN (SELECT value FROM json_each(?))
+         ORDER BY published_at DESC, playbook_id DESC`,
+        JSON.stringify(reaching),
+      )
+      .toArray();
+    return { proposals: proposals.map(playbookOf), active: active.map(playbookOf) };
+  }
+
+  /**
+   * Publish a candidate with the publisher's edits: it becomes active and
+   * names the record publishing wrote (null for a recommendation). Refused
+   * when it is no longer a candidate, or the edits make it a duplicate.
+   */
+  async publishPlaybook(
+    orgId: string,
+    playbookId: string,
+    edits: PlaybookEdits,
+    hash: string,
+    publishedBy: string,
+    recordId: string | null,
+    comment: string | null,
+    nowMs: number,
+  ): Promise<Playbook | { refusal: PlaybookRefusal; playbook_id?: string } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const at = iso(nowMs);
+    const done = this.ctx.storage.transactionSync((): { refusal: PlaybookRefusal; playbook_id?: string } | null => {
+      const row = playbookRow(sql, playbookId);
+      if (!row) return { refusal: "not_found" };
+      if (row.status !== "candidate") return { refusal: "playbook_closed" };
+      const duplicate = duplicateOf(sql, hash, playbookId);
+      if (duplicate !== null) return { refusal: "playbook_duplicate", playbook_id: duplicate };
+      const next = withEdits(row, edits);
+      sql.exec(
+        `UPDATE playbooks SET status = 'active', title = ?, text = ?, rule_kind = ?, path_globs = ?, required = ?, primary_metric = ?,
+           content_hash = ?, decided_by = ?, decided_at = ?, comment = ?, published_at = ?, published_record_id = ?, updated_at = ?
+         WHERE playbook_id = ?`,
+        next.title,
+        next.text,
+        next.rule_kind,
+        next.path_globs,
+        next.required,
+        next.primary_metric,
+        hash,
+        publishedBy,
+        at,
+        comment,
+        at,
+        recordId,
+        at,
+        playbookId,
+      );
+      return null;
+    });
+    if (done !== null) return done;
+    const row = playbookRow(sql, playbookId);
+    if (!row) return { refusal: "not_found" };
+    return playbookOf(row);
+  }
+
+  /**
+   * Close a playbook: dismiss a candidate, withdraw the author's own
+   * candidate (`author` names them; anyone else's is not found), or retire a
+   * live one.
+   */
+  async closePlaybook(
+    orgId: string,
+    playbookId: string,
+    to: "dismissed" | "withdrawn" | "retired",
+    by: string,
+    comment: string | null,
+    nowMs: number,
+    author: string | null = null,
+  ): Promise<Playbook | { refusal: PlaybookRefusal } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const at = iso(nowMs);
+    const done = this.ctx.storage.transactionSync((): PlaybookRefusal | null => {
+      const row = playbookRow(sql, playbookId);
+      if (!row || (author !== null && row.author_person_id !== author)) return "not_found";
+      const from: readonly PlaybookStatus[] = to === "retired" ? ["active", "flagged"] : ["candidate"];
+      if (!from.includes(row.status)) return "playbook_closed";
+      sql.exec(
+        `UPDATE playbooks SET status = ?, decided_by = CASE WHEN ? = 'withdrawn' THEN decided_by ELSE ? END,
+           decided_at = CASE WHEN ? = 'withdrawn' THEN decided_at ELSE ? END, comment = COALESCE(?, comment),
+           retired_at = CASE WHEN ? = 'retired' THEN ? ELSE retired_at END, updated_at = ?
+         WHERE playbook_id = ?`,
+        to,
+        to,
+        by,
+        to,
+        at,
+        comment,
+        to,
+        at,
+        at,
+        playbookId,
+      );
+      return null;
+    });
+    if (done !== null) return { refusal: done };
+    const row = playbookRow(sql, playbookId);
+    if (!row) return { refusal: "not_found" };
+    return playbookOf(row);
   }
 
   /**
