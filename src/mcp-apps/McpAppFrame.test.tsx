@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { frameRuntime, McpAppFrame, STARTUP_TIMEOUT_MS, styleVariables, VIEW_CSP, viewDocument } from "./McpAppFrame";
+import { frameRuntime, McpAppFrame, STARTUP_TIMEOUT_MS, styleVariables, VIEW_CSP, VIEW_HANDSHAKE_TIMEOUT_MS, viewDocument, type FrameState } from "./McpAppFrame";
 import { personalViewDocument } from "./viewDocument";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -304,4 +304,44 @@ it("the theme prelude applies the host's variables and scheme inside the view, a
   expect([style.get("--color-text-primary"), root.style.colorScheme]).toEqual(["#111", "light"]);
   send({ method: "ui/notifications/host-context-changed", params: { theme: "dark", styles: { variables: { "--color-text-primary": "red" } } } }, {});
   expect(style.get("--color-text-primary"), "only the host's own messages count").toBe("#111");
+});
+
+describe("a view that never starts", () => {
+  const alert = () => container.querySelector("[data-mcp-app-failed]");
+  const press = (label: string) => act(() => { [...container.querySelectorAll("button")].find(button => button.textContent?.includes(label))!.click(); });
+
+  it("reports loading, waiting and ready as the view completes the handshake", async () => {
+    const states: FrameState[] = [];
+    const app = await mountView({ onState: state => states.push(state) });
+    expect(states).toEqual(["loading", "waiting"]);
+    await app.initialize();
+    await until(() => states.includes("ready"));
+    expect(states).toEqual(["loading", "waiting", "ready"]);
+    expect(alert()).toBeNull();
+  });
+
+  it("a view that stays silent is reported, and a late initialize from it is ignored after Retry", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const states: FrameState[] = [];
+    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" personalView={view} retryLabel="Retry preview" onState={state => states.push(state)} />));
+    const frame = container.querySelector("iframe")!;
+    for (let turn = 0; turn < 50 && !frame.getAttribute("srcdoc"); turn += 1) await act(async () => { await Promise.resolve(); });
+    expect(frame.getAttribute("srcdoc")).toBeTruthy();
+    const silent = frame.contentWindow!;
+    act(() => { vi.advanceTimersByTime(VIEW_HANDSHAKE_TIMEOUT_MS - 1); });
+    expect(alert(), "still within the bound").toBeNull();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(alert()!.textContent).toContain("never finished starting");
+    expect(states).toEqual(["loading", "waiting", "failed"]);
+    expect(container.querySelector("iframe"), "the dead view is gone").toBeNull();
+
+    press("Retry preview");
+    const next = container.querySelector("iframe")!;
+    for (let turn = 0; turn < 50 && !next.getAttribute("srcdoc"); turn += 1) await act(async () => { await Promise.resolve(); });
+    expect(states.slice(3)).toEqual(["loading", "waiting"]);
+    // The first attempt's window speaks up at last: nobody is listening.
+    act(() => { window.dispatchEvent(new MessageEvent("message", { data: { jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, source: silent })); });
+    await act(async () => { await Promise.resolve(); });
+    expect(states.at(-1), "the retried frame is still waiting for its own view").toBe("waiting");
+  });
 });

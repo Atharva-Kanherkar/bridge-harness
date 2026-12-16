@@ -11,6 +11,10 @@
  * `PostMessageTransport` that accepts only messages whose source is this
  * frame's window. The bridge connects before the document loads, so the
  * view's `ui/initialize` can never arrive to nobody.
+ *
+ * A connected transport says nothing about the view. The frame is `ready`
+ * only once the view has completed the handshake and taken its input; a view
+ * that stays silent fails like any other start.
  */
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -75,7 +79,18 @@ interface Props {
   /** The stored view, always nested under the trusted navigation guard. */
   personalView: { html: string; resourceUri: string };
   onToolCall?: (tool: string, args: Record<string, unknown>) => Promise<CallToolResult>;
+  /** Where the start stands. Called on every change, a retry included. */
+  onState?: (state: FrameState) => void;
+  /** The retry button's words; a draft says "Retry preview". */
+  retryLabel?: string;
 }
+
+/**
+ * Where a frame's start stands: Bridge's own modules are `loading`, the
+ * document is in and Bridge is `waiting` for the view's handshake, the view
+ * initialized and took its input (`ready`), or the start `failed`.
+ */
+export type FrameState = "loading" | "waiting" | "ready" | "failed";
 
 type Bridge = {
   setHostContext(context: Record<string, unknown>): void;
@@ -92,6 +107,8 @@ export const frameRuntime = {
 
 /** How long loading the host's modules and connecting the bridge may take. */
 export const STARTUP_TIMEOUT_MS = 15_000;
+/** How long the view may take, once it has its document, to initialize. */
+export const VIEW_HANDSHAKE_TIMEOUT_MS = 10_000;
 
 /** Why a frame did not start, in the person's terms. */
 class StartupError extends Error {
@@ -101,7 +118,7 @@ class StartupError extends Error {
 /** What the card says about a start that failed: a sentence Bridge wrote. */
 type Failure = { text: string; load: boolean };
 
-export function McpAppFrame({ input, theme, displayMode = "inline", className, initialHeight = 320, onHeight, title, personalView, onToolCall }: Props) {
+export function McpAppFrame({ input, theme, displayMode = "inline", className, initialHeight = 320, onHeight, title, personalView, onToolCall, onState, retryLabel = "Try again" }: Props) {
   const frame = useRef<HTMLIFrameElement>(null);
   const bridge = useRef<Bridge | null>(null);
   const [height, setHeight] = useState(initialHeight);
@@ -111,7 +128,7 @@ export function McpAppFrame({ input, theme, displayMode = "inline", className, i
   // Chromium keeps a module that failed to load failed until the page
   // reloads, so a second load failure offers that too. WebKit fetches again.
   const [loadFailures, setLoadFailures] = useState(0);
-  const latest = useLatest({ input, theme, displayMode, onHeight, onToolCall });
+  const latest = useLatest({ input, theme, displayMode, onHeight, onToolCall, onState });
   // The frame is rebuilt only when the view itself changes, so the effect
   // reads it as plain values rather than as an object made each render.
   const personalHtml = personalView.html;
@@ -128,16 +145,25 @@ export function McpAppFrame({ input, theme, displayMode = "inline", className, i
       partial = null;
       void open?.close().catch(() => undefined);
     };
+    // The view's handshake has its own bound, started with its document.
+    let handshake: ReturnType<typeof setTimeout> | undefined;
+    const report = (state: FrameState) => latest.current.onState?.(state);
     const fail = (reason: unknown) => {
       if (cancelled) return;
       cancelled = true;
       clearTimeout(timer);
+      clearTimeout(handshake);
       closePartial();
+      // A view that connected and then never started is closed too.
+      void bridge.current?.close().catch(() => undefined);
+      bridge.current = null;
+      report("failed");
       const known = reason instanceof StartupError ? reason : new StartupError("Bridge couldn't connect to this view.");
       if (known.load) setLoadFailures(count => count + 1);
       setFailure({ text: known.message, load: known.load });
     };
     const timer = setTimeout(() => fail(new StartupError("It took too long to start.")), STARTUP_TIMEOUT_MS);
+    report("loading");
     void (async () => {
       // Loads on the first app view, not with the app.
       const { AppBridge, PostMessageTransport } = await frameRuntime.bridge()
@@ -153,7 +179,13 @@ export function McpAppFrame({ input, theme, displayMode = "inline", className, i
       );
       partial = app as unknown as Bridge;
       app.oninitialized = () => {
-        void app.sendToolInput({ arguments: latest.current.input });
+        // An attempt that failed or was retried no longer speaks.
+        if (cancelled) return;
+        clearTimeout(handshake);
+        app.sendToolInput({ arguments: latest.current.input }).then(
+          () => { if (!cancelled) report("ready"); },
+          () => fail(new StartupError("Bridge couldn't give this view its input.")),
+        );
       };
       app.onsizechange = ({ height: next }) => {
         if (typeof next !== "number" || !Number.isFinite(next)) return;
@@ -184,10 +216,13 @@ export function McpAppFrame({ input, theme, displayMode = "inline", className, i
       // Only now that the bridge listens does the view get its document.
       const initial = { theme: latest.current.theme, variables: styleVariables(node) };
       node.srcdoc = personalViewDocument(personalHtml, initial);
+      report("waiting");
+      handshake = setTimeout(() => fail(new StartupError("This view never finished starting. Its code may be missing the MCP Apps handshake.")), VIEW_HANDSHAKE_TIMEOUT_MS);
     })().catch(fail);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      clearTimeout(handshake);
       closePartial();
       void bridge.current?.close();
       bridge.current = null;
@@ -207,7 +242,7 @@ export function McpAppFrame({ input, theme, displayMode = "inline", className, i
           <AlertDescription>{reload ? `${failure.text} Reloading Bridge usually fixes this.` : failure.text}</AlertDescription>
           <AlertAction>
             <Button size="sm" variant="outline" onClick={() => { setFailure(null); setAttempt(count => count + 1); }}>
-              <RotateCcw aria-hidden="true" />Try again
+              <RotateCcw aria-hidden="true" />{retryLabel}
             </Button>
             {reload && <Button size="sm" variant="ghost" onClick={() => frameRuntime.reload()}>Reload Bridge</Button>}
           </AlertAction>
