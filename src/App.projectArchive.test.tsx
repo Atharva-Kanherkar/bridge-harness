@@ -116,3 +116,45 @@ it("reports a failed archive and shows what the backend still lists", async () =
   expect(row("Ship the docs")).toBeTruthy();
   expect(container.querySelector('button[aria-label="Project actions for harness"]')).toBeTruthy();
 });
+
+async function showRepository() {
+  currentState = {
+    ...currentState,
+    projects: [{ id: "repo", name: "web-app", path: "/Users/me/web-app", createdAt: "2026-11-01T00:00:00Z" }],
+    workspaces: [
+      { ...project("main", "web-app"), projectId: "repo" },
+      { ...project("login", "Login form"), projectId: "repo" },
+      project("ws-2", "landing"),
+    ],
+    sessions: [chat("Fix the build", { workspaceId: "main" }), chat("Style the form", { workspaceId: "login" }), chat("Hero copy", { workspaceId: "ws-2" })],
+  };
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await act(async () => root.render(<App />));
+  await settle();
+}
+const put = (id: string) => {
+  currentState = { ...currentState, workspaces: currentState.workspaces.filter(item => item.id !== id), sessions: currentState.sessions.filter(item => item.workspaceId !== id) };
+};
+
+it("archives a repository's checkouts after one question, the main one last", async () => {
+  await showRepository();
+  const request = vi.spyOn(bridgeApi, "archiveProject").mockImplementation(async id => { put(id); return { archivedChats: 1, bytesFreed: 0, worktreesKept: 0 }; });
+  await archiveFromSidebar("web-app");
+  expect(window.confirm).toHaveBeenCalledTimes(1);
+  expect(window.confirm).toHaveBeenCalledWith(expect.stringMatching(/^Archive web-app, its 2 workspaces and their 2 chats\?/));
+  expect(request.mock.calls).toEqual([["login"], ["main"]]);
+  expect(container.textContent).toContain("web-app was archived with 2 workspaces and 2 chats.");
+  expect(row("Hero copy")).toBeTruthy();
+  expect(row("Fix the build")).toBeUndefined();
+});
+
+it("stops at a checkout core refuses, names it, and keeps the rest", async () => {
+  await showRepository();
+  const request = vi.spyOn(bridgeApi, "archiveProject").mockRejectedValue(new Error("Close this project's terminals before archiving it"));
+  await archiveFromSidebar("web-app");
+  expect(request.mock.calls).toEqual([["login"]]);
+  expect(container.textContent).toContain("Login form was not archived. Close this project's terminals before archiving it");
+  expect(container.textContent).not.toContain("Project archived");
+  expect(row("Fix the build")).toBeTruthy();
+});

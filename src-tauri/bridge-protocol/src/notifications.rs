@@ -155,6 +155,10 @@ notifications![
     // Empty payload; clients reread `sessions/get_chat_layout`, whose answer
     // is the truth.
     (ChatLayoutChanged, "sessions/chat_layout_changed", Transient),
+    // Refetch hint: a project group was made, renamed or deleted, or a
+    // project, folder or worktree moved or folded. Empty payload; clients
+    // reread `workspaces/get_project_layout`, whose answer is the truth.
+    (ProjectLayoutChanged, "workspaces/project_layout_changed", Transient),
     // Refetch hint: the app preferences record moved (theme, skin, transcript
     // display), whether a person or a chat changed it. Transient: a client that
     // missed it rereads `config/get_app_preferences`, whose revision is the truth.
@@ -243,6 +247,7 @@ mod tests {
             NotificationName::AttentionChanged,
             NotificationName::AppsChanged,
             NotificationName::ChatLayoutChanged,
+            NotificationName::ProjectLayoutChanged,
             NotificationName::AccountChanged,
             NotificationName::SyncChanged,
             NotificationName::ReviewJobUpdated,

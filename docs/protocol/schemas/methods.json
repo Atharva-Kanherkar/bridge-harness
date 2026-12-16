@@ -408,6 +408,48 @@
       "resultSchema": "archived-projects-result.json"
     },
     {
+      "command": "get_project_layout",
+      "domain": "workspaces",
+      "method": "workspaces/get_project_layout",
+      "paramsSchema": null,
+      "resultSchema": "project-layout.json"
+    },
+    {
+      "command": "create_project_group",
+      "domain": "workspaces",
+      "method": "workspaces/create_project_group",
+      "paramsSchema": "create-project-group-params.json",
+      "resultSchema": "create-project-group-result.json"
+    },
+    {
+      "command": "update_project_group",
+      "domain": "workspaces",
+      "method": "workspaces/update_project_group",
+      "paramsSchema": "update-project-group-params.json",
+      "resultSchema": "project-layout.json"
+    },
+    {
+      "command": "delete_project_group",
+      "domain": "workspaces",
+      "method": "workspaces/delete_project_group",
+      "paramsSchema": "delete-project-group-params.json",
+      "resultSchema": "project-layout.json"
+    },
+    {
+      "command": "arrange_projects",
+      "domain": "workspaces",
+      "method": "workspaces/arrange_projects",
+      "paramsSchema": "arrange-projects-params.json",
+      "resultSchema": "project-layout.json"
+    },
+    {
+      "command": "set_project_collapsed",
+      "domain": "workspaces",
+      "method": "workspaces/set_project_collapsed",
+      "paramsSchema": "set-project-collapsed-params.json",
+      "resultSchema": "project-layout.json"
+    },
+    {
       "command": "workspace_changes",
       "domain": "workspaces",
       "method": "workspaces/workspace_changes",
@@ -3497,7 +3539,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 108
+    "minor": 109
   },
   "reserved": {
     "cancel": "$/cancel",

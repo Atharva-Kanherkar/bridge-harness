@@ -139,8 +139,12 @@ describe("pinned chats", () => {
     mount({ pinnedChatIds: ["q1", "p2"] });
     expect(pinnedIds()).toEqual(["q1", "p2"]);
     expect(container.querySelectorAll('[data-chat-row="p2"]')).toHaveLength(1);
-    // q1 was bridge's only chat, so bridge has no group left to draw.
-    expect(container.textContent).not.toContain("bridge");
+    // q1 was bridge's only chat: bridge still shows, as an empty workspace
+    // with nothing under it to fold.
+    expect(container.querySelectorAll('[data-chat-row="q1"]')).toHaveLength(1);
+    const bridge = container.querySelector<HTMLElement>('[data-tree-key="workspace:ws-2"]')!;
+    expect(bridge.textContent).toContain("bridge");
+    expect(bridge.hasAttribute("aria-expanded")).toBe(false);
     const projects = [...container.querySelectorAll("span")].find(span => span.textContent === "Projects")!;
     expect(pinnedSection()!.compareDocumentPosition(projects) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });

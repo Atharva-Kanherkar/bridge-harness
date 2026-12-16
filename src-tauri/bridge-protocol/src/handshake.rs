@@ -515,9 +515,15 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.108 lets the person stop a background process**:
 /// `sessions/stop_background_task`. Additive: a 1.107 client still pairs and
 /// never calls it; a 1.107 daemon refuses a 1.108 client.
+/// **1.109 keeps the project layout in core**: `workspaces/get_project_layout`,
+/// `workspaces/create_project_group`, `workspaces/update_project_group`,
+/// `workspaces/delete_project_group`, `workspaces/arrange_projects`,
+/// `workspaces/set_project_collapsed` and the
+/// `workspaces/project_layout_changed` hint. Additive: a 1.108 client still
+/// pairs and never calls them; a 1.108 daemon refuses a 1.109 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: BACKGROUND_STOP_MINOR,
+    minor: PROJECT_LAYOUT_MINOR,
 };
 
 /// The first minor where the person stops a background process.
@@ -538,6 +544,9 @@ pub const SHELL_COMMAND_MINOR: u32 = 105;
 /// The first minor where a terminal says which agent runs in it and what the
 /// conversation is called.
 pub const AGENT_TERMINAL_MINOR: u32 = 106;
+
+/// The first minor with project groups and the project layout methods.
+pub const PROJECT_LAYOUT_MINOR: u32 = 109;
 
 /// The first minor where Notes reads shared pages it does not hold.
 pub const ARTIFACT_READING_MINOR: u32 = 102;
@@ -1854,9 +1863,29 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: AGENT_SHARING_MINOR };
         let stop = ProtocolVersion { major: 1, minor: BACKGROUND_STOP_MINOR };
         assert_eq!(BACKGROUND_STOP_MINOR, AGENT_SHARING_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, stop);
+        assert!(PROTOCOL_VERSION.accepts(stop));
         assert!(stop.accepts(before), "a 1.107 client never calls sessions/stop_background_task");
         assert!(!before.accepts(stop), "a 1.108 client stops background processes");
         assert!(MethodName::parse("sessions/stop_background_task").is_some());
+    }
+
+    #[test]
+    fn project_layout_is_additive_over_1_108() {
+        let before = ProtocolVersion { major: 1, minor: BACKGROUND_STOP_MINOR };
+        let layout = ProtocolVersion { major: 1, minor: PROJECT_LAYOUT_MINOR };
+        assert_eq!(PROJECT_LAYOUT_MINOR, BACKGROUND_STOP_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, layout);
+        assert!(layout.accepts(before), "a 1.108 client never calls the project layout methods");
+        assert!(!before.accepts(layout), "a 1.109 client reads workspaces/get_project_layout");
+        for method in [
+            "workspaces/get_project_layout",
+            "workspaces/create_project_group",
+            "workspaces/update_project_group",
+            "workspaces/delete_project_group",
+            "workspaces/arrange_projects",
+            "workspaces/set_project_collapsed",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 }

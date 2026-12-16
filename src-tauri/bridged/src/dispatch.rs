@@ -401,6 +401,27 @@ pub fn dispatch(
             reply(api::unarchive_project(core, &p.workspace_id))
         }
         MethodName::ListArchivedProjects => reply(api::list_archived_projects(core)),
+        MethodName::GetProjectLayout => reply(api::get_project_layout(core)),
+        MethodName::CreateProjectGroup => {
+            let p: wire::CreateProjectGroupParams = decode(method, params)?;
+            reply(api::create_project_group(core, &p))
+        }
+        MethodName::UpdateProjectGroup => {
+            let p: wire::UpdateProjectGroupParams = decode(method, params)?;
+            reply(api::update_project_group(core, &p))
+        }
+        MethodName::DeleteProjectGroup => {
+            let p: wire::DeleteProjectGroupParams = decode(method, params)?;
+            reply(api::delete_project_group(core, &p))
+        }
+        MethodName::ArrangeProjects => {
+            let p: wire::ArrangeProjectsParams = decode(method, params)?;
+            reply(api::arrange_projects(core, &p))
+        }
+        MethodName::SetProjectCollapsed => {
+            let p: wire::SetProjectCollapsedParams = decode(method, params)?;
+            reply(api::set_project_collapsed(core, &p))
+        }
         MethodName::WorkspaceChanges => {
             let p: wire::WorkspaceChangesParams = decode(method, params)?;
             reply(api::workspace_changes(core, &p.workspace_id))
@@ -2410,6 +2431,66 @@ mod tests {
         assert_eq!(dispatch(&core, MethodName::ArrangeChats, Some(json!({"pinned": ["b"]}))).unwrap(), arranged);
         assert_eq!(layout_hints(&mut events), 0, "a no-op publishes nothing");
         assert!(dispatch(&core, MethodName::ArrangeChats, Some(json!({"pins": ["a"]}))).is_err(), "unknown fields are refused");
+    }
+
+    #[test]
+    fn project_layout_answers_through_dispatch_and_hints_only_on_change() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        core.db.lock().unwrap()
+            .execute_batch(
+                "INSERT INTO projects(id,name,path,created_at) VALUES('p','repo','/r','t');
+                 INSERT INTO workspaces(id,project_id,title,path,status,created_at) VALUES('w','p','repo','/r','idle','t'),('f',NULL,'notes','/f','idle','t');",
+            )
+            .unwrap();
+        let mut events = core.events.subscribe();
+        let layout_hints = |events: &mut bridge_core::events::EventReceiver| {
+            std::iter::from_fn(|| events.try_next().ok()).filter(|event| matches!(event, bridge_core::events::CoreEvent::ProjectLayoutChanged)).count()
+        };
+
+        assert_eq!(dispatch(&core, MethodName::GetProjectLayout, None).unwrap(), json!({"groups": [], "places": []}));
+        assert!(dispatch(&core, MethodName::GetProjectLayout, Some(json!({}))).is_err(), "get_project_layout takes no parameters");
+
+        let created = dispatch(&core, MethodName::CreateProjectGroup, Some(json!({"name": "Work"}))).unwrap();
+        let group = created["groupId"].as_str().unwrap().to_owned();
+        assert_eq!(created["layout"]["groups"][0]["name"], "Work");
+        assert_eq!(layout_hints(&mut events), 1, "a new group publishes workspaces/project_layout_changed");
+
+        let arranged = dispatch(
+            &core,
+            MethodName::ArrangeProjects,
+            Some(json!({"container": {"kind": "group", "id": group}, "children": [{"kind": "workspace", "id": "f"}, {"kind": "project", "id": "p"}]})),
+        )
+        .unwrap();
+        assert_eq!(arranged["places"].as_array().unwrap().len(), 2);
+        assert_eq!(layout_hints(&mut events), 1);
+        assert_eq!(dispatch(&core, MethodName::GetProjectLayout, None).unwrap(), arranged);
+
+        let again = dispatch(
+            &core,
+            MethodName::ArrangeProjects,
+            Some(json!({"container": {"kind": "group", "id": group}, "children": [{"kind": "workspace", "id": "f"}]})),
+        )
+        .unwrap();
+        assert_eq!(again, arranged);
+        assert_eq!(layout_hints(&mut events), 0, "a no-op publishes nothing");
+
+        let refused = dispatch(
+            &core,
+            MethodName::ArrangeProjects,
+            Some(json!({"container": {"kind": "group", "id": group}, "children": [{"kind": "workspace", "id": "w"}]})),
+        );
+        assert!(refused.is_err(), "a checkout stays under its project");
+        assert_eq!(layout_hints(&mut events), 0);
+
+        dispatch(&core, MethodName::SetProjectCollapsed, Some(json!({"item": {"kind": "group", "id": group}, "collapsed": true}))).unwrap();
+        dispatch(&core, MethodName::UpdateProjectGroup, Some(json!({"id": group, "name": "Office"}))).unwrap();
+        assert_eq!(layout_hints(&mut events), 2);
+        let deleted = dispatch(&core, MethodName::DeleteProjectGroup, Some(json!({"id": group}))).unwrap();
+        assert_eq!(deleted["groups"], json!([]));
+        assert_eq!(deleted["places"].as_array().unwrap().len(), 2, "deleting the group kept its projects' places");
+        assert_eq!(layout_hints(&mut events), 1);
+        assert!(dispatch(&core, MethodName::CreateProjectGroup, Some(json!({"name": "x", "parent": "g"}))).is_err(), "unknown fields are refused");
     }
 
     #[test]
