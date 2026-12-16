@@ -3,6 +3,7 @@
 // The mode is three small windows rather than a select, because it is the one
 // setting here whose value is a look. Everything else is a row.
 
+import { useRef } from "react";
 import { CircleCheck, Minus, Plus } from "lucide-react";
 import { useThemePreference, type ThemePreference, type ThemeSkin } from "../../theme";
 import { useShowWorkerChatsInMissionControl } from "../../missionControlSettings";
@@ -102,6 +103,12 @@ export function AppearancePage() {
   const [showThinking, setShowThinking] = useShowThinking();
   const [autoExpandEditActivity, setAutoExpandEditActivity] = useAutoExpandEditActivity();
   const [toolCallsInChat, setToolCallsInChat] = useToolCallsInChat();
+  const toolCallsControl = useRef<HTMLSpanElement>(null);
+  const resetToolCalls = () => {
+    setToolCallsInChat("showAll");
+    // Reset leaves with the choice it undid; the keyboard stays on the row.
+    toolCallsControl.current?.querySelector("button")?.focus();
+  };
   const [zoom, setZoom] = useZoomLevel();
   const omarchy = useOmarchyTheme();
   const skins: { value: ThemeSkin; label: string; hint: string }[] = omarchy ? [OMARCHY_SKIN, ...SKINS] : SKINS;
@@ -144,8 +151,8 @@ export function AppearancePage() {
         label="Tool calls in chat"
         description="Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show."
         control={<>
-          {toolCallsInChat !== "showAll" && <TextButton onClick={() => setToolCallsInChat("showAll")} ariaLabel="Reset tool calls in chat">Reset</TextButton>}
-          <Select label="Tool calls in chat" value={toolCallsInChat} options={TOOL_CALLS_OPTIONS} onChange={next => setToolCallsInChat(next as ToolCallsInChat)} />
+          {toolCallsInChat !== "showAll" && <TextButton onClick={resetToolCalls} ariaLabel="Reset tool calls in chat">Reset</TextButton>}
+          <span ref={toolCallsControl} className="contents"><Select label="Tool calls in chat" value={toolCallsInChat} options={TOOL_CALLS_OPTIONS} onChange={next => setToolCallsInChat(next as ToolCallsInChat)} /></span>
         </>}
       />
     </SettingsGroup>

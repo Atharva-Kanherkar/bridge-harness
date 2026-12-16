@@ -75,6 +75,8 @@ it("offers the four tool call modes, and a reset once it is not Show all", async
   expect(localStorage.getItem(TOOL_CALLS_IN_CHAT_STORAGE_KEY)).toBe("showAll");
   expect(trigger().textContent).toContain("Show all");
   expect(reset()).toBeNull();
+  // The button that was pressed is gone; the keyboard is not.
+  expect(document.activeElement).toBe(trigger());
 });
 
 it("offers the Omarchy skin only once the shell reports Omarchy, and defaults to it", async () => {
