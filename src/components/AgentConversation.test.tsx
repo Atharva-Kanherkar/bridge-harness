@@ -7,6 +7,7 @@ import * as conversation from "../conversation";
 import { bridgeApi } from "../api";
 import { AgentConversation } from "./AgentConversation";
 import { asWireKind } from "../transcript/wire";
+import { formatReplyPrompt } from "../replyTo";
 import { durableEntriesFrom, harnessStream } from "../transcript/golden";
 import type { AgentEvent, CompletionSummary, Session, SessionEntry, WorkerRuntimeRecord } from "../types";
 
@@ -124,6 +125,48 @@ describe("AgentConversation", () => {
     } finally {
       await act(async () => root.unmount());
       host.remove();
+    }
+  });
+  it("folds a long sent prompt, leaves the rest of its bubble showing, and copies all of it", async () => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    // jsdom has no layout: a line of text is 25px, and a folded box shows 8.
+    const drawn = (el: HTMLElement) => (el.textContent ?? "").split("\n").length;
+    const tall = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return drawn(this) * 25; });
+    const shown = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return (this.classList.contains("line-clamp-8") ? Math.min(drawn(this), 8) : drawn(this)) * 25; });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const chat: Session = { ...session, kind: "chat", status: "idle" };
+    const long = (name: string) => Array.from({ length: 12 }, (_, index) => `${name} line ${index + 1}`).join("\n");
+    const ask = (id: number, text: string, data = {}) => event(id, "message.completed", { itemId: `u${id}`, role: "user", status: "completed", text, data });
+    const reply = formatReplyPrompt({ entryId: "e1", excerpt: "The answer." }, long("reply"));
+    const toggles = () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].filter(button => /^Show (more|less)$/.test(button.textContent ?? ""));
+    const folded = () => [...host.querySelectorAll<HTMLElement>(".line-clamp-8")].filter(el => el.hasAttribute("data-clamped")).map(el => el.textContent);
+    try {
+      await act(async () => root.render(<AgentConversation session={chat} events={[ask(1, long("first"), { attachments: [{ dataUri: "data:image/png;base64,AA==" }] }), ask(2, "short"), ask(3, reply)]} pendingMessages={[{ text: long("sending"), after: 0 }]} onResolve={() => undefined} />));
+      // Every long prompt, the one still sending too, and never the short one.
+      expect(folded()).toEqual([long("first"), long("reply"), long("sending")]);
+      expect(toggles().map(button => button.textContent)).toEqual(["Show more", "Show more", "Show more"]);
+      // Nothing but the person's own words is inside the fold.
+      expect(host.querySelector("[data-reply-card]")!.closest(".line-clamp-8")).toBeNull();
+      expect(host.querySelector("img")!.closest(".line-clamp-8")).toBeNull();
+      // Each opens on its own.
+      await act(async () => toggles()[0].click());
+      expect(toggles().map(button => button.getAttribute("aria-expanded"))).toEqual(["true", "false", "false"]);
+      expect(folded()).toEqual([long("reply"), long("sending")]);
+      // Copy takes the whole prompt, folded or open.
+      const copies = [...host.querySelectorAll<HTMLButtonElement>('button[aria-label="Copy"]')];
+      await act(async () => copies[0].click());
+      expect(writeText).toHaveBeenLastCalledWith(long("first"));
+      await act(async () => copies[2].click());
+      expect(writeText).toHaveBeenLastCalledWith(`> The answer.\n\n${long("reply")}`);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      tall.mockRestore();
+      shown.mockRestore();
     }
   });
   it("draws a provider safety block once, as the provider's decision, with Edit and Learn more and no Retry", async () => {
