@@ -14,6 +14,13 @@
     },
     "draftId": {
       "type": "string"
+    },
+    "review": {
+      "description": "The `review` of the `widens` answer the person accepted. `allowWider` stores the version only when it still names the current baseline and this draft; otherwise the fresh diff comes back and nothing is stored.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

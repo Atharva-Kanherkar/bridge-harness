@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { __snapshotForTests, __statusForTests, badgesOf, COALESCE_MS, enabledApps, enabledPersonal, loadApps, pinsOf, PINS_KEY, resetAppsStore, retryApps, RETRY_DELAYS_MS, subscribeApps } from "./store";
+import { __snapshotForTests, __statusForTests, badgesOf, COALESCE_MS, enabledApps, enabledPersonal, loadApps, pinsOf, PINS_KEY, resetAppsStore, retryApps, RETRY_DELAYS_MS, sendSetter, subscribeApps } from "./store";
 import { emitMockAppsChanged, MOCK_PERSONAL_APP, mockDeletePersonalApp, mockListApps, mockSetAppEnabled, mockSetAppPinned, resetMockApps } from "../appsMock";
 import { appsBadge, BUILTIN_APPS } from "./registry";
 import { bridgeApi } from "../api";
@@ -182,5 +182,78 @@ describe("a read that fails", () => {
     await flush();
     expect(__statusForTests().unreadable).toEqual([{ id: "qa-broken", version: 2 }]);
     off();
+  });
+});
+
+describe("answers settle in the order they were asked", () => {
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+    return { promise, resolve, reject };
+  };
+  const pinned = (id: string): ListAppsResult => {
+    const list = mockListApps();
+    return { ...list, apps: list.apps.map(app => app.manifest.id === id ? { ...app, pinned: 0 } : app) };
+  };
+
+  it("an older answer cannot clear a newer failure or cancel its retry", async () => {
+    vi.useFakeTimers();
+    const list = vi.spyOn(bridgeApi, "listApps");
+    list.mockResolvedValueOnce(mockListApps());
+    await loadApps();
+    expect(__statusForTests().status).toEqual({ kind: "ready" });
+
+    const older = deferred<ListAppsResult>();
+    const newer = deferred<ListAppsResult>();
+    list.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+    const first = loadApps();
+    const second = loadApps();
+    newer.reject(new Error("offline"));
+    await second;
+    expect(__statusForTests().status).toMatchObject({ kind: "failed", stale: true });
+
+    older.resolve(pinned("notes"));
+    await first;
+    expect(__statusForTests().status, "the older list arrived after the failure").toMatchObject({ kind: "failed", stale: true });
+    expect(pinsOf(__snapshotForTests()), "and did not replace the list").toEqual([]);
+
+    list.mockResolvedValueOnce(pinned("usage"));
+    await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0]);
+    expect(list, "the failure's retry still ran").toHaveBeenCalledTimes(4);
+    expect(__statusForTests().status).toEqual({ kind: "ready" });
+    expect(pinsOf(__snapshotForTests())).toEqual(["usage"]);
+  });
+
+  it("an older failure says nothing once a newer read answered", async () => {
+    const list = vi.spyOn(bridgeApi, "listApps");
+    const older = deferred<ListAppsResult>();
+    list.mockReturnValueOnce(older.promise).mockResolvedValueOnce(pinned("notes"));
+    const first = loadApps();
+    await loadApps();
+    older.reject(new Error("offline"));
+    await first;
+    expect(__statusForTests().status).toEqual({ kind: "ready" });
+    expect(pinsOf(__snapshotForTests())).toEqual(["notes"]);
+  });
+
+  it("overlapping setters keep the list of the one sent last", async () => {
+    const early = deferred<ListAppsResult>();
+    const late = deferred<ListAppsResult>();
+    const first = sendSetter(() => early.promise);
+    const second = sendSetter(() => late.promise);
+    late.resolve(pinned("usage"));
+    await second;
+    early.resolve(pinned("notes"));
+    await first;
+    expect(pinsOf(__snapshotForTests()), "the earlier setter answered last and was dropped").toEqual(["usage"]);
+  });
+
+  it("a setter that fails rejects and leaves the list and its status alone", async () => {
+    vi.spyOn(bridgeApi, "listApps").mockResolvedValueOnce(pinned("notes"));
+    await loadApps();
+    await expect(sendSetter(() => Promise.reject(new Error("refused")))).rejects.toThrow("refused");
+    expect(__statusForTests().status).toEqual({ kind: "ready" });
+    expect(pinsOf(__snapshotForTests())).toEqual(["notes"]);
   });
 });

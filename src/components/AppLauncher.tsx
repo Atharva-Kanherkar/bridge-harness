@@ -485,9 +485,9 @@ type OptionProps = { id: string; role: "option"; "aria-selected": boolean; "data
 function AppTile({ app, pinned, badge, active, onPin, ...option }: { app: LaunchEntry; pinned: boolean; badge?: BadgeText; active: boolean; onPin: () => void } & OptionProps) {
   // The count lives once, on the app's Needs you row; the name still says it.
   return (
-    <div {...option} aria-label={`${app.name}${pinned ? ", pinned" : ""}${badge ? `, ${badge.label}` : ""}`} className={cn("group/tile relative flex h-[42px] min-w-0 cursor-default items-center gap-3 rounded-app px-3.5 transition-colors", active ? "bg-selection font-medium text-foreground ring-1 ring-inset ring-foreground/15" : "text-foreground/90 hover:bg-foreground/4")}>
+    <div {...option} aria-label={`${app.name}${app.distinction ? `, ${app.distinction}` : ""}${pinned ? ", pinned" : ""}${badge ? `, ${badge.label}` : ""}`} className={cn("group/tile relative flex h-[42px] min-w-0 cursor-default items-center gap-3 rounded-app px-3.5 transition-colors", active ? "bg-selection font-medium text-foreground ring-1 ring-inset ring-foreground/15" : "text-foreground/90 hover:bg-foreground/4")}>
       <AppGlyph app={app} size={17} className={cn("shrink-0", !active && "text-foreground/75")} />
-      <span className="min-w-0 truncate">{app.name}</span>
+      <span className="min-w-0 truncate">{app.name}{app.distinction && <span data-app-distinction className="ml-1.5 text-foreground/60">{app.distinction}</span>}</span>
       {/* The pin for a pointer, where the pinned mark sits. The tile stays the
           listbox option and ⌘P the keyboard path, so the button is no tab
           stop, keeps focus in the search box, and never opens the app. */}

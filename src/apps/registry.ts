@@ -171,14 +171,60 @@ export type LaunchEntry = {
   description: string;
   icon: LucideIcon;
   keywords: readonly string[];
+  /** What tells this entry from another of the same name: its connection. */
+  distinction?: string;
 };
 
 export function builtinEntry(app: BuiltinApp): LaunchEntry {
   return { key: app.id, name: app.name, description: app.description, icon: app.icon, keywords: app.keywords };
 }
 
-export function personalEntry(app: Pick<PersonalAppSummary, "id" | "name" | "intent" | "server">): LaunchEntry {
-  return { key: personalKey(app.id), name: app.name, description: app.intent, icon: AppWindow, keywords: [app.server.toLowerCase(), "my apps"] };
+/** The agents a personal app's connection can be on, as the person types them. */
+const AGENT_WORDS: Record<string, string> = { claude: "claude code", codex: "codex", opencode: "opencode", cursor: "cursor" };
+
+/** What the launcher and the Store find a personal app by. */
+type Findable = Pick<PersonalAppSummary, "id" | "name" | "intent" | "server"> & Partial<Pick<PersonalAppSummary, "harness" | "account" | "cwd">>;
+
+/**
+ * A personal app as a launcher entry. Its keywords are everything the person
+ * can see about it and might type: what it is for, its server, the agent, and
+ * the account and project when it has them. The launcher and the Store match
+ * on the same entry, so neither finds an app the other misses.
+ */
+export function personalEntry(app: Findable): LaunchEntry {
+  const words = [app.intent, app.server, app.harness ? AGENT_WORDS[app.harness] ?? app.harness : "", app.account ?? "", app.cwd ?? "", "my apps"];
+  return { key: personalKey(app.id), name: app.name, description: app.intent, icon: AppWindow, keywords: words.filter(Boolean).map(word => word.toLowerCase()) };
+}
+
+/** Whether a personal app matches a search, in the launcher or the Store. */
+export function personalMatches(app: Findable, query: string): boolean {
+  return appMatches(personalEntry(app), query);
+}
+
+/**
+ * Personal apps as launcher entries. Two that share a name are told apart by
+ * their connection, which leads their description.
+ */
+export function personalEntries(apps: readonly Findable[]): LaunchEntry[] {
+  const key = (app: Findable) => app.name.trim().toLowerCase();
+  const groups = new Map<string, Findable[]>();
+  for (const app of apps) groups.set(key(app), [...(groups.get(key(app)) ?? []), app]);
+  const agent = (app: Findable) => app.harness ? `via ${AGENT_WORDS[app.harness] ?? app.harness}` : "";
+  const project = (app: Findable) => app.cwd ? `project ${app.cwd.split("/").filter(Boolean).pop() ?? app.cwd}` : "";
+  // From the shortest label up: the first one that tells the group apart.
+  const labels: Array<(app: Findable) => string> = [
+    app => [app.account ? `${app.account} account` : "your own login", project(app)].filter(Boolean).join(", "),
+    app => [agent(app), app.account ? `${app.account} account` : "your own login", project(app)].filter(Boolean).join(", "),
+    app => [app.server, agent(app), app.account ? `${app.account} account` : "", app.cwd ? `project ${app.cwd}` : ""].filter(Boolean).join(" "),
+  ];
+  return apps.map(app => {
+    const entry = personalEntry(app);
+    const group = groups.get(key(app)) ?? [];
+    if (group.length < 2) return entry;
+    const label = labels.find(make => new Set(group.map(make)).size === group.length) ?? labels[labels.length - 1];
+    const connection = [app.server, agent(app), app.account ? `${app.account} account` : "", project(app)].filter(Boolean).join(" ");
+    return { ...entry, description: `${connection} · ${app.intent}`, distinction: label(app) };
+  });
 }
 
 /** Case-insensitive match on the name and the keywords. An empty query

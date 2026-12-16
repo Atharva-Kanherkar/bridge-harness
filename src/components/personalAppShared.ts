@@ -11,7 +11,12 @@ export const connectionNote = (harness: string): string | undefined => harness =
  *  personal apps through OpenCode (Settings, Permissions). */
 export const needsOpencodeOptIn = (harness: string) => harness === "opencode";
 
-export const LIVE_READS_UNAVAILABLE = "Live reads run only in the Bridge Mac app, where a preview cannot reach the network. Writes still show what would be sent.";
+/** In a preview, where a write is only ever simulated. */
+export const PREVIEW_READS_UNAVAILABLE = "Live reads run only in the Bridge Mac app, where a preview cannot reach the network. Writes are still simulated here: nothing is sent.";
+/** In a saved app, where a write the person approves is real. */
+export const LIVE_READS_UNAVAILABLE = "Live reads run only in the Bridge Mac app, where an app cannot reach the network. Writes still ask first, and approving one sends a real request.";
+/** The host's own words for a simulated write, whatever the view displays. */
+export const NOTHING_SENT = "Preview only · Nothing sent";
 
 /**
  * A personal app's connection as the wire names it: the agent, its account
