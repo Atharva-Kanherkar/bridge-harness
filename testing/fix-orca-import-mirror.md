@@ -23,21 +23,25 @@ Facts this is built on (Orca 1.4.271's renderer, `out/renderer/assets`, and a re
   - A project per live repository on this Mac whose folder exists. SSH repositories and missing folders are left out and counted.
   - A folder per live, unarchived folder workspace whose folder exists, titled with Orca's `name`.
   - A worktree is adopted only when its repository is in a profile's `repos`. Worktrees of repositories no longer in Orca are counted ("worktrees of repositories no longer in Orca"), and the chats that ran in them come over archived. So do chats of a folder workspace Orca no longer has.
+  - That holds only when every profile was read. A profile Orca has not updated yet (listed or with a folder, but no `profile-state.db`) may list the repository or folder, so nothing counts as removed, its chats stay unarchived, and the report asks to open Orca once. The next import, with every profile there, places those chats.
   - An empty group (nothing came over inside it) is left out.
   - With more than one profile holding something, each profile's tree goes in a top-level group named after the profile.
   - Temporary folders and Bridge's own folders are never a project or folder.
 - **Writing:**
   - A project's main checkout is made exactly as Bridge's own "open a folder" flow makes it (a workspace connected to the folder), never marked `external`. Worktrees are adopted in place as before (`external`).
   - A folder Orca made a workspace of is made even inside a hidden home folder (`~/.orca/bots/<bot>`).
-  - Groups, projects, folders and checkouts are arranged in Orca's order; a group is folded when Orca folds it.
+  - Groups, projects, folders and checkouts are arranged in Orca's order; a group is folded when Orca folds it. Containers are written from the top down, so a group is in its final place before anything moves into it and any re-nesting in Orca comes over in one import.
+  - On its first import, a project or folder the person already put in a group of their own stays there with its name and order, and the report counts it. Later imports leave it alone too. A project at the top level or never arranged takes Orca's place and name.
+  - A group with nothing to hold is not made.
   - `import_orca_layout(kind, orca_id, bridge_id)` records what each Orca group, repository and folder became. A second import updates names and order and adds nothing twice. A group, project or folder the person deleted in Bridge is not made again; a deleted group's contents take its place.
+  - A repository counts as deleted only when its project is gone or has no live workspace left. Archiving the main checkout alone leaves the project, its worktrees and new ones coming over; the archived checkout stays archived.
   - Nothing on disk is created, moved or deleted.
 - **Chats:**
   - The tree is written before chats, so chats land under it.
   - Claude Code and Codex sessions whose folder is inside an imported repository, worktree or folder are imported, read by their own readers. A session inside a git repository nested in a plain folder is not that folder's. Temporary folders and Bridge's own stay out. No other session is opened.
   - Each imported chat with no workspace is filed under the deepest imported place holding its folder: its worktree or folder, else its repository's main checkout.
   - Placement never makes a new project for a folder where only archived chats ran.
-- **Detection** counts what the import makes: chats, projects (live local repositories whose folder exists), workspaces (worktrees whose folder exists, not archived, plus folders).
+- **Detection** counts what the import makes: chats (Orca's and the Claude Code and Codex sessions run in its places, each once, found by the same listing the import uses), projects (live local repositories whose folder exists), workspaces (worktrees whose folder exists, not archived, plus folders).
 
 ## Unit Tests
 
@@ -53,6 +57,8 @@ Facts this is built on (Orca 1.4.271's renderer, `out/renderer/assets`, and a re
 - **Places matcher:** deepest place wins; a session in a nested repository under a plain folder is not the folder's; temporary and Bridge folders never match.
 - **Adoption:** a repository becomes a project with a direct main checkout (not `external`, same title, path and branch as `connect_workspace_folder`); adopting again reuses it; a plain folder becomes a project-less workspace.
 - **Placement:** archived-only chats never make a project; a live chat still does.
+- **Unread profile:** with one profile's database missing nothing is archived or counted as removed; with it back, the removed repository's chats are.
+- **Layout writer:** a chain of nested groups re-nested in reverse comes over in one import, every time.
 
 ## Fuzz and Mutation
 
@@ -69,3 +75,7 @@ Facts this is built on (Orca 1.4.271's renderer, `out/renderer/assets`, and a re
   - a `claude` session run in a terminal in api, one in a folder outside Orca.
 - The job's layout equals Orca's tree; counts match detection; the removed repository's worktree is not adopted and is counted; its chat is archived; the bot chat sits under its folder; the terminal session is imported under api and the outside one is not; no main checkout is `external`.
 - A second run adds nothing, keeps the layout, and a group and project deleted in Bridge stay deleted.
+- Chats: what detection counts is what the job reads, terminal sessions included.
+- A profile with no database: its chats come over unarchived; once it is back, a second run files them and archives only the removed repository's.
+- Main checkout archived in Bridge, then a new worktree with a terminal session in Orca: both come over, and the checkout stays archived.
+- A project already in the person's own group: the first and second import leave its group, name and checkout order alone.
