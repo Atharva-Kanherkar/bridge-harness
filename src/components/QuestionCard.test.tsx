@@ -77,6 +77,7 @@ describe("QuestionCard", () => {
   it("picks with digit keys and sends with Cmd+Enter when there is one list", async () => {
     const onResolve = vi.fn<ResolveQuestion>(async () => undefined);
     render(question({ questions: [claude.questions[0]] }), onResolve);
+    expect(host.textContent?.match(/Database/g)).toHaveLength(1);
     const section = host.querySelector("section")!;
     act(() => { section.dispatchEvent(new KeyboardEvent("keydown", { key: "2", bubbles: true })); });
     expect(byRole("radio", "SQLite").getAttribute("aria-checked")).toBe("true");
@@ -121,6 +122,22 @@ describe("QuestionCard", () => {
     expect(button("Send answer")).toBeTruthy();
     await act(async () => button("Skip").click());
     expect(onResolve).toHaveBeenLastCalledWith(9, "decline", {});
+  });
+
+  it("keeps each human answer with its prompt and hides only the routine status", () => {
+    const data = { ...claude, resolvedBy: "human", submittedAnswers: { 0: ["Postgres"], 1: ["Billing"] } };
+    render(question(data, { status: "answered" }), vi.fn(), "Answered by human");
+    expect(host.querySelectorAll("dt")).toHaveLength(2);
+    expect(host.querySelector("dt")?.nextElementSibling?.textContent).toBe("Postgres");
+    expect(host.querySelector('[role="status"]')?.className).toBe("sr-only");
+    render(question({ ...data, reason: "Reviewed" }, { status: "answered" }), vi.fn(), "Answered by human · Reviewed");
+    expect(host.querySelector('[role="status"]')?.className).not.toContain("sr-only");
+  });
+
+  it.each(["declined", "cancelled", "failed", "answered"])("keeps %s outcomes without a human reply visible", status => {
+    render(question({ ...claude, resolvedBy: "workflow", submittedAnswers: { 0: ["Postgres"] } }, { status }), vi.fn(), "Workflow outcome");
+    expect(host.querySelector("section")?.className).not.toContain("bg-bubble");
+    expect(host.textContent).toContain("Workflow outcome");
   });
 
   it("shows the recorded answers after a reload", () => {
