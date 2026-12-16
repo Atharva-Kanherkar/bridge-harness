@@ -242,3 +242,148 @@ describe("reading a page", () => {
     expect(host.textContent).toContain("This page didn't load");
   });
 });
+
+describe("comments on a shared page", () => {
+  const thread = (id: string, extra: Record<string, unknown> = {}) => ({
+    thread_id: id,
+    anchor: null,
+    resolved: false,
+    resolved_by_name: null,
+    dispatch: null,
+    comments: [{ id, thread_id: id, parent_id: null, body: `Thread ${id}`, actor: "person", author_name: "Ada", label: "Ada", mine: false, deleted: false, created_at: "2026-12-01T10:00:00Z" }],
+    ...extra,
+  });
+  const list = (role: string, threads: unknown[]) => ({
+    role,
+    can_comment: role !== "viewer",
+    can_resolve_any: role === "editor" || role === "owner",
+    can_send_to_agent: role === "editor" || role === "owner",
+    threads,
+  });
+  const reading = (role: string, version = HASH) => ({ mode: "private" as const, artifactId: ART, role, title: "Launch plan", currentVersion: HASH, version, history: false });
+
+  function serve(listed: unknown) {
+    const posts: { url: string; body: unknown }[] = [];
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith(".json")) return Response.json(bundle("We ship **on Friday** after the docs land.\n\nAnother line."));
+      if (url === `/api/a/${ART}/comments` && !init?.method) return Response.json(listed);
+      if (url.startsWith(`/api/a/${ART}/comments`)) {
+        posts.push({ url, body: JSON.parse(String(init?.body ?? "null")) });
+        return Response.json({}, { status: 201 });
+      }
+      return new Response(null, { status: 404 });
+    });
+    return { fetch, posts };
+  }
+  const button = (label: string) => [...host.querySelectorAll("button")].find((node) => node.textContent?.trim().startsWith(label) || node.getAttribute("aria-label") === label);
+  const settle = async () => { for (let i = 0; i < 4; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0))); };
+  const press = async (label: string) => {
+    const target = button(label);
+    if (!target) throw new Error(`no button ${label}: ${host.textContent}`);
+    await act(async () => target.click());
+    await settle();
+  };
+  const type = async (label: string, value: string) => {
+    const field = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    await act(async () => { setter.call(field, value); field.dispatchEvent(new Event("input", { bubbles: true })); });
+  };
+
+  it("a viewer reads threads, with a quote the page lost under Detached, and cannot write", async () => {
+    window.history.replaceState(null, "", `/a/${ART}`);
+    serve(list("viewer", [
+      thread("c1", { anchor: { exact: "on Friday", prefix: "ship ", suffix: "", start_utf16: 0, end_utf16: 9 } }),
+      thread("c2", { anchor: { exact: "on Thursday", prefix: "", suffix: "", start_utf16: 0, end_utf16: 11 } }),
+    ]));
+    await render(reading("viewer"));
+    await press("Comments");
+    const rail = host.querySelector("aside[aria-label='Comments']")!;
+    expect(rail.querySelector("section[aria-label='Threads']")?.textContent).toContain("on Friday");
+    expect(rail.querySelector("section[aria-label='Detached']")?.textContent).toContain("on Thursday");
+    expect(rail.querySelector("textarea")).toBeNull();
+    expect(button("Reply")).toBeUndefined();
+    expect(button("Resolve")).toBeUndefined();
+  });
+
+  it("a commenter quotes a selection, and the comment goes with its anchor and version", async () => {
+    window.history.replaceState(null, "", `/a/${ART}`);
+    const { posts } = serve(list("commenter", []));
+    await render(reading("commenter"));
+    const strong = host.querySelector("article strong")!.firstChild!;
+    const range = document.createRange();
+    range.setStart(strong, 3);
+    range.setEnd(strong, 9);
+    Range.prototype.getBoundingClientRect ??= () => new DOMRect(0, 0, 0, 0);
+    await act(async () => {
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>("article ~ [data-comment-skip] button, [data-comment-skip] > button")!.click());
+    await settle();
+    expect(host.querySelector("aside blockquote")?.textContent).toBe("Friday");
+    expect(host.textContent).not.toContain("Ask the agent");
+    await type("Comment on this passage", "Too soon?");
+    await act(async () => host.querySelector<HTMLFormElement>("aside form")!.requestSubmit());
+    await settle();
+    expect(posts).toEqual([{ url: `/api/a/${ART}/comments`, body: { body: "Too soon?", anchor: { exact: "Friday", prefix: "We ship on ", suffix: " after the docs land. Another li", start_utf16: 11, end_utf16: 17, version_hash: HASH } } }]);
+  });
+
+  it("an editor sends a thread to the agent and resolves it; a request waiting on the owner says so", async () => {
+    window.history.replaceState(null, "", `/a/${ART}`);
+    const { posts } = serve(list("editor", [
+      thread("c1"),
+      thread("c2", { dispatch: { id: "d1", comment_id: "c2", status: "queued", requested_by_name: "Ada", waiting_for_owner: true, waiting_for_you: false } }),
+    ]));
+    await render(reading("editor"));
+    await press("Comments");
+    expect(host.textContent).toContain("Waiting for the owner");
+    expect([...host.querySelectorAll("button")].filter((node) => node.textContent?.trim() === "Send to agent")).toHaveLength(1);
+    await press("Send to agent");
+    await press("Resolve");
+    expect(posts.map((post) => post.url)).toEqual([`/api/a/${ART}/comments/c1/dispatch`, `/api/a/${ART}/comments/c1/resolve`]);
+    expect(posts[1].body).toEqual({ resolved: true });
+  });
+
+  it("says why a change was refused", async () => {
+    window.history.replaceState(null, "", `/a/${ART}`);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith(".json")) return Response.json(bundle("Text"));
+      if (!init?.method) return Response.json(list("editor", [thread("c1")]));
+      return Response.json({ error: "policy_refused" }, { status: 403 });
+    });
+    await render(reading("editor"));
+    await press("Comments");
+    await press("Send to agent");
+    expect(host.querySelector("[role='alert']")?.textContent).toContain("doesn't let agents answer");
+  });
+
+  it("keeps a comment the agent could not take, and says so", async () => {
+    window.history.replaceState(null, "", `/a/${ART}`);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith(".json")) return Response.json(bundle("Text"));
+      if (!init?.method) return Response.json(list("editor", []));
+      return Response.json({ error: "dispatch_rate_limited", retry_after_seconds: 60 }, { status: 429 });
+    });
+    await render(reading("editor"));
+    await press("Comments");
+    await type("Comment on the page", "Hello");
+    await act(async () => host.querySelector<HTMLFormElement>("aside form")!.requestSubmit());
+    await settle();
+    expect(host.querySelector("[role='alert']")?.textContent).toContain("Your comment is saved");
+    expect(host.querySelector<HTMLTextAreaElement>("textarea[aria-label='Comment on the page']")?.value).toBe("");
+  });
+
+  it("asks for no comments on a public link or an earlier version", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    const { fetch } = serve(list("viewer", []));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH });
+    window.history.replaceState(null, "", `/a/${ART}`);
+    await render({ ...reading("editor"), currentVersion: "c".repeat(64), history: true });
+    expect(fetch.mock.calls.map(([url]) => String(url)).filter((url) => url.includes("/comments"))).toEqual([]);
+    expect(button("Comments")).toBeUndefined();
+  });
+});

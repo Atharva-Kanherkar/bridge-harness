@@ -14,28 +14,14 @@ import { relativeTime } from "../../connectorSurface";
 import { friendlyError } from "../../errors";
 import { bridgeApi } from "../../api";
 import type { CommentAnchor, CommentDispatch, CommentDispatchDecision, CommentThread, PageComment, PageComments } from "../../protocol/generated/protocol";
+import { dispatchOpen, dispatchPill, plainMentions } from "./commentLabels";
+
+export { plainMentions };
 
 const MAX_BODY = 4000;
 
-const PILL: Record<CommentDispatch["status"], { label: string; variant: "muted" | "info" | "warning" | "success" | "error" }> = {
-  queued: { label: "Queued", variant: "muted" },
-  waiting_for_owner: { label: "Waiting for the owner", variant: "warning" },
-  claimed: { label: "Running", variant: "info" },
-  running: { label: "Running", variant: "info" },
-  replied: { label: "Replied", variant: "success" },
-  failed: { label: "Failed", variant: "error" },
-  expired: { label: "Expired", variant: "muted" },
-  canceled: { label: "Dismissed", variant: "muted" },
-};
-
-const OPEN = new Set<CommentDispatch["status"]>(["queued", "waiting_for_owner", "claimed", "running"]);
-
-export function dispatchLabel(dispatch: CommentDispatch): string {
-  return dispatch.status === "waiting_for_owner" && dispatch.waitingForYou ? "Waiting for you" : PILL[dispatch.status].label;
-}
-
-/** `@[Name](person:id)` reads as `@Name`. */
-export const plainMentions = (body: string) => body.replace(/@\[([^\]\n]{1,80})\]\(person:[A-Za-z0-9_-]{1,64}\)/g, "@$1");
+export const dispatchLabel = (dispatch: CommentDispatch) => pillOf(dispatch).label;
+const pillOf = (dispatch: CommentDispatch) => dispatchPill(dispatch.status, dispatch.status === "waiting_for_owner", dispatch.waitingForYou);
 
 export interface CommentRailProps {
   pageId: string;
@@ -123,7 +109,7 @@ function Thread({ thread, comments, active, run, onActivate }: { thread: Comment
   const [showResolved, setShowResolved] = useState(false);
   const starter = thread.comments[0];
   const canResolve = comments.canResolveAny || (comments.canComment && !!starter?.mine);
-  const open = thread.dispatch && OPEN.has(thread.dispatch.status);
+  const open = thread.dispatch && dispatchOpen(thread.dispatch.status);
   const last = thread.comments.filter(comment => !comment.deleted).at(-1);
   if (thread.resolved && !showResolved) {
     return <li><RowButton size="sm" tone="muted" onClick={() => setShowResolved(true)}>
@@ -135,7 +121,7 @@ function Thread({ thread, comments, active, run, onActivate }: { thread: Comment
       {thread.anchor && <Quote anchor={thread.anchor} detached={thread.placement === "detached"} />}
       <ul className="m-0 flex list-none flex-col gap-2 p-0">{thread.comments.map(comment => <Comment key={comment.id} comment={comment} />)}</ul>
       {thread.dispatch && <div className="flex items-center gap-1.5">
-        <Badge size="sm" variant={thread.dispatch.status === "waiting_for_owner" && thread.dispatch.waitingForYou ? "warning" : PILL[thread.dispatch.status].variant}>{dispatchLabel(thread.dispatch)}</Badge>
+        <Badge size="sm" variant={pillOf(thread.dispatch).tone}>{dispatchLabel(thread.dispatch)}</Badge>
         <span className="text-micro text-faint">asked by {thread.dispatch.requestedByName}</span>
       </div>}
       {thread.dispatch?.status === "waiting_for_owner" && thread.dispatch.waitingForYou && <Waiting dispatch={thread.dispatch} onDecide={decision => void run(() => bridgeApi.decideCommentDispatch(comments.pageId, thread.dispatch!.id, decision))} />}

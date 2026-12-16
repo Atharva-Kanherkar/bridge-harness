@@ -316,6 +316,21 @@ fn a_quote_lands_nearest_where_it_was_with_its_context_and_alone_only_when_uniqu
 }
 
 #[test]
+fn a_quote_taken_from_rendered_text_finds_its_markdown() {
+    // The web quotes what it shows: no marks, link targets or list markers.
+    let body = "# Plan\n\nWe ship **on Friday** after [the docs](https://x.test/a_b) land.\n\n- check it\n- test `it`\n";
+    let found = |exact: &str, prefix: &str, suffix: &str| find_quote(body, &anchor(exact, prefix, suffix, 0)).map(|(start, end)| &body[start as usize..end as usize]);
+    assert_eq!(found("ship on Friday", "We ", " after"), Some("ship **on Friday"));
+    assert_eq!(found("the docs land", "", ""), Some("the docs](https://x.test/a_b) land"));
+    assert_eq!(found("Plan\nWe ship", "", ""), Some("Plan\n\nWe ship"), "blocks read as one space apart");
+    assert_eq!(found("check it test it", "land.\n", ""), Some("check it\n- test `it"));
+    assert_eq!(found("it", "test ", ""), Some("it"), "context picks the second of two");
+    assert_eq!(found("Thursday", "", ""), None);
+    let emoji = "😀 **hello** there";
+    assert_eq!(find_quote(emoji, &anchor("hello there", "😀 ", "", 0)), Some((5, 18)));
+}
+
+#[test]
 fn a_sticky_pair_follows_its_passage_and_a_deleted_passage_detaches() {
     let (_dir, notes) = service();
     let page = page_with(&notes, "alpha beta gamma");

@@ -282,17 +282,136 @@ pub(crate) fn find_quote(body: &str, anchor: &CloudAnchor) -> Option<(u32, u32)>
     if anchor.exact.is_empty() {
         return None;
     }
-    let hits: Vec<usize> = body.match_indices(anchor.exact.as_str()).map(|(at, _)| at).collect();
+    if let Some(at) = quote_in(body, &anchor.exact, &anchor.prefix, &anchor.suffix, |at| utf16_of_byte(body, at) as u32, anchor.start_utf16) {
+        let start = utf16_of_byte(body, at) as u32;
+        return Some((start, start + anchor.exact.encode_utf16().count() as u32));
+    }
+    // A quote taken on the web is rendered text: no `**`, link targets or
+    // list markers. Look for it in the page's words as they read.
+    let (reading, from) = reading_text(body, true);
+    let exact = reading_text(&anchor.exact, false).0;
+    let exact = exact.trim();
+    if exact.is_empty() {
+        return None;
+    }
+    let prefix = reading_text(&anchor.prefix, false).0;
+    let suffix = reading_text(&anchor.suffix, false).0;
+    let utf16_at = |at: usize| from.get(at).map_or(0, |&(start, _)| utf16_of_byte(body, start) as u32);
+    let at = quote_in(&reading, exact, prefix.trim_start(), suffix.trim_end(), utf16_at, anchor.start_utf16)?;
+    let start = from.get(at)?.0;
+    let end = from.get(at + exact.len() - 1)?.1;
+    Some((utf16_of_byte(body, start) as u32, utf16_of_byte(body, end) as u32))
+}
+
+/// Where `exact` is in `text`: the hit with its context nearest `near`, else
+/// the only hit.
+fn quote_in(text: &str, exact: &str, prefix: &str, suffix: &str, offset: impl Fn(usize) -> u32, near: u32) -> Option<usize> {
+    let hits: Vec<usize> = text.match_indices(exact).map(|(at, _)| at).collect();
     let in_context = hits.iter().copied().filter(|&at| {
-        let before = body.get(..at).unwrap_or_default();
-        let after = body.get(at + anchor.exact.len()..).unwrap_or_default();
-        before.ends_with(anchor.prefix.as_str()) && after.starts_with(anchor.suffix.as_str())
+        let before = text.get(..at).unwrap_or_default();
+        let after = text.get(at + exact.len()..).unwrap_or_default();
+        before.ends_with(prefix) && after.starts_with(suffix)
     });
-    let at = in_context
-        .min_by_key(|&at| (utf16_of_byte(body, at) as u32).abs_diff(anchor.start_utf16))
-        .or_else(|| if hits.len() == 1 { hits.first().copied() } else { None })?;
-    let start = utf16_of_byte(body, at) as u32;
-    Some((start, start + anchor.exact.encode_utf16().count() as u32))
+    in_context
+        .min_by_key(|&at| offset(at).abs_diff(near))
+        .or_else(|| if hits.len() == 1 { hits.first().copied() } else { None })
+}
+
+/// Markdown as a reader sees it rendered: inline marks (`*`, `_`, `` ` ``,
+/// `~`, `|`), brackets, link targets and escapes dropped; with `blocks`, also
+/// fence lines and the markers that start a line (`#`, `>`, list and task
+/// markers); every run of whitespace one space. Each byte of the answer maps
+/// to the byte range in `text` of the character it came from.
+fn reading_text(text: &str, blocks: bool) -> (String, Vec<(usize, usize)>) {
+    const MARKS: &[char] = &['*', '_', '`', '~', '|', '[', ']'];
+    let mut out = String::with_capacity(text.len());
+    let mut from = Vec::with_capacity(text.len());
+    let mut push = |out: &mut String, c: char, at: usize, len: usize| {
+        if c.is_whitespace() {
+            if out.ends_with(' ') {
+                return;
+            }
+            out.push(' ');
+            from.push((at, at + len));
+            return;
+        }
+        out.push(c);
+        from.extend(std::iter::repeat_n((at, at + len), c.len_utf8()));
+    };
+    let mut line_start = 0;
+    for line in text.split_inclusive('\n') {
+        let mut rest = line;
+        if blocks {
+            let trimmed = rest.trim_start();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                push(&mut out, ' ', line_start, line.len());
+                line_start += line.len();
+                continue;
+            }
+            rest = strip_line_markers(trimmed);
+        }
+        let skipped = line.len() - rest.len();
+        let mut chars = rest.char_indices().peekable();
+        while let Some((index, c)) = chars.next() {
+            let at = line_start + skipped + index;
+            match c {
+                '\\' => {
+                    if let Some((next_index, next)) = chars.next() {
+                        push(&mut out, next, line_start + skipped + next_index, next.len_utf8());
+                    }
+                }
+                ']' if chars.peek().map(|&(_, next)| next) == Some('(') => {
+                    // A link's target: skip to its closing parenthesis.
+                    for (_, skipped_char) in chars.by_ref() {
+                        if skipped_char == ')' {
+                            break;
+                        }
+                    }
+                }
+                '!' if chars.peek().map(|&(_, next)| next) == Some('[') => {}
+                c if MARKS.contains(&c) => {}
+                c => push(&mut out, c, at, c.len_utf8()),
+            }
+        }
+        line_start += line.len();
+    }
+    (out, from)
+}
+
+/// A line without its block markers: quote marks, a heading's hashes, list
+/// bullets or numbers and a task's box.
+fn strip_line_markers(mut line: &str) -> &str {
+    loop {
+        let before = line;
+        line = line.trim_start();
+        if let Some(rest) = line.strip_prefix('>') {
+            line = rest;
+        } else if let Some(rest) = heading(line) {
+            line = rest;
+        } else if let Some(rest) = ["- ", "* ", "+ "].iter().find_map(|bullet| line.strip_prefix(bullet)) {
+            line = rest;
+        } else if let Some(rest) = numbered(line) {
+            line = rest;
+        } else if let Some(rest) = ["[ ] ", "[x] ", "[X] "].iter().find_map(|tick| line.strip_prefix(tick)) {
+            line = rest;
+        }
+        if line.len() == before.len() {
+            return line;
+        }
+    }
+}
+
+fn heading(line: &str) -> Option<&str> {
+    let hashes = line.len() - line.trim_start_matches('#').len();
+    if (1..=6).contains(&hashes) { line.get(hashes..)?.strip_prefix(' ') } else { None }
+}
+
+fn numbered(line: &str) -> Option<&str> {
+    let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    if digits == 0 || digits > 9 {
+        return None;
+    }
+    line.get(digits..)?.strip_prefix(". ").or_else(|| line.get(digits..)?.strip_prefix(") "))
 }
 
 fn place(page: Option<&PageDoc>, body: &str, anchor: Option<&CloudAnchor>, sticky: Option<(&str, &str)>) -> Place {
