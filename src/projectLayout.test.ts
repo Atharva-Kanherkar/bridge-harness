@@ -22,10 +22,13 @@ import {
   COALESCE_MS,
   createProjectGroup,
   deleteProjectGroup,
+  MAX_RETRY_MS,
   renameProjectGroup,
   resetProjectLayoutStore,
+  RETRY_MS,
   setProjectCollapsed,
   useProjectLayout,
+  useProjectLayoutReady,
 } from "./projectLayout";
 import { projectWorld } from "./projectLayoutRules";
 
@@ -47,8 +50,10 @@ let root: Root;
 let host: HTMLDivElement;
 /** Draws the layout as JSON, so a test reads what a component sees. */
 function Probe() {
-  return createElement("pre", null, JSON.stringify(useProjectLayout()));
+  const ready = useProjectLayoutReady();
+  return createElement("pre", { "data-ready": ready }, JSON.stringify(useProjectLayout()));
 }
+const movable = () => host.querySelector("pre")!.dataset.ready === "true";
 const drawn = (): ProjectLayout => JSON.parse(host.textContent ?? "null") as ProjectLayout;
 const position = (layout: ProjectLayout, id: string) =>
   layout.groups.find(group => group.id === id)?.position ?? layout.places.find(place => place.item.id === id)?.position;
@@ -81,6 +86,47 @@ describe("project layout store", () => {
   it("loads core's layout on first use", () => {
     expect(api.getProjectLayout).toHaveBeenCalledTimes(1);
     expect(drawn()).toEqual(CORE);
+  });
+
+  it("retries a failed first read, and moves nothing until a layout lands", async () => {
+    act(() => root.unmount());
+    resetProjectLayoutStore();
+    vi.useFakeTimers();
+    api.getProjectLayout.mockReset().mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(CORE);
+    root = createRoot(host);
+    await act(async () => root.render(createElement(Probe)));
+    expect(movable()).toBe(false);
+    // The rail has no groups to show yet, so this order would empty them all.
+    let result!: Awaited<ReturnType<typeof arrangeProjects>>;
+    await act(async () => { result = await arrangeProjects(toFront, world); });
+    expect(result.ok).toBe(false);
+    expect(api.arrangeProjects).not.toHaveBeenCalled();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_MS); });
+    expect(api.getProjectLayout).toHaveBeenCalledTimes(2);
+    expect(movable()).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_MS); });
+    expect(api.getProjectLayout).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_MS); });
+    expect(api.getProjectLayout).toHaveBeenCalledTimes(3);
+    expect(movable()).toBe(true);
+    expect(drawn()).toEqual(CORE);
+    await act(async () => { await vi.advanceTimersByTimeAsync(MAX_RETRY_MS * 2); });
+    expect(api.getProjectLayout).toHaveBeenCalledTimes(3);
+  });
+
+  it("turns moves off when a later reread fails, and a hint brings the retry forward", async () => {
+    expect(movable()).toBe(true);
+    vi.useFakeTimers();
+    api.getProjectLayout.mockRejectedValueOnce(new Error("offline")).mockResolvedValue(NOTES_FIRST);
+    act(() => { api.hint?.(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(COALESCE_MS); });
+    expect(movable()).toBe(false);
+    expect(drawn()).toEqual(CORE);
+    act(() => { api.hint?.(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(COALESCE_MS); });
+    expect(movable()).toBe(true);
+    expect(drawn()).toEqual(NOTES_FIRST);
   });
 
   it("rereads once per burst of hints", async () => {

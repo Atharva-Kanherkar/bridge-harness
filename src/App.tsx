@@ -58,7 +58,7 @@ import { appById, appForView, appsBadge, badgeText, builtinEntry, isAppId, perso
 import { setPinned, togglePin } from "./apps/pins";
 import { badgesOf, enabledApps, enabledPersonal, pinsOf, useApps, usePersonalApps } from "./apps/store";
 import { arrangeChats, useChatLayout } from "./chatLayout";
-import { arrangeProjects, createProjectGroup, deleteProjectGroup, renameProjectGroup, setProjectCollapsed, useProjectLayout, type ProjectLayoutResult } from "./projectLayout";
+import { arrangeProjects, createProjectGroup, deleteProjectGroup, renameProjectGroup, setProjectCollapsed, useProjectLayout, useProjectLayoutReady, type ProjectLayoutResult } from "./projectLayout";
 import { projectWorld } from "./projectLayoutRules";
 import { PersonalAppSurface } from "./components/PersonalAppSurface";
 import { splitDockPanes, useAddedPanes } from "./dockVisibility";
@@ -3853,6 +3853,8 @@ function AppContent() {
   // Project groups and where each project, folder and checkout sits. A
   // refused change already puts core's layout back on screen; the error says why.
   const projectLayout = useProjectLayout();
+  // A move sends the order on screen, so none is offered until it is core's.
+  const projectLayoutReady = useProjectLayoutReady();
   const projectLayoutWorld = useMemo(() => projectWorld(state.projects, state.workspaces), [state.projects, state.workspaces]);
   const reportLayout = useCallback((pending: Promise<ProjectLayoutResult>) => {
     void pending.then(result => { if (!result.ok) setError(result.message); });
@@ -4420,7 +4422,7 @@ function AppContent() {
       workspaces={state.workspaces}
       projects={state.projects}
       projectLayout={projectLayout}
-      onArrangeProjects={arrangeSidebarProjects}
+      onArrangeProjects={projectLayoutReady ? arrangeSidebarProjects : undefined}
       onSetProjectCollapsed={foldSidebarProject}
       onCreateProjectGroup={createSidebarProjectGroup}
       onRenameProjectGroup={renameSidebarProjectGroup}
