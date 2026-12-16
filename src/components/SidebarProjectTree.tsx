@@ -696,7 +696,10 @@ export function ProjectTreeDialogs({ dialog, tree, actions, onClose, onOpen }: {
               onCancel={onClose}
               onPick={container => {
                 onClose();
-                actions.arrange?.({ container, children: [moving.node.item] });
+                // At the top level the rest keeps the order on screen: placing
+                // only this item would put every unplaced project above it.
+                const rest = container.kind === "root" ? containerItems(tree, container) : [];
+                actions.arrange?.({ container, children: [moving.node.item, ...rest] });
               }}
               onNewGroup={actions.createGroup ? () => onOpen({ kind: "create", parentId: null, moving: moving.node.item }) : undefined}
             />

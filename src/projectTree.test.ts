@@ -70,14 +70,22 @@ describe("buildProjectTree", () => {
     expect((web as ProjectNode).checkouts[0]).toMatchObject({ depth: 4, main: true, container: { kind: "project", id: "web-app" }, branch: "feat/web-main" });
   });
 
-  it("lists what was never arranged after the arranged, newest activity first, then by name", () => {
+  it("lists what was never arranged before what was put in order, newest activity first, then by name", () => {
     const layout: ProjectLayout = { groups: [], places: [place("workspace", "scratch", null, 0)] };
     const activity = (id: string) => ({ "api-main": 30, notes: 20, "web-fix": 10 } as Record<string, number>)[id] ?? Number.NEGATIVE_INFINITY;
     const tree = buildProjectTree({ layout, projects, workspaces, activity });
-    expect(tree.map(node => node.key)).toEqual(["workspace:scratch", "project:api", "workspace:notes", "project:web-app"]);
+    expect(tree.map(node => node.key)).toEqual(["project:api", "workspace:notes", "project:web-app", "workspace:scratch"]);
     // No activity at all: by name.
     expect(buildProjectTree({ layout: EMPTY, projects, workspaces }).map(node => node.key))
       .toEqual(["project:api", "workspace:notes", "workspace:scratch", "project:web-app"]);
+  });
+
+  it("keeps what was never arranged under the groups until a project or folder there is put in order", () => {
+    const groups = [group("work", null, 0)];
+    const keys = (layout: ProjectLayout) => buildProjectTree({ layout, projects: [project("api"), project("fresh")], workspaces: [workspace("api-main", "api"), workspace("fresh-main", "fresh")] }).map(node => node.key);
+    expect(keys({ groups, places: [] })).toEqual(["group:work", "project:api", "project:fresh"]);
+    // A drag ordered everything on screen; "fresh" was opened after it.
+    expect(keys({ groups, places: [place("project", "api", null, 1)] })).toEqual(["project:fresh", "group:work", "project:api"]);
   });
 
   it("puts the main checkout first unless it was arranged, then arranged checkouts, then the rest by activity", () => {

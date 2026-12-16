@@ -282,6 +282,16 @@ describe("row menus", () => {
     expect(arrange).toHaveBeenLastCalledWith({ container: { kind: "group", id: "work" }, children: [{ kind: "project", id: "api" }] });
   });
 
+  it("puts a project moved to the top level first, above the rest as drawn", () => {
+    mount();
+    click(menuItem("Project actions for web-app", "Move to group…"));
+    click([...document.querySelectorAll<HTMLElement>('[role="dialog"] [role="option"]')].find(option => option.textContent === "Top level")!);
+    expect(arrange).toHaveBeenCalledWith({
+      container: { kind: "root" },
+      children: [{ kind: "project", id: "web-app" }, { kind: "group", id: "work" }, { kind: "group", id: "personal" }, { kind: "project", id: "api" }],
+    });
+  });
+
   it("never offers a group itself or a group inside it as a place to move it", () => {
     mount();
     click(menuItem("Group actions for Work", "Move to group…"));
