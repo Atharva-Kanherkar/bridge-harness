@@ -376,7 +376,7 @@ proptest! {
                 workers: workers.into_iter().filter_map(|worker| chats_in.get(worker)).map(|chat| Worker::Chat(chat.id.clone())).collect(),
             })
             .collect();
-        let store = Store { chat_version: 2, chats: chats_in.clone(), profiles: Vec::new(), runs: Some(runs), notes: Vec::new() };
+        let store = Store { chat_version: 2, chats: chats_in.clone(), profiles: Vec::new(), runs: Some(runs), notes: Vec::new(), every_profile_read: true };
         let plan = plan_chats(&store, &found);
         for chat in &chats_in {
             let copied = plan.copies.contains(&chat.id);
@@ -445,5 +445,123 @@ proptest! {
                 prop_assert!(!text.trim().is_empty());
             }
         }
+    }
+}
+
+/// A random group record: plain or odd ids, parents among a few ids (cycles
+/// and self-parents included), and fields of any type.
+fn any_group() -> impl Strategy<Value = Value> {
+    let ids = vec!["a", "b", "c", "d", "e", "", "../x", "nowhere"];
+    (
+        proptest::sample::select(ids.clone()),
+        proptest::option::of(proptest::sample::select(ids)),
+        any_json(),
+        prop_oneof![any::<i64>().prop_map(|number| json!(number)), any_json()],
+        prop_oneof![any::<bool>().prop_map(Value::Bool), any_json()],
+        prop_oneof![Just(json!("#3b82f6")), Just(json!("not a colour!")), any_json()],
+        proptest::option::of(proptest::sample::select(vec!["ssh-1", "", "local"])),
+    )
+        .prop_map(|(id, parent, name, tab_order, collapsed, color, connection)| {
+            json!({ "id": id, "parentGroupId": parent, "name": name, "tabOrder": tab_order, "rootProjectOrder": tab_order, "isCollapsed": collapsed, "color": color, "connectionId": connection })
+        })
+}
+
+/// A random repository or folder workspace: a few folders (some shared), a
+/// few groups, orders of any type.
+fn any_place(folder: bool) -> impl Strategy<Value = Value> {
+    (
+        "[a-z]{1,3}",
+        proptest::sample::select(vec!["/c/web-app", "/c/api", "/c/web-app", "/c/notes", "relative", "/c/gone"]),
+        proptest::option::of(proptest::sample::select(vec!["a", "b", "c", "d", "e", "nowhere"])),
+        prop_oneof![any::<i64>().prop_map(|number| json!(number)), any_json()],
+        any::<bool>(),
+        proptest::option::of(proptest::sample::select(vec!["ssh-1", ""])),
+    )
+        .prop_map(move |(id, path, group, order, archived, connection)| {
+            if folder {
+                json!({ "id": id, "folderPath": path, "name": id, "projectGroupId": group, "sortOrder": order, "isArchived": archived, "connectionId": connection })
+            } else {
+                json!({ "id": id, "path": path, "displayName": id, "projectGroupId": group, "projectGroupOrder": order, "connectionId": connection })
+            }
+        })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 500, ..ProptestConfig::default() })]
+
+    /// Random `projectGroups`, `repos`, `folderWorkspaces` and `worktreeMeta`
+    /// read without panicking, and the tree holds every group once, never a
+    /// group inside itself, within Bridge's depth, and each project, folder
+    /// and worktree once.
+    #[test]
+    fn random_sidebars_read_safely_into_a_sound_tree(
+        groups in proptest::collection::vec(any_group(), 0..10),
+        repos in proptest::collection::vec(any_place(false), 0..6),
+        folders in proptest::collection::vec(any_place(true), 0..4),
+        sorts in proptest::collection::vec(prop_oneof![any::<i64>().prop_map(|number| json!(number)), any_json()], 0..3),
+        second_profile in any::<bool>(),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = Fixture::at(dir.path());
+        let mut profiles = vec!["local-default"];
+        if second_profile {
+            profiles.push("work");
+        }
+        fixture.named_profiles(&profiles.iter().map(|id| (*id, "Name")).collect::<Vec<_>>());
+        let meta: serde_json::Map<String, Value> = sorts
+            .iter()
+            .enumerate()
+            .map(|(index, sort)| (format!("{}::/c/web-app/tree-{index}", repos.first().and_then(|repo| repo["id"].as_str()).unwrap_or("r")), json!({ "sortOrder": sort, "manualOrder": sort })))
+            .collect();
+        for profile in &profiles {
+            fixture.set_document(profile, "projectGroups", &Value::Array(groups.clone()), 1);
+            fixture.set_document(profile, "repos", &Value::Array(repos.clone()), 1);
+            fixture.set_document(profile, "folderWorkspaces", &Value::Array(folders.clone()), 1);
+            fixture.set_document(profile, "worktreeMeta", &Value::Object(meta.clone()), 1);
+        }
+        let (store, _) = read(&Paths::at(dir.path())).unwrap();
+        for profile in &store.profiles {
+            let ids: HashSet<&str> = profile.groups.iter().map(|group| group.id.as_str()).collect();
+            prop_assert_eq!(ids.len(), profile.groups.len(), "group ids are unique");
+            for group in &profile.groups {
+                prop_assert!(!group.name.trim().is_empty());
+                prop_assert!(group.tab_order.is_finite());
+                // Following parents always reaches the top level.
+                let mut seen = HashSet::new();
+                let mut at = group.parent.as_deref();
+                while let Some(parent) = at {
+                    prop_assert!(seen.insert(parent), "no cycle");
+                    prop_assert!(ids.contains(parent), "a known parent");
+                    at = profile.groups.iter().find(|group| group.id == parent).and_then(|group| group.parent.as_deref());
+                }
+            }
+        }
+        let tree = tree::build(&store, &|path: &Path| if path.ends_with("gone") { tree::Usable::Gone } else { tree::Usable::Yes });
+        // Every node is reached once from the top.
+        let mut seen = HashSet::new();
+        let mut stack: Vec<(&[tree::Node], usize)> = vec![(&tree.root, 1)];
+        while let Some((nodes, depth)) = stack.pop() {
+            for node in nodes {
+                prop_assert!(seen.insert(*node), "{:?} once", node);
+                if let tree::Node::Group(index) = node {
+                    prop_assert!(depth <= bridge_protocol::messages::MAX_PROJECT_GROUP_DEPTH);
+                    let group = &tree.groups[*index];
+                    prop_assert!(!group.children.is_empty(), "no empty group");
+                    prop_assert!(group.name.chars().count() <= bridge_protocol::messages::MAX_PROJECT_GROUP_NAME && !group.name.trim().is_empty());
+                    if let Some(color) = &group.color {
+                        prop_assert!(crate::project_layout::clean_color(color).is_ok());
+                    }
+                    stack.push((&group.children, depth + 1));
+                }
+            }
+        }
+        prop_assert_eq!(seen.len(), tree.groups.len() + tree.projects.len() + tree.folders.len(), "nothing unreachable");
+        let mut paths: HashSet<&PathBuf> = tree.projects.iter().map(|project| &project.path).collect();
+        paths.extend(tree.folders.iter().map(|folder| &folder.path));
+        prop_assert_eq!(paths.len(), tree.projects.len() + tree.folders.len(), "each folder once");
+        prop_assert!(!paths.iter().any(|path| path.ends_with("gone") || !path.is_absolute()));
+        let worktrees: Vec<&PathBuf> = tree.projects.iter().flat_map(|project| &project.worktrees).collect();
+        prop_assert_eq!(worktrees.iter().collect::<HashSet<_>>().len(), worktrees.len());
+        prop_assert_eq!(worktrees.len(), tree.candidates.len());
     }
 }

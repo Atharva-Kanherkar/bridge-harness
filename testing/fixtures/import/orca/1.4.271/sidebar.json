@@ -1,0 +1,32 @@
+{
+  "//": "Profile documents shaped as Orca 1.4.271 writes them, for a sidebar of nested groups, repositories, worktrees and folder workspaces. {HOME} is the test's home folder. Generic names only.",
+  "projectGroups": [
+    { "id": "g-work", "name": "Work", "parentPath": "{HOME}/Code", "connectionId": null, "parentGroupId": null, "createdFrom": "manual", "tabOrder": 0, "rootProjectOrder": 2000, "isCollapsed": false, "color": null, "createdAt": 1795419000000, "updatedAt": 1795419000000 },
+    { "id": "g-web", "name": "Web", "parentPath": "{HOME}/Code", "connectionId": null, "parentGroupId": "g-work", "createdFrom": "manual", "tabOrder": 0, "isCollapsed": false, "color": null, "createdAt": 1795419000000, "updatedAt": 1795419000000 },
+    { "id": "g-services", "name": "Services", "parentPath": "{HOME}/Code", "connectionId": null, "parentGroupId": "g-work", "createdFrom": "manual", "tabOrder": 1, "isCollapsed": true, "color": "#3b82f6", "createdAt": 1795419000000, "updatedAt": 1795419000000 },
+    { "id": "g-personal", "name": "Personal", "parentPath": "{HOME}/Code", "connectionId": null, "parentGroupId": null, "createdFrom": "manual", "tabOrder": 1, "isCollapsed": false, "color": null, "createdAt": 1795419000000, "updatedAt": 1795419000000 },
+    { "id": "g-bots", "name": "Bots", "parentPath": "{HOME}/.orca/bots", "connectionId": null, "parentGroupId": null, "createdFrom": "bots", "tabOrder": 2, "rootProjectOrder": 5000, "isCollapsed": false, "color": null, "createdAt": 1795419000000, "updatedAt": 1795419000000 },
+    { "id": "g-empty", "name": "Archive", "parentPath": "{HOME}/Code", "connectionId": null, "parentGroupId": null, "createdFrom": "manual", "tabOrder": 3, "isCollapsed": false, "color": null, "createdAt": 1795419000000, "updatedAt": 1795419000000 }
+  ],
+  "repos": [
+    { "id": "r-web", "path": "{HOME}/Code/web-app", "displayName": "web-app", "badgeColor": "#737373", "addedAt": 1, "kind": "git", "connectionId": null, "projectGroupId": "g-web", "projectGroupOrder": 1 },
+    { "id": "r-api", "path": "{HOME}/Code/api", "displayName": "API", "badgeColor": "#737373", "addedAt": 1, "kind": "git", "connectionId": null, "projectGroupId": "g-services", "projectGroupOrder": 0 },
+    { "id": "r-gone", "path": "{HOME}/Code/old-site", "displayName": "old-site", "badgeColor": "#737373", "addedAt": 1, "kind": "git", "connectionId": null, "projectGroupId": "g-web", "projectGroupOrder": 0 },
+    { "id": "r-blog", "path": "{HOME}/Code/blog", "displayName": "blog", "badgeColor": "#737373", "addedAt": 1, "kind": "git", "connectionId": null, "projectGroupId": "g-personal", "projectGroupOrder": null },
+    { "id": "r-cli", "path": "{HOME}/Code/cli", "displayName": "cli", "badgeColor": "#737373", "addedAt": 1, "kind": "git", "connectionId": null, "projectGroupId": null, "projectGroupOrder": 1000 },
+    { "id": "r-docs", "path": "{HOME}/Code/docs", "displayName": "docs", "badgeColor": "#737373", "addedAt": 1, "kind": "git", "connectionId": null, "projectGroupId": "g-unknown", "projectGroupOrder": null },
+    { "id": "r-box", "path": "/srv/box", "displayName": "box", "badgeColor": "#737373", "addedAt": 1, "kind": "git", "connectionId": "ssh-1", "projectGroupId": "g-work", "projectGroupOrder": 3 }
+  ],
+  "folderWorkspaces": [
+    { "id": "f-notes", "name": "Notes", "folderPath": "{HOME}/Notes", "projectGroupId": "g-web", "sortOrder": 10, "isArchived": false, "connectionId": null, "createdAt": 1795419000000 },
+    { "id": "f-helper", "name": "Helper bot", "folderPath": "{HOME}/.orca/bots/helper", "projectGroupId": "g-bots", "sortOrder": 20, "isArchived": false, "connectionId": null, "createdAt": 1795419000000 },
+    { "id": "f-retired", "name": "Retired bot", "folderPath": "{HOME}/.orca/bots/retired", "projectGroupId": "g-bots", "sortOrder": 30, "isArchived": true, "connectionId": null, "createdAt": 1795419000000 }
+  ],
+  "worktreeMeta": {
+    "r-web::{HOME}/Code/web-app": { "instanceId": "i", "displayName": "", "sortOrder": 900, "lastActivityAt": 1 },
+    "r-web::{HOME}/orca/workspaces/web-app/login": { "instanceId": "i", "displayName": "Login page", "sortOrder": 100, "lastActivityAt": 1 },
+    "r-web::{HOME}/orca/workspaces/web-app/search": { "instanceId": "i", "displayName": "", "sortOrder": 300, "lastActivityAt": 1 },
+    "r-web::{HOME}/orca/workspaces/web-app/billing": { "instanceId": "i", "displayName": "", "sortOrder": 50, "manualOrder": 200, "lastActivityAt": 1 },
+    "r-legacy::{HOME}/orca/workspaces/legacy/fix": { "instanceId": "i", "displayName": "Fix", "sortOrder": 400, "lastActivityAt": 1 }
+  }
+}
