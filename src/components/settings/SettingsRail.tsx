@@ -135,7 +135,7 @@ export function SettingsRail({ section, query, rows, onQueryChange, onSelect, on
       <div className="min-w-0 flex-1 md:hidden">
         <Select label="Settings section" value={section} options={PICKER_OPTIONS} onChange={value => onSelect(value as PageId)} width="w-full" />
       </div>
-      <div role="search" className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-control bg-foreground/6 px-3 text-ui focus-within:ring-2 focus-within:ring-ring">
+      <div role="search" className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-control bg-foreground/6 px-3 text-ui">
         <Search size={15} strokeWidth={1.6} aria-hidden="true" className="shrink-0 text-foreground/68" />
         <Input unstyled size="bare" look="app-field" type="search" className="min-w-0 flex-1" value={query} aria-label="Search settings" placeholder="Search settings"
           role="combobox"

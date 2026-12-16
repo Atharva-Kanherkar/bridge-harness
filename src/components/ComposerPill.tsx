@@ -294,7 +294,6 @@ export function ComposerPill(props: ComposerPillProps) {
             // with the input tone as its hairline.
             "border border-composer-border bg-composer shadow-control",
             "transition-colors duration-200",
-            "focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20",
           )}
           onSubmit={event => {
             event.preventDefault();

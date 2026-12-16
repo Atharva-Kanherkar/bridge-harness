@@ -28,8 +28,8 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(fun
         cn(
           !unstyled &&
             fieldBox(look,
-              "relative inline-flex w-full rounded-control has-focus-visible:border-ring has-focus-visible:ring-2 has-focus-visible:ring-ring/30 has-aria-invalid:border-destructive/60 has-focus-visible:has-aria-invalid:ring-destructive/20 has-disabled:opacity-40",
-              "relative inline-flex w-full rounded-lg border border-input bg-background not-dark:bg-clip-padding text-ui text-foreground shadow-xs/5 ring-ring/24 transition-shadow before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-lg)-1px)] has-focus-visible:has-aria-invalid:border-destructive/64 has-focus-visible:has-aria-invalid:ring-destructive/16 has-aria-invalid:border-destructive/36 has-focus-visible:border-ring has-disabled:opacity-64 has-[:disabled,:focus-visible,[aria-invalid]]:shadow-none has-focus-visible:ring-[3px] not-has-disabled:has-not-focus-visible:not-has-aria-invalid:before:shadow-[0_1px_--theme(--color-black/4%)] sm:text-ui dark:bg-input/32 dark:has-aria-invalid:ring-destructive/24 dark:not-has-disabled:has-not-focus-visible:not-has-aria-invalid:before:shadow-[0_-1px_--theme(--color-white/6%)]"),
+              "relative inline-flex w-full rounded-control has-aria-invalid:border-destructive/60 has-disabled:opacity-40",
+              "relative inline-flex w-full rounded-lg border border-input bg-background not-dark:bg-clip-padding text-ui text-foreground shadow-xs/5 before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-lg)-1px)] has-aria-invalid:border-destructive/36 has-disabled:opacity-64 has-[:disabled,[aria-invalid]]:shadow-none not-has-disabled:not-has-aria-invalid:before:shadow-[0_1px_--theme(--color-black/4%)] sm:text-ui dark:bg-input/32 dark:not-has-disabled:not-has-aria-invalid:before:shadow-[0_-1px_--theme(--color-white/6%)]"),
           className,
         ) || undefined
       }
@@ -47,7 +47,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(fun
           <textarea
             className={cn(
               unstyled && size !== "bare" && "text-ui",
-              "field-sizing-content w-full rounded-[inherit] outline-none",
+              "field-sizing-content w-full rounded-[inherit] not-read-only:outline-none",
               look === "chat" ? "placeholder:text-muted-foreground" : "placeholder:text-foreground/60",
               size !== "bare" &&
                 "min-h-17.5 px-[calc(--spacing(3)-1px)] py-[calc(--spacing(1.5)-1px)] max-sm:min-h-20.5",

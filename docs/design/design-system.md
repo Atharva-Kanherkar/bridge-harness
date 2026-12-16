@@ -67,6 +67,14 @@ Two older rules close the other doors: `bridge/no-raw-controls` refuses a raw
 type and corners in `className`. The baseline is empty, so there is no file where
 a new violation is tolerated.
 
+## Focus
+
+**The keyboard draws a 2px ring on a control. A text field draws nothing: its
+caret is the focus mark.** The ring comes from the primitive, or from the global
+`:focus-visible` rule in `src/index.css`, which leaves out everything a person
+can type in (`:read-write`). A frame around a field stays as it is while the
+field has focus.
+
 ## Where actions go
 
 1. **The toolbar holds the screen's actions**, at most one filled. It stays put

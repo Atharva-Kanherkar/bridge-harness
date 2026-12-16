@@ -41,6 +41,13 @@ const textarea = () => container.querySelector<HTMLTextAreaElement>("textarea")!
 const stop = () => container.querySelector<HTMLButtonElement>('button[aria-label="Stop"]');
 
 describe("ComposerPill", () => {
+  it("shows focus with the caret alone: the pill itself does not change", () => {
+    render();
+    const pill = container.querySelector("[data-composer-frame] form")!;
+    expect(pill.className).toContain("border-composer-border");
+    expect(pill.className).not.toMatch(/focus/);
+  });
+
   // Contract: testing/feat-composer-shell-mode.md §Shell mode.
   it("shows shell mode for a leading ! and runs with Run, never a bare !", () => {
     const onSubmit = vi.fn();

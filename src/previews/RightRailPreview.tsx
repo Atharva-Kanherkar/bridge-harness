@@ -550,7 +550,7 @@ function ComposerCanvas({
         </div>
 
         <form
-          className="relative flex flex-col gap-2 rounded-4xl border border-input bg-card px-4 py-3 focus-within:border-ring"
+          className="relative flex flex-col gap-2 rounded-4xl border border-input bg-card px-4 py-3"
           onSubmit={event => event.preventDefault()}
         >
           {/* oxlint-disable-next-line bridge/no-raw-controls -- mock of the composer editing surface, which draws its own bare field */}

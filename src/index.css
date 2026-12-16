@@ -786,10 +786,17 @@ html[data-native-fullscreen] .u-traffic-inset {
     -webkit-user-select: text;
     user-select: text;
     }
-  /* One focus treatment everywhere: 2px slate ring, 2px offset, both modes. */
+  /* One focus treatment for every control: 2px slate ring, 2px offset, both
+     modes. The keyboard draws it; a mouse click on a control does not. */
   :focus-visible {
     outline: 2px solid var(--color-ring);
     outline-offset: 2px;
+    }
+  /* A text field matches :focus-visible on a click too, and its caret already
+     says where focus is. `:read-write` is every field a person can type in, so
+     a checkbox, a slider and a read-only field keep the ring. */
+  :read-write:focus-visible {
+    outline: none;
     }
 }
 
