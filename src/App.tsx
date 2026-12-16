@@ -1308,6 +1308,11 @@ function AppContent() {
     setReplyTo(target);
     composerRef.current?.focus();
   }, []);
+  // Text selected in the transcript takes the same one slot as Reply.
+  const citeToComposer = useCallback((target: ReplyTarget) => {
+    setReplyTo(target);
+    composerRef.current?.focus();
+  }, []);
   // Stable for the transcript's memoized rows: a reply card in a user bubble
   // jumps back to the message it answers through this.
   const revealEntryRef = useRef<(entryId: string) => void>(() => {});
@@ -4874,6 +4879,7 @@ function AppContent() {
                    cutOffReview={hasRepo ? cutOffReview : undefined}
                    onFirstReview={firstRunArmed && firstRunChatOpen ? finishFirstRunAtReview : undefined}
                    onAskAside={conversationAskAside}
+                   onCite={session.kind === "harness_subagent" ? undefined : citeToComposer}
                   workspaceFiles={hasRepo ? workspaceFiles : undefined}
                   onOpenFile={hasRepo && workspace ? conversationOpenFile : undefined}
                   onRunInTerminal={runWorkspaceId ? runInTerminal : undefined}
