@@ -41,10 +41,16 @@ asking the agent, ending the chat or hunting for the pid.
 - Codex: adapter writes `thread/backgroundTerminals/terminate`
   `{ threadId, processId }` with string request id
   `bridge-stop-background:<itemId>`. An error response becomes a stop failure
-  for that item; `{ terminated: false }` adds nothing (the exit event decides).
+  for that item. `{ terminated: false }` also becomes one ("Codex no longer
+  has this process") but only lands while the row is still open, so a process
+  that exited on its own just closes; `{ terminated: true }` adds nothing (the
+  exit event decides).
 - A stop failure (either provider) is re-recorded as the task's open snapshot
-  with `data.stopError = <reason>` and `data.progress = "Could not stop: …"`,
-  so the row stays and says why, durably.
+  with `data.stopError = <reason>`, `data.stopFailedAt = <time>` and
+  `data.progress = "Could not stop: …"`, so the row stays and says why,
+  durably. A failure for a task that already closed is dropped.
+- The UI keeps a failure it saw on the row until the row leaves or the person
+  presses Stop again, so a later progress heartbeat does not erase it.
 - UI (`WorkPane`):
   - Every row under "In the background" has a Stop button, a sibling of the
     row toggle (not nested), labelled `Stop <task label>`, keyboard reachable.
@@ -80,8 +86,9 @@ bridge-core (`background_activity`, `live_turn`, `agent`, adapters):
   `a_provider_without_process_stop_says_so`.
 - Claude adapter request: `stop_background_task` frame with the task id.
 - Codex adapter request: method, params, string request id.
-- `codex_terminate_error_becomes_a_stop_failure_for_that_item` and
-  `codex_terminate_result_adds_no_event`.
+- `codex_terminate_error_becomes_a_stop_failure_for_that_item`,
+  `codex_terminate_not_found_is_a_stop_failure` and
+  `codex_terminate_success_adds_no_event`.
 - `claude_background_stop_failure_is_not_a_subagent_failure`.
 
 Sidecar (`sidecar/claude-agent/test`):
