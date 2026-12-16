@@ -90,12 +90,15 @@ describe("ChatToolsControl", () => {
     expect(switchOf("github")?.getAttribute("aria-checked")).toBe("true");
   });
 
-  it("drops the word Tools in a narrow composer but keeps its name for assistive tech", async () => {
+  // Contract: testing/fix-composer-zoom-overlap-1565.md §Labels collapse in tiers.
+  it("drops the word Tools, then its chevron, in a narrow composer but keeps its name for assistive tech", async () => {
     vi.spyOn(bridgeApi, "chatTools").mockResolvedValue(codexTools(["github"]));
     act(() => { root.render(<ChatToolsControl sessionId="s-1" harness="codex" />); });
     await settle();
     const word = [...chip()!.querySelectorAll("span")].find(span => span.textContent === "Tools")!;
-    expect(word.className.split(/\s+/)).toContain("@max-md/composer:hidden");
+    expect(word.className.split(/\s+/)).toContain("@max-lg/composer:hidden");
+    const chevron = chip()!.querySelector("svg.lucide-chevron-down")!;
+    expect(chevron.getAttribute("class")!.split(/\s+/)).toContain("@max-md/composer:hidden");
     expect(chip()!.getAttribute("aria-label")).toBe("Tools: 1 left out");
     // What the chip has to say stays visible at any width.
     expect(chip()!.textContent).toContain("1 off");

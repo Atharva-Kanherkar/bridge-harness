@@ -33,6 +33,11 @@ if (import.meta.env.DEV && preview === "harness-subagents") {
     mount(<DesignSystemPreview />);
     dismissBootSplash();
   });
+} else if (import.meta.env.DEV && preview === "composer-row") {
+  void import("./previews/ComposerRowPreview").then(({ ComposerRowPreview }) => {
+    mount(<ComposerRowPreview />);
+    dismissBootSplash();
+  });
 } else if (preview === "right-rail") {
   void import("./previews/RightRailPreview").then(({ RightRailPreview }) => {
     mount(<RightRailPreview />);
