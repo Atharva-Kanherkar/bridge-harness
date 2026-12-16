@@ -888,6 +888,127 @@ and, if Notes lacks one, a `notes/set_active_page { pageId | null }` hint.
 - 30 s without network while both type reconnects with backoff and merges.
 - Awareness leaves zero rows in `PageRoom` SQLite or R2.
 
+### A7 and A8 ship together
+
+One branch (`feat-artifacts-a7-a8`) and one protocol minor, 1.109, for both
+slices. The two plans below are locked before code.
+
+### A7 test plan (locked before code)
+
+Functional behaviour:
+
+- Cloud, `GET /v1/pages/:page_id/ws` (WorkOS token and a registered device;
+  a page token answers 401):
+  - Without `Upgrade: websocket` it answers `426 upgrade_required`.
+  - The caller needs `editor` or `owner` on a registered page (`pageAccess`
+    on the primary) and the notes policy; anyone else gets the same `404` a
+    missing page gets. Nothing reaches `PageRoom` before that check.
+  - A room with 100 open sockets answers `503 room_full` and accepts nothing.
+  - The Worker forwards the upgrade with the verified identity in an
+    internal header; `PageRoom` takes identity from nothing else.
+- `PageRoom` live lane (Hibernation API):
+  - The constructor sets `setWebSocketAutoResponse("ping", "pong")`.
+  - `acceptWebSocket(server, ["p:<personId>", "sid:<sessionId>", "d:<deviceId>"])`.
+  - The attachment holds `personId, displayName, color, deviceId, sessionId,
+    role, grantEpoch, personEpoch, policyEpoch, recheckAfter,
+    awarenessClientId, windowStartMs, awarenessCount`, re-saved with
+    `serializeAttachment` after every change.
+  - Frames are binary: byte 0 is the version (1), byte 1 the kind, bytes
+    2..6 a big-endian header length, then a UTF-8 JSON header, then the body.
+    `1 sync_step1 {lastSeq}`, `2 sync_update {updateId, hlc, actor}` + update
+    bytes, `3 sync_ack {updateId, seq, status}`, `4 sync_broadcast {seq,
+    updateId, hlc, personId, actor, deviceId}` + update bytes, `5 awareness
+    {clientId, anchor, head, blockHint}` + verified `personId, displayName,
+    color`, `6 awareness_remove {clientId}`, `7 error {code, message}`,
+    `8 sync_step2 {headSeq, updates: [{seq, updateId, hlc, personId, actor,
+    len}], snapshot?, more}` + concatenated bytes, `9 comments_changed
+    {threadId}` (A8).
+  - `sync_step1` answers the tail after `lastSeq` in `sync_step2` frames of
+    at most 1 MiB, or a snapshot pointer when `lastSeq` was compacted away.
+  - `sync_update` runs A1's checks (update id recomputed, Yjs decode, 512 KB
+    cap, HLC clamp, actor `person|system|agent:<harness>`), appends through
+    the same `push` as HTTP (catalog bump, compaction), acks the sender and
+    broadcasts to every other socket. `personId` and `deviceId` come from
+    the attachment only.
+  - `awareness` over 4 KB, or past 10 frames a second on one socket, is
+    dropped without closing; its `personId`, `displayName` and `color` are
+    overwritten from the attachment; nothing is written to SQLite or R2.
+  - `webSocketClose` and `webSocketError` broadcast `awareness_remove` for the
+    socket's last `clientId`, also after the object hibernated.
+  - A malformed frame answers `error` and leaves the socket and peers alone.
+  - Every message past `recheckAfter` (60 s) rechecks the primary: session
+    not revoked, `editor` or better, notes policy. A failure closes `4403`
+    and refuses the frame.
+  - `revoke({personId?, sessionId?, recheckAll?, reason})` closes matching
+    sockets `4403` at once; `recheckAll` rechecks every socket and closes
+    only those that lost access. Cloud calls it when a grant is removed or
+    lowered, a share changes, an artifact is taken down or deleted, a device
+    or session is revoked, and a member leaves or is removed from an owner.
+  - No alarm is set by the live lane; a room with no sockets and nothing to
+    compact ends with `getAlarm() === null`.
+- Core, `notes/realtime.rs` (one coordinator, a thread per open socket,
+  `tungstenite` over `rustls`):
+  - `notes/set_active_page {pageId | null, cursor?}` opens a socket for a
+    synced page the person edits (own synced space or an editable shared
+    mirror), never for an unsynced, read-only or revoked page. Switching
+    pages keeps the old socket for 120 s, then closes it `1000`.
+  - On connect it sends `sync_step1 {lastSeq: page_sync.pulled_seq}`, applies
+    the tail, then sends every unsent local shared row of this device one by
+    one. An ack advances `pushed_n` over the acked prefix and `pulled_seq`
+    when the seq is the next one, so the HTTP pass never resends them.
+  - A broadcast is applied with `apply_remote` (device `cloud`) and advances
+    `pulled_seq` when contiguous; a gap sends a new `sync_step1`.
+  - A local write to the open page is sent within one tick (at most 50 ms).
+  - It pings `"ping"` every 30 s; a socket error reconnects with jittered
+    backoff from 500 ms to 30 s; `403`, `404` or `4403` stops until the page
+    is opened again.
+  - Cursors: the UI sends UTF-16 offsets into the body; core turns them into
+    `yrs::StickyIndex` (base64) for `awareness`, and turns peers' sticky
+    indexes back into UTF-16 offsets against the local doc on every change,
+    emitting `notes/presence_changed`. A departed or stale (60 s) peer is
+    dropped.
+- UI:
+  - `src/components/notes/editor/yMarkdownBridge.ts`: pure mapping between
+    ProseMirror positions and UTF-16 offsets into the page's Markdown. Text
+    positions round-trip; a position inside an opaque node (drawing, math,
+    database, image) maps to the node's start and is marked `opaque`.
+  - While a page is live, the editor hands its Markdown over every 120 ms
+    (250 ms otherwise) and sends its cursor at most every 100 ms.
+  - A remote change keeps the local caret on the same text (offsets mapped
+    through the change), not on the same ProseMirror number.
+  - Remote carets render as a 2 px bar in the peer's color with a name label,
+    selections as a tinted range; in an opaque node, a block-edge marker.
+  - The page header shows the peers editing now (initials in their color).
+
+Unit and integration tests:
+
+- `cloud/test/page-room-live.test.ts`: 426 without upgrade; viewer and
+  commenter refused 404 before the room; page token 401; room cap 503;
+  `sync_step1` tail and compacted pointer; `sync_update` stored with the
+  verified person and device (a forged one in the header ignored), acked and
+  broadcast; malformed frame `error`; awareness 4 KB cap, 10 per second
+  drop, identity overwrite, zero rows; `"ping"` gets `"pong"` with the
+  message counter unchanged; close fires `awareness_remove`; `revoke` by
+  person, session and `recheckAll`; 60 s recheck closes `4403` after a grant
+  is removed; no alarm after the last socket closes.
+- Rust `notes/realtime.rs`: frame codec round-trip and refusal of bad
+  frames; two in-process coordinators converge through a local test room
+  (tungstenite server speaking the same frames), including typing on both
+  sides across a dropped connection; ack advances `pushed_n` and
+  `pulled_seq`; sticky cursor follows inserts before it; UTF-16 conversion
+  with emoji.
+- `yMarkdownBridge.test.ts`: round-trips across headings, bold, italic,
+  links, lists, code blocks, drawing fences, math and emoji; opaque nodes
+  map to their start.
+- `NoteEditor` test: remote peers render carets and labels; a remote insert
+  before the caret keeps the caret on its word.
+- Protocol: `notes/set_active_page` and `notes/presence_changed` contracted,
+  1.109 additive, artifacts regenerated.
+
+Staging (two test accounts), after merge: two Macs type in one paragraph for
+a minute and converge; a caret shows within 300 ms; removing the grant
+closes the socket; screenshots of carets in light and dark.
+
 ## A8: comments and agent replies (#1464)
 
 Locked additions: `notes/list_page_comments { pageId }`,
@@ -912,6 +1033,144 @@ Locked additions: `notes/list_page_comments { pageId }`,
   non-owner requesters, are refused `429 dispatch_rate_limited` with
   `retry_after_seconds`; the comment still saves.
 - Phone mention notifications carry no comment text.
+
+### A8 test plan (locked before code)
+
+Functional behaviour:
+
+- Cloud, comments live in the page's `PageRoom` (`comments`,
+  `agent_dispatches`, already in the pinned schema):
+  - Routes: `GET/POST /v1/pages/:page_id/comments`, `PATCH/DELETE
+    /v1/pages/:page_id/comments/:id`, `PATCH .../comments/:id/anchor`,
+    `POST .../comments/:id/resolve {resolved}`, `POST
+    .../comments/:id/dispatch`, `GET /v1/pages/:page_id/dispatches`, `POST
+    .../dispatches/:id:claim`, `:heartbeat`, `:finish`.
+  - Roles (union of space role and grants, D5): `viewer` reads; `commenter`
+    adds, replies, edits and deletes their own comments and resolves their
+    own thread; `editor` and `owner` resolve any thread and send to the
+    agent. A page with no access answers 404.
+  - Bodies are plain text with Markdown, at most 4,000 characters; at most
+    200 replies a thread and 1,000 open threads a page. `author_person_id`
+    and the actor come from the verified caller; an actor is `person` or
+    `agent:<harness>` only.
+  - An anchor is `{exact (1..500), prefix (0..32), suffix (0..32),
+    startUtf16, endUtf16, versionHash?, headingSlug?}`; Bridge may add
+    `yjsStart` and `yjsEnd` (base64 sticky indexes, at most 256 bytes each),
+    and an editor may attach them later through `PATCH .../anchor`.
+  - Mentions `@[Name](person:<id>)` count only for people who can read the
+    page; anyone else stays plain text and gets nothing.
+  - A mentioned person with a paired phone gets a push whose payload has the
+    page title, "<name> mentioned you" and ids only, never comment text.
+- Cloud, dispatches:
+  - The agent's person is the page owner when the owner is a person, else
+    the person who registered the page.
+  - `send_to_agent` (or `.../dispatch`) by an editor or owner. A request by
+    someone other than the agent's person is refused `403 policy_refused`
+    when the governing organization's `artifact_agent_comments` is `off`; a
+    request by the agent's person is refused only when
+    `artifact_agent_publish` is `off`.
+  - In the same room transaction: at most 60 requests an hour per page and
+    10 per requester across requests not by the agent's person. Past either,
+    `429 {error: "dispatch_rate_limited", retry_after_seconds, scope,
+    comment}`, with the comment saved.
+  - A new dispatch is `queued`, and the owner's `OwnerCatalog` row for the
+    page carries `pending_dispatches` (the feed moves, the head does not).
+  - `:claim` (the agent's person only, registered device) moves `queued`, or
+    `claimed`/`running` with an expired lease, to `claimed` with a 24-byte
+    `claim_token`, a 120 s lease and `attempts + 1`, only while attempts < 3
+    and the row is under 24 h old. A loser gets `409 already_claimed`.
+  - `:heartbeat {claim_token}` sets `running` and extends the lease 120 s.
+  - A reply `POST .../comments {dispatch_id, claim_token}` in one
+    transaction checks the token, inserts the reply, marks `replied` and
+    returns the same reply on a retry.
+  - `:finish {claim_token, status: failed|canceled, error_code}`; the
+    agent's person may cancel a `queued` row with no token (Dismiss).
+  - Rows past 24 h read as `expired`, updated lazily; no alarm for it.
+  - Every change to a thread or dispatch sends `comments_changed` over open
+    live sockets (A7).
+- `bridge-pages`, `/api/a/:id/comments*` (same origin, the ticket gate, the
+  role from `authorize`): list, add, reply, edit, delete, resolve, dispatch
+  for the signed-in reader at their role. `/p/` never serves comments and
+  `/api/p/...` answers 404. Reached through a `PAGE_ROOM` binding to
+  `bridge-cloud`'s class.
+- Core:
+  - `notes/list_page_comments {pageId}` answers threads, each comment with
+    author name, actor, `"<Harness> via <name>"` label, and the thread's
+    dispatch status; anchors resolved against the current body: sticky pair
+    first, then `prefix + exact + suffix` nearest `startUtf16`, then exact
+    alone when unique, else `detached` with the original quote. A
+    web-authored anchor matched once is backfilled with sticky indexes by an
+    editor's Bridge.
+  - `notes/add_page_comment`, `notes/resolve_page_comment`,
+    `notes/dispatch_comment_to_agent`; a page that is not synced answers a
+    plain error.
+  - Dispatch worker: after each feed read, for pages with pending dispatches
+    whose agent's person is signed in here, it lists `queued` rows. A
+    request by the agent's person, or any request under `page_only`, is
+    claimed and run page-only at once. A request under `owner_approve` waits
+    (no claim, no heartbeat) and shows as **Waiting for you**.
+  - `notes/decide_comment_dispatch {decision: page_only | linked_chat |
+    dismiss}`: claims and runs, or cancels.
+  - Page-only run: one hidden turn with no tools. The prompt fences the
+    comment, thread and page between `<untrusted_comment>` markers with the
+    author's name, id and role and `untrusted_remote_comment: true`. The
+    answer is JSON `{reply, edits?: [{oldStr, newStr}]}`; core applies edits
+    to that page only (agent actor, `ifRev`), posts the reply with the claim
+    token as `agent:<harness>`, heartbeats every 45 s, and finishes `failed`
+    on any error. Nothing else from the answer runs.
+  - Linked-chat run (only by the owner's decision): the framed prompt goes
+    to the page's most recent linked chat as a new turn; the chat answers
+    through `notes_comment_reply`. Never started without that decision.
+  - Tools `notes_comments_read {pageId, threadId?}` (read-only chats too)
+    and `notes_comment_reply {pageId, threadId, body, dispatchId?}`.
+  - `notes/comments_changed` fires on every local add, resolve and decision,
+    and when a pass or socket sees the thread move.
+- UI (Notes):
+  - A comment rail beside a synced page: threads in page order, a
+    **Detached** group, a composer, replies, resolve and reopen, the
+    dispatch pill (`Queued`, `Waiting for you`, `Running`, `Replied`,
+    `Failed`, `Expired`, `Dismissed`), **Send to agent** for editors and
+    owners, and the three choices on a waiting request.
+  - Anchored text is highlighted in the editor; the selection toolbar gets
+    **Comment**.
+  - Pages with a request waiting for the person show it in the page list.
+- Web viewer (`/a/`, signed in): highlights, a comment rail, and adding,
+  replying and resolving at the reader's role; selecting text and choosing
+  **Comment** builds the quote anchor from the rendered text.
+
+Unit and integration tests:
+
+- `cloud/test/page-comments.test.ts`: the role matrix (public, viewer,
+  commenter, editor, owner, no access); size, reply and thread caps;
+  mentions of a non-reader stay plain; the 10 per requester and 60 per page
+  caps with the comment saved; owner requests uncounted; `off` refuses a
+  teammate and not the owner; claim race with one winner; lease expiry
+  hand-off and the 3-attempt cap; heartbeat; idempotent reply; finish and
+  Dismiss; lazy 24 h expiry with no alarm; `pending_dispatches` in the feed;
+  the phone payload has no comment text.
+- `cloud/pages/test`: comment routes at each role, cross-origin writes
+  refused, signed-out 401, `/p/` serves none.
+- Rust: quote matching (sticky, nearest of several, unique exact, detached
+  after the sentence is deleted, emoji offsets); sticky backfill call;
+  untrusted framing; the page-only answer applier refuses other pages,
+  unknown fields and anything that is not an edit or a reply; `owner_approve`
+  never claims or runs without a decision, even for a page linked to a Full
+  access chat; the dispatch worker claims once across two workers against a
+  fake cloud; reply idempotency on retry.
+- UI: the rail at each role, the Detached group, status pills, the three
+  choices, `Send to agent` hidden below editor; the viewer rail and anchor
+  builder.
+- Protocol: the five methods and `notes/comments_changed` contracted under
+  1.109.
+
+Staging (two test accounts), after merge: a commenter comments on the web
+and the owner sees it anchored in Bridge; two owner Macs, one reply; the
+11th request refused; screenshots of the rail in light and dark, the
+waiting card and the viewer rail.
+
+Deferred, with a follow-up issue: a mention banner in Bridge for the person
+mentioned (Attention rows belong to chats; a mention has none). The phone
+push ships here.
 
 ## A9: interactive artifacts (#1465)
 
