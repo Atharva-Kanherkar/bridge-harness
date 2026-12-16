@@ -126,6 +126,14 @@ describe("shell flags", () => {
     expect(source).not.toMatch(/^import \{ RightRailPreview \}/m);
     expect(source).toContain('import("./previews/RightRailPreview")');
   });
+
+  it("mounts every window inside one tooltip group", () => {
+    // Without the provider each tooltip waits its full delay, even when the
+    // pointer only moved to the next button on the same toolbar.
+    const source = readFileSync(join(__dirname, "main.tsx"), "utf8");
+    expect(source).toContain("root.render(<TooltipProvider>");
+    expect(source.match(/root\.render\(/g)).toHaveLength(1);
+  });
 });
 
 // ── The dock in the real App ─────────────────────────────────────────────────
