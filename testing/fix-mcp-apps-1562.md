@@ -182,3 +182,28 @@ Vitest:
 
 N/A. No HTTP surface changes. An installed macOS smoke test with a local MCP
 fixture is not run from this branch and is listed as open in the PR.
+
+## Review round 1 (PR #1564)
+
+Added after the first review. Each line is a behaviour the fix must keep.
+
+- A wider acceptance whose baseline moved, where the draft no longer widens
+  the newer version, stores nothing and returns an error; the newer version
+  stays the latest. A fresh Lock without an acceptance still works.
+  (`personal::tests::a_stale_acceptance_never_replaces_a_newer_version_it_no_longer_widens`,
+  draft card test for the refused acceptance.)
+- Lock does not rebuild an initialized frame: same element, document not
+  assigned again, input sent once. Chromium check: typed text and a lookup
+  result survive Lock.
+- The pane mounts a view only when the open and the list name the same
+  content. A slow list read shows loading; a rejected one shows an error with
+  Try again. Neither shows the view.
+- Edit in chat from a saved row or the pane starts the chat in the app's
+  project, on its agent and account. What is not available is named in the
+  request, which asks for a connection before previewing.
+- The approval dialog keeps Cancel and Send inside a 420 x 480 window with a
+  long request (Chromium check).
+- Two apps with one name show and announce a short connection label in the
+  launcher.
+- A locked card whose view never completes the handshake shows no startup
+  badge; an unlocked draft still shows "Starting".

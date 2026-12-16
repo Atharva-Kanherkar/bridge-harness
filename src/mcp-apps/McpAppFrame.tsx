@@ -135,7 +135,7 @@ export function McpAppFrame({ input, theme, displayMode = "inline", className, i
   // Chromium keeps a module that failed to load failed until the page
   // reloads, so a second load failure offers that too. WebKit fetches again.
   const [loadFailures, setLoadFailures] = useState(0);
-  const latest = useLatest({ input, theme, displayMode, onHeight, onToolCall, onState });
+  const latest = useLatest({ input, theme, displayMode, onHeight, onToolCall, onState, requireHandshake });
   // The frame is rebuilt only when the view itself changes, so the effect
   // reads it as plain values rather than as an object made each render.
   const personalHtml = personalView.html;
@@ -224,7 +224,11 @@ export function McpAppFrame({ input, theme, displayMode = "inline", className, i
       const initial = { theme: latest.current.theme, variables: styleVariables(node) };
       node.srcdoc = personalViewDocument(personalHtml, initial);
       report("waiting");
-      if (requireHandshake) handshake = setTimeout(() => fail(new StartupError("This view never finished starting. Its code may be missing the MCP Apps handshake.")), VIEW_HANDSHAKE_TIMEOUT_MS);
+      // The bound is a policy read when it falls due, never a reason to build
+      // the frame again: a draft that is locked keeps the view it has.
+      handshake = setTimeout(() => {
+        if (latest.current.requireHandshake) fail(new StartupError("This view never finished starting. Its code may be missing the MCP Apps handshake."));
+      }, VIEW_HANDSHAKE_TIMEOUT_MS);
     })().catch(fail);
     return () => {
       cancelled = true;
@@ -234,7 +238,7 @@ export function McpAppFrame({ input, theme, displayMode = "inline", className, i
       void bridge.current?.close();
       bridge.current = null;
     };
-  }, [personalHtml, personalUri, latest, attempt, requireHandshake]);
+  }, [personalHtml, personalUri, latest, attempt]);
 
   useEffect(() => {
     bridge.current?.setHostContext(hostContext(theme, displayMode, frame.current));

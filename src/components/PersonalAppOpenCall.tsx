@@ -222,7 +222,7 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly, 
     {/* The view paints itself with the card color, so it is given the page's. */}
     <div className="mt-6 [--card:var(--background)]">{view}</div>
     {review}
-    {navigation && <div className="mt-6"><Button variant="ghost" onClick={() => navigation.startAppChat(editAppRequest({ id: app.appId, name: app.name, version: app.version }))}><Pencil aria-hidden="true" />Edit in chat</Button></div>}
+    {navigation && <div className="mt-6"><Button variant="ghost" onClick={() => navigation.startAppChat(editAppRequest({ id: app.appId, name: app.name, version: app.version }), { harness: app.harness, account: app.account, cwd: app.cwd })}><Pencil aria-hidden="true" />Edit in chat</Button></div>}
   </div>;
 
   return <div ref={ref} data-personal-app-state="open" className="min-w-0 overflow-hidden rounded-card border border-border bg-card text-foreground">

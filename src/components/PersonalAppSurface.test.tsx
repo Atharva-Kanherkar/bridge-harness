@@ -261,3 +261,44 @@ it("an open that cannot be read is opened again once, then offers Try again", as
   expect(opened).toHaveBeenCalledTimes(3);
   expect(container.querySelector("[data-testid=view]")).not.toBeNull();
 });
+
+const V2_HASH = `sha256:${"c".repeat(64)}`;
+const viewShown = () => container.querySelector("[data-testid=view]") !== null;
+
+const tick = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+
+it("a newer version than the list shows stays unmounted until the list names it", async () => {
+  await act(async () => { await loadApps(); });
+  const list = await bridgeApi.listApps();
+  let answer!: (value: typeof list) => void;
+  vi.spyOn(bridgeApi, "listApps").mockReturnValue(new Promise(resolve => { answer = resolve; }));
+  const opened = vi.spyOn(bridgeApi, "openPersonalAppSurface").mockResolvedValue({ openId: "open-v2", contentHash: V2_HASH } as never);
+  const read = vi.spyOn(bridgeApi, "getPersonalAppOpen").mockReturnValue(new Promise(() => undefined));
+  act(() => root.render(<PersonalAppSurface appId={MOCK_PERSONAL_APP.id} />));
+  await tick(); await tick();
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(read, "v2 is not read or shown under v1's access").not.toHaveBeenCalled();
+  expect(container.textContent).toContain("Access · 1 read, 1 write");
+  expect(container.textContent).toContain("Opening Slack DM");
+  // The slow list answers with v2: the pane reopens and both agree.
+  const v2 = { ...MOCK_PERSONAL_APP, version: 2, contentHash: V2_HASH, writes: [] };
+  await act(async () => { answer({ ...list, personal: [{ app: v2, enabled: true, pinned: null }] }); });
+  await tick(); await tick();
+  expect(opened).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenCalledWith({ sessionId: undefined, openId: "open-v2", contentHash: V2_HASH });
+  expect(container.textContent).toContain("Access · 1 read, 0 writes");
+});
+
+it("a rejected list read keeps the mismatched version closed and offers Try again", async () => {
+  await act(async () => { await loadApps(); });
+  vi.spyOn(bridgeApi, "listApps").mockRejectedValue(new Error("The daemon is not running"));
+  const opened = vi.spyOn(bridgeApi, "openPersonalAppSurface").mockResolvedValue({ openId: "open-v2", contentHash: V2_HASH } as never);
+  act(() => root.render(<PersonalAppSurface appId={MOCK_PERSONAL_APP.id} />));
+  await tick(); await tick();
+  expect(viewShown()).toBe(false);
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("couldn't read its new version's access");
+  await act(async () => { [...container.querySelectorAll("button")].find(node => node.textContent?.includes("Try again"))!.click(); });
+  await tick(); await tick();
+  expect(opened).toHaveBeenCalledTimes(2);
+  expect(viewShown()).toBe(false);
+});

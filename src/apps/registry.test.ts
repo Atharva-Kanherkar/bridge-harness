@@ -125,3 +125,23 @@ describe("finding a personal app", () => {
     expect(personalEntries([slack])[0].description, "a unique name keeps its intent").toBe("Find and message a teammate");
   });
 });
+
+describe("restoring a saved app's connection for Edit in chat", () => {
+  const workspaces = [{ id: "w-billing", path: "/Users/me/billing" }, { id: "w-web", path: "/Users/me/web" }];
+  const harnesses = [{ id: "claude", available: true }, { id: "codex", available: false }];
+
+  it("finds the project open at the app's folder and its agent", async () => {
+    const { restoreConnection, missingConnectionNote } = await import("./navigation");
+    const restored = restoreConnection({ harness: "claude", account: "work", cwd: "/Users/me/billing" }, workspaces, harnesses);
+    expect(restored).toEqual({ workspaceId: "w-billing", harness: "claude", missing: [] });
+    expect(missingConnectionNote(restored.missing)).toBe("");
+    expect(restoreConnection({ harness: "claude" }, workspaces, harnesses)).toEqual({ workspaceId: null, harness: "claude", missing: [] });
+  });
+
+  it("names what is not here, so the chat asks before previewing", async () => {
+    const { restoreConnection, missingConnectionNote } = await import("./navigation");
+    const restored = restoreConnection({ harness: "codex", cwd: "/Users/me/gone" }, workspaces, harnesses);
+    expect(restored).toEqual({ workspaceId: null, harness: null, missing: ["the project at /Users/me/gone", "the agent codex"] });
+    expect(missingConnectionNote(restored.missing)).toContain("Before you call apps_draft, ask me which connection to use.");
+  });
+});

@@ -81,7 +81,11 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
       const result = await bridgeApi.lockPersonalApp({ draftId, contentHash, allowWider: accept, ...(review ? { review } : {}) });
       if (result.kind === "widens") { setStale(accept); setWider(result); }
       else { setDraft({ ...draft, locked: true }); setLockedVersion(result.app.version); setWider(undefined); setStale(false); }
-    } catch (reason) { setError(friendlyError(reason, "Couldn't lock this version.")); }
+    } catch (reason) {
+      // An acceptance core refused is spent: the next Lock compares afresh.
+      if (accept) { setWider(undefined); setStale(false); }
+      setError(friendlyError(reason, "Couldn't lock this version."));
+    }
     finally { setBusy(false); }
   };
   if (!draft) return error
@@ -123,7 +127,7 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
     <div className="flex items-center gap-2.5 border-b border-border px-4 py-3">
       <AppWindow size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />
       <div className="min-w-0 flex-1"><div className="truncate text-sm font-medium">{draft.name}</div><div className="truncate text-xs text-muted-foreground">{[draft.server, `via ${connectionLabel(draft.harness)}`, ...connectionExtras(draft)].join(" · ")}</div></div>
-      {!readOnly && !off && <span data-preview-status className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">{FRAME_STATUS[frameState]}{ready ? tried ? " · Tried" : " · Untested" : ""}</span>}
+      {!readOnly && !off && !(draft.locked && !ready && frameState !== "failed") && <span data-preview-status className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">{FRAME_STATUS[frameState]}{ready ? tried ? " · Tried" : " · Untested" : ""}</span>}
       <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">{off ? "Off" : draft.locked ? lockedVersion ? `Locked · v${lockedVersion}` : "Locked" : "Preview"}</span>
     </div>
     <div className="space-y-2 border-b border-border px-4 py-3 text-xs text-muted-foreground">

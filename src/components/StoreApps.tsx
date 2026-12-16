@@ -283,7 +283,7 @@ function MyApps({ apps, unreadable, searching, loaded, failed, pinned: pinCount,
                   open && { label: "Open", ariaLabel: `Open ${app.name}`, icon: ArrowUpRight, onSelect: open },
                   enabled && { label: pinned ? "Unpin from sidebar" : "Pin to sidebar", ariaLabel: `${pinned ? "Unpin" : "Pin"} ${app.name}`, icon: pinned ? PinOff : Pin, onSelect: () => void pin(entry, pinned) },
                   enabled && { label: "Turn off", ariaLabel: `Turn ${app.name} off`, icon: PowerOff, onSelect: () => void power(entry) },
-                  navigation && { label: "Edit in chat", ariaLabel: `Edit ${app.name} in chat`, icon: Pencil, onSelect: () => navigation.startAppChat(editAppRequest(app)) },
+                  navigation && { label: "Edit in chat", ariaLabel: `Edit ${app.name} in chat`, icon: Pencil, onSelect: () => navigation.startAppChat(editAppRequest(app), { harness: app.harness, account: app.account, cwd: app.cwd }) },
                   { label: "Delete", ariaLabel: `Delete ${app.name}`, icon: Trash2, destructive: true, onSelect: () => setConfirming({ id: app.id, name: app.name }) },
                 ]} />
               </>} />

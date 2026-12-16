@@ -385,6 +385,9 @@ fn widening(before: &Manifest, after: &Manifest) -> Option<LockPersonalAppResult
         .then_some(LockPersonalAppResult::Widens { added_reads, added_writes, target_changed, before: Some(from), after: Some(to), review: None })
 }
 
+/// A wider acceptance whose baseline moved, with no wider report left to show.
+pub const STALE_ACCEPTANCE: &str = "this app was locked again while you were reviewing; nothing was saved. Lock this version again to replace the newer one";
+
 /// Names one wider-access comparison: the app's generation, the locked
 /// baseline and the draft. Any newer lock, a delete or another draft changes
 /// it, so an acceptance of an older comparison never matches.
@@ -431,12 +434,20 @@ pub fn lock(
             transaction.commit()?;
             return Ok(LockPersonalAppResult::Unchanged { app: previous.summary() });
         }
-        if let Some(LockPersonalAppResult::Widens { added_reads, added_writes, target_changed, before, after, .. }) = widening(&previous.manifest, &manifest) {
-            let generation = generation(&transaction, &app_id)?.unwrap_or_default();
-            let review = review_id(&generation, previous, &stored_hash);
-            if accepted != Some(review.as_str()) {
+        let generation = generation(&transaction, &app_id)?.unwrap_or_default();
+        let review = review_id(&generation, previous, &stored_hash);
+        match widening(&previous.manifest, &manifest) {
+            Some(LockPersonalAppResult::Widens { added_reads, added_writes, target_changed, before, after, .. }) if accepted != Some(review.as_str()) => {
                 return Ok(LockPersonalAppResult::Widens { added_reads, added_writes, target_changed, before, after, review: Some(review) });
             }
+            // The person accepted a comparison against a version that is no
+            // longer the latest. This draft adds nothing to the one locked
+            // since, so there is no report to show, and the acceptance must
+            // not replace a version they never compared it with.
+            None if accepted.is_some_and(|id| id != review) => {
+                return Err(BridgeError::Invalid(STALE_ACCEPTANCE.into()));
+            }
+            _ => {}
         }
     }
     let version = Version {
@@ -791,6 +802,28 @@ mod tests {
         let second = create_draft(&db, Some("slack-dm"), &other, now()).unwrap();
         assert!(matches!(lock(&db, &second.id, &second.content_hash, Some(&review), now()).unwrap(), LockPersonalAppResult::Widens { .. }));
         assert!(matches!(lock(&db, &draft.id, &draft.content_hash, Some(&review), now()).unwrap(), LockPersonalAppResult::Locked { app } if app.version == 2));
+    }
+
+    #[test]
+    fn a_stale_acceptance_never_replaces_a_newer_version_it_no_longer_widens() {
+        let db = db();
+        let mut v1 = manifest();
+        v1.writes.clear();
+        locked(&db, None, &v1, false);
+        // B asks to add a write; its review is opened and left waiting.
+        let draft_b = create_draft(&db, Some("slack-dm"), &manifest(), now()).unwrap();
+        let LockPersonalAppResult::Widens { review: Some(reviewed), .. } = lock(&db, &draft_b.id, &draft_b.content_hash, None, now()).unwrap() else { panic!("widens") };
+        // C locks the same tools with another view as v2.
+        let mut c = manifest();
+        c.view_html = "<p>C</p>".into();
+        assert!(matches!(locked(&db, Some("slack-dm"), &c, true), LockPersonalAppResult::Locked { app } if app.version == 2));
+        // B no longer widens, but its acceptance names v1: nothing is stored.
+        let refused = lock(&db, &draft_b.id, &draft_b.content_hash, Some(&reviewed), now()).unwrap_err();
+        assert!(refused.to_string().contains(STALE_ACCEPTANCE), "{refused}");
+        let kept = get(&db, "slack-dm").unwrap();
+        assert_eq!((kept.app.version, kept.app.content_hash.as_str()), (2, content_hash(&c).as_str()), "C stays the latest");
+        // The draft survives, and a fresh Lock (no acceptance) is the person's choice.
+        assert!(matches!(lock(&db, &draft_b.id, &draft_b.content_hash, None, now()).unwrap(), LockPersonalAppResult::Locked { app } if app.version == 3));
     }
 
     #[test]

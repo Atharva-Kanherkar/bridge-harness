@@ -38,22 +38,30 @@ export function ConnectorApprovalSheet({ effect, detail, busy, onApprove, onDeny
     if (modal) return;
     if (!busy && !dialog.current?.contains(document.activeElement)) dialog.current?.querySelector<HTMLButtonElement>("button")?.focus();
   }, [busy, modal]);
-  const body = <>
-    <div className="flex items-center gap-2 text-ui font-semibold text-foreground">
-      <Send size={14} aria-hidden="true" className="shrink-0" />Send this?
-    </div>
+  const heading = <div className="flex shrink-0 items-center gap-2 text-ui font-semibold text-foreground">
+    <Send size={14} aria-hidden="true" className="shrink-0" />Send this?
+  </div>;
+  const request = <>
     <p className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted/60 p-2 text-meta leading-relaxed text-foreground">
       {effect}
     </p>
     {detail !== undefined && <pre aria-label="Exact arguments" className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-muted/60 p-2 font-mono text-caption leading-relaxed text-foreground">{detail}</pre>}
-    <div className="mt-3 flex justify-end gap-2">
+  </>;
+  const actions = <div className="mt-3 flex shrink-0 justify-end gap-2">
       <Button ref={cancel} variant="ghost" size="sm" onClick={onDeny} disabled={busy}><X size={12} />Cancel</Button>
       <Button size="sm" loading={busy} onClick={onApprove}><Send size={12} />Send</Button>
-    </div>
-  </>;
+  </div>;
+  const body = <>{heading}{request}{actions}</>;
   // Escape asks to close; a send already on its way cannot be declined.
   if (modal) return <Dialog open disablePointerDismissal onOpenChange={open => { if (!open && !busy) onDeny(); }}>
-    <DialogPopup showCloseButton={false} initialFocus={cancel} aria-label="Confirm connector action" className="max-w-md"><div className="p-3.5">{body}</div></DialogPopup>
+    <DialogPopup showCloseButton={false} initialFocus={cancel} aria-label="Confirm connector action" className="max-h-[calc(100dvh-2rem)] max-w-md">
+      {/* The request scrolls; the heading and both buttons always stay in view. */}
+      <div className="flex min-h-0 flex-1 flex-col p-3.5">
+        {heading}
+        <div data-approval-request className="min-h-0 flex-1 overflow-y-auto">{request}</div>
+        {actions}
+      </div>
+    </DialogPopup>
   </Dialog>;
   return <div className={inFlow ? "grid bg-background/70" : "absolute inset-0 z-20 grid place-items-end bg-background/70 backdrop-blur-sm"}>
     <div ref={dialog} role="dialog" aria-modal="true" aria-label="Confirm connector action" onKeyDown={event => {

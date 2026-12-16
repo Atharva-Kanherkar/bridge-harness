@@ -88,5 +88,41 @@ describe("building an app from the Store", () => {
     await act(async () => { edit!.click(); });
     await wait(60);
     expect(composer().value).toContain("(app_id: slack-dm), starting from version 1");
+    expect(composer().value, "a user-wide app needs no question").not.toContain("ask me which connection");
+  });
+
+  const editSlack = async () => {
+    await openStore();
+    await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label="More for Slack DM"]')!.click(); });
+    const edit = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(node => (node.getAttribute("aria-label") ?? node.textContent ?? "").includes("Edit Slack DM in chat"));
+    await act(async () => { edit!.click(); });
+    await wait(60);
+  };
+  const inProject = async (cwd: string) => {
+    const list = await bridgeApi.listApps();
+    vi.spyOn(bridgeApi, "listApps").mockResolvedValue({ ...list, personal: (list.personal ?? []).map(entry => ({ ...entry, app: { ...entry.app, cwd, account: "work" } })) });
+  };
+  const billing = { id: "w-billing", title: "billing", path: "/Users/me/billing", status: "ready", createdAt: "2026-12-01T00:00:00Z", additions: 0, deletions: 0, dirtyFiles: 0 } as BridgeState["workspaces"][number];
+
+  it("Edit in chat for a project's app starts the chat in that project, on its account", async () => {
+    vi.spyOn(bridgeApi, "state").mockImplementation(async () => ({ ...state, workspaces: [billing] }));
+    await inProject("/Users/me/billing");
+    const resolve = vi.spyOn(bridgeApi, "resolveChatSettings");
+    await act(async () => { root.render(<AppComponent />); });
+    await wait(40);
+    await editSlack();
+    const asked = resolve.mock.calls.map(call => call[0]);
+    expect(asked.some(params => params.workspaceId === "w-billing" && params.overrides?.model?.harness === "claude" && params.overrides.model.account === "work"), JSON.stringify(asked.at(-1))).toBe(true);
+    expect(composer().value).toContain("(app_id: slack-dm)");
+    expect(composer().value).not.toContain("ask me which connection");
+  });
+
+  it("Edit in chat for an app whose project is not open asks for a connection first", async () => {
+    await inProject("/Users/me/gone");
+    await act(async () => { root.render(<AppComponent />); });
+    await wait(40);
+    await editSlack();
+    expect(composer().value).toContain("could not start on the project at /Users/me/gone");
+    expect(composer().value).toContain("Before you call apps_draft, ask me which connection to use.");
   });
 });

@@ -266,3 +266,38 @@ it("a locked card offers Open now, Pin and Edit in chat", async () => {
   await click("Edit in chat");
   expect(ask).toHaveBeenLastCalledWith(expect.stringContaining("(app_id: slack-dm), starting from version 2"));
 });
+
+it("an acceptance core refuses as stale closes the review, saves nothing and leaves a plain Lock", async () => {
+  const lock = vi.spyOn(bridgeApi, "lockPersonalApp").mockResolvedValueOnce({ kind: "widens", addedReads: [], addedWrites: ["slack_send_message"], targetChanged: false, review: "review:one" });
+  await render();
+  await click("Lock version");
+  lock.mockRejectedValueOnce(new Error("this app was locked again while you were reviewing; nothing was saved. Lock this version again to replace the newer one"));
+  await click("Allow access and lock");
+  expect(container.querySelector('[aria-label="Confirm wider access"]'), "the spent review is gone").toBeNull();
+  expect(container.textContent).toContain("locked again while you were reviewing");
+  expect(container.textContent).not.toContain("Version locked");
+  expect(button("Lock version").disabled).toBe(false);
+  // The next Lock is a fresh comparison: no acceptance rides along.
+  lock.mockResolvedValueOnce({ kind: "locked", app: { version: 3 } as never });
+  await click("Lock version");
+  expect(lock).toHaveBeenLastCalledWith({ draftId: MOCK_APP_DRAFT_ID, contentHash: MOCK_APP_HASH, allowWider: false });
+  expect(container.textContent).toContain("Locked · v3");
+});
+
+it("a locked card whose static view never shakes hands shows no startup badge", async () => {
+  view.state = "waiting";
+  try {
+    await render();
+    expect(container.querySelector("[data-preview-status]")?.textContent, "an unlocked draft is still starting").toBe("Starting");
+    act(() => root.unmount());
+    root = createRoot(container);
+    vi.spyOn(bridgeApi, "getPersonalAppDraft").mockResolvedValue({ ...draft(), locked: true });
+    await render();
+    expect(container.querySelector("[data-testid=preview]"), "its view is on screen").not.toBeNull();
+    expect(container.querySelector("[data-preview-status]"), "nothing claims it is starting").toBeNull();
+    expect(container.textContent).toContain("Locked");
+    // A locked view that does fail still says so.
+    act(() => view.report?.("failed"));
+    expect(container.querySelector("[data-preview-status]")?.textContent).toBe("Didn't start");
+  } finally { view.state = "ready"; }
+});

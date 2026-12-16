@@ -307,6 +307,7 @@ it("the theme prelude applies the host's variables and scheme inside the view, a
 });
 
 describe("a view that never starts", () => {
+  afterEach(() => { vi.useRealTimers(); });
   const alert = () => container.querySelector("[data-mcp-app-failed]");
   const press = (label: string) => act(() => { [...container.querySelectorAll("button")].find(button => button.textContent?.includes(label))!.click(); });
 
@@ -356,4 +357,37 @@ describe("a view that never starts", () => {
     expect(container.querySelector("iframe")).not.toBeNull();
     expect(states).toEqual(["loading", "waiting"]);
   });
+});
+
+it("locking a draft keeps its initialized view: the frame is not built or initialized again", async () => {
+  const states: FrameState[] = [];
+  const onState = (state: FrameState) => states.push(state);
+  const app = await mountView({ requireHandshake: true, onState });
+  let documents = 0;
+  new MutationObserver(records => { documents += records.length; }).observe(app.frame, { attributes: true, attributeFilter: ["srcdoc"] });
+  await app.initialize();
+  await until(() => states.includes("ready"));
+  const inputs = () => app.received.filter(message => message.method === "ui/notifications/tool-input").length;
+  await until(() => inputs() === 1);
+  // Lock flips the policy. Whatever the person typed in the view stays.
+  app.render({ requireHandshake: false, onState });
+  await settle(); await settle();
+  expect(container.querySelector("iframe"), "the same element").toBe(app.frame);
+  expect(documents, "its document is not assigned again").toBe(0);
+  expect(states).toEqual(["loading", "waiting", "ready"]);
+  expect(inputs(), "the view is not given its sample input again").toBe(1);
+});
+
+it("a draft locked while its view is still silent is not failed by the bound it no longer has", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const states: FrameState[] = [];
+  const onState = (state: FrameState) => states.push(state);
+  act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" personalView={view} requireHandshake onState={onState} />));
+  const frame = container.querySelector("iframe")!;
+  for (let turn = 0; turn < 50 && !frame.getAttribute("srcdoc"); turn += 1) await act(async () => { await Promise.resolve(); });
+  act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" personalView={view} onState={onState} />));
+  act(() => { vi.advanceTimersByTime(VIEW_HANDSHAKE_TIMEOUT_MS * 2); });
+  expect(container.querySelector("iframe")).toBe(frame);
+  expect(states).toEqual(["loading", "waiting"]);
+  vi.useRealTimers();
 });

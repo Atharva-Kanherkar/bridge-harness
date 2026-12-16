@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AppWindow, ChevronDown, CircleAlert, PowerOff, RotateCcw, Settings, ShieldCheck, Trash2, type LucideIcon } from "lucide-react";
 import { bridgeApi } from "../api";
-import { retryApps, scheduleLoad, sendSetter, useApps, useAppsStatus, usePersonalApps, useUnreadablePersonalApps } from "../apps/store";
+import { loadApps, retryApps, sendSetter, useApps, useAppsStatus, usePersonalApps, useUnreadablePersonalApps } from "../apps/store";
 import { friendlyError } from "../errors";
 import type { PersonalAppSummary, PersonalAppSurfaceOpen } from "../protocol/generated/protocol";
 import { PersonalAppOpenCard } from "./PersonalAppOpenCall";
@@ -70,6 +70,9 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
   const [attempt, setAttempt] = useState(0);
   const [turningOn, setTurningOn] = useState(false);
   const [turnOnError, setTurnOnError] = useState("");
+  // Core opened a version the list does not show, and reading the list again
+  // did not bring them together: the pane says so instead of mounting it.
+  const [unverified, setUnverified] = useState(false);
   // An open that could not be read is made again once without asking.
   const reopened = useRef(false);
 
@@ -78,6 +81,7 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
   useResetOnChange([appId, enabled, version, contentHash, lockedAt], () => {
     reopened.current = false;
     setTurnOnError("");
+    setUnverified(false);
     if (!enabled) return;
     setOpen(undefined);
     setFailure(undefined);
@@ -96,10 +100,11 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
           return;
         }
         made = value.openId;
-        // Core opened a version the list has not shown yet: read the list,
-        // so the toolbar and the frame come to name the same app.
-        if (value.contentHash !== contentHash) scheduleLoad();
         setOpen(value);
+        // Core opened a version the list has not shown yet. The view stays
+        // unmounted (see below) while the list is read again: an answer that
+        // names this version reopens the pane, anything else is said.
+        if (value.contentHash !== contentHash) void loadApps().then(() => { if (current) setUnverified(true); });
       } catch (reason) {
         const why = await openFailure(reason, harness);
         if (current) setFailure(why);
@@ -129,6 +134,7 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
   const tryAgain = () => {
     setFailure(undefined);
     setOpen(undefined);
+    setUnverified(false);
     setAttempt(count => count + 1);
   };
   /** The card could not read its open. The first time, open again unasked. */
@@ -158,6 +164,11 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
     <Button variant="ghost" onClick={tryAgain}><RotateCcw aria-hidden="true" />Try again</Button>
   </>} />;
   else if (failure) body = <Notice alert title={`${entry.app.name} couldn't open`} text={failure.text} action={again} />;
+  // The toolbar's name and access come from the list, the view from the open.
+  // The view mounts only when both name the same content.
+  else if (open && open.contentHash !== contentHash) body = unverified
+    ? <Notice alert title={`${entry.app.name} couldn't open`} text="This app changed, and Bridge couldn't read its new version's access. It stays closed until they match." action={<Button variant="outline" onClick={() => { void retryApps(); tryAgain(); }}><RotateCcw aria-hidden="true" />Try again</Button>} />
+    : <AppLoading label={`Opening ${entry.app.name}`}>Opening {entry.app.name}…</AppLoading>;
   else if (!open) body = <AppLoading label={`Opening ${entry.app.name}`}>Opening {entry.app.name}…</AppLoading>;
   else body = <PersonalAppOpenCard key={open.openId} openId={open.openId} contentHash={open.contentHash} readOnly={false} onExpired={expired} />;
 

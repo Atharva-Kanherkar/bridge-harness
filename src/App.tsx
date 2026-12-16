@@ -57,7 +57,7 @@ import { AppLauncher } from "./components/AppLauncher";
 import { appById, appForView, appsBadge, badgeText, builtinEntry, isAppId, personalEntry, personalIdOf, personalKey, type AppKey, type LaunchEntry } from "./apps/registry";
 import { setPinned, togglePin } from "./apps/pins";
 import { badgesOf, enabledApps, enabledPersonal, pinsOf, useApps, usePersonalApps } from "./apps/store";
-import { AppNavigationContext, type AppNavigation } from "./apps/navigation";
+import { AppNavigationContext, missingConnectionNote, restoreConnection, type AppConnection, type AppNavigation } from "./apps/navigation";
 import { arrangeChats, useChatLayout } from "./chatLayout";
 import { PersonalAppSurface } from "./components/PersonalAppSurface";
 import { splitDockPanes, useAddedPanes } from "./dockVisibility";
@@ -4251,14 +4251,29 @@ function AppContent() {
   // request is handed to it and taken once.
   const [appChatRequest, setAppChatRequest] = useState<string | null>(null);
   const takeAppChatRequest = useCallback(() => setAppChatRequest(null), []);
-  const startAppChat = (request: string) => {
-    void openNewChat();
-    if (adaptersReady) setAppChatRequest(request);
+  const startAppChat = (request: string, connection?: AppConnection) => {
+    if (!connection || !adaptersReady) {
+      void openNewChat();
+      if (adaptersReady) setAppChatRequest(request);
+      return;
+    }
+    // A saved app is revised where its server lives: its project, agent and
+    // account. Whatever is not here is named, so the agent asks first.
+    const restored = restoreConnection(connection, state.workspaces, adapters);
+    const launch = restored.harness ? harnessLaunchOverrides(restored.harness, null, adapters, harnessConfigs) : {};
+    const model = launch.model ? { ...launch.model, ...(connection.account ? { account: connection.account } : {}) } : undefined;
+    draftSettings.reload();
+    setView("workspace"); setParadigm("single");
+    if (restored.workspaceId) setWelcomeWorkspaceId(restored.workspaceId);
+    setNewChatDraft({ workspaceId: restored.workspaceId, overrides: { ...(restored.workspaceId ? {} : { target: { kind: "direct" as const } }), ...(model ? { model, effort: launch.effort } : {}) } });
+    setSelectedSessionId(undefined);
+    chatPrewarm.arm();
+    setAppChatRequest(request + missingConnectionNote(restored.missing));
   };
   const appNavigationRef = useLatest({ openApp, startAppChat });
   const appNavigation = useMemo<AppNavigation>(() => ({
     openApp: key => appNavigationRef.current.openApp(key),
-    startAppChat: request => appNavigationRef.current.startAppChat(request),
+    startAppChat: (request, connection) => appNavigationRef.current.startAppChat(request, connection),
   }), [appNavigationRef]);
   if (!health || !modelSetup || !stateLoaded) return startupError
     ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div></div>

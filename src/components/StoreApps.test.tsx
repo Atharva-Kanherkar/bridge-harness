@@ -281,7 +281,7 @@ describe("the Store after #1562", () => {
   it("a saved row offers Edit in chat, which starts a chat naming the app id", async () => {
     await store(<MarketplaceScreen onOpenApp={vi.fn()} />);
     await manage("Slack DM", "Edit Slack DM in chat");
-    expect(navigation.startAppChat).toHaveBeenLastCalledWith(expect.stringContaining("(app_id: slack-dm), starting from version 1"));
+    expect(navigation.startAppChat).toHaveBeenLastCalledWith(expect.stringContaining("(app_id: slack-dm), starting from version 1"), { harness: "claude", account: undefined, cwd: undefined });
   });
 
   it("action feedback is a sticky notice at the top of the list", async () => {

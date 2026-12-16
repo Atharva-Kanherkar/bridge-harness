@@ -171,6 +171,8 @@ export type LaunchEntry = {
   description: string;
   icon: LucideIcon;
   keywords: readonly string[];
+  /** What tells this entry from another of the same name: its connection. */
+  distinction?: string;
 };
 
 export function builtinEntry(app: BuiltinApp): LaunchEntry {
@@ -204,13 +206,24 @@ export function personalMatches(app: Findable, query: string): boolean {
  * their connection, which leads their description.
  */
 export function personalEntries(apps: readonly Findable[]): LaunchEntry[] {
-  const count = new Map<string, number>();
-  for (const app of apps) count.set(app.name.trim().toLowerCase(), (count.get(app.name.trim().toLowerCase()) ?? 0) + 1);
+  const key = (app: Findable) => app.name.trim().toLowerCase();
+  const groups = new Map<string, Findable[]>();
+  for (const app of apps) groups.set(key(app), [...(groups.get(key(app)) ?? []), app]);
+  const agent = (app: Findable) => app.harness ? `via ${AGENT_WORDS[app.harness] ?? app.harness}` : "";
+  const project = (app: Findable) => app.cwd ? `project ${app.cwd.split("/").filter(Boolean).pop() ?? app.cwd}` : "";
+  // From the shortest label up: the first one that tells the group apart.
+  const labels: Array<(app: Findable) => string> = [
+    app => [app.account ? `${app.account} account` : "your own login", project(app)].filter(Boolean).join(", "),
+    app => [agent(app), app.account ? `${app.account} account` : "your own login", project(app)].filter(Boolean).join(", "),
+    app => [app.server, agent(app), app.account ? `${app.account} account` : "", app.cwd ? `project ${app.cwd}` : ""].filter(Boolean).join(" "),
+  ];
   return apps.map(app => {
     const entry = personalEntry(app);
-    if ((count.get(app.name.trim().toLowerCase()) ?? 0) < 2) return entry;
-    const connection = [app.server, app.harness ? `via ${AGENT_WORDS[app.harness] ?? app.harness}` : "", app.account ? `${app.account} account` : "", app.cwd ? `project ${app.cwd.split("/").filter(Boolean).pop() ?? app.cwd}` : ""].filter(Boolean).join(" ");
-    return { ...entry, description: `${connection} · ${app.intent}` };
+    const group = groups.get(key(app)) ?? [];
+    if (group.length < 2) return entry;
+    const label = labels.find(make => new Set(group.map(make)).size === group.length) ?? labels[labels.length - 1];
+    const connection = [app.server, agent(app), app.account ? `${app.account} account` : "", project(app)].filter(Boolean).join(" ");
+    return { ...entry, description: `${connection} · ${app.intent}`, distinction: label(app) };
   });
 }
 
