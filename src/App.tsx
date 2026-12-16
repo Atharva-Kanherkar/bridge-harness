@@ -57,6 +57,7 @@ import { AppLauncher } from "./components/AppLauncher";
 import { appById, appForView, appsBadge, badgeText, builtinEntry, isAppId, personalEntry, personalIdOf, personalKey, type AppKey, type LaunchEntry } from "./apps/registry";
 import { setPinned, togglePin } from "./apps/pins";
 import { badgesOf, enabledApps, enabledPersonal, pinsOf, useApps, usePersonalApps } from "./apps/store";
+import { AppNavigationContext, missingConnectionNote, restoreConnection, type AppConnection, type AppNavigation } from "./apps/navigation";
 import { arrangeChats, useChatLayout } from "./chatLayout";
 import { arrangeProjects, createProjectGroup, deleteProjectGroup, renameProjectGroup, setProjectCollapsed, useProjectLayout, useProjectLayoutReady, type ProjectLayoutResult } from "./projectLayout";
 import { projectWorld } from "./projectLayoutRules";
@@ -4275,6 +4276,47 @@ function AppContent() {
   // sits where a floating banner would land, so that screen passes the banner to the wizard as a
   // notice and it flows above the header instead.
   const startupBanner = <div className="pointer-events-none fixed inset-x-0 top-0 z-50"><div className="pointer-events-auto mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl rounded-panel bg-background"><DaemonConnectionBanner /></div></div>;
+  const openApp = (key: AppKey) => {
+    const personal = personalIdOf(key);
+    if (personal !== null) { setPersonalAppId(personal); setView("personal-app"); return; }
+    const id = key as Exclude<AppKey, `personal:${string}`>;
+    // Trails opens on its list, the way its old row did.
+    if (id === "trails") { openTrail(null); return; }
+    const { view: target } = appById(id);
+    if (target === "agent-fleet" || target === "mission-control") setParadigm("single");
+    setView(target);
+  };
+  // A personal app's card, row or pane asks for a chat to build or revise an
+  // app in: a new top-level chat with the request in its composer, unsent.
+  // The chat that was open keeps its own unsent text (drafts swap per chat).
+  // The new chat's composer keeps its own text until the chat exists, so the
+  // request is handed to it and taken once.
+  const [appChatRequest, setAppChatRequest] = useState<string | null>(null);
+  const takeAppChatRequest = useCallback(() => setAppChatRequest(null), []);
+  const startAppChat = (request: string, connection?: AppConnection) => {
+    if (!connection || !adaptersReady) {
+      void openNewChat();
+      if (adaptersReady) setAppChatRequest(request);
+      return;
+    }
+    // A saved app is revised where its server lives: its project, agent and
+    // account. Whatever is not here is named, so the agent asks first.
+    const restored = restoreConnection(connection, state.workspaces, adapters);
+    const launch = restored.harness ? harnessLaunchOverrides(restored.harness, null, adapters, harnessConfigs) : {};
+    const model = launch.model ? { ...launch.model, ...(connection.account ? { account: connection.account } : {}) } : undefined;
+    draftSettings.reload();
+    setView("workspace"); setParadigm("single");
+    if (restored.workspaceId) setWelcomeWorkspaceId(restored.workspaceId);
+    setNewChatDraft({ workspaceId: restored.workspaceId, overrides: { ...(restored.workspaceId ? {} : { target: { kind: "direct" as const } }), ...(model ? { model, effort: launch.effort } : {}) } });
+    setSelectedSessionId(undefined);
+    chatPrewarm.arm();
+    setAppChatRequest(request + missingConnectionNote(restored.missing));
+  };
+  const appNavigationRef = useLatest({ openApp, startAppChat });
+  const appNavigation = useMemo<AppNavigation>(() => ({
+    openApp: key => appNavigationRef.current.openApp(key),
+    startAppChat: (request, connection) => appNavigationRef.current.startAppChat(request, connection),
+  }), [appNavigationRef]);
   if (!health || !modelSetup || !stateLoaded) return startupError
     ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div></div>
     : <WindowLook look="chat">{startupBanner}<AppShellSkeleton /></WindowLook>;
@@ -4355,16 +4397,6 @@ function AppContent() {
     : { leading: sidebarNav, sidebarHidden: sidebarCollapsed, navOpen, onOpenNav: () => setNavOpen(true), noticeHost };
   // Every app opens the way its old sidebar row did. Terminals and Mission
   // Control also leave the grid paradigm, as their rows always had.
-  const openApp = (key: AppKey) => {
-    const personal = personalIdOf(key);
-    if (personal !== null) { setPersonalAppId(personal); setView("personal-app"); return; }
-    const id = key as Exclude<AppKey, `personal:${string}`>;
-    // Trails opens on its list, the way its old row did.
-    if (id === "trails") { openTrail(null); return; }
-    const { view: target } = appById(id);
-    if (target === "agent-fleet" || target === "mission-control") setParadigm("single");
-    setView(target);
-  };
   const activeApp: AppKey | null = view === "personal-app" && personalAppId ? personalKey(personalAppId) : appForView(view, paradigm);
   /** Show one terminal in Agent Fleet, reopening it there when it was closed. */
   const openTerminal = (workspaceId: string, terminalId: string) => {
@@ -4504,7 +4536,7 @@ function AppContent() {
   // Chrome is not text: a double click on empty canvas or a label selects
   // nothing. Content opts back in with `select-text`, and editing surfaces stay
   // selectable through the base layer in index.css.
-  return <WindowLook look={windowLook({ view, paradigm })}><div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
+  return <AppNavigationContext.Provider value={appNavigation}><WindowLook look={windowLook({ view, paradigm })}><div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
     {/* Hidden rather than unmounted, so its search and scroll survive a visit
         to Settings. */}
     <div className={settingsView || appView ? "hidden" : "contents"}>{sidebar}</div>
@@ -5099,6 +5131,8 @@ function AppContent() {
           </SessionDock>
         </section>
       </> : <Welcome
+        seed={appChatRequest}
+        onSeedTaken={takeAppChatRequest}
         accessControl={accessControl}
         modelAccessControl={accessModeControl}
         onVoiceSetup={() => { setSettingsSection("voice"); setView("settings"); }}
@@ -5331,7 +5365,7 @@ function AppContent() {
       numberedChats={launcherNumberedChats}
     /></LookProvider>
     {session && <ContextLensDialog open={contextLensFor === session.id} sessionId={session.id} refreshKey={session.contextPercent} onClose={() => setContextLensFor(null)} onCompact={async id => { await bridgeApi.submitInput(id, "/compact"); }} />}
-  </div></WindowLook>;
+  </div></WindowLook></AppNavigationContext.Provider>;
 }
 
 function PanelLoading({ label }: { label: string }) {
@@ -5365,7 +5399,7 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 
 const NEW_CHAT_VOICE_OWNER = "new-chat";
 
-function Welcome({ defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
   /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
   onOpenAgents: () => void;
@@ -5383,6 +5417,11 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
   model: string | null;
   /** A remembered label for `model`, shown until the catalog has the entry. */
   knownLabel?: string | null;
+  /** Text for this composer that came from elsewhere in the window (the
+   *  Store's "Build an MCP app"). It joins what is typed, unsent, and is
+   *  taken once. */
+  seed?: string | null;
+  onSeedTaken?: () => void;
   /** The host is still resolving this draft's defaults. */
   loading?: boolean;
   effort?: string;
@@ -5446,6 +5485,12 @@ function Welcome({ defaultsLoading, adapters, accounts, account, harness, model,
     setDraftValue(text);
   }, []);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => {
+    if (seed === null || seed === undefined) return;
+    setDraft(current => current.trim() ? `${current.trimEnd()}\n${seed}` : seed);
+    onSeedTaken?.();
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, [seed, onSeedTaken, setDraft]);
   // With no folder yet, the screen's one "Add project" is the guide's first step.
   const guideAddProject = workspaces.length === 0;
   const guidePlainFolder = firstRun?.plainFolder ?? null;

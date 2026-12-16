@@ -327,10 +327,10 @@ fn get_personal_app(id: String, state: State<'_, Arc<BridgeCore>>) -> impl std::
 }
 
 #[tauri::command(async)]
-fn lock_personal_app(draft_id: String, content_hash: String, allow_wider: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::LockPersonalAppResult, BridgeError>> {
+fn lock_personal_app(draft_id: String, content_hash: String, allow_wider: Option<bool>, review: Option<String>, state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::LockPersonalAppResult, BridgeError>> {
     let core = state.inner().clone();
     blocking("lock a personal app", move || {
-        api::lock_personal_app(&core, &wire::LockPersonalAppParams { draft_id, content_hash, allow_wider: allow_wider.unwrap_or(false) })
+        api::lock_personal_app(&core, &wire::LockPersonalAppParams { draft_id, content_hash, allow_wider: allow_wider.unwrap_or(false), review })
     })
 }
 

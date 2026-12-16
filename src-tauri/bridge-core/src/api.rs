@@ -988,13 +988,17 @@ pub fn list_apps(core: &Arc<BridgeCore>) -> Result<wire::ListAppsResult, BridgeE
 fn personal_entries(db: &rusqlite::Connection) -> Result<(Vec<wire::PersonalAppEntry>, Vec<wire::UnreadablePersonalApp>), BridgeError> {
     let off = crate::apps::registry::disabled_ids(db)?;
     let pins = crate::apps::registry::pins(db)?;
-    let catalogue = crate::apps::personal::catalogue(db)?;
+    let mut catalogue = crate::apps::personal::catalogue(db)?;
+    let position = |id: &str| pins.iter().position(|pin| pin == id).map(|index| index as u32);
+    for app in &mut catalogue.unreadable {
+        app.pinned = position(&app.id);
+    }
     let entries = catalogue
         .apps
         .into_iter()
         .map(|app| wire::PersonalAppEntry {
             enabled: !off.contains(&app.id),
-            pinned: pins.iter().position(|pin| pin == &app.id).map(|index| index as u32),
+            pinned: position(&app.id),
             app,
         })
         .collect();
@@ -1127,7 +1131,8 @@ pub fn lock_personal_app(core: &Arc<BridgeCore>, params: &wire::LockPersonalAppP
         &*core.try_db()?,
         &params.draft_id,
         &params.content_hash,
-        params.allow_wider,
+        // An acceptance without the review it accepts is not one.
+        if params.allow_wider { params.review.as_deref() } else { None },
         chrono::Utc::now(),
     )?;
     if matches!(result, wire::LockPersonalAppResult::Locked { .. }) {

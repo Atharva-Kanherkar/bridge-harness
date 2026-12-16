@@ -382,43 +382,72 @@ fn widening(before: &Manifest, after: &Manifest) -> Option<LockPersonalAppResult
     let (from, to) = (before.identity(), after.identity());
     let target_changed = from != to;
     (!added_reads.is_empty() || !added_writes.is_empty() || target_changed)
-        .then_some(LockPersonalAppResult::Widens { added_reads, added_writes, target_changed, before: Some(from), after: Some(to) })
+        .then_some(LockPersonalAppResult::Widens { added_reads, added_writes, target_changed, before: Some(from), after: Some(to), review: None })
+}
+
+/// A wider acceptance whose baseline moved, with no wider report left to show.
+pub const STALE_ACCEPTANCE: &str = "this app was locked again while you were reviewing; nothing was saved. Lock this version again to replace the newer one";
+
+/// Names one wider-access comparison: the app's generation, the locked
+/// baseline and the draft. Any newer lock, a delete or another draft changes
+/// it, so an acceptance of an older comparison never matches.
+fn review_id(generation: &str, baseline: &Version, candidate_hash: &str) -> String {
+    let text = format!("{generation}\n{}\n{}\n{candidate_hash}", baseline.version, baseline.content_hash);
+    format!("review:{:x}", Sha256::digest(text.as_bytes()))
 }
 
 /// Lock a draft the person previewed. See the module docs for the rules.
+/// `accepted` is the `review` of the wider-access report the person allowed;
+/// a wider version is stored only when it names the comparison made here, in
+/// the same transaction as the insert.
 pub fn lock(
     db: &Connection,
     draft_id: &str,
     expected_hash: &str,
-    allow_wider: bool,
+    accepted: Option<&str>,
     now: DateTime<Utc>,
 ) -> Result<LockPersonalAppResult, BridgeError> {
-    prune_drafts(db, now)?;
-    let draft = db
+    let transaction = db.unchecked_transaction()?;
+    prune_drafts(&transaction, now)?;
+    let draft = transaction
         .query_row(
             "SELECT app_id, manifest, content_hash FROM personal_app_drafts WHERE id=?1",
             [draft_id],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
         )
-        .optional()?
-        .ok_or_else(|| BridgeError::Invalid("this app draft no longer exists; ask for it again".into()))?;
-    let (app_id, manifest, stored_hash) = draft;
+        .optional()?;
+    let Some((app_id, manifest, stored_hash)) = draft else {
+        // The prune above is kept: an expired draft is gone either way.
+        transaction.commit()?;
+        return Err(BridgeError::Invalid("this app draft no longer exists; ask for it again".into()));
+    };
     let manifest = parse_manifest(&manifest)?;
     // The draft must still be what was previewed, and still hash to itself.
     if expected_hash != stored_hash || content_hash(&manifest) != stored_hash {
         return Err(BridgeError::Invalid("this app changed after you previewed it; preview it again".into()));
     }
     validate(&manifest).map_err(BridgeError::Invalid)?;
-    let previous = latest(db, &app_id)?;
+    let previous = latest(&transaction, &app_id)?;
     if let Some(previous) = &previous {
         if previous.content_hash == stored_hash {
-            db.execute("DELETE FROM personal_app_drafts WHERE id=?1", [draft_id])?;
+            transaction.execute("DELETE FROM personal_app_drafts WHERE id=?1", [draft_id])?;
+            transaction.commit()?;
             return Ok(LockPersonalAppResult::Unchanged { app: previous.summary() });
         }
-        if let Some(widens) = widening(&previous.manifest, &manifest) {
-            if !allow_wider {
-                return Ok(widens);
+        let generation = generation(&transaction, &app_id)?.unwrap_or_default();
+        let review = review_id(&generation, previous, &stored_hash);
+        match widening(&previous.manifest, &manifest) {
+            Some(LockPersonalAppResult::Widens { added_reads, added_writes, target_changed, before, after, .. }) if accepted != Some(review.as_str()) => {
+                return Ok(LockPersonalAppResult::Widens { added_reads, added_writes, target_changed, before, after, review: Some(review) });
             }
+            // The person accepted a comparison against a version that is no
+            // longer the latest. This draft adds nothing to the one locked
+            // since, so there is no report to show, and the acceptance must
+            // not replace a version they never compared it with.
+            None if accepted.is_some_and(|id| id != review) => {
+                return Err(BridgeError::Invalid(STALE_ACCEPTANCE.into()));
+            }
+            _ => {}
         }
     }
     let version = Version {
@@ -428,7 +457,6 @@ pub fn lock(
         content_hash: stored_hash,
         locked_at: now.to_rfc3339(),
     };
-    let transaction = db.unchecked_transaction()?;
     transaction.execute(
         "INSERT INTO personal_app_versions(app_id,version,manifest,content_hash,locked_at) VALUES(?1,?2,?3,?4,?5)",
         params![
@@ -477,7 +505,7 @@ pub fn catalogue(db: &Connection) -> Result<Catalogue, BridgeError> {
             Err(error) => {
                 // The parser's position, never the stored content.
                 crate::diagnostics::record(&format!("personal apps: {app_id} v{version} was skipped: {error}"));
-                catalogue.unreadable.push(UnreadablePersonalApp { id: app_id, version });
+                catalogue.unreadable.push(UnreadablePersonalApp { id: app_id, version, pinned: None });
             }
         }
     }
@@ -548,7 +576,21 @@ mod tests {
 
     fn locked(db: &Connection, app_id: Option<&str>, manifest: &Manifest, allow_wider: bool) -> LockPersonalAppResult {
         let draft = create_draft(db, app_id, manifest, now()).unwrap();
-        lock(db, &draft.id, &draft.content_hash, allow_wider, now()).unwrap()
+        match lock(db, &draft.id, &draft.content_hash, None, now()).unwrap() {
+            LockPersonalAppResult::Widens { review, .. } if allow_wider => lock(db, &draft.id, &draft.content_hash, review.as_deref(), now()).unwrap(),
+            other => other,
+        }
+    }
+
+    /// The report without its review id, for comparing what it lists.
+    fn listed(result: LockPersonalAppResult) -> LockPersonalAppResult {
+        match result {
+            LockPersonalAppResult::Widens { added_reads, added_writes, target_changed, before, after, review } => {
+                assert!(review.is_some_and(|id| id.starts_with("review:")), "a wider report names its review");
+                LockPersonalAppResult::Widens { added_reads, added_writes, target_changed, before, after, review: None }
+            }
+            other => other,
+        }
     }
 
     #[test]
@@ -676,8 +718,8 @@ mod tests {
         let second = create_draft(&db, None, &changed, now()).unwrap();
         assert_eq!(first.app_id, "slack-dm");
         assert_eq!(second.app_id, "slack-dm-2");
-        lock(&db, &second.id, &second.content_hash, false, now()).unwrap();
-        lock(&db, &first.id, &first.content_hash, false, now()).unwrap();
+        lock(&db, &second.id, &second.content_hash, None, now()).unwrap();
+        lock(&db, &first.id, &first.content_hash, None, now()).unwrap();
         assert_eq!(get(&db, &first.app_id).unwrap().view_html, manifest().view_html);
         assert_eq!(get(&db, &second.app_id).unwrap().view_html, changed.view_html);
         assert_eq!(list(&db).unwrap().len(), 2);
@@ -720,21 +762,105 @@ mod tests {
         wider.reads.push("slack_list_channels".into());
         wider.writes.push("slack_add_reaction".into());
         let draft = create_draft(&db, Some("slack-dm"), &wider, now()).unwrap();
+        let report = lock(&db, &draft.id, &draft.content_hash, None, now()).unwrap();
+        let LockPersonalAppResult::Widens { review, .. } = &report else { panic!("widens") };
+        let review = review.clone();
         assert_eq!(
-            lock(&db, &draft.id, &draft.content_hash, false, now()).unwrap(),
+            listed(report),
             LockPersonalAppResult::Widens {
                 added_reads: vec!["slack_list_channels".into()],
                 added_writes: vec!["slack_add_reaction".into()],
                 target_changed: false,
                 before: Some(manifest().identity()),
                 after: Some(wider.identity()),
+                review: None,
             }
         );
         assert_eq!(get(&db, "slack-dm").unwrap().app.version, 1, "nothing stored");
         // The draft survives the report, so the person can allow it.
-        let LockPersonalAppResult::Locked { app } = lock(&db, &draft.id, &draft.content_hash, true, now()).unwrap() else { panic!() };
+        let LockPersonalAppResult::Locked { app } = lock(&db, &draft.id, &draft.content_hash, review.as_deref(), now()).unwrap() else { panic!() };
         assert_eq!(app.version, 2);
 
+    }
+
+    #[test]
+    fn a_wider_lock_needs_the_matching_review() {
+        let db = db();
+        locked(&db, None, &manifest(), false);
+        let mut wider = manifest();
+        wider.writes.push("slack_add_reaction".into());
+        let draft = create_draft(&db, Some("slack-dm"), &wider, now()).unwrap();
+        let LockPersonalAppResult::Widens { review: Some(review), .. } = lock(&db, &draft.id, &draft.content_hash, None, now()).unwrap() else { panic!("widens") };
+        // An older client's bare acceptance, or a made-up id, stores nothing.
+        for stale in [Some("review:00"), Some(""), None] {
+            assert!(matches!(lock(&db, &draft.id, &draft.content_hash, stale, now()).unwrap(), LockPersonalAppResult::Widens { review: Some(again), .. } if again == review));
+            assert_eq!(get(&db, "slack-dm").unwrap().app.version, 1);
+        }
+        // Another draft of the same app has its own review.
+        let mut other = wider.clone();
+        other.view_html = "<p>other</p>".into();
+        let second = create_draft(&db, Some("slack-dm"), &other, now()).unwrap();
+        assert!(matches!(lock(&db, &second.id, &second.content_hash, Some(&review), now()).unwrap(), LockPersonalAppResult::Widens { .. }));
+        assert!(matches!(lock(&db, &draft.id, &draft.content_hash, Some(&review), now()).unwrap(), LockPersonalAppResult::Locked { app } if app.version == 2));
+    }
+
+    #[test]
+    fn a_stale_acceptance_never_replaces_a_newer_version_it_no_longer_widens() {
+        let db = db();
+        let mut v1 = manifest();
+        v1.writes.clear();
+        locked(&db, None, &v1, false);
+        // B asks to add a write; its review is opened and left waiting.
+        let draft_b = create_draft(&db, Some("slack-dm"), &manifest(), now()).unwrap();
+        let LockPersonalAppResult::Widens { review: Some(reviewed), .. } = lock(&db, &draft_b.id, &draft_b.content_hash, None, now()).unwrap() else { panic!("widens") };
+        // C locks the same tools with another view as v2.
+        let mut c = manifest();
+        c.view_html = "<p>C</p>".into();
+        assert!(matches!(locked(&db, Some("slack-dm"), &c, true), LockPersonalAppResult::Locked { app } if app.version == 2));
+        // B no longer widens, but its acceptance names v1: nothing is stored.
+        let refused = lock(&db, &draft_b.id, &draft_b.content_hash, Some(&reviewed), now()).unwrap_err();
+        assert!(refused.to_string().contains(STALE_ACCEPTANCE), "{refused}");
+        let kept = get(&db, "slack-dm").unwrap();
+        assert_eq!((kept.app.version, kept.app.content_hash.as_str()), (2, content_hash(&c).as_str()), "C stays the latest");
+        // The draft survives, and a fresh Lock (no acceptance) is the person's choice.
+        assert!(matches!(lock(&db, &draft_b.id, &draft_b.content_hash, None, now()).unwrap(), LockPersonalAppResult::Locked { app } if app.version == 3));
+    }
+
+    #[test]
+    fn a_stale_wider_review_stores_nothing_and_returns_the_fresh_diff() {
+        let db = db();
+        let mut v1 = manifest();
+        v1.reads = vec!["slack_search_users".into()];
+        locked(&db, None, &v1, false);
+        // B adds one write; its review is opened and left waiting.
+        let mut b = v1.clone();
+        b.writes.push("slack_update_message".into());
+        let draft_b = create_draft(&db, Some("slack-dm"), &b, now()).unwrap();
+        let LockPersonalAppResult::Widens { added_writes, review: Some(reviewed), .. } = lock(&db, &draft_b.id, &draft_b.content_hash, None, now()).unwrap() else { panic!("widens") };
+        assert_eq!(added_writes, vec!["slack_update_message"]);
+        // C removes the send tool and locks silently: the baseline moved.
+        let mut c = v1.clone();
+        c.writes.clear();
+        assert!(matches!(locked(&db, Some("slack-dm"), &c, false), LockPersonalAppResult::Locked { app } if app.version == 2));
+        // Accepting the old review stores nothing and reports both additions.
+        let LockPersonalAppResult::Widens { added_writes, review: Some(fresh), .. } = lock(&db, &draft_b.id, &draft_b.content_hash, Some(&reviewed), now()).unwrap() else { panic!("the stale review must not lock") };
+        assert_eq!(added_writes, vec!["slack_send_message", "slack_update_message"]);
+        assert_ne!(fresh, reviewed);
+        assert_eq!(get(&db, "slack-dm").unwrap().app.version, 2, "nothing stored");
+        assert!(matches!(lock(&db, &draft_b.id, &draft_b.content_hash, Some(&fresh), now()).unwrap(), LockPersonalAppResult::Locked { app } if app.version == 3));
+        // An account-only change is a comparison of its own.
+        let mut account = b.clone();
+        account.account = Some("work".into());
+        let draft = create_draft(&db, Some("slack-dm"), &account, now()).unwrap();
+        let LockPersonalAppResult::Widens { target_changed: true, review: Some(target), .. } = lock(&db, &draft.id, &draft.content_hash, None, now()).unwrap() else { panic!("widens") };
+        assert_ne!(target, fresh);
+        // A deleted app takes the draft and every review of it along.
+        delete(&db, "slack-dm").unwrap();
+        assert!(lock(&db, &draft.id, &draft.content_hash, Some(&target), now()).unwrap_err().to_string().contains("no longer exists"));
+        // The same content under the recreated id is a new generation.
+        locked(&db, Some("slack-dm"), &v1, false);
+        let again = create_draft(&db, Some("slack-dm"), &b, now()).unwrap();
+        assert!(matches!(lock(&db, &again.id, &again.content_hash, Some(&reviewed), now()).unwrap(), LockPersonalAppResult::Widens { review: Some(id), .. } if id != reviewed));
     }
 
     #[test]
@@ -748,8 +874,8 @@ mod tests {
         moved.reads.push("slack_read_thread".into());
         let draft = create_draft(&db, Some("slack-dm"), &moved, now()).unwrap();
         assert_eq!(
-            lock(&db, &draft.id, &draft.content_hash, false, now()).unwrap(),
-            LockPersonalAppResult::Widens { added_reads: vec!["slack_read_thread".into()], added_writes: vec![], target_changed: false, before: Some(base.identity()), after: Some(moved.identity()) }
+            listed(lock(&db, &draft.id, &draft.content_hash, None, now()).unwrap()),
+            LockPersonalAppResult::Widens { added_reads: vec!["slack_read_thread".into()], added_writes: vec![], target_changed: false, before: Some(base.identity()), after: Some(moved.identity()), review: None }
         );
     }
 
@@ -761,8 +887,8 @@ mod tests {
         other.server = "claude.ai Slack Work".into();
         let draft = create_draft(&db, Some("slack-dm"), &other, now()).unwrap();
         assert_eq!(
-            lock(&db, &draft.id, &draft.content_hash, false, now()).unwrap(),
-            LockPersonalAppResult::Widens { added_reads: vec![], added_writes: vec![], target_changed: true, before: Some(manifest().identity()), after: Some(other.identity()) }
+            listed(lock(&db, &draft.id, &draft.content_hash, None, now()).unwrap()),
+            LockPersonalAppResult::Widens { added_reads: vec![], added_writes: vec![], target_changed: true, before: Some(manifest().identity()), after: Some(other.identity()), review: None }
         );
         let mut before = manifest();
         before.harness = "codex".into();
@@ -781,7 +907,7 @@ mod tests {
         revised.account = Some("work".into());
         revised.cwd = Some("/tmp/qa-work".into());
         let draft = create_draft(&db, Some("slack-dm"), &revised, now()).unwrap();
-        let LockPersonalAppResult::Widens { added_reads, added_writes, target_changed, before, after } = lock(&db, &draft.id, &draft.content_hash, false, now()).unwrap() else { panic!("widens") };
+        let LockPersonalAppResult::Widens { added_reads, added_writes, target_changed, before, after, .. } = lock(&db, &draft.id, &draft.content_hash, None, now()).unwrap() else { panic!("widens") };
         assert!(added_reads.is_empty() && added_writes.is_empty() && target_changed);
         let before = before.unwrap();
         let after = after.unwrap();
@@ -836,7 +962,7 @@ mod tests {
         .unwrap();
         let found = catalogue(&db).unwrap();
         assert_eq!(found.apps.iter().map(|app| app.id.as_str()).collect::<Vec<_>>(), vec!["slack-dm"]);
-        assert_eq!(found.unreadable, vec![UnreadablePersonalApp { id: "qa-broken".into(), version: 1 }]);
+        assert_eq!(found.unreadable, vec![UnreadablePersonalApp { id: "qa-broken".into(), version: 1, pinned: None }]);
         assert_eq!(list(&db).unwrap().len(), 1, "the readable app is still listed");
         let listed = super::super::open::listing(&db).unwrap();
         assert_eq!(listed.len(), 1, "apps_open still names the readable app: {listed:?}");
@@ -849,13 +975,13 @@ mod tests {
     fn a_lock_binds_to_the_previewed_draft() {
         let db = db();
         let draft = create_draft(&db, None, &manifest(), now()).unwrap();
-        assert!(lock(&db, &draft.id, "sha256:other", false, now()).unwrap_err().to_string().contains("previewed"));
+        assert!(lock(&db, &draft.id, "sha256:other", None, now()).unwrap_err().to_string().contains("previewed"));
         // Content edited under the draft no longer hashes to its own hash.
         let mut edited = draft.manifest.clone();
         edited.writes.push("slack_delete_message".into());
         db.execute("UPDATE personal_app_drafts SET manifest=?1 WHERE id=?2", params![serde_json::to_string(&edited).unwrap(), draft.id]).unwrap();
-        assert!(lock(&db, &draft.id, &draft.content_hash, false, now()).unwrap_err().to_string().contains("previewed"));
-        assert!(lock(&db, "missing", &draft.content_hash, false, now()).unwrap_err().to_string().contains("no longer exists"));
+        assert!(lock(&db, &draft.id, &draft.content_hash, None, now()).unwrap_err().to_string().contains("previewed"));
+        assert!(lock(&db, "missing", &draft.content_hash, None, now()).unwrap_err().to_string().contains("no longer exists"));
         assert!(list(&db).unwrap().is_empty());
     }
 
@@ -864,9 +990,9 @@ mod tests {
         let db = db();
         let draft = create_draft(&db, None, &manifest(), now()).unwrap();
         let later = now() + Duration::hours(DRAFT_TTL_HOURS) + Duration::seconds(1);
-        assert!(lock(&db, &draft.id, &draft.content_hash, false, later).is_err());
+        assert!(lock(&db, &draft.id, &draft.content_hash, None, later).is_err());
         let fresh = create_draft(&db, None, &manifest(), now()).unwrap();
-        assert!(lock(&db, &fresh.id, &fresh.content_hash, false, now() + Duration::hours(23)).is_ok());
+        assert!(lock(&db, &fresh.id, &fresh.content_hash, None, now() + Duration::hours(23)).is_ok());
     }
 
     #[test]
@@ -890,7 +1016,7 @@ mod tests {
         later_app.reads = vec!["linear_search_issues".into()];
         later_app.writes = vec![];
         let draft = create_draft(&db, None, &later_app, now()).unwrap();
-        lock(&db, &draft.id, &draft.content_hash, false, now() + Duration::minutes(1)).unwrap();
+        lock(&db, &draft.id, &draft.content_hash, None, now() + Duration::minutes(1)).unwrap();
         let mut narrower = manifest();
         narrower.reads.pop();
         locked(&db, Some("slack-dm"), &narrower, false);
