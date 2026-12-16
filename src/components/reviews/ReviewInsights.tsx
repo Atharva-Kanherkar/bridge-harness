@@ -335,7 +335,7 @@ export function ReviewInsights({ jobs, stats, period, now, selectedRepository, o
                       </span>
                     </span>
                     <span className="block h-1 w-full overflow-hidden rounded-full bg-muted">
-                      <span className="block h-full rounded-full bg-foreground/70 transition-all group-hover:bg-foreground" style={{ width: `${share}%` }} />
+                      <span className="block h-full rounded-full bg-foreground/70 transition-colors group-hover:bg-foreground" style={{ width: `${share}%` }} />
                     </span>
                   </span>
                 </RowButton>
