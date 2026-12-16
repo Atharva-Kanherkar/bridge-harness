@@ -44,6 +44,10 @@ describe("app preferences", () => {
     storage.setItem("bridge.skin", "nonsense");
     storage.setItem("bridge.transcript.showThinking", "false");
     expect(readLocalPreferences(storage)).toEqual({ theme: "dark", showThinking: false });
+    storage.setItem("bridge.transcript.toolCalls", "hideSome");
+    expect(readLocalPreferences(storage)).toEqual({ theme: "dark", showThinking: false });
+    storage.setItem("bridge.transcript.toolCalls", "zen");
+    expect(readLocalPreferences(storage)).toEqual({ theme: "dark", showThinking: false, toolCallsInChat: "zen" });
   });
 
   it("reports only keys that differ", () => {
@@ -62,6 +66,9 @@ describe("app preferences", () => {
     applyLocalPreferences({ autoExpandEdits: true }, storage, target as unknown as Window);
     expect(storage.getItem("bridge.transcript.autoExpandEditActivity")).toBe("true");
     expect(heard).toEqual(["theme", "transcript"]);
+    applyLocalPreferences({ toolCallsInChat: "hideAll" }, storage, target as unknown as Window);
+    expect(storage.getItem("bridge.transcript.toolCalls")).toBe("hideAll");
+    expect(heard).toEqual(["theme", "transcript", "transcript"]);
   });
 
   it("applies the core's values on start and seeds only keys the core lacks", async () => {

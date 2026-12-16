@@ -54,7 +54,7 @@ Any top-level chat can change some settings when you ask: "make the theme light"
 | `newChat.createWorktree` | true, false, or default | new chats |
 | `newChat.activeTurnInput` | steer, queue, or default | new chats |
 
-The list is closed on purpose. A chat cannot change default access, permissions, API keys, accounts, budgets, worker limits or approvals: an agent must never widen what it may do. Workers get neither tool. New-chat changes go through the same checks as [New chat defaults](chat-defaults.md), and only the application-wide defaults change; a project with its own value keeps it, and the chat says so.
+The list is closed on purpose. A chat cannot change default access, permissions, API keys, accounts, budgets, worker limits or approvals: an agent must never widen what it may do. It cannot change **Tool calls in chat** either, which decides how much of its own work you see; that one is yours, in Settings, General. Workers get neither tool. New-chat changes go through the same checks as [New chat defaults](chat-defaults.md), and only the application-wide defaults change; a project with its own value keeps it, and the chat says so.
 
 Appearance and transcript choices are stored by the core (`config/get_app_preferences`, `config/save_app_preferences`) and announced with `config/app_preferences_changed`, so a change from a chat, Settings or another window reaches every window. Each window keeps a copy in localStorage only to paint its first frame. The live eval is `settings_tools_eval` in bridge-core; the test contract is [feat-bridge-control-mcp](../testing/feat-bridge-control-mcp.md).
 

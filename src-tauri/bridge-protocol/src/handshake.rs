@@ -521,10 +521,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `workspaces/set_project_collapsed` and the
 /// `workspaces/project_layout_changed` hint. Additive: a 1.108 client still
 /// pairs and never calls them; a 1.108 daemon refuses a 1.109 client.
+/// **1.110 adds `toolCallsInChat` to app preferences**: how much of the agent's
+/// tool work a chat draws. Additive: a 1.109 client still pairs and ignores it;
+/// a 1.109 daemon refuses a 1.110 client, which would save a field it does not
+/// know.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: PROJECT_LAYOUT_MINOR,
+    minor: TOOL_CALLS_IN_CHAT_MINOR,
 };
+
+/// The first minor with the tool calls display preference.
+pub const TOOL_CALLS_IN_CHAT_MINOR: u32 = 110;
 
 /// The first minor where the person stops a background process.
 pub const BACKGROUND_STOP_MINOR: u32 = 108;
@@ -1870,11 +1877,21 @@ mod tests {
     }
 
     #[test]
+    fn tool_calls_in_chat_is_additive_over_1_109() {
+        let before = ProtocolVersion { major: 1, minor: PROJECT_LAYOUT_MINOR };
+        let preference = ProtocolVersion { major: 1, minor: TOOL_CALLS_IN_CHAT_MINOR };
+        assert_eq!(TOOL_CALLS_IN_CHAT_MINOR, PROJECT_LAYOUT_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, preference);
+        assert!(preference.accepts(before), "a 1.109 client still pairs with a 1.110 daemon");
+        assert!(!before.accepts(preference), "a 1.110 client saves a field a 1.109 daemon refuses");
+    }
+
+    #[test]
     fn project_layout_is_additive_over_1_108() {
         let before = ProtocolVersion { major: 1, minor: BACKGROUND_STOP_MINOR };
         let layout = ProtocolVersion { major: 1, minor: PROJECT_LAYOUT_MINOR };
         assert_eq!(PROJECT_LAYOUT_MINOR, BACKGROUND_STOP_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, layout);
+        assert!(PROTOCOL_VERSION.accepts(layout));
         assert!(layout.accepts(before), "a 1.108 client never calls the project layout methods");
         assert!(!before.accepts(layout), "a 1.109 client reads workspaces/get_project_layout");
         for method in [

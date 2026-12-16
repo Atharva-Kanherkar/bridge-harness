@@ -6,8 +6,9 @@
 import { CircleCheck, Minus, Plus } from "lucide-react";
 import { useThemePreference, type ThemePreference, type ThemeSkin } from "../../theme";
 import { useShowWorkerChatsInMissionControl } from "../../missionControlSettings";
-import { useAutoExpandEditActivity, useShowThinking } from "../../transcriptSettings";
-import { SettingsFold, SettingsGroup, SettingsPage, SettingsRow, Switch } from "./kit";
+import { TOOL_CALLS_IN_CHAT, useAutoExpandEditActivity, useShowThinking, useToolCallsInChat } from "../../transcriptSettings";
+import type { ToolCallsInChat } from "../../protocol/generated/protocol";
+import { Select, SettingsFold, SettingsGroup, SettingsPage, SettingsRow, Switch, TextButton } from "./kit";
 import { cn } from "@/lib/utils";
 import { canZoom, stepZoom, useZoomLevel } from "../../zoom";
 import { useOmarchyTheme } from "../../omarchy";
@@ -30,6 +31,14 @@ const SKINS: { value: ThemeSkin; label: string; hint: string }[] = [
 ];
 /* Only offered when the shell has detected Omarchy. */
 const OMARCHY_SKIN = { value: "omarchy" as const, label: "Omarchy", hint: "Follows your Omarchy theme" };
+
+const TOOL_CALLS_LABEL: Record<ToolCallsInChat, string> = {
+  showAll: "Show all",
+  hideSuccessful: "Hide successful",
+  hideAll: "Hide all",
+  zen: "Zen",
+};
+const TOOL_CALLS_OPTIONS = TOOL_CALLS_IN_CHAT.map(value => ({ value, label: TOOL_CALLS_LABEL[value] }));
 
 const GROUND = {
   paper: { sidebar: "bg-[var(--preview-paper-sidebar)]", canvas: "bg-[var(--preview-paper-canvas)]", line: "bg-[var(--preview-paper-line)]", head: "bg-[var(--preview-paper-head)]", field: "bg-[var(--preview-paper-field)]" },
@@ -92,6 +101,7 @@ export function AppearancePage() {
   const [showWorkerChats, setShowWorkerChats] = useShowWorkerChatsInMissionControl();
   const [showThinking, setShowThinking] = useShowThinking();
   const [autoExpandEditActivity, setAutoExpandEditActivity] = useAutoExpandEditActivity();
+  const [toolCallsInChat, setToolCallsInChat] = useToolCallsInChat();
   const [zoom, setZoom] = useZoomLevel();
   const omarchy = useOmarchyTheme();
   const skins: { value: ThemeSkin; label: string; hint: string }[] = omarchy ? [OMARCHY_SKIN, ...SKINS] : SKINS;
@@ -126,6 +136,17 @@ export function AppearancePage() {
         label="Open edit activity automatically"
         description="Expand file changes as the agent works. When off, short Activity sections with a diff stay closed until you open them."
         control={<Switch label="Open edit activity automatically" checked={autoExpandEditActivity} onChange={setAutoExpandEditActivity} />}
+      />
+    </SettingsGroup>
+    <SettingsGroup label="Activity">
+      <SettingsRow
+        anchor="tool-calls"
+        label="Tool calls in chat"
+        description="Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show."
+        control={<>
+          {toolCallsInChat !== "showAll" && <TextButton onClick={() => setToolCallsInChat("showAll")} ariaLabel="Reset tool calls in chat">Reset</TextButton>}
+          <Select label="Tool calls in chat" value={toolCallsInChat} options={TOOL_CALLS_OPTIONS} onChange={next => setToolCallsInChat(next as ToolCallsInChat)} />
+        </>}
       />
     </SettingsGroup>
     <SettingsFold>

@@ -317,6 +317,19 @@ describe("describeTurnEnds", () => {
     expect(end.line).not.toMatch(/10m/);
   });
 
+  // Contract: testing/feat-tool-calls-in-chat.md, T8.
+  it("closes a turn with no row left under the person's message, only when asked to", () => {
+    const list = items([ask("Rename it"), edit("src/a.rs", { additions: 1, deletions: 1 }), ask("only a question"), ask("again"), edit("src/b.rs", { additions: 2, deletions: 0 })]);
+    const messages = groupItems(list.filter(item => item.type === "message"));
+    expect(describeTurnEnds(messages, list, {}).size).toBe(0);
+    const ends = describeTurnEnds(messages, list, { underPrompt: true });
+    expect([...ends].map(([key, end]) => [key, end.changes?.files.map(file => file.path)])).toEqual([[messages[0].key, ["src/a.rs"]], [messages[2].key, ["src/b.rs"]]]);
+    // The turn still running has no end, and a turn with a row of its own keeps it there.
+    expect([...describeTurnEnds(messages, list, { underPrompt: true, liveTurn: 3 }).keys()]).toEqual([messages[0].key]);
+    const whole = groupItems(list);
+    expect([...describeTurnEnds(whole, list, { underPrompt: true }).keys()]).toEqual([...describeTurnEnds(whole, list, {}).keys()]);
+  });
+
   it("keeps the previous object for an end that did not change", () => {
     const list = items(turn);
     const first = describeTurnEnds(groupItems(list), list, { sessionModel: "opus", now: 0 });

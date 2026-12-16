@@ -3539,7 +3539,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 109
+    "minor": 110
   },
   "reserved": {
     "cancel": "$/cancel",

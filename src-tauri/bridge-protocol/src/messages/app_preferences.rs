@@ -20,6 +20,18 @@ pub enum ThemeSkin {
     Omarchy,
 }
 
+/// How much of the agent's tool work a chat draws. Display only: what is
+/// stored and what the model reads never change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ToolCallsInChat {
+    ShowAll,
+    HideSuccessful,
+    HideAll,
+    /// The person's messages and each turn's final answer.
+    Zen,
+}
+
 /// Absent means never set: the app keeps its built-in default.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
@@ -39,6 +51,10 @@ pub struct AppPreferenceValues {
     pub show_thinking: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_expand_edits: Option<bool>,
+    /// Not changeable by a chat's `settings_change`: an agent must not be able
+    /// to hide its own tool calls.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls_in_chat: Option<ToolCallsInChat>,
     /// Let personal apps call servers connected only in OpenCode, through its
     /// gated courier. Off unless the person turns it on: OpenCode's code mode
     /// can make network requests Bridge cannot approve. Never changeable by a
@@ -77,6 +93,21 @@ mod tests {
         let parsed: AppPreferenceValues = serde_json::from_value(json!({"skin": "vibrancy", "showThinking": true})).unwrap();
         assert_eq!(parsed.skin, Some(ThemeSkin::Vibrancy));
         assert!(serde_json::from_value::<AppPreferenceValues>(json!({"zoom": 2})).is_err());
+    }
+
+    #[test]
+    fn tool_calls_in_chat_takes_its_four_modes_and_nothing_else() {
+        for (mode, wire) in [
+            (ToolCallsInChat::ShowAll, "showAll"),
+            (ToolCallsInChat::HideSuccessful, "hideSuccessful"),
+            (ToolCallsInChat::HideAll, "hideAll"),
+            (ToolCallsInChat::Zen, "zen"),
+        ] {
+            let values = AppPreferenceValues { tool_calls_in_chat: Some(mode), ..Default::default() };
+            assert_eq!(serde_json::to_value(&values).unwrap(), json!({"toolCallsInChat": wire}));
+            assert_eq!(serde_json::from_value::<AppPreferenceValues>(json!({"toolCallsInChat": wire})).unwrap(), values);
+        }
+        assert!(serde_json::from_value::<AppPreferenceValues>(json!({"toolCallsInChat": "hide"})).is_err());
     }
 
     #[test]
