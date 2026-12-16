@@ -1,6 +1,7 @@
 //! Build/preview authority. The model can draft; only the native client locks.
 use super::{
     personal::{self, Manifest},
+    registry,
     router::{self, Connection},
 };
 use crate::{runtime::BridgeCore, BridgeError};
@@ -199,6 +200,14 @@ pub fn get(
     load(db, p, now).map(|(draft, _)| draft)
 }
 
+const APP_OFF: &str = "This app is turned off. Turn it on in the Store to use its preview";
+
+/// Whether the preview belongs to a locked app that is turned off. A draft
+/// for a new app has nothing locked under its id, so it is never off.
+fn app_off(db: &Db, app_id: &str) -> Result<bool, BridgeError> {
+    Ok(personal::generation(db, app_id)?.is_some() && !registry::is_enabled(db, app_id)?)
+}
+
 /// The draft card's content and the connection it reads through.
 fn load(
     db: &Db,
@@ -241,6 +250,7 @@ fn load(
     };
     Ok((PersonalAppDraft {
         draft_id: p.draft_id.clone(),
+        app_off: app_off(db, &app_id)?,
         app_id,
         content_hash: hash,
         locked,
@@ -294,6 +304,11 @@ pub fn preview(
         },
         Utc::now(),
     )?;
+    // Off covers every surface of the app: the preview keeps its design and
+    // makes no call, live or simulated, until the app is on again.
+    if draft.app_off {
+        return Err(invalid(APP_OFF));
+    }
     if let Some(stub) = preview_kind(&draft, &p.tool, &p.arguments)? {
         return Ok(stub);
     }
@@ -429,11 +444,11 @@ mod tests {
         let now = Utc::now();
         let d = store(&db, "chat", None, &manifest(), now).unwrap();
         let p = params(&d);
-        personal::lock(&db, &d.id, &d.content_hash, false, now).unwrap();
+        personal::lock(&db, &d.id, &d.content_hash, None, now).unwrap();
         let mut revised = manifest();
         revised.view_html = "<p>New version</p>".into();
         let next = store(&db, "chat", Some(&d.app_id), &revised, now).unwrap();
-        personal::lock(&db, &next.id, &next.content_hash, false, now).unwrap();
+        personal::lock(&db, &next.id, &next.content_hash, None, now).unwrap();
         let view = get(&db, &p, now + Duration::hours(48)).unwrap();
         assert!(view.locked);
         assert_eq!(view.view_html, manifest().view_html);
@@ -512,6 +527,70 @@ mod tests {
         let error = check_inventory(&notion, &json!({"status":"connected","tools":bundle})).unwrap_err().to_string();
         assert!(error.contains("Its tools: notion.search (read), gmail."), "{error}");
     }
+    fn live_chat(core: &Arc<BridgeCore>) -> Arc<std::sync::Mutex<Vec<Value>>> {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        core.adapters.lock().unwrap().insert("chat".into(), Box::new(Query { calls: calls.clone() }));
+        calls
+    }
+    fn call(d: &personal::Draft, tool: &str) -> PreviewPersonalAppToolParams {
+        PreviewPersonalAppToolParams { session_id: "chat".into(), draft_id: d.id.clone(), content_hash: d.content_hash.clone(), tool: tool.into(), arguments: json!({"query":"Ada"}) }
+    }
+    #[test]
+    fn off_refuses_every_preview_call_and_reenabling_restores_it() {
+        let (_dir, core) = fixture();
+        let calls = live_chat(&core);
+        let now = Utc::now();
+        let (locked, revision) = {
+            let db = core.db.lock().unwrap();
+            let locked = store(&db, "chat", None, &manifest(), now).unwrap();
+            personal::lock(&db, &locked.id, &locked.content_hash, None, now).unwrap();
+            let mut revised = manifest();
+            revised.view_html = "<p>Revision</p>".into();
+            let revision = store(&db, "chat", Some(&locked.app_id), &revised, now).unwrap();
+            assert!(registry::set_enabled(&db, &locked.app_id, false, "t").unwrap());
+            assert!(!registry::is_enabled(&db, &locked.app_id).unwrap());
+            (locked, revision)
+        };
+        // The original locked preview and an unlocked revision of the app.
+        for draft in [&locked, &revision] {
+            let card = get(&core.db.lock().unwrap(), &params(draft), now).unwrap();
+            assert!(card.app_off, "the design stays readable and says it is off");
+            assert!(!card.view_html.is_empty());
+            for tool in ["slack_search_users", "slack_send_message"] {
+                let error = preview(&core, &call(draft, tool)).unwrap_err().to_string();
+                assert!(error.contains("turned off"), "{tool}: {error}");
+            }
+        }
+        assert!(calls.lock().unwrap().is_empty(), "no adapter request while off: {:?}", calls.lock().unwrap());
+        registry::set_enabled(&core.db.lock().unwrap(), &locked.app_id, true, "t").unwrap();
+        assert!(!get(&core.db.lock().unwrap(), &params(&locked), now).unwrap().app_off);
+        assert!(preview(&core, &call(&locked, "slack_search_users")).is_ok());
+        assert_eq!(preview(&core, &call(&locked, "slack_send_message")).unwrap()["structuredContent"]["preview"], true);
+        assert!(calls.lock().unwrap().iter().any(|request| request["kind"] == "read"));
+    }
+    #[test]
+    fn a_new_drafts_preview_is_never_off_and_deletion_never_revives() {
+        let (_dir, core) = fixture();
+        let calls = live_chat(&core);
+        let now = Utc::now();
+        let fresh = store(&core.db.lock().unwrap(), "chat", None, &manifest(), now).unwrap();
+        assert!(!get(&core.db.lock().unwrap(), &params(&fresh), now).unwrap().app_off);
+        assert!(preview(&core, &call(&fresh, "slack_search_users")).is_ok(), "nothing is locked under a new draft's id");
+        let before = calls.lock().unwrap().len();
+        {
+            let db = core.db.lock().unwrap();
+            personal::lock(&db, &fresh.id, &fresh.content_hash, None, now).unwrap();
+            registry::set_enabled(&db, &fresh.app_id, false, "t").unwrap();
+            personal::delete(&db, &fresh.app_id).unwrap();
+            // The same id, made again and on: the old preview stays gone.
+            let again = store(&db, "chat", Some(&fresh.app_id), &manifest(), now).unwrap();
+            personal::lock(&db, &again.id, &again.content_hash, None, now).unwrap();
+            assert!(registry::is_enabled(&db, &fresh.app_id).unwrap());
+        }
+        assert!(get(&core.db.lock().unwrap(), &params(&fresh), now).is_err());
+        assert!(preview(&core, &call(&fresh, "slack_search_users")).is_err());
+        assert_eq!(calls.lock().unwrap().len(), before, "a deleted preview reaches no adapter");
+    }
     #[test]
     fn write_preview_never_needs_a_live_runtime() {
         let (_dir, core) = fixture();
@@ -586,7 +665,7 @@ mod tests {
             &core.db.lock().unwrap(),
             &p.draft_id,
             &p.content_hash,
-            false,
+            None,
             Utc::now(),
         )
         .unwrap();

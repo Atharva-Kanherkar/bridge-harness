@@ -5319,6 +5319,7 @@ export type UnavailableKind = "cannot_start" | "not_ready";
 
 export interface UnreadablePersonalApp {
   id: string;
+  pinned?: number | null;
   version: number;
 }
 
@@ -7739,6 +7740,7 @@ export interface GetPersonalAppDraftParams {
 export interface PersonalAppDraft {
   account?: string | null;
   appId: string;
+  appOff?: boolean;
   contentHash: string;
   cwd?: string | null;
   draftId: string;
@@ -7801,9 +7803,10 @@ export interface LockPersonalAppParams {
   allowWider?: boolean;
   contentHash: string;
   draftId: string;
+  review?: string | null;
 }
 
-export type LockPersonalAppResult = { app: PersonalAppSummary; kind: "locked" } | { app: PersonalAppSummary; kind: "unchanged" } | { addedReads: string[]; addedWrites: string[]; after?: PersonalAppConnection | null; before?: PersonalAppConnection | null; kind: "widens"; targetChanged: boolean };
+export type LockPersonalAppResult = { app: PersonalAppSummary; kind: "locked" } | { app: PersonalAppSummary; kind: "unchanged" } | { addedReads: string[]; addedWrites: string[]; after?: PersonalAppConnection | null; before?: PersonalAppConnection | null; kind: "widens"; review?: string | null; targetChanged: boolean };
 
 export interface DeletePersonalAppParams {
   id: string;

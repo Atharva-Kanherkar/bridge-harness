@@ -203,6 +203,13 @@
           ],
           "type": "string"
         },
+        "review": {
+          "description": "Names exactly this comparison: the locked baseline and the draft. Send it back with `allowWider`. Absent from an older daemon.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "targetChanged": {
           "description": "The app now uses another harness, account, project folder or server.",
           "type": "boolean"
