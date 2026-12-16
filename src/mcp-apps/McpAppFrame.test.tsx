@@ -323,7 +323,7 @@ describe("a view that never starts", () => {
   it("a view that stays silent is reported, and a late initialize from it is ignored after Retry", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const states: FrameState[] = [];
-    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" personalView={view} retryLabel="Retry preview" onState={state => states.push(state)} />));
+    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" personalView={view} requireHandshake retryLabel="Retry preview" onState={state => states.push(state)} />));
     const frame = container.querySelector("iframe")!;
     for (let turn = 0; turn < 50 && !frame.getAttribute("srcdoc"); turn += 1) await act(async () => { await Promise.resolve(); });
     expect(frame.getAttribute("srcdoc")).toBeTruthy();
@@ -343,5 +343,17 @@ describe("a view that never starts", () => {
     act(() => { window.dispatchEvent(new MessageEvent("message", { data: { jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, source: silent })); });
     await act(async () => { await Promise.resolve(); });
     expect(states.at(-1), "the retried frame is still waiting for its own view").toBe("waiting");
+  });
+
+  it("a saved app's silent view is left on screen: only a caller that requires the handshake fails it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const states: FrameState[] = [];
+    act(() => root.render(<McpAppFrame input={input} theme="dark" title="Spend" personalView={view} onState={state => states.push(state)} />));
+    const frame = container.querySelector("iframe")!;
+    for (let turn = 0; turn < 50 && !frame.getAttribute("srcdoc"); turn += 1) await act(async () => { await Promise.resolve(); });
+    act(() => { vi.advanceTimersByTime(VIEW_HANDSHAKE_TIMEOUT_MS * 3); });
+    expect(alert()).toBeNull();
+    expect(container.querySelector("iframe")).not.toBeNull();
+    expect(states).toEqual(["loading", "waiting"]);
   });
 });

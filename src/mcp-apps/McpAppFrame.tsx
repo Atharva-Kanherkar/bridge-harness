@@ -13,8 +13,9 @@
  * view's `ui/initialize` can never arrive to nobody.
  *
  * A connected transport says nothing about the view. The frame is `ready`
- * only once the view has completed the handshake and taken its input; a view
- * that stays silent fails like any other start.
+ * only once the view has completed the handshake and taken its input. Where
+ * the caller requires that (a draft about to be locked), a view that stays
+ * silent fails like any other start; a saved app's view is left on screen.
  */
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -83,6 +84,12 @@ interface Props {
   onState?: (state: FrameState) => void;
   /** The retry button's words; a draft says "Retry preview". */
   retryLabel?: string;
+  /**
+   * Fail the start when the view has not initialized within
+   * `VIEW_HANDSHAKE_TIMEOUT_MS`. For a draft, whose view must work before it
+   * is locked. A saved app's view keeps showing whatever it drew.
+   */
+  requireHandshake?: boolean;
 }
 
 /**
@@ -118,7 +125,7 @@ class StartupError extends Error {
 /** What the card says about a start that failed: a sentence Bridge wrote. */
 type Failure = { text: string; load: boolean };
 
-export function McpAppFrame({ input, theme, displayMode = "inline", className, initialHeight = 320, onHeight, title, personalView, onToolCall, onState, retryLabel = "Try again" }: Props) {
+export function McpAppFrame({ input, theme, displayMode = "inline", className, initialHeight = 320, onHeight, title, personalView, onToolCall, onState, retryLabel = "Try again", requireHandshake = false }: Props) {
   const frame = useRef<HTMLIFrameElement>(null);
   const bridge = useRef<Bridge | null>(null);
   const [height, setHeight] = useState(initialHeight);
@@ -217,7 +224,7 @@ export function McpAppFrame({ input, theme, displayMode = "inline", className, i
       const initial = { theme: latest.current.theme, variables: styleVariables(node) };
       node.srcdoc = personalViewDocument(personalHtml, initial);
       report("waiting");
-      handshake = setTimeout(() => fail(new StartupError("This view never finished starting. Its code may be missing the MCP Apps handshake.")), VIEW_HANDSHAKE_TIMEOUT_MS);
+      if (requireHandshake) handshake = setTimeout(() => fail(new StartupError("This view never finished starting. Its code may be missing the MCP Apps handshake.")), VIEW_HANDSHAKE_TIMEOUT_MS);
     })().catch(fail);
     return () => {
       cancelled = true;
@@ -227,7 +234,7 @@ export function McpAppFrame({ input, theme, displayMode = "inline", className, i
       void bridge.current?.close();
       bridge.current = null;
     };
-  }, [personalHtml, personalUri, latest, attempt]);
+  }, [personalHtml, personalUri, latest, attempt, requireHandshake]);
 
   useEffect(() => {
     bridge.current?.setHostContext(hostContext(theme, displayMode, frame.current));

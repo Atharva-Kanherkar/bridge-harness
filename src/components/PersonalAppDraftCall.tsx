@@ -141,7 +141,7 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
     </div>
     {live && isolated !== undefined ? <McpAppFrame title={`${draft.name} preview`} input={(draft.sampleArgs ?? {}) as Record<string, unknown>} theme={dark ? "dark" : "light"}
       personalView={{ html: draft.viewHtml, resourceUri: `ui://bridge/personal/${draft.appId}@${contentHash}` }}
-      onToolCall={callTool} initialHeight={height} onHeight={setHeight} onState={setFrameState} retryLabel="Retry preview" /> : <div aria-hidden="true" style={{ height }} />}
+      onToolCall={callTool} initialHeight={height} onHeight={setHeight} onState={setFrameState} retryLabel="Retry preview" requireHandshake={!draft.locked} /> : <div aria-hidden="true" style={{ height }} />}
     {simulated.length > 0 && <ul aria-label="Simulated actions" className="space-y-2 border-t border-border px-4 py-3 text-xs">
       {simulated.map(action => <li key={action.id} className="rounded-panel border border-border bg-muted/40 p-2.5">
         <p className="font-medium text-foreground">{NOTHING_SENT}</p>
