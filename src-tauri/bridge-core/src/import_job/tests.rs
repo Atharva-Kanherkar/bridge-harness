@@ -2137,6 +2137,61 @@ mod orca {
     }
 
     #[test]
+    fn a_project_already_in_your_own_group_stays_there_on_the_first_import_and_after() {
+        let home = sidebar_home();
+        let scratch = tempfile::tempdir().unwrap();
+        let core = core(scratch.path());
+        let (api, cli, notes) = (home.home.join("Code/api"), home.home.join("Code/cli"), home.home.join("Notes"));
+        let opening = |path: &Path, title: &str| crate::import_worktrees::Opening { path: path.to_path_buf(), title: title.into() };
+        // Already in Bridge: api and Notes in a group of their own, cli loose.
+        crate::import_worktrees::open_folders(&core.db, &[opening(&api, "api"), opening(&notes, "My notes"), opening(&cli, "cli")]).unwrap();
+        {
+            let db = core.db.lock().unwrap();
+            let now = Utc::now().to_rfc3339();
+            let id = |sql: &str, path: &Path| -> String { db.query_row(sql, [path.to_string_lossy()], |row| row.get(0)).unwrap() };
+            let project = |path: &Path| bridge_protocol::messages::ProjectItem { kind: bridge_protocol::messages::ProjectItemKind::Project, id: id("SELECT id FROM projects WHERE path=?1", path) };
+            let folder = bridge_protocol::messages::ProjectItem { kind: bridge_protocol::messages::ProjectItemKind::Workspace, id: id("SELECT id FROM workspaces WHERE path=?1", &notes) };
+            let (mine, _) = crate::project_layout::create_group(&db, "Mine", None, None, None, &now).unwrap();
+            crate::project_layout::arrange(&db, &bridge_protocol::messages::ProjectContainer::Group { id: mine }, &[project(&api), folder], &now).unwrap();
+            crate::project_layout::arrange(&db, &bridge_protocol::messages::ProjectContainer::Root, &[project(&cli)], &now).unwrap();
+        }
+        let expected = [
+            "Personal",
+            "  project blog",
+            "    blog",
+            // Only at the top level, not in a group: Orca's place.
+            "project cli",
+            "  cli",
+            "Work",
+            "  Web",
+            "    project web-app",
+            "      web-app",
+            "      search",
+            "      billing",
+            "      Login page",
+            // No Services: all it had is in Mine, under the person's names.
+            "Bots",
+            "  folder Helper bot",
+            "project docs",
+            "  docs",
+            "Mine",
+            "  project api",
+            "    api",
+            "  folder My notes",
+        ];
+
+        for run in ["first", "second"] {
+            let job = run_sidebar(&core, &home);
+            assert_eq!((job.status.as_str(), job.failed), ("done", 0), "{run}: {job:?}");
+            assert_eq!(layout_tree(&core), expected, "{run} import");
+            let kept = job.not_carried.iter().find(|item| item.text.contains("a group of your own")).map(|item| item.count);
+            assert_eq!(kept, Some(2), "{run}: {:?}", job.not_carried);
+        }
+        // Its chats still come to it.
+        assert!(filed(&core).iter().any(|(title, _, path)| title == "add a health check endpoint" && path.as_deref() == Some(&*api.to_string_lossy())), "{:?}", filed(&core));
+    }
+
+    #[test]
     fn archiving_only_the_main_checkout_keeps_the_repository_coming_over() {
         let home = sidebar_home();
         let scratch = tempfile::tempdir().unwrap();

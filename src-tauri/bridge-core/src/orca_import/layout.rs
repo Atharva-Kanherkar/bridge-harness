@@ -19,7 +19,9 @@ use std::path::Path;
 
 /// What each of Orca's groups (`group`), profiles shown as a group
 /// (`profile`), repositories (`repo`, the main checkout's workspace) and
-/// folders (`folder`, its workspace) became in Bridge.
+/// folders (`folder`, its workspace) became in Bridge. A repository or folder
+/// the person had already put in a group of their own has a second row
+/// (`repo_kept`, `folder_kept`): its place and name are theirs.
 pub const TABLE: &str = "import_orca_layout";
 
 fn install(db: &Connection) -> Result<(), BridgeError> {
@@ -138,13 +140,39 @@ pub struct Written {
     /// The layout or a name changed.
     pub changed: bool,
     pub groups_made: usize,
+    /// Projects and folders left where the person had put them.
+    pub kept: usize,
     /// Steps Bridge could not take, each with why.
     pub failed: Vec<String>,
+}
+
+/// Whether the person put `item` in a group themselves: it is in one this
+/// import did not make.
+fn in_own_group(db: &Connection, item: &ProjectItem) -> Result<bool, BridgeError> {
+    let column = if item.kind == ProjectItemKind::Project { "project_id" } else { "workspace_id" };
+    Ok(db.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM project_places WHERE {column}=?1 AND group_id IS NOT NULL
+                AND group_id NOT IN (SELECT bridge_id FROM import_orca_layout WHERE kind IN ('group', 'profile')))"
+        ),
+        [&item.id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Whether anything that came over sits somewhere in `nodes`.
+fn holds_any(nodes: &[Node], tree: &Tree, items: &HashMap<Node, ProjectItem>) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Group(index) => holds_any(&tree.groups[*index].children, tree, items),
+        other => items.contains_key(other),
+    })
 }
 
 /// Record what each project and folder became, make or update Orca's groups,
 /// rename projects and folders after Orca, and arrange every container in
 /// Orca's order: named items first, what Bridge had there besides after.
+/// What the person had in a group of their own before Orca's first import
+/// keeps its place, name and order, then and later.
 /// `opened` is what opening each node came to.
 pub fn write(db: &Connection, tree: &Tree, deleted: &Deleted, opened: &HashMap<Node, Opened>, now: &str) -> Result<Written, BridgeError> {
     let transaction = db.unchecked_transaction()?;
@@ -162,7 +190,20 @@ pub fn write(db: &Connection, tree: &Tree, deleted: &Deleted, opened: &HashMap<N
             Opened::Archived { workspace, project: None } => record(&transaction, kind, orca_id, workspace)?,
             Opened::Missing => {}
             Opened::Made { workspace, project } | Opened::Existing { workspace, project } | Opened::Archived { workspace, project } => {
+                let item = match project {
+                    Some(project) => ProjectItem { kind: ProjectItemKind::Project, id: project.clone() },
+                    None => ProjectItem { kind: ProjectItemKind::Workspace, id: workspace.clone() },
+                };
+                let kept_kind = if kind == "repo" { "repo_kept" } else { "folder_kept" };
+                let first = recorded(&transaction, kind, orca_id)?.is_none();
                 record(&transaction, kind, orca_id, workspace)?;
+                if first && in_own_group(&transaction, &item)? {
+                    record(&transaction, kept_kind, orca_id, &item.id)?;
+                }
+                if recorded(&transaction, kept_kind, orca_id)?.is_some_and(|kept| kept == item.id) {
+                    out.kept += 1;
+                    continue;
+                }
                 let renamed = match (project, kind) {
                     (Some(project), "repo") => {
                         transaction.execute("UPDATE projects SET name=?1 WHERE id=?2 AND name<>?1", params![name, project])?
@@ -174,10 +215,6 @@ pub fn write(db: &Connection, tree: &Tree, deleted: &Deleted, opened: &HashMap<N
                     _ => 0,
                 };
                 out.changed |= renamed > 0;
-                let item = match project {
-                    Some(project) => ProjectItem { kind: ProjectItemKind::Project, id: project.clone() },
-                    None => ProjectItem { kind: ProjectItemKind::Workspace, id: workspace.clone() },
-                };
                 items.insert(*node, item);
             }
         }
@@ -191,7 +228,8 @@ pub fn write(db: &Connection, tree: &Tree, deleted: &Deleted, opened: &HashMap<N
         for node in nodes {
             let Node::Group(index) = node else { continue };
             let group = &tree.groups[*index];
-            let held = if deleted.groups.contains(index) {
+            let empty = recorded(&transaction, group.kind, &group.orca_id)?.is_none() && !holds_any(&group.children, tree, &items);
+            let held = if deleted.groups.contains(index) || empty {
                 None
             } else {
                 match ensure_group(&transaction, group, parent.as_deref(), now) {

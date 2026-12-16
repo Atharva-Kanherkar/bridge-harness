@@ -850,6 +850,7 @@ fn place_orca_sidebar(
     not_carried(job, "groups, projects and folders you deleted in Bridge", deleted.count() as u64);
     let archived = opened.values().filter(|result| result.is_closed()).count();
     not_carried(job, "projects and folders archived in Bridge", archived as u64);
+    not_carried(job, "Orca's group, order and name for projects and folders you already had in a group of your own", written.kept as u64);
     not_carried(job, "steps of Orca's groups and order Bridge could not take", written.failed.len() as u64);
     // Every place Bridge holds for the tree, and whether it is a plain folder.
     let mut places: Vec<(PathBuf, bool)> = Vec::new();
