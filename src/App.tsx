@@ -142,7 +142,7 @@ import { AccessControl, type AccessMode } from "./components/AccessControl";
 import type { Section as SettingsSection } from "./components/SettingsScreen";
 import { overviewUsage } from "./usageOverview";
 import { SteerComposer } from "./components/SteerComposer";
-import { ComposerPill } from "./components/ComposerPill";
+import { ComposerHarnessLabel, ComposerPill } from "./components/ComposerPill";
 import { AutoModeToggle, AutoRunStatePill, SessionModeToggle, chatRunModeDescription, sessionModeDescription } from "./components/SessionModeToggle";
 import { IncognitoBadge, IncognitoIntro, IncognitoNotice } from "./components/IncognitoChat";
 import { useActiveTurnInput } from "./activeTurnSettings";
@@ -5017,7 +5017,7 @@ function AppContent() {
                     leading={contextRing}
                     modelControl={composerHasModelPicker
                       ? <ChatModelControl adapters={adapters} accounts={providerAccounts} account={session.account ?? null} harness={session.harness} model={session.model ?? null} disabled={busy || turnActive} disabledReason={turnActive ? "Wait for the current response before switching models" : undefined} onChange={(harness, model, account) => void changeChatModel(harness, model, account)} compact roleLabel={session.kind === "orchestrator" ? "Orchestrator" : "Chat"} effort={session.effort} onEffortChange={effort => void changeChatEffort(effort)} speed={session.speed ?? null} onSpeedChange={speed => void changeChatSpeed(speed)} onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); await invalidateHealth(); }} accessControl={accessModeControl} />
-                      : <span className="inline-flex items-center gap-1 h-8 px-2.5 text-foreground/75 text-ui rounded-full">{harnessLabel(session.harness)}</span>}
+                      : <ComposerHarnessLabel harness={session.harness} />}
                     accessControl={accessControl}
                     footer={<ComposerContextStrip
                       workspaces={state.workspaces}

@@ -10,10 +10,17 @@ import type { BrowserSelectionContext } from "../browserSelection";
 import { chipDetail, chipSummary, type ReferenceChipModel } from "../referenceChip";
 import { VoiceControls, VoiceStatus, voiceIsBusy } from "./VoiceControls";
 import { ComposerReplyBanner } from "./ReplyContext";
+import { harnessLabel } from "../utils";
 import type { ReplyTarget } from "@/replyTo";
 import type { VoiceView, VoiceState } from "@/voiceDictation";
 import type { VoiceRecoveryAction } from "@/protocol/generated/protocol";
 import { shellCommand } from "@/transcript/shellRun";
+
+/// The model slot of a chat drawn without the model picker (an imported chat):
+/// the harness's name as plain text.
+export function ComposerHarnessLabel({ harness }: { harness: string }) {
+  return <span data-composer-harness-label="" className="inline-flex items-center gap-1 h-8 px-2.5 text-foreground/75 text-ui rounded-full">{harnessLabel(harness)}</span>;
+}
 
 export type ComposerPillProps = {
   value: string;
