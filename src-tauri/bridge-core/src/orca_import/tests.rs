@@ -14,6 +14,15 @@ fn read_base(base: &Path) -> Store {
     read(&Paths::at(base)).unwrap().0
 }
 
+fn rules() -> crate::import_placement::Rules {
+    crate::import_placement::Rules { bridge_dirs: Vec::new(), home: PathBuf::from("/Users/me"), temp_dirs: Vec::new() }
+}
+
+/// What detection shows with no agent's own folders on this Mac.
+fn own_counts(store: &Store) -> Counts {
+    counts(store, &rules(), &|_| Vec::new())
+}
+
 /// A data folder like the sandbox's: a repository with two worktrees, an
 /// OpenCode chat in one renamed in Orca, a coordinator chat in the main
 /// checkout, and a Claude Code chat that never started.
@@ -32,6 +41,9 @@ fn sandbox() -> Sandbox {
     let main = dir.path().join("code/shop");
     let login = dir.path().join("orca/workspaces/shop/feat-login");
     let contrib = dir.path().join("orca/workspaces/shop/contrib");
+    for folder in [&main, &login, &contrib] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
     let fixture = Fixture::at(&base);
     fixture.repos("local-default", &[(REPO, &main)]);
     fixture.worktree_meta(
@@ -66,7 +78,7 @@ fn the_real_schema_reads_repositories_worktrees_and_chats() {
     assert_eq!(store.chat_version, 2);
     assert_eq!(store.profiles.len(), 1);
     let profile = &store.profiles[0];
-    assert_eq!(profile.repos, vec![store::Repo { id: REPO.into(), path: sandbox.main.clone(), name: Some("shop".into()), remote: false }]);
+    assert_eq!(profile.repos, vec![store::Repo { id: REPO.into(), path: sandbox.main.clone(), name: Some("shop".into()), remote: false, group: None, order: None }]);
     let names: Vec<(PathBuf, Option<String>)> = profile.worktrees.iter().map(|worktree| (worktree.path.clone(), worktree.name.clone())).collect();
     assert!(names.contains(&(sandbox.login.clone(), Some("Login page".into()))), "{names:?}");
     let by = |id: &str| store.chats.iter().find(|chat| chat.id == id).unwrap().clone();
@@ -81,7 +93,7 @@ fn the_real_schema_reads_repositories_worktrees_and_chats() {
     assert_eq!(never_started.native, None);
     assert!(!never_started.renamed);
     assert_eq!(chats(&store).count(), 3);
-    assert_eq!(counts(&store), Counts { chats: 3, projects: 1, workspaces: 2 });
+    assert_eq!(own_counts(&store), Counts { chats: 3, projects: 1, workspaces: 2 });
     assert!(store.notes.is_empty(), "every profile was read: {:?}", store.notes);
 }
 
@@ -540,7 +552,7 @@ fn only_allowed_tables_and_documents_are_queried_and_no_secret_reaches_the_outpu
         "{store:?}{:?}{:?}{:?}",
         worktree_candidates(&store),
         chats(&store).map(|chat| copy_chat(&store, chat, &items, &source_ref(&path, &chat.id), &links)).collect::<Vec<_>>(),
-        counts(&store),
+        own_counts(&store),
     );
     assert!(!output.contains(CANARY), "a secret reached the output");
     // The planted secret files are still unreadable: nothing needed them.
@@ -659,4 +671,447 @@ fn discover_lists_every_live_chat() {
     assert_eq!(discovery.artifacts.len(), 3);
     assert!(discovery.artifacts.iter().all(|artifact| artifact.canonical_source_ref.ends_with(&format!("{}#{}", store::CHAT_DB, artifact.source_label.trim_start_matches("Orca/")))));
     assert_eq!(OrcaImporter.fixture_manifest().provider, PROVIDER);
+}
+
+// Orca's sidebar: groups, order, folders, and repositories no longer listed.
+
+/// A home with `sidebar.json`'s profile, every folder it names present but
+/// `old-site`, and a chat in the worktree of a repository Orca no longer
+/// lists, one in the bot folder, and one in a deleted folder workspace.
+struct Sidebar {
+    _dir: tempfile::TempDir,
+    home: PathBuf,
+    store: Store,
+}
+
+fn sidebar() -> Sidebar {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_path_buf();
+    let fixture = Fixture::at(&home.join("orca-data"));
+    fixture.sidebar("local-default", &home);
+    let legacy = home.join("orca/workspaces/legacy/fix");
+    fixture.chat(&ChatRow { id: "legacy-chat", workspace: worktree_id("r-legacy", &legacy), title: Some("Fix the build"), ..ChatRow::default() });
+    fixture.chat(&ChatRow { id: "bot-chat", workspace: "folder:f-helper".into(), title: Some("Daily digest"), ..ChatRow::default() });
+    fixture.chat(&ChatRow { id: "gone-folder-chat", workspace: "folder:f-deleted".into(), title: Some("Scratch"), ..ChatRow::default() });
+    let store = read_base(&home.join("orca-data"));
+    Sidebar { _dir: dir, home, store }
+}
+
+/// Every folder there but `old-site`.
+fn on_disk(path: &Path) -> tree::Usable {
+    if path.ends_with("old-site") {
+        tree::Usable::Gone
+    } else {
+        tree::Usable::Yes
+    }
+}
+
+/// The tree as indented lines: groups (folded, colour), projects with their
+/// worktrees' folder names, folders.
+fn render(tree: &tree::Tree) -> Vec<String> {
+    fn walk(tree: &tree::Tree, nodes: &[tree::Node], depth: usize, out: &mut Vec<String>) {
+        let pad = "  ".repeat(depth);
+        for node in nodes {
+            match node {
+                tree::Node::Group(index) => {
+                    let group = &tree.groups[*index];
+                    let folded = if group.collapsed { " (folded)" } else { "" };
+                    let color = group.color.as_deref().map(|color| format!(" {color}")).unwrap_or_default();
+                    out.push(format!("{pad}{}{folded}{color}", group.name));
+                    walk(tree, &group.children, depth + 1, out);
+                }
+                tree::Node::Project(index) => {
+                    let project = &tree.projects[*index];
+                    out.push(format!("{pad}project {}", project.name));
+                    for worktree in &project.worktrees {
+                        out.push(format!("{pad}  worktree {}", worktree.file_name().unwrap().to_string_lossy()));
+                    }
+                }
+                tree::Node::Folder(index) => out.push(format!("{pad}folder {}", tree.folders[*index].name)),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(tree, &tree.root, 0, &mut out);
+    out
+}
+
+#[test]
+fn the_sidebar_reads_groups_repositories_folders_and_their_order() {
+    let sidebar = sidebar();
+    let profile = &sidebar.store.profiles[0];
+    assert_eq!(profile.name.as_deref(), Some("Personal"), "the index's name for the profile");
+    let groups: Vec<(&str, &str, Option<&str>, f64, Option<f64>, bool, Option<&str>)> = profile
+        .groups
+        .iter()
+        .map(|group| (group.id.as_str(), group.name.as_str(), group.parent.as_deref(), group.tab_order, group.root_order, group.collapsed, group.color.as_deref()))
+        .collect();
+    assert_eq!(
+        groups,
+        vec![
+            ("g-work", "Work", None, 0.0, Some(2000.0), false, None),
+            ("g-web", "Web", Some("g-work"), 0.0, None, false, None),
+            ("g-services", "Services", Some("g-work"), 1.0, None, true, Some("#3b82f6")),
+            ("g-personal", "Personal", None, 1.0, None, false, None),
+            ("g-bots", "Bots", None, 2.0, Some(5000.0), false, None),
+            ("g-empty", "Archive", None, 3.0, None, false, None),
+        ]
+    );
+    let api = profile.repos.iter().find(|repo| repo.id == "r-api").unwrap();
+    assert_eq!((api.name.as_deref(), api.group.as_deref(), api.order, api.remote), (Some("API"), Some("g-services"), Some(0.0), false));
+    let blog = profile.repos.iter().find(|repo| repo.id == "r-blog").unwrap();
+    assert_eq!((blog.group.as_deref(), blog.order), (Some("g-personal"), None), "a null order is none");
+    assert!(profile.repos.iter().find(|repo| repo.id == "r-box").unwrap().remote, "a repository over SSH");
+    let helper = &profile.folders["f-helper"];
+    assert_eq!(
+        (helper.name.as_deref(), helper.path.clone(), helper.group.as_deref(), helper.sort, helper.archived),
+        (Some("Helper bot"), sidebar.home.join(".orca/bots/helper"), Some("g-bots"), Some(20.0), false)
+    );
+    assert!(profile.folders["f-retired"].archived);
+    let sort = |name: &str| profile.worktrees.iter().find(|worktree| worktree.path.ends_with(name)).unwrap().sort;
+    assert_eq!((sort("search"), sort("billing"), sort("login")), (Some(300.0), Some(200.0), Some(100.0)), "manualOrder before sortOrder");
+}
+
+#[test]
+fn the_tree_is_orcas_sidebar_in_orcas_order() {
+    let sidebar = sidebar();
+    let tree = tree::build(&sidebar.store, &on_disk);
+    assert_eq!(
+        render(&tree),
+        vec![
+            // No root order sorts first; groups before repositories at a tie.
+            "Personal",
+            "  project blog",
+            "project cli",
+            "Work",
+            "  Web",
+            // A group's folders, newest first, then its repositories, then its groups.
+            "    folder Notes",
+            "    project web-app",
+            // Newest first; the main checkout is the project itself.
+            "      worktree search",
+            "      worktree billing",
+            "      worktree login",
+            "  Services (folded) #3b82f6",
+            "    project API",
+            "Bots",
+            "  folder Helper bot",
+            // A repository in a group Orca does not have sits at the top level.
+            "project docs",
+        ]
+    );
+    // The empty group, the archived bot, the gone and SSH repositories, and
+    // the removed repository's worktree are left out and counted.
+    assert!(!tree.groups.iter().any(|group| group.name == "Archive"), "an empty group is left out");
+    assert_eq!(
+        tree.left_out,
+        tree::LeftOut { gone_repos: 1, remote: 1, refused: 0, gone_folders: 0, archived_folders: 1, removed_repo_worktrees: 1 }
+    );
+    let candidates: Vec<&str> = tree.candidates.iter().map(|candidate| candidate.name.as_str()).collect();
+    assert_eq!(candidates.len(), 3, "{candidates:?}");
+    assert!(!tree.candidates.iter().any(|candidate| candidate.path.ends_with("web-app")), "never the main checkout");
+    let login = tree.candidates.iter().find(|candidate| candidate.path.ends_with("login")).unwrap();
+    assert_eq!(login.title.as_deref(), Some("Login page"));
+    assert_eq!(tree.live_worktrees, 3);
+    assert_eq!(tree.projects.iter().map(|project| project.orca_id.as_str()).collect::<Vec<_>>(), ["local-default/r-web", "local-default/r-api", "local-default/r-blog", "local-default/r-cli", "local-default/r-docs"]);
+}
+
+#[test]
+fn a_removed_repositorys_worktrees_and_a_deleted_folders_chats_come_over_archived() {
+    let sidebar = sidebar();
+    let store = &sidebar.store;
+    let by = |id: &str| store.chats.iter().find(|chat| chat.id == id).unwrap();
+    assert!(is_archived(store, by("legacy-chat")), "its repository is in no profile's repos");
+    assert!(is_archived(store, by("gone-folder-chat")), "Orca no longer has its folder workspace");
+    assert!(!is_archived(store, by("bot-chat")));
+    assert_eq!(folder(store, by("bot-chat")), Some(sidebar.home.join(".orca/bots/helper")));
+    assert!(!worktree_candidates(store).iter().any(|candidate| candidate.path.ends_with("legacy/fix")), "never adopted");
+}
+
+#[test]
+fn nothing_is_removed_while_a_profile_was_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let base = home.join("orca-data");
+    let fixture = Fixture::at(&base);
+    fixture.named_profiles(&[("local-default", "Personal"), ("work", "Work"), ("never-used", "Later")]);
+    fixture.sidebar("local-default", home);
+    fixture.set_document("work", "repos", &json!([{ "id": "r-legacy", "path": home.join("Code/legacy"), "displayName": "legacy" }]), 2);
+    let legacy = home.join("orca/workspaces/legacy/fix");
+    fixture.chat(&ChatRow { id: "legacy-chat", workspace: worktree_id("r-legacy", &legacy), ..ChatRow::default() });
+    fixture.chat(&ChatRow { id: "gone-folder-chat", workspace: "folder:f-deleted".into(), ..ChatRow::default() });
+    fixture.chat(&ChatRow { id: "retired-chat", workspace: "folder:f-retired".into(), ..ChatRow::default() });
+    let archived = |store: &Store| -> Vec<bool> {
+        ["legacy-chat", "gone-folder-chat", "retired-chat"].map(|id| is_archived(store, store.chats.iter().find(|chat| chat.id == id).unwrap())).to_vec()
+    };
+    let removed = |store: &Store| tree::build(store, &on_disk).left_out.removed_repo_worktrees;
+
+    let all = read_base(&base);
+    assert!(all.every_profile_read && all.notes.is_empty(), "a profile that was never used holds nothing: {:?}", all.notes);
+    assert_eq!(archived(&all), [false, true, true], "the other profile lists legacy");
+
+    // Orca has not updated the second profile yet: it may list anything.
+    let database = fixture.profile_path("work");
+    std::fs::rename(&database, home.join("aside.db")).unwrap();
+    let some = read_base(&base);
+    assert!(!some.every_profile_read);
+    assert_eq!(archived(&some), [false, false, true], "what a read profile archived stays archived");
+    assert_eq!(removed(&some), 0, "not counted as no longer in Orca");
+    assert!(some.notes.iter().any(|note| note.contains("open Orca once")), "{:?}", some.notes);
+
+    // The same for one only its old file tells of.
+    fixture.named_profiles(&[("local-default", "Personal")]);
+    assert!(read_base(&base).every_profile_read, "a folder the index does not list, with nothing Orca keeps in it");
+    std::fs::write(database.with_file_name(store::OLD_PROFILE_FILE), CANARY).unwrap();
+    assert!(!read_base(&base).every_profile_read);
+
+    // With no profile at all, nothing is known to be removed.
+    std::fs::remove_dir_all(base.join("profiles")).unwrap();
+    let none = read_base(&base);
+    assert!(!none.every_profile_read && none.notes.is_empty(), "{:?}", none.notes);
+    assert_eq!(archived(&none), [false, false, false]);
+}
+
+#[test]
+fn temporary_and_bridge_folders_are_never_places_and_gone_folders_are_counted() {
+    let sidebar = sidebar();
+    let refuse = |path: &Path| {
+        if path.ends_with("cli") || path.ends_with("search") || path.ends_with("helper") {
+            tree::Usable::Refused
+        } else if path.ends_with("Notes") || path.ends_with("old-site") {
+            tree::Usable::Gone
+        } else {
+            tree::Usable::Yes
+        }
+    };
+    let tree = tree::build(&sidebar.store, &refuse);
+    assert_eq!((tree.left_out.refused, tree.left_out.gone_folders, tree.left_out.gone_repos), (3, 1, 1));
+    let names: Vec<&str> = tree.projects.iter().map(|project| project.name.as_str()).collect();
+    assert_eq!(names, ["web-app", "API", "blog", "docs"]);
+    assert!(tree.folders.is_empty());
+    assert!(!tree.groups.iter().any(|group| group.name == "Bots"), "a group left empty is left out");
+    assert_eq!(tree.candidates.len(), 2, "the refused worktree is not adopted");
+    assert_eq!(tree.live_worktrees, 2);
+}
+
+#[test]
+fn counts_are_what_the_tree_makes() {
+    let sidebar = sidebar();
+    let store = &sidebar.store;
+    // Detection counts on disk: make every folder but `old-site`.
+    for repo in store.profiles[0].repos.iter().filter(|repo| !repo.path.ends_with("old-site") && !repo.remote) {
+        std::fs::create_dir_all(&repo.path).unwrap();
+    }
+    for path in ["Notes", ".orca/bots/helper", "orca/workspaces/web-app/login", "orca/workspaces/web-app/search", "orca/workspaces/web-app/billing"] {
+        std::fs::create_dir_all(sidebar.home.join(path)).unwrap();
+    }
+    // Claude Code in a terminal: in a repository, in a worktree, and where
+    // Orca never was. Codex: a thread in a folder, with a subagent's thread
+    // that comes over under it.
+    let claude = sidebar.home.join(".claude");
+    for (session, folder) in [("s1", "Code/api"), ("s2", "orca/workspaces/web-app/login"), ("s3", "Elsewhere")] {
+        let folder = sidebar.home.join(folder);
+        let project = claude.join("projects").join(crate::import_placement::claude_slug(&folder));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join(format!("{session}.jsonl")), super::fixture::terminal_session(session, &folder)).unwrap();
+    }
+    let codex = sidebar.home.join(".codex");
+    let day = codex.join("sessions/2026/11/20");
+    std::fs::create_dir_all(&day).unwrap();
+    for (id, parent) in [("01a1f9f8-cbdc-7a20-a62a-3e214132a141", None), ("01a1f9f8-cbdc-7a20-a62a-3e214132a142", Some("01a1f9f8-cbdc-7a20-a62a-3e214132a141"))] {
+        let meta = json!({ "type": "session_meta", "payload": { "id": id, "cwd": sidebar.home.join("Notes"), "parent_thread_id": parent } });
+        std::fs::write(day.join(format!("rollout-2026-11-20T17-19-50-{id}.jsonl")), format!("{meta}\n")).unwrap();
+    }
+    assert_eq!(own_counts(store), Counts { chats: 3, projects: 5, workspaces: 5 }, "Orca's own chats; three worktrees and two folders");
+    let agents = |source| match source {
+        crate::import_job::Source::Claude => vec![claude.clone()],
+        crate::import_job::Source::Codex => vec![codex.clone()],
+        _ => Vec::new(),
+    };
+    assert_eq!(counts(store, &rules(), &agents).chats, 6, "and two Claude Code sessions and one Codex thread run in its places");
+}
+
+#[test]
+fn groups_with_no_id_a_missing_parent_themselves_as_parent_or_a_cycle_are_kept_safe() {
+    let groups = store::groups_of(&json!([
+        { "id": "a", "name": "A", "parentGroupId": "nowhere", "tabOrder": 1 },
+        { "id": "b", "name": "B", "parentGroupId": "b" },
+        { "id": "c", "name": "C", "parentGroupId": "d" },
+        { "id": "d", "name": "D", "parentGroupId": "c" },
+        { "id": "e", "name": "E", "parentGroupId": "c", "tabOrder": "x", "isCollapsed": "yes", "color": 7 },
+        { "id": "a", "name": "A again" },
+        { "name": "no id" },
+        { "id": "../x", "name": "not a plain id" },
+        { "id": "f", "name": "   " },
+        "not a group",
+    ]));
+    let shape: Vec<(&str, &str, Option<&str>, f64, bool, Option<&str>)> =
+        groups.iter().map(|group| (group.id.as_str(), group.name.as_str(), group.parent.as_deref(), group.tab_order, group.collapsed, group.color.as_deref())).collect();
+    assert_eq!(
+        shape,
+        vec![
+            ("a", "A", None, 1.0, false, None),
+            ("b", "B", None, 0.0, false, None),
+            // A cycle is broken at its first group.
+            ("c", "C", None, 0.0, false, None),
+            ("d", "D", Some("c"), 0.0, false, None),
+            ("e", "E", Some("c"), 0.0, false, None),
+            ("f", store::UNTITLED_GROUP, None, 0.0, false, None),
+        ]
+    );
+    assert_eq!(store::groups_of(&json!({ "not": "an array" })), Vec::new());
+}
+
+/// A store of one profile, built directly: `(group id, parent)` groups and
+/// `(repo id, folder, group)` repositories.
+fn profile(id: &str, name: &str, groups: &[(&str, Option<&str>)], repos: &[(&str, &str, Option<&str>)]) -> store::Profile {
+    store::Profile {
+        id: id.into(),
+        name: Some(name.into()),
+        repos: repos
+            .iter()
+            .map(|(repo, path, group)| store::Repo { id: (*repo).into(), path: PathBuf::from(path), name: None, remote: false, group: group.map(Into::into), order: None })
+            .collect(),
+        groups: groups
+            .iter()
+            .enumerate()
+            .map(|(index, (group, parent))| store::Group {
+                id: (*group).into(),
+                name: format!("G{index}"),
+                parent: parent.map(Into::into),
+                tab_order: index as f64,
+                root_order: None,
+                collapsed: false,
+                color: None,
+                remote: false,
+            })
+            .collect(),
+        ..store::Profile::default()
+    }
+}
+
+fn store_of(profiles: Vec<store::Profile>) -> Store {
+    Store { chat_version: 2, chats: Vec::new(), profiles, runs: None, notes: Vec::new(), every_profile_read: true }
+}
+
+/// How deep each group sits, the top level being 1.
+fn depths(tree: &tree::Tree) -> Vec<usize> {
+    let parents = tree.parents();
+    (0..tree.groups.len())
+        .map(|index| {
+            let mut depth = 1;
+            let mut at = parents[&index];
+            while let Some(parent) = at {
+                depth += 1;
+                at = parents[&parent];
+            }
+            depth
+        })
+        .collect()
+}
+
+#[test]
+fn several_profiles_each_go_under_a_group_named_after_it() {
+    let store = store_of(vec![
+        profile("p1", "Personal", &[("g", None)], &[("r1", "/c/web-app", Some("g")), ("r2", "/c/api", None)]),
+        profile("p2", "Work", &[], &[("r3", "/c/cli", None), ("r4", "/c/web-app", None)]),
+        profile("p3", "Empty", &[("lonely", None)], &[]),
+    ]);
+    let mut store = store;
+    store.profiles[1].worktrees.push(store::Worktree { id: "r4::/w/web-app/login".into(), repo: "r4".into(), path: PathBuf::from("/w/web-app/login"), name: None, archived: false, sort: None });
+    let tree = tree::build(&store, &|_| tree::Usable::Yes);
+    assert_eq!(
+        render(&tree),
+        vec!["Personal", "  G0", "    project web-app", "      worktree login", "  project api", "Work", "  project cli"],
+        "a folder twice is the first profile's, with the other's worktrees"
+    );
+    let wrappers: Vec<(&str, &str)> = tree.groups.iter().filter(|group| group.kind == "profile").map(|group| (group.orca_id.as_str(), group.name.as_str())).collect();
+    assert_eq!(wrappers, [("p1", "Personal"), ("p2", "Work")], "a profile with nothing gets no group");
+}
+
+#[test]
+fn groups_deeper_than_bridge_keeps_sit_beside_their_parent() {
+    let chain: Vec<String> = (0..24).map(|index| format!("g{index}")).collect();
+    let groups: Vec<(&str, Option<&str>)> = chain.iter().enumerate().map(|(index, id)| (id.as_str(), index.checked_sub(1).map(|parent| chain[parent].as_str()))).collect();
+    let one = store_of(vec![profile("p1", "Personal", &groups, &[("r1", "/c/deep", Some("g23"))])]);
+    let tree = tree::build(&one, &|_| tree::Usable::Yes);
+    // g15 and deeper sit beside g14, under g13; only g23 holds anything.
+    assert_eq!(tree.groups.len(), 15, "{:?}", tree.groups.iter().map(|group| &group.orca_id).collect::<Vec<_>>());
+    assert_eq!(depths(&tree).into_iter().max(), Some(tree::MAX_ORCA_GROUP_DEPTH));
+    assert!(tree.groups.iter().any(|group| group.orca_id == "p1/g23" && group.children == [tree::Node::Project(0)]));
+    let two = store_of(vec![profile("p1", "Personal", &groups, &[("r1", "/c/deep", Some("g23"))]), profile("p2", "Work", &[], &[("r2", "/c/cli", None)])]);
+    let tree = tree::build(&two, &|_| tree::Usable::Yes);
+    assert_eq!(depths(&tree).into_iter().max(), Some(bridge_protocol::messages::MAX_PROJECT_GROUP_DEPTH), "the profile's group is one more");
+}
+
+#[test]
+fn a_chain_of_groups_nested_the_other_way_round_comes_over_in_one_import() {
+    use super::{layout, tree::Node};
+    use crate::import_worktrees::Opened;
+    let scratch = tempfile::tempdir().unwrap();
+    let core = crate::runtime::BridgeCore::for_tests(scratch.path());
+    let db = core.db.lock().unwrap();
+    db.execute_batch(
+        "INSERT INTO projects(id,name,path,created_at) VALUES('p','deep','/c/deep','t');
+         INSERT INTO workspaces(id,project_id,city,title,path,status,created_at) VALUES('w','p','deep','deep','/c/deep','idle','t');",
+    )
+    .unwrap();
+    // `order` from the top down, the last holding a repository.
+    let import = |order: &[&str]| -> layout::Written {
+        let groups: Vec<(&str, Option<&str>)> = order.iter().enumerate().map(|(at, id)| (*id, at.checked_sub(1).map(|parent| order[parent]))).collect();
+        let tree = tree::build(&store_of(vec![profile("p1", "Personal", &groups, &[("r", "/c/deep", order.last().copied())])]), &|_| tree::Usable::Yes);
+        let opened = HashMap::from([(Node::Project(0), Opened::Existing { workspace: "w".into(), project: Some("p".into()) })]);
+        layout::write(&db, &tree, &layout::deleted(&db, &tree).unwrap(), &opened, "t").unwrap()
+    };
+    let nested = || -> Vec<String> {
+        let mut statement = db
+            .prepare(
+                "WITH RECURSIVE down(id, depth) AS (
+                    SELECT id, 0 FROM project_groups WHERE parent_id IS NULL
+                    UNION ALL SELECT g.id, down.depth + 1 FROM project_groups g JOIN down ON g.parent_id=down.id)
+                 SELECT substr(o.orca_id, 4) FROM down JOIN import_orca_layout o ON o.bridge_id=down.id AND o.kind='group' ORDER BY down.depth",
+            )
+            .unwrap();
+        let ids = statement.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+        ids
+    };
+    let order = ["a", "b", "c", "d", "e", "f", "g"];
+    assert_eq!(import(&order).failed, Vec::<String>::new());
+    assert_eq!(nested(), order);
+    // Everything under the first turned round: each group is asked to take in
+    // the one it was inside.
+    let turned = ["a", "g", "f", "e", "d", "c", "b"];
+    let written = import(&turned);
+    assert_eq!(written.failed, Vec::<String>::new());
+    assert_eq!(nested(), turned);
+    assert!(!import(&turned).changed, "and the next import has nothing to do");
+}
+
+#[test]
+fn a_group_name_is_trimmed_cut_to_bridges_length_and_never_empty() {
+    assert_eq!(tree::group_name("  Work  "), "Work");
+    assert_eq!(tree::group_name("   "), store::UNTITLED_GROUP);
+    let long = "x".repeat(500);
+    assert_eq!(tree::group_name(&long).chars().count(), bridge_protocol::messages::MAX_PROJECT_GROUP_NAME);
+}
+
+#[test]
+fn a_chat_belongs_to_the_deepest_place_and_a_plain_folder_never_holds_a_nested_repository() {
+    let places = tree::Places::new([
+        (PathBuf::from("/c/web-app"), false),
+        (PathBuf::from("/c/web-app/.claude/worktrees/fix"), false),
+        (PathBuf::from("/c"), true),
+        (PathBuf::from("relative"), true),
+    ]);
+    let repos = |folder: &Path| folder == Path::new("/c/tool") || folder == Path::new("/c/web-app");
+    let place = |cwd: &str| places.place_of(Path::new(cwd), &repos).map(Path::to_path_buf);
+    assert_eq!(place("/c/web-app/src"), Some(PathBuf::from("/c/web-app")));
+    assert_eq!(place("/c/web-app/.claude/worktrees/fix/src"), Some(PathBuf::from("/c/web-app/.claude/worktrees/fix")));
+    assert_eq!(place("/c/notes/today"), Some(PathBuf::from("/c")), "a plain folder holds what is inside it");
+    assert_eq!(place("/c"), Some(PathBuf::from("/c")));
+    assert_eq!(place("/c/tool/src"), None, "a repository inside a plain folder is another project");
+    assert_eq!(place("/c/tool"), None);
+    assert_eq!(place("/elsewhere"), None);
+    assert_eq!(place("/c-other/x"), None, "a folder, not a prefix of its name");
+    assert_eq!(places.folders().len(), 3, "a relative folder is never a place");
 }

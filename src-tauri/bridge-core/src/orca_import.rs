@@ -15,7 +15,9 @@
 //! databases are opened, read-only, and only named columns of the allowed
 //! tables and named profile documents; never [`store::DENIED_FILES`].
 
+pub mod layout;
 pub mod store;
+pub mod tree;
 
 #[cfg(test)]
 pub(crate) mod fixture;
@@ -78,6 +80,23 @@ impl Paths {
         [store::CHAT_DB, store::OLD_CHAT_DB, store::PROFILE_INDEX].iter().any(|file| self.base.join(file).is_file())
     }
 
+    /// The name the profile index gives each profile, by id. Only `id` and
+    /// `name` are read.
+    pub fn profile_names(&self) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        let Some(index) = std::fs::read_to_string(self.base.join(store::PROFILE_INDEX)).ok().and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else {
+            return out;
+        };
+        for profile in index.get("profiles").and_then(Value::as_array).into_iter().flatten() {
+            let id = profile.get("id").and_then(Value::as_str).and_then(store::plain_id);
+            let name = profile.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty());
+            if let (Some(id), Some(name)) = (id, name) {
+                out.entry(id).or_insert_with(|| name.chars().take(200).collect());
+            }
+        }
+        out
+    }
+
     /// Every profile: those the index lists and those with a folder.
     pub fn profiles(&self) -> Vec<String> {
         let mut out = BTreeSet::new();
@@ -100,6 +119,28 @@ impl Paths {
         }
         out.into_iter().collect()
     }
+
+    /// Profiles Orca keeps something for that have no database Bridge reads:
+    /// one the index lists with a folder there, or one with only the file
+    /// Orca kept a profile in before. A listed profile with no folder was
+    /// never used, and holds nothing.
+    pub fn unread_profiles(&self) -> Vec<String> {
+        let folder = |id: &str| self.base.join("profiles").join(id);
+        let old = std::fs::read_dir(self.base.join("profiles"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().join(store::OLD_PROFILE_FILE).is_file())
+            .filter_map(|entry| entry.file_name().to_str().and_then(store::plain_id));
+        self.profiles()
+            .into_iter()
+            .filter(|id| folder(id).is_dir())
+            .chain(old)
+            .filter(|id| !folder(id).join(store::PROFILE_DB).is_file())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
 }
 
 /// Read Orca's data, or say why not.
@@ -118,17 +159,24 @@ pub fn read(paths: &Paths) -> Result<(Store, PathBuf), String> {
     };
     let mut notes = Vec::new();
     let mut profiles = Vec::new();
+    let names = paths.profile_names();
     for id in paths.profiles() {
         let folder = paths.base.join("profiles").join(&id);
         let database = folder.join(store::PROFILE_DB);
         if database.is_file() {
             let conn = crate::import_sqlite::open(&database).map_err(|error| format!("Bridge could not open Orca's profile '{id}': {error}"))?;
-            profiles.push(store::read_profile(&conn, &id)?);
+            let mut profile = store::read_profile(&conn, &id)?;
+            profile.name = names.get(&id).cloned();
+            profiles.push(profile);
         }
     }
+    let unread = paths.unread_profiles();
     if profiles.is_empty() && paths.base.join("profiles").is_dir() {
         notes.push("worktrees: open Orca once so it updates its data, then import again".to_owned());
+    } else if !unread.is_empty() {
+        notes.push("worktrees of a profile Orca has not updated yet: open Orca once in that profile, then import again".to_owned());
     }
+    let every_profile_read = !profiles.is_empty() && unread.is_empty();
     let orchestration = paths.base.join(store::ORCHESTRATION_DB);
     let runs = if orchestration.is_file() {
         match crate::import_sqlite::open(&orchestration).map_err(|error| error.to_string()).and_then(|conn| store::read_runs(&conn)) {
@@ -141,7 +189,7 @@ pub fn read(paths: &Paths) -> Result<(Store, PathBuf), String> {
     } else {
         Some(Vec::new())
     };
-    Ok((Store { chat_version, chats, profiles, runs, notes }, chat_path))
+    Ok((Store { chat_version, chats, profiles, runs, notes, every_profile_read }, chat_path))
 }
 
 /// A chat Bridge can bring over: on this Mac, with an agent Bridge runs.
@@ -154,7 +202,7 @@ pub fn chats(store: &Store) -> impl Iterator<Item = &Chat> {
 }
 
 /// Every repository, by id, across profiles.
-fn repos(store: &Store) -> HashMap<&str, &store::Repo> {
+pub(crate) fn repos(store: &Store) -> HashMap<&str, &store::Repo> {
     store.profiles.iter().flat_map(|profile| &profile.repos).map(|repo| (repo.id.as_str(), repo)).collect()
 }
 
@@ -163,63 +211,54 @@ fn repos(store: &Store) -> HashMap<&str, &store::Repo> {
 pub fn folder(store: &Store, chat: &Chat) -> Option<PathBuf> {
     match &chat.place {
         Place::Worktree { path, .. } => Some(path.clone()),
-        Place::Folder(id) => store.profiles.iter().find_map(|profile| profile.folders.get(id).cloned()),
+        Place::Folder(id) => store.profiles.iter().find_map(|profile| profile.folders.get(id)).map(|folder| folder.path.clone()),
         Place::None => None,
     }
     .or_else(|| chat.launch_directory.clone())
     .filter(|path| path.is_absolute())
 }
 
-/// Archived in Orca: the chat's worktree is.
+/// Archived in Orca, or no longer shown there: the chat's worktree is
+/// archived or its repository is in no profile's `repos`, or its folder
+/// workspace is archived or gone. While a profile is unread, one that no
+/// other profile lists may be there, so it is not taken as gone.
 pub fn is_archived(store: &Store, chat: &Chat) -> bool {
-    let Place::Worktree { path, .. } = &chat.place else { return false };
-    store.profiles.iter().flat_map(|profile| &profile.worktrees).any(|worktree| &worktree.path == path && worktree.archived)
+    match &chat.place {
+        Place::Worktree { repo, path } => {
+            (store.every_profile_read && !repos(store).contains_key(repo.as_str()))
+                || store.profiles.iter().flat_map(|profile| &profile.worktrees).any(|worktree| &worktree.path == path && worktree.archived)
+        }
+        Place::Folder(id) => store.profiles.iter().find_map(|profile| profile.folders.get(id)).map_or(store.every_profile_read, |folder| folder.archived),
+        Place::None => false,
+    }
 }
 
 /// Setup and archive scripts from the repository's `orca.yaml`.
-fn scripts_of(repo: Option<&&store::Repo>) -> Option<crate::import_worktrees::Scripts> {
+pub(crate) fn scripts_of(repo: Option<&&store::Repo>) -> Option<crate::import_worktrees::Scripts> {
     let raw = std::fs::read_to_string(repo?.path.join("orca.yaml")).ok()?;
     (raw.len() <= 256 * 1024).then(|| store::yaml_scripts(&raw)).flatten()
 }
 
 /// Every worktree a profile lists or a live chat ran in, once each, named
-/// by Orca's display name. Main checkouts and SSH repositories' worktrees
-/// are left out; a worktree is archived when Orca archived it.
+/// by Orca's display name. Main checkouts, SSH repositories' worktrees and
+/// worktrees of repositories no profile lists are left out; a worktree is
+/// archived when Orca archived it.
 pub fn worktree_candidates(store: &Store) -> Vec<Candidate> {
-    let repos = repos(store);
-    let mut by_path: BTreeMap<PathBuf, (String, Option<String>, bool, String)> = BTreeMap::new();
-    let mut add = |repo: &str, path: &Path, name: Option<String>, archived: bool, source: String| {
-        let repo_entry = repos.get(repo);
-        if repo_entry.is_some_and(|known| known.remote || known.path == path) {
-            return;
+    tree::worktrees(store).0.into_iter().map(|listed| listed.candidate).collect()
+}
+
+/// Orca's tree as this Mac has it: a folder that is gone is left out, and a
+/// temporary folder or one of Bridge's own is never a place.
+pub fn tree_on_disk(store: &Store, rules: &crate::import_placement::Rules) -> tree::Tree {
+    tree::build(store, &|path: &Path| {
+        if rules.temp_dirs.iter().any(|dir| path.starts_with(dir)) || rules.is_bridge_folder(&path.to_string_lossy()) {
+            tree::Usable::Refused
+        } else if path.is_dir() {
+            tree::Usable::Yes
+        } else {
+            tree::Usable::Gone
         }
-        let entry = by_path.entry(path.to_path_buf()).or_insert_with(|| (repo.to_owned(), None, true, source));
-        if entry.1.is_none() {
-            entry.1 = name.filter(|name| !name.trim().is_empty());
-        }
-        entry.2 &= archived;
-    };
-    for worktree in store.profiles.iter().flat_map(|profile| &profile.worktrees) {
-        add(&worktree.repo, &worktree.path, worktree.name.clone(), worktree.archived, format!("orca:{}", worktree.id));
-    }
-    for chat in chats(store) {
-        if let Place::Worktree { repo, path } = &chat.place {
-            let archived = is_archived(store, chat);
-            add(repo, path, None, archived, format!("orca:{repo}::{}", path.to_string_lossy()));
-        }
-    }
-    by_path
-        .into_iter()
-        .map(|(path, (repo, title, archived, source_ref))| Candidate {
-            tool: PROVIDER,
-            name: path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
-            title,
-            archived,
-            source_ref,
-            scripts: scripts_of(repos.get(repo.as_str())),
-            path,
-        })
-        .collect()
+    })
 }
 
 /// What detection shows for Orca.
@@ -230,25 +269,26 @@ pub struct Counts {
     pub workspaces: u64,
 }
 
-pub fn counts(store: &Store) -> Counts {
-    let projects: HashSet<&Path> = store
-        .profiles
-        .iter()
-        .flat_map(|profile| &profile.repos)
-        .filter(|repo| !repo.remote)
-        .map(|repo| repo.path.as_path())
-        .collect();
-    let repos = repos(store);
-    let workspaces = store
-        .profiles
-        .iter()
-        .flat_map(|profile| &profile.worktrees)
-        .filter(|worktree| !worktree.archived)
-        .filter(|worktree| repos.get(worktree.repo.as_str()).is_none_or(|repo| !repo.remote && repo.path != worktree.path))
-        .map(|worktree| worktree.path.as_path())
-        .collect::<HashSet<_>>()
-        .len();
-    Counts { chats: chats(store).count() as u64, projects: projects.len() as u64, workspaces: workspaces as u64 }
+/// Where the tree's chats will go once it is in Bridge: each repository, each
+/// worktree that is there and not archived, and each folder.
+pub(crate) fn places_of(tree: &tree::Tree) -> tree::Places {
+    let projects = tree.projects.iter().map(|project| (&project.path, false));
+    let worktrees = tree.candidates.iter().filter(|candidate| !candidate.archived && candidate.path.is_dir()).map(|candidate| (&candidate.path, false));
+    let folders = tree.folders.iter().map(|folder| (&folder.path, true));
+    tree::Places::new(projects.chain(worktrees).chain(folders).flat_map(|(path, plain)| [(path.clone(), plain), (crate::import_worktrees::real_path(path), plain)]))
+}
+
+/// What the import makes of the tree on disk: every chat it reads
+/// ([`crate::import_job::count_orca_chats`], with each agent's folders from
+/// `agent_roots`), a project per repository, and a workspace per folder and
+/// per worktree whose folder exists and Orca did not archive.
+pub(crate) fn counts(store: &Store, rules: &crate::import_placement::Rules, agent_roots: &dyn Fn(crate::import_job::Source) -> Vec<PathBuf>) -> Counts {
+    let tree = tree_on_disk(store, rules);
+    Counts {
+        chats: crate::import_job::count_orca_chats(store, &tree, rules, agent_roots),
+        projects: tree.projects.len() as u64,
+        workspaces: tree.live_worktrees + tree.folders.len() as u64,
+    }
 }
 
 /// How each live chat comes over.
@@ -638,6 +678,24 @@ pub struct Overlay {
     pub titled: usize,
     pub archived: usize,
     pub linked: usize,
+    /// Chats given the folder they ran in, unknown when they came over.
+    pub located: usize,
+}
+
+/// The Bridge chat Orca's own copy of a chat with no native session became.
+fn copy_for(transaction: &rusqlite::Transaction<'_>, chat: &str) -> Result<Option<String>, BridgeError> {
+    let made: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='imported_record_provenance')", [], |row| row.get(0))?;
+    if !made {
+        return Ok(None);
+    }
+    Ok(transaction
+        .query_row(
+            "SELECT p.bridge_id FROM imported_record_provenance p JOIN sessions s ON s.id=p.bridge_id
+              WHERE p.provider=?1 AND substr(p.canonical_source_ref, -length(?2))=?2 ORDER BY s.rowid LIMIT 1",
+            params![PROVIDER, format!("#{chat}")],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 /// The Bridge chat a native session became, if any import made one.
@@ -654,16 +712,26 @@ fn session_for(transaction: &rusqlite::Transaction<'_>, native_key: &str) -> Res
 }
 
 /// Give chats Orca's title (unless renamed in Bridge since) and archived
-/// state, and put each run's workers under the chat that led it. Never
-/// unarchives, and never moves a chat that already has a parent.
+/// state, the folder they ran in when no import knew it yet, and put each
+/// run's workers under the chat that led it. Never unarchives, and never
+/// moves a chat that already has a parent.
 pub fn overlay(db: &Connection, store: &Store) -> Result<Overlay, BridgeError> {
     let mut out = Overlay::default();
     let links = links(store);
     let transaction = db.unchecked_transaction()?;
     let by_id: HashMap<&str, &Chat> = chats(store).map(|chat| (chat.id.as_str(), chat)).collect();
     for chat in by_id.values() {
-        let Some(native) = &chat.native else { continue };
-        let Some(session) = session_for(&transaction, &native.key())? else { continue };
+        let session = match &chat.native {
+            Some(native) => session_for(&transaction, &native.key())?,
+            None => copy_for(&transaction, &chat.id)?,
+        };
+        let Some(session) = session else { continue };
+        if let Some(folder) = folder(store, chat) {
+            out.located += transaction.execute(
+                "UPDATE sessions SET cwd=?1 WHERE id=?2 AND kind='imported' AND workspace_id IS NULL AND COALESCE(trim(cwd),'')=''",
+                params![folder.to_string_lossy(), session],
+            )?;
+        }
         if let Some(title) = chat.title.as_deref().filter(|title| !title.is_empty()) {
             out.titled += transaction.execute(
                 "UPDATE sessions SET title=?1 WHERE id=?2 AND kind='imported' AND title_source='imported' AND COALESCE(title,'') <> ?1",

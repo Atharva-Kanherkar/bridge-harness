@@ -114,6 +114,28 @@ impl Fixture {
         std::fs::write(self.base.join(super::store::PROFILE_INDEX), index.to_string()).unwrap();
     }
 
+    /// The profile index with a name for each profile: `(id, name)`.
+    pub fn named_profiles(&self, profiles: &[(&str, &str)]) {
+        let profiles: Vec<Value> = profiles
+            .iter()
+            .map(|(id, name)| json!({ "id": id, "name": name, "kind": "cloud-linked", "cloud": { "email": CANARY } }))
+            .collect();
+        let index = json!({ "schemaVersion": 1, "activeProfileId": "local-default", "profiles": profiles });
+        std::fs::write(self.base.join(super::store::PROFILE_INDEX), index.to_string()).unwrap();
+    }
+
+    /// `sidebar.json`'s documents with `{HOME}` made `home`: nested groups,
+    /// repositories with their groups and order, worktrees with theirs, and
+    /// folder workspaces. Returns them, as written.
+    pub fn sidebar(&self, profile: &str, home: &Path) -> Value {
+        let raw = std::fs::read_to_string(fixtures_dir().join("sidebar.json")).unwrap().replace("{HOME}", &home.to_string_lossy());
+        let documents: Value = serde_json::from_str(&raw).unwrap();
+        for domain in ["projectGroups", "repos", "folderWorkspaces", "worktreeMeta"] {
+            self.set_document(profile, domain, &documents[domain], 9);
+        }
+        documents
+    }
+
     pub fn profile_path(&self, profile: &str) -> PathBuf {
         self.base.join("profiles").join(profile).join(super::store::PROFILE_DB)
     }
@@ -335,6 +357,15 @@ impl Fixture {
 }
 
 /// Journal payloads, as Orca writes them.
+/// A Claude Code transcript run in a terminal in `cwd`, as Claude Code
+/// writes it (`terminal-session.jsonl`).
+pub fn terminal_session(session: &str, cwd: &Path) -> String {
+    std::fs::read_to_string(fixtures_dir().join("terminal-session.jsonl"))
+        .unwrap()
+        .replace("{SESSION}", session)
+        .replace("{CWD}", &cwd.to_string_lossy())
+}
+
 pub fn message(id: &str, role: &str, text: &str, at: i64) -> Value {
     json!({ "itemId": id, "revision": 0, "sequence": 1, "observedAt": at, "body": { "kind": "message", "role": role, "blocks": [{ "type": "text", "text": text }] } })
 }

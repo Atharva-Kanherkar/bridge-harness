@@ -842,3 +842,88 @@ fn a_bridge_workspace_the_tool_also_lists_brings_no_scripts() {
 
     assert_eq!((report.already_in_bridge, report.script_candidates), (1, 0));
 }
+
+/// A workspace's row as opening a folder leaves it: title, path, branch,
+/// project name and folder, events.
+fn opened_row(db: &Connection, id: &str) -> (String, Option<String>, Option<String>, Option<(String, String)>, Vec<(String, String, String)>) {
+    let (title, path, branch, project): (String, Option<String>, Option<String>, Option<String>) =
+        db.query_row("SELECT title, path, branch, project_id FROM workspaces WHERE id=?1", [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).unwrap();
+    let project = project.map(|project| db.query_row("SELECT name, path FROM projects WHERE id=?1", [project], |row| Ok((row.get(0)?, row.get(1)?))).unwrap());
+    let mut statement = db.prepare("SELECT source, kind, body FROM events WHERE entity_id=?1 ORDER BY rowid").unwrap();
+    let events = statement.query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().map(Result::unwrap).collect();
+    (title, path, branch, project, events)
+}
+
+#[test]
+fn opening_a_repository_makes_what_opening_its_folder_makes_and_never_an_external_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = repo(dir.path(), "web-app");
+    let notes = dir.path().join("Notes");
+    fs::create_dir_all(&notes).unwrap();
+    // Bridge's own flow, on one Bridge.
+    let ours = tempfile::tempdir().unwrap();
+    let ours = core(ours.path());
+    let made = |title: &str, path: &Path| -> String {
+        let before: HashSet<String> = ours.state_snapshot().unwrap().workspaces.into_iter().map(|workspace| workspace.id).collect();
+        let state = ours.create_workspace(title).unwrap();
+        let id = state.workspaces.into_iter().map(|workspace| workspace.id).find(|id| !before.contains(id)).unwrap();
+        ours.connect_workspace_folder(&id, &path.to_string_lossy()).unwrap();
+        id
+    };
+    let expected_repo = made("web-app", &main);
+    let expected_notes = made("Notes", &notes);
+    // The import's, on another.
+    let scratch = tempfile::tempdir().unwrap();
+    let core = core(scratch.path());
+    let openings = [
+        Opening { path: main.clone(), title: "web-app".into() },
+        Opening { path: notes.clone(), title: "Notes".into() },
+        Opening { path: dir.path().join("gone"), title: "gone".into() },
+    ];
+
+    let first = open_folders(&core.db, &openings).unwrap();
+
+    let [Opened::Made { workspace: repo_ws, project: Some(_) }, Opened::Made { workspace: notes_ws, project: None }, Opened::Missing] = first.as_slice() else {
+        panic!("{first:?}")
+    };
+    {
+        let (theirs, ours_db) = (core.db.lock().unwrap(), ours.db.lock().unwrap());
+        assert_eq!(opened_row(&theirs, repo_ws), opened_row(&ours_db, &expected_repo), "the same row and events as opening the folder");
+        assert_eq!(opened_row(&theirs, notes_ws), opened_row(&ours_db, &expected_notes));
+        assert!(!is_external(&theirs, repo_ws).unwrap() && !is_external(&theirs, notes_ws).unwrap(), "a main checkout or folder is never another tool's worktree");
+        let branch: Option<String> = theirs.query_row("SELECT branch FROM workspaces WHERE id=?1", [repo_ws], |row| row.get(0)).unwrap();
+        assert_eq!(branch.as_deref(), Some("main"));
+    }
+
+    // Again: the same workspaces, nothing new.
+    let second = open_folders(&core.db, &openings).unwrap();
+    assert_eq!(second[0].place().map(|(workspace, _)| workspace.to_owned()), Some(repo_ws.clone()));
+    assert!(matches!(&second[1], Opened::Existing { workspace, project: None } if workspace == notes_ws));
+    // Archived in Bridge: left archived.
+    core.db.lock().unwrap().execute("UPDATE workspaces SET archived_at='2026-01-01' WHERE id=?1", [notes_ws]).unwrap();
+    let third = open_folders(&core.db, &openings).unwrap();
+    assert_eq!(third[1], Opened::Archived { workspace: notes_ws.clone(), project: None });
+    let count: i64 = core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM workspaces", [], |row| row.get(0)).unwrap();
+    assert_eq!(count, 2);
+}
+
+#[test]
+fn worktrees_adopted_after_their_main_checkout_was_opened_join_its_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = repo(dir.path(), "web-app");
+    let login = worktree(&main, &dir.path().join("ws/web-app/login"), "login");
+    let scratch = tempfile::tempdir().unwrap();
+    let core = core(scratch.path());
+
+    let opened = open_folders(&core.db, &[Opening { path: main.clone(), title: "web-app".into() }]).unwrap();
+    let report = adopt(&core.db, vec![candidate(&login), candidate(&main)]).unwrap();
+
+    let Some((main_ws, Some(project))) = opened[0].place() else { panic!("{opened:?}") };
+    assert_eq!(report.adopted.len(), 1);
+    assert_eq!(report.left_out.get(&Reason::MainCheckout), Some(&1), "the main checkout is never adopted");
+    let db = core.db.lock().unwrap();
+    let projects: Vec<Option<String>> = db.prepare("SELECT project_id FROM workspaces ORDER BY created_at").unwrap().query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(projects, vec![Some(project.to_owned()), Some(project.to_owned())], "one project holds both");
+    assert!(!is_external(&db, main_ws).unwrap());
+    assert!(is_external(&db, &report.adopted[0].0).unwrap());
+}
