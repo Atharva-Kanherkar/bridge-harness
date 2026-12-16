@@ -111,7 +111,7 @@ describe("agent telemetry", () => {
     expect(TELEMETRY_LEVELS.map((item) => item.adds)).toEqual([
       "Nothing leaves members' Macs.",
       "Sessions, turns, tokens, cost, models, harness, plan limit readings, active minutes, repository name.",
-      "Tool, MCP server, skill and subagent names with outcome and duration, approvals, linked PRs.",
+      "Tool, MCP server, skill and subagent names with outcome and duration, approvals, linked PRs, why a turn failed.",
       "The text of the person's own prompts, secrets stripped on the Mac.",
       "Agent replies and tool input and output, secrets stripped, size capped.",
     ]);

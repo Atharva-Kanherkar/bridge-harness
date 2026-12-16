@@ -7,6 +7,7 @@ import type { HarnessPressure, PersonFigures, PersonUsage, PlanReading, SessionR
 import type { ScreenProps } from "../Console";
 import { sessionHref } from "../sessions";
 import { levelName } from "../telemetry";
+import { FindingsPanel } from "../FindingsPanel";
 import { CostLedgerCards, OutsideMark } from "../ledgers";
 import { AppLink, Heading, Notice } from "../ui";
 import {
@@ -497,6 +498,7 @@ export function PersonUsageView({
   back,
   nothingYet,
   version = 0,
+  own = false,
   footer,
 }: {
   api: ScreenProps["api"];
@@ -510,6 +512,8 @@ export function PersonUsageView({
   nothingYet: string;
   /** Changed to read the person again, after their data was deleted. */
   version?: number;
+  /** The signed-in person's own page: what needs attention is theirs to fix, not to acknowledge. */
+  own?: boolean;
   /** Below everything, whatever was read. */
   footer?: (usage: PersonUsage | null) => ReactNode;
 }) {
@@ -557,6 +561,7 @@ export function PersonUsageView({
         description={description?.(usage) ?? `Agent work in ${org.name}, the last ${days} days.`}
         action={filters}
       />
+      <FindingsPanel key={version} api={api} org={org} personId={personId} own={own} />
       <Notice error={error} />
       {usage === null ? (
         error ? null : (

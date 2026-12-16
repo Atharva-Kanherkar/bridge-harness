@@ -233,5 +233,8 @@ export function alertMessage(facts: AlertFacts): { subject: string; text: string
   return { subject: `Agent budget: ${facts.target_name} at ${facts.threshold}% for ${month}`, text: lines.join("\n") };
 }
 
+/** Text for Slack, where `<!channel>` or `<url|label>` in a person's or tool's name would ping or link. */
+export const slackText = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
 /** The first day after `day` in the same month, or null on its last day. */
 export const tomorrowInMonth = (day: string): string | null => (daysLeftAfter(day) > 0 ? addDays(day, 1) : null);

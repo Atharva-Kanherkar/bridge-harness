@@ -96,6 +96,7 @@ import {
   seatCostHandler,
 } from "./seats";
 import { archiveBudgetHandler, createBudgetHandler, listBudgetsHandler, myBudgetHandler, updateBudgetHandler } from "./budget-routes";
+import { findingSettingsHandler, listFindingsHandler, updateFindingHandler, updateFindingSettingsHandler } from "./finding-routes";
 import {
   getInsightHandler,
   insightContextHandler,
@@ -705,6 +706,34 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/budgets/:budget_id:archive",
     device: "registered",
     handle: archiveBudgetHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/findings$/,
+    name: "/v1/organizations/:org_id/telemetry/findings",
+    device: "registered",
+    handle: listFindingsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/findings\/settings$/,
+    name: "/v1/organizations/:org_id/telemetry/findings/settings",
+    device: "registered",
+    handle: findingSettingsHandler,
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/findings\/settings$/,
+    name: "/v1/organizations/:org_id/telemetry/findings/settings",
+    device: "registered",
+    handle: updateFindingSettingsHandler,
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/findings\/(fnd_[0-9a-f]{32})$/,
+    name: "/v1/organizations/:org_id/telemetry/findings/:finding_id",
+    device: "registered",
+    handle: updateFindingHandler,
   },
   {
     method: "GET",

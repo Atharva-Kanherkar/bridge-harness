@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 135;
+const LATEST_SCHEMA_VERSION: i64 = 136;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1059,6 +1059,8 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // `chat_layout`.
             134 => crate::chat_layout::install_store(&transaction)?,
             135 => crate::team_telemetry::budget::install(&transaction)?,
+            // The collector also reads `error` entries, for why a turn failed.
+            136 => crate::team_telemetry::outbox::install_failed_turns(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
