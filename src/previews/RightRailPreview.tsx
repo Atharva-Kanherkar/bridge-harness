@@ -12,7 +12,6 @@ import {
   LayoutGrid,
   Mic,
   PanelRight,
-  Pin,
   Plus,
   Search,
   Settings2,
@@ -20,6 +19,7 @@ import {
   Terminal,
   type LucideIcon,
 } from "lucide-react";
+import { Pin } from "../components/pinIcons";
 import { WindowHistoryChevrons } from "../components/WindowNavButtons";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";

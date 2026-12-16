@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Archive, ArrowUpToLine, AtSign, Blocks, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, Pin, PinOff, Search, Settings2, SquarePen, VenetianMask, Workflow as WorkflowIcon, type LucideIcon } from "lucide-react";
+import { Archive, ArrowUpToLine, AtSign, Blocks, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, Search, Settings2, SquarePen, VenetianMask, Workflow as WorkflowIcon, type LucideIcon } from "lucide-react";
+import { Pin, PinOff, Pinned } from "./pinIcons";
 import { WindowNavButtons } from "./WindowNavButtons";
 import { APPS_GLYPH, glyphFor, type AppKey, type BadgeText, type LaunchEntry } from "../apps/registry";
 import { HarnessMark } from "./harnessMarks";
@@ -1609,7 +1610,7 @@ export function BridgeSidebar({
           )}
           {pinnedRows.length > 0 && (
             <section aria-label="Pinned chats" className="mb-2 flex flex-col gap-0.5" data-sidebar-pinned="">
-              <SectionLabel icon={Pin}>Pinned</SectionLabel>
+              <SectionLabel icon={Pinned}>Pinned</SectionLabel>
               {pinnedRows.map((chat, index) => renderChat(chat, PINNED_SECTION, index, pinnedRows.length, false))}
             </section>
           )}
