@@ -126,6 +126,12 @@ notifications![
     // A Structure or Turn into tasks reply so far, while it streams. Transient:
     // the settled job and its stored result are the truth.
     (NotesPassProgress, "notes/pass_progress", Transient),
+    // Who else is editing the open page and where their carets are, and the
+    // page's live lane. Transient: presence is only ever now.
+    (NotesPresenceChanged, "notes/presence_changed", Transient),
+    // Refetch hint: a page's comment threads or agent requests moved. A
+    // client that missed it rereads `notes/list_page_comments`.
+    (NotesCommentsChanged, "notes/comments_changed", Transient),
     // Refetch hint: an artifact was published, shared, unpublished, deleted or
     // taken down, or a version changed. Transient: a client that missed it
     // rereads `artifacts/get_artifact`, whose answer is the truth.

@@ -2081,6 +2081,44 @@ async fn query_database(database_id: String, view_id: Option<String>, filter: Op
     blocking("query database", move || api::query_database(&core, &bridge_protocol::messages::QueryDatabaseParams { database_id, view_id, filter, sorts, group_by, group_limit, query, today, limit, cursor, notes_only: notes_only.unwrap_or(false) })).await
 }
 
+// Live pages and comments (artifacts A7, A8). Each may call Bridge Cloud, so
+// all run off the async runtime.
+#[tauri::command]
+async fn set_active_page(page_id: Option<String>, cursor: Option<bridge_protocol::messages::PageCursor>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ActivePage, BridgeError> {
+    let core = core.inner().clone();
+    blocking("set the active page", move || api::set_active_page(&core, &bridge_protocol::messages::SetActivePageParams { page_id, cursor })).await
+}
+
+#[tauri::command]
+async fn list_page_comments(page_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PageComments, BridgeError> {
+    let core = core.inner().clone();
+    blocking("list page comments", move || api::list_page_comments(&core, &bridge_protocol::messages::ListPageCommentsParams { page_id })).await
+}
+
+#[tauri::command]
+async fn add_page_comment(page_id: String, thread_id: Option<String>, parent_id: Option<String>, anchor: Option<bridge_protocol::messages::CommentAnchor>, body: String, send_to_agent: Option<bool>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PageComments, BridgeError> {
+    let core = core.inner().clone();
+    blocking("add a page comment", move || api::add_page_comment(&core, &bridge_protocol::messages::AddPageCommentParams { page_id, thread_id, parent_id, anchor, body, send_to_agent })).await
+}
+
+#[tauri::command]
+async fn resolve_page_comment(page_id: String, thread_id: String, resolved: bool, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PageComments, BridgeError> {
+    let core = core.inner().clone();
+    blocking("resolve a page comment", move || api::resolve_page_comment(&core, &bridge_protocol::messages::ResolvePageCommentParams { page_id, thread_id, resolved })).await
+}
+
+#[tauri::command]
+async fn dispatch_comment_to_agent(page_id: String, comment_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PageComments, BridgeError> {
+    let core = core.inner().clone();
+    blocking("send a comment to the agent", move || api::dispatch_comment_to_agent(&core, &bridge_protocol::messages::DispatchCommentToAgentParams { page_id, comment_id })).await
+}
+
+#[tauri::command]
+async fn decide_comment_dispatch(page_id: String, dispatch_id: String, decision: bridge_protocol::messages::CommentDispatchDecision, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PageComments, BridgeError> {
+    let core = core.inner().clone();
+    blocking("decide a comment request", move || api::decide_comment_dispatch(&core, &bridge_protocol::messages::DecideCommentDispatchParams { page_id, dispatch_id, decision })).await
+}
+
 // Artifacts: shared pages. Publishing and versions call Bridge Cloud, so
 // they run off the async runtime; the rest answer `artifact_not_available`
 // until their slice of the epic lands.
@@ -5394,6 +5432,12 @@ pub fn run() -> i32 {
             save_view,
             delete_view,
             query_database,
+            set_active_page,
+            list_page_comments,
+            add_page_comment,
+            resolve_page_comment,
+            dispatch_comment_to_agent,
+            decide_comment_dispatch,
             structure_note,
             extract_tasks,
             split_item,

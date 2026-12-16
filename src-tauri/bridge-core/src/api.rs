@@ -12383,6 +12383,39 @@ pub fn query_database(core: &Arc<BridgeCore>, params: &wire::QueryDatabaseParams
     Ok(crate::notes::wire::query_result(result))
 }
 
+// ---- live pages and comments (artifacts A7, A8) ----
+
+/// `notes/set_active_page`: the page on screen and the caret in it. Opens or
+/// keeps the page's live lane when it is a synced page the person edits.
+pub fn set_active_page(core: &Arc<BridgeCore>, params: &wire::SetActivePageParams) -> Result<wire::ActivePage, BridgeError> {
+    crate::notes::realtime::set_active_page(core, params)
+}
+
+/// `notes/list_page_comments`: a synced page's threads, placed in its text now.
+pub fn list_page_comments(core: &Arc<BridgeCore>, params: &wire::ListPageCommentsParams) -> Result<wire::PageComments, BridgeError> {
+    crate::cloud_sync::comments::list(core, &params.page_id)
+}
+
+/// `notes/add_page_comment`: a new thread or a reply, maybe for the agent.
+pub fn add_page_comment(core: &Arc<BridgeCore>, params: &wire::AddPageCommentParams) -> Result<wire::PageComments, BridgeError> {
+    crate::cloud_sync::comments::add(core, params)
+}
+
+/// `notes/resolve_page_comment`: resolve or reopen a thread.
+pub fn resolve_page_comment(core: &Arc<BridgeCore>, params: &wire::ResolvePageCommentParams) -> Result<wire::PageComments, BridgeError> {
+    crate::cloud_sync::comments::resolve(core, &params.page_id, &params.thread_id, params.resolved)
+}
+
+/// `notes/dispatch_comment_to_agent`: ask the page owner's agent to answer.
+pub fn dispatch_comment_to_agent(core: &Arc<BridgeCore>, params: &wire::DispatchCommentToAgentParams) -> Result<wire::PageComments, BridgeError> {
+    crate::cloud_sync::comments::dispatch(core, &params.page_id, &params.comment_id)
+}
+
+/// `notes/decide_comment_dispatch`: the owner runs or dismisses a request.
+pub fn decide_comment_dispatch(core: &Arc<BridgeCore>, params: &wire::DecideCommentDispatchParams) -> Result<wire::PageComments, BridgeError> {
+    crate::cloud_sync::comments::decide(core, &params.page_id, &params.dispatch_id, params.decision)
+}
+
 // ---- artifacts: shared pages (epic #1455) ----
 //
 // Contracted end to end. Publishing and versions are A2's, sharing A3's

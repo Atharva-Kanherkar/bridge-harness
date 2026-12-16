@@ -515,10 +515,20 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.108 lets the person stop a background process**:
 /// `sessions/stop_background_task`. Additive: a 1.107 client still pairs and
 /// never calls it; a 1.107 daemon refuses a 1.108 client.
+/// **1.109 makes synced pages live and commentable** (artifacts A7, A8):
+/// `notes/set_active_page`, `notes/list_page_comments`,
+/// `notes/add_page_comment`, `notes/resolve_page_comment`,
+/// `notes/dispatch_comment_to_agent`, `notes/decide_comment_dispatch`, and the
+/// `notes/presence_changed` and `notes/comments_changed` events. Additive: a
+/// 1.108 client still pairs and never calls them; a 1.108 daemon refuses a
+/// 1.109 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: BACKGROUND_STOP_MINOR,
+    minor: LIVE_PAGES_MINOR,
 };
+
+/// The first minor with live pages and comments.
+pub const LIVE_PAGES_MINOR: u32 = 109;
 
 /// The first minor where the person stops a background process.
 pub const BACKGROUND_STOP_MINOR: u32 = 108;
@@ -1854,9 +1864,29 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: AGENT_SHARING_MINOR };
         let stop = ProtocolVersion { major: 1, minor: BACKGROUND_STOP_MINOR };
         assert_eq!(BACKGROUND_STOP_MINOR, AGENT_SHARING_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, stop);
+        assert!(PROTOCOL_VERSION.accepts(stop));
         assert!(stop.accepts(before), "a 1.107 client never calls sessions/stop_background_task");
         assert!(!before.accepts(stop), "a 1.108 client stops background processes");
         assert!(MethodName::parse("sessions/stop_background_task").is_some());
+    }
+
+    #[test]
+    fn live_pages_are_additive_over_1_108() {
+        let before = ProtocolVersion { major: 1, minor: BACKGROUND_STOP_MINOR };
+        let live = ProtocolVersion { major: 1, minor: LIVE_PAGES_MINOR };
+        assert_eq!(LIVE_PAGES_MINOR, BACKGROUND_STOP_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, live);
+        assert!(live.accepts(before), "a 1.108 client never calls the live page or comment methods");
+        assert!(!before.accepts(live), "a 1.109 client opens live pages and comments");
+        for method in [
+            "notes/set_active_page",
+            "notes/list_page_comments",
+            "notes/add_page_comment",
+            "notes/resolve_page_comment",
+            "notes/dispatch_comment_to_agent",
+            "notes/decide_comment_dispatch",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 }
