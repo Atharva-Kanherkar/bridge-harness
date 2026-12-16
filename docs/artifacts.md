@@ -636,6 +636,54 @@ only from WorkOS answers) and the two indexes the rate limits read.
 | `POST /v1/pages/:page_id/tokens` | `{harness, ttl_seconds?}`: a page token for a cloud sandbox agent, by an editor or owner with a registered device. Answers `201 {token, jti, expires_at}` once |
 | `DELETE /v1/pages/:page_id/tokens/:jti` | Stop a page token now, by its minter or the page's owner |
 
+## Cloud routes added by A7 and A8
+
+| Route | Purpose |
+| --- | --- |
+| `GET /v1/pages/:page_id/ws` | A7 live socket for an `editor` or `owner` with a registered device (WorkOS token; a page token answers `401`). Without `Upgrade: websocket` it answers `426 upgrade_required`; no access is the same `404` as a missing page; 100 open sockets answer `503 room_full`. Binary frames, kinds 1 to 9 (see `testing/feat-artifacts.md`); lost access closes `4403`, at once on a share change and otherwise within the 60 s recheck |
+| `GET`, `POST /v1/pages/:page_id/comments` | A8 threads at the caller's role (`role`, `can_comment`, `can_resolve_any`, `can_send_to_agent`, each thread with its comments, names, labels and latest request), or a new thread, reply, or the agent's reply under a claimed request (`dispatch_id`, `claim_token`) |
+| `PATCH`, `DELETE /v1/pages/:page_id/comments/:id` | Edit or delete one's own comment |
+| `PATCH /v1/pages/:page_id/comments/:id/anchor` | An editor's Bridge gives a quote anchor its Yjs sticky pair |
+| `POST /v1/pages/:page_id/comments/:id/resolve` | `{resolved}`: one's own thread from `commenter`, any thread from `editor` |
+| `POST /v1/pages/:page_id/comments/:id/dispatch` | Ask the page owner's agent to answer; `429 dispatch_rate_limited` past 10 an hour per requester or 60 per page |
+| `GET /v1/pages/:page_id/dispatches`, `POST .../dispatches/:id:claim`, `:heartbeat`, `:finish` | The agent's person lists requests, claims one (120 s lease, three attempts, 24 h life), keeps it alive and finishes it |
+| `bridge-pages`: `/api/a/:id/comments*` | The web viewer's same-origin comment routes for a signed-in reader at the role the ticket gate gives. The agent's fields are refused here, and `/p/` serves no comments |
+
+### Live editing in Bridge (A7)
+
+Opening a synced page an editor may change (their own synced space, or an
+editable shared copy) opens one socket per page through
+`notes/set_active_page`; leaving keeps it 120 s. Typing still saves locally
+first and pushes through the socket, and the HTTP pass remains the fallback.
+Other editors' carets and selections come as `notes/presence_changed` and are
+drawn as decorations; nothing about presence is stored on either side.
+
+### Comments (A8)
+
+Comments live in the page's `PageRoom`, so a page has to be synced to take
+them; Notes shows the rail beside a synced page and nothing on others.
+
+- An anchor is a W3C quote (`exact`, 32 characters of `prefix` and `suffix`,
+  offsets). Bridge adds a Yjs sticky pair when it can. Placing a thread tries
+  the sticky pair while the text under it is still the quote, then the quote
+  with its context nearest where it was, then the quote alone when unique,
+  then the pair while half the passage is left; otherwise it is **Detached**.
+  A quote taken on the web is rendered text, so it is also looked for in the
+  Markdown as it reads (marks, link targets and line markers dropped).
+- The web viewer shows comments on the latest version of a private link only.
+  Selecting text and choosing **Comment** quotes the rendered passage;
+  passages are marked with the CSS Custom Highlight API, so the page's own
+  DOM is never changed.
+- **Send to agent** asks the page owner's agent. Under `page_only`, or when
+  the owner asks, one install claims the request and runs one hidden turn
+  with no tools; the answer is a reply and, optionally, edits to that page
+  only. Under `owner_approve` a teammate's request waits as **Waiting for
+  you** until the owner chooses page only, the page's chat, or dismiss. The
+  page's chat is the newest direct chat that edited the page; it answers with
+  `notes_comment_reply` and keeps its own access.
+- Comment words, names and the page are fenced as untrusted input in every
+  prompt, and comment bodies are shown as text, never as Markdown or HTML.
+
 ## Secrets, bindings and Cloudflare prerequisites
 
 | Resource | Where | Purpose, and behavior when absent |

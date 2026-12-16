@@ -293,7 +293,10 @@ fails when code writes one that is not here):
 Slices A1 (sync), A2 (publish and versions) and A3 (sharing) are live; the
 web viewer is not, so invite and public links resolve only once A4 ships. The
 design, decisions, role matrix and every route are in
-[`docs/artifacts.md`](../docs/artifacts.md#cloud-routes-added-by-a3).
+[`docs/artifacts.md`](../docs/artifacts.md#cloud-routes-added-by-a3). Live
+editing (A7) and comments with agent replies (A8) add `GET /v1/pages/:id/ws`
+and the comment and dispatch routes listed in
+[`docs/artifacts.md`](../docs/artifacts.md#cloud-routes-added-by-a7-and-a8).
 
 Page rooms sync Yjs updates per page and compact into R2 snapshots under
 `pages/<page_id>/`. Images are presigned R2 PUTs checked at `:commit`.
