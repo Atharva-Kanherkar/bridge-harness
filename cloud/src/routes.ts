@@ -84,7 +84,7 @@ import {
 } from "./orgs";
 import type { Env } from "./env";
 import type { ChangeResult, Page } from "./owner-store";
-import { pageChangesHandler, pageStateHandler, pullUpdatesHandler, pushUpdatesHandler } from "./pages";
+import { liveSocketHandler, pageChangesHandler, pageStateHandler, pullUpdatesHandler, pushUpdatesHandler } from "./pages";
 import { policyRefusal } from "./policy";
 import {
   changeSeatHandler,
@@ -984,6 +984,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
     device: "registered",
     pageToken: true,
     handle: pageStateHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/ws$/,
+    name: "/v1/pages/:page_id/ws",
+    device: "registered",
+    handle: liveSocketHandler,
   },
   {
     method: "GET",
