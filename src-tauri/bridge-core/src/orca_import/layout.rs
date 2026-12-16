@@ -55,8 +55,9 @@ fn record(db: &Connection, kind: &str, orca_id: &str, bridge_id: &str) -> Result
 }
 
 /// The tree's groups, projects and folders an earlier import made and the
-/// person has since deleted in Bridge: a group that is gone, a repository or
-/// folder whose workspace is gone or archived.
+/// person has since deleted in Bridge: a group that is gone, a repository
+/// whose project is gone or has no checkout left in use, a folder whose
+/// workspace is gone or archived.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Deleted {
     pub groups: HashSet<usize>,
@@ -68,6 +69,18 @@ impl Deleted {
     pub fn count(&self) -> usize {
         self.groups.len() + self.projects.len() + self.folders.len()
     }
+}
+
+/// Whether the project of main checkout `workspace`, or the one at `path` when
+/// that checkout is gone, still has a checkout in use. Archiving the main
+/// checkout alone puts one row away, not the repository.
+fn project_in_use(db: &Connection, workspace: &str, path: &Path) -> Result<bool, BridgeError> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workspaces WHERE archived_at IS NULL AND project_id IN (
+            SELECT project_id FROM workspaces WHERE id=?1 UNION SELECT id FROM projects WHERE path=?2))",
+        params![workspace, real_path(path).to_string_lossy()],
+        |row| row.get(0),
+    )?)
 }
 
 pub fn deleted(db: &Connection, tree: &Tree) -> Result<Deleted, BridgeError> {
@@ -84,7 +97,7 @@ pub fn deleted(db: &Connection, tree: &Tree) -> Result<Deleted, BridgeError> {
     }
     for (index, project) in tree.projects.iter().enumerate() {
         if let Some(id) = recorded(db, "repo", &project.orca_id)? {
-            if !live_workspace(&id)? {
+            if !live_workspace(&id)? && !project_in_use(db, &id, &project.path)? {
                 out.projects.insert(index);
             }
         }
@@ -146,9 +159,9 @@ pub fn write(db: &Connection, tree: &Tree, deleted: &Deleted, opened: &HashMap<N
             Node::Group(_) => continue,
         };
         match result {
-            Opened::Archived { workspace } => record(&transaction, kind, orca_id, workspace)?,
+            Opened::Archived { workspace, project: None } => record(&transaction, kind, orca_id, workspace)?,
             Opened::Missing => {}
-            Opened::Made { workspace, project } | Opened::Existing { workspace, project } => {
+            Opened::Made { workspace, project } | Opened::Existing { workspace, project } | Opened::Archived { workspace, project } => {
                 record(&transaction, kind, orca_id, workspace)?;
                 let renamed = match (project, kind) {
                     (Some(project), "repo") => {
@@ -209,12 +222,13 @@ pub fn write(db: &Connection, tree: &Tree, deleted: &Deleted, opened: &HashMap<N
     }
     for (index, project) in tree.projects.iter().enumerate() {
         let Some(ProjectItem { kind: ProjectItemKind::Project, id }) = items.get(&Node::Project(index)) else { continue };
-        let Some(main) = opened.get(&Node::Project(index)).and_then(Opened::place).map(|(workspace, _)| workspace.to_owned()) else { continue };
-        let mut checkouts = vec![ProjectItem { kind: ProjectItemKind::Workspace, id: main }];
+        // The main checkout first, unless the person archived it.
+        let main = opened.get(&Node::Project(index)).and_then(Opened::place).map(|(workspace, _)| workspace.to_owned());
+        let mut checkouts: Vec<ProjectItem> = main.map(|id| ProjectItem { kind: ProjectItemKind::Workspace, id }).into_iter().collect();
         for path in &project.worktrees {
             let path = real_path(path).to_string_lossy().into_owned();
             let workspace: Option<String> = transaction
-                .query_row("SELECT id FROM workspaces WHERE project_id=?1 AND path=?2 ORDER BY created_at, id LIMIT 1", params![id, path], |row| row.get(0))
+                .query_row("SELECT id FROM workspaces WHERE project_id=?1 AND path=?2 AND archived_at IS NULL ORDER BY created_at, id LIMIT 1", params![id, path], |row| row.get(0))
                 .optional()?;
             checkouts.extend(workspace.map(|id| ProjectItem { kind: ProjectItemKind::Workspace, id }));
         }

@@ -2111,6 +2111,63 @@ mod orca {
         assert!(texts.contains(&("groups, projects and folders you deleted in Bridge", 2)), "{texts:?}");
     }
 
+    /// A Claude Code session run in a terminal in `folder`.
+    fn terminal_in(home: &SidebarHome, session: &str, folder: &Path) {
+        let project = home.home.join(".claude/projects").join(crate::import_placement::claude_slug(folder));
+        write(&project.join(format!("{session}.jsonl")), &crate::orca_import::fixture::terminal_session(session, folder));
+    }
+
+    /// Orca made one more worktree of `repo` since.
+    fn new_worktree(home: &SidebarHome, repo: (&str, &Path), name: &str) -> PathBuf {
+        let path = worktree(repo.1, &home.home.join("orca/workspaces").join(repo.1.file_name().unwrap()).join(name), name);
+        let fixture = Fixture { base: home.orca.clone(), chats: Connection::open_in_memory().unwrap(), runs: Connection::open_in_memory().unwrap() };
+        let raw: String = fixture
+            .profile("local-default")
+            .query_row("SELECT payload FROM profile_state_documents WHERE domain='worktreeMeta'", [], |row| row.get(0))
+            .unwrap();
+        let mut rows: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        rows[worktree_id(repo.0, &path)] = json!({ "instanceId": "i", "displayName": "", "sortOrder": 500, "lastActivityAt": 1 });
+        fixture.set_document("local-default", "worktreeMeta", &rows, 10);
+        path
+    }
+
+    fn archive_checkout(core: &BridgeCore, path: &Path) {
+        let changed = core.db.lock().unwrap().execute("UPDATE workspaces SET archived_at='2026-12-01T00:00:00Z' WHERE path=?1", [path.to_string_lossy()]).unwrap();
+        assert_eq!(changed, 1, "{path:?}");
+    }
+
+    #[test]
+    fn archiving_only_the_main_checkout_keeps_the_repository_coming_over() {
+        let home = sidebar_home();
+        let scratch = tempfile::tempdir().unwrap();
+        let core = core(scratch.path());
+        run_sidebar(&core, &home);
+        let web = home.home.join("Code/web-app");
+        archive_checkout(&core, &web);
+        let deploy = new_worktree(&home, ("r-web", &web), "deploy");
+        terminal_in(&home, "99999999-9999-4999-8999-999999999999", &deploy);
+
+        let job = run_sidebar(&core, &home);
+
+        assert_eq!((job.status.as_str(), job.workspaces, job.imported, job.failed), ("done", 1, 1, 0), "{job:?}");
+        let tree = layout_tree(&core);
+        let at = tree.iter().position(|line| line == "    project web-app").unwrap();
+        assert_eq!(tree[at + 1..at + 5], ["      deploy", "      search", "      billing", "      Login page"], "the archived checkout stays archived: {tree:?}");
+        assert!(filed(&core).iter().any(|(_, archived, path)| !archived && path.as_deref() == Some(&*deploy.to_string_lossy())), "{:?}", filed(&core));
+        let texts: Vec<&str> = job.not_carried.iter().map(|item| item.text.as_str()).collect();
+        assert!(!texts.iter().any(|text| text.contains("you deleted in Bridge") || text.contains("archived in Bridge")), "{texts:?}");
+
+        // With its last checkout archived the repository is put away.
+        for name in ["deploy", "search", "billing", "login"] {
+            archive_checkout(&core, &home.home.join("orca/workspaces/web-app").join(name));
+        }
+        new_worktree(&home, ("r-web", &web), "late");
+        let last = run_sidebar(&core, &home);
+        assert_eq!((last.status.as_str(), last.workspaces), ("done", 0), "{last:?}");
+        assert!(!layout_tree(&core).iter().any(|line| line.contains("web-app")), "{:?}", layout_tree(&core));
+        assert!(last.not_carried.iter().any(|item| item.text == "groups, projects and folders you deleted in Bridge" && item.count == 1), "{:?}", last.not_carried);
+    }
+
     #[test]
     fn chats_of_a_profile_orca_has_not_updated_come_over_live_and_are_placed_once_it_has() {
         let home = sidebar_home();

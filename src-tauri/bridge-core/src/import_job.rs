@@ -812,12 +812,13 @@ fn place_orca_sidebar(
     let openings = layout::openings(&tree, &deleted);
     let results = crate::import_worktrees::open_folders(&core.db, &openings.iter().map(|(_, opening)| opening.clone()).collect::<Vec<_>>())?;
     let opened: HashMap<Node, Opened> = openings.iter().map(|(node, _)| *node).zip(results).collect();
-    // A project the person deleted or archived in Bridge gets no worktrees back.
+    // A project the person deleted or archived in Bridge gets no worktrees
+    // back. One with only its main checkout archived is still theirs.
     let closed: HashSet<&PathBuf> = tree
         .projects
         .iter()
         .enumerate()
-        .filter(|(index, _)| opened.get(&Node::Project(*index)).is_none_or(|result| matches!(result, Opened::Archived { .. })))
+        .filter(|(index, _)| opened.get(&Node::Project(*index)).is_none_or(Opened::is_closed))
         .flat_map(|(_, project)| &project.worktrees)
         .collect();
     let candidates: Vec<_> = tree.candidates.iter().filter(|candidate| !closed.contains(&candidate.path)).cloned().collect();
@@ -847,7 +848,7 @@ fn place_orca_sidebar(
     not_carried(job, "folders archived in Orca", left.archived_folders);
     not_carried(job, "folders that are gone", left.gone_folders);
     not_carried(job, "groups, projects and folders you deleted in Bridge", deleted.count() as u64);
-    let archived = opened.values().filter(|result| matches!(result, Opened::Archived { .. })).count();
+    let archived = opened.values().filter(|result| result.is_closed()).count();
     not_carried(job, "projects and folders archived in Bridge", archived as u64);
     not_carried(job, "steps of Orca's groups and order Bridge could not take", written.failed.len() as u64);
     // Every place Bridge holds for the tree, and whether it is a plain folder.

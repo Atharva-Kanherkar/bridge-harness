@@ -902,7 +902,7 @@ fn opening_a_repository_makes_what_opening_its_folder_makes_and_never_an_externa
     // Archived in Bridge: left archived.
     core.db.lock().unwrap().execute("UPDATE workspaces SET archived_at='2026-01-01' WHERE id=?1", [notes_ws]).unwrap();
     let third = open_folders(&core.db, &openings).unwrap();
-    assert_eq!(third[1], Opened::Archived { workspace: notes_ws.clone() });
+    assert_eq!(third[1], Opened::Archived { workspace: notes_ws.clone(), project: None });
     let count: i64 = core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM workspaces", [], |row| row.get(0)).unwrap();
     assert_eq!(count, 2);
 }

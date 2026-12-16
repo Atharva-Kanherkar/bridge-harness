@@ -773,8 +773,10 @@ pub enum Opened {
     Made { workspace: String, project: Option<String> },
     /// Bridge already had the folder.
     Existing { workspace: String, project: Option<String> },
-    /// Bridge has the folder in an archived project: left as it is.
-    Archived { workspace: String },
+    /// Bridge has the folder archived: left as it is. With its project when
+    /// that is still in use through another checkout: only this one is put
+    /// away, not the project.
+    Archived { workspace: String, project: Option<String> },
     /// No folder there.
     Missing,
 }
@@ -786,6 +788,19 @@ impl Opened {
             Self::Made { workspace, project } | Self::Existing { workspace, project } => Some((workspace, project.as_deref())),
             Self::Archived { .. } | Self::Missing => None,
         }
+    }
+
+    /// The project the folder is in, while anything of it is in use.
+    pub fn project(&self) -> Option<&str> {
+        match self {
+            Self::Made { project, .. } | Self::Existing { project, .. } | Self::Archived { project, .. } => project.as_deref(),
+            Self::Missing => None,
+        }
+    }
+
+    /// Archived, with nothing of its project still in use.
+    pub fn is_closed(&self) -> bool {
+        matches!(self, Self::Archived { project: None, .. })
     }
 }
 
@@ -808,11 +823,15 @@ pub fn open_folders(db: &crate::runtime::DbLock, folders: &[Opening]) -> Result<
     let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let transaction = db.unchecked_transaction()?;
     let mut held: BTreeMap<PathBuf, (String, Option<String>, bool)> = BTreeMap::new();
+    let mut in_use: BTreeSet<String> = BTreeSet::new();
     {
         let mut statement = transaction.prepare("SELECT id, project_id, path, archived_at IS NOT NULL FROM workspaces WHERE path IS NOT NULL ORDER BY created_at, id")?;
         let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, String>(2)?, row.get::<_, bool>(3)?)))?;
         for row in rows {
             let (id, project, path, archived) = row?;
+            if !archived {
+                in_use.extend(project.clone());
+            }
             held.entry(real_path(Path::new(&path))).or_insert((id, project, archived));
         }
     }
@@ -824,7 +843,7 @@ pub fn open_folders(db: &crate::runtime::DbLock, folders: &[Opening]) -> Result<
         };
         if let Some((workspace, project, archived)) = held.get(&resolved) {
             out.push(if *archived {
-                Opened::Archived { workspace: workspace.clone() }
+                Opened::Archived { workspace: workspace.clone(), project: project.clone().filter(|project| in_use.contains(project)) }
             } else {
                 Opened::Existing { workspace: workspace.clone(), project: project.clone() }
             });
