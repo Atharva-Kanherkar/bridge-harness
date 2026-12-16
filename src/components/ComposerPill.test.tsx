@@ -558,6 +558,21 @@ describe("browser context attachments", () => {
     expect(attach() && sendCluster.contains(attach())).toBe(true);
   });
 
+  // A chat without a model picker shows its harness as a plain label. Letting
+  // that label truncate shrank it to nothing in a crowded row, and letting its
+  // slot shrink drew it under the access control. It keeps its width instead.
+  it("keeps a plain harness label at its own width beside the access control", () => {
+    render({
+      modelControl: <span>Codex</span>,
+      modelControlFixed: true,
+      accessControl: <button type="button">Full access</button>,
+    });
+    const label = [...container.querySelectorAll("span")].find(span => span.textContent === "Codex")!;
+    const slot = label.parentElement!.className.split(/\s+/);
+    expect(slot).toContain("shrink-0");
+    expect(slot).not.toContain("min-w-0");
+  });
+
   it("leaves the inline layout's controls at their own size beside the field", () => {
     render({ layout: "inline", modelControl: <button type="button">Claude · Opus 5.5</button> });
     const model = [...container.querySelectorAll("button")].find(button => button.textContent === "Claude · Opus 5.5")!;

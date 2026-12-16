@@ -51,6 +51,7 @@ type MountOptions = {
   hiddenPanes?: DockPaneDescriptor[];
   onAddPane?: (pane: DockPaneDescriptor["id"]) => void;
   overview?: boolean;
+  overviewCompact?: boolean;
   onHideOverview?: () => void;
   pullRequests?: SessionPullRequest[];
   onOpenPullRequest?: (number: number) => void;
@@ -70,6 +71,7 @@ function mount(options: MountOptions = {}) {
         hiddenPanes={options.hiddenPanes}
         onAddPane={options.onAddPane}
         overview={options.overview}
+        overviewCompact={options.overviewCompact}
         onHideOverview={options.onHideOverview}
         pullRequests={options.pullRequests}
         onOpenPullRequest={options.onOpenPullRequest}
@@ -471,6 +473,32 @@ describe("SessionDock Overview card", () => {
     expect(card()).toBeNull();
     mount({ state: shut(), panes: OVERVIEW_PANES, overview: false });
     expect(card()).toBeNull();
+  });
+
+  // A narrow window folds the card to icons so the chat can stay centred.
+  it("folds to an icon rail that opens, counts, explains and hides the same panes", () => {
+    const onAction = vi.fn();
+    const onHideOverview = vi.fn();
+    mount({ state: shut(), panes: OVERVIEW_PANES, overview: true, overviewCompact: true, pullRequests: [pr(12)], onOpenPullRequest: vi.fn(), onAction, onHideOverview });
+    expect(card()!.className).toContain("w-11");
+    const labels = stops().map(stop => stop.getAttribute("aria-label"));
+    expect(labels.slice(-2)).toEqual(["Work", "Tasks"]);
+    expect([...labels].sort()).toEqual(OVERVIEW_PANES.map(pane => pane.label).sort());
+    // Labels live in tooltips; pull requests stay one click away in Work.
+    expect(card()!.querySelector('section[aria-label="Pull requests"]')).toBeNull();
+    const work = stops().find(stop => stop.getAttribute("aria-label") === "Work")!;
+    expect(work.closest("[data-tip]")?.getAttribute("data-tip") ?? work.dataset.tip).toBe("Work (3)");
+    expect(work.textContent).toBe("3");
+    const github = stops().find(stop => stop.getAttribute("aria-label") === "GitHub")!;
+    expect(github.closest("[data-tip]")?.getAttribute("data-tip") ?? github.dataset.tip).toBe("GitHub — GitHub needs a repository.");
+    click(stops().find(stop => stop.getAttribute("aria-label") === "Terminal")!);
+    expect(onAction).toHaveBeenCalledWith({ type: "open-pane", pane: "terminal" });
+    expect(stops().filter(stop => stop.tabIndex === 0)).toHaveLength(1);
+    act(() => stops()[0].focus());
+    press("End");
+    expect(document.activeElement).toBe(stops()[stops().length - 1]);
+    click(card()!.querySelector('button[aria-label="Hide overview"]')!);
+    expect(onHideOverview).toHaveBeenCalled();
   });
 
   it("keeps the dock's pane container mounted while the card shows", () => {
