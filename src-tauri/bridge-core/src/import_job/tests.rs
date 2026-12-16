@@ -2014,7 +2014,11 @@ mod orca {
         let scratch = tempfile::tempdir().unwrap();
         let core = core(scratch.path());
         let (store, _) = orca_import::read(&orca_import::Paths::at(&home.orca)).unwrap();
-        let detected = orca_import::counts(&store);
+        let claude = home.claude.clone();
+        let detected = orca_import::counts(&store, &crate::import_placement::Rules::for_core(&core), &move |source| match source {
+            Source::Claude => claude.clone(),
+            _ => Vec::new(),
+        });
 
         let job = run_sidebar(&core, &home);
 
@@ -2022,8 +2026,8 @@ mod orca {
         // Three of Orca's copies and the terminal session; not the one run elsewhere.
         assert_eq!((job.total, job.imported, job.failed), (4, 4, 0), "{job:?}");
         let projects: i64 = core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0)).unwrap();
-        assert_eq!(detected, orca_import::Counts { chats: 3, projects: 5, workspaces: 5 });
-        assert_eq!((projects as u64, job.workspaces), (detected.projects, detected.workspaces), "what detection promised");
+        assert_eq!(detected, orca_import::Counts { chats: 4, projects: 5, workspaces: 5 });
+        assert_eq!((job.total, projects as u64, job.workspaces), (detected.chats, detected.projects, detected.workspaces), "what detection promised");
         let expected = vec![
             "Personal",
             "  project blog",

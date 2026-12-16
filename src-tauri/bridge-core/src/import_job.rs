@@ -560,7 +560,7 @@ fn run_t3code(
     for native in store.threads.iter().filter(|thread| t3code_import::is_live(&store, thread)).filter_map(|thread| thread.native.as_ref()) {
         wanted.entry(native.harness).or_default().insert(native.id.as_str());
     }
-    let (found, native_work) = list_native_sessions(job, &wanted, agent_roots, None);
+    let (found, native_work) = list_native_sessions(&mut job.errors, &wanted, agent_roots, None);
     let found: HashSet<t3code_import::store::NativeSession> =
         found.into_iter().map(|(harness, id)| t3code_import::store::NativeSession { harness, id }).collect();
     let plan = t3code_import::plan_chats(&store, &found);
@@ -616,7 +616,7 @@ struct InFolders<'a> {
 }
 
 fn list_native_sessions(
-    job: &mut wire::ImportJob,
+    errors: &mut Vec<String>,
     wanted: &HashMap<&'static str, HashSet<&str>>,
     agent_roots: &dyn Fn(Source) -> Vec<PathBuf>,
     in_folders: Option<&InFolders<'_>>,
@@ -649,7 +649,7 @@ fn list_native_sessions(
                         .filter(|artifact| native_id(source, artifact).is_some_and(|id| wanted.contains(id.as_str()))),
                 ),
                 Err(error) => {
-                    job.errors.push(format!("{}'s chats could not be listed: {error}", source.label()));
+                    errors.push(format!("{}'s chats could not be listed: {error}", source.label()));
                     continue;
                 }
             }
@@ -668,7 +668,7 @@ fn list_native_sessions(
                             .filter(|artifact| artifact.kind == CandidateKind::Conversation && !known.contains(&artifact.canonical_source_ref)),
                     );
                 }
-                Err(error) => job.errors.push(format!("{}'s chats could not be listed: {error}", source.label())),
+                Err(error) => errors.push(format!("{}'s chats could not be listed: {error}", source.label())),
             }
             artifacts.sort_by_cached_key(|artifact| source.key(artifact));
         }
@@ -682,30 +682,32 @@ fn list_native_sessions(
     (found, native_work)
 }
 
-/// Orca's import. Orca's sidebar comes first: each repository opened as a
-/// project, each folder workspace as a folder, the worktrees adopted, and
-/// Orca's groups and order written into the project layout, so the chats
-/// land under them. Each chat is read by its agent's importer when the
-/// session's file is in Bridge's folders for that agent (or the account
-/// folder Orca launched it with), else from Orca's own copy; Claude Code
-/// and Codex sessions run in a terminal in one of those places come too.
-/// Then Orca's titles, archived state and multi-agent links go on the
-/// chats, and each chat is filed under the deepest place it ran in.
-fn run_orca(
-    core: &Arc<BridgeCore>,
-    job: &mut wire::ImportJob,
-    roots: &[PathBuf],
+/// What Orca's import reads: each native session with its agent's reader,
+/// and the chats only Orca's own copy is left of.
+struct OrcaChatWork<'a> {
+    found: HashSet<orca_import::store::NativeSession>,
+    native_work: NativeWork,
+    copies: Vec<&'a orca_import::store::Chat>,
+}
+
+/// List what comes over of Orca's chats, the workers of its runs, and the
+/// Claude Code and Codex sessions run in `places`. The import reads this and
+/// detection counts it, so the two agree.
+fn orca_chat_work<'a>(
+    errors: &mut Vec<String>,
+    store: &'a orca_import::store::Store,
+    places: &orca_import::tree::Places,
+    rules: &crate::import_placement::Rules,
     agent_roots: &dyn Fn(Source) -> Vec<PathBuf>,
-) -> Result<(), BridgeError> {
-    let Some(base) = roots.first() else {
-        return Err(BridgeError::Invalid("Orca was not found on this Mac".into()));
+) -> OrcaChatWork<'a> {
+    let in_a_place = |cwd: &str| -> bool {
+        let cwd = Path::new(cwd.trim());
+        !rules.temp_dirs.iter().any(|dir| cwd.starts_with(dir))
+            && !rules.is_bridge_folder(&cwd.to_string_lossy())
+            && places.place_of(cwd, &|folder: &Path| folder.join(".git").exists()).is_some()
     };
-    let paths = orca_import::Paths::at(base);
-    let (store, chat_path) = orca_import::read(&paths).map_err(BridgeError::Invalid)?;
-    let rules = crate::import_placement::Rules::for_core(core);
-    let sidebar = place_orca_sidebar(core, job, &store, &rules)?;
-    let in_folders = (!sidebar.places.is_empty()).then(|| InFolders { prefixes: sidebar.places.folders(), wanted: &sidebar.wanted });
-    let live: Vec<&orca_import::store::Chat> = orca_import::chats(&store).collect();
+    let in_folders = (!places.is_empty()).then(|| InFolders { prefixes: places.folders(), wanted: &in_a_place });
+    let live: Vec<&orca_import::store::Chat> = orca_import::chats(store).collect();
     let mut wanted: HashMap<&'static str, HashSet<&str>> = HashMap::new();
     // Account folders Orca launched agents with, read like Bridge's own.
     let mut extra: HashMap<&'static str, BTreeSet<PathBuf>> = HashMap::new();
@@ -735,14 +737,62 @@ fn run_orca(
         }
         out
     };
-    let (found, native_work) = list_native_sessions(job, &wanted, &roots_with_accounts, in_folders.as_ref());
+    let (found, native_work) = list_native_sessions(errors, &wanted, &roots_with_accounts, in_folders.as_ref());
     let found: HashSet<orca_import::store::NativeSession> =
         found.into_iter().map(|(harness, id)| orca_import::store::NativeSession { harness, id }).collect();
-    let plan = orca_import::plan_chats(&store, &found);
+    let plan = orca_import::plan_chats(store, &found);
+    let copies = plan.copies.iter().filter_map(|id| live.iter().find(|chat| &chat.id == id).copied()).collect();
+    OrcaChatWork { found, native_work, copies }
+}
+
+/// How many chats Orca's import brings over with `tree`'s places in Bridge.
+/// A Codex subagent's thread comes over under its parent and is not counted
+/// on its own, as in Codex's own count. Opens no more of a transcript than
+/// the first lines that name its folder.
+pub(crate) fn count_orca_chats(
+    store: &orca_import::store::Store,
+    tree: &orca_import::tree::Tree,
+    rules: &crate::import_placement::Rules,
+    agent_roots: &dyn Fn(Source) -> Vec<PathBuf>,
+) -> u64 {
+    let work = orca_chat_work(&mut Vec::new(), store, &orca_import::places_of(tree), rules, agent_roots);
+    let subagents: HashSet<String> = work
+        .native_work
+        .iter()
+        .filter(|(source, ..)| *source == Source::Codex)
+        .flat_map(|(_, _, artifacts)| artifacts)
+        .filter(|artifact| codex_import::rollout::read_meta(Path::new(&artifact.canonical_source_ref)).is_some_and(|meta| meta.parent_thread_id.is_some()))
+        .filter_map(|artifact| native_id(Source::Codex, artifact))
+        .collect();
+    let native = work.found.iter().filter(|session| session.harness != "codex" || !subagents.contains(&session.id)).count();
+    (native + work.copies.len()) as u64
+}
+
+/// Orca's import. Orca's sidebar comes first: each repository opened as a
+/// project, each folder workspace as a folder, the worktrees adopted, and
+/// Orca's groups and order written into the project layout, so the chats
+/// land under them. Each chat is read by its agent's importer when the
+/// session's file is in Bridge's folders for that agent (or the account
+/// folder Orca launched it with), else from Orca's own copy; Claude Code
+/// and Codex sessions run in a terminal in one of those places come too.
+/// Then Orca's titles, archived state and multi-agent links go on the
+/// chats, and each chat is filed under the deepest place it ran in.
+fn run_orca(
+    core: &Arc<BridgeCore>,
+    job: &mut wire::ImportJob,
+    roots: &[PathBuf],
+    agent_roots: &dyn Fn(Source) -> Vec<PathBuf>,
+) -> Result<(), BridgeError> {
+    let Some(base) = roots.first() else {
+        return Err(BridgeError::Invalid("Orca was not found on this Mac".into()));
+    };
+    let paths = orca_import::Paths::at(base);
+    let (store, chat_path) = orca_import::read(&paths).map_err(BridgeError::Invalid)?;
+    let rules = crate::import_placement::Rules::for_core(core);
+    let sidebar = place_orca_sidebar(core, job, &store, &rules)?;
+    let OrcaChatWork { native_work, mut copies, .. } = orca_chat_work(&mut job.errors, &store, &sidebar.places, &rules, agent_roots);
     // Coordinators before their workers, so a batch holds both when it can.
     let links = orca_import::links(&store);
-    let mut copies: Vec<&orca_import::store::Chat> =
-        plan.copies.iter().filter_map(|id| live.iter().find(|chat| &chat.id == id).copied()).collect();
     copies.sort_by_key(|chat| (links.chats.contains_key(&chat.id), chat.created_at.clone(), chat.id.clone()));
     let copies: Vec<DiscoveredArtifact> = copies.into_iter().map(|chat| orca_import::copy_artifact(&chat_path, &store, chat)).collect();
     job.total = native_work.iter().map(|(_, _, artifacts)| artifacts.len() as u64).sum::<u64>() + copies.len() as u64;
@@ -788,8 +838,6 @@ fn run_orca(
 struct OrcaSidebar {
     /// Where the chats go: every place Bridge holds for Orca's tree.
     places: orca_import::tree::Places,
-    /// Whether a folder is one whose sessions come over.
-    wanted: Box<dyn Fn(&str) -> bool>,
     state_changed: bool,
     layout_changed: bool,
 }
@@ -877,17 +925,8 @@ fn place_orca_sidebar(
         }
     }
     let places = orca_import::tree::Places::new(places);
-    let matcher = places.clone();
-    let rules = rules.clone();
-    let wanted = Box::new(move |cwd: &str| -> bool {
-        let cwd = Path::new(cwd.trim());
-        !rules.temp_dirs.iter().any(|dir| cwd.starts_with(dir))
-            && !rules.is_bridge_folder(&cwd.to_string_lossy())
-            && matcher.place_of(cwd, &|folder: &Path| folder.join(".git").exists()).is_some()
-    });
     Ok(OrcaSidebar {
         places,
-        wanted,
         state_changed: report.imported_any() || folders_made > 0 || made(Node::Project, tree.projects.len()) > 0 || written.changed,
         layout_changed: written.changed,
     })
@@ -981,7 +1020,7 @@ fn run_superset(
         }
         out
     };
-    let (found, native_work) = list_native_sessions(job, &wanted, &roots_with_extra, None);
+    let (found, native_work) = list_native_sessions(&mut job.errors, &wanted, &roots_with_extra, None);
     let found: HashSet<superset_import::store::NativeSession> =
         found.into_iter().map(|(harness, id)| superset_import::store::NativeSession { harness, id }).collect();
     let plan = superset_import::plan_chats(&store, &found);

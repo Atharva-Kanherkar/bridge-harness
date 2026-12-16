@@ -1,9 +1,10 @@
 //! Which tools on this machine Bridge can import from, and how much each holds.
 //!
 //! Read-only and cheap: it lists folders and counts files, and reads only
-//! OpenCode's session table (opened read-only). It never reads a transcript
-//! or a message, and never reads a credential file or table, so it is safe to
-//! run on every visit to the import screen.
+//! session tables (opened read-only) and, where a chat's folder decides
+//! whether it counts, the first lines of its transcript. It keeps no message,
+//! and never reads a credential file or table, so it is safe to run on every
+//! visit to the import screen.
 
 use bridge_protocol::messages as wire;
 use std::fs;
@@ -195,7 +196,9 @@ pub fn detect_with(
         opencode(home, xdg_data_home, &accounts.opencode),
         conductor(home),
         t3code(&crate::t3code_import::Paths::from_env(home)),
-        orca(&crate::orca_import::Paths::from_env(home)),
+        orca(&crate::orca_import::Paths::from_env(home), home, &accounts.bridge_data, &|source| {
+            agent_roots(source, home, claude_config_dir, accounts, codex_home, xdg_data_home)
+        }),
         superset(&crate::superset_import::Paths::from_env(home)),
     ]
     .into_iter()
@@ -334,18 +337,57 @@ fn t3code(paths: &crate::t3code_import::Paths) -> wire::DetectedImportSource {
     }
 }
 
+/// The folders the import reads an agent's chats from, found from the same
+/// places the sources above are.
+fn agent_roots(
+    source: crate::import_job::Source,
+    home: &Path,
+    claude_config_dir: Option<&Path>,
+    accounts: &AccountFolders,
+    codex_home: Option<&Path>,
+    xdg_data_home: Option<&Path>,
+) -> Vec<PathBuf> {
+    use crate::import_job::Source;
+    match source {
+        Source::Claude => crate::claude_import::config_roots(home, claude_config_dir, &accounts.claude),
+        Source::Codex => {
+            let own = codex_home.map_or_else(|| home.join(".codex"), Path::to_path_buf);
+            crate::codex_import::existing_folders(std::iter::once(own).chain(accounts.codex.iter().cloned()), Path::is_dir)
+        }
+        Source::OpenCode => {
+            let data_home = xdg_data_home.map_or_else(|| home.join(".local/share"), Path::to_path_buf);
+            let own = crate::opencode_import::data_folder(&data_home);
+            crate::codex_import::existing_folders(std::iter::once(own).chain(accounts.opencode.iter().cloned()), |folder| {
+                folder.join(crate::opencode_import::STORE_FILE).is_file()
+            })
+        }
+        Source::Conductor | Source::T3Code | Source::Orca | Source::Superset => Vec::new(),
+    }
+}
+
 /// Orca: its chats, repositories and worktrees, from its databases (opened
 /// read-only; records and named profile documents only, never a message or
-/// a secret). Chats on another machine or with an agent Bridge does not run
-/// are not counted, nor archived worktrees or main checkouts.
-fn orca(paths: &crate::orca_import::Paths) -> wire::DetectedImportSource {
+/// a secret), and the Claude Code and Codex sessions run in a terminal in
+/// those places. Chats on another machine or with an agent Bridge does not
+/// run are not counted, nor archived worktrees or main checkouts.
+fn orca(
+    paths: &crate::orca_import::Paths,
+    home: &Path,
+    bridge_data: &[PathBuf],
+    agent_roots: &dyn Fn(crate::import_job::Source) -> Vec<PathBuf>,
+) -> wire::DetectedImportSource {
     let installed = paths.installed();
     let mut counts = wire::ImportSourceCounts::default();
     let mut note = "Chats come over with their full Claude Code, Codex or OpenCode history, or Orca's own copy when that is gone. Multi-agent runs keep their workers under the chat that led them. Orca's groups, repositories, folders and worktrees come over in Orca's order as Bridge projects and workspaces, left where they are, so Orca keeps working with them. Claude Code and Codex sessions run in a terminal there come too.".to_owned();
     if installed {
         match crate::orca_import::read(paths) {
             Ok((store, _)) => {
-                let found = crate::orca_import::counts(&store);
+                let rules = crate::import_placement::Rules {
+                    bridge_dirs: bridge_data.to_vec(),
+                    home: home.to_path_buf(),
+                    temp_dirs: crate::import_placement::default_temp_dirs(),
+                };
+                let found = crate::orca_import::counts(&store, &rules, agent_roots);
                 counts.chats = found.chats;
                 counts.projects = found.projects;
                 counts.workspaces = found.workspaces;

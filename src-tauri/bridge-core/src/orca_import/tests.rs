@@ -14,6 +14,15 @@ fn read_base(base: &Path) -> Store {
     read(&Paths::at(base)).unwrap().0
 }
 
+fn rules() -> crate::import_placement::Rules {
+    crate::import_placement::Rules { bridge_dirs: Vec::new(), home: PathBuf::from("/Users/me"), temp_dirs: Vec::new() }
+}
+
+/// What detection shows with no agent's own folders on this Mac.
+fn own_counts(store: &Store) -> Counts {
+    counts(store, &rules(), &|_| Vec::new())
+}
+
 /// A data folder like the sandbox's: a repository with two worktrees, an
 /// OpenCode chat in one renamed in Orca, a coordinator chat in the main
 /// checkout, and a Claude Code chat that never started.
@@ -84,7 +93,7 @@ fn the_real_schema_reads_repositories_worktrees_and_chats() {
     assert_eq!(never_started.native, None);
     assert!(!never_started.renamed);
     assert_eq!(chats(&store).count(), 3);
-    assert_eq!(counts(&store), Counts { chats: 3, projects: 1, workspaces: 2 });
+    assert_eq!(own_counts(&store), Counts { chats: 3, projects: 1, workspaces: 2 });
     assert!(store.notes.is_empty(), "every profile was read: {:?}", store.notes);
 }
 
@@ -543,7 +552,7 @@ fn only_allowed_tables_and_documents_are_queried_and_no_secret_reaches_the_outpu
         "{store:?}{:?}{:?}{:?}",
         worktree_candidates(&store),
         chats(&store).map(|chat| copy_chat(&store, chat, &items, &source_ref(&path, &chat.id), &links)).collect::<Vec<_>>(),
-        counts(&store),
+        own_counts(&store),
     );
     assert!(!output.contains(CANARY), "a secret reached the output");
     // The planted secret files are still unreadable: nothing needed them.
@@ -896,9 +905,30 @@ fn counts_are_what_the_tree_makes() {
     for path in ["Notes", ".orca/bots/helper", "orca/workspaces/web-app/login", "orca/workspaces/web-app/search", "orca/workspaces/web-app/billing"] {
         std::fs::create_dir_all(sidebar.home.join(path)).unwrap();
     }
-    assert_eq!(counts(store), Counts { chats: 3, projects: 5, workspaces: 5 }, "three worktrees and two folders");
-    let tree = tree::build(store, &on_disk);
-    assert_eq!(counts_of(store, &tree), counts(store));
+    // Claude Code in a terminal: in a repository, in a worktree, and where
+    // Orca never was. Codex: a thread in a folder, with a subagent's thread
+    // that comes over under it.
+    let claude = sidebar.home.join(".claude");
+    for (session, folder) in [("s1", "Code/api"), ("s2", "orca/workspaces/web-app/login"), ("s3", "Elsewhere")] {
+        let folder = sidebar.home.join(folder);
+        let project = claude.join("projects").join(crate::import_placement::claude_slug(&folder));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join(format!("{session}.jsonl")), super::fixture::terminal_session(session, &folder)).unwrap();
+    }
+    let codex = sidebar.home.join(".codex");
+    let day = codex.join("sessions/2026/11/20");
+    std::fs::create_dir_all(&day).unwrap();
+    for (id, parent) in [("01a1f9f8-cbdc-7a20-a62a-3e214132a141", None), ("01a1f9f8-cbdc-7a20-a62a-3e214132a142", Some("01a1f9f8-cbdc-7a20-a62a-3e214132a141"))] {
+        let meta = json!({ "type": "session_meta", "payload": { "id": id, "cwd": sidebar.home.join("Notes"), "parent_thread_id": parent } });
+        std::fs::write(day.join(format!("rollout-2026-11-20T17-19-50-{id}.jsonl")), format!("{meta}\n")).unwrap();
+    }
+    assert_eq!(own_counts(store), Counts { chats: 3, projects: 5, workspaces: 5 }, "Orca's own chats; three worktrees and two folders");
+    let agents = |source| match source {
+        crate::import_job::Source::Claude => vec![claude.clone()],
+        crate::import_job::Source::Codex => vec![codex.clone()],
+        _ => Vec::new(),
+    };
+    assert_eq!(counts(store, &rules(), &agents).chats, 6, "and two Claude Code sessions and one Codex thread run in its places");
 }
 
 #[test]

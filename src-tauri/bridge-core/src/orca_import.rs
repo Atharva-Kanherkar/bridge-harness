@@ -269,18 +269,26 @@ pub struct Counts {
     pub workspaces: u64,
 }
 
-/// What the import makes: a project per repository in the tree, and a
-/// workspace per worktree there whose folder exists and Orca did not
-/// archive, and per folder.
-pub fn counts_of(store: &Store, tree: &tree::Tree) -> Counts {
-    Counts { chats: chats(store).count() as u64, projects: tree.projects.len() as u64, workspaces: tree.live_worktrees + tree.folders.len() as u64 }
+/// Where the tree's chats will go once it is in Bridge: each repository, each
+/// worktree that is there and not archived, and each folder.
+pub(crate) fn places_of(tree: &tree::Tree) -> tree::Places {
+    let projects = tree.projects.iter().map(|project| (&project.path, false));
+    let worktrees = tree.candidates.iter().filter(|candidate| !candidate.archived && candidate.path.is_dir()).map(|candidate| (&candidate.path, false));
+    let folders = tree.folders.iter().map(|folder| (&folder.path, true));
+    tree::Places::new(projects.chain(worktrees).chain(folders).flat_map(|(path, plain)| [(path.clone(), plain), (crate::import_worktrees::real_path(path), plain)]))
 }
 
-/// [`counts_of`] the tree on disk, without a Bridge to name its own folders.
-pub fn counts(store: &Store) -> Counts {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let rules = crate::import_placement::Rules { bridge_dirs: Vec::new(), home, temp_dirs: crate::import_placement::default_temp_dirs() };
-    counts_of(store, &tree_on_disk(store, &rules))
+/// What the import makes of the tree on disk: every chat it reads
+/// ([`crate::import_job::count_orca_chats`], with each agent's folders from
+/// `agent_roots`), a project per repository, and a workspace per folder and
+/// per worktree whose folder exists and Orca did not archive.
+pub(crate) fn counts(store: &Store, rules: &crate::import_placement::Rules, agent_roots: &dyn Fn(crate::import_job::Source) -> Vec<PathBuf>) -> Counts {
+    let tree = tree_on_disk(store, rules);
+    Counts {
+        chats: crate::import_job::count_orca_chats(store, &tree, rules, agent_roots),
+        projects: tree.projects.len() as u64,
+        workspaces: tree.live_worktrees + tree.folders.len() as u64,
+    }
 }
 
 /// How each live chat comes over.
