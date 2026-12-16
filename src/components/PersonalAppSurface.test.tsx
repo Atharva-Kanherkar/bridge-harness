@@ -94,7 +94,9 @@ it("never lets an abandoned open replace a newer pane's open", async () => {
     return { openId: `open-${n}`, appId: "slack-dm", version: 1, contentHash: MOCK_APP_HASH };
   });
   const closed = vi.spyOn(bridgeApi, "closePersonalAppSurface").mockImplementation(async openId => { order.push(`close ${openId}`); return { closed: true }; });
-  vi.spyOn(bridgeApi, "getPersonalAppOpen").mockRejectedValue(new Error("not needed"));
+  // Never answers: a card that fails to read its open asks for a fresh one,
+  // which is its own test below.
+  vi.spyOn(bridgeApi, "getPersonalAppOpen").mockReturnValue(new Promise(() => undefined));
   act(() => root.render(<PersonalAppSurface key="a" appId={MOCK_PERSONAL_APP.id} />));
   await settle();
   act(() => root.render(<div />));
@@ -189,4 +191,114 @@ it("an app core could not read says so instead of claiming it was deleted", asyn
   await settle();
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("Bridge can't read this app's stored version");
   expect(container.textContent).not.toContain("deleted");
+});
+
+it("an app deleted and made again under the same id and version reopens once, clearing the old approval", async () => {
+  const opened = vi.spyOn(bridgeApi, "openPersonalAppSurface");
+  const closed = vi.spyOn(bridgeApi, "closePersonalAppSurface");
+  vi.spyOn(bridgeApi, "callPersonalAppTool").mockResolvedValue({ kind: "approvalRequired", token: "t1", harness: "claude", server: "claude.ai Slack", tool: "slack_send_message", argumentsJson: "{}" });
+  act(() => root.render(<PersonalAppSurface appId={MOCK_PERSONAL_APP.id} />));
+  await settle(); await settle();
+  expect(opened).toHaveBeenCalledTimes(1);
+  const waiting = callView("slack_send_message", {});
+  waiting.catch(() => undefined);
+  await settle();
+  expect(document.body.querySelector('[role="dialog"]'), "the old app's write waits for approval").not.toBeNull();
+
+  // One coalesced refresh: same id, version 1 again, the same content even,
+  // a new name and no writes. Only the lock time says it is another app.
+  const list = await bridgeApi.listApps();
+  const recreated = { ...MOCK_PERSONAL_APP, name: "Slack lookup", writes: [], lockedAt: "2026-12-16T09:00:00Z" };
+  vi.spyOn(bridgeApi, "listApps").mockResolvedValue({ ...list, personal: [{ app: recreated, enabled: true, pinned: null }] });
+  await settle(); await settle();
+  expect(container.querySelector("h1, [data-app-toolbar-name]")?.textContent ?? container.textContent).toContain("Slack lookup");
+  expect(opened, "reopened exactly once").toHaveBeenCalledTimes(2);
+  expect(closed).toHaveBeenCalledWith(MOCK_APP_SURFACE_ID);
+  expect(document.body.querySelector('[role="dialog"]'), "the old approval went with the old surface").toBeNull();
+  await expect(waiting).rejects.toThrow("closed before");
+  expect(container.textContent).toContain("Access · 1 read, 0 writes");
+});
+
+it("a new content hash under the same version also reopens", async () => {
+  const opened = vi.spyOn(bridgeApi, "openPersonalAppSurface");
+  act(() => root.render(<PersonalAppSurface appId={MOCK_PERSONAL_APP.id} />));
+  await settle(); await settle();
+  const list = await bridgeApi.listApps();
+  vi.spyOn(bridgeApi, "listApps").mockResolvedValue({ ...list, personal: [{ app: { ...MOCK_PERSONAL_APP, contentHash: `sha256:${"b".repeat(64)}` }, enabled: true, pinned: null }] });
+  await settle(); await settle();
+  expect(opened).toHaveBeenCalledTimes(2);
+});
+
+it("Turn on that fails says so beside the button and stays on the off screen", async () => {
+  mockSetAppEnabled(MOCK_PERSONAL_APP.id, false);
+  const enable = vi.spyOn(bridgeApi, "setAppEnabled").mockRejectedValueOnce(new Error("The daemon is not running"));
+  const opened = vi.spyOn(bridgeApi, "openPersonalAppSurface");
+  act(() => root.render(<PersonalAppSurface appId={MOCK_PERSONAL_APP.id} />));
+  await settle();
+  const turnOn = () => [...container.querySelectorAll("button")].find(node => node.textContent?.includes("Turn on"))!;
+  await act(async () => { turnOn().click(); });
+  await settle();
+  expect(container.textContent).toContain("Slack DM is turned off.");
+  expect(container.querySelector('[role="alert"]'), "the failure is on screen").not.toBeNull();
+  expect(opened).not.toHaveBeenCalled();
+  // The same button works once the daemon answers.
+  await act(async () => { turnOn().click(); });
+  await settle(); await settle();
+  expect(enable).toHaveBeenCalledTimes(2);
+  expect(opened).toHaveBeenCalledWith("slack-dm");
+});
+
+it("an open that cannot be read is opened again once, then offers Try again", async () => {
+  const opened = vi.spyOn(bridgeApi, "openPersonalAppSurface");
+  const read = vi.spyOn(bridgeApi, "getPersonalAppOpen").mockRejectedValue(new Error("This app is unavailable here"));
+  act(() => root.render(<PersonalAppSurface appId={MOCK_PERSONAL_APP.id} />));
+  await settle(); await settle(); await settle();
+  expect(opened, "one reopen without asking").toHaveBeenCalledTimes(2);
+  expect(container.textContent).toContain("This app couldn't open");
+  read.mockRestore();
+  await act(async () => { [...container.querySelectorAll("button")].find(node => node.textContent?.includes("Try again"))!.click(); });
+  await settle(); await settle();
+  expect(opened).toHaveBeenCalledTimes(3);
+  expect(container.querySelector("[data-testid=view]")).not.toBeNull();
+});
+
+const V2_HASH = `sha256:${"c".repeat(64)}`;
+const viewShown = () => container.querySelector("[data-testid=view]") !== null;
+
+const tick = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+
+it("a newer version than the list shows stays unmounted until the list names it", async () => {
+  await act(async () => { await loadApps(); });
+  const list = await bridgeApi.listApps();
+  let answer!: (value: typeof list) => void;
+  vi.spyOn(bridgeApi, "listApps").mockReturnValue(new Promise(resolve => { answer = resolve; }));
+  const opened = vi.spyOn(bridgeApi, "openPersonalAppSurface").mockResolvedValue({ openId: "open-v2", contentHash: V2_HASH } as never);
+  const read = vi.spyOn(bridgeApi, "getPersonalAppOpen").mockReturnValue(new Promise(() => undefined));
+  act(() => root.render(<PersonalAppSurface appId={MOCK_PERSONAL_APP.id} />));
+  await tick(); await tick();
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(read, "v2 is not read or shown under v1's access").not.toHaveBeenCalled();
+  expect(container.textContent).toContain("Access · 1 read, 1 write");
+  expect(container.textContent).toContain("Opening Slack DM");
+  // The slow list answers with v2: the pane reopens and both agree.
+  const v2 = { ...MOCK_PERSONAL_APP, version: 2, contentHash: V2_HASH, writes: [] };
+  await act(async () => { answer({ ...list, personal: [{ app: v2, enabled: true, pinned: null }] }); });
+  await tick(); await tick();
+  expect(opened).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenCalledWith({ sessionId: undefined, openId: "open-v2", contentHash: V2_HASH });
+  expect(container.textContent).toContain("Access · 1 read, 0 writes");
+});
+
+it("a rejected list read keeps the mismatched version closed and offers Try again", async () => {
+  await act(async () => { await loadApps(); });
+  vi.spyOn(bridgeApi, "listApps").mockRejectedValue(new Error("The daemon is not running"));
+  const opened = vi.spyOn(bridgeApi, "openPersonalAppSurface").mockResolvedValue({ openId: "open-v2", contentHash: V2_HASH } as never);
+  act(() => root.render(<PersonalAppSurface appId={MOCK_PERSONAL_APP.id} />));
+  await tick(); await tick();
+  expect(viewShown()).toBe(false);
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("couldn't read its new version's access");
+  await act(async () => { [...container.querySelectorAll("button")].find(node => node.textContent?.includes("Try again"))!.click(); });
+  await tick(); await tick();
+  expect(opened).toHaveBeenCalledTimes(2);
+  expect(viewShown()).toBe(false);
 });

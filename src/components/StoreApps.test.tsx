@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MarketplaceScreen } from "./MarketplaceScreen";
+import { AppNavigationContext } from "../apps/navigation";
 import { PIN_LIMIT_MESSAGE } from "../apps/pins";
 import { enabledApps, loadApps, pinsOf, resetAppsStore, useApps } from "../apps/store";
 import { resetMockApps } from "../appsMock";
@@ -116,6 +117,7 @@ describe("My apps", () => {
   const mine = () => [...host.querySelectorAll('[aria-label="My apps"] [data-slot="list-row-title"]')].map(node => node.textContent);
   const alert = () => host.querySelector('[role="alert"]');
   const text = (label: string) => [...host.querySelectorAll("button")].find(node => node.textContent === label) as HTMLButtonElement | undefined;
+  const confirmButton = (app: string, label: string) => [...document.body.querySelectorAll(`[role="dialog"][aria-label="Delete ${app}?"] button`)].find(node => node.textContent === label) as HTMLButtonElement;
 
   it("shows a skeleton while loading, never \"No apps yet\"", async () => {
     vi.spyOn(bridgeApi, "listApps").mockReturnValue(new Promise(() => undefined));
@@ -159,8 +161,7 @@ describe("My apps", () => {
     expect(row.textContent).toContain("stored version 3");
     await click(button("Delete qa-broken"));
     expect(remove).not.toHaveBeenCalled();
-    const confirm = [...host.querySelectorAll('[aria-label="Delete qa-broken?"] button')].find(node => node.textContent === "Delete") as HTMLButtonElement;
-    await click(confirm);
+    await click(confirmButton("qa-broken", "Delete"));
     expect(remove).toHaveBeenCalledWith("qa-broken");
   });
 
@@ -194,11 +195,101 @@ describe("My apps", () => {
     const remove = vi.spyOn(bridgeApi, "deletePersonalApp");
     await manage("Slack DM", "Delete Slack DM");
     expect(remove).not.toHaveBeenCalled();
-    expect(host.querySelector('[aria-label="Delete Slack DM?"]')?.textContent).toContain("Delete every version of Slack DM?");
-    const confirm = [...host.querySelectorAll('[aria-label="Delete Slack DM?"] button')].find(node => node.textContent === "Delete") as HTMLButtonElement;
-    await click(confirm);
+    const dialog = document.body.querySelector('[role="dialog"][aria-label="Delete Slack DM?"]')!;
+    expect(host.contains(dialog), "a modal over the window, wherever the row is scrolled").toBe(false);
+    expect(dialog.textContent).toContain("Every version of Slack DM is deleted");
+    // Cancel closes it and deletes nothing.
+    await click(confirmButton("Slack DM", "Cancel"));
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(remove).not.toHaveBeenCalled();
+    await manage("Slack DM", "Delete Slack DM");
+    await click(confirmButton("Slack DM", "Delete"));
     expect(remove).toHaveBeenCalledWith("slack-dm");
+    expect(status()).toContain("Deleted Slack DM.");
     expect(mine()).toEqual([]);
     expect(host.textContent).toContain("No apps yet.");
+  });
+});
+
+describe("the Store after #1562", () => {
+  const navigation = { openApp: vi.fn(), startAppChat: vi.fn() };
+  const store = (ui: React.ReactElement) => render(<AppNavigationContext.Provider value={navigation}>{ui}</AppNavigationContext.Provider>);
+  const named = (label: string) => [...host.querySelectorAll("button")].filter(node => node.textContent?.includes(label)) as HTMLButtonElement[];
+  const search = async (value: string) => {
+    const field = () => host.querySelector<HTMLInputElement>('input[aria-label="Search your apps"]');
+    if (!field()) await click(host.querySelector<HTMLButtonElement>('button[aria-label="Search your apps"]'));
+    const input = field()!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const headings = () => [...host.querySelectorAll("h1, h2, h3")].map(node => node.textContent);
+
+  it("lists My apps before the built-ins and offers Build an MCP app beside search", async () => {
+    await store(<MarketplaceScreen onOpenApp={vi.fn()} />);
+    const titles = headings();
+    expect(titles.indexOf("My apps")).toBeGreaterThanOrEqual(0);
+    expect(titles.indexOf("My apps")).toBeLessThan(titles.indexOf("Built into Bridge"));
+    expect(named("Build an MCP app")).toHaveLength(1);
+    await click(named("Build an MCP app")[0]);
+    expect(navigation.startAppChat).toHaveBeenCalledWith(expect.stringContaining("apps_draft"));
+  });
+
+  it("without a window to start a chat in, no Build action is drawn", async () => {
+    await render(<MarketplaceScreen onOpenApp={vi.fn()} />);
+    expect(named("Build an MCP app")).toHaveLength(0);
+  });
+
+  it("the empty state explains the flow with an example and its own Build action", async () => {
+    const listed = await bridgeApi.listApps();
+    vi.spyOn(bridgeApi, "listApps").mockResolvedValue({ ...listed, personal: [] });
+    await store(<MarketplaceScreen onOpenApp={vi.fn()} />);
+    expect(host.textContent).toContain("No apps yet.");
+    expect(host.textContent).toContain("Show pull requests waiting for my review, oldest first.");
+    expect(named("Build an MCP app"), "the toolbar's and the empty state's").toHaveLength(2);
+  });
+
+  it("finds an app by its intent, as the launcher does, and hides the group with no match", async () => {
+    await store(<MarketplaceScreen onOpenApp={vi.fn()} />);
+    await search("teammate");
+    expect(host.querySelector('[data-personal-app="slack-dm"]')).not.toBeNull();
+    expect(headings(), "no empty Built into Bridge heading").not.toContain("Built into Bridge");
+    expect(host.querySelector('[aria-label="Installed apps"]')).toBeNull();
+    await search("usage");
+    expect(headings()).toContain("Built into Bridge");
+    expect(headings(), "and no empty My apps heading").not.toContain("My apps");
+    await search("zzz-nothing");
+    expect(host.textContent).toContain("No apps match your search");
+    expect(named("Build an MCP app").length, "the no-match state offers to build it").toBeGreaterThanOrEqual(2);
+  });
+
+  it("an unreadable app that holds a pin is counted and can be unpinned by id", async () => {
+    const listed = await bridgeApi.listApps();
+    const list = vi.spyOn(bridgeApi, "listApps").mockResolvedValue({ ...listed, unreadablePersonal: [{ id: "qa-broken", version: 3, pinned: 0 }] });
+    const unpin = vi.spyOn(bridgeApi, "setAppPinned").mockResolvedValue({ ...listed, unreadablePersonal: [{ id: "qa-broken", version: 3 }] });
+    await store(<MarketplaceScreen onOpenApp={vi.fn()} />);
+    expect(host.textContent).toContain("1 of 3 pinned");
+    expect(host.querySelector('[data-personal-app-unreadable="qa-broken"]')!.textContent).toContain("still holds a sidebar pin");
+    list.mockRestore();
+    await click(button("Unpin qa-broken"));
+    expect(unpin).toHaveBeenCalledWith("qa-broken", false);
+    expect(host.textContent).toContain("0 of 3 pinned");
+    expect(button("Unpin qa-broken")).toBeNull();
+  });
+
+  it("a saved row offers Edit in chat, which starts a chat naming the app id", async () => {
+    await store(<MarketplaceScreen onOpenApp={vi.fn()} />);
+    await manage("Slack DM", "Edit Slack DM in chat");
+    expect(navigation.startAppChat).toHaveBeenLastCalledWith(expect.stringContaining("(app_id: slack-dm), starting from version 1"), { harness: "claude", account: undefined, cwd: undefined });
+  });
+
+  it("action feedback is a sticky notice at the top of the list", async () => {
+    await store(<MarketplaceScreen onOpenApp={vi.fn()} />);
+    await manage("Usage", "Pin Usage");
+    const notice = host.querySelector("[data-store-notice]")!;
+    expect(notice.textContent).toBe("Pinned Usage to the sidebar.");
+    expect(notice.className).toContain("sticky");
+    expect(notice.compareDocumentPosition(host.querySelector('[aria-label="My apps"]')!) & Node.DOCUMENT_POSITION_FOLLOWING, "above every row").toBeTruthy();
   });
 });

@@ -5,19 +5,24 @@
 // removes its launcher entry, its pin, its badge, and its agent tools from
 // new chats. The Store is where an app is turned back on, so it never lists
 // itself.
+//
+// My apps come first: they are the person's own, and the place a new one is
+// built from. A group with nothing to show under a search is left out.
 
 import { useState, type ReactNode } from "react";
-import { AppWindow, ArrowUpRight, FileWarning, Pin, PinOff, Power, PowerOff, RotateCcw, SearchX, Trash2 } from "lucide-react";
-import { BUILTIN_APPS, CARD_APPS, SLOT_LABELS, glyphFor, personalKey, type AppId, type AppKey } from "../apps/registry";
+import { AppWindow, ArrowUpRight, FileWarning, Hammer, Pencil, Pin, PinOff, Power, PowerOff, RotateCcw, SearchX, Trash2 } from "lucide-react";
+import { BUILTIN_APPS, CARD_APPS, SLOT_LABELS, glyphFor, personalKey, personalMatches, type AppId, type AppKey } from "../apps/registry";
+import { BUILD_APP_EXAMPLE, BUILD_APP_REQUEST, editAppRequest, useAppNavigation } from "../apps/navigation";
 import { MAX_PINS, setPinned, usePins } from "../apps/pins";
-import { applyAnswer, loadApps, retryApps, useApps, useAppsStatus, usePersonalApps, useUnreadablePersonalApps, type AppsStatus } from "../apps/store";
+import { loadApps, retryApps, sendSetter, useApps, useAppsStatus, usePersonalApps, useUnreadablePersonalApps, type AppsStatus } from "../apps/store";
 import { connectionExtras, connectionLabel } from "./personalAppShared";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import { ScreenHeading } from "./ui/screen";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { MetaLine, SectionHeading } from "@/components/ui/app-page";
+import { MetaLine } from "@/components/ui/app-page";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPopup, DialogTitle } from "@/components/ui/dialog";
 import { ListRow } from "@/components/ui/list-row";
 import { MoreMenu } from "@/components/ui/more-menu";
 import { PaneState } from "@/components/ui/pane";
@@ -90,7 +95,7 @@ export function StoreApps({ query = "", onOpenApp }: { query?: string; onOpenApp
 
   const power = async (row: Row, enabled: boolean) => {
     try {
-      applyAnswer(await bridgeApi.setAppEnabled(row.id, !enabled));
+      await sendSetter(() => bridgeApi.setAppEnabled(row.id, !enabled));
       setStatus(enabled ? `Turned ${row.name} off. New chats no longer get its tools.` : `Turned ${row.name} on.`);
     } catch (error) {
       setStatus(friendlyError(error, enabled ? `Couldn't turn ${row.name} off.` : `Couldn't turn ${row.name} on.`));
@@ -98,17 +103,23 @@ export function StoreApps({ query = "", onOpenApp }: { query?: string; onOpenApp
   };
 
   const shown = rows(apps).filter(row => matches(row.name, row.description));
-  const mine = personal.filter(entry => matches(entry.app.name, entry.app.intent, entry.app.server));
+  // The launcher's matcher, so a search finds the same apps in both places.
+  const mine = personal.filter(entry => personalMatches(entry.app, needle));
   const broken = unreadable.filter(entry => matches(entry.id));
+  // An unreadable app that still holds a pin counts: the limit counts it too.
+  const pinned = pins.length + unreadable.filter(entry => entry.pinned !== null && entry.pinned !== undefined).length;
+  const nothing = needle !== "" && shown.length + mine.length + broken.length === 0;
 
   return <>
-    <ScreenHeading title="Built into Bridge" description="Open an app or manage it from its menu." className="mb-3"
-      action={<MetaLine><Pin aria-hidden="true" />{pins.length} of {MAX_PINS} pinned</MetaLine>} />
-    <p role="status" className={status ? "mb-3 text-ui text-foreground" : "sr-only"}>{status}</p>
+    {/* Stays at the top of the list as it scrolls, so what an action did is
+        always on screen, wherever its row is. */}
+    <p role="status" data-store-notice className={status ? "sticky top-0 z-10 mb-3 rounded-control border border-foreground/10 bg-background px-3 py-2 text-ui text-foreground shadow-sm" : "sr-only"}>{status}</p>
     {list.kind === "failed" && <ListFailure status={list} />}
-    {needle && shown.length + mine.length + broken.length === 0
-      ? <PaneState icon={SearchX} title="No apps match your search">Try another name, or look in Plugins and Skills.</PaneState>
-      : <ul aria-label="Installed apps" className={APP_LIST}>
+    {nothing && <PaneState icon={SearchX} title="No apps match your search" action={<BuildApp />}>Try another name, look in Plugins and Skills, or build the app you were looking for.</PaneState>}
+    {!nothing && (!needle || mine.length > 0 || broken.length > 0) && <MyApps apps={mine} unreadable={broken} searching={needle !== ""} loaded={apps !== null} failed={list.kind === "failed"} pinned={pinned} onOpenApp={onOpenApp} onStatus={setStatus} />}
+    {!nothing && shown.length > 0 && <>
+      <ScreenHeading title="Built into Bridge" description="Open an app or manage it from its menu." className="mb-3 mt-10" />
+      <ul aria-label="Installed apps" className={APP_LIST}>
         {shown.map(row => {
           const enabled = row.summary?.enabled ?? true;
           const pinned = row.summary?.pinned !== null && row.summary?.pinned !== undefined;
@@ -128,9 +139,17 @@ export function StoreApps({ query = "", onOpenApp }: { query?: string; onOpenApp
               </>} />
           </li>;
         })}
-      </ul>}
-    {(!needle || mine.length > 0 || broken.length > 0) && <MyApps apps={mine} unreadable={broken} loaded={apps !== null} failed={list.kind === "failed"} onOpenApp={onOpenApp} onStatus={setStatus} />}
+      </ul>
+    </>}
   </>;
+}
+
+/** Start a chat that builds a new app. Offered wherever the window can start
+ *  one; the request waits in the new chat's composer for the person to finish. */
+export function BuildApp() {
+  const navigation = useAppNavigation();
+  if (!navigation) return null;
+  return <Button variant="outline" onClick={() => navigation.startAppChat(BUILD_APP_REQUEST)}><Hammer aria-hidden="true" />Build an MCP app</Button>;
 }
 
 /** One app: the row opens it, its menu manages it. */
@@ -168,16 +187,22 @@ function ListFailure({ status }: { status: Extract<AppsStatus, { kind: "failed" 
 /** The person's own locked apps. Each opens in its own pane, pins like any
  *  app, and can be turned off (its waiting writes are revoked) or deleted.
  *  One Bridge cannot read is listed as such, and can still be deleted. */
-function MyApps({ apps, unreadable, loaded, failed, onOpenApp, onStatus }: {
+function MyApps({ apps, unreadable, searching, loaded, failed, pinned: pinCount, onOpenApp, onStatus }: {
   apps: readonly PersonalAppEntry[];
   unreadable: readonly UnreadablePersonalApp[];
+  /** A search is narrowing the list: an empty result is not "no apps yet". */
+  searching: boolean;
+  /** Every pin that holds a slot, an unreadable app's included. */
+  pinned: number;
   /** Core has answered at least once; until then nothing here is known. */
   loaded: boolean;
   failed: boolean;
   onOpenApp?: (key: AppKey) => void;
   onStatus: (text: string) => void;
 }) {
-  const [confirming, setConfirming] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<{ id: string; name: string } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const navigation = useAppNavigation();
 
   const pin = async (entry: PersonalAppEntry, pinned: boolean) => {
     const result = await setPinned(personalKey(entry.app.id), !pinned);
@@ -185,36 +210,62 @@ function MyApps({ apps, unreadable, loaded, failed, onOpenApp, onStatus }: {
   };
   const power = async (entry: PersonalAppEntry) => {
     try {
-      applyAnswer(await bridgeApi.setAppEnabled(entry.app.id, !entry.enabled));
+      await sendSetter(() => bridgeApi.setAppEnabled(entry.app.id, !entry.enabled));
       onStatus(entry.enabled ? `Turned ${entry.app.name} off. Writes waiting for approval were cancelled.` : `Turned ${entry.app.name} on.`);
     } catch (error) {
       onStatus(friendlyError(error, entry.enabled ? `Couldn't turn ${entry.app.name} off.` : `Couldn't turn ${entry.app.name} on.`));
     }
   };
-  const remove = async (id: string, name: string) => {
-    setConfirming(null);
+  const remove = async ({ id, name }: { id: string; name: string }) => {
+    if (deleting) return;
+    setDeleting(true);
     try {
       await bridgeApi.deletePersonalApp(id);
       await loadApps();
       onStatus(`Deleted ${name}.`);
     } catch (error) {
       onStatus(friendlyError(error, `Couldn't delete ${name}.`));
+    } finally {
+      setDeleting(false);
+      setConfirming(null);
     }
   };
-  const confirmDelete = (id: string, name: string) => confirming === id && <div role="group" aria-label={`Delete ${name}?`} className="flex flex-wrap items-center gap-2 border-b border-foreground/8 py-3 text-ui">
-    <span className="min-w-0 flex-1 text-foreground">Delete every version of {name}?</span>
-    <Button variant="ghost" onClick={() => setConfirming(null)}>Cancel</Button>
-    <Button variant="destructive" onClick={() => void remove(id, name)}>Delete</Button>
-  </div>;
+  // Unpinning names the app by id alone, so it works for one Bridge can't read.
+  const unpin = async (id: string) => {
+    try {
+      await sendSetter(() => bridgeApi.setAppPinned(id, false));
+      onStatus(`Unpinned ${id}.`);
+    } catch (error) {
+      onStatus(friendlyError(error, `Couldn't unpin ${id}.`));
+    }
+  };
 
-  return <section aria-labelledby="my-apps-heading" className="mt-10">
-    <SectionHeading id="my-apps-heading" title="My apps" />
+  return <section aria-labelledby="my-apps-heading">
+    <ScreenHeading id="my-apps-heading" title="My apps" description="Apps you built for the MCP servers you use." className="mb-3"
+      action={<MetaLine><Pin aria-hidden="true" />{pinCount} of {MAX_PINS} pinned</MetaLine>} />
+    {/* A modal dialog, so the question is on screen wherever the row was. */}
+    <Dialog open={confirming !== null} onOpenChange={open => { if (!open && !deleting) setConfirming(null); }}>
+      {confirming && <DialogPopup showCloseButton={false} className="max-w-md" aria-label={`Delete ${confirming.name}?`}>
+        <DialogHeader>
+          <DialogTitle>Delete {confirming.name}?</DialogTitle>
+          <DialogDescription>Every version of {confirming.name} is deleted, with its pin. Chats that opened it can no longer use it. This can't be undone.</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="ghost" disabled={deleting} onClick={() => setConfirming(null)}>Cancel</Button>
+          <Button variant="destructive" loading={deleting} onClick={() => void remove(confirming)}>Delete</Button>
+        </DialogFooter>
+      </DialogPopup>}
+    </Dialog>
     {!loaded
       ? failed
         ? <p className="pt-2 text-ui text-foreground/70">Your apps show here once the list loads.</p>
         : <SkeletonRows label="Loading your apps" rows={2} lead="icon" trailing />
-      : apps.length === 0 && unreadable.length === 0
-      ? <p className="pt-2 text-ui text-foreground/70">No apps yet. Ask a chat to build one for an MCP server you use, then lock it.</p>
+      : apps.length === 0 && unreadable.length === 0 && !searching
+      ? <div className="pt-2 text-ui text-foreground/70">
+        <p>No apps yet. Describe what you want in a chat, try the preview it drafts, then lock it. You don't need to know a server's name to start.</p>
+        <p className="mt-1">For example: “{BUILD_APP_EXAMPLE}”</p>
+        <div className="mt-3"><BuildApp /></div>
+      </div>
       : <ul aria-label="My apps" className={APP_LIST}>
         {apps.map(entry => {
           const { app, enabled } = entry;
@@ -232,18 +283,23 @@ function MyApps({ apps, unreadable, loaded, failed, onOpenApp, onStatus }: {
                   open && { label: "Open", ariaLabel: `Open ${app.name}`, icon: ArrowUpRight, onSelect: open },
                   enabled && { label: pinned ? "Unpin from sidebar" : "Pin to sidebar", ariaLabel: `${pinned ? "Unpin" : "Pin"} ${app.name}`, icon: pinned ? PinOff : Pin, onSelect: () => void pin(entry, pinned) },
                   enabled && { label: "Turn off", ariaLabel: `Turn ${app.name} off`, icon: PowerOff, onSelect: () => void power(entry) },
-                  { label: "Delete", ariaLabel: `Delete ${app.name}`, icon: Trash2, destructive: true, onSelect: () => setConfirming(app.id) },
+                  navigation && { label: "Edit in chat", ariaLabel: `Edit ${app.name} in chat`, icon: Pencil, onSelect: () => navigation.startAppChat(editAppRequest(app), { harness: app.harness, account: app.account, cwd: app.cwd }) },
+                  { label: "Delete", ariaLabel: `Delete ${app.name}`, icon: Trash2, destructive: true, onSelect: () => setConfirming({ id: app.id, name: app.name }) },
                 ]} />
               </>} />
-            {confirmDelete(app.id, app.name)}
           </li>;
         })}
-        {unreadable.map(({ id, version }) => <li key={id} data-personal-app-unreadable={id} className="min-w-0">
-          <AppRow icon={FileWarning} title={id} off={false} badge={<span className="text-meta text-foreground/60">Unreadable</span>}
-            description={`Bridge can't read this app's stored version ${version}, so it can't open. Your other apps are not affected. Delete it to remove it.`}
-            end={<Button variant="destructive-ghost" aria-label={`Delete ${id}`} onClick={() => setConfirming(id)}><Trash2 aria-hidden="true" />Delete</Button>} />
-          {confirmDelete(id, id)}
-        </li>)}
+        {unreadable.map(({ id, version, pinned }) => {
+          const holdsPin = pinned !== null && pinned !== undefined;
+          return <li key={id} data-personal-app-unreadable={id} className="min-w-0">
+            <AppRow icon={FileWarning} title={id} off={false} badge={<><RowState pinned={holdsPin} /><span className="text-meta text-foreground/60">Unreadable</span></>}
+              description={`Bridge can't read this app's stored version ${version}, so it can't open. Your other apps are not affected.${holdsPin ? " It still holds a sidebar pin; unpin it to free the slot." : ""} Delete it to remove it.`}
+              end={<>
+                {holdsPin && <Button variant="outline" aria-label={`Unpin ${id}`} onClick={() => void unpin(id)}><PinOff aria-hidden="true" />Unpin</Button>}
+                <Button variant="destructive-ghost" aria-label={`Delete ${id}`} onClick={() => setConfirming({ id, name: id })}><Trash2 aria-hidden="true" />Delete</Button>
+              </>} />
+          </li>;
+        })}
       </ul>}
   </section>;
 }

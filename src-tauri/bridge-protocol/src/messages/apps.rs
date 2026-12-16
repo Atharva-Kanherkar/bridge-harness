@@ -122,6 +122,10 @@ pub struct ListAppsResult {
 pub struct UnreadablePersonalApp {
     pub id: String,
     pub version: u32,
+    /// Its sidebar pin, when it still holds one: it counts toward the limit
+    /// and can be unpinned by id. Absent from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<u32>,
 }
 
 /// A locked personal app as the Store, the launcher and the sidebar see it.
@@ -241,6 +245,11 @@ pub struct LockPersonalAppParams {
     /// it, a widening version is reported and nothing is stored.
     #[serde(default)]
     pub allow_wider: bool,
+    /// The `review` of the `widens` answer the person accepted. `allowWider`
+    /// stores the version only when it still names the current baseline and
+    /// this draft; otherwise the fresh diff comes back and nothing is stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -268,6 +277,10 @@ pub enum LockPersonalAppResult {
         /// This version's connection. Absent from an older daemon.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<PersonalAppConnection>,
+        /// Names exactly this comparison: the locked baseline and the draft.
+        /// Send it back with `allowWider`. Absent from an older daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review: Option<String>,
     },
 }
 
@@ -304,6 +317,10 @@ pub struct PersonalAppDraft {
     pub app_id: String,
     pub content_hash: String,
     pub locked: bool,
+    /// The preview belongs to a locked app that is turned off: its design can
+    /// be read, and every tool call from it is refused until it is on again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub app_off: bool,
     pub name: String,
     pub intent: String,
     pub harness: String,
@@ -461,7 +478,7 @@ mod tests {
         let legacy: ListAppsResult = serde_json::from_value(json!({"apps": [serde_json::to_value(&summary).unwrap()]})).unwrap();
         assert!(legacy.personal.is_empty(), "an older daemon's list has no personal apps");
         assert!(legacy.unreadable_personal.is_empty(), "nor unreadable ones");
-        let broken = ListAppsResult { apps: Vec::new(), personal: Vec::new(), unreadable_personal: vec![UnreadablePersonalApp { id: "qa-broken".into(), version: 1 }] };
+        let broken = ListAppsResult { apps: Vec::new(), personal: Vec::new(), unreadable_personal: vec![UnreadablePersonalApp { id: "qa-broken".into(), version: 1, pinned: None }] };
         round_trip(broken.clone());
         assert_eq!(serde_json::to_value(&broken).unwrap()["unreadablePersonal"], json!([{"id": "qa-broken", "version": 1}]));
         assert!(serde_json::to_value(ListAppsResult { apps: Vec::new(), personal: Vec::new(), unreadable_personal: Vec::new() }).unwrap().get("unreadablePersonal").is_none(), "left out when there are none");
@@ -503,11 +520,11 @@ mod tests {
         round_trip(ListPersonalAppsResult { apps: vec![personal()] });
         round_trip(GetPersonalAppParams { id: "slack-dm".into() });
         round_trip(DeletePersonalAppParams { id: "slack-dm".into() });
-        round_trip(LockPersonalAppParams { draft_id: "d".into(), content_hash: "sha256:00".into(), allow_wider: true });
+        round_trip(LockPersonalAppParams { draft_id: "d".into(), content_hash: "sha256:00".into(), allow_wider: true, review: Some("review:00".into()) });
         for result in [
             LockPersonalAppResult::Locked { app: personal() },
             LockPersonalAppResult::Unchanged { app: personal() },
-            LockPersonalAppResult::Widens { added_reads: vec!["a_read".into()], added_writes: vec![], target_changed: true, before: None, after: None },
+            LockPersonalAppResult::Widens { added_reads: vec!["a_read".into()], added_writes: vec![], target_changed: true, before: None, after: None, review: None },
         ] {
             round_trip(result);
         }
@@ -515,7 +532,7 @@ mod tests {
         assert_eq!(app["viewHtml"], "<p>hi</p>");
         assert_eq!(app["app"]["contentHash"], "sha256:00");
         assert_eq!(app["app"]["lockedAt"], "2026-11-16T00:00:00Z");
-        let widens = serde_json::to_value(LockPersonalAppResult::Widens { added_reads: vec![], added_writes: vec!["x".into()], target_changed: false, before: None, after: None }).unwrap();
+        let widens = serde_json::to_value(LockPersonalAppResult::Widens { added_reads: vec![], added_writes: vec!["x".into()], target_changed: false, before: None, after: None, review: None }).unwrap();
         assert_eq!(widens, json!({"kind": "widens", "addedReads": [], "addedWrites": ["x"], "targetChanged": false}));
         let params: LockPersonalAppParams = serde_json::from_value(json!({"draftId": "d", "contentHash": "h"})).unwrap();
         assert!(!params.allow_wider, "allowWider defaults to false");
@@ -533,7 +550,7 @@ mod tests {
         assert_eq!((value["account"].as_str(), value["cwd"].as_str()), (Some("work"), Some("/tmp/qa-work")));
         let plain = serde_json::to_value(personal()).unwrap();
         assert!(plain.get("account").is_none() && plain.get("cwd").is_none(), "an own-login, user-wide app sends neither");
-        let widens = LockPersonalAppResult::Widens { added_reads: vec![], added_writes: vec![], target_changed: true, before: Some(own), after: Some(work) };
+        let widens = LockPersonalAppResult::Widens { added_reads: vec![], added_writes: vec![], target_changed: true, before: Some(own), after: Some(work), review: Some("review:00".into()) };
         round_trip(widens.clone());
         let value = serde_json::to_value(&widens).unwrap();
         assert_eq!(value["before"], json!({"harness": "codex", "server": "slack"}));
@@ -554,7 +571,7 @@ mod tests {
         })).unwrap();
         assert_eq!((summary.account, summary.cwd), (None, None));
         let widens: LockPersonalAppResult = serde_json::from_value(json!({"kind": "widens", "addedReads": [], "addedWrites": [], "targetChanged": true})).unwrap();
-        assert_eq!(widens, LockPersonalAppResult::Widens { added_reads: vec![], added_writes: vec![], target_changed: true, before: None, after: None });
+        assert_eq!(widens, LockPersonalAppResult::Widens { added_reads: vec![], added_writes: vec![], target_changed: true, before: None, after: None, review: None });
         let approval: PersonalAppCallResult = serde_json::from_value(json!({"kind": "approvalRequired", "token": "t", "harness": "codex", "server": "s", "tool": "send", "argumentsJson": "{}"})).unwrap();
         assert!(matches!(approval, PersonalAppCallResult::ApprovalRequired { account: None, cwd: None, .. }));
     }

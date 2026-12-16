@@ -67,7 +67,7 @@ fn fixture() -> Fixture {
     let app_id = {
         let db = core.db.lock().unwrap();
         let draft = personal::create_draft(&db, None, &manifest(), Utc::now()).unwrap();
-        personal::lock(&db, &draft.id, &draft.content_hash, false, Utc::now()).unwrap();
+        personal::lock(&db, &draft.id, &draft.content_hash, None, Utc::now()).unwrap();
         draft.app_id
     };
     Fixture { _dir: dir, core, sent, app_id }
@@ -155,7 +155,7 @@ fn an_open_and_its_write_approval_name_the_account_and_project() {
         let db = f.core.db.lock().unwrap();
         let work = personal::Manifest { name: "Work notes".into(), account: Some("work".into()), cwd: Some("/repo".into()), ..manifest() };
         let draft = personal::create_draft(&db, None, &work, Utc::now()).unwrap();
-        personal::lock(&db, &draft.id, &draft.content_hash, false, Utc::now()).unwrap();
+        personal::lock(&db, &draft.id, &draft.content_hash, None, Utc::now()).unwrap();
         draft.app_id
     };
     let opened = create(&f.core, "chat", json!({"app_id": app_id})).unwrap();
@@ -277,7 +277,7 @@ fn surface_fixture_with(drop_writes: bool) -> (Fixture, Arc<Mutex<Vec<Value>>>) 
         let db = f.core.db.lock().unwrap();
         let manifest = personal::Manifest { name: "Surface notes".into(), cwd: Some(cwd.clone()), ..manifest() };
         let draft = personal::create_draft(&db, None, &manifest, Utc::now()).unwrap();
-        personal::lock(&db, &draft.id, &draft.content_hash, false, Utc::now()).unwrap();
+        personal::lock(&db, &draft.id, &draft.content_hash, None, Utc::now()).unwrap();
         draft.app_id
     };
     let warm = Arc::new(Mutex::new(Vec::new()));
@@ -395,7 +395,7 @@ fn a_recreated_app_is_a_new_generation_and_old_opens_never_attach() {
         assert_eq!(db.query_row("SELECT count(*) FROM apps WHERE id=?1", [&f.app_id], |r| r.get::<_, i64>(0)).unwrap(), 0);
         // The same id and the same content, locked again.
         let draft = personal::create_draft(&db, Some(&f.app_id), &manifest(), Utc::now()).unwrap();
-        personal::lock(&db, &draft.id, &draft.content_hash, false, Utc::now()).unwrap();
+        personal::lock(&db, &draft.id, &draft.content_hash, None, Utc::now()).unwrap();
         assert_eq!(draft.content_hash, hash, "identical content hashes the same");
         let second = personal::generation(&db, &f.app_id).unwrap().unwrap();
         assert_ne!(first, second);

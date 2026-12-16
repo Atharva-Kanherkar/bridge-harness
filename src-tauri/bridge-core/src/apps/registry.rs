@@ -36,15 +36,16 @@ pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
 enum Known {
     Builtin(&'static BuiltinApp),
     /// A locked personal app. Its screen is the app surface, and it can be
-    /// turned off.
-    Personal { name: String },
+    /// turned off. One whose stored version cannot be read is still known by
+    /// its id, so its pin and its on/off state can be changed.
+    Personal { name: String, readable: bool },
 }
 
 impl Known {
     fn name(&self) -> &str {
         match self {
             Self::Builtin(app) => &app.manifest.name,
-            Self::Personal { name } => name,
+            Self::Personal { name, .. } => name,
         }
     }
 }
@@ -58,9 +59,11 @@ fn known(db: &Connection, id: &str) -> Result<Known, BridgeError> {
         return Ok(Known::Builtin(app));
     }
     if personal_exists(db, id)? {
-        if let Some(version) = super::personal::latest_locked(db, id)? {
-            return Ok(Known::Personal { name: version.manifest.name });
-        }
+        // Managing an app never depends on reading its content.
+        return Ok(match super::personal::latest_locked(db, id) {
+            Ok(Some(version)) => Known::Personal { name: version.manifest.name, readable: true },
+            Ok(None) | Err(_) => Known::Personal { name: id.to_owned(), readable: false },
+        });
     }
     Err(BridgeError::Invalid(format!("Bridge has no app called {id}.")))
 }
@@ -133,6 +136,9 @@ pub fn set_pinned(db: &Connection, id: &str, pinned: bool, now: &str) -> Result<
                 if !builtin.manifest.views.iter().any(|view| matches!(view.slot, AppSlot::Screen | AppSlot::Dock)) {
                     return Err(BridgeError::Invalid(format!("{} has no screen to pin to the sidebar.", app.name())));
                 }
+            }
+            if matches!(app, Known::Personal { readable: false, .. }) {
+                return Err(BridgeError::Invalid(format!("Bridge can't read {}, so it can't be pinned.", app.name())));
             }
             if !is_enabled(&transaction, id)? {
                 return Err(BridgeError::Invalid(format!("Turn {} on before pinning it.", app.name())));
@@ -313,6 +319,36 @@ mod tests {
             set_pinned(&db, id, true, "t").unwrap();
         }
         assert_eq!(pins(&db).unwrap(), ["notes", "pulls", "usage"], "a stale row never holds a pin slot");
+    }
+
+    #[test]
+    fn an_unreadable_app_can_be_unpinned_and_turned_off_by_id() {
+        use super::super::personal::{self, Manifest};
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("bridge.db");
+        {
+            let db = crate::store::open(&path).unwrap();
+            let manifest = Manifest { name: "Slack DM".into(), intent: "Message a teammate".into(), harness: "claude".into(), account: None, cwd: None, server: "claude.ai Slack".into(), reads: vec!["slack_search_users".into()], writes: vec![], view_html: "<p>x</p>".into(), sample_args: None };
+            let draft = personal::create_draft(&db, None, &manifest, chrono::Utc::now()).unwrap();
+            personal::lock(&db, &draft.id, &draft.content_hash, None, chrono::Utc::now()).unwrap();
+            for id in ["notes", "pulls", "slack-dm"] {
+                assert!(set_pinned(&db, id, true, "t").unwrap());
+            }
+            db.execute("UPDATE personal_app_versions SET manifest='{' WHERE app_id='slack-dm'", []).unwrap();
+            assert_eq!(personal::catalogue(&db).unwrap().unreadable.len(), 1);
+            // It still holds the third slot, and says so instead of hiding it.
+            assert_eq!(pins(&db).unwrap(), ["notes", "pulls", "slack-dm"]);
+            assert!(set_pinned(&db, "usage", true, "t").unwrap_err().to_string().contains("Unpin one first"));
+        }
+        // After a restart the slot is released by id, without the manifest.
+        let db = crate::store::open(&path).unwrap();
+        assert!(set_pinned(&db, "slack-dm", false, "t").unwrap());
+        assert_eq!(pins(&db).unwrap(), ["notes", "pulls"]);
+        assert!(set_pinned(&db, "usage", true, "t").unwrap());
+        assert!(set_pinned(&db, "usage", false, "t").unwrap());
+        assert!(set_pinned(&db, "slack-dm", true, "t").unwrap_err().to_string().contains("can't be pinned"));
+        assert!(set_enabled(&db, "slack-dm", false, "t").unwrap(), "off needs no manifest either");
+        assert!(set_enabled(&db, "slack-dm", true, "t").unwrap());
     }
 
     #[test]
