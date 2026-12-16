@@ -62,6 +62,8 @@ const SPECS: &[Spec] = &[
             ("notes_share", true),
             ("artifacts_list", false),
             ("artifacts_open", false),
+            ("notes_comments_read", false),
+            ("notes_comment_reply", true),
         ],
         events: &[],
         memory: &[],
