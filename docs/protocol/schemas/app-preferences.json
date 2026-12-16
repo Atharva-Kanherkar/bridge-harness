@@ -45,6 +45,17 @@
               "type": "null"
             }
           ]
+        },
+        "toolCallsInChat": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ToolCallsInChat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Not changeable by a chat's `settings_change`: an agent must not be able to hide its own tool calls."
         }
       },
       "type": "object"
@@ -64,6 +75,26 @@
         "omarchy"
       ],
       "type": "string"
+    },
+    "ToolCallsInChat": {
+      "description": "How much of the agent's tool work a chat draws. Display only: what is stored and what the model reads never change.",
+      "oneOf": [
+        {
+          "enum": [
+            "showAll",
+            "hideSuccessful",
+            "hideAll"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The person's messages and each turn's final answer.",
+          "enum": [
+            "zen"
+          ],
+          "type": "string"
+        }
+      ]
     }
   },
   "properties": {

@@ -9,12 +9,13 @@ import {
   isThemePreference, isThemeSkin, SKIN_STORAGE_KEY, THEME_EVENT, THEME_STORAGE_KEY, writeThemePreference, writeThemeSkin,
 } from "./theme";
 import {
-  AUTO_EXPAND_EDIT_ACTIVITY_STORAGE_KEY, SHOW_THINKING_EVENT, SHOW_THINKING_STORAGE_KEY, writeAutoExpandEditActivity, writeShowThinking,
+  AUTO_EXPAND_EDIT_ACTIVITY_STORAGE_KEY, isToolCallsInChat, SHOW_THINKING_EVENT, SHOW_THINKING_STORAGE_KEY, TOOL_CALLS_IN_CHAT_STORAGE_KEY,
+  writeAutoExpandEditActivity, writeShowThinking, writeToolCallsInChat,
 } from "./transcriptSettings";
 
 type Key = keyof AppPreferenceValues;
 const THEME_KEYS: Key[] = ["theme", "skin"];
-const TRANSCRIPT_KEYS: Key[] = ["showThinking", "autoExpandEdits"];
+const TRANSCRIPT_KEYS: Key[] = ["showThinking", "autoExpandEdits", "toolCallsInChat"];
 const KEYS: Key[] = [...THEME_KEYS, ...TRANSCRIPT_KEYS];
 
 export type AppPreferencesApi = {
@@ -49,6 +50,8 @@ export function readLocalPreferences(storage: Pick<Storage, "getItem"> = localSt
   if (showThinking !== undefined) values.showThinking = showThinking;
   const autoExpandEdits = flag(raw(storage, AUTO_EXPAND_EDIT_ACTIVITY_STORAGE_KEY));
   if (autoExpandEdits !== undefined) values.autoExpandEdits = autoExpandEdits;
+  const toolCallsInChat = raw(storage, TOOL_CALLS_IN_CHAT_STORAGE_KEY);
+  if (isToolCallsInChat(toolCallsInChat)) values.toolCallsInChat = toolCallsInChat;
   return values;
 }
 
@@ -69,6 +72,7 @@ export function applyLocalPreferences(values: AppPreferenceValues, storage: Stor
   if (values.skin) writeThemeSkin(values.skin, storage);
   if (typeof values.showThinking === "boolean") writeShowThinking(values.showThinking, storage);
   if (typeof values.autoExpandEdits === "boolean") writeAutoExpandEditActivity(values.autoExpandEdits, storage);
+  if (values.toolCallsInChat) writeToolCallsInChat(values.toolCallsInChat, storage);
   if (THEME_KEYS.some(key => values[key] != null)) target.dispatchEvent(new Event(THEME_EVENT));
   if (TRANSCRIPT_KEYS.some(key => values[key] != null)) target.dispatchEvent(new Event(SHOW_THINKING_EVENT));
 }
