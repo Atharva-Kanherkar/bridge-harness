@@ -251,7 +251,7 @@ fn placed_parents(profile: &Profile) -> HashMap<String, Option<String>> {
         // The chain up to a placed group or the top, then down again.
         let mut chain = vec![group.id.clone()];
         let mut seen: HashSet<String> = HashSet::from([group.id.clone()]);
-        while let Some(parent) = kept_parent(chain.last().unwrap()) {
+        while let Some(parent) = chain.last().and_then(|id| kept_parent(id)) {
             if placed.contains_key(&parent) || !seen.insert(parent.clone()) {
                 break;
             }
