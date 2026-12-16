@@ -242,3 +242,25 @@ describe("My apps in the launcher", () => {
     expect(launcherSections({ query: "", apps: BUILTIN_APPS, personal: [], badges: {}, chats: [], chatOpen: false }).map(section => section.id)).not.toContain("mine");
   });
 });
+
+describe("the launcher finds what the Store finds (#1562)", () => {
+  const mineOf = (query: string, personal: Parameters<typeof launcherSections>[0]["personal"]) =>
+    launcherSections({ query, apps: BUILTIN_APPS, personal, badges: {}, chats: [], chatOpen: false }).find(section => section.id === "mine")?.items.map(item => item.key) ?? [];
+
+  it("finds a personal app by its intent, server, agent, account and project", async () => {
+    const { personalEntries } = await import("../apps/registry");
+    const personal = personalEntries([{ id: "slack-dm", name: "Slack DM", intent: "Find and message a teammate without leaving the chat", server: "claude.ai Slack", harness: "codex", account: "work", cwd: "/Users/me/billing" }]);
+    for (const query of ["teammate", "claude.ai", "codex", "work", "billing"]) {
+      expect(mineOf(query, personal), query).toEqual(["app:personal:slack-dm"]);
+    }
+    expect(mineOf("linear", personal)).toEqual([]);
+  });
+
+  it("lists a 21st app and opens it by id", async () => {
+    const { personalEntries } = await import("../apps/registry");
+    const apps = Array.from({ length: 21 }, (_, index) => ({ id: `app-${index + 1}`, name: `App ${index + 1}`, intent: `Does thing ${index + 1}`, server: "srv" }));
+    const personal = personalEntries(apps);
+    expect(mineOf("", personal)).toHaveLength(21);
+    expect(mineOf("thing 21", personal)).toEqual(["app:personal:app-21"]);
+  });
+});

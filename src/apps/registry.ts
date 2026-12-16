@@ -177,8 +177,41 @@ export function builtinEntry(app: BuiltinApp): LaunchEntry {
   return { key: app.id, name: app.name, description: app.description, icon: app.icon, keywords: app.keywords };
 }
 
-export function personalEntry(app: Pick<PersonalAppSummary, "id" | "name" | "intent" | "server">): LaunchEntry {
-  return { key: personalKey(app.id), name: app.name, description: app.intent, icon: AppWindow, keywords: [app.server.toLowerCase(), "my apps"] };
+/** The agents a personal app's connection can be on, as the person types them. */
+const AGENT_WORDS: Record<string, string> = { claude: "claude code", codex: "codex", opencode: "opencode", cursor: "cursor" };
+
+/** What the launcher and the Store find a personal app by. */
+type Findable = Pick<PersonalAppSummary, "id" | "name" | "intent" | "server"> & Partial<Pick<PersonalAppSummary, "harness" | "account" | "cwd">>;
+
+/**
+ * A personal app as a launcher entry. Its keywords are everything the person
+ * can see about it and might type: what it is for, its server, the agent, and
+ * the account and project when it has them. The launcher and the Store match
+ * on the same entry, so neither finds an app the other misses.
+ */
+export function personalEntry(app: Findable): LaunchEntry {
+  const words = [app.intent, app.server, app.harness ? AGENT_WORDS[app.harness] ?? app.harness : "", app.account ?? "", app.cwd ?? "", "my apps"];
+  return { key: personalKey(app.id), name: app.name, description: app.intent, icon: AppWindow, keywords: words.filter(Boolean).map(word => word.toLowerCase()) };
+}
+
+/** Whether a personal app matches a search, in the launcher or the Store. */
+export function personalMatches(app: Findable, query: string): boolean {
+  return appMatches(personalEntry(app), query);
+}
+
+/**
+ * Personal apps as launcher entries. Two that share a name are told apart by
+ * their connection, which leads their description.
+ */
+export function personalEntries(apps: readonly Findable[]): LaunchEntry[] {
+  const count = new Map<string, number>();
+  for (const app of apps) count.set(app.name.trim().toLowerCase(), (count.get(app.name.trim().toLowerCase()) ?? 0) + 1);
+  return apps.map(app => {
+    const entry = personalEntry(app);
+    if ((count.get(app.name.trim().toLowerCase()) ?? 0) < 2) return entry;
+    const connection = [app.server, app.harness ? `via ${AGENT_WORDS[app.harness] ?? app.harness}` : "", app.account ? `${app.account} account` : "", app.cwd ? `project ${app.cwd.split("/").filter(Boolean).pop() ?? app.cwd}` : ""].filter(Boolean).join(" ");
+    return { ...entry, description: `${connection} · ${app.intent}` };
+  });
 }
 
 /** Case-insensitive match on the name and the keywords. An empty query

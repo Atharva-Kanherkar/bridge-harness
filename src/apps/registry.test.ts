@@ -102,3 +102,26 @@ describe("app glyphs", () => {
     expect(glyphFor(mine)).toBe(AppWindow);
   });
 });
+
+describe("finding a personal app", () => {
+  const slack = { id: "slack-dm", name: "Slack DM", intent: "Find and message a teammate", server: "claude.ai Slack", harness: "codex", account: "work", cwd: "/Users/me/billing" };
+
+  it("matches the name, intent, server, agent, account and project, and nothing else", async () => {
+    const { personalMatches } = await import("./registry");
+    for (const query of ["slack dm", "TEAMMATE", "claude.ai", "codex", "work", "billing", "my apps", ""]) {
+      expect(personalMatches(slack, query), query).toBe(true);
+    }
+    expect(personalMatches(slack, "linear")).toBe(false);
+    expect(personalMatches({ id: "a", name: "A", intent: "b", server: "c" }, "codex"), "an app with no stated agent").toBe(false);
+  });
+
+  it("tells apps that share a name apart by their connection", async () => {
+    const { personalEntries } = await import("./registry");
+    const other = { ...slack, id: "slack-dm-2", harness: "claude", account: undefined, cwd: undefined };
+    const [first, second] = personalEntries([slack, other]);
+    expect(first.name).toBe(second.name);
+    expect(first.description).toBe("claude.ai Slack via codex work account project billing · Find and message a teammate");
+    expect(second.description).toBe("claude.ai Slack via claude code · Find and message a teammate");
+    expect(personalEntries([slack])[0].description, "a unique name keeps its intent").toBe("Find and message a teammate");
+  });
+});

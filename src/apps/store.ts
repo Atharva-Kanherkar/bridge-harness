@@ -16,7 +16,7 @@ import { useSyncExternalStore } from "react";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import type { AppSummary, ListAppsResult, PersonalAppEntry, UnreadablePersonalApp } from "../protocol/generated/protocol";
-import { BUILTIN_APPS, keyOfCoreId, personalEntry, type AppBadges, type AppKey, type BuiltinApp, type LaunchEntry, isAppId } from "./registry";
+import { BUILTIN_APPS, keyOfCoreId, personalEntries, type AppBadges, type AppKey, type BuiltinApp, type LaunchEntry, isAppId } from "./registry";
 
 export const COALESCE_MS = 250;
 /** After a failed read, the waits before each automatic retry. Then it stops
@@ -249,7 +249,7 @@ export function enabledApps(apps: readonly AppSummary[] | null): readonly Builti
 
 /** The person's apps that are on, as launcher entries. */
 export function enabledPersonal(personal: readonly PersonalAppEntry[] = []): readonly LaunchEntry[] {
-  return personal.filter(entry => entry.enabled).map(entry => personalEntry(entry.app));
+  return personalEntries(personal.filter(entry => entry.enabled).map(entry => entry.app));
 }
 
 /** Pinned apps that have a screen, built-in and personal, in sidebar order. */

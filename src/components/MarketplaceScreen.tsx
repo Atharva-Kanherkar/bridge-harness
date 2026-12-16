@@ -18,7 +18,7 @@ import { PaneState } from "@/components/ui/pane";
 import { SearchReveal } from "@/components/ui/search-reveal";
 import { SegmentedGroup, SegmentedItem } from "@/components/ui/segmented";
 import { SkillMarketplace } from "./SkillMarketplace";
-import { StoreApps } from "./StoreApps";
+import { BuildApp, StoreApps } from "./StoreApps";
 import type { AppKey } from "../apps/registry";
 import { useResetOnChange } from "../useResetOnChange";
 
@@ -387,7 +387,10 @@ export function MarketplaceScreen({ onOpenApp }: { onOpenApp?: (key: AppKey) => 
   useEffect(() => { if (open && scroll.current) scroll.current.scrollTop = 0; }, [open]);
   return <AppScreen app="store" lead={open ? "heading" : "tabs"} scrollRef={scroll}
     crumbs={open ? [{ label: "Plugins", onClick: () => setPlugin(null) }, { label: open.name }] : undefined}
-    actions={!open && <SearchReveal key={section} {...SEARCH[section]} value={queries[section]} onChange={value => setQueries(current => ({ ...current, [section]: value }))} />}>
+    actions={!open && <>
+      {section === "apps" && <BuildApp />}
+      <SearchReveal key={section} {...SEARCH[section]} value={queries[section]} onChange={value => setQueries(current => ({ ...current, [section]: value }))} />
+    </>}>
     <div className={cn("mb-8", open && "hidden")}><AppTabs label="Store sections" tabs={STORE_SECTIONS} value={section} onChange={setSection} /></div>
     {section === "apps" ? <StoreApps query={queries.apps} onOpenApp={onOpenApp} />
       : section === "plugins" ? <PluginMarketplace query={queries.plugins} openId={plugin?.id ?? null} onOpen={setPlugin} />
